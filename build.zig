@@ -1,0 +1,32 @@
+const std = @import("std");
+
+pub fn build(b: *std.Build) void {
+    const target = b.standardTargetOptions(.{});
+    const optimize = b.standardOptimizeOption(.{});
+
+    // The library, as a project that depends on zui imports it.
+    const zui = b.addModule("zui", .{
+        .root_source_file = b.path("src/root.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+
+    const test_step = b.step("test", "Run tests");
+    const tests = b.addTest(.{
+        .name = "zui",
+        .root_module = zui,
+        // Like Zig's own build, this one takes the filters from
+        // `-Dtest-filter`, which may be given more than once.
+        .filters = b.option([]const []const u8, "test-filter", "Skip tests that do not match any filter") orelse &.{},
+    });
+    test_step.dependOn(&b.addRunArtifact(tests).step);
+
+    // The linters are a package of their own, in lint/, and run as a child
+    // build. This build never compiles their build scripts, so a linter that
+    // lags Zig master fails `zig build lint` and nothing else.
+    const lint = b.addSystemCommand(&.{ b.graph.zig_exe, "build", "lint", "--" });
+    lint.setCwd(b.path("lint"));
+    lint.addPassthruArgs();
+    lint.has_side_effects = true;
+    b.step("lint", "Check the code against the conventions std follows").dependOn(&lint.step);
+}

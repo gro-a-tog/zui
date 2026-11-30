@@ -1,0 +1,12 @@
+.{
+    .name = .zui,
+    .version = "0.0.0",
+    .fingerprint = 0xc00160db3c1a7c28, // Changing this has security and trust implications.
+    .minimum_zig_version = "0.18.0-dev.1300+5f414f449",
+    .dependencies = .{},
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+    },
+}

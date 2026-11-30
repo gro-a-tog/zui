@@ -1,0 +1,161 @@
+# Lint
+
+`zig build lint`, run from the repository root, builds two linters and runs
+them over zui: [zlinter](https://github.com/gro-a-tog/zlinter)
+with the rules tako uses, and
+[ziglint](https://github.com/gro-a-tog/ziglint), our port of
+baskingspot's linter to Zig master, with the rules of its that std follows.
+zlinter first runs the tests of the project's own rules, which live in
+`rules/`.
+
+| Command | What it does |
+|---|---|
+| `zig build lint` | Tests the project's rules, then runs both linters. |
+| `cd lint && zig build test` | Tests the project's rules only. |
+| `ziglint --explain Z016` | Prints the note of one ziglint rule. |
+
+## Why the linters are a package of their own
+
+A dependency listed in zui's `build.zig.zon` has its `build` function
+compiled into every `zig build`, in zui and in every project that depends on
+zui. A linter whose build script lagged a newer Zig would then stop
+`zig build` and `zig build test`. Here zui's `build.zig` only starts a child
+`zig build` in this directory, so such a linter fails `zig build lint` and
+nothing else. `build.zig.zon` pins both by commit.
+
+## Answering a finding
+
+Fix the code when the rule is right. When it is wrong for one line, say so
+on the line above, with the reason after the dash:
+
+    // zlinter-disable-next-line function_naming - returns `?type`, which is a value and not a type
+    // ziglint-ignore: Z016 - the two conditions fail for the same reason
+
+## The project's rules
+
+These come from tako's lint package, and the rule files are its copies
+unchanged, so that a fix to a rule can travel between the two.
+
+| Rule | Flags |
+|---|---|
+| `no_name_prefix` | A function or container-level declaration whose first word is `zig` or `zui`. `extern` and `export` declarations keep their C names. |
+| `no_c_outside_ffi` | `@ptrCast`, `@alignCast`, `@constCast`, `anyopaque`, `[*c]T`, and `@import("c")`. A directory that holds bindings to C turns the rule off in its own `zlinter.zon`. zui has none yet, so nothing is exempt. |
+| `no_unapproved_vtable` | A struct declared as `VTable`, and a struct field named `vtable`. An approved interface carries the disable comment with its reason. |
+
+## Which rules are on
+
+A built-in rule of either linter is on when std itself follows it. Where the
+places a rule applies to can be counted, std breaks it in under 5% of them.
+Where they cannot, std breaks it less than once in 10,000 lines. A rule whose
+limit is a free number stays off, because any limit can be tuned until std
+passes. Where both linters check the same thing, zlinter's rule runs and
+ziglint's is off: naming (Z001, Z006), unused declarations (Z013) and
+deprecated names (Z011).
+
+## ziglint's rules, and the evidence
+
+Each rule ran over the std of Zig `0.18.0-dev.1279+81de6a1c6`, without the
+directories that copy a foreign format (`c`, `os`, `posix`, `Target`, the
+ELF, Mach-O, COFF, DWARF, PDB, Wasm and SPIR-V files, `valgrind`,
+`zig/llvm`, `zig/system`, `zig/c_translation`): 397 files, 327,883 lines,
+so the bar is 33 findings. `.ziglint.zon` in the repository root turns the
+others off.
+
+### On
+
+| Rule | Findings in std |
+|---|---|
+| Z003 Parse error | 0 |
+| Z005 Type function names should be PascalCase | 3 |
+| Z007 Duplicate import | 2 |
+| Z009 Files with top-level fields should be PascalCase | 0 |
+| Z014 Error set names should be PascalCase | 0 |
+| Z016 Split compound assert | 22 |
+| Z019 `@This()` in named struct | 13 |
+| Z021 File-struct `@This()` alias | 8 |
+| Z022 `@This()` alias in anonymous struct should be Self | 19 |
+| Z025 Redundant catch returning error | 2 |
+| Z027 Access declaration through type instead of instance | 0 |
+| Z034 Use writeAll for literal prints on Io.Writer | 3 |
+| Z036 Use specific std.testing assertions | 28 |
+
+### Off
+
+| Rule | Findings in std |
+|---|---|
+| Z024 Line exceeds maximum length | 3,524, and its limit is a free number |
+| Z035 Use alias instead of qualified path | 1,484 |
+| Z006 Variable names should be snake_case | 624 (zlinter's `declaration_naming` instead) |
+| Z032 Acronyms should use standard casing | 500 |
+| Z020 Inline `@This()` | 459 |
+| Z015 Public function exposes private error set | 303 |
+| Z010 Prefer anonymous init when type is known | 200 |
+| Z004 Prefer anonymous struct init with type annotation | 179 |
+| Z001 Function names should be camelCase | 146 (zlinter's `function_naming` instead) |
+| Z028 Inline import | 133 |
+| Z026 Empty catch block suppresses errors | 109 |
+| Z011 Deprecated function call | 109 (zlinter's `no_deprecated` instead) |
+| Z017 Try in return | 76 |
+| Z029 Redundant `@as` in call argument | 75 |
+| Z023 Parameter order convention | 60 |
+| Z031 Avoid underscore prefix in identifiers | 59 |
+| Z002 Named discard | 55 |
+| Z030 deinit should set `self.* = undefined` | 39 |
+| Z012 Public function exposes private type | 35 |
+| Z018 Redundant `@as` cast | 35 |
+| Z013 Unused import | 24 (zlinter's `no_unused` instead) |
+| Z033 Avoid redundant words in type names | off by default |
+
+## zlinter's built-in rules, and the evidence
+
+A built-in rule is on when std itself follows it. Each one ran over the std
+of Zig `0.18.0-dev.1272+2ff397f75`: 571 files, 467,323 lines. Names in
+`c`, `os`, `posix`, `Target`, the ELF, Mach-O, COFF, DWARF, PDB, Wasm and
+SPIR-V files, `valgrind`, `zig/llvm`, `zig/system` and `zig/c_translation`
+copy a foreign format, so the counts below use the other 393 files (313,941
+lines) unless they say "all std".
+
+The test is this. Where the places a rule applies to can be counted, std
+breaks it in under 5% of them. Where they cannot, std breaks it less than
+once in 10,000 lines. A rule whose limit is a free number stays off, because
+any limit can be tuned until std passes.
+
+### On
+
+| Rule | What std does |
+|---|---|
+| `declaration_naming` | 902 of 46,600 declarations break the style (1.9%). The length limits are off: 5,555 names are shorter than three characters. |
+| `field_naming` | 594 of 16,069 fields break the style (3.7%), 505 of them enum fields in 19 files. A field that holds a type is snake_case, as in `child: type`: std has 22 of those and 4 in TitleCase. The length limits are off. |
+| `function_naming` | 154 of 9,956 functions (1.5%) and 86 of 21,844 parameters (0.4%). |
+| `file_naming` | 1 of 393 files. |
+| `require_fmt` | No file fails `zig fmt`. |
+| `switch_case_ordering` | 82 of 3,685 `else` prongs in all std are not last (2.2%). |
+| `no_orelse_unreachable` | 4 uses, against 1,404 of `.?`. |
+| `no_hidden_allocations` | 3 findings, in one file. |
+| `no_comment_out_code` | 15 findings. |
+| `no_literal_only_bool_expression` | 18 findings in 5 files. |
+| `no_unused` | 204 of 3,835 private container-level declarations are unused (5.3%). On by judgment: the 16 checked by hand are all dead code, and the compiler already rejects an unused local. |
+| `no_deprecated` | 548 references in 83 files, half of them three renames std has not finished, such as `std.builtin` to `std.lang`. On by judgment: each finding quotes std's own instruction, and AGENTS.md already requires the new names. |
+
+### Off
+
+| Rule | What std does |
+|---|---|
+| `require_doc_comment` | 2,910 of 6,191 public functions have no doc comment (47%), and 2,734 of 3,748 other public declarations (73%). |
+| `no_redundant_comptime` | 717 of 779 `type` parameters are written `comptime T: type` (92%). |
+| `no_inferred_error_unions` | 389 of 2,022 public functions that return an error infer the set (19%). |
+| `no_swallow_error` | 247 `catch unreachable` and 112 empty `catch` among 1,622 `catch` expressions. |
+| `field_ordering` | 417 findings in 112 files. std does not sort fields. |
+| `import_ordering` | 81 findings in 73 files. std does not sort imports. |
+| `require_braces` | 565 findings in 84 files. |
+| `require_exhaustive_enum_switch` | 248 findings in 33 files. |
+| `no_literal_args` | 336 findings in 61 files. |
+| `no_panic` | 315 findings in 35 files. |
+| `no_todo` | 185 findings in 62 files. |
+| `require_labeled_continue` | 84 findings in 29 files. |
+| `no_empty_block` | 76 findings in 24 files. std writes `{}` as the void value and as an empty branch. |
+| `no_global_vars` | All 52 container-level `var` declarations. |
+| `no_unsafe_undefined` | 7,426 findings, 7,365 of them scalars and buffers. |
+| `max_positional_args` | A free number. 221 functions in 72 files take more than five parameters. |
+| `require_errdefer_dealloc` | 23 findings in 14 files, under the line. Off because upstream marks the rule experimental, and it misreads an arena-backed list in `zig/PkgConfig.zig`. |
+| `build_zig_zon` | std has no `build.zig.zon` to test it against. |
