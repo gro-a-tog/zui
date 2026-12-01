@@ -84,10 +84,10 @@ pub fn submit(context: *Context, io: std.Io, commands: vk.CommandBuffer, options
 /// `vk.Swapchain.present` does, and returns what it returns.
 ///
 /// Threadsafe.
-pub fn present(context: *Context, io: std.Io, swapchain: *const vk.Swapchain, index: u32, wait: vk.Semaphore) vk.Error!bool {
+pub fn present(context: *Context, io: std.Io, swapchain: *const vk.Swapchain, index: u32, wait: vk.Semaphore, changed: []const vk.Area) vk.Error!bool {
     context.queue_lock.lockUncancelable(io);
     defer context.queue_lock.unlock(io);
-    return swapchain.present(context.device, index, wait);
+    return swapchain.present(context.device, index, wait, changed);
 }
 
 /// Blocks until the device has finished everything submitted to it, by any

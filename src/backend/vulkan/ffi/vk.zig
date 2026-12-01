@@ -29,7 +29,8 @@ pub const Error = error{
     /// No device draws with dynamic rendering and, when a surface was given,
     /// presents to it.
     NoSuitableDevice,
-    /// The surface offers no 8-bit `UNORM` format in the sRGB color space.
+    /// The surface offers no 8-bit `UNORM` format in the sRGB color space,
+    /// or its images cannot take a copy.
     NoSuitableFormat,
     Unexpected,
 };
@@ -248,6 +249,7 @@ pub const Instance = struct {
                     .handle = handle,
                     .queue_family = queue_family,
                     .has_swapchain = hasDeviceExtension(handle, c.VK_KHR_SWAPCHAIN_EXTENSION_NAME),
+                    .has_incremental_present = hasDeviceExtension(handle, c.VK_KHR_INCREMENTAL_PRESENT_EXTENSION_NAME),
                 };
             }
         }
@@ -337,7 +339,22 @@ pub const PhysicalDevice = struct {
     queue_family: u32,
     /// Whether the device offers the swapchain extension.
     has_swapchain: bool,
+    /// Whether the device offers `VK_KHR_incremental_present`, which tells
+    /// the surface what part of an image changed.
+    has_incremental_present: bool,
 };
+
+/// The nanoseconds of one tick of a timestamp on the queue family of
+/// `physical`, or null when that family writes none.
+fn timestampPeriod(physical: PhysicalDevice) ?f32 {
+    var properties: c.VkPhysicalDeviceProperties = undefined;
+    c.vkGetPhysicalDeviceProperties(physical.handle, &properties);
+    var families: [16]c.VkQueueFamilyProperties = undefined;
+    var count: u32 = families.len;
+    c.vkGetPhysicalDeviceQueueFamilyProperties(physical.handle, &count, &families);
+    if (physical.queue_family >= count or families[physical.queue_family].timestampValidBits == 0) return null;
+    return properties.limits.timestampPeriod;
+}
 
 pub const Device = struct {
     handle: c.VkDevice,
@@ -345,9 +362,15 @@ pub const Device = struct {
     queue: c.VkQueue,
     queue_family: u32,
     memory: c.VkPhysicalDeviceMemoryProperties,
+    /// Whether a present can say which parts of the image changed.
+    has_incremental_present: bool,
+    /// The nanoseconds of one tick of a timestamp, or null when the queue
+    /// writes none.
+    timestamp_period: ?f32,
 
     pub const Options = struct {
-        /// Enables the swapchain extension.
+        /// Enables the swapchain extension, and `VK_KHR_incremental_present`
+        /// with it when the device offers that.
         swapchain: bool = false,
     };
 
@@ -363,13 +386,14 @@ pub const Device = struct {
             .queueCount = 1,
             .pQueuePriorities = &priority,
         };
-        const extensions = [_][*c]const u8{c.VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+        const extensions = [_][*c]const u8{ c.VK_KHR_SWAPCHAIN_EXTENSION_NAME, c.VK_KHR_INCREMENTAL_PRESENT_EXTENSION_NAME };
+        const has_incremental_present = options.swapchain and physical.has_incremental_present;
         const info: c.VkDeviceCreateInfo = .{
             .sType = c.VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
             .pNext = &features13,
             .queueCreateInfoCount = 1,
             .pQueueCreateInfos = &queue_info,
-            .enabledExtensionCount = if (options.swapchain) extensions.len else 0,
+            .enabledExtensionCount = if (has_incremental_present) 2 else if (options.swapchain) 1 else 0,
             .ppEnabledExtensionNames = &extensions,
         };
         var device: Device = .{
@@ -378,6 +402,8 @@ pub const Device = struct {
             .queue = null,
             .queue_family = physical.queue_family,
             .memory = undefined,
+            .has_incremental_present = has_incremental_present,
+            .timestamp_period = timestampPeriod(physical),
         };
         try check(c.vkCreateDevice(physical.handle, &info, null, &device.handle));
         c.vkGetDeviceQueue(device.handle, physical.queue_family, 0, &device.queue);
@@ -478,7 +504,8 @@ pub const Device = struct {
     }
 
     pub const Submit = struct {
-        /// The commands wait for this before they write a color attachment.
+        /// The commands wait for this before they write a color attachment
+        /// or copy.
         wait: ?Semaphore = null,
         /// Signaled when the commands have finished.
         signal: ?Semaphore = null,
@@ -487,7 +514,7 @@ pub const Device = struct {
     };
 
     pub fn submit(device: Device, commands: CommandBuffer, options: Submit) Error!void {
-        const wait_stage: c.VkPipelineStageFlags = c.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        const wait_stage: c.VkPipelineStageFlags = c.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | c.VK_PIPELINE_STAGE_TRANSFER_BIT;
         const info: c.VkSubmitInfo = .{
             .sType = c.VK_STRUCTURE_TYPE_SUBMIT_INFO,
             .waitSemaphoreCount = if (options.wait != null) 1 else 0,
@@ -870,6 +897,48 @@ fn createShaderModule(device: Device, code: []align(4) const u8) Error!c.VkShade
 }
 
 /// The memory command buffers record into.
+/// Two timestamps that the GPU writes around the work of one submission,
+/// with `CommandBuffer.writeTimestamp`.
+pub const Timestamps = struct {
+    handle: c.VkQueryPool,
+
+    pub const Which = enum(u32) { start, end };
+
+    pub fn init(device: Device) Error!Timestamps {
+        const info: c.VkQueryPoolCreateInfo = .{
+            .sType = c.VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
+            .queryType = c.VK_QUERY_TYPE_TIMESTAMP,
+            .queryCount = 2,
+        };
+        var handle: c.VkQueryPool = null;
+        try check(c.vkCreateQueryPool(device.handle, &info, null, &handle));
+        return .{ .handle = handle };
+    }
+
+    pub fn deinit(timestamps: *Timestamps, device: Device) void {
+        c.vkDestroyQueryPool(device.handle, timestamps.handle, null);
+        timestamps.* = undefined;
+    }
+
+    /// The nanoseconds from the start to the end, or null until the GPU has
+    /// written both, or when the device writes no timestamps.
+    pub fn elapsed(timestamps: Timestamps, device: Device) Error!?u64 {
+        const period = device.timestamp_period orelse return null;
+        var ticks: [2]u64 = undefined;
+        switch (c.vkGetQueryPoolResults(device.handle, timestamps.handle, 0, 2, @sizeOf([2]u64), &ticks, @sizeOf(u64), c.VK_QUERY_RESULT_64_BIT)) {
+            c.VK_SUCCESS => {},
+            c.VK_NOT_READY => return null,
+            else => |result| {
+                try check(result);
+                return unexpectedResult(result);
+            },
+        }
+        if (ticks[1] < ticks[0]) return null;
+        const nanoseconds: u64 = @trunc(@as(f64, @floatFromInt(ticks[1] - ticks[0])) * period);
+        return nanoseconds;
+    }
+};
+
 pub const CommandPool = struct {
     handle: c.VkCommandPool,
 
@@ -947,8 +1016,10 @@ pub const CommandBuffer = struct {
         };
         // An image whose contents do not matter has nothing to wait for, but
         // a swapchain image is only ours once the submit's semaphore wait has
-        // passed, and that wait sits at the stage of the layout to enter.
-        const source_stage = if (from == .undefined) to.stage() else from.stage();
+        // passed, and that wait sits at the stage of the layout to enter. A
+        // swapchain image that comes back from the screen keeps its pixels
+        // and waits the same way.
+        const source_stage = if (from == .undefined or from == .present) to.stage() else from.stage();
         c.vkCmdPipelineBarrier(commands.handle, source_stage, to.stage(), 0, 0, null, 0, null, 1, &barrier);
     }
 
@@ -988,16 +1059,30 @@ pub const CommandBuffer = struct {
         c.vkCmdCopyImageToBuffer(commands.handle, image.image, c.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer.handle, 1, &region);
     }
 
+    /// What drawing into an image starts from.
+    pub const Start = union(enum) {
+        /// Every pixel cleared to a color.
+        clear: [4]f32,
+        /// The pixels the image holds.
+        keep,
+    };
+
     /// Starts drawing into `view`, `size` pixels large and in the layout
-    /// `color_attachment`, after clearing it to `color`.
-    pub fn beginRendering(commands: CommandBuffer, view: ImageView, size: [2]u32, color: [4]f32) void {
+    /// `color_attachment`, from what `start` says.
+    pub fn beginRendering(commands: CommandBuffer, view: ImageView, size: [2]u32, start: Start) void {
         const attachment: c.VkRenderingAttachmentInfo = .{
             .sType = c.VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
             .imageView = view.handle,
             .imageLayout = c.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-            .loadOp = c.VK_ATTACHMENT_LOAD_OP_CLEAR,
+            .loadOp = switch (start) {
+                .clear => c.VK_ATTACHMENT_LOAD_OP_CLEAR,
+                .keep => c.VK_ATTACHMENT_LOAD_OP_LOAD,
+            },
             .storeOp = c.VK_ATTACHMENT_STORE_OP_STORE,
-            .clearValue = .{ .color = .{ .float32 = color } },
+            .clearValue = .{ .color = .{ .float32 = switch (start) {
+                .clear => |color| color,
+                .keep => @splat(0),
+            } } },
         };
         const info: c.VkRenderingInfo = .{
             .sType = c.VK_STRUCTURE_TYPE_RENDERING_INFO,
@@ -1013,6 +1098,61 @@ pub const CommandBuffer = struct {
 
     pub fn endRendering(commands: CommandBuffer) void {
         c.vkCmdEndRendering(commands.handle);
+    }
+
+    /// Fills `area` of the image being drawn into with `color`, between
+    /// `beginRendering` and `endRendering`.
+    pub fn clearArea(commands: CommandBuffer, area: Area, color: [4]f32) void {
+        const attachment: c.VkClearAttachment = .{
+            .aspectMask = c.VK_IMAGE_ASPECT_COLOR_BIT,
+            .colorAttachment = 0,
+            .clearValue = .{ .color = .{ .float32 = color } },
+        };
+        const rect: c.VkClearRect = .{
+            .rect = .{ .offset = .{ .x = @intCast(area.x), .y = @intCast(area.y) }, .extent = .{ .width = area.w, .height = area.h } },
+            .baseArrayLayer = 0,
+            .layerCount = 1,
+        };
+        c.vkCmdClearAttachments(commands.handle, 1, &attachment, 1, &rect);
+    }
+
+    /// The most areas one `copyImage` copies.
+    pub const max_copied_areas = 32;
+
+    /// Copies `areas` of the first layer of `source`, in the layout
+    /// `transfer_source`, to the same pixels of `destination`, in the layout
+    /// `transfer_destination`. The two have the same format.
+    pub fn copyImage(commands: CommandBuffer, source: ImageView, destination: ImageView, areas: []const Area) void {
+        assert(areas.len <= max_copied_areas);
+        var regions: [max_copied_areas]c.VkImageCopy = undefined;
+        for (regions[0..areas.len], areas) |*region, area| {
+            const subresource: c.VkImageSubresourceLayers = .{ .aspectMask = c.VK_IMAGE_ASPECT_COLOR_BIT, .layerCount = 1 };
+            const offset: c.VkOffset3D = .{ .x = @intCast(area.x), .y = @intCast(area.y), .z = 0 };
+            region.* = .{
+                .srcSubresource = subresource,
+                .srcOffset = offset,
+                .dstSubresource = subresource,
+                .dstOffset = offset,
+                .extent = .{ .width = area.w, .height = area.h, .depth = 1 },
+            };
+        }
+        c.vkCmdCopyImage(commands.handle, source.image, c.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, destination.image, c.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, @intCast(areas.len), &regions);
+    }
+
+    /// Sets both timestamps of `timestamps` back to unwritten, outside
+    /// `beginRendering` and `endRendering`.
+    pub fn resetTimestamps(commands: CommandBuffer, timestamps: Timestamps) void {
+        c.vkCmdResetQueryPool(commands.handle, timestamps.handle, 0, 2);
+    }
+
+    /// Writes timestamp `which` once the work recorded before it has
+    /// finished, outside `beginRendering` and `endRendering`.
+    pub fn writeTimestamp(commands: CommandBuffer, timestamps: Timestamps, which: Timestamps.Which) void {
+        const stage: c.VkPipelineStageFlagBits = switch (which) {
+            .start => c.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+            .end => c.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+        };
+        c.vkCmdWriteTimestamp(commands.handle, stage, timestamps.handle, @backingInt(which));
     }
 
     /// Binds the pipeline, its descriptor set, and `instances` as the vertex
@@ -1057,6 +1197,9 @@ fn chooseFormat(offered: []const c.VkSurfaceFormatKHR) ?Format {
 
 /// The images a surface shows, presented in FIFO order.
 pub const Swapchain = struct {
+    /// The most rectangles one `present` says changed.
+    pub const max_changed = 32;
+
     handle: c.VkSwapchainKHR,
     format: Format,
     size: [2]u32,
@@ -1084,6 +1227,8 @@ pub const Swapchain = struct {
             .width = std.math.clamp(size[0], capabilities.minImageExtent.width, capabilities.maxImageExtent.width),
             .height = std.math.clamp(size[1], capabilities.minImageExtent.height, capabilities.maxImageExtent.height),
         };
+        // The renderer draws into an image of its own and copies to these.
+        if ((capabilities.supportedUsageFlags & c.VK_IMAGE_USAGE_TRANSFER_DST_BIT) == 0) return error.NoSuitableFormat;
         var image_count = capabilities.minImageCount + 1;
         if (capabilities.maxImageCount != 0) image_count = @min(image_count, capabilities.maxImageCount);
         // The renderer writes premultiplied colors, so a compositor that
@@ -1103,7 +1248,7 @@ pub const Swapchain = struct {
             .imageColorSpace = c.VK_COLOR_SPACE_SRGB_NONLINEAR_KHR,
             .imageExtent = extent,
             .imageArrayLayers = 1,
-            .imageUsage = c.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+            .imageUsage = c.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | c.VK_IMAGE_USAGE_TRANSFER_DST_BIT,
             .imageSharingMode = c.VK_SHARING_MODE_EXCLUSIVE,
             .preTransform = capabilities.currentTransform,
             .compositeAlpha = composite_alpha,
@@ -1163,9 +1308,28 @@ pub const Swapchain = struct {
     /// false when the swapchain no longer fits the surface and must be made
     /// again. A swapchain that still presents, only not in the best way, is
     /// kept: making it again every frame would cost more than it saves.
-    pub fn present(swapchain: Swapchain, device: Device, index: u32, wait: Semaphore) Error!bool {
+    ///
+    /// `changed` lists the parts of the image that differ from the image
+    /// presented before, at most `max_changed` of them. A device with
+    /// `VK_KHR_incremental_present` hands them to the surface, which may
+    /// then composite only those. Empty says that all of it changed.
+    pub fn present(swapchain: Swapchain, device: Device, index: u32, wait: Semaphore, changed: []const Area) Error!bool {
+        assert(changed.len <= max_changed);
+        var rects: [max_changed]c.VkRectLayerKHR = undefined;
+        for (rects[0..changed.len], changed) |*rect, area| rect.* = .{
+            .offset = .{ .x = @intCast(area.x), .y = @intCast(area.y) },
+            .extent = .{ .width = area.w, .height = area.h },
+            .layer = 0,
+        };
+        const region: c.VkPresentRegionKHR = .{ .rectangleCount = @intCast(changed.len), .pRectangles = &rects };
+        const regions: c.VkPresentRegionsKHR = .{
+            .sType = c.VK_STRUCTURE_TYPE_PRESENT_REGIONS_KHR,
+            .swapchainCount = 1,
+            .pRegions = &region,
+        };
         const info: c.VkPresentInfoKHR = .{
             .sType = c.VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
+            .pNext = if (device.has_incremental_present and changed.len != 0) &regions else null,
             .waitSemaphoreCount = 1,
             .pWaitSemaphores = &wait.handle,
             .swapchainCount = 1,

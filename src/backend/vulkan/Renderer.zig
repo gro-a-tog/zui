@@ -21,6 +21,16 @@
 //! rectangle, where its edge is antialiased, so the scissor is what keeps a
 //! placement's clip.
 //!
+//! The renderer draws into an image of its own that keeps the last frame,
+//! so a frame draws only the scene's damage: for each rectangle of it, it
+//! clears the rectangle and draws the items whose segments reach it, under a
+//! scissor cut to it. A window's frame then copies to the swapchain image it
+//! presents the pixels that image lacks, which are the damage of every frame
+//! since that image was presented, and tells the surface which pixels
+//! changed with `VK_KHR_incremental_present`. A frame after the image was
+//! made again, at a new size or because the surface was out of date, draws
+//! all of it.
+//!
 //! Two frames are in flight, so the CPU records one while the GPU draws the
 //! other. Each has its own command buffer and buffers, and its own copy of
 //! the segments, which a draw may write only once the GPU has finished with
@@ -32,9 +42,11 @@
 //! that the caller of `draw` spends little more than what building the frame
 //! cost. `draw` keeps what reads the scene's records and texels: the copy of
 //! the segments that changed and of the uploaded texels to memory the GPU
-//! reads. It copies the rest of what recording reads, the items, the
-//! placements and the uploads, into a `Snapshot` the frame owns, and wakes
-//! the worker. The core may then rewrite the scene while the worker records.
+//! reads. It copies the rest of what recording reads, the items with the
+//! bounds of their segments, the placements, the uploads and the damage,
+//! into a `Snapshot` the frame owns, and wakes the worker. Whether a frame
+//! draws the damage or all of it is the worker's to say, since the worker is
+//! what makes the swapchain again. The core may then rewrite the scene while the worker records.
 //! The worker is started with `io.concurrent` and stopped with `cancel`, as
 //! `std.Progress` (std/Progress.zig) runs its updates, and the two sides
 //! share their counts under a mutex with a condition for each direction, as
@@ -65,6 +77,9 @@ const geometry = zui.geometry;
 const scene = zui.scene;
 const vk = @import("ffi/vk.zig");
 pub const Context = @import("Context.zig");
+
+/// The renderer draws only the scene's damage, so the core works it out.
+pub const draws_damage = true;
 
 const log = std.log.scoped(.vulkan);
 
@@ -106,6 +121,13 @@ finished: u32 = 0,
 /// The first error the worker met. Every later draw returns it, since the
 /// frame that failed may have left a fence that is never signaled.
 failure: ?vk.Error = null,
+/// Whether the target's image holds the last frame, so that a frame needs
+/// to draw only the damage. The worker reads and writes it, and the caller's
+/// thread only once the worker has finished.
+is_kept: bool = false,
+/// The frame that the worker last submitted, whose timestamps and pixels
+/// `gpuNanoseconds` and `pixelsDrawn` read. Null when it drew nothing.
+submitted: ?*Frame = null,
 
 /// Whether the worker runs.
 const Worker = union(enum) {
@@ -211,6 +233,11 @@ const Frame = struct {
     staging: vk.Buffer,
     /// What the worker records the frame from.
     snapshot: Snapshot = .{},
+    /// When the GPU started and finished the frame.
+    timestamps: vk.Timestamps,
+    /// The device pixels the frame drew: the damage, or all of the target
+    /// when its image held nothing to keep.
+    pixels_drawn: u64 = 0,
 
     /// The copy of one segment.
     const Slot = struct {
@@ -237,19 +264,23 @@ const Frame = struct {
         errdefer device.destroySemaphore(acquired);
         var instances: vk.Buffer = try .init(device, initial_record_capacity * @sizeOf(scene.Record), .vertex);
         errdefer instances.deinit(device);
-        const staging: vk.Buffer = try .init(device, initial_staging_capacity, .transfer_source);
+        var staging: vk.Buffer = try .init(device, initial_staging_capacity, .transfer_source);
+        errdefer staging.deinit(device);
+        const timestamps: vk.Timestamps = try .init(device);
         return .{
             .commands = commands,
             .finished = finished,
             .acquired = acquired,
             .instances = instances,
             .staging = staging,
+            .timestamps = timestamps,
         };
     }
 
     fn deinit(frame: *Frame, gpa: Allocator, device: vk.Device) void {
         frame.snapshot.deinit(gpa);
         frame.slots.deinit(gpa);
+        frame.timestamps.deinit(device);
         frame.staging.deinit(device);
         frame.instances.deinit(device);
         device.destroySemaphore(frame.acquired);
@@ -263,7 +294,12 @@ const Frame = struct {
 const Snapshot = struct {
     scale: f32 = 1,
     background: geometry.Color = .transparent,
+    /// The device pixels that changed since the frame before.
+    damage: scene.Damage = .{},
     items: std.ArrayList(scene.DrawItem) = .empty,
+    /// The bounds of each item's segment, by the item's index, which say
+    /// what of the target the item can reach.
+    bounds: std.ArrayList(geometry.Rect) = .empty,
     placements: std.ArrayList(scene.Placement) = .empty,
     /// Where each upload goes in an atlas. `draw` has already copied the
     /// texels to the frame's staging buffer, so `start` is not read.
@@ -273,8 +309,12 @@ const Snapshot = struct {
     fn copy(snapshot: *Snapshot, gpa: Allocator, drawn: *const scene.Scene) Allocator.Error!void {
         snapshot.scale = drawn.scale;
         snapshot.background = drawn.background;
+        snapshot.damage = drawn.damage;
         snapshot.items.clearRetainingCapacity();
         try snapshot.items.appendSlice(gpa, drawn.items.items);
+        snapshot.bounds.clearRetainingCapacity();
+        try snapshot.bounds.ensureTotalCapacity(gpa, drawn.items.items.len);
+        for (drawn.items.items) |item| snapshot.bounds.appendAssumeCapacity(drawn.segments.items[item.segment].bounds);
         snapshot.placements.clearRetainingCapacity();
         try snapshot.placements.appendSlice(gpa, drawn.placements.items);
         snapshot.uploads.clearRetainingCapacity();
@@ -283,6 +323,7 @@ const Snapshot = struct {
 
     fn deinit(snapshot: *Snapshot, gpa: Allocator) void {
         snapshot.items.deinit(gpa);
+        snapshot.bounds.deinit(gpa);
         snapshot.placements.deinit(gpa);
         snapshot.uploads.deinit(gpa);
         snapshot.* = undefined;
@@ -337,12 +378,18 @@ const Headless = struct {
     }
 };
 
-/// A window's swapchain.
+/// A window's swapchain, and the image the renderer draws into.
 const Window = struct {
     swapchain: vk.Swapchain,
     /// One for each swapchain image, signaled when the image is ready to
     /// present.
     rendered: []vk.Semaphore,
+    /// What the renderer draws into. It keeps the last frame, and each frame
+    /// copies from it to the swapchain image it presents.
+    canvas: vk.Image,
+    /// The pixels each swapchain image lacks of the canvas, by the image's
+    /// index. Null for an image that holds nothing of it yet.
+    stale: []?scene.Damage,
 
     fn init(gpa: Allocator, device: vk.Device, surface: vk.Surface, size: [2]u32, old: ?*const Window) !Window {
         var swapchain: vk.Swapchain = try .init(gpa, device, surface, size, if (old) |window| &window.swapchain else null);
@@ -355,10 +402,20 @@ const Window = struct {
             semaphore.* = try device.createSemaphore();
             created += 1;
         }
-        return .{ .swapchain = swapchain, .rendered = rendered };
+        var canvas: vk.Image = try .init(device, .{
+            .format = swapchain.format,
+            .size = swapchain.size,
+            .usage = .{ .color_attachment = true, .transfer_source = true },
+        });
+        errdefer canvas.deinit(device);
+        const stale = try gpa.alloc(?scene.Damage, swapchain.views.len);
+        @memset(stale, null);
+        return .{ .swapchain = swapchain, .rendered = rendered, .canvas = canvas, .stale = stale };
     }
 
     fn deinit(window: *Window, gpa: Allocator, device: vk.Device) void {
+        gpa.free(window.stale);
+        window.canvas.deinit(device);
         for (window.rendered) |semaphore| device.destroySemaphore(semaphore);
         gpa.free(window.rendered);
         window.swapchain.deinit(gpa, device);
@@ -374,6 +431,22 @@ const Target = union(enum) {
         return switch (target) {
             .headless => Headless.format,
             .window => |window| window.swapchain.format,
+        };
+    }
+
+    /// The image a frame draws into, which keeps the last frame.
+    fn canvas(target: Target) vk.ImageView {
+        return switch (target) {
+            .headless => |headless| headless.image.view,
+            .window => |window| window.canvas.view,
+        };
+    }
+
+    /// The size of `canvas` in device pixels.
+    fn size(target: Target) [2]u32 {
+        return switch (target) {
+            .headless => |headless| headless.size,
+            .window => |window| window.swapchain.size,
         };
     }
 
@@ -525,6 +598,7 @@ pub fn resize(renderer: *Renderer, size: [2]u32) !void {
             const replacement: Headless = try .init(renderer.context, renderer.io, renderer.setup, size);
             headless.deinit(device);
             headless.* = replacement;
+            renderer.is_kept = false;
         },
         .window => |*window| {
             if (std.mem.eql(u32, &window.swapchain.size, &size)) return;
@@ -547,11 +621,13 @@ fn replaceSwapchain(renderer: *Renderer, window: *Window, size: [2]u32) !void {
     }
     window.deinit(renderer.gpa, device);
     window.* = replacement;
+    renderer.is_kept = false;
 }
 
-/// Copies the scene's atlas uploads into the textures, draws every item in
-/// order over the scene's background, and presents. Headless, the picture
-/// stays in the renderer's image for `readPixels`.
+/// Copies the scene's atlas uploads into the textures, draws the scene's
+/// damage, and presents. A frame whose image holds nothing to keep draws
+/// all of the scene, and a scene with no damage draws nothing. Headless, the
+/// picture stays in the renderer's image for `readPixels`.
 ///
 /// The worker does the drawing and the presenting after `draw` returns. The
 /// scene may change as soon as it does: `draw` has copied the segments that
@@ -643,53 +719,159 @@ pub fn waitIdle(renderer: *Renderer) !void {
 }
 
 /// Records the commands of `frame` from its snapshot, submits them, and on a
-/// window presents the picture.
+/// window presents the picture. The frame draws the snapshot's damage, or
+/// all of the target when its image holds nothing to keep, and a frame with
+/// nothing to draw acquires no image and presents nothing.
 fn record(renderer: *Renderer, frame: *Frame) vk.Error!void {
     const device = renderer.device;
     const drawn = &frame.snapshot;
-    const acquired: struct { view: vk.ImageView, size: [2]u32, index: u32 } = switch (renderer.target) {
-        .headless => |headless| .{ .view = headless.image.view, .size = headless.size, .index = 0 },
-        .window => |*window| acquired: {
-            const index = try window.swapchain.acquire(device, frame.acquired) orelse index: {
-                try renderer.replaceSwapchain(window, window.swapchain.size);
-                break :index try window.swapchain.acquire(device, frame.acquired) orelse {
-                    log.warn("the swapchain was out of date twice in a row, so one frame was not drawn", .{});
-                    return;
-                };
-            };
-            break :acquired .{
-                .view = window.swapchain.views[index],
-                .size = window.swapchain.size,
-                .index = index,
+    renderer.submitted = null;
+    frame.pixels_drawn = 0;
+    const commands = frame.commands;
+    if (renderer.areasToDraw(drawn).isEmpty()) {
+        // Nothing shows another pixel, but the textures take what the
+        // scene added to the atlases, which the core forgets after `draw`.
+        if (drawn.uploads.items.len == 0) return;
+        try commands.begin();
+        renderer.recordUploads(commands, frame, drawn);
+        try commands.end();
+        try device.resetFence(frame.finished);
+        return renderer.context.submit(renderer.io, commands, .{ .fence = frame.finished });
+    }
+
+    const acquired: ?u32 = switch (renderer.target) {
+        .headless => null,
+        .window => |*window| try window.swapchain.acquire(device, frame.acquired) orelse index: {
+            try renderer.replaceSwapchain(window, window.swapchain.size);
+            break :index try window.swapchain.acquire(device, frame.acquired) orelse {
+                log.warn("the swapchain was out of date twice in a row, so one frame was not drawn", .{});
+                // Its damage never reached the image, so the next frame
+                // draws all of it.
+                renderer.is_kept = false;
+                return;
             };
         },
     };
+    // A swapchain made again just now holds nothing, and neither does its
+    // image to draw into.
+    const drawing = renderer.areasToDraw(drawn);
+    const is_whole = !renderer.is_kept;
+    renderer.is_kept = false;
+    for (drawing.rects()) |rect| frame.pixels_drawn += rect.pixels();
 
-    const commands = frame.commands;
+    const canvas = renderer.target.canvas();
+    const size = renderer.target.size();
     try commands.begin();
+    commands.resetTimestamps(frame.timestamps);
+    commands.writeTimestamp(frame.timestamps, .start);
     renderer.recordUploads(commands, frame, drawn);
-    commands.transition(acquired.view, .undefined, .color_attachment);
-    commands.beginRendering(acquired.view, acquired.size, premultiply(drawn.background));
+    commands.transition(canvas, if (is_whole) .undefined else .transfer_source, .color_attachment);
+    commands.beginRendering(canvas, size, .keep);
     commands.bindPipeline(renderer.pipeline, frame.instances);
-    renderer.recordItems(commands, frame, drawn, acquired.size);
+    const background = premultiply(drawn.background);
+    for (drawing.rects()) |rect| {
+        const area = areaOf(rect);
+        commands.clearArea(area, background);
+        renderer.recordItems(commands, frame, drawn, size, area);
+    }
     commands.endRendering();
-    commands.transition(acquired.view, .color_attachment, switch (renderer.target) {
-        .headless => .transfer_source,
-        .window => .present,
-    });
+    commands.transition(canvas, .color_attachment, .transfer_source);
+    if (acquired) |index| renderer.recordCopy(commands, index, &drawing);
+    commands.writeTimestamp(frame.timestamps, .end);
     try commands.end();
 
     try device.resetFence(frame.finished);
     switch (renderer.target) {
-        .headless => try renderer.context.submit(renderer.io, commands, .{ .fence = frame.finished }),
+        .headless => {
+            try renderer.context.submit(renderer.io, commands, .{ .fence = frame.finished });
+            renderer.is_kept = true;
+            renderer.submitted = frame;
+        },
         .window => |*window| {
-            const rendered = window.rendered[acquired.index];
+            const index = acquired.?;
+            const rendered = window.rendered[index];
             try renderer.context.submit(renderer.io, commands, .{ .wait = frame.acquired, .signal = rendered, .fence = frame.finished });
-            if (!try renderer.context.present(renderer.io, &window.swapchain, acquired.index, rendered)) {
+            renderer.is_kept = true;
+            renderer.submitted = frame;
+            var changed: [scene.Damage.capacity]vk.Area = undefined;
+            for (changed[0..drawing.rects().len], drawing.rects()) |*area, rect| area.* = areaOf(rect);
+            if (!try renderer.context.present(renderer.io, &window.swapchain, index, rendered, changed[0..drawing.rects().len])) {
                 try renderer.replaceSwapchain(window, window.swapchain.size);
             }
         },
     }
+}
+
+/// The device pixels a frame from `drawn` draws: the damage inside the
+/// target, or all of the target when its image holds nothing to keep.
+fn areasToDraw(renderer: *const Renderer, drawn: *const Snapshot) scene.Damage {
+    const size = renderer.target.size();
+    const whole: scene.PixelRect = .{ .w = size[0], .h = size[1] };
+    var areas: scene.Damage = .{};
+    if (!renderer.is_kept) {
+        areas.add(whole);
+        return areas;
+    }
+    // The scene's size and the target's differ by a pixel when a window's
+    // size is not a whole number of device pixels.
+    for (drawn.damage.rects()) |rect| areas.add(rect.intersect(whole));
+    return areas;
+}
+
+/// Records the copy of the pixels that swapchain image `index` lacks, now
+/// that the canvas changed by `drawing`, and its move to be presented.
+fn recordCopy(renderer: *Renderer, commands: vk.CommandBuffer, index: u32, drawing: *const scene.Damage) void {
+    const window = &renderer.target.window;
+    const image = window.swapchain.views[index];
+    const size = window.swapchain.size;
+    var lacking: scene.Damage = .{};
+    if (window.stale[index]) |stale| {
+        lacking = stale;
+        lacking.addAll(drawing);
+    } else {
+        lacking.add(.{ .w = size[0], .h = size[1] });
+    }
+    var areas: [scene.Damage.capacity]vk.Area = undefined;
+    for (areas[0..lacking.rects().len], lacking.rects()) |*area, rect| area.* = areaOf(rect);
+    commands.transition(image, if (window.stale[index] == null) .undefined else .present, .transfer_destination);
+    commands.copyImage(renderer.target.canvas(), image, areas[0..lacking.rects().len]);
+    commands.transition(image, .transfer_destination, .present);
+    for (window.stale, 0..) |*stale, other| {
+        if (other == index) {
+            stale.* = .{};
+        } else if (stale.*) |*damage| {
+            damage.addAll(drawing);
+        }
+    }
+}
+
+/// The nanoseconds the GPU took over the last frame, from its first command
+/// to its last, or null when that frame drew nothing or the device writes
+/// no timestamps. Waits for the worker and the GPU to finish it.
+pub fn gpuNanoseconds(renderer: *Renderer) !?u64 {
+    try renderer.waitIdle();
+    const frame = renderer.submitted orelse return null;
+    return frame.timestamps.elapsed(renderer.device);
+}
+
+/// The device pixels the last frame drew: the scene's damage, or all of the
+/// target when its image held nothing to keep. Waits for the worker to
+/// finish the frame.
+pub fn pixelsDrawn(renderer: *Renderer) !u64 {
+    try renderer.waitForWorker(0);
+    const frame = renderer.submitted orelse return 0;
+    return frame.pixels_drawn;
+}
+
+fn areaOf(rect: scene.PixelRect) vk.Area {
+    return .{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h };
+}
+
+/// The pixels both areas hold, or null when they share none.
+fn meetArea(a: vk.Area, b: vk.Area) ?vk.Area {
+    const rect = scene.PixelRect.intersect(.{ .x = a.x, .y = a.y, .w = a.w, .h = a.h }, .{ .x = b.x, .y = b.y, .w = b.w, .h = b.h });
+    if (rect.isEmpty()) return null;
+    return areaOf(rect);
 }
 
 /// Brings the frame's copy of every segment an item draws up to date. A
@@ -823,9 +1005,9 @@ fn recordUploads(renderer: *const Renderer, commands: vk.CommandBuffer, frame: *
     }
 }
 
-/// Records the draw of each visible item, from its segment's copy in the
-/// instance buffer.
-fn recordItems(renderer: *const Renderer, commands: vk.CommandBuffer, frame: *Frame, drawn: *const Snapshot, size: [2]u32) void {
+/// Records the draw of each item that shows in `area`, from its segment's
+/// copy in the instance buffer, with nothing drawn outside `area`.
+fn recordItems(renderer: *const Renderer, commands: vk.CommandBuffer, frame: *Frame, drawn: *const Snapshot, size: [2]u32, area: vk.Area) void {
     // The target's size in logical pixels, and not the scene's viewport. The
     // two differ when a window's size is not a whole number of device pixels,
     // or when a scene laid out for one size is drawn on a target of another.
@@ -838,15 +1020,15 @@ fn recordItems(renderer: *const Renderer, commands: vk.CommandBuffer, frame: *Fr
     // anything drawn with it can show.
     var placement_index: ?u32 = null;
     var is_visible = false;
-    for (drawn.items.items) |item| {
+    for (drawn.items.items, drawn.bounds.items) |item, bounds| {
         if (item.len == 0) continue;
+        const placement = drawn.placements.items[item.placement];
         if (placement_index != item.placement) {
             placement_index = item.placement;
-            const placement = drawn.placements.items[item.placement];
-            const area = scissor(placement.clip, drawn.scale, size);
-            is_visible = area != null and placement.opacity > 0;
+            const cut = if (scissor(placement.clip, drawn.scale, size)) |clip| meetArea(clip, area) else null;
+            is_visible = cut != null and placement.opacity > 0;
             if (!is_visible) continue;
-            commands.setScissor(area.?);
+            commands.setScissor(cut.?);
             const constants: PushConstants = .{
                 .viewport = viewport,
                 .offset = placement.offset,
@@ -856,6 +1038,12 @@ fn recordItems(renderer: *const Renderer, commands: vk.CommandBuffer, frame: *Fr
             commands.pushConstants(renderer.pipeline, std.mem.asBytes(&constants));
         }
         if (!is_visible) continue;
+        // Everything a segment draws is inside its bounds, so an item whose
+        // segment reaches no pixel of the area draws nothing there. A scene
+        // made by hand may leave the bounds empty, and draws all of it.
+        const reach: scene.PixelRect = .of(.{ .x = placement.offset.x + bounds.x, .y = placement.offset.y + bounds.y, .w = bounds.w, .h = bounds.h }, drawn.scale, size);
+        const is_bounded = bounds.w > 0 and bounds.h > 0;
+        if (is_bounded and !reach.overlaps(.{ .x = area.x, .y = area.y, .w = area.w, .h = area.h })) continue;
         commands.draw(4, item.len, frame.slots.items[item.segment].first + item.first);
     }
 }

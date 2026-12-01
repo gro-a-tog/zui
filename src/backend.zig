@@ -130,6 +130,18 @@ test isSuspended {
 /// `size` is in device pixels. `draw` copies the scene's atlas uploads into
 /// its textures, draws every item in order, and presents.
 ///
+/// A renderer may draw only `scene.damage`, the device pixels that changed
+/// since its last `draw`, when it keeps the rest of the last frame. Such a
+/// renderer declares `draws_damage = true`, and the core then works out
+/// the damage of each frame. It damages every pixel of a new window and of
+/// a new size or scale, and empties the damage once `draw` returns. A
+/// renderer that keeps nothing draws all of the scene, and the core does
+/// no damage work for it. A renderer on a surface tells the
+/// compositor which pixels changed: on Wayland that is
+/// `wl_surface.damage_buffer` in device pixels, which a Vulkan swapchain
+/// sends from the rectangles a present names, since it attaches, damages
+/// and commits the surface itself.
+///
 /// A renderer may also declare `Context`, what the renderers of one app
 /// share, such as a GPU device that is costly or unsafe to make again for
 /// each window. An app makes one before its first window, and the renderer
@@ -147,6 +159,13 @@ pub fn checkRenderer(comptime Renderer: type) void {
             if (!@hasDecl(Renderer.Context, name)) @compileError(@typeName(Renderer.Context) ++ " is not a renderer context: it has no `" ++ name ++ "`");
         }
     }
+}
+
+/// Whether `Renderer` draws only the damage, which it says by declaring
+/// `draws_damage = true`. The core works out the damage of a window's
+/// frames only for such a renderer.
+pub fn drawsDamage(comptime Renderer: type) bool {
+    return @hasDecl(Renderer, "draws_damage") and Renderer.draws_damage;
 }
 
 /// What the renderers of one app share: `Renderer.Context` when the renderer
