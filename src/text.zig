@@ -103,6 +103,8 @@ pub fn check(comptime Stack: type) void {
 }
 
 pub const Atlas = @import("text/Atlas.zig");
+pub const line_break = @import("text/line_break.zig");
+pub const wrap = @import("text/wrap.zig");
 
 test Family {
     try std.testing.expect(Family.named("Inter") != Family.named("Iosevka"));
@@ -117,5 +119,6 @@ test GlyphKey {
 
 test {
     _ = Atlas;
+    _ = wrap;
     _ = @import("testing/Text.zig");
 }

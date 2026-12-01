@@ -1,0 +1,382 @@
+//! Cutting a shaped line into rows.
+//!
+//! A text is shaped once, one segment for each stretch between hard line
+//! breaks, with every glyph on one long line. `place` keeps a `Break` for
+//! each place the line may be cut, holding the pen positions around it.
+//! `rows` then wraps greedily over those breaks alone, so wrapping to a new
+//! width reads no glyph and shapes nothing.
+//!
+//! Lengths are in device pixels, as the text stack reports them.
+//!
+//! `SegmentIterator` follows `std.mem.SplitIterator`, and `rows` writes into
+//! the caller's buffer and returns what it wrote, as `std.mem.print` does.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const assert = std.debug.assert;
+const line_break = @import("line_break.zig");
+const text = @import("../text.zig");
+
+/// A place where a row may end.
+pub const Break = struct {
+    /// The glyph that the next row starts with.
+    glyph: u32,
+    /// The pen position where the next row starts, from the start of the
+    /// line.
+    x: f32,
+    /// The pen position where the content before the break ends: `x` less
+    /// the white space that hangs when a row is cut here.
+    content_end: f32,
+    /// Whether a row must end here. The last break of a line is the end of
+    /// the text, which is mandatory.
+    mandatory: bool,
+};
+
+/// A run of glyphs drawn on one baseline.
+pub const Row = struct {
+    /// The first glyph, and one past the last.
+    first: u32,
+    end: u32,
+    /// The pen position of the row's start, from the start of the line. A
+    /// glyph's place in the row is its `x` less this.
+    x: f32,
+    /// The width of the content. A row cut by wrapping leaves the white
+    /// space before the cut out of its width. A row that a mandatory break
+    /// ends keeps the white space before it.
+    width: f32,
+};
+
+/// How far a row may pass the limit before it is cut. Widths are sums of
+/// advances, and a limit comes back from layout through a division and a
+/// multiplication by the scale, so the two can differ in the last bits.
+pub const tolerance = 1.0 / 64.0;
+
+/// Cuts a line into rows no wider than `limit` where it can, and returns the
+/// rows it wrote into `out`.
+///
+/// A row is filled with as much as fits and cut at the last break before the
+/// limit. Content with no break in it overflows. A `limit` of infinity cuts
+/// only at mandatory breaks.
+///
+/// Asserts that the last break is mandatory and that `out` holds a row for
+/// each break, which is the most a line can have.
+pub fn rows(breaks: []const Break, limit: f32, out: []Row) []Row {
+    assert(breaks[breaks.len - 1].mandatory);
+    assert(out.len >= breaks.len);
+    var count: usize = 0;
+    var first: u32 = 0;
+    var x: f32 = 0;
+    var candidate: ?Break = null;
+    for (breaks) |b| {
+        if (candidate) |cut| {
+            if (b.content_end - x > limit + tolerance) {
+                out[count] = .{ .first = first, .end = cut.glyph, .x = x, .width = @max(0, cut.content_end - x) };
+                count += 1;
+                first = cut.glyph;
+                x = cut.x;
+                candidate = null;
+            }
+        }
+        if (b.mandatory) {
+            out[count] = .{ .first = first, .end = b.glyph, .x = x, .width = b.x - x };
+            count += 1;
+            first = b.glyph;
+            x = b.x;
+            candidate = null;
+        } else {
+            candidate = b;
+        }
+    }
+    return out[0..count];
+}
+
+/// The stretch of a text between two hard line breaks.
+pub const Segment = struct {
+    /// The byte offset in the text where the segment starts.
+    start: u32,
+    /// The byte offset where its content ends, before the line terminator.
+    end: u32,
+    /// The break opportunities inside the segment.
+    opportunities: []const line_break.Break,
+};
+
+/// Splits a text at its mandatory break opportunities. A text always has
+/// one segment, and a text that ends in a line terminator ends in an empty
+/// one.
+pub const SegmentIterator = struct {
+    bytes: []const u8,
+    /// What `line_break.opportunities` gave for `bytes`.
+    opportunities: []const line_break.Break,
+    index: usize = 0,
+    /// Where the next segment starts, or null after the last one.
+    start: ?u32 = 0,
+
+    pub fn next(it: *SegmentIterator) ?Segment {
+        const start = it.start orelse return null;
+        const first = it.index;
+        while (it.index < it.opportunities.len) : (it.index += 1) {
+            const opportunity = it.opportunities[it.index];
+            if (!opportunity.mandatory) continue;
+            const terminator = terminatorLength(it.bytes[start..opportunity.offset]);
+            // A shaped line must hold no terminator, so a mandatory break
+            // counts only where one is there to strip.
+            if (terminator == 0) continue;
+            defer it.index += 1;
+            it.start = opportunity.offset;
+            return .{
+                .start = start,
+                .end = opportunity.offset - terminator,
+                .opportunities = it.opportunities[first..it.index],
+            };
+        }
+        it.start = null;
+        return .{ .start = start, .end = @intCast(it.bytes.len), .opportunities = it.opportunities[first..] };
+    }
+};
+
+/// The length of the line terminator that `bytes` ends in, or 0.
+fn terminatorLength(bytes: []const u8) u32 {
+    const terminators = [_][]const u8{ "\r\n", "\n", "\r", "\x0b", "\x0c", "\u{85}", "\u{2028}", "\u{2029}" };
+    for (terminators) |terminator| {
+        if (std.mem.endsWith(u8, bytes, terminator)) return @intCast(terminator.len);
+    }
+    return 0;
+}
+
+/// Puts the glyphs of one segment on the line, and appends the breaks inside
+/// it and the mandatory break that ends it.
+///
+/// `glyphs` are the segment's glyphs as the stack shaped them: clusters and
+/// positions start at 0. `first_glyph` is how many glyphs the line has before
+/// them, and `pen` is where the line's pen stands. Returns the pen after the
+/// segment.
+///
+/// A row can be cut only where a glyph starts at the opportunity's offset,
+/// and only when the glyphs are in the order of the text. A segment whose
+/// glyphs are not, as in right-to-left text, gets no breaks inside it.
+pub fn place(
+    gpa: Allocator,
+    bytes: []const u8,
+    segment: Segment,
+    glyphs: []text.ShapedGlyph,
+    first_glyph: u32,
+    pen: f32,
+    breaks: *std.ArrayList(Break),
+) Allocator.Error!f32 {
+    try breaks.ensureUnusedCapacity(gpa, segment.opportunities.len + 1);
+    const breaks_before = breaks.items.len;
+    var x = pen;
+    var content_end = pen;
+    var next: usize = 0;
+    var last_cluster = segment.start;
+    var is_in_text_order = true;
+    for (glyphs, first_glyph..) |*glyph, index| {
+        glyph.cluster += segment.start;
+        glyph.x += pen;
+        if (glyph.cluster < last_cluster) is_in_text_order = false;
+        last_cluster = glyph.cluster;
+
+        while (next < segment.opportunities.len and segment.opportunities[next].offset <= glyph.cluster) : (next += 1) {
+            if (segment.opportunities[next].offset != glyph.cluster) continue;
+            breaks.appendAssumeCapacity(.{ .glyph = @intCast(index), .x = x, .content_end = content_end, .mandatory = false });
+        }
+        x += glyph.advance;
+        if (!isBlank(bytes[glyph.cluster])) content_end = x;
+    }
+    if (!is_in_text_order) breaks.shrinkRetainingCapacity(breaks_before);
+    breaks.appendAssumeCapacity(.{
+        .glyph = first_glyph + @as(u32, @intCast(glyphs.len)),
+        .x = x,
+        .content_end = content_end,
+        .mandatory = true,
+    });
+    return x;
+}
+
+/// White space that hangs past the end of a row that wrapping cut.
+fn isBlank(byte: u8) bool {
+    return byte == ' ' or byte == '\t';
+}
+
+/// Breaks for glyphs that all advance by `advance`, as a hand would write
+/// them: each soft break is the glyph the next row starts with and how many
+/// blanks stand before it.
+fn testBreaks(comptime advance: f32, comptime soft: []const [2]u32, comptime glyph_count: u32) [soft.len + 1]Break {
+    var breaks: [soft.len + 1]Break = undefined;
+    for (soft, breaks[0..soft.len]) |entry, *b| {
+        const glyph, const blanks = entry;
+        b.* = .{ .glyph = glyph, .x = advance * glyph, .content_end = advance * (glyph - blanks), .mandatory = false };
+    }
+    breaks[soft.len] = .{ .glyph = glyph_count, .x = advance * glyph_count, .content_end = advance * glyph_count, .mandatory = true };
+    return breaks;
+}
+
+test rows {
+    // "aaa bbb ccc" with glyphs 8 wide: a row may start at "bbb" and at "ccc".
+    const breaks = comptime testBreaks(8, &.{ .{ 4, 1 }, .{ 8, 1 } }, 11);
+    var buffer: [3]Row = undefined;
+
+    // Seven glyphs fit "aaa bbb", and the space after it hangs.
+    try std.testing.expectEqualSlices(Row, &.{
+        .{ .first = 0, .end = 8, .x = 0, .width = 56 },
+        .{ .first = 8, .end = 11, .x = 64, .width = 24 },
+    }, rows(&breaks, 7 * 8, &buffer));
+
+    // One glyph less, and "bbb" no longer fits beside "aaa".
+    try std.testing.expectEqualSlices(Row, &.{
+        .{ .first = 0, .end = 4, .x = 0, .width = 24 },
+        .{ .first = 4, .end = 8, .x = 32, .width = 24 },
+        .{ .first = 8, .end = 11, .x = 64, .width = 24 },
+    }, rows(&breaks, 6 * 8, &buffer));
+
+    try std.testing.expectEqualSlices(Row, &.{
+        .{ .first = 0, .end = 11, .x = 0, .width = 88 },
+    }, rows(&breaks, std.math.inf(f32), &buffer));
+    try std.testing.expectEqualSlices(Row, &.{
+        .{ .first = 0, .end = 11, .x = 0, .width = 88 },
+    }, rows(&breaks, 11 * 8, &buffer));
+}
+
+test "a word wider than the limit overflows on a row of its own" {
+    // "a bbbbbb c" with glyphs 10 wide.
+    const breaks = comptime testBreaks(10, &.{ .{ 2, 1 }, .{ 9, 1 } }, 10);
+    var buffer: [3]Row = undefined;
+    try std.testing.expectEqualSlices(Row, &.{
+        .{ .first = 0, .end = 2, .x = 0, .width = 10 },
+        .{ .first = 2, .end = 9, .x = 20, .width = 60 },
+        .{ .first = 9, .end = 10, .x = 90, .width = 10 },
+    }, rows(&breaks, 30, &buffer));
+    // No limit is narrow enough to cut inside a word.
+    try std.testing.expectEqual(3, rows(&breaks, 0, &buffer).len);
+    try std.testing.expectEqual(3, rows(&breaks, -5, &buffer).len);
+}
+
+test "a limit that lost its last bits to the scale still fits" {
+    const breaks = comptime testBreaks(8, &.{ .{ 4, 1 }, .{ 8, 1 } }, 11);
+    var buffer: [3]Row = undefined;
+    const scale: f32 = 1.5;
+    const limit = (56.0 / scale) * scale - 0.001;
+    try std.testing.expect(limit < 56);
+    try std.testing.expectEqual(2, rows(&breaks, limit, &buffer).len);
+}
+
+test "a mandatory break ends a row, and blanks before it stay in its width" {
+    // "aa \nb": the terminator has no glyph, so "b" is glyph 3.
+    const breaks = [_]Break{
+        .{ .glyph = 3, .x = 30, .content_end = 20, .mandatory = true },
+        .{ .glyph = 4, .x = 40, .content_end = 40, .mandatory = true },
+    };
+    var buffer: [2]Row = undefined;
+    try std.testing.expectEqualSlices(Row, &.{
+        .{ .first = 0, .end = 3, .x = 0, .width = 30 },
+        .{ .first = 3, .end = 4, .x = 30, .width = 10 },
+    }, rows(&breaks, std.math.inf(f32), &buffer));
+    // The blank hangs when the limit is the content.
+    try std.testing.expectEqual(2, rows(&breaks, 20, &buffer).len);
+}
+
+/// Shapes as the testing stack does, one glyph of `advance` for each byte.
+fn testShape(gpa: Allocator, segment_bytes: []const u8, advance: f32, out: *std.ArrayList(text.ShapedGlyph)) !void {
+    for (segment_bytes, 0..) |byte, offset| {
+        try out.append(gpa, .{
+            .glyph = byte,
+            .font = @fromBackingInt(0),
+            .x = advance * @as(f32, @floatFromInt(offset)),
+            .y = 0,
+            .advance = advance,
+            .cluster = @intCast(offset),
+        });
+    }
+}
+
+fn testPlace(gpa: Allocator, bytes: []const u8, glyphs: *std.ArrayList(text.ShapedGlyph), breaks: *std.ArrayList(Break)) !void {
+    var opportunities: std.ArrayList(line_break.Break) = .empty;
+    defer opportunities.deinit(gpa);
+    try line_break.opportunities(gpa, bytes, &opportunities);
+    var segments: SegmentIterator = .{ .bytes = bytes, .opportunities = opportunities.items };
+    var pen: f32 = 0;
+    while (segments.next()) |segment| {
+        const first = glyphs.items.len;
+        try testShape(gpa, bytes[segment.start..segment.end], 8, glyphs);
+        pen = try place(gpa, bytes, segment, glyphs.items[first..], @intCast(first), pen, breaks);
+    }
+}
+
+test place {
+    const gpa = std.testing.allocator;
+    var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+    var breaks: std.ArrayList(Break) = .empty;
+    defer breaks.deinit(gpa);
+
+    try testPlace(gpa, "aaa bbb ccc", &glyphs, &breaks);
+    try std.testing.expectEqual(11, glyphs.items.len);
+    try std.testing.expectEqualSlices(Break, &comptime testBreaks(8, &.{ .{ 4, 1 }, .{ 8, 1 } }, 11), breaks.items);
+}
+
+test "segments are shaped apart and placed on one line" {
+    const gpa = std.testing.allocator;
+    var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+    var breaks: std.ArrayList(Break) = .empty;
+    defer breaks.deinit(gpa);
+
+    try testPlace(gpa, "ab \r\nc d\n", &glyphs, &breaks);
+
+    // "ab ", then "c d", then the empty line that the last terminator opens.
+    const clusters = [_]u32{ 0, 1, 2, 5, 6, 7 };
+    const xs = [_]f32{ 0, 8, 16, 24, 32, 40 };
+    try std.testing.expectEqual(clusters.len, glyphs.items.len);
+    for (glyphs.items, clusters, xs) |glyph, cluster, x| {
+        try std.testing.expectEqual(cluster, glyph.cluster);
+        try std.testing.expectEqual(x, glyph.x);
+    }
+    try std.testing.expectEqualSlices(Break, &.{
+        .{ .glyph = 3, .x = 24, .content_end = 16, .mandatory = true },
+        .{ .glyph = 5, .x = 40, .content_end = 32, .mandatory = false },
+        .{ .glyph = 6, .x = 48, .content_end = 48, .mandatory = true },
+        .{ .glyph = 6, .x = 48, .content_end = 48, .mandatory = true },
+    }, breaks.items);
+}
+
+test "glyphs out of text order get no breaks inside their segment" {
+    const gpa = std.testing.allocator;
+    var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+    var breaks: std.ArrayList(Break) = .empty;
+    defer breaks.deinit(gpa);
+
+    const bytes = "aaa bbb";
+    try testShape(gpa, bytes, 8, &glyphs);
+    std.mem.reverse(text.ShapedGlyph, glyphs.items);
+    const opportunities = [_]line_break.Break{.{ .offset = 4, .mandatory = false }};
+    const segment: Segment = .{ .start = 0, .end = bytes.len, .opportunities = &opportunities };
+    const pen = try place(gpa, bytes, segment, glyphs.items, 0, 0, &breaks);
+
+    try std.testing.expectEqual(56, pen);
+    try std.testing.expectEqualSlices(Break, &.{
+        .{ .glyph = 7, .x = 56, .content_end = 56, .mandatory = true },
+    }, breaks.items);
+}
+
+test SegmentIterator {
+    const gpa = std.testing.allocator;
+    var opportunities: std.ArrayList(line_break.Break) = .empty;
+    defer opportunities.deinit(gpa);
+
+    var empty: SegmentIterator = .{ .bytes = "", .opportunities = &.{} };
+    try std.testing.expectEqual(Segment{ .start = 0, .end = 0, .opportunities = &.{} }, empty.next().?);
+    try std.testing.expectEqual(null, empty.next());
+
+    const bytes = "one two\u{2028}three\n\nfour";
+    try line_break.opportunities(gpa, bytes, &opportunities);
+    var segments: SegmentIterator = .{ .bytes = bytes, .opportunities = opportunities.items };
+    const expected = [_][]const u8{ "one two", "three", "", "four" };
+    const soft_breaks = [_]usize{ 1, 0, 0, 0 };
+    for (expected, soft_breaks) |content, soft| {
+        const segment = segments.next().?;
+        try std.testing.expectEqualStrings(content, bytes[segment.start..segment.end]);
+        try std.testing.expectEqual(soft, segment.opportunities.len);
+    }
+    try std.testing.expectEqual(null, segments.next());
+}
