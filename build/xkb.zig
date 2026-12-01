@@ -1,5 +1,5 @@
-//! The build of the keyboard module: xkbcommon's headers translated to the
-//! module `xkb_c`, the module that wraps them, and its tests.
+//! The build of the keyboard module: zig-xkbcommon's bindings as the module
+//! `xkbcommon`, the module that uses them, and its tests.
 
 const std = @import("std");
 
@@ -41,21 +41,16 @@ pub fn module(b: *std.Build, zui: *std.Build.Module) *std.Build.Module {
     const target = zui.resolved_target orelse b.graph.host;
     const optimize = zui.optimize orelse .debug;
 
-    const headers = b.addWriteFiles().add("xkb.h",
-        \\#include <xkbcommon/xkbcommon.h>
-        \\#include <xkbcommon/xkbcommon-compose.h>
-        \\
-    );
-    const translate_c = b.addTranslateC(.{ .root_source_file = headers, .target = target, .optimize = optimize });
-    translate_c.linkSystemLibrary("xkbcommon", .{});
-
-    return b.createModule(.{
+    const keyboard = b.createModule(.{
         .root_source_file = b.path("src/backend/wayland/xkb/Keyboard.zig"),
         .target = target,
         .optimize = optimize,
+        .link_libc = true,
         .imports = &.{
             .{ .name = "zui", .module = zui },
-            .{ .name = "xkb_c", .module = translate_c.createModule() },
+            .{ .name = "xkbcommon", .module = b.dependency("xkbcommon", .{}).module("xkbcommon") },
         },
     });
+    keyboard.linkSystemLibrary("xkbcommon", .{});
+    return keyboard;
 }
