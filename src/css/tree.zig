@@ -307,6 +307,42 @@ test "a body that runs again declares its records afresh" {
     try testing.expectEqualStrings("other", declaredBy(&window.core, rootElement(3)).attribute(.named("aria-label")).?);
 }
 
+/// A box that declares a class and an attribute while `declares` says so.
+const Toggle = struct {
+    pub const Props = struct { declares: *const bool };
+
+    pub fn render(_: *Toggle, ui: *Ui, props: Props) !void {
+        if (props.declares.*) {
+            ui.close(ui.open(.{ .classes = &.{.named("on")}, .attributes = &.{.{ .name = .named("data-state"), .value = "on" }} }));
+        } else {
+            ui.close(ui.open(.{}));
+        }
+    }
+};
+
+test "a body that stops declaring leaves no record, and one that starts again declares afresh" {
+    var declares = true;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Toggle, .{ .declares = &declares }, .{});
+    defer window.deinit();
+    try window.frame();
+    const core = &window.core;
+    try testing.expect(declaredBy(core, rootElement(0)).hasClass(.named("on")));
+
+    declares = false;
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(0, core.tapeOf(Core.root).selectables.items.len);
+    try testing.expectEqual(Tape.Declared{}, declaredBy(core, rootElement(0)));
+
+    declares = true;
+    window.invalidate();
+    try window.frame();
+    const tape = core.tapeOf(Core.root);
+    try testing.expectEqual(1, tape.classes.items.len);
+    try testing.expectEqual(1, tape.attributes.items.len);
+    try testing.expectEqualStrings("on", declaredBy(core, rootElement(0)).attribute(.named("data-state")).?);
+}
+
 /// A view that mounts itself until `depth` reaches 3. Each has an outer
 /// element with the class of its depth, an inner element, and inside that
 /// the slot of the next view, or, three deep, an element with the tag
