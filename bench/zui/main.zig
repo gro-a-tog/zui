@@ -1,0 +1,152 @@
+//! Times how long zui takes to build one frame of the grid scene, and
+//! prints one JSON object with the same fields the gpui side prints.
+//!
+//! One sample is one `window.frame()` after the state change, on the testing
+//! backend: the bodies, layout, paint and compose, and nothing of a GPU.
+
+const std = @import("std");
+const Io = std.Io;
+const zui = @import("zui");
+const grid = @import("grid.zig");
+
+const usage = "usage: zui-bench <small|large> <rebuild|one-cell|text> <frames> <warmup> [styled|plain]";
+
+/// The exit code for a variant this program knows of and does not run.
+const not_implemented = 3;
+
+const Args = struct {
+    size: []const u8,
+    grid: grid.Grid,
+    variant_name: []const u8,
+    variant: grid.Variant,
+    frames: usize,
+    warmup: usize,
+    style: grid.Style,
+
+    const ParseError = error{ Usage, NotImplemented };
+
+    fn parse(args: []const []const u8) ParseError!Args {
+        if (args.len < 4 or args.len > 5) return error.Usage;
+        const sizes: std.StaticStringMap(grid.Grid) = .initComptime(.{ .{ "small", grid.Grid.small }, .{ "large", grid.Grid.large } });
+        const variants: std.StaticStringMap(?grid.Variant) = .initComptime(.{ .{ "rebuild", .rebuild }, .{ "one-cell", .one_cell }, .{ "text", null } });
+        const variant = variants.get(args[1]) orelse return error.Usage;
+        const frames = std.fmt.parseInt(usize, args[2], 10) catch return error.Usage;
+        if (frames == 0) return error.Usage;
+        return .{
+            .size = args[0],
+            .grid = sizes.get(args[0]) orelse return error.Usage,
+            .variant_name = args[1],
+            .variant = variant orelse return error.NotImplemented,
+            .frames = frames,
+            .warmup = std.fmt.parseInt(usize, args[3], 10) catch return error.Usage,
+            .style = if (args.len == 5) std.meta.stringToEnum(grid.Style, args[4]) orelse return error.Usage else .styled,
+        };
+    }
+};
+
+/// The sample below which `percent` of the sorted samples fall, as the gpui
+/// side computes it.
+fn percentile(sorted: []const u64, percent: usize) u64 {
+    return sorted[@max(std.math.divCeil(usize, sorted.len * percent, 100) catch unreachable, 1) - 1];
+}
+
+fn fail(comptime format: []const u8, args: anytype) noreturn {
+    std.debug.print("zui-bench: " ++ format ++ "\n", args);
+    std.process.exit(1);
+}
+
+pub fn main(init: std.process.Init) !void {
+    const gpa = init.gpa;
+    const io = init.io;
+    const argv = try init.minimal.args.toSlice(init.arena.allocator());
+    const args = Args.parse(argv[1..]) catch |err| switch (err) {
+        error.Usage => fail("{s}", .{usage}),
+        error.NotImplemented => {
+            std.debug.print("zui-bench: the {s} variant is not implemented\n", .{argv[2]});
+            std.process.exit(not_implemented);
+        },
+    };
+
+    var state: grid.State = try .init(gpa, args.grid, args.style);
+    defer state.deinit(gpa);
+    const Window = zui.testing.Window;
+    var window: Window = switch (args.variant) {
+        .rebuild => try .init(gpa, io, grid.Whole, .{ .state = &state }, grid.window_options),
+        .one_cell => try .init(gpa, io, grid.ByRow, .{ .state = &state }, grid.window_options),
+    };
+    defer window.deinit();
+
+    const samples = try gpa.alloc(u64, args.frames);
+    defer gpa.free(samples);
+    var measured: ?Window.FrameStats = null;
+    for (0..args.warmup + args.frames) |frame| {
+        state.advance(args.variant, frame);
+        window.invalidate();
+
+        const start = Io.Clock.awake.now(io);
+        try window.frame();
+        const elapsed = start.durationTo(Io.Clock.awake.now(io));
+
+        if (frame < args.warmup) continue;
+        samples[frame - args.warmup] = @intCast(elapsed.toNanoseconds());
+        const stats = window.core.stats;
+        if (measured) |first| {
+            if (!std.meta.eql(first, stats)) fail("a measured frame did other work than the first: {any} then {any}", .{ first, stats });
+        } else measured = stats;
+    }
+    const stats = measured.?;
+
+    const records = try window.renderer.records(gpa);
+    defer gpa.free(records);
+    const views = window.core.by_key.count();
+    if (window.renderer.draws != args.warmup + args.frames) fail("{d} frames were drawn, not {d}", .{ window.renderer.draws, args.warmup + args.frames });
+
+    std.mem.sort(u64, samples, {}, std.sort.asc(u64));
+    var buffer: [1024]u8 = undefined;
+    var stdout = Io.File.stdout().writer(io, &buffer);
+    try stdout.interface.print(
+        "{{\"lib\":\"zui\",\"scene\":\"grid\",\"size\":\"{s}\",\"variant\":\"{s}\",\"style\":\"{t}\",\"frames\":{d},\"warmup\":{d}," ++
+            "\"median_ns\":{d},\"p10_ns\":{d},\"p90_ns\":{d},\"min_ns\":{d},\"max_ns\":{d}," ++
+            "\"elements\":{d},\"quads\":{d},\"colors_match\":{},\"rows_rendered_per_frame\":{?d}," ++
+            "\"views\":{d},\"views_rendered_per_frame\":{d},\"layouts_per_frame\":{d},\"segments_painted_per_frame\":{d},\"placements\":{d}}}\n",
+        .{
+            args.size,                     args.variant_name,                                                            @as(grid.Style, args.style),
+            args.frames,                   args.warmup,                                                                  percentile(samples, 50),
+            percentile(samples, 10),       percentile(samples, 90),                                                      samples[0],
+            samples[samples.len - 1],      args.grid.elements(),                                                         records.len,
+            grid.matches(&state, records), @as(?u32, if (args.variant == .one_cell) stats.views_rendered - 1 else null), views,
+            stats.views_rendered,          stats.layouts,                                                                stats.segments_painted,
+            stats.placements,
+        },
+    );
+    try stdout.interface.flush();
+}
+
+test {
+    _ = grid;
+}
+
+test "arguments parse as the gpui side's do, and text is known and not implemented" {
+    const parsed = try Args.parse(&.{ "large", "one-cell", "100", "10", "plain" });
+    try std.testing.expectEqual(grid.Grid.large, parsed.grid);
+    try std.testing.expectEqual(.one_cell, parsed.variant);
+    try std.testing.expectEqual(100, parsed.frames);
+    try std.testing.expectEqual(10, parsed.warmup);
+    try std.testing.expectEqual(.plain, parsed.style);
+    try std.testing.expectEqual(.styled, (try Args.parse(&.{ "small", "rebuild", "1", "0" })).style);
+
+    try std.testing.expectError(error.NotImplemented, Args.parse(&.{ "small", "text", "300", "30" }));
+    try std.testing.expectError(error.Usage, Args.parse(&.{ "small", "scroll", "300", "30" }));
+    try std.testing.expectError(error.Usage, Args.parse(&.{ "tiny", "rebuild", "300", "30" }));
+    try std.testing.expectError(error.Usage, Args.parse(&.{ "small", "rebuild", "0", "30" }));
+    try std.testing.expectError(error.Usage, Args.parse(&.{ "small", "rebuild", "300" }));
+    try std.testing.expectError(error.Usage, Args.parse(&.{ "small", "rebuild", "300", "30", "fancy" }));
+}
+
+test percentile {
+    const sorted: [10]u64 = .{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 };
+    try std.testing.expectEqual(5, percentile(&sorted, 50));
+    try std.testing.expectEqual(1, percentile(&sorted, 10));
+    try std.testing.expectEqual(9, percentile(&sorted, 90));
+    try std.testing.expectEqual(1, percentile(&sorted, 0));
+}
