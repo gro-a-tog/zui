@@ -190,21 +190,27 @@ test "hover on an element restyles what a rule reaches from it in a view whose b
 }
 
 test "moving the pointer over a sheet's hover rules allocates nothing once warm" {
-    var failing: std.testing.FailingAllocator = .init(testing.allocator, .{});
-    var runs: u32 = 0;
-    var window: TestWindow = try .init(failing.allocator(), testing.io, Deck, .{ .runs = &runs }, .{
-        .sheet = ".card { background-color: #101010 } .card:hover { background-color: #303030 } .card:hover .title { padding: 5px }",
-    });
-    defer window.deinit();
-    try window.frame();
-    for (0..6) |round| {
-        const before = failing;
-        try moveTo(&window, 30, 30);
-        try moveTo(&window, 150, 30);
-        try moveTo(&window, 400, 400);
-        if (round < 2) continue;
-        try testing.expectEqual(before.allocations, failing.allocations);
-        try testing.expectEqual(before.deallocations, failing.deallocations);
+    // A look, a rule that reaches inside, and a rule whose element's
+    // columns follow its hover.
+    const sources = [_][]const u8{
+        ".card { background-color: #101010 } .card:hover { background-color: #303030 } .card:hover .title { padding: 5px }",
+        ".card { background-color: #101010 } .card:hover { padding: 4px; background-color: #303030 }",
+    };
+    for (sources) |source| {
+        var failing: std.testing.FailingAllocator = .init(testing.allocator, .{});
+        var runs: u32 = 0;
+        var window: TestWindow = try .init(failing.allocator(), testing.io, Deck, .{ .runs = &runs }, .{ .sheet = source });
+        defer window.deinit();
+        try window.frame();
+        for (0..6) |round| {
+            const before = failing;
+            try moveTo(&window, 30, 30);
+            try moveTo(&window, 150, 30);
+            try moveTo(&window, 400, 400);
+            if (round < 2) continue;
+            try testing.expectEqual(before.allocations, failing.allocations);
+            try testing.expectEqual(before.deallocations, failing.deallocations);
+        }
+        try testing.expectEqual(3, runs);
     }
-    try testing.expectEqual(3, runs);
 }

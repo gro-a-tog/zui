@@ -212,8 +212,7 @@ test lookOf {
     var hovered = base;
     hovered.background = .rgb(0x222222);
     hovered.shadow.?.color = .rgb(0x333333);
-    const look = lookOf(&base, &hovered, false).?;
-    try std.testing.expectEqual(style.Look{ .background = .rgb(0x222222), .shadow_color = .rgb(0x333333) }, look);
+    try std.testing.expectEqual(@as(?style.Look, .{ .background = .rgb(0x222222), .shadow_color = .rgb(0x333333) }), lookOf(&base, &hovered, false));
 
     // A look keeps the shadow's place and size, and the element's box.
     var moved = base;
@@ -225,7 +224,7 @@ test lookOf {
     // A look's color does not reach the views mounted inside.
     var inked = base;
     inked.color = .rgb(0xff0000);
-    try std.testing.expectEqual(style.Look{ .color = .rgb(0xff0000) }, lookOf(&base, &inked, false).?);
+    try std.testing.expectEqual(@as(?style.Look, .{ .color = .rgb(0xff0000) }), lookOf(&base, &inked, false));
     try std.testing.expectEqual(null, lookOf(&base, &inked, true));
 }
 
