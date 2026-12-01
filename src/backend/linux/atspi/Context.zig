@@ -97,7 +97,7 @@ const socket_path = "/org/a11y/atspi/accessible/root";
 const socket_interface = "org.a11y.atspi.Socket";
 
 /// What the windows and the task share.
-pub const Shared = struct {
+const Shared = struct {
     gpa: Allocator,
     io: Io,
     session_bus_address: ?[]u8,
