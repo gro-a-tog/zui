@@ -1,16 +1,18 @@
-//! A keyboard, over libxkbcommon. A platform hands it the keymap, the
-//! modifiers and each key as the system reports them, and gets back the
-//! keystroke and the text that the core's events carry.
+//! A keyboard, over libxkbcommon through zig-xkbcommon's bindings. A
+//! platform hands it the keymap, the modifiers and each key as the system
+//! reports them, and gets back the keystroke and the text that the core's
+//! events carry.
 
 const Keyboard = @This();
 
 const std = @import("std");
 const input = @import("zui").input;
-const xkb = @import("ffi/xkbcommon.zig");
+const xkb = @import("xkbcommon");
+const xkb_compose = @import("ffi/compose.zig");
 
 const log = std.log.scoped(.xkb);
 
-context: xkb.Context,
+context: *xkb.Context,
 /// Null until `setKeymap` or `setKeymapFromNames` succeeds. Every key is
 /// `unidentified` and types nothing until then.
 layout: ?Layout,
@@ -53,67 +55,80 @@ pub const Press = struct {
 /// point, such as a modifier, a dead key or a media key.
 pub const unidentified: input.Key = .unidentified;
 
-const Layout = struct {
-    keymap: xkb.Keymap,
-    state: xkb.State,
-    shift: xkb.Mod,
-    ctrl: xkb.Mod,
-    alt: xkb.Mod,
-    super: xkb.Mod,
+/// A modifier counts as active whether it is held, latched or locked.
+const mods_effective: xkb.State.Component = @fromBackingInt(xkb.State.Component.mods_effective);
 
-    fn init(keymap_taken: xkb.Keymap) error{OutOfMemory}!Layout {
-        var keymap = keymap_taken;
-        errdefer keymap.deinit();
+/// Each field holds one reference to its xkbcommon object.
+const Layout = struct {
+    keymap: *xkb.Keymap,
+    state: *xkb.State,
+    /// `xkb.mod_invalid` for a modifier the keymap does not have, which is
+    /// never active.
+    shift: xkb.ModIndex,
+    ctrl: xkb.ModIndex,
+    alt: xkb.ModIndex,
+    super: xkb.ModIndex,
+
+    /// Takes the caller's reference to `keymap`, and drops it on an error.
+    fn init(keymap: *xkb.Keymap) error{OutOfMemory}!Layout {
+        errdefer keymap.unref();
         return .{
             .keymap = keymap,
-            .state = try .init(keymap),
-            .shift = keymap.mod(.shift),
-            .ctrl = keymap.mod(.ctrl),
-            .alt = keymap.mod(.alt),
-            .super = keymap.mod(.super),
+            .state = xkb.State.new(keymap) orelse return error.OutOfMemory,
+            .shift = keymap.modGetIndex(xkb.names.mod.shift),
+            .ctrl = keymap.modGetIndex(xkb.names.mod.ctrl),
+            .alt = keymap.modGetIndex(xkb.names.mod.alt),
+            .super = keymap.modGetIndex(xkb.names.mod.logo),
         };
     }
 
     fn deinit(layout: *Layout) void {
-        layout.state.deinit();
-        layout.keymap.deinit();
+        layout.state.unref();
+        layout.keymap.unref();
         layout.* = undefined;
     }
 
     fn mods(layout: *const Layout) input.Mods {
         return .{
-            .ctrl = layout.state.isModActive(layout.ctrl),
-            .shift = layout.state.isModActive(layout.shift),
-            .alt = layout.state.isModActive(layout.alt),
-            .super = layout.state.isModActive(layout.super),
+            .ctrl = layout.state.modIndexIsActive(layout.ctrl, mods_effective) > 0,
+            .shift = layout.state.modIndexIsActive(layout.shift, mods_effective) > 0,
+            .alt = layout.state.modIndexIsActive(layout.alt, mods_effective) > 0,
+            .super = layout.state.modIndexIsActive(layout.super, mods_effective) > 0,
         };
     }
 
     fn key(layout: *const Layout, keycode: xkb.Keycode) input.Key {
-        const base = layout.keymap.baseKeysym(keycode, layout.state.keyLayout(keycode));
+        // The symbol with no modifier held. A key with no symbol there, or
+        // with more than one, has none.
+        const keysyms = layout.keymap.keyGetSymsByLevel(keycode, layout.state.keyGetLayout(keycode), 0);
+        const base: xkb.Keysym = if (keysyms.len == 1) keysyms[0] else .NoSymbol;
         // A keypad key is the one key whose meaning without modifiers is the
         // wrong one: with Num Lock on, the key that types `1` would report
         // `end`. So the keypad follows the modifiers.
-        const keysym = if (base.isKeypad()) layout.state.keysym(keycode) else base;
+        const keysym = if (isKeypad(base)) layout.state.keyGetOneSym(keycode) else base;
         if (named(keysym)) |name| return name;
-        const code_point = keysym.toLower().codePoint() orelse return unidentified;
+        const code_point = codePoint(keysym.toLower()) orelse return unidentified;
         return if (isControl(code_point)) unidentified else .char(code_point);
     }
 };
 
+/// Each field holds one reference to its xkbcommon object.
 const Compose = struct {
-    table: xkb.ComposeTable,
-    state: xkb.ComposeState,
+    table: *xkb_compose.Table,
+    state: *xkb_compose.State,
 
-    fn init(context: xkb.Context, locale: [:0]const u8) error{ NoComposeTable, OutOfMemory }!Compose {
-        var table: xkb.ComposeTable = try .initFromLocale(context, locale);
-        errdefer table.deinit();
-        return .{ .table = table, .state = try .init(table) };
+    fn init(context: *xkb.Context, locale: [:0]const u8) error{ NoComposeTable, OutOfMemory }!Compose {
+        const table = xkb_compose.Table.newFromLocale(context, locale, .no_flags) orelse return error.NoComposeTable;
+        errdefer table.unref();
+        return .{
+            .table = table,
+            .state = xkb_compose.State.new(table, .no_flags) orelse return error.OutOfMemory,
+        };
     }
 
     fn deinit(compose: *Compose) void {
-        compose.state.deinit();
-        compose.table.deinit();
+        compose.state.unref();
+        compose.table.unref();
         compose.* = undefined;
     }
 };
@@ -121,9 +136,9 @@ const Compose = struct {
 /// A keyboard with no keymap. A system without a compose table for the
 /// locale gives a keyboard that composes nothing, and no error.
 pub fn init(options: Options) InitError!Keyboard {
-    var context: xkb.Context = try .init();
-    errdefer context.deinit();
-    const locale = options.locale orelse xkb.localeFromEnvironment();
+    const context = xkb.Context.new(.no_flags) orelse return error.OutOfMemory;
+    errdefer context.unref();
+    const locale = options.locale orelse localeFromEnvironment();
     const compose: ?Compose = Compose.init(context, locale) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.NoComposeTable => no_compose: {
@@ -137,26 +152,34 @@ pub fn init(options: Options) InitError!Keyboard {
 pub fn deinit(keyboard: *Keyboard) void {
     if (keyboard.compose) |*compose| compose.deinit();
     if (keyboard.layout) |*layout| layout.deinit();
-    keyboard.context.deinit();
+    keyboard.context.unref();
     keyboard.* = undefined;
 }
 
-/// The keymap text a compositor sends with `wl_keyboard.keymap`.
+/// The keymap text a compositor sends with `wl_keyboard.keymap`, in the
+/// format it calls `xkb_v1`.
 ///
 /// The new keymap starts with no key down and no modifier in effect. On an
 /// error the keyboard keeps the keymap it had.
 pub fn setKeymap(keyboard: *Keyboard, keymap: [:0]const u8) SetKeymapError!void {
-    return keyboard.setLayout(try .init(try .initFromString(keyboard.context, keymap)));
+    const compiled = xkb.Keymap.newFromString(keyboard.context, keymap, .text_v1, .no_flags) orelse
+        return error.InvalidKeymap;
+    return keyboard.setLayout(try .init(compiled));
 }
 
 /// Compiles a keymap from names, for tests and for platforms that send none.
 ///
 /// `layout` is a name such as `us` and `variant` one such as `intl`, or empty
 /// for the layout's plain form. An empty `layout` takes both from
-/// `XKB_DEFAULT_LAYOUT` and `XKB_DEFAULT_VARIANT` in the environment. On an
-/// error the keyboard keeps the keymap it had.
+/// `XKB_DEFAULT_LAYOUT` and `XKB_DEFAULT_VARIANT` in the environment, and the
+/// rules, the model and the options always come from their `XKB_DEFAULT_`
+/// variables or xkbcommon's defaults. On an error the keyboard keeps the
+/// keymap it had.
 pub fn setKeymapFromNames(keyboard: *Keyboard, layout: [:0]const u8, variant: [:0]const u8) SetKeymapError!void {
-    return keyboard.setLayout(try .init(try .initFromNames(keyboard.context, layout, variant)));
+    const names: xkb.RuleNames = .{ .rules = null, .model = null, .layout = layout, .variant = variant, .options = null };
+    const compiled = xkb.Keymap.newFromNames(keyboard.context, &names, .no_flags) orelse
+        return error.InvalidKeymap;
+    return keyboard.setLayout(try .init(compiled));
 }
 
 fn setLayout(keyboard: *Keyboard, layout: Layout) void {
@@ -168,7 +191,7 @@ fn setLayout(keyboard: *Keyboard, layout: Layout) void {
 /// reports in `wl_keyboard.modifiers`.
 pub fn updateModifiers(keyboard: *Keyboard, depressed: u32, latched: u32, locked: u32, group: u32) void {
     const layout = if (keyboard.layout) |*layout| layout else return;
-    layout.state.updateMask(depressed, latched, locked, group);
+    _ = layout.state.updateMask(depressed, latched, locked, 0, 0, group);
 }
 
 /// Reports what a press or a release means, then counts the key as down or
@@ -182,16 +205,17 @@ pub fn key(keyboard: *Keyboard, keycode: u32, pressed: bool) Press {
         .text = null,
         .repeats = false,
     };
-    const code: xkb.Keycode = .fromEvdev(keycode);
+    // xkbcommon numbers a key 8 above its evdev code.
+    const code: xkb.Keycode = keycode +| 8;
     const mods = layout.mods();
     const press: Press = .{
         .keystroke = .{ .key = layout.key(code), .mods = mods },
         .text = if (pressed and !mods.ctrl and !mods.alt and !mods.super) keyboard.typed(layout, code) else null,
-        .repeats = layout.keymap.keyRepeats(code),
+        .repeats = layout.keymap.keyRepeats(code) > 0,
     };
     // xkbcommon wants the symbols read before the key changes the state:
     // the press of a shift key is itself not shifted.
-    layout.state.updateKey(code, if (pressed) .down else .up);
+    _ = layout.state.updateKey(code, if (pressed) .down else .up);
     return press;
 }
 
@@ -200,14 +224,18 @@ fn typed(keyboard: *Keyboard, layout: *const Layout, keycode: xkb.Keycode) ?inpu
     // its text with.
     var buffer: [text_capacity + 1]u8 = undefined;
     const utf8 = utf8: {
-        const keysym = layout.state.keysym(keycode);
-        if (keyboard.compose) |compose| if (keysym != .none) {
-            compose.state.feed(keysym);
-            switch (compose.state.status()) {
+        const keysym = layout.state.keyGetOneSym(keycode);
+        if (keyboard.compose) |compose| if (keysym != .NoSymbol) {
+            // A modifier's symbol changes nothing, so a modifier pressed in
+            // the middle of a sequence does not break it.
+            _ = compose.state.feed(keysym);
+            switch (compose.state.getStatus()) {
                 .nothing => {},
                 .composing => return null,
                 .composed => {
-                    const composed = compose.state.utf8(&buffer);
+                    const composed = written(&buffer, compose.state.getUtf8(&buffer));
+                    // A modifier pressed next would find the sequence still
+                    // composed and type its character again.
                     compose.state.reset();
                     break :utf8 composed;
                 },
@@ -217,7 +245,7 @@ fn typed(keyboard: *Keyboard, layout: *const Layout, keycode: xkb.Keycode) ?inpu
                 },
             }
         };
-        break :utf8 layout.state.keyUtf8(keycode, &buffer);
+        break :utf8 written(&buffer, layout.state.keyGetUtf8(keycode, &buffer));
     };
     const whole = wholeCodePoints(utf8);
     if (whole.len == 0 or isControl(whole[0])) return null;
@@ -225,6 +253,14 @@ fn typed(keyboard: *Keyboard, layout: *const Layout, keycode: xkb.Keycode) ?inpu
 }
 
 const text_capacity = @typeInfo(@FieldType(input.Event.Text, "bytes")).array.len;
+
+/// The part of `buffer` that one of xkbcommon's text getters wrote. They
+/// work like `snprintf`: they end the text with a zero byte and return the
+/// length the whole text has, which may be more than they wrote.
+fn written(buffer: []u8, needed: usize) []u8 {
+    if (buffer.len == 0) return buffer;
+    return buffer[0..@min(needed, buffer.len - 1)];
+}
 
 /// The longest prefix of `utf8` that ends on a code point boundary. Text
 /// that xkbcommon cut to fit the buffer may end inside a code point.
@@ -245,34 +281,60 @@ fn isControl(code_point: u21) bool {
     return code_point < 0x20 or (code_point >= 0x7f and code_point < 0xa0);
 }
 
+/// The locale that libc would use for text, from `LC_ALL`, `LC_CTYPE` or
+/// `LANG`, and `C` when none of them is set.
+fn localeFromEnvironment() [:0]const u8 {
+    for ([_][*:0]const u8{ "LC_ALL", "LC_CTYPE", "LANG" }) |name| {
+        const value = std.mem.span(std.c.getenv(name) orelse continue);
+        if (value.len > 0) return value;
+    }
+    return "C";
+}
+
+/// Whether the symbol belongs to the numeric keypad.
+fn isKeypad(keysym: xkb.Keysym) bool {
+    return switch (@backingInt(keysym)) {
+        xkb.Keysym.KP_Space...xkb.Keysym.KP_Equal => true,
+        else => false,
+    };
+}
+
+/// The code point the symbol stands for, or null when it stands for none,
+/// as a modifier or a dead key does.
+fn codePoint(keysym: xkb.Keysym) ?u21 {
+    const code_point = keysym.toUTF32();
+    if (code_point == 0 or code_point > 0x10ffff) return null;
+    return @intCast(code_point);
+}
+
 fn named(keysym: xkb.Keysym) ?input.Key {
-    return switch (keysym) {
-        .@"return", .kp_enter => .enter,
-        .escape => .escape,
-        .tab, .kp_tab => .tab,
-        .backspace => .backspace,
-        .delete, .kp_delete => .delete,
-        .insert, .kp_insert => .insert,
-        .left, .kp_left => .left,
-        .right, .kp_right => .right,
-        .up, .kp_up => .up,
-        .down, .kp_down => .down,
-        .home, .kp_home => .home,
-        .end, .kp_end => .end,
-        .page_up, .kp_page_up => .page_up,
-        .page_down, .kp_page_down => .page_down,
-        .f1 => .f1,
-        .f2 => .f2,
-        .f3 => .f3,
-        .f4 => .f4,
-        .f5 => .f5,
-        .f6 => .f6,
-        .f7 => .f7,
-        .f8 => .f8,
-        .f9 => .f9,
-        .f10 => .f10,
-        .f11 => .f11,
-        .f12 => .f12,
+    return switch (@backingInt(keysym)) {
+        xkb.Keysym.Return, xkb.Keysym.KP_Enter => .enter,
+        xkb.Keysym.Escape => .escape,
+        xkb.Keysym.Tab, xkb.Keysym.KP_Tab => .tab,
+        xkb.Keysym.BackSpace => .backspace,
+        xkb.Keysym.Delete, xkb.Keysym.KP_Delete => .delete,
+        xkb.Keysym.Insert, xkb.Keysym.KP_Insert => .insert,
+        xkb.Keysym.Left, xkb.Keysym.KP_Left => .left,
+        xkb.Keysym.Right, xkb.Keysym.KP_Right => .right,
+        xkb.Keysym.Up, xkb.Keysym.KP_Up => .up,
+        xkb.Keysym.Down, xkb.Keysym.KP_Down => .down,
+        xkb.Keysym.Home, xkb.Keysym.KP_Home => .home,
+        xkb.Keysym.End, xkb.Keysym.KP_End => .end,
+        xkb.Keysym.Page_Up, xkb.Keysym.KP_Page_Up => .page_up,
+        xkb.Keysym.Page_Down, xkb.Keysym.KP_Page_Down => .page_down,
+        xkb.Keysym.F1 => .f1,
+        xkb.Keysym.F2 => .f2,
+        xkb.Keysym.F3 => .f3,
+        xkb.Keysym.F4 => .f4,
+        xkb.Keysym.F5 => .f5,
+        xkb.Keysym.F6 => .f6,
+        xkb.Keysym.F7 => .f7,
+        xkb.Keysym.F8 => .f8,
+        xkb.Keysym.F9 => .f9,
+        xkb.Keysym.F10 => .f10,
+        xkb.Keysym.F11 => .f11,
+        xkb.Keysym.F12 => .f12,
         else => null,
     };
 }
@@ -434,6 +496,12 @@ test "a dead key and a letter compose into one character" {
 
     _ = tap(&keyboard, evdev.apostrophe);
     try expectPress(.space, .{}, "'", tap(&keyboard, evdev.space));
+
+    // A modifier pressed after the sequence does not type its character
+    // again.
+    _ = tap(&keyboard, evdev.apostrophe);
+    try expectPress(.char('e'), .{}, "é", tap(&keyboard, evdev.e));
+    try expectPress(unidentified, .{}, null, tap(&keyboard, evdev.left_shift));
 }
 
 test "a modifier key does not repeat and a letter does" {

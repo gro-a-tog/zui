@@ -3,7 +3,12 @@
     .version = "0.0.0",
     .fingerprint = 0xc00160db3c1a7c28, // Changing this has security and trust implications.
     .minimum_zig_version = "0.18.0-dev.1300+5f414f449",
-    .dependencies = .{},
+    .dependencies = .{
+        .xkbcommon = .{
+            .url = "git+https://github.com/gro-a-tog/zig-xkbcommon#87e0910e12af79cbb74a37143c881abea32c96b7",
+            .hash = "xkbcommon-0.4.0-dev-VDqIe3a9AQDQa1H4Vh7__mVphznD-7tyNWdnjFgf-9fC",
+        },
+    },
     .paths = .{
         "build.zig",
         "build.zig.zon",
