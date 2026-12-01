@@ -26,6 +26,11 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
     // Some tests hand xkbcommon a keymap that cannot compile, and what it
     // then logs would read as a failure.
     run.setEnvironmentVariable("XKB_LOG_LEVEL", "critical");
+    // One test takes the locale from the environment. It passes only when
+    // an empty variable is skipped and `LC_CTYPE` is read ahead of `LANG`.
+    run.setEnvironmentVariable("LC_ALL", "");
+    run.setEnvironmentVariable("LC_CTYPE", "en_US.UTF-8");
+    run.setEnvironmentVariable("LANG", "xx_XX.no-such-charset");
     b.step("test-xkb", "Run the keyboard tests, which need libxkbcommon").dependOn(&run.step);
 }
 

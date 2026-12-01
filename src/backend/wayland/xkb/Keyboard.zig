@@ -21,7 +21,8 @@ compose: ?Compose,
 pub const Options = struct {
     /// The locale whose compose table joins a dead key and a letter into one
     /// character, such as `en_US.UTF-8`. Null takes it from `LC_ALL`,
-    /// `LC_CTYPE` or `LANG` in the environment, as libc does.
+    /// `LC_CTYPE` or `LANG` in the environment, as libc does. `init` reads the
+    /// string and keeps no pointer to it.
     locale: ?[:0]const u8 = null,
 };
 
@@ -289,6 +290,7 @@ const evdev = struct {
     const apostrophe = 40;
     const left_shift = 42;
     const c = 46;
+    const digit_1 = 2;
     const left_alt = 56;
     const space = 57;
     const caps_lock = 58;
@@ -348,6 +350,14 @@ test "shift changes the text and not the key" {
     try expectPress(.char('a'), .{ .shift = true }, "A", tap(&keyboard, evdev.a));
     try expectPress(unidentified, .{ .shift = true }, null, keyboard.key(evdev.left_shift, false));
     try expectPress(.char('a'), .{}, "a", tap(&keyboard, evdev.a));
+}
+
+test "a shifted symbol keeps the key of the unshifted one" {
+    var keyboard = try initTest("us", "");
+    defer keyboard.deinit();
+
+    _ = keyboard.key(evdev.left_shift, true);
+    try expectPress(.char('1'), .{ .shift = true }, "!", tap(&keyboard, evdev.digit_1));
 }
 
 test "caps lock changes the text and holds no modifier" {
@@ -453,6 +463,41 @@ test "the compositor's modifiers replace the ones the keys gave" {
     try expectPress(.char('a'), .{}, "a", tap(&keyboard, evdev.a));
 }
 
+test "keys and the compositor's modifiers arrive in turn" {
+    var keyboard = try initTest("us", "");
+    defer keyboard.deinit();
+
+    // A compositor follows the key event of a modifier with the modifiers
+    // that result, so both update the state. Caps lock is bit 1.
+    _ = keyboard.key(evdev.left_shift, true);
+    keyboard.updateModifiers(1, 0, 0, 0);
+    try expectPress(.char('a'), .{ .shift = true }, "A", tap(&keyboard, evdev.a));
+    _ = keyboard.key(evdev.left_shift, false);
+    keyboard.updateModifiers(0, 0, 0, 0);
+    try expectPress(.char('a'), .{}, "a", tap(&keyboard, evdev.a));
+
+    _ = keyboard.key(evdev.caps_lock, true);
+    keyboard.updateModifiers(2, 0, 2, 0);
+    _ = keyboard.key(evdev.caps_lock, false);
+    keyboard.updateModifiers(0, 0, 2, 0);
+    try expectPress(.char('a'), .{}, "A", tap(&keyboard, evdev.a));
+
+    _ = keyboard.key(evdev.caps_lock, true);
+    keyboard.updateModifiers(2, 0, 2, 0);
+    _ = keyboard.key(evdev.caps_lock, false);
+    keyboard.updateModifiers(0, 0, 0, 0);
+    try expectPress(.char('a'), .{}, "a", tap(&keyboard, evdev.a));
+}
+
+test "the compositor's group picks the layout" {
+    var keyboard = try initTest("us,de", ",");
+    defer keyboard.deinit();
+
+    try expectPress(.char('y'), .{}, "y", tap(&keyboard, evdev.y));
+    keyboard.updateModifiers(0, 0, 0, 1);
+    try expectPress(.char('z'), .{}, "z", tap(&keyboard, evdev.y));
+}
+
 test "the keypad follows Num Lock" {
     var keyboard = try initTest("us", "");
     defer keyboard.deinit();
@@ -482,6 +527,17 @@ test "keymap text as a compositor sends it" {
     try std.testing.expectError(error.InvalidKeymap, keyboard.setKeymap("xkb_keymap {"));
     try std.testing.expectError(error.InvalidKeymap, keyboard.setKeymapFromNames("no-such-layout", ""));
     try expectPress(.char('a'), .{}, "a", tap(&keyboard, evdev.q));
+}
+
+test "the compose table's locale comes from the environment" {
+    // `build/xkb.zig` runs the tests with an empty `LC_ALL`, a `LC_CTYPE`
+    // that has a compose table and a `LANG` that has none.
+    var keyboard: Keyboard = try .init(.{});
+    defer keyboard.deinit();
+    try keyboard.setKeymapFromNames("us", "intl");
+
+    _ = tap(&keyboard, evdev.apostrophe);
+    try expectPress(.char('e'), .{}, "é", tap(&keyboard, evdev.e));
 }
 
 test "a locale with no compose table still types" {
