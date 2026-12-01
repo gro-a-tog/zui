@@ -153,12 +153,15 @@ pub fn run(
     // A tape with a grid lays its grids out by `grid`, which reads the
     // flexbox fields of the items too. Few tapes have either, and saying so
     // keeps the code of the other passes as cheap as it was before them.
-    if (tape.layout_extra) |extra| {
-        if (extra.grids.items.len != 0) {
+    // A tape that has either has scratch, so a tape with neither pays one
+    // test here where the two lists would cost two: 42 instructions on a
+    // frame of the benchmark's table that lays out 21 views.
+    if (tape.layout_scratch != null) {
+        if (tape.grids.items.len != 0) {
             @branchHint(.unlikely);
             return runAs(true, true, Error, tape, space, context, leafSize);
         }
-        if (extra.flexboxes.items.len != 0) {
+        if (tape.flexboxes.items.len != 0) {
             @branchHint(.unlikely);
             return runAs(true, false, Error, tape, space, context, leafSize);
         }
@@ -177,36 +180,39 @@ fn runAs(
 ) Error!geometry.Size {
     const nodes = tape.nodes.slice();
     if (nodes.len == 0) return .{};
-    const extra: *Tape.LayoutExtra = if (flexible) tape.layout_extra.? else undefined;
+    const scratch: *Tape.LayoutScratch = if (flexible) tape.layout_scratch.? else undefined;
     if (flexible) {
-        const index = &extra.flexbox_index;
-        try index.resize(extra.gpa, nodes.len);
+        const index = &scratch.flexbox_index;
+        try index.resize(scratch.gpa, nodes.len);
         @memset(index.items, Tape.Flexbox.none);
-        for (extra.flexboxes.items, 0..) |flexbox, i| index.items[flexbox.node] = @intCast(i);
+        for (tape.flexboxes.items, 0..) |flexbox, i| index.items[flexbox.node] = @intCast(i);
     }
     if (gridded) {
-        const index = &extra.grid_index;
-        try index.resize(extra.gpa, nodes.len);
+        const index = &scratch.grid_index;
+        try index.resize(scratch.gpa, nodes.len);
         @memset(index.items, Tape.Grid.none);
-        for (extra.grids.items, 0..) |record, i| index.items[record.node] = @intCast(i);
+        for (tape.grids.items, 0..) |record, i| index.items[record.node] = @intCast(i);
     }
     const P = Pass(flexible, gridded, Error, @TypeOf(context), leafSize);
+    // The passes of rows and columns take no list of flexboxes or grids.
+    // Handed the two lists, they cost the rebuild of the small grid 2,048
+    // instructions more, from the registers LLVM then gave their loops.
     const pass: P = .{
         .columns = .{
             .kind = nodes.items(.kind),
             .end = nodes.items(.end),
             .layout = nodes.items(.layout),
-            .flexbox = if (flexible) extra.flexbox_index.items else &.{},
-            .flexboxes = if (flexible) extra.flexboxes.items else &.{},
-            .grid = if (gridded) extra.grid_index.items else &.{},
-            .grids = if (gridded) extra.grids.items else &.{},
+            .flexbox = if (flexible) scratch.flexbox_index.items else &.{},
+            .flexboxes = if (flexible) tape.flexboxes.items else &.{},
+            .grid = if (gridded) scratch.grid_index.items else &.{},
+            .grids = if (gridded) tape.grids.items else &.{},
             .rect = nodes.items(.rect),
         },
         .context = context,
         .scale = space.scale,
-        .extra = extra,
+        .scratch = scratch,
     };
-    if (gridded) try prepareGrids(extra, pass.columns);
+    if (gridded) try prepareGrids(scratch, tape.grids.items, pass.columns);
 
     var content = try @call(.always_inline, P.measure, .{ pass, .horizontal, 0, nodes.len, context });
     pass.placeRoot(.horizontal, space.width, content, space.width);
@@ -565,9 +571,9 @@ fn Pass(
         columns: Columns,
         context: Context,
         scale: f32,
-        /// What the tape keeps of flexbox and grid, whose grid layouts and
-        /// scratch a grid reads. Undefined on a tape with neither.
-        extra: *Tape.LayoutExtra,
+        /// What layout keeps for the tape's flexboxes and grids, whose grid
+        /// layouts and items a grid reads. Undefined on a tape with neither.
+        scratch: *Tape.LayoutScratch,
 
         const Self = @This();
 
@@ -1176,12 +1182,12 @@ fn Pass(
 
         fn gridParts(pass: Self, n: usize) GridParts {
             const record = pass.columns.gridOf(n).?;
-            const extra = pass.extra;
+            const scratch = pass.scratch;
             return .{
-                .layout = &extra.grid_layouts.items[record.layout],
+                .layout = &scratch.grid_layouts.items[record.layout],
                 .template = record.template.?,
-                .items = extra.grid_items.items[record.first..record.last],
-                .nodes = extra.grid_nodes.items[record.first..record.last],
+                .items = scratch.grid_items.items[record.first..record.last],
+                .nodes = scratch.grid_nodes.items[record.first..record.last],
             };
         }
 
@@ -1211,7 +1217,7 @@ fn Pass(
         /// items when the axis is the first.
         fn gridContent(pass: Self, comptime axis: Axis, n: usize) Error!f32 {
             const parts = pass.gridParts(n);
-            const gpa = pass.extra.gpa;
+            const gpa = pass.scratch.gpa;
             const spaces = pass.gridSpaces(n, null);
             if (axis == .horizontal) _ = try parts.layout.place(gpa, parts.template, parts.items, spaces);
             const sizes: GridSizes = .{ .pass = pass, .nodes = parts.nodes };
@@ -1224,7 +1230,7 @@ fn Pass(
         /// a min-content constraint.
         fn gridMinContent(pass: Self, n: usize) Error!f32 {
             const parts = pass.gridParts(n);
-            const gpa = pass.extra.gpa;
+            const gpa = pass.scratch.gpa;
             _ = try parts.layout.place(gpa, parts.template, parts.items, pass.gridSpaces(n, null));
             const sizes: GridSizes = .{ .pass = pass, .nodes = parts.nodes };
             try parts.layout.measure(gpa, .horizontal, parts.items, sizes);
@@ -1238,7 +1244,7 @@ fn Pass(
         fn gridArrange(pass: Self, comptime axis: Axis, n: usize, start: f32, inner: f32) Error!void {
             const columns = pass.columns;
             const parts = pass.gridParts(n);
-            const gpa = pass.extra.gpa;
+            const gpa = pass.scratch.gpa;
             const sizes: GridSizes = .{ .pass = pass, .nodes = parts.nodes };
             if (axis == .horizontal) {
                 // An auto-fill repeat counts its tracks in the width it has.
@@ -1595,29 +1601,29 @@ fn gridAxis(comptime axis: Axis) css_grid.Axis {
 /// Finds which elements lay out a grid of their own and which are subgrids
 /// of the grid they are in, and gathers the items of each grid of its own,
 /// its subgrids' items after each subgrid, into the tape's scratch.
-fn prepareGrids(extra: *Tape.LayoutExtra, columns: Columns) Allocator.Error!void {
-    const gpa = extra.gpa;
-    for (extra.grids.items) |*record| record.role = if (record.template != null) .root else .item;
+fn prepareGrids(scratch: *Tape.LayoutScratch, grids: []Tape.Grid, columns: Columns) Allocator.Error!void {
+    const gpa = scratch.gpa;
+    for (grids) |*record| record.role = if (record.template != null) .root else .item;
     var subgrids: usize = 0;
-    for (extra.grids.items) |*record| {
+    for (grids) |*record| {
         if (record.role != .root) continue;
         subgrids += markSubgrids(columns, record.node);
     }
-    extra.grid_items.clearRetainingCapacity();
-    extra.grid_nodes.clearRetainingCapacity();
-    extra.grid_subgrids.clearRetainingCapacity();
+    scratch.grid_items.clearRetainingCapacity();
+    scratch.grid_nodes.clearRetainingCapacity();
+    scratch.grid_subgrids.clearRetainingCapacity();
     // Items point at their subgrids, which must not move.
-    try extra.grid_subgrids.ensureTotalCapacity(gpa, subgrids);
+    try scratch.grid_subgrids.ensureTotalCapacity(gpa, subgrids);
     var layouts: u32 = 0;
-    for (extra.grids.items) |*record| {
+    for (grids) |*record| {
         if (record.role != .root) continue;
         record.layout = layouts;
         layouts += 1;
-        record.first = @intCast(extra.grid_items.items.len);
-        try appendGridItems(extra, columns, record.node);
-        record.last = @intCast(extra.grid_items.items.len);
+        record.first = @intCast(scratch.grid_items.items.len);
+        try appendGridItems(scratch, columns, record.node);
+        record.last = @intCast(scratch.grid_items.items.len);
     }
-    while (extra.grid_layouts.items.len < layouts) try extra.grid_layouts.append(gpa, .empty);
+    while (scratch.grid_layouts.items.len < layouts) try scratch.grid_layouts.append(gpa, .empty);
 }
 
 /// Marks the children of grid `n` that are subgrids, and theirs, and
@@ -1636,25 +1642,25 @@ fn markSubgrids(columns: Columns, n: usize) usize {
 
 /// Appends the children of grid `n` as items, each subgrid followed by its
 /// own items.
-fn appendGridItems(extra: *Tape.LayoutExtra, columns: Columns, n: usize) Allocator.Error!void {
-    const gpa = extra.gpa;
+fn appendGridItems(scratch: *Tape.LayoutScratch, columns: Columns, n: usize) Allocator.Error!void {
+    const gpa = scratch.gpa;
     var c = n + 1;
     while (c < columns.end[n]) : (c = columns.end[c]) {
-        const index = extra.grid_items.items.len;
-        try extra.grid_items.append(gpa, gridItem(columns, c));
-        try extra.grid_nodes.append(gpa, @intCast(c));
+        const index = scratch.grid_items.items.len;
+        try scratch.grid_items.append(gpa, gridItem(columns, c));
+        try scratch.grid_nodes.append(gpa, @intCast(c));
         if (!columns.isSubgrid(c)) continue;
-        try appendGridItems(extra, columns, c);
+        try appendGridItems(scratch, columns, c);
         const record = columns.gridOf(c).?;
         const padding = columns.layout[c].padding;
-        extra.grid_subgrids.appendAssumeCapacity(.{
+        scratch.grid_subgrids.appendAssumeCapacity(.{
             .template = record.template.?.*,
             .columns = record.subgrid.columns,
             .rows = record.subgrid.rows,
             .insets = .{ .top = padding.top, .right = padding.right, .bottom = padding.bottom, .left = padding.left },
-            .count = @intCast(extra.grid_items.items.len - index - 1),
+            .count = @intCast(scratch.grid_items.items.len - index - 1),
         });
-        extra.grid_items.items[index].subgrid = &extra.grid_subgrids.items[extra.grid_subgrids.items.len - 1];
+        scratch.grid_items.items[index].subgrid = &scratch.grid_subgrids.items[scratch.grid_subgrids.items.len - 1];
     }
 }
 
@@ -1968,7 +1974,7 @@ fn runBothWays(tape: *Tape, space: Space) !geometry.Size {
 
     var mirror: Tape = .{ .nodes = try tape.nodes.clone(gpa) };
     defer mirror.deinit(gpa);
-    for (tape.declaredFlexboxes()) |flexbox| try mirror.appendFlexbox(gpa, flexbox);
+    for (tape.flexboxes.items) |flexbox| try mirror.appendFlexbox(gpa, flexbox);
     @memset(mirror.nodes.items(.rect), stale);
     for (mirror.nodes.items(.layout)) |*layout| {
         layout.direction = switch (layout.direction) {
@@ -1984,7 +1990,7 @@ fn runBothWays(tape: *Tape, space: Space) !geometry.Size {
         const padding = layout.padding;
         layout.padding = .{ .top = padding.left, .right = padding.bottom, .bottom = padding.right, .left = padding.top };
     }
-    for (mirror.declaredFlexboxes()) |*flexbox| {
+    for (mirror.flexboxes.items) |*flexbox| {
         std.mem.swap(style.Length, &flexbox.min_width, &flexbox.min_height);
         std.mem.swap(style.Length, &flexbox.max_width, &flexbox.max_height);
         const margin = flexbox.margin;
@@ -2008,11 +2014,11 @@ fn runAsFlexbox(tape: *Tape, space: Space) !geometry.Size {
 
     var forced: Tape = .{ .nodes = try tape.nodes.clone(gpa) };
     defer forced.deinit(gpa);
-    for (tape.declaredFlexboxes()) |flexbox| try forced.appendFlexbox(gpa, flexbox);
+    for (tape.flexboxes.items) |flexbox| try forced.appendFlexbox(gpa, flexbox);
     @memset(forced.nodes.items(.rect), stale);
     var declared: std.bit_set.Dynamic = try .initEmpty(gpa, forced.nodes.len);
     defer declared.deinit(gpa);
-    for (forced.declaredFlexboxes()) |flexbox| declared.set(flexbox.node);
+    for (forced.flexboxes.items) |flexbox| declared.set(flexbox.node);
     for (0..forced.nodes.len) |i| {
         if (!declared.isSet(i)) try forced.appendFlexbox(gpa, .{ .node = @intCast(i) });
     }
@@ -3554,7 +3560,7 @@ test "a grid laid out again on the same tape allocates nothing" {
         _ = try appendGridded(&tape, .box, item, fixed(@floatFromInt(10 + index * 3), 20));
     }
     // The tape's grids take the allocator they were declared with.
-    tape.layout_extra.?.gpa = failing.allocator();
+    tape.layout_scratch.?.gpa = failing.allocator();
     _ = try run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, {}, noLeaf);
     const before = failing;
     _ = try run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, {}, noLeaf);
