@@ -881,7 +881,7 @@ pub fn nextRecords(
         // A clip that scrolls keeps its offset across restyles and renders,
         // as `Tape.appendClipAssumeCapacity` keeps it across renders.
         const held: ?Tape.Clip = current.clip orelse if (tape.clipByKey(key)) |_| null else last: {
-            for (tape.clipsBefore()) |last| if (last.key == key) break :last last;
+            for (tape.last_clips.items) |last| if (last.key == key) break :last last;
             break :last null;
         };
         if (held) |found| {

@@ -8,7 +8,7 @@
 //! then marked, so that the next frame runs the same bodies to render and
 //! shows whatever they changed. A body that changed nothing declares what it
 //! declared before, and that frame then lays out, paints and draws nothing
-//! for its view, as `keepUnchanged` in Window.zig says.
+//! for its view, as `allowKeep` in Window.zig says.
 //!
 //! A `Delivery` says what happened in one tagged union with a payload for
 //! each case, as `Term` in std/process/Child.zig says how a child ended.
@@ -51,6 +51,7 @@ pub const Delivery = union(enum) {
 /// to render. A body that fails leaves the path marked all the same: it may
 /// have changed state before it failed.
 pub fn run(core: *Core, target: u32, delivery: Delivery) Allocator.Error!void {
+    allowKeepPath(core, target);
     markPath(core, target, true);
     defer markPath(core, target, false);
     defer core.invalidate(target);
@@ -81,6 +82,18 @@ fn runMarked(core: *Core, delivery: Delivery) Allocator.Error!void {
     try core.renderRootFn(core.views.items(.header)[Core.root], &ui);
 }
 
+/// Lets the render that follows keep the tape of view `target` and of every
+/// view above it: those bodies run because of the event, and when it
+/// changed nothing they declare what they declared before.
+fn allowKeepPath(core: *Core, target: u32) void {
+    const parents = core.views.items(.parent);
+    var at = target;
+    while (true) : (at = parents[at]) {
+        core.allowKeep(at);
+        if (at == Core.root) break;
+    }
+}
+
 /// Sets or clears the mark that lets a body run in event mode, on view
 /// `target` and every view above it.
 fn markPath(core: *Core, target: u32, on: bool) void {
@@ -97,6 +110,7 @@ fn markPath(core: *Core, target: u32, on: bool) void {
 const testing = std.testing;
 const Io = std.Io;
 const TestWindow = @import("testing.zig").Window;
+const scene = @import("scene.zig");
 const FrameStats = Core.FrameStats;
 
 /// What the views of these tests report.
@@ -627,4 +641,141 @@ test "a timer whose body changes nothing that shows draws no frame" {
     const records = try window.renderer.records(testing.allocator);
     defer testing.allocator.free(records);
     try testing.expectEqual(10, records[0].rect.w);
+}
+
+/// A view whose every kind of field a test changes, one at a time: the
+/// width of a bar, which is its layout, its background, which is its
+/// paint, a text, the hover look of a button, and the props of the view a
+/// slot mounts and the slot's own padding.
+const Fields = struct {
+    pub const Props = struct { values: *const Values };
+
+    const Values = struct {
+        width: f32 = 40,
+        background: geometry.Color = .rgb(0x111111),
+        label: []const u8 = "a",
+        hover: geometry.Color = .rgb(0x222222),
+        swatch: geometry.Color = .rgb(0x333333),
+        slot_padding: f32 = 0,
+    };
+
+    const button_color: geometry.Color = .rgb(0x444444);
+
+    pub fn render(_: *Fields, ui: *Ui, props: Props) !void {
+        const values = props.values;
+        const column = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(column);
+        ui.close(ui.open(.{ .width = .{ .fixed = values.width }, .height = .{ .fixed = 10 }, .background = values.background }));
+        ui.write(values.label, .{});
+        ui.close(ui.open(.{ .id = .named("button"), .width = .{ .fixed = 20 }, .height = .{ .fixed = 10 }, .background = button_color, .hover = .{ .background = values.hover }, .clickable = true }));
+        _ = ui.mount(Swatch, .{ .color = values.swatch }, .{ .padding = .all(values.slot_padding) });
+    }
+
+    const Swatch = struct {
+        pub const Props = struct { color: geometry.Color };
+
+        pub fn render(_: *Swatch, ui: *Ui, props: Swatch.Props) !void {
+            ui.close(ui.open(.{ .width = .{ .fixed = 10 }, .height = .{ .fixed = 10 }, .background = props.color }));
+        }
+    };
+};
+
+/// Posts the root view of `window` and draws a frame, then does it again
+/// and expects that frame to draw nothing, since nothing changed. Returns
+/// the records.
+fn postTwice(window: *TestWindow, inbox: *Inbox) ![]scene.Record {
+    try postRoot(window, inbox);
+    try window.frame();
+    const draws = window.renderer.draws;
+    try postRoot(window, inbox);
+    try window.frame();
+    try testing.expectEqual(draws, window.renderer.draws);
+    return window.renderer.records(testing.allocator);
+}
+
+test "a change of one field of one element lays out, paints and draws, whatever kind of field it is" {
+    const gpa = testing.allocator;
+    var values: Fields.Values = .{};
+    var inbox: Inbox = .{};
+    var window: TestWindow = try .init(gpa, testing.io, Fields, .{ .values = &values }, .{ .size = .{ .w = 100, .h = 100 }, .wake = &inbox.wake });
+    defer window.deinit();
+    try window.frame();
+    {
+        const records = try postTwice(&window, &inbox);
+        defer gpa.free(records);
+        // The event pass made the spare, so even the first post keeps the
+        // tape and draws nothing.
+        try testing.expectEqual(1, window.renderer.draws);
+        // A bar, a glyph, the button and the swatch.
+        try testing.expectEqual(4, records.len);
+    }
+
+    values.width = 41;
+    {
+        const records = try postTwice(&window, &inbox);
+        defer gpa.free(records);
+        try testing.expectEqual(2, window.renderer.draws);
+        try testing.expectEqual(41, records[0].rect.w);
+    }
+
+    values.background = .rgb(0x111112);
+    {
+        const records = try postTwice(&window, &inbox);
+        defer gpa.free(records);
+        try testing.expectEqual(3, window.renderer.draws);
+        try testing.expectEqual(geometry.Color.rgb(0x111112), records[0].color);
+    }
+
+    values.label = "ab";
+    const button_rect = blk: {
+        const records = try postTwice(&window, &inbox);
+        defer gpa.free(records);
+        try testing.expectEqual(4, window.renderer.draws);
+        try testing.expectEqual(5, records.len);
+        try testing.expectEqual(Fields.button_color, records[3].color);
+        break :blk records[3].rect;
+    };
+
+    // The pointer on the button shows its hover look, and a new look shows
+    // in place of it.
+    try window.dispatch(.{ .pointer_move = .{ .x = button_rect.x + 5, .y = button_rect.y + 5 } });
+    try window.frame();
+    values.hover = .rgb(0x222223);
+    {
+        const records = try postTwice(&window, &inbox);
+        defer gpa.free(records);
+        try testing.expectEqual(6, window.renderer.draws);
+        try testing.expectEqual(geometry.Color.rgb(0x222223), records[3].color);
+    }
+
+    values.swatch = .rgb(0x333334);
+    {
+        const records = try postTwice(&window, &inbox);
+        defer gpa.free(records);
+        try testing.expectEqual(7, window.renderer.draws);
+        try testing.expectEqual(geometry.Color.rgb(0x333334), records[4].color);
+        try testing.expectEqual(0, records[4].rect.x);
+    }
+
+    values.slot_padding = 2;
+    {
+        const records = try postTwice(&window, &inbox);
+        defer gpa.free(records);
+        try testing.expectEqual(8, window.renderer.draws);
+        try testing.expectEqual(2, records[4].rect.x);
+    }
+}
+
+test "a render that invalidate asks for, or that new props start, lays out as it did" {
+    var source: u32 = 7;
+    var inbox: Inbox = .{};
+    var window: TestWindow = try .init(testing.allocator, testing.io, Reader, .{ .source = &source }, .{ .wake = &inbox.wake });
+    defer window.deinit();
+    try window.frame();
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(2, window.renderer.draws);
+    try testing.expectEqual(FrameStats{ .views_rendered = 1, .layouts = 1, .segments_painted = 1, .placements = 1 }, window.core.stats);
+    // No view that no event pass reached has a spare tape.
+    try testing.expectEqual(null, window.core.spares.items[Core.root].tape);
 }

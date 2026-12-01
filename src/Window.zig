@@ -77,13 +77,6 @@ handed: std.ArrayList(inherit.Handed) = .empty,
 restyles: inherit.Restyles = .{},
 /// The views laid out since the last paint, which is the views to paint.
 repaint: std.ArrayList(u32) = .empty,
-/// The views whose bodies are running to render, outermost first.
-rendering: std.ArrayList(Rendered) = .empty,
-/// The views whose bodies ran to render since `render` began, each after
-/// every view under it. `reserveView` gives both lists room for every
-/// row, this one for each pass of `render`, so that the start and the end
-/// of a body cannot fail.
-rendered: std.ArrayList(Rendered) = .empty,
 /// Runs the body of the root view, whose type only `init` could name.
 renderRootFn: *const fn (header: *align(view.max_align) view.Header, ui: *Ui) Allocator.Error!void,
 /// The scene is behind the views even where no view is marked: a frame
@@ -148,6 +141,22 @@ lit: Lit = .{},
 /// The sheet read at run time that styles the window, and what the cascade
 /// keeps for it, or null for none.
 styles: ?*cascade.Styles = null,
+
+/// By view, as an index into `views`: the spare tape that keeps what the
+/// view's tape held while its body runs again, which only a view that an
+/// event pass reached has, and whether the next render may keep it.
+spares: std.ArrayList(Spare) = .empty,
+/// The views whose bodies an event pass asked to run and which ran since
+/// `render` began, in the order they began, each before the views under
+/// it. `reserveView` gives it room for each pass of `render` for every
+/// row, so that the start of a body cannot fail.
+kept: std.ArrayList(Kept) = .empty,
+/// How many views of `spares` may keep their tape at their next render,
+/// which every render reads, so that a frame no event pass asked for pays
+/// one test of it.
+keep_marks: u32 = 0,
+/// Whether the last `render` gave a view back the tape it kept.
+has_kept: bool = false,
 
 /// The root view is always row 0.
 pub const root = 0;
@@ -247,8 +256,13 @@ pub fn deinit(core: *Self) void {
     core.handed.deinit(gpa);
     core.restyles.deinit(gpa);
     core.repaint.deinit(gpa);
-    core.rendering.deinit(gpa);
-    core.rendered.deinit(gpa);
+    for (core.spares.items) |spare| {
+        const tape = spare.tape orelse continue;
+        tape.deinit(gpa);
+        gpa.destroy(tape);
+    }
+    core.spares.deinit(gpa);
+    core.kept.deinit(gpa);
     core.pointer.deinit(gpa);
     for (core.scratch.items) |*tape| tape.deinit(gpa);
     core.scratch.deinit(gpa);
@@ -361,16 +375,9 @@ pub fn update(core: *Self, system: anytype) @TypeOf(system.*).Error!bool {
     }
     core.frame +%= 1;
     if (core.views.items(.dirty)[root].render) {
-        // A body that fails leaves its view marked to run, so the scene is
-        // marked stale only past the bodies.
         try core.render();
-        // Every body that ran declared what it declared before, and nothing
-        // else changed, so the scene stands as it was. Looks that rewrote
-        // records of a window that works out its damage leave the damage
-        // to compose.
-        if (patched == 0 and !core.hasWork()) {
-            core.takePending();
-            return core.stats.records_patched != 0;
+        if (core.has_kept) {
+            if (core.keepScene(patched)) |is_changed| return is_changed;
         }
     }
     core.is_stale = true;
@@ -418,10 +425,24 @@ fn hasWork(core: *const Self) bool {
 }
 
 /// Whether the next `update` may change the scene, which is whether the
-/// window needs a frame. A view marked to run may declare what it declared
-/// before, and then the frame changes nothing.
+/// window needs a frame. A view that an event pass ran may declare what it
+/// declared before, and then the frame changes nothing.
 pub fn needsFrame(core: *const Self) bool {
     return core.hasWork() or core.pending.records_patched != 0;
+}
+
+/// Ends an `update` whose bodies all declared what they declared before
+/// and in which nothing else changed, and returns whether looks rewrote
+/// records, or returns null when the frame has more to do. Looks that
+/// rewrote records of a window that works out its damage, `patched` of
+/// them, leave the damage to compose. Out of line, so that a frame that
+/// kept no tape pays one test for it.
+noinline fn keepScene(core: *Self, patched: u32) ?bool {
+    core.has_kept = false;
+    // `is_stale` is still as the events and the last frame left it.
+    if (patched != 0 or core.hasWork()) return null;
+    core.takePending();
+    return core.stats.records_patched != 0;
 }
 
 /// Moves what events did since the last `update` into `stats`.
@@ -575,8 +596,7 @@ fn notePainted(core: *Self, index: u32) Allocator.Error!void {
 /// bodies and the sheet declared.
 pub fn render(core: *Self) Allocator.Error!void {
     // A frame that failed may have left the entries of the bodies it ran.
-    core.rendering.clearRetainingCapacity();
-    core.rendered.clearRetainingCapacity();
+    core.kept.clearRetainingCapacity();
     var is_forgetting = core.groups.count() > core.groups.limit;
     if (is_forgetting) inherit.forget(core);
     for (0..render_passes) |_| {
@@ -597,81 +617,108 @@ pub fn render(core: *Self) Allocator.Error!void {
     }
     const animations = &core.scene.animations;
     if (animations.declared.items.len != 0 or animations.entries.count() != 0) try animation.takeDeclared(core, false);
-    try core.keepUnchanged();
+    if (core.kept.items.len != 0 or core.keep_marks != 0) core.keepUnchanged();
 }
 
 /// How many times `render` runs the bodies at most.
 const render_passes = 3;
 
-/// A view whose body ran to render, and what `keepUnchanged` needs to tell
-/// afterwards whether it declared what it declared before.
-const Rendered = struct {
+/// What a view keeps to tell whether its body declared what it declared
+/// before.
+const Spare = struct {
+    /// What the view's tape held while its body runs, which `allowKeep`
+    /// makes once an event pass reaches the view.
+    tape: ?*Tape = null,
+    /// Whether the next render of the view keeps what its tape holds.
+    is_marked: bool = false,
+};
+
+/// A view whose tape `Tape.keepInto` kept as its body began to run.
+const Kept = struct {
     view: u32,
-    /// The view's `renders` when its body ran. A view whose body ran again
-    /// in the same frame has a later entry, and this one no longer counts.
+    /// The view's `renders` then. A view whose body ran again in the same
+    /// frame no longer keeps what it held.
     renders: u32,
-    /// Where the entries of the views under it start in `rendered`.
-    first: u32,
     /// Its marks before its body ran.
     marks: view.Dirty,
 };
 
-/// Notes that the body of view `index` starts to render into `tape`, and
-/// readies the tape, keeping what it holds as the tape of the render
-/// before.
-fn noteRender(core: *Self, index: u32, tape: *Tape) void {
+/// Lets the next render of view `index` keep what its tape holds, so that
+/// a render that declares the same draws nothing: makes the view's spare
+/// tape, and gives it room for what the tape holds. An event pass calls it
+/// for the views it runs, whose next render often declares the same. A
+/// render for any other reason, which new props mostly start, declares as
+/// it did. With no memory for the spare, the view keeps nothing, as
+/// `shrinkAndFree` of std/array_list.zig keeps its capacity when it has
+/// none to shrink into.
+pub fn allowKeep(core: *Self, index: u32) void {
+    const spare = &core.spares.items[index];
+    if (spare.is_marked) return;
+    const tape = core.tapeOf(index);
+    if (tape.nodes.len == 0) return;
+    const kept = spare.tape orelse made: {
+        const made = core.gpa.create(Tape) catch return;
+        made.* = .empty;
+        spare.tape = made;
+        break :made made;
+    };
+    tape.reserveSpare(kept, core.gpa) catch return;
+    spare.is_marked = true;
+    core.keep_marks += 1;
+}
+
+/// Readies the tape of view `index` for its body, which `allowKeep` may
+/// have let keep what the tape holds: so when the tape is laid out as the
+/// window shows it. Out of line, so that a render no event pass asked for
+/// pays the test of `keep_marks` alone.
+noinline fn turnKeeping(core: *Self, index: u32, tape: *Tape) void {
+    const spare = &core.spares.items[index];
+    if (!spare.is_marked) return tape.clearRetainingCapacity();
+    spare.is_marked = false;
+    core.keep_marks -= 1;
     const marks = core.views.items(.dirty)[index];
-    core.rendering.appendAssumeCapacity(.{ .view = index, .renders = core.views.items(.renders)[index], .first = @intCast(core.rendered.items.len), .marks = marks });
-    tape.turn(!marks.layout);
+    if (marks.layout or tape.nodes.len == 0) return tape.clearRetainingCapacity();
+    if (!tape.keepInto(spare.tape.?)) return;
+    core.kept.appendAssumeCapacity(.{ .view = index, .renders = core.views.items(.renders)[index], .marks = marks });
 }
 
-/// Notes that the body of view `index` ended, after the bodies of the views
-/// it mounts.
-fn noteRendered(core: *Self, index: u32) void {
-    const entry = core.rendering.pop().?;
-    assert(entry.view == index);
-    core.rendered.appendAssumeCapacity(entry);
-}
-
-/// Gives each view whose body ran and declared what it declared before
-/// the tape it had, with its layout and its records, so that the frame
-/// lays out, paints and draws nothing for it. A view under which another
-/// lays out again lays out again too, since its size may follow. Every
-/// other view keeps what its body declared, marked for layout as `endRender`
-/// left it, and its tape gets room for the next render. It runs after the
-/// sheet and the transitions wrote into the tapes, and `rendered` lists a
-/// view after every view under it, so each view knows by its turn whether
-/// one under it lays out again.
-fn keepUnchanged(core: *Self) Allocator.Error!void {
-    defer core.rendered.clearRetainingCapacity();
+/// Gives each view whose tape `turnKeeping` kept, and whose body declared
+/// what it declared before, the tape it had, with its layout and its
+/// records, so that the frame lays out, paints and draws nothing for it.
+/// A view under which another lays out again lays out too, since its size
+/// may follow. It runs after the sheet and the transitions wrote into the
+/// tapes, and from the last entry, so that each view comes after the views
+/// under it.
+fn keepUnchanged(core: *Self) void {
+    defer core.kept.clearRetainingCapacity();
     const dirty = core.views.items(.dirty);
-    const tapes = core.views.items(.tape);
     const renders = core.views.items(.renders);
-    // One past the last entry whose view lays out again.
-    var changed_end: u32 = 0;
-    for (core.rendered.items, 0..) |entry, at| {
-        if (renders[entry.view] != entry.renders) continue;
-        const tape = &tapes[entry.view];
-        if (changed_end <= entry.first and tape.is_before_shown and core.isUnchanged(entry.view)) {
-            tape.restore();
-            const marks = &dirty[entry.view];
-            marks.layout = false;
-            marks.has_content = entry.marks.has_content;
-            marks.has_measured = entry.marks.has_measured;
-            continue;
-        }
-        changed_end = @intCast(at + 1);
-        try tape.reserveBefore(core.gpa);
+    var i = core.kept.items.len;
+    while (i > 0) {
+        i -= 1;
+        const entry = core.kept.items[i];
+        if (renders[entry.view] != entry.renders or !core.isUnchanged(entry.view)) continue;
+        core.tapeOf(entry.view).restore(core.spares.items[entry.view].tape.?);
+        const marks = &dirty[entry.view];
+        marks.layout = false;
+        marks.has_content = entry.marks.has_content;
+        marks.has_measured = entry.marks.has_measured;
+        core.has_kept = true;
+    }
+    // A view that an event pass reached and that no render reached, such
+    // as one that went, keeps nothing.
+    if (core.keep_marks != 0) {
+        for (core.spares.items) |*spare| spare.is_marked = false;
+        core.keep_marks = 0;
     }
 }
 
-/// Whether view `index`, whose body just ran, shows what it showed before:
-/// its tape is laid out and painted as the window shows it, the render
-/// declared the same, no view it mounts lays out again, and it has no
-/// text field.
+/// Whether view `index`, whose tape `turnKeeping` kept, shows what it
+/// showed before: the render declared the same, no view it mounts lays out
+/// again, and it has no text field and reports no caret.
 fn isUnchanged(core: *const Self, index: u32) bool {
     const tape = &core.views.items(.tape)[index];
-    if (!tape.is_before_shown or !tape.eql(tape.before.?)) return false;
+    if (!tape.eqlKept(core.spares.items[index].tape.?)) return false;
     // A view that did not run may lay out again: a sheet, or the elements
     // around its slot, restyled it.
     const dirty = core.views.items(.dirty);
@@ -748,11 +795,14 @@ fn reuseRetired(core: *Self, comptime V: type, index: u32) ?*align(view.max_alig
 }
 
 /// Starts a run of the body of view `index` and returns its tape, emptied.
-pub fn beginRender(core: *Self, index: u32) *Tape {
+/// Inline, as LLVM inlines it into `Ui.run` while it holds no call: with
+/// the call to `turnKeeping`, it stayed out of line, and that cost each
+/// render of the benchmark's table about 13 instructions.
+pub inline fn beginRender(core: *Self, index: u32) *Tape {
     core.views.items(.renders)[index] +%= 1;
     core.stats.views_rendered += 1;
     const tape = core.tapeOf(index);
-    core.noteRender(index, tape);
+    if (core.keep_marks != 0) core.turnKeeping(index, tape) else tape.clearRetainingCapacity();
     // The rectangles are those of the elements that are about to go, which
     // is so even when the body fails halfway.
     core.views.items(.dirty)[index].layout = true;
@@ -763,10 +813,7 @@ pub fn beginRender(core: *Self, index: u32) *Tape {
 /// Starts a run of a body in an event pass and returns the scratch tape it
 /// declares into, emptied. `depth` is how many bodies are running around it.
 pub fn beginEvent(core: *Self, depth: u32) Allocator.Error!*Tape {
-    if (depth == core.scratch.items.len) {
-        try core.scratch.ensureUnusedCapacity(core.gpa, 1);
-        core.scratch.appendAssumeCapacity(try .init(core.gpa));
-    }
+    if (depth == core.scratch.items.len) try core.scratch.append(core.gpa, .empty);
     core.pending.event_views += 1;
     const tape = &core.scratch.items[depth];
     tape.clearRetainingCapacity();
@@ -808,7 +855,6 @@ pub fn endRender(core: *Self, index: u32) void {
         dirty.takes_width = first.width == .grow or first.width == .percent;
         dirty.takes_height = first.height == .grow or first.height == .percent;
     }
-    core.noteRendered(index);
 }
 
 /// The context `layout.run` hands back with each leaf it sizes: the rows,
@@ -1053,15 +1099,15 @@ fn reserveView(core: *Self) Allocator.Error!u32 {
     try core.views.ensureUnusedCapacity(gpa, 1);
     try core.handed.ensureUnusedCapacity(gpa, 1);
     try core.free_views.ensureTotalCapacity(gpa, core.views.len + 1);
-    try core.rendering.ensureTotalCapacity(gpa, core.views.len + 1);
-    try core.rendered.ensureTotalCapacity(gpa, render_passes * (core.views.len + 1));
+    try core.spares.ensureUnusedCapacity(gpa, 1);
+    try core.kept.ensureTotalCapacity(gpa, render_passes * (core.views.len + 1));
     try core.scene.segments.ensureUnusedCapacity(gpa, 1);
     try core.scene.drawn.ensureUnusedCapacity(gpa, 1);
-    const tape: Tape = try .init(gpa);
     const index: u32 = @intCast(core.views.addOneAssumeCapacity());
     core.handed.appendAssumeCapacity(.{});
+    core.spares.appendAssumeCapacity(.{});
     const views = core.views.slice();
-    views.items(.tape)[index] = tape;
+    views.items(.tape)[index] = .empty;
     views.items(.children)[index] = .empty;
     views.items(.retired)[index] = null;
     views.items(.segment)[index] = @intCast(core.scene.segments.items.len);
@@ -1120,8 +1166,8 @@ fn destroyView(core: *Self, index: u32) void {
     core.removed_keys += 1;
     const tape = &views.items(.tape)[index];
     tape.clearRetainingCapacity();
-    // The next view in this row starts with no offsets and no lines.
-    tape.forgetBefore();
+    // The next view in this row starts with no offsets.
+    tape.last_clips.clearRetainingCapacity();
     views.items(.dirty)[index] = .{};
     const segment = &core.scene.segments.items[views.items(.segment)[index]];
     segment.records.clearRetainingCapacity();
@@ -1409,9 +1455,9 @@ pub fn Window(comptime Backend: type) type {
 
         /// Whether the next `frame` may have anything to draw, or anything
         /// to tell a tool that reads the window or to hear from it. An app
-        /// asks the platform for a frame only while this holds. A view
-        /// marked to run may declare what it declared before, and then the
-        /// frame draws nothing, which `is_drawn` tells.
+        /// asks the platform for a frame only while this holds. A view that
+        /// an event pass ran may declare what it declared before, and then
+        /// the frame draws nothing, which `is_drawn` tells.
         pub fn needsFrame(window: *const @This()) bool {
             if (speaks and window.providerWaits()) return true;
             return window.core.needsFrame();
@@ -1713,11 +1759,7 @@ test "a render that runs out of memory fails the frame, and the next one starts 
         failing.fail_index = failing.alloc_index + fail_at;
         core.stats = .{};
         if (core.render()) |_| break else |err| try testing.expectEqual(error.OutOfMemory, err);
-        // A body that failed leaves the root marked to run. A failure after
-        // the bodies, while their tapes get room for the next render, leaves
-        // what they declared marked for layout.
-        const marks = core.views.items(.dirty)[root];
-        try testing.expect(marks.render or marks.layout);
+        try testing.expect(core.views.items(.dirty)[root].render);
     }
     try testing.expect(fail_at > 0);
     failing.fail_index = std.math.maxInt(usize);
@@ -1773,13 +1815,10 @@ test "a frame with nothing marked draws nothing" {
     try testing.expectEqual(1, window.renderer.draws);
     try testing.expectEqual(FrameStats{}, window.core.stats);
 
-    // A body that runs and declares what it declared before changes
-    // nothing either.
     window.invalidate();
     try window.frame();
-    try testing.expectEqual(1, window.renderer.draws);
-    try testing.expectEqual(FrameStats{ .views_rendered = 1 }, window.core.stats);
-    try testing.expect(!window.needsFrame());
+    try testing.expectEqual(2, window.renderer.draws);
+    try testing.expectEqual(FrameStats{ .views_rendered = 1, .layouts = 1, .segments_painted = 1, .placements = 1 }, window.core.stats);
 }
 
 /// Rows of cells. Each row is a view, and a row's props carry the revision
@@ -1863,7 +1902,7 @@ test "a warm frame allocates nothing" {
     try testing.expect(failing.allocations > cold.allocations);
 
     // One row changes, then every row, then nothing: each is a frame that
-    // declares no more than a frame before it did. The last draws nothing.
+    // declares no more than a frame before it did.
     for ([_][3]u32{ .{ 0, 1, 0 }, .{ 1, 2, 1 }, .{ 1, 2, 1 } }) |next| {
         revisions = next;
         const before = failing;
@@ -1874,126 +1913,7 @@ test "a warm frame allocates nothing" {
         try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
         try testing.expectEqual(before.freed_bytes, failing.freed_bytes);
     }
-    try testing.expectEqual(3, window.renderer.draws);
-}
-
-/// A view whose every kind of field a test changes, one at a time: the
-/// width of a bar, which is its layout, its background, which is its
-/// paint, a text, the hover look of a button, and the props of the view a
-/// slot mounts and the slot's own padding.
-const Fields = struct {
-    pub const Props = struct { values: *const Values };
-
-    const Values = struct {
-        width: f32 = 40,
-        background: Color = .rgb(0x111111),
-        label: []const u8 = "a",
-        hover: Color = .rgb(0x222222),
-        swatch: Color = .rgb(0x333333),
-        slot_padding: f32 = 0,
-    };
-
-    const button_color: Color = .rgb(0x444444);
-
-    pub fn render(_: *Fields, ui: *Ui, props: Props) !void {
-        const values = props.values;
-        const column = ui.open(.{ .width = .fill, .height = .fill });
-        defer ui.close(column);
-        ui.close(ui.open(.{ .width = .{ .fixed = values.width }, .height = .{ .fixed = 10 }, .background = values.background }));
-        ui.write(values.label, .{});
-        ui.close(ui.open(.{ .id = .named("button"), .width = .{ .fixed = 20 }, .height = .{ .fixed = 10 }, .background = button_color, .hover = .{ .background = values.hover }, .clickable = true }));
-        _ = ui.mount(Swatch, .{ .color = values.swatch }, .{ .padding = .all(values.slot_padding) });
-    }
-
-    const Swatch = struct {
-        pub const Props = struct { color: Color };
-
-        pub fn render(_: *Swatch, ui: *Ui, props: Swatch.Props) !void {
-            ui.close(ui.open(.{ .width = .{ .fixed = 10 }, .height = .{ .fixed = 10 }, .background = props.color }));
-        }
-    };
-};
-
-/// Marks `window` to run, draws a frame, and then does it again and expects
-/// that frame to draw nothing, since nothing changed. Returns the records.
-fn drawTwice(window: *TestWindow) ![]Record {
-    window.invalidate();
-    try window.frame();
-    const draws = window.renderer.draws;
-    window.invalidate();
-    try window.frame();
-    try testing.expectEqual(draws, window.renderer.draws);
-    return window.renderer.records(testing.allocator);
-}
-
-test "a change of one field of one element lays out, paints and draws, whatever kind of field it is" {
-    const gpa = testing.allocator;
-    var values: Fields.Values = .{};
-    var window: TestWindow = try .init(gpa, testing.io, Fields, .{ .values = &values }, .{ .size = .{ .w = 100, .h = 100 } });
-    defer window.deinit();
-    try window.frame();
-    {
-        const records = try drawTwice(&window);
-        defer gpa.free(records);
-        try testing.expectEqual(1, window.renderer.draws);
-        // A bar, a glyph, the button and the swatch.
-        try testing.expectEqual(4, records.len);
-    }
-
-    values.width = 41;
-    {
-        const records = try drawTwice(&window);
-        defer gpa.free(records);
-        try testing.expectEqual(2, window.renderer.draws);
-        try testing.expectEqual(41, records[0].rect.w);
-    }
-
-    values.background = .rgb(0x111112);
-    {
-        const records = try drawTwice(&window);
-        defer gpa.free(records);
-        try testing.expectEqual(3, window.renderer.draws);
-        try testing.expectEqual(Color.rgb(0x111112), records[0].color);
-    }
-
-    values.label = "ab";
-    const button = blk: {
-        const records = try drawTwice(&window);
-        defer gpa.free(records);
-        try testing.expectEqual(4, window.renderer.draws);
-        try testing.expectEqual(5, records.len);
-        try testing.expectEqual(Fields.button_color, records[3].color);
-        break :blk records[3].rect;
-    };
-
-    // The pointer on the button shows its hover look, and a new look shows
-    // in place of it.
-    try window.dispatch(.{ .pointer_move = .{ .x = button.x + 5, .y = button.y + 5 } });
-    try window.frame();
-    values.hover = .rgb(0x222223);
-    {
-        const records = try drawTwice(&window);
-        defer gpa.free(records);
-        try testing.expectEqual(6, window.renderer.draws);
-        try testing.expectEqual(Color.rgb(0x222223), records[3].color);
-    }
-
-    values.swatch = .rgb(0x333334);
-    {
-        const records = try drawTwice(&window);
-        defer gpa.free(records);
-        try testing.expectEqual(7, window.renderer.draws);
-        try testing.expectEqual(Color.rgb(0x333334), records[4].color);
-        try testing.expectEqual(0, records[4].rect.x);
-    }
-
-    values.slot_padding = 2;
-    {
-        const records = try drawTwice(&window);
-        defer gpa.free(records);
-        try testing.expectEqual(8, window.renderer.draws);
-        try testing.expectEqual(2, records[4].rect.x);
-    }
+    try testing.expectEqual(4, window.renderer.draws);
 }
 
 /// A card that turns over in a second when `flipped` says.
@@ -2081,16 +2001,12 @@ test "a frame that runs out of memory fails, and the next one draws the whole sc
 /// A view in a slot that has padding and a background of its own, between
 /// two elements of its parent.
 const Framed = struct {
-    pub const Props = struct {
-        fill_height: bool = false,
-        /// The color of the band above the view, which a test changes.
-        top: *const Color = &.rgb(0xa),
-    };
+    pub const Props = struct { fill_height: bool = false };
 
     pub fn render(_: *Framed, ui: *Ui, props: Props) !void {
         const column = ui.open(.{ .width = .fill, .height = .fill });
         defer ui.close(column);
-        ui.close(ui.open(.{ .width = .fill, .height = .{ .fixed = 10 }, .background = props.top.* }));
+        ui.close(ui.open(.{ .width = .fill, .height = .{ .fixed = 10 }, .background = .rgb(0xa) }));
         _ = ui.mount(Inner, .{ .fill_height = props.fill_height }, .{
             .width = .fill,
             .height = if (props.fill_height) .fill else .auto,
@@ -2128,8 +2044,7 @@ test "a mounted view draws in the content box of its slot, between what its pare
 
 test "a view whose first element fills takes the height its slot ends up with" {
     const gpa = testing.allocator;
-    var top: Color = .rgb(0xa);
-    var window: TestWindow = try .init(gpa, testing.io, Framed, .{ .fill_height = true, .top = &top }, .{ .size = .{ .w = 100, .h = 80 } });
+    var window: TestWindow = try .init(gpa, testing.io, Framed, .{ .fill_height = true }, .{ .size = .{ .w = 100, .h = 80 } });
     defer window.deinit();
     try window.frame();
 
@@ -2139,9 +2054,7 @@ test "a view whose first element fills takes the height its slot ends up with" {
     try testing.expectEqual(Rect{ .x = 4, .y = 14, .w = 92, .h = 52 }, records[2].rect);
     try testing.expectEqual(Rect{ .x = 0, .y = 70, .w = 100, .h = 10 }, records[3].rect);
 
-    // A second frame lays out the parent, whose band changed, and finds the
-    // view laid out in that height already.
-    top = .rgb(0xe);
+    // A second frame finds the view laid out in that height already.
     window.invalidate();
     try window.frame();
     try testing.expectEqual(FrameStats{ .views_rendered = 1, .layouts = 1, .segments_painted = 1, .placements = 2 }, window.core.stats);
@@ -2591,30 +2504,24 @@ test "an atlas that fills and starts over paints again a view that shows only ic
 
 test "a scroll that a frame paints the scrolled view in damages the container too" {
     const Feed = struct {
-        pub const Props = struct { tint: *const u8, last: *const u8 };
+        pub const Props = struct { tint: *const u8 };
 
         pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
             const page = ui.open(.{ .width = .fill, .height = .fill, .background = .rgb(props.tint.*) });
             defer ui.close(page);
             const list = ui.scroll(.{ .id = .named("list"), .width = .fill, .height = .{ .fixed = 60 }, .gap = 2 });
             defer ui.close(list);
-            for (0..10) |i| {
-                const color: u24 = if (i == 9) props.last.* else @intCast(0x20 + i);
-                ui.close(ui.open(.{ .id = .index(i), .width = .fill, .height = .{ .fixed = 20 }, .background = .rgb(color) }));
-            }
+            for (0..10) |i| ui.close(ui.open(.{ .id = .index(i), .width = .fill, .height = .{ .fixed = 20 }, .background = .rgb(@intCast(0x20 + i)) }));
         }
     };
 
     var tint: u8 = 1;
-    var last: u8 = 0x29;
-    var window: TestWindow = try .init(testing.allocator, testing.io, Feed, .{ .tint = &tint, .last = &last }, .{ .has_damage = true, .size = .{ .w = 50, .h = 100 } });
+    var window: TestWindow = try .init(testing.allocator, testing.io, Feed, .{ .tint = &tint }, .{ .has_damage = true, .size = .{ .w = 50, .h = 100 } });
     defer window.deinit();
     try window.frame();
     window.core.scene.damage.clear();
-    // The body runs in the frame of the scroll and paints the page again,
-    // where only the last row, out of sight, changed.
+    // The body runs in the frame of the scroll and paints the same page.
     try window.dispatch(.{ .scroll = .{ .position = .{ .x = 25, .y = 30 }, .delta = .{ .y = 15 } } });
-    last = 0x30;
     window.invalidate();
     try window.frame();
     try testing.expectEqual(1, window.core.stats.segments_painted);
