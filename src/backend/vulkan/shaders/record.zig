@@ -21,6 +21,12 @@ const Vec4 = @Vector(4, f32);
 /// The values of `scene.Record.Kind` the stages tell apart.
 const kind_quad = 0;
 const kind_glyph = 1;
+const kind_shadow = 3;
+const kind_gradient = 4;
+
+/// The number of steps in a turn of a gradient's angle, as `scene.Record`
+/// has it.
+const angle_steps = 65536.0;
 
 /// The number of fixed-point steps in one logical pixel, as `scene.Record`
 /// has it.
@@ -67,6 +73,7 @@ const record = struct {
     const border_color = @extern(*addrspace(.input) const Vec4, .{ .name = "border_color", .decoration = .{ .location = 4 } });
     const kind = @extern(*addrspace(.input) const u32, .{ .name = "kind", .decoration = .{ .location = 5 } });
     const page = @extern(*addrspace(.input) const u32, .{ .name = "page", .decoration = .{ .location = 6 } });
+    const end_color = @extern(*addrspace(.input) const Vec4, .{ .name = "end_color", .decoration = .{ .location = 7 } });
 };
 
 const vertex_index = @extern(*addrspace(.input) const u32, .{ .name = "vertex_index" });
@@ -88,6 +95,9 @@ const out = struct {
     const band = @extern(*addrspace(.output) Vec4, .{ .name = "band_out", .decoration = .{ .flat = 8 } });
     const kind = @extern(*addrspace(.output) u32, .{ .name = "kind_out", .decoration = .{ .flat = 9 } });
     const layer = @extern(*addrspace(.output) f32, .{ .name = "layer_out", .decoration = .{ .flat = 10 } });
+    const along = @extern(*addrspace(.output) f32, .{ .name = "along_out", .decoration = .{ .location = 11 } });
+    const fill_end = @extern(*addrspace(.output) Vec4, .{ .name = "fill_end_out", .decoration = .{ .flat = 12 } });
+    const band_end = @extern(*addrspace(.output) Vec4, .{ .name = "band_end_out", .decoration = .{ .flat = 13 } });
 };
 
 const in = struct {
@@ -102,6 +112,9 @@ const in = struct {
     const band = @extern(*addrspace(.input) const Vec4, .{ .name = "band_in", .decoration = .{ .flat = 8 } });
     const kind = @extern(*addrspace(.input) const u32, .{ .name = "kind_in", .decoration = .{ .flat = 9 } });
     const layer = @extern(*addrspace(.input) const f32, .{ .name = "layer_in", .decoration = .{ .flat = 10 } });
+    const along = @extern(*addrspace(.input) const f32, .{ .name = "along_in", .decoration = .{ .location = 11 } });
+    const fill_end = @extern(*addrspace(.input) const Vec4, .{ .name = "fill_end_in", .decoration = .{ .flat = 12 } });
+    const band_end = @extern(*addrspace(.input) const Vec4, .{ .name = "band_end_in", .decoration = .{ .flat = 13 } });
 };
 
 export fn vertex() callconv(.spirv_vertex) void {
@@ -114,8 +127,11 @@ export fn vertex() callconv(.spirv_vertex) void {
 
     const tint = premultiplied(record.color.*);
     out.fill.* = tint * vec4(frame.opacity);
-    out.kind.* = record.kind.*;
     out.layer.* = @floatFromInt(record.page.*);
+    const kind = record.kind.*;
+    const is_blurred = kind == kind_shadow and record.b.*[0] != 0 and @min(size[0], size[1]) > 0.0;
+    const drawn_kind: u32 = if (kind == kind_shadow and !is_blurred) kind_quad else kind;
+    out.kind.* = drawn_kind;
 
     var texel = vec2(0);
     var texel_bounds = vec4(0);
@@ -125,10 +141,13 @@ export fn vertex() callconv(.spirv_vertex) void {
     var widths = vec4(0);
     var limits = vec2(0);
     var band = vec4(0);
+    var along: f32 = 0;
+    var fill_end = vec4(0);
+    var band_end = vec4(0);
 
     const a: Vec4 = @floatFromInt(record.a.*);
     const b: Vec4 = @floatFromInt(record.b.*);
-    if (record.kind.* == kind_quad) {
+    if (drawn_kind == kind_quad or drawn_kind == kind_gradient) {
         const half_size = size * vec2(frame.scale * 0.5);
         const center = (origin + size * vec2(0.5)) * vec2(frame.scale);
         const to_device = frame.scale / fixed_steps;
@@ -145,6 +164,46 @@ export fn vertex() callconv(.spirv_vertex) void {
         band = (edge + tint * vec4(1.0 - edge[3])) * vec4(frame.opacity);
 
         corner += (unit * vec2(2.0) - vec2(1.0)) * vec2(0.5 / frame.scale);
+
+        if (drawn_kind == kind_gradient) {
+            const angle = @as(f32, @floatFromInt(record.page.*)) * (6.28318530717959 / angle_steps);
+            const direction: Vec2 = .{ @sin(angle), -@cos(angle) };
+            const line = @max(@abs(2.0 * half_size[0] * direction[0]) + @abs(2.0 * half_size[1] * direction[1]), 1e-6);
+            const from_center = corner * vec2(frame.scale) - center;
+            const step = direction / vec2(line);
+            along = from_center[0] * step[0] + from_center[1] * step[1] + 0.5;
+            const end_tint = premultiplied(record.end_color.*);
+            fill_end = end_tint * vec4(frame.opacity);
+            band_end = (edge + end_tint * vec4(1.0 - edge[3])) * vec4(frame.opacity);
+        }
+    } else if (is_blurred) {
+        const device_size = size * vec2(frame.scale);
+        const center = (origin + size * vec2(0.5)) * vec2(frame.scale);
+        const sigma = b[0] / fixed_steps * frame.scale * 0.5;
+        const s = @max(sigma * @sqrt(2.0), 1e-6);
+        const s_inv = 1.0 / s;
+        const min_edge = @min(device_size[0], device_size[1]);
+        const largest = 0.5 * min_edge;
+        const corners = @min(a * vec4(frame.scale / fixed_steps), vec4(largest));
+        const r0 = @min(@sqrt(corners * corners + vec4(1.15 * 1.15 * s * s)), vec4(largest));
+        const r1 = @min(@sqrt(corners * corners + vec4(4.0 * s * s)), vec4(largest));
+        const half_extent = device_size * vec2(0.5 * s_inv);
+        const delta = 1.25 * s * (@exp(-half_extent[0] * half_extent[0]) - @exp(-half_extent[1] * half_extent[1]));
+        const adjusted: Vec2 = .{ device_size[0] + @min(delta, 0.0), device_size[1] - @max(delta, 0.0) };
+
+        outer = .{ center[0], center[1], adjusted[0] * 0.5, adjusted[1] * 0.5 };
+        radii = r1;
+        widths = vec4(2.0) * r1 / r0;
+        const longer = @max(adjusted[0], adjusted[1]);
+        inner = .{
+            0.5 * erf7(s_inv * 0.5 * (longer - 0.5 * corners[0])),
+            0.5 * erf7(s_inv * 0.5 * (longer - 0.5 * corners[1])),
+            0.5 * erf7(s_inv * 0.5 * (longer - 0.5 * corners[2])),
+            0.5 * erf7(s_inv * 0.5 * (longer - 0.5 * corners[3])),
+        };
+        limits = .{ s_inv, min_edge };
+
+        corner += (unit * vec2(2.0) - vec2(1.0)) * vec2((3.0 * sigma + 0.5) / frame.scale);
     } else {
         const source: Vec2 = .{ a[0], a[1] };
         const extent: Vec2 = .{ a[2], a[3] };
@@ -163,6 +222,9 @@ export fn vertex() callconv(.spirv_vertex) void {
     out.widths.* = widths;
     out.limits.* = limits;
     out.band.* = band;
+    out.along.* = along;
+    out.fill_end.* = fill_end;
+    out.band_end.* = band_end;
 
     const clip = corner / frame.viewport * vec2(2.0) - vec2(1.0);
     position.* = .{ clip[0], clip[1], 0.0, 1.0 };
@@ -170,7 +232,8 @@ export fn vertex() callconv(.spirv_vertex) void {
 
 export fn fragment() callconv(.{ .spirv_fragment = .{} }) void {
     const fill = in.fill.*;
-    if (in.kind.* == kind_quad) {
+    const kind = in.kind.*;
+    if (kind == kind_quad or kind == kind_gradient) {
         const at: Vec2 = .{ frag_coord.*[0], frag_coord.*[1] };
         const radii = in.radii.*;
         const widths = in.widths.*;
@@ -200,7 +263,31 @@ export fn fragment() callconv(.{ .spirv_fragment = .{} }) void {
             limits[1],
         ));
 
-        pixel.* = fill * vec4(inner_coverage) + in.band.* * vec4(outer_coverage - inner_coverage);
+        var background = fill;
+        var border = in.band.*;
+        if (kind == kind_gradient) {
+            const t = vec4(clamp(in.along.*, 0.0, 1.0));
+            background = fill + (in.fill_end.* - fill) * t;
+            border = border + (in.band_end.* - border) * t;
+        }
+        pixel.* = background * vec4(inner_coverage) + border * vec4(outer_coverage - inner_coverage);
+    } else if (kind == kind_shadow) {
+        const at: Vec2 = .{ frag_coord.*[0], frag_coord.*[1] };
+        const outer = in.outer.*;
+        const limits = in.limits.*;
+        const from_center = at - Vec2{ outer[0], outer[1] };
+        // The values of each corner come in the order of its radii.
+        const radius = cornerRadius(from_center, in.radii.*);
+        const exponent = cornerRadius(from_center, in.widths.*);
+        const p0 = @abs(from_center) - (Vec2{ outer[2], outer[3] } - vec2(radius));
+        const p1 = @max(p0, vec2(0.0));
+        const outside = if (p1[0] > 0.0 and p1[1] > 0.0)
+            pow(pow(p1[0], exponent) + pow(p1[1], exponent), 1.0 / exponent)
+        else
+            p1[0] + p1[1];
+        const distance = outside + @min(@max(p0[0], p0[1]), 0.0) - radius;
+        const alpha = cornerRadius(from_center, in.inner.*) * (erf7(limits[0] * (limits[1] + distance)) - erf7(limits[0] * distance));
+        pixel.* = fill * vec4(alpha);
     } else {
         const bounds = in.texel_bounds.*;
         const at = @min(@max(in.texel.*, Vec2{ bounds[0], bounds[1] }), Vec2{ bounds[2], bounds[3] });
@@ -228,6 +315,20 @@ fn clamp(value: f32, low: f32, high: f32) f32 {
 
 fn length(vector: Vec2) f32 {
     return @sqrt(vector[0] * vector[0] + vector[1] * vector[1]);
+}
+
+/// `base` to the power `exponent`, for a positive `base`, as GLSL's `pow`
+/// computes it.
+fn pow(base: f32, exponent: f32) f32 {
+    return @exp2(exponent * @log2(base));
+}
+
+/// gpui's approximation of the error function, as `record.frag` has it.
+fn erf7(value: f32) f32 {
+    const x = clamp(value, -10.0, 10.0) * (2.0 / @sqrt(3.14159265358979));
+    const xx = x * x;
+    const y = x + (0.24295 + (0.03395 + 0.0104 * xx) * xx) * (x * xx);
+    return y / @sqrt(1.0 + y * y);
 }
 
 /// A color with straight alpha, with its alpha multiplied in.

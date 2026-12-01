@@ -7,14 +7,16 @@
 //! body runs and mounts the rows around it. The two kinds of frame cost
 //! different amounts, so `run` times and reports each kind apart.
 //!
-//! The JSON printing and the percentiles follow `main.zig`, which runs the
-//! grid scene the same way.
+//! The JSON printing follows `main.zig`, which runs the grid scene the same
+//! way, and both take their samples with `Samples.zig`.
 
 const std = @import("std");
 const Io = std.Io;
 const zui = @import("zui");
 const Ui = zui.Ui;
 const Color = zui.geometry.Color;
+const Counter = @import("Counter.zig");
+const Samples = @import("Samples.zig");
 
 /// The sizes `bench/scenes.md` gives the table.
 pub const rows = 100_000;
@@ -114,15 +116,19 @@ pub fn matches(records: []const zui.scene.Record, offset: f32) bool {
     return true;
 }
 
-/// One kind of frame's samples, and what the first of them did.
-const Kind = struct {
-    samples: std.ArrayList(u64) = .empty,
+/// One kind of frame's samples, and the most of each thing its frames did.
+pub const Kind = struct {
+    samples: Samples = .{},
     views_rendered: u32 = 0,
     layouts: u32 = 0,
     segments_painted: u32 = 0,
     placements: u32 = 0,
 
-    fn add(kind: *Kind, gpa: std.mem.Allocator, sample: u64, stats: zui.testing.Window.FrameStats) !void {
+    fn deinit(kind: *Kind, gpa: std.mem.Allocator) void {
+        kind.samples.deinit(gpa);
+    }
+
+    fn add(kind: *Kind, gpa: std.mem.Allocator, sample: Samples.Sample, stats: zui.testing.Window.FrameStats) !void {
         try kind.samples.append(gpa, sample);
         // A frame that leaves the margin brings in eight or nine rows, so
         // the most of each count is what is kept.
@@ -133,56 +139,89 @@ const Kind = struct {
     }
 
     fn write(kind: *Kind, writer: *Io.Writer, name: []const u8) !void {
-        const sorted = kind.samples.items;
-        std.mem.sort(u64, sorted, {}, std.sort.asc(u64));
+        const time = kind.samples.time();
+        const instructions = kind.samples.instructionSpread();
         try writer.print(
             "\"{s}\":{{\"frames\":{d},\"median_ns\":{d},\"p10_ns\":{d},\"p90_ns\":{d},\"min_ns\":{d},\"max_ns\":{d}," ++
+                "\"median_instructions\":{?d},\"min_instructions\":{?d},\"max_instructions\":{?d}," ++
                 "\"views_rendered_most\":{d},\"layouts_most\":{d},\"segments_painted_most\":{d},\"placements_most\":{d}}}",
             .{
-                name,                   sorted.len,             percentile(sorted, 50),
-                percentile(sorted, 10), percentile(sorted, 90), sorted[0],
-                sorted[sorted.len - 1], kind.views_rendered,    kind.layouts,
-                kind.segments_painted,  kind.placements,
+                name,                                            kind.samples.ns.items.len,                          time.median,
+                time.p10,                                        time.p90,                                           time.min,
+                time.max,                                        if (instructions) |spread| spread.median else null, if (instructions) |spread| spread.min else null,
+                if (instructions) |spread| spread.max else null, kind.views_rendered,                                kind.layouts,
+                kind.segments_painted,                           kind.placements,
             },
         );
     }
 };
 
-/// The sample below which `percent` of the sorted samples fall, as the gpui
-/// side computes it.
-pub fn percentile(sorted: []const u64, percent: usize) u64 {
-    return sorted[@max(std.math.divCeil(usize, sorted.len * percent, 100) catch unreachable, 1) - 1];
-}
+/// What `measure` saw: the frames that stayed inside the margin and those
+/// that left it, apart, and the scene the last frame left.
+pub const Measurement = struct {
+    frames: usize,
+    warmup: usize,
+    offset: f32,
+    rows_declared: usize,
+    views: usize,
+    quads: usize,
+    inside: Kind,
+    past: Kind,
 
-/// Times `frames` frames after `warmup` more, each a turn of the wheel and
-/// the frame that follows, and prints one JSON object with the frames that
-/// stayed inside the margin and those that left it apart.
-pub fn run(gpa: std.mem.Allocator, io: Io, frames: usize, warmup: usize) !void {
+    pub fn deinit(measurement: *Measurement, gpa: std.mem.Allocator) void {
+        measurement.inside.deinit(gpa);
+        measurement.past.deinit(gpa);
+        measurement.* = undefined;
+    }
+
+    /// Prints the measurement as one line of JSON.
+    pub fn write(measurement: *Measurement, out: *Io.Writer) !void {
+        try out.print("{{\"lib\":\"zui\",\"scene\":\"table\",\"rows\":{d},\"cells\":{d},\"frames\":{d},\"warmup\":{d},\"offset\":{d},\"rows_declared\":{d},\"views\":{d},\"quads\":{d},", .{
+            rows,
+            cells,
+            measurement.frames,
+            measurement.warmup,
+            measurement.offset,
+            measurement.rows_declared,
+            measurement.views,
+            measurement.quads,
+        });
+        try measurement.inside.write(out, "inside");
+        try out.writeByte(',');
+        try measurement.past.write(out, "past");
+        try out.writeAll("}\n");
+    }
+};
+
+/// Measures `frames` frames with `meter` after `warmup` more, each a turn of
+/// the wheel and the frame that follows. It keeps the frames that stayed
+/// inside the margin and those that left it apart.
+pub fn measure(gpa: std.mem.Allocator, io: Io, frames: usize, warmup: usize, meter: Samples.Meter) !Measurement {
     const Window = zui.testing.Window;
     var window: Window = try .init(gpa, io, Table, .{}, .{ .size = .{ .w = 1920, .h = 1080 } });
     defer window.deinit();
     try window.frame();
 
     var inside: Kind = .{};
-    defer inside.samples.deinit(gpa);
+    errdefer inside.deinit(gpa);
     var past: Kind = .{};
-    defer past.samples.deinit(gpa);
+    errdefer past.deinit(gpa);
     try inside.samples.ensureTotalCapacity(gpa, frames);
     try past.samples.ensureTotalCapacity(gpa, frames);
 
     var scroller: Scroller = .{};
     for (0..warmup + frames) |frame| {
         const turn: zui.input.Event = .{ .scroll = .{ .position = scroll_point, .delta = .{ .y = scroller.next() } } };
-        const start = Io.Clock.awake.now(io);
+        const mark = try meter.start();
         try window.dispatch(turn);
         try window.frame();
-        const elapsed = start.durationTo(Io.Clock.awake.now(io));
+        const sample = try meter.stop(mark);
         if (frame < warmup) continue;
         const stats = window.core.stats;
         const kind = if (stats.views_rendered == 0) &inside else &past;
-        try kind.add(gpa, @intCast(elapsed.toNanoseconds()), stats);
+        try kind.add(gpa, sample, stats);
     }
-    if (inside.samples.items.len == 0 or past.samples.items.len == 0) {
+    if (inside.samples.ns.items.len == 0 or past.samples.ns.items.len == 0) {
         std.debug.print("zui-bench: the table's frames were all of one kind\n", .{});
         std.process.exit(1);
     }
@@ -194,25 +233,27 @@ pub fn run(gpa: std.mem.Allocator, io: Io, frames: usize, warmup: usize) !void {
         std.debug.print("zui-bench: the table's scene does not show the rows at {d}\n", .{scroller.offset});
         std.process.exit(1);
     }
+    return .{
+        .frames = frames,
+        .warmup = warmup,
+        .offset = scroller.offset,
+        .rows_declared = list.rows.end - list.rows.first,
+        .views = window.core.by_key.count(),
+        .quads = records.len,
+        .inside = inside,
+        .past = past,
+    };
+}
 
+/// Runs `measure` with a meter that reads the clock, and `counter` when
+/// there is one, and prints what it saw as one line of JSON.
+pub fn run(gpa: std.mem.Allocator, io: Io, frames: usize, warmup: usize, counter: ?Counter) !void {
+    var measurement = try measure(gpa, io, frames, warmup, try .init(io, counter, .{}));
+    defer measurement.deinit(gpa);
     var buffer: [1024]u8 = undefined;
     var stdout = Io.File.stdout().writer(io, &buffer);
-    const out = &stdout.interface;
-    try out.print("{{\"lib\":\"zui\",\"scene\":\"table\",\"rows\":{d},\"cells\":{d},\"frames\":{d},\"warmup\":{d},\"offset\":{d},\"rows_declared\":{d},\"views\":{d},\"quads\":{d},", .{
-        rows,
-        cells,
-        frames,
-        warmup,
-        scroller.offset,
-        list.rows.end - list.rows.first,
-        window.core.by_key.count(),
-        records.len,
-    });
-    try inside.write(out, "inside");
-    try out.writeByte(',');
-    try past.write(out, "past");
-    try out.writeAll("}\n");
-    try out.flush();
+    try measurement.write(&stdout.interface);
+    try stdout.interface.flush();
 }
 
 const testing = std.testing;

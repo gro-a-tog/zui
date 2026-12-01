@@ -13,6 +13,13 @@
 //! - A quad covers a pixel by the signed distance from the pixel's center to
 //!   the quad's edge, over a band one device pixel wide that is centered on
 //!   the edge. The band reaches half a pixel outside the rectangle.
+//! - A gradient is a quad whose background, at each pixel's center, mixes
+//!   its two colors premultiplied by how far along its line the center is.
+//!   Its border is drawn over that background.
+//! - A shadow with a blur covers a pixel by the closed-form blur of a
+//!   rounded rectangle that gpui's shader uses, Raph Levien's, at the
+//!   pixel's center, and draws over its rectangle grown by three standard
+//!   deviations and half a pixel. With no blur it is a quad with no border.
 //! - A glyph or an image covers the pixels whose centers are inside its
 //!   rectangle. The rectangle maps onto its source texels evenly, and a
 //!   pixel mixes the four texels nearest to its center, as a linear GPU
@@ -22,8 +29,8 @@
 //!   they are, and the image keeps 8 bits a channel between records, as a
 //!   GPU target does.
 //!
-//! The quad's math is gpui's, from "Shader techniques" in
-//! `docs/research/gpui-rendering-text-platform.md`.
+//! The math of a quad and of a shadow is gpui's, from "Shader techniques"
+//! in `docs/research/gpui-rendering-text-platform.md`.
 
 const Renderer = @This();
 
@@ -214,6 +221,29 @@ fn drawRecord(renderer: *Renderer, record: Record, placement: Placement, scale: 
                 renderer.blend(pixel, quad.colorAt(pixel.center) * opacity);
             }
         },
+        .gradient => {
+            const quad: Quad = .init(record, box, scale);
+            const gradient: Gradient = .init(record, box);
+            var it = renderer.pixelsInside(box.grown(0.5), clip);
+            while (it.next()) |pixel| {
+                renderer.blend(pixel, quad.colorOver(pixel.center, gradient.colorAt(pixel.center)) * opacity);
+            }
+        },
+        .shadow => {
+            const shadow = Shadow.init(record, box, scale) orelse {
+                // With no blur, or with no area, the shape is drawn as it is.
+                const quad: Quad = .init(record, box, scale);
+                var it = renderer.pixelsInside(box.grown(0.5), clip);
+                while (it.next()) |pixel| {
+                    renderer.blend(pixel, quad.colorAt(pixel.center) * opacity);
+                }
+                return;
+            };
+            var it = renderer.pixelsInside(box.grown(shadow.reach + 0.5), clip);
+            while (it.next()) |pixel| {
+                renderer.blend(pixel, shadow.colorAt(pixel.center) * opacity);
+            }
+        },
         .glyph => {
             const source = Source.init(record, box) orelse return;
             const color = premultiply(record.color);
@@ -386,6 +416,8 @@ const Quad = struct {
     /// Top, right, bottom, left.
     border_widths: [4]f32,
     background: Premultiplied,
+    /// The border's color.
+    edge: Premultiplied,
     /// The border over the background.
     band: Premultiplied,
 
@@ -443,6 +475,7 @@ const Quad = struct {
             .radii = radii,
             .border_widths = border_widths,
             .background = background,
+            .edge = premultiply(record.border_color),
             .band = over(premultiply(record.border_color), background),
         };
     }
@@ -450,6 +483,21 @@ const Quad = struct {
     /// The color the quad gives the pixel centered on `point`, with the
     /// share of the pixel that the quad covers in its alpha.
     fn colorAt(quad: Quad, point: Vec2) Premultiplied {
+        const outer, const inner = quad.coverageAt(point);
+        return quad.background * splat4(inner) + quad.band * splat4(outer - inner);
+    }
+
+    /// As `colorAt`, with `background` in place of the quad's own, and the
+    /// border drawn over it.
+    fn colorOver(quad: Quad, point: Vec2, background: Premultiplied) Premultiplied {
+        const outer, const inner = quad.coverageAt(point);
+        const band = over(quad.edge, background);
+        return background * splat4(inner) + band * splat4(outer - inner);
+    }
+
+    /// The share of the pixel centered on `point` that the quad covers, and
+    /// the share that what its border surrounds covers.
+    fn coverageAt(quad: Quad, point: Vec2) [2]f32 {
         const from_outer = point - quad.outer.center;
         const outer = quad.outer.coverage(
             @abs(from_outer) - quad.outer.half_size,
@@ -468,7 +516,7 @@ const Quad = struct {
             @max(@as(Vec2, @splat(quad.cornerRadius(from_inner))) - border_width, zero2),
         ));
 
-        return quad.background * splat4(inner) + quad.band * splat4(outer - inner);
+        return .{ outer, inner };
     }
 
     /// The radius of the corner in the quarter that `from_center` points
@@ -478,6 +526,127 @@ const Quad = struct {
         return quad.radii[if (from_center[1] < 0) (if (is_left) 0 else 1) else (if (is_left) 3 else 2)];
     }
 };
+
+/// The background of a gradient: its two colors, mixed along its line.
+const Gradient = struct {
+    /// The center of the record's rectangle, in device pixels.
+    center: Vec2,
+    /// The direction of the line divided by its length, so that the dot
+    /// product with a vector from `center` is how far along the line the
+    /// vector reaches, as a share of the line.
+    step: Vec2,
+    from: Premultiplied,
+    to: Premultiplied,
+
+    fn init(record: Record, box: Box) Gradient {
+        const turn: f32 = @as(f32, @floatFromInt(record.page)) / Record.angle_steps;
+        const angle = turn * std.math.tau;
+        const direction: Vec2 = .{ @sin(angle), -@cos(angle) };
+        const size = box.max - box.min;
+        // The line reaches the corners farthest along it.
+        const line = @max(@abs(size[0] * direction[0]) + @abs(size[1] * direction[1]), 1e-6);
+        return .{
+            .center = box.min + size / @as(Vec2, @splat(2)),
+            .step = direction / @as(Vec2, @splat(line)),
+            .from = premultiply(record.color),
+            .to = premultiply(record.end_color),
+        };
+    }
+
+    fn colorAt(gradient: Gradient, point: Vec2) Premultiplied {
+        const along = std.math.clamp(@reduce(.Add, (point - gradient.center) * gradient.step) + 0.5, 0, 1);
+        return gradient.from + (gradient.to - gradient.from) * splat4(along);
+    }
+};
+
+/// A shadow with a blur in device pixels: Raph Levien's closed form for a
+/// rounded rectangle convolved with a Gaussian, as gpui's shader has it.
+/// The shape is a superellipse at each corner whose distance goes through
+/// the error function along each axis, which is close to the true blur for
+/// any radius and exact for a rectangle with square corners far from its
+/// corners.
+const Shadow = struct {
+    center: Vec2,
+    /// Half the size, with the longer side pulled in to make the shape less
+    /// eccentric.
+    half_size: Vec2,
+    /// For each corner, top-left, top-right, bottom-right, bottom-left: the
+    /// radius of the superellipse, its exponent, and the scale of its
+    /// alpha.
+    radii: [4]f32,
+    exponents: [4]f32,
+    scales: [4]f32,
+    /// One over the standard deviation times the square root of two.
+    s_inv: f32,
+    /// The shorter side.
+    min_edge: f32,
+    /// How far the shadow draws past its rectangle: three standard
+    /// deviations.
+    reach: f32,
+    color: Premultiplied,
+
+    /// Null when the shadow has no blur or no area, and draws as a quad.
+    fn init(record: Record, box: Box, scale: f32) ?Shadow {
+        const size = box.max - box.min;
+        const min_edge = @min(size[0], size[1]);
+        if (record.b[0] == 0 or min_edge <= 0) return null;
+        const sigma = @as(f32, @floatFromInt(record.b[0])) / Record.fixed_steps * scale / 2;
+        const s = @max(sigma * std.math.sqrt2, 1e-6);
+        const s_inv = 1 / s;
+        const largest_radius = 0.5 * min_edge;
+        const half_extent = size * @as(Vec2, @splat(0.5 * s_inv));
+        const delta = 1.25 * s * (@exp(-half_extent[0] * half_extent[0]) - @exp(-half_extent[1] * half_extent[1]));
+        const adjusted: Vec2 = .{ size[0] + @min(delta, 0), size[1] - @max(delta, 0) };
+        var radii: [4]f32 = undefined;
+        var exponents: [4]f32 = undefined;
+        var scales: [4]f32 = undefined;
+        for (&radii, &exponents, &scales, record.a) |*radius, *exponent, *alpha_scale, a| {
+            const corner = @min(@as(f32, @floatFromInt(a)) / Record.fixed_steps * scale, largest_radius);
+            const r0 = @min(@sqrt(corner * corner + 1.15 * 1.15 * s * s), largest_radius);
+            const r1 = @min(@sqrt(corner * corner + 4 * s * s), largest_radius);
+            radius.* = r1;
+            exponent.* = 2 * r1 / r0;
+            alpha_scale.* = 0.5 * erf7(s_inv * 0.5 * (@max(adjusted[0], adjusted[1]) - 0.5 * corner));
+        }
+        return .{
+            .center = box.min + size / @as(Vec2, @splat(2)),
+            .half_size = adjusted / @as(Vec2, @splat(2)),
+            .radii = radii,
+            .exponents = exponents,
+            .scales = scales,
+            .s_inv = s_inv,
+            .min_edge = min_edge,
+            .reach = 3 * sigma,
+            .color = premultiply(record.color),
+        };
+    }
+
+    fn colorAt(shadow: Shadow, point: Vec2) Premultiplied {
+        const from_center = point - shadow.center;
+        const is_left = from_center[0] < 0;
+        const corner: usize = if (from_center[1] < 0) (if (is_left) 0 else 1) else (if (is_left) 3 else 2);
+        const radius = shadow.radii[corner];
+        const exponent = shadow.exponents[corner];
+        const p0 = @abs(from_center) - (shadow.half_size - @as(Vec2, @splat(radius)));
+        const p1 = @max(p0, zero2);
+        const outside = if (p1[0] > 0 and p1[1] > 0)
+            std.math.pow(f32, std.math.pow(f32, p1[0], exponent) + std.math.pow(f32, p1[1], exponent), 1 / exponent)
+        else
+            p1[0] + p1[1];
+        const distance = outside + @min(@max(p0[0], p0[1]), 0) - radius;
+        const alpha = shadow.scales[corner] * (erf7(shadow.s_inv * (shadow.min_edge + distance)) - erf7(shadow.s_inv * distance));
+        return shadow.color * splat4(alpha);
+    }
+};
+
+/// An approximation of the error function, gpui's `erf7`, good to about
+/// one part in ten thousand.
+fn erf7(value: f32) f32 {
+    const x = std.math.clamp(value, -10, 10) * (2.0 / @sqrt(std.math.pi));
+    const xx = x * x;
+    const y = x + (0.24295 + (0.03395 + 0.0104 * xx) * xx) * (x * xx);
+    return y / @sqrt(1 + y * y);
+}
 
 /// Along each axis, the most of a pixel that a rectangle of `half_size`
 /// spans.
@@ -886,6 +1055,62 @@ test "a radius larger than half the shorter side makes a pill" {
     try expectPixel(&renderer, 30, 24, amber);
     try expectPixel(&renderer, 7, 7, black);
     try expectPixel(&renderer, 52, 22, black);
+}
+
+/// Whether the pixel is a gray within a step of `level`.
+fn expectGray(renderer: *const Renderer, x: usize, y: usize, level: u8) !void {
+    const pixel = pixelAt(renderer, x, y);
+    try testing.expect(pixel.r == pixel.g and pixel.g == pixel.b);
+    try testing.expect(@abs(@as(i16, pixel.r) - level) <= 1);
+}
+
+test "a shadow fades across a straight edge as a Gaussian does" {
+    // A standard deviation of two pixels, and the top edge through the
+    // centers of row 8.
+    var renderer = try drawRecords(.{ 64, 40 }, &.{
+        .shadow(.{ .rect = .{ .x = 8, .y = 8.5, .w = 48, .h = 24 }, .blur = 4, .color = .rgb(0xffffff) }),
+    });
+    defer renderer.deinit();
+
+    try expectGray(&renderer, 32, 20, 255);
+    // Half of the Gaussian lies inside at the edge, 15.9% one standard
+    // deviation out, and 2.3% two out.
+    try expectGray(&renderer, 32, 8, 128);
+    try expectGray(&renderer, 32, 6, 40);
+    try expectGray(&renderer, 32, 4, 6);
+    // Two and a half out the shadow still shows, at 0.6%.
+    try expectGray(&renderer, 32, 3, 2);
+    // Past three standard deviations and half a pixel, nothing is drawn.
+    try expectPixel(&renderer, 32, 1, black);
+}
+
+test "a shadow with no blur is a quad with no border" {
+    var renderer = try drawRecords(.{ 40, 30 }, &.{
+        .shadow(.{ .rect = .{ .x = 10, .y = 8, .w = 20, .h = 12 }, .color = amber }),
+    });
+    defer renderer.deinit();
+
+    for ([_][2]usize{ .{ 10, 8 }, .{ 29, 8 }, .{ 20, 14 }, .{ 29, 19 } }) |inside| {
+        try expectPixel(&renderer, inside[0], inside[1], amber);
+    }
+    for ([_][2]usize{ .{ 9, 14 }, .{ 30, 14 }, .{ 20, 7 }, .{ 20, 20 } }) |outside| {
+        try expectPixel(&renderer, outside[0], outside[1], black);
+    }
+}
+
+test "a gradient mixes its colors along its line, with their alpha multiplied in" {
+    var renderer = try drawRecords(.{ 64, 24 }, &.{
+        .gradient(.{ .rect = .{ .w = 64, .h = 8 } }, .{ .angle = 90, .from = black, .to = .rgb(0xffffff) }),
+        .gradient(.{ .rect = .{ .y = 12, .w = 64, .h = 8 } }, .{ .angle = 90, .from = .rgba(0xff000000), .to = .rgb(0xffffff) }),
+    });
+    defer renderer.deinit();
+
+    // The center of pixel 31 is 31.5 of the line's 64 pixels along.
+    try expectGray(&renderer, 0, 4, 2);
+    try expectGray(&renderer, 31, 4, 126);
+    try expectGray(&renderer, 63, 4, 253);
+    // A transparent red brings no red to the mix.
+    try expectGray(&renderer, 31, 16, 126);
 }
 
 test "a later record covers an earlier one" {
