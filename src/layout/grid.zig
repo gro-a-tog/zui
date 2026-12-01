@@ -643,6 +643,26 @@ const Placed = struct {
     /// its size.
     offset: [2]f32 = .{ 0, 0 },
     size: [2]f32 = .{ 0, 0 },
+    /// What it contributes to the tracks of each axis, as last sized.
+    contribution: [2]Contribution = @splat(.{}),
+    /// Its automatic minimum size along each axis while its area is not
+    /// known (§min-size-auto).
+    automatic: [2]f32 = .{ 0, 0 },
+    /// Whether it spans a flexible track, per axis, as last sized.
+    is_flexible: [2]bool = .{ false, false },
+    /// Whether it declares no size, limit, margin or alignment of its own
+    /// along an axis and its container stretches it there, which sizes it
+    /// as its area.
+    is_plain: [2]bool = .{ false, false },
+};
+
+/// What one item contributes to the tracks of one axis while they are sized
+/// (§algo-content, css-sizing-3 §intrinsic-contribution).
+const Contribution = struct {
+    /// The smallest outer size it can have: its minimum contribution.
+    minimum: f32 = 0,
+    min_content: f32 = 0,
+    max_content: f32 = 0,
 };
 
 /// A name of a line of the explicit grid.
@@ -680,8 +700,10 @@ pub const Layout = struct {
     /// Where the last item placed in step 2 of auto-placement ends, for each
     /// track of the axis it fills.
     cursors: std.ArrayList(u32) = .empty,
-    /// Scratch of §algo-content: the items it takes in groups.
+    /// Scratch of §algo-content: the items that span more than one track
+    /// and no flexible one, and the items that span a flexible track.
     group: std.ArrayList(u32) = .empty,
+    flexible: std.ArrayList(u32) = .empty,
 
     /// The tracks of the explicit grid, per axis, which is as many as the
     /// templates and the areas give.
@@ -711,6 +733,7 @@ pub const Layout = struct {
         layout.occupied.deinit(gpa);
         layout.cursors.deinit(gpa);
         layout.group.deinit(gpa);
+        layout.flexible.deinit(gpa);
         layout.* = undefined;
     }
 
@@ -781,8 +804,16 @@ pub const Layout = struct {
     /// the sum of the tracks under its constraint (§intrinsic-sizes). The
     /// tracks are left sized in that box.
     fn containerSize(layout: *Layout, gpa: Allocator, axis: Axis, template: *const Template, items: []const Item, space: Space) !f32 {
-        const size = space.size() orelse
-            clampSize(try layout.sizeTracks(gpa, axis, template, items, space), space.min, space.max);
+        if (space.size()) |size| {
+            _ = try layout.sizeTracks(gpa, axis, template, items, space);
+            return size;
+        }
+        const grid = try layout.sizeTracks(gpa, axis, template, items, space);
+        const size = clampSize(grid, space.min, space.max);
+        // Sizing again in a box as large as the tracks under a max-content
+        // constraint gives every track the size it has, unless a percent now
+        // resolves, so zui skips it, as browsers do.
+        if (space.available == .max_content and size == grid and !hasPercent(template, axis)) return size;
         _ = try layout.sizeTracks(gpa, axis, template, items, sized(space, size));
         return size;
     }
@@ -960,14 +991,20 @@ pub const Layout = struct {
         // packing is dense.
         var cursor_major: u32 = 0;
         var cursor_minor: u32 = 0;
+        // Dense packing starts each item at the first track along the flow,
+        // and the tracks before the first that has a free cell hold none.
+        var open: u32 = 0;
         for (layout.order.items) |item| {
             const placed = &layout.placed.items[item];
             if (placed.resolved[j].isDefinite()) continue;
             const span_major = placed.resolved[j].count();
+            if (template.is_dense) {
+                while (layout.isFull(open, counts[n])) open += 1;
+            }
             if (placed.resolved[n].isDefinite()) {
                 const across = placed.run[n];
                 if (template.is_dense) {
-                    cursor_major = 0;
+                    cursor_major = open;
                 } else if (across.start < cursor_minor) {
                     cursor_major += 1;
                 }
@@ -976,7 +1013,7 @@ pub const Layout = struct {
             } else {
                 const span_minor = placed.resolved[n].count();
                 if (template.is_dense) {
-                    cursor_major = 0;
+                    cursor_major = open;
                     cursor_minor = 0;
                 }
                 while (true) {
@@ -996,6 +1033,22 @@ pub const Layout = struct {
             counts[j] = @max(counts[j], cursor_major + span_major);
         }
         return counts;
+    }
+
+    /// Whether items cover every cell of track `major` along the flow, out
+    /// of the first `minor` tracks across it.
+    fn isFull(layout: *const Layout, major: u32, minor: u32) bool {
+        const stride = layout.stride;
+        if ((major + 1) * stride > layout.occupied.items.len) return false;
+        const row = layout.occupied.items[major * stride ..][0..stride];
+        const whole = minor / 64;
+        for (row[0..whole]) |word| {
+            if (word != ~@as(u64, 0)) return false;
+        }
+        const rest: u6 = @intCast(minor % 64);
+        if (rest == 0) return true;
+        const mask = (@as(u64, 1) << rest) - 1;
+        return (row[whole] & mask) == mask;
     }
 
     /// Whether no item covers a cell of the tracks `major` along the flow
@@ -1395,9 +1448,10 @@ pub const Layout = struct {
             track.is_touched = false;
         }
 
-        try layout.resolveIntrinsic(gpa, axis, items, space);
+        try layout.prepareContributions(gpa, axis, template, items);
+        layout.resolveIntrinsic(axis, space);
         layout.maximize(axis, space);
-        layout.expandFlexible(axis, items, space);
+        layout.expandFlexible(axis, space);
         layout.stretchAuto(axis, template.content(axis), space);
         return layout.sum(axis);
     }
@@ -1422,20 +1476,11 @@ pub const Layout = struct {
         return if (open > 0) open - 1 else 0;
     }
 
-    /// What one item contributes to the tracks of one axis while they are
-    /// sized (§algo-content, css-sizing-3 §intrinsic-contribution).
-    const Contribution = struct {
-        /// The smallest outer size it can have: its minimum contribution.
-        minimum: f32,
-        min_content: f32,
-        max_content: f32,
-    };
-
     /// What item `index` contributes to the tracks of `axis`. A percent of
     /// the item's area is of a size still being found, so as a size it is
     /// `auto`, as a minimum 0 and as a maximum none, and a margin's percent
     /// is of the area's width once the columns are arranged.
-    fn contributions(layout: *const Layout, axis: Axis, item: *const Item, placed: *const Placed) Contribution {
+    fn contributions(axis: Axis, item: *const Item, placed: *const Placed, automatic: f32) Contribution {
         const index = @backingInt(axis);
         const margins = marginSum(axis, item, placed, true);
         const preferred = item.size(axis).resolve(null);
@@ -1447,9 +1492,35 @@ pub const Layout = struct {
             min_content
         else switch (item.minimum(axis)) {
             .fixed, .percent => least + margins,
-            .auto => layout.automaticMinimum(axis, item, placed, null) + margins,
+            .auto => automatic + margins,
         };
         return .{ .minimum = minimum, .min_content = min_content, .max_content = max_content };
+    }
+
+    /// Finds what every item contributes to the tracks of `axis`, once the
+    /// tracks know their sizing functions.
+    fn prepareContributions(layout: *Layout, gpa: Allocator, axis: Axis, template: *const Template, items: []const Item) Allocator.Error!void {
+        const index = @backingInt(axis);
+        layout.group.clearRetainingCapacity();
+        layout.flexible.clearRetainingCapacity();
+        for (items, layout.placed.items, 0..) |*item, *placed, number| {
+            const run = placed.run[index];
+            const is_flexible = layout.spansFlexible(axis, run);
+            placed.is_flexible[index] = is_flexible;
+            if (is_flexible) {
+                try layout.flexible.append(gpa, @intCast(number));
+            } else if (run.count() > 1) {
+                try layout.group.append(gpa, @intCast(number));
+            }
+            placed.is_plain[index] = isPlain(item, axis, template);
+            const automatic = layout.automaticMinimum(axis, item, placed, null);
+            placed.automatic[index] = automatic;
+            placed.contribution[index] = if (placed.is_plain[index]) .{
+                .minimum = automatic,
+                .min_content = placed.content[index][0],
+                .max_content = placed.content[index][1],
+            } else contributions(axis, item, placed, automatic);
+        }
     }
 
     /// The sum of an item's margins along `axis` that sizing counts: an
@@ -1469,11 +1540,17 @@ pub const Layout = struct {
         if (item.is_scroll_container) return 0;
         const index = @backingInt(axis);
         const run = placed.run[index];
+        if (run.count() == 1) {
+            const track = &layout.tracks[index].items[run.start];
+            if (track.min != .auto) return 0;
+            const fixed: ?f32 = if (track.max == .fixed) track.max.fixed else null;
+            return suggestedMinimum(axis, item, placed, area, fixed);
+        }
         const tracks = layout.tracks[index].items[run.start..run.end];
         var is_auto = false;
         var is_flexible = false;
         var is_fixed = true;
-        var fixed: f32 = layout.gap[index] * @as(f32, @floatFromInt(layout.gutters(axis, run)));
+        var fixed: f32 = 0;
         for (tracks) |track| {
             if (track.min == .auto) is_auto = true;
             if (track.max.isFlexible()) is_flexible = true;
@@ -1482,12 +1559,19 @@ pub const Layout = struct {
                 else => is_fixed = false,
             }
         }
-        if (!is_auto or (run.count() > 1 and is_flexible)) return 0;
-        // The specified size suggestion, else the content size suggestion.
+        if (!is_auto or is_flexible) return 0;
+        if (is_fixed) fixed += layout.gap[index] * @as(f32, @floatFromInt(layout.gutters(axis, run)));
+        return suggestedMinimum(axis, item, placed, area, if (is_fixed) fixed else null);
+    }
+
+    /// The content-based minimum of §min-size-auto: the specified size
+    /// suggestion, else the content size suggestion, no more than fits in
+    /// `fixed` when the tracks all have a fixed upper bound that adds up to
+    /// it, and no more than the item's maximum.
+    fn suggestedMinimum(axis: Axis, item: *const Item, placed: *const Placed, area: ?f32, fixed: ?f32) f32 {
+        const index = @backingInt(axis);
         var suggestion = item.size(axis).resolve(area) orelse placed.content[index][0];
-        // Inside tracks that all have a fixed upper bound, no more than
-        // fits in them.
-        if (is_fixed) suggestion = @min(suggestion, @max(fixed - marginSum(axis, item, placed, area == null), 0));
+        if (fixed) |room| suggestion = @min(suggestion, @max(room - marginSum(axis, item, placed, area == null), 0));
         if (item.maximum(axis).resolve(area)) |most| suggestion = @min(suggestion, most);
         return @max(suggestion, 0);
     }
@@ -1498,7 +1582,7 @@ pub const Layout = struct {
     fn limited(layout: *const Layout, axis: Axis, run: Run, contribution: f32, minimum: f32) f32 {
         const index = @backingInt(axis);
         const tracks = layout.tracks[index].items[run.start..run.end];
-        var limit: f32 = layout.gap[index] * @as(f32, @floatFromInt(layout.gutters(axis, run)));
+        var limit: f32 = if (tracks.len > 1) layout.gap[index] * @as(f32, @floatFromInt(layout.gutters(axis, run))) else 0;
         for (tracks) |track| {
             switch (track.max) {
                 .fixed => |length| limit += length,
@@ -1513,19 +1597,19 @@ pub const Layout = struct {
     }
 
     /// §algo-content: resolves the intrinsic sizing functions of `axis`.
-    fn resolveIntrinsic(layout: *Layout, gpa: Allocator, axis: Axis, items: []const Item, space: Space) Allocator.Error!void {
+    fn resolveIntrinsic(layout: *Layout, axis: Axis, space: Space) void {
         const index = @backingInt(axis);
         const tracks = layout.tracks[index].items;
         const constraint = space.constraint();
 
         // §algo-single-span-items.
-        for (items, layout.placed.items) |*item, *placed| {
+        for (layout.placed.items) |*placed| {
             const run = placed.run[index];
             if (run.count() != 1) continue;
             const track = &tracks[run.start];
             if (track.max.isFlexible()) continue;
             if (!track.min.isIntrinsic() and !track.max.isIntrinsic()) continue;
-            const c = layout.contributions(axis, item, placed);
+            const c = placed.contribution[index];
             switch (track.min) {
                 .min_content => track.base = @max(track.base, c.min_content),
                 .max_content => track.base = @max(track.base, c.max_content),
@@ -1548,28 +1632,19 @@ pub const Layout = struct {
 
         // §algo-spanning-items: the items that span more than one track and
         // no flexible one, by how many they span.
-        layout.group.clearRetainingCapacity();
-        for (layout.placed.items, 0..) |*placed, item| {
-            const run = placed.run[index];
-            if (run.count() > 1 and !layout.spansFlexible(axis, run)) try layout.group.append(gpa, @intCast(item));
-        }
         std.mem.sort(u32, layout.group.items, SpanOrder{ .placed = layout.placed.items, .index = index }, SpanOrder.lessThan);
         var first: usize = 0;
         while (first < layout.group.items.len) {
             const count = layout.placed.items[layout.group.items[first]].run[index].count();
             var last = first;
             while (last < layout.group.items.len and layout.placed.items[layout.group.items[last]].run[index].count() == count) last += 1;
-            layout.accommodate(axis, items, layout.group.items[first..last], constraint, false);
+            layout.accommodate(axis, layout.group.items[first..last], constraint, false);
             first = last;
         }
 
         // §algo-spanning-flex-items: the items that span a flexible track,
         // all together.
-        layout.group.clearRetainingCapacity();
-        for (layout.placed.items, 0..) |*placed, item| {
-            if (layout.spansFlexible(axis, placed.run[index])) try layout.group.append(gpa, @intCast(item));
-        }
-        if (layout.group.items.len > 0) layout.accommodate(axis, items, layout.group.items, constraint, true);
+        if (layout.flexible.items.len > 0) layout.accommodate(axis, layout.flexible.items, constraint, true);
 
         // §algo-finite-growth.
         for (tracks) |*track| {
@@ -1588,7 +1663,9 @@ pub const Layout = struct {
     };
 
     fn spansFlexible(layout: *const Layout, axis: Axis, run: Run) bool {
-        for (layout.tracks[@backingInt(axis)].items[run.start..run.end]) |track| {
+        const tracks = layout.tracks[@backingInt(axis)].items;
+        if (run.count() == 1) return tracks[run.start].max.isFlexible();
+        for (tracks[run.start..run.end]) |track| {
             if (track.max.isFlexible()) return true;
         }
         return false;
@@ -1651,32 +1728,60 @@ pub const Layout = struct {
 
     /// Runs the steps of §algo-spanning-items over `group`, or of
     /// §algo-spanning-flex-items when `is_flex`.
-    fn accommodate(layout: *Layout, axis: Axis, items: []const Item, group: []const u32, constraint: ?Intrinsic, is_flex: bool) void {
+    fn accommodate(layout: *Layout, axis: Axis, group: []const u32, constraint: ?Intrinsic, is_flex: bool) void {
         const index = @backingInt(axis);
         const tracks = layout.tracks[index].items;
-        layout.distribute(axis, items, group, .intrinsic_minimums, constraint, is_flex);
-        layout.distribute(axis, items, group, .content_minimums, constraint, is_flex);
-        if (constraint == .max_content) layout.distribute(axis, items, group, .limited_max_content_minimums, constraint, is_flex);
-        layout.distribute(axis, items, group, .max_content_minimums, constraint, is_flex);
+        // A step that affects no track of the axis changes nothing.
+        var steps: std.EnumSet(Step) = .empty;
+        for (tracks) |*track| {
+            for (std.enums.values(Step)) |step| {
+                if (step.affects(track, is_flex)) steps.insert(step);
+            }
+        }
+        if (constraint != .max_content) steps.remove(.limited_max_content_minimums);
+        // A flexible track's upper bound is not intrinsic, so the two steps
+        // for maximums find no track to grow among flexible ones.
+        assert(!is_flex or (!steps.contains(.intrinsic_maximums) and !steps.contains(.max_content_maximums)));
+        for ([_]Step{ .intrinsic_minimums, .content_minimums, .limited_max_content_minimums, .max_content_minimums }) |step| {
+            if (steps.contains(step)) layout.distribute(axis, group, step, constraint, is_flex);
+        }
         for (tracks) |*track| {
             if (track.limit < track.base) track.limit = track.base;
         }
-        // A flexible track's upper bound is not intrinsic, so the two steps
-        // for maximums find no track to grow among flexible ones.
-        if (is_flex) return;
-        layout.distribute(axis, items, group, .intrinsic_maximums, constraint, is_flex);
-        layout.distribute(axis, items, group, .max_content_maximums, constraint, is_flex);
+        for ([_]Step{ .intrinsic_maximums, .max_content_maximums }) |step| {
+            if (steps.contains(step)) layout.distribute(axis, group, step, constraint, is_flex);
+        }
         for (tracks) |*track| track.is_growable = false;
     }
 
     /// §extra-space: distributes extra space to the affected tracks of
     /// `step` to accommodate the contributions of the items of `group`.
-    fn distribute(layout: *Layout, axis: Axis, items: []const Item, group: []const u32, step: Step, constraint: ?Intrinsic, is_flex: bool) void {
+    fn distribute(layout: *Layout, axis: Axis, group: []const u32, step: Step, constraint: ?Intrinsic, is_flex: bool) void {
         const index = @backingInt(axis);
         const tracks = layout.tracks[index].items;
         for (group) |item| {
             const placed = &layout.placed.items[item];
             const run = placed.run[index];
+            const c = placed.contribution[index];
+            const contribution = switch (step) {
+                .intrinsic_minimums => if (constraint != null) layout.limited(axis, run, c.min_content, c.minimum) else c.minimum,
+                .content_minimums, .intrinsic_maximums => c.min_content,
+                .limited_max_content_minimums => layout.limited(axis, run, c.max_content, c.minimum),
+                .max_content_minimums, .max_content_maximums => c.max_content,
+            };
+            if (run.count() == 1) {
+                // An item in one flexible track gives it all its space, since a
+                // flexible track has no growth limit yet.
+                assert(is_flex);
+                const track = &tracks[run.start];
+                if (!step.affects(track, is_flex)) continue;
+                if (!track.is_touched) {
+                    track.is_touched = true;
+                    track.planned = 0;
+                }
+                track.planned = @max(track.planned, contribution - step.sizeOf(track));
+                continue;
+            }
             var is_affecting = false;
             var sizes: f32 = layout.gap[index] * @as(f32, @floatFromInt(layout.gutters(axis, run)));
             for (tracks[run.start..run.end]) |*track| {
@@ -1691,13 +1796,6 @@ pub const Layout = struct {
                 track.incurred = 0;
             }
             if (!is_affecting) continue;
-            const c = layout.contributions(axis, &items[item], placed);
-            const contribution = switch (step) {
-                .intrinsic_minimums => if (constraint != null) layout.limited(axis, run, c.min_content, c.minimum) else c.minimum,
-                .content_minimums, .intrinsic_maximums => c.min_content,
-                .limited_max_content_minimums => layout.limited(axis, run, c.max_content, c.minimum),
-                .max_content_minimums, .max_content_maximums => c.max_content,
-            };
             const space = @max(contribution - sizes, 0);
             const span = tracks[run.start..run.end];
             if (space > 0) {
@@ -1863,7 +1961,7 @@ pub const Layout = struct {
 
     /// §algo-flex-tracks: sizes the flexible tracks with the largest `fr`
     /// that keeps the grid in its space.
-    fn expandFlexible(layout: *Layout, axis: Axis, items: []const Item, space: Space) void {
+    fn expandFlexible(layout: *Layout, axis: Axis, space: Space) void {
         const index = @backingInt(axis);
         const tracks = layout.tracks[index].items;
         var is_any = false;
@@ -1882,11 +1980,10 @@ pub const Layout = struct {
                     const factor = track.max.fr;
                     largest = @max(largest, if (factor > 1) track.base / factor else track.base);
                 }
-                for (items, layout.placed.items) |*item, *placed| {
+                for (layout.placed.items) |*placed| {
                     const run = placed.run[index];
-                    if (!layout.spansFlexible(axis, run)) continue;
-                    const c = layout.contributions(axis, item, placed);
-                    largest = @max(largest, layout.frSize(axis, run, c.max_content));
+                    if (!placed.is_flexible[index]) continue;
+                    largest = @max(largest, layout.frSize(axis, run, placed.contribution[index].max_content));
                 }
                 break :fraction largest;
             },
@@ -2003,6 +2100,11 @@ pub const Layout = struct {
     /// `start` and is `area` long.
     fn alignItem(layout: *const Layout, axis: Axis, template: *const Template, item: *const Item, placed: *Placed, start: f32, area: f32) void {
         const index = @backingInt(axis);
+        if (placed.is_plain[index]) {
+            placed.offset[index] = start;
+            placed.size[index] = @max(area, placed.automatic[index]);
+            return;
+        }
         const width = placed.area[0];
         const margin_start = item.margin.start(axis);
         const margin_end = item.margin.end(axis);
@@ -2014,7 +2116,12 @@ pub const Layout = struct {
 
         const least = switch (item.minimum(axis)) {
             .fixed, .percent => item.minimum(axis).resolve(area).?,
-            .auto => layout.automaticMinimum(axis, item, placed, area),
+            // Only a percent size or maximum, or a percent margin inside
+            // fixed tracks, make it depend on the area.
+            .auto => if (item.size(axis) == .percent or item.maximum(axis) == .percent or hasPercentMargin(item, axis))
+                layout.automaticMinimum(axis, item, placed, area)
+            else
+                placed.automatic[index],
         };
         const most = item.maximum(axis).resolve(area) orelse inf;
         const preferred = item.size(axis).resolve(area) orelse
@@ -2043,6 +2150,50 @@ pub const Layout = struct {
         placed.size[index] = size;
     }
 };
+
+/// Whether a track size, a `fit-content()` limit or the gap along `axis`
+/// is a percent, which resolves only once the container's size is known.
+fn hasPercent(template: *const Template, axis: Axis) bool {
+    if (template.gap(axis) == .percent) return true;
+    for (template.autoTracks(axis)) |size| {
+        if (isPercent(size)) return true;
+    }
+    for (template.tracks(axis)) |part| switch (part) {
+        .names => {},
+        .track => |size| if (isPercent(size)) return true,
+        .repeat => |repeat| for (repeat.parts) |inner| {
+            if (inner == .track and isPercent(inner.track)) return true;
+        },
+    };
+    return false;
+}
+
+fn isPercent(size: TrackSize) bool {
+    return switch (size) {
+        .breadth => |breadth| breadth == .percent,
+        .range => |range| range.min == .percent or range.max == .percent,
+        .fit_content => |limit| limit == .percent,
+    };
+}
+
+/// Whether `item` declares nothing along `axis` that sizes or places it
+/// in its area other than as the area, and its alignment stretches it.
+fn isPlain(item: *const Item, axis: Axis, template: *const Template) bool {
+    return item.size(axis) == .auto and item.minimum(axis) == .auto and item.maximum(axis) == .auto and
+        isZero(item.margin.start(axis)) and isZero(item.margin.end(axis)) and
+        item.alignment(axis, template) == .stretch;
+}
+
+fn isZero(length: Length) bool {
+    return switch (length) {
+        .fixed, .percent => |value| value == 0,
+        .auto => false,
+    };
+}
+
+fn hasPercentMargin(item: *const Item, axis: Axis) bool {
+    return item.margin.start(axis) == .percent or item.margin.end(axis) == .percent;
+}
 
 /// Where the first track starts and what space goes between two tracks.
 const Spread = struct { offset: f32 = 0, between: f32 = 0 };
@@ -2170,12 +2321,19 @@ fn placementKey(template: *const Template, items: []const Item, repeats: [2]u32)
     hasher.update(&.{ @backingInt(template.flow), @intFromBool(template.is_dense) });
     hasher.update(std.mem.asBytes(&repeats));
     hasher.update(std.mem.asBytes(&items.len));
-    for (items) |*item| {
+    for (items, 0..) |*item, index| {
+        // Most items place themselves, and those need no more than the count.
+        if (item.order == 0 and isAuto(item.column) and isAuto(item.row)) continue;
+        hasher.update(std.mem.asBytes(&index));
         hashPlacement(&hasher, item.column);
         hashPlacement(&hasher, item.row);
         hasher.update(std.mem.asBytes(&item.order));
     }
     return hasher.final();
+}
+
+fn isAuto(placement: Placement) bool {
+    return placement.start == .auto and placement.end == .auto;
 }
 
 fn hashBytes(hasher: *std.hash.Wyhash, bytes: []const u8) void {
