@@ -58,10 +58,10 @@ layout(push_constant) uniform Frame {
 // a point on screen to the plane, in the plane's device pixels: its logical
 // pixels times the scale. The shaders read none of them, since the
 // rasterizer hands the fragment stage the point of the plane. Each
-// half-plane after them keeps the points of
-// the plane where `a * x + b * y + c` is not negative, for a point in the
-// plane's device pixels: `a` and `b` as the records' logical pixels have
-// them, and `c` times the scale.
+// half-plane after them keeps the points of the plane where
+// `a * x + b * y + c` is not negative, for a point in the plane's device
+// pixels: `a` and `b` as the records' logical pixels have them, and `c`
+// times the scale.
 layout(std430, set = 0, binding = 2) readonly buffer Planes {
     vec4 planes[];
 };

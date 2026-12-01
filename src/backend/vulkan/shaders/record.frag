@@ -91,10 +91,9 @@ float coverage(vec2 from_corner, vec2 corner_radii, vec2 half_size, float limit)
 // rectangle's center, in the plane's device pixels, and `dx` and `dy` are
 // how far that point moves for a step of one device pixel across and down
 // the screen: the Jacobian of the inverse map, as the screen derivatives
-// measure it. The distance to the edge is
-// measured in the plane and turned into device pixels along the direction
-// it grows fastest, and no rectangle covers more of a pixel than it is
-// wide on screen.
+// measure it. The distance to the edge is measured in the plane and turned
+// into device pixels along the direction it grows fastest, and no
+// rectangle covers more of a pixel than it is wide on screen.
 float coverageInPlane(vec2 p, vec2 half_size, float radius, vec2 dx, vec2 dy) {
     if (min(half_size.x, half_size.y) <= 0.0) return 0.0;
     vec2 s = vec2(p.x < 0.0 ? -1.0 : 1.0, p.y < 0.0 ? -1.0 : 1.0);
