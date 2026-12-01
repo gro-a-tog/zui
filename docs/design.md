@@ -1,0 +1,154 @@
+# Design
+
+## Problem
+
+zui is to be a Zig counterpart of gpui: a GPU user interface library that an app can use in a retained style and in an immediate style, that is idiomatic Zig, and that builds a frame as fast as gpui or faster. Zig has no closures, no traits and no borrow checker, so gpui's shape does not carry over as it is. The owner's conventions add constraints the design must honor: explicit context and allocators as in std, no hand-built runtime interface without approval, raw pointer casts only in an FFI directory, and no dependency without approval.
+
+`docs/research/` holds how gpui and dvui work. This document says what zui takes from each, the shape that follows, and why.
+
+## What zui takes from gpui and from dvui
+
+| | Takes | Leaves |
+|---|---|---|
+| gpui | State that outlives the frame and a `render` that declares the frame from it. | Re-rendering every uncached view on every dirty frame. A view cache keyed on absolute bounds, which misses on scroll and is turned off by a click. |
+| gpui | A scene of small GPU records drawn as instanced quads with signed-distance shaders. The shader math for rounded rectangles, borders, shadows and text contrast. | A universal `div` that writes over 1 KiB and boxes a style every frame, three style resolutions per element, boxed listeners, a dispatch node per element. |
+| gpui | Layout results and shaped text kept between frames. Text measured in layout. Wrapping that reuses shaped glyphs. | Two locked hash lookups per glyph per frame. Draw order found with a bounds tree and sorts. Every record uploaded again every frame. |
+| gpui | Hit regions from the last painted frame. Actions and a keymap with contexts. Frames drawn only on demand. A headless context for tests and benchmarks. | Entities behind counted handles, closures as listeners, and `notify` as the only way to say that something changed. |
+| dvui | Declaration as plain calls with struct-literal options, scopes closed by `defer`, interaction reported by the return value, components as functions. | A global current window and a global `io`. Mutable global defaults. |
+| dvui | The backend chosen at compile time with no runtime interface. Identity from hashed keys with an explicit key in loops. A test harness that drives the real frame function. | Layout that lags one frame. Shapes cut into triangles on the CPU. One draw call per shape. No text shaping. A 1 KB all-optional options struct. Swallowed allocation failures. |
+
+## Usage (caller's view)
+
+A view is a struct. Its fields are state that zui keeps. `Props` is what its parent hands it. `render` declares elements and handles their input in the same code.
+
+```zig
+const Counter = struct {
+    count: u32 = 0,
+
+    pub const Props = struct {};
+
+    pub fn render(self: *Counter, ui: *zui.Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .align_main = .center, .gap = 12 });
+        defer ui.close(root);
+        ui.print("Clicked {d} times", .{self.count}, .{ .size = 18 });
+        if (button(ui, "Increment", .{ .id = .named("increment") })) self.count += 1;
+    }
+};
+
+pub fn main(init: std.process.Init) !void {
+    var app: zui.App(zui.backend.Native) = try .init(init.gpa, init.io, .{ .app_id = "dev.zui.counter" });
+    defer app.deinit();
+    _ = try app.openWindow(Counter, .{}, .{ .title = "Counter" });
+    try app.run();
+}
+```
+
+A component is a function over `*Ui`. Hover and pressed looks are data, so they cost no app code.
+
+```zig
+pub fn button(ui: *zui.Ui, label: []const u8, options: ButtonOptions) bool {
+    const node = ui.open(.{ .id = options.id, .padding = .symmetric(12, 6), .radius = .all(6), .background = look.fill, .hover = .{ .background = look.hover }, .active = .{ .background = look.pressed }, .clickable = true, .focusable = true });
+    defer ui.close(node);
+    ui.write(label, .{});
+    return ui.wasClicked(node);
+}
+```
+
+A parent mounts child views. A row runs again only when its own props change.
+
+```zig
+for (todos.items.items) |todo| {
+    _ = ui.mount(TodoRow, .{ .todos = todos, .todo = todo }, .{ .id = .index(todo.id), .width = .fill });
+}
+```
+
+A test drives the real pipeline with no window.
+
+```zig
+var harness: zui.testing.Harness = try .init(gpa, std.testing.io, .{});
+defer harness.deinit();
+var w = try harness.openWindow(TodoApp, .{ .todos = &todos, .gpa = gpa }, .{});
+try w.click(.{ .id = .named("delete"), .in = .index(milk) });
+try w.expectNoText("Buy milk");
+try std.testing.expectEqual(0, w.lastFrame().allocations);
+```
+
+The ten call sites the design was written against, from a counter to a 100,000-row table, are in `.audit/arena-core/candidate-1/usage.zig`.
+
+## Shape
+
+**One rule decides what runs.** A view's body runs when its parent's body runs and the hash of its props differs from last time, or when an input event, a wake from another thread, or a timer targets the view or one of its descendants. Every run starts at the root view and walks down through `mount`, so a body always receives props computed in this frame. zui keeps a view's state and the hash of its props. It never keeps a pointer the app handed it, except the root view's props, which the app keeps alive as long as the window.
+
+The immediate style is the same model with one view: mount nothing, and call `window.invalidate()` when state changes. The retained style splits the tree into views. The benefit grows with the split, and no second API exists.
+
+**One body, two modes.** An event runs the bodies on the path from the root to its target in event mode. Declarations go to a scratch tape, child views off the path do not run, and queries such as `wasClicked` report the event so app code reacts in place. Then the same path runs in render mode, so the change shows everywhere it is read, in the same frame.
+
+**Data.** Each mounted view owns a tape: its elements in declaration order as struct-of-arrays columns, where each element stores the index one past its last descendant. Layout is four linear passes over the layout columns, in the order Clay uses, so text has its width before anything needs its height. A child view is a leaf sized by its own last layout, and it lays out again only when the width it is given changes. Paint walks the tape and writes records into a scene segment the view owns, in the view's own coordinates.
+
+**The scene is retained.** A segment changes only when its view repaints or one of its elements is patched. Hover, pressed and focus looks, caret blink, and paint transitions rewrite the few records of one element. Scrolling and moving rewrite one placement. A frame composes the visible segments into placements, which costs time in proportion to the segments on screen and not to the records in them. Records are one 48-byte extern struct for rectangles, shadows and glyphs, drawn in paint order, so nothing is sorted.
+
+**Text.** A text stack sits behind a seam: font matching, shaping, break opportunities, and rasterizing one glyph. The core keeps a line cache in front of it and, for each cached line, the glyph records relative to the line's origin. Painting warm text copies records and adds an offset. No glyph is looked up.
+
+**Seams.** `zui.App(Backend)` is generic over a struct with `Platform`, `Renderer` and `Text`, checked at compile time. `Ui` and app code never name a backend type. `zui.testing.Backend` runs the real pipeline over a fake platform, a renderer that keeps the scene, and a text stack with fixed advances.
+
+**Errors.** Declarations return no error. The first allocation failure is kept in the `Ui`, later declarations do nothing, and the frame fails with `error.OutOfMemory`. `defer ui.close(node)` cannot `try`, and a warm render reuses capacity, so only a growing render can fail.
+
+**Erasure.** Rendering is typed end to end, because it always happens at a `mount` call that names the view type. Only destroying a view that its parent stopped mounting needs an erased call: one function pointer per view type, which recovers the typed instance with `@fieldParentPtr` as std's `Io.Writer` implementations do. No `anyopaque` and no pointer cast.
+
+### What one frame costs
+
+| Stage | Cost | In proportion to |
+|---|---|---|
+| Idle | None. `App.run` blocks in the platform. | Nothing |
+| Event pass | Declarations into a scratch tape | Elements of the views on the path from the root to the target |
+| Render | One tape rebuild per view that runs. A props hash per mounted child. | Elements of the views whose props changed |
+| Layout | Four linear passes. No shaping for text that has a cached line. | Elements of the views that rendered or were resized |
+| Paint | One record per painted element. A copy and an add per glyph. | Elements of the views that were laid out |
+| Patch | A rewrite of one element's records | Elements whose look changed |
+| Compose | One placement per visible segment | Visible segments |
+| Upload | Records of changed segments | Changed records |
+
+A prototype on the development machine measured build, layout and paint of 10,101 styled boxes at about 29 ns per box with this tape, in one run (`.audit/prototypes/element-storage.zig`). That is a ballpark, not a result. The benchmark in `bench/` is where the claim against gpui is tested.
+
+## Synthesis decision
+
+Three designs were started independently from the same brief. A usage limit stopped two of them early.
+
+- **Base.** Candidate 1 finished its usage file and thirteen module sketches. It is the base, and its probes compile on the installed compiler.
+- **Agreement.** Candidate 2 had only written its probe when it stopped, and that probe builds the same core: a view recovered through `@fieldParentPtr`, one body in two modes, identity as a hash of parent and key. A prototype made before either candidate had measured the same flat tape. Three derivations reached one shape.
+- **The other shape.** Candidate 3 was assigned gpui's model. Its probes show that the model can be written in Zig: a `render` that returns a nested comptime-typed tree, and listeners as 64 bytes of plain data with bound arguments. It needs a second mechanism for children known only at run time, a named method and a `notify` for every handler, and one erased pointer. It lost on fit with Zig, not on speed.
+
+Changes made to the base:
+
+1. **Props are not kept.** The base stored each view's props and could run a view alone from them. A view that runs alone would read whatever the app had freed since. Every run now starts at the root, and zui keeps only the hash.
+2. **One record kind in paint order.** The base kept four record kinds and ordered them with two bounds trees, as gpui does. zui starts with one record and no ordering work. The scene module hides the choice, so a measurement can reverse it.
+3. **A check for stale views in debug builds.** A view that reads through a pointer needs a revision beside it in its props. A debug build can run views it would have skipped and report any whose output differs.
+4. **`window.invalidate()`.** It marks the root to run. Unchanged props stop the walk at every child, so it is the cheap way to say that app state changed.
+
+No independent judge scored the candidates. The decision rests on their agreement and on a read of each against `.audit/arena-core/RUBRIC.md`.
+
+## Tradeoffs accepted
+
+- We accept that app code in `render` runs twice for an event, once in each mode, in exchange for handlers written inline with no closures and no listener storage. A body must change state only inside an input query.
+- We accept that a view which reads app data through a pointer must receive a revision in its props, in exchange for views that are skipped without observers or counted handles. The debug check exists to catch a forgotten one.
+- We accept a 48-byte record for a glyph that needs 24, in exchange for a scene with no sorting and one draw per segment.
+- We accept a layout engine that covers rows, columns, fit, grow, fixed, percent, alignment, absolute and anchored positions, and wrapped text, and that does not cover CSS grid or flex wrap, in exchange for linear passes over flat columns.
+- We accept that `zui.App(Backend)` makes the window and text types generic, in exchange for direct calls into the backend and two backends in one test binary.
+
+## Alternatives considered
+
+- **gpui's model in Zig.** Entities, a `render` that returns a tree, typed listeners. It hides the frame from the author and needs closures that Zig does not have. Its public surface is larger: handles, contexts, listeners, subscriptions.
+- **Immediate mode alone, as dvui has it.** Its surface is the smallest. It cannot skip work for what did not change, and the benchmark's `one-cell` variant exists to show that cost.
+- **Automatic change tracking.** Recording which state a view reads, as gpui does for entities, needs every read to go through a handle. Explicit props keep app state as plain Zig values.
+
+## Open questions and risks
+
+- Is a revision beside each pointer prop a burden authors will accept, or do they need a helper that hashes what the pointer reaches?
+- The `Box` an element is declared with holds every layout, paint and interaction field. Does building it cost enough per element to show in the `rebuild` benchmark? If so, which fields move behind a pointer?
+- Which text stack, and which line breaker? HarfBuzz, FreeType and Fontconfig work through translated headers on this machine. Each is a dependency that needs the owner's approval.
+- Vector paths, images larger than an atlas page, gradients, accessibility, input methods, drag and drop, and a second platform are not designed here. Nothing in the shape rules them out, and none has been tried.
+- The installed Zig moved from `0.18.0-dev.1300` to `dev.1375` while this was written. The sketches compile on the newer one. Later moves will break things.
+
+## Next implementation step
+
+Build the core without a window: the tape, `Ui`, views and `mount`, layout, paint into the scene, and the testing backend, then the grid scenes of `bench/scenes.md` against the gpui baseline.
