@@ -308,14 +308,14 @@ pub fn update(core: *Self, system: anytype) @TypeOf(system.*).Error!bool {
     core.is_stale = true;
     core.frame +%= 1;
     if (core.views.items(.dirty)[root].render) try core.render();
-    _ = try core.layoutView(system, core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
+    _ = try core.layoutView(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
     try core.paint(system);
     // A virtual list that paint found taller, or scrolled while it
     // rendered, declares the rows it shows now. Should it still lack rows,
     // the next frame tries again.
     if (core.views.items(.dirty)[root].render) {
         try core.render();
-        _ = try core.layoutView(system, core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
+        _ = try core.layoutView(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
         try core.paint(system);
     }
     // An element may have moved out from under the pointer, and paint left
@@ -603,7 +603,7 @@ fn Leaf(comptime System: type) type {
     return struct {
         core: *Self,
         system: *System,
-        views: Rows.Slice,
+        views: *const Rows.Slice,
         tape: *Tape,
         kinds: []const Tape.Kind,
         payloads: []const u32,
@@ -627,7 +627,7 @@ fn Leaf(comptime System: type) type {
 /// the size of the view's content, and with one, the height the view needs
 /// at that width. A view that is clean answers from what its last layout
 /// left.
-fn viewSize(core: *Self, system: anytype, views: Rows.Slice, index: u32, width: ?f32) @TypeOf(system.*).Error!geometry.Size {
+fn viewSize(core: *Self, system: anytype, noalias views: *const Rows.Slice, index: u32, width: ?f32) @TypeOf(system.*).Error!geometry.Size {
     const marks = &views.items(.dirty)[index];
     const measured = &views.items(.measured)[index];
     const measured_width = &views.items(.measured_width)[index];
@@ -651,7 +651,7 @@ fn viewSize(core: *Self, system: anytype, views: Rows.Slice, index: u32, width: 
 /// Whether the rectangles of view `index` are those of its tape as it is
 /// now, laid out in `width` by `height`. A space differs only along an axis
 /// the view takes its size from.
-fn isLaidOut(views: Rows.Slice, index: u32, width: f32, height: f32) bool {
+fn isLaidOut(views: *const Rows.Slice, index: u32, width: f32, height: f32) bool {
     const marks = views.items(.dirty)[index];
     const space = views.items(.space)[index];
     return !marks.layout and
@@ -662,12 +662,20 @@ fn isLaidOut(views: Rows.Slice, index: u32, width: f32, height: f32) bool {
 /// Lays out the tape of view `index` in `width` by `height`, and then the
 /// views it mounts in the content boxes of their slots. Returns the size of
 /// the view. Nothing runs for a view that `isLaidOut`.
-fn layoutView(core: *Self, system: anytype, views: Rows.Slice, index: u32, width: f32, height: f32) @TypeOf(system.*).Error!geometry.Size {
+///
+/// The rows come by pointer, as they do to `viewSize`. Handed over as one
+/// value, each layout of a view copied all of them twice, once for its
+/// leaves and once for the views they mount. `noalias` says that nothing
+/// writes them while layout runs, which lets LLVM keep the columns that
+/// the walk over a view's slots reads out of the loop, as it did with the
+/// copies.
+fn layoutView(core: *Self, system: anytype, noalias views: *const Rows.Slice, index: u32, width: f32, height: f32) @TypeOf(system.*).Error!geometry.Size {
     const System = @TypeOf(system.*);
     if (isLaidOut(views, index, width, height)) return views.items(.size)[index];
     const marks = &views.items(.dirty)[index];
     if (!marks.paint) {
-        try core.repaint.append(core.gpa, index);
+        if (core.repaint.items.len == core.repaint.capacity) try core.reserveRepaint();
+        core.repaint.appendAssumeCapacity(index);
         marks.paint = true;
     }
     const tape = &views.items(.tape)[index];
@@ -700,6 +708,15 @@ fn layoutView(core: *Self, system: anytype, views: Rows.Slice, index: u32, width
         _ = try core.layoutView(system, views, child, child_width, child_height);
     }
     return size;
+}
+
+/// Makes room for one more view to paint. Out of line, so that
+/// `layoutView` holds only the check: with `append` in its place, LLVM kept
+/// the append out of line, and its body alone cost 27 instructions each
+/// time a view was laid out.
+fn reserveRepaint(core: *Self) Allocator.Error!void {
+    @branchHint(.cold);
+    try core.repaint.ensureUnusedCapacity(core.gpa, 1);
 }
 
 /// Paints the segment of every view that was laid out since the last paint.
