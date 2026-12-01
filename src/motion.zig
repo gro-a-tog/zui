@@ -10,6 +10,8 @@ pub const Bezier = @import("motion/Bezier.zig");
 pub const Easing = @import("motion/easing.zig").Easing;
 pub const Spring = @import("motion/Spring.zig");
 pub const Steps = @import("motion/Steps.zig");
+pub const Timing = @import("motion/transition.zig").Timing;
+pub const Transition = @import("motion/transition.zig").Transition;
 
 pub const interpolate = @import("motion/interpolate.zig");
 pub const lerp = interpolate.lerp;
