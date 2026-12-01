@@ -24,6 +24,7 @@ pub const invalidate = @import("invalidate.zig");
 pub const match = @import("match.zig");
 pub const Motions = @import("Motions.zig");
 pub const parser = syntax.parser;
+pub const query = @import("query.zig");
 pub const properties = syntax.properties;
 pub const selector = syntax.selector;
 pub const tokenizer = syntax.tokenizer;
@@ -38,4 +39,5 @@ test {
     _ = invalidate;
     _ = match;
     _ = Motions;
+    _ = query;
 }

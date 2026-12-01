@@ -1,0 +1,288 @@
+//! What a frame does when the window changes what a sheet's conditions
+//! say, read from the window's frame counters and its layout: crossing a
+//! breakpoint restyles alone the elements behind the queries that changed
+//! and runs no body, a resize that crosses none restyles nothing, and a
+//! container's size, known after layout, restyles its descendants for the
+//! layout that follows.
+
+const std = @import("std");
+const testing = std.testing;
+const geometry = @import("../../geometry.zig");
+const Ui = @import("../../Ui.zig");
+const TestWindow = @import("../../testing.zig").Window;
+const Color = geometry.Color;
+
+/// A list of three cards, each a view of its own, whose bodies count their
+/// runs.
+const Cards = struct {
+    pub const Props = struct { runs: *u32 };
+
+    pub fn render(_: *Cards, ui: *Ui, props: Props) !void {
+        props.runs.* += 1;
+        const cards = ui.open(.{ .width = .fill, .classes = &.{.named("cards")} });
+        defer ui.close(cards);
+        for (0..3) |i| _ = ui.mount(Card, .{ .runs = props.runs }, .{ .id = .index(i) });
+    }
+
+    const Card = struct {
+        pub const Props = struct { runs: *u32 };
+
+        pub fn render(_: *Card, ui: *Ui, props: Card.Props) !void {
+            props.runs.* += 1;
+            ui.close(ui.open(.{ .classes = &.{.named("card")} }));
+        }
+    };
+};
+
+const cards_sheet =
+    \\.cards { flex-direction: column; gap: 4px }
+    \\.card { width: 50px; height: 20px; background-color: #3060c0 }
+    \\@media (width >= 600px) {
+    \\  .cards { flex-direction: row }
+    \\  .card { width: 120px }
+    \\}
+;
+
+/// The rectangle of slot `slot` of the root view, which mounts card
+/// `slot - 1`.
+fn slotRect(window: *const TestWindow, slot: u32) geometry.Rect {
+    return window.core.views.items(.tape)[0].nodes.items(.rect)[slot];
+}
+
+fn resize(window: *TestWindow, width: f32, height: f32, scale: f32) !void {
+    window.core.styles.?.stats = .{};
+    try window.dispatch(.{ .resize = .{ .size = .{ .w = width, .h = height }, .scale = scale } });
+    try window.frame();
+}
+
+test "crossing a breakpoint on resize restyles what the query reaches and runs no body, and a resize that crosses none restyles nothing" {
+    var runs: u32 = 0;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Cards, .{ .runs = &runs }, .{ .size = .{ .w = 400, .h = 300 }, .sheet = cards_sheet });
+    defer window.deinit();
+    try window.frame();
+    try testing.expectEqual(4, runs);
+    try testing.expectEqual(geometry.Rect{ .x = 0, .y = 24, .w = 50, .h = 20 }, slotRect(&window, 2));
+
+    try resize(&window, 500, 300, 1);
+    const styles = window.core.styles.?;
+    try testing.expectEqual(0, window.core.stats.views_rendered);
+    try testing.expectEqual(0, styles.stats.conditioned);
+    try testing.expectEqual(0, styles.stats.alone);
+    try testing.expectEqual(0, styles.stats.elements);
+    try testing.expectEqual(geometry.Rect{ .x = 0, .y = 24, .w = 50, .h = 20 }, slotRect(&window, 2));
+
+    try resize(&window, 700, 300, 1);
+    try testing.expectEqual(0, window.core.stats.views_rendered);
+    try testing.expectEqual(4, runs);
+    // The list and its three cards, each alone, and nothing else.
+    try testing.expectEqual(4, styles.stats.conditioned);
+    try testing.expectEqual(4, styles.stats.alone);
+    try testing.expectEqual(0, styles.stats.views);
+    try testing.expect(window.core.stats.layouts >= 4);
+    try testing.expectEqual(geometry.Rect{ .x = 124, .y = 0, .w = 120, .h = 20 }, slotRect(&window, 2));
+
+    // Within the wide range, nothing; and back across, the narrow layout.
+    try resize(&window, 650, 300, 1);
+    try testing.expectEqual(0, styles.stats.conditioned);
+    try resize(&window, 599, 300, 1);
+    try testing.expectEqual(4, styles.stats.conditioned);
+    try testing.expectEqual(geometry.Rect{ .x = 0, .y = 24, .w = 50, .h = 20 }, slotRect(&window, 2));
+    try testing.expectEqual(4, runs);
+}
+
+test "a body that runs after a breakpoint was crossed applies the rules of the new range" {
+    var runs: u32 = 0;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Cards, .{ .runs = &runs }, .{ .size = .{ .w = 700, .h = 300 }, .sheet = cards_sheet });
+    defer window.deinit();
+    try window.frame();
+    try testing.expectEqual(geometry.Rect{ .x = 124, .y = 0, .w = 120, .h = 20 }, slotRect(&window, 2));
+    try window.dispatch(.{ .resize = .{ .size = .{ .w = 300, .h = 300 }, .scale = 1 } });
+    window.invalidate();
+    for (window.core.views.items(.dirty)[1..]) |*marks| marks.render = true;
+    try window.frame();
+    try testing.expectEqual(8, runs);
+    try testing.expectEqual(geometry.Rect{ .x = 0, .y = 24, .w = 50, .h = 20 }, slotRect(&window, 2));
+}
+
+/// One box whose color the sheet gives.
+const Swatch = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Swatch, ui: *Ui, _: Props) !void {
+        ui.close(ui.open(.{ .classes = &.{.named("swatch")} }));
+    }
+};
+
+fn swatchColor(window: *const TestWindow) Color {
+    return window.core.views.items(.tape)[0].nodes.items(.paint)[0].background;
+}
+
+test "a dark preference, less motion and a new scale restyle what their queries reach" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Swatch, .{}, .{
+        .sheet =
+        \\.swatch { width: 10px; height: 10px; background-color: #ffffff }
+        \\@media (prefers-color-scheme: dark) { .swatch { background-color: #101010 } }
+        \\@media (prefers-reduced-motion) { .swatch { width: 20px } }
+        \\@media (min-resolution: 2dppx) { .swatch { height: 30px } }
+        ,
+    });
+    defer window.deinit();
+    try window.frame();
+    try testing.expectEqual(Color.rgb(0xffffff), swatchColor(&window));
+
+    window.core.styles.?.stats = .{};
+    window.setPreferences(.{ .color_scheme = .dark });
+    try window.frame();
+    try testing.expectEqual(Color.rgb(0x101010), swatchColor(&window));
+    try testing.expectEqual(1, window.core.styles.?.stats.conditioned);
+    try testing.expectEqual(0, window.core.stats.views_rendered);
+
+    window.setPreferences(.{ .color_scheme = .dark, .is_motion_reduced = true });
+    try window.frame();
+    try testing.expectEqual(20, window.core.views.items(.tape)[0].nodes.items(.rect)[0].w);
+
+    try resize(&window, 800, 600, 2);
+    try testing.expectEqual(30, window.core.views.items(.tape)[0].nodes.items(.rect)[0].h);
+    try testing.expectEqual(1, window.core.styles.?.stats.conditioned);
+
+    window.setPreferences(.{});
+    try window.frame();
+    try testing.expectEqual(Color.rgb(0xffffff), swatchColor(&window));
+    try testing.expectEqual(10, window.core.views.items(.tape)[0].nodes.items(.rect)[0].w);
+}
+
+/// A page whose panel is half its width and a query container, with two
+/// items in it and a view of one more item.
+const Panel = struct {
+    pub const Props = struct { runs: *u32 };
+
+    pub fn render(_: *Panel, ui: *Ui, props: Props) !void {
+        props.runs.* += 1;
+        const page = ui.open(.{ .width = .fill, .direction = .row });
+        defer ui.close(page);
+        const panel = ui.open(.{ .classes = &.{.named("panel")} });
+        defer ui.close(panel);
+        ui.close(ui.open(.{ .classes = &.{.named("item")} }));
+        ui.close(ui.open(.{ .classes = &.{.named("item")} }));
+        _ = ui.mount(Item, .{ .runs = props.runs }, .{});
+    }
+
+    const Item = struct {
+        pub const Props = struct { runs: *u32 };
+
+        pub fn render(_: *Item, ui: *Ui, props: Item.Props) !void {
+            props.runs.* += 1;
+            ui.close(ui.open(.{ .classes = &.{.named("item")} }));
+        }
+    };
+};
+
+const panel_sheet =
+    \\.panel { container-type: inline-size; width: 50%; padding: 5px; flex-direction: column }
+    \\.item { width: 40px; height: 10px }
+    \\@container (width > 250px) { .item { width: 200px; height: 12px } }
+;
+
+fn itemRect(window: *const TestWindow, node: u32) geometry.Rect {
+    return window.core.views.items(.tape)[0].nodes.items(.rect)[node];
+}
+
+fn innerItemRect(window: *const TestWindow) geometry.Rect {
+    return window.core.views.items(.tape)[1].nodes.items(.rect)[0];
+}
+
+test "a container's size, known after its layout, styles its descendants before they are laid out again" {
+    var runs: u32 = 0;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Panel, .{ .runs = &runs }, .{ .size = .{ .w = 400, .h = 300 }, .sheet = panel_sheet });
+    defer window.deinit();
+    try window.frame();
+    // The panel is 200 wide, and its content box 190.
+    try testing.expectEqual(200, itemRect(&window, 1).w);
+    try testing.expectEqual(40, itemRect(&window, 2).w);
+    try testing.expectEqual(40, innerItemRect(&window).w);
+
+    try resize(&window, 600, 300, 1);
+    // 290 is past 250: the items in the panel's view and in the view it
+    // mounts take the wide style, with no body.
+    try testing.expectEqual(2, runs);
+    try testing.expectEqual(0, window.core.stats.views_rendered);
+    try testing.expectEqual(200, itemRect(&window, 2).w);
+    try testing.expectEqual(12, itemRect(&window, 3).h);
+    try testing.expectEqual(200, innerItemRect(&window).w);
+    try testing.expectEqual(3, window.core.styles.?.stats.requeried);
+
+    // A resize that leaves the query as it was restyles nothing.
+    try resize(&window, 640, 300, 1);
+    try testing.expectEqual(0, window.core.styles.?.stats.requeried);
+    try testing.expectEqual(0, window.core.styles.?.stats.alone);
+
+    try resize(&window, 400, 300, 1);
+    try testing.expectEqual(40, itemRect(&window, 2).w);
+    try testing.expectEqual(40, innerItemRect(&window).w);
+    try testing.expectEqual(2, runs);
+}
+
+test "a container is found by its name and by its containment, nearest first" {
+    var runs: u32 = 0;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Panel, .{ .runs = &runs }, .{
+        .size = .{ .w = 800, .h = 300 },
+        .sheet =
+        \\.panel { container: side / inline-size; width: 50%; flex-direction: column }
+        \\.item { width: 10px; height: 10px; container-type: inline-size }
+        \\@container side (width > 300px) { .item { width: 20px } }
+        \\@container main (width > 1px) { .item { height: 40px } }
+        \\@container (height > 1px) { .item { height: 50px } }
+        ,
+    });
+    defer window.deinit();
+    try window.frame();
+    // Each item is a container itself, but no query asks for its own; the
+    // nearest named `side` is the panel. No container is named `main`,
+    // and none has containment along the block axis.
+    try testing.expectEqual(20, itemRect(&window, 2).w);
+    try testing.expectEqual(10, itemRect(&window, 2).h);
+    try testing.expectEqual(20, innerItemRect(&window).w);
+}
+
+test "rules inside @supports apply when zui supports what they test" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Swatch, .{}, .{
+        .sheet =
+        \\.swatch { width: 10px; height: 10px }
+        \\@supports (display: grid) and (gap: 4px) { .swatch { width: 20px } }
+        \\@supports (float: left) { .swatch { height: 30px } }
+        \\@supports not (float: left) { .swatch { background-color: #00ff00 } }
+        ,
+    });
+    defer window.deinit();
+    try window.frame();
+    const rect = window.core.views.items(.tape)[0].nodes.items(.rect)[0];
+    try testing.expectEqual(20, rect.w);
+    try testing.expectEqual(10, rect.h);
+    try testing.expectEqual(Color.rgb(0x00ff00), swatchColor(&window));
+}
+
+test "a warm frame allocates nothing while media and container queries style the window" {
+    var failing: std.testing.FailingAllocator = .init(testing.allocator, .{});
+    var runs: u32 = 0;
+    var window: TestWindow = try .init(failing.allocator(), testing.io, Panel, .{ .runs = &runs }, .{
+        .size = .{ .w = 600, .h = 300 },
+        .sheet = panel_sheet ++ "\n@media (width > 500px) { .panel { padding: 7px } }",
+    });
+    defer window.deinit();
+    try window.frame();
+    for (0..4) |round| {
+        const before = failing;
+        window.invalidate();
+        for (window.core.views.items(.dirty)[1..]) |*marks| marks.render = true;
+        try window.frame();
+        // And a resize inside both ranges, which lays out and queries the
+        // panel again.
+        try window.dispatch(.{ .resize = .{ .size = .{ .w = 600 + @as(f32, @floatFromInt(round % 2)), .h = 300 }, .scale = 1 } });
+        try window.frame();
+        if (round < 2) continue;
+        try testing.expectEqual(before.allocations, failing.allocations);
+        try testing.expectEqual(before.deallocations, failing.deallocations);
+        try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
+    }
+    try testing.expectEqual(200, itemRect(&window, 2).w);
+}

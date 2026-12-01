@@ -28,6 +28,7 @@ const input = @import("input.zig");
 const layout = @import("layout.zig");
 const Layer = @import("overlay/Layer.zig");
 const Pointer = @import("Pointer.zig");
+const query = @import("css/query.zig");
 const Scene = @import("scene.zig").Scene;
 const paintSegment = @import("scene.zig").paint;
 const moveClip = @import("scene.zig").moveClip;
@@ -141,6 +142,9 @@ lit: Lit = .{},
 /// The sheet read at run time that styles the window, and what the cascade
 /// keeps for it, or null for none.
 styles: ?*cascade.Styles = null,
+/// What the user asked of every program, which a sheet's media queries
+/// read.
+preferences: query.Preferences = .{},
 
 /// The root view is always row 0.
 pub const root = 0;
@@ -193,6 +197,8 @@ pub const Options = struct {
     /// A sheet in CSS that styles the window's elements at run time, over
     /// what each declares, as `setSheet` sets one. The window keeps a copy.
     sheet: ?[]const u8 = null,
+    /// What the user asked of every program, as `setPreferences` sets it.
+    preferences: query.Preferences = .{},
 };
 
 /// Creates a window whose root view is a `Root`. The first frame runs its
@@ -205,6 +211,7 @@ pub fn init(gpa: Allocator, io: Io, comptime Root: type, props: Root.Props, opti
     core.scene.scale = options.scale;
     core.scene.background = options.background;
     core.scene.has_damage = options.has_damage;
+    core.preferences = options.preferences;
     // A new window shows nothing yet.
     if (options.has_damage) core.scene.damageAll();
 
@@ -328,6 +335,15 @@ pub fn setViewport(core: *Self, size: geometry.Size, scale: f32) void {
     scene.scale = scale;
     if (scene.has_damage) scene.damageAll();
     core.is_stale = true;
+    if (core.styles) |styles| styles.noteEnvironment(core);
+}
+
+/// Gives the window the user's preferences, which a sheet's media queries
+/// read, and restyles with no body what a query that changed reaches.
+pub fn setPreferences(core: *Self, preferences: query.Preferences) void {
+    if (std.meta.eql(core.preferences, preferences)) return;
+    core.preferences = preferences;
+    if (core.styles) |styles| styles.noteEnvironment(core);
 }
 
 /// Brings the scene up to date with the views: runs the bodies of the
@@ -353,7 +369,7 @@ pub fn update(core: *Self, system: anytype) @TypeOf(system.*).Error!bool {
     core.is_stale = true;
     core.frame +%= 1;
     if (core.views.items(.dirty)[root].render) try core.render();
-    _ = try core.layoutView(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
+    try core.layoutRoot(system);
     if (core.overlays.is_active) {
         @branchHint(.unlikely);
         try Layer.sync(core);
@@ -387,6 +403,30 @@ pub fn update(core: *Self, system: anytype) @TypeOf(system.*).Error!bool {
     core.takePending();
     core.is_stale = false;
     return true;
+}
+
+/// Lays out the root view in the window, and then what the sheet's
+/// container queries restyle once layout knows the size of each query
+/// container. A frame whose root is laid out, such as a scroll, returns at
+/// the test `layoutView` would make first, so it pays nothing for a sheet.
+fn layoutRoot(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
+    const views = core.views.slice();
+    const width = core.scene.viewport.w;
+    const height = core.scene.viewport.h;
+    if (isLaidOut(&views, root, width, height)) return;
+    _ = try core.layoutView(system, &views, root, width, height);
+    if (core.styles != null) try core.requery(system);
+}
+
+/// Restyles what the sheet's container queries reach and lays it out
+/// again, at most three times over. Out of line, so that a window with no
+/// sheet pays only the check before the call.
+noinline fn requery(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
+    const styles = core.styles.?;
+    for (0..3) |_| {
+        if (!try styles.requery(core)) return;
+        _ = try core.layoutView(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
+    }
 }
 
 /// Whether a view has work to do or the scene is behind the views, which is
@@ -1166,6 +1206,12 @@ pub fn Window(comptime Backend: type) type {
         pub fn resize(window: *@This(), size: geometry.Size, scale: f32) !void {
             try window.renderer.resize(deviceSize(size, scale));
             window.core.setViewport(size, scale);
+        }
+
+        /// Gives the window the user's preferences, such as a dark color
+        /// scheme, which a sheet's media queries read.
+        pub fn setPreferences(window: *@This(), preferences: query.Preferences) void {
+            window.core.setPreferences(preferences);
         }
 
         /// Takes one event that a platform reported for this window. An app

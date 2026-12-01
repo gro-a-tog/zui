@@ -1,0 +1,252 @@
+//! One node of a parsed condition of `@media`, `@container` or `@supports`.
+//! A condition is a tree whose nodes sit in one list and name each other by
+//! index, as the nodes of std/zig/Ast.zig do: a node names the first node
+//! inside it, and each node the next one inside the same parent.
+//!
+//! `parse.zig` writes them and `evaluate.zig` reads them. A feature keeps
+//! its value with its unit, so that a length in `em` or `vw` resolves when
+//! the condition is evaluated, against what it is evaluated for.
+
+const std = @import("std");
+const values = @import("../values.zig");
+
+tag: Tag,
+/// The first node inside it, or `none`.
+first: u32 = none,
+/// The next node inside its parent, or `none`.
+next: u32 = none,
+data: Data = .none,
+
+pub const none = std.math.maxInt(u32);
+
+pub const Tag = enum(u8) {
+    /// Media queries or container conditions split by commas, true when one
+    /// of them is. A media query list with no query is true
+    /// (mediaqueries-5 §mq-list).
+    list,
+    /// A media query: its media type, whether `not` negates it, and the
+    /// condition inside it, if any (mediaqueries-5 §mq-syntax).
+    media_query,
+    /// A container condition of `@container`: the name of the container it
+    /// queries, if any, and its query inside it, if any (css-conditional-5
+    /// §container-rule).
+    container,
+    @"and",
+    @"or",
+    not,
+    feature,
+    /// A `<general-enclosed>`, a feature zui does not know, or a value it
+    /// cannot read, whose truth is unknown (mediaqueries-5 §evaluating).
+    unknown,
+    /// A test decided when the sheet was read: a test of `@supports`, or a
+    /// media query that does not parse, which is `not all`
+    /// (mediaqueries-5 §error-handling).
+    known,
+};
+
+pub const Data = union(enum) {
+    none,
+    media_query: MediaQuery,
+    container: Container,
+    feature: Feature,
+    known: bool,
+};
+
+pub const MediaQuery = struct {
+    media_type: MediaType = .all,
+    is_negated: bool = false,
+};
+
+/// The media types of mediaqueries-5 §media-types. zui draws on a screen.
+/// The types the specification deprecates match nothing, as does a name it
+/// does not define.
+pub const MediaType = enum(u8) {
+    all,
+    screen,
+    print,
+    other,
+
+    pub fn matches(media_type: MediaType) bool {
+        return media_type == .all or media_type == .screen;
+    }
+};
+
+pub const Container = struct {
+    /// The atom of the name it queries, or 0 for any container.
+    name: u64 = 0,
+    /// The axes its size features read, which a container must have
+    /// containment along to be queried (css-conditional-5 §query-container).
+    axes: Axes = .{},
+};
+
+/// The axes a container query reads.
+pub const Axes = struct {
+    inline_axis: bool = false,
+    block_axis: bool = false,
+
+    pub fn with(axes: Axes, other: Axes) Axes {
+        return .{ .inline_axis = axes.inline_axis or other.inline_axis, .block_axis = axes.block_axis or other.block_axis };
+    }
+};
+
+pub const Feature = struct {
+    name: Name,
+    check: Check,
+};
+
+/// How a feature is tested: in a boolean context, `(hover)`, against a
+/// range of numbers, `(width >= 600px)` or `(min-width: 600px)`, or
+/// against a keyword, `(orientation: portrait)`.
+pub const Check = union(enum) {
+    /// True where the feature's value is not zero, `none` or
+    /// `no-preference` (mediaqueries-5 §mq-boolean-context).
+    boolean,
+    range: Range,
+    /// The keyword's index in the feature's `keywords`.
+    keyword: u8,
+};
+
+/// The numbers a feature's value must lie between. `(width = 600px)` is a
+/// range whose two ends are both 600px and both inclusive.
+pub const Range = struct {
+    low: ?Bound = null,
+    high: ?Bound = null,
+};
+
+pub const Bound = struct {
+    value: values.Numeric,
+    is_inclusive: bool,
+};
+
+/// What a feature's value is.
+pub const Kind = enum {
+    /// A `<length>`.
+    length,
+    /// A `<ratio>`, which is kept as one number, width over height.
+    ratio,
+    /// A `<resolution>`, kept in `dppx`.
+    resolution,
+    /// An `<integer>`.
+    integer,
+    /// One of the feature's `keywords`.
+    discrete,
+};
+
+/// The features of mediaqueries-5 that zui evaluates, and the size features
+/// of css-conditional-5 §size-container. A feature of neither, such as
+/// `scan` or `display-mode`, is unknown.
+pub const Name = enum(u8) {
+    width,
+    height,
+    inline_size,
+    block_size,
+    aspect_ratio,
+    orientation,
+    device_width,
+    device_height,
+    device_aspect_ratio,
+    resolution,
+    color,
+    color_index,
+    monochrome,
+    color_gamut,
+    grid,
+    update,
+    hover,
+    any_hover,
+    pointer,
+    any_pointer,
+    overflow_block,
+    overflow_inline,
+    prefers_color_scheme,
+    prefers_reduced_motion,
+    prefers_reduced_transparency,
+    prefers_reduced_data,
+    prefers_contrast,
+    forced_colors,
+    inverted_colors,
+    dynamic_range,
+    scripting,
+
+    pub fn kind(name: Name) Kind {
+        return switch (name) {
+            .width, .height, .inline_size, .block_size, .device_width, .device_height => .length,
+            .aspect_ratio, .device_aspect_ratio => .ratio,
+            .resolution => .resolution,
+            .color, .color_index, .monochrome, .grid => .integer,
+            else => .discrete,
+        };
+    }
+
+    /// The keywords a discrete feature takes, in order. The first is the
+    /// one a boolean context reads as false, where the feature has one.
+    pub fn keywords(name: Name) []const []const u8 {
+        return switch (name) {
+            .orientation => &.{ "portrait", "landscape" },
+            .color_gamut => &.{ "srgb", "p3", "rec2020" },
+            .update => &.{ "none", "slow", "fast" },
+            .hover, .any_hover => &.{ "none", "hover" },
+            .pointer, .any_pointer => &.{ "none", "coarse", "fine" },
+            .overflow_block => &.{ "none", "scroll", "optional-paged", "paged" },
+            .overflow_inline => &.{ "none", "scroll" },
+            .prefers_color_scheme => &.{ "light", "dark" },
+            .prefers_reduced_motion, .prefers_reduced_transparency, .prefers_reduced_data => &.{ "no-preference", "reduce" },
+            .prefers_contrast => &.{ "no-preference", "more", "less", "custom" },
+            .forced_colors => &.{ "none", "active" },
+            .inverted_colors => &.{ "none", "inverted" },
+            .dynamic_range => &.{ "standard", "high" },
+            .scripting => &.{ "none", "initial-only", "enabled" },
+            else => &.{},
+        };
+    }
+
+    /// Whether a boolean context reads the first keyword as false. Neither
+    /// orientation nor a color scheme has a value that means none.
+    pub fn hasNone(name: Name) bool {
+        return switch (name) {
+            .orientation, .prefers_color_scheme, .color_gamut, .dynamic_range => false,
+            else => true,
+        };
+    }
+
+    /// The axes a container must have containment along for a query of
+    /// this feature, by css-conditional-5 §size-container.
+    pub fn axes(name: Name) Axes {
+        return switch (name) {
+            .width, .inline_size => .{ .inline_axis = true },
+            .height, .block_size => .{ .block_axis = true },
+            else => .{ .inline_axis = true, .block_axis = true },
+        };
+    }
+
+    /// Whether the feature is a size feature of a container query.
+    pub fn isContainerFeature(name: Name) bool {
+        return switch (name) {
+            .width, .height, .inline_size, .block_size, .aspect_ratio, .orientation => true,
+            else => false,
+        };
+    }
+
+    /// Whether the feature is one of mediaqueries-5.
+    pub fn isMediaFeature(name: Name) bool {
+        return switch (name) {
+            .inline_size, .block_size => false,
+            else => true,
+        };
+    }
+
+    /// The feature `text` names, compared as CSS compares names, or null.
+    pub fn lookup(text: []const u8) ?Name {
+        var buffer: [32]u8 = undefined;
+        if (text.len > buffer.len) return null;
+        for (text, buffer[0..text.len]) |c, *out| out.* = if (c == '-') '_' else std.ascii.toLower(c);
+        return std.meta.stringToEnum(Name, buffer[0..text.len]);
+    }
+};
+
+test "feature names are read as CSS writes them" {
+    try std.testing.expectEqual(Name.prefers_color_scheme, Name.lookup("prefers-color-scheme"));
+    try std.testing.expectEqual(Name.width, Name.lookup("WIDTH"));
+    try std.testing.expectEqual(null, Name.lookup("scan"));
+    try std.testing.expectEqual(null, Name.lookup("min-width"));
+}
