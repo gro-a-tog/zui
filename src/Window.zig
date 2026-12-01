@@ -146,6 +146,9 @@ pub const FrameStats = struct {
 };
 
 pub const Options = struct {
+    /// The window's title, which a tool that reads the window, such as a
+    /// screen reader, reads as the name of its node. The window keeps a copy.
+    title: []const u8 = "",
     /// The window's size in logical pixels.
     size: geometry.Size = .{ .w = 800, .h = 600 },
     /// Device pixels for each logical pixel.
@@ -171,6 +174,7 @@ pub const Options = struct {
 pub fn init(gpa: Allocator, io: Io, comptime Root: type, props: Root.Props, options: Options) Allocator.Error!Self {
     var core: Self = .{ .gpa = gpa, .io = io, .renderRootFn = view.Root(Root).render, .keymap = options.keymap, .wake = options.wake };
     errdefer core.deinit();
+    try accessibility.setWindowName(&core, options.title);
     core.scene.viewport = options.size;
     core.scene.scale = options.scale;
     core.scene.background = options.background;
