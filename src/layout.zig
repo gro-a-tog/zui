@@ -3593,3 +3593,20 @@ test "a grid item with an aspect ratio is as high as its width gives it" {
         .{ .x = 120, .y = 0, .w = 80, .h = 30 },
     }, tape);
 }
+
+test "a grid lays its items out inside its border and its padding" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    const template: css_grid.Template = .{ .columns = &.{ .{ .track = .fixed(50) }, .{ .track = .fixed(30) } }, .rows = &.{.{ .track = .fixed(20) }} };
+    const root = try appendGridded(&tape, .box, null, .{ .grid = &template, .padding = .all(6), .border = .{ .widths = .all(4) } });
+    _ = try appendGridded(&tape, .box, root, .{ .border = .{ .widths = .all(2) } });
+    _ = try appendGridded(&tape, .box, root, .{ .width = .{ .fixed = 20 }, .padding = .all(1), .border = .{ .widths = .all(2) }, .box_sizing = .content_box, .justify_self = .start });
+    _ = try run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, {}, noLeaf);
+    // The tracks start inside the border and the padding. The second item's
+    // width is of its content box, so its border box is 6 wider.
+    try expectRects(&.{
+        .{ .x = 0, .y = 0, .w = 100, .h = 40 },
+        .{ .x = 10, .y = 10, .w = 50, .h = 20 },
+        .{ .x = 60, .y = 10, .w = 26, .h = 20 },
+    }, tape);
+}
