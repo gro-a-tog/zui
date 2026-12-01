@@ -18,6 +18,8 @@ pub const Options = struct {};
 pub const Window = struct {
     number: input.WindowId,
     logical_size: geometry.Size,
+    /// The shape the last `setCursor` gave the pointer.
+    cursor: backend.Cursor = .default,
 
     pub fn id(window: *const Window) input.WindowId {
         return window.number;
@@ -43,6 +45,10 @@ pub const Window = struct {
 
     pub fn wake(window: *Window) void {
         _ = window;
+    }
+
+    pub fn setCursor(window: *Window, shape: backend.Cursor) void {
+        window.cursor = shape;
     }
 };
 

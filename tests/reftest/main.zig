@@ -1,0 +1,266 @@
+//! Runs the reference tests: draws each test's elements with zui, compares
+//! the picture with WebKitGTK's picture of the same page, and fails when one
+//! differs. `zig build reftest` renders the references and runs this.
+//!
+//!     reftest <references-dir> <out-dir> [name...]
+//!
+//! `<references-dir>` holds `<name>.png` for each test, as `reference.sh`
+//! writes them. For each test, `<out-dir>` gets `<name>.zui.png`,
+//! `<name>.webkit.png` and `<name>.diff.png`, and `report.txt` gets one line.
+//! Names after the two directories run those tests alone.
+//!
+//! A test is a directory beside this file with `test.html` and `test.zig`.
+//! `test.zig` declares `pub fn declare(ui: *zui.Ui) void`, the same
+//! elements and styles as the page, inside the body that `Page` opens in a
+//! window of `size` whose background is white. Each one is listed in
+//! `tests` below, as std.zig lists the files of std, and a page with no
+//! entry there fails the run.
+//!
+//! A test whose two sides differ for a reason zui has yet to fix declares
+//! `pub const known_difference`, a sentence that says the reason. The run
+//! reports it as known and does not fail for it. Once it passes, the run
+//! fails until the declaration goes, so a fix cannot go unnoticed.
+//!
+//! Modelled on Zig's test runner, `lib/compiler/test_runner.zig`, which runs
+//! each test of a list, counts what passed, and fails the process when one
+//! failed.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const Io = std.Io;
+const zui = @import("zui");
+const compare = @import("compare.zig");
+const NativeText = @import("text");
+
+/// Every test, by the name of its directory.
+const tests = .{
+    .{ "align-cross", @import("align-cross/test.zig") },
+    .{ "align-main", @import("align-main/test.zig") },
+    .{ "borders", @import("borders/test.zig") },
+    .{ "card", @import("card/test.zig") },
+    .{ "column", @import("column/test.zig") },
+    .{ "fit", @import("fit/test.zig") },
+    .{ "grow", @import("grow/test.zig") },
+    .{ "percent", @import("percent/test.zig") },
+    .{ "radii", @import("radii/test.zig") },
+    .{ "row", @import("row/test.zig") },
+    .{ "text", @import("text/test.zig") },
+    .{ "text-width", @import("text-width/test.zig") },
+    .{ "text-wrap", @import("text-wrap/test.zig") },
+};
+
+/// The size of the page and of the window, in pixels at scale 1. The script
+/// that renders the references uses the same size.
+pub const size: zui.geometry.Size = .{ .w = 400, .h = 300 };
+
+/// The software renderer, and the native text stack with only the Inter it
+/// carries, under the frame pipeline a real window runs.
+const Backend = struct {
+    pub const Renderer = zui.software.Renderer;
+    pub const Text = InterOnly;
+};
+
+/// The native text stack with the machine's fonts turned off, so that every
+/// family is the Inter that the pages load with `@font-face`. A window makes
+/// its stack with default options, so this type is where the choice goes.
+const InterOnly = struct {
+    stack: NativeText,
+
+    pub const Options = struct {};
+
+    pub fn init(gpa: Allocator, io: Io, _: Options) NativeText.InitError!InterOnly {
+        return .{ .stack = try .init(gpa, io, .{ .system_fonts = false }) };
+    }
+
+    pub fn deinit(text: *InterOnly) void {
+        text.stack.deinit();
+    }
+
+    pub fn matchFont(text: *InterOnly, font: zui.text.Font) NativeText.MatchError!zui.text.FontId {
+        return text.stack.matchFont(font);
+    }
+
+    pub fn metrics(text: *InterOnly, font: zui.text.FontId, px: f32) zui.text.Metrics {
+        return text.stack.metrics(font, px);
+    }
+
+    pub fn shape(text: *InterOnly, gpa: Allocator, line: []const u8, font: zui.text.FontId, px: f32, out: *std.ArrayList(zui.text.ShapedGlyph)) NativeText.ShapeError!void {
+        return text.stack.shape(gpa, line, font, px, out);
+    }
+
+    pub fn rasterize(text: *InterOnly, gpa: Allocator, key: zui.text.GlyphKey, out: *std.ArrayList(u8)) NativeText.RasterizeError!zui.text.GlyphImage {
+        return text.stack.rasterize(gpa, key, out);
+    }
+};
+
+/// The root view of a test's window: the page's body, a column as large as
+/// the window whose children start at its top left and fit their content,
+/// and inside it the test's elements. Every page styles its body the same:
+/// `display: flex; flex-direction: column; align-items: flex-start`.
+fn Page(comptime Test: type) type {
+    return struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *zui.Ui, _: Props) !void {
+            const body = ui.open(.{ .width = .fill, .height = .fill });
+            defer ui.close(body);
+            Test.declare(ui);
+        }
+    };
+}
+
+const white: zui.geometry.Color = .rgb(0xffffff);
+
+/// What became of one test.
+const Verdict = enum {
+    pass,
+    fail,
+    /// It differs, and it declares why.
+    known,
+    /// It declares a difference, and it passes.
+    fixed,
+
+    fn label(verdict: Verdict) []const u8 {
+        return switch (verdict) {
+            .pass => "pass",
+            .fail => "FAIL",
+            .known => "known difference",
+            .fixed => "FAIL, passes but is marked known",
+        };
+    }
+};
+
+pub fn main(init: std.process.Init) !void {
+    const gpa = init.gpa;
+    const io = init.io;
+    const args = try init.minimal.args.toSlice(init.arena.allocator());
+    if (args.len < 3) std.process.fatal("usage: {s} <references-dir> <out-dir> [name...]", .{args[0]});
+    const names = args[3..];
+
+    const cwd: Io.Dir = .cwd();
+    var references = cwd.openDir(io, args[1], .{ .iterate = true }) catch |err|
+        std.process.fatal("cannot open the references in {s}: {t}", .{ args[1], err });
+    defer references.close(io);
+    var out = cwd.createDirPathOpen(io, args[2], .{}) catch |err|
+        std.process.fatal("cannot make {s}: {t}", .{ args[2], err });
+    defer out.close(io);
+
+    for (names) |name| {
+        if (!isListed(name)) std.process.fatal("no test is named {s}", .{name});
+    }
+    if (names.len == 0) try checkListed(io, references);
+
+    var report: std.Io.Writer.Allocating = .init(gpa);
+    defer report.deinit();
+    var counts: std.EnumArray(Verdict, u32) = .initFill(0);
+    inline for (tests) |entry| {
+        const name = entry[0];
+        const case = entry[1];
+        if (names.len == 0 or isNamed(names, name)) {
+            const result = try run(gpa, io, references, out, name, case);
+            const known: ?[]const u8 = if (@hasDecl(case, "known_difference")) case.known_difference else null;
+            const verdict: Verdict = if (known == null)
+                (if (result.isPass()) .pass else .fail)
+            else
+                (if (result.isPass()) .fixed else .known);
+            counts.getPtr(verdict).* += 1;
+            try report.writer.print("{s}: {s}, {f}\n", .{ name, verdict.label(), result });
+            if (known) |reason| try report.writer.print("  known difference: {s}\n", .{reason});
+            if (verdict == .fixed) try report.writer.print("  it passes now: delete `known_difference` from tests/reftest/{s}/test.zig\n", .{name});
+        }
+    }
+    try report.writer.print("{d} passed, {d} failed, {d} known to differ, {d} pass but are marked known\n", .{
+        counts.get(.pass),
+        counts.get(.fail),
+        counts.get(.known),
+        counts.get(.fixed),
+    });
+
+    try out.writeFile(io, .{ .sub_path = "report.txt", .data = report.written() });
+    std.debug.print("{s}pictures in {s}\n", .{ report.written(), args[2] });
+    if (counts.get(.fail) != 0 or counts.get(.fixed) != 0) std.process.exit(1);
+}
+
+/// Draws one test with zui, compares it with its reference, and writes the
+/// three pictures.
+fn run(gpa: Allocator, io: Io, references: Io.Dir, out: Io.Dir, comptime name: []const u8, comptime Test: type) !compare.Result {
+    var window: zui.Window(Backend) = try .init(gpa, io, Page(Test), .{}, .{ .size = size, .background = white });
+    defer window.deinit();
+    try window.frame();
+    const actual: compare.Picture = .{
+        .width = window.renderer.size[0],
+        .height = window.renderer.size[1],
+        .pixels = window.renderer.pixels(),
+    };
+
+    const bytes = references.readFileAlloc(io, name ++ ".png", gpa, .limited(64 << 20)) catch |err|
+        std.process.fatal("cannot read the reference {s}.png: {t}", .{ name, err });
+    defer gpa.free(bytes);
+    var reference = try zui.image.decode(gpa, bytes);
+    defer reference.deinit(gpa);
+    if (reference.width != actual.width or reference.height != actual.height) {
+        std.process.fatal("{s}: the reference is {d}x{d} and zui drew {d}x{d}", .{ name, reference.width, reference.height, actual.width, actual.height });
+    }
+    const expected: compare.Picture = .{ .width = reference.width, .height = reference.height, .pixels = reference.pixels };
+
+    const marks = try gpa.alloc(compare.Mark, @as(usize, actual.width) * actual.height);
+    defer gpa.free(marks);
+    const result = compare.compare(actual, expected, .{}, marks);
+
+    const diff = try gpa.alloc(u8, marks.len * 4);
+    defer gpa.free(diff);
+    paintDifference(diff, expected, marks);
+
+    try zui.image.writePngFile(gpa, io, out, name ++ ".zui.png", actual.width, actual.height, actual.pixels);
+    try zui.image.writePngFile(gpa, io, out, name ++ ".webkit.png", expected.width, expected.height, expected.pixels);
+    try zui.image.writePngFile(gpa, io, out, name ++ ".diff.png", actual.width, actual.height, diff);
+    return result;
+}
+
+/// The reference faded toward white, with each pixel that was excused in
+/// orange and each that differs in red, so the eye finds them.
+fn paintDifference(diff: []u8, expected: compare.Picture, marks: []const compare.Mark) void {
+    for (marks, 0..) |mark, index| {
+        const pixel = diff[index * 4 ..][0..4];
+        pixel.* = switch (mark) {
+            .same => faded: {
+                const source = expected.pixels[index * 4 ..][0..4];
+                var faded: [4]u8 = undefined;
+                for (faded[0..3], source[0..3]) |*channel, value| channel.* = @intCast(191 + @as(u32, value) / 4);
+                faded[3] = 255;
+                break :faded faded;
+            },
+            .excused => .{ 0xff, 0xa5, 0x00, 0xff },
+            .differing => .{ 0xff, 0x00, 0x00, 0xff },
+        };
+    }
+}
+
+fn isListed(name: []const u8) bool {
+    inline for (tests) |entry| {
+        if (std.mem.eql(u8, entry[0], name)) return true;
+    }
+    return false;
+}
+
+fn isNamed(names: []const []const u8, name: []const u8) bool {
+    for (names) |candidate| {
+        if (std.mem.eql(u8, candidate, name)) return true;
+    }
+    return false;
+}
+
+/// Fails the run when a page has a reference but no entry in `tests`, or an
+/// entry has no reference, so that a test cannot be left out by mistake.
+fn checkListed(io: Io, references: Io.Dir) !void {
+    var iterator = references.iterate();
+    while (try iterator.next(io)) |entry| {
+        if (!std.mem.endsWith(u8, entry.name, ".png")) continue;
+        const name = entry.name[0 .. entry.name.len - ".png".len];
+        if (!isListed(name)) std.process.fatal("tests/reftest/{s}/test.html has no entry in `tests` in tests/reftest/main.zig", .{name});
+    }
+    inline for (tests) |entry| {
+        references.access(io, entry[0] ++ ".png", .{}) catch
+            std.process.fatal("tests/reftest/{s} is listed in tests/reftest/main.zig but has no test.html", .{entry[0]});
+    }
+}
