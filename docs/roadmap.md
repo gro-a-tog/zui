@@ -30,6 +30,8 @@ On 2026-11-30 the owner decided that zui takes its libraries from the forks the 
 | Shaders | GLSL compiled by the system's `glslc`. | The same GLSL compiled by `glslang_zig`. The shader also exists in Zig for the SPIR-V backend and is tested against the GLSL one, with no difference in any channel. |
 | Fonts | Fontconfig, FreeType and HarfBuzz from the system. | `inter` as the bundled font and `freetype` from the forge. Fontconfig and HarfBuzz stay system libraries, since the forge has neither. |
 
+On 2026-12-01 the owner decided two more things. Styling comes in three layers: CSS's vocabulary as fields an element can set, reusable styles merged at compile time, and real `.css` files parsed at compile time into those styles, both the Zig way and the files. And the GPU and the compositor redraw only what changed: zui computes the damage of each frame, tells the compositor, and draws only that. Lanes `looks`, `style-classes`, `css-files` and `damage` build them.
+
 ## Decisions that wait for the owner
 
 | Decision | What is known |
