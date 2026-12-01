@@ -3294,6 +3294,21 @@ test "§auto-placement-algo: items locked to a row go past the ones placed befor
     try expectRun(&layout, .vertical, 4, 1, 2);
 }
 
+test "§auto-placement-algo: sparse packing moves to the next row for an earlier column" {
+    // The second item asks for the first column, before the cursor, so
+    // sparse packing takes it to the next row although the cell beside the
+    // first item is free, and dense packing does not.
+    const items = [_]Item{ .{ .column = .at(2) }, .{ .column = .at(1) } };
+    for ([_]bool{ false, true }) |is_dense| {
+        const template: Template = .{ .columns = trackList(&.{ .auto, .auto }), .is_dense = is_dense };
+        var layout: Layout = .empty;
+        defer layout.deinit(testing.allocator);
+        try layout.place(testing.allocator, &template, &items, fitting);
+        try expectRun(&layout, .vertical, 0, 0, 1);
+        try expectRun(&layout, .vertical, 1, if (is_dense) 0 else 1, if (is_dense) 1 else 2);
+    }
+}
+
 test "§grid-auto-flow-property: column flow fills each column in turn" {
     const template: Template = .{ .rows = trackList(&.{ .fixed(50), .fixed(50) }), .flow = .column };
     var layout: Layout = .empty;
