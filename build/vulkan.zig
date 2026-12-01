@@ -69,6 +69,28 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
     });
     const demo_exe = b.addExecutable(.{ .name = "vulkan-demo", .root_module = demo });
     b.step("vulkan-demo", "Build the Vulkan renderer's demo into zig-out/bin").dependOn(&b.addInstallArtifact(demo_exe, .{}).step);
+
+    // The benchmark draws the core benchmark's grid, so it takes that
+    // program's scene as a module. It times the build's mode, so a
+    // measurement passes -Doptimize=fast.
+    const grid = b.createModule(.{
+        .root_source_file = b.path("bench/zui/grid.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "zui", .module = zui }},
+    });
+    const bench = b.createModule(.{
+        .root_source_file = b.path("src/backend/vulkan/bench.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "zui", .module = zui },
+            .{ .name = "vulkan", .module = renderer },
+            .{ .name = "grid", .module = grid },
+        },
+    });
+    const bench_exe = b.addExecutable(.{ .name = "vulkan-bench", .root_module = bench });
+    b.step("vulkan-bench", "Build the program that times the Vulkan renderer's draw into zig-out/bin").dependOn(&b.addInstallArtifact(bench_exe, .{}).step);
 }
 
 /// Gives `module` the SPIR-V of the record shader, under the names

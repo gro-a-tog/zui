@@ -53,6 +53,14 @@ target: Target,
 frames: [frame_count]Frame,
 /// The frame the next draw records.
 next_frame: usize,
+/// What the last draw did.
+stats: Stats = .{},
+
+/// What one draw did, for a test or a benchmark to read.
+pub const Stats = struct {
+    /// The records the draw copied to memory the GPU reads.
+    records_uploaded: usize = 0,
+};
 
 const frame_count = 2;
 const atlas_count = @typeInfo(scene.AtlasFormat).@"enum".field_names.len;
@@ -524,7 +532,7 @@ fn recordUploads(renderer: *const Renderer, commands: vk.CommandBuffer, frame: *
 
 /// Copies each visible item's records into the instance buffer and records
 /// its draw.
-fn recordItems(renderer: *const Renderer, commands: vk.CommandBuffer, frame: *Frame, drawn: *const scene.Scene, size: [2]u32) void {
+fn recordItems(renderer: *Renderer, commands: vk.CommandBuffer, frame: *Frame, drawn: *const scene.Scene, size: [2]u32) void {
     // The target's size in logical pixels, and not the scene's viewport. The
     // two differ when a window's size is not a whole number of device pixels,
     // or when a scene laid out for one size is drawn on a target of another.
@@ -534,6 +542,7 @@ fn recordItems(renderer: *const Renderer, commands: vk.CommandBuffer, frame: *Fr
         .h = @as(f32, @floatFromInt(size[1])) / drawn.scale,
     };
     var first_instance: u32 = 0;
+    renderer.stats = .{};
     // The placement whose scissor and constants are set, and whether
     // anything drawn with it can show.
     var placement_index: ?u32 = null;
@@ -561,6 +570,7 @@ fn recordItems(renderer: *const Renderer, commands: vk.CommandBuffer, frame: *Fr
         @memcpy(frame.instances.bytes[@as(usize, first_instance) * @sizeOf(scene.Record) ..][0..bytes.len], bytes);
         commands.draw(4, item.len, first_instance);
         first_instance += item.len;
+        renderer.stats.records_uploaded += item.len;
     }
 }
 
