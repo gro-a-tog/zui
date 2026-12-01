@@ -60,6 +60,8 @@ On 2026-12-01 the owner answered seven more. zui is MIT, in `LICENSE`. It draws 
 
 On 2026-12-01 the owner decided how zui picks a GPU and how it draws CSS's 3D planes. zui draws on the main GPU and falls back to the integrated one, since most PCs and laptops now have a good integrated GPU: `selectDevice` in `src/backend/vulkan/ffi/vk.zig` ranks a discrete GPU over an integrated one, and that over anything else. The record shader measures a 3D plane with screen derivatives, which drew the wall of 1,000 planes in 97.6 µs of the RTX 2060's time against 117.8 µs for the inverse map, at up to 4 steps of 255 off on a nearly edge-on face where the inverse map kept 2. If that error shows, the inverse map comes back, and `.audit/probes/css-3d-vulkan/` has both.
 
+On 2026-12-01 the owner also decided that zui runs on Wayland alone until the rest of this roadmap is done, and that X11 is built after it. The forge has no X11 or xcb library, so an X11 backend would be the first to take one from elsewhere.
+
 ## Decisions that wait for the owner
 
 | Decision | What is known |

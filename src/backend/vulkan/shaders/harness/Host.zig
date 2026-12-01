@@ -202,7 +202,7 @@ pub fn init(gpa: Allocator, options: Options) Error!Host {
     host.target = try host.createImage(target_format, options.width, options.height, 1, vk.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | vk.VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
     host.readback = try host.createBuffer(pixels, vk.VK_BUFFER_USAGE_TRANSFER_DST_BIT);
     host.records = try host.createBuffer(@as(u64, options.max_records) * @sizeOf(Record), vk.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
-    host.planes = try host.createBuffer((6 + @as(u64, options.max_half_planes)) * @sizeOf([4]f32), vk.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    host.planes = try host.createBuffer((3 + @as(u64, options.max_half_planes)) * @sizeOf([4]f32), vk.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     host.staging = try host.createBuffer(@as(u64, options.atlas_page_size) * options.atlas_page_size * 4, vk.VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
 
     try host.createAtlases();
@@ -293,15 +293,13 @@ pub fn draw(host: *Host, program: Program, frame: Frame, records: []const Record
     var half_planes: u32 = 0;
     if (frame.plane) |plane| {
         assert(plane.half_planes.len <= host.options.max_half_planes);
-        // As `planes` in `record.vert` lays them out: the map, the inverse
-        // map into the plane's device pixels, and the half-planes.
+        // As `planes` in `record.vert` lays them out: the map and the
+        // half-planes.
         const vectors = std.mem.bytesAsSlice([4]f32, host.planes.bytes);
         const map: space.Homography = .of(plane.matrix);
-        const back = map.inverse();
         const s = frame.scale;
         for (vectors[0..3], map.h) |*vector, row| vector.* = .{ row[0], row[1], row[2], 0 };
-        for (vectors[3..6], back.h, [3]f32{ s, s, 1 }) |*vector, row, factor| vector.* = .{ row[0] * factor, row[1] * factor, row[2] * factor, 0 };
-        for (vectors[6..][0..plane.half_planes.len], plane.half_planes) |*vector, half| vector.* = .{ half.a, half.b, half.c * s, 0 };
+        for (vectors[3..][0..plane.half_planes.len], plane.half_planes) |*vector, half| vector.* = .{ half.a, half.b, half.c * s, 0 };
         half_planes = @intCast(plane.half_planes.len);
     }
 

@@ -30,6 +30,7 @@ layout(location = 11) in float along;
 layout(location = 12) flat in vec4 fill_end;
 layout(location = 13) flat in vec4 band_end;
 layout(location = 14) flat in uvec2 cuts;
+layout(location = 15) in vec2 plane;
 
 layout(location = 0) out vec4 pixel;
 
@@ -89,10 +90,10 @@ float coverage(vec2 from_corner, vec2 corner_radii, vec2 half_size, float limit)
 // plane of a 3D context. `p` is the point of the plane from the
 // rectangle's center, in the plane's device pixels, and `dx` and `dy` are
 // how far that point moves for a step of one device pixel across and down
-// the screen: the Jacobian of the inverse map. The distance to the edge is
-// measured in the plane and turned into device pixels along the direction
-// it grows fastest, and no rectangle covers more of a pixel than it is
-// wide on screen.
+// the screen: the Jacobian of the inverse map, as the screen derivatives
+// measure it. The distance to the edge is measured in the plane and turned
+// into device pixels along the direction it grows fastest, and no
+// rectangle covers more of a pixel than it is wide on screen.
 float coverageInPlane(vec2 p, vec2 half_size, float radius, vec2 dx, vec2 dy) {
     if (min(half_size.x, half_size.y) <= 0.0) return 0.0;
     vec2 s = vec2(p.x < 0.0 ? -1.0 : 1.0, p.y < 0.0 ? -1.0 : 1.0);
@@ -121,24 +122,23 @@ void main() {
     vec2 dx = vec2(0.0);
     vec2 dy = vec2(0.0);
     if (is_projective) {
-        // The point of the plane under the center of the pixel, by the
-        // inverse map, and how far it moves for a step of one device pixel
-        // across and down the screen there.
-        vec3 back_x = planes[cuts.x].xyz;
-        vec3 back_y = planes[cuts.x + 1u].xyz;
-        vec3 back_w = planes[cuts.x + 2u].xyz;
-        vec3 screen = vec3(gl_FragCoord.xy, 1.0);
-        vec3 q = vec3(dot(back_x, screen), dot(back_y, screen), dot(back_w, screen));
-        vec2 point = q.xy / q.z;
-        dx = (vec2(back_x.x, back_y.x) - point * back_w.x) / q.z;
-        dy = (vec2(back_x.y, back_y.y) - point * back_w.y) / q.z;
-        // A pixel whose center is behind the viewer, or outside a
-        // half-plane, shows nothing. A half-plane cuts hard. Two pieces of
-        // a split plane draw the same quad with opposite half-planes, so
+        // The point of the plane under the center of the pixel, and how far
+        // it moves for a step of one device pixel across and down the
+        // screen: its difference from the point of the neighboring pixel.
+        // The map bends between the two, so where a plane is seen nearly
+        // edge on, an edge's smoothing strays a few steps of 255 from what
+        // the Jacobian at the center gives. The inverse map would give that
+        // and costs the GPU more, as `docs/research/css-3d.md` says.
+        vec2 point = plane;
+        dx = dFdx(plane);
+        dy = dFdy(plane);
+        // A pixel outside a half-plane shows nothing, and the rasterizer
+        // draws none behind the viewer. A half-plane cuts hard. Two pieces
+        // of a split plane draw the same quad with opposite half-planes, so
         // the center of a pixel passes the test of one of them.
-        bool is_outside = !(q.z > 0.0);
+        bool is_outside = false;
         for (uint i = 0u; i < cuts.y; i++) {
-            vec3 half_plane = planes[cuts.x + 3u + i].xyz;
+            vec3 half_plane = planes[cuts.x + i].xyz;
             if (half_plane.x * point.x + half_plane.y * point.y + half_plane.z < 0.0) is_outside = true;
         }
         if (is_outside) terminateInvocation;
