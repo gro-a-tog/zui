@@ -1196,8 +1196,9 @@ const Builder = struct {
             box.clip = used.clip;
             box.scroll = used.scroll;
         }
+        // A grid container's gaps are its template's gutters alone.
         const is_grid = l.display == .grid;
-        if (l.row_gap != null or l.column_gap != null) {
+        if (!is_grid and (l.row_gap != null or l.column_gap != null)) {
             if (box.direction) |direction| {
                 const gaps = gapsOf(direction, l.row_gap orelse 0, l.column_gap orelse 0);
                 const along = if (direction == .row) l.column_gap else l.row_gap;
@@ -1207,7 +1208,7 @@ const Builder = struct {
             } else if (l.row_gap != null and l.row_gap == l.column_gap) {
                 box.gap = l.row_gap.?;
                 box.line_gap = l.row_gap.?;
-            } else if (!is_grid) {
+            } else {
                 // Which of the two is along the direction is the cascade's
                 // to know.
                 if (l.row_gap != null) b.skipLonghand(entry, .row_gap);

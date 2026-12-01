@@ -698,9 +698,16 @@ pub fn layoutColumn(s: *const Style, base: Tape.Layout) Tape.Layout {
         .bottom = s.border_widths.bottom + s.padding.bottom,
         .left = s.border_widths.left + s.padding.left,
     };
-    column.gap = classes.gapsOf(s.direction, s.row_gap, s.column_gap).gap;
+    column.gap = s.flexGaps().gap;
     column.scroll = classes.overflowOf(s.overflow_x, s.overflow_y).scroll;
     return column;
+}
+
+/// The gap along the direction and between lines of a flex container of
+/// this style. A grid container's gaps are its template's gutters alone.
+fn flexGaps(s: *const Style) @TypeOf(classes.gapsOf(.row, 0, 0)) {
+    if (s.display == .grid) return .{ .gap = 0, .line_gap = 0 };
+    return classes.gapsOf(s.direction, s.row_gap, s.column_gap);
 }
 
 /// The paint column of an element of this style.
@@ -754,7 +761,7 @@ pub fn nextRecords(
     current: Records,
 ) Allocator.Error!Records {
     var result: Records = .{};
-    const gaps = classes.gapsOf(s.direction, s.row_gap, s.column_gap);
+    const gaps = s.flexGaps();
     const flexbox: Tape.Flexbox = .{
         .node = node,
         .display = s.display.box(),
@@ -942,4 +949,199 @@ test declared {
     try std.testing.expectEqual(null, found.color);
     // What it declared, read back, lays out as it did.
     try std.testing.expectEqual(tape.nodes.items(.layout)[0], found.layoutColumn(tape.nodes.items(.layout)[0]));
+}
+
+const testing = std.testing;
+const Ui = @import("../../Ui.zig");
+const TestWindow = @import("../../testing.zig").Window;
+
+/// A sheet of every kind of property this lane maps, with no value a class
+/// alone cannot compose, so that a class and a run-time rule of it must
+/// lay out the same. A class sets a margin whole, so a second class gives
+/// all four sides.
+const mapped_sheet =
+    \\.row { flex-direction: row; flex-wrap: wrap; gap: 4px 6px; align-content: center; width: 200px; padding: 2px }
+    \\.item { margin: 3px auto 1px; flex: 1 0 20px; order: 2; align-self: flex-end; min-width: 10px; max-height: 40px; height: 30px; box-sizing: content-box }
+    \\.first { order: -1; margin: 3px auto 1px 5px; aspect-ratio: 2 }
+    \\.grid { display: grid; grid-template: "a b" 20px "c d" 30px / 1fr 2fr; column-gap: 5px; justify-items: center; width: 150px }
+    \\.cell { grid-area: d; justify-self: end; width: 10px; height: 10px }
+    \\.spin { transform: rotate(45deg) translateX(3px); transform-origin: left top; perspective: 300px; transform-style: preserve-3d; backface-visibility: hidden; width: 20px; height: 20px }
+    \\.box { overflow: hidden; width: 30px; height: 30px; display: flow-root }
+    \\.gone { display: none }
+    \\.leaf { width: 12px; height: 8px }
+;
+
+const mapped_classes = classes.sheet(mapped_sheet);
+
+/// The page both ways: each element given its class's box when `compiled`,
+/// and its class's name for the window's sheet otherwise.
+fn MappedPage(comptime compiled: bool) type {
+    return struct {
+        pub const Props = struct {};
+
+        fn open(ui: *Ui, comptime names: []const []const u8) Ui.Node {
+            if (compiled) {
+                var box: style.Box = .{};
+                inline for (names) |name| box = box.with(comptime mapped_classes.class(name).box);
+                return ui.open(box);
+            }
+            const atoms = comptime list: {
+                var list: [names.len]Tape.Class = undefined;
+                for (names, &list) |name, *atom| atom.* = .named(name);
+                const final = list;
+                break :list &final;
+            };
+            return ui.open(.{ .classes = atoms });
+        }
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const root = ui.open(.{});
+            defer ui.close(root);
+            {
+                const row = open(ui, &.{"row"});
+                defer ui.close(row);
+                ui.close(open(ui, &.{"item"}));
+                ui.close(open(ui, &.{ "item", "first" }));
+                ui.close(open(ui, &.{"item"}));
+            }
+            {
+                const cells = open(ui, &.{"grid"});
+                defer ui.close(cells);
+                ui.close(open(ui, &.{"cell"}));
+                ui.close(open(ui, &.{"leaf"}));
+            }
+            ui.close(open(ui, &.{"spin"}));
+            {
+                const box = open(ui, &.{"box"});
+                defer ui.close(box);
+                ui.close(open(ui, &.{"leaf"}));
+            }
+            {
+                const gone = open(ui, &.{"gone"});
+                defer ui.close(gone);
+                ui.close(open(ui, &.{"leaf"}));
+            }
+        }
+    };
+}
+
+test "a run-time sheet sets the fields and lays out as the classes compiled from it" {
+    try testing.expectEqual(0, mapped_classes.unmapped.len);
+    var compiled: TestWindow = try .init(testing.allocator, testing.io, MappedPage(true), .{}, .{});
+    defer compiled.deinit();
+    try compiled.frame();
+    var cascaded: TestWindow = try .init(testing.allocator, testing.io, MappedPage(false), .{}, .{ .sheet = mapped_sheet });
+    defer cascaded.deinit();
+    try cascaded.frame();
+    const expected = &compiled.core.views.items(.tape)[0];
+    const actual = &cascaded.core.views.items(.tape)[0];
+    try testing.expectEqual(expected.nodes.len, actual.nodes.len);
+    for (0..expected.nodes.len) |i| {
+        const node: u32 = @intCast(i);
+        const want = declared(expected, node);
+        const got = declared(actual, node);
+        inline for (@typeInfo(Style).@"struct".field_names) |name| {
+            if (!eqlDeep(@field(want, name), @field(got, name))) {
+                std.debug.print("element {d}: {s} differs\n", .{ node, name });
+                return error.TestExpectedEqual;
+            }
+        }
+        try testing.expectEqual(expected.nodes.items(.rect)[node], actual.nodes.items(.rect)[node]);
+        try expectSameRecords(.of(expected, node), .of(actual, node));
+    }
+    // Margins, order, the grid's areas and display reached layout: the
+    // first item went first with its left margin, the cell went to area
+    // `d` at the end of its column, and the hidden element took no space.
+    const rects = actual.nodes.items(.rect);
+    try testing.expectEqual(2 + 5, rects[3].x);
+    try testing.expect(rects[2].x > rects[3].x);
+    try testing.expectEqual(rects[5].y + 20, rects[6].y);
+    try testing.expectEqual(rects[5].x + 150, rects[6].x + rects[6].w);
+    try testing.expectEqual(geometry.Rect{}, rects[12]);
+    // The sheet gave the records the body never declared.
+    try testing.expect(Records.of(actual, 8).transform.?.matrix != null);
+    try testing.expectEqual(style.Scroll.none, Records.of(actual, 9).clip.?.scroll);
+    try testing.expect(Records.of(actual, 11).clip != null);
+}
+
+/// Expects records that declare the same, with the names and lists of a
+/// grid compared by what they hold, since a class's are constants and a
+/// sheet's are read at run time.
+fn expectSameRecords(want: Records, got: Records) !void {
+    try testing.expectEqual(want.flexbox, got.flexbox);
+    try testing.expect(Records.eqlTransform(want.transform, got.transform));
+    try testing.expectEqual(want.clip == null, got.clip == null);
+    if (want.clip) |clip| try testing.expect(clip.scroll == got.clip.?.scroll and clip.parent == got.clip.?.parent);
+    try testing.expectEqual(want.grid == null, got.grid == null);
+    const record = want.grid orelse return;
+    const other = got.grid.?;
+    try testing.expect(eqlDeep(record.column, other.column) and eqlDeep(record.row, other.row));
+    try testing.expect(record.justify_self == other.justify_self and std.meta.eql(record.subgrid, other.subgrid));
+    try testing.expectEqual(record.template == null, other.template == null);
+    if (record.template) |template| try testing.expect(eqlDeep(template.*, other.template.?.*));
+}
+
+/// A row whose children's gaps and sizes come from a sheet over what the
+/// body declares.
+const Declared = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Declared, ui: *Ui, _: Props) !void {
+        const row = ui.open(.{ .direction = .row, .wrap = .wrap, .width = .{ .fixed = 50 }, .classes = &.{.named("lines")} });
+        defer ui.close(row);
+        for (0..3) |i| ui.close(ui.open(.{ .id = .index(i), .width = .{ .fixed = 20 }, .height = .{ .fixed = 10 }, .classes = &.{.named("cell")} }));
+    }
+};
+
+test "the cascade composes a gap by the direction the element computes" {
+    // The body makes the row, which no class could know.
+    var window: TestWindow = try .init(testing.allocator, testing.io, Declared, .{}, .{ .sheet = ".lines { row-gap: 3px; column-gap: 7px }" });
+    defer window.deinit();
+    try window.frame();
+    const tape = &window.core.views.items(.tape)[0];
+    const rects = tape.nodes.items(.rect);
+    try testing.expectEqual(7, tape.nodes.items(.layout)[0].gap);
+    try testing.expectEqual(20 + 7, rects[2].x);
+    // The third wraps to a line 3 below the first.
+    try testing.expectEqual(10 + 3, rects[3].y);
+    try testing.expectEqual(3, Records.of(tape, 0).flexbox.?.line_gap);
+}
+
+test "a sheet's records go when the sheet goes, and a sheet that styles the same lays nothing out" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, MappedPage(false), .{}, .{ .sheet = mapped_sheet });
+    defer window.deinit();
+    try window.frame();
+    const tape = &window.core.views.items(.tape)[0];
+    try testing.expect(tape.grids.items.len != 0);
+    const template = Records.of(tape, 5).grid.?.template.?;
+    try window.setSheet(mapped_sheet, null);
+    try window.frame();
+    try testing.expectEqual(0, window.core.stats.views_rendered);
+    try testing.expectEqual(1, window.core.stats.layouts);
+    // Another sheet of the same rules composes a template of its own.
+    try testing.expect(Records.of(tape, 5).grid.?.template.? != template);
+    try window.setSheet(null, null);
+    try window.frame();
+    try testing.expectEqual(0, tape.flexboxes.items.len);
+    try testing.expectEqual(0, tape.grids.items.len);
+    try testing.expectEqual(0, tape.declaredTransforms().len);
+    try testing.expectEqual(0, tape.clips.items.len);
+    try testing.expectEqual(0, tape.nodes.items(.rect)[12].w);
+}
+
+test "a warm frame allocates nothing while a sheet sets the grid, margins, transforms and clips" {
+    var failing: std.testing.FailingAllocator = .init(testing.allocator, .{});
+    var window: TestWindow = try .init(failing.allocator(), testing.io, MappedPage(false), .{}, .{ .sheet = mapped_sheet });
+    defer window.deinit();
+    try window.frame();
+    for (0..4) |round| {
+        const before = failing;
+        window.invalidate();
+        try window.frame();
+        try testing.expectEqual(1, window.core.stats.views_rendered);
+        if (round < 2) continue;
+        try testing.expectEqual(before.allocations, failing.allocations);
+        try testing.expectEqual(before.deallocations, failing.deallocations);
+    }
+    try testing.expect(Records.of(&window.core.views.items(.tape)[0], 5).grid.?.template != null);
 }
