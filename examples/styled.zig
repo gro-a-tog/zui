@@ -1,12 +1,15 @@
-//! Opens one window styled only from `examples/styled.css`: a card with a
-//! title, a count, and two buttons, one that adds one to the count and one
-//! that sets it back to zero. The compiler parses the sheet, and each class
+//! Opens one window styled only from `examples/styled.css`: a card on a
+//! shadow with a title, a count, three buttons and a faded note. Increment
+//! adds one to the count, Add ten, painted with a gradient, adds ten, and
+//! Reset sets it back to zero. The compiler parses the sheet, and each class
 //! it names becomes a constant that an element's box is built from.
 //!
 //! The buttons' hover, pressed and focus looks come from the sheet's
 //! `:hover`, `&:active` and `:focus` rules, and like any look they run no
-//! app code. When the window closes it logs how often the app woke, how
-//! many frames it drew, and how many times a view's body ran.
+//! app code. Reset is disabled while the count is zero, and then shows the
+//! sheet's `&:disabled` look and takes neither a click nor the focus. When
+//! the window closes it logs how often the app woke, how many frames it
+//! drew, and how many times a view's body ran.
 
 const std = @import("std");
 const zui = @import("zui");
@@ -53,27 +56,41 @@ const Styled = struct {
             ui.write("Styled from CSS", .{});
         }
         ui.print("Clicked {d} times", .{self.count}, .{});
-        const row = open(ui, "row", .{});
-        defer ui.close(row);
-        if (button(ui, "Increment", .{ .id = .named("increment") })) self.count += 1;
-        if (button(ui, "Reset", .{ .id = .named("reset"), .quiet = true })) self.count = 0;
+        {
+            const row = open(ui, "row", .{});
+            defer ui.close(row);
+            if (button(ui, "Increment", .{ .id = .named("increment") })) self.count += 1;
+            if (button(ui, "Add ten", .{ .id = .named("add-ten"), .look = .gradient })) self.count += 10;
+            // A count of zero has nothing to reset.
+            if (button(ui, "Reset", .{ .id = .named("reset"), .look = .quiet, .disabled = self.count == 0 })) self.count = 0;
+        }
+        const note = open(ui, "note", .{});
+        defer ui.close(note);
+        ui.write("Faded to half by opacity", .{});
     }
 };
 
 pub const ButtonOptions = struct {
     id: zui.Tape.Id,
-    /// Puts the class `quiet` over `button`.
-    quiet: bool = false,
+    /// The class put over `button`, if any.
+    look: Look = .plain,
+    /// Takes the button out of clicks and the focus, and shows the sheet's
+    /// `&:disabled` look.
+    disabled: bool = false,
+
+    pub const Look = enum { plain, quiet, gradient };
 };
 
 /// Declares a button that reads `label`, and returns whether this run of
 /// the body is for a click on it.
 pub fn button(ui: *zui.Ui, label: []const u8, options: ButtonOptions) bool {
-    const class = if (options.quiet)
-        comptime styles.class("button").with(styles.class("quiet"))
-    else
-        comptime styles.class("button");
-    const node = ui.open((zui.style.Box{ .id = options.id, .clickable = true, .focusable = true }).with(class.box));
+    const class = switch (options.look) {
+        .plain => comptime styles.class("button"),
+        .quiet => comptime styles.class("button").with(styles.class("quiet")),
+        .gradient => comptime styles.class("button").with(styles.class("gradient")),
+    };
+    const box: zui.style.Box = .{ .id = options.id, .clickable = true, .focusable = true, .states = .init(.{ .disabled = options.disabled }) };
+    const node = ui.open(box.with(class.box));
     defer ui.close(node);
     ui.styleText(class.text);
     ui.write(label, .{});

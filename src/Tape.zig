@@ -12,10 +12,12 @@
 //! a list beside `nodes`, as `extra_data` does in Ast.zig, so that an
 //! element which lacks it pays nothing for it: `targets` for input,
 //! `selectables` for what selectors read, `clips` for clipping and
-//! scrolling, `decors` for shadows, gradients and opacity.
+//! scrolling, `decors` for shadows, gradients and opacity, and `accessibles`
+//! for what a tool that reads the window sees.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const accessibility = @import("accessibility.zig");
 const geometry = @import("geometry.zig");
 const icon = @import("icon.zig");
 const style = @import("style.zig");
@@ -121,9 +123,60 @@ pub const Layout = struct {
     align_cross: style.AlignCross,
     width: style.Sizing,
     height: style.Sizing,
+    /// The border and the padding on each side, which is how far the
+    /// content box is inside the element's edge.
     padding: geometry.Edges,
     gap: f32,
     scroll: style.Scroll,
+};
+
+/// What an element declares of flexbox and of CSS's box sizing past the
+/// rows and columns that `Layout` holds. Few elements declare any of it,
+/// so it lives in `flexboxes`, and an element that lacks it pays nothing
+/// for it. One with every field at its default lays out as one without.
+pub const Flexbox = struct {
+    /// The element, as an index into `nodes`.
+    node: u32,
+    reverse: bool = false,
+    wrap: style.FlexWrap = .nowrap,
+    line_gap: f32 = 0,
+    align_content: style.AlignContent = .stretch,
+    align_self: style.AlignSelf = .auto,
+    flex: style.Flex = .{},
+    order: i32 = 0,
+    margin: style.Margin = .{},
+    min_width: style.Length = .auto,
+    max_width: style.Length = .auto,
+    min_height: style.Length = .auto,
+    max_height: style.Length = .auto,
+    aspect_ratio: f32 = 0,
+    box_sizing: style.BoxSizing = .border_box,
+
+    /// The `flexbox` of an element that declared none of it.
+    pub const none = std.math.maxInt(u32);
+
+    /// What `box` declares for the element at `node`. Inline, so that
+    /// `Ui.open` hands over these fields alone and the box can stay in
+    /// registers.
+    pub inline fn init(node: u32, box: style.Box) Flexbox {
+        return .{
+            .node = node,
+            .reverse = box.reverse,
+            .wrap = box.wrap,
+            .line_gap = box.line_gap,
+            .align_content = box.align_content,
+            .align_self = box.align_self,
+            .flex = box.flex,
+            .order = box.order,
+            .margin = box.margin,
+            .min_width = box.min_width,
+            .max_width = box.max_width,
+            .min_height = box.min_height,
+            .max_height = box.max_height,
+            .aspect_ratio = box.aspect_ratio,
+            .box_sizing = box.box_sizing,
+        };
+    }
 };
 
 /// The columns paint reads.
@@ -142,6 +195,10 @@ pub const Element = struct {
     end: u32,
     key: Key,
     layout: Layout,
+    /// Written by layout, before it reads it, on a tape that has
+    /// `flexboxes`: the element's index there, or `Flexbox.none`. Left
+    /// undefined otherwise, so that an element costs no store for it.
+    flexbox: u32 = undefined,
     paint: Paint,
     /// By kind: for a box, its `hit.Handle`. For a slot, the index of the
     /// mounted view. For a text, its index in `texts`, and for an icon, its
@@ -388,6 +445,25 @@ pub const Selectable = struct {
     };
 };
 
+/// What an element declared with `Ui.describe` for a tool that reads the
+/// window, such as a screen reader. A text and a slot are seen too, and need
+/// no record: the tool finds them by their kind. Records are written only
+/// while a tool listens, so a tape has none otherwise.
+pub const Accessible = struct {
+    /// The element, as an index into `nodes`.
+    node: u32,
+    role: accessibility.Role,
+    states: accessibility.States,
+    /// Where the name it declared is in `bytes`, or null when it declared
+    /// none.
+    name: ?Name,
+
+    pub const Name = struct {
+        start: u32,
+        len: u32,
+    };
+};
+
 /// An attribute an element declares, as the tape keeps it.
 pub const Attribute = struct {
     name: Name,
@@ -511,7 +587,7 @@ pub const List = struct {
     /// the one beyond them.
     overscan: u32,
     /// How far below the top of the clip, in its content, the first row
-    /// starts: the container's padding less its border.
+    /// starts: the container's padding, since the clip is inside its border.
     lead: f32,
     /// The rows the body declared.
     rows: Rows = .{},
@@ -593,9 +669,14 @@ values: std.ArrayList(u8) = .empty,
 /// of the render before, whose offsets a render takes over.
 clips: std.ArrayList(Clip) = .empty,
 last_clips: std.ArrayList(Clip) = .empty,
+/// What elements declared of flexbox.
+flexboxes: std.ArrayList(Flexbox) = .empty,
 /// The elements that paint a shadow, a gradient or an opacity, in
 /// declaration order.
 decors: std.ArrayList(Decor) = .empty,
+/// The elements that described themselves for a tool that reads the window,
+/// in declaration order.
+accessibles: std.ArrayList(Accessible) = .empty,
 
 pub const empty: Tape = .{};
 
@@ -613,7 +694,9 @@ pub fn deinit(tape: *Tape, gpa: Allocator) void {
     tape.values.deinit(gpa);
     tape.clips.deinit(gpa);
     tape.last_clips.deinit(gpa);
+    tape.flexboxes.deinit(gpa);
     tape.decors.deinit(gpa);
+    tape.accessibles.deinit(gpa);
     tape.* = undefined;
 }
 
@@ -631,6 +714,13 @@ pub fn clearRetainingCapacity(tape: *Tape) void {
     tape.selectables.clearRetainingCapacity();
     tape.targets.clearRetainingCapacity();
     tape.decors.clearRetainingCapacity();
+    tape.accessibles.clearRetainingCapacity();
+    tape.flexboxes.clearRetainingCapacity();
+}
+
+/// Keeps what an element declared of flexbox.
+pub fn appendFlexbox(tape: *Tape, gpa: Allocator, flexbox: Flexbox) Allocator.Error!void {
+    try tape.flexboxes.append(gpa, flexbox);
 }
 
 /// Appends a text and returns its index. `run` names bytes that are in
@@ -814,6 +904,49 @@ pub fn declaredBy(tape: *const Tape, node: u32) Declared {
         .states = selectable.states,
         .values = tape.values.items,
     };
+}
+
+/// Keeps what the element at `node` declared for a tool that reads the
+/// window. A second description of the same element replaces the first.
+/// The name goes into `bytes`, so the caller's bytes need not outlive the
+/// call.
+pub fn describe(tape: *Tape, gpa: Allocator, node: u32, description: accessibility.Description) Allocator.Error!void {
+    try tape.accessibles.ensureUnusedCapacity(gpa, 1);
+    var name: ?Accessible.Name = null;
+    if (description.name) |given| {
+        name = .{ .start = @intCast(tape.bytes.items.len), .len = @intCast(given.len) };
+        try tape.bytes.appendSlice(gpa, given);
+    }
+    const record: Accessible = .{ .node = node, .role = description.role, .states = description.states(), .name = name };
+    const records = &tape.accessibles;
+    // A body mostly describes an element as soon as it opens it, after every
+    // element it described before.
+    if (records.items.len == 0 or records.items[records.items.len - 1].node < node) {
+        return records.appendAssumeCapacity(record);
+    }
+    const at = std.sort.lowerBound(Accessible, records.items, node, orderAccessible);
+    if (at < records.items.len and records.items[at].node == node) {
+        records.items[at] = record;
+    } else {
+        records.insertAssumeCapacity(at, record);
+    }
+}
+
+/// The record of the element at `node`, as an index into `accessibles`, or
+/// null when the element described nothing.
+pub fn accessibleOf(tape: *const Tape, node: u32) ?u32 {
+    const index = std.sort.binarySearch(Accessible, tape.accessibles.items, node, orderAccessible) orelse return null;
+    return @intCast(index);
+}
+
+fn orderAccessible(node: u32, record: Accessible) std.math.Order {
+    return std.math.order(node, record.node);
+}
+
+/// The name that record `record` declared, or null when it declared none.
+pub fn accessibleName(tape: *const Tape, record: Accessible) ?[]const u8 {
+    const name = record.name orelse return null;
+    return tape.bytes.items[name.start..][0..name.len];
 }
 
 test hashKey {

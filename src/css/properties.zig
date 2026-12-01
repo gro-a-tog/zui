@@ -95,20 +95,24 @@ pub const Mapping = struct {
     /// The fields it sets.
     fields: []const []const u8,
     /// Whether a rule for a state, such as `:hover`, may set it, which is
-    /// whether `style.Look` has its field. A look runs no layout.
+    /// whether `style.Look` has a field for it. A look runs no layout, so a
+    /// state sets a border's color or a shadow's only where the border or
+    /// the shadow keeps its size.
     in_look: bool = false,
 };
 
 /// The properties zui maps, sorted by name.
 pub const mapped = [_]Mapping{
     .{ .property = "align-items", .target = .box, .fields = &.{"align_cross"} },
-    .{ .property = "background", .target = .box, .fields = &.{"background"}, .in_look = true },
+    .{ .property = "background", .target = .box, .fields = &.{ "background", "gradient" }, .in_look = true },
     .{ .property = "background-color", .target = .box, .fields = &.{"background"}, .in_look = true },
-    .{ .property = "border", .target = .box, .fields = &.{"border"} },
+    .{ .property = "background-image", .target = .box, .fields = &.{"gradient"}, .in_look = true },
+    .{ .property = "border", .target = .box, .fields = &.{"border"}, .in_look = true },
     .{ .property = "border-color", .target = .box, .fields = &.{"border"}, .in_look = true },
     .{ .property = "border-radius", .target = .box, .fields = &.{"radius"} },
     .{ .property = "border-width", .target = .box, .fields = &.{"border"} },
-    .{ .property = "color", .target = .inherited, .fields = &.{"color"} },
+    .{ .property = "box-shadow", .target = .box, .fields = &.{"shadow"}, .in_look = true },
+    .{ .property = "color", .target = .inherited, .fields = &.{"color"}, .in_look = true },
     .{ .property = "cursor", .target = .box, .fields = &.{"cursor"} },
     .{ .property = "flex-direction", .target = .box, .fields = &.{"direction"} },
     .{ .property = "flex-grow", .target = .box, .fields = &.{ "width", "height" } },
@@ -118,6 +122,7 @@ pub const mapped = [_]Mapping{
     .{ .property = "height", .target = .box, .fields = &.{"height"} },
     .{ .property = "justify-content", .target = .box, .fields = &.{"align_main"} },
     .{ .property = "line-height", .target = .inherited, .fields = &.{"line_height"} },
+    .{ .property = "opacity", .target = .box, .fields = &.{"opacity"} },
     .{ .property = "padding", .target = .box, .fields = &.{"padding"} },
     .{ .property = "width", .target = .box, .fields = &.{"width"} },
 };

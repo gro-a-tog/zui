@@ -40,7 +40,8 @@ can_present: bool,
 queue_lock: std.Io.Mutex = .init,
 
 /// Loads the driver and picks the device that every renderer of the context
-/// draws with.
+/// draws with. The driver's threads may fire their timers up to
+/// `driver_timer_slack_ns` late, which keeps an idle window asleep.
 ///
 /// A debug build loads the Khronos validation layer when it is installed and
 /// logs what it reports under the scope `vulkan`.
@@ -58,10 +59,44 @@ pub fn init(gpa: Allocator, io: std.Io) !Context {
 
     const physical = try instance.selectDevice(null);
     const can_present = wayland and physical.has_swapchain;
-    var device: vk.Device = try .init(physical, .{ .swapchain = can_present });
+    var device: vk.Device = try initDevice(physical, .{ .swapchain = can_present });
     errdefer device.deinit();
 
     return .{ .instance = instance, .device = device, .can_present = can_present };
+}
+
+/// How late a timer of the driver's own threads may fire, in nanoseconds.
+///
+/// The NVIDIA driver starts threads inside `vkCreateDevice` that wake on
+/// timers whether anything draws or not: one every 10 ms, one every 100 ms,
+/// one every 250 ms, and one every 2 s. They woke an idle window about 6,900
+/// times a minute, and nothing the app does with the device stops them. A
+/// thread starts with the timer slack of the thread that made it, and the
+/// kernel fires a timer of a thread anywhere from its deadline to its slack
+/// past it, together with the next timer that fires on that processor. So
+/// with this slack an idle window wakes a few times a minute.
+///
+/// Only a timer waits longer. A thread that another thread wakes wakes at
+/// once, so a frame, a fence and a present take no longer. The thread of
+/// 10 ms reads what looks like the GPU's error notifiers, and may see a
+/// fault up to this much later. `.audit/probes/idle-driver/findings.md` has
+/// the measures and the evidence.
+pub const driver_timer_slack_ns = 10 * std.time.ns_per_s;
+
+/// Makes the device with this thread's timer slack set to
+/// `driver_timer_slack_ns`, so that the threads the driver starts in it keep
+/// that slack, and then sets this thread's slack back.
+fn initDevice(physical: vk.PhysicalDevice, options: vk.Device.Options) vk.Error!vk.Device {
+    if (builtin.os.tag != .linux) return .init(physical, options);
+    // Not `std.posix.prctl`, which narrows what it returns to a `u31`, and
+    // a slack of more than about two seconds does not fit. Neither call can
+    // fail: the slack is a number of nanoseconds, and a thread with a
+    // realtime policy ignores it.
+    const linux = std.os.linux;
+    const previous = linux.prctl(@backingInt(linux.PR.GET_TIMERSLACK), 0, 0, 0, 0);
+    _ = linux.prctl(@backingInt(linux.PR.SET_TIMERSLACK), driver_timer_slack_ns, 0, 0, 0);
+    defer _ = linux.prctl(@backingInt(linux.PR.SET_TIMERSLACK), previous, 0, 0, 0);
+    return .init(physical, options);
 }
 
 /// Every renderer made from the context must be gone.
@@ -84,10 +119,10 @@ pub fn submit(context: *Context, io: std.Io, commands: vk.CommandBuffer, options
 /// `vk.Swapchain.present` does, and returns what it returns.
 ///
 /// Threadsafe.
-pub fn present(context: *Context, io: std.Io, swapchain: *const vk.Swapchain, index: u32, wait: vk.Semaphore) vk.Error!bool {
+pub fn present(context: *Context, io: std.Io, swapchain: *const vk.Swapchain, index: u32, wait: vk.Semaphore, changed: []const vk.Area) vk.Error!bool {
     context.queue_lock.lockUncancelable(io);
     defer context.queue_lock.unlock(io);
-    return swapchain.present(context.device, index, wait);
+    return swapchain.present(context.device, index, wait, changed);
 }
 
 /// Blocks until the device has finished everything submitted to it, by any

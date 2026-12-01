@@ -27,12 +27,176 @@ pub const Sizing = union(enum) {
 /// The axis an element's children follow.
 pub const Direction = enum(u1) { column, row };
 
-/// Where children go along the direction when free space is left over.
-pub const AlignMain = enum(u2) { start, center, end, space_between };
+/// Where children go along the direction when free space is left over:
+/// CSS's `justify-content`. `start` is the start of the direction, which
+/// `reverse` turns around, as CSS's `flex-start` is. Children that do not
+/// fit start at the start whatever the alignment, as CSS's `safe` keyword
+/// has it.
+pub const AlignMain = enum(u3) {
+    start,
+    center,
+    end,
+    /// The free space goes between children, and a lone child starts at
+    /// the start.
+    space_between,
+    /// Each child gets the same space on both its sides, so the space at
+    /// either end is half of that between two children.
+    space_around,
+    /// The space at either end and between any two children is the same.
+    space_evenly,
+};
 
-/// Where a child goes across the direction. `stretch` gives a child that
-/// fits its content the whole of the parent's content box.
-pub const AlignCross = enum(u2) { start, center, end, stretch };
+/// Where a child goes across the direction: CSS's `align-items`. `stretch`
+/// gives a child that fits its content the whole of its line, and never
+/// makes it smaller than its content.
+pub const AlignCross = enum(u3) {
+    start,
+    center,
+    end,
+    stretch,
+    /// The first baselines of the children that ask for it line up. Only a
+    /// row has baselines across it, so in a column this is `start`.
+    baseline,
+    /// The last baselines line up, and the children go to the end of the
+    /// line.
+    last_baseline,
+};
+
+/// Where one child goes across the direction, over its parent's
+/// `align_cross`: CSS's `align-self`.
+pub const AlignSelf = enum(u3) {
+    /// As its parent's `align_cross` says.
+    auto,
+    start,
+    center,
+    end,
+    stretch,
+    baseline,
+    last_baseline,
+};
+
+/// Where the lines of a container that wraps go across the direction when
+/// free space is left over: CSS's `align-content`. A container with one
+/// line, or that does not wrap, gives the line the whole of its content box.
+pub const AlignContent = enum(u3) {
+    start,
+    center,
+    end,
+    space_between,
+    space_around,
+    space_evenly,
+    /// The free space goes to the lines in equal shares.
+    stretch,
+};
+
+/// Whether children that do not fit along the direction start a new line:
+/// CSS's `flex-wrap`.
+pub const FlexWrap = enum(u2) {
+    /// Every child stays on one line.
+    nowrap,
+    /// Lines follow each other from the start across the direction.
+    wrap,
+    /// Lines follow each other from the end across the direction.
+    wrap_reverse,
+};
+
+/// What a fixed or percent size, a minimum and a maximum measure: CSS's
+/// `box-sizing`.
+pub const BoxSizing = enum(u1) {
+    /// The border and the padding are inside the size.
+    border_box,
+    /// The border and the padding come on top of the size.
+    content_box,
+};
+
+/// A length that may be a fraction of the parent's, or that layout settles.
+pub const Length = union(enum) {
+    /// What each field that takes a `Length` says.
+    auto,
+    /// In logical pixels.
+    fixed: f32,
+    /// A fraction of the parent's content box along the same axis, from 0
+    /// to 1. A margin's is of the width, along both axes, as CSS has it.
+    percent: f32,
+
+    pub const zero: Length = .{ .fixed = 0 };
+
+    /// Whether it is a length of zero, fixed or percent.
+    pub inline fn isZero(length: Length) bool {
+        return switch (length) {
+            .auto => false,
+            .fixed, .percent => |value| value == 0,
+        };
+    }
+};
+
+/// The space around an element's edge that its parent keeps clear of its
+/// siblings: CSS's `margin`. A margin may be negative. An `auto` margin
+/// takes what free space is left, in equal shares with the others.
+pub const Margin = struct {
+    top: Length = .zero,
+    right: Length = .zero,
+    bottom: Length = .zero,
+    left: Length = .zero,
+
+    /// The same length on every side.
+    pub fn all(length: f32) Margin {
+        return .{ .top = .{ .fixed = length }, .right = .{ .fixed = length }, .bottom = .{ .fixed = length }, .left = .{ .fixed = length } };
+    }
+
+    /// One length for the left and right sides, and one for the top and
+    /// bottom.
+    pub fn symmetric(horizontal: f32, vertical: f32) Margin {
+        return .{ .top = .{ .fixed = vertical }, .right = .{ .fixed = horizontal }, .bottom = .{ .fixed = vertical }, .left = .{ .fixed = horizontal } };
+    }
+
+    /// Margins that take every bit of free space, which centers the element
+    /// along both axes.
+    pub const auto: Margin = .{ .top = .auto, .right = .auto, .bottom = .auto, .left = .auto };
+
+    /// Whether every side is zero.
+    pub inline fn isZero(margin: Margin) bool {
+        return margin.top.isZero() and margin.right.isZero() and margin.bottom.isZero() and margin.left.isZero();
+    }
+};
+
+/// What a child starts from along its parent's direction before it grows or
+/// shrinks: CSS's `flex-basis`.
+pub const Basis = union(enum) {
+    /// The child's size along the direction, as `width` or `height` gives
+    /// it, and its content where that is `fit`. A child that grows starts
+    /// from nothing.
+    auto,
+    /// Its content, whatever its size says.
+    content,
+    /// In logical pixels.
+    fixed: f32,
+    /// A fraction of the parent's content box, from 0 to 1.
+    percent: f32,
+};
+
+/// How a child grows into free space along its parent's direction and
+/// shrinks when there is too little: CSS's `flex` shorthand. A child grows
+/// and shrinks by these weights from its `basis`, between its minimum and
+/// its maximum.
+pub const Flex = struct {
+    /// Its share of the free space by weight.
+    grow: f32 = 0,
+    /// How much of the space that is missing it gives up, by weight times
+    /// its basis.
+    shrink: f32 = 0,
+    basis: Basis = .auto,
+
+    /// CSS's `flex: auto`: grows and shrinks from its size.
+    pub const auto: Flex = .{ .grow = 1, .shrink = 1 };
+    /// CSS's initial `flex`: shrinks from its size and does not grow.
+    pub const initial: Flex = .{ .shrink = 1 };
+
+    /// CSS's `flex: <weight>`: grows and shrinks from nothing.
+    pub fn weight(grow: f32) Flex {
+        return .{ .grow = grow, .shrink = 1, .basis = .{ .fixed = 0 } };
+    }
+};
 
 /// The axes along which a scroll container moves its children.
 pub const Scroll = enum(u2) {
@@ -52,7 +216,8 @@ pub const Scroll = enum(u2) {
     }
 };
 
-/// A border is painted inside the element's edge and takes no layout space.
+/// A border is painted inside the element's edge, and takes layout space
+/// between that edge and the padding, as CSS lays a border out.
 pub const Border = struct {
     widths: geometry.Edges = .{},
     color: Color = .transparent,
@@ -187,6 +352,39 @@ pub const Box = struct {
     align_main: AlignMain = .start,
     align_cross: AlignCross = .start,
 
+    /// Children run from the end of the direction: CSS's `row-reverse` and
+    /// `column-reverse`.
+    reverse: bool = false,
+    wrap: FlexWrap = .nowrap,
+    /// The space between two lines of a container that wraps.
+    line_gap: f32 = 0,
+    align_content: AlignContent = .stretch,
+    /// Where it goes across its parent's direction, over the parent's
+    /// `align_cross`.
+    align_self: AlignSelf = .auto,
+    /// How it grows and shrinks along its parent's direction. A `grow`
+    /// size along the direction is `.weight` of its weight with no shrink,
+    /// and it never gets smaller than its content.
+    flex: Flex = .{},
+    /// Where it goes among its siblings, which go in ascending order and,
+    /// within one, in declaration order: CSS's `order`. Paint keeps
+    /// declaration order.
+    order: i32 = 0,
+    margin: Margin = .{},
+    /// Bounds on its size, which win over the size and, where they
+    /// disagree, the minimum wins: CSS's `min-width` and its kin. `auto` is
+    /// no maximum, and as a minimum, the content of a child that shrinks or
+    /// grows from a basis below it, and nothing otherwise.
+    min_width: Length = .auto,
+    max_width: Length = .auto,
+    min_height: Length = .auto,
+    max_height: Length = .auto,
+    /// Width over height, which gives a `fit` height from the width, or a
+    /// `fit` width from a `fixed` height, never smaller than the content.
+    /// Zero is none.
+    aspect_ratio: f32 = 0,
+    box_sizing: BoxSizing = .border_box,
+
     background: Color = .transparent,
     border: Border = .{},
     radius: geometry.Corners = .{},
@@ -210,6 +408,11 @@ pub const Box = struct {
     /// What it paints while it has the keyboard's focus. Where `hover` or
     /// `active` sets the same field, they win.
     focus: Look = .{},
+    /// What it paints while `states` holds `disabled`, in place of its
+    /// other looks, as CSS's `:disabled` styles an element. Its `color`
+    /// reaches the texts and icons inside it that take their color from it
+    /// or from around it, over the text style it sets itself.
+    disabled: Look = .{},
 
     /// A press and a release of the pointer's left button on it are a click,
     /// which `Ui.wasClicked` reports.
@@ -252,8 +455,8 @@ pub const Box = struct {
 
     /// The element's type, as `button` names it in `button:hover`. This
     /// field and the three after it are for selectors, and zui itself reads
-    /// none of them. An element that sets none of them costs nothing for
-    /// them.
+    /// none of them but the disabled state. An element that sets none of
+    /// them costs nothing for them.
     tag: Tape.Tag = .none,
     /// Its classes, as `.card` names one: `&.{ .named("card") }`. The body
     /// may free what it declared them from as soon as it returns.
@@ -262,20 +465,50 @@ pub const Box = struct {
     /// copy of each value.
     attributes: []const Attribute = &.{},
     /// The states it declares, as `:disabled` and `:checked` read them:
-    /// `.init(.{ .checked = on })`.
+    /// `.init(.{ .checked = on })`. A disabled element takes no click, no
+    /// drag and not the focus, and paints its `disabled` look in place of
+    /// its others. The pointer passes through it to what is around it,
+    /// unless it declares a `cursor`.
     states: Tape.Selectable.States = .empty,
 
     /// Whether the element asks for anything past layout and paint, which is
-    /// whether the tape keeps a `Tape.Target` for it.
+    /// whether the tape keeps a `Tape.Target` for it. A disabled element
+    /// asks for no click, drag, focus or look.
     pub inline fn isTarget(box: Box) bool {
-        return box.clickable or box.draggable or box.cursor != .default or box.focusable or box.scrollable or box.key_context != .none or
-            box.hover.isSet() or box.active.isSet() or box.focus.isSet() or box.scroll != .none;
+        const takes_input = box.clickable or box.draggable or box.focusable or
+            box.hover.isSet() or box.active.isSet() or box.focus.isSet();
+        return (takes_input and !box.states.contains(.disabled)) or box.cursor != .default or box.scrollable or
+            box.key_context != .none or box.scroll != .none;
+    }
+
+    /// How far its content box is inside its edge on each side: its border
+    /// and then its padding.
+    pub inline fn insets(box: Box) geometry.Edges {
+        const widths = box.border.widths;
+        return .{
+            .top = widths.top + box.padding.top,
+            .right = widths.right + box.padding.right,
+            .bottom = widths.bottom + box.padding.bottom,
+            .left = widths.left + box.padding.left,
+        };
+    }
+
+    /// Whether the element declares anything past rows and columns, which
+    /// is whether the tape keeps a `Tape.Flexbox` for it. Baselines are
+    /// part of flexbox, though `align_cross` is in every layout.
+    pub inline fn isFlexbox(box: Box) bool {
+        return box.align_cross == .baseline or box.align_cross == .last_baseline or box.reverse or box.wrap != .nowrap or box.line_gap != 0 or box.align_content != .stretch or
+            box.align_self != .auto or box.flex.grow != 0 or box.flex.shrink != 0 or box.flex.basis != .auto or
+            box.order != 0 or !box.margin.isZero() or box.min_width != .auto or box.max_width != .auto or
+            box.min_height != .auto or box.max_height != .auto or box.aspect_ratio != 0 or box.box_sizing != .border_box;
     }
 
     /// Whether the element paints a shadow, a gradient or an opacity, which
-    /// is whether the tape keeps a `Tape.Decor` for it.
+    /// is whether the tape keeps a `Tape.Decor` for it. A disabled element
+    /// whose `disabled` look sets a gradient paints one.
     pub inline fn hasDecor(box: Box) bool {
-        return box.shadow != null or box.gradient != null or box.opacity != 1;
+        return box.shadow != null or box.gradient != null or box.opacity != 1 or
+            (box.states.contains(.disabled) and box.disabled.gradient != null);
     }
 
     /// Whether the element clips its children, which is whether the tape
@@ -294,8 +527,9 @@ pub const Box = struct {
     /// class and the fields an element adds read as one value:
     /// `classes.button.with(classes.danger).with(.{ .padding = .all(4) })`.
     ///
-    /// A field is replaced whole. A partial that sets `border` sets its
-    /// widths and its color, as a field of a struct literal would.
+    /// Inside a struct of styles, such as `border` or `hover`, only the
+    /// fields the partial sets change: `.with(.{ .border = .{ .color = c } })`
+    /// keeps the box's border widths. Every other field is replaced whole.
     ///
     /// A merge whose values are all known at compile time folds into one
     /// constant where the compiler evaluates it: in a container-level
@@ -303,38 +537,88 @@ pub const Box = struct {
     /// in a body with a partial known only at run time writes only the
     /// fields it sets.
     pub inline fn with(box: Box, partial: Partial(Box)) Box {
-        var result = box;
-        inline for (@typeInfo(Box).@"struct".field_names) |name| {
-            if (@field(partial, name)) |value| @field(result, name) = value;
-        }
-        return result;
+        return overlay(Box, box, partial);
     }
 };
 
-/// A struct with the fields of `T` in the same order, each optional and null
-/// unless set. A partial of `Box` is a class: the fields it sets go over a
-/// box with `Box.with`, and over another partial with `merge`.
+/// A struct with the fields of `T` in the same order, each unset unless the
+/// partial sets it. A partial of `Box` is a class: the fields it sets go
+/// over a box with `Box.with`, and over another partial with `merge`.
 ///
-/// Made as `std.enums.EnumFieldStruct` makes its struct, in std/enums.zig. A
-/// field of `T` that is itself optional is doubly optional here, and a
-/// partial sets it to null with `@as(?F, null)`.
+/// A field whose type is one of `structs_of_styles`, such as `Border` or
+/// `Look`, is a partial of that struct, so that a class sets only the fields
+/// it names inside it. Every other field is set whole, a value such as
+/// `geometry.Edges` or `Color` included, and is optional here and null
+/// unless set. A field of `T` that is itself optional is doubly optional,
+/// and a partial sets it to null with `@as(?F, null)`.
+///
+/// A partial of a struct of styles is made here and has no declarations, so
+/// a class writes its fields, `.border = .{ .widths = .all(1) }`, and not a
+/// constructor of the struct.
+///
+/// Made as `std.enums.EnumFieldStruct` makes its struct, in std/enums.zig,
+/// and nested by a field's type, as `std.meta.eql` in std/meta.zig walks
+/// into a field by its type.
 pub fn Partial(comptime T: type) type {
     const info = @typeInfo(T).@"struct";
+    @setEvalBranchQuota(walk_quota * info.field_names.len);
     var field_types: [info.field_names.len]type = undefined;
     var field_attrs: [info.field_names.len]std.lang.Type.Struct.FieldAttributes = undefined;
     for (info.field_types, &field_types, &field_attrs) |Field, *field_type, *attrs| {
-        field_type.* = ?Field;
-        attrs.* = .{ .default_value_ptr = &@as(?Field, null) };
+        if (isStyles(Field)) {
+            field_type.* = Partial(Field);
+            attrs.* = .{ .default_value_ptr = &@as(Partial(Field), .{}) };
+        } else {
+            field_type.* = ?Field;
+            attrs.* = .{ .default_value_ptr = &@as(?Field, null) };
+        }
     }
     return @Struct(.auto, null, info.field_names, &field_types, &field_attrs);
 }
 
+/// The backward branches the compiler may take for each field of a struct
+/// that `Partial`, `merge` or `Box.with` walks, the structs of styles in it
+/// included, as std/enums.zig sizes the quota of its own walks.
+const walk_quota = 500;
+
+/// The structs whose fields CSS sets one property at a time, as
+/// `border-color` sets a border's color alone, and which a partial sets
+/// field by field. A struct with constructors, such as `std.EnumSet`, is a
+/// value that a partial sets whole.
+const structs_of_styles = [_]type{ Border, Look };
+
+/// Whether a field of type `T` holds a struct of styles.
+fn isStyles(comptime T: type) bool {
+    return for (structs_of_styles) |Styles| {
+        if (T == Styles) break true;
+    } else false;
+}
+
 /// The partial that sets what `over` sets, and what `under` sets where `over`
-/// leaves a field null. Classes compose with it before they meet a box.
+/// leaves a field unset, inside each struct of styles too. Classes compose
+/// with it before they meet a box.
 pub inline fn merge(comptime T: type, under: Partial(T), over: Partial(T)) Partial(T) {
     var result = under;
-    inline for (@typeInfo(T).@"struct".field_names) |name| {
-        if (@field(over, name)) |value| @field(result, name) = value;
+    const info = @typeInfo(T).@"struct";
+    @setEvalBranchQuota(walk_quota * info.field_names.len);
+    inline for (info.field_names, info.field_types) |name, Field| {
+        if (comptime isStyles(Field)) {
+            @field(result, name) = merge(Field, @field(under, name), @field(over, name));
+        } else if (@field(over, name)) |value| @field(result, name) = value;
+    }
+    return result;
+}
+
+/// `value` with every field that `partial` sets put over it, and inside
+/// each struct of styles, the fields that its partial sets.
+inline fn overlay(comptime T: type, value: T, partial: Partial(T)) T {
+    var result = value;
+    const info = @typeInfo(T).@"struct";
+    @setEvalBranchQuota(walk_quota * info.field_names.len);
+    inline for (info.field_names, info.field_types) |name, Field| {
+        if (comptime isStyles(Field)) {
+            @field(result, name) = overlay(Field, @field(value, name), @field(partial, name));
+        } else if (@field(partial, name)) |set| @field(result, name) = set;
     }
     return result;
 }
@@ -506,6 +790,33 @@ test "a partial merged over another sets what a box would take from one after th
     try std.testing.expectEqual(Color.rgb(0x333333), merged.background.?);
     try std.testing.expectEqual(5, merged.gap.?);
     try std.testing.expectEqual(null, merged.width);
+}
+
+test "a partial sets only the fields it names inside a struct of styles" {
+    const edged: Partial(Box) = .{ .border = .{ .widths = .all(3), .color = .rgb(0x111111) }, .hover = .{ .background = .rgb(0x222222) } };
+    const recolored: Partial(Box) = .{ .border = .{ .color = .rgb(0x333333) }, .hover = .{ .border_color = .rgb(0x444444) } };
+    const box = (Box{}).with(edged).with(recolored);
+    try std.testing.expectEqual(Border{ .widths = .all(3), .color = .rgb(0x333333) }, box.border);
+    try std.testing.expectEqual(Look{ .background = .rgb(0x222222), .border_color = .rgb(0x444444) }, box.hover);
+    try std.testing.expectEqual(box, (Box{}).with(merge(Box, edged, recolored)));
+    // A value with a layout of its own is set whole.
+    const padded = (Box{ .padding = .{ .top = 1, .right = 2, .bottom = 3, .left = 4 } }).with(.{ .padding = .all(5) });
+    try std.testing.expectEqual(geometry.Edges.all(5), padded.padding);
+    // A look's field that a partial sets to null goes back to what the
+    // element declared.
+    try std.testing.expectEqual(Look{ .border_color = .rgb(0x444444) }, box.with(.{ .hover = .{ .background = @as(?Color, null) } }).hover);
+}
+
+test "a disabled box asks for no input and no look, and keeps its shape" {
+    const button: Box = .{ .clickable = true, .focusable = true, .hover = .{ .background = .rgb(0x111111) } };
+    try std.testing.expect(button.isTarget());
+    const disabled = button.with(.{ .states = .init(.{ .disabled = true }) });
+    try std.testing.expect(!disabled.isTarget());
+    try std.testing.expect(disabled.with(.{ .cursor = .not_allowed }).isTarget());
+    try std.testing.expect(!disabled.hasDecor());
+    const fading: Gradient = .{ .from = .rgb(0x000000), .to = .rgb(0xffffff) };
+    try std.testing.expect(disabled.with(.{ .disabled = .{ .gradient = fading } }).hasDecor());
+    try std.testing.expect(!button.with(.{ .disabled = .{ .gradient = fading } }).hasDecor());
 }
 
 test "a partial of a struct with an optional field can set it to null" {
