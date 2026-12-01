@@ -168,6 +168,10 @@ fn measure(
     var i = columns.rect.len;
     while (i > 0) {
         i -= 1;
+        // Every walk over children steps through `end`, and one that did not
+        // move forward would never finish.
+        assert(columns.end[i] > i);
+        assert(columns.end[i] <= columns.end.len);
         const layout = &columns.layout[i];
         const rect = &columns.rect[i];
         const content = switch (columns.kind[i]) {
@@ -263,7 +267,7 @@ fn arrangeAlong(comptime axis: Axis, columns: Columns, n: usize, start: f32, inn
     // What the gaps and the children that do not grow take.
     var taken: f32 = 0;
     var weight: f32 = 0;
-    var largest_least: f32 = 0;
+    var largest_minimum: f32 = 0;
     var c = n + 1;
     while (c < end) : (c = columns.end[c]) {
         const extent = axis.extent(&columns.rect[c]);
@@ -277,7 +281,7 @@ fn arrangeAlong(comptime axis: Axis, columns: Columns, n: usize, start: f32, inn
             },
             .grow => |w| if (w > 0) {
                 weight += w;
-                largest_least = @max(largest_least, extent.*);
+                largest_minimum = @max(largest_minimum, extent.*);
             } else {
                 taken += extent.*;
             },
@@ -291,7 +295,7 @@ fn arrangeAlong(comptime axis: Axis, columns: Columns, n: usize, start: f32, inn
     var between = layout.gap;
     if (weight > 0) {
         unit = free / weight;
-        if (largest_least > 0) unit = shareUnit(axis, columns, n, free, unit);
+        if (largest_minimum > 0) unit = shareUnit(axis, columns, n, free, unit);
     } else switch (layout.align_main) {
         .start => {},
         .center => offset = free / 2,
@@ -335,9 +339,9 @@ fn shareUnit(comptime axis: Axis, columns: Columns, n: usize, free: f32, unit: f
         while (c < end) : (c = columns.end[c]) {
             switch (axis.sizing(&columns.layout[c])) {
                 .grow => |w| if (w > 0) {
-                    const least = axis.extent(&columns.rect[c]).*;
-                    if (least > result * w) {
-                        rest -= least;
+                    const minimum = axis.extent(&columns.rect[c]).*;
+                    if (minimum > result * w) {
+                        rest -= minimum;
                         keeping += 1;
                     } else {
                         rest_weight += w;
