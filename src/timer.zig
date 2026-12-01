@@ -106,8 +106,10 @@ pub fn declare(core: *Core, index: u32, id: Tape.Id, kind: Kind, delay: Io.Durat
 }
 
 /// Drops the timers of view `index` that the render ending now did not
-/// declare.
-pub fn sweep(core: *Core, index: u32) void {
+/// declare. `Window` calls it at the end of each render of a window that
+/// has a timer. Out of line, as `hashLong` is in std/hash/xxhash.zig, so
+/// that the render of a window with none pays only for that test.
+pub noinline fn sweep(core: *Core, index: u32) void {
     const renders = core.views.items(.renders)[index];
     // A removal reorders the heap, so each search starts again.
     search: while (true) {
@@ -121,8 +123,9 @@ pub fn sweep(core: *Core, index: u32) void {
     }
 }
 
-/// Drops every timer of view `index`, which is going.
-pub fn drop(core: *Core, index: u32) void {
+/// Drops every timer of view `index`, which is going. Out of line for the
+/// reason `sweep` is.
+pub noinline fn drop(core: *Core, index: u32) void {
     search: while (true) {
         for (core.timers.items, 0..) |pending, at| {
             if (pending.view == index) {
