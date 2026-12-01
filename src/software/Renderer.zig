@@ -7,12 +7,17 @@
 //! - A record's rectangle plus its placement's offset, times the scene's
 //!   scale, is where it lands in device pixels. A pixel is drawn from the
 //!   position of its center.
-//! - A placement's clip cuts hard: a pixel is inside when its center is.
+//! - A placement's clip cuts hard. Each of its edges moves to the nearest
+//!   boundary between two device pixels, as the edges of a GPU's scissor
+//!   rectangle do.
 //! - A quad covers a pixel by the signed distance from the pixel's center to
 //!   the quad's edge, over a band one device pixel wide that is centered on
 //!   the edge. The band reaches half a pixel outside the rectangle.
 //! - A glyph or an image covers the pixels whose centers are inside its
-//!   rectangle, and each takes the one source texel under its center.
+//!   rectangle. The rectangle maps onto its source texels evenly, and a
+//!   pixel mixes the four texels nearest to its center, as a linear GPU
+//!   sampler does. With one texel for each device pixel, at a whole
+//!   position, every pixel gets exactly its texel.
 //! - Colors blend premultiplied, source over destination, on sRGB bytes as
 //!   they are, and the image keeps 8 bits a channel between records, as a
 //!   GPU target does.
@@ -92,8 +97,8 @@ pub fn resize(renderer: *Renderer, size: [2]u32) Allocator.Error!void {
 /// Copies the scene's atlas uploads, clears the image to the scene's
 /// background, and draws every item in order.
 ///
-/// Asserts that every upload, and the source of every glyph and image, lies
-/// inside an atlas page.
+/// Asserts that every upload lies inside an atlas page, and that every glyph
+/// and image names a page that an atlas can hold.
 pub fn draw(renderer: *Renderer, scene: *const Scene) Allocator.Error!void {
     try renderer.copyUploads(scene);
 
@@ -159,18 +164,40 @@ fn copyUploads(renderer: *Renderer, scene: *const Scene) Allocator.Error!void {
     }
 }
 
-/// Reads one texel of an atlas page. A page with no upload reads as zero.
-fn texel(renderer: *const Renderer, format: AtlasFormat, page: u16, position: [2]usize) [4]u8 {
+/// Samples an atlas page at a position in texels, as a linear GPU sampler
+/// does: it mixes the four texels whose centers are nearest, each by how
+/// near it is. A position on a texel's center gives that texel alone. Each
+/// channel comes back from 0 to 1.
+fn sample(renderer: *const Renderer, format: AtlasFormat, page: u16, position: Vec2) @Vector(4, f32) {
+    // Texel `i` has its center at `i + 0.5`.
+    const from_center = position - @as(Vec2, @splat(0.5));
+    const first = @floor(from_center);
+    const toward_next = from_center - first;
+    var mixed: @Vector(4, f32) = @splat(0);
+    for ([2]f32{ 0, 1 }) |down| {
+        for ([2]f32{ 0, 1 }) |across| {
+            const step: Vec2 = .{ across, down };
+            const shares = @select(f32, step == zero2, @as(Vec2, @splat(1)) - toward_next, toward_next);
+            mixed += unit(renderer.texel(format, page, first + step)) * splat4(shares[0] * shares[1]);
+        }
+    }
+    return mixed;
+}
+
+/// Reads the texel at a column and a row of an atlas page. Past an edge of
+/// the page it reads the texel at that edge, and a page with no upload reads
+/// as zero.
+fn texel(renderer: *const Renderer, format: AtlasFormat, page: u16, position: Vec2) [4]u8 {
     assert(page < atlas_max_pages);
-    assert(position[0] < atlas_page_size);
-    assert(position[1] < atlas_page_size);
 
     var bytes: [4]u8 = @splat(0);
     const texels = renderer.pages.get(format)[page];
     if (texels.len == 0) return bytes;
+    const inside = std.math.clamp(position, zero2, @as(Vec2, @splat(atlas_page_size - 1)));
+    const column: usize = @trunc(inside[0]);
+    const row: usize = @trunc(inside[1]);
     const texel_len = texelLength(format);
-    const start = (position[1] * atlas_page_size + position[0]) * texel_len;
-    @memcpy(bytes[0..texel_len], texels[start..][0..texel_len]);
+    @memcpy(bytes[0..texel_len], texels[(row * atlas_page_size + column) * texel_len ..][0..texel_len]);
     return bytes;
 }
 
@@ -192,8 +219,8 @@ fn drawRecord(renderer: *Renderer, record: Record, placement: Placement, scale: 
             const color = premultiply(record.color);
             var it = renderer.pixelsInside(box, clip);
             while (it.next()) |pixel| {
-                const coverage: f32 = renderer.texel(.a8, record.page, source.texelUnder(pixel.center))[0];
-                renderer.blend(pixel, color * splat4(coverage / 255) * opacity);
+                const coverage = renderer.sample(.a8, record.page, source.positionUnder(pixel.center))[0];
+                renderer.blend(pixel, color * splat4(coverage) * opacity);
             }
         },
         .image => {
@@ -201,7 +228,7 @@ fn drawRecord(renderer: *Renderer, record: Record, placement: Placement, scale: 
             const tint = unit(.{ record.color.r, record.color.g, record.color.b, record.color.a });
             var it = renderer.pixelsInside(box, clip);
             while (it.next()) |pixel| {
-                const straight = unit(renderer.texel(.rgba8, record.page, source.texelUnder(pixel.center)));
+                const straight = renderer.sample(.rgba8, record.page, source.positionUnder(pixel.center));
                 renderer.blend(pixel, premultiplyUnit(straight * tint) * opacity);
             }
         },
@@ -214,12 +241,12 @@ fn blend(renderer: *Renderer, pixel: PixelIterator.Pixel, color: Premultiplied) 
     bytes.* = toBytes(over(color, unit(bytes.*)));
 }
 
-/// The pixels of the image whose centers are inside both `box` and `clip`.
+/// The pixels of the image whose centers are inside `box`, and that `clip`
+/// lets through.
 fn pixelsInside(renderer: *const Renderer, box: Box, clip: Box) PixelIterator {
-    const low = @max(box.min, clip.min);
-    const high = @min(box.max, clip.max);
-    const columns: PixelRange = .init(low[0], high[0], renderer.size[0]);
-    const rows: PixelRange = .init(low[1], high[1], renderer.size[1]);
+    const width, const height = renderer.size;
+    const columns = PixelRange.covered(box.min[0], box.max[0], width).intersect(.scissored(clip.min[0], clip.max[0], width));
+    const rows = PixelRange.covered(box.min[1], box.max[1], height).intersect(.scissored(clip.min[1], clip.max[1], height));
     return .{ .columns = columns, .rows = rows, .x = columns.start, .y = rows.start };
 }
 
@@ -251,13 +278,32 @@ const PixelRange = struct {
     end: usize,
 
     /// The pixels whose centers are at or past `low` and before `high`,
-    /// among the first `limit` pixels.
-    fn init(low: f32, high: f32, limit: u32) PixelRange {
-        const last: f32 = @floatFromInt(limit);
+    /// among the first `limit` pixels. A GPU fills a rectangle by this rule.
+    fn covered(low: f32, high: f32, limit: u32) PixelRange {
         // Pixel `i` has its center at `i + 0.5`.
-        const start: usize = @ceil(std.math.clamp(low - 0.5, 0, last));
-        const end: usize = @ceil(std.math.clamp(high - 0.5, 0, last));
-        return .{ .start = start, .end = @max(start, end) };
+        return .between(@ceil(low - 0.5), @ceil(high - 0.5), limit);
+    }
+
+    /// The pixels between `low` and `high`, once each has moved to the
+    /// nearest boundary between two pixels, among the first `limit` pixels.
+    /// A scissor rectangle holds whole pixels, so a clip becomes one this
+    /// way.
+    fn scissored(low: f32, high: f32, limit: u32) PixelRange {
+        return .between(@round(low), @round(high), limit);
+    }
+
+    /// The pixels from `start` up to `end`, among the first `limit` pixels.
+    fn between(start: f32, end: f32, limit: u32) PixelRange {
+        const last: f32 = @floatFromInt(limit);
+        const first_pixel: usize = @trunc(std.math.clamp(start, 0, last));
+        const end_pixel: usize = @trunc(std.math.clamp(end, 0, last));
+        return .{ .start = first_pixel, .end = @max(first_pixel, end_pixel) };
+    }
+
+    /// The pixels that are in both ranges.
+    fn intersect(a: PixelRange, b: PixelRange) PixelRange {
+        const start = @max(a.start, b.start);
+        return .{ .start = start, .end = @max(start, @min(a.end, b.end)) };
     }
 };
 
@@ -296,8 +342,8 @@ const PixelIterator = struct {
 const Source = struct {
     /// The record's rectangle in device pixels.
     box: Box,
-    /// The first texel, as a position in the atlas page.
-    origin: [2]usize,
+    /// The top-left corner of the source in its atlas page, in texels.
+    origin: Vec2,
     /// The number of texels across and down.
     size: Vec2,
 
@@ -307,15 +353,11 @@ const Source = struct {
         return .{ .box = box, .origin = .{ record.a[0], record.a[1] }, .size = .{ record.a[2], record.a[3] } };
     }
 
-    /// The texel that lies under `point`, as a position in the atlas page.
-    /// The rectangle maps onto the texels evenly, and no texel is mixed
-    /// with its neighbors.
-    fn texelUnder(source: Source, point: Vec2) [2]usize {
-        const along = (point - source.box.min) / (source.box.max - source.box.min) * source.size;
-        // Rounding can carry a point just inside the far edge onto it.
-        const column: usize = @floor(std.math.clamp(along[0], 0, source.size[0] - 1));
-        const row: usize = @floor(std.math.clamp(along[1], 0, source.size[1] - 1));
-        return .{ source.origin[0] + column, source.origin[1] + row };
+    /// The position in the atlas page that lies under `point`, in texels.
+    /// The rectangle maps onto its source evenly.
+    fn positionUnder(source: Source, point: Vec2) Vec2 {
+        const along = (point - source.box.min) / (source.box.max - source.box.min);
+        return source.origin + along * source.size;
     }
 };
 
@@ -863,6 +905,27 @@ test "a clip cuts hard through an antialiased edge" {
     try expectPixel(&renderer, 10, 10, black);
 }
 
+test "a clip edge half way across a pixel moves to the pixel boundary farther from zero" {
+    var scene: Scene = .empty;
+    defer scene.deinit(testing.allocator);
+    scene.background = black;
+    try place(&scene, .{ .clip = .{ .x = 2.5, .y = 1.5, .w = 4, .h = 2 } }, &.{
+        .quad(.{ .rect = .{ .x = 0, .y = 0, .w = 10, .h = 6 }, .background = amber }),
+    });
+    var renderer = try drawScene(.{ 10, 6 }, &scene);
+    defer renderer.deinit();
+
+    // The clip's edges are at 2.5 and 6.5 across, and at 1.5 and 3.5 down.
+    try expectPixel(&renderer, 2, 2, black);
+    try expectPixel(&renderer, 3, 2, amber);
+    try expectPixel(&renderer, 6, 2, amber);
+    try expectPixel(&renderer, 7, 2, black);
+    try expectPixel(&renderer, 4, 1, black);
+    try expectPixel(&renderer, 4, 2, amber);
+    try expectPixel(&renderer, 4, 3, amber);
+    try expectPixel(&renderer, 4, 4, black);
+}
+
 test "a placement's opacity scales the alpha of its records" {
     var scene: Scene = .empty;
     defer scene.deinit(testing.allocator);
@@ -977,23 +1040,50 @@ test "an image shows its texels, multiplied by its tint" {
     try expectPixel(&renderer, 17, 4, .rgb(0x003300));
 }
 
-test "an image larger than its source repeats each texel" {
+test "a stretched image mixes each pixel from the texels nearest to it" {
     var scene: Scene = .empty;
     defer scene.deinit(testing.allocator);
     scene.background = black;
-    try addTexels(&scene, .rgba8, 0, .{ .x = 0, .y = 0, .w = 2, .h = 1 }, &.{ 0xff, 0x00, 0x00, 0xff, 0x00, 0x00, 0xff, 0xff });
-    try place(&scene, everywhere, &.{
-        .image(.{ .x = 2, .y = 2, .w = 6, .h = 3 }, .{ .x = 0, .y = 0, .w = 2, .h = 1 }, 0, .rgb(0xffffff)),
+    // Red, blue and green, at the left edge of the page. The image's source
+    // is the first two.
+    try addTexels(&scene, .rgba8, 0, .{ .x = 0, .y = 0, .w = 3, .h = 1 }, &.{
+        0xc8, 0x00, 0x00, 0xff, 0x00, 0x00, 0xc8, 0xff, 0x00, 0xc8, 0x00, 0xff,
     });
-    var renderer = try drawScene(.{ 10, 7 }, &scene);
+    try place(&scene, everywhere, &.{
+        .image(.{ .x = 2, .y = 2, .w = 4, .h = 1 }, .{ .x = 0, .y = 0, .w = 2, .h = 1 }, 0, .rgb(0xffffff)),
+    });
+    var renderer = try drawScene(.{ 8, 5 }, &scene);
     defer renderer.deinit();
 
-    for (2..5) |y| {
-        for (2..5) |x| try expectPixel(&renderer, x, y, .rgb(0xff0000));
-        for (5..8) |x| try expectPixel(&renderer, x, y, .rgb(0x0000ff));
-    }
-    try expectPixel(&renderer, 1, 3, black);
-    try expectPixel(&renderer, 8, 3, black);
+    // Two pixels for each texel put the pixel centers a quarter of a texel
+    // to either side of each texel's center. The first pixel reaches past
+    // the page's edge, where the edge's texel repeats.
+    try expectPixel(&renderer, 2, 2, .rgb(0xc80000));
+    try expectPixel(&renderer, 3, 2, .rgb(0x960032));
+    try expectPixel(&renderer, 4, 2, .rgb(0x320096));
+    // The last pixel reaches past the source, into the texel beside it.
+    try expectPixel(&renderer, 5, 2, .rgb(0x003296));
+    try expectPixel(&renderer, 1, 2, black);
+    try expectPixel(&renderer, 6, 2, black);
+}
+
+test "a glyph between two device pixels spreads its coverage over both" {
+    var scene: Scene = .empty;
+    defer scene.deinit(testing.allocator);
+    scene.background = black;
+    try addTexels(&scene, .a8, 0, .{ .x = 4, .y = 4, .w = 1, .h = 1 }, &.{255});
+    try place(&scene, .{ .offset = .{ .x = 0.5, .y = 0 }, .clip = everywhere.clip }, &.{
+        // The source keeps an empty texel on each side of the one that is
+        // set.
+        .glyph(.{ .x = 1, .y = 1, .w = 3, .h = 1 }, .{ .x = 3, .y = 4, .w = 3, .h = 1 }, 0, .rgb(0xc86400)),
+    });
+    var renderer = try drawScene(.{ 6, 3 }, &scene);
+    defer renderer.deinit();
+
+    try expectPixel(&renderer, 1, 1, black);
+    try expectPixel(&renderer, 2, 1, .rgb(0x643200));
+    try expectPixel(&renderer, 3, 1, .rgb(0x643200));
+    try expectPixel(&renderer, 4, 1, black);
 }
 
 test "uploaded texels stay for the frames that follow" {
