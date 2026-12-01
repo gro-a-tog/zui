@@ -326,3 +326,197 @@ test "a frame that runs out of memory while it declares or shapes text fails, an
     }
     try testing.expect(fail_index > 20);
 }
+
+const pangram = "the quick brown fox jumps over the lazy dog and then it naps in the warm sun";
+
+/// A paragraph that wraps in a column, with a box under it.
+const Page = struct {
+    pub const Props = struct {
+        /// The width of the column, or null to fill the window.
+        column: ?f32 = null,
+        look: style.Text = .{ .size = 16, .width = .fill, .wrap = .words },
+        text: []const u8 = pangram,
+        /// Counts the runs of the body.
+        runs: ?*u32 = null,
+    };
+
+    pub fn render(_: *Page, ui: *Ui, props: Props) !void {
+        if (props.runs) |runs| runs.* += 1;
+        const column = ui.open(.{ .width = if (props.column) |width| .{ .fixed = width } else .fill });
+        defer ui.close(column);
+        ui.write(props.text, props.look);
+        ui.close(ui.open(.{ .width = .fill, .height = .{ .fixed = 10 }, .background = .rgb(0x336699) }));
+    }
+};
+
+/// The glyph records among `records`.
+fn glyphsOf(records: []const Record) []const Record {
+    var end = records.len;
+    while (end > 0 and records[end - 1].kind != .glyph) end -= 1;
+    var start: usize = 0;
+    while (start < end and records[start].kind != .glyph) start += 1;
+    return records[start..end];
+}
+
+test "a paragraph in a column of 200 wraps to rows no wider than 200, and is as high as its rows" {
+    const gpa = testing.allocator;
+    var window: Window = try .init(gpa, testing.io, Page, .{ .column = 200 }, .{});
+    defer window.deinit();
+    try window.frame();
+
+    // A row holds 25 glyphs of 8. The rows are "the quick brown fox jumps",
+    // "over the lazy dog and", "then it naps in the warm" and "sun".
+    try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 200, .h = 4 * 16 }, rectOf(&window, 1));
+    try testing.expectEqual(Rect{ .x = 0, .y = 64, .w = 200, .h = 10 }, rectOf(&window, 2));
+
+    const records = try window.renderer.records(gpa);
+    defer gpa.free(records);
+    const glyphs = glyphsOf(records);
+    // Every letter, and no space.
+    try testing.expectEqual(60, glyphs.len);
+    var widths: [4]f32 = @splat(0);
+    for (glyphs) |glyph| {
+        const row: usize = @trunc(glyph.rect.y / 16);
+        try testing.expectEqual(@as(f32, @floatFromInt(row)) * 16, glyph.rect.y);
+        try testing.expect(glyph.rect.x >= 0);
+        widths[row] = @max(widths[row], glyph.rect.x + glyph.rect.w);
+    }
+    try testing.expectEqual([4]f32{ 200, 21 * 8, 24 * 8, 3 * 8 }, widths);
+    // Wrapping shapes nothing: the text was shaped once, on one long line.
+    try testing.expectEqual(1, window.text.stack.shape_calls);
+}
+
+test "a resize that narrows a paragraph wraps it again and runs no body" {
+    const gpa = testing.allocator;
+    var runs: u32 = 0;
+    var window: Window = try .init(gpa, testing.io, Page, .{ .runs = &runs }, .{ .size = .{ .w = 400, .h = 300 } });
+    defer window.deinit();
+    try window.frame();
+    try testing.expectEqual(1, runs);
+    // Fifty glyphs fit a row: "… dog and" is 47, and the rest is 28.
+    try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 400, .h = 2 * 16 }, rectOf(&window, 1));
+    try testing.expectEqual(Rect{ .x = 0, .y = 32, .w = 400, .h = 10 }, rectOf(&window, 2));
+    const calls = Calls.of(&window);
+
+    try window.resize(.{ .w = 200, .h = 300 }, 1);
+    try window.frame();
+    try testing.expectEqual(0, window.core.stats.views_rendered);
+    try testing.expectEqual(1, runs);
+    try testing.expectEqual(1, window.core.stats.segments_painted);
+    try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 200, .h = 4 * 16 }, rectOf(&window, 1));
+    try testing.expectEqual(Rect{ .x = 0, .y = 64, .w = 200, .h = 10 }, rectOf(&window, 2));
+    // The stack is asked nothing: the rows are cut from the shaped line and
+    // every glyph is in the atlas.
+    try testing.expectEqual(calls, Calls.of(&window));
+    {
+        const records = try window.renderer.records(gpa);
+        defer gpa.free(records);
+        const glyphs = glyphsOf(records);
+        try testing.expectEqual(60, glyphs.len);
+        for (glyphs) |glyph| try testing.expect(glyph.rect.x + glyph.rect.w <= 200);
+        // "sun" is the fourth row.
+        try testing.expectEqual(Rect{ .x = 0, .y = 48, .w = 8, .h = 12 }, glyphs[57].rect);
+    }
+
+    // Wider again, it is two rows again.
+    try window.resize(.{ .w = 400, .h = 300 }, 1);
+    try window.frame();
+    try testing.expectEqual(1, runs);
+    try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 400, .h = 2 * 16 }, rectOf(&window, 1));
+    try testing.expectEqual(calls, Calls.of(&window));
+}
+
+test "a text that does not wrap stays on one row and runs past a box that is too narrow" {
+    const gpa = testing.allocator;
+    var window: Window = try .init(gpa, testing.io, Page, .{
+        .column = 80,
+        .look = .{ .size = 16, .width = .fill },
+        .text = "aaaa bbbb cccc",
+    }, .{});
+    defer window.deinit();
+    try window.frame();
+
+    try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 80, .h = 16 }, rectOf(&window, 1));
+    const records = try window.renderer.records(gpa);
+    defer gpa.free(records);
+    const glyphs = glyphsOf(records);
+    try testing.expectEqual(12, glyphs.len);
+    try testing.expectEqual(Rect{ .x = 13 * 8, .y = 0, .w = 8, .h = 12 }, glyphs[11].rect);
+    // The segment's bounds hold the text that runs past its element.
+    try testing.expectEqual(14 * 8, window.core.scene.segments.items[0].bounds.w);
+}
+
+test "a text that fits its content wraps at its max" {
+    const gpa = testing.allocator;
+    var window: Window = try .init(gpa, testing.io, Page, .{
+        .look = .{ .size = 16, .width = .{ .fit = .{ .max = 60 } }, .wrap = .words },
+        .text = "aaa bbb ccc",
+    }, .{});
+    defer window.deinit();
+    try window.frame();
+
+    // Seven glyphs fit in 60: "aaa bbb", then "ccc".
+    try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 60, .h = 2 * 16 }, rectOf(&window, 1));
+    const records = try window.renderer.records(gpa);
+    defer gpa.free(records);
+    const glyphs = glyphsOf(records);
+    try testing.expectEqual(9, glyphs.len);
+    try testing.expectEqual(Rect{ .x = 0, .y = 16, .w = 8, .h = 12 }, glyphs[6].rect);
+}
+
+test "a text that fits its content and has no max stays on one row" {
+    var window: Window = try .init(testing.allocator, testing.io, Page, .{
+        .column = 60,
+        .look = .{ .size = 16, .wrap = .words },
+        .text = "aaa bbb ccc",
+    }, .{});
+    defer window.deinit();
+    try window.frame();
+    try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 11 * 8, .h = 16 }, rectOf(&window, 1));
+}
+
+test "a hard line break starts a row whether the text wraps or not" {
+    const gpa = testing.allocator;
+    var window: Window = try .init(gpa, testing.io, Page, .{ .look = .{ .size = 16 }, .text = "ab\ncde" }, .{});
+    defer window.deinit();
+    try window.frame();
+
+    try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 3 * 8, .h = 2 * 16 }, rectOf(&window, 1));
+    const records = try window.renderer.records(gpa);
+    defer gpa.free(records);
+    const glyphs = glyphsOf(records);
+    try testing.expectEqual(5, glyphs.len);
+    try testing.expectEqual(Rect{ .x = 0, .y = 16, .w = 8, .h = 12 }, glyphs[2].rect);
+}
+
+test "a word wider than its box runs past it on a row of its own" {
+    const gpa = testing.allocator;
+    var window: Window = try .init(gpa, testing.io, Page, .{ .column = 40, .text = "abcdefghij kl" }, .{});
+    defer window.deinit();
+    try window.frame();
+
+    try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 40, .h = 2 * 16 }, rectOf(&window, 1));
+    const records = try window.renderer.records(gpa);
+    defer gpa.free(records);
+    const glyphs = glyphsOf(records);
+    try testing.expectEqual(Rect{ .x = 9 * 8, .y = 0, .w = 8, .h = 12 }, glyphs[9].rect);
+    try testing.expectEqual(Rect{ .x = 0, .y = 16, .w = 8, .h = 12 }, glyphs[10].rect);
+    try testing.expectEqual(10 * 8, window.core.scene.segments.items[0].bounds.w);
+}
+
+test "a paragraph wraps to its width in device pixels at a scale of 2" {
+    const gpa = testing.allocator;
+    var window: Window = try .init(gpa, testing.io, Page, .{ .column = 100, .text = "aaaa bbbb cccc dddd" }, .{ .scale = 2 });
+    defer window.deinit();
+    try window.frame();
+
+    // 100 logical pixels hold twelve and a half glyphs of 8: "aaaa bbbb",
+    // then "cccc dddd".
+    try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 100, .h = 2 * 16 }, rectOf(&window, 1));
+    const records = try window.renderer.records(gpa);
+    defer gpa.free(records);
+    const glyphs = glyphsOf(records);
+    try testing.expectEqual(16, glyphs.len);
+    try testing.expectEqual(Rect{ .x = 8 * 8, .y = 0, .w = 8, .h = 12 }, glyphs[7].rect);
+    try testing.expectEqual(Rect{ .x = 0, .y = 16, .w = 8, .h = 12 }, glyphs[8].rect);
+}
