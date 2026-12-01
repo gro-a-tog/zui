@@ -1358,3 +1358,56 @@ test "an update that does not reach the provider makes the next one hold every n
     _ = try panels.findAccessible(.{ .role = .label, .name = "Panel b 1" });
     _ = try panels.findAccessible(.{ .role = .label, .name = "Panel a 0" });
 }
+
+/// A view mounted in a slot with padding that describes nothing, inside an
+/// element with padding.
+const Wrapped = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Wrapped, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .padding = .all(10) });
+        defer ui.close(root);
+        _ = ui.mount(Inner, .{}, .{ .id = .named("inner"), .padding = .all(3) });
+    }
+
+    const Inner = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Inner, ui: *Ui, _: Inner.Props) !void {
+            ui.write("Inside", .{});
+        }
+    };
+};
+
+test "a mounted view whose slot describes nothing is a generic node, and its nodes sit where the slot puts them" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const wrapped = try harness.openWindow(Wrapped, .{}, .{ .size = .{ .w = 100, .h = 50 } });
+    try wrapped.enableAccessibility();
+    try wrapped.expectAccessible(
+        \\window '' [] at 0,0 100x50
+        \\  generic '' [] at 10,10 48x21
+        \\    label 'Inside' [] at 13,13 42x15
+        \\
+    );
+    const tree = &wrapped.window.accessibility.tree;
+    const inner = tree.parentOf(try wrapped.findAccessible(.{ .role = .label, .name = "Inside" })).?;
+    try testing.expectEqual(geometry.Point{ .x = 13, .y = 13 }, tree.get(inner).?.origin);
+    try testing.expectEqual(geometry.Rect{ .w = 42, .h = 15 }, tree.get(tree.get(inner).?.children[0]).?.bounds);
+}
+
+test "a resize that runs no body sends the nodes of the views it lays out" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const counter = try openCounter(&harness);
+    try counter.enableAccessibility();
+    try counter.act(&.{.{ .resize = .{ .size = .{ .w = 300, .h = 300 }, .scale = 1 } }});
+    try testing.expectEqual(0, counter.lastFrame().stats.views_rendered);
+    try testing.expectEqual(3, counter.lastFrame().accessibility_nodes);
+    try counter.expectAccessible(
+        \\window '' [] at 0,0 300x300
+        \\  label 'Clicked 0 times' [] at 0,121 135x19
+        \\  button 'Increment' [focusable] at 0,152 87x27 actions=click,focus
+        \\
+    );
+}
