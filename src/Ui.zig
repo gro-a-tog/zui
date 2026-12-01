@@ -587,7 +587,16 @@ inline fn append(ui: *Ui, kind: Tape.Kind, box: style.Box) Allocator.Error!Appen
     });
     if (box.isTarget()) try ui.appendTarget(.init(index, box));
     if (box.isClip()) try ui.appendClip(index, key, box.scroll);
+    if (box.hasDecor()) try ui.appendDecor(.init(index, box));
     return .{ .index = index, .key = key };
+}
+
+/// Keeps the shadow, the gradient and the opacity of an element. Out of
+/// line for the reason `appendTarget` is.
+noinline fn appendDecor(ui: *Ui, decor: Tape.Decor) Allocator.Error!void {
+    // An event pass paints nothing.
+    if (ui.mode == .event) return;
+    try ui.tape.decors.append(ui.core.gpa, decor);
 }
 
 /// Keeps what an element declared past layout and paint. Out of line, so
