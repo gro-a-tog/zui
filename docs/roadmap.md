@@ -24,7 +24,7 @@ The owner decided on 2026-12-01 that zui supports CSS fully, and that a zui app 
 | Milestone | What it adds | Done when |
 |---|---|---|
 | C1. Syntax | CSS Syntax Level 3 and Selectors Level 4, parsed whole, at compile time and at run time. | A corpus of real stylesheets parses with no error, and every construct the specifications define has a test. |
-| C2. Cascade | Selector matching against zui's element tree, specificity, origins, `!important`, inheritance, custom properties, `calc()` and every unit. | Computed styles of test trees match the specifications' own examples. |
+| C2. Cascade | Selector matching against zui's element tree, specificity, origins, `!important`, inheritance, custom properties, `calc()` and every unit. Inheritance takes over from `Ui.styleText`, whose fixed array holds 32 nested levels and fails the frame past them, and keeps no limit. | Computed styles of test trees match the specifications' own examples. |
 | C3. Flexbox | Flexbox whole: wrapping, basis, grow and shrink, `order`, `align-self` and `align-content`, auto margins. | Reference tests match WebKitGTK's rendering of the same HTML and CSS. |
 | C4. Grid | Grid whole: tracks, `fr`, `minmax()`, `repeat()`, auto placement, areas, spans. | As C3. |
 | C5. Flow | Block and inline flow, margins that collapse, positioning, floats, and stacking contexts with `z-index`. | As C3. |
