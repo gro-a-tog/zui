@@ -24,6 +24,8 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const assert = std.debug.assert;
+const edit = @import("edit.zig");
+const field = @import("field.zig");
 const geometry = @import("geometry.zig");
 const input = @import("input.zig");
 const style = @import("style.zig");
@@ -196,6 +198,21 @@ fn listRows(ui: *Ui, node: Node, options: ListOptions, box: style.Box) Tape.List
             return list.rows;
         },
     }
+}
+
+/// Declares a text field with `id` that shows and edits `options.text`, with
+/// its caret and selection in `model`. The author keeps both and hands the
+/// same two to every run of the body. Returns what happened to the field in
+/// the event this body runs for: typed text goes in at the caret, a click
+/// puts the caret at the boundary nearest the pointer, and the bindings of
+/// `zui.field.keymap` move it, select, delete and submit.
+///
+/// zui keeps how far the text is scrolled and where the caret was drawn, by
+/// the field's key, so a field whose place among its siblings changes needs
+/// a stable `id`. The body runs again when the field gains or loses the
+/// focus, which shows or hides its caret.
+pub fn textField(ui: *Ui, id: Tape.Id, model: *edit.Field, options: field.Options) field.Result {
+    return field.declare(ui, id, model, options);
 }
 
 /// Closes `node`, which must be the innermost open element.

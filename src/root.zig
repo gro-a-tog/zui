@@ -20,6 +20,7 @@ pub const backend = @import("backend.zig");
 pub const color = @import("color.zig");
 pub const edit = @import("edit.zig");
 pub const event_pass = @import("event_pass.zig");
+pub const field = @import("field.zig");
 pub const focus = @import("focus.zig");
 pub const geometry = @import("geometry.zig");
 pub const hit = @import("hit.zig");

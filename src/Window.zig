@@ -28,6 +28,7 @@ const moveClip = @import("scene.zig").moveClip;
 const composeScene = @import("scene.zig").compose;
 const event_pass = @import("event_pass.zig");
 const Delivery = event_pass.Delivery;
+const field = @import("field.zig");
 const focus = @import("focus.zig");
 const Tape = @import("Tape.zig");
 const text = @import("text.zig");
@@ -93,6 +94,8 @@ key_took_action: bool = false,
 contexts: std.ArrayList(Tape.Id) = .empty,
 /// Where a worker posts the wake that `Ui.invalidator` hands it.
 wake: ?*input.Wake,
+/// What zui keeps for each text field, by its element's key.
+text_fields: field.Store = .empty,
 
 /// The root view is always row 0.
 pub const root = 0;
@@ -175,6 +178,7 @@ pub fn deinit(core: *Self) void {
     for (core.scratch.items) |*tape| tape.deinit(gpa);
     core.scratch.deinit(gpa);
     core.contexts.deinit(gpa);
+    core.text_fields.deinit(gpa);
     core.* = undefined;
 }
 
@@ -524,6 +528,7 @@ fn layoutView(core: *Self, system: anytype, views: Rows.Slice, index: u32, width
 
 /// Paints the segment of every view that was laid out since the last paint.
 fn paint(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
+    try field.place(core, system);
     const views = core.views.slice();
     const segments = views.items(.segment);
     for (core.repaint.items) |index| {
