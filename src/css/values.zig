@@ -2172,7 +2172,7 @@ test "a calculation that needs context keeps its tree, simplified" {
     // §calc-computed-value: 100% - 100% stays a percentage until layout.
     var nodes: [64]Node = undefined;
     var table: Table = .{ .nodes = &nodes };
-    const value = testParse("calc(100% - 100% + 1px)", .length_percentage, &table).?;
+    const value = testParse("calc(100% - 100% + 1px)", .length_percentage, &table) orelse return error.TestUnexpectedResult;
     try std.testing.expect(value == .calc);
     try std.testing.expectEqual(Node.Tag.sum, value.calc.nodes(table.nodes)[0].tag);
     try std.testing.expectEqual(null, value.resolve(table.nodes[0..table.len], .{}, .length_percentage));

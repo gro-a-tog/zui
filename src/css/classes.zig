@@ -923,6 +923,17 @@ test {
     _ = css_values;
 }
 
+/// Expects the reasons `compiled` lists, in order. The compiled sheet is a
+/// value here, so that a sheet that compiled otherwise fails the test.
+fn expectReasons(compiled: Compiled, expected: []const Unmapped.Reason) !void {
+    try std.testing.expectEqual(expected.len, compiled.unmapped.len);
+    for (compiled.unmapped, expected) |entry, reason| try std.testing.expectEqual(reason, entry.reason);
+}
+
+fn expectSome(comptime T: type, expected: T, actual: ?T) !void {
+    try std.testing.expectEqual(@as(?T, expected), actual);
+}
+
 test "units and math functions fold to constants" {
     const app = comptime sheet(
         \\.a {
@@ -935,18 +946,18 @@ test "units and math functions fold to constants" {
         \\  flex-grow: calc(1 / 2);
         \\}
     );
-    try std.testing.expectEqual(0, app.unmapped.len);
+    try expectReasons(app, &.{});
     const box = app.class("a").box;
-    try std.testing.expectEqual(geometry.Edges{ .top = 24, .right = 96, .bottom = 96.0 / 25.4 * 5.0, .left = 4 }, box.padding.?);
-    try std.testing.expectEqual(6, box.gap.?);
-    try std.testing.expectEqual(96.0 / 25.4, box.radius.?.top_left);
-    try std.testing.expectEqual(style.Sizing{ .percent = 0.5 }, box.width.?);
-    try std.testing.expectEqual(style.Sizing{ .fixed = 20 }, box.height.?);
-    try std.testing.expectEqual(16, app.class("a").text.size.?);
+    try expectSome(geometry.Edges, .{ .top = 24, .right = 96, .bottom = 96.0 / 25.4 * 5.0, .left = 4 }, box.padding);
+    try expectSome(f32, 6, box.gap);
+    try expectSome(geometry.Corners, .{ .top_left = 96.0 / 25.4 }, box.radius);
+    try expectSome(style.Sizing, .{ .percent = 0.5 }, box.width);
+    try expectSome(style.Sizing, .{ .fixed = 20 }, box.height);
+    try expectSome(f32, 16, app.class("a").text.size);
     // A negative math function clamps to the range, where a literal is invalid.
     const clamped = comptime sheet(".b { padding: calc(2px - 5px) } .c { padding: -3px }");
-    try std.testing.expectEqual(geometry.Edges.all(0), clamped.class("b").box.padding.?);
-    try std.testing.expectEqual(Unmapped.Reason.value, clamped.unmapped[0].reason);
+    try expectSome(geometry.Edges, .all(0), clamped.class("b").box.padding);
+    try expectReasons(clamped, &.{.value});
 }
 
 test "em, lh and currentcolor see the class's own font size, line height and color" {
@@ -955,16 +966,14 @@ test "em, lh and currentcolor see the class's own font size, line height and col
         \\.b { padding: 1em; background: currentColor; color: currentcolor; font-size: 2em; width: 50vw }
     );
     const a = app.class("a");
-    try std.testing.expectEqual(geometry.Edges.symmetric(10, 20), a.box.padding.?);
-    try std.testing.expectEqual(style.Border{ .widths = .all(2), .color = .rgb(0xff0000) }, a.box.border.?);
-    try std.testing.expectEqual(30, a.text.line_height.?);
-    try std.testing.expectEqual(30, a.box.gap.?);
+    try expectSome(geometry.Edges, .symmetric(10, 20), a.box.padding);
+    try expectSome(style.Border, .{ .widths = .all(2), .color = .rgb(0xff0000) }, a.box.border);
+    try expectSome(f32, 30, a.text.line_height);
+    try expectSome(f32, 30, a.box.gap);
     // `.b` sets no font size or color of its own, so these wait: `currentcolor`
     // in `color` is the inherited color, which the class leaves alone.
     try std.testing.expectEqual(null, app.class("b").text.color);
-    const reasons = [_]Unmapped.Reason{ .context, .context, .context, .context };
-    try std.testing.expectEqual(reasons.len, app.unmapped.len);
-    for (app.unmapped, reasons) |entry, reason| try std.testing.expectEqual(reason, entry.reason);
+    try expectReasons(app, &.{ .context, .context, .context, .context });
 }
 
 test "every color of css-color-4 folds, in looks too" {
@@ -979,14 +988,13 @@ test "every color of css-color-4 folds, in looks too" {
         \\.b { background: Canvas }
     );
     const a = app.class("a");
-    try std.testing.expectEqual(Color.rgb(0xff0000), a.box.background.?);
-    try std.testing.expectEqual(Color.rgb(0x008000), a.text.color.?);
-    try std.testing.expectEqual(Color.rgb(0x800080), a.box.border.?.color);
-    try std.testing.expectEqual(Color.rgb(0x7d2329), a.box.hover.?.background.?);
-    try std.testing.expectEqual(Color.rgb(0xffffff), a.box.focus.?.border_color.?);
+    try expectSome(Color, .rgb(0xff0000), a.box.background);
+    try expectSome(Color, .rgb(0x008000), a.text.color);
+    try expectSome(Color, .rgb(0x800080), if (a.box.border) |border| border.color else null);
+    try expectSome(Color, .rgb(0x7d2329), if (a.box.hover) |look| look.background else null);
+    try expectSome(Color, .rgb(0xffffff), if (a.box.focus) |look| look.border_color else null);
     // A system color depends on the color scheme.
-    try std.testing.expectEqual(1, app.unmapped.len);
-    try std.testing.expectEqual(Unmapped.Reason.context, app.unmapped[0].reason);
+    try expectReasons(app, &.{.context});
 }
 
 test "var() reads the class's custom properties, then :root's" {
@@ -1005,16 +1013,15 @@ test "var() reads the class's custom properties, then :root's" {
         \\.card { --ink: rgb(var(--channels)); --channels: 1 2 3 }
     );
     const card = app.class("card");
-    try std.testing.expectEqual(geometry.Edges.all(8), card.box.padding.?);
-    try std.testing.expectEqual(Color.rgb(0x2563eb), card.box.background.?);
-    try std.testing.expectEqual(3, card.box.gap.?);
-    try std.testing.expectEqual(Color.rgb(0xff0000), card.box.hover.?.background.?);
+    try expectSome(geometry.Edges, .all(8), card.box.padding);
+    try expectSome(Color, .rgb(0x2563eb), card.box.background);
+    try expectSome(f32, 3, card.box.gap);
+    try expectSome(Color, .rgb(0xff0000), if (card.box.hover) |look| look.background else null);
     // A custom property is the computed value of the class's last one,
     // whichever rule declares it.
-    try std.testing.expectEqual(Color.rgb(0x010203), card.text.color.?);
+    try expectSome(Color, .rgb(0x010203), card.text.color);
     // `.dark .card` may set `--shared` above any card.
-    try std.testing.expectEqual(1, app.unmapped.len);
-    try std.testing.expectEqual(Unmapped.Reason.context, app.unmapped[0].reason);
+    try expectReasons(app, &.{.context});
     try std.testing.expectEqualStrings("border-width", app.sheet.propertyName(app.sheet.declarations[app.unmapped[0].declaration]));
 }
 
@@ -1034,19 +1041,22 @@ test "a cycle or a missing custom property unsets the property" {
     try std.testing.expectEqual(null, a.box.padding);
     try std.testing.expectEqual(null, a.box.gap);
     // An empty custom property is a value: an empty one, which `background` does not take.
-    try std.testing.expectEqual(1, app.unmapped.len);
-    try std.testing.expectEqual(Unmapped.Reason.value, app.unmapped[0].reason);
+    try expectReasons(app, &.{.value});
 }
 
 test "a math function that waits keeps its tree in the side table" {
     const app = comptime sheet(".a { width: calc(100% - 2em); height: calc(10vh + 4px) }");
-    try std.testing.expectEqual(2, app.calcs.len);
-    try std.testing.expectEqual(Unmapped.Reason.context, app.unmapped[0].reason);
-    const width = app.calcs[0].value;
+    try expectReasons(app, &.{ .context, .context });
+    // The side table at run time, so that a table of another length fails
+    // here and not in the compiler.
+    var calcs: []const Compiled.Calc = app.calcs;
+    _ = &calcs;
+    try std.testing.expectEqual(2, calcs.len);
     const accepts = css_values.Accepts.length_percentage.nonNegative();
     const at_layout: css_values.Context = .{ .font = .{ .size = 16 }, .percent_basis = 200 };
-    try std.testing.expectEqual(css_values.Numeric.init(168, .px), css_values.Value.resolve(.{ .calc = width }, app.calc_nodes, at_layout, accepts).?);
-    try std.testing.expectEqual(null, css_values.Value.resolve(.{ .calc = width }, app.calc_nodes, .{ .font = .{ .size = 16 } }, accepts));
-    const height = app.calcs[1].value;
-    try std.testing.expectEqual(css_values.Numeric.init(64, .px), css_values.Value.resolve(.{ .calc = height }, app.calc_nodes, .{ .viewport = .init(.{ .width = 800, .height = 600 }) }, accepts).?);
+    const width: css_values.Value = .{ .calc = calcs[0].value };
+    try std.testing.expectEqual(css_values.Numeric.init(168, .px), width.resolve(app.calc_nodes, at_layout, accepts));
+    try std.testing.expectEqual(null, width.resolve(app.calc_nodes, .{ .font = .{ .size = 16 } }, accepts));
+    const height: css_values.Value = .{ .calc = calcs[1].value };
+    try std.testing.expectEqual(css_values.Numeric.init(64, .px), height.resolve(app.calc_nodes, .{ .viewport = .init(.{ .width = 800, .height = 600 }) }, accepts));
 }
