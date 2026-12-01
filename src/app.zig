@@ -15,6 +15,11 @@
 //! platform does not show draws nothing. After the last frame the platform
 //! says once more that it is ready, and from then on the loop sleeps until
 //! the next event.
+//!
+//! Each window has a queue where workers post wakes for its views. A post
+//! makes the platform's `wait` return, and the loop drains every window's
+//! queue after each `wait`, because the platform does not say which window
+//! was woken.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -61,6 +66,8 @@ pub fn App(comptime Backend: type) type {
             /// What the window shows: its views, their scene, and the
             /// renderer that draws it.
             content: Core.Window(Backend),
+            /// Where a worker posts a wake for one of the window's views.
+            queue: input.Wake = .init(notify),
             pace: Pace = .unsized,
 
             /// Whether the platform takes a frame of this window now.
@@ -79,6 +86,21 @@ pub fn App(comptime Backend: type) type {
             /// the thread that runs the loop.
             pub fn invalidate(window: *Window) void {
                 window.content.invalidate();
+            }
+
+            /// Makes the platform's `wait` return, from the worker's thread.
+            /// `platform` holds from `openWindow` on, so reading it here
+            /// races with nothing.
+            fn notify(queue: *input.Wake, io: Io) void {
+                _ = io;
+                const window: *Window = @fieldParentPtr("queue", queue);
+                window.platform.wake();
+            }
+
+            /// Runs the views that workers woke since the last drain.
+            fn drainWakes(window: *Window, io: Io) !void {
+                var tokens: [input.Wake.capacity]input.Wake.Token = undefined;
+                try window.content.wake(window.queue.drain(io, &tokens));
             }
         };
 
@@ -112,14 +134,13 @@ pub fn App(comptime Backend: type) type {
             errdefer gpa.destroy(window);
             const platform_window = try app.platform.openWindow(options);
             errdefer app.platform.closeWindow(platform_window);
-            window.* = .{
-                .platform = platform_window,
-                .content = try .init(gpa, app.io, Root, props, .{
-                    .size = platform_window.size(),
-                    .scale = platform_window.scale(),
-                    .surface = platform_window.surface(),
-                }),
-            };
+            window.* = .{ .platform = platform_window, .content = undefined };
+            window.content = try .init(gpa, app.io, Root, props, .{
+                .size = platform_window.size(),
+                .scale = platform_window.scale(),
+                .surface = platform_window.surface(),
+                .wake = &window.queue,
+            });
             app.windows.appendAssumeCapacity(window);
             return window;
         }
@@ -147,8 +168,9 @@ pub fn App(comptime Backend: type) type {
 
         /// One turn of the loop, for a caller that has a loop of its own:
         /// sleeps in the platform until an event arrives, a window is woken
-        /// or `timeout` passes, hands each event to the window it names, and
-        /// draws the windows that need a frame when the platform takes one.
+        /// or `timeout` passes, hands each event to the window it names,
+        /// runs the views that workers woke, and draws the windows that need
+        /// a frame when the platform takes one.
         pub fn poll(app: *Self, timeout: Io.Timeout) !void {
             // What the caller marked since the last turn must not wait for
             // an event.
@@ -157,6 +179,7 @@ pub fn App(comptime Backend: type) type {
             const count = try app.platform.wait(timeout, &envelopes);
             app.stats.wakeups += 1;
             for (envelopes[0..count]) |envelope| try app.deliver(envelope);
+            for (app.windows.items) |window| try window.drainWakes(app.io);
             try app.drawChanged();
         }
 
@@ -230,6 +253,8 @@ const Script = struct {
         logical_size: geometry.Size,
         /// How many times the app asked to hear when the next frame is due.
         frame_requests: u32 = 0,
+        /// How many times something asked `wait` to return.
+        wake_requests: u32 = 0,
 
         pub fn id(window: *const Window) input.WindowId {
             return window.number;
@@ -254,7 +279,7 @@ const Script = struct {
         }
 
         pub fn wake(window: *Window) void {
-            _ = window;
+            window.wake_requests += 1;
         }
     };
 
@@ -324,6 +349,25 @@ const Probe = struct {
 
     pub fn deinit(self: *Probe, _: Io) void {
         if (self.log) |log| log.ended += 1;
+    }
+};
+
+/// A view that keeps its handle for workers where its props point, and
+/// counts its runs and the runs a worker's post asked for.
+const Sleeper = struct {
+    pub const Props = struct { log: *Log };
+
+    const Log = struct {
+        invalidator: ?input.Invalidator = null,
+        runs: u32 = 0,
+        woken: u32 = 0,
+    };
+
+    pub fn render(_: *Sleeper, ui: *Ui, props: Props) !void {
+        props.log.runs += 1;
+        if (ui.wasWoken()) props.log.woken += 1;
+        props.log.invalidator = ui.invalidator();
+        ui.close(ui.open(.{ .width = .fill, .height = .fill, .background = .rgb(0x336699) }));
     }
 };
 
@@ -553,6 +597,33 @@ test "a look that changes draws a frame and runs no body" {
     try testing.expectEqual(1, log.clicks);
     try testing.expectEqual(5, renderer.draws);
     try testing.expectEqual(Stats{ .wakeups = 9, .events = 10, .frames = 5, .views_rendered = 2, .event_views = 1 }, app.stats);
+}
+
+test "a worker's post wakes the platform, and the loop runs the view it names and draws it" {
+    var log: Sleeper.Log = .{};
+    var app: TestApp = try .init(testing.allocator, testing.io, .{});
+    defer app.deinit();
+    const window = try app.openWindow(Sleeper, .{ .log = &log }, .{});
+    try wake(&app, &.{resized(0, 400, 300)});
+    try wake(&app, &.{frameReady(0)});
+    try testing.expectEqual(1, log.runs);
+    try testing.expectEqual(0, window.platform.wake_requests);
+
+    // Two posts before the loop drains run the view once.
+    log.invalidator.?.post(testing.io);
+    log.invalidator.?.post(testing.io);
+    try testing.expectEqual(1, window.platform.wake_requests);
+    // A platform that was woken returns from `wait` with no event.
+    try wake(&app, &.{});
+    try testing.expectEqual(1, log.woken);
+    try testing.expectEqual(2, window.content.renderer.draws);
+    try testing.expectEqual(Stats{ .wakeups = 3, .events = 2, .frames = 2, .views_rendered = 2, .event_views = 1 }, app.stats);
+
+    try wake(&app, &.{frameReady(0)});
+    try wake(&app, &.{});
+    try testing.expectEqual(1, log.woken);
+    try testing.expectEqual(3, log.runs);
+    try testing.expectEqual(2, window.content.renderer.draws);
 }
 
 test "a request to close a window closes it, destroys its views, and leaves the others" {
