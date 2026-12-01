@@ -1,6 +1,6 @@
 //! Borders: even, a different width on each side, around a child, and one
-//! pixel wide. A border in zui takes no layout space, so where the page has
-//! a CSS border, the padding here is the page's padding plus the border.
+//! pixel wide. A border takes layout space between the edge and the
+//! padding, as a CSS border does.
 
 const zui = @import("zui");
 
@@ -21,7 +21,7 @@ pub fn declare(ui: *zui.Ui) void {
         ui.close(sides);
     }
     {
-        const frame = ui.open(.{ .padding = .all(4 + 4), .background = .rgb(0xf3e8ff), .border = .{ .widths = .all(4), .color = .rgb(0x7e22ce) } });
+        const frame = ui.open(.{ .padding = .all(4), .background = .rgb(0xf3e8ff), .border = .{ .widths = .all(4), .color = .rgb(0x7e22ce) } });
         defer ui.close(frame);
         const inner = ui.open(.{ .width = .{ .fixed = 40 }, .height = .{ .fixed = 40 }, .background = .rgb(0xa855f7) });
         ui.close(inner);

@@ -284,7 +284,7 @@ const Board = struct {
         _ = ui.mount(Card, .{ .shade = 0x222222 }, .{
             .id = .named("left"),
             .width = .fill,
-            .padding = .all(3),
+            .padding = .all(2),
             .border = .{ .widths = .all(1), .color = .rgb(0xffffff) },
         });
         if (props.show_right.*) _ = ui.mount(Card, .{ .shade = 0x333333 }, .{

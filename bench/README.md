@@ -145,7 +145,7 @@ bench/run-web.sh 5 >runs.jsonl
 bench/web/summarize.py <runs.jsonl
 ```
 
-`run-web.sh [rounds] [frames|startup|idle|all]` takes 5 rounds and `all` by default. `frames` runs every configuration of `scenes.md` and the table once per round on each side, zui's with `zui-bench` as `run.sh` does, and reverses the order of the sides each round. The grid also runs on a fourth side, `tauri-ipc`, which the next section but one describes. `startup` opens the grid pages and the table on each web side, and each of zui's examples, once per round, and measures the time from the launch to the first frame of the scene on screen and the memory of the app's processes once the scene is up. `idle` opens the same apps, all of a round at once, each in a compositor of its own, and counts the wakeups and the CPU time of their threads over one minute in which nothing changes. It prints `uptime` on stderr before and after, and one JSON line per run on stdout.
+`run-web.sh [rounds] [frames|startup|idle|all]` takes 5 rounds and `all` by default. `frames` runs every configuration of `scenes.md` and the table once per round on each side, zui's with `zui-bench` as `run.sh` does, and reverses the order of the sides each round. The grid also runs on a fourth side, `tauri-ipc`, which the next section but one describes. `startup` opens the grid pages and the table on each web side, and zui's window of each of those scenes, once per round, and measures the time from the launch to the first frame of the scene on screen and the memory of the app's processes once the scene is up. `idle` opens the same apps, all of a round at once, each in a compositor of its own, and counts the wakeups and the CPU time of their threads over one minute in which nothing changes. It prints `uptime` on stderr before and after, and one JSON line per run on stdout.
 
 Every window opens inside the isolated compositor of the `verify-zui` skill, one compositor to a run. What each session left, the compositor's log, what the app printed, and a screenshot of each startup scene, is under `WEB_BENCH_STATE`, `.verify/web-bench/<time>` by default.
 
@@ -170,7 +170,7 @@ The table has no `tauri-ipc` side: its state is the scroll offset, which the bro
 
 ### Start-up and memory
 
-A startup run sets `WAYLAND_DEBUG=1`, and `web/measure.py` reads the time of each `wl_surface.attach` from the compositor's log. The first frame of a zui example is its first buffer. A web page reports when it built its scene, and its first frame is the first buffer attached after that, since WebKitGTK attaches an empty window first. The clock starts in `web/session.sh`, just before the app, and leaves out the compositor's start.
+A startup run sets `WAYLAND_DEBUG=1`, and `web/measure.py` reads the time of each `wl_surface.attach` from the compositor's log. The first frame of a zui window is its first buffer. A web page reports when it built its scene, and its first frame is the first buffer attached after that, since WebKitGTK attaches an empty window first. The clock starts in `web/session.sh`, just before the app, and leaves out the compositor's start.
 
 The memory is the proportional set size of every process under the app, summed, once the scene is up and the picture has settled. Shared pages count once, divided among the processes that map them. Memory that a GPU driver holds for the app is in neither the proportional nor the resident size.
 
@@ -178,4 +178,4 @@ The memory is the proportional set size of every process under the app, summed, 
 
 An idle round brings up every app of the round in a compositor of its own, all at once, waits for each scene to settle, and reads the counters of every thread of each app, then reads them again a minute later. A wakeup is a voluntary context switch, which a thread makes each time it sleeps. The CPU time is the sum of each thread's `schedstat`, in nanoseconds. A thread that ended in the minute takes its counts with it.
 
-zui has no window of the grid scenes, so a ratio of start-up, memory or idle cost sets the web table against `example-table`, a virtual list of 100,000 rows with text in its cells, and sets each grid page against the zui example that did worst on that measure.
+Each scene has a zui window of its own, `zui/window.zig`, built from the headless benchmark's own code, so a ratio of start-up, memory or idle cost sets each web scene against zui's window of the same scene.
