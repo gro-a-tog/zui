@@ -1,0 +1,768 @@
+//! The parser of CSS Syntax Level 3, section 5, with the grammar of each
+//! at-rule over it. It reads tokens from `tokenizer.zig` and writes a
+//! `Sheet`'s lists through `Storage`, which counts what does not fit, so
+//! the same code runs in the compiler and at run time.
+//!
+//! The algorithms are the specification's, "Consume a stylesheet's
+//! contents", "Consume an at-rule", "Consume a qualified rule", "Consume a
+//! block's contents" and "Consume a declaration", as the current editor's
+//! draft has them with nesting. Where the specification recovers from a
+//! parse error and drops what it cannot read, this parser stops and
+//! reports it, since a sheet zui compiles must be valid CSS. It refuses
+//! too what the grammar of a rule refuses: a rule where its parent allows
+//! none, a block on `@import`, an `@import` after a style rule, a property
+//! CSS does not define.
+//!
+//! The shape follows `std/zig/Parse.zig`: a struct over a token stream,
+//! one method for each production, and a `fail` that records the first
+//! error. A declaration and a nested rule start alike, so a block's item is
+//! tried as a declaration first, from a mark the parser can go back to, as
+//! the specification says.
+
+const std = @import("std");
+const Diagnostics = @import("Diagnostics.zig");
+const properties = @import("properties.zig");
+const selector = @import("selector.zig");
+const Sheet = @import("Sheet.zig");
+const tokenizer = @import("tokenizer.zig");
+const AtRule = Sheet.AtRule;
+const Range = Sheet.Range;
+const Token = tokenizer.Token;
+const Tokenizer = tokenizer.Tokenizer;
+
+pub const Error = error{ParseCss};
+
+/// Where a parse writes. Each list counts what it could not hold, so a
+/// parse into empty lists says how long they must be.
+pub const Storage = struct {
+    tokens: selector.Buffer(Token) = .{ .items = &.{} },
+    rules: selector.Buffer(Sheet.Rule) = .{ .items = &.{} },
+    declarations: selector.Buffer(Sheet.Declaration) = .{ .items = &.{} },
+    selectors: selector.Buffer(selector.Part) = .{ .items = &.{} },
+};
+
+pub fn parse(source: [:0]const u8, storage: *Storage, diagnostics: ?*Diagnostics) Error!void {
+    if (diagnostics) |d| d.* = .{ .source = source };
+    var p: Parser = .{ .tokenizer = .init(source), .storage = storage, .diagnostics = diagnostics };
+    try p.stylesheet();
+}
+
+/// What a block may hold, which follows from the rule it belongs to.
+const Context = enum {
+    /// The top of the sheet.
+    top,
+    /// A conditional group rule at the top, such as `@media`: rules.
+    rules,
+    /// A style rule, or a group rule inside one: declarations, nested style
+    /// rules and nested group rules.
+    style,
+    /// Declarations only, as in `@font-face`.
+    declarations,
+    /// `@page`: declarations and margin rules.
+    page,
+    /// `@keyframes`: keyframe rules.
+    keyframes,
+    /// `@font-feature-values`: declarations and its feature blocks.
+    feature_values,
+
+    fn allowsDeclarations(context: Context) bool {
+        return switch (context) {
+            .style, .declarations, .page, .feature_values => true,
+            .top, .rules, .keyframes => false,
+        };
+    }
+
+    fn allowsQualifiedRules(context: Context) bool {
+        return switch (context) {
+            .top, .rules, .style, .keyframes => true,
+            .declarations, .page, .feature_values => false,
+        };
+    }
+};
+
+/// What an at-rule's prelude is followed by.
+const Form = enum { statement, block, either };
+
+const Info = struct {
+    form: Form,
+    /// What its block holds, given what holds the rule.
+    inner: ?Context,
+};
+
+fn info(at: AtRule, outer: Context) Info {
+    const group: Context = if (outer == .style) .style else .rules;
+    return switch (at) {
+        .charset, .import, .namespace => .{ .form = .statement, .inner = null },
+        .layer => .{ .form = .either, .inner = group },
+        .media, .supports, .container, .scope, .starting_style, .document => .{ .form = .block, .inner = group },
+        .font_face, .font_palette_values, .counter_style, .property, .view_transition, .position_try => .{ .form = .block, .inner = .declarations },
+        .font_feature_values => .{ .form = .block, .inner = .feature_values },
+        .keyframes => .{ .form = .block, .inner = .keyframes },
+        .page => .{ .form = .block, .inner = .page },
+        .stylistic, .historical_forms, .styleset, .character_variant, .swash, .ornaments, .annotation => .{ .form = .block, .inner = .declarations },
+        .vendor => .{ .form = .either, .inner = null },
+        else => .{ .form = .block, .inner = .declarations },
+    };
+}
+
+fn isMarginRule(at: AtRule) bool {
+    return @backingInt(at) >= @backingInt(AtRule.top_left_corner) and @backingInt(at) <= @backingInt(AtRule.right_bottom);
+}
+
+fn isFeatureBlock(at: AtRule) bool {
+    return @backingInt(at) >= @backingInt(AtRule.stylistic) and @backingInt(at) <= @backingInt(AtRule.annotation);
+}
+
+fn isAllowed(at: AtRule, context: Context) bool {
+    return switch (context) {
+        .top => !isMarginRule(at) and !isFeatureBlock(at),
+        .rules => !isMarginRule(at) and !isFeatureBlock(at) and at != .charset and at != .import and at != .namespace,
+        .style => switch (at) {
+            .media, .supports, .container, .layer, .scope, .starting_style, .vendor => true,
+            else => false,
+        },
+        .page => isMarginRule(at),
+        .feature_values => isFeatureBlock(at),
+        .declarations, .keyframes => false,
+    };
+}
+
+/// The at-rule `raw` names, with a vendor's prefix on `@keyframes` and
+/// `@document` read through, or null when CSS defines none.
+fn lookupAtRule(raw: []const u8) ?AtRule {
+    var name = raw[1..];
+    var vendor = false;
+    if (name.len > 1 and name[0] == '-' and name[1] != '-') {
+        vendor = true;
+        const dash = std.mem.findScalarPos(u8, name, 1, '-') orelse return .vendor;
+        name = name[dash + 1 ..];
+    }
+    var buffer: [32]u8 = undefined;
+    var len: usize = 0;
+    var it: tokenizer.CodePoints = .{ .raw = name };
+    while (it.next()) |c| {
+        if (len == buffer.len or c > 0x7f) return if (vendor) .vendor else null;
+        buffer[len] = if (c == '-') '_' else std.ascii.toLower(@intCast(c));
+        len += 1;
+    }
+    const at = std.meta.stringToEnum(AtRule, buffer[0..len]) orelse return if (vendor) .vendor else null;
+    if (at == .vendor) return null;
+    if (vendor) return switch (at) {
+        .keyframes, .document => at,
+        else => .vendor,
+    };
+    return at;
+}
+
+/// Where a run of tokens starts and ends, by index and by byte, with the
+/// whitespace at either end left out.
+const Span = struct {
+    first: u32 = 0,
+    end: u32 = 0,
+    first_byte: u32 = 0,
+    end_byte: u32 = 0,
+    is_empty: bool = true,
+
+    fn add(span: *Span, index: u32, token: Token) void {
+        if (token.tag == .whitespace) return;
+        if (span.is_empty) {
+            span.first = index;
+            span.first_byte = token.loc.start;
+            span.is_empty = false;
+        }
+        span.end = index + 1;
+        span.end_byte = token.loc.end;
+    }
+
+    fn range(span: Span) Range {
+        return if (span.is_empty) .empty else .{ .start = span.first, .end = span.end };
+    }
+
+    fn bytes(span: Span) Token.Loc {
+        return .{ .start = span.first_byte, .end = span.end_byte };
+    }
+};
+
+const Parser = struct {
+    tokenizer: Tokenizer,
+    peeked: ?Token = null,
+    storage: *Storage,
+    diagnostics: ?*Diagnostics,
+    /// Whether a rule other than `@charset`, `@import`, `@namespace` and a
+    /// `@layer` statement has come, after which those three may not.
+    has_body: bool = false,
+    /// The first `!` the current declaration's value holds.
+    bang: ?Token = null,
+
+    const Mark = struct {
+        tokenizer: Tokenizer,
+        peeked: ?Token,
+        tokens: u32,
+        declarations: u32,
+    };
+
+    fn fail(p: *Parser, tag: Diagnostics.Tag, loc: Token.Loc) Error {
+        if (p.diagnostics) |d| d.set(tag, loc);
+        return error.ParseCss;
+    }
+
+    fn peek(p: *Parser) Error!Token {
+        if (p.peeked == null) {
+            p.peeked = p.tokenizer.next();
+            if (p.tokenizer.problem) |problem| {
+                const tag: Diagnostics.Tag = switch (problem.tag) {
+                    inline else => |t| @field(Diagnostics.Tag, @tagName(t)),
+                };
+                return p.fail(tag, .{ .start = problem.offset, .end = problem.offset + 1 });
+            }
+        }
+        return p.peeked.?;
+    }
+
+    /// Consumes the next token into the sheet's tokens, and returns its index.
+    fn consume(p: *Parser) Error!struct { Token, u32 } {
+        const token = try p.peek();
+        std.debug.assert(token.tag != .eof);
+        p.peeked = null;
+        return .{ token, p.storage.tokens.append(token) };
+    }
+
+    fn skipWhitespace(p: *Parser) Error!void {
+        while ((try p.peek()).tag == .whitespace) _ = try p.consume();
+    }
+
+    fn mark(p: *const Parser) Mark {
+        return .{ .tokenizer = p.tokenizer, .peeked = p.peeked, .tokens = p.storage.tokens.len, .declarations = p.storage.declarations.len };
+    }
+
+    fn restore(p: *Parser, m: Mark) void {
+        p.tokenizer = m.tokenizer;
+        p.peeked = m.peeked;
+        p.storage.tokens.len = m.tokens;
+        p.storage.declarations.len = m.declarations;
+    }
+
+    fn text(p: *const Parser, token: Token) []const u8 {
+        return token.loc.slice(p.tokenizer.buffer);
+    }
+
+    /// Consume a stylesheet's contents, section 5.4.1.
+    fn stylesheet(p: *Parser) Error!void {
+        while (true) {
+            const token = try p.peek();
+            switch (token.tag) {
+                .whitespace, .cdo, .cdc => _ = try p.consume(),
+                .eof => return,
+                .at_keyword => try p.atRule(.top),
+                else => {
+                    p.has_body = true;
+                    try p.qualifiedRule(.top);
+                },
+            }
+        }
+    }
+
+    /// Consume a component value, section 5.4.9, with the block or function
+    /// it opens consumed whole. A `)` or `]` that closes nothing is an
+    /// error, since no grammar of CSS allows one.
+    fn componentValue(p: *Parser, span: *Span) Error!void {
+        const token, const index = try p.consume();
+        span.add(index, token);
+        if (token.tag == .delim and p.text(token)[0] == '!' and p.bang == null) p.bang = token;
+        const close: Token.Tag = switch (token.tag) {
+            .l_brace => .r_brace,
+            .l_bracket => .r_bracket,
+            .l_paren, .function => .r_paren,
+            .r_paren, .r_bracket => return p.fail(.unmatched_bracket, token.loc),
+            else => return,
+        };
+        try p.blockUntil(close, span);
+    }
+
+    /// The rest of a simple block or a function, up to `close`.
+    fn blockUntil(p: *Parser, close: Token.Tag, span: *Span) Error!void {
+        while (true) {
+            const token = try p.peek();
+            if (token.tag == close) {
+                _, const index = try p.consume();
+                span.add(index, token);
+                return;
+            }
+            switch (token.tag) {
+                .eof => return p.fail(.eof_in_block, token.loc),
+                .r_brace => return p.fail(.unmatched_bracket, token.loc),
+                else => try p.componentValue(span),
+            }
+        }
+    }
+
+    /// Consume an at-rule, section 5.4.2, and check it against its grammar.
+    fn atRule(p: *Parser, context: Context) Error!void {
+        const name_token, const name_index = try p.consume();
+        const at = lookupAtRule(p.text(name_token)) orelse return p.fail(.unknown_at_rule, name_token.loc);
+        if (!isAllowed(at, context)) return p.fail(.not_allowed_here, name_token.loc);
+        if (context == .top) switch (at) {
+            .charset, .import, .namespace => if (p.has_body) return p.fail(.misplaced_at_rule, name_token.loc),
+            .layer => {},
+            else => p.has_body = true,
+        };
+        const rule_index = p.storage.rules.append(.{ .kind = .at, .end = 0, .prelude = .empty, .at = at, .name = name_index });
+        var prelude: Span = .{};
+        const nested = context != .top;
+        const has_block = while (true) {
+            const token = try p.peek();
+            switch (token.tag) {
+                .semicolon => {
+                    _ = try p.consume();
+                    break false;
+                },
+                .eof => return p.fail(.eof_in_prelude, token.loc),
+                .r_brace => if (nested) break false else return p.fail(.unexpected_r_brace, token.loc),
+                .l_brace => break true,
+                else => try p.componentValue(&prelude),
+            }
+        };
+        const rule_info = info(at, context);
+        if (has_block and rule_info.form == .statement) return p.fail(.unexpected_block, name_token.loc);
+        if (!has_block and rule_info.form == .block) return p.fail(.missing_block, name_token.loc);
+        // A `@layer` statement may come before `@import`. A block may not.
+        if (context == .top and at == .layer and has_block) p.has_body = true;
+        try p.checkPrelude(at, prelude, has_block, name_token);
+
+        var block: ?Range = null;
+        var declarations: Range = .empty;
+        if (has_block) {
+            _ = try p.consume();
+            const block_start = p.storage.tokens.len;
+            if (rule_info.inner) |inner| {
+                declarations = try p.blockContents(inner, at);
+            } else {
+                var ignored: Span = .{};
+                while (true) {
+                    const token = try p.peek();
+                    if (token.tag == .r_brace or token.tag == .eof) break;
+                    try p.componentValue(&ignored);
+                }
+            }
+            block = .{ .start = block_start, .end = p.storage.tokens.len };
+            try p.closeBlock();
+        }
+        if (p.storage.rules.at(rule_index)) |rule| {
+            rule.end = p.storage.rules.len;
+            rule.prelude = prelude.range();
+            rule.block = block;
+            rule.declarations = declarations;
+        }
+    }
+
+    fn closeBlock(p: *Parser) Error!void {
+        const token = try p.peek();
+        if (token.tag != .r_brace) return p.fail(.eof_in_block, token.loc);
+        _ = try p.consume();
+    }
+
+    /// Checks the preludes whose grammar is short. Those of `@media`,
+    /// `@supports`, `@container`, `@scope` and `@page` are kept as tokens
+    /// for the queries to come.
+    fn checkPrelude(p: *Parser, at: AtRule, prelude: Span, has_block: bool, name: Token) Error!void {
+        var t: Tokenizer = .initRange(p.tokenizer.buffer, prelude.bytes());
+        const first = nextSolid(&t);
+        switch (at) {
+            .charset => if (first.tag != .string or nextSolid(&t).tag != .eof) return p.fail(.invalid_prelude, first.loc),
+            .import => if (first.tag != .string and first.tag != .url and !isUrlFunction(p, first)) return p.fail(.invalid_prelude, first.loc),
+            .namespace => {
+                var target = first;
+                if (first.tag == .ident) target = nextSolid(&t);
+                if (target.tag != .string and target.tag != .url and !isUrlFunction(p, target)) return p.fail(.invalid_prelude, target.loc);
+                const after = nextSolid(&t);
+                if (after.tag != .eof) return p.fail(.invalid_prelude, after.loc);
+            },
+            .layer => {
+                if (first.tag == .eof) {
+                    if (!has_block) return p.fail(.invalid_prelude, name.loc);
+                    return;
+                }
+                var token = first;
+                while (true) {
+                    // A layer's name is idents joined by `.`, with no space.
+                    if (token.tag != .ident) return p.fail(.invalid_prelude, token.loc);
+                    var end = token.loc.end;
+                    var after = t.next();
+                    while (after.tag == .delim and p.text(after)[0] == '.' and after.loc.start == end) {
+                        const part = t.next();
+                        if (part.tag != .ident) return p.fail(.invalid_prelude, part.loc);
+                        end = part.loc.end;
+                        after = t.next();
+                    }
+                    if (after.tag == .whitespace) after = nextSolid(&t);
+                    if (after.tag == .eof) return;
+                    if (after.tag != .comma or has_block) return p.fail(.invalid_prelude, after.loc);
+                    token = nextSolid(&t);
+                }
+            },
+            .keyframes, .counter_style, .font_palette_values, .position_try, .property => {
+                if (first.tag != .ident and !(at == .keyframes and first.tag == .string)) return p.fail(.invalid_prelude, first.loc);
+                const custom = p.text(first).len > 2 and std.mem.startsWith(u8, p.text(first), "--");
+                const needs_custom = at == .font_palette_values or at == .position_try or at == .property;
+                if (needs_custom != custom and first.tag == .ident) return p.fail(.invalid_prelude, first.loc);
+                const after = nextSolid(&t);
+                if (after.tag != .eof) return p.fail(.invalid_prelude, after.loc);
+            },
+            .font_face, .view_transition, .starting_style => if (first.tag != .eof) return p.fail(.invalid_prelude, first.loc),
+            .supports => if (first.tag == .eof) return p.fail(.invalid_prelude, name.loc),
+            else => if (isMarginRule(at) and first.tag != .eof) return p.fail(.invalid_prelude, first.loc),
+        }
+    }
+
+    fn isUrlFunction(p: *const Parser, token: Token) bool {
+        const name = p.text(token);
+        return token.tag == .function and tokenizer.eqlKeyword(name[0 .. name.len - 1], "url");
+    }
+
+    /// Consume a qualified rule, section 5.4.3: a style rule, or a keyframe
+    /// rule inside `@keyframes`.
+    fn qualifiedRule(p: *Parser, context: Context) Error!void {
+        const rule_index = p.storage.rules.append(.{ .kind = .style, .end = 0, .prelude = .empty });
+        var prelude: Span = .{};
+        var first_solid: ?Token = null;
+        var second_solid: ?Token = null;
+        while (true) {
+            const token = try p.peek();
+            switch (token.tag) {
+                .eof => return p.fail(.eof_in_prelude, token.loc),
+                .semicolon => if (context != .top) return p.fail(.invalid_block_item, if (prelude.is_empty) token.loc else prelude.bytes()),
+                .r_brace => return p.fail(if (context == .top) .unexpected_r_brace else .invalid_block_item, token.loc),
+                .l_brace => break,
+                else => {},
+            }
+            if (token.tag != .whitespace) {
+                if (first_solid == null) {
+                    first_solid = token;
+                } else if (second_solid == null) second_solid = token;
+            }
+            try p.componentValue(&prelude);
+        }
+        if (first_solid) |first| if (second_solid) |second| {
+            if (first.tag == .ident and std.mem.startsWith(u8, p.text(first), "--") and second.tag == .colon) {
+                return p.fail(.custom_property_prelude, first.loc);
+            }
+        };
+        if (prelude.is_empty) return p.fail(.expected_selector, (try p.peek()).loc);
+
+        var kind: Sheet.Rule.Kind = .style;
+        var parts: Range = .empty;
+        var inner: Context = .style;
+        if (context == .keyframes) {
+            kind = .keyframe;
+            inner = .declarations;
+            try p.checkKeyframeSelectors(prelude);
+        } else {
+            const start = p.storage.selectors.len;
+            _ = try selector.parseList(p.tokenizer.buffer, prelude.bytes(), if (context == .style) .relative else .complex, &p.storage.selectors, p.diagnostics);
+            parts = .{ .start = start, .end = p.storage.selectors.len };
+        }
+        _ = try p.consume();
+        const block_start = p.storage.tokens.len;
+        const declarations = try p.blockContents(inner, null);
+        const block: Range = .{ .start = block_start, .end = p.storage.tokens.len };
+        try p.closeBlock();
+        if (p.storage.rules.at(rule_index)) |rule| rule.* = .{
+            .kind = kind,
+            .end = p.storage.rules.len,
+            .prelude = prelude.range(),
+            .selectors = parts,
+            .declarations = declarations,
+            .block = block,
+        };
+    }
+
+    /// `<keyframe-selector>#`: `from`, `to` and percentages.
+    fn checkKeyframeSelectors(p: *Parser, prelude: Span) Error!void {
+        var t: Tokenizer = .initRange(p.tokenizer.buffer, prelude.bytes());
+        while (true) {
+            const token = nextSolid(&t);
+            const is_offset = token.tag == .percentage or (token.tag == .ident and
+                (tokenizer.eqlKeyword(p.text(token), "from") or tokenizer.eqlKeyword(p.text(token), "to")));
+            if (!is_offset) return p.fail(.invalid_prelude, token.loc);
+            const after = nextSolid(&t);
+            if (after.tag == .eof) return;
+            if (after.tag != .comma) return p.fail(.invalid_prelude, after.loc);
+        }
+    }
+
+    /// Consume a block's contents, section 5.4.4, up to the `}`. Returns
+    /// the declarations before the first rule inside it. A later run of
+    /// declarations becomes a `nested_declarations` rule.
+    fn blockContents(p: *Parser, context: Context, owner: ?AtRule) Error!Range {
+        var run_start = p.storage.declarations.len;
+        var own: ?Range = null;
+        while (true) {
+            const token = try p.peek();
+            switch (token.tag) {
+                .whitespace, .semicolon => {
+                    _ = try p.consume();
+                    continue;
+                },
+                .eof, .r_brace => break,
+                .at_keyword => {
+                    p.closeRun(&own, run_start);
+                    try p.atRule(context);
+                    run_start = p.storage.declarations.len;
+                    continue;
+                },
+                else => {},
+            }
+            if (context.allowsDeclarations()) {
+                const m = p.mark();
+                if (try p.declaration(owner)) continue;
+                p.restore(m);
+            }
+            if (!context.allowsQualifiedRules()) return p.fail(.invalid_block_item, token.loc);
+            p.closeRun(&own, run_start);
+            try p.qualifiedRule(context);
+            run_start = p.storage.declarations.len;
+        }
+        p.closeRun(&own, run_start);
+        return own.?;
+    }
+
+    /// Ends a run of declarations at a rule inside the block, or at its end.
+    fn closeRun(p: *Parser, own: *?Range, run_start: u32) void {
+        const run: Range = .{ .start = run_start, .end = p.storage.declarations.len };
+        if (own.* == null) {
+            own.* = run;
+            return;
+        }
+        if (run.len() == 0) return;
+        const index = p.storage.rules.append(.{ .kind = .nested_declarations, .end = 0, .prelude = .empty, .declarations = run });
+        if (p.storage.rules.at(index)) |rule| rule.end = index + 1;
+    }
+
+    /// Consume a declaration, section 5.4.6. Returns false, having written
+    /// nothing worth keeping, when the item is not a declaration, so that
+    /// the caller reads it as a rule.
+    fn declaration(p: *Parser, owner: ?AtRule) Error!bool {
+        const name_token = try p.peek();
+        if (name_token.tag != .ident) return false;
+        _, const name_index = try p.consume();
+        try p.skipWhitespace();
+        if ((try p.peek()).tag != .colon) return false;
+        _ = try p.consume();
+
+        var value: Span = .{};
+        // The last two component values that are not whitespace: each one's
+        // token, and where the value ended before it.
+        var last: ?Solid = null;
+        var before_last: ?Solid = null;
+        var has_block = false;
+        var has_other = false;
+        p.bang = null;
+        while (true) {
+            const token = try p.peek();
+            switch (token.tag) {
+                .eof, .semicolon, .r_brace => break,
+                else => {},
+            }
+            const end_before = value.end;
+            try p.componentValue(&value);
+            if (token.tag == .whitespace) continue;
+            if (token.tag == .l_brace) has_block = true else has_other = true;
+            before_last = last;
+            last = .{ .token = token, .end_before = end_before };
+        }
+
+        const property = nameOf(p.text(name_token), owner);
+        const is_custom = if (property) |name| name == .custom else false;
+        var important = false;
+        var range = value.range();
+        if (last) |l| if (before_last) |b| {
+            if (b.token.tag == .delim and p.text(b.token)[0] == '!' and l.token.tag == .ident and tokenizer.eqlKeyword(p.text(l.token), "important")) {
+                important = true;
+                range.end = @max(range.start, b.end_before);
+                if (p.bang) |bang| if (bang.loc.start == b.token.loc.start) {
+                    p.bang = null;
+                };
+            }
+        };
+        if (!is_custom and has_block and has_other) return false;
+        const known = property orelse return p.fail(.unknown_property, name_token.loc);
+        if (!is_custom) {
+            if (p.bang) |bang| return p.fail(.invalid_important, bang.loc);
+            if (range.len() == 0) return p.fail(.empty_value, name_token.loc);
+        }
+        _ = p.storage.declarations.append(.{ .property = known, .name = name_index, .value = range, .important = important });
+        return true;
+    }
+
+    const Solid = struct { token: Token, end_before: u32 };
+};
+
+/// What a declaration's name is in a block of `owner`: a property, or a
+/// descriptor of the at-rule. Null when CSS defines neither there.
+fn nameOf(raw: []const u8, owner: ?AtRule) ?properties.Name {
+    const lists = properties.descriptors;
+    const list: []const []const u8 = switch (owner orelse return properties.lookup(raw)) {
+        .font_face => &lists.font_face,
+        .counter_style => &lists.counter_style,
+        .property => &lists.property,
+        .font_palette_values => &lists.font_palette_values,
+        .font_feature_values => &lists.font_feature_values,
+        .view_transition => &lists.view_transition,
+        .page => if (properties.isDescriptor(&lists.page, raw)) return .descriptor else return properties.lookup(raw),
+        // A feature block names its features as the author likes.
+        .stylistic, .historical_forms, .styleset, .character_variant, .swash, .ornaments, .annotation => return .descriptor,
+        else => return properties.lookup(raw),
+    };
+    if (raw.len >= 2 and raw[0] == '-' and raw[1] != '-') return .vendor;
+    return if (properties.isDescriptor(list, raw)) .descriptor else null;
+}
+
+/// The next token that is not whitespace.
+fn nextSolid(t: *Tokenizer) Token {
+    while (true) {
+        const token = t.next();
+        if (token.tag != .whitespace) return token;
+    }
+}
+
+fn expectValid(source: [:0]const u8) !void {
+    var diagnostics: Diagnostics = .{};
+    var storage: Storage = .{};
+    parse(source, &storage, &diagnostics) catch |err| {
+        std.debug.print("{f}\n", .{diagnostics});
+        return err;
+    };
+}
+
+fn expectFailure(tag: Diagnostics.Tag, line: usize, column: usize, source: [:0]const u8) !void {
+    var diagnostics: Diagnostics = .{};
+    var storage: Storage = .{};
+    try std.testing.expectError(error.ParseCss, parse(source, &storage, &diagnostics));
+    std.testing.expectEqual(tag, diagnostics.tag) catch |err| {
+        std.debug.print("{f}\n", .{diagnostics});
+        return err;
+    };
+    const where = diagnostics.location();
+    try std.testing.expectEqual(line, where.line);
+    try std.testing.expectEqual(column, where.column);
+}
+
+test "every at-rule CSS defines" {
+    try expectValid(
+        \\@charset "utf-8";
+        \\@layer reset, base.colors;
+        \\@import url(a.css);
+        \\@import "b.css" layer(base) supports(display: grid) screen and (min-width: 600px);
+        \\@import url("c.css") print;
+        \\@namespace svg url(http://www.w3.org/2000/svg);
+        \\@namespace "http://www.w3.org/1999/xhtml";
+        \\@layer base { .a { color: red } }
+        \\@layer { .b { color: blue } }
+        \\@media screen and (min-width: 600px) { @media (hover) { .c { color: red } } }
+        \\@supports (display: grid) and (not (display: inline-grid)) { .d { display: grid } }
+        \\@container sidebar (min-width: 400px) { .e { width: 50% } }
+        \\@scope (.card) to (.content) { img { border: 1px solid } }
+        \\@starting-style { .f { opacity: 0 } }
+        \\@font-face { font-family: "Inter"; src: url(inter.woff2) format("woff2"); unicode-range: U+0000-00FF, U+0131; }
+        \\@font-feature-values Font One { font-display: swap; @styleset { nice-style: 12; } @swash { fancy: 1 } }
+        \\@font-palette-values --identifier { font-family: Bixa; override-colors: 0 red; }
+        \\@counter-style thumbs { system: cyclic; symbols: "👍"; suffix: " "; }
+        \\@property --angle { syntax: '<angle>'; inherits: false; initial-value: 0deg; }
+        \\@keyframes spin { from { transform: rotate(0) } 50%, 75% { opacity: .5 } to { transform: rotate(1turn) } }
+        \\@keyframes "quoted name" { 0% { top: 0 } }
+        \\@-webkit-keyframes spin { from { opacity: 0 } }
+        \\@page :first { margin: 1in; @top-left { content: "x" } @bottom-right-corner { content: counter(page) } }
+        \\@view-transition { navigation: auto; }
+        \\@position-try --custom-bottom { top: anchor(bottom); }
+        \\@-moz-document url-prefix() { .g { color: red } }
+        \\@-ms-viewport { width: device-width; }
+    );
+}
+
+test "nesting" {
+    try expectValid(
+        \\.card {
+        \\  color: red;
+        \\  &:hover { color: blue; }
+        \\  > .title { font-weight: bold }
+        \\  .theme-dark & { color: white }
+        \\  + .card, ~ p { margin: 0 }
+        \\  div:hover & { padding: 0 }
+        \\  @media (width > 600px) { padding: 8px; & .x { gap: 0 } }
+        \\  gap: 4px;
+        \\}
+    );
+    var tokens: [256]Token = undefined;
+    var rules: [16]Sheet.Rule = undefined;
+    var declarations: [16]Sheet.Declaration = undefined;
+    var parts: [64]selector.Part = undefined;
+    var storage: Storage = .{ .tokens = .{ .items = &tokens }, .rules = .{ .items = &rules }, .declarations = .{ .items = &declarations }, .selectors = .{ .items = &parts } };
+    try parse(".a { color: red; &:hover { color: blue } b { gap: 0 } padding: 1px; }", &storage, null);
+    try std.testing.expectEqual(4, storage.rules.len);
+    try std.testing.expectEqual(4, rules[0].end);
+    try std.testing.expectEqual(Range{ .start = 0, .end = 1 }, rules[0].declarations);
+    try std.testing.expectEqual(Sheet.Rule.Kind.nested_declarations, rules[3].kind);
+    try std.testing.expectEqual(Range{ .start = 3, .end = 4 }, rules[3].declarations);
+}
+
+test "declarations" {
+    try expectValid(
+        \\.a {
+        \\  --empty:;
+        \\  --block: { a: b; c: [d] };
+        \\  --bang: a ! b;
+        \\  color: red ! IMPORTANT;
+        \\  background: url(x.png) no-repeat, linear-gradient(to right, #fff 0%, rgb(0 0 0 / .5) 100%);
+        \\  -webkit-appearance: none;
+        \\  grid-template-areas: "a b" "c d";
+        \\  width: calc(100% - (2 * var(--gap, 4px)));
+        \\  font: italic bold 12px/30px Georgia, serif;
+        \\}
+        \\<!-- .b { color: red } -->
+    );
+    var tokens: [64]Token = undefined;
+    var declarations: [4]Sheet.Declaration = undefined;
+    var rules: [1]Sheet.Rule = undefined;
+    var parts: [4]selector.Part = undefined;
+    var storage: Storage = .{ .tokens = .{ .items = &tokens }, .rules = .{ .items = &rules }, .declarations = .{ .items = &declarations }, .selectors = .{ .items = &parts } };
+    const source = ".a { color : red !important ; --x: { y } ; margin:0 auto}";
+    try parse(source, &storage, null);
+    const sheet: Sheet = .{ .source = source, .tokens = &tokens, .rules = &rules, .declarations = &declarations, .selectors = &parts };
+    try std.testing.expect(declarations[0].important);
+    try std.testing.expectEqualStrings("red", sheet.rangeText(declarations[0].value));
+    try std.testing.expectEqual(properties.Name.custom, declarations[1].property);
+    try std.testing.expectEqualStrings("{ y }", sheet.rangeText(declarations[1].value));
+    try std.testing.expectEqualStrings("0 auto", sheet.rangeText(declarations[2].value));
+    try std.testing.expectEqualStrings("margin", declarations[2].property.text().?);
+}
+
+test "text that is not valid CSS" {
+    try expectFailure(.unterminated_comment, 1, 6, ".a {}/* a");
+    try expectFailure(.newline_in_string, 1, 20, ".a { content: \"line\nbreak\" }");
+    try expectFailure(.bad_url, 1, 24, ".a { background: url(a b) }");
+    try expectFailure(.unexpected_r_brace, 2, 1, ".a { }\n}");
+    try expectFailure(.eof_in_prelude, 1, 3, ".a");
+    try expectFailure(.eof_in_block, 1, 16, ".a { color: red");
+    try expectFailure(.eof_in_block, 1, 22, ".a { color: rgb(1 2 3");
+    try expectFailure(.unmatched_bracket, 1, 16, ".a { color: red) }");
+    try expectFailure(.invalid_block_item, 1, 6, ".a { 4px; }");
+    try expectFailure(.invalid_block_item, 1, 22, "@font-face { src: x; .b { } }");
+    try expectFailure(.custom_property_prelude, 1, 1, "--x: y { }");
+    try expectFailure(.unknown_at_rule, 1, 1, "@tailwind base;");
+    try expectFailure(.unexpected_block, 1, 1, "@import url(a.css) { }");
+    try expectFailure(.missing_block, 1, 1, "@media screen;");
+    try expectFailure(.not_allowed_here, 1, 6, ".a { @font-face { } }");
+    try expectFailure(.not_allowed_here, 1, 16, "@media print { @import url(a.css); }");
+    try expectFailure(.misplaced_at_rule, 2, 1, ".a {}\n@import url(a.css);");
+    try expectFailure(.invalid_prelude, 1, 10, "@charset utf-8;");
+    try expectFailure(.invalid_prelude, 1, 19, "@keyframes spin { 50 { } }");
+    try expectFailure(.invalid_prelude, 1, 15, "@layer a.b, c d;");
+    try expectFailure(.invalid_prelude, 1, 11, "@property angle { }");
+    try expectFailure(.unknown_property, 2, 3, ".a {\n  colour: red;\n}");
+    try expectFailure(.unknown_property, 1, 14, "@font-face { color: red }");
+    try expectFailure(.invalid_important, 1, 17, ".a { color: red !ie }");
+    try expectFailure(.empty_value, 1, 6, ".a { color: ; }");
+    try expectFailure(.expected_selector, 1, 1, "{ color: red }");
+    try expectFailure(.unknown_pseudo_class, 1, 3, "a:hovr { }");
+    try expectFailure(.unexpected_token, 1, 2, "a'b' { }");
+}

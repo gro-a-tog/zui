@@ -1,0 +1,166 @@
+//! Every CSS property, and what zui does with each: the properties that a
+//! class of a sheet sets on `style.Box` or hands down as `style.Inherited`,
+//! and the rest, which a parsed sheet keeps for the cascade to come. A test
+//! or a later lane reads `mapped` and `unmapped` as values.
+
+const std = @import("std");
+const tokenizer = @import("tokenizer.zig");
+
+/// The sorted names, from the W3C's index.
+pub const names = @import("property_names.zig").names;
+
+/// A property a declaration names: an index into `names`, or one of the
+/// two kinds whose names CSS does not list.
+pub const Name = enum(u16) {
+    /// A custom property, `--name`, whose name is the author's.
+    custom = std.math.maxInt(u16),
+    /// A vendor's property, such as `-webkit-appearance`.
+    vendor = std.math.maxInt(u16) - 1,
+    /// A descriptor of an at-rule, such as `src` in `@font-face`, or a name
+    /// a `@font-feature-values` block gives a feature.
+    descriptor = std.math.maxInt(u16) - 2,
+    _,
+
+    /// The property's name as `names` has it, or null for a custom or a
+    /// vendor's property, whose name is in the sheet.
+    pub fn text(name: Name) ?[]const u8 {
+        return switch (name) {
+            .custom, .vendor, .descriptor => null,
+            _ => names[@backingInt(name)],
+        };
+    }
+};
+
+/// The property `raw` names, compared as CSS compares property names, or
+/// null when CSS defines no such property.
+pub fn lookup(raw: []const u8) ?Name {
+    if (raw.len >= 2 and raw[0] == '-' and raw[1] == '-') return .custom;
+    if (raw.len >= 2 and raw[0] == '-') return .vendor;
+    var buffer: [64]u8 = undefined;
+    var len: usize = 0;
+    var it: tokenizer.CodePoints = .{ .raw = raw };
+    while (it.next()) |c| {
+        if (len == buffer.len or c > 0x7f) return null;
+        buffer[len] = std.ascii.toLower(@intCast(c));
+        len += 1;
+    }
+    const key: []const u8 = buffer[0..len];
+    const index = std.sort.binarySearch([]const u8, &names, key, orderName) orelse return null;
+    return @fromBackingInt(@intCast(index));
+}
+
+fn orderName(key: []const u8, name: []const u8) std.math.Order {
+    return std.mem.order(u8, key, name);
+}
+
+/// The descriptors of the at-rules whose blocks hold descriptors, from
+/// CSS Fonts Level 4 and 5, CSS Counter Styles Level 3, CSS Properties and
+/// Values API Level 1, CSS View Transitions Level 2 and CSS Paged Media
+/// Level 3.
+pub const descriptors = struct {
+    pub const font_face = [_][]const u8{
+        "ascent-override",       "descent-override",        "font-display",        "font-family",
+        "font-feature-settings", "font-language-override",  "font-named-instance", "font-stretch",
+        "font-style",            "font-variation-settings", "font-weight",         "font-width",
+        "line-gap-override",     "size-adjust",             "src",                 "unicode-range",
+    };
+    pub const counter_style = [_][]const u8{ "additive-symbols", "fallback", "negative", "pad", "prefix", "range", "speak-as", "suffix", "symbols", "system" };
+    pub const property = [_][]const u8{ "inherits", "initial-value", "syntax" };
+    pub const font_palette_values = [_][]const u8{ "base-palette", "font-family", "override-colors" };
+    pub const font_feature_values = [_][]const u8{"font-display"};
+    pub const view_transition = [_][]const u8{ "navigation", "types" };
+    /// `@page` takes these beside the properties.
+    pub const page = [_][]const u8{ "bleed", "marks", "page-orientation", "size" };
+};
+
+/// Whether `raw` names one of `list`, compared as CSS compares names.
+pub fn isDescriptor(list: []const []const u8, raw: []const u8) bool {
+    for (list) |name| {
+        if (tokenizer.eqlKeyword(raw, name)) return true;
+    }
+    return false;
+}
+
+/// Where a mapped property's value goes.
+pub const Target = enum {
+    /// A field of `style.Box`.
+    box,
+    /// A field of `style.Inherited`, which the texts inside take.
+    inherited,
+};
+
+pub const Mapping = struct {
+    property: []const u8,
+    target: Target,
+    /// The fields it sets.
+    fields: []const []const u8,
+    /// Whether a rule for a state, such as `:hover`, may set it, which is
+    /// whether `style.Look` has its field. A look runs no layout.
+    in_look: bool = false,
+};
+
+/// The properties zui maps, sorted by name.
+pub const mapped = [_]Mapping{
+    .{ .property = "align-items", .target = .box, .fields = &.{"align_cross"} },
+    .{ .property = "background", .target = .box, .fields = &.{"background"}, .in_look = true },
+    .{ .property = "background-color", .target = .box, .fields = &.{"background"}, .in_look = true },
+    .{ .property = "border", .target = .box, .fields = &.{"border"} },
+    .{ .property = "border-color", .target = .box, .fields = &.{"border"}, .in_look = true },
+    .{ .property = "border-radius", .target = .box, .fields = &.{"radius"} },
+    .{ .property = "border-width", .target = .box, .fields = &.{"border"} },
+    .{ .property = "color", .target = .inherited, .fields = &.{"color"} },
+    .{ .property = "flex-direction", .target = .box, .fields = &.{"direction"} },
+    .{ .property = "flex-grow", .target = .box, .fields = &.{ "width", "height" } },
+    .{ .property = "font-size", .target = .inherited, .fields = &.{"size"} },
+    .{ .property = "font-weight", .target = .inherited, .fields = &.{"weight"} },
+    .{ .property = "gap", .target = .box, .fields = &.{"gap"} },
+    .{ .property = "height", .target = .box, .fields = &.{"height"} },
+    .{ .property = "justify-content", .target = .box, .fields = &.{"align_main"} },
+    .{ .property = "line-height", .target = .inherited, .fields = &.{"line_height"} },
+    .{ .property = "padding", .target = .box, .fields = &.{"padding"} },
+    .{ .property = "width", .target = .box, .fields = &.{"width"} },
+};
+
+/// The mapping of a property, or null when zui does not map it yet.
+pub fn mapping(name: Name) ?*const Mapping {
+    const property = name.text() orelse return null;
+    for (&mapped) |*entry| {
+        if (std.mem.eql(u8, entry.property, property)) return entry;
+    }
+    return null;
+}
+
+/// The properties CSS defines that zui does not map yet, sorted.
+pub const unmapped: [names.len - mapped.len][]const u8 = list: {
+    @setEvalBranchQuota(100_000);
+    var result: [names.len - mapped.len][]const u8 = undefined;
+    var len: usize = 0;
+    for (names) |name| {
+        for (mapped) |entry| {
+            if (std.mem.eql(u8, entry.property, name)) break;
+        } else {
+            result[len] = name;
+            len += 1;
+        }
+    }
+    break :list result;
+};
+
+test lookup {
+    try std.testing.expectEqualStrings("padding", lookup("padding").?.text().?);
+    try std.testing.expectEqualStrings("grid-template-areas", lookup("GRID-template-areas").?.text().?);
+    try std.testing.expectEqualStrings("color", lookup("c\\6flor").?.text().?);
+    try std.testing.expectEqual(Name.custom, lookup("--accent"));
+    try std.testing.expectEqual(Name.vendor, lookup("-webkit-appearance"));
+    try std.testing.expectEqual(null, lookup("colour"));
+}
+
+test "every mapped property is a CSS property, and the lists split them" {
+    for (mapped) |entry| try std.testing.expect(lookup(entry.property) != null);
+    try std.testing.expectEqual(names.len, mapped.len + unmapped.len);
+    try std.testing.expect(mapping(lookup("display").?) == null);
+    try std.testing.expectEqualStrings("radius", mapping(lookup("border-radius").?).?.fields[0]);
+    for (names[1..], names[0 .. names.len - 1]) |name, before| {
+        try std.testing.expectEqual(.gt, std.mem.order(u8, name, before));
+    }
+}

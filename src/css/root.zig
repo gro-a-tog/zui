@@ -1,6 +1,11 @@
-//! Styles written in CSS files and parsed at compile time into zui's styles.
+//! CSS, parsed whole at compile time and at run time.
 
-pub const parse = @import("parse.zig");
+pub const Diagnostics = @import("Diagnostics.zig");
+pub const Sheet = @import("Sheet.zig");
+
+pub const parser = @import("parser.zig");
+pub const properties = @import("properties.zig");
+pub const selector = @import("selector.zig");
 pub const tokenizer = @import("tokenizer.zig");
 
 test {
