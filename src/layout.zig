@@ -174,9 +174,10 @@ fn runAs(
         for (tape.flexboxes.items, 0..) |flexbox, i| index[flexbox.node] = @intCast(i);
     }
     if (gridded) {
-        const index = nodes.items(.grid);
-        @memset(index, Tape.Grid.none);
-        for (tape.grids.items, 0..) |record, i| index[record.node] = @intCast(i);
+        const index = &tape.grid_index;
+        try index.resize(tape.grid_gpa.?, nodes.len);
+        @memset(index.items, Tape.Grid.none);
+        for (tape.grids.items, 0..) |record, i| index.items[record.node] = @intCast(i);
     }
     const P = Pass(flexible, gridded, Error, @TypeOf(context), leafSize);
     const pass: P = .{
@@ -186,7 +187,7 @@ fn runAs(
             .layout = nodes.items(.layout),
             .flexbox = nodes.items(.flexbox),
             .flexboxes = tape.flexboxes.items,
-            .grid = if (gridded) nodes.items(.grid) else &.{},
+            .grid = if (gridded) tape.grid_index.items else &.{},
             .grids = tape.grids.items,
             .rect = nodes.items(.rect),
         },
@@ -1571,9 +1572,7 @@ fn Pass(
     };
 }
 
-/// What the children of `n` need along `axis`: their sum and the gaps along
-/// the direction, and the largest of them across it. Null when a child
-/// needs the flexbox code instead, which only a `flexible` pass looks for.
+/// The axis of `grid` that is `axis`.
 fn gridAxis(comptime axis: Axis) css_grid.Axis {
     return switch (axis) {
         .horizontal => .horizontal,
@@ -1710,6 +1709,9 @@ fn gridSizing(sizing: style.Sizing, min: style.Length, max: style.Length, extra:
     }
 }
 
+/// What the children of `n` need along `axis`: their sum and the gaps along
+/// the direction, and the largest of them across it. Null when a child
+/// needs the flexbox code instead, which only a `flexible` pass looks for.
 fn contentExtent(comptime flexible: bool, comptime axis: Axis, columns: Columns, n: usize) ?f32 {
     const layout = &columns.layout[n];
     const end = columns.end[n];

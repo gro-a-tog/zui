@@ -238,9 +238,6 @@ pub const Element = struct {
     /// `flexboxes`: the element's index there, or `Flexbox.none`. Left
     /// undefined otherwise, so that an element costs no store for it.
     flexbox: u32 = undefined,
-    /// Written by layout, before it reads it, on a tape that has `grids`:
-    /// the element's index there, or `Grid.none`.
-    grid: u32 = undefined,
     paint: Paint,
     /// By kind: for a box, its `hit.Handle`. For a slot, the index of the
     /// mounted view. For a text, its index in `texts`, and for an icon, its
@@ -724,6 +721,10 @@ grid_layouts: std.ArrayList(grid.Layout) = .empty,
 grid_items: std.ArrayList(grid.Item) = .empty,
 grid_nodes: std.ArrayList(u32) = .empty,
 grid_subgrids: std.ArrayList(grid.Subgrid) = .empty,
+/// Scratch of layout on a tape that has `grids`: each element's index
+/// there, or `Grid.none`. It is not a column of `nodes`, so that an element
+/// of a tape with no grid stores nothing for it.
+grid_index: std.ArrayList(u32) = .empty,
 /// The allocator the grids were declared with. Layout takes none, and a grid
 /// grows its lists while it lays out, so the tape keeps the one `Ui` gave it.
 grid_gpa: ?Allocator = null,
@@ -757,6 +758,7 @@ pub fn deinit(tape: *Tape, gpa: Allocator) void {
     tape.grid_items.deinit(gpa);
     tape.grid_nodes.deinit(gpa);
     tape.grid_subgrids.deinit(gpa);
+    tape.grid_index.deinit(gpa);
     tape.decors.deinit(gpa);
     tape.accessibles.deinit(gpa);
     tape.* = undefined;
