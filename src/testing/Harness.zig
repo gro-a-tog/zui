@@ -15,6 +15,10 @@
 //! The windows run on a clock that only `advance` moves, so a test of a
 //! timer says how much time passes and waits for none of it.
 //!
+//! The windows draw on the testing backend with a provider that keeps the
+//! tree a screen reader would read, so a test can turn a reader on, read the
+//! tree back, and invoke a node's action as a reader does.
+//!
 //! Modelled on std/testing.zig for the `expect` style of failing with an
 //! error, and on std/heap/arena_allocator.zig for a struct that wraps the
 //! allocator it is given.
@@ -22,6 +26,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
+const accessibility = @import("../accessibility.zig");
 const backend = @import("../backend.zig");
 const geometry = @import("../geometry.zig");
 const hit = @import("../hit.zig");
@@ -29,8 +34,21 @@ const input = @import("../input.zig");
 const Record = @import("../scene.zig").Record;
 const Tape = @import("../Tape.zig");
 const Core = @import("../Window.zig");
-const Window = @import("../testing.zig").Window;
 const Harness = @This();
+
+/// The testing backend with a provider that keeps the tree its window sent,
+/// which the harness's windows draw on.
+pub const Backend = struct {
+    pub const Platform = Plain.Platform;
+    pub const Renderer = Plain.Renderer;
+    pub const Text = Plain.Text;
+    pub const Accessibility = @import("Accessibility.zig");
+
+    const Plain = @import("../testing.zig").Backend;
+};
+
+/// A window on the harness's backend.
+pub const Window = Core.Window(Backend);
 
 gpa: Allocator,
 io: Io,
@@ -111,6 +129,13 @@ pub const Target = struct {
     in: Tape.Id = .none,
 };
 
+/// A node of a window's accessibility tree, by its role and its name, as a
+/// screen reader finds it.
+pub const Accessible = struct {
+    role: accessibility.Role,
+    name: []const u8,
+};
+
 /// An element that `find` found.
 pub const Found = struct {
     key: Tape.Key,
@@ -132,6 +157,9 @@ pub const Frame = struct {
     frames: u32 = 0,
     /// How many allocations the action made, in its events and its frames.
     allocations: usize = 0,
+    /// How many nodes its frames told the window's accessibility provider
+    /// about.
+    accessibility_nodes: usize = 0,
 };
 
 /// One open window, and the actions a user takes in it.
@@ -297,6 +325,8 @@ pub const Driver = struct {
 
     fn settleFrom(driver: *Driver, start: usize) !void {
         driver.last = .{};
+        const told = driver.window.accessibility.nodes;
+        defer driver.last.accessibility_nodes = driver.window.accessibility.nodes - told;
         while (driver.window.needsFrame()) {
             if (driver.last.frames == max_frames) return error.FrameLoop;
             try driver.window.frame();
@@ -334,7 +364,59 @@ pub const Driver = struct {
         const focused = driver.window.core.focused orelse return false;
         return focused.element == (try driver.find(target)).key;
     }
+
+    /// Says that a tool such as a screen reader starts listening to the
+    /// window, then runs frames until it settles. Every view renders once
+    /// for it, and the window's provider then holds the whole tree.
+    pub fn enableAccessibility(driver: *Driver) !void {
+        driver.window.accessibility.listen(true);
+        try driver.settle();
+    }
+
+    /// Says that the tool stops listening, then runs frames until the window
+    /// settles. The provider forgets the tree.
+    pub fn disableAccessibility(driver: *Driver) !void {
+        driver.window.accessibility.listen(false);
+        try driver.settle();
+    }
+
+    /// Asks the node `target` names to do `action`, as a screen reader does,
+    /// then runs frames until the window settles. Fails as `find` does when
+    /// no node of the tree, or more than one, has that role and name.
+    pub fn invoke(driver: *Driver, target: Accessible, action: accessibility.Action) !void {
+        const start = driver.harness.counter.allocations;
+        try driver.window.accessibility.ask(.{ .target = try driver.findAccessible(target), .action = action });
+        try driver.settleFrom(start);
+    }
+
+    /// The node `target` names in the tree the window's provider holds.
+    pub fn findAccessible(driver: *const Driver, target: Accessible) FindError!accessibility.Id {
+        const tree = &driver.window.accessibility.tree;
+        var found: ?accessibility.Id = null;
+        try findIn(tree, tree.root orelse return error.TargetNotFound, target, &found);
+        return found orelse error.TargetNotFound;
+    }
+
+    /// Fails unless the tree the window's provider holds prints as
+    /// `expected`, as `accessibility.Tree.format` prints it: a node to a
+    /// line with its role, its name, its states, its box in the window and
+    /// its actions.
+    pub fn expectAccessible(driver: *const Driver, expected: []const u8) !void {
+        var printed: Io.Writer.Allocating = .init(driver.harness.gpa);
+        defer printed.deinit();
+        try printed.writer.print("{f}", .{&driver.window.accessibility.tree});
+        try std.testing.expectEqualStrings(expected, printed.written());
+    }
 };
+
+fn findIn(tree: *const accessibility.Tree, id: accessibility.Id, target: Accessible, found: *?accessibility.Id) FindError!void {
+    const node = tree.get(id) orelse return;
+    if (node.role == target.role and std.mem.eql(u8, node.name, target.name)) {
+        if (found.* != null) return error.AmbiguousTarget;
+        found.* = id;
+    }
+    for (node.children) |child| try findIn(tree, child, target, found);
+}
 
 /// The key that element `node` of view `index` hashed its own key from.
 fn parentKey(core: *const Core, index: u32, node: u32) Tape.Key {

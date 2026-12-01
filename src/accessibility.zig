@@ -28,9 +28,14 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Writer = std.Io.Writer;
+const event_pass = @import("event_pass.zig");
+const focus = @import("focus.zig");
 const geometry = @import("geometry.zig");
+const hit = @import("hit.zig");
 const input = @import("input.zig");
+const Pointer = @import("Pointer.zig");
 const Tape = @import("Tape.zig");
+const view = @import("view.zig");
 const Core = @import("Window.zig");
 
 /// The identity of a node: the key of the element it stands for, of the slot
@@ -474,6 +479,411 @@ pub const Tree = struct {
     }
 };
 
+/// What a window keeps to tell a tool what changed: what each view held
+/// when it was last sent, what the last update said of the focus, and the
+/// memory an update is built in, which the next update reuses.
+///
+/// A view is sent again when it rendered, was laid out in another space,
+/// or scrolled since it was last sent, which are the ways its nodes change.
+/// The build finds those views by comparing what each holds with what it
+/// held then, so that nothing on the frame path pays for it while no tool
+/// listens.
+///
+/// A build walks the tape of each view it sends once, in declaration order,
+/// with a stack of the nodes that are open there, and gathers the children
+/// and the texts of each node above it on the stack until the node closes.
+/// It keeps that scratch between builds, as std/zig/Ast.zig's parser keeps
+/// its scratch between the nodes it parses.
+pub const Recorder = struct {
+    /// The views the update under way sends, by row.
+    views: std.bit_set.Dynamic = .{},
+    /// What each view held when it was last sent, by row, or null for a
+    /// view not sent since a tool started listening.
+    sent: std.ArrayList(?Sent) = .empty,
+    /// The scale of the last update. A new scale lays out every view.
+    scale: f32 = 0,
+    /// Whether the next update holds every view: a tool has just started
+    /// listening, or the last update did not reach it.
+    is_full: bool = false,
+    /// The element that had the focus when the last update was built.
+    focused: ?Pointer.Ref = null,
+    nodes: std.ArrayList(Node) = .empty,
+    /// For each node of `nodes`: where its children are in `ids`, and where
+    /// its name is in `bytes` when several texts were joined for it.
+    runs: std.ArrayList(Runs) = .empty,
+    ids: std.ArrayList(Id) = .empty,
+    bytes: std.ArrayList(u8) = .empty,
+    /// The nodes open in the tape being walked, innermost last.
+    stack: std.ArrayList(Open) = .empty,
+    /// The children found so far of the open nodes. A node's children come
+    /// after its own id, which its parent found.
+    found: std.ArrayList(Id) = .empty,
+    /// The texts found so far that name an open node.
+    texts: std.ArrayList([]const u8) = .empty,
+    /// The slots of the view being walked, as indexes into its tape.
+    slots: std.ArrayList(u32) = .empty,
+
+    pub const empty: Recorder = .{};
+
+    /// What a view held when it was sent: whose view it was, how many times
+    /// its body had run, the space it was laid out in, and a hash of where
+    /// its scroll containers stood.
+    const Sent = struct {
+        key: Tape.Key,
+        renders: u32,
+        space: view.Space,
+        scrolled: u64,
+
+        fn of(core: *const Core, index: u32) Sent {
+            const views = core.views.slice();
+            return .{
+                .key = views.items(.key)[index],
+                .renders = views.items(.renders)[index],
+                .space = views.items(.space)[index],
+                .scrolled = scrollHash(core, index),
+            };
+        }
+    };
+
+    const Run = struct { start: u32 = 0, len: u32 = 0 };
+
+    const Runs = struct {
+        children: Run = .{},
+        name: ?Run = null,
+    };
+
+    const Open = struct {
+        /// The node, as an index into `nodes`.
+        node: u32,
+        /// One past the last element of the tape inside it.
+        end: u32,
+        /// Whether the texts inside it name it, and are no nodes.
+        takes_text: bool,
+        found_start: u32,
+        texts_start: u32,
+    };
+
+    /// A node as a walk opens it.
+    const Opened = struct {
+        node: Node,
+        takes_text: bool = false,
+    };
+
+    const Mode = enum {
+        /// The view's nodes, and the nodes of the views it mounts that are
+        /// not sent themselves.
+        whole,
+        /// The view's own node alone, for a view that is not sent itself
+        /// although the view that mounts it is.
+        own,
+    };
+
+    pub fn deinit(recorder: *Recorder, gpa: Allocator) void {
+        recorder.views.deinit(gpa);
+        recorder.sent.deinit(gpa);
+        recorder.nodes.deinit(gpa);
+        recorder.runs.deinit(gpa);
+        recorder.ids.deinit(gpa);
+        recorder.bytes.deinit(gpa);
+        recorder.stack.deinit(gpa);
+        recorder.found.deinit(gpa);
+        recorder.texts.deinit(gpa);
+        recorder.slots.deinit(gpa);
+        recorder.* = undefined;
+    }
+
+    /// Forgets what was sent, as when a tool starts or stops listening.
+    pub fn reset(recorder: *Recorder) void {
+        recorder.sent.clearRetainingCapacity();
+        recorder.is_full = false;
+        recorder.focused = null;
+    }
+
+    /// Whether the next update has anything to say that no frame brings
+    /// about: every view for a tool that started listening, or a move of the
+    /// focus, which renders nothing.
+    pub fn hasChanges(recorder: *const Recorder, core: *const Core) bool {
+        return recorder.is_full or !std.meta.eql(recorder.focused, core.focused);
+    }
+
+    /// Builds what changed since the last update, or returns null when
+    /// nothing a tool reads did. The update points into the window's tapes
+    /// and into this recorder, and is good until the window changes.
+    pub fn build(recorder: *Recorder, core: *const Core) Allocator.Error!?Update {
+        const gpa = core.gpa;
+        const views = core.views.slice();
+        if (recorder.views.bit_length < views.len) try recorder.views.resize(gpa, views.len, false);
+        if (recorder.sent.items.len < views.len) try recorder.sent.appendNTimes(gpa, null, views.len - recorder.sent.items.len);
+        recorder.views.unsetAll();
+        if (core.scene.scale != recorder.scale) recorder.is_full = true;
+        for (recorder.sent.items[0..views.len], 0..) |sent, i| {
+            const index: u32 = @intCast(i);
+            if (!isLive(core, index)) continue;
+            if (recorder.is_full or !std.meta.eql(sent, @as(?Sent, .of(core, index)))) recorder.views.set(index);
+        }
+        if (recorder.views.findFirstSet() == null and std.meta.eql(recorder.focused, core.focused)) return null;
+
+        recorder.nodes.clearRetainingCapacity();
+        recorder.runs.clearRetainingCapacity();
+        recorder.ids.clearRetainingCapacity();
+        recorder.bytes.clearRetainingCapacity();
+        recorder.stack.clearRetainingCapacity();
+        recorder.found.clearRetainingCapacity();
+        recorder.texts.clearRetainingCapacity();
+        var marked = recorder.views.iterator(.{});
+        while (marked.next()) |index| try recorder.walk(core, @intCast(index), .whole);
+        // The lists are whole only now, and a slice taken earlier would have
+        // moved with them.
+        for (recorder.nodes.items, recorder.runs.items) |*node, run| {
+            node.children = recorder.ids.items[run.children.start..][0..run.children.len];
+            if (run.name) |name| node.name = recorder.bytes.items[name.start..][0..name.len];
+        }
+        // Noted only once the update is whole, so that a build that fails
+        // sends the same views the next time.
+        marked = recorder.views.iterator(.{});
+        while (marked.next()) |index| recorder.sent.items[index] = .of(core, @intCast(index));
+        recorder.scale = core.scene.scale;
+        recorder.is_full = false;
+        recorder.focused = core.focused;
+        return .{ .nodes = recorder.nodes.items, .focus = focusOf(core) };
+    }
+
+    /// Adds the nodes of view `index` as `mode` says.
+    fn walk(recorder: *Recorder, core: *const Core, index: u32, mode: Mode) Allocator.Error!void {
+        const gpa = core.gpa;
+        const scale = core.scene.scale;
+        const tape = &core.views.items(.tape)[index];
+        const elements = tape.nodes.slice();
+        const kinds = elements.items(.kind);
+        const ends = elements.items(.end);
+        const keys = elements.items(.key);
+        const payloads = elements.items(.payload);
+        const records = tape.accessibles.items;
+        const len: u32 = @intCast(elements.len);
+
+        const own = viewNode(core, index);
+        try recorder.open(gpa, own, len);
+        if (mode == .whole) recorder.slots.clearRetainingCapacity();
+        var record: usize = 0;
+        var n: u32 = 0;
+        while (n < len) {
+            try recorder.closeBefore(gpa, n);
+            // A walk that skips what is inside a node skips its records.
+            while (record < records.len and records[record].node < n) record += 1;
+            switch (kinds[n]) {
+                .slot => {
+                    try recorder.found.append(gpa, keys[n]);
+                    if (mode == .whole) try recorder.slots.append(gpa, n);
+                    n += 1;
+                },
+                .text => {
+                    const bytes = tape.textBytes(tape.texts.items[payloads[n]]);
+                    if (recorder.stack.items[recorder.stack.items.len - 1].takes_text) {
+                        try recorder.texts.append(gpa, bytes);
+                    } else {
+                        try recorder.found.append(gpa, keys[n]);
+                        if (mode == .whole) try recorder.add(gpa, .{ .id = keys[n], .role = .label, .name = bytes, .bounds = boundsOf(tape, n, scale) });
+                    }
+                    n += 1;
+                },
+                .box, .icon => {
+                    if (record == records.len or records[record].node != n) {
+                        n += 1;
+                        continue;
+                    }
+                    try recorder.found.append(gpa, keys[n]);
+                    if (mode == .own) {
+                        n = ends[n];
+                        continue;
+                    }
+                    try recorder.open(gpa, elementNode(tape, n, scale), ends[n]);
+                    n += 1;
+                },
+            }
+        }
+        try recorder.closeBefore(gpa, len);
+        if (mode == .own) return;
+        for (recorder.slots.items) |slot| {
+            const child = payloads[slot];
+            if (!isChild(core, index, child) or recorder.views.isSet(child)) continue;
+            try recorder.walk(core, child, .own);
+        }
+    }
+
+    /// Adds `opened` and leaves it open until the walk reaches `end`.
+    fn open(recorder: *Recorder, gpa: Allocator, opened: Opened, end: u32) Allocator.Error!void {
+        try recorder.stack.append(gpa, .{
+            .node = @intCast(recorder.nodes.items.len),
+            .end = end,
+            .takes_text = opened.takes_text,
+            .found_start = @intCast(recorder.found.items.len),
+            .texts_start = @intCast(recorder.texts.items.len),
+        });
+        try recorder.add(gpa, opened.node);
+    }
+
+    fn add(recorder: *Recorder, gpa: Allocator, node: Node) Allocator.Error!void {
+        try recorder.nodes.append(gpa, node);
+        try recorder.runs.append(gpa, .{});
+    }
+
+    /// Closes every open node that ends at or before element `n`.
+    fn closeBefore(recorder: *Recorder, gpa: Allocator, n: u32) Allocator.Error!void {
+        while (recorder.stack.items.len != 0) {
+            const innermost = recorder.stack.items[recorder.stack.items.len - 1];
+            if (innermost.end > n) return;
+            try recorder.close(gpa, innermost);
+            recorder.stack.items.len -= 1;
+        }
+    }
+
+    /// Gives an open node the children and the texts found inside it.
+    fn close(recorder: *Recorder, gpa: Allocator, opened: Open) Allocator.Error!void {
+        const children = recorder.found.items[opened.found_start..];
+        recorder.runs.items[opened.node].children = .{ .start = @intCast(recorder.ids.items.len), .len = @intCast(children.len) };
+        try recorder.ids.appendSlice(gpa, children);
+        recorder.found.shrinkRetainingCapacity(opened.found_start);
+        if (!opened.takes_text) return;
+        const texts = recorder.texts.items[opened.texts_start..];
+        defer recorder.texts.shrinkRetainingCapacity(opened.texts_start);
+        switch (texts.len) {
+            0 => {},
+            // A tape's bytes stay where they are while the update is built.
+            1 => recorder.nodes.items[opened.node].name = texts[0],
+            else => {
+                const start = recorder.bytes.items.len;
+                for (texts, 0..) |text, i| {
+                    if (i != 0) try recorder.bytes.append(gpa, ' ');
+                    try recorder.bytes.appendSlice(gpa, text);
+                }
+                recorder.runs.items[opened.node].name = .{ .start = @intCast(start), .len = @intCast(recorder.bytes.items.len - start) };
+            },
+        }
+    }
+};
+
+/// A hash of where the scroll containers of view `index` stand, which is 0
+/// for a view that has none.
+fn scrollHash(core: *const Core, index: u32) u64 {
+    var hash: u64 = 0;
+    for (core.views.items(.tape)[index].clips.items) |clip| {
+        if (clip.scroll == .none) continue;
+        const placed = clip.placed(core.scene.scale);
+        hash = std.hash.Wyhash.hash(hash, std.mem.asBytes(&placed));
+    }
+    return hash;
+}
+
+/// Whether row `index` holds a view, and not one that was destroyed.
+fn isLive(core: *const Core, index: u32) bool {
+    return core.by_key.get(core.views.items(.key)[index]) == index;
+}
+
+/// Whether `child`, which a slot of view `parent` names, is a view that
+/// `parent` mounts. A body that failed in a mount leaves a slot that names
+/// none.
+fn isChild(core: *const Core, parent: u32, child: u32) bool {
+    return child != Core.root and child < core.views.len and core.views.items(.parent)[child] == parent and isLive(core, child);
+}
+
+/// The node of view `index`: the window's for the root, and for any other
+/// view, that of the slot that mounts it, whose role is `generic` unless the
+/// slot described itself.
+fn viewNode(core: *const Core, index: u32) Recorder.Opened {
+    if (index == Core.root) return .{ .node = .{
+        .id = window_id,
+        .role = .window,
+        .bounds = .{ .w = core.scene.viewport.w, .h = core.scene.viewport.h },
+        .origin = .{},
+    } };
+    const views = core.views.slice();
+    const parent = &views.items(.tape)[views.items(.parent)[index]];
+    const slot = views.items(.slot)[index];
+    var opened = elementNode(parent, slot, core.scene.scale);
+    const padding = parent.nodes.items(.layout)[slot].padding;
+    opened.node.origin = .{ .x = opened.node.bounds.x + padding.left, .y = opened.node.bounds.y + padding.top };
+    return opened;
+}
+
+/// The node of element `n` of `tape`, with what it described, the actions
+/// its target takes, and its box.
+fn elementNode(tape: *const Tape, n: u32, scale: f32) Recorder.Opened {
+    var opened: Recorder.Opened = .{ .node = .{ .id = tape.nodes.items(.key)[n], .role = .generic, .bounds = boundsOf(tape, n, scale) } };
+    if (tape.accessibleOf(n)) |at| {
+        const record = tape.accessibles.items[at];
+        opened.node.role = record.role;
+        opened.node.states = record.states;
+        if (tape.accessibleName(record)) |name| {
+            opened.node.name = name;
+        } else {
+            opened.takes_text = record.role.namesFromContent();
+        }
+    }
+    if (tape.targetOf(n)) |at| {
+        const flags = tape.targets.items[at].flags;
+        opened.node.actions.setPresent(.click, flags.clickable);
+        opened.node.actions.setPresent(.focus, flags.focusable);
+        if (flags.focusable) opened.node.states.insert(.focusable);
+    }
+    return opened;
+}
+
+/// The box of element `n` in its view's coordinates, where the scroll
+/// containers around it moved it.
+fn boundsOf(tape: *const Tape, n: u32, scale: f32) geometry.Rect {
+    var rect = tape.nodes.items(.rect)[n];
+    const moved = hit.shift(tape, n, scale);
+    rect.x -= moved.x;
+    rect.y -= moved.y;
+    return rect;
+}
+
+/// The node that has the focus: the focused element, when it is a node.
+fn focusOf(core: *const Core) ?Id {
+    const ref = core.focused orelse return null;
+    const at = Pointer.locate(core, ref) orelse return null;
+    const tape = &core.views.items(.tape)[at.view];
+    const n = tape.targets.items[at.target].node;
+    if (tape.nodes.items(.kind)[n] == .slot or tape.accessibleOf(n) != null) return ref.element;
+    return null;
+}
+
+/// Starts or stops speaking for `core` to a tool, as the window's provider
+/// says whether one listens. A tool that starts listening finds no records
+/// in the tapes, since none are written while nobody listens, so every view
+/// renders once, and the next update holds every view.
+pub fn setListening(core: *Core, on: bool) void {
+    if (core.is_accessible == on) return;
+    core.is_accessible = on;
+    core.accessible.reset();
+    if (!on) return;
+    core.accessible.is_full = true;
+    var live = core.by_key.valueIterator();
+    while (live.next()) |index| core.invalidate(index.*);
+}
+
+/// Runs the action that `request` asks of its node. A click reaches the
+/// body that declared the element as a click of the pointer does, so
+/// `Ui.wasClicked` answers it, and `focus` gives the element the focus. A
+/// request for a node that is gone, or for an action that its element does
+/// not take, does nothing.
+pub fn perform(core: *Core, request: Request) Allocator.Error!void {
+    const views = core.views.slice();
+    for (views.items(.tape), views.items(.key), 0..) |*tape, view_key, i| {
+        const index: u32 = @intCast(i);
+        if (!isLive(core, index)) continue;
+        const keys = tape.nodes.items(.key);
+        for (tape.targets.items) |target| {
+            if (keys[target.node] != request.target) continue;
+            switch (request.action) {
+                .click => if (target.flags.clickable) try event_pass.run(core, index, .{ .click = request.target }),
+                .focus => if (target.flags.focusable) focus.set(core, .{ .view = view_key, .element = request.target }),
+            }
+            return;
+        }
+    }
+}
+
 const testing = std.testing;
 
 fn testId(n: u64) Id {
@@ -576,4 +986,375 @@ test Description {
     try testing.expect(plain.states().eql(.empty));
     try testing.expect(Role.button.namesFromContent());
     try testing.expect(!Role.list_item.namesFromContent());
+}
+
+const Harness = @import("testing/Harness.zig");
+const Ui = @import("Ui.zig");
+
+/// The button of `docs/design.md`, which says once what it is.
+fn button(ui: *Ui, label: []const u8, id: Tape.Id) bool {
+    const node = ui.open(.{
+        .id = id,
+        .padding = .symmetric(12, 6),
+        .radius = .all(6),
+        .background = .rgb(0x2563eb),
+        .hover = .{ .background = .rgb(0x1d4ed8) },
+        .active = .{ .background = .rgb(0x1e40af) },
+        .focus = .{ .border_color = .rgb(0x93c5fd) },
+        .clickable = true,
+        .focusable = true,
+    });
+    defer ui.close(node);
+    ui.describe(node, .{ .role = .button });
+    ui.write(label, .{});
+    return ui.wasClicked(node);
+}
+
+/// The counter of `docs/design.md`.
+const Counter = struct {
+    count: u32 = 0,
+
+    pub const Props = struct {};
+
+    pub fn render(self: *Counter, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .align_main = .center, .gap = 12 });
+        defer ui.close(root);
+        ui.print("Clicked {d} times", .{self.count}, .{ .size = 18 });
+        if (button(ui, "Increment", .named("increment"))) self.count += 1;
+    }
+};
+
+const increment: Harness.Accessible = .{ .role = .button, .name = "Increment" };
+
+fn openCounter(harness: *Harness) !*Harness.Driver {
+    return harness.openWindow(Counter, .{}, .{ .size = .{ .w = 300, .h = 200 } });
+}
+
+test "a screen reader reads the counter's window, label and button, and invoking the button counts" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const counter = try openCounter(&harness);
+    try counter.enableAccessibility();
+    try counter.expectAccessible(
+        \\window '' [] at 0,0 300x200
+        \\  label 'Clicked 0 times' [] at 0,71 135x19
+        \\  button 'Increment' [focusable] at 0,102 87x27 actions=click,focus
+        \\
+    );
+    try counter.invoke(increment, .click);
+    try counter.expectAccessible(
+        \\window '' [] at 0,0 300x200
+        \\  label 'Clicked 1 times' [] at 0,71 135x19
+        \\  button 'Increment' [focusable] at 0,102 87x27 actions=click,focus
+        \\
+    );
+}
+
+test "a hover sends no node, and a move of the focus sends the focus alone" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const counter = try openCounter(&harness);
+    try counter.enableAccessibility();
+    const provider = &counter.window.accessibility;
+    const updates = provider.updates;
+
+    try counter.hover(.{ .id = .named("increment") });
+    try testing.expectEqual(1, counter.lastFrame().frames);
+    try testing.expectEqual(1, counter.lastFrame().stats.records_patched);
+    try testing.expectEqual(0, counter.lastFrame().accessibility_nodes);
+    try testing.expectEqual(updates, provider.updates);
+
+    try counter.key("tab");
+    try testing.expectEqual(updates + 1, provider.updates);
+    try testing.expectEqual(0, counter.lastFrame().accessibility_nodes);
+    try testing.expectEqual(0, counter.lastFrame().stats.views_rendered);
+    try testing.expectEqual(try counter.findAccessible(increment), provider.tree.focus);
+}
+
+/// A label that reads "On" or "Off", and a button that switches it. Each
+/// text is shaped once, so a warm click shapes nothing new, where a counter
+/// shapes the line of each new count.
+const Switch = struct {
+    on: bool = false,
+
+    pub const Props = struct {};
+
+    pub fn render(self: *Switch, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .gap = 12 });
+        defer ui.close(root);
+        ui.write(if (self.on) "On" else "Off", .{});
+        if (button(ui, "Switch", .named("switch"))) self.on = !self.on;
+    }
+};
+
+test "with no tool listening a window writes no record and builds nothing, and a warm frame allocates nothing" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const switcher = try harness.openWindow(Switch, .{}, .{});
+    const tape = switcher.window.core.tapeOf(Core.root);
+    // The first clicks shape both texts and grow what an event pass keeps.
+    for (0..2) |_| try switcher.click(.{ .id = .named("switch") });
+    for (0..4) |_| {
+        try switcher.click(.{ .id = .named("switch") });
+        try testing.expectEqual(1, switcher.lastFrame().stats.views_rendered);
+        try testing.expectEqual(0, switcher.lastFrame().allocations);
+        try testing.expectEqual(0, switcher.lastFrame().accessibility_nodes);
+        try testing.expectEqual(0, tape.accessibles.items.len);
+    }
+    try testing.expectEqual(0, switcher.window.accessibility.updates);
+    try testing.expectEqual(0, switcher.window.core.accessible.nodes.capacity);
+
+    // The same body writes its record once a tool listens.
+    try switcher.enableAccessibility();
+    try testing.expectEqual(1, tape.accessibles.items.len);
+    try testing.expectEqual(.button, tape.accessibles.items[0].role);
+}
+
+test "a warm frame with a tool listening allocates nothing" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const switcher = try harness.openWindow(Switch, .{}, .{});
+    try switcher.enableAccessibility();
+    const target: Harness.Accessible = .{ .role = .button, .name = "Switch" };
+    for (0..2) |_| try switcher.click(.{ .id = .named("switch") });
+    for (0..2) |_| try switcher.invoke(target, .click);
+    for (0..4) |_| {
+        try switcher.invoke(target, .click);
+        try testing.expectEqual(0, switcher.lastFrame().allocations);
+        try testing.expectEqual(3, switcher.lastFrame().accessibility_nodes);
+        try switcher.click(.{ .id = .named("switch") });
+        try testing.expectEqual(0, switcher.lastFrame().allocations);
+    }
+    _ = try switcher.findAccessible(.{ .role = .label, .name = "Off" });
+}
+
+/// A list of two panels, each a view in a slot that describes itself as an
+/// item of the list, with a label and a button.
+const Panels = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Panels, ui: *Ui, _: Props) !void {
+        const list = ui.open(.{ .id = .named("panels"), .direction = .row, .gap = 10, .padding = .all(5) });
+        defer ui.close(list);
+        ui.describe(list, .{ .role = .list });
+        for ("ab") |name| {
+            const slot = ui.mount(Panel, .{ .name = name }, .{ .id = .index(name), .padding = .all(4) });
+            ui.describe(slot, .{ .role = .list_item });
+        }
+    }
+
+    const Panel = struct {
+        count: u32 = 0,
+
+        pub const Props = struct { name: u8 };
+
+        pub fn render(self: *Panel, ui: *Ui, props: Panel.Props) !void {
+            const column = ui.open(.{ .gap = 4 });
+            defer ui.close(column);
+            ui.print("Panel {c} {d}", .{ props.name, self.count }, .{});
+            if (button(ui, "Add", .named("add"))) self.count += 1;
+        }
+    };
+};
+
+test "a view that renders sends its own nodes, and a view beside it only its slot's" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const panels = try harness.openWindow(Panels, .{}, .{ .size = .{ .w = 300, .h = 100 } });
+    try panels.enableAccessibility();
+    try panels.expectAccessible(
+        \\window '' [] at 0,0 300x100
+        \\  list '' [] at 0,0 162x64
+        \\    list_item '' [] at 5,5 71x54
+        \\      label 'Panel a 0' [] at 9,9 63x15
+        \\      button 'Add' [focusable] at 9,28 45x27 actions=click,focus
+        \\    list_item '' [] at 86,5 71x54
+        \\      label 'Panel b 0' [] at 90,9 63x15
+        \\      button 'Add' [focusable] at 90,28 45x27 actions=click,focus
+        \\
+    );
+    try testing.expectError(error.AmbiguousTarget, panels.invoke(.{ .role = .button, .name = "Add" }, .click));
+
+    // The click runs the list and the first panel. The list sends the
+    // window, itself and the second panel's slot, and the first panel its
+    // slot, its label and its button. The second panel's label and button
+    // stay as they were.
+    try panels.click(.{ .id = .named("add"), .in = .index('a') });
+    try testing.expectEqual(2, panels.lastFrame().stats.views_rendered);
+    try testing.expectEqual(6, panels.lastFrame().accessibility_nodes);
+    try panels.expectAccessible(
+        \\window '' [] at 0,0 300x100
+        \\  list '' [] at 0,0 162x64
+        \\    list_item '' [] at 5,5 71x54
+        \\      label 'Panel a 1' [] at 9,9 63x15
+        \\      button 'Add' [focusable,focused] at 9,28 45x27 actions=click,focus
+        \\    list_item '' [] at 86,5 71x54
+        \\      label 'Panel b 0' [] at 90,9 63x15
+        \\      button 'Add' [focusable] at 90,28 45x27 actions=click,focus
+        \\
+    );
+}
+
+/// Elements that name themselves in each of the ways a body can.
+const Named = struct {
+    pub const Props = struct { second_name: bool = false };
+
+    pub fn render(_: *Named, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .gap = 2 });
+        defer ui.close(root);
+        {
+            const save = ui.open(.{ .id = .named("save"), .direction = .row, .gap = 4, .clickable = true });
+            defer ui.close(save);
+            ui.describe(save, .{ .role = .button });
+            ui.write("Save", .{});
+            ui.write("all", .{});
+        }
+        {
+            const close = ui.open(.{ .id = .named("close"), .clickable = true });
+            defer ui.close(close);
+            ui.describe(close, .{ .role = .button, .name = "Close the window" });
+            ui.icon(@import("icon.zig").set.close, .{});
+        }
+        {
+            const box = ui.open(.{ .id = .named("dark"), .focusable = true });
+            defer ui.close(box);
+            ui.describe(box, .{ .role = .check_box, .name = "Dark", .checked = .on });
+            ui.write("Dark mode", .{});
+            if (props.second_name) ui.describe(box, .{ .role = .check_box, .name = "Night", .checked = .mixed });
+        }
+        {
+            const group = ui.open(.{ .id = .named("group") });
+            defer ui.close(group);
+            ui.write("Before", .{});
+            ui.describe(group, .{ .role = .group, .expanded = false });
+        }
+    }
+};
+
+test "a text names the element around it, several join, and an element that names itself keeps its texts as labels" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const named = try harness.openWindow(Named, .{}, .{ .size = .{ .w = 200, .h = 100 } });
+    try named.enableAccessibility();
+    try named.expectAccessible(
+        \\window '' [] at 0,0 200x100
+        \\  button 'Save all' [] at 0,0 53x15 actions=click
+        \\  button 'Close the window' [] at 0,17 14x14 actions=click
+        \\  check_box 'Dark' [checkable,checked,focusable] at 0,33 63x15 actions=focus
+        \\    label 'Dark mode' [] at 0,33 63x15
+        \\  group '' [expandable] at 0,50 42x15
+        \\    label 'Before' [] at 0,50 42x15
+        \\
+    );
+}
+
+test "a second description replaces the first" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const named = try harness.openWindow(Named, .{ .second_name = true }, .{ .size = .{ .w = 200, .h = 100 } });
+    try named.enableAccessibility();
+    const tree = &named.window.accessibility.tree;
+    const box = tree.get(try named.findAccessible(.{ .role = .check_box, .name = "Night" })).?;
+    try testing.expect(box.states.eql(.initMany(&.{ .checkable, .mixed, .focusable })));
+    try testing.expectError(error.TargetNotFound, named.findAccessible(.{ .role = .check_box, .name = "Dark" }));
+}
+
+/// Five lines in a scroll container 40 high, which runs no body when it
+/// scrolls.
+const Scrolled = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Scrolled, ui: *Ui, _: Props) !void {
+        const list = ui.scroll(.{ .id = .named("lines"), .width = .{ .fixed = 100 }, .height = .{ .fixed = 40 } });
+        defer ui.close(list);
+        for (0..5) |line| ui.print("Line {d}", .{line}, .{});
+    }
+};
+
+test "a scroll that runs no body sends the nodes of its view where they moved" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const scrolled = try harness.openWindow(Scrolled, .{}, .{ .size = .{ .w = 100, .h = 100 } });
+    try scrolled.enableAccessibility();
+    try scrolled.expectAccessible(
+        \\window '' [] at 0,0 100x100
+        \\  label 'Line 0' [] at 0,0 42x15
+        \\  label 'Line 1' [] at 0,15 42x15
+        \\  label 'Line 2' [] at 0,30 42x15
+        \\  label 'Line 3' [] at 0,45 42x15
+        \\  label 'Line 4' [] at 0,60 42x15
+        \\
+    );
+    try scrolled.scroll(.{ .id = .named("lines") }, .{ .y = 20 });
+    try testing.expectEqual(0, scrolled.lastFrame().stats.views_rendered);
+    try testing.expectEqual(6, scrolled.lastFrame().accessibility_nodes);
+    try scrolled.expectAccessible(
+        \\window '' [] at 0,0 100x100
+        \\  label 'Line 0' [] at 0,-20 42x15
+        \\  label 'Line 1' [] at 0,-5 42x15
+        \\  label 'Line 2' [] at 0,10 42x15
+        \\  label 'Line 3' [] at 0,25 42x15
+        \\  label 'Line 4' [] at 0,40 42x15
+        \\
+    );
+}
+
+test "a tool that stops listening hears nothing, and one that starts again reads the whole tree" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const counter = try openCounter(&harness);
+    try counter.enableAccessibility();
+    try testing.expectEqual(1, counter.lastFrame().stats.views_rendered);
+    try testing.expectEqual(3, counter.lastFrame().accessibility_nodes);
+    try counter.disableAccessibility();
+    const updates = counter.window.accessibility.updates;
+
+    try counter.click(.{ .id = .named("increment") });
+    try testing.expectEqual(updates, counter.window.accessibility.updates);
+    try testing.expectEqual(0, counter.window.core.tapeOf(Core.root).accessibles.items.len);
+
+    // Every view renders again for the tool that comes back.
+    try counter.enableAccessibility();
+    try testing.expectEqual(1, counter.lastFrame().stats.views_rendered);
+    try testing.expectEqual(3, counter.lastFrame().accessibility_nodes);
+    try counter.expectAccessible(
+        \\window '' [] at 0,0 300x200
+        \\  label 'Clicked 1 times' [] at 0,71 135x19
+        \\  button 'Increment' [focusable,focused] at 0,102 87x27 actions=click,focus
+        \\
+    );
+}
+
+test "a tool moves the focus to a node that takes it, and asks in vain of one that does not" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const named = try harness.openWindow(Named, .{}, .{ .size = .{ .w = 200, .h = 100 } });
+    try named.enableAccessibility();
+    try named.invoke(.{ .role = .check_box, .name = "Dark" }, .focus);
+    try testing.expect(try named.isFocused(.{ .id = .named("dark") }));
+    try testing.expectEqual(try named.findAccessible(.{ .role = .check_box, .name = "Dark" }), named.window.accessibility.tree.focus);
+    try testing.expectEqual(0, named.lastFrame().stats.views_rendered);
+
+    // The button takes no focus, and the label is no element that acts.
+    try named.invoke(.{ .role = .button, .name = "Save all" }, .focus);
+    try named.invoke(.{ .role = .label, .name = "Before" }, .click);
+    try testing.expect(try named.isFocused(.{ .id = .named("dark") }));
+    try testing.expectEqual(0, named.lastFrame().stats.event_passes);
+}
+
+test "an update that does not reach the provider makes the next one hold every node" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const panels = try harness.openWindow(Panels, .{}, .{ .size = .{ .w = 300, .h = 100 } });
+    try panels.enableAccessibility();
+    panels.window.accessibility.refusals = 1;
+    try testing.expectError(error.OutOfMemory, panels.click(.{ .id = .named("add"), .in = .index('b') }));
+    try testing.expectEqual(0, panels.window.accessibility.tree.count());
+
+    try panels.settle();
+    try testing.expectEqual(0, panels.lastFrame().stats.views_rendered);
+    try testing.expectEqual(8, panels.lastFrame().accessibility_nodes);
+    try testing.expectEqual(8, panels.window.accessibility.tree.count());
+    _ = try panels.findAccessible(.{ .role = .label, .name = "Panel b 1" });
+    _ = try panels.findAccessible(.{ .role = .label, .name = "Panel a 0" });
 }
