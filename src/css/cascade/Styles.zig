@@ -41,8 +41,22 @@
 //! property at.
 //!
 //! A view whose body did not run keeps its rules when an element in a view
-//! above it changed what it declares. Which views such a change reaches is
-//! what lane css-invalidate decides.
+//! above it changed what it declares, until the invalidation sets of
+//! `css.invalidate` name its elements: those a change of a class, an id,
+//! an attribute or a declared state in a view whose body ran reaches, and
+//! those a change of hover, press or focus reaches. Each such element is
+//! matched again alone, and restyled alone when its rules changed, with
+//! no body. One whose inherited values change restyles its whole view.
+//!
+//! A rule whose subject holds `:hover`, `:active` or `:focus` applies to
+//! an element while the element is in that state. When those rules set
+//! only what a look can rewrite, the element keeps its rest style in its
+//! columns and the rules' looks in its target, as `invalidate.looks`
+//! decides, so a change of the state rewrites its record and restyles
+//! nothing. Otherwise its columns follow its state, and a change of the
+//! state restyles it alone. An element whose hover a rule reads gets a
+//! target, so that the pointer finds it. What the sheet gave the targets
+//! goes back before each restyle with no body, as the columns do.
 //!
 //! Modelled on `match.Matched`, whose lists keep their capacity between
 //! frames as `std.ArrayList.clearRetainingCapacity` lets them, so that a
@@ -52,7 +66,11 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const animation = @import("../../animation.zig");
 const Diagnostics = @import("../Diagnostics.zig");
+const Input = @import("../match/Input.zig");
 const Matched = @import("../match/Matched.zig");
+const Seen = @import("../invalidate/Seen.zig");
+const Sets = @import("../invalidate/Sets.zig");
+const state_looks = @import("../invalidate/looks.zig");
 const Motions = @import("../Motions.zig");
 const tree = @import("../tree.zig");
 const Sheet = @import("../Sheet.zig");
@@ -76,6 +94,29 @@ views: std.ArrayList(View) = .empty,
 pass: u32 = 0,
 /// What restyling did since `stats` was last set to zero.
 stats: Stats = .{},
+/// Where a change of each thing a selector reads reaches.
+sets: Sets,
+/// What the pointer and the keyboard did when the sheet last followed them.
+seen: Seen = .{},
+/// Whether the pointer or the keyboard did something since that may
+/// restyle an element, which the next frame follows.
+has_input_change: bool = false,
+/// Whether some element's columns follow a user action state.
+has_followers: bool = false,
+/// The elements a change reaches, to match again, and those whose rules
+/// read a state that changed on them, to restyle again.
+pending: std.ArrayList(tree.Element) = .empty,
+stated: std.ArrayList(tree.Element) = .empty,
+/// The elements whose user action states changed, which `followInput`
+/// finds.
+changes: std.ArrayList(Seen.Change) = .empty,
+/// The entries of the element being restyled that apply in its states, and
+/// the room `invalidate.looks` cascades each state's entries in.
+applicable: std.ArrayList(u32) = .empty,
+scratch: std.ArrayList(u32) = .empty,
+/// What the targets the sheet changed in a view held before a restyle
+/// with no body put them back.
+targets_before: std.ArrayList(TargetLooks) = .empty,
 
 pub const View = struct {
     /// The view's `renders` when its elements were last restyled, or null
@@ -91,11 +132,23 @@ pub const View = struct {
     /// The transitions and animations the sheet gives the view's elements,
     /// which `animation` reads beside what their bodies declare.
     motions: std.ArrayList(animation.Declared) = .empty,
+    /// The group each element hands down, from the last restyle of the
+    /// view, which a restyle of one element reads its parent's from.
+    groups: std.ArrayList(inherit.Group) = .empty,
+    /// The targets the sheet changed or added, in declaration order, each
+    /// with what it held before.
+    targets: std.ArrayList(SavedTarget) = .empty,
+    /// The elements whose columns follow user action states, in
+    /// declaration order.
+    followers: std.ArrayList(Follower) = .empty,
 
     fn deinit(view: *View, gpa: Allocator) void {
         view.motions.deinit(gpa);
         view.saved.deinit(gpa);
         view.last_saved.deinit(gpa);
+        view.groups.deinit(gpa);
+        view.targets.deinit(gpa);
+        view.followers.deinit(gpa);
     }
 
     /// Makes the list of this restyle that of the restyle before, and
@@ -122,6 +175,44 @@ pub const Saved = struct {
     }
 };
 
+/// A target the sheet changed, or added where `original` is null.
+pub const SavedTarget = struct {
+    node: u32,
+    original: ?Tape.Target,
+};
+
+/// An element whose columns follow the user action states `states`.
+pub const Follower = struct {
+    node: u32,
+    states: Input.States,
+};
+
+/// What a target holds that the sheet sets: its flags and its looks.
+const TargetLooks = struct {
+    node: u32,
+    flags: Tape.Target.Flags,
+    hover: Tape.Target.Look,
+    active: Tape.Target.Look,
+    focus: Tape.Target.Look,
+
+    fn of(target: Tape.Target) TargetLooks {
+        return .{ .node = target.node, .flags = target.flags, .hover = target.hover, .active = target.active, .focus = target.focus };
+    }
+
+    fn eql(a: TargetLooks, b: TargetLooks) bool {
+        return a.node == b.node and a.flags == b.flags and eqlLook(a.hover, b.hover) and eqlLook(a.active, b.active) and eqlLook(a.focus, b.focus);
+    }
+
+    /// Whether two looks set the same fields to the same values. The
+    /// fields a look does not set are undefined.
+    fn eqlLook(a: Tape.Target.Look, b: Tape.Target.Look) bool {
+        inline for (@typeInfo(style.Look).@"struct".field_names) |name| {
+            if (!std.meta.eql(a.get(name), b.get(name))) return false;
+        }
+        return true;
+    }
+};
+
 pub const Error = Allocator.Error || Sheet.Error;
 
 /// What restyling did.
@@ -132,6 +223,11 @@ pub const Stats = struct {
     elements: u64 = 0,
     /// Elements whose columns a sheet changed.
     changed: u64 = 0,
+    /// Elements that a change of a state or of what a body declared reached
+    /// through the invalidation sets, which were matched again alone.
+    rematched: u64 = 0,
+    /// Elements restyled alone, with no restyle of their view.
+    alone: u64 = 0,
 };
 
 /// Creates the styles of a window from `source`. On `error.ParseCss`,
@@ -139,10 +235,12 @@ pub const Stats = struct {
 pub fn create(gpa: Allocator, source: []const u8, diagnostics: ?*Diagnostics) Error!*Styles {
     const styles = try gpa.create(Styles);
     errdefer gpa.destroy(styles);
-    styles.* = .{ .rules = undefined, .motions = undefined };
+    styles.* = .{ .rules = undefined, .motions = undefined, .sets = undefined };
     try styles.rules.init(gpa, source, diagnostics);
     errdefer styles.rules.deinit(gpa);
     styles.motions = try .init(gpa, &styles.rules);
+    errdefer styles.motions.deinit(gpa);
+    styles.sets = try .init(gpa, &styles.rules.index);
     return styles;
 }
 
@@ -151,6 +249,14 @@ pub fn destroy(styles: *Styles, gpa: Allocator) void {
     styles.views.deinit(gpa);
     styles.matched.deinit(gpa);
     styles.motions.deinit(gpa);
+    styles.sets.deinit(gpa);
+    styles.seen.deinit(gpa);
+    styles.pending.deinit(gpa);
+    styles.stated.deinit(gpa);
+    styles.changes.deinit(gpa);
+    styles.applicable.deinit(gpa);
+    styles.scratch.deinit(gpa);
+    styles.targets_before.deinit(gpa);
     styles.rules.deinit(gpa);
     gpa.destroy(styles);
 }
@@ -188,17 +294,26 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics) Er
     };
     var next: Rules = undefined;
     try next.init(gpa, text, diagnostics);
-    const next_motions = Motions.init(gpa, &next) catch |err| {
+    var next_motions = Motions.init(gpa, &next) catch |err| {
+        next.deinit(gpa);
+        return err;
+    };
+    const next_sets = Sets.init(gpa, &next.index) catch |err| {
+        next_motions.deinit(gpa);
         next.deinit(gpa);
         return err;
     };
     styles.motions.deinit(gpa);
     styles.motions = next_motions;
+    styles.sets.deinit(gpa);
+    styles.sets = next_sets;
     styles.rules.deinit(gpa);
     styles.rules = next;
     // The index points at the sheet, which moved with the rest.
     styles.rules.index.sheet = &styles.rules.sheet;
     styles.matched.reset();
+    styles.seen.reset();
+    styles.has_followers = false;
     inherit.markLayout(core, Core.root);
     try styles.restyle(core);
 }
@@ -219,6 +334,9 @@ pub fn forget(styles: *Styles, row: u32) void {
     view.renders = null;
     view.turn(true);
     view.motions.clearRetainingCapacity();
+    view.groups.clearRetainingCapacity();
+    view.targets.clearRetainingCapacity();
+    view.followers.clearRetainingCapacity();
 }
 
 /// Finds the rules of the views whose bodies ran, or of every view after a
@@ -228,8 +346,15 @@ pub fn forget(styles: *Styles, row: u32) void {
 /// view whose texts took another color alone.
 pub fn restyle(styles: *Styles, core: *Core) Allocator.Error!void {
     styles.pass +%= 1;
+    try styles.matched.input.refresh(core.gpa, core);
     try styles.matched.refresh(core.gpa, core, &styles.rules.index);
     for (styles.matched.rematched.items) |row| try styles.restyleView(core, row);
+    try styles.restyleQueued(core);
+}
+
+/// Restyles each view on the window's queue that this pass has not, and
+/// empties the queue.
+fn restyleQueued(styles: *Styles, core: *Core) Allocator.Error!void {
     var i: usize = 0;
     while (i < core.restyles.queue.items.len) : (i += 1) {
         const queued = core.restyles.queue.items[i];
@@ -267,8 +392,16 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
     // A body that ran declared the tape anew. Otherwise the tape holds what
     // the last sheet computed, and the last list holds what was declared
     // under it.
-    view.turn(view.renders != renders);
+    const has_run = view.renders != renders;
+    view.turn(has_run);
     view.motions.clearRetainingCapacity();
+    view.followers.clearRetainingCapacity();
+    styles.targets_before.clearRetainingCapacity();
+    if (has_run) {
+        view.targets.clearRetainingCapacity();
+    } else {
+        try styles.restoreTargets(gpa, tape, view);
+    }
     view.renders = renders;
     view.pass = styles.pass;
     styles.stats.views += 1;
@@ -315,6 +448,7 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
         }
         const element: tree.Element = .{ .view = row, .node = node };
         const entries = styles.matched.rulesOf(element);
+        var looks: ?state_looks.Looks = null;
         if (entries.len != 0 or was_saved) {
             // The decor the element has now: what the last sheet gave it, or
             // what it declared.
@@ -330,9 +464,15 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
             if (entries.len != 0) {
                 styles.stats.elements += 1;
                 var up: Parent = .{ .core = core, .element = element, .color = core.groups.get(outer).color };
-                computed = cascade(&styles.rules, entries, declared_style, &up);
+                const styled, const applicable = try styles.styleOne(core, element, entries, declared_style, &up);
+                computed = styled.computed;
+                looks = styled.looks;
+                if (styled.follows.count() != 0) {
+                    try view.followers.append(gpa, .{ .node = node, .states = styled.follows });
+                    styles.has_followers = true;
+                }
                 own = ownOf(attached, &computed);
-                const moves = try styles.motions.resolve(gpa, &styles.rules, entries);
+                const moves = try styles.motions.resolve(gpa, &styles.rules, applicable);
                 if (moves.transition != null or moves.animation != null) try view.motions.append(gpa, .{ .node = node, .transition = moves.transition, .animation = moves.animation });
             }
             if (try put(gpa, tape, view, &declared, &declared_style, found, &computed)) {
@@ -340,6 +480,7 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
                 change = .layout;
             }
         }
+        if (looks != null or styles.isAnchor(core, element)) try styles.applyTarget(gpa, core, tape, view, element, looks);
         groups[node] = outer;
         sources[node] = outer_source;
         if (!std.meta.eql(own, style.Inherited{})) {
@@ -355,8 +496,309 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
             }
         }
     }
+    try view.groups.resize(gpa, nodes.len);
+    @memcpy(view.groups.items, groups[0..nodes.len]);
+    // A target the sheet changed has a record only once paint reaches it.
+    if (!has_run and styles.haveTargetsMoved(tape, view)) change = change.max(.paint);
     try inherit.mark(core, row, change);
     if (view.motions.items.len != 0) try animation.note(&core.scene.animations, gpa, row);
+}
+
+/// What the sheet gives `element`, whose rules are `entries`: the cascade of
+/// those that apply in its user action states, with the looks or the
+/// states that `invalidate.looks` finds for the rest, and the entries that
+/// apply now, which hold until the next call.
+fn styleOne(
+    styles: *Styles,
+    core: *const Core,
+    element: tree.Element,
+    entries: []const u32,
+    declared: Style,
+    up: *Parent,
+) Allocator.Error!struct { state_looks.Styled, []const u32 } {
+    const index = &styles.rules.index;
+    var conditional: Input.States = .empty;
+    for (entries) |entry| conditional = conditional.unionWith(index.entries[entry].requires);
+    if (conditional.count() == 0) return .{ .{ .computed = cascade(&styles.rules, entries, declared, up) }, entries };
+    const gpa = core.gpa;
+    const now = styles.matched.input.of(element);
+    styles.applicable.clearRetainingCapacity();
+    for (entries) |entry| {
+        if (index.entries[entry].requires.subsetOf(now)) try styles.applicable.append(gpa, entry);
+    }
+    const styled = try state_looks.resolve(gpa, &styles.rules, entries, conditional, now, declared, up, hasViewInside(core, element), &styles.scratch);
+    return .{ styled, styles.applicable.items };
+}
+
+/// Whether a view is mounted inside `element`.
+fn hasViewInside(core: *const Core, element: tree.Element) bool {
+    const nodes = core.views.items(.tape)[element.view].nodes.slice();
+    const kinds = nodes.items(.kind);
+    for (element.node..nodes.items(.end)[element.node]) |node| {
+        if (kinds[node] == .slot) return true;
+    }
+    return false;
+}
+
+/// Whether a rule reads the hover of `element`, which then needs a target
+/// for the pointer to find it.
+fn isAnchor(styles: *const Styles, core: *const Core, element: tree.Element) bool {
+    const anchors = styles.sets.anchors.get(.hover);
+    if (anchors.isEmpty()) return false;
+    return styles.sets.passes(core, anchors, element);
+}
+
+/// Gives the target of `element`, or a new one, the looks `looks` where its
+/// body set none, and the flag `hover` when a rule reads its hover, and
+/// keeps what it held before.
+fn applyTarget(styles: *const Styles, gpa: Allocator, core: *const Core, tape: *Tape, view: *View, element: tree.Element, looks: ?state_looks.Looks) Allocator.Error!void {
+    const node = element.node;
+    const found = tape.targetOf(node);
+    const original: ?Tape.Target = if (found) |i| tape.targets.items[i] else null;
+    var target: Tape.Target = original orelse .{ .node = node, .flags = .{}, .hover = .{}, .active = .{}, .focus = .{}, .key_context = .none };
+    if (looks) |sheet| {
+        target.hover = state_looks.merge(target.hover, sheet.hover);
+        target.active = state_looks.merge(target.active, sheet.active);
+        target.focus = state_looks.merge(target.focus, sheet.focus);
+        target.flags.hover = target.flags.hover or sheet.hover.isSet();
+        target.flags.active = target.flags.active or sheet.active.isSet();
+        target.flags.focus = target.flags.focus or sheet.focus.isSet();
+        target.flags.tints = target.flags.tints or sheet.tints();
+    }
+    if (styles.isAnchor(core, element)) target.flags.hover = true;
+    if (original) |was| {
+        if (TargetLooks.of(was).eql(.of(target))) return;
+    }
+    try view.targets.ensureUnusedCapacity(gpa, 1);
+    if (found == null) try tape.targets.ensureUnusedCapacity(gpa, 1);
+    view.targets.insertAssumeCapacity(std.sort.lowerBound(SavedTarget, view.targets.items, node, orderSavedTarget), .{ .node = node, .original = original });
+    if (found) |i| {
+        tape.targets.items[i] = target;
+    } else {
+        tape.targets.insertAssumeCapacity(std.sort.lowerBound(Tape.Target, tape.targets.items, node, orderTarget), target);
+    }
+}
+
+/// Puts back what the targets the sheet changed in `view` held, and keeps
+/// in `targets_before` what they held under the sheet.
+fn restoreTargets(styles: *Styles, gpa: Allocator, tape: *Tape, view: *View) Allocator.Error!void {
+    try styles.targets_before.ensureTotalCapacity(gpa, view.targets.items.len);
+    for (view.targets.items) |saved| restoreTarget(styles, tape, saved);
+    view.targets.clearRetainingCapacity();
+}
+
+fn restoreTarget(styles: *Styles, tape: *Tape, saved: SavedTarget) void {
+    const i = tape.targetOf(saved.node) orelse return;
+    const now = tape.targets.items[i];
+    styles.targets_before.appendAssumeCapacity(.of(now));
+    if (saved.original) |original| {
+        var back = original;
+        // Paint wrote these since.
+        back.record = now.record;
+        back.alpha = now.alpha;
+        tape.targets.items[i] = back;
+    } else {
+        _ = tape.targets.orderedRemove(i);
+    }
+}
+
+/// Whether the targets the sheet changed in `view` hold other looks than
+/// `targets_before` says they held.
+fn haveTargetsMoved(styles: *const Styles, tape: *const Tape, view: *const View) bool {
+    const before = styles.targets_before.items;
+    if (before.len != view.targets.items.len) return true;
+    for (before, view.targets.items) |was, saved| {
+        const now = tape.targets.items[tape.targetOf(saved.node) orelse return true];
+        if (!was.eql(.of(now))) return true;
+    }
+    return false;
+}
+
+fn orderSavedTarget(node: u32, saved: SavedTarget) std.math.Order {
+    return std.math.order(node, saved.node);
+}
+
+fn orderTarget(node: u32, target: Tape.Target) std.math.Order {
+    return std.math.order(node, target.node);
+}
+
+fn orderSaved(node: u32, saved: Saved) std.math.Order {
+    return std.math.order(node, saved.node);
+}
+
+fn orderInherited(node: u32, record: Tape.Inherited) std.math.Order {
+    return std.math.order(node, record.node);
+}
+
+fn orderFollower(node: u32, follower: Follower) std.math.Order {
+    return std.math.order(node, follower.node);
+}
+
+fn orderElement(_: void, a: tree.Element, b: tree.Element) bool {
+    if (a.view != b.view) return a.view < b.view;
+    return a.node < b.node;
+}
+
+/// Hears that the pointer or the keyboard did something, which `cause`
+/// says, and marks a frame to follow it when that may restyle an element:
+/// when a rule reads a user action state outside its subject, or an
+/// element's columns follow one. Looks need no frame, since the pointer
+/// and the focus rewrote their records already.
+pub fn noteInput(styles: *Styles, core: *const Core, cause: Input.Cause) void {
+    styles.matched.input.noteFocus(core, cause);
+    if (styles.has_input_change) return;
+    if (!styles.has_followers and styles.sets.read_states.count() == 0) return;
+    if (styles.seen.isSame(core, &styles.matched.input)) return;
+    styles.has_input_change = true;
+}
+
+/// Follows what the pointer and the keyboard did since it last did: matches
+/// again the elements that the sets of the user action states that changed
+/// reach, and restyles alone those whose rules changed and those whose
+/// columns follow a state that changed, with no body. A frame runs it
+/// after the bodies and before layout.
+pub fn followInput(styles: *Styles, core: *Core) Allocator.Error!void {
+    const input = &styles.matched.input;
+    if (!styles.has_input_change and styles.seen.isSame(core, input)) return;
+    styles.has_input_change = false;
+    const gpa = core.gpa;
+    try input.refresh(gpa, core);
+    styles.changes.clearRetainingCapacity();
+    try styles.seen.take(gpa, core, input, &styles.changes);
+    if (styles.changes.items.len == 0) return;
+    styles.pass +%= 1;
+    for (styles.changes.items) |change| {
+        var states = change.states.iterator();
+        while (states.next()) |state| {
+            // A state of an element no compound that reads it can match
+            // changes no match.
+            if (styles.sets.readsState(state) and styles.sets.passes(core, styles.sets.anchors.get(state), change.element)) {
+                try styles.sets.collect(gpa, core, .userState(state), change.element, &styles.pending);
+            }
+            if (styles.followsState(core, change.element, state)) try styles.stated.append(gpa, change.element);
+        }
+    }
+    try styles.settle(core);
+}
+
+/// Whether the columns of `element` follow `state`.
+fn followsState(styles: *const Styles, core: *const Core, element: tree.Element, state: Input.State) bool {
+    if (element.view >= styles.views.items.len) return false;
+    const view = &styles.views.items[element.view];
+    if (view.renders != core.views.items(.renders)[element.view]) return false;
+    const i = std.sort.binarySearch(Follower, view.followers.items, element.node, orderFollower) orelse return false;
+    return view.followers.items[i].states.contains(state);
+}
+
+/// Matches again the elements on `pending` and restyles alone those whose
+/// rules changed, and those on `stated`, then the views whose slots handed
+/// them another group, and empties both lists. An element of a view this
+/// pass restyled whole is up to date.
+fn settle(styles: *Styles, core: *Core) Allocator.Error!void {
+    const gpa = core.gpa;
+    std.mem.sort(tree.Element, styles.pending.items, {}, orderElement);
+    var last: ?tree.Element = null;
+    for (styles.pending.items) |element| {
+        if (last != null and std.meta.eql(last.?, element)) continue;
+        last = element;
+        if (styles.isRestyled(element.view)) continue;
+        styles.stats.rematched += 1;
+        if (try styles.matched.rematch(gpa, core, &styles.rules.index, element)) try styles.restyleElement(core, element);
+    }
+    for (styles.stated.items) |element| {
+        if (!styles.isRestyled(element.view)) try styles.restyleElement(core, element);
+    }
+    styles.pending.clearRetainingCapacity();
+    styles.stated.clearRetainingCapacity();
+    try styles.restyleQueued(core);
+}
+
+/// Whether this pass restyled view `row` whole.
+fn isRestyled(styles: *const Styles, row: u32) bool {
+    return row < styles.views.items.len and styles.views.items[row].pass == styles.pass;
+}
+
+/// Restyles `element` alone with the rules `matched` keeps, after a change
+/// of its rules or of the states they read, and marks its view for what
+/// that changed. An element whose group changes restyles its whole view,
+/// which hands the group to what is inside it.
+fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator.Error!void {
+    const gpa = core.gpa;
+    const row = element.view;
+    const node = element.node;
+    if (row >= styles.views.items.len) return;
+    const view = &styles.views.items[row];
+    const views = core.views.slice();
+    // A view whose body ran since its restyle is restyled whole next.
+    if (view.renders != views.items(.renders)[row]) return;
+    const tape = &views.items(.tape)[row];
+    const nodes = tape.nodes.slice();
+    if (node >= nodes.len or view.groups.items.len != nodes.len) return;
+    switch (nodes.items(.kind)[node]) {
+        .text, .icon => return,
+        .box, .slot => {},
+    }
+    styles.stats.alone += 1;
+
+    const saved_at = std.sort.binarySearch(Saved, view.saved.items, node, orderSaved);
+    const found = tape.decorOf(node);
+    const declared: Saved = if (saved_at) |i| view.saved.items[i] else .{
+        .node = node,
+        .layout = nodes.items(.layout)[node],
+        .paint = nodes.items(.paint)[node],
+        .decor = if (found) |i| tape.decors.items[i] else null,
+    };
+    const attached: style.Inherited = if (std.sort.binarySearch(Tape.Inherited, tape.inherited.items, node, orderInherited)) |i| tape.inherited.items[i].declared else .{};
+    const declared_style = withAttached(declared.style(), attached);
+    const parent = nodes.items(.parent)[node];
+    const outer = if (parent == node) core.handed.items[row].group else view.groups.items[parent];
+
+    const entries = styles.matched.rulesOf(element);
+    var styled: state_looks.Styled = .{ .computed = declared_style };
+    var own = attached;
+    if (entries.len != 0) {
+        var up: Parent = .{ .core = core, .element = element, .color = core.groups.get(outer).color };
+        styled = (try styles.styleOne(core, element, entries, declared_style, &up))[0];
+        own = ownOf(attached, &styled.computed);
+    }
+    const group = if (std.meta.eql(own, style.Inherited{})) outer else try core.groups.step(gpa, outer, own);
+    if (group != view.groups.items[node]) return styles.restyleView(core, row);
+
+    var change = try putAlone(gpa, tape, view, &declared, saved_at, &declared_style, found, &styled.computed);
+    if (try styles.retarget(gpa, core, tape, view, element, styled.looks)) change = change.max(.paint);
+    try setFollower(gpa, view, node, styled.follows);
+    if (styled.follows.count() != 0) styles.has_followers = true;
+    try inherit.mark(core, row, change);
+}
+
+/// Puts back what the sheet gave the target of `element`, gives it `looks`
+/// again, and returns whether the target changed.
+fn retarget(styles: *Styles, gpa: Allocator, core: *const Core, tape: *Tape, view: *View, element: tree.Element, looks: ?state_looks.Looks) Allocator.Error!bool {
+    const node = element.node;
+    const before: ?TargetLooks = if (tape.targetOf(node)) |i| .of(tape.targets.items[i]) else null;
+    if (std.sort.binarySearch(SavedTarget, view.targets.items, node, orderSavedTarget)) |k| {
+        try styles.targets_before.ensureUnusedCapacity(gpa, 1);
+        restoreTarget(styles, tape, view.targets.orderedRemove(k));
+    }
+    if (looks != null or styles.isAnchor(core, element)) try styles.applyTarget(gpa, core, tape, view, element, looks);
+    const after: ?TargetLooks = if (tape.targetOf(node)) |i| .of(tape.targets.items[i]) else null;
+    if (before == null or after == null) return before != null or after != null;
+    return !before.?.eql(after.?);
+}
+
+/// Keeps in `view` that the columns of element `node` follow `states`, or
+/// none.
+fn setFollower(gpa: Allocator, view: *View, node: u32, states: Input.States) Allocator.Error!void {
+    const followers = &view.followers;
+    const at = std.sort.lowerBound(Follower, followers.items, node, orderFollower);
+    const is_kept = at < followers.items.len and followers.items[at].node == node;
+    if (states.count() == 0) {
+        if (is_kept) _ = followers.orderedRemove(at);
+    } else if (is_kept) {
+        followers.items[at].states = states;
+    } else {
+        try followers.insert(gpa, at, .{ .node = node, .states = states });
+    }
 }
 
 /// Whether the body of view `row` ran since a sheet last restyled it.
@@ -456,6 +898,55 @@ fn put(
         _ = tape.decors.orderedRemove(index);
     }
     return true;
+}
+
+/// Writes `computed` into the columns and decor of one element restyled
+/// alone, whose declared values `declared` holds, kept in `view.saved` at
+/// `saved_at` or not kept, and keeps them there when the two differ.
+/// Returns what changed.
+fn putAlone(
+    gpa: Allocator,
+    tape: *Tape,
+    view: *View,
+    declared: *const Saved,
+    saved_at: ?usize,
+    declared_style: *const Style,
+    found: ?u32,
+    computed: *const Style,
+) Allocator.Error!inherit.Change {
+    const node = declared.node;
+    const nodes = tape.nodes.slice();
+    const layout = &nodes.items(.layout)[node];
+    const paint = &nodes.items(.paint)[node];
+    const next_layout = computed.layoutColumn(declared.layout);
+    const next_paint = computed.paintColumn();
+    const is_decor_kept = std.meta.eql(declared_style.shadow, computed.shadow) and
+        std.meta.eql(declared_style.gradient, computed.gradient) and declared_style.opacity == computed.opacity;
+    const next_decor: ?Tape.Decor = if (is_decor_kept) declared.decor else .{ .node = node, .shadow = computed.shadow, .gradient = computed.gradient, .opacity = computed.opacity };
+
+    const decor: ?Tape.Decor = if (found) |index| tape.decors.items[index] else null;
+    const is_restyled = !std.meta.eql(next_layout, declared.layout) or !std.meta.eql(next_paint, declared.paint) or !eqlDecor(declared.decor, next_decor);
+    if (is_restyled and saved_at == null) {
+        try view.saved.insert(gpa, std.sort.lowerBound(Saved, view.saved.items, node, orderSaved), declared.*);
+    } else if (!is_restyled) {
+        if (saved_at) |at| _ = view.saved.orderedRemove(at);
+    }
+    if (found == null and next_decor != null) try tape.decors.ensureUnusedCapacity(gpa, 1);
+    const is_moved = !std.meta.eql(next_layout, layout.*);
+    if (!is_moved and std.meta.eql(next_paint, paint.*) and eqlDecor(decor, next_decor)) return .none;
+    layout.* = next_layout;
+    paint.* = next_paint;
+    if (next_decor) |record| {
+        if (found) |index| {
+            tape.decors.items[index] = record;
+        } else {
+            const at = std.sort.lowerBound(Tape.Decor, tape.decors.items, node, orderDecor);
+            tape.decors.insertAssumeCapacity(at, record);
+        }
+    } else if (found) |index| {
+        _ = tape.decors.orderedRemove(index);
+    }
+    return if (is_moved) .layout else .paint;
 }
 
 /// Whether two decors, or none, paint the same.

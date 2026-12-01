@@ -1,0 +1,237 @@
+//! The looks that a sheet's user action rules give an element, so that a
+//! change of hover, press or focus rewrites its record and restyles
+//! nothing, as `zui.looks` does for the looks a body declares.
+//!
+//! An element's rules may hold some that apply only while it is hovered,
+//! active or focused, such as `.button:hover`, as `Index.Entry.requires`
+//! says. When each of those sets only what a look can rewrite, which is a
+//! background, a border's color, the color of a shadow the element has, a
+//! gradient in place of one it has, and the color of the texts its own
+//! view declares inside it, and the looks of the states put over each
+//! other as `zui.looks.resolve` puts them give what the cascade gives in
+//! every combination of the states, the element keeps the style it has at
+//! rest in its columns and the looks in its target. A change of state then
+//! rewrites its record, with no restyle, no layout and no paint.
+//!
+//! Any other element's columns follow its state: `follows` names the
+//! states its rules read, and a change of one restyles it, with no body.
+//!
+//! Modelled on `zui.looks.resolve`, which puts optional overrides over what
+//! an element declared with `orelse`, as `resolveTargetQuery` in
+//! std/zig/system.zig puts a `Target.Query` over the native target.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const Input = @import("../match/Input.zig");
+const Rules = @import("../cascade/Rules.zig");
+const Style = @import("../cascade/Style.zig");
+const Styles = @import("../cascade/Styles.zig");
+const style = @import("../../style.zig");
+const Tape = @import("../../Tape.zig");
+
+/// The looks of the three states a look can stand for.
+pub const Looks = struct {
+    focus: style.Look = .{},
+    hover: style.Look = .{},
+    active: style.Look = .{},
+
+    /// Whether any look sets a color for the texts inside.
+    pub fn tints(looks: Looks) bool {
+        return looks.focus.color != null or looks.hover.color != null or looks.active.color != null;
+    }
+};
+
+/// The states a look can stand for, in the order `zui.looks.resolve` puts
+/// them over each other: a later one wins.
+const looked = [_]Input.State{ .focus, .hover, .active };
+
+/// What a sheet gives an element whose rules hold some that apply only in
+/// a user action state.
+pub const Styled = struct {
+    /// What its columns hold.
+    computed: Style,
+    /// Its looks, or null when its columns follow its state.
+    looks: ?Looks = null,
+    /// The states its columns follow.
+    follows: Input.States = .empty,
+};
+
+/// What the entries `entries` of `rules`, which match an element that
+/// declared `declared`, give it, now that it is in `now`. `conditional` is
+/// every state an entry requires. `reaches_views` holds for an element
+/// with a view mounted inside it, whose texts a look's color does not
+/// reach. `scratch` holds the entries of each state.
+pub fn resolve(
+    gpa: Allocator,
+    rules: *const Rules,
+    entries: []const u32,
+    conditional: Input.States,
+    now: Input.States,
+    declared: Style,
+    parent: *Styles.Parent,
+    reaches_views: bool,
+    scratch: *std.ArrayList(u32),
+) Allocator.Error!Styled {
+    if (try resolveLooks(gpa, rules, entries, conditional, declared, parent, reaches_views, scratch)) |styled| return styled;
+    return .{ .computed = try cascadeIn(gpa, rules, entries, now, declared, parent, scratch), .follows = conditional };
+}
+
+/// The rest style and the looks of an element, or null when its states
+/// need more than looks.
+fn resolveLooks(
+    gpa: Allocator,
+    rules: *const Rules,
+    entries: []const u32,
+    conditional: Input.States,
+    declared: Style,
+    parent: *Styles.Parent,
+    reaches_views: bool,
+    scratch: *std.ArrayList(u32),
+) Allocator.Error!?Styled {
+    for (std.enums.values(Input.State)) |state| {
+        if (conditional.contains(state) and std.mem.findScalar(Input.State, &looked, state) == null) return null;
+    }
+    const base = try cascadeIn(gpa, rules, entries, .empty, declared, parent, scratch);
+    var looks: Looks = .{};
+    for (looked) |state| {
+        if (!conditional.contains(state)) continue;
+        const full = try cascadeIn(gpa, rules, entries, .initOne(state), declared, parent, scratch);
+        lookPtr(&looks, state).* = lookOf(&base, &full, reaches_views) orelse return null;
+    }
+    // Two or three states at once: the looks over each other must give
+    // what the cascade gives, which a later rule of an earlier state can
+    // break.
+    for (1..1 << looked.len) |mask| {
+        var states: Input.States = .empty;
+        for (looked, 0..) |state, bit| {
+            if (mask & (@as(usize, 1) << @intCast(bit)) != 0) states.insert(state);
+        }
+        if (states.count() < 2 or !states.subsetOf(conditional)) continue;
+        const full = try cascadeIn(gpa, rules, entries, states, declared, parent, scratch);
+        const shown = overlay(base, looks, states);
+        if (!isSame(&shown, &full)) return null;
+    }
+    return .{ .computed = base, .looks = looks };
+}
+
+/// The cascade of those of `entries` whose states are all in `states`.
+fn cascadeIn(
+    gpa: Allocator,
+    rules: *const Rules,
+    entries: []const u32,
+    states: Input.States,
+    declared: Style,
+    parent: *Styles.Parent,
+    scratch: *std.ArrayList(u32),
+) Allocator.Error!Style {
+    scratch.clearRetainingCapacity();
+    for (entries) |entry| {
+        if (rules.index.entries[entry].requires.subsetOf(states)) try scratch.append(gpa, entry);
+    }
+    return Styles.cascade(rules, scratch.items, declared, parent);
+}
+
+fn lookPtr(looks: *Looks, state: Input.State) *style.Look {
+    return switch (state) {
+        .focus => &looks.focus,
+        .hover => &looks.hover,
+        .active => &looks.active,
+        else => unreachable,
+    };
+}
+
+/// The look that turns `base` into `full`, or null when they differ in
+/// something a look cannot rewrite.
+pub fn lookOf(base: *const Style, full: *const Style, reaches_views: bool) ?style.Look {
+    var look: style.Look = .{};
+    for (std.enums.values(Style.Property)) |property| {
+        if (base.eqlProperty(full, property)) continue;
+        switch (property) {
+            .background => look.background = full.background,
+            .border_color => look.border_color = full.border_color,
+            .color => look.color = if (reaches_views) return null else full.color orelse return null,
+            .shadow => {
+                const from = base.shadow orelse return null;
+                const to = full.shadow orelse return null;
+                var moved = from;
+                moved.color = to.color;
+                if (!std.meta.eql(moved, to)) return null;
+                look.shadow_color = to.color;
+            },
+            .gradient => {
+                if (base.gradient == null) return null;
+                look.gradient = full.gradient orelse return null;
+            },
+            else => return null,
+        }
+    }
+    return look;
+}
+
+/// What an element that holds `base` shows with the looks of `states` over
+/// it, as `zui.looks.resolve`, `resolveDecor` and `colorOf` put them.
+fn overlay(base: Style, looks: Looks, states: Input.States) Style {
+    var shown = base;
+    for (looked) |state| {
+        if (!states.contains(state)) continue;
+        const look = switch (state) {
+            .focus => looks.focus,
+            .hover => looks.hover,
+            .active => looks.active,
+            else => unreachable,
+        };
+        shown.background = look.background orelse shown.background;
+        shown.border_color = look.border_color orelse shown.border_color;
+        if (shown.shadow) |*shadow| shadow.color = look.shadow_color orelse shadow.color;
+        shown.gradient = look.gradient orelse shown.gradient;
+        shown.color = look.color orelse shown.color;
+    }
+    return shown;
+}
+
+fn isSame(a: *const Style, b: *const Style) bool {
+    for (std.enums.values(Style.Property)) |property| {
+        if (!a.eqlProperty(b, property)) return false;
+    }
+    return true;
+}
+
+/// What a target keeps of a look: the body's own fields, and the sheet's
+/// where the body set none, since what an element declares in Zig wins
+/// over the sheet's rules (css-cascade-5 §style-attr).
+pub fn merge(own: Tape.Target.Look, sheet: style.Look) Tape.Target.Look {
+    var look: style.Look = .{};
+    inline for (@typeInfo(style.Look).@"struct".field_names) |name| {
+        @field(look, name) = own.get(name) orelse @field(sheet, name);
+    }
+    return .init(look);
+}
+
+test lookOf {
+    const base: Style = .{ .background = .rgb(0x111111), .shadow = .{ .blur = 4, .color = .rgb(0x000000) } };
+    var hovered = base;
+    hovered.background = .rgb(0x222222);
+    hovered.shadow.?.color = .rgb(0x333333);
+    const look = lookOf(&base, &hovered, false).?;
+    try std.testing.expectEqual(style.Look{ .background = .rgb(0x222222), .shadow_color = .rgb(0x333333) }, look);
+
+    // A look keeps the shadow's place and size, and the element's box.
+    var moved = base;
+    moved.shadow.?.blur = 8;
+    try std.testing.expectEqual(null, lookOf(&base, &moved, false));
+    var padded = base;
+    padded.padding = .all(4);
+    try std.testing.expectEqual(null, lookOf(&base, &padded, false));
+    // A look's color does not reach the views mounted inside.
+    var inked = base;
+    inked.color = .rgb(0xff0000);
+    try std.testing.expectEqual(style.Look{ .color = .rgb(0xff0000) }, lookOf(&base, &inked, false).?);
+    try std.testing.expectEqual(null, lookOf(&base, &inked, true));
+}
+
+test merge {
+    const own: Tape.Target.Look = .init(.{ .background = .rgb(0x0000ff) });
+    const merged = merge(own, .{ .background = .rgb(0xff0000), .border_color = .rgb(0x00ff00) });
+    try std.testing.expectEqual(@as(?@import("../../geometry.zig").Color, .rgb(0x0000ff)), merged.get("background"));
+    try std.testing.expectEqual(@as(?@import("../../geometry.zig").Color, .rgb(0x00ff00)), merged.get("border_color"));
+}

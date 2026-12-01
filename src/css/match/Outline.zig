@@ -13,6 +13,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const testing = std.testing;
 const Index = @import("Index.zig");
+const Input = @import("Input.zig");
 const Matched = @import("Matched.zig");
 const check = @import("check.zig");
 const Sheet = @import("../Sheet.zig");
@@ -72,9 +73,15 @@ pub fn find(outline: *const Outline, name: []const u8) tree.Element {
 }
 
 /// Fails unless the last selector of `source` matches the elements named
-/// `expected`, in the order of the lines, and no other. An element with no
-/// name is `?`.
+/// `expected`, in the order of the lines, and no other, with nothing
+/// hovered, active or focused. An element with no name is `?`.
 pub fn expect(outline: *const Outline, source: [:0]const u8, expected: []const []const u8) !void {
+    return outline.expectInput(source, &Input.none, expected);
+}
+
+/// Fails unless the last selector of `source` matches the elements named
+/// `expected` while the pointer and the keyboard do what `input` says.
+pub fn expectInput(outline: *const Outline, source: [:0]const u8, input: *const Input, expected: []const []const u8) !void {
     const gpa = testing.allocator;
     var sheet = try Sheet.parse(gpa, source, null);
     defer sheet.deinit(gpa);
@@ -82,11 +89,15 @@ pub fn expect(outline: *const Outline, source: [:0]const u8, expected: []const [
     defer index.deinit(gpa);
     var matched: Matched = .{};
     defer matched.deinit(gpa);
+    // The lists are `input`'s, which the matched gives back before it goes.
+    matched.input = input.*;
+    defer matched.input = .{};
     const core = &outline.window.core;
     try matched.refresh(gpa, core, &index);
     const entry: u32 = @intCast(index.entries.len - 1);
 
     var context: check.Context = .init(core, &index);
+    context.input = input;
     var found: std.ArrayList([]const u8) = .empty;
     defer found.deinit(gpa);
     for (outline.lines, outline.elements) |line, element| {
@@ -96,9 +107,16 @@ pub fn expect(outline: *const Outline, source: [:0]const u8, expected: []const [
             std.debug.print("{s}: {s} has the entry {d} times\n", .{ source, line.name, times });
             return error.TestUnexpectedResult;
         }
-        const is_found = times == 1;
-        if (is_found != context.matchesEntry(entry, element)) {
+        const is_kept = times == 1;
+        if (is_kept != context.matchesEntry(entry, element)) {
             std.debug.print("{s}: the index and the check disagree on {s}\n", .{ source, line.name });
+            return error.TestUnexpectedResult;
+        }
+        // The cascade applies a kept entry while its element matches the
+        // user action pseudo-classes it leaves to it.
+        const is_found = is_kept and index.entries[entry].requires.subsetOf(input.of(element));
+        if (is_found != context.matchesEntryNow(entry, element)) {
+            std.debug.print("{s}: the cascade and the check disagree on {s}\n", .{ source, line.name });
             return error.TestUnexpectedResult;
         }
         if (is_found) try found.append(gpa, if (line.name.len == 0) "?" else line.name);
