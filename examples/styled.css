@@ -34,6 +34,7 @@
 
 .button {
   padding: 8px 16px;
+  cursor: pointer;
   border: 3px solid #3e63dd;
   border-radius: 6px;
   background-color: #3e63dd;

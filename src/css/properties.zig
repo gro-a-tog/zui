@@ -109,6 +109,7 @@ pub const mapped = [_]Mapping{
     .{ .property = "border-radius", .target = .box, .fields = &.{"radius"} },
     .{ .property = "border-width", .target = .box, .fields = &.{"border"} },
     .{ .property = "color", .target = .inherited, .fields = &.{"color"} },
+    .{ .property = "cursor", .target = .box, .fields = &.{"cursor"} },
     .{ .property = "flex-direction", .target = .box, .fields = &.{"direction"} },
     .{ .property = "flex-grow", .target = .box, .fields = &.{ "width", "height" } },
     .{ .property = "font-size", .target = .inherited, .fields = &.{"size"} },

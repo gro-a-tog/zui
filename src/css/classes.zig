@@ -260,6 +260,8 @@ const Builder = struct {
         } else if (eql(u8, property, "border-radius")) {
             const l = values.lengths() orelse return false;
             box.radius = .{ .top_left = l[0], .top_right = l[1], .bottom_right = l[2], .bottom_left = l[3] };
+        } else if (eql(u8, property, "cursor")) {
+            box.cursor = values.cursor() orelse return false;
         } else if (eql(u8, property, "color")) {
             inherited.color = values.color() orelse return false;
         } else if (eql(u8, property, "font-size")) {
@@ -402,6 +404,18 @@ const Values = struct {
             if (tokenizer.eqlKeyword(v.textOf(token), entry[0])) return entry[1];
         }
         return null;
+    }
+
+    /// A keyword of CSS's `cursor`, which names a shape of `style.Cursor`
+    /// with `_` for `-`.
+    fn cursor(v: *Values) ?style.Cursor {
+        const token = v.next() orelse return null;
+        if (token.tag != .ident) return null;
+        const raw = v.textOf(token);
+        var buffer: [32]u8 = undefined;
+        if (raw.len > buffer.len) return null;
+        for (raw, buffer[0..raw.len]) |c, *slot| slot.* = if (c == '-') '_' else std.ascii.toLower(c);
+        return std.meta.stringToEnum(style.Cursor, buffer[0..raw.len]);
     }
 
     fn color(v: *Values) ?Color {
@@ -614,6 +628,14 @@ test "what zui does not map stays in the sheet and is listed" {
     try std.testing.expectEqual(4, app.class("a").box.gap.?);
     try std.testing.expectEqual(1, app.classes.len);
     try std.testing.expectEqual(5, app.sheet.rules.len);
+}
+
+test "cursor names a pointer shape" {
+    const app = comptime sheet(".link { cursor: pointer } .split { cursor: col-resize } .odd { cursor: url(hand.png), auto }");
+    try std.testing.expectEqual(style.Cursor.pointer, app.class("link").box.cursor.?);
+    try std.testing.expectEqual(style.Cursor.col_resize, app.class("split").box.cursor.?);
+    try std.testing.expectEqual(null, app.class("odd").box.cursor);
+    try std.testing.expectEqual(Unmapped.Reason.value, app.unmapped[0].reason);
 }
 
 test "classes compose" {
