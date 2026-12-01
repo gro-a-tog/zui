@@ -482,9 +482,10 @@ test "a suspended window, and the wait that ends when it is shown again" {
 // until it shows it again. What that risks is the driver's. One that
 // presents in FIFO mode waits in each present for the answer to the frame
 // before, so the second tick after the cover blocks the renderer's worker
-// in the present, the tick after that blocks the loop in its next draw,
-// and no timer, input or other window of the app runs until the window
-// shows again. .audit/probes/hidden-windows/findings.md has the stacks.
+// in the present. The loop hands the worker one more frame and blocks in
+// the draw of the tick after, and no timer, input or other window of the
+// app runs until the window shows again.
+// .audit/probes/hidden-windows/findings.md has the stacks.
 test "a window that another covers is not told, and gets no frame until it shows again" {
     var platform = try display_test.connect();
     defer platform.deinit();
