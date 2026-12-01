@@ -29,6 +29,17 @@
 //! loop again: a window whose views wait on such a timer wakes once each
 //! time it comes due, and an app with no timer and no input does not wake.
 //!
+//! A window that the platform says is suspended, because nobody sees it,
+//! draws nothing: no frame would show, and a present could wait for a frame
+//! that the platform does not take. Its timers, wakes and input still run
+//! its views, and a frame timer waits with what they ask to draw. When the
+//! platform shows the window again, `wait` returns, and the window draws
+//! one frame with what its views hold then. A platform that cannot say so
+//! shows every window, so a hidden one goes on drawing its ticks. A driver
+//! whose present waits for the compositor to take the frame before then
+//! stops the loop until the window shows again, as the test of a covered
+//! window in backend/wayland/Window.zig says.
+//!
 //! Each window has a queue where workers post wakes for its views. A post
 //! makes the platform's `wait` return, and the loop drains every window's
 //! queue after each `wait`, because the platform does not say which window
@@ -321,7 +332,7 @@ pub fn App(comptime Backend: type) type {
         /// the platform to say when it takes the next.
         fn drawChanged(app: *Self) !void {
             for (app.windows.items) |window| {
-                if (window.pace != .ready) continue;
+                if (window.pace != .ready or backend.isSuspended(window.platform)) continue;
                 try window.content.runFrameTimers();
                 if (!window.content.needsFrame()) continue;
                 try window.content.frame();
@@ -416,9 +427,17 @@ const Script = struct {
         text_input: ?input.TextInput = null,
         /// How many times the app told the input method something.
         text_input_calls: u32 = 0,
+        /// Whether the platform has stopped showing the window. A test sets
+        /// it, and wakes the app with no event when it clears it, as a
+        /// platform's `wait` returns when it shows a window again.
+        is_suspended: bool = false,
 
         pub fn id(window: *const Window) input.WindowId {
             return window.number;
+        }
+
+        pub fn isSuspended(window: *const Window) bool {
+            return window.is_suspended;
         }
 
         pub fn size(window: *const Window) geometry.Size {
@@ -1291,4 +1310,134 @@ test "a scroll draws once for each frame the platform takes, until it stops" {
     try testing.expectEqual(6, renderer.draws);
     try testing.expectEqual(6, window.platform.frame_requests);
     try testing.expectEqual(1, runs);
+}
+
+/// A view that runs every second, as a clock does, and shows how often it
+/// ticked as the width of a bar: ten pixels, and ten more for each tick.
+const Bar = struct {
+    pub const Props = struct { log: *Ticker.Log };
+
+    pub fn render(_: *Bar, ui: *Ui, props: Props) !void {
+        props.log.runs += 1;
+        if (ui.isDue(Ticker.tick_id)) props.log.ticks += 1;
+        ui.runEvery(Ticker.tick_id, .fromSeconds(1));
+        const width: f32 = @floatFromInt(10 * (props.log.ticks + 1));
+        ui.close(ui.open(.{ .width = .{ .fixed = width }, .height = .{ .fixed = 10 }, .background = .rgb(0x336699) }));
+    }
+
+    /// The width of the bar in the scene the renderer was handed last. No
+    /// look patches it, so it holds what the last frame drew.
+    fn drawnWidth(window: *const TestApp.Window) !f32 {
+        const records = try window.content.renderer.records(testing.allocator);
+        defer testing.allocator.free(records);
+        return records[0].rect.w;
+    }
+};
+
+test "a suspended window draws nothing while its timers run its views, and one frame when it is shown again" {
+    var log: Ticker.Log = .{};
+    var app: TestApp = try .init(testing.allocator, testing.io, .{});
+    defer app.deinit();
+    app.now = .zero;
+    const window = try app.openWindow(Bar, .{ .log = &log }, .{});
+    const renderer = &window.content.renderer;
+    try wake(&app, &.{resized(0, 400, 300)});
+    try wake(&app, &.{frameReady(0)});
+    try testing.expectEqual(10, try Bar.drawnWidth(window));
+
+    window.platform.is_suspended = true;
+    const second: Io.Timeout = .{ .duration = .{ .raw = .fromSeconds(1), .clock = .awake } };
+    for (1..6) |ticks| {
+        // The loop still sleeps until each tick, and the tick runs the view.
+        try testing.expectEqual(second, app.platform.timeout);
+        try tick(&app, .fromSeconds(1));
+        try testing.expectEqual(ticks, log.ticks);
+    }
+    try testing.expectEqual(1, renderer.draws);
+    try testing.expectEqual(1, app.stats.frames);
+
+    // One frame, which shows the fifth tick and asks the platform for
+    // nothing, as the frame of a tick does.
+    window.platform.is_suspended = false;
+    try wake(&app, &.{});
+    try testing.expectEqual(2, renderer.draws);
+    try testing.expectEqual(60, try Bar.drawnWidth(window));
+    try testing.expectEqual(1, window.platform.frame_requests);
+
+    try tick(&app, .fromSeconds(1));
+    try testing.expectEqual(3, renderer.draws);
+    try testing.expectEqual(70, try Bar.drawnWidth(window));
+}
+
+test "a frame timer waits while its window is suspended, even for a frame the platform takes" {
+    var log: Timed.Log = .{};
+    var app: TestApp = try .init(testing.allocator, testing.io, .{});
+    defer app.deinit();
+    const window = try app.openWindow(Timed, .{ .log = &log, .animate = true }, .{});
+    const renderer = &window.content.renderer;
+    try wake(&app, &.{resized(0, 400, 300)});
+    try testing.expectEqual(1, window.platform.frame_requests);
+
+    // A platform may still say that it takes a frame of a window it no
+    // longer shows. Nothing waits on a timer, so the loop sleeps until the
+    // platform has something.
+    window.platform.is_suspended = true;
+    try wake(&app, &.{frameReady(0)});
+    try wake(&app, &.{frameReady(0)});
+    try testing.expectEqual(0, log.heard);
+    try testing.expectEqual(1, renderer.draws);
+    try testing.expectEqual(1, window.platform.frame_requests);
+    try testing.expectEqual(.none, std.meta.activeTag(app.platform.timeout));
+
+    // The animation goes on from where it stopped, at the platform's pace.
+    window.platform.is_suspended = false;
+    try wake(&app, &.{});
+    try testing.expectEqual(1, log.heard);
+    try testing.expectEqual(2, renderer.draws);
+    try testing.expectEqual(2, window.platform.frame_requests);
+    try wake(&app, &.{frameReady(0)});
+    try testing.expectEqual(2, log.heard);
+    try testing.expectEqual(3, renderer.draws);
+}
+
+test "input reaches a suspended window, which draws what it changed once it is shown again" {
+    var log: Clicker.Log = .{};
+    var app: TestApp = try .init(testing.allocator, testing.io, .{});
+    defer app.deinit();
+    const window = try app.openWindow(Clicker, .{ .log = &log }, .{});
+    const renderer = &window.content.renderer;
+    try wake(&app, &.{resized(0, 400, 300)});
+    try wake(&app, &.{frameReady(0)});
+
+    window.platform.is_suspended = true;
+    try wake(&app, &.{ pointerMoved(0, 50, 30), leftButton(0, 50, 30, true), leftButton(0, 50, 30, false) });
+    try testing.expectEqual(1, log.clicks);
+    try testing.expectEqual(1, renderer.draws);
+
+    window.platform.is_suspended = false;
+    try wake(&app, &.{});
+    try testing.expectEqual(2, renderer.draws);
+    try testing.expectEqual(Clicker.hover, try Clicker.buttonColor(window));
+    // Input comes in streams, so the frame that shows it asks for the next.
+    try testing.expectEqual(2, window.platform.frame_requests);
+}
+
+test "a worker's post runs the view of a suspended window, which draws it once it is shown again" {
+    var log: Sleeper.Log = .{};
+    var app: TestApp = try .init(testing.allocator, testing.io, .{});
+    defer app.deinit();
+    const window = try app.openWindow(Sleeper, .{ .log = &log }, .{});
+    try wake(&app, &.{resized(0, 400, 300)});
+    try wake(&app, &.{frameReady(0)});
+
+    window.platform.is_suspended = true;
+    log.invalidator.?.post(testing.io);
+    try wake(&app, &.{});
+    try testing.expectEqual(1, log.woken);
+    try testing.expectEqual(1, window.content.renderer.draws);
+
+    window.platform.is_suspended = false;
+    try wake(&app, &.{});
+    try testing.expectEqual(2, window.content.renderer.draws);
+    try testing.expectEqual(1, log.woken);
 }
