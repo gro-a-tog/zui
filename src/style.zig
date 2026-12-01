@@ -223,6 +223,38 @@ pub const Border = struct {
     color: Color = .transparent,
 };
 
+/// A shadow under an element: the element's rounded rectangle, moved, grown
+/// and blurred, as `box-shadow` is in CSS. It is drawn under the element
+/// and is not cut away there, so a translucent background shows it.
+pub const Shadow = struct {
+    /// How far the shadow is moved from the element, in logical pixels.
+    offset: geometry.Point = .{},
+    /// How far the shadow fades past its edge, in logical pixels. The blur
+    /// is a Gaussian whose standard deviation is half of this, as in CSS.
+    blur: f32 = 0,
+    /// How far the shadow's rectangle reaches past the element's on every
+    /// side before the blur, in logical pixels. A rounded corner grows by
+    /// as much. A negative spread shrinks the rectangle.
+    spread: f32 = 0,
+    color: Color = .rgba(0x00000040),
+};
+
+/// A background that changes from one color to another along a line, as
+/// `linear-gradient` with two stops is in CSS. The line runs through the
+/// element's center and is as long as it must be for the corners farthest
+/// along it to take the two colors. Between them the colors mix with their
+/// alpha multiplied in.
+pub const Gradient = struct {
+    /// Where the line points, in degrees clockwise from up: 0 runs from the
+    /// bottom edge to the top, 90 from the left edge to the right, and 180
+    /// from the top down.
+    angle: f32 = 180,
+    /// The color where the line starts.
+    from: Color,
+    /// The color where the line ends.
+    to: Color,
+};
+
 /// What an element paints differently while the pointer or the keyboard is
 /// on it. A null field keeps what the element declared. zui applies a look
 /// by rewriting the element's record, so a look runs no body and no layout,
@@ -230,10 +262,16 @@ pub const Border = struct {
 pub const Look = struct {
     background: ?Color = null,
     border_color: ?Color = null,
+    /// The color of the element's shadow. An element that declared no
+    /// shadow gets none.
+    shadow_color: ?Color = null,
+    /// A gradient in place of the element's own gradient or background.
+    gradient: ?Gradient = null,
 
     /// Whether the look changes anything.
     pub inline fn isSet(look: Look) bool {
-        return look.background != null or look.border_color != null;
+        return look.background != null or look.border_color != null or
+            look.shadow_color != null or look.gradient != null;
     }
 };
 
@@ -335,6 +373,15 @@ pub const Box = struct {
     background: Color = .transparent,
     border: Border = .{},
     radius: geometry.Corners = .{},
+    /// A shadow under it, or none.
+    shadow: ?Shadow = null,
+    /// A background that changes along a line, drawn in place of
+    /// `background`.
+    gradient: ?Gradient = null,
+    /// Multiplies the alpha of everything it and its children paint, from 0
+    /// to 1. Each record takes it on its own, so where two children overlap,
+    /// the one below shows through the one above.
+    opacity: f32 = 1,
     /// What it paints while the pointer is over it or over an element
     /// inside it.
     hover: Look = .{},
@@ -412,6 +459,12 @@ pub const Box = struct {
             box.align_self != .auto or box.flex.grow != 0 or box.flex.shrink != 0 or box.flex.basis != .auto or
             box.order != 0 or !box.margin.isZero() or box.min_width != .auto or box.max_width != .auto or
             box.min_height != .auto or box.max_height != .auto or box.aspect_ratio != 0 or box.box_sizing != .border_box;
+    }
+
+    /// Whether the element paints a shadow, a gradient or an opacity, which
+    /// is whether the tape keeps a `Tape.Decor` for it.
+    pub inline fn hasDecor(box: Box) bool {
+        return box.shadow != null or box.gradient != null or box.opacity != 1;
     }
 
     /// Whether the element clips its children, which is whether the tape

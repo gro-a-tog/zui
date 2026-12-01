@@ -31,7 +31,7 @@ The owner decided on 2026-12-01 that zui supports CSS fully, and that a zui app 
 | C6. Paint | Every border style, backgrounds with images and gradients, shadows, transforms, filters, clipping and masks, blend modes. | As C3. |
 | C7. Motion | Transitions and `@keyframes` animations that run no app code per frame. | As C3, at sampled times. |
 | C8. Queries | Media queries and container queries. | As C3, at several window sizes. |
-| W. Web speed | The benchmark's scenes and a styled app, in Electron and in Tauri, beside zui. | zui starts sooner, holds less memory, and builds each frame faster than both, by the benchmark. |
+| W. Web speed | The benchmark's scenes and a styled app, in Electron and in Tauri, beside zui. A Tauri app keeps its state in Rust and sends each change through Tauri's IPC to its page, and the benchmark times that path too. | zui is substantially faster than Tauri and Electron on every measure, by the benchmark: the time from a change of state to the frame, start-up, memory and the cost of sitting idle. The bar for "substantially" is set from the first numbers. |
 
 WebKitGTK 2.54 is on the development machine, so a reference test can render the same HTML and CSS with it and compare pictures with zui's software renderer. `zig build reftest` does it for each directory of `tests/reftest/`, and `.audit/probes/reftest/README.md` lists where zui and CSS differ.
 
@@ -51,6 +51,8 @@ On 2026-11-30 the owner decided that zui takes its libraries from the forks the 
 | Fonts | Fontconfig, FreeType and HarfBuzz from the system. | `inter` as the bundled font and `freetype` from the forge. Fontconfig and HarfBuzz stay system libraries, since the forge has neither. |
 
 On 2026-12-01 the owner decided two more things. Styling comes in three layers: CSS's vocabulary as fields an element can set, reusable styles merged at compile time, and real `.css` files parsed at compile time into those styles, both the Zig way and the files. And the GPU and the compositor redraw only what changed: zui computes the damage of each frame, tells the compositor, and draws only that. Lanes `looks`, `style-classes`, `css-files` and `damage` build them.
+
+The owner also decided, on 2026-12-01, that zui supports all of CSS that applies to an interface with no HTML, keeps its lead over gpui at every landing, and is substantially faster than Tauri and Electron. gpui is the comparison of a Rust toolkit with a Zig one. Tauri draws with WebKitGTK, so its frames are WebKit's, and its Rust side is the app's state and the IPC that carries each change to the page.
 
 ## Decisions that wait for the owner
 
