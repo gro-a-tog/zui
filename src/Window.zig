@@ -24,6 +24,7 @@ const layout = @import("layout.zig");
 const Pointer = @import("Pointer.zig");
 const Scene = @import("scene.zig").Scene;
 const paintSegment = @import("scene.zig").paint;
+const moveClip = @import("scene.zig").moveClip;
 const composeScene = @import("scene.zig").compose;
 const event_pass = @import("event_pass.zig");
 const Delivery = event_pass.Delivery;
@@ -191,6 +192,27 @@ pub fn invalidate(core: *Self, index: u32) void {
 pub fn wakeWatching(core: *Self, key: Tape.Key, what: view.Watches) void {
     const index = core.by_key.get(key) orelse return;
     if (core.views.items(.watches)[index].hasAny(what)) core.invalidate(index);
+}
+
+/// Moves the children of clip `clip` of view `index` so that the point
+/// `offset` of their content shows at the clip's corner, as far as the
+/// content reaches, and returns whether the offset changed. The next frame
+/// composes again, and runs no body and lays out nothing, except for a view
+/// whose body asked `Ui.scrollOffset`, which renders.
+pub fn scrollTo(core: *Self, index: u32, clip: u32, offset: geometry.Point) bool {
+    const views = core.views.slice();
+    const entry = &views.items(.tape)[index].clips.items[clip];
+    const next = entry.clamp(offset);
+    if (std.meta.eql(next, entry.offset)) return false;
+    const before = entry.placed(core.scene.scale);
+    entry.offset = next;
+    const placed = entry.placed(core.scene.scale);
+    if (!std.meta.eql(placed, before)) {
+        moveClip(&core.scene.segments.items[views.items(.segment)[index]], clip, placed);
+        core.is_stale = true;
+    }
+    core.wakeWatching(views.items(.key)[index], .{ .scroll = true });
+    return true;
 }
 
 /// Gives the window a new size in logical pixels and a new scale. The next
@@ -570,11 +592,15 @@ fn destroyView(core: *Self, index: u32) void {
     views.items(.header)[index] = undefined;
     const was_mounted = core.by_key.remove(views.items(.key)[index]);
     assert(was_mounted);
-    views.items(.tape)[index].clearRetainingCapacity();
+    const tape = &views.items(.tape)[index];
+    tape.clearRetainingCapacity();
+    // The next view in this row starts with no offsets.
+    tape.last_clips.clearRetainingCapacity();
     views.items(.dirty)[index] = .{};
     const segment = &core.scene.segments.items[views.items(.segment)[index]];
     segment.records.clearRetainingCapacity();
     segment.children.clearRetainingCapacity();
+    segment.clips.clearRetainingCapacity();
     segment.generation +%= 1;
     core.free_views.appendAssumeCapacity(index);
 }

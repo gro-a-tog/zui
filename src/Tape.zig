@@ -10,7 +10,8 @@
 //! text as a node of std/zig/Zir.zig names a string: by where it starts in
 //! one list of bytes. What few elements have past layout and paint lives in
 //! a list beside `nodes`, as `extra_data` does in Ast.zig, so that an
-//! element which lacks it pays nothing for it.
+//! element which lacks it pays nothing for it: `targets` for input, `clips`
+//! for clipping and scrolling.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -76,6 +77,7 @@ pub const Layout = struct {
     height: style.Sizing,
     padding: geometry.Edges,
     gap: f32,
+    scroll: style.Scroll,
 };
 
 /// The columns paint reads.
@@ -162,7 +164,9 @@ pub const Target = struct {
         focus: bool = false,
         focusable: bool = false,
         scrollable: bool = false,
-        _: u2 = 0,
+        /// The element is a scroll container, which zui moves.
+        scrolls: bool = false,
+        _: u1 = 0,
 
         /// What makes an element take the pointer.
         pub const pointer: Flags = .{ .clickable = true, .hover = true, .focusable = true };
@@ -187,12 +191,59 @@ pub const Target = struct {
                 .focus = box.focus.isSet(),
                 .focusable = box.focusable,
                 .scrollable = box.scrollable,
+                .scrolls = box.scroll != .none,
             },
             .hover = box.hover,
             .active = box.active,
             .focus = box.focus,
             .key_context = box.key_context,
         };
+    }
+};
+
+/// An element that clips its children: a scroll container, or a box that
+/// declared `clip`. A scroll container's offset is state that zui keeps for
+/// the element: a render that declares the element again under the same key
+/// takes it over, and a render that leaves the element out drops it.
+pub const Clip = struct {
+    /// The element, as an index into `nodes`.
+    node: u32,
+    key: Key,
+    /// The innermost clip around this one, as an index into `clips`, or
+    /// `none`.
+    parent: u32,
+    scroll: style.Scroll,
+    /// How far the children are moved up and to the left, in logical
+    /// pixels. Paint keeps it between zero and what `content` allows.
+    offset: geometry.Point = .{},
+    /// Written by paint: the element's box less its border, which nothing
+    /// inside draws outside of, in the view's coordinates.
+    rect: geometry.Rect = .{},
+    /// Written by paint: the size of a box at the corner of `rect` that
+    /// holds the children unmoved and the padding after them. It is never
+    /// smaller than `rect`, and the offset reaches at most the difference.
+    content: geometry.Size = .{},
+
+    pub const none = std.math.maxInt(u32);
+
+    /// The offset as it is drawn: on the nearest device pixel at `scale`,
+    /// so that moved edges stay sharp.
+    pub fn placed(clip: Clip, scale: f32) geometry.Point {
+        return .{ .x = @round(clip.offset.x * scale) / scale, .y = @round(clip.offset.y * scale) / scale };
+    }
+
+    /// The largest offset the content allows.
+    pub fn limit(clip: Clip) geometry.Point {
+        return .{
+            .x = if (clip.scroll.isHorizontal()) @max(clip.content.w - clip.rect.w, 0) else 0,
+            .y = if (clip.scroll.isVertical()) @max(clip.content.h - clip.rect.h, 0) else 0,
+        };
+    }
+
+    /// `offset` as far as the content allows.
+    pub fn clamp(clip: Clip, offset: geometry.Point) geometry.Point {
+        const most = clip.limit();
+        return .{ .x = std.math.clamp(offset.x, 0, most.x), .y = std.math.clamp(offset.y, 0, most.y) };
     }
 };
 
@@ -211,6 +262,10 @@ last_texts: std.ArrayList(Text) = .empty,
 last_bytes: std.ArrayList(u8) = .empty,
 /// The elements that input can reach, in declaration order.
 targets: std.ArrayList(Target) = .empty,
+/// The elements that clip their children, in declaration order, and those
+/// of the render before, whose offsets a render takes over.
+clips: std.ArrayList(Clip) = .empty,
+last_clips: std.ArrayList(Clip) = .empty,
 
 pub const empty: Tape = .{};
 
@@ -221,14 +276,18 @@ pub fn deinit(tape: *Tape, gpa: Allocator) void {
     tape.last_texts.deinit(gpa);
     tape.last_bytes.deinit(gpa);
     tape.targets.deinit(gpa);
+    tape.clips.deinit(gpa);
+    tape.last_clips.deinit(gpa);
     tape.* = undefined;
 }
 
-/// Empties the tape for the next run of its view's body. The texts it held
-/// become those of the render before.
+/// Empties the tape for the next run of its view's body. The texts and the
+/// clips it held become those of the render before.
 pub fn clearRetainingCapacity(tape: *Tape) void {
     std.mem.swap(std.ArrayList(Text), &tape.texts, &tape.last_texts);
     std.mem.swap(std.ArrayList(u8), &tape.bytes, &tape.last_bytes);
+    std.mem.swap(std.ArrayList(Clip), &tape.clips, &tape.last_clips);
+    tape.clips.clearRetainingCapacity();
     tape.nodes.clearRetainingCapacity();
     tape.texts.clearRetainingCapacity();
     tape.bytes.clearRetainingCapacity();
@@ -270,6 +329,60 @@ pub fn forgetLines(tape: *Tape) void {
     }
     tape.last_texts.clearRetainingCapacity();
     tape.last_bytes.clearRetainingCapacity();
+}
+
+/// Appends a clip for the element at `node`, which has the key `key` and
+/// whose innermost clipping ancestor is clip `parent`. A clip of the render
+/// before with the same key gives it its offset and content. Asserts that
+/// `clips` has room.
+pub fn appendClipAssumeCapacity(tape: *Tape, node: u32, key: Key, parent: u32, scroll: style.Scroll) void {
+    const index = tape.clips.items.len;
+    const added = tape.clips.addOneAssumeCapacity();
+    added.* = .{ .node = node, .key = key, .parent = parent, .scroll = scroll };
+    if (scroll == .none) return;
+    // A body mostly declares its clips where it declared them before.
+    const last = tape.last_clips.items;
+    const found = if (index < last.len and last[index].key == key) index else for (last, 0..) |clip, i| {
+        if (clip.key == key) break i;
+    } else return;
+    added.offset = last[found].offset;
+    added.content = last[found].content;
+}
+
+/// The clip of the element at `node`, as an index into `clips`, or null
+/// when the element does not clip.
+pub fn clipOf(tape: *const Tape, node: u32) ?u32 {
+    const index = std.sort.binarySearch(Clip, tape.clips.items, node, orderClip) orelse return null;
+    return @intCast(index);
+}
+
+/// The clip of the element with `key`, as an index into `clips`, or null
+/// when no element of the tape with that key clips.
+pub fn clipByKey(tape: *const Tape, key: Key) ?u32 {
+    for (tape.clips.items, 0..) |clip, i| {
+        if (clip.key == key) return @intCast(i);
+    }
+    return null;
+}
+
+/// The innermost clip around the element at `node`, not counting the
+/// element's own, as an index into `clips`, or `Clip.none`.
+pub fn clipAround(tape: *const Tape, node: u32) u32 {
+    const clips = tape.clips.items;
+    // The last clip declared before the element is the innermost around it,
+    // or lies inside that one.
+    const before = std.sort.lowerBound(Clip, clips, node, orderClip);
+    if (before == 0) return Clip.none;
+    const ends = tape.nodes.items(.end);
+    var at: u32 = @intCast(before - 1);
+    while (at != Clip.none) : (at = clips[at].parent) {
+        if (ends[clips[at].node] > node) return at;
+    }
+    return Clip.none;
+}
+
+fn orderClip(node: u32, clip: Clip) std.math.Order {
+    return std.math.order(node, clip.node);
 }
 
 /// The target of the element at `node`, as an index into `targets`, or null

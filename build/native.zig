@@ -8,6 +8,7 @@ const examples = [_][]const u8{
     "boxes",
     "counter",
     "paragraph",
+    "scroll",
 };
 
 pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) void {

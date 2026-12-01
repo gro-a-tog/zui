@@ -111,12 +111,47 @@ pub fn press(core: *Core, at: Point) Allocator.Error!void {
     focus.pointerPressed(core);
 }
 
-/// A wheel or a touchpad scrolled by `delta` with the pointer at `at`. The
-/// element on top there that is scrollable gets it in an event pass.
+/// A wheel or a touchpad scrolled by `delta` with the pointer at `at`.
+///
+/// Each axis of the scroll goes to the innermost element under the pointer
+/// that takes it, from the one on top that asks for scrolling out to the
+/// window. A scroll container takes an axis it can still move along in the
+/// direction of the scroll, and moves its children by all of it, as far as
+/// they reach. An element that is `scrollable` takes whatever is left, in
+/// an event pass, and nothing past it takes anything.
 pub fn scroll(core: *Core, at: Point, delta: Point) Allocator.Error!void {
     try move(core, at);
-    const target = hit.find(core, at, .{ .scrollable = true }) orelse return;
-    try event_pass.run(core, target.view, .{ .scroll = .{ .target = hit.keyOf(core, target), .delta = delta } });
+    const top = hit.find(core, at, .{ .scrollable = true, .scrolls = true }) orelse return;
+    var rest = delta;
+    var reader: ?hit.Hit = null;
+    var ancestors: hit.Ancestors = .init(core, top);
+    while (ancestors.next()) |each| {
+        const tape = &core.views.items(.tape)[each.view];
+        const flags = tape.targets.items[each.target].flags;
+        if (flags.scrolls) {
+            const clip = tape.clipOf(tape.targets.items[each.target].node).?;
+            const entry = tape.clips.items[clip];
+            var offset = entry.offset;
+            if (rest.x != 0 and entry.clamp(.{ .x = offset.x + rest.x, .y = offset.y }).x != offset.x) {
+                offset.x += rest.x;
+                rest.x = 0;
+            }
+            if (rest.y != 0 and entry.clamp(.{ .x = offset.x, .y = offset.y + rest.y }).y != offset.y) {
+                offset.y += rest.y;
+                rest.y = 0;
+            }
+            // The frame that follows finds again what the pointer is over.
+            _ = core.scrollTo(each.view, clip, offset);
+        }
+        if (flags.scrollable) {
+            reader = each;
+            break;
+        }
+        if (rest.x == 0 and rest.y == 0) break;
+    }
+    const target = reader orelse return;
+    if (rest.x == 0 and rest.y == 0) return;
+    try event_pass.run(core, target.view, .{ .scroll = .{ .target = hit.keyOf(core, target), .delta = rest } });
 }
 
 /// The left button went up at `at`. When it went down on the element that
@@ -640,4 +675,425 @@ test "a warm frame after a hover allocates nothing" {
     try testing.expectEqual(before.deallocations, failing.deallocations);
     try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
     try testing.expectEqual(before.freed_bytes, failing.freed_bytes);
+}
+
+const Harness = @import("testing.zig").Harness;
+const Rect = geometry.Rect;
+
+/// A bar 20 high over a list that takes the rest of a window 100 by 120:
+/// ten clickable rows 30 high in a scroll container whose border and
+/// padding are 2. The list's clip is 96 by 96 from (2, 22), and its content
+/// is 302 high, so it scrolls by at most 206.
+const Feed = struct {
+    pub const Props = struct { state: *State };
+
+    const State = struct {
+        clicks: [10]u32 = @splat(0),
+        runs: u32 = 0,
+        /// Whether the body asks where the list is, and what it read.
+        reads: bool = false,
+        read: Point = .{},
+        shows_list: bool = true,
+        /// Where the body scrolls the list to while it renders.
+        jump: ?f32 = null,
+    };
+
+    pub fn render(_: *Feed, ui: *Ui, props: Props) !void {
+        const state = props.state;
+        state.runs += 1;
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const bar = ui.open(.{ .id = .named("bar"), .width = .fill, .height = .{ .fixed = 20 }, .background = paint.bar, .clickable = true });
+        const top = ui.wasClicked(bar);
+        ui.close(bar);
+        if (!state.shows_list) return;
+        const list = ui.scroll(.{ .id = .named("list"), .width = .fill, .height = .fill, .padding = .all(2), .border = .{ .widths = .all(2), .color = paint.rest_edge } });
+        defer ui.close(list);
+        if (state.reads) state.read = ui.scrollOffset(list);
+        if (state.jump) |y| ui.scrollTo(list, .{ .y = y });
+        if (top) ui.scrollTo(list, .{});
+        for (&state.clicks, 0..) |*clicks, i| {
+            const row = ui.open(.{ .id = .index(i), .width = .fill, .height = .{ .fixed = 30 }, .background = paint.rest, .hover = .{ .background = paint.hover }, .clickable = true });
+            defer ui.close(row);
+            if (ui.wasClicked(row)) clicks.* += 1;
+        }
+    }
+};
+
+const list_clip: Rect = .{ .x = 2, .y = 22, .w = 96, .h = 96 };
+
+fn openFeed(harness: *Harness, state: *Feed.State) !*Harness.Driver {
+    return harness.openWindow(Feed, .{ .state = state }, .{ .size = .{ .w = 100, .h = 120 } });
+}
+
+/// Where the rows of a feed are drawn, from the top of the first.
+fn expectRowsAt(driver: *const Harness.Driver, first: f32) !void {
+    const records = try driver.records(testing.allocator);
+    defer testing.allocator.free(records);
+    try testing.expectEqual(12, records.len);
+    try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 100, .h = 20 }, records[0].rect);
+    try testing.expectEqual(Rect{ .x = 0, .y = 20, .w = 100, .h = 100 }, records[1].rect);
+    for (records[2..], 0..) |record, i| {
+        try testing.expectEqual(Rect{ .x = 2, .y = first + (30 * @as(f32, @floatFromInt(i))), .w = 96, .h = 30 }, record.rect);
+    }
+}
+
+fn click(driver: *Harness.Driver, x: f32, y: f32) !void {
+    const at: Point = .{ .x = x, .y = y };
+    try driver.act(&.{
+        .{ .pointer_move = at },
+        .{ .pointer_button = .{ .position = at, .button = .left, .pressed = true } },
+        .{ .pointer_button = .{ .position = at, .button = .left, .pressed = false } },
+    });
+}
+
+test "a scroll moves the content by its delta, and runs no body and lays out nothing" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var state: Feed.State = .{};
+    const feed = try openFeed(&harness, &state);
+    try expectRowsAt(feed, 22);
+
+    try feed.scroll(.{ .id = .named("list") }, .{ .y = 25 });
+    try testing.expectEqual(Point{ .y = 25 }, try feed.scrollOffset(.{ .id = .named("list") }));
+    try expectRowsAt(feed, -3);
+    const frame = feed.lastFrame();
+    try testing.expectEqual(1, frame.frames);
+    try testing.expectEqual(0, frame.stats.views_rendered);
+    try testing.expectEqual(0, frame.stats.layouts);
+    try testing.expectEqual(0, frame.stats.segments_painted);
+    try testing.expectEqual(0, frame.stats.event_passes);
+    try testing.expectEqual(1, state.runs);
+}
+
+test "a scroll container's clip holds its content inside its border" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var state: Feed.State = .{};
+    const feed = try openFeed(&harness, &state);
+    try feed.scroll(.{ .id = .named("list") }, .{ .y = 25 });
+
+    const placed = try feed.window.renderer.placed(testing.allocator);
+    defer testing.allocator.free(placed);
+    const window: Rect = .{ .w = 100, .h = 120 };
+    try testing.expectEqual(window, placed[0].clip);
+    try testing.expectEqual(window, placed[1].clip);
+    for (placed[2..]) |row| try testing.expectEqual(list_clip, row.clip);
+    // The first row starts above the list, and shows from the clip's top.
+    try testing.expectEqual(Rect{ .x = 2, .y = 22, .w = 96, .h = 5 }, placed[2].shown());
+    // The fourth ends at 112 - 25 + 30 = 117, inside, the fifth shows one
+    // pixel above the clip's bottom at 118, and the sixth none.
+    try testing.expectEqual(Rect{ .x = 2, .y = 87, .w = 96, .h = 30 }, placed[5].shown());
+    try testing.expectEqual(Rect{ .x = 2, .y = 117, .w = 96, .h = 1 }, placed[6].shown());
+    try testing.expectEqual(0, placed[7].shown().h);
+}
+
+test "a scroll stops where the content ends, and one past it does nothing" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var state: Feed.State = .{};
+    const feed = try openFeed(&harness, &state);
+    const list: Harness.Target = .{ .id = .named("list") };
+
+    try feed.scroll(list, .{ .y = 1000 });
+    try testing.expectEqual(Point{ .y = 206 }, try feed.scrollOffset(list));
+    try expectRowsAt(feed, 22 - 206);
+    try feed.scroll(list, .{ .y = 10 });
+    try testing.expectEqual(0, feed.lastFrame().frames);
+    // A list that scrolls up and down ignores a scroll to the side.
+    try feed.scroll(list, .{ .x = 10 });
+    try testing.expectEqual(0, feed.lastFrame().frames);
+    try feed.scroll(list, .{ .y = -1000 });
+    try testing.expectEqual(Point{}, try feed.scrollOffset(list));
+    try expectRowsAt(feed, 22);
+}
+
+test "after a scroll, a click lands on the row now under the pointer, and nothing outside the clip takes one" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var state: Feed.State = .{};
+    const feed = try openFeed(&harness, &state);
+    try feed.scroll(.{ .id = .named("list") }, .{ .y = 25 });
+
+    // Unscrolled, y = 70 is on the second row. Scrolled by 25, the third
+    // row runs from 57 to 87.
+    try click(feed, 50, 70);
+    try testing.expectEqualSlices(u32, &.{ 0, 0, 1, 0, 0, 0, 0, 0, 0, 0 }, &state.clicks);
+    // The first row runs from -3 to 27 and shows only from 22, so the bar
+    // takes a click at y = 10.
+    try click(feed, 50, 10);
+    try testing.expectEqualSlices(u32, &.{ 0, 0, 1, 0, 0, 0, 0, 0, 0, 0 }, &state.clicks);
+    try click(feed, 50, 24);
+    try testing.expectEqualSlices(u32, &.{ 1, 0, 1, 0, 0, 0, 0, 0, 0, 0 }, &state.clicks);
+}
+
+test "the row under a pointer that stays shows its hover look as the content moves under it" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var state: Feed.State = .{};
+    const feed = try openFeed(&harness, &state);
+    try feed.act(&.{.{ .pointer_move = .{ .x = 50, .y = 70 } }});
+    var records = try feed.records(testing.allocator);
+    try testing.expectEqual(paint.hover, records[3].color);
+    testing.allocator.free(records);
+
+    try feed.scroll(.{ .id = .named("list") }, .{ .y = 25 });
+    records = try feed.records(testing.allocator);
+    defer testing.allocator.free(records);
+    try testing.expectEqual(paint.rest, records[3].color);
+    try testing.expectEqual(paint.hover, records[4].color);
+    try testing.expectEqual(0, feed.lastFrame().stats.views_rendered);
+}
+
+test "a warm frame after a scroll allocates nothing" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var state: Feed.State = .{};
+    const feed = try openFeed(&harness, &state);
+    const list: Harness.Target = .{ .id = .named("list") };
+    // The first scroll finds the pointer over rows for the first time,
+    // which allocates the list of them.
+    try feed.scroll(list, .{ .y = 25 });
+    try testing.expect(feed.lastFrame().allocations > 0);
+    for ([_]f32{ 10, -5, 60, -90 }) |delta| {
+        try feed.scroll(list, .{ .y = delta });
+        try testing.expectEqual(1, feed.lastFrame().frames);
+        try testing.expectEqual(0, feed.lastFrame().allocations);
+    }
+}
+
+test "a render keeps the offset, and a render that leaves the container out drops it" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var state: Feed.State = .{};
+    const feed = try openFeed(&harness, &state);
+    const list: Harness.Target = .{ .id = .named("list") };
+    try feed.scroll(list, .{ .y = 25 });
+
+    feed.window.invalidate();
+    try feed.settle();
+    try testing.expectEqual(2, state.runs);
+    try testing.expectEqual(Point{ .y = 25 }, try feed.scrollOffset(list));
+    try expectRowsAt(feed, -3);
+
+    state.shows_list = false;
+    feed.window.invalidate();
+    try feed.settle();
+    state.shows_list = true;
+    feed.window.invalidate();
+    try feed.settle();
+    try testing.expectEqual(Point{}, try feed.scrollOffset(list));
+    try expectRowsAt(feed, 22);
+}
+
+test "a body that asks where a container is runs again when it scrolls" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var state: Feed.State = .{ .reads = true };
+    const feed = try openFeed(&harness, &state);
+    try testing.expectEqual(1, state.runs);
+
+    try feed.scroll(.{ .id = .named("list") }, .{ .y = 25 });
+    try testing.expectEqual(2, state.runs);
+    try testing.expectEqual(Point{ .y = 25 }, state.read);
+    try testing.expectEqual(1, feed.lastFrame().stats.views_rendered);
+    try expectRowsAt(feed, -3);
+}
+
+test "code scrolls a container while it renders and when it reacts to a click" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var state: Feed.State = .{ .jump = 60 };
+    const feed = try openFeed(&harness, &state);
+    const list: Harness.Target = .{ .id = .named("list") };
+    try testing.expectEqual(Point{ .y = 60 }, try feed.scrollOffset(list));
+    try expectRowsAt(feed, 22 - 60);
+
+    state.jump = 1000;
+    feed.window.invalidate();
+    try feed.settle();
+    try testing.expectEqual(Point{ .y = 206 }, try feed.scrollOffset(list));
+
+    state.jump = null;
+    try feed.click(.{ .id = .named("bar") });
+    try testing.expectEqual(Point{}, try feed.scrollOffset(list));
+    try expectRowsAt(feed, 22);
+}
+
+/// A column that scrolls in a window 100 by 100: a bar 40 high, a list 50
+/// high of five rows 20 high that scrolls too, and five boxes 40 high. The
+/// column scrolls by at most 190 and the list by at most 50.
+const Nested = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Nested, ui: *Ui, _: Props) !void {
+        const outer = ui.scroll(.{ .id = .named("outer"), .width = .fill, .height = .fill });
+        defer ui.close(outer);
+        ui.close(ui.open(.{ .width = .fill, .height = .{ .fixed = 40 }, .background = paint.bar }));
+        const inner = ui.scroll(.{ .id = .named("inner"), .width = .fill, .height = .{ .fixed = 50 } });
+        for (0..5) |_| ui.close(ui.open(.{ .width = .fill, .height = .{ .fixed = 20 }, .background = paint.rest }));
+        ui.close(inner);
+        for (0..5) |_| ui.close(ui.open(.{ .width = .fill, .height = .{ .fixed = 40 }, .background = paint.plain }));
+    }
+};
+
+test "of nested scroll containers, the innermost that can still move takes the scroll" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const nested = try harness.openWindow(Nested, .{}, .{ .size = .{ .w = 100, .h = 100 } });
+    const outer: Harness.Target = .{ .id = .named("outer") };
+    const inner: Harness.Target = .{ .id = .named("inner") };
+
+    try nested.scroll(inner, .{ .y = 30 });
+    try testing.expectEqual(Point{ .y = 30 }, try nested.scrollOffset(inner));
+    try testing.expectEqual(Point{}, try nested.scrollOffset(outer));
+    // The list can still move by 20, and takes all of the scroll.
+    try nested.scroll(inner, .{ .y = 100 });
+    try testing.expectEqual(Point{ .y = 50 }, try nested.scrollOffset(inner));
+    try testing.expectEqual(Point{}, try nested.scrollOffset(outer));
+    try nested.scroll(inner, .{ .y = 10 });
+    try testing.expectEqual(Point{ .y = 50 }, try nested.scrollOffset(inner));
+    try testing.expectEqual(Point{ .y = 10 }, try nested.scrollOffset(outer));
+    try nested.scroll(inner, .{ .y = -5 });
+    try testing.expectEqual(Point{ .y = 45 }, try nested.scrollOffset(inner));
+    try testing.expectEqual(Point{ .y = 10 }, try nested.scrollOffset(outer));
+
+    // The list's rows are cut by its clip, which the column moved up by 10.
+    const placed = try nested.window.renderer.placed(testing.allocator);
+    defer testing.allocator.free(placed);
+    try testing.expectEqual(Rect{ .y = 30, .w = 100, .h = 50 }, placed[1].clip);
+    try testing.expectEqual(Rect{ .y = 30 - 45, .w = 100, .h = 20 }, placed[1].record.rect);
+}
+
+/// A row that scrolls to the side in a window 100 by 100, around a column
+/// 60 wide that scrolls up and down and a box 200 wide.
+const Crossed = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Crossed, ui: *Ui, _: Props) !void {
+        const wide = ui.scroll(.{ .id = .named("wide"), .direction = .row, .width = .fill, .height = .fill });
+        defer ui.close(wide);
+        const tall = ui.scroll(.{ .id = .named("tall"), .width = .{ .fixed = 60 }, .height = .fill });
+        for (0..5) |_| ui.close(ui.open(.{ .width = .fill, .height = .{ .fixed = 40 }, .background = paint.rest }));
+        ui.close(tall);
+        ui.close(ui.open(.{ .width = .{ .fixed = 200 }, .height = .{ .fixed = 10 }, .background = paint.plain }));
+    }
+};
+
+test "each axis of a scroll goes to the innermost container that can move along it" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const crossed = try harness.openWindow(Crossed, .{}, .{ .size = .{ .w = 100, .h = 100 } });
+    try crossed.act(&.{.{ .scroll = .{ .position = .{ .x = 30, .y = 50 }, .delta = .{ .x = 10, .y = 15 } } }});
+    try testing.expectEqual(Point{ .y = 15 }, try crossed.scrollOffset(.{ .id = .named("tall") }));
+    try testing.expectEqual(Point{ .x = 10 }, try crossed.scrollOffset(.{ .id = .named("wide") }));
+}
+
+/// A pane that reads the wheel itself, around a list 50 high of five rows
+/// 20 high that scrolls up and down.
+const Reader = struct {
+    pub const Props = struct { heard: *Point };
+
+    pub fn render(_: *Reader, ui: *Ui, props: Props) !void {
+        const pane = ui.open(.{ .id = .named("pane"), .width = .fill, .height = .fill, .scrollable = true });
+        defer ui.close(pane);
+        if (ui.scrollDelta(pane)) |delta| props.heard.* = .{ .x = props.heard.x + delta.x, .y = props.heard.y + delta.y };
+        const list = ui.scroll(.{ .id = .named("list"), .width = .fill, .height = .{ .fixed = 50 } });
+        defer ui.close(list);
+        for (0..5) |_| ui.close(ui.open(.{ .width = .fill, .height = .{ .fixed = 20 }, .background = paint.rest }));
+    }
+};
+
+test "an element that reads the wheel hears what the containers inside it did not take" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var heard: Point = .{};
+    const reader = try harness.openWindow(Reader, .{ .heard = &heard }, .{ .size = .{ .w = 100, .h = 100 } });
+    const list: Harness.Target = .{ .id = .named("list") };
+
+    try reader.scroll(list, .{ .x = 4, .y = 10 });
+    try testing.expectEqual(Point{ .x = 4 }, heard);
+    try testing.expectEqual(Point{ .y = 10 }, try reader.scrollOffset(list));
+    try reader.scroll(list, .{ .y = 100 });
+    try testing.expectEqual(Point{ .x = 4 }, heard);
+    try reader.scroll(list, .{ .y = 7 });
+    try testing.expectEqual(Point{ .x = 4, .y = 7 }, heard);
+    try testing.expectEqual(Point{ .y = 50 }, try reader.scrollOffset(list));
+}
+
+/// A box 50 by 30 that clips a child 80 by 60, and a slot 40 by 20 that
+/// clips a view 70 by 50, side by side from (10, 10).
+const Clipped = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Clipped, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .direction = .row, .width = .fill, .height = .fill, .padding = .all(10), .gap = 10 });
+        defer ui.close(root);
+        const box = ui.open(.{ .id = .named("box"), .width = .{ .fixed = 50 }, .height = .{ .fixed = 30 }, .clip = true });
+        ui.close(ui.open(.{ .width = .{ .fixed = 80 }, .height = .{ .fixed = 60 }, .background = paint.rest }));
+        ui.close(box);
+        _ = ui.mount(Large, .{}, .{ .id = .named("slot"), .width = .{ .fixed = 40 }, .height = .{ .fixed = 20 }, .clip = true });
+    }
+
+    const Large = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Large, ui: *Ui, _: Large.Props) !void {
+            ui.close(ui.open(.{ .width = .{ .fixed = 70 }, .height = .{ .fixed = 50 }, .background = paint.plain }));
+        }
+    };
+};
+
+test "a box or a slot that clips cuts what is inside it, and does not scroll" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const clipped = try harness.openWindow(Clipped, .{}, .{ .size = .{ .w = 200, .h = 100 } });
+    const placed = try clipped.window.renderer.placed(testing.allocator);
+    defer testing.allocator.free(placed);
+    try testing.expectEqual(2, placed.len);
+    try testing.expectEqual(Rect{ .x = 10, .y = 10, .w = 50, .h = 30 }, placed[0].shown());
+    try testing.expectEqual(Rect{ .x = 70, .y = 10, .w = 40, .h = 20 }, placed[1].shown());
+
+    try clipped.scroll(.{ .id = .named("box") }, .{ .y = 10 });
+    try testing.expectEqual(0, clipped.lastFrame().frames);
+}
+
+/// A bar 20 high over a view whose first element is a scroll container
+/// that fills the slot below the bar, in a window 100 by 120. The view
+/// holds twenty rows 30 high.
+const Shell = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Shell, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        ui.close(ui.open(.{ .width = .fill, .height = .{ .fixed = 20 }, .background = paint.bar }));
+        _ = ui.mount(Pane, .{}, .{ .id = .named("pane"), .width = .fill, .height = .fill });
+    }
+
+    const Pane = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Pane, ui: *Ui, _: Pane.Props) !void {
+            const list = ui.scroll(.{ .id = .named("list"), .width = .fill, .height = .fill });
+            defer ui.close(list);
+            for (0..20) |_| ui.close(ui.open(.{ .width = .fill, .height = .{ .fixed = 30 }, .background = paint.rest }));
+        }
+    };
+};
+
+test "a view whose first element scrolls is as tall as its slot, and scrolls in it" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const shell = try harness.openWindow(Shell, .{}, .{ .size = .{ .w = 100, .h = 120 } });
+    const list: Harness.Target = .{ .id = .named("list") };
+    try testing.expectEqual(Rect{ .y = 20, .w = 100, .h = 100 }, (try shell.find(list)).rect);
+
+    try shell.scroll(list, .{ .y = 1000 });
+    try testing.expectEqual(Point{ .y = 500 }, try shell.scrollOffset(list));
+    try testing.expectEqual(0, shell.lastFrame().stats.views_rendered);
+    const placed = try shell.window.renderer.placed(testing.allocator);
+    defer testing.allocator.free(placed);
+    try testing.expectEqual(Rect{ .y = 20, .w = 100, .h = 100 }, placed[placed.len - 1].clip);
+    try testing.expectEqual(Rect{ .y = 90, .w = 100, .h = 30 }, placed[placed.len - 1].record.rect);
 }

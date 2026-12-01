@@ -34,6 +34,24 @@ pub const AlignMain = enum(u2) { start, center, end, space_between };
 /// fits its content the whole of the parent's content box.
 pub const AlignCross = enum(u2) { start, center, end, stretch };
 
+/// The axes along which a scroll container moves its children.
+pub const Scroll = enum(u2) {
+    none,
+    vertical,
+    horizontal,
+    both,
+
+    /// Whether it moves its children up and down.
+    pub inline fn isVertical(scroll: Scroll) bool {
+        return (@backingInt(scroll) & @backingInt(Scroll.vertical)) != 0;
+    }
+
+    /// Whether it moves its children left and right.
+    pub inline fn isHorizontal(scroll: Scroll) bool {
+        return (@backingInt(scroll) & @backingInt(Scroll.horizontal)) != 0;
+    }
+};
+
 /// A border is painted inside the element's edge and takes no layout space.
 pub const Border = struct {
     widths: geometry.Edges = .{},
@@ -90,18 +108,37 @@ pub const Box = struct {
     /// button on it, and from the actions `focus_next` and `focus_prev`,
     /// which go through focusable elements in declaration order.
     focusable: bool = false,
-    /// A wheel or a touchpad that scrolls over it reaches it, unless an
-    /// element over it asks for scrolling too. `Ui.scrollDelta` reports it.
+    /// A wheel or a touchpad that scrolls over it reaches its body, which
+    /// `Ui.scrollDelta` reports, and zui moves nothing. An element over it
+    /// that asks for scrolling too, or a scroll container inside it that
+    /// can move along an axis of the scroll, takes that part first.
     scrollable: bool = false,
     /// While the focused element is this one or is inside it, the bindings
     /// of the keymap that name this context apply.
     key_context: Tape.Id = .none,
 
+    /// Nothing its children paint shows outside its border, and the pointer
+    /// reaches none of them there. On a slot, this clips the mounted view.
+    clip: bool = false,
+    /// Makes it a scroll container, which `Ui.scroll` opens: it clips its
+    /// children, and a wheel or a touchpad that scrolls over it moves them
+    /// along these axes. zui keeps how far, and no body runs for it. Along
+    /// such an axis its content gives it no size unless it fits its content,
+    /// so that `grow` makes it as large as its parent allows and no larger.
+    /// A slot does not scroll.
+    scroll: Scroll = .none,
+
     /// Whether the element asks for anything past layout and paint, which is
     /// whether the tape keeps a `Tape.Target` for it.
     pub inline fn isTarget(box: Box) bool {
         return box.clickable or box.focusable or box.scrollable or box.key_context != .none or
-            box.hover.isSet() or box.active.isSet() or box.focus.isSet();
+            box.hover.isSet() or box.active.isSet() or box.focus.isSet() or box.scroll != .none;
+    }
+
+    /// Whether the element clips its children, which is whether the tape
+    /// keeps a `Tape.Clip` for it.
+    pub inline fn isClip(box: Box) bool {
+        return box.clip or box.scroll != .none;
     }
 };
 
