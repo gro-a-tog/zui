@@ -1,5 +1,7 @@
-//! Box layout over one view's tape: rows and columns whose children size
-//! with fit, grow, fixed and percent, with padding, gap and alignment.
+//! Box layout over one view's tape: CSS Flexible Box Layout Level 1, of
+//! which rows and columns that size with fit, grow, fixed and percent, with
+//! padding, gap and alignment, are the part a box with no flexbox field
+//! uses.
 //!
 //! `run` makes four linear passes over the tape's columns, in the order Clay
 //! uses, so that a leaf which wraps has its width before anything needs its
@@ -12,8 +14,9 @@
 //!
 //! A pass going up leaves each element's content size in its `rect`, and the
 //! pass going down that follows turns it into the final edge, so layout keeps
-//! no memory of its own. A parent finds its children through `end`, and
-//! nothing recurses.
+//! no memory of its own. A parent finds its children through `end`. A tape
+//! that declares no flexbox field runs passes specialized at compile time to
+//! look for none.
 //!
 //! What `style.Sizing` leaves open is settled here:
 //!
@@ -27,8 +30,8 @@
 //!   the fraction is of a size that is not known yet.
 //! - Across the direction, `grow` and `stretch` never make a child smaller
 //!   than its content, and `stretch` stops at the child's `max`.
-//! - A slot's padding goes around its view, as a box's goes around its
-//!   children.
+//! - A border and the padding inside it go around a slot's view, as they go
+//!   around a box's children.
 //! - A text is a leaf as a slot is. It wraps to the width it is given, so
 //!   one that fits its content stays on one row unless a `max` stops it.
 //! - Along an axis it scrolls, a scroll container takes no size from its
@@ -40,11 +43,56 @@
 //!   parent's edges as they were before snapping, so edges that coincide
 //!   stay together and an error never adds up along a row.
 //!
+//! A container whose own fields or whose children's ask for flexbox lays out
+//! by section 9 of the specification, each step in the function named:
+//!
+//! - 9.2, the flex base size and hypothetical main size of each child, and
+//!   4.5, the automatic minimum: `prepare` and `automaticMinimum`.
+//! - 9.3, lines: `flexMain`, which leaves each child's line in its position
+//!   across until the pass across reads it.
+//! - 9.7, the lengths that grow and shrink, with the freeze loop: `resolve`.
+//! - 9.5 and 8.1 to 8.2, auto margins and `justify-content`: `place`.
+//! - 9.4 and 9.6, line cross sizes, `align-content`, `align-self`, stretch
+//!   and baselines, 8.3 to 8.4: `flexCross`, `alignLines` and `alignLine`.
+//! - 9.9, a container sized by its content: `flexContent`.
+//!
+//! Rows and columns are what flexbox does with these mappings, which the
+//! tests check by laying out every tape both ways:
+//!
+//! - `grow` along the direction is a basis of 0, its weight as the grow
+//!   factor, no shrink, and its content as its minimum. Across, it is
+//!   `align-self: stretch` with its content as its minimum.
+//! - `fit` is a basis of its content between its `min` and `max`, no grow
+//!   and no shrink, and across it stretches only under `stretch`, never
+//!   below its content.
+//! - `fixed` and `percent` are a basis of that length, with no grow and no
+//!   shrink.
+//!
+//! Where zui departs from CSS:
+//!
+//! - A box's defaults are zui's, not CSS's initial values: it does not
+//!   shrink, and it aligns to the start. A style sheet's `flex-shrink: 1`
+//!   and `align-items: normal` come in as fields.
+//! - Alignment is always safe: children that overflow start at the start,
+//!   as CSS's `safe` keyword has it, where CSS's default would center them
+//!   past both edges.
+//! - Across the direction a child that fits its content or grows is never
+//!   smaller than its content, where CSS stretches it to a line that may be
+//!   smaller. A minimum of `fixed` 0 gives CSS's behavior.
+//! - A leaf reports no baseline, so it has one at its bottom edge, as CSS
+//!   synthesizes one for a box with none. A box takes its first child's.
+//! - A column that wraps fits its width to its widest child, as WebKit and
+//!   Blink do, where the specification sums its lines.
+//! - An aspect ratio gives a width only from a `fixed` height, since widths
+//!   are final before any height is known.
+//! - `order` moves a child in layout only. Paint keeps declaration order.
+//!
 //! Modelled on std/sort.zig for the comptime callback and its context, which
 //! `insertion` takes as `lessThanFn` after the type it sorts, as `run` takes
 //! `leafSize` after the errors it may fail with, and on
 //! std/multi_array_list.zig for choosing a field with a comptime enum, as
-//! `Slice.items` does. std has no layout code.
+//! `Slice.items` does. `Items` is modelled on `std.mem.TokenIterator`. std
+//! has no layout code.
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -1268,11 +1316,17 @@ fn Pass(
                 const extra = boxExtra(flexbox, axis.leading(layout.padding) + axis.trailing(layout.padding));
                 const measured = pass.crossSize(axis, c, bounds.inner);
                 const stretched = line_size - before - after;
+                // A child that declares its least size across may stretch
+                // below its content, as in CSS.
+                const is_floored = axis.minimum(flexbox) == .auto;
                 const size = switch (axis.sizing(layout)) {
                     .fixed, .percent => measured,
-                    .grow => if (has_auto) measured else @max(measured, clampLimits(axis, flexbox, extra, bounds.inner, stretched)),
+                    .grow => if (has_auto)
+                        measured
+                    else
+                        @max(if (is_floored) measured else 0, clampLimits(axis, flexbox, extra, bounds.inner, stretched)),
                     .fit => |fit| if (alignment == .stretch and !has_auto)
-                        @max(measured, clampLimits(axis, flexbox, extra, bounds.inner, @min(stretched, fit.max)))
+                        @max(if (is_floored) measured else fit.min, clampLimits(axis, flexbox, extra, bounds.inner, @min(stretched, fit.max)))
                     else
                         measured,
                 };
@@ -3090,4 +3144,22 @@ test "a body's flexbox fields reach layout, and a warm frame allocates nothing" 
     try window.frame();
     try std.testing.expectEqual(before.allocations, failing.allocations);
     try std.testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
+}
+
+test "a child that declares its least height stretches to a line smaller than its content" {
+    for ([_]style.Length{ .auto, .zero }, [_]f32{ 40, 20 }) |minimum, height| {
+        var tape: Tape = .empty;
+        defer tape.deinit(std.testing.allocator);
+        const root = try append(&tape, .box, null, flexRow(100, 20, .{ .align_cross = .stretch }));
+        const child = try append(&tape, .box, root, .{ .min_height = minimum });
+        _ = try append(&tape, .box, child, fixed(10, 40));
+
+        _ = try runBothWays(&tape, .{ .width = 800, .height = 600 });
+
+        try expectRects(&.{
+            .{ .x = 0, .y = 0, .w = 100, .h = 20 },
+            .{ .x = 0, .y = 0, .w = 10, .h = height },
+            .{ .x = 0, .y = 0, .w = 10, .h = 40 },
+        }, tape);
+    }
 }
