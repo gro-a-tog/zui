@@ -16,6 +16,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const geometry = @import("geometry.zig");
+const icon = @import("icon.zig");
 const style = @import("style.zig");
 const text = @import("text.zig");
 const Tape = @This();
@@ -57,11 +58,19 @@ pub fn hashKey(parent: Key, id: Id, ordinal: u32) Key {
 /// An element of one tape. It is valid until the view renders again.
 pub const Node = enum(u32) { root = 0, _ };
 
+/// The `color_source` of a text or an icon that set its color itself, which
+/// no look changes. It is past every element.
+pub const own_color = std.math.maxInt(u32);
+
 pub const Kind = enum(u8) {
     /// A container that arranges its children. `payload` is its
     /// `hit.Handle`: the pointer shape it declares, and whether it can be
     /// dragged.
     box,
+    /// An icon. It is a leaf as large as it declared, and `payload` is its
+    /// index in `icons`. It follows `box`, so that layout, which sizes both
+    /// by their own rules, tells them from the other kinds in one compare.
+    icon,
     /// A mounted child view. It is a leaf here, and `payload` is the index
     /// of the view.
     slot,
@@ -100,8 +109,8 @@ pub const Element = struct {
     layout: Layout,
     paint: Paint,
     /// By kind: for a box, its `hit.Handle`. For a slot, the index of the
-    /// mounted view. For a text, its index in `texts`. Read it only after
-    /// checking `kind`.
+    /// mounted view. For a text, its index in `texts`, and for an icon, its
+    /// index in `icons`. Read it only after checking `kind`.
     payload: u32,
     /// Written by layout: the element's box in the view's coordinates, in
     /// logical pixels, with its edges on device pixels.
@@ -120,6 +129,13 @@ pub const Text = struct {
     /// for what the font's metrics give.
     line_height: f32,
     color: geometry.Color,
+    /// Where `color` comes from, which says which looks reach the text: the
+    /// innermost element around it that set a text color with
+    /// `Ui.styleText`, as an index into `nodes`, or the root when none did,
+    /// since the root stands for the slot of the view and the defaults.
+    /// `own_color` when the text set its color itself. A look's `color` on
+    /// this element, or on one inside it and around the text, colors it.
+    color_source: u32 = 0,
     wrap: style.Wrap,
     overflow: style.Text.Overflow = .visible,
     max_lines: ?u32 = null,
@@ -136,6 +152,23 @@ pub const Text = struct {
     /// The size of the text with only its hard line breaks, in logical
     /// pixels.
     content: geometry.Size = .{},
+    /// Written by paint: the text's glyph records in its view's segment,
+    /// from `first_record` up to `end_record`, which a look that colors the
+    /// text rewrites.
+    first_record: u32 = 0,
+    end_record: u32 = 0,
+};
+
+/// What an element of kind `icon` draws, and in what color.
+pub const Icon = struct {
+    /// The picture, whose document outlives every frame that draws it.
+    drawn: icon.Icon,
+    color: geometry.Color,
+    /// Where `color` comes from, as for a `Text`.
+    color_source: u32 = 0,
+    /// Written by paint: the icon's record in its view's segment, or
+    /// `Target.no_record` when it draws nothing.
+    record: u32 = Target.no_record,
 };
 
 /// An element that input can reach: what it declared past layout and paint.
@@ -144,9 +177,9 @@ pub const Target = struct {
     /// The element, as an index into `nodes`.
     node: u32,
     flags: Flags,
-    hover: style.Look,
-    active: style.Look,
-    focus: style.Look,
+    hover: Look,
+    active: Look,
+    focus: Look,
     key_context: Id,
     /// Written by paint: the element's record in its view's segment. An
     /// element with a look always has one, so that the look has a record to
@@ -161,6 +194,49 @@ pub const Target = struct {
     /// look. It is past the end of every segment.
     pub const no_record = std.math.maxInt(u32);
 
+    /// What a target keeps of a `style.Look`: the value of each field the
+    /// look sets, and in `set` which those are. Kept so, the three looks of
+    /// a target take the room they took before a look could set a color,
+    /// which every walk over the targets pays for in a frame. `init` fails
+    /// to compile when `style.Look` gains a field that this lacks.
+    pub const Look = struct {
+        background: geometry.Color = undefined,
+        border_color: geometry.Color = undefined,
+        shadow_color: geometry.Color = undefined,
+        color: geometry.Color = undefined,
+        gradient: style.Gradient = undefined,
+        set: Set = .{},
+
+        /// One flag for each field of `style.Look`, which says whether the
+        /// look sets it.
+        pub const Set = bitpack struct(u8) {
+            background: bool = false,
+            border_color: bool = false,
+            shadow_color: bool = false,
+            color: bool = false,
+            gradient: bool = false,
+            _: u3 = 0,
+        };
+
+        /// What a target keeps of `look`.
+        pub inline fn init(look: style.Look) Look {
+            var kept: Look = .{};
+            inline for (@typeInfo(style.Look).@"struct".field_names) |name| {
+                if (@field(look, name)) |value| {
+                    @field(kept, name) = value;
+                    @field(kept.set, name) = true;
+                }
+            }
+            return kept;
+        }
+
+        /// The field `name` of the look this keeps, or null when the look
+        /// does not set it.
+        pub inline fn get(look: Look, comptime name: []const u8) @FieldType(style.Look, name) {
+            return if (@field(look.set, name)) @field(look, name) else null;
+        }
+    };
+
     pub const Flags = bitpack struct(u8) {
         clickable: bool = false,
         /// The element has a hover look.
@@ -173,7 +249,8 @@ pub const Target = struct {
         scrollable: bool = false,
         /// The element is a scroll container, which zui moves.
         scrolls: bool = false,
-        _: u1 = 0,
+        /// A look of the element sets a color.
+        tints: bool = false,
 
         /// What makes an element take the pointer.
         pub const pointer: Flags = .{ .clickable = true, .hover = true, .focusable = true };
@@ -199,10 +276,11 @@ pub const Target = struct {
                 .focusable = box.focusable,
                 .scrollable = box.scrollable,
                 .scrolls = box.scroll != .none,
+                .tints = box.hover.color != null or box.active.color != null or box.focus.color != null,
             },
-            .hover = box.hover,
-            .active = box.active,
-            .focus = box.focus,
+            .hover = .init(box.hover),
+            .active = .init(box.active),
+            .focus = .init(box.focus),
             .key_context = box.key_context,
         };
     }
@@ -377,6 +455,8 @@ texts: std.ArrayList(Text) = .empty,
 /// The text of every text element, end to end. The view's body may free or
 /// change what it declared a text from as soon as it returns.
 bytes: std.ArrayList(u8) = .empty,
+/// One for each element of kind `icon`, in declaration order.
+icons: std.ArrayList(Icon) = .empty,
 /// The texts and the bytes of the render before this one. A body mostly
 /// declares the texts it declared before. A text that stands at the same
 /// place with the same bytes, font, size and line height takes over the
@@ -400,6 +480,7 @@ pub fn deinit(tape: *Tape, gpa: Allocator) void {
     tape.nodes.deinit(gpa);
     tape.texts.deinit(gpa);
     tape.bytes.deinit(gpa);
+    tape.icons.deinit(gpa);
     tape.last_texts.deinit(gpa);
     tape.last_bytes.deinit(gpa);
     tape.targets.deinit(gpa);
@@ -419,6 +500,7 @@ pub fn clearRetainingCapacity(tape: *Tape) void {
     tape.nodes.clearRetainingCapacity();
     tape.texts.clearRetainingCapacity();
     tape.bytes.clearRetainingCapacity();
+    tape.icons.clearRetainingCapacity();
     tape.targets.clearRetainingCapacity();
     tape.decors.clearRetainingCapacity();
 }

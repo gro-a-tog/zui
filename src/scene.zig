@@ -13,6 +13,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const geometry = @import("geometry.zig");
+const icon = @import("icon.zig");
 const style = @import("style.zig");
 const Tape = @import("Tape.zig");
 const text_element = @import("text/element.zig");
@@ -380,6 +381,10 @@ pub fn paint(
                         low = @min(low, @Vector(2, f32){ drawn.x, drawn.y });
                         high = @max(high, @Vector(2, f32){ drawn.x + drawn.w, drawn.y + drawn.h });
                     },
+                    .icon => if (try paintIcon(scene, gpa, system, tape, segment, n)) |drawn| {
+                        low = @min(low, @Vector(2, f32){ drawn.x, drawn.y });
+                        high = @max(high, @Vector(2, f32){ drawn.x + drawn.w, drawn.y + drawn.h });
+                    },
                 }
             },
             .decor => {
@@ -458,6 +463,9 @@ noinline fn paintDecorated(
         .text => {
             const text_rect = try paintText(scene, gpa, system, frame, tape, segment, n);
             drawn = if (drawn) |inside| hull(inside, text_rect) else text_rect;
+        },
+        .icon => if (try paintIcon(scene, gpa, system, tape, segment, n)) |icon_rect| {
+            drawn = if (drawn) |inside| hull(inside, icon_rect) else icon_rect;
         },
     }
     return drawn;
@@ -563,7 +571,8 @@ pub fn repaint(
 
 /// Appends the glyphs of text element `n` of `tape` to a segment, leaves
 /// room for a quad for each element after it, and returns a rectangle that
-/// holds the element and its text.
+/// holds the element and its text. The text learns where its glyphs are,
+/// which a look that colors it rewrites.
 ///
 /// Never inline, and it reads the element itself: with the code of a text
 /// in the loop of `paint`, or the loop handing it the element's columns, a
@@ -581,9 +590,64 @@ noinline fn paintText(
 ) @TypeOf(system.*).Error!Rect {
     const nodes = tape.nodes.slice();
     const rect = nodes.items(.rect)[n];
-    const size = try text_element.paint(system, gpa, tape, nodes.items(.payload)[n], rect, frame, scene, &segment.records);
+    const index = nodes.items(.payload)[n];
+    const first = segment.records.items.len;
+    const size = try text_element.paint(system, gpa, tape, index, rect, frame, scene, &segment.records);
+    const run = &tape.texts.items[index];
+    run.first_record = @intCast(first);
+    run.end_record = @intCast(segment.records.items.len);
     try segment.records.ensureUnusedCapacity(gpa, nodes.len - n + tape.decors.items.len);
     return .{ .x = rect.x, .y = rect.y, .w = @max(rect.w, size.w), .h = @max(rect.h, size.h) };
+}
+
+/// Appends the glyph record of icon element `n` of `tape` to a segment, and
+/// returns its rectangle, or null when it draws nothing. The icon learns
+/// where its record is. An icon at a size the atlas lacks is rasterized by
+/// the text stack of `system`, and its texels go to `scene.uploads`. A stack that declares no
+/// `rasterizeIcon`, which `text.check` does not ask for, draws no icon.
+/// Never inline, as `paintText` is not, so that a tape with no icon does
+/// not pay for its code.
+noinline fn paintIcon(
+    scene: *Scene,
+    gpa: Allocator,
+    system: anytype,
+    tape: *Tape,
+    segment: *Segment,
+    n: usize,
+) Allocator.Error!?Rect {
+    const nodes = tape.nodes.slice();
+    const entry = &tape.icons.items[nodes.items(.payload)[n]];
+    entry.record = Tape.Target.no_record;
+    if (comptime !@hasDecl(@TypeOf(system.stack), "rasterizeIcon")) return null;
+    const rasterizer: IconRasterizer(@TypeOf(system.stack)) = .{ .stack = &system.stack };
+    const record = try icon.record(&system.atlas, gpa, rasterizer, entry.drawn, nodes.items(.rect)[n], entry.color, scene) orelse return null;
+    entry.record = @intCast(segment.records.items.len);
+    try segment.records.append(gpa, record);
+    return record.rect;
+}
+
+const log = std.log.scoped(.icon);
+
+/// Hands an icon to a text stack to rasterize, as `icon.record` asks of a
+/// backend. An icon that the stack fails to draw, for any reason but
+/// memory, draws nothing: its raster in the atlas is empty, so the failure
+/// is logged once for each size. A broken document then costs its own
+/// pixels and not every frame, and a `text.System.Error` names the errors
+/// of glyphs and not of icons.
+fn IconRasterizer(comptime Stack: type) type {
+    return struct {
+        stack: *Stack,
+
+        pub fn rasterizeIcon(rasterizer: @This(), gpa: Allocator, drawn: icon.Icon, width: u16, height: u16, out: *std.ArrayList(u8)) Allocator.Error!void {
+            const start = out.items.len;
+            rasterizer.stack.rasterizeIcon(gpa, drawn, width, height, out) catch |err| {
+                if (err == error.OutOfMemory) return error.OutOfMemory;
+                log.warn("an icon {d} by {d} pixels drew nothing: {t}", .{ width, height, err });
+                out.shrinkRetainingCapacity(start);
+                try out.appendNTimes(gpa, 0, @as(usize, width) * height);
+            };
+        }
+    };
 }
 
 /// Opens the run of clip `index` of `tape` in `segment`, right after paint
