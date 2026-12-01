@@ -2,9 +2,9 @@
 //! operations a component derives its looks with.
 //!
 //! Every function here is pure and runs at compile time as well as at run
-//! time, so a palette that is a constant costs nothing in a frame. A
-//! conversion that needs more than the default 1000 backward branches raises
-//! the quota itself.
+//! time, so a palette that is a constant costs nothing in a frame. The
+//! conversions raise the compiler's branch quota far enough for a constant
+//! of two hundred colors. A larger one raises it further itself.
 //!
 //! Each space is a small value type with an `init`, a `fromColor` and a
 //! `toColor`, shaped as `std.math.Complex` in std/math/complex.zig is. Alpha
@@ -151,7 +151,7 @@ pub const Oklab = struct {
     /// until cutting its channels off at their ends is a change too small to
     /// see. Cutting them off from the start would change the hue.
     pub fn toColor(self: Oklab) Color {
-        @setEvalBranchQuota(10_000);
+        @setEvalBranchQuota(compile_time_branches);
         if (!(self.l > 0)) return withAlpha(black, self.alpha);
         if (self.l >= 1) return withAlpha(white, self.alpha);
         if (self.clipDistance() <= clip_tolerance) return self.toLinear().toColor();
@@ -326,10 +326,15 @@ pub fn pickText(background: Color) Color {
     return if (contrast(black, background) >= contrast(white, background)) black else white;
 }
 
+/// The backward branches one compile-time evaluation may take. Mapping one
+/// color into the gamut takes between 400 and 500, and the default of 1000
+/// would stop a palette at its third color.
+const compile_time_branches = 100_000;
+
 /// The linear value of each sRGB byte. Decoding is the common direction,
 /// and a lookup is exact where a power is slow.
 const linear_from_byte: [256]f32 = table: {
-    @setEvalBranchQuota(100_000);
+    @setEvalBranchQuota(compile_time_branches);
     var table: [256]f32 = undefined;
     for (&table, 0..) |*linear, byte| linear.* = decode(@as(f32, @floatFromInt(byte)) / 255);
     break :table table;
@@ -629,7 +634,6 @@ fn examplePalette(seed: Color) [10]Color {
 test "a palette computed at compile time equals the same one computed at run time" {
     const seeds = comptime [_]Color{ .rgb(0x2563eb), .rgb(0xf59e0b), .rgb(0x10b981), .rgb(0x18181b), .rgb(0xfafafa), .rgba(0xdb277780) };
     const at_compile_time = comptime palettes: {
-        @setEvalBranchQuota(100_000);
         var palettes: [seeds.len][10]Color = undefined;
         for (&palettes, seeds) |*palette, seed| palette.* = examplePalette(seed);
         break :palettes palettes;

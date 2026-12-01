@@ -135,7 +135,6 @@ pub const Theme = struct {
     /// each surface it is meant for. Other seeds are derived by the same
     /// rules and are not checked: `color.contrast` tells what they reach.
     pub fn init(seeds: Seeds) Theme {
-        @setEvalBranchQuota(100_000);
         const scheme: Scheme = if (color.luminance(seeds.background) < color.luminance(seeds.text)) .dark else .light;
         // Lightening moves a dark background toward its light text, and
         // darkening moves a light one toward its dark text.
