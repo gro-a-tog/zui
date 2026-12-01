@@ -12,24 +12,28 @@ const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const posix = std.posix;
 
+const protocols = @import("wayland_protocols");
+const wl = protocols.client.wl;
+const wp = protocols.client.wp;
+const xdg = protocols.client.xdg;
+const zxdg = protocols.client.zxdg;
 const zui = @import("zui");
 const geometry = zui.geometry;
 const input = zui.input;
 
 const Connection = @import("Connection.zig");
-const wl = @import("ffi/wl.zig");
-const wp = @import("ffi/wp.zig");
-const xdg = @import("ffi/xdg.zig");
+const libwayland = @import("ffi/libwayland.zig");
+const listen = @import("listen.zig").listen;
 
 connection: *Connection,
 number: input.WindowId,
 wl_surface: *wl.Surface,
 xdg_surface: *xdg.Surface,
 toplevel: *xdg.Toplevel,
-decoration: ?*xdg.ToplevelDecoration,
+decoration: ?*zxdg.ToplevelDecorationV1,
 /// Shows a buffer at the window's logical size, whatever the buffer's own.
 viewport: ?*wp.Viewport,
-fractional_scale: ?*wp.FractionalScale,
+fractional_scale: ?*wp.FractionalScaleV1,
 /// The request for a frame that the compositor has not answered yet.
 frame_callback: ?*wl.Callback = null,
 /// The buffer that `fill` attached last.
@@ -112,12 +116,12 @@ pub fn create(connection: *Connection, options: zui.backend.WindowOptions) Alloc
     connection.next_window_id += 1;
     connection.windows.appendAssumeCapacity(window);
 
-    xdg_surface.setListener(Window, onXdgSurface, window);
-    toplevel.setListener(Window, onToplevel, window);
+    listen(xdg_surface, window, onXdgSurface);
+    listen(toplevel, window, onToplevel);
     if (fractional_scale) |object| {
-        object.setListener(Window, onFractionalScale, window);
+        listen(object, window, onFractionalScale);
     } else {
-        wl_surface.setListener(Window, onSurface, window);
+        listen(wl_surface, window, onSurface);
     }
 
     toplevel.setTitle(title);
@@ -166,10 +170,7 @@ pub fn pixelSize(window: *const Window) [2]u32 {
 }
 
 pub fn surface(window: *Window) zui.backend.Surface {
-    return .{ .wayland = .{
-        .display = window.connection.display.toBackend(),
-        .surface = window.wl_surface.toBackend(),
-    } };
+    return libwayland.toBackend(window.connection.display, window.wl_surface);
 }
 
 /// Asks the compositor to say when it will take another frame. A
@@ -183,7 +184,7 @@ pub fn surface(window: *Window) zui.backend.Surface {
 pub fn requestFrame(window: *Window) void {
     if (window.frame_callback != null) return;
     const callback = window.wl_surface.frame() catch |err| return window.connection.fail(err);
-    callback.setListener(Window, onFrame, window);
+    listen(callback, window, onFrame);
     window.frame_callback = callback;
     window.wl_surface.commit();
 }
@@ -223,13 +224,24 @@ pub fn fill(window: *Window, color: geometry.Color) FillError!void {
     defer pool.destroy();
     const buffer = try pool.createBuffer(0, pixels.width, pixels.height, stride, .xrgb8888);
 
-    window.wl_surface.attach(buffer);
-    window.wl_surface.damageAll();
+    window.wl_surface.attach(buffer, 0, 0);
+    // All of the buffer differs from the last one. A surface older than
+    // version 4 has no `damage_buffer`, and takes the same in its own
+    // coordinates.
+    const all = std.math.maxInt(i32);
+    if (window.wl_surface.getVersion() >= 4) {
+        window.wl_surface.damageBuffer(0, 0, all, all);
+    } else {
+        window.wl_surface.damage(0, 0, all, all);
+    }
     window.wl_surface.commit();
     if (window.fill_buffer) |old| old.destroy();
     window.fill_buffer = buffer;
 }
 
+/// A configure proposes a size in logical pixels, and a zero leaves that
+/// dimension to the window. The `xdg_surface.configure` that follows ends
+/// the group of events that describe the window's new state.
 fn onToplevel(window: *Window, event: xdg.Toplevel.Event) void {
     switch (event) {
         .configure => |configure| window.proposed = .{
@@ -237,13 +249,14 @@ fn onToplevel(window: *Window, event: xdg.Toplevel.Event) void {
             .height = std.math.lossyCast(u31, configure.height),
         },
         .close => window.connection.push(window, .close_requested),
+        .configure_bounds, .wm_capabilities => {},
     }
 }
 
 fn onXdgSurface(window: *Window, event: xdg.Surface.Event) void {
     switch (event) {
-        .configure => |serial| {
-            window.xdg_surface.ackConfigure(serial);
+        .configure => |configure| {
+            window.xdg_surface.ackConfigure(configure.serial);
             const extent: Extent = .{
                 .width = if (window.proposed.width != 0) window.proposed.width else window.extent.width,
                 .height = if (window.proposed.height != 0) window.proposed.height else window.extent.height,
@@ -256,15 +269,19 @@ fn onXdgSurface(window: *Window, event: xdg.Surface.Event) void {
     }
 }
 
-fn onFractionalScale(window: *Window, event: wp.FractionalScale.Event) void {
+/// The scale to draw at comes in 120ths: 180 is one and a half.
+fn onFractionalScale(window: *Window, event: wp.FractionalScaleV1.Event) void {
     switch (event) {
-        .preferred_scale => |scale_120| window.setScale(scale_120),
+        .preferred_scale => |preferred| window.setScale(preferred.scale),
     }
 }
 
+/// A surface of version 6 says which integer scale it prefers. An older
+/// one never does, and the window keeps the scale 1.
 fn onSurface(window: *Window, event: wl.Surface.Event) void {
     switch (event) {
-        .preferred_buffer_scale => |factor| window.setScale(120 * std.math.lossyCast(u32, @max(1, factor))),
+        .preferred_buffer_scale => |preferred| window.setScale(120 * std.math.lossyCast(u32, @max(1, preferred.factor))),
+        .enter, .leave, .preferred_buffer_transform => {},
     }
 }
 
@@ -327,7 +344,7 @@ test "a scale that is not a whole number" {
 
     // The compositor of the tests has no fractional-scale global, so this
     // hands the window what a `wp_fractional_scale_v1` would report.
-    onFractionalScale(window, .{ .preferred_scale = 180 });
+    onFractionalScale(window, .{ .preferred_scale = .{ .scale = 180 } });
     const scaled = try display_test.expectEvent(&platform, window, .resize);
     try std.testing.expectEqual(first.size, scaled.size);
     try std.testing.expectEqual(1.5, scaled.scale);
@@ -337,7 +354,7 @@ test "a scale that is not a whole number" {
     try std.testing.expect(window.pixelSize()[0] > window.extent.width);
 
     // The same scale again is no news.
-    onFractionalScale(window, .{ .preferred_scale = 180 });
+    onFractionalScale(window, .{ .preferred_scale = .{ .scale = 180 } });
     try display_test.expectNoEvent(&platform, window, .resize);
 
     // The compositor takes the larger buffer and still sends frames. This

@@ -1,16 +1,40 @@
-//! The build of the Wayland platform: libwayland's headers and the
-//! protocols translated to the module `wayland_c`, the module that wraps
-//! them, its tests and its demo.
+//! The build of the Wayland platform: the protocols as zig-wayland generates
+//! them from their XML, the module that speaks them, its tests and its demo.
 
 const std = @import("std");
 
-/// The protocols a window needs beyond the core one, which libwayland
-/// carries. Each is a path under the wayland-protocols directory.
+const Scanner = @import("wayland").Scanner;
+
+/// The protocols a window needs beyond the core one. Each is a path under
+/// the directory that pkg-config names for wayland-protocols.
 const protocols = [_][]const u8{
     "stable/xdg-shell/xdg-shell.xml",
     "unstable/xdg-decoration/xdg-decoration-unstable-v1.xml",
     "staging/fractional-scale/fractional-scale-v1.xml",
     "stable/viewporter/viewporter.xml",
+};
+
+/// A global the platform binds, and the newest version of it that the
+/// platform's listeners handle. zig-wayland generates nothing newer, and
+/// its `wl_registry.bind` never asks the compositor for more.
+const Global = struct {
+    interface: []const u8,
+    version: u32,
+};
+
+const globals = [_]Global{
+    // Version 6 has a surface say which integer scale it prefers.
+    .{ .interface = "wl_compositor", .version = 6 },
+    .{ .interface = "wl_shm", .version = 1 },
+    // Version 9 is the last one in which the client repeats a held key
+    // itself, as this platform does.
+    .{ .interface = "wl_seat", .version = 9 },
+    .{ .interface = "xdg_wm_base", .version = 6 },
+    .{ .interface = "zxdg_decoration_manager_v1", .version = 1 },
+    .{ .interface = "wp_fractional_scale_manager_v1", .version = 1 },
+    .{ .interface = "wp_viewporter", .version = 1 },
+    // The platform binds no output, but the events of a surface name one.
+    .{ .interface = "wl_output", .version = 1 },
 };
 
 pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) void {
@@ -46,6 +70,10 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
 /// `zui`, and a compilation that includes it links libc, wayland-client and
 /// xkbcommon. Every call returns the same module, which a project that
 /// depends on zui finds under the name `wayland`.
+///
+/// The platform imports zig-wayland's bindings as `wayland_protocols`. The
+/// name `wayland`, which zig-wayland's own examples use for them, is the
+/// platform's here.
 pub fn module(b: *std.Build, zui: *std.Build.Module) *std.Build.Module {
     if (b.modules.get("wayland")) |platform| return platform;
     const target = zui.resolved_target orelse b.graph.host;
@@ -57,51 +85,25 @@ pub fn module(b: *std.Build, zui: *std.Build.Module) *std.Build.Module {
         .link_libc = true,
         .imports = &.{
             .{ .name = "zui", .module = zui },
-            .{ .name = "wayland_c", .module = bindings(b, target, optimize) },
+            .{ .name = "wayland_protocols", .module = bindings(b, target, optimize) },
             .{ .name = "keyboard", .module = @import("xkb.zig").module(b, zui) },
         },
     });
 }
 
-/// Translates libwayland's client header and the header of each protocol
-/// into one module, so that every protocol shares the core's types, and
-/// compiles the protocols' interface tables into it.
+/// Has zig-wayland's scanner write one Zig file for the core protocol and
+/// the ones in `protocols`, and returns it as a module that links
+/// wayland-client. The scanner asks pkg-config where the XML is.
 fn bindings(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.lang.Optimize) *std.Build.Module {
-    const protocols_dir = b.option(
-        []const u8,
-        "wayland-protocols",
-        "The directory that holds the Wayland protocol XML (default: /usr/share/wayland-protocols)",
-    ) orelse "/usr/share/wayland-protocols";
-    const scanner = b.findProgramLazy(.{ .names = &.{"wayland-scanner"} });
+    const scanner = Scanner.create(b, .{});
+    for (protocols) |protocol| scanner.addSystemProtocol(protocol);
+    for (globals) |global| scanner.generate(global.interface, global.version);
 
-    const headers = b.addWriteFiles();
-    var umbrella: std.ArrayList(u8) = .empty;
-    umbrella.appendSlice(b.allocator, "#include <wayland-client.h>\n") catch @panic("OOM");
-    var sources: [protocols.len]std.Build.LazyPath = undefined;
-    for (protocols, &sources) |protocol, *source| {
-        const xml = b.graph.cwdRelativePath(b.pathJoin(&.{ protocols_dir, protocol }));
-        const stem = std.Io.Dir.path.stem(protocol);
-        const header_name = b.fmt("{s}-client-protocol.h", .{stem});
-
-        const scan_header = b.addRunFile(scanner);
-        scan_header.addArg("client-header");
-        scan_header.addFileArg(xml);
-        _ = headers.addCopyFile(scan_header.addOutputFileArg2(header_name, .{}), header_name);
-        umbrella.print(b.allocator, "#include \"{s}\"\n", .{header_name}) catch @panic("OOM");
-
-        const scan_code = b.addRunFile(scanner);
-        scan_code.addArg("private-code");
-        scan_code.addFileArg(xml);
-        source.* = scan_code.addOutputFileArg2(b.fmt("{s}-protocol.c", .{stem}), .{});
-    }
-
-    const translate = b.addTranslateC(.{
-        .root_source_file = headers.add("wayland.h", umbrella.items),
+    const generated = b.createModule(.{
+        .root_source_file = scanner.result,
         .target = target,
         .optimize = optimize,
     });
-    translate.linkSystemLibrary("wayland-client", .{});
-    const translated = translate.createModule();
-    for (sources) |source| translated.addCSourceFile(.{ .file = source });
-    return translated;
+    generated.linkSystemLibrary("wayland-client", .{});
+    return generated;
 }
