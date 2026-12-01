@@ -620,9 +620,14 @@ test "more records than the instance buffer starts with" {
     }
 }
 
-test "a steady draw asks its allocator for nothing" {
+test "a steady draw asks neither its allocator nor its io's for anything" {
     var failing: testing.FailingAllocator = .init(gpa, .{});
-    var renderer: Renderer = try .init(failing.allocator(), testing.io, try test_context.get(), .headless, .{ 16, 16 });
+    // The worker runs on an io of its own, so that a task started for each
+    // frame, which takes memory from the io's allocator, would show too.
+    var io_failing: testing.FailingAllocator = .init(gpa, .{});
+    var threaded: std.Io.Threaded = .init(io_failing.allocator(), .{});
+    defer threaded.deinit();
+    var renderer: Renderer = try .init(failing.allocator(), threaded.io(), try test_context.get(), .headless, .{ 16, 16 });
     defer renderer.deinit();
     var drawn: scene.Scene = .empty;
     defer drawn.deinit(gpa);
@@ -632,18 +637,78 @@ test "a steady draw asks its allocator for nothing" {
     try drawn.placements.append(gpa, .{ .clip = everything });
     try drawn.items.append(gpa, .{ .segment = 0, .first = 0, .len = 1, .placement = 0 });
     const cold = failing.allocations;
+    const io_cold = io_failing.allocations;
     // One draw for each frame in flight warms both.
     for (0..2) |_| try renderer.draw(&drawn);
-    // The counts below would see an allocation.
+    // The counts below would see an allocation: the first draw starts the
+    // worker, which takes memory from the io.
     try testing.expect(failing.allocations > cold);
+    try testing.expect(io_failing.allocations > io_cold);
 
     const warm = failing.allocations;
+    const io_warm = io_failing.allocations;
     for (0..4) |_| try renderer.draw(&drawn);
     try renderer.resize(.{ 8, 8 });
     drawn.segments.items[0].records.items[0].color = blue;
     drawn.segments.items[0].generation +%= 1;
     try renderer.draw(&drawn);
+    try renderer.waitIdle();
     try testing.expectEqual(warm, failing.allocations);
+    try testing.expectEqual(io_warm, io_failing.allocations);
+}
+
+test "the scene may change as soon as draw returns" {
+    var stage: Stage = try .init(.{ 32, 16 });
+    defer stage.deinit();
+    stage.drawn.background = navy;
+    const source: scene.AtlasRect = .{ .x = 40, .y = 40, .w = 4, .h = 4 };
+    try stage.upload(.a8, 0, source, &@as([16]u8, @splat(0xff)));
+    try stage.add(.{ .clip = everything, .offset = .{ .x = 2 } }, &.{
+        .quad(.{ .rect = .{ .w = 8, .h = 8 }, .background = orange }),
+        .glyph(.{ .x = 16, .y = 4, .w = 4, .h = 4 }, source, 0, white),
+    });
+    try stage.renderer.draw(&stage.drawn);
+
+    // What the core does as it builds the next frame: it rewrites everything
+    // the renderer reads of the scene, and gives back the memory of the
+    // lists it empties.
+    stage.drawn.background = black;
+    stage.drawn.scale = 2;
+    stage.drawn.segments.items[0].records.items[0].color = blue;
+    stage.drawn.segments.items[0].generation +%= 1;
+    stage.drawn.placements.items[0] = .{ .clip = .{ .w = 1, .h = 1 }, .offset = .{ .x = 20 } };
+    stage.drawn.items.clearAndFree(gpa);
+    try stage.drawn.items.append(gpa, .{ .segment = 0, .first = 1, .len = 1, .placement = 0 });
+    stage.drawn.uploads.clearAndFree(gpa);
+    stage.drawn.upload_bytes.clearAndFree(gpa);
+
+    var picture: Picture = .{ .pixels = try stage.renderer.readPixels(gpa), .width = 32 };
+    defer picture.deinit();
+    try picture.expect(1, 4, navy);
+    try picture.expect(2, 4, orange);
+    try picture.expect(9, 7, orange);
+    try picture.expect(10, 4, navy);
+    try picture.expect(18, 4, white);
+    try picture.expect(21, 7, white);
+    try picture.expect(22, 4, navy);
+    try picture.expect(31, 15, navy);
+}
+
+test "a renderer whose io runs nothing concurrently draws all the same" {
+    var single: std.Io.Threaded = .init_single_threaded;
+    var stage: Stage = .{ .renderer = try .init(gpa, single.io(), try test_context.get(), .headless, .{ 16, 8 }) };
+    defer stage.deinit();
+    stage.drawn.viewport = .{ .w = 16, .h = 8 };
+    stage.drawn.background = navy;
+    try stage.add(.{ .clip = everything }, &.{.quad(.{ .rect = .{ .x = 4, .w = 8, .h = 8 }, .background = orange })});
+    for (0..3) |_| {
+        var picture = try stage.draw();
+        defer picture.deinit();
+        try picture.expect(3, 4, navy);
+        try picture.expect(4, 4, orange);
+        try picture.expect(11, 4, orange);
+        try picture.expect(12, 4, navy);
+    }
 }
 
 test "a draw copies only the segments that changed" {
