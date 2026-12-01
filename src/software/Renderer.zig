@@ -641,6 +641,42 @@ test "a pixel whose center is on a straight edge is half covered" {
     try expectPixel(&renderer, 20, 21, black);
 }
 
+test "a quad thinner than a pixel covers no more than its area" {
+    var renderer = try drawRecords(.{ 40, 30 }, &.{
+        // Half a pixel wide, inside column 10.
+        .quad(.{ .rect = .{ .x = 10.25, .y = 4, .w = 0.5, .h = 20 }, .background = amber }),
+        // Half a pixel wide and ending half way down row 4 of column 20.
+        .quad(.{ .rect = .{ .x = 20.25, .y = 4.5, .w = 0.5, .h = 20 }, .background = amber }),
+    });
+    defer renderer.deinit();
+
+    try expectPixel(&renderer, 9, 10, black);
+    try expectPixel(&renderer, 10, 10, .rgb(0x643200));
+    try expectPixel(&renderer, 11, 10, black);
+    try expectPixel(&renderer, 20, 4, .rgb(0x321900));
+    try expectPixel(&renderer, 20, 10, .rgb(0x643200));
+}
+
+test "where a border ends at an antialiased side, each color covers its share of the pixel" {
+    // The left side lies a quarter of a pixel into column 4, and the top of
+    // the border half way down row 21.
+    var renderer = try drawRecords(.{ 50, 30 }, &.{
+        .quad(.{
+            .rect = .{ .x = 4.25, .y = 4, .w = 39.5, .h = 20 },
+            .background = .rgb(0x408000),
+            .border_color = .rgb(0x0080c0),
+            .border_widths = .{ .bottom = 2.5 },
+        }),
+    });
+    defer renderer.deinit();
+
+    // Three quarters of column 4 is inside the quad, and of that, row 21
+    // is half background and half border.
+    try expectPixel(&renderer, 4, 10, .rgb(0x306000));
+    try expectPixel(&renderer, 4, 21, .rgb(0x186048));
+    try expectPixel(&renderer, 4, 22, .rgb(0x006090));
+}
+
 test "an edge between two pixel centers covers each pixel by its distance" {
     // The left edge is a quarter of a pixel past the centers of column 10,
     // and the right edge a quarter of a pixel short of those of column 30.
