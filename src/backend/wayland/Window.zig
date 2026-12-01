@@ -473,3 +473,39 @@ test "a suspended window, and the wait that ends when it is shown again" {
     while (try platform.wait(display_test.milliseconds(5000), &envelopes) != 0) {}
     try std.testing.expect(start.untilNow(std.testing.io, .awake).toMilliseconds() < 2000);
 }
+
+// Where the compositor cannot say that it hides a window, the loop goes on
+// drawing it, and a frame that only a slow timer asks for asks the
+// compositor for nothing first, as app.zig's test of an idle clock holds.
+// That is what a window that cage 0.3.1 covers gets: cage offers xdg-shell
+// 5, so it cannot say so, and it answers no frame callback of the window
+// until it shows it again. What that risks is the driver's. One that
+// presents in FIFO mode waits in each present for the answer to the frame
+// before, so the second tick after the cover blocks the renderer's worker
+// in the present, the tick after that blocks the loop in its next draw,
+// and no timer, input or other window of the app runs until the window
+// shows again. .audit/probes/hidden-windows/findings.md has the stacks.
+test "a window that another covers is not told, and gets no frame until it shows again" {
+    var platform = try display_test.connect();
+    defer platform.deinit();
+    const window = try platform.openWindow(.{ .title = "covered" });
+    defer platform.closeWindow(window);
+    _ = try display_test.expectEvent(&platform, window, .resize);
+    try window.fill(.rgb(0x445566));
+    window.requestFrame();
+    try display_test.expectEvent(&platform, window, .frame_ready);
+
+    // cage shows the newest window and nothing under it.
+    const cover = try platform.openWindow(.{ .title = "cover" });
+    {
+        errdefer platform.closeWindow(cover);
+        _ = try display_test.expectEvent(&platform, cover, .resize);
+        try cover.fill(.rgb(0x663399));
+        try display_test.roundtrip(&platform);
+        window.requestFrame();
+        try display_test.expectNoEvent(&platform, window, .frame_ready);
+        try std.testing.expect(!window.isSuspended());
+    }
+    platform.closeWindow(cover);
+    try display_test.expectEvent(&platform, window, .frame_ready);
+}
