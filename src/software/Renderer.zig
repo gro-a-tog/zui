@@ -1,0 +1,1124 @@
+//! A renderer that draws a scene on the CPU, into an image of its own, so
+//! that a test or an agent can look at a frame with no GPU and no window.
+//!
+//! This is the reference for what a record looks like. It favors code that
+//! reads as the rule over code that runs fast. The rules are these.
+//!
+//! - A record's rectangle plus its placement's offset, times the scene's
+//!   scale, is where it lands in device pixels. A pixel is drawn from the
+//!   position of its center.
+//! - A placement's clip cuts hard: a pixel is inside when its center is.
+//! - A quad covers a pixel by the signed distance from the pixel's center to
+//!   the quad's edge, over a band one device pixel wide that is centered on
+//!   the edge. The band reaches half a pixel outside the rectangle.
+//! - A glyph or an image covers the pixels whose centers are inside its
+//!   rectangle, and each takes the one source texel under its center.
+//! - Colors blend premultiplied, source over destination, on sRGB bytes as
+//!   they are, and the image keeps 8 bits a channel between records, as a
+//!   GPU target does.
+//!
+//! The quad's math is gpui's, from "Shader techniques" in
+//! `docs/research/gpui-rendering-text-platform.md`.
+
+const Renderer = @This();
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const assert = std.debug.assert;
+const backend = @import("../backend.zig");
+const geometry = @import("../geometry.zig");
+const Color = geometry.Color;
+const Point = geometry.Point;
+const Rect = geometry.Rect;
+const AtlasFormat = @import("../scene.zig").AtlasFormat;
+const Placement = @import("../scene.zig").Placement;
+const Record = @import("../scene.zig").Record;
+const Scene = @import("../scene.zig").Scene;
+const atlas_max_pages = @import("../scene.zig").atlas_max_pages;
+const atlas_page_size = @import("../scene.zig").atlas_page_size;
+
+gpa: Allocator,
+/// The width and the height of the image, in device pixels.
+size: [2]u32,
+/// The image, row by row, four bytes a pixel. `pixels` gives it out.
+image: []u8,
+/// The texels of each atlas, a page at a time. A page that no upload has
+/// reached is empty and reads as zero.
+pages: std.EnumArray(AtlasFormat, [atlas_max_pages][]u8),
+
+comptime {
+    backend.checkRenderer(Renderer);
+}
+
+pub const InitError = Allocator.Error || error{
+    /// The software renderer draws only into its own image.
+    UnsupportedSurface,
+};
+
+/// `surface` must be `.headless`. `size` is in device pixels. The image is
+/// transparent until the first `draw`.
+pub fn init(gpa: Allocator, io: std.Io, surface: backend.Surface, size: [2]u32) InitError!Renderer {
+    _ = io;
+    switch (surface) {
+        .headless => {},
+        .wayland => return error.UnsupportedSurface,
+    }
+    const image = try gpa.alloc(u8, imageLength(size));
+    @memset(image, 0);
+    return .{
+        .gpa = gpa,
+        .size = size,
+        .image = image,
+        .pages = .initFill(@splat(&.{})),
+    };
+}
+
+pub fn deinit(renderer: *Renderer) void {
+    for (&renderer.pages.values) |*format_pages| {
+        for (format_pages) |page| renderer.gpa.free(page);
+    }
+    renderer.gpa.free(renderer.image);
+    renderer.* = undefined;
+}
+
+/// Gives the image a new size in device pixels. The image is transparent
+/// until the next `draw`.
+pub fn resize(renderer: *Renderer, size: [2]u32) Allocator.Error!void {
+    renderer.image = try renderer.gpa.realloc(renderer.image, imageLength(size));
+    renderer.size = size;
+    @memset(renderer.image, 0);
+}
+
+/// Copies the scene's atlas uploads, clears the image to the scene's
+/// background, and draws every item in order.
+///
+/// Asserts that every upload, and the source of every glyph and image, lies
+/// inside an atlas page.
+pub fn draw(renderer: *Renderer, scene: *const Scene) Allocator.Error!void {
+    try renderer.copyUploads(scene);
+
+    const background = toBytes(premultiply(scene.background));
+    var pixel_index: usize = 0;
+    while (pixel_index < renderer.image.len) : (pixel_index += 4) {
+        renderer.image[pixel_index..][0..4].* = background;
+    }
+
+    for (scene.items.items) |item| {
+        const placement = scene.placements.items[item.placement];
+        const records = scene.segments.items[item.segment].records.items[item.first..][0..item.len];
+        for (records) |record| renderer.drawRecord(record, placement, scene.scale);
+    }
+
+    // The records blended into premultiplied colors. The image leaves here
+    // with straight alpha.
+    pixel_index = 0;
+    while (pixel_index < renderer.image.len) : (pixel_index += 4) {
+        const pixel = renderer.image[pixel_index..][0..4];
+        pixel.* = unpremultiply(pixel.*);
+    }
+}
+
+/// The image of the last `draw`, row by row from the top, four bytes a
+/// pixel: red, green, blue and alpha, with straight alpha.
+pub fn pixels(renderer: *const Renderer) []const u8 {
+    return renderer.image;
+}
+
+fn imageLength(size: [2]u32) usize {
+    return @as(usize, size[0]) * size[1] * 4;
+}
+
+/// The number of bytes one texel takes.
+fn texelLength(format: AtlasFormat) usize {
+    return switch (format) {
+        .a8 => 1,
+        .rgba8 => 4,
+    };
+}
+
+fn copyUploads(renderer: *Renderer, scene: *const Scene) Allocator.Error!void {
+    for (scene.uploads.items) |upload| {
+        const rect = upload.rect;
+        assert(upload.page < atlas_max_pages);
+        assert(@as(usize, rect.x) + rect.w <= atlas_page_size);
+        assert(@as(usize, rect.y) + rect.h <= atlas_page_size);
+
+        const texel_len = texelLength(upload.format);
+        const page = &renderer.pages.getPtr(upload.format)[upload.page];
+        if (page.len == 0) {
+            page.* = try renderer.gpa.alloc(u8, atlas_page_size * atlas_page_size * texel_len);
+            @memset(page.*, 0);
+        }
+
+        const row_len = rect.w * texel_len;
+        for (0..rect.h) |row| {
+            const source = scene.upload_bytes.items[upload.start + row * row_len ..][0..row_len];
+            const target_start = ((rect.y + row) * atlas_page_size + rect.x) * texel_len;
+            @memcpy(page.*[target_start..][0..row_len], source);
+        }
+    }
+}
+
+/// Reads one texel of an atlas page. A page with no upload reads as zero.
+fn texel(renderer: *const Renderer, format: AtlasFormat, page: u16, position: [2]usize) [4]u8 {
+    assert(page < atlas_max_pages);
+    assert(position[0] < atlas_page_size);
+    assert(position[1] < atlas_page_size);
+
+    var bytes: [4]u8 = @splat(0);
+    const texels = renderer.pages.get(format)[page];
+    if (texels.len == 0) return bytes;
+    const texel_len = texelLength(format);
+    const start = (position[1] * atlas_page_size + position[0]) * texel_len;
+    @memcpy(bytes[0..texel_len], texels[start..][0..texel_len]);
+    return bytes;
+}
+
+fn drawRecord(renderer: *Renderer, record: Record, placement: Placement, scale: f32) void {
+    const box: Box = .init(record.rect, placement.offset, scale);
+    const clip: Box = .init(placement.clip, .{}, scale);
+    const opacity = splat4(placement.opacity);
+    switch (record.kind) {
+        .quad => {
+            const quad: Quad = .init(record, box, scale);
+            // A quad's antialiasing reaches half a pixel past its rectangle.
+            var it = renderer.pixelsInside(box.grown(0.5), clip);
+            while (it.next()) |pixel| {
+                renderer.blend(pixel, quad.colorAt(pixel.center) * opacity);
+            }
+        },
+        .glyph => {
+            const source = Source.init(record, box) orelse return;
+            const color = premultiply(record.color);
+            var it = renderer.pixelsInside(box, clip);
+            while (it.next()) |pixel| {
+                const coverage: f32 = renderer.texel(.a8, record.page, source.texelUnder(pixel.center))[0];
+                renderer.blend(pixel, color * splat4(coverage / 255) * opacity);
+            }
+        },
+        .image => {
+            const source = Source.init(record, box) orelse return;
+            const tint = unit(.{ record.color.r, record.color.g, record.color.b, record.color.a });
+            var it = renderer.pixelsInside(box, clip);
+            while (it.next()) |pixel| {
+                const straight = unit(renderer.texel(.rgba8, record.page, source.texelUnder(pixel.center)));
+                renderer.blend(pixel, premultiplyUnit(straight * tint) * opacity);
+            }
+        },
+    }
+}
+
+/// Blends a color over one pixel of the image, source over destination.
+fn blend(renderer: *Renderer, pixel: PixelIterator.Pixel, color: Premultiplied) void {
+    const bytes = renderer.image[(pixel.y * renderer.size[0] + pixel.x) * 4 ..][0..4];
+    bytes.* = toBytes(over(color, unit(bytes.*)));
+}
+
+/// The pixels of the image whose centers are inside both `box` and `clip`.
+fn pixelsInside(renderer: *const Renderer, box: Box, clip: Box) PixelIterator {
+    const low = @max(box.min, clip.min);
+    const high = @min(box.max, clip.max);
+    const columns: PixelRange = .init(low[0], high[0], renderer.size[0]);
+    const rows: PixelRange = .init(low[1], high[1], renderer.size[1]);
+    return .{ .columns = columns, .rows = rows, .x = columns.start, .y = rows.start };
+}
+
+const Vec2 = @Vector(2, f32);
+const zero2: Vec2 = @splat(0);
+
+/// A rectangle in device pixels, as the positions of its edges.
+const Box = struct {
+    min: Vec2,
+    max: Vec2,
+
+    /// `rect` and `offset` are in logical pixels.
+    fn init(rect: Rect, offset: Point, scale: f32) Box {
+        const min: Vec2 = .{ (rect.x + offset.x) * scale, (rect.y + offset.y) * scale };
+        const extent: Vec2 = .{ rect.w * scale, rect.h * scale };
+        return .{ .min = min, .max = min + extent };
+    }
+
+    /// The box with every edge moved outward by `distance`.
+    fn grown(box: Box, distance: f32) Box {
+        const outward: Vec2 = @splat(distance);
+        return .{ .min = box.min - outward, .max = box.max + outward };
+    }
+};
+
+/// A run of pixels along one axis.
+const PixelRange = struct {
+    start: usize,
+    end: usize,
+
+    /// The pixels whose centers are at or past `low` and before `high`,
+    /// among the first `limit` pixels.
+    fn init(low: f32, high: f32, limit: u32) PixelRange {
+        const last: f32 = @floatFromInt(limit);
+        // Pixel `i` has its center at `i + 0.5`.
+        const start: usize = @ceil(std.math.clamp(low - 0.5, 0, last));
+        const end: usize = @ceil(std.math.clamp(high - 0.5, 0, last));
+        return .{ .start = start, .end = @max(start, end) };
+    }
+};
+
+/// Walks the pixels of a block, row by row.
+const PixelIterator = struct {
+    columns: PixelRange,
+    rows: PixelRange,
+    x: usize,
+    y: usize,
+
+    const Pixel = struct {
+        x: usize,
+        y: usize,
+        /// The middle of the pixel, in device pixels.
+        center: Vec2,
+    };
+
+    fn next(it: *PixelIterator) ?Pixel {
+        if (it.columns.start == it.columns.end) return null;
+        if (it.y >= it.rows.end) return null;
+        const pixel: Pixel = .{
+            .x = it.x,
+            .y = it.y,
+            .center = .{ @as(f32, @floatFromInt(it.x)) + 0.5, @as(f32, @floatFromInt(it.y)) + 0.5 },
+        };
+        it.x += 1;
+        if (it.x == it.columns.end) {
+            it.x = it.columns.start;
+            it.y += 1;
+        }
+        return pixel;
+    }
+};
+
+/// Where a glyph or an image takes its texels from.
+const Source = struct {
+    /// The record's rectangle in device pixels.
+    box: Box,
+    /// The first texel, as a position in the atlas page.
+    origin: [2]usize,
+    /// The number of texels across and down.
+    size: Vec2,
+
+    /// Null when the record names no texels.
+    fn init(record: Record, box: Box) ?Source {
+        if (record.a[2] == 0 or record.a[3] == 0) return null;
+        return .{ .box = box, .origin = .{ record.a[0], record.a[1] }, .size = .{ record.a[2], record.a[3] } };
+    }
+
+    /// The texel that lies under `point`, as a position in the atlas page.
+    /// The rectangle maps onto the texels evenly, and no texel is mixed
+    /// with its neighbors.
+    fn texelUnder(source: Source, point: Vec2) [2]usize {
+        const along = (point - source.box.min) / (source.box.max - source.box.min) * source.size;
+        // Rounding can carry a point just inside the far edge onto it.
+        const column: usize = @floor(std.math.clamp(along[0], 0, source.size[0] - 1));
+        const row: usize = @floor(std.math.clamp(along[1], 0, source.size[1] - 1));
+        return .{ source.origin[0] + column, source.origin[1] + row };
+    }
+};
+
+/// A quad in device pixels.
+const Quad = struct {
+    center: Vec2,
+    half_size: Vec2,
+    /// Top-left, top-right, bottom-right, bottom-left.
+    radii: [4]f32,
+    /// Top, right, bottom, left.
+    border_widths: [4]f32,
+    background: Premultiplied,
+    border: Premultiplied,
+
+    fn init(record: Record, box: Box, scale: f32) Quad {
+        const half_size = (box.max - box.min) / @as(Vec2, @splat(2));
+        // A corner cannot be rounder than half the shorter side.
+        const largest_radius = @min(half_size[0], half_size[1]);
+        var radii: [4]f32 = undefined;
+        var border_widths: [4]f32 = undefined;
+        for (&radii, &border_widths, record.a, record.b) |*radius, *border_width, a, b| {
+            radius.* = @min(@as(f32, a) / Record.fixed_steps * scale, largest_radius);
+            border_width.* = @as(f32, b) / Record.fixed_steps * scale;
+        }
+        return .{
+            .center = box.min + half_size,
+            .half_size = half_size,
+            .radii = radii,
+            .border_widths = border_widths,
+            .background = premultiply(record.color),
+            .border = premultiply(record.border_color),
+        };
+    }
+
+    /// The color the quad gives the pixel centered on `point`, with the
+    /// share of the pixel that the quad covers in its alpha.
+    fn colorAt(quad: Quad, point: Vec2) Premultiplied {
+        const from_center = point - quad.center;
+        const is_left = from_center[0] < 0;
+        const is_top = from_center[1] < 0;
+        const radius = quad.radii[if (is_top) (if (is_left) 0 else 1) else (if (is_left) 3 else 2)];
+        const border_width: Vec2 = .{
+            quad.border_widths[if (is_left) 3 else 1],
+            quad.border_widths[if (is_top) 0 else 2],
+        };
+
+        // The four quarters are alike, so fold the point into one. Each
+        // distance below is measured toward the outside of the quad.
+        const from_corner = @abs(from_center) - quad.half_size;
+        const from_arc_center = from_corner + @as(Vec2, @splat(radius));
+        const outer = outerDistance(from_arc_center, radius);
+
+        // The border's inner edge lies a border width inside the outer one.
+        // A side with no border has its inner edge half a pixel outside
+        // instead, so that the edge's antialiasing leaves none of the
+        // border's color on that side.
+        const inset = @select(f32, border_width == zero2, @as(Vec2, @splat(-0.5)), border_width);
+        const from_inner_corner = from_corner + inset;
+        const inner = if (from_arc_center[0] <= 0 or from_arc_center[1] <= 0)
+            // Beside a straight side, the inner edge is straight too.
+            @max(from_inner_corner[0], from_inner_corner[1])
+        else if (from_inner_corner[0] > 0 or from_inner_corner[1] > 0)
+            // In a corner, and past where the straight inner edges would
+            // meet, so the border covers the pixel whole.
+            1
+        else if (inset[0] == inset[1])
+            // Two equal widths make an inner arc with the outer arc's center.
+            outer + inset[0]
+        else
+            // Two different widths make a quarter of an ellipse.
+            quarterEllipseDistance(from_arc_center, @max(@as(Vec2, @splat(radius)) - inset, zero2));
+
+        const border = quad.border * splat4(1 - edgeCoverage(inner));
+        return over(border, quad.background) * splat4(edgeCoverage(outer));
+    }
+};
+
+/// The share of a pixel that lies inside an edge which passes `distance`
+/// from the pixel's center, where a negative distance is inside.
+fn edgeCoverage(distance: f32) f32 {
+    return std.math.clamp(0.5 - distance, 0, 1);
+}
+
+/// The signed distance from a point to the outer edge of a quad, negative
+/// inside. The point is folded into one quarter and measured from the
+/// center of that corner's arc.
+fn outerDistance(from_arc_center: Vec2, radius: f32) f32 {
+    const nearest_side = @max(from_arc_center[0], from_arc_center[1]);
+    if (radius == 0) return nearest_side;
+    return length(@max(from_arc_center, zero2)) + @min(0, nearest_side) - radius;
+}
+
+/// An estimate of the signed distance from a point to a quarter of an
+/// ellipse that shares the arc's center, negative inside.
+fn quarterEllipseDistance(from_arc_center: Vec2, radii: Vec2) f32 {
+    // Squeeze the ellipse into a unit circle, measure there, and stretch
+    // the result back by the mean of the two radii.
+    return (length(from_arc_center / radii) - 1) * (radii[0] + radii[1]) / 2;
+}
+
+fn length(vector: Vec2) f32 {
+    return @sqrt(@reduce(.Add, vector * vector));
+}
+
+/// A color as red, green, blue and alpha from 0 to 1, with the first three
+/// already multiplied by the alpha.
+const Premultiplied = @Vector(4, f32);
+
+fn splat4(value: f32) Premultiplied {
+    return @splat(value);
+}
+
+/// Four bytes as four numbers from 0 to 1.
+fn unit(bytes: [4]u8) @Vector(4, f32) {
+    const channels: @Vector(4, f32) = .{ bytes[0], bytes[1], bytes[2], bytes[3] };
+    return channels / splat4(255);
+}
+
+fn premultiply(color: Color) Premultiplied {
+    return premultiplyUnit(unit(.{ color.r, color.g, color.b, color.a }));
+}
+
+/// Multiplies red, green and blue, from 0 to 1 with straight alpha, by the
+/// alpha.
+fn premultiplyUnit(straight: @Vector(4, f32)) Premultiplied {
+    const alpha = straight[3];
+    return .{ straight[0] * alpha, straight[1] * alpha, straight[2] * alpha, alpha };
+}
+
+/// One color over another: source over destination.
+fn over(above: Premultiplied, below: Premultiplied) Premultiplied {
+    return above + below * splat4(1 - above[3]);
+}
+
+/// Rounds each channel to the nearest of its 256 steps.
+fn toBytes(color: Premultiplied) [4]u8 {
+    const steps = std.math.clamp(color, splat4(0), splat4(1)) * splat4(255);
+    const rounded: @Vector(4, u8) = @round(steps);
+    return rounded;
+}
+
+/// Divides red, green and blue by the alpha.
+fn unpremultiply(pixel: [4]u8) [4]u8 {
+    const alpha = pixel[3];
+    if (alpha == 0) return @splat(0);
+    var straight = pixel;
+    for (straight[0..3]) |*channel| {
+        const value = @as(f32, channel.*) * 255 / @as(f32, alpha);
+        channel.* = @round(@min(value, 255));
+    }
+    return straight;
+}
+
+const testing = std.testing;
+const Segment = @import("../scene.zig").Segment;
+
+/// A placement that moves nothing and cuts nothing.
+const everywhere: Placement = .{ .clip = .{ .w = 4096, .h = 4096 } };
+
+/// Adds a segment that holds `records`, and an item that draws all of them
+/// with `placement`.
+fn place(scene: *Scene, placement: Placement, records: []const Record) !void {
+    const gpa = testing.allocator;
+    try scene.segments.ensureUnusedCapacity(gpa, 1);
+    try scene.placements.ensureUnusedCapacity(gpa, 1);
+    try scene.items.ensureUnusedCapacity(gpa, 1);
+    var segment: Segment = .{};
+    try segment.records.appendSlice(gpa, records);
+    scene.items.appendAssumeCapacity(.{
+        .segment = @intCast(scene.segments.items.len),
+        .first = 0,
+        .len = @intCast(records.len),
+        .placement = @intCast(scene.placements.items.len),
+    });
+    scene.segments.appendAssumeCapacity(segment);
+    scene.placements.appendAssumeCapacity(placement);
+}
+
+/// Adds texels to an atlas page, as the core does when it rasterizes.
+fn addTexels(scene: *Scene, format: AtlasFormat, page: u16, rect: @import("../scene.zig").AtlasRect, texels: []const u8) !void {
+    const gpa = testing.allocator;
+    try scene.uploads.append(gpa, .{ .format = format, .page = page, .rect = rect, .start = @intCast(scene.upload_bytes.items.len) });
+    try scene.upload_bytes.appendSlice(gpa, texels);
+}
+
+/// Draws `records` on a black image of `size` device pixels.
+fn drawRecords(size: [2]u32, records: []const Record) !Renderer {
+    var scene: Scene = .empty;
+    defer scene.deinit(testing.allocator);
+    scene.background = black;
+    try place(&scene, everywhere, records);
+    return drawScene(size, &scene);
+}
+
+fn drawScene(size: [2]u32, scene: *const Scene) !Renderer {
+    var renderer: Renderer = try .init(testing.allocator, testing.io, .headless, size);
+    errdefer renderer.deinit();
+    try renderer.draw(scene);
+    return renderer;
+}
+
+fn pixelAt(renderer: *const Renderer, x: usize, y: usize) Color {
+    const bytes = renderer.pixels()[(y * renderer.size[0] + x) * 4 ..][0..4];
+    return .{ .r = bytes[0], .g = bytes[1], .b = bytes[2], .a = bytes[3] };
+}
+
+fn expectPixel(renderer: *const Renderer, x: usize, y: usize, expected: Color) !void {
+    try testing.expectEqual(expected, pixelAt(renderer, x, y));
+}
+
+const black: Color = .rgb(0x000000);
+const amber: Color = .rgb(0xc86400);
+const teal: Color = .rgb(0x0a788c);
+
+test "a quad fills its rectangle with its color and leaves the rest as the background" {
+    var renderer = try drawRecords(.{ 40, 30 }, &.{
+        .quad(.{ .rect = .{ .x = 10, .y = 8, .w = 20, .h = 12 }, .background = amber }),
+    });
+    defer renderer.deinit();
+
+    try expectPixel(&renderer, 20, 14, amber);
+    for ([_][2]usize{ .{ 10, 8 }, .{ 29, 8 }, .{ 10, 19 }, .{ 29, 19 } }) |inside| {
+        try expectPixel(&renderer, inside[0], inside[1], amber);
+    }
+    for ([_][2]usize{ .{ 9, 14 }, .{ 30, 14 }, .{ 20, 7 }, .{ 20, 20 }, .{ 0, 0 }, .{ 39, 29 } }) |outside| {
+        try expectPixel(&renderer, outside[0], outside[1], black);
+    }
+}
+
+test "a pixel whose center is on a straight edge is half covered" {
+    // The left edge passes through the centers of column 10, and the bottom
+    // edge through the centers of row 20.
+    var renderer = try drawRecords(.{ 40, 30 }, &.{
+        .quad(.{ .rect = .{ .x = 10.5, .y = 8, .w = 20, .h = 12.5 }, .background = amber }),
+    });
+    defer renderer.deinit();
+
+    try expectPixel(&renderer, 9, 14, black);
+    try expectPixel(&renderer, 10, 14, .rgb(0x643200));
+    try expectPixel(&renderer, 11, 14, amber);
+    try expectPixel(&renderer, 20, 19, amber);
+    try expectPixel(&renderer, 20, 20, .rgb(0x643200));
+    try expectPixel(&renderer, 20, 21, black);
+}
+
+test "an edge between two pixel centers covers each pixel by its distance" {
+    // The left edge is a quarter of a pixel past the centers of column 10,
+    // and the right edge a quarter of a pixel short of those of column 30.
+    var renderer = try drawRecords(.{ 40, 30 }, &.{
+        .quad(.{ .rect = .{ .x = 10.75, .y = 8, .w = 19.5, .h = 12 }, .background = amber }),
+    });
+    defer renderer.deinit();
+
+    try expectPixel(&renderer, 9, 14, black);
+    try expectPixel(&renderer, 10, 14, .rgb(0x321900));
+    try expectPixel(&renderer, 11, 14, amber);
+    try expectPixel(&renderer, 29, 14, amber);
+    try expectPixel(&renderer, 30, 14, .rgb(0x321900));
+    try expectPixel(&renderer, 31, 14, black);
+}
+
+test "a point outside a rounded corner has the background" {
+    var renderer = try drawRecords(.{ 60, 60 }, &.{
+        .quad(.{ .rect = .{ .x = 10, .y = 10, .w = 40, .h = 40 }, .background = amber, .corner_radii = .all(12) }),
+    });
+    defer renderer.deinit();
+
+    // Inside the rectangle and outside the arc, in each corner.
+    for ([_][2]usize{ .{ 11, 11 }, .{ 48, 11 }, .{ 48, 48 }, .{ 11, 48 } }) |outside| {
+        try expectPixel(&renderer, outside[0], outside[1], black);
+    }
+    // The arc crosses the diagonal 3.5 pixels in from the corner.
+    for ([_][2]usize{ .{ 15, 15 }, .{ 44, 15 }, .{ 44, 44 }, .{ 15, 44 } }) |inside| {
+        try expectPixel(&renderer, inside[0], inside[1], amber);
+    }
+    try expectPixel(&renderer, 30, 10, amber);
+    try expectPixel(&renderer, 10, 30, amber);
+}
+
+test "a rounded corner is antialiased along its arc" {
+    var renderer = try drawRecords(.{ 60, 60 }, &.{
+        .quad(.{ .rect = .{ .x = 10, .y = 10, .w = 40, .h = 40 }, .background = .rgb(0xffffff), .corner_radii = .all(12) }),
+    });
+    defer renderer.deinit();
+
+    // The arc's center is at (22, 22). The center of pixel (11, 16) is
+    // 11.85 from it, 0.15 short of the edge, so the quad covers 0.65 of it.
+    try expectPixel(&renderer, 11, 16, .rgb(0xa5a5a5));
+    // The center of pixel (13, 13) is 12.02 from it, which leaves 0.48.
+    try expectPixel(&renderer, 13, 13, .rgb(0x7a7a7a));
+}
+
+test "a border is drawn in its color inside the edge, over the background" {
+    var renderer = try drawRecords(.{ 40, 40 }, &.{
+        .quad(.{
+            .rect = .{ .x = 5, .y = 5, .w = 30, .h = 30 },
+            .background = amber,
+            .border_color = teal,
+            .border_widths = .all(3),
+        }),
+    });
+    defer renderer.deinit();
+
+    for ([_][2]usize{ .{ 5, 20 }, .{ 7, 20 }, .{ 34, 20 }, .{ 32, 20 }, .{ 20, 5 }, .{ 20, 7 }, .{ 20, 34 }, .{ 6, 6 } }) |border| {
+        try expectPixel(&renderer, border[0], border[1], teal);
+    }
+    for ([_][2]usize{ .{ 8, 20 }, .{ 31, 20 }, .{ 20, 8 }, .{ 20, 31 }, .{ 20, 20 } }) |background| {
+        try expectPixel(&renderer, background[0], background[1], amber);
+    }
+    try expectPixel(&renderer, 4, 20, black);
+}
+
+test "a translucent border lets the background show through it" {
+    var renderer = try drawRecords(.{ 20, 20 }, &.{
+        .quad(.{
+            .rect = .{ .x = 2, .y = 2, .w = 16, .h = 16 },
+            .background = .rgb(0x000064),
+            .border_color = .rgba(0xc8000033),
+            .border_widths = .all(2),
+        }),
+    });
+    defer renderer.deinit();
+
+    // A fifth of the border's red over four fifths of the background's blue.
+    try expectPixel(&renderer, 2, 10, .rgb(0x280050));
+    try expectPixel(&renderer, 10, 10, .rgb(0x000064));
+}
+
+test "a border's inner edge is antialiased" {
+    // The border is 2.5 wide, so its inner edge passes through the centers
+    // of column 4.
+    var renderer = try drawRecords(.{ 20, 20 }, &.{
+        .quad(.{
+            .rect = .{ .x = 2, .y = 2, .w = 16, .h = 16 },
+            .background = .rgb(0x000000),
+            .border_color = .rgb(0xc86432),
+            .border_widths = .all(2.5),
+        }),
+    });
+    defer renderer.deinit();
+
+    try expectPixel(&renderer, 3, 10, .rgb(0xc86432));
+    try expectPixel(&renderer, 4, 10, .rgb(0x643219));
+    try expectPixel(&renderer, 5, 10, .rgb(0x000000));
+}
+
+test "each corner takes its own radius and each side its own border width" {
+    var renderer = try drawRecords(.{ 120, 120 }, &.{
+        .quad(.{
+            .rect = .{ .x = 10, .y = 10, .w = 100, .h = 100 },
+            .background = amber,
+            .border_color = teal,
+            .corner_radii = .{ .top_left = 10, .top_right = 20, .bottom_right = 30, .bottom_left = 40 },
+            .border_widths = .{ .top = 2, .right = 4, .bottom = 6, .left = 8 },
+        }),
+    });
+    defer renderer.deinit();
+
+    // An arc of radius r crosses its corner's diagonal 0.29 r in from the
+    // corner. Each pair below is a pixel outside the arc, which the next
+    // smaller radius would cover, and a pixel inside it, which the next
+    // larger radius would leave out.
+    try expectPixel(&renderer, 10 + 1, 10 + 1, black);
+    try expectPixel(&renderer, 10 + 4, 10 + 4, teal);
+    try expectPixel(&renderer, 109 - 4, 10 + 4, black);
+    try expectPixel(&renderer, 109 - 7, 10 + 7, teal);
+    try expectPixel(&renderer, 109 - 7, 109 - 7, black);
+    try expectPixel(&renderer, 109 - 10, 109 - 10, teal);
+    try expectPixel(&renderer, 10 + 10, 109 - 10, black);
+    try expectPixel(&renderer, 10 + 13, 109 - 13, teal);
+
+    // Along the middle of each side, the border is as wide as that side's
+    // width and the background starts right after it.
+    try expectPixel(&renderer, 60, 10 + 1, teal);
+    try expectPixel(&renderer, 60, 10 + 2, amber);
+    try expectPixel(&renderer, 109 - 3, 60, teal);
+    try expectPixel(&renderer, 109 - 4, 60, amber);
+    try expectPixel(&renderer, 60, 109 - 5, teal);
+    try expectPixel(&renderer, 60, 109 - 6, amber);
+    try expectPixel(&renderer, 10 + 7, 60, teal);
+    try expectPixel(&renderer, 10 + 8, 60, amber);
+}
+
+test "where two border widths differ, the border's inner corner is a quarter of an ellipse" {
+    var renderer = try drawRecords(.{ 80, 80 }, &.{
+        .quad(.{
+            .rect = .{ .x = 10, .y = 10, .w = 60, .h = 60 },
+            .background = amber,
+            .border_color = teal,
+            .corner_radii = .all(20),
+            .border_widths = .{ .left = 2, .top = 10 },
+        }),
+    });
+    defer renderer.deinit();
+
+    // The outer arc has its center at (30, 30). The inner edge is an
+    // ellipse around the same center that reaches 18 to the left and 10 up.
+    // This pixel is outside the ellipse, and inside the circle that a left
+    // border on every side would leave.
+    try expectPixel(&renderer, 15, 21, teal);
+    // This one is inside the ellipse, and outside the circle that a top
+    // border on every side would leave.
+    try expectPixel(&renderer, 20, 25, amber);
+}
+
+test "a side with no border shows none of the border's color" {
+    var renderer = try drawRecords(.{ 30, 30 }, &.{
+        .quad(.{
+            .rect = .{ .x = 5, .y = 5, .w = 20, .h = 20 },
+            .background = amber,
+            .border_color = teal,
+            .border_widths = .{ .left = 4 },
+        }),
+    });
+    defer renderer.deinit();
+
+    try expectPixel(&renderer, 5, 15, teal);
+    try expectPixel(&renderer, 8, 15, teal);
+    try expectPixel(&renderer, 9, 15, amber);
+    try expectPixel(&renderer, 24, 15, amber);
+    try expectPixel(&renderer, 15, 5, amber);
+    try expectPixel(&renderer, 15, 24, amber);
+}
+
+test "a half covered pixel on a side with no border has only the background's color" {
+    // The right edge passes through the centers of column 24.
+    var renderer = try drawRecords(.{ 30, 30 }, &.{
+        .quad(.{
+            .rect = .{ .x = 5, .y = 5, .w = 19.5, .h = 20 },
+            .background = amber,
+            .border_color = teal,
+            .border_widths = .{ .left = 4 },
+        }),
+    });
+    defer renderer.deinit();
+
+    try expectPixel(&renderer, 23, 15, amber);
+    try expectPixel(&renderer, 24, 15, .rgb(0x643200));
+    try expectPixel(&renderer, 25, 15, black);
+}
+
+test "a radius larger than half the shorter side makes a pill" {
+    var renderer = try drawRecords(.{ 60, 30 }, &.{
+        .quad(.{ .rect = .{ .x = 5, .y = 5, .w = 50, .h = 20 }, .background = amber, .corner_radii = .all(1000) }),
+    });
+    defer renderer.deinit();
+
+    // The ends are half circles of radius 10 around (15, 15) and (45, 15).
+    try expectPixel(&renderer, 6, 14, amber);
+    try expectPixel(&renderer, 53, 15, amber);
+    try expectPixel(&renderer, 30, 5, amber);
+    try expectPixel(&renderer, 30, 24, amber);
+    try expectPixel(&renderer, 7, 7, black);
+    try expectPixel(&renderer, 52, 22, black);
+}
+
+test "a later record covers an earlier one" {
+    var scene: Scene = .empty;
+    defer scene.deinit(testing.allocator);
+    scene.background = black;
+    try place(&scene, everywhere, &.{
+        .quad(.{ .rect = .{ .x = 0, .y = 0, .w = 20, .h = 20 }, .background = amber }),
+        .quad(.{ .rect = .{ .x = 10, .y = 10, .w = 20, .h = 20 }, .background = teal }),
+    });
+    // A later item covers every record of an earlier item.
+    try place(&scene, everywhere, &.{
+        .quad(.{ .rect = .{ .x = 20, .y = 20, .w = 20, .h = 20 }, .background = .rgb(0xffffff) }),
+    });
+    var renderer = try drawScene(.{ 40, 40 }, &scene);
+    defer renderer.deinit();
+
+    try expectPixel(&renderer, 5, 5, amber);
+    try expectPixel(&renderer, 15, 15, teal);
+    try expectPixel(&renderer, 25, 25, .rgb(0xffffff));
+}
+
+test "a translucent record blends over what is under it" {
+    var renderer = try drawRecords(.{ 20, 20 }, &.{
+        .quad(.{ .rect = .{ .x = 0, .y = 0, .w = 20, .h = 20 }, .background = .rgb(0x0000c8) }),
+        .quad(.{ .rect = .{ .x = 5, .y = 5, .w = 10, .h = 10 }, .background = .rgba(0xc8640099) }),
+    });
+    defer renderer.deinit();
+
+    // Three fifths of the upper color and two fifths of the lower one.
+    try expectPixel(&renderer, 10, 10, .rgb(0x783c50));
+    try expectPixel(&renderer, 2, 2, .rgb(0x0000c8));
+}
+
+test "an item draws only the run of records it names" {
+    var scene: Scene = .empty;
+    defer scene.deinit(testing.allocator);
+    scene.background = black;
+    try place(&scene, everywhere, &.{
+        .quad(.{ .rect = .{ .x = 0, .y = 0, .w = 10, .h = 10 }, .background = amber }),
+        .quad(.{ .rect = .{ .x = 10, .y = 0, .w = 10, .h = 10 }, .background = teal }),
+        .quad(.{ .rect = .{ .x = 20, .y = 0, .w = 10, .h = 10 }, .background = .rgb(0xffffff) }),
+    });
+    scene.items.items[0].first = 1;
+    scene.items.items[0].len = 1;
+    var renderer = try drawScene(.{ 30, 10 }, &scene);
+    defer renderer.deinit();
+
+    try expectPixel(&renderer, 5, 5, black);
+    try expectPixel(&renderer, 15, 5, teal);
+    try expectPixel(&renderer, 25, 5, black);
+}
+
+test "a placement's offset moves its records and its clip cuts them" {
+    var scene: Scene = .empty;
+    defer scene.deinit(testing.allocator);
+    scene.background = black;
+    const records: []const Record = &.{
+        .quad(.{ .rect = .{ .x = 0, .y = 0, .w = 10, .h = 10 }, .background = amber }),
+    };
+    try place(&scene, .{ .offset = .{ .x = 20, .y = 30 }, .clip = everywhere.clip }, records);
+    // The clip is in window coordinates, so the offset does not move it.
+    try place(&scene, .{ .offset = .{ .x = 40, .y = 30 }, .clip = .{ .x = 42, .y = 33, .w = 5, .h = 4 } }, records);
+    var renderer = try drawScene(.{ 60, 50 }, &scene);
+    defer renderer.deinit();
+
+    try expectPixel(&renderer, 5, 5, black);
+    try expectPixel(&renderer, 20, 30, amber);
+    try expectPixel(&renderer, 29, 39, amber);
+    try expectPixel(&renderer, 30, 39, black);
+
+    try expectPixel(&renderer, 42, 33, amber);
+    try expectPixel(&renderer, 46, 36, amber);
+    try expectPixel(&renderer, 41, 35, black);
+    try expectPixel(&renderer, 47, 35, black);
+    try expectPixel(&renderer, 44, 32, black);
+    try expectPixel(&renderer, 44, 37, black);
+}
+
+test "a clip cuts hard through an antialiased edge" {
+    var scene: Scene = .empty;
+    defer scene.deinit(testing.allocator);
+    scene.background = black;
+    try place(&scene, .{ .clip = .{ .x = 0, .y = 0, .w = 10, .h = 20 } }, &.{
+        .quad(.{ .rect = .{ .x = 4, .y = 4, .w = 12, .h = 12 }, .background = amber, .corner_radii = .all(4) }),
+    });
+    var renderer = try drawScene(.{ 20, 20 }, &scene);
+    defer renderer.deinit();
+
+    try expectPixel(&renderer, 9, 10, amber);
+    try expectPixel(&renderer, 10, 10, black);
+}
+
+test "a placement's opacity scales the alpha of its records" {
+    var scene: Scene = .empty;
+    defer scene.deinit(testing.allocator);
+    scene.background = black;
+    try place(&scene, .{ .clip = everywhere.clip, .opacity = 0.5 }, &.{
+        .quad(.{ .rect = .{ .x = 0, .y = 0, .w = 10, .h = 10 }, .background = amber }),
+        // An alpha of two fifths, at half opacity, is one fifth.
+        .quad(.{ .rect = .{ .x = 10, .y = 0, .w = 10, .h = 10 }, .background = .rgba(0xc8640066) }),
+    });
+    var renderer = try drawScene(.{ 20, 10 }, &scene);
+    defer renderer.deinit();
+
+    try expectPixel(&renderer, 5, 5, .rgb(0x643200));
+    try expectPixel(&renderer, 15, 5, .rgb(0x281400));
+}
+
+test "the scene's scale turns logical pixels into device pixels" {
+    var scene: Scene = .empty;
+    defer scene.deinit(testing.allocator);
+    scene.background = black;
+    scene.scale = 2;
+    try place(&scene, .{ .offset = .{ .x = 1, .y = 2 }, .clip = .{ .x = 0, .y = 0, .w = 9, .h = 20 } }, &.{
+        .quad(.{
+            .rect = .{ .x = 2, .y = 1, .w = 10, .h = 6 },
+            .background = amber,
+            .border_color = teal,
+            .border_widths = .all(1.5),
+        }),
+    });
+    var renderer = try drawScene(.{ 40, 40 }, &scene);
+    defer renderer.deinit();
+
+    // The quad spans columns 6 to 25 and rows 6 to 17, with a border of
+    // three device pixels, and the clip ends it after column 17.
+    try expectPixel(&renderer, 5, 10, black);
+    try expectPixel(&renderer, 6, 10, teal);
+    try expectPixel(&renderer, 8, 10, teal);
+    try expectPixel(&renderer, 9, 10, amber);
+    try expectPixel(&renderer, 12, 5, black);
+    try expectPixel(&renderer, 12, 6, teal);
+    try expectPixel(&renderer, 12, 17, teal);
+    try expectPixel(&renderer, 12, 18, black);
+    try expectPixel(&renderer, 17, 10, amber);
+    try expectPixel(&renderer, 18, 10, black);
+}
+
+test "a glyph shows the coverage that was uploaded, in its color" {
+    var scene: Scene = .empty;
+    defer scene.deinit(testing.allocator);
+    scene.background = black;
+    // Coverage of none, a fifth, three fifths and all.
+    try addTexels(&scene, .a8, 1, .{ .x = 5, .y = 7, .w = 2, .h = 2 }, &.{ 0, 51, 153, 255 });
+    try place(&scene, everywhere, &.{
+        .glyph(.{ .x = 10, .y = 20, .w = 2, .h = 2 }, .{ .x = 5, .y = 7, .w = 2, .h = 2 }, 1, .rgb(0xc86432)),
+    });
+    var renderer = try drawScene(.{ 30, 30 }, &scene);
+    defer renderer.deinit();
+
+    try expectPixel(&renderer, 10, 20, black);
+    try expectPixel(&renderer, 11, 20, .rgb(0x28140a));
+    try expectPixel(&renderer, 10, 21, .rgb(0x783c1e));
+    try expectPixel(&renderer, 11, 21, .rgb(0xc86432));
+    for ([_][2]usize{ .{ 9, 20 }, .{ 12, 21 }, .{ 10, 19 }, .{ 11, 22 } }) |outside| {
+        try expectPixel(&renderer, outside[0], outside[1], black);
+    }
+}
+
+test "a glyph blends its color over what is under it by its coverage" {
+    var scene: Scene = .empty;
+    defer scene.deinit(testing.allocator);
+    scene.background = .rgb(0x0000c8);
+    try addTexels(&scene, .a8, 0, .{ .x = 0, .y = 0, .w = 1, .h = 1 }, &.{153});
+    try place(&scene, everywhere, &.{
+        .glyph(.{ .x = 1, .y = 1, .w = 1, .h = 1 }, .{ .x = 0, .y = 0, .w = 1, .h = 1 }, 0, .rgb(0xc86400)),
+    });
+    var renderer = try drawScene(.{ 3, 3 }, &scene);
+    defer renderer.deinit();
+
+    try expectPixel(&renderer, 1, 1, .rgb(0x783c50));
+}
+
+test "an image shows its texels, multiplied by its tint" {
+    var scene: Scene = .empty;
+    defer scene.deinit(testing.allocator);
+    scene.background = black;
+    try addTexels(&scene, .rgba8, 2, .{ .x = 100, .y = 200, .w = 2, .h = 2 }, &.{
+        0xff, 0x00, 0x00, 0xff, 0x00, 0xff, 0x00, 0xff,
+        0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0x33,
+    });
+    const source: @import("../scene.zig").AtlasRect = .{ .x = 100, .y = 200, .w = 2, .h = 2 };
+    try place(&scene, everywhere, &.{
+        .image(.{ .x = 4, .y = 4, .w = 2, .h = 2 }, source, 2, .rgb(0xffffff)),
+        // A tint of one fifth red, three fifths green, all blue.
+        .image(.{ .x = 10, .y = 4, .w = 2, .h = 2 }, source, 2, .rgb(0x3399ff)),
+        // A tint whose alpha is a fifth.
+        .image(.{ .x = 16, .y = 4, .w = 2, .h = 2 }, source, 2, .rgba(0xffffff33)),
+    });
+    var renderer = try drawScene(.{ 22, 10 }, &scene);
+    defer renderer.deinit();
+
+    try expectPixel(&renderer, 4, 4, .rgb(0xff0000));
+    try expectPixel(&renderer, 5, 4, .rgb(0x00ff00));
+    try expectPixel(&renderer, 4, 5, .rgb(0x0000ff));
+    // White at an alpha of a fifth, over black.
+    try expectPixel(&renderer, 5, 5, .rgb(0x333333));
+
+    try expectPixel(&renderer, 10, 4, .rgb(0x330000));
+    try expectPixel(&renderer, 11, 4, .rgb(0x009900));
+    try expectPixel(&renderer, 10, 5, .rgb(0x0000ff));
+
+    try expectPixel(&renderer, 16, 4, .rgb(0x330000));
+    try expectPixel(&renderer, 17, 4, .rgb(0x003300));
+}
+
+test "an image larger than its source repeats each texel" {
+    var scene: Scene = .empty;
+    defer scene.deinit(testing.allocator);
+    scene.background = black;
+    try addTexels(&scene, .rgba8, 0, .{ .x = 0, .y = 0, .w = 2, .h = 1 }, &.{ 0xff, 0x00, 0x00, 0xff, 0x00, 0x00, 0xff, 0xff });
+    try place(&scene, everywhere, &.{
+        .image(.{ .x = 2, .y = 2, .w = 6, .h = 3 }, .{ .x = 0, .y = 0, .w = 2, .h = 1 }, 0, .rgb(0xffffff)),
+    });
+    var renderer = try drawScene(.{ 10, 7 }, &scene);
+    defer renderer.deinit();
+
+    for (2..5) |y| {
+        for (2..5) |x| try expectPixel(&renderer, x, y, .rgb(0xff0000));
+        for (5..8) |x| try expectPixel(&renderer, x, y, .rgb(0x0000ff));
+    }
+    try expectPixel(&renderer, 1, 3, black);
+    try expectPixel(&renderer, 8, 3, black);
+}
+
+test "uploaded texels stay for the frames that follow" {
+    var scene: Scene = .empty;
+    defer scene.deinit(testing.allocator);
+    scene.background = black;
+    try addTexels(&scene, .a8, 0, .{ .x = 0, .y = 0, .w = 1, .h = 1 }, &.{255});
+    try place(&scene, everywhere, &.{
+        .glyph(.{ .x = 0, .y = 0, .w = 1, .h = 1 }, .{ .x = 0, .y = 0, .w = 1, .h = 1 }, 0, amber),
+        .glyph(.{ .x = 1, .y = 0, .w = 1, .h = 1 }, .{ .x = 1, .y = 0, .w = 1, .h = 1 }, 0, amber),
+    });
+    var renderer = try drawScene(.{ 2, 1 }, &scene);
+    defer renderer.deinit();
+    try expectPixel(&renderer, 0, 0, amber);
+    try expectPixel(&renderer, 1, 0, black);
+
+    // The core empties the uploads after each draw. The next frame adds a
+    // texel beside the first.
+    scene.uploads.clearRetainingCapacity();
+    scene.upload_bytes.clearRetainingCapacity();
+    try addTexels(&scene, .a8, 0, .{ .x = 1, .y = 0, .w = 1, .h = 1 }, &.{255});
+    try renderer.draw(&scene);
+    try expectPixel(&renderer, 0, 0, amber);
+    try expectPixel(&renderer, 1, 0, amber);
+}
+
+test "a record whose atlas page has no upload draws nothing" {
+    var renderer = try drawRecords(.{ 4, 4 }, &.{
+        .glyph(.{ .x = 0, .y = 0, .w = 2, .h = 2 }, .{ .x = 0, .y = 0, .w = 2, .h = 2 }, 3, amber),
+        .image(.{ .x = 2, .y = 2, .w = 2, .h = 2 }, .{ .x = 0, .y = 0, .w = 2, .h = 2 }, 3, amber),
+    });
+    defer renderer.deinit();
+
+    try expectPixel(&renderer, 1, 1, black);
+    try expectPixel(&renderer, 3, 3, black);
+}
+
+test "the image has straight alpha where the background is translucent" {
+    var scene: Scene = .empty;
+    defer scene.deinit(testing.allocator);
+    scene.background = .rgba(0xc8643233);
+    try place(&scene, everywhere, &.{
+        .quad(.{ .rect = .{ .x = 0, .y = 0, .w = 1, .h = 1 }, .background = amber }),
+    });
+    var renderer = try drawScene(.{ 2, 1 }, &scene);
+    defer renderer.deinit();
+
+    try expectPixel(&renderer, 0, 0, amber);
+    try expectPixel(&renderer, 1, 0, .rgba(0xc8643233));
+
+    scene.background = .transparent;
+    try renderer.draw(&scene);
+    try expectPixel(&renderer, 1, 0, .transparent);
+}
+
+test "every draw starts from the background" {
+    var scene: Scene = .empty;
+    defer scene.deinit(testing.allocator);
+    scene.background = black;
+    try place(&scene, everywhere, &.{
+        .quad(.{ .rect = .{ .x = 0, .y = 0, .w = 2, .h = 2 }, .background = amber }),
+    });
+    var renderer = try drawScene(.{ 2, 2 }, &scene);
+    defer renderer.deinit();
+    try expectPixel(&renderer, 1, 1, amber);
+
+    scene.items.clearRetainingCapacity();
+    scene.background = teal;
+    try renderer.draw(&scene);
+    try expectPixel(&renderer, 1, 1, teal);
+}
+
+test "records outside the image, or with no area, draw nothing and do no harm" {
+    var renderer = try drawRecords(.{ 8, 8 }, &.{
+        .quad(.{ .rect = .{ .x = -100, .y = -100, .w = 50, .h = 50 }, .background = amber }),
+        .quad(.{ .rect = .{ .x = 100, .y = 100, .w = 50, .h = 50 }, .background = amber }),
+        .quad(.{ .rect = .{ .x = 4, .y = 4, .w = 0, .h = 0 }, .background = amber }),
+        .glyph(.{ .x = 2, .y = 2, .w = 2, .h = 2 }, .{ .x = 0, .y = 0, .w = 0, .h = 0 }, 0, amber),
+        // A quad that hangs over the image's corner is cut by the image.
+        .quad(.{ .rect = .{ .x = -4, .y = -4, .w = 6, .h = 6 }, .background = teal }),
+    });
+    defer renderer.deinit();
+
+    try expectPixel(&renderer, 1, 1, teal);
+    try expectPixel(&renderer, 2, 2, black);
+    try expectPixel(&renderer, 4, 4, black);
+    try expectPixel(&renderer, 7, 7, black);
+}
+
+test "resize gives the image a new size" {
+    var scene: Scene = .empty;
+    defer scene.deinit(testing.allocator);
+    scene.background = teal;
+    var renderer = try drawScene(.{ 4, 3 }, &scene);
+    defer renderer.deinit();
+    try testing.expectEqual(4 * 3 * 4, renderer.pixels().len);
+
+    try renderer.resize(.{ 7, 5 });
+    try testing.expectEqual([2]u32{ 7, 5 }, renderer.size);
+    try testing.expectEqual(7 * 5 * 4, renderer.pixels().len);
+    try expectPixel(&renderer, 6, 4, .transparent);
+
+    try renderer.draw(&scene);
+    try expectPixel(&renderer, 6, 4, teal);
+}
+
+test "init takes a headless surface only" {
+    // The pointers are never followed.
+    const surface: backend.Surface = .{ .wayland = .{ .display = @ptrFromInt(1), .surface = @ptrFromInt(1) } };
+    try testing.expectError(error.UnsupportedSurface, Renderer.init(testing.allocator, testing.io, surface, .{ 1, 1 }));
+}
+
+test "a failed allocation leaves nothing behind" {
+    const drawOnce = struct {
+        fn drawOnce(gpa: Allocator) !void {
+            var scene: Scene = .empty;
+            defer scene.deinit(testing.allocator);
+            try addTexels(&scene, .a8, 0, .{ .x = 0, .y = 0, .w = 1, .h = 1 }, &.{255});
+            try addTexels(&scene, .rgba8, 1, .{ .x = 0, .y = 0, .w = 1, .h = 1 }, &.{ 1, 2, 3, 4 });
+
+            var renderer: Renderer = try .init(gpa, testing.io, .headless, .{ 2, 2 });
+            defer renderer.deinit();
+            try renderer.draw(&scene);
+            try renderer.resize(.{ 4, 4 });
+        }
+    }.drawOnce;
+    try testing.checkAllAllocationFailures(testing.allocator, drawOnce, .{});
+}
