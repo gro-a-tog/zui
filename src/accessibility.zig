@@ -106,6 +106,10 @@ pub const Role = enum(u8) {
 /// A state of a node, as a tool reads it. Whether a node has the focus is no
 /// state of its own: `Update.focus` says which node has it.
 pub const State = enum {
+    /// The window has the keyboard's focus, so it is the one its user works
+    /// in. Only the node of the window has it, and only while
+    /// `setWindowFocused` says so.
+    active,
     /// It can be checked, and `checked` or `mixed` says whether it is.
     checkable,
     checked,
@@ -225,8 +229,9 @@ pub const Update = struct {
     nodes: []const Node,
     /// The node of the window, which every update names and none removes.
     root: Id = window_id,
-    /// The node that has the keyboard's focus, or null when none has, or
-    /// when the element that has it is no node.
+    /// The node that has the keyboard's focus, or null when none has, when
+    /// the element that has it is no node, or when the window itself does
+    /// not have the keyboard's focus.
     focus: ?Id,
 };
 
@@ -507,6 +512,15 @@ pub const Recorder = struct {
     is_full: bool = false,
     /// The element that had the focus when the last update was built.
     focused: ?Pointer.Ref = null,
+    /// What the node of the window is named: its title, as `setWindowName`
+    /// last said.
+    window_name: std.ArrayList(u8) = .empty,
+    /// Whether the window has the keyboard's focus, as `setWindowFocused`
+    /// last said. A window whose platform never says keeps it.
+    is_window_focused: bool = true,
+    /// Whether the window's name or focus changed since the last update,
+    /// which the next one then tells with the node of the window.
+    is_window_changed: bool = false,
     nodes: std.ArrayList(Node) = .empty,
     /// For each node of `nodes`: where its children are in `ids`, and where
     /// its name is in `bytes` when several texts were joined for it.
@@ -589,21 +603,25 @@ pub const Recorder = struct {
         recorder.found.deinit(gpa);
         recorder.texts.deinit(gpa);
         recorder.slots.deinit(gpa);
+        recorder.window_name.deinit(gpa);
         recorder.* = undefined;
     }
 
-    /// Forgets what was sent, as when a tool starts or stops listening.
+    /// Forgets what was sent, as when a tool starts or stops listening. The
+    /// window's name and focus stay, since they are the window's own.
     pub fn reset(recorder: *Recorder) void {
         recorder.sent.clearRetainingCapacity();
         recorder.is_full = false;
         recorder.focused = null;
+        recorder.is_window_changed = false;
     }
 
     /// Whether the next update has anything to say that no frame brings
-    /// about: every view for a tool that started listening, or a move of the
-    /// focus, which renders nothing.
+    /// about: every view for a tool that started listening, a move of the
+    /// focus, or a change of the window's name or of its own focus, none of
+    /// which renders anything.
     pub fn hasChanges(recorder: *const Recorder, core: *const Core) bool {
-        return recorder.is_full or !std.meta.eql(recorder.focused, core.focused);
+        return recorder.is_full or recorder.is_window_changed or !std.meta.eql(recorder.focused, core.focused);
     }
 
     /// Builds what changed since the last update, or returns null when
@@ -621,7 +639,7 @@ pub const Recorder = struct {
             if (!isLive(core, index)) continue;
             if (recorder.is_full or !std.meta.eql(sent, @as(?Sent, .of(core, index)))) recorder.views.set(index);
         }
-        if (recorder.views.findFirstSet() == null and std.meta.eql(recorder.focused, core.focused)) return null;
+        if (recorder.views.findFirstSet() == null and !recorder.is_window_changed and std.meta.eql(recorder.focused, core.focused)) return null;
 
         recorder.nodes.clearRetainingCapacity();
         recorder.runs.clearRetainingCapacity();
@@ -632,6 +650,9 @@ pub const Recorder = struct {
         recorder.texts.clearRetainingCapacity();
         var marked = recorder.views.iterator(.{});
         while (marked.next()) |index| try recorder.walk(core, @intCast(index), .whole);
+        // A new name or focus of the window's own is the node of the window
+        // alone, when the root view is not sent anyway.
+        if (recorder.is_window_changed and !recorder.views.isSet(Core.root)) try recorder.walk(core, Core.root, .own);
         // The lists are whole only now, and a slice taken earlier would have
         // moved with them.
         for (recorder.nodes.items, recorder.runs.items) |*node, run| {
@@ -644,6 +665,7 @@ pub const Recorder = struct {
         while (marked.next()) |index| recorder.sent.items[index] = .of(core, @intCast(index));
         recorder.scale = core.scene.scale;
         recorder.is_full = false;
+        recorder.is_window_changed = false;
         recorder.focused = core.focused;
         return .{ .nodes = recorder.nodes.items, .focus = focusOf(core) };
     }
@@ -786,13 +808,16 @@ fn isChild(core: *const Core, parent: u32, child: u32) bool {
     return child != Core.root and child < core.views.len and core.views.items(.parent)[child] == parent and isLive(core, child);
 }
 
-/// The node of view `index`: the window's for the root, and for any other
-/// view, that of the slot that mounts it, whose role is `generic` unless the
-/// slot described itself.
+/// The node of view `index`: the window's for the root, named by its title
+/// and active while it has the keyboard's focus, and for any other view,
+/// that of the slot that mounts it, whose role is `generic` unless the slot
+/// described itself.
 fn viewNode(core: *const Core, index: u32) Recorder.Opened {
     if (index == Core.root) return .{ .node = .{
         .id = window_id,
         .role = .window,
+        .name = core.accessible.window_name.items,
+        .states = if (core.accessible.is_window_focused) .initOne(.active) else .empty,
         .bounds = .{ .w = core.scene.viewport.w, .h = core.scene.viewport.h },
         .origin = .{},
     } };
@@ -838,8 +863,11 @@ fn boundsOf(tape: *const Tape, n: u32, scale: f32) geometry.Rect {
     return rect;
 }
 
-/// The node that has the focus: the focused element, when it is a node.
+/// The node that has the focus: the focused element, when it is a node and
+/// the window has the keyboard's focus. A window the user does not work in
+/// has no focused node, as a tool reads it.
 fn focusOf(core: *const Core) ?Id {
+    if (!core.accessible.is_window_focused) return null;
     const ref = core.focused orelse return null;
     const at = Pointer.locate(core, ref) orelse return null;
     const tape = &core.views.items(.tape)[at.view];
@@ -860,6 +888,28 @@ pub fn setListening(core: *Core, on: bool) void {
     core.accessible.is_full = true;
     var live = core.by_key.valueIterator();
     while (live.next()) |index| core.invalidate(index.*);
+}
+
+/// Names the node of `core`'s window `name`, which is the window's title. It
+/// keeps a copy. A tool that listens hears the new name in the next update,
+/// which runs no body.
+pub fn setWindowName(core: *Core, name: []const u8) Allocator.Error!void {
+    const recorder = &core.accessible;
+    if (std.mem.eql(u8, recorder.window_name.items, name)) return;
+    recorder.window_name.clearRetainingCapacity();
+    try recorder.window_name.appendSlice(core.gpa, name);
+    recorder.is_window_changed = true;
+}
+
+/// Says whether `core`'s window has the keyboard's focus, as its platform
+/// reports it. While it has, the node of the window is active, and while it
+/// has not, no node is focused. A tool that listens hears of a change in the
+/// next update, which runs no body.
+pub fn setWindowFocused(core: *Core, is_focused: bool) void {
+    const recorder = &core.accessible;
+    if (recorder.is_window_focused == is_focused) return;
+    recorder.is_window_focused = is_focused;
+    recorder.is_window_changed = true;
 }
 
 /// Runs the action that `request` asks of its node. A click reaches the
@@ -1036,14 +1086,14 @@ test "a screen reader reads the counter's window, label and button, and invoking
     const counter = try openCounter(&harness);
     try counter.enableAccessibility();
     try counter.expectAccessible(
-        \\window '' [] at 0,0 300x200
+        \\window '' [active] at 0,0 300x200
         \\  label 'Clicked 0 times' [] at 0,71 135x19
         \\  button 'Increment' [focusable] at 0,102 87x27 actions=click,focus
         \\
     );
     try counter.invoke(increment, .click);
     try counter.expectAccessible(
-        \\window '' [] at 0,0 300x200
+        \\window '' [active] at 0,0 300x200
         \\  label 'Clicked 1 times' [] at 0,71 135x19
         \\  button 'Increment' [focusable] at 0,102 87x27 actions=click,focus
         \\
@@ -1069,6 +1119,75 @@ test "a hover sends no node, and a move of the focus sends the focus alone" {
     try testing.expectEqual(0, counter.lastFrame().accessibility_nodes);
     try testing.expectEqual(0, counter.lastFrame().stats.views_rendered);
     try testing.expectEqual(try counter.findAccessible(increment), provider.tree.focus);
+}
+
+test "the node of the window takes the window's title as its name" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const counter = try harness.openWindow(Counter, .{}, .{ .title = "Counter", .size = .{ .w = 300, .h = 200 } });
+    try counter.enableAccessibility();
+    try counter.expectAccessible(
+        \\window 'Counter' [active] at 0,0 300x200
+        \\  label 'Clicked 0 times' [] at 0,71 135x19
+        \\  button 'Increment' [focusable] at 0,102 87x27 actions=click,focus
+        \\
+    );
+    try testing.expectEqual(window_id, try counter.findAccessible(.{ .role = .window, .name = "Counter" }));
+
+    // A new name is the node of the window alone, and runs no body.
+    try setWindowName(&counter.window.core, "Counted");
+    try counter.settle();
+    try testing.expectEqual(1, counter.lastFrame().accessibility_nodes);
+    try testing.expectEqual(0, counter.lastFrame().stats.views_rendered);
+    try testing.expectEqualStrings("Counted", counter.window.accessibility.tree.get(window_id).?.name);
+    try testing.expectEqual(3, counter.window.accessibility.tree.count());
+}
+
+test "the window is active while it has the keyboard's focus, and no node is focused while it has not" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const counter = try harness.openWindow(Counter, .{}, .{ .title = "Counter", .size = .{ .w = 300, .h = 200 } });
+    try counter.enableAccessibility();
+    try counter.key("tab");
+    try counter.expectAccessible(
+        \\window 'Counter' [active] at 0,0 300x200
+        \\  label 'Clicked 0 times' [] at 0,71 135x19
+        \\  button 'Increment' [focusable,focused] at 0,102 87x27 actions=click,focus
+        \\
+    );
+
+    // The user turns to another window. The tool hears it from the node of
+    // the window alone, and no body runs for it.
+    setWindowFocused(&counter.window.core, false);
+    try counter.settle();
+    try testing.expectEqual(1, counter.lastFrame().accessibility_nodes);
+    try testing.expectEqual(0, counter.lastFrame().stats.views_rendered);
+    try counter.expectAccessible(
+        \\window 'Counter' [] at 0,0 300x200
+        \\  label 'Clicked 0 times' [] at 0,71 135x19
+        \\  button 'Increment' [focusable] at 0,102 87x27 actions=click,focus
+        \\
+    );
+    // The element keeps the focus, which shows again when the window has it.
+    try testing.expect(try counter.isFocused(.{ .id = .named("increment") }));
+
+    setWindowFocused(&counter.window.core, true);
+    try counter.settle();
+    try testing.expectEqual(1, counter.lastFrame().accessibility_nodes);
+    try counter.expectAccessible(
+        \\window 'Counter' [active] at 0,0 300x200
+        \\  label 'Clicked 0 times' [] at 0,71 135x19
+        \\  button 'Increment' [focusable,focused] at 0,102 87x27 actions=click,focus
+        \\
+    );
+
+    // A tool that starts listening to a window without the focus reads it
+    // so from the first update.
+    setWindowFocused(&counter.window.core, false);
+    try counter.disableAccessibility();
+    try counter.enableAccessibility();
+    try testing.expect(!counter.window.accessibility.tree.get(window_id).?.states.contains(.active));
+    try testing.expectEqual(null, counter.window.accessibility.tree.focus);
 }
 
 /// A label that reads "On" or "Off", and a button that switches it. Each
@@ -1163,7 +1282,7 @@ test "a view that renders sends its own nodes, and a view beside it only its slo
     const panels = try harness.openWindow(Panels, .{}, .{ .size = .{ .w = 300, .h = 100 } });
     try panels.enableAccessibility();
     try panels.expectAccessible(
-        \\window '' [] at 0,0 300x100
+        \\window '' [active] at 0,0 300x100
         \\  list '' [] at 0,0 162x64
         \\    list_item '' [] at 5,5 71x54
         \\      label 'Panel a 0' [] at 9,9 63x15
@@ -1183,7 +1302,7 @@ test "a view that renders sends its own nodes, and a view beside it only its slo
     try testing.expectEqual(2, panels.lastFrame().stats.views_rendered);
     try testing.expectEqual(6, panels.lastFrame().accessibility_nodes);
     try panels.expectAccessible(
-        \\window '' [] at 0,0 300x100
+        \\window '' [active] at 0,0 300x100
         \\  list '' [] at 0,0 162x64
         \\    list_item '' [] at 5,5 71x54
         \\      label 'Panel a 1' [] at 9,9 63x15
@@ -1237,7 +1356,7 @@ test "a text names the element around it, several join, and an element that name
     const named = try harness.openWindow(Named, .{}, .{ .size = .{ .w = 200, .h = 100 } });
     try named.enableAccessibility();
     try named.expectAccessible(
-        \\window '' [] at 0,0 200x100
+        \\window '' [active] at 0,0 200x100
         \\  button 'Save all' [] at 0,0 53x15 actions=click
         \\  button 'Close the window' [] at 0,17 14x14 actions=click
         \\  check_box 'Dark' [checkable,checked,focusable] at 0,33 63x15 actions=focus
@@ -1277,7 +1396,7 @@ test "a scroll that runs no body sends the nodes of its view where they moved" {
     const scrolled = try harness.openWindow(Scrolled, .{}, .{ .size = .{ .w = 100, .h = 100 } });
     try scrolled.enableAccessibility();
     try scrolled.expectAccessible(
-        \\window '' [] at 0,0 100x100
+        \\window '' [active] at 0,0 100x100
         \\  label 'Line 0' [] at 0,0 42x15
         \\  label 'Line 1' [] at 0,15 42x15
         \\  label 'Line 2' [] at 0,30 42x15
@@ -1289,7 +1408,7 @@ test "a scroll that runs no body sends the nodes of its view where they moved" {
     try testing.expectEqual(0, scrolled.lastFrame().stats.views_rendered);
     try testing.expectEqual(6, scrolled.lastFrame().accessibility_nodes);
     try scrolled.expectAccessible(
-        \\window '' [] at 0,0 100x100
+        \\window '' [active] at 0,0 100x100
         \\  label 'Line 0' [] at 0,-20 42x15
         \\  label 'Line 1' [] at 0,-5 42x15
         \\  label 'Line 2' [] at 0,10 42x15
@@ -1318,7 +1437,7 @@ test "a tool that stops listening hears nothing, and one that starts again reads
     try testing.expectEqual(1, counter.lastFrame().stats.views_rendered);
     try testing.expectEqual(3, counter.lastFrame().accessibility_nodes);
     try counter.expectAccessible(
-        \\window '' [] at 0,0 300x200
+        \\window '' [active] at 0,0 300x200
         \\  label 'Clicked 1 times' [] at 0,71 135x19
         \\  button 'Increment' [focusable,focused] at 0,102 87x27 actions=click,focus
         \\
@@ -1385,7 +1504,7 @@ test "a mounted view whose slot describes nothing is a generic node, and its nod
     const wrapped = try harness.openWindow(Wrapped, .{}, .{ .size = .{ .w = 100, .h = 50 } });
     try wrapped.enableAccessibility();
     try wrapped.expectAccessible(
-        \\window '' [] at 0,0 100x50
+        \\window '' [active] at 0,0 100x50
         \\  generic '' [] at 10,10 48x21
         \\    label 'Inside' [] at 13,13 42x15
         \\
@@ -1405,7 +1524,7 @@ test "a resize that runs no body sends the nodes of the views it lays out" {
     try testing.expectEqual(0, counter.lastFrame().stats.views_rendered);
     try testing.expectEqual(3, counter.lastFrame().accessibility_nodes);
     try counter.expectAccessible(
-        \\window '' [] at 0,0 300x300
+        \\window '' [active] at 0,0 300x300
         \\  label 'Clicked 0 times' [] at 0,121 135x19
         \\  button 'Increment' [focusable] at 0,152 87x27 actions=click,focus
         \\

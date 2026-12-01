@@ -185,6 +185,16 @@ pub fn RendererContext(comptime Renderer: type) type {
 ///     takeRequest(provider: *Accessibility) ?accessibility.Request
 ///     update(provider: *Accessibility, update: *const accessibility.Update) !void
 ///
+/// A provider may also declare `Context`, what the providers of one app
+/// share, such as the one connection through which a screen reader finds
+/// the app as a single application. An app makes one before its first
+/// window, and the provider takes it after `io`, as a renderer takes its
+/// own:
+///
+///     Context.init(gpa: Allocator, io: std.Io) !Context
+///     Context.deinit(context: *Context) void
+///     init(gpa: Allocator, io: std.Io, context: *Context, wake: ?*input.Wake) !Accessibility
+///
 /// `isActive` says whether a tool listens. The window asks before each
 /// frame, and while the answer is false it does no accessibility work. When
 /// it turns true, every view renders once and the next `update` holds every
@@ -204,6 +214,17 @@ pub fn checkAccessibility(comptime Accessibility: type) void {
     inline for (.{ "init", "deinit", "isActive", "hasRequest", "takeRequest", "update" }) |name| {
         if (!@hasDecl(Accessibility, name)) @compileError(@typeName(Accessibility) ++ " is not an accessibility provider: it has no `" ++ name ++ "`");
     }
+    if (@hasDecl(Accessibility, "Context")) {
+        inline for (.{ "init", "deinit" }) |name| {
+            if (!@hasDecl(Accessibility.Context, name)) @compileError(@typeName(Accessibility.Context) ++ " is not an accessibility context: it has no `" ++ name ++ "`");
+        }
+    }
+}
+
+/// What the accessibility providers of one app share: `Accessibility.Context`
+/// when the provider declares one, and nothing otherwise.
+pub fn AccessibilityContext(comptime Accessibility: type) type {
+    return if (@hasDecl(Accessibility, "Context")) Accessibility.Context else void;
 }
 
 /// The accessibility provider of `Backend`: `Backend.Accessibility` when the
