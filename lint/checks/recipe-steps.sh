@@ -9,9 +9,11 @@
 # - A step that points at another step, as in "the same way" or "the three
 #   commands of the step above". The keys of the counter recipe and the
 #   break of the Wayland recipe were each skipped that way.
-# - A command with a placeholder, as in `type '<line>'` or
-#   `bench-<variant>`, whose value only the prose gives. A run of every
-#   recipe typed the text `<line>` into the todo field.
+# - A command with a placeholder, as in `type '<line>'`,
+#   `bench-<variant>` or `<other.png>`, whose value only the prose gives. A
+#   run of every recipe typed the text `<line>` into the todo field, and a
+#   later one could not run the images recipe's comparison, whose
+#   placeholder held a dot that the pattern here did not allow.
 # - A loop or a copy in prose, as in "for each of `explicit` and
 #   `inherited`, run" or "copy `a` to `b`", which a script cannot see. The
 #   paragraph comparison of the classes recipe and the corpus of the CSS
@@ -47,7 +49,7 @@ hits=$(awk '
         # a usage message that a program prints may show one.
         n = split($0, parts, "`")
         for (i = 2; i <= n; i += 2)
-            if (parts[i] ~ /^(\$V\/|zig |sh |env |bench\/|git |sed |magick |python3 |for |cd |\.\/)/ && parts[i] ~ /<[a-z][a-z0-9|-]*>/)
+            if (parts[i] ~ /^(\$V\/|zig |sh |env |bench\/|git |sed |magick |python3 |for |cd |\.\/)/ && parts[i] ~ /<[a-z][a-z0-9|._-]*>/)
                 printf "%s:%d: a placeholder in a command: %s\n", FILENAME, FNR, substr(parts[i], 1, 100)
         # Each edit of the source needs a test run and a restore of its own.
         edits = 0; restores = 0; captures = 0
