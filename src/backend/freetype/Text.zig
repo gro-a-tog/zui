@@ -549,8 +549,11 @@ pub const RasterizeError = Allocator.Error || error{
 /// size and where it sits. An outline renders to coverage, as `a8`. A color
 /// bitmap comes out as `rgba8` with straight alpha, resized to the key's
 /// size when the face carries it at another. A glyph with no ink has an
-/// empty image.
+/// empty image, and so has any glyph at size zero.
 pub fn rasterize(stack: *Text, gpa: Allocator, key: text.GlyphKey, out: *std.ArrayList(u8)) RasterizeError!text.GlyphImage {
+    // FreeType renders nothing smaller than one pixel and would draw this
+    // at that size.
+    if (key.size == 0) return .{ .width = 0, .height = 0, .bearing_x = 0, .bearing_y = 0, .format = .a8 };
     const face = &stack.faces.items[@backingInt(key.font)];
     const rendered_size = try face.setRasterSize(key.size);
     const bitmap = try face.raster.render(key.glyph, .{
@@ -985,6 +988,29 @@ test "a glyph with no ink has an empty image" {
     try testing.expectEqual(0, bitmap.items.len);
 }
 
+test "a glyph at size zero has an empty image, and a glyph the face lacks is an error" {
+    const gpa = testing.allocator;
+    var stack: Text = try .init(gpa, testing.io, .{});
+    defer stack.deinit();
+    const font = try stack.matchFont(.{});
+
+    var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+    try stack.shape(gpa, "A", font, 0, &glyphs);
+    try testing.expectEqual(1, glyphs.items.len);
+    try testing.expectEqual(0, glyphs.items[0].advance);
+
+    var bitmap: std.ArrayList(u8) = .empty;
+    defer bitmap.deinit(gpa);
+    const image = try stack.rasterize(gpa, .{ .font = font, .glyph = glyphs.items[0].glyph, .size = 0, .subpixel_x = 0 }, &bitmap);
+    try testing.expectEqual(0, image.width);
+    try testing.expectEqual(0, bitmap.items.len);
+
+    const past_the_last: text.GlyphKey = .{ .font = font, .glyph = std.math.maxInt(u32), .size = text.GlyphKey.sizeFromPixels(16), .subpixel_x = 0 };
+    try testing.expectError(error.GlyphNotRendered, stack.rasterize(gpa, past_the_last, &bitmap));
+    try testing.expectEqual(0, bitmap.items.len);
+}
+
 test "a color glyph rasterizes at the key's size with straight alpha" {
     const gpa = testing.allocator;
     const line = "\u{1f642}";
@@ -1037,6 +1063,19 @@ test "a color glyph rasterizes at the key's size with straight alpha" {
     try testing.expect(has_opaque);
     try testing.expect(has_clear);
     try testing.expect(has_straight_edge);
+
+    // A size above any the font carries still fills about an em.
+    bitmap.clearRetainingCapacity();
+    const large = try stack.rasterize(gpa, .{
+        .font = glyphs.items[0].font,
+        .glyph = glyphs.items[0].glyph,
+        .size = text.GlyphKey.sizeFromPixels(300),
+        .subpixel_x = 0,
+    }, &bitmap);
+    try testing.expectEqual(.rgba8, large.format);
+    try testing.expect(large.height >= 225);
+    try testing.expect(large.height <= 450);
+    try testing.expectEqual(@as(usize, large.width) * large.height * 4, bitmap.items.len);
 }
 
 test "warm requests allocate nothing" {
