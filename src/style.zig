@@ -102,11 +102,18 @@ pub const Look = struct {
     shadow_color: ?Color = null,
     /// A gradient in place of the element's own gradient or background.
     gradient: ?Gradient = null,
+    /// The color of the texts and icons inside the element that take their
+    /// color from it or from an element around it, as CSS's `color` under
+    /// `:hover` colors what inherits it. A text or an icon that sets its own
+    /// color keeps it, and so does one inside an element nearer to it that
+    /// sets a text color. It reaches what the element's own view declares,
+    /// and not a view mounted inside it.
+    color: ?Color = null,
 
     /// Whether the look changes anything.
     pub inline fn isSet(look: Look) bool {
         return look.background != null or look.border_color != null or
-            look.shadow_color != null or look.gradient != null;
+            look.shadow_color != null or look.gradient != null or look.color != null;
     }
 };
 
@@ -157,7 +164,15 @@ pub const Cursor = enum(u8) {
     sw_resize,
 };
 
-/// One element. Layout fields first, then paint, then input.
+/// An attribute an element declares for selectors to read, as
+/// `[type="submit"]` reads it. An empty value still matches `[open]`.
+pub const Attribute = struct {
+    name: Tape.Attribute.Name,
+    value: []const u8 = "",
+};
+
+/// One element. Layout fields first, then paint, then input, then what
+/// selectors read.
 pub const Box = struct {
     /// Tells this element from its siblings across frames. A stateful
     /// element, a mounted view, and an element declared in a loop need one.
@@ -235,6 +250,21 @@ pub const Box = struct {
     /// A slot does not scroll.
     scroll: Scroll = .none,
 
+    /// The element's type, as `button` names it in `button:hover`. This
+    /// field and the three after it are for selectors, and zui itself reads
+    /// none of them. An element that sets none of them costs nothing for
+    /// them.
+    tag: Tape.Tag = .none,
+    /// Its classes, as `.card` names one: `&.{ .named("card") }`. The body
+    /// may free what it declared them from as soon as it returns.
+    classes: []const Tape.Class = &.{},
+    /// Its attributes, as `[type="submit"]` reads them. The tape keeps a
+    /// copy of each value.
+    attributes: []const Attribute = &.{},
+    /// The states it declares, as `:disabled` and `:checked` read them:
+    /// `.init(.{ .checked = on })`.
+    states: Tape.Selectable.States = .empty,
+
     /// Whether the element asks for anything past layout and paint, which is
     /// whether the tape keeps a `Tape.Target` for it.
     pub inline fn isTarget(box: Box) bool {
@@ -252,6 +282,12 @@ pub const Box = struct {
     /// keeps a `Tape.Clip` for it.
     pub inline fn isClip(box: Box) bool {
         return box.clip or box.scroll != .none;
+    }
+
+    /// Whether the element declares anything that selectors read past its
+    /// id, which is whether the tape keeps a `Tape.Selectable` for it.
+    pub inline fn isSelectable(box: Box) bool {
+        return box.tag != .none or box.classes.len != 0 or box.attributes.len != 0 or !box.states.eql(.empty);
     }
 
     /// The box with every field that `partial` sets put over it, so that a
@@ -357,6 +393,20 @@ pub const Text = struct {
         /// the text's own font.
         ellipsis,
     };
+};
+
+/// One icon element: what `Ui.icon` takes beside the icon. An icon draws in
+/// one color and is a leaf of its own size, so it has only these.
+pub const Icon = struct {
+    /// Tells this element from its siblings across frames.
+    id: Tape.Id = .none,
+    /// The height in logical pixels, or null for the font size that the
+    /// enclosing elements hand down, as an inline SVG one `em` tall takes.
+    /// The width follows from the icon's proportions.
+    size: ?f32 = null,
+    /// The color, or null for the text color that the enclosing elements
+    /// hand down, as CSS gives an inline SVG `currentColor`.
+    color: ?Color = null,
 };
 
 /// The text properties an element hands down to the texts inside it, which

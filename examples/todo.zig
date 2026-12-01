@@ -34,10 +34,7 @@ pub fn main(init: std.process.Init) !void {
         app.stats.views_rendered,
         app.stats.event_views,
     });
-    const window = try app.openWindow(TodoApp, .{ .todos = &todos, .gpa = init.gpa }, .{ .title = "Todos", .size = .{ .w = 480, .h = 640 } });
-    // `App.openWindow` takes no keymap, so the window gets the field's
-    // bindings here, before the first event.
-    window.content.core.keymap = &keymap;
+    _ = try app.openWindow(TodoApp, .{ .todos = &todos, .gpa = init.gpa }, .{ .title = "Todos", .size = .{ .w = 480, .h = 640 }, .keymap = &keymap });
     try app.run();
 }
 
@@ -220,19 +217,6 @@ fn checkbox(ui: *Ui, checked: bool, id: zui.Tape.Id) bool {
 const testing = std.testing;
 const Harness = zui.testing.Harness;
 
-/// Whether a view the window shows declares a text that reads `wanted`.
-fn isShowing(window: *const Harness.Driver, wanted: []const u8) bool {
-    const core = &window.window.core;
-    for (core.views.items(.tape), core.views.items(.key), 0..) |*tape, key, index| {
-        // A row whose view was destroyed waits on the free list.
-        if (core.by_key.get(key) != @as(u32, @intCast(index))) continue;
-        for (tape.texts.items) |run| {
-            if (std.mem.eql(u8, tape.textBytes(run), wanted)) return true;
-        }
-    }
-    return false;
-}
-
 test "todo list: add, complete, filter and delete" {
     const gpa = testing.allocator;
     var todos: Todos = .{};
@@ -241,7 +225,7 @@ test "todo list: add, complete, filter and delete" {
     var harness: Harness = .init(gpa, testing.io, .{ .keymap = &keymap });
     defer harness.deinit();
     const w = try harness.openWindow(TodoApp, .{ .todos = &todos, .gpa = gpa }, .{ .size = .{ .w = 480, .h = 640 } });
-    try testing.expect(isShowing(w, "What needs doing?"));
+    try w.expectText("What needs doing?");
 
     try w.click(.{ .id = .named("new-todo") });
     try w.typeText("Buy milk");
@@ -251,27 +235,27 @@ test "todo list: add, complete, filter and delete" {
     try testing.expectEqual(2, todos.items.items.len);
     try testing.expectEqualStrings("Walk the dog", todos.items.items[1].title);
     try testing.expectEqual(0, todos.draft.items.len);
-    try testing.expect(isShowing(w, "2 items left"));
-    try testing.expect(isShowing(w, "Buy milk"));
+    try w.expectText("2 items left");
+    try w.expectText("Buy milk");
 
     // A tick and an untick. A body in an event pass declares into one of
     // two lists that take turns, so the first two passes that reach a row
     // grow them, and the third, a tick again, finds them grown.
     const milk = todos.items.items[0].id;
     try w.click(.{ .id = .named("toggle"), .in = .index(milk) });
-    try testing.expect(isShowing(w, "1 items left"));
+    try w.expectText("1 items left");
     try w.click(.{ .id = .named("toggle"), .in = .index(milk) });
-    try testing.expect(isShowing(w, "2 items left"));
+    try w.expectText("2 items left");
     try w.click(.{ .id = .named("toggle"), .in = .index(milk) });
-    try testing.expect(isShowing(w, "1 items left"));
+    try w.expectText("1 items left");
 
     try w.click(.{ .id = .index(@backingInt(Filter.done)), .in = .named("filters") });
-    try testing.expect(isShowing(w, "Buy milk"));
-    try testing.expect(!isShowing(w, "Walk the dog"));
+    try w.expectText("Buy milk");
+    try w.expectNoText("Walk the dog");
 
     try w.click(.{ .id = .named("delete"), .in = .index(milk) });
     try testing.expectEqual(1, todos.items.items.len);
-    try testing.expect(!isShowing(w, "Buy milk"));
+    try w.expectNoText("Buy milk");
 
     // The delete ran the row's body in an event pass, then rendered the
     // root alone, and allocated nothing.

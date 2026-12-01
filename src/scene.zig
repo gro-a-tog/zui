@@ -13,6 +13,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const geometry = @import("geometry.zig");
+const icon = @import("icon.zig");
 const style = @import("style.zig");
 const Tape = @import("Tape.zig");
 const text_element = @import("text/element.zig");
@@ -332,6 +333,26 @@ pub fn paint(
     index: u32,
     segments: []const u32,
 ) @TypeOf(system.*).Error!void {
+    // A tape with no decor walks as it did before decors existed: no group
+    // of elements under an opacity to track, and no alpha to apply. Each
+    // has a copy of the walk, as `std/crypto/tls/Client.zig` has one of its
+    // decryption for each cipher.
+    if (tape.decors.items.len == 0) return paintTape(false, scene, gpa, system, frame, tape, index, segments);
+    return paintTape(true, scene, gpa, system, frame, tape, index, segments);
+}
+
+/// `paint` for a tape that has a decor when `decorated` is true, and has
+/// none otherwise.
+fn paintTape(
+    comptime decorated: bool,
+    scene: *Scene,
+    gpa: Allocator,
+    system: anytype,
+    frame: u32,
+    tape: *Tape,
+    index: u32,
+    segments: []const u32,
+) @TypeOf(system.*).Error!void {
     const segment = &scene.segments.items[index];
     const nodes = tape.nodes.slice();
     // Room for a quad for each element and a shadow for each decor. A text
@@ -355,7 +376,7 @@ pub fn paint(
         .ends = nodes.items(.end),
         .len = nodes.len,
     };
-    while (runs.next(segment.records.items.len)) |run| {
+    while (runs.next(segment.records.items.len, decorated)) |run| {
         const first = segment.records.items.len;
         switch (run.kind) {
             // Each case is a loop of its own, so that the loop over elements
@@ -374,21 +395,25 @@ pub fn paint(
                 }
                 switch (element) {
                     .box => {},
-                    .slot => try appendChild(gpa, tape, segment, segments, n, runs.alpha),
+                    .slot => try appendChild(gpa, &nodes, segment, segments, n, rect, if (decorated) runs.alpha else 1),
                     .text => {
                         const drawn = try paintText(scene, gpa, system, frame, tape, segment, n);
                         low = @min(low, @Vector(2, f32){ drawn.x, drawn.y });
                         high = @max(high, @Vector(2, f32){ drawn.x + drawn.w, drawn.y + drawn.h });
                     },
+                    .icon => if (try paintIcon(scene, gpa, system, tape, segment, n)) |drawn| {
+                        low = @min(low, @Vector(2, f32){ drawn.x, drawn.y });
+                        high = @max(high, @Vector(2, f32){ drawn.x + drawn.w, drawn.y + drawn.h });
+                    },
                 }
             },
-            .decor => {
+            .decor => if (decorated) {
                 const drawn = try paintDecorated(scene, gpa, system, frame, tape, segment, segments, run, runs.alpha);
                 if (drawn) |rect| {
                     low = @min(low, @Vector(2, f32){ rect.x, rect.y });
                     high = @max(high, @Vector(2, f32){ rect.x + rect.w, rect.y + rect.h });
                 }
-            },
+            } else unreachable,
             .open => {
                 const rect = openClip(scene.scale, tape, segment, @intCast(run.start));
                 low = @min(low, @Vector(2, f32){ rect.x, rect.y });
@@ -404,7 +429,7 @@ pub fn paint(
         }
         // A run paints inside one set of elements with an opacity, so every
         // record it painted takes the same alpha, once.
-        if (runs.alpha != 1) {
+        if (decorated and runs.alpha != 1) {
             for (segment.records.items[first..]) |*record| record.* = record.faded(runs.alpha);
         }
     }
@@ -418,13 +443,26 @@ pub fn paint(
     segment.bounds = if (is_empty) .{} else .{ .x = low[0], .y = low[1], .w = high[0] - low[0], .h = high[1] - low[1] };
 }
 
-/// Adds the view that slot `n` of `tape` mounts to a segment's children,
-/// faded by `alpha`.
-fn appendChild(gpa: Allocator, tape: *Tape, segment: *Segment, segments: []const u32, n: usize, alpha: f32) Allocator.Error!void {
-    const nodes = tape.nodes.slice();
-    const rect = nodes.items(.rect)[n];
+/// Adds the view that slot `n` of `nodes` mounts, whose rectangle is
+/// `rect`, to a segment's children, faded by `alpha`, and makes room first.
+inline fn appendChild(gpa: Allocator, nodes: *const std.MultiArrayList(Tape.Element).Slice, segment: *Segment, segments: []const u32, n: usize, rect: Rect, alpha: f32) Allocator.Error!void {
+    if (segment.children.items.len == segment.children.capacity) try growChildren(gpa, segment);
+    appendChildAssumeCapacity(nodes, segment, segments, n, rect, alpha);
+}
+
+noinline fn growChildren(gpa: Allocator, segment: *Segment) Allocator.Error!void {
+    @branchHint(.cold);
+    try segment.children.ensureUnusedCapacity(gpa, 1);
+}
+
+/// `appendChild` once there is room. Out of line, as `paintText` is, and it
+/// calls nothing, so that it saves no register. The columns come by
+/// pointer, so that each costs one load: inline, the slot's code made the
+/// loop over elements spill, and with the columns found again from the
+/// tape, or the growth in here, a slot cost about 50 instructions.
+noinline fn appendChildAssumeCapacity(nodes: *const std.MultiArrayList(Tape.Element).Slice, segment: *Segment, segments: []const u32, n: usize, rect: Rect, alpha: f32) void {
     const padding = nodes.items(.layout)[n].padding;
-    try segment.children.append(gpa, .{
+    segment.children.appendAssumeCapacity(.{
         .segment = segments[nodes.items(.payload)[n]],
         .before = @intCast(segment.records.items.len),
         .origin = .{ .x = rect.x + padding.left, .y = rect.y + padding.top },
@@ -454,10 +492,13 @@ noinline fn paintDecorated(
     var drawn = appendDecorated(&segment.records, rect, nodes.items(.paint)[n], decor.shadow, decor.gradient, run.has_look);
     switch (nodes.items(.kind)[n]) {
         .box => {},
-        .slot => try appendChild(gpa, tape, segment, segments, n, alpha),
+        .slot => try appendChild(gpa, &nodes, segment, segments, n, rect, alpha),
         .text => {
             const text_rect = try paintText(scene, gpa, system, frame, tape, segment, n);
             drawn = if (drawn) |inside| hull(inside, text_rect) else text_rect;
+        },
+        .icon => if (try paintIcon(scene, gpa, system, tape, segment, n)) |icon_rect| {
+            drawn = if (drawn) |inside| hull(inside, icon_rect) else icon_rect;
         },
     }
     return drawn;
@@ -563,7 +604,8 @@ pub fn repaint(
 
 /// Appends the glyphs of text element `n` of `tape` to a segment, leaves
 /// room for a quad for each element after it, and returns a rectangle that
-/// holds the element and its text.
+/// holds the element and its text. The text learns where its glyphs are,
+/// which a look that colors it rewrites.
 ///
 /// Never inline, and it reads the element itself: with the code of a text
 /// in the loop of `paint`, or the loop handing it the element's columns, a
@@ -581,9 +623,64 @@ noinline fn paintText(
 ) @TypeOf(system.*).Error!Rect {
     const nodes = tape.nodes.slice();
     const rect = nodes.items(.rect)[n];
-    const size = try text_element.paint(system, gpa, tape, nodes.items(.payload)[n], rect, frame, scene, &segment.records);
+    const index = nodes.items(.payload)[n];
+    const first = segment.records.items.len;
+    const size = try text_element.paint(system, gpa, tape, index, rect, frame, scene, &segment.records);
+    const run = &tape.texts.items[index];
+    run.first_record = @intCast(first);
+    run.end_record = @intCast(segment.records.items.len);
     try segment.records.ensureUnusedCapacity(gpa, nodes.len - n + tape.decors.items.len);
     return .{ .x = rect.x, .y = rect.y, .w = @max(rect.w, size.w), .h = @max(rect.h, size.h) };
+}
+
+/// Appends the glyph record of icon element `n` of `tape` to a segment, and
+/// returns its rectangle, or null when it draws nothing. The icon learns
+/// where its record is. An icon at a size the atlas lacks is rasterized by
+/// the text stack of `system`, and its texels go to `scene.uploads`. A stack that declares no
+/// `rasterizeIcon`, which `text.check` does not ask for, draws no icon.
+/// Never inline, as `paintText` is not, so that a tape with no icon does
+/// not pay for its code.
+noinline fn paintIcon(
+    scene: *Scene,
+    gpa: Allocator,
+    system: anytype,
+    tape: *Tape,
+    segment: *Segment,
+    n: usize,
+) Allocator.Error!?Rect {
+    const nodes = tape.nodes.slice();
+    const entry = &tape.icons.items[nodes.items(.payload)[n]];
+    entry.record = Tape.Target.no_record;
+    if (comptime !@hasDecl(@TypeOf(system.stack), "rasterizeIcon")) return null;
+    const rasterizer: IconRasterizer(@TypeOf(system.stack)) = .{ .stack = &system.stack };
+    const record = try icon.record(&system.atlas, gpa, rasterizer, entry.drawn, nodes.items(.rect)[n], entry.color, scene) orelse return null;
+    entry.record = @intCast(segment.records.items.len);
+    try segment.records.append(gpa, record);
+    return record.rect;
+}
+
+const log = std.log.scoped(.icon);
+
+/// Hands an icon to a text stack to rasterize, as `icon.record` asks of a
+/// backend. An icon that the stack fails to draw, for any reason but
+/// memory, draws nothing: its raster in the atlas is empty, so the failure
+/// is logged once for each size. A broken document then costs its own
+/// pixels and not every frame, and a `text.System.Error` names the errors
+/// of glyphs and not of icons.
+fn IconRasterizer(comptime Stack: type) type {
+    return struct {
+        stack: *Stack,
+
+        pub fn rasterizeIcon(rasterizer: @This(), gpa: Allocator, drawn: icon.Icon, width: u16, height: u16, out: *std.ArrayList(u8)) Allocator.Error!void {
+            const start = out.items.len;
+            rasterizer.stack.rasterizeIcon(gpa, drawn, width, height, out) catch |err| {
+                if (err == error.OutOfMemory) return error.OutOfMemory;
+                log.warn("an icon {d} by {d} pixels drew nothing: {t}", .{ width, height, err });
+                out.shrinkRetainingCapacity(start);
+                try out.appendNTimes(gpa, 0, @as(usize, width) * height);
+            };
+        }
+    };
 }
 
 /// Opens the run of clip `index` of `tape` in `segment`, right after paint
@@ -699,8 +796,11 @@ const Runs = struct {
     };
 
     /// Returns the next run. `record` is where the first record that the
-    /// run paints will be, which an element with a look is told.
-    fn next(runs: *Runs, record: usize) ?Run {
+    /// run paints will be, which an element with a look is told. With
+    /// `decorated` false, the tape has no decor, and the walk passes over
+    /// groups and decors: every alpha is 1, as declaring the targets left
+    /// them, since nothing but a decor changes one.
+    fn next(runs: *Runs, record: usize, comptime decorated: bool) ?Run {
         const start = runs.start;
         // Where the innermost clip closes, or where the next one opens if
         // its element comes first, or where the innermost group ends if
@@ -711,7 +811,7 @@ const Runs = struct {
             stop = runs.clips[runs.next_clip].node + 1;
             opens = true;
         }
-        if (runs.group != Tape.Decor.none and runs.ends[runs.decors[runs.group].node] < stop) {
+        if (decorated and runs.group != Tape.Decor.none and runs.ends[runs.decors[runs.group].node] < stop) {
             stop = runs.ends[runs.decors[runs.group].node];
             opens = false;
         }
@@ -724,7 +824,7 @@ const Runs = struct {
             }
             // A group and a clip that end together paint nothing between
             // them, so either may end first.
-            if (runs.group != Tape.Decor.none and runs.ends[runs.decors[runs.group].node] == start) {
+            if (decorated and runs.group != Tape.Decor.none and runs.ends[runs.decors[runs.group].node] == start) {
                 const group = runs.group;
                 runs.group = runs.decors[group].parent;
                 runs.alpha = if (runs.group == Tape.Decor.none) 1 else runs.decors[runs.group].alpha;
@@ -734,6 +834,22 @@ const Runs = struct {
             const clip = runs.innermost;
             runs.innermost = runs.clips[clip].parent;
             return .{ .kind = .close, .start = clip, .end = clip };
+        }
+        if (!decorated) {
+            while (runs.targets.len != 0) {
+                const target = &runs.targets[0];
+                if (target.node > start) {
+                    runs.start = @min(target.node, stop);
+                    return .{ .kind = .elements, .start = start, .end = runs.start };
+                }
+                runs.targets = runs.targets[1..];
+                if (!target.flags.hasAny(.looks)) continue;
+                target.record = @intCast(record);
+                runs.start = start + 1;
+                return .{ .kind = .look, .start = start, .end = start + 1 };
+            }
+            runs.start = stop;
+            return .{ .kind = .elements, .start = start, .end = stop };
         }
         while (true) {
             const target_node: usize = if (runs.targets.len != 0) runs.targets[0].node else runs.len;

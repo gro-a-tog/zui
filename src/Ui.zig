@@ -29,6 +29,7 @@ const edit = @import("edit.zig");
 const field = @import("field.zig");
 const geometry = @import("geometry.zig");
 const hit = @import("hit.zig");
+const Icon = @import("icon.zig").Icon;
 const input = @import("input.zig");
 const Pointer = @import("Pointer.zig");
 const style = @import("style.zig");
@@ -70,23 +71,42 @@ base: usize,
 depth: u32 = 0,
 err: ?Allocator.Error = null,
 /// The text style in effect where the body is declaring: what a text that
-/// sets nothing of its own shows with.
+/// sets nothing of its own shows with. Read it through `textStyle`, which
+/// first ends the styles of the elements that closed since.
 text_style: style.Inherited.Resolved = .{},
-/// The elements that set a text style and are open, innermost last, of
-/// which the first `text_depth` hold. A fixed array, because a `Ui` lasts
-/// one pass and a list that it owned would allocate in every frame.
+/// The innermost open element of the running body that set a text color,
+/// as an index into its tape, or the root when none did. A text or an icon
+/// declared here takes its color from it, and so do the looks that reach
+/// one: see `Tape.Text.color_source`. Read it after `textStyle`, as
+/// `text_style` is read.
+color_source: u32 = 0,
+/// The elements that set a text style, innermost last, of which the first
+/// `text_depth` hold. One that closed stays until `textStyle` next runs,
+/// so that `close` costs nothing for the many elements that set none. A
+/// fixed array, because a `Ui` lasts one pass and a list that it owned
+/// would allocate in every frame.
 text_scopes: [max_text_depth]TextScope = undefined,
 text_depth: u8 = 0,
 
 /// How many open elements, one inside another, can set a text style.
 pub const max_text_depth = 32;
 
-/// An open element that set a text style.
+/// An element that set a text style. It names the element as
+/// `std.Progress.Ipc.Index` names a slot, by its place and by what tells it
+/// from whatever takes the place after it: its index in `core.open`, and
+/// its node and key, which an element opened there after it closed does not
+/// share.
 const TextScope = struct {
-    /// The element's index in `core.open`.
     owner: u32,
-    /// The style in effect outside it, which its `close` puts back.
+    node: u32,
+    key: Tape.Key,
+    /// How many bodies were running, one inside the other, when it was
+    /// pushed: the `depth` of its body.
+    depth: u32,
+    /// The style in effect outside it, which takes over once it closes.
     outer: style.Inherited.Resolved,
+    /// The `color_source` outside it, which takes over too.
+    outer_source: u32,
 };
 
 pub const Mode = enum {
@@ -247,10 +267,6 @@ pub fn close(ui: *Ui, node: Node) void {
     const innermost = core.open.pop().?;
     assert(innermost.node == @backingInt(node));
     ui.nodes.items(.end)[innermost.node] = @intCast(ui.nodes.len);
-    if (ui.text_depth != 0 and ui.text_scopes[ui.text_depth - 1].owner == core.open.items.len) {
-        ui.text_depth -= 1;
-        ui.text_style = ui.text_scopes[ui.text_depth].outer;
-    }
 }
 
 /// Sets the text style that the texts inside the innermost open element
@@ -264,15 +280,45 @@ pub fn close(ui: *Ui, node: Node) void {
 /// one more fails the frame with `error.OutOfMemory`.
 pub fn styleText(ui: *Ui, over: style.Inherited) void {
     if (ui.err != null) return;
-    const open_len = ui.core.open.items.len;
-    assert(open_len > ui.base);
-    const owner: u32 = @intCast(open_len - 1);
+    const opened = ui.core.open.items;
+    assert(opened.len > ui.base);
+    const owner: u32 = @intCast(opened.len - 1);
+    const outer = ui.textStyle();
     if (ui.text_depth == 0 or ui.text_scopes[ui.text_depth - 1].owner != owner) {
         if (ui.text_depth == max_text_depth) return ui.failText(error.OutOfMemory);
-        ui.text_scopes[ui.text_depth] = .{ .owner = owner, .outer = ui.text_style };
+        ui.text_scopes[ui.text_depth] = .{
+            .owner = owner,
+            .node = opened[owner].node,
+            .key = opened[owner].key,
+            .depth = ui.depth,
+            .outer = outer,
+            .outer_source = ui.color_source,
+        };
         ui.text_depth += 1;
     }
-    ui.text_style = ui.text_style.with(over);
+    ui.text_style = outer.with(over);
+    if (over.color != null) ui.color_source = opened[owner].node;
+}
+
+/// The text style in effect where the body is declaring. The style of each
+/// element that closed since the last call ends here, innermost first, as
+/// its `close` would have ended it. Every scope under one whose element is
+/// open is open too, since each was pushed by an element inside the last.
+///
+/// The text style passes from a body to the views it mounts, but the color
+/// source is an index into one body's tape, which `run` keeps for each
+/// body. So a scope that a body which has since ended pushed gives back its
+/// style and not its color source.
+fn textStyle(ui: *Ui) style.Inherited.Resolved {
+    const opened = ui.core.open.items;
+    while (ui.text_depth != 0) {
+        const scope = &ui.text_scopes[ui.text_depth - 1];
+        if (scope.owner < opened.len and opened[scope.owner].node == scope.node and opened[scope.owner].key == scope.key) break;
+        ui.text_style = scope.outer;
+        if (scope.depth == ui.depth) ui.color_source = scope.outer_source;
+        ui.text_depth -= 1;
+    }
+    return ui.text_style;
 }
 
 /// Mounts a child view of type `V` in a slot that `box` sizes and paints,
@@ -463,6 +509,91 @@ test "one more element setting a text style than the stack holds fails the frame
     try testing.expectError(error.OutOfMemory, over.frame());
 }
 
+/// More siblings that set a text style than the stack holds, one more
+/// with their id that sets none, and a mounted view that sets its own, all
+/// inside an element that sets one. The siblings share an id, so each takes
+/// the place and the key of the one before.
+const Closing = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Closing, ui: *Ui, _: Props) !void {
+        const outer = ui.open(.{});
+        defer ui.close(outer);
+        ui.styleText(.{ .size = 20 });
+        for (0..max_text_depth + 1) |_| {
+            const twin = ui.open(.{ .id = .named("twin") });
+            defer ui.close(twin);
+            ui.styleText(.{ .size = 10, .color = .rgb(0xff0000) });
+            ui.write("a", .{});
+        }
+        {
+            const twin = ui.open(.{ .id = .named("twin") });
+            defer ui.close(twin);
+            ui.write("b", .{});
+        }
+        ui.write("c", .{});
+        _ = ui.mount(Styling, .{}, .{});
+        ui.write("d", .{});
+    }
+
+    const Styling = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Styling, ui: *Ui, _: Styling.Props) !void {
+            const box = ui.open(.{});
+            defer ui.close(box);
+            ui.styleText(.{ .size = 16, .color = .rgb(0x00ff00) });
+            ui.write("e", .{});
+        }
+    };
+};
+
+test "a text style ends at its element's close, whatever opens in its place, and a view's ends with its body" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Closing, .{}, .{});
+    defer window.deinit();
+    try window.frame();
+
+    var buffer: [max_text_depth + 5][2]u32 = undefined;
+    const painted = try paintedText(&window, &buffer);
+    try testing.expectEqual(max_text_depth + 5, painted.len);
+    for (painted[0 .. max_text_depth + 1]) |glyph| try testing.expectEqual([2]u32{ 0xff0000, 10 }, glyph);
+    try testing.expectEqualSlices([2]u32, &.{
+        .{ 0x000000, 20 }, // b: the box that took the last sibling's place sets nothing
+        .{ 0x000000, 20 }, // c
+        .{ 0x00ff00, 16 }, // e: the mounted view's own
+        .{ 0x000000, 20 }, // d: the outer style again, past the view
+    }, painted[max_text_depth + 1 ..]);
+
+    // The style the slot hands down is the same in every frame.
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(1, window.core.stats.views_rendered);
+}
+
+test "a text after a mounted view that set its own color takes the color of the element around both" {
+    const Around = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const page = ui.open(.{});
+            defer ui.close(page);
+            const outer = ui.open(.{});
+            defer ui.close(outer);
+            ui.styleText(.{ .color = .rgb(0x0000ff) });
+            _ = ui.mount(Closing.Styling, .{}, .{});
+            ui.write("d", .{});
+        }
+    };
+    var window: TestWindow = try .init(testing.allocator, testing.io, Around, .{}, .{});
+    defer window.deinit();
+    try window.frame();
+
+    var buffer: [2][2]u32 = undefined;
+    try testing.expectEqualSlices([2]u32, &.{ .{ 0x00ff00, 16 }, .{ 0x0000ff, 14 } }, try paintedText(&window, &buffer));
+    // The page is node 0 and the element that set the color node 1.
+    try testing.expectEqual(1, window.core.tapeOf(Core.root).texts.items[0].color_source);
+}
+
 test "a warm frame with inherited text styles allocates nothing" {
     var ink: geometry.Color = .rgb(0x102030);
     var failing: std.testing.FailingAllocator = .init(testing.allocator, .{});
@@ -478,13 +609,100 @@ test "a warm frame with inherited text styles allocates nothing" {
     try testing.expectEqual(allocations, failing.allocations);
 }
 
+/// An icon twice as wide as it is tall. The testing text stack draws any
+/// icon as solid coverage, whatever its document says.
+const wide_icon: Icon = .{ .tvg = "", .width = 48, .height = 24, .id = 0x1ce };
+
+/// Three icons in a row: one that sets its size, one that takes the size
+/// and the color that the row hands down, and one that sets both.
+const Icons = struct {
+    pub const Props = struct {};
+
+    const colors = [_]geometry.Color{ .rgb(0x000000), .rgb(0x102030), .rgb(0xff0000) };
+
+    pub fn render(_: *Icons, ui: *Ui, _: Props) !void {
+        const row = ui.open(.{ .direction = .row, .gap = 2 });
+        defer ui.close(row);
+        ui.icon(wide_icon, .{ .size = 10 });
+        ui.styleText(.{ .size = 20, .color = colors[1] });
+        ui.icon(@import("icon.zig").set.check, .{});
+        ui.icon(@import("icon.zig").set.plus, .{ .size = 12, .color = colors[2] });
+    }
+};
+
+test "an icon is a leaf of its size in its own proportions, and takes the font size and the text color around it" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Icons, .{}, .{});
+    defer window.deinit();
+    try window.frame();
+
+    const tape = window.core.tapeOf(Core.root);
+    const nodes = tape.nodes.slice();
+    try testing.expectEqualSlices(Tape.Kind, &.{ .box, .icon, .icon, .icon }, nodes.items(.kind));
+    try testing.expectEqualSlices(u32, &.{ 0, 1, 2 }, nodes.items(.payload)[1..]);
+    try testing.expectEqualSlices(Rect, &.{
+        .{ .w = 20, .h = 10 },
+        .{ .x = 22, .w = 20, .h = 20 },
+        .{ .x = 44, .w = 12, .h = 12 },
+    }, nodes.items(.rect)[1..]);
+    try testing.expectEqual(wide_icon, tape.icons.items[0].drawn);
+    for (tape.icons.items, Icons.colors) |drawn, color| try testing.expectEqual(color, drawn.color);
+}
+
+test "an icon draws one glyph record over its box, with twice the texels at a scale of 2, and rasterizes once" {
+    for ([_]f32{ 1, 2 }) |scale| {
+        var window: TestWindow = try .init(testing.allocator, testing.io, Icons, .{}, .{ .scale = scale });
+        defer window.deinit();
+        try window.frame();
+        const records = try window.renderer.records(testing.allocator);
+        defer testing.allocator.free(records);
+        const rects = window.core.tapeOf(Core.root).nodes.items(.rect)[1..];
+        try testing.expectEqual(3, records.len);
+        for (records, rects, Icons.colors) |record, rect, color| {
+            try testing.expectEqual(.glyph, record.kind);
+            try testing.expectEqual(rect, record.rect);
+            try testing.expectEqual(color, record.color);
+            // The texels are the box in device pixels.
+            try testing.expectEqual(rect.w * scale, @as(f32, @floatFromInt(record.a[2])));
+            try testing.expectEqual(rect.h * scale, @as(f32, @floatFromInt(record.a[3])));
+        }
+        try testing.expectEqual(3, window.text.stack.rasterize_icon_calls);
+
+        window.invalidate();
+        try window.frame();
+        try testing.expectEqual(1, window.core.stats.segments_painted);
+        try testing.expectEqual(3, window.text.stack.rasterize_icon_calls);
+    }
+}
+
+test "a warm frame with icons allocates nothing" {
+    var failing: std.testing.FailingAllocator = .init(testing.allocator, .{});
+    var window: TestWindow = try .init(failing.allocator(), testing.io, Icons, .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    window.invalidate();
+    try window.frame();
+
+    const before = failing;
+    for (0..16) |_| {
+        window.invalidate();
+        try window.frame();
+        try testing.expectEqual(1, window.core.stats.views_rendered);
+    }
+    try testing.expectEqual(before.allocations, failing.allocations);
+    try testing.expectEqual(before.deallocations, failing.deallocations);
+    // Each render declares the icons anew, and keeps none of the last.
+    try testing.expectEqual(3, window.core.tapeOf(Core.root).icons.items.len);
+}
+
 /// The hash that decides whether a mounted view runs again: that of its
 /// props, and of the text style its slot hands down when an element sets
 /// one, since the view's tape holds texts resolved with it.
-fn hashMount(ui: *const Ui, props: anytype) u64 {
+fn hashMount(ui: *Ui, props: anytype) u64 {
     const hash = view.hashProps(props);
     if (ui.text_depth == 0) return hash;
-    return view.hashProps(.{ hash, ui.text_style });
+    const inherited = ui.textStyle();
+    if (ui.text_depth == 0) return hash;
+    return view.hashProps(.{ hash, inherited });
 }
 
 /// Declares a text element that shows `bytes`, which must be UTF-8. The
@@ -511,11 +729,32 @@ pub fn print(ui: *Ui, comptime fmt: []const u8, args: anytype, look: style.Text)
 }
 
 /// Declares the text element whose text is the tape's bytes from `start` on.
+///
+/// A text with no element around it that set a style resolves against the
+/// defaults, which the compiler knows, so that a `look` known at compile
+/// time costs nothing to resolve. Each case has a copy of `appendTextOver`
+/// of its own. Where the two met before the text was written, the resolved
+/// fields of every text became values known only at run time, and with the
+/// other case out of line, a call that never ran cost the benchmark's grid
+/// of labels 17 instructions a text in spills.
 fn appendText(ui: *Ui, start: usize, look: style.Text) Allocator.Error!void {
+    if (ui.text_depth != 0) {
+        const outer = ui.textStyle();
+        return ui.appendTextOver(start, look, outer, ui.color_source);
+    }
+    // With no element around it that set a style, the color comes from the
+    // root.
+    return ui.appendTextOver(start, look, .{}, 0);
+}
+
+/// Declares the text element whose text is the tape's bytes from `start` on,
+/// with `look` over the style `outer` hands down, whose color comes from
+/// the element `source`.
+inline fn appendTextOver(ui: *Ui, start: usize, look: style.Text, outer: style.Inherited.Resolved, source: u32) Allocator.Error!void {
     const tape = ui.tape;
     try tape.texts.ensureUnusedCapacity(ui.core.gpa, 1);
     const element = try ui.append(.text, .{ .id = look.id, .width = look.width });
-    const resolved = ui.text_style.with(look.inherited());
+    const resolved = outer.with(look.inherited());
     ui.nodes.items(.payload)[element.index] = tape.appendTextAssumeCapacity(.{
         .start = @intCast(start),
         .len = @intCast(tape.bytes.items.len - start),
@@ -523,6 +762,7 @@ fn appendText(ui: *Ui, start: usize, look: style.Text) Allocator.Error!void {
         .size = resolved.size,
         .line_height = resolved.line_height,
         .color = resolved.color,
+        .color_source = if (look.color != null) Tape.own_color else source,
         .wrap = look.wrap,
         .overflow = look.overflow,
         .max_lines = look.max_lines,
@@ -531,6 +771,36 @@ fn appendText(ui: *Ui, start: usize, look: style.Text) Allocator.Error!void {
 
 fn failText(ui: *Ui, err: Allocator.Error) void {
     if (ui.err == null) ui.err = err;
+}
+
+/// Declares an icon element that draws `drawn`, `look.size` logical pixels
+/// tall and as wide as its proportions make it, in `look.color`. A field
+/// that `look` leaves null takes what the elements around it hand down, as
+/// `styleText` sets it: the height the font size, and the color the text
+/// color, which a look's `color` then reaches as it reaches a text. The
+/// icon is a leaf of that size, and at a scale of 2 it rasterizes at twice
+/// the pixels, as a glyph does.
+///
+/// The tape keeps `drawn`, so its document must outlive every frame that
+/// draws it, as the icons of `zui.icon.set` do.
+pub fn icon(ui: *Ui, drawn: Icon, look: style.Icon) void {
+    if (ui.err != null) return;
+    ui.appendIcon(drawn, look) catch |err| return ui.failText(err);
+}
+
+fn appendIcon(ui: *Ui, drawn: Icon, look: style.Icon) Allocator.Error!void {
+    const tape = ui.tape;
+    try tape.icons.ensureUnusedCapacity(ui.core.gpa, 1);
+    const inherited = ui.textStyle();
+    const height = look.size orelse inherited.size;
+    const width = height * @as(f32, @floatFromInt(drawn.width)) / @as(f32, @floatFromInt(drawn.height));
+    const element = try ui.append(.icon, .{ .id = look.id, .width = .{ .fixed = width }, .height = .{ .fixed = height } });
+    ui.nodes.items(.payload)[element.index] = @intCast(tape.icons.items.len);
+    tape.icons.appendAssumeCapacity(.{
+        .drawn = drawn,
+        .color = look.color orelse inherited.color,
+        .color_source = if (look.color != null) Tape.own_color else ui.color_source,
+    });
 }
 
 /// Runs the body of view `index`, whose state is `state`, into that view's
@@ -546,6 +816,10 @@ fn pass(ui: *Ui, comptime V: type, props: V.Props, key: Tape.Key) Allocator.Erro
     if (!views.items(.dirty)[child].event) return;
     const header = views.items(.header)[child];
     if (!view.Instance(V).owns(header)) return;
+    // `run` keeps the color source for after the body, so the scopes of the
+    // elements that closed before the slot end first, as a mount's hash ends
+    // them to render.
+    if (ui.text_depth != 0) _ = ui.textStyle();
     try ui.run(V, view.Instance(V).stateOf(header), child, props);
 }
 
@@ -560,6 +834,7 @@ pub fn run(ui: *Ui, comptime V: type, state: *V, index: u32, props: V.Props) All
     const outer_key = ui.key;
     const outer_base = ui.base;
     const outer_nodes = ui.nodes;
+    const outer_source = ui.color_source;
 
     const tape = switch (ui.mode) {
         .render => core.beginRender(index),
@@ -571,6 +846,9 @@ pub fn run(ui: *Ui, comptime V: type, state: *V, index: u32, props: V.Props) All
     ui.depth += 1;
     ui.tape = tape;
     ui.nodes = tape.nodes.slice();
+    // A view takes its text color from its slot, which is outside its tape
+    // and stands where its root does.
+    ui.color_source = 0;
     const result: Allocator.Error!void = state.render(ui, props);
     result catch |err| {
         if (ui.err == null) ui.err = err;
@@ -593,6 +871,7 @@ pub fn run(ui: *Ui, comptime V: type, state: *V, index: u32, props: V.Props) All
     // The body that ran may have moved the rows or the scratch tapes.
     if (ui.depth != 0) ui.tape = ui.tapeOfCurrent();
     ui.nodes = outer_nodes;
+    ui.color_source = outer_source;
 }
 
 /// The tape that the innermost running body declares into, wherever it is
@@ -855,8 +1134,10 @@ pub fn runNextFrame(ui: *Ui, id: Tape.Id) void {
 /// views above it run too, and their timers are not due.
 pub fn isDue(ui: *const Ui, id: Tape.Id) bool {
     if (ui.mode != .event or ui.err != null) return false;
-    const fired = ui.core.firing orelse return false;
-    return fired.view == ui.current and fired.id == id;
+    return switch (ui.core.delivery.?) {
+        .timer => |due| due.view == ui.current and due.id == id,
+        else => false,
+    };
 }
 
 /// The window's clock: a reading of the awake clock that the app took when
@@ -972,7 +1253,13 @@ inline fn append(ui: *Ui, kind: Tape.Kind, box: style.Box) Allocator.Error!Appen
         .payload = if (kind == .box) @backingInt(hit.Handle.init(box)) else 0,
         .rect = undefined,
     });
-    if (box.isTarget()) try ui.appendTarget(.init(index, box));
+    if (box.isTarget()) {
+        var target: Tape.Target = .init(index, box);
+        // A slot's payload is its view, not a `hit.Handle`.
+        if (kind != .box) target.flags.handle = false;
+        try ui.appendTarget(target);
+    }
+    if (box.isSelectable()) try ui.appendSelectable(index, box.tag, box.classes, box.attributes, box.states);
     if (box.isClip()) try ui.appendClip(index, key, box.scroll);
     if (box.hasDecor()) try ui.appendDecor(.init(index, box));
     return .{ .index = index, .key = key };
@@ -1017,6 +1304,21 @@ noinline fn appendClip(ui: *Ui, index: u32, key: Tape.Key, scroll_axes: style.Sc
         at = parents[at];
     }
     tape.appendClipAssumeCapacity(index, key, parent, scroll_axes);
+}
+
+/// Keeps what the element at `index` declared for selectors to read. Out of
+/// line for the reason `appendTarget` is.
+noinline fn appendSelectable(
+    ui: *Ui,
+    index: u32,
+    tag: Tape.Tag,
+    classes: []const Tape.Class,
+    attributes: []const style.Attribute,
+    states: Tape.Selectable.States,
+) Allocator.Error!void {
+    // An event pass matches no selector against what its bodies declare.
+    if (ui.mode == .event) return;
+    try ui.tape.appendSelectable(ui.core.gpa, index, tag, classes, attributes, states);
 }
 
 /// Makes room in the tape for one more element.

@@ -1,0 +1,31 @@
+//! CSS, parsed whole at compile time and at run time, and compiled into
+//! zui's styles.
+//!
+//! `sheet` parses a sheet in the compiler and turns each class it names
+//! into a `Class`: `zui.css.sheet(@embedFile("app.css")).class("card")`.
+//! `Sheet.parse` reads a sheet at run time. Both accept all of CSS Syntax
+//! Level 3 and Selectors Level 4, and refuse text that is not valid CSS.
+//! `classes.zig` says which rules become classes and why the rest wait for
+//! the cascade.
+
+const classes = @import("classes.zig");
+const syntax = @import("syntax.zig");
+
+pub const Class = classes.Class;
+pub const Compiled = classes.Compiled;
+pub const Diagnostics = syntax.Diagnostics;
+pub const Sheet = syntax.Sheet;
+pub const State = classes.State;
+pub const Unmapped = classes.Unmapped;
+
+pub const parser = syntax.parser;
+pub const properties = syntax.properties;
+pub const selector = syntax.selector;
+pub const tokenizer = syntax.tokenizer;
+
+pub const sheet = classes.sheet;
+
+test {
+    @import("std").testing.refAllDecls(syntax);
+    _ = classes;
+}
