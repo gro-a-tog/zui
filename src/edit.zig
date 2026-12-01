@@ -5,6 +5,7 @@
 const std = @import("std");
 
 pub const grapheme = @import("edit/grapheme.zig");
+pub const word = @import("edit/word.zig");
 
 test {
     std.testing.refAllDecls(@This());

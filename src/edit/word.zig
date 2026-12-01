@@ -1,0 +1,144 @@
+//! Words, for moving and deleting by word.
+//!
+//! A word here is a run of grapheme clusters of one kind, and this is not
+//! the word boundary algorithm of Unicode Standard Annex #29. It is the
+//! simpler rule that code editors follow. A cluster has the kind of its first
+//! code point, and `properties.Kind` has the three kinds: `space` is
+//! Unicode's White_Space, `punctuation` is every punctuation mark and symbol
+//! except the connectors such as the underscore, and `word` is everything
+//! else, so letters, digits and marks of every script.
+//!
+//! So `can't` is three runs, `can`, `'` and `t`, where UAX #29 finds one
+//! word, and `snake_case` is one run. A script written without spaces, such
+//! as Chinese, gives one run for each stretch between punctuation, where
+//! UAX #29 breaks after every ideograph.
+//!
+//! Moving by word passes any whitespace and then one run. Line endings are
+//! whitespace, so the move crosses them.
+
+const std = @import("std");
+const grapheme = @import("grapheme.zig");
+const properties = @import("properties.zig");
+const utf8 = @import("utf8.zig");
+
+pub const Kind = properties.Kind;
+
+/// Returns the kind of `cluster`, which is the kind of its first code point.
+/// Asserts that `cluster` is not empty.
+pub fn kindOf(cluster: []const u8) Kind {
+    return properties.get(utf8.decodeFirst(cluster).value).kind;
+}
+
+/// Returns the end of the first run that ends after `index`: the offset past
+/// any whitespace at `index` and the run that follows it. An index inside a
+/// cluster stands for the start of that cluster.
+pub fn nextEnd(bytes: []const u8, index: usize) usize {
+    var it: grapheme.Iterator = .{ .bytes = bytes, .index = grapheme.alignBackward(bytes, index) };
+    var run: ?Kind = null;
+    while (it.peek()) |cluster| : (it.index += cluster.len) {
+        const kind = kindOf(cluster);
+        if (run) |run_kind| {
+            if (kind != run_kind) break;
+        } else if (kind != .space) {
+            run = kind;
+        }
+    }
+    return it.index;
+}
+
+/// Returns the start of the last run that starts before `index`: the offset
+/// before any whitespace that ends at `index` and the run that precedes it.
+/// An index inside a cluster stands for the start of that cluster.
+pub fn previousStart(bytes: []const u8, index: usize) usize {
+    var end = grapheme.alignBackward(bytes, index);
+    var run: ?Kind = null;
+    while (end > 0) {
+        const start = grapheme.previousBoundary(bytes, end);
+        const kind = kindOf(bytes[start..end]);
+        if (run) |run_kind| {
+            if (kind != run_kind) break;
+        } else if (kind != .space) {
+            run = kind;
+        }
+        end = start;
+    }
+    return end;
+}
+
+test kindOf {
+    try std.testing.expectEqual(.word, kindOf("a"));
+    try std.testing.expectEqual(.word, kindOf("7"));
+    try std.testing.expectEqual(.word, kindOf("_"));
+    try std.testing.expectEqual(.word, kindOf("é"));
+    try std.testing.expectEqual(.word, kindOf("語"));
+    // A cluster has the kind of its first code point, here a letter.
+    try std.testing.expectEqual(.word, kindOf("e\u{301}"));
+    try std.testing.expectEqual(.space, kindOf(" "));
+    try std.testing.expectEqual(.space, kindOf("\t"));
+    try std.testing.expectEqual(.space, kindOf("\r\n"));
+    try std.testing.expectEqual(.space, kindOf("\u{a0}"));
+    try std.testing.expectEqual(.space, kindOf("\u{3000}"));
+    try std.testing.expectEqual(.punctuation, kindOf("'"));
+    try std.testing.expectEqual(.punctuation, kindOf("-"));
+    try std.testing.expectEqual(.punctuation, kindOf("+"));
+    try std.testing.expectEqual(.punctuation, kindOf("。"));
+    try std.testing.expectEqual(.punctuation, kindOf("—"));
+    try std.testing.expectEqual(.punctuation, kindOf("👋🏽"));
+}
+
+/// Checks `nextEnd` against `marked`, which is the text with a `|` at the
+/// offset to start from and at every stop that moving forward makes after it.
+fn expectStops(marked: []const u8) !void {
+    var buffer: [64]u8 = undefined;
+    var bytes: std.ArrayList(u8) = .initBuffer(&buffer);
+    var stop_buffer: [16]usize = undefined;
+    var stops: std.ArrayList(usize) = .initBuffer(&stop_buffer);
+    for (marked) |byte| {
+        if (byte == '|') {
+            try stops.appendBounded(bytes.items.len);
+        } else {
+            try bytes.appendBounded(byte);
+        }
+    }
+    for (stops.items[0 .. stops.items.len - 1], stops.items[1..]) |start, end| {
+        try std.testing.expectEqual(end, nextEnd(bytes.items, start));
+    }
+    try std.testing.expectEqual(bytes.items.len, nextEnd(bytes.items, bytes.items.len));
+}
+
+test "a move forward passes whitespace and then one run" {
+    try expectStops("|hello| world|");
+    try expectStops("|  hello|,| world|  |");
+    try expectStops("|can|'|t| stop|");
+    try expectStops("|snake_case| =| 42|;|");
+    try expectStops("|one|\r\n  two|");
+    try expectStops("|na\u{ef}ve| caf\u{e9}|");
+    try expectStops("|日本語|、|テキスト|。|");
+    try expectStops("|wave| 👋🏽👩‍👧| ok|");
+    try expectStops("||");
+}
+
+test "a move backward passes whitespace and then one run" {
+    const cases = [_]struct { []const u8, []const usize }{
+        .{ "hello world", &.{ 11, 6, 0, 0 } },
+        .{ "  hello, world  ", &.{ 16, 9, 7, 2, 0 } },
+        .{ "can't stop", &.{ 10, 6, 4, 3, 0 } },
+        .{ "one\r\n  two", &.{ 10, 7, 0 } },
+        .{ "", &.{ 0, 0 } },
+    };
+    for (cases) |case| {
+        const bytes, const stops = case;
+        for (stops[0 .. stops.len - 1], stops[1..]) |end, start| {
+            try std.testing.expectEqual(start, previousStart(bytes, end));
+        }
+    }
+}
+
+test "an index inside a cluster stands for the cluster's start" {
+    // The offset 2 is between the `e` and its accent.
+    const bytes = "\u{e9}e\u{301} x";
+    try std.testing.expectEqual(5, nextEnd(bytes, 3));
+    try std.testing.expectEqual(0, previousStart(bytes, 3));
+    try std.testing.expectEqual(bytes.len, nextEnd(bytes, 99));
+    try std.testing.expectEqual(6, previousStart(bytes, 99));
+}
