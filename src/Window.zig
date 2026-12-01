@@ -20,7 +20,9 @@ const Io = std.Io;
 const accessibility = @import("accessibility.zig");
 const animation = @import("animation.zig");
 const backend = @import("backend.zig");
+const cascade = @import("css/cascade.zig");
 const geometry = @import("geometry.zig");
+const image = @import("image.zig");
 const input = @import("input.zig");
 const layout = @import("layout.zig");
 const Pointer = @import("Pointer.zig");
@@ -121,6 +123,9 @@ is_accessible: bool = false,
 accessible: accessibility.Recorder = .empty,
 /// The elements that could show a look at the last `update`.
 lit: Lit = .{},
+/// The sheet read at run time that styles the window, and what the cascade
+/// keeps for it, or null for none.
+styles: ?*cascade.Styles = null,
 
 /// The root view is always row 0.
 pub const root = 0;
@@ -170,11 +175,14 @@ pub const Options = struct {
     /// changed. A window whose renderer draws only the damage always does,
     /// and one whose renderer draws all of every frame need not.
     has_damage: bool = false,
+    /// A sheet in CSS that styles the window's elements at run time, over
+    /// what each declares, as `setSheet` sets one. The window keeps a copy.
+    sheet: ?[]const u8 = null,
 };
 
 /// Creates a window whose root view is a `Root`. The first frame runs its
 /// body. The app keeps whatever `props` points at alive until `deinit`.
-pub fn init(gpa: Allocator, io: Io, comptime Root: type, props: Root.Props, options: Options) Allocator.Error!Self {
+pub fn init(gpa: Allocator, io: Io, comptime Root: type, props: Root.Props, options: Options) cascade.Styles.Error!Self {
     var core: Self = .{ .gpa = gpa, .io = io, .renderRootFn = view.Root(Root).render, .keymap = options.keymap, .wake = options.wake };
     errdefer core.deinit();
     try accessibility.setWindowName(&core, options.title);
@@ -192,6 +200,7 @@ pub fn init(gpa: Allocator, io: Io, comptime Root: type, props: Root.Props, opti
         return err;
     };
     core.commitView(index, header, root_key, root, 0);
+    if (options.sheet) |source| try core.setSheet(source, null);
     return core;
 }
 
@@ -204,9 +213,11 @@ pub fn deinit(core: *Self) void {
         children.deinit(gpa);
         if (retired) |header| header.free(gpa);
     }
+    if (core.styles) |styles| styles.destroy(gpa);
     core.views.deinit(gpa);
     core.free_views.deinit(gpa);
     core.by_key.deinit(gpa);
+    core.scene.images.deinit(gpa, core.io);
     core.scene.deinit(gpa);
     core.open.deinit(gpa);
     core.repaint.deinit(gpa);
@@ -496,16 +507,28 @@ fn notePainted(core: *Self, index: u32) Allocator.Error!void {
     try drawn.origins.ensureTotalCapacity(core.gpa, segment.clips.items.len);
 }
 
-/// Runs the bodies of the marked views, from the root down.
+/// Runs the bodies of the marked views, from the root down, and restyles
+/// them from the window's sheet, if it has one.
 pub fn render(core: *Self) Allocator.Error!void {
     core.open.clearRetainingCapacity();
     var ui: Ui = .{ .core = core, .current = root, .key = root_key, .tape = core.tapeOf(root), .base = 0 };
     try core.renderRootFn(core.views.items(.header)[root], &ui);
+    if (core.styles) |styles| try styles.restyle(core);
 }
 
 /// The tape of view `index`. A mount that adds a row moves it.
 pub fn tapeOf(core: *Self, index: u32) *Tape {
     return &core.views.items(.tape)[index];
+}
+
+/// Styles the window from `source`, a sheet in CSS, or from no sheet when
+/// it is null, and marks what it restyled for the next frame to lay out and
+/// paint. The window keeps a copy. It restyles every view and runs no body,
+/// so it must not be called from a body that renders. A sheet that is not
+/// valid CSS changes nothing and fails with `error.ParseCss`, and
+/// `diagnostics` says why.
+pub fn setSheet(core: *Self, source: ?[]const u8, diagnostics: ?*cascade.Diagnostics) cascade.Styles.Error!void {
+    try cascade.Styles.setSheet(core, source, diagnostics);
 }
 
 /// Finds the view of type `V` that the slot with `key` mounted the last time
@@ -745,6 +768,7 @@ fn paint(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
         if (core.scene.has_damage) core.keepDrawn(segments[index]);
         try paintSegment(&core.scene, core.gpa, system, core.frame, &views.items(.tape)[index], segments[index], segments);
         if (core.scene.has_damage) try core.notePainted(segments[index]);
+        if (core.scene.images.is_starved) try core.makeRoomForImages(system, index);
         marks.paint = false;
         core.stats.segments_painted += 1;
         core.checkLists(index);
@@ -763,9 +787,55 @@ fn checkLists(core: *Self, index: u32) void {
     }
 }
 
-/// Paints again every view that shows text or icons, after the glyph atlas
-/// started over: the glyph records painted before point at pages that were
-/// cleared, in views that have no other reason to paint.
+/// Gives back the room in the atlas of every picture that no view draws, and
+/// paints view `index` again, after its paint found no room for a picture.
+/// A picture that still finds none draws nothing, which is logged once.
+noinline fn makeRoomForImages(core: *Self, system: anytype, index: u32) @TypeOf(system.*).Error!void {
+    @branchHint(.cold);
+    const store = &core.scene.images;
+    store.is_starved = false;
+    core.nameImages();
+    store.evictUnnamed(&system.atlas);
+    const segments = core.views.items(.segment);
+    if (core.scene.has_damage) core.keepDrawn(segments[index]);
+    try paintSegment(&core.scene, core.gpa, system, core.frame, core.tapeOf(index), segments[index], segments);
+    if (core.scene.has_damage) try core.notePainted(segments[index]);
+    core.stats.segments_painted += 1;
+    if (!store.is_starved) return;
+    store.is_starved = false;
+    if (!store.has_warned) std.log.scoped(.image).warn("the atlas has no room for every picture the window shows", .{});
+    store.has_warned = true;
+}
+
+/// Sweeps the pictures: names in the store each one that some view's tape
+/// draws. The caller ends the sweep.
+fn nameImages(core: *Self) void {
+    const store = &core.scene.images;
+    store.beginSweep();
+    for (core.views.items(.tape)) |*tape| {
+        for (tape.decors.items) |decor| {
+            if (decor.image) |drawn| store.name(drawn.picture);
+        }
+    }
+}
+
+/// Takes the pictures that loads handed back, and marks to render each view
+/// that named one while it loaded.
+fn receiveImages(core: *Self) void {
+    const Arrived = struct {
+        core: *Self,
+
+        pub fn arrived(context: @This(), key: Tape.Key) void {
+            const index = context.core.by_key.get(key) orelse return;
+            context.core.invalidate(index);
+        }
+    };
+    core.scene.images.receive(core.gpa, core.io, Arrived{ .core = core });
+}
+
+/// Paints again every view that shows text, icons or pictures, after the
+/// glyph atlas started over: the records painted before point at pages that
+/// were cleared, in views that have no other reason to paint.
 ///
 /// A pass in which the atlas does not start over leaves every record good.
 /// The first pass may meet glyphs that nothing shows any more, left by a
@@ -780,7 +850,7 @@ fn repaintText(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
         const generation = system.atlas.generation;
         // A row with no view has an empty tape.
         for (views.items(.tape), 0..) |*tape, index| {
-            if (tape.texts.items.len == 0 and tape.icons.items.len == 0) continue;
+            if (tape.texts.items.len == 0 and tape.icons.items.len == 0 and !tape.hasImages()) continue;
             if (core.scene.has_damage) core.keepDrawn(segments[index]);
             try paintSegment(&core.scene, core.gpa, system, core.frame, tape, segments[index], segments);
             if (core.scene.has_damage) try core.notePainted(segments[index]);
@@ -856,6 +926,7 @@ fn destroyView(core: *Self, index: u32) void {
 
     if (core.timers.count() != 0) timer.drop(core, index);
     if (core.scene.animations.entries.count() != 0) animation.drop(&core.scene.animations, views.items(.segment)[index]);
+    if (core.styles) |styles| styles.forget(index);
     // The memory waits in the row for the next view of the same type.
     views.items(.header)[index].retire(core.io);
     views.items(.retired)[index] = views.items(.header)[index];
@@ -1020,6 +1091,14 @@ pub fn Window(comptime Backend: type) type {
             window.core.invalidate(root);
         }
 
+        /// Styles the window from `source`, a sheet in CSS, from the next
+        /// frame on, as `Options.sheet` does, or from no sheet when it is
+        /// null. The next frame restyles every view and runs no body. A
+        /// sheet that is not valid CSS changes nothing.
+        pub fn setSheet(window: *@This(), source: ?[]const u8, diagnostics: ?*cascade.Diagnostics) cascade.Styles.Error!void {
+            try window.core.setSheet(source, diagnostics);
+        }
+
         /// Gives the window a new size in logical pixels and a new scale,
         /// and the renderer the same size in device pixels. The next frame
         /// draws at that size.
@@ -1065,11 +1144,44 @@ pub fn Window(comptime Backend: type) type {
             const core = &window.core;
             switch (drained) {
                 .tokens => |tokens| for (tokens) |token| {
+                    if (token == image.Store.token) core.receiveImages();
                     const index = core.by_key.get(@fromBackingInt(@backingInt(token))) orelse continue;
                     try event_pass.run(core, index, .{ .wake = index });
                 },
-                .everything => try event_pass.runAll(core, .{ .wake = null }),
+                .everything => {
+                    core.receiveImages();
+                    try event_pass.runAll(core, .{ .wake = null });
+                },
             }
+        }
+
+        /// Takes `picture`, whose pixels the window's allocator allocated,
+        /// and returns the handle that a body shows it by with `Ui.image`.
+        /// The window frees the pixels once the picture is removed.
+        pub fn addImage(window: *@This(), picture: image.Image) Allocator.Error!image.Handle {
+            return window.core.scene.images.add(window.core.gpa, picture);
+        }
+
+        /// Starts to read the image file at `sub_path` in `dir` and decode
+        /// it off the frame, and returns its handle, as `image.Store.load`
+        /// does. A body that shows it meanwhile hears `.loading`, and runs
+        /// again when it arrives. The window's allocator must be
+        /// threadsafe. A window with no wake queue reads and decodes the
+        /// file before this returns.
+        pub fn loadImage(window: *@This(), dir: Io.Dir, sub_path: []const u8) Allocator.Error!image.Handle {
+            const core = &window.core;
+            return core.scene.images.load(core.gpa, core.io, core.wake, dir, sub_path);
+        }
+
+        /// Removes the picture `handle` names and frees its pixels. A body
+        /// that shows it after this hears `.failed`. Its room in the atlas
+        /// comes back now when no view draws it, and otherwise at a later
+        /// sweep that finds none does.
+        pub fn removeImage(window: *@This(), handle: image.Handle) void {
+            const core = &window.core;
+            core.scene.images.remove(core.gpa, handle);
+            core.nameImages();
+            core.scene.images.collect(&window.text.atlas);
         }
 
         /// Sets the window's clock to `now`, a reading of the awake clock,

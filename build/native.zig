@@ -10,11 +10,14 @@ const examples = [_][]const u8{
     "clock",
     "counter",
     "icons",
+    "images",
     "paragraph",
     "scroll",
+    "sheet",
     "styled",
     "table",
     "todo",
+    "worker",
 };
 
 pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) void {

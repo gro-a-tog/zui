@@ -1,0 +1,42 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Rules that compete for the same cells, decided by specificity and then
+   by order of appearance. */
+.page { padding: 20px; gap: 16px; }
+.row { flex-direction: row; gap: 12px; }
+.cell { width: 80px; height: 60px; border: 4px solid #9ca3af; background-color: #e5e7eb; }
+div.cell { background-color: #3b82f6; }
+.cell { background-color: #000000; }
+.cell.hot { background-color: #ef4444; }
+.hot { background-color: #000000; border-color: #000000; }
+#third { background-color: #10b981; }
+.row .cell { border-color: #f59e0b; }
+.row > :nth-child(2) { border-width: 12px; }
+.row > div:nth-child(2) { border-width: 8px; }
+.cold:not(.hot) { background-color: #8b5cf6; border-radius: 12px; }
+.cell[data-kind="wide"] { width: 120px; }
+[data-kind] { width: 40px; }
+.tall.tall { height: 90px; }
+.tall { height: 30px; }
+</style>
+<div class="page">
+  <div class="row">
+    <div class="cell"></div>
+    <div class="cell hot"></div>
+    <div id="third" class="cell hot"></div>
+    <div class="cell cold"></div>
+  </div>
+  <div class="row">
+    <div class="cell" data-kind="wide"></div>
+    <div class="cell tall"></div>
+    <div class="cell cold hot"></div>
+  </div>
+</div>
