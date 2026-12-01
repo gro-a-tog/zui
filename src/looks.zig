@@ -11,6 +11,7 @@
 //! std/zig/system.zig resolves a `Target.Query` over the native target.
 
 const std = @import("std");
+const field = @import("field.zig");
 const hit = @import("hit.zig");
 const Pointer = @import("Pointer.zig");
 const scene = @import("scene.zig");
@@ -40,6 +41,9 @@ pub fn resolve(base: Tape.Paint, target: Tape.Target, state: State) Tape.Paint {
 /// and counts the rewrite. Nothing happens to an element that is gone or
 /// has no look.
 pub fn refresh(core: *Core, ref: Pointer.Ref) void {
+    // A text field's caret and selection show with its focus, which paint
+    // left at rest as it left the field's own look.
+    if (core.text_fields.states.count() != 0) field.showFocus(core, ref.element);
     const at = Pointer.locate(core, ref) orelse return;
     const target = core.views.items(.tape)[at.view].targets.items[at.target];
     if (!target.flags.hasAny(.looks)) return;

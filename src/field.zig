@@ -43,6 +43,12 @@
 //! view paints, `place` puts them where the shaped text says, and moves the
 //! text sideways to keep the caret in view.
 //!
+//! The body never asks for the focus. The caret and the selection paint at
+//! rest, and zui rewrites their records as a look rewrites a background:
+//! `showFocus` shows them while the field has the focus, from the focus
+//! code of looks.zig, and `blinkCaret` shows and hides the caret on the
+//! window's clock, as `Blink` says. Neither runs a body.
+//!
 //! The kept state is a struct of unmanaged lists with `empty` and
 //! `deinit(gpa)`, as std/zig/Ast.zig keeps its lists. `Options` is an
 //! options struct with its defaults in place, as `std.json.ParseOptions` is
@@ -50,6 +56,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const Io = std.Io;
 const Model = @import("edit/Field.zig");
 const grapheme = @import("edit/grapheme.zig");
 const utf8 = @import("edit/utf8.zig");
@@ -58,6 +65,7 @@ const geometry = @import("geometry.zig");
 const hit = @import("hit.zig");
 const input = @import("input.zig");
 const Pointer = @import("Pointer.zig");
+const scene = @import("scene.zig");
 const style = @import("style.zig");
 const Tape = @import("Tape.zig");
 const TextInput = @import("TextInput.zig");
@@ -158,6 +166,56 @@ pub const Look = struct {
     selection: Color = .rgb(0xbfdbfe),
     caret: Color = .rgb(0x18181b),
     caret_width: f32 = 1,
+    blink: Blink = .{},
+};
+
+/// How the caret of a focused field blinks: shown for half of each cycle
+/// and hidden for the other half, from the moment the field gains the focus
+/// or an event reaches it, until `timeout_ms` after that moment, when it
+/// stays shown and the window stops waking for it.
+///
+/// The defaults are the `cursor-blink-time` and `cursor-blink-timeout` of
+/// GNOME's `org.gnome.desktop.interface` schema, and the even split of the
+/// cycle is what Qt documents for `QApplication::cursorFlashTime`. A cycle
+/// shorter than 2 ms never hides the caret. The times are in milliseconds,
+/// as `Pointer.MultiClick` keeps them, because an `Io.Duration` would make
+/// the window 16-byte aligned.
+pub const Blink = struct {
+    cycle_ms: u32 = 1200,
+    timeout_ms: u32 = 10_000,
+
+    /// A caret that never blinks.
+    pub const steady: Blink = .{ .cycle_ms = 0 };
+
+    /// Whether the caret shows `elapsed` nanoseconds after it started to
+    /// blink.
+    pub fn isShownAfter(blink: Blink, elapsed: i64) bool {
+        const half = blink.halfCycle() orelse return true;
+        if (elapsed < 0 or elapsed >= blink.timeout()) return true;
+        return @mod(@divFloor(elapsed, half), 2) == 0;
+    }
+
+    /// How long after it started to blink the caret next shows or hides,
+    /// once `elapsed` nanoseconds have passed, in nanoseconds. Null when it
+    /// shows from then on.
+    pub fn nextChangeAfter(blink: Blink, elapsed: i64) ?i64 {
+        const half = blink.halfCycle() orelse return null;
+        const end = blink.timeout();
+        if (elapsed >= end) return null;
+        const next = (@divFloor(elapsed, half) + 1) * half;
+        if (next < end) return next;
+        // A caret hidden when the blinking stops shows again then.
+        return if (blink.isShownAfter(elapsed)) null else end;
+    }
+
+    fn halfCycle(blink: Blink) ?i64 {
+        if (blink.cycle_ms < 2) return null;
+        return @as(i64, blink.cycle_ms / 2) * std.time.ns_per_ms;
+    }
+
+    fn timeout(blink: Blink) i64 {
+        return @as(i64, blink.timeout_ms) * std.time.ns_per_ms;
+    }
 };
 
 /// What `Ui.textField` takes beside the field's id and model.
@@ -205,6 +263,10 @@ pub const State = struct {
     /// The input method hides the caret while it composes.
     hides_caret: bool,
     caret_width: f32,
+    /// What the caret and a selection paint while they show.
+    caret_color: Color,
+    selection_color: Color,
+    blink: Blink,
     /// The text is empty and the placeholder shows.
     is_placeholder: bool,
     /// How far the text is scrolled to the left, in logical pixels.
@@ -236,6 +298,12 @@ pub const State = struct {
 /// The fields of one window.
 pub const Store = struct {
     states: std.array_hash_map.Auto(Tape.Key, State) = .empty,
+    /// The field whose caret blinks, which is the focused field as
+    /// `showFocus` last saw it.
+    blinking: ?Tape.Key = null,
+    /// When that caret started to blink, in nanoseconds of the window's
+    /// clock. An `Io.Timestamp` would make the window 16-byte aligned.
+    blink_start: i64 = 0,
 
     pub const empty: Store = .{};
 
@@ -269,16 +337,18 @@ pub fn declare(ui: *Ui, id: Tape.Id, model: *Model, options: Options) Result {
     if (ui.err != null) return .{};
     const result: Result = if (ui.mode == .event) react(ui, box, model, options) else .{};
 
-    const focused = ui.isFocused(box);
     const bytes = options.text.items;
     const composing = ui.preedit(box);
     const shown: Shown = .of(model.*, bytes, composing);
     const is_placeholder = bytes.len == 0 and composing == null;
     const area = ui.open(.{ .direction = .row, .width = .{ .percent = 1 }, .clip = true });
+    // The focus look of the selection and the caret is never theirs to
+    // show, since neither takes the focus, but it gives each a record that
+    // `showFocus` rewrites.
     const selection = ui.open(.{
         .width = .{ .fixed = 0 },
         .height = .{ .fixed = 0 },
-        .background = if (focused and shown.selected.len() != 0) look.selection else .transparent,
+        .focus = .{ .background = look.selection },
     });
     ui.close(selection);
     const text_node: u32 = @intCast(ui.nodes.len);
@@ -302,7 +372,7 @@ pub fn declare(ui: *Ui, id: Tape.Id, model: *Model, options: Options) Result {
     const caret_node = ui.open(.{
         .width = .{ .fixed = 0 },
         .height = .{ .fixed = 0 },
-        .background = if (focused and !shown.hides_caret) look.caret else .transparent,
+        .focus = .{ .background = look.caret },
     });
     ui.close(caret_node);
     ui.close(area);
@@ -321,6 +391,9 @@ pub fn declare(ui: *Ui, id: Tape.Id, model: *Model, options: Options) Result {
         .composed = shown.composed,
         .hides_caret = shown.hides_caret,
         .caret_width = look.caret_width,
+        .caret_color = look.caret,
+        .selection_color = look.selection,
+        .blink = look.blink,
         .is_placeholder = is_placeholder,
     });
     return result;
@@ -388,11 +461,13 @@ fn react(ui: *Ui, box: Ui.Node, model: *Model, options: Options) Result {
     switch (core.delivery.?) {
         .text => {
             const typed = ui.typedText(box) orelse return .{};
+            restartBlink(core, key);
             return .{ .changed = insertPrintable(ui, model, options, typed) };
         },
         .pointer => {
             const state = core.text_fields.states.getPtr(key) orelse return .{};
             const bytes = options.text.items;
+            if (ui.clicked(box) != null or ui.dragged(box) != null) restartBlink(core, key);
             if (ui.clicked(box)) |click| {
                 if (click.button == .middle) {
                     if (textX(core, key, state, click.position)) |x| model.moveTo(bytes, state.authorOffset(caret.nearest(state.edges.items, x)), .collapse);
@@ -411,10 +486,12 @@ fn react(ui: *Ui, box: Ui.Node, model: *Model, options: Options) Result {
             // Text too long for a key's event comes as an action that no
             // keymap binds.
             if (ui.pastedText(box) orelse ui.typedText(box)) |arrived| {
+                restartBlink(core, key);
                 return .{ .changed = insertPrintable(ui, model, options, arrived) };
             }
             const focused = core.focused orelse return .{};
             if (focused.element != key) return .{};
+            restartBlink(core, key);
             const before = model.selection(options.text.items);
             const result = run(ui, model, options, action);
             if (!std.meta.eql(before, model.selection(options.text.items))) copyPrimary(ui, model, options.text.items);
@@ -423,6 +500,97 @@ fn react(ui: *Ui, box: Ui.Node, model: *Model, options: Options) Result {
         else => {},
     }
     return .{};
+}
+
+/// Starts the caret of the field with `key` blinking again from now, shown,
+/// when the field has the focus. An event that reaches a field does this,
+/// as each act of the user does in GTK's fields.
+fn restartBlink(core: *Core, key: Tape.Key) void {
+    const focused = core.focused orelse return;
+    if (focused.element != key) return;
+    core.text_fields.blinking = key;
+    core.text_fields.blink_start = nanosOf(core.now);
+}
+
+fn nanosOf(timestamp: Io.Timestamp) i64 {
+    return @intCast(timestamp.nanoseconds);
+}
+
+/// Rewrites the records of the caret and the selection of the field whose
+/// box has `key` to what they show now: the selection while the field has
+/// the focus, and the caret while it has the focus and its blink shows it.
+/// A field that gains the focus starts its caret blinking and tells the
+/// input method where the caret is. Each record that changes counts as a
+/// patch, as a look's does, and no body runs. Nothing happens for an
+/// element that is no field, or a field that paint has not reached.
+///
+/// looks.zig calls this for each element whose look it refreshes, which is
+/// each element the focus leaves or reaches, and the focused element after
+/// each paint, since paint left both at rest.
+pub fn showFocus(core: *Core, key: Tape.Key) void {
+    const store = &core.text_fields;
+    const state = store.states.getPtr(key) orelse return;
+    if (!isDeclared(core, core.views.slice(), key, state)) return;
+    const is_focused = if (core.focused) |focused| focused.element == key else false;
+    if (!is_focused) {
+        if (std.meta.eql(store.blinking, key)) store.blinking = null;
+    } else if (!std.meta.eql(store.blinking, key)) {
+        store.blinking = key;
+        store.blink_start = nanosOf(core.now);
+        reportCaret(core, key, state);
+        TextInput.afterPaint(core);
+    }
+    const shows_caret = is_focused and !state.hides_caret and state.blink.isShownAfter(nanosOf(core.now) - store.blink_start);
+    repaintMark(core, state, state.caret, if (shows_caret) state.caret_color else .transparent);
+    repaintMark(core, state, state.selection, if (is_focused and state.selected.len() != 0) state.selection_color else .transparent);
+}
+
+/// Shows or hides the caret of the focused field as its blink says on the
+/// window's clock, and runs no body. The window calls this each time it
+/// sets its clock, after the views whose timers came due.
+pub fn blinkCaret(core: *Core) void {
+    const focused = core.focused orelse return;
+    if (core.text_fields.states.count() == 0) return;
+    showFocus(core, focused.element);
+}
+
+/// When the caret of the focused field next shows or hides, on the
+/// window's clock, or null when no caret blinks. A loop that sleeps wakes
+/// no later than this.
+pub fn nextBlink(core: *const Core) ?Io.Timestamp {
+    const store = &core.text_fields;
+    const key = store.blinking orelse return null;
+    const focused = core.focused orelse return null;
+    if (focused.element != key) return null;
+    const state = store.states.getPtr(key) orelse return null;
+    if (state.hides_caret) return null;
+    const after = state.blink.nextChangeAfter(nanosOf(core.now) - store.blink_start) orelse return null;
+    return .{ .nanoseconds = store.blink_start + after };
+}
+
+/// Rewrites the record of element `node` of the field of `state`, the caret
+/// or the selection, to paint `color`, and counts the rewrite when the
+/// record changed.
+fn repaintMark(core: *Core, state: *const State, node: u32, color: Color) void {
+    const views = core.views.slice();
+    const tape = &views.items(.tape)[state.view];
+    const target = tape.targets.items[tape.targetOf(node) orelse return];
+    const segment = &core.scene.segments.items[views.items(.segment)[state.view]];
+    var paint = tape.nodes.items(.paint)[node];
+    paint.background = color;
+    if (scene.repaint(segment, target.record, tape.nodes.items(.rect)[node], paint, null, null, target.alpha)) {
+        core.pending.records_patched += 1;
+    }
+}
+
+/// Tells the input method where the caret of the field with `key` was last
+/// placed, from the field's top-left corner. Only the focused field's
+/// caret counts.
+fn reportCaret(core: *Core, key: Tape.Key, state: *const State) void {
+    const rects = core.views.items(.tape)[state.view].nodes.items(.rect);
+    const box = rects[state.box];
+    const shown = rects[state.caret];
+    TextInput.reportCaret(core, state.view, key, .{ .x = shown.x - box.x, .y = shown.y - box.y, .w = shown.w, .h = shown.h });
 }
 
 /// Puts what is selected on the primary selection, when anything is.
@@ -673,9 +841,7 @@ fn placeOne(core: *Core, system: anytype, key: Tape.Key, state: *State) @TypeOf(
     underline.y = (line.y + line.h) - underline_width;
     underline.h = underline_width;
     rects[state.underline] = underline;
-    const box = rects[state.box];
-    const shown = rects[state.caret];
-    TextInput.reportCaret(core, state.view, key, .{ .x = shown.x - box.x, .y = shown.y - box.y, .w = shown.w, .h = shown.h });
+    reportCaret(core, key, state);
 }
 
 /// How thick a composition's underline is, in logical pixels.
@@ -1268,6 +1434,106 @@ test "the input method hears where the focused field draws its caret" {
     try testing.expectEqual((try Marks.of(window)).caret.?, asked.textInput().?.caret);
     try window.click(.{ .id = .named("ok") });
     try testing.expectEqual(null, asked.textInput());
+}
+
+test "the focus shows and hides the caret and the selection, and runs no body" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const window = try openForm(&harness, &log);
+    const look: Look = .{};
+
+    try window.click(name_field);
+    try window.typeText("one two");
+    try window.key("shift+left");
+    try testing.expectEqual(text_x + (6 * 7), (try quadOf(window, look.caret)).?.x);
+    try testing.expectEqual(7, (try quadOf(window, look.selection)).?.w);
+    const runs = log.form_runs;
+
+    try window.key("tab");
+    try testing.expect(try window.isFocused(.{ .id = .named("ok") }));
+    try testing.expectEqual(null, try quadOf(window, look.caret));
+    try testing.expectEqual(null, try quadOf(window, look.selection));
+    // The border, the caret and the selection, and nothing else.
+    try testing.expectEqual(Core.FrameStats{ .records_patched = 3 }, window.lastFrame().stats);
+    try testing.expectEqual(0, window.lastFrame().allocations);
+
+    try window.key("shift+tab");
+    try testing.expectEqual(text_x + (6 * 7), (try quadOf(window, look.caret)).?.x);
+    try testing.expectEqual(7, (try quadOf(window, look.selection)).?.w);
+    try testing.expectEqual(Core.FrameStats{ .records_patched = 3 }, window.lastFrame().stats);
+    try testing.expectEqual(runs, log.form_runs);
+}
+
+test "the caret blinks on the window's clock, runs no body, and stays shown once it times out" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const window = try openForm(&harness, &log);
+    const look: Look = .{};
+    const half: i64 = look.blink.cycle_ms / 2;
+
+    try window.click(name_field);
+    try window.typeText("abc");
+    const runs = log.form_runs;
+    try testing.expectEqual(Io.Timestamp.fromNanoseconds(half * std.time.ns_per_ms), nextBlink(&window.window.core).?);
+    try harness.advance(.fromMilliseconds(half - 1));
+    try testing.expectEqual(text_x + (3 * 7), (try quadOf(window, look.caret)).?.x);
+    try testing.expectEqual(0, window.lastFrame().frames);
+    for (0..4) |_| {
+        try harness.advance(.fromMilliseconds(1));
+        try testing.expectEqual(null, try quadOf(window, look.caret));
+        try testing.expectEqual(Core.FrameStats{ .records_patched = 1 }, window.lastFrame().stats);
+        try testing.expectEqual(1, window.lastFrame().frames);
+        try testing.expectEqual(0, window.lastFrame().allocations);
+        try harness.advance(.fromMilliseconds(half));
+        try testing.expectEqual(text_x + (3 * 7), (try quadOf(window, look.caret)).?.x);
+        try testing.expectEqual(Core.FrameStats{ .records_patched = 1 }, window.lastFrame().stats);
+        try harness.advance(.fromMilliseconds(half - 1));
+    }
+    try testing.expectEqual(runs, log.form_runs);
+    try testing.expectEqual(runs, log.form_runs);
+
+    // Ten seconds after the last key, the caret stays shown and the window
+    // has no reason to wake.
+    try harness.advance(.fromMilliseconds(look.blink.timeout_ms));
+    try testing.expectEqual(text_x + (3 * 7), (try quadOf(window, look.caret)).?.x);
+    try testing.expectEqual(null, nextBlink(&window.window.core));
+    try harness.advance(.fromMilliseconds(half));
+    try testing.expectEqual(0, window.lastFrame().frames);
+    // A key starts the blink again, from shown.
+    try window.key("left");
+    try testing.expect(nextBlink(&window.window.core) != null);
+    try harness.advance(.fromMilliseconds(half));
+    try testing.expectEqual(null, try quadOf(window, look.caret));
+    // A field without the focus blinks nothing.
+    try window.key("tab");
+    try testing.expectEqual(null, nextBlink(&window.window.core));
+}
+
+test Blink {
+    const ms = std.time.ns_per_ms;
+    const blink: Blink = .{ .cycle_ms = 1000, .timeout_ms = 2600 };
+    for ([_]struct { i64, bool, ?i64 }{
+        .{ 0, true, 500 },
+        .{ 499, true, 500 },
+        .{ 500, false, 1000 },
+        .{ 1999, false, 2000 },
+        .{ 2000, true, 2500 },
+        // Hidden when it times out, it shows then.
+        .{ 2500, false, 2600 },
+        .{ 2600, true, null },
+        .{ 9000, true, null },
+    }) |step| {
+        try testing.expectEqual(step[1], blink.isShownAfter(step[0] * ms));
+        try testing.expectEqual(if (step[2]) |next| next * ms else null, blink.nextChangeAfter(step[0] * ms));
+    }
+    // Shown when it times out, it stays so.
+    try testing.expectEqual(null, (Blink{ .cycle_ms = 1000, .timeout_ms = 2200 }).nextChangeAfter(2000 * ms));
+    try testing.expect(Blink.steady.isShownAfter(700 * ms));
+    try testing.expectEqual(null, Blink.steady.nextChangeAfter(0));
 }
 
 test "the pointer shows an I-beam over a field" {

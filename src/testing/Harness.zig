@@ -26,6 +26,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const backend = @import("../backend.zig");
+const field = @import("../field.zig");
 const geometry = @import("../geometry.zig");
 const hit = @import("../hit.zig");
 const input = @import("../input.zig");
@@ -106,6 +107,7 @@ pub fn advance(harness: *Harness, duration: Io.Duration) !void {
         // in time instead.
         if (driver.window.core.pointer.last) |*last| last.at -= @intCast(duration.nanoseconds);
         try driver.window.runTimers(harness.now);
+        field.blinkCaret(&driver.window.core);
         try driver.window.runFrameTimers();
         try driver.settleFrom(start);
     }
@@ -568,9 +570,9 @@ const Board = struct {
             const line = ui.open(.{ .direction = .row, .gap = 4 });
             defer ui.close(line);
             if (button(ui, .named("increment"))) props.counts.rows[props.row] += 1;
-            const field = ui.open(.{ .id = .named("field"), .width = .{ .fixed = 40 }, .height = .{ .fixed = 24 }, .focusable = true });
-            defer ui.close(field);
-            if (ui.typedText(field)) |text| {
+            const entry = ui.open(.{ .id = .named("field"), .width = .{ .fixed = 40 }, .height = .{ .fixed = 24 }, .focusable = true });
+            defer ui.close(entry);
+            if (ui.typedText(entry)) |text| {
                 if (!std.unicode.utf8ValidateSlice(text)) props.counts.broken += 1;
                 @memcpy(props.counts.typed[props.counts.typed_len..][0..text.len], text);
                 props.counts.typed_len += text.len;
