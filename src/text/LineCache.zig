@@ -120,9 +120,10 @@ pub const Line = struct {
     whole: geometry.Size,
     /// The least limit that cuts no row.
     content_width: f32,
-    /// The ellipsis of the line's font at its size, once `System` shaped
-    /// it. A cut that asks for an ellipsis needs it.
-    ellipsis: ?wrap.Ellipsis,
+    /// The width of the ellipsis of the line's font at its size, once
+    /// `System` shaped it. A cut that asks for an ellipsis needs it. The
+    /// glyphs stay with `System`, which alone draws them.
+    ellipsis_width: ?f32,
 
     /// The distance from one baseline to the next.
     line_height: f32,
@@ -166,9 +167,16 @@ pub const Line = struct {
     pub fn cut(line: *Line, width: ?f32, rule: wrap.Cut) void {
         const limit = if (rule.isWidthBound()) line.limitFor(width) else std.math.inf(f32);
         if (limit == line.limit and std.meta.eql(rule, line.rule)) return;
+        line.recut(limit, rule);
+    }
+
+    /// Cuts the rows for `limit` by `rule`. Kept apart from `cut`, whose
+    /// check runs for every text in every frame and is all a warm frame
+    /// needs.
+    noinline fn recut(line: *Line, limit: f32, rule: wrap.Cut) void {
         const wrap_limit = if (rule.wrap) limit else std.math.inf(f32);
         const all_rows = wrap.rows(line.breaks, wrap_limit, line.rows);
-        const ellipsis_width = if (rule.ellipsis) line.ellipsis.?.width else 0;
+        const ellipsis_width = if (rule.ellipsis) line.ellipsis_width.? else 0;
         const cut_rows = wrap.truncate(line.text, line.glyphs, all_rows, limit, rule, ellipsis_width);
         line.row_count = @intCast(cut_rows.len);
         line.limit = limit;
@@ -188,13 +196,13 @@ pub const Line = struct {
         return line.wrapped;
     }
 
-    /// How many records the rows need: one for each glyph they hold and one
-    /// for each glyph of each ellipsis.
-    pub fn recordsNeeded(line: *const Line) usize {
+    /// How many records the rows need: one for each glyph they hold and
+    /// `ellipsis_len` for each ellipsis.
+    pub fn recordsNeeded(line: *const Line, ellipsis_len: usize) usize {
         var needed: usize = 0;
         for (line.rowSlice()) |row| {
             needed += row.end - row.first;
-            if (row.ellipsis) needed += line.ellipsis.?.len;
+            if (row.ellipsis) needed += ellipsis_len;
         }
         return needed;
     }
@@ -334,7 +342,7 @@ pub fn insert(cache: *LineCache, gpa: Allocator, key: Key, bytes: []const u8, sh
         .wrapped = .{},
         .whole = .{},
         .content_width = contentWidth(breaks),
-        .ellipsis = null,
+        .ellipsis_width = null,
         .line_height = line_height,
         // Half of what the line has beyond the ascent and the descent goes
         // above the text, as it does in a line box.

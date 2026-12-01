@@ -33,10 +33,22 @@ pub fn measure(
 ) @TypeOf(system.*).Error!geometry.Size {
     const run = &tape.texts.items[index];
     try find(system, gpa, tape, run, scale, frame);
-    const cut = cutOf(run.*);
-    const limit = cutWidth(cut, width, scale);
-    if (limit == null and cut.max_rows == wrap.Cut.unlimited) return content(system, run, scale);
-    const size = system.measure(run.line, limit, cut);
+    if (isWhole(run.*, width)) return content(system, run, scale);
+    return cutSize(system, run.*, width, scale);
+}
+
+/// Whether a text in a box `width` wide, or of no width when it is null,
+/// keeps every row whole.
+fn isWhole(run: Tape.Text, width: ?f32) bool {
+    return run.max_lines == null and (width == null or (run.wrap == .none and run.overflow == .visible));
+}
+
+/// The size of a text whose rows are cut, in logical pixels. A function of
+/// its own keeps `measure` small enough for layout to take it inline, which
+/// the benchmark's `text` scene showed in a profile.
+noinline fn cutSize(system: anytype, run: Tape.Text, width: ?f32, scale: f32) geometry.Size {
+    const cut = cutOf(run);
+    const size = system.measure(run.line, cutWidth(cut, width, scale), cut);
     return .{ .w = size.w / scale, .h = size.h / scale };
 }
 
@@ -66,9 +78,8 @@ pub fn paint(
         .scale = scale,
         .width = limit,
     }, cut, target, out);
-    if (limit == null and cut.max_rows == wrap.Cut.unlimited) return content(system, run, scale);
-    const size = system.measure(run.line, limit, cut);
-    return .{ .w = size.w / scale, .h = size.h / scale };
+    if (isWhole(run.*, limit)) return content(system, run, scale);
+    return cutSize(system, run.*, rect.w, scale);
 }
 
 /// Leaves in `run.line` the shaped line of a text, good until the next call

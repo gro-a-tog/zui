@@ -135,10 +135,10 @@ pub fn System(comptime Stack: type) type {
         /// it.
         pub fn shapeEllipsis(system: *Self, gpa: Allocator, ref: text.LineRef) Error!void {
             const cached = system.lines.at(ref);
-            if (cached.ellipsis != null) return;
+            if (cached.ellipsis_width != null) return;
             const key: EllipsisKey = .{ .font = cached.key.font, .size = cached.key.size };
             if (system.ellipses.get(key)) |ellipsis| {
-                cached.ellipsis = ellipsis;
+                cached.ellipsis_width = ellipsis.width;
                 return;
             }
             try system.ellipses.ensureUnusedCapacity(gpa, 1);
@@ -157,7 +157,7 @@ pub fn System(comptime Stack: type) type {
                 } else break;
             }
             system.ellipses.putAssumeCapacity(key, ellipsis);
-            cached.ellipsis = ellipsis;
+            cached.ellipsis_width = ellipsis.width;
         }
 
         /// The size of a line in device pixels, with its rows cut by `cut`
@@ -220,6 +220,10 @@ pub fn System(comptime Stack: type) type {
             }
         }
 
+        /// What `makeRecords` reads for a line whose font has no ellipsis
+        /// yet, and whose rows then have none.
+        const no_ellipsis: wrap.Ellipsis = .fromGlyphs(&.{});
+
         /// A line height in device pixels as a line's key holds it.
         fn rowDistance(line_height: ?f32) u32 {
             return if (line_height) |distance| text.GlyphKey.sizeFromPixels(distance) else LineCache.font_line_height;
@@ -253,7 +257,8 @@ pub fn System(comptime Stack: type) type {
         /// Makes the records of a line for its rows, relative to the top-left
         /// corner of the first row.
         fn makeRecords(system: *Self, gpa: Allocator, cached: *LineCache.Line, scale: f32, target: *scene.Scene) !void {
-            try system.lines.reserveRecords(gpa, cached, cached.recordsNeeded());
+            const ellipsis: *const wrap.Ellipsis = system.ellipses.getPtr(.{ .font = cached.key.font, .size = cached.key.size }) orelse &no_ellipsis;
+            try system.lines.reserveRecords(gpa, cached, cached.recordsNeeded(ellipsis.len));
             cached.records_scale = 0;
             // When the atlas starts over under this line, the records made
             // so far point at cleared pages. A second pass over an atlas
@@ -271,7 +276,6 @@ pub fn System(comptime Stack: type) type {
                         count += 1;
                     }
                     if (!row.ellipsis) continue;
-                    const ellipsis = &cached.ellipsis.?;
                     const start = row.width - ellipsis.width;
                     for (ellipsis.slice()) |shaped| {
                         const record = try system.glyphRecord(gpa, cached.key.size, shaped, start + shaped.x, baseline, scale, target);
@@ -825,4 +829,18 @@ test "an ellipsis is shaped once for each font and size, and is three dots where
     const larger = try system.line(gpa, .none, "aaaa bbbb", .{}, 20, null);
     try system.shapeEllipsis(gpa, larger);
     try std.testing.expectEqual(7, system.stack.inner.shape_calls);
+}
+
+test "one line cut two ways at one width gives each cut its own rows" {
+    const gpa = std.testing.allocator;
+    var system: TestSystem = try .init(gpa, std.testing.io, .{});
+    defer system.deinit(gpa);
+
+    const ref = try system.line(gpa, .none, "aaaa bbbb", .{}, 16, null);
+    try system.shapeEllipsis(gpa, ref);
+    const ellipsis: wrap.Cut = .{ .wrap = false, .ellipsis = true };
+    try std.testing.expectEqual(geometry.Size{ .w = 40, .h = 16 }, system.measure(ref, 48, ellipsis));
+    try std.testing.expectEqual(geometry.Size{ .w = 32, .h = 32 }, system.measure(ref, 48, .{}));
+    try std.testing.expectEqual(geometry.Size{ .w = 40, .h = 16 }, system.measure(ref, 48, ellipsis));
+    try std.testing.expectEqual(geometry.Size{ .w = 32, .h = 16 }, system.measure(ref, 48, .{ .max_rows = 1 }));
 }
