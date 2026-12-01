@@ -62,21 +62,24 @@ base: usize,
 /// How many bodies are running, one inside the other.
 depth: u32 = 0,
 err: ?Allocator.Error = null,
-/// The text styles that open elements set, innermost last, of which the
-/// first `text_depth` hold. A fixed array, because a `Ui` lasts one pass and
-/// a list that it owned would allocate in every frame.
+/// The text style in effect where the body is declaring: what a text that
+/// sets nothing of its own shows with.
+text_style: style.Inherited.Resolved = .{},
+/// The elements that set a text style and are open, innermost last, of
+/// which the first `text_depth` hold. A fixed array, because a `Ui` lasts
+/// one pass and a list that it owned would allocate in every frame.
 text_scopes: [max_text_depth]TextScope = undefined,
 text_depth: u8 = 0,
 
 /// How many open elements, one inside another, can set a text style.
 pub const max_text_depth = 32;
 
-/// A text style that an open element set, resolved over those of the
-/// elements around it.
+/// An open element that set a text style.
 const TextScope = struct {
     /// The element's index in `core.open`.
     owner: u32,
-    resolved: style.Inherited.Resolved,
+    /// The style in effect outside it, which its `close` puts back.
+    outer: style.Inherited.Resolved,
 };
 
 pub const Mode = enum {
@@ -222,7 +225,10 @@ pub fn close(ui: *Ui, node: Node) void {
     const innermost = core.open.pop().?;
     assert(innermost.node == @backingInt(node));
     ui.nodes.items(.end)[innermost.node] = @intCast(ui.nodes.len);
-    if (ui.text_depth != 0 and ui.text_scopes[ui.text_depth - 1].owner == core.open.items.len) ui.text_depth -= 1;
+    if (ui.text_depth != 0 and ui.text_scopes[ui.text_depth - 1].owner == core.open.items.len) {
+        ui.text_depth -= 1;
+        ui.text_style = ui.text_scopes[ui.text_depth].outer;
+    }
 }
 
 /// Sets the text style that the texts inside the innermost open element
@@ -239,20 +245,12 @@ pub fn styleText(ui: *Ui, over: style.Inherited) void {
     const open_len = ui.core.open.items.len;
     assert(open_len > ui.base);
     const owner: u32 = @intCast(open_len - 1);
-    if (ui.text_depth != 0 and ui.text_scopes[ui.text_depth - 1].owner == owner) {
-        const top = &ui.text_scopes[ui.text_depth - 1];
-        top.resolved = top.resolved.with(over);
-        return;
+    if (ui.text_depth == 0 or ui.text_scopes[ui.text_depth - 1].owner != owner) {
+        if (ui.text_depth == max_text_depth) return ui.failText(error.OutOfMemory);
+        ui.text_scopes[ui.text_depth] = .{ .owner = owner, .outer = ui.text_style };
+        ui.text_depth += 1;
     }
-    if (ui.text_depth == max_text_depth) return ui.failText(error.OutOfMemory);
-    ui.text_scopes[ui.text_depth] = .{ .owner = owner, .resolved = ui.textStyle().with(over) };
-    ui.text_depth += 1;
-}
-
-/// The text style in effect where the body is declaring: what a text that
-/// sets nothing of its own shows with.
-pub fn textStyle(ui: *const Ui) style.Inherited.Resolved {
-    return if (ui.text_depth == 0) .{} else ui.text_scopes[ui.text_depth - 1].resolved;
+    ui.text_style = ui.text_style.with(over);
 }
 
 /// Mounts a child view of type `V` in a slot that `box` sizes and paints,
@@ -392,6 +390,57 @@ test "a text with no element around it that sets a style keeps the defaults" {
     try testing.expectEqualSlices([2]u32, &.{.{ 0x000000, 14 }}, try paintedText(&window, &buffer));
 }
 
+test "a second text style on the same element goes over the first, and both end at its close" {
+    const Twice = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const outer = ui.open(.{});
+            defer ui.close(outer);
+            ui.styleText(.{ .size = 20 });
+            {
+                const inner = ui.open(.{});
+                defer ui.close(inner);
+                ui.styleText(.{ .color = .rgb(0x102030) });
+                ui.styleText(.{ .size = 10 });
+                ui.write("a", .{});
+            }
+            ui.write("b", .{});
+        }
+    };
+    var window: TestWindow = try .init(testing.allocator, testing.io, Twice, .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    var buffer: [4][2]u32 = undefined;
+    try testing.expectEqualSlices([2]u32, &.{ .{ 0x102030, 10 }, .{ 0x000000, 20 } }, try paintedText(&window, &buffer));
+}
+
+test "one more element setting a text style than the stack holds fails the frame" {
+    const Deep = struct {
+        pub const Props = struct { depth: usize };
+
+        pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
+            var nodes: [max_text_depth + 1]Node = undefined;
+            for (nodes[0..props.depth]) |*node| {
+                node.* = ui.open(.{});
+                ui.styleText(.{ .size = 12 });
+            }
+            ui.write("a", .{});
+            var index = props.depth;
+            while (index > 0) {
+                index -= 1;
+                ui.close(nodes[index]);
+            }
+        }
+    };
+    var full: TestWindow = try .init(testing.allocator, testing.io, Deep, .{ .depth = max_text_depth }, .{});
+    defer full.deinit();
+    try full.frame();
+    var over: TestWindow = try .init(testing.allocator, testing.io, Deep, .{ .depth = max_text_depth + 1 }, .{});
+    defer over.deinit();
+    try testing.expectError(error.OutOfMemory, over.frame());
+}
+
 test "a warm frame with inherited text styles allocates nothing" {
     var ink: geometry.Color = .rgb(0x102030);
     var failing: std.testing.FailingAllocator = .init(testing.allocator, .{});
@@ -413,7 +462,7 @@ test "a warm frame with inherited text styles allocates nothing" {
 fn hashMount(ui: *const Ui, props: anytype) u64 {
     const hash = view.hashProps(props);
     if (ui.text_depth == 0) return hash;
-    return view.hashProps(.{ hash, ui.text_scopes[ui.text_depth - 1].resolved });
+    return view.hashProps(.{ hash, ui.text_style });
 }
 
 /// Declares a text element that shows `bytes`, which must be UTF-8. The
@@ -444,7 +493,7 @@ fn appendText(ui: *Ui, start: usize, look: style.Text) Allocator.Error!void {
     const tape = ui.tape;
     try tape.texts.ensureUnusedCapacity(ui.core.gpa, 1);
     const element = try ui.append(.text, .{ .id = look.id, .width = look.width });
-    const resolved = ui.textStyle().with(look.inherited());
+    const resolved = ui.text_style.with(look.inherited());
     ui.nodes.items(.payload)[element.index] = tape.appendTextAssumeCapacity(.{
         .start = @intCast(start),
         .len = @intCast(tape.bytes.items.len - start),
