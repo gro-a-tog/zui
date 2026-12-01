@@ -26,6 +26,7 @@ const image = @import("image.zig");
 const inherit = @import("inherit.zig");
 const input = @import("input.zig");
 const layout = @import("layout.zig");
+const Layer = @import("overlay/Layer.zig");
 const Pointer = @import("Pointer.zig");
 const Scene = @import("scene.zig").Scene;
 const paintSegment = @import("scene.zig").paint;
@@ -110,6 +111,8 @@ delivery: ?Delivery = null,
 scratch: std.ArrayList(Tape) = .empty,
 /// The element that has the keyboard's focus.
 focused: ?Pointer.Ref = null,
+/// The anchored elements that draw above every view.
+overlays: Layer = .empty,
 /// The bindings that key presses go through.
 keymap: []const input.Binding,
 /// Whether the last event was a key press that a binding took. A platform
@@ -250,6 +253,7 @@ pub fn deinit(core: *Self) void {
     for (core.scratch.items) |*tape| tape.deinit(gpa);
     core.scratch.deinit(gpa);
     core.contexts.deinit(gpa);
+    core.overlays.deinit(gpa);
     core.text_fields.deinit(gpa);
     core.timers.deinit(gpa);
     core.text_input.deinit(gpa);
@@ -371,6 +375,10 @@ pub fn update(core: *Self, system: anytype) @TypeOf(system.*).Error!bool {
     }
     core.is_stale = true;
     _ = try core.layoutView(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
+    if (core.overlays.is_active) {
+        @branchHint(.unlikely);
+        try Layer.sync(core);
+    }
     try core.paint(system);
     // A virtual list that paint found taller, or scrolled while it
     // rendered, declares the rows it shows now. Should it still lack rows,
@@ -378,6 +386,7 @@ pub fn update(core: *Self, system: anytype) @TypeOf(system.*).Error!bool {
     if (core.views.items(.dirty)[root].render) {
         try core.render();
         _ = try core.layoutView(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
+        if (core.overlays.is_active) try Layer.sync(core);
         try core.paint(system);
     }
     // An element may have moved out from under the pointer, and paint left
@@ -390,6 +399,10 @@ pub fn update(core: *Self, system: anytype) @TypeOf(system.*).Error!bool {
         try composeScene(&core.scene, core.gpa, core.views.items(.segment)[root], true);
     } else {
         try composeScene(&core.scene, core.gpa, core.views.items(.segment)[root], false);
+    }
+    if (core.overlays.open.items.len != 0) {
+        @branchHint(.unlikely);
+        try Layer.compose(core);
     }
     core.stats.placements = @intCast(core.scene.placements.items.len);
     core.takePending();
@@ -921,7 +934,8 @@ fn reserveRepaint(core: *Self) Allocator.Error!void {
     try core.repaint.ensureUnusedCapacity(core.gpa, 1);
 }
 
-/// Paints the segment of every view that was laid out since the last paint.
+/// Paints the segment of every view that was laid out since the last paint,
+/// once the top layer has placed its elements against the window.
 fn paint(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     try field.place(core, system);
     const views = core.views.slice();
@@ -1294,7 +1308,7 @@ pub fn Window(comptime Backend: type) type {
                 .pointer_move => |to| try Pointer.move(core, to),
                 .pointer_leave => try Pointer.leave(core),
                 .pointer_button => |button| if (button.pressed) {
-                    try Pointer.press(core, button.position, button.button);
+                    if (core.overlays.open.items.len == 0 or !try Layer.pressOutside(core, button.position)) try Pointer.press(core, button.position, button.button);
                 } else {
                     try Pointer.release(core, button.position, button.button);
                 },

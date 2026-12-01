@@ -11,6 +11,8 @@ const examples = [_][]const u8{
     "counter",
     "icons",
     "images",
+    "inspector",
+    "menu",
     "panel",
     "paragraph",
     "paths",

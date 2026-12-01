@@ -8,6 +8,13 @@
 //! parent's. The focus is kept by key, as the pointer keeps what it is over,
 //! and it is cleared when its element is no longer declared.
 //!
+//! An open anchored element keeps the focus that is inside it: `focus_next`
+//! and `focus_prev` go through its focusable elements alone and wrap at
+//! its ends. One declared with `autofocus` gives its first focusable
+//! element the focus when it opens, through `firstInside`, and src/overlay/
+//! Layer.zig gives the focus back to where it was when it closes. The
+//! action `dismiss` dismisses the innermost open one around the focus.
+//!
 //! A key press goes through `input.match` with the window's keymap and the
 //! key contexts on the way out from the focused element. zui handles
 //! `focus_next` and `focus_prev` itself. `activate` on a focused clickable
@@ -26,6 +33,7 @@ const event_pass = @import("event_pass.zig");
 const hit = @import("hit.zig");
 const input = @import("input.zig");
 const looks = @import("looks.zig");
+const Layer = @import("overlay/Layer.zig");
 const Pointer = @import("Pointer.zig");
 const Tape = @import("Tape.zig");
 const TextInput = @import("TextInput.zig");
@@ -51,10 +59,13 @@ pub fn set(core: *Core, to: ?Ref) void {
 
 /// Moves the focus to the next or the previous focusable element in
 /// declaration order, and wraps at either end. With nothing focused, the
-/// first or the last element takes it.
+/// first or the last element takes it. Inside an open anchored element,
+/// only that element's focusable elements take it.
 pub fn move(core: *Core, direction: Direction) void {
     var walk: Walk = .{ .views = core.views.slice(), .current = if (core.focused) |ref| ref.element else null };
-    walk.visit(Core.root);
+    const focused: ?hit.Hit = if (core.focused) |ref| Pointer.locate(core, ref) else null;
+    const holder: ?Layer.Holder = if (focused) |found| Layer.holding(core, found) else null;
+    if (holder) |inside| walk.visitInside(inside.view, inside.node) else walk.visit(Core.root);
     const to = switch (direction) {
         .next => if (walk.found) walk.after orelse walk.first else walk.first,
         .prev => if (walk.found) walk.before orelse walk.last else walk.last,
@@ -62,6 +73,15 @@ pub fn move(core: *Core, direction: Direction) void {
     const ref = to orelse return;
     set(core, ref);
     if (Pointer.locate(core, ref)) |at| reveal(core, at);
+}
+
+/// The first focusable element in declaration order inside element `node`
+/// of view `index`, the views mounted inside it included, or null when
+/// none is.
+pub fn firstInside(core: *const Core, index: u32, node: u32) ?Ref {
+    var walk: Walk = .{ .views = core.views.slice(), .current = null };
+    walk.visitInside(index, node);
+    return walk.first;
 }
 
 /// Scrolls each scroll container around the element at `at`, from the
@@ -111,6 +131,17 @@ const Walk = struct {
     found: bool = false,
 
     fn visit(walk: *Walk, index: u32) void {
+        walk.visitRange(index, 0, @intCast(walk.views.items(.tape)[index].nodes.len));
+    }
+
+    /// Visits element `node` of view `index` and everything inside it.
+    fn visitInside(walk: *Walk, index: u32, node: u32) void {
+        walk.visitRange(index, node, walk.views.items(.tape)[index].nodes.items(.end)[node]);
+    }
+
+    /// Visits the elements of view `index` from `first` up to `end`, and
+    /// the views mounted in them.
+    fn visitRange(walk: *Walk, index: u32, first: u32, end: u32) void {
         const views = walk.views;
         const tape = &views.items(.tape)[index];
         const nodes = tape.nodes.slice();
@@ -119,7 +150,8 @@ const Walk = struct {
         const payloads = nodes.items(.payload);
         const targets = tape.targets.items;
         var next_target: usize = 0;
-        for (0..nodes.len) |n| {
+        while (next_target < targets.len and targets[next_target].node < first) next_target += 1;
+        for (first..end) |n| {
             if (next_target < targets.len and targets[next_target].node == n) {
                 if (targets[next_target].flags.focusable) walk.see(.{ .view = views.items(.key)[index], .element = keys[n] });
                 next_target += 1;
@@ -186,6 +218,7 @@ pub fn keyDown(core: *Core, keystroke: input.Keystroke) Allocator.Error!bool {
             move(core, .prev);
             return true;
         },
+        input.actions.dismiss => if (try Layer.dismissFocused(core, focused)) return true,
         input.actions.activate => if (focused) |at| {
             const target = core.views.items(.tape)[at.view].targets.items[at.target];
             if (target.flags.clickable) {
