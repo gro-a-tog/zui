@@ -14,13 +14,14 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const geometry = @import("../geometry.zig");
 const scene = @import("../scene.zig");
-const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
+const wrap = @import("wrap.zig");
 
 /// The size of text `index` of `tape` in logical pixels, as the leaf
 /// callback of `layout.run` asks for it: on one row for each hard line break
 /// when `width` is null, else in a box `width` wide. Only a text that wraps
-/// gets more rows in a narrower box.
+/// gets more rows in a narrower box, and a text with a largest number of
+/// lines never gets more than that.
 pub fn measure(
     system: anytype,
     gpa: Allocator,
@@ -32,14 +33,28 @@ pub fn measure(
 ) @TypeOf(system.*).Error!geometry.Size {
     const run = &tape.texts.items[index];
     try find(system, gpa, tape, run, scale, frame);
-    const limit = wrapLimit(run.wrap, width, scale) orelse return content(system, run, scale);
-    const size = system.measure(run.line, limit);
+    if (isWhole(run.*, width)) return content(system, run, scale);
+    return cutSize(system, run.*, width, scale);
+}
+
+/// Whether a text in a box `width` wide, or of no width when it is null,
+/// keeps every row whole.
+fn isWhole(run: Tape.Text, width: ?f32) bool {
+    return run.max_lines == null and (width == null or (run.wrap == .none and run.overflow == .visible));
+}
+
+/// The size of a text whose rows are cut, in logical pixels. A function of
+/// its own keeps `measure` small enough for layout to take it inline, which
+/// the benchmark's `text` scene showed in a profile.
+noinline fn cutSize(system: anytype, run: Tape.Text, width: ?f32, scale: f32) geometry.Size {
+    const cut = cutOf(run);
+    const size = system.measure(run.line, cutWidth(cut, width, scale), cut);
     return .{ .w = size.w / scale, .h = size.h / scale };
 }
 
 /// Appends the glyph records of text `index` of `tape` to `out`, with the
 /// top-left corner of the first row at the corner of `rect`, wrapped as
-/// `measure` wrapped it for the width of `rect`. New glyph bitmaps go to
+/// `measure` cut it for the width of `rect`. New glyph bitmaps go to
 /// `target` as uploads. Returns the size of the rows in logical pixels,
 /// which is larger than `rect` where the text runs past it.
 pub fn paint(
@@ -55,15 +70,16 @@ pub fn paint(
     const scale = target.scale;
     const run = &tape.texts.items[index];
     try find(system, gpa, tape, run, scale, frame);
-    const limit = wrapLimit(run.wrap, rect.w, scale);
+    const cut = cutOf(run.*);
+    const limit = cutWidth(cut, rect.w, scale);
     try system.emit(gpa, run.line, .{
         .origin = .{ .x = rect.x, .y = rect.y },
         .color = run.color,
         .scale = scale,
         .width = limit,
-    }, target, out);
-    const size = system.measure(run.line, limit orelse return content(system, run, scale));
-    return .{ .w = size.w / scale, .h = size.h / scale };
+    }, cut, target, out);
+    if (isWhole(run.*, limit)) return content(system, run, scale);
+    return cutSize(system, run.*, rect.w, scale);
 }
 
 /// Leaves in `run.line` the shaped line of a text, good until the next call
@@ -80,6 +96,7 @@ fn find(
     if (run.used == frame and system.lines.isLive(run.line)) return;
     const line_height: ?f32 = if (run.line_height > 0) run.line_height * scale else null;
     run.line = try system.line(gpa, run.line, tape.textBytes(run.*), run.font, run.size * scale, line_height);
+    if (run.overflow == .ellipsis) try system.shapeEllipsis(gpa, run.line);
     run.used = frame;
 }
 
@@ -87,18 +104,26 @@ fn find(
 /// is the same for as long as the text stands, so the tape keeps it.
 fn content(system: anytype, run: *Tape.Text, scale: f32) geometry.Size {
     if (!run.has_content) {
-        const size = system.measure(run.line, null);
+        const size = system.measure(run.line, null, .{});
         run.content = .{ .w = size.w / scale, .h = size.h / scale };
         run.has_content = true;
     }
     return run.content;
 }
 
-/// The width in device pixels that a text in a box `width` logical pixels
-/// wide wraps to, or null when it does not wrap.
-fn wrapLimit(wrap: style.Wrap, width: ?f32, scale: f32) ?f32 {
-    return switch (wrap) {
-        .none => null,
-        .words => if (width) |logical| logical * scale else null,
+/// How the rows of a text are cut.
+fn cutOf(run: Tape.Text) wrap.Cut {
+    return .{
+        .wrap = run.wrap == .words,
+        .max_rows = run.max_lines orelse wrap.Cut.unlimited,
+        .ellipsis = run.overflow == .ellipsis,
     };
+}
+
+/// The width in device pixels that the rows of a text in a box `width`
+/// logical pixels wide are cut for, or null when the box's width changes
+/// nothing.
+fn cutWidth(cut: wrap.Cut, width: ?f32, scale: f32) ?f32 {
+    if (!cut.isWidthBound()) return null;
+    return if (width) |logical| logical * scale else null;
 }

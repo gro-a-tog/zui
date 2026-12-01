@@ -128,10 +128,26 @@ pub const Text = struct {
     line_height: ?f32 = null,
     color: Color = .rgb(0x000000),
     wrap: Wrap = .none,
+    /// What a row wider than the element does.
+    overflow: Overflow = .visible,
+    /// The most rows the text shows, or null for as many as it has. The
+    /// rows past it are dropped, and with `overflow` set to `ellipsis` the
+    /// last row shown ends in an ellipsis.
+    max_lines: ?u32 = null,
     /// The element is as high as its rows. A text that wraps does so at the
     /// width this gives it, so it needs one that its content does not set:
     /// `fill`, `fixed`, `percent`, or a `fit` with a `max`.
     width: Sizing = .auto,
+
+    /// What a row of text wider than its element does. A new width cuts the
+    /// row again in layout, and runs no body.
+    pub const Overflow = enum(u8) {
+        /// It runs past the far edge.
+        visible,
+        /// It keeps the glyphs that fit with an ellipsis after them, from
+        /// the text's own font.
+        ellipsis,
+    };
 };
 
 test Sizing {
@@ -145,4 +161,6 @@ test Text {
     try std.testing.expectEqual(Wrap.none, label.wrap);
     try std.testing.expectEqual(text.Font{ .family = .sans }, label.font);
     try std.testing.expectEqual(Sizing{ .fit = .{} }, label.width);
+    try std.testing.expectEqual(Text.Overflow.visible, label.overflow);
+    try std.testing.expectEqual(null, label.max_lines);
 }

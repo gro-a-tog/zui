@@ -42,9 +42,115 @@ pub const Row = struct {
     x: f32,
     /// The width of the content. A row cut by wrapping leaves the white
     /// space before the cut out of its width. A row that a mandatory break
-    /// ends keeps the white space before it.
+    /// ends keeps the white space before it. A row that ends in an ellipsis
+    /// counts it, and the ellipsis starts at this width less its own.
     width: f32,
+    /// Whether the row ends in an ellipsis after its glyphs.
+    ellipsis: bool = false,
 };
+
+/// What becomes of a line in a width it does not fit, besides being cut at
+/// its hard line breaks.
+pub const Cut = struct {
+    /// Whether rows also end at the break opportunities that keep them
+    /// within the width.
+    wrap: bool = true,
+    /// The most rows to keep. The rows past it are dropped.
+    max_rows: u32 = unlimited,
+    /// Whether a row wider than the width keeps the glyphs that fit with an
+    /// ellipsis after them. When rows were dropped, the last row kept ends
+    /// in one too.
+    ellipsis: bool = false,
+
+    pub const unlimited = std.math.maxInt(u32);
+
+    /// Whether the rows depend on the width.
+    pub fn isWidthBound(cut: Cut) bool {
+        return cut.wrap or cut.ellipsis;
+    }
+};
+
+/// The glyphs of an ellipsis in one font at one size, as the stack shaped
+/// them, with positions from 0. A row that ends in one draws them after its
+/// last glyph.
+///
+/// Holds a few glyphs in place, as `std.Io.net.Interface.Name` holds its
+/// bytes, so that a line keeps a copy and its rows need no allocation.
+pub const Ellipsis = struct {
+    glyphs: [max_len]text.ShapedGlyph,
+    len: u8,
+    /// The sum of the advances.
+    width: f32,
+
+    /// The most glyphs an ellipsis has. One is usual, and three is "...".
+    pub const max_len = 3;
+
+    /// Asserts that `glyphs` is no longer than `max_len`.
+    pub fn fromGlyphs(glyphs: []const text.ShapedGlyph) Ellipsis {
+        assert(glyphs.len <= max_len);
+        var result: Ellipsis = .{ .glyphs = undefined, .len = @intCast(glyphs.len), .width = 0 };
+        @memcpy(result.glyphs[0..glyphs.len], glyphs);
+        for (glyphs) |glyph| result.width += glyph.advance;
+        return result;
+    }
+
+    pub fn slice(ellipsis: *const Ellipsis) []const text.ShapedGlyph {
+        return ellipsis.glyphs[0..ellipsis.len];
+    }
+};
+
+/// Keeps the first `cut.max_rows` of `cut_rows` and returns them. With
+/// `cut.ellipsis`, each kept row wider than `limit` is shortened to the
+/// glyphs that leave room for an ellipsis `ellipsis_width` wide and ends in
+/// one, and so is the last kept row when rows were dropped.
+///
+/// A shortened row ends where a glyph whose cluster differs from the one
+/// before it starts, so a cluster is kept whole or not at all, and the white
+/// space at its end is left out. A row with no room for any glyph is the
+/// ellipsis alone. `bytes` and `glyphs` are the line's, as `place` left
+/// them.
+pub fn truncate(
+    bytes: []const u8,
+    glyphs: []const text.ShapedGlyph,
+    cut_rows: []Row,
+    limit: f32,
+    cut: Cut,
+    ellipsis_width: f32,
+) []Row {
+    const kept = cut_rows[0..@min(cut_rows.len, cut.max_rows)];
+    if (!cut.ellipsis) return kept;
+    const has_dropped = kept.len < cut_rows.len;
+    for (kept, 0..) |*row, index| {
+        const goes_on = has_dropped and index + 1 == kept.len;
+        if (!goes_on and row.width <= limit + tolerance) continue;
+        row.* = shorten(bytes, glyphs, row.*, limit - ellipsis_width);
+        row.width += ellipsis_width;
+        row.ellipsis = true;
+    }
+    return kept;
+}
+
+/// The start of `row` that ends within `room` of the row's start, with no
+/// white space at its end.
+fn shorten(bytes: []const u8, glyphs: []const text.ShapedGlyph, row: Row, room: f32) Row {
+    var result: Row = .{ .first = row.first, .end = row.first, .x = row.x, .width = 0 };
+    var start = row.first;
+    while (start < row.end) {
+        const cluster = glyphs[start].cluster;
+        var end = start + 1;
+        var right = glyphs[start].x + glyphs[start].advance;
+        while (end < row.end and glyphs[end].cluster == cluster) : (end += 1) {
+            right = @max(right, glyphs[end].x + glyphs[end].advance);
+        }
+        if (right - row.x > room + tolerance) break;
+        if (!(cluster < bytes.len and isBlank(bytes[cluster]))) {
+            result.end = end;
+            result.width = right - row.x;
+        }
+        start = end;
+    }
+    return result;
+}
 
 /// How far a row may pass the limit before it is cut. Widths are sums of
 /// advances, and a limit comes back from layout through a division and a
@@ -380,4 +486,88 @@ test SegmentIterator {
         try std.testing.expectEqual(soft, segment.opportunities.len);
     }
     try std.testing.expectEqual(null, segments.next());
+}
+
+/// The glyphs of `bytes` placed as `testPlace` places them, cut into rows
+/// for `limit` and then by `cut`, with an ellipsis one glyph wide.
+fn testTruncate(gpa: Allocator, bytes: []const u8, limit: f32, cut: Cut, out: []Row) ![]Row {
+    var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+    var breaks: std.ArrayList(Break) = .empty;
+    defer breaks.deinit(gpa);
+    try testPlace(gpa, bytes, &glyphs, &breaks);
+    const all_rows = rows(breaks.items, if (cut.wrap) limit else std.math.inf(f32), out);
+    return truncate(bytes, glyphs.items, all_rows, limit, cut, 8);
+}
+
+test truncate {
+    const gpa = std.testing.allocator;
+    var buffer: [4]Row = undefined;
+    const ellipsis: Cut = .{ .wrap = false, .ellipsis = true };
+
+    // Nine glyphs leave room for the ellipsis in ten.
+    try std.testing.expectEqualSlices(Row, &.{
+        .{ .first = 0, .end = 9, .x = 0, .width = 80, .ellipsis = true },
+    }, try testTruncate(gpa, "aaaa bbbb cccc", 80, ellipsis, &buffer));
+
+    // The blank before the ellipsis is left out, whether it fits or not.
+    for ([_]f32{ 40, 44, 48 }) |limit| {
+        try std.testing.expectEqualSlices(Row, &.{
+            .{ .first = 0, .end = 4, .x = 0, .width = 40, .ellipsis = true },
+        }, try testTruncate(gpa, "aaaa bbbb cccc", limit, ellipsis, &buffer));
+    }
+
+    // With no room for a glyph the ellipsis stands alone.
+    try std.testing.expectEqualSlices(Row, &.{
+        .{ .first = 0, .end = 0, .x = 0, .width = 8, .ellipsis = true },
+    }, try testTruncate(gpa, "aaaa", 4, ellipsis, &buffer));
+
+    // A row that fits is left alone, and so is every row without the
+    // ellipsis.
+    try std.testing.expectEqualSlices(Row, &.{
+        .{ .first = 0, .end = 4, .x = 0, .width = 32 },
+    }, try testTruncate(gpa, "aaaa", 32, ellipsis, &buffer));
+    try std.testing.expectEqualSlices(Row, &.{
+        .{ .first = 0, .end = 14, .x = 0, .width = 112 },
+    }, try testTruncate(gpa, "aaaa bbbb cccc", 80, .{ .wrap = false }, &buffer));
+}
+
+test "the last row kept ends in an ellipsis when rows were dropped" {
+    const gpa = std.testing.allocator;
+    var buffer: [4]Row = undefined;
+
+    // "aaa bbb" and "ccc" at seven glyphs. "aaa bbb" fits, but the text goes
+    // on, so its last "b" makes room for the ellipsis.
+    try std.testing.expectEqualSlices(Row, &.{
+        .{ .first = 0, .end = 6, .x = 0, .width = 56, .ellipsis = true },
+    }, try testTruncate(gpa, "aaa bbb ccc", 56, .{ .max_rows = 1, .ellipsis = true }, &buffer));
+    try std.testing.expectEqualSlices(Row, &.{
+        .{ .first = 0, .end = 8, .x = 0, .width = 56 },
+    }, try testTruncate(gpa, "aaa bbb ccc", 56, .{ .max_rows = 1 }, &buffer));
+
+    // With no width the whole row stays, and the ellipsis follows it.
+    try std.testing.expectEqualSlices(Row, &.{
+        .{ .first = 0, .end = 2, .x = 0, .width = 24, .ellipsis = true },
+    }, try testTruncate(gpa, "ab\ncd\nef", std.math.inf(f32), .{ .max_rows = 1, .ellipsis = true }, &buffer));
+
+    // Rows that all fit under the most get no ellipsis.
+    const all = try testTruncate(gpa, "ab\ncd\nef", 100, .{ .max_rows = 3, .ellipsis = true }, &buffer);
+    try std.testing.expectEqual(3, all.len);
+    for (all) |row| try std.testing.expect(!row.ellipsis);
+}
+
+test "a cluster is kept whole or not at all" {
+    // "ae" with a mark that shapes onto the "e", then "b". The mark is in
+    // the "e"'s cluster and reaches past it. The "e" alone would fit before
+    // the ellipsis, and the "e" with its mark does not.
+    const glyphs = [_]text.ShapedGlyph{
+        .{ .glyph = 'a', .font = @fromBackingInt(0), .x = 0, .y = 0, .advance = 8, .cluster = 0 },
+        .{ .glyph = 'e', .font = @fromBackingInt(0), .x = 8, .y = 0, .advance = 8, .cluster = 1 },
+        .{ .glyph = 0x301, .font = @fromBackingInt(0), .x = 16, .y = 0, .advance = 8, .cluster = 1 },
+        .{ .glyph = 'b', .font = @fromBackingInt(0), .x = 24, .y = 0, .advance = 8, .cluster = 4 },
+    };
+    var row = [_]Row{.{ .first = 0, .end = 4, .x = 0, .width = 32 }};
+    try std.testing.expectEqualSlices(Row, &.{
+        .{ .first = 0, .end = 1, .x = 0, .width = 16, .ellipsis = true },
+    }, truncate("ae\u{301}b", &glyphs, &row, 28, .{ .wrap = false, .ellipsis = true }, 8));
 }
