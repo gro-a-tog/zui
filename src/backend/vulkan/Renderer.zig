@@ -755,8 +755,10 @@ pub fn draw(renderer: *Renderer, drawn: *const scene.Scene) !void {
     try device.waitForFence(frame.finished);
 
     // Everything that can fail for want of memory happens before an image
-    // is acquired, since an acquired image has to be presented.
-    try renderer.placeContexts(frame, drawn);
+    // is acquired, since an acquired image has to be presented. A scene
+    // with no 3D context, drawn into a frame that kept none, has none to
+    // place.
+    if (drawn.spatial.items.len != 0 or frame.snapshot.contexts.items.len != 0) try renderer.placeContexts(frame, drawn);
     try renderer.copySegments(frame, drawn);
     var staged_size: usize = 0;
     for (drawn.uploads.items) |upload| staged_size = stagedOffset(staged_size) + texelBytes(upload);
@@ -1064,8 +1066,7 @@ fn meetArea(a: vk.Area, b: vk.Area) ?vk.Area {
 /// Hands each 3D context that an item of `drawn` draws to
 /// `scene.emitContext`, keeps where it stands and the runs of records it
 /// draws in the frame's snapshot, and the map and the half-planes of each
-/// run in the frame's buffer of planes. A scene with no 3D context costs a
-/// comparison.
+/// run in the frame's buffer of planes.
 fn placeContexts(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !void {
     const snapshot = &frame.snapshot;
     snapshot.contexts.clearRetainingCapacity();
@@ -1166,49 +1167,64 @@ fn copySegments(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !
         try frame.slots.appendNTimes(renderer.gpa, .{}, segments.len - frame.slots.items.len);
     }
     renderer.stats = .{};
-    if (renderer.copyChanged(frame, drawn)) return;
+    if (renderer.copyChanged(frame, drawn) and renderer.copyRunsChanged(frame, drawn)) return;
 
     var needed: usize = 0;
     renderer.nextDraw();
-    for (drawn.items.items) |item| needed += renderer.claim(frame, drawn, item.segment);
-    for (frame.snapshot.runs.items) |run| needed += renderer.claim(frame, drawn, run.segment);
+    inline for (.{ drawn.items.items, frame.snapshot.runs.items }) |uses| {
+        for (uses) |use| {
+            const slot = &frame.slots.items[use.segment];
+            if (slot.draw == renderer.draws) continue;
+            slot.draw = renderer.draws;
+            needed += segments[use.segment].records.items.len;
+        }
+    }
     try ensureCapacity(&frame.instances, renderer.device, needed * @sizeOf(scene.Record), .vertex);
     for (frame.slots.items) |*slot| slot.is_copied = false;
     frame.used = 0;
     renderer.stats = .{};
-    const fits = renderer.copyChanged(frame, drawn);
+    const fits = renderer.copyChanged(frame, drawn) and renderer.copyRunsChanged(frame, drawn);
     assert(fits);
 }
 
-/// The records of segment `index`, which this draw needs a copy of, or
-/// zero when it already counted them.
-fn claim(renderer: *const Renderer, frame: *Frame, drawn: *const scene.Scene, index: u32) usize {
-    const slot = &frame.slots.items[index];
-    if (slot.draw == renderer.draws) return 0;
-    slot.draw = renderer.draws;
-    return drawn.segments.items[index].records.items.len;
-}
-
-/// Copies what changed of the segments the items and the runs of 3D
-/// contexts draw, and returns whether the buffer had room for all of it.
-/// The copies made before it ran out of room stay valid.
+/// Copies what changed of the segments the items draw, and returns whether
+/// the buffer had room for all of it. The copies made before it ran out of
+/// room stay valid.
 fn copyChanged(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) bool {
     renderer.nextDraw();
     const capacity = frame.instances.bytes.len / @sizeOf(scene.Record);
     const copies = std.mem.bytesAsSlice(scene.Record, frame.instances.bytes[0 .. capacity * @sizeOf(scene.Record)]);
     for (drawn.items.items) |item| {
         if (item.len == 0) continue;
-        if (!renderer.copySegment(frame, drawn, item.segment, copies)) return false;
+        if (!copySegment(renderer, frame, drawn, item.segment, copies)) return false;
     }
+    return true;
+}
+
+/// `copyChanged` for the runs of 3D contexts, after it, in the same draw:
+/// a segment that an item and a run both draw is copied once. A scene with
+/// no 3D context costs a comparison.
+inline fn copyRunsChanged(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) bool {
+    return frame.snapshot.runs.items.len == 0 or renderer.copyRuns(frame, drawn);
+}
+
+/// Out of line, as `scene.paintSpatial` is, so that the loop over the
+/// items keeps what it holds in registers. With the loop over the runs in
+/// `copyChanged`, a draw of `vulkan-bench one-cell` with no run retired 109
+/// instructions more, one for each item, to read a pointer back from the
+/// stack.
+noinline fn copyRuns(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) bool {
+    const capacity = frame.instances.bytes.len / @sizeOf(scene.Record);
+    const copies = std.mem.bytesAsSlice(scene.Record, frame.instances.bytes[0 .. capacity * @sizeOf(scene.Record)]);
     for (frame.snapshot.runs.items) |run| {
-        if (!renderer.copySegment(frame, drawn, run.segment, copies)) return false;
+        if (!copySegment(renderer, frame, drawn, run.segment, copies)) return false;
     }
     return true;
 }
 
 /// Copies segment `index` into `copies` unless this draw has looked at it
 /// already or its copy is up to date, and returns whether it had room.
-fn copySegment(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene, index: u32, copies: []align(1) scene.Record) bool {
+inline fn copySegment(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene, index: u32, copies: []align(1) scene.Record) bool {
     const slot = &frame.slots.items[index];
     if (slot.draw == renderer.draws) return true;
     slot.draw = renderer.draws;

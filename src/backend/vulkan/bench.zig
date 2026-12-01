@@ -21,7 +21,14 @@
 //! draws the core's damage, and with `whole` it draws all of every frame, as
 //! the renderer did before it drew damage.
 //!
-//! Modelled on `bench/zui/main.zig`, the core's benchmark.
+//! The instructions the app's thread retires in user space in each `draw`
+//! go in the object too, with their median, fewest and most, from a
+//! hardware counter. A count moves by far less than a percent on a loaded
+//! machine, where the time of a draw of a few microseconds moves by half.
+//! Where the kernel allows no counter, they are zero.
+//!
+//! Modelled on `bench/zui/main.zig`, the core's benchmark, and its counter
+//! on `bench/zui/Counter.zig`, which the build does not give this program.
 
 const std = @import("std");
 const Io = std.Io;
@@ -32,6 +39,35 @@ const Renderer = @import("vulkan");
 const usage = "usage: vulkan-bench <rebuild|one-cell|still> <frames> <warmup> [whole]";
 
 const Variant = enum { rebuild, one_cell, still };
+
+/// A hardware counter of the instructions this thread retires in user
+/// space, as `bench/zui/Counter.zig` opens one.
+const Counter = struct {
+    fd: std.os.linux.fd_t,
+
+    fn init() std.posix.PerfEventOpenError!Counter {
+        const linux = std.os.linux;
+        var attr: linux.perf_event_attr = .{
+            .type = .HARDWARE,
+            .config = @backingInt(linux.PERF.COUNT.HW.INSTRUCTIONS),
+            .flags = .{ .exclude_kernel = true, .exclude_hv = true },
+        };
+        return .{ .fd = try std.posix.perf_event_open(&attr, 0, -1, -1, linux.PERF.FLAG.FD_CLOEXEC) };
+    }
+
+    fn deinit(counter: *Counter) void {
+        _ = std.os.linux.close(counter.fd);
+        counter.* = undefined;
+    }
+
+    /// The instructions counted since `init`.
+    fn read(counter: Counter) std.posix.ReadError!u64 {
+        var count: u64 = undefined;
+        const n = try std.posix.read(counter.fd, std.mem.asBytes(&count));
+        std.debug.assert(n == @sizeOf(u64));
+        return count;
+    }
+};
 
 /// The sample below which `percent` of the sorted samples fall, as
 /// `bench/zui/main.zig` computes it.
@@ -81,6 +117,10 @@ pub fn main(init: std.process.Init) !void {
     defer gpa.free(turns);
     const gpu_samples = try gpa.alloc(u64, frames);
     defer gpa.free(gpu_samples);
+    const instructions = try gpa.alloc(u64, frames);
+    defer gpa.free(instructions);
+    var counter: ?Counter = Counter.init() catch null;
+    defer if (counter) |*opened| opened.deinit();
     var pixels_drawn: u64 = 0;
     var fewest_uploaded: usize = std.math.maxInt(usize);
     var most_uploaded: usize = 0;
@@ -97,14 +137,17 @@ pub fn main(init: std.process.Init) !void {
         // left the damage in the scene for this one.
         if (has_damage and is_whole) renderer.is_kept = false;
 
+        const counted = if (counter) |opened| try opened.read() else 0;
         const built = Io.Clock.awake.now(io);
         try renderer.draw(&window.core.scene);
         const end = Io.Clock.awake.now(io);
+        const retired = if (counter) |opened| try opened.read() - counted else 0;
         try renderer.waitIdle();
         if (has_damage) window.core.scene.damage.clear();
 
         if (frame < warmup) continue;
         samples[frame - warmup] = @intCast(built.durationTo(end).toNanoseconds());
+        instructions[frame - warmup] = retired;
         turns[frame - warmup] = @intCast(start.durationTo(end).toNanoseconds());
         if (has_damage) {
             gpu_samples[frame - warmup] = try renderer.gpuNanoseconds() orelse 0;
@@ -122,6 +165,7 @@ pub fn main(init: std.process.Init) !void {
     std.mem.sort(u64, samples, {}, std.sort.asc(u64));
     std.mem.sort(u64, turns, {}, std.sort.asc(u64));
     std.mem.sort(u64, gpu_samples, {}, std.sort.asc(u64));
+    std.mem.sort(u64, instructions, {}, std.sort.asc(u64));
     var buffer: [1024]u8 = undefined;
     // Streaming, so that the runs of a loop redirected to one file follow
     // one another instead of each writing at its start.
@@ -131,15 +175,17 @@ pub fn main(init: std.process.Init) !void {
             "\"median_ns\":{d},\"p10_ns\":{d},\"p90_ns\":{d},\"min_ns\":{d},\"max_ns\":{d}," ++
             "\"turn_median_ns\":{d},\"turn_p10_ns\":{d},\"turn_p90_ns\":{d}," ++
             "\"gpu_median_ns\":{d},\"gpu_p10_ns\":{d},\"gpu_p90_ns\":{d},\"gpu_min_ns\":{d},\"gpu_max_ns\":{d}," ++
-            "\"pixels_drawn_max\":{d},\"records\":{d},\"records_uploaded_min\":{d},\"records_uploaded_max\":{d}}}\n",
+            "\"pixels_drawn_max\":{d},\"records\":{d},\"records_uploaded_min\":{d},\"records_uploaded_max\":{d}," ++
+            "\"instructions_median\":{d},\"instructions_min\":{d},\"instructions_max\":{d}}}\n",
         .{
-            argv[1],                     if (is_whole) "whole" else "damage", frames,
-            warmup,                      percentile(samples, 50),             percentile(samples, 10),
-            percentile(samples, 90),     samples[0],                          samples[samples.len - 1],
-            percentile(turns, 50),       percentile(turns, 10),               percentile(turns, 90),
-            percentile(gpu_samples, 50), percentile(gpu_samples, 10),         percentile(gpu_samples, 90),
-            gpu_samples[0],              gpu_samples[gpu_samples.len - 1],    pixels_drawn,
-            records_drawn,               fewest_uploaded,                     most_uploaded,
+            argv[1],                      if (is_whole) "whole" else "damage", frames,
+            warmup,                       percentile(samples, 50),             percentile(samples, 10),
+            percentile(samples, 90),      samples[0],                          samples[samples.len - 1],
+            percentile(turns, 50),        percentile(turns, 10),               percentile(turns, 90),
+            percentile(gpu_samples, 50),  percentile(gpu_samples, 10),         percentile(gpu_samples, 90),
+            gpu_samples[0],               gpu_samples[gpu_samples.len - 1],    pixels_drawn,
+            records_drawn,                fewest_uploaded,                     most_uploaded,
+            percentile(instructions, 50), instructions[0],                     instructions[instructions.len - 1],
         },
     );
     try stdout.interface.flush();
