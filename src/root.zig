@@ -10,6 +10,7 @@
 
 const std = @import("std");
 
+pub const App = @import("app.zig").App;
 pub const Tape = @import("Tape.zig");
 pub const Ui = @import("Ui.zig");
 pub const Window = @import("Window.zig").Window;
