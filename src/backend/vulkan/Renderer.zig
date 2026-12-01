@@ -172,9 +172,8 @@ misses_taken: u32 = 0,
 /// for their capacity. Only the caller's thread uses it.
 half_planes: std.ArrayList(space.HalfPlane) = .empty,
 /// What the next frame's buffer of planes gets: for each run of a 3D
-/// context, three rows of its map, three of the inverse map, and its
-/// half-planes, as `planes` in `shaders/record.vert` lays them out. Only
-/// the caller's thread uses it.
+/// context, three rows of its map and its half-planes, as `planes` in
+/// `shaders/record.vert` lays them out. Only the caller's thread uses it.
 plane_vectors: std.ArrayList([4]f32) = .empty,
 
 /// Whether the worker runs.
@@ -1124,12 +1123,11 @@ const Collector = struct {
         const gpa = collector.renderer.gpa;
         const vectors = &collector.renderer.plane_vectors;
         const plane: u32 = @intCast(vectors.items.len);
-        try vectors.ensureUnusedCapacity(gpa, 6 + item.half_planes.len);
+        try vectors.ensureUnusedCapacity(gpa, 3 + item.half_planes.len);
         const map: space.Homography = .of(item.matrix);
         for (map.h) |row| vectors.appendAssumeCapacity(.{ row[0], row[1], row[2], 0 });
         // The fragment stage measures in the plane's device pixels.
         const s = collector.drawn.scale;
-        for (map.inverse().h, [3]f32{ s, s, 1 }) |row, factor| vectors.appendAssumeCapacity(.{ row[0] * factor, row[1] * factor, row[2] * factor, 0 });
         for (item.half_planes) |half| vectors.appendAssumeCapacity(.{ half.a, half.b, half.c * s, 0 });
 
         // A view mounted inside a plane draws none of its own contexts, and
