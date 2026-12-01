@@ -367,6 +367,22 @@ pub const Driver = struct {
         return focused.element == (try driver.find(target)).key;
     }
 
+    /// The text the window's bodies last put on `selection`, when they put
+    /// any there since the last call, which is what the app hands the
+    /// platform after an event.
+    pub fn takeCopy(driver: *Driver, selection: input.Selection) ?[]const u8 {
+        return driver.window.core.text_input.takeCopy(selection);
+    }
+
+    /// Answers the paste of `selection` that a body asked for, with `text`,
+    /// as a platform does once the text has arrived, then runs frames until
+    /// the window settles. Fails with `error.PasteNotRequested` when no body
+    /// asked for one since the last.
+    pub fn paste(driver: *Driver, selection: input.Selection, text: []const u8) !void {
+        if (!driver.window.core.text_input.takePasteRequest(selection)) return error.PasteNotRequested;
+        try driver.act(&.{.{ .paste = .{ .selection = selection, .text = text } }});
+    }
+
     /// Passes when a view the window shows declares a text whose bytes are
     /// `wanted`, as its last render left it, whether or not the text is
     /// scrolled into view. Otherwise prints every text the window declares

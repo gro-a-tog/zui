@@ -26,11 +26,18 @@
 //! where the pointer is, by `Ui.dragged`, and the text scrolls to keep the
 //! end that moves in view. The pointer shows an I-beam over the field.
 //!
+//! Copy, cut and paste go through the clipboard, with `Ui.copy` and
+//! `Ui.requestPaste`, and a paste arrives later, as `Ui.pastedText`. A
+//! selection that a click, a drag or a key settles goes on the primary
+//! selection too, and a click of the middle button pastes that at the
+//! pointer, while the field has the focus. Pasted text, and text an input
+//! method commits, go in as typed text does.
+//!
 //! A field declares four elements: a box that takes the focus, clicks and
 //! drags, a box inside its padding that clips the text, and in that a
-//! selection, the text and a caret. The selection and the caret take no room in layout.
-//! Before a view paints, `place` puts them where the shaped text says, and
-//! moves the text sideways to keep the caret in view.
+//! selection, the text and a caret. The selection and the caret take no
+//! room in layout. Before a view paints, `place` puts them where the shaped
+//! text says, and moves the text sideways to keep the caret in view.
 //!
 //! The kept state is a struct of unmanaged lists with `empty` and
 //! `deinit(gpa)`, as std/zig/Ast.zig keeps its lists. `Options` is an
@@ -91,6 +98,8 @@ pub const actions = struct {
 };
 
 /// The editing keys of the text fields of GTK and Qt, bound in `context`.
+/// The clipboard's keys are bound here too, so that a field keeps them in a
+/// window whose own bindings give them other work.
 pub const keymap = input.keymap(.{
     .{ "left", actions.move(.backward), context_name },
     .{ "right", actions.move(.forward), context_name },
@@ -114,6 +123,12 @@ pub const keymap = input.keymap(.{
     .{ "ctrl+backspace", actions.delete(.word_backward), context_name },
     .{ "ctrl+delete", actions.delete(.word_forward), context_name },
     .{ "ctrl+a", actions.select_all, context_name },
+    .{ "ctrl+c", input.actions.copy, context_name },
+    .{ "ctrl+insert", input.actions.copy, context_name },
+    .{ "ctrl+x", input.actions.cut, context_name },
+    .{ "shift+delete", input.actions.cut, context_name },
+    .{ "ctrl+v", input.actions.paste, context_name },
+    .{ "shift+insert", input.actions.paste, context_name },
     .{ "enter", actions.submit, context_name },
     .{ "space", .none, context_name },
 });
@@ -306,25 +321,52 @@ fn react(ui: *Ui, box: Ui.Node, model: *Model, options: Options) Result {
     switch (core.delivery.?) {
         .text => {
             const typed = ui.typedText(box) orelse return .{};
-            var buffer: [@typeInfo(@FieldType(input.Event.Text, "bytes")).array.len]u8 = undefined;
-            return .{ .changed = insert(ui, model, options, keepPrintable(typed, &buffer)) };
+            return .{ .changed = insertPrintable(ui, model, options, typed) };
         },
         .pointer => {
             const state = core.text_fields.states.getPtr(key) orelse return .{};
-            if (ui.clicked(box)) |click| clickAt(core, key, state, model, options.text.items, click);
-            if (ui.dragged(box)) |drag| dragAt(core, key, state, model, options.text.items, drag);
+            const bytes = options.text.items;
+            if (ui.clicked(box)) |click| {
+                if (click.button == .middle) {
+                    if (textX(core, key, state, click.position)) |x| model.moveTo(bytes, caret.nearest(state.edges.items, x), .collapse);
+                    ui.requestPaste(.primary);
+                    return .{};
+                }
+                clickAt(core, key, state, model, bytes, click);
+                copyPrimary(ui, model, bytes);
+            }
+            if (ui.dragged(box)) |drag| {
+                dragAt(core, key, state, model, bytes, drag);
+                if (drag.phase == .end or drag.phase == .cancel) copyPrimary(ui, model, bytes);
+            }
         },
         .action => |action| {
+            // Text too long for a key's event comes as an action that no
+            // keymap binds.
+            if (ui.pastedText(box) orelse ui.typedText(box)) |arrived| {
+                return .{ .changed = insertPrintable(ui, model, options, arrived) };
+            }
             const focused = core.focused orelse return .{};
-            if (focused.element == key) return run(model, options, action);
+            if (focused.element != key) return .{};
+            const before = model.selection(options.text.items);
+            const result = run(ui, model, options, action);
+            if (!std.meta.eql(before, model.selection(options.text.items))) copyPrimary(ui, model, options.text.items);
+            return result;
         },
         else => {},
     }
     return .{};
 }
 
-/// Runs the command `action` names, if it is one of `actions`.
-fn run(model: *Model, options: Options, action: input.Action) Result {
+/// Puts what is selected on the primary selection, when anything is.
+fn copyPrimary(ui: *Ui, model: *const Model, bytes: []const u8) void {
+    const selected = model.selected(bytes);
+    if (selected.len != 0) ui.copy(.primary, selected);
+}
+
+/// Runs the command `action` names, if it is one of `actions` or a command
+/// of the clipboard.
+fn run(ui: *Ui, model: *Model, options: Options, action: input.Action) Result {
     const list = options.text;
     inline for (@typeInfo(Model.Motion).@"enum".field_names) |name| {
         const motion = @field(Model.Motion, name);
@@ -338,8 +380,18 @@ fn run(model: *Model, options: Options, action: input.Action) Result {
         }
         if (action == actions.delete(motion)) return .{ .changed = model.delete(list, motion) };
     }
-    if (action == actions.select_all) model.selectAll(list.items);
-    if (action == actions.submit) return .{ .submitted = true };
+    switch (action) {
+        actions.select_all => model.selectAll(list.items),
+        actions.submit => return .{ .submitted = true },
+        input.actions.copy, input.actions.cut => {
+            const selected = model.selected(list.items);
+            if (selected.len == 0) return .{};
+            ui.copy(.clipboard, selected);
+            if (action == input.actions.cut) return .{ .changed = model.delete(list, .forward) };
+        },
+        input.actions.paste => ui.requestPaste(.clipboard),
+        else => {},
+    }
     return .{};
 }
 
@@ -354,24 +406,38 @@ fn insert(ui: *Ui, model: *Model, options: Options, bytes: []const u8) bool {
     return bytes.len != 0 or replaced != 0;
 }
 
-/// Returns the code points of `typed` that a line of text shows, written
-/// into `buffer`. A key such as Tab or ctrl with a letter commits a control
-/// character, and a line ends at a line terminator, so a field drops both.
-fn keepPrintable(typed: []const u8, buffer: []u8) []const u8 {
-    var len: usize = 0;
-    var rest = typed;
-    while (rest.len > 0) {
-        const code_point = utf8.decodeFirst(rest);
-        const piece = rest[0..code_point.len];
-        rest = rest[code_point.len..];
-        switch (code_point.value) {
-            0...0x1f, 0x7f...0x9f, 0x2028, 0x2029 => continue,
-            else => {},
+/// Replaces the selection with the code points of `arrived` that a line of
+/// text shows, and returns whether the text changed. A key such as Tab or
+/// ctrl with a letter commits a control character, and a line ends at a
+/// line terminator, so a field drops both, as HTML's text input strips the
+/// line breaks of a paste. The first run of shown code points replaces the
+/// selection, even when it is empty, and each later run goes in after it.
+fn insertPrintable(ui: *Ui, model: *Model, options: Options, arrived: []const u8) bool {
+    var changed = false;
+    var rest = arrived;
+    var is_first = true;
+    while (is_first or rest.len > 0) : (is_first = false) {
+        var len: usize = 0;
+        while (len < rest.len) {
+            const code_point = utf8.decodeFirst(rest[len..]);
+            if (!isShown(code_point.value)) break;
+            len += code_point.len;
         }
-        @memcpy(buffer[len..][0..piece.len], piece);
-        len += piece.len;
+        if (len != 0 or is_first) changed = insert(ui, model, options, rest[0..len]) or changed;
+        if (ui.err != null) return changed;
+        rest = rest[len..];
+        while (rest.len > 0 and !isShown(utf8.decodeFirst(rest).value)) rest = rest[utf8.decodeFirst(rest).len..];
     }
-    return buffer[0..len];
+    return changed;
+}
+
+/// Whether a line of text shows `code_point`, which a control character and
+/// a line or paragraph separator are not.
+fn isShown(code_point: u21) bool {
+    return switch (code_point) {
+        0...0x1f, 0x7f...0x9f, 0x2028, 0x2029 => false,
+        else => true,
+    };
 }
 
 /// What a click of the left button on the field with `key` does: one puts
@@ -912,6 +978,103 @@ test "a drag selects from where the button went down to the pointer, either way"
     try testing.expectEqualStrings("one two three", log.model.selected(log.text.items));
     // A drag selects and changes no text.
     try testing.expectEqual(1, log.changes);
+}
+
+test "copy, cut and paste go through the clipboard, on the keys of the desktop's fields" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const window = try openForm(&harness, &log);
+
+    try window.click(name_field);
+    try window.typeText("one two three");
+    // Nothing selected copies nothing.
+    try window.key("ctrl+c");
+    try testing.expectEqual(null, window.takeCopy(.clipboard));
+    try window.key("ctrl+shift+left");
+    try window.key("ctrl+c");
+    try testing.expectEqualStrings("three", window.takeCopy(.clipboard).?);
+    try window.key("ctrl+insert");
+    try testing.expectEqualStrings("three", window.takeCopy(.clipboard).?);
+    try window.key("ctrl+x");
+    try testing.expectEqualStrings("three", window.takeCopy(.clipboard).?);
+    try testing.expectEqualStrings("one two ", log.text.items);
+
+    try window.key("home");
+    try window.key("ctrl+v");
+    try window.paste(.clipboard, "3 ");
+    try testing.expectEqualStrings("3 one two ", log.text.items);
+    try testing.expectEqual(2, log.model.caret);
+    try window.key("shift+end");
+    try window.key("shift+delete");
+    try testing.expectEqualStrings("one two ", window.takeCopy(.clipboard).?);
+    try window.key("shift+insert");
+    try window.paste(.clipboard, "pasted");
+    try testing.expectEqualStrings("3 pasted", log.text.items);
+    try window.expectText("3 pasted");
+    // A paste that nobody asked for brings nothing.
+    try testing.expectError(error.PasteNotRequested, window.paste(.clipboard, "unasked"));
+}
+
+test "a paste and a long commit go in as typed text, without what a line cannot show" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const window = try openForm(&harness, &log);
+
+    try window.click(name_field);
+    try window.typeText("[]");
+    try window.key("left");
+    try window.key("ctrl+v");
+    try window.paste(.clipboard, "first line\nsecond\tline\u{2029}");
+    try testing.expectEqualStrings("[first linesecondline]", log.text.items);
+    try testing.expectEqual(21, log.model.caret);
+    // Longer than the event of a key holds, from an input method.
+    const long = "a commit longer than thirty-two bytes";
+    try window.act(&.{.{ .commit = long }});
+    try testing.expectEqualStrings("[first linesecondline" ++ long ++ "]", log.text.items);
+    // Nothing a line shows still replaces the selection.
+    try window.key("ctrl+a");
+    try window.key("ctrl+v");
+    try window.paste(.clipboard, "\n");
+    try testing.expectEqualStrings("", log.text.items);
+}
+
+test "a settled selection goes on the primary selection, and the middle button pastes it at the pointer" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const window = try openForm(&harness, &log);
+
+    try window.click(name_field);
+    try window.typeText("one two three");
+    _ = window.takeCopy(.primary);
+    try harness.advance(.fromSeconds(1));
+    try window.clickAt(name_field, alongText((5 * 7) + 2));
+    try testing.expectEqual(null, window.takeCopy(.primary));
+    try window.clickAt(name_field, alongText((5 * 7) + 2));
+    try testing.expectEqualStrings("two", window.takeCopy(.primary).?);
+    try window.key("shift+right");
+    try testing.expectEqualStrings("two ", window.takeCopy(.primary).?);
+    // A drag puts what it selected there once it ends.
+    try window.dragAt(name_field, alongText(0), .{ .x = 3 * 7, .y = 0 }, 3);
+    try testing.expectEqualStrings("one", window.takeCopy(.primary).?);
+    try testing.expectEqual(null, window.takeCopy(.clipboard));
+
+    try window.clickWith(name_field, .middle);
+    try window.paste(.primary, "!");
+    try testing.expectEqualStrings("one two three!", log.text.items);
+    try harness.advance(.fromSeconds(1));
+    const at = (try window.find(name_field)).rect;
+    try window.act(&.{
+        .{ .pointer_button = .{ .position = .{ .x = at.x + alongText(3 * 7).x, .y = at.y + 10 }, .button = .middle, .pressed = true } },
+        .{ .pointer_button = .{ .position = .{ .x = at.x + alongText(3 * 7).x, .y = at.y + 10 }, .button = .middle, .pressed = false } },
+    });
+    try window.paste(.primary, ",");
+    try testing.expectEqualStrings("one, two three!", log.text.items);
 }
 
 test "the pointer shows an I-beam over a field" {

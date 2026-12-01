@@ -191,6 +191,8 @@ pub const actions = struct {
     pub const focus_next: Action = .named("zui.focus_next");
     pub const focus_prev: Action = .named("zui.focus_prev");
     pub const copy: Action = .named("zui.copy");
+    /// Copies what is selected and deletes it.
+    pub const cut: Action = .named("zui.cut");
     pub const paste: Action = .named("zui.paste");
 };
 
