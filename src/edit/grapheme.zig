@@ -31,10 +31,13 @@ const Properties = struct {
     conjunct: uucode.types.IndicConjunctBreak,
 
     fn of(code_point: u21) Properties {
+        // The three fields share one row of uucode's table, and reading the
+        // row once walks the stages once.
+        const row = uucode.getAll("0", code_point);
         return .{
-            .grapheme_break = uucode.get(.original_grapheme_break, code_point),
-            .is_pictographic = uucode.get(.is_extended_pictographic, code_point),
-            .conjunct = uucode.get(.indic_conjunct_break, code_point),
+            .grapheme_break = row.original_grapheme_break,
+            .is_pictographic = row.is_extended_pictographic,
+            .conjunct = row.indic_conjunct_break,
         };
     }
 };
