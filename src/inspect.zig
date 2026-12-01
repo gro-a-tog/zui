@@ -9,12 +9,15 @@
 //! allocates nothing. Indentation is two spaces for each level, as `indent`
 //! in std/json/Stringify.zig writes for `.indent_2`.
 //!
-//! Rectangles are those of the last layout, so a window prints what it holds
-//! after a frame.
+//! Rectangles are those of the last layout, moved by the scroll containers
+//! around each element as the last paint left them, so a window prints what
+//! it shows after a frame, and finds an element where the pointer reaches
+//! it. A scroll container prints how far it scrolled.
 
 const std = @import("std");
 const Writer = std.Io.Writer;
 const geometry = @import("geometry.zig");
+const hit = @import("hit.zig");
 const style = @import("style.zig");
 const Tape = @import("Tape.zig");
 const view = @import("view.zig");
@@ -53,7 +56,8 @@ pub const Tree = struct {
         const views = core.views.slice();
         const index = tree_.options.view orelse Core.root;
         if (!isMounted(core, views, index)) return writer.print("view {d} is not mounted\n", .{index});
-        try writeView(tree_.options, writer, views, index, viewOrigin(views, index), 0);
+        const scale = core.scene.scale;
+        try writeView(tree_.options, writer, views, scale, index, viewOrigin(views, scale, index), 0);
     }
 };
 
@@ -79,11 +83,12 @@ pub fn find(core: *const Core, query: Query) ?geometry.Rect {
     if (query.id == .none) return null;
     const views = core.views.slice();
     if (views.len == 0) return null;
-    return findIn(views, Core.root, .{}, query, query.in == .none);
+    return findIn(views, core.scene.scale, Core.root, .{}, query, query.in == .none);
 }
 
-fn findIn(views: Rows.Slice, index: u32, origin: geometry.Point, query: Query, is_inside: bool) ?geometry.Rect {
-    const nodes = views.items(.tape)[index].nodes.slice();
+fn findIn(views: Rows.Slice, scale: f32, index: u32, origin: geometry.Point, query: Query, is_inside: bool) ?geometry.Rect {
+    const tape = &views.items(.tape)[index];
+    const nodes = tape.nodes.slice();
     const view_key = views.items(.key)[index];
     const len: u32 = @intCast(nodes.len);
     // Elements before this index are inside the element `query.in` names.
@@ -91,11 +96,11 @@ fn findIn(views: Rows.Slice, index: u32, origin: geometry.Point, query: Query, i
     for (0..len) |i| {
         const n: u32 = @intCast(i);
         const was_inside = n < inside_end;
-        if (was_inside and isNamed(nodes, view_key, n, query.id)) return windowRect(nodes.items(.rect)[n], origin);
+        if (was_inside and isNamed(nodes, view_key, n, query.id)) return windowRect(nodes.items(.rect)[n], scrolled(tape, scale, n, origin));
         if (!was_inside and isNamed(nodes, view_key, n, query.in)) inside_end = nodes.items(.end)[n];
         if (nodes.items(.kind)[n] == .slot) {
-            const child_origin = offset(origin, slotOrigin(nodes, n));
-            if (findIn(views, nodes.items(.payload)[n], child_origin, query, n < inside_end)) |rect| return rect;
+            const child_origin = offset(scrolled(tape, scale, n, origin), slotOrigin(nodes, n));
+            if (findIn(views, scale, nodes.items(.payload)[n], child_origin, query, n < inside_end)) |rect| return rect;
         }
     }
     return null;
@@ -118,15 +123,24 @@ fn isMounted(core: *const Core, views: Rows.Slice, index: u32) bool {
 }
 
 /// Where the view in row `index` has its origin, in window coordinates.
-fn viewOrigin(views: Rows.Slice, index: u32) geometry.Point {
+fn viewOrigin(views: Rows.Slice, scale: f32, index: u32) geometry.Point {
     var origin: geometry.Point = .{};
     var at = index;
     while (at != Core.root) {
         const parent = views.items(.parent)[at];
-        origin = offset(origin, slotOrigin(views.items(.tape)[parent].nodes.slice(), views.items(.slot)[at]));
+        const tape = &views.items(.tape)[parent];
+        const slot = views.items(.slot)[at];
+        origin = offset(scrolled(tape, scale, slot, origin), slotOrigin(tape.nodes.slice(), slot));
         at = parent;
     }
     return origin;
+}
+
+/// `origin`, the origin of a view whose tape is `tape`, moved as the scroll
+/// containers around element `n` move it, at `scale`.
+fn scrolled(tape: *const Tape, scale: f32, n: u32, origin: geometry.Point) geometry.Point {
+    const moved = hit.shift(tape, n, scale);
+    return .{ .x = origin.x - moved.x, .y = origin.y - moved.y };
 }
 
 /// Where slot `n` puts the origin of the view it mounts, in the coordinates
@@ -159,7 +173,7 @@ fn isTooDeep(options: Options, level: u32) bool {
     return level > max;
 }
 
-fn writeView(options: Options, w: *Writer, views: Rows.Slice, index: u32, origin: geometry.Point, level: u32) Writer.Error!void {
+fn writeView(options: Options, w: *Writer, views: Rows.Slice, scale: f32, index: u32, origin: geometry.Point, level: u32) Writer.Error!void {
     if (isTooDeep(options, level)) return;
     try w.splatByteAll(' ', 2 * level);
     const size = views.items(.size)[index];
@@ -168,21 +182,24 @@ fn writeView(options: Options, w: *Writer, views: Rows.Slice, index: u32, origin
         .rects => try w.print("view {d} size={d}x{d}\n", .{ index, size.w, size.h }),
     }
 
-    const nodes = views.items(.tape)[index].nodes.slice();
+    const tape = &views.items(.tape)[index];
+    const nodes = tape.nodes.slice();
     const parents = nodes.items(.parent);
     for (0..nodes.len) |i| {
         const n: u32 = @intCast(i);
         const element_level = level + 1 + elementDepth(parents, n);
         if (isTooDeep(options, element_level)) continue;
-        try writeElement(options, w, nodes, n, origin, element_level);
+        const element_origin = scrolled(tape, scale, n, origin);
+        try writeElement(options, w, tape, n, element_origin, element_level);
         if (nodes.items(.kind)[n] == .slot) {
-            const child_origin = offset(origin, slotOrigin(nodes, n));
-            try writeView(options, w, views, nodes.items(.payload)[n], child_origin, element_level + 1);
+            const child_origin = offset(element_origin, slotOrigin(nodes, n));
+            try writeView(options, w, views, scale, nodes.items(.payload)[n], child_origin, element_level + 1);
         }
     }
 }
 
-fn writeElement(options: Options, w: *Writer, nodes: Elements.Slice, n: u32, origin: geometry.Point, level: u32) Writer.Error!void {
+fn writeElement(options: Options, w: *Writer, tape: *const Tape, n: u32, origin: geometry.Point, level: u32) Writer.Error!void {
+    const nodes = tape.nodes.slice();
     try w.splatByteAll(' ', 2 * level);
     try w.print("{t}", .{nodes.items(.kind)[n]});
     if (options.detail == .full) try w.print(" key={x:0>16}", .{@backingInt(nodes.items(.key)[n])});
@@ -195,6 +212,11 @@ fn writeElement(options: Options, w: *Writer, nodes: Elements.Slice, n: u32, ori
         try w.writeAll(" h=");
         try writeSizing(w, sizes.height);
         try writePaint(w, nodes.items(.paint)[n]);
+        // A body that failed may have left a container with no clip.
+        if (sizes.scroll != .none) if (tape.clipOf(n)) |clip| {
+            const at = tape.clips.items[clip].offset;
+            try w.print(" scrolled={d},{d}", .{ at.x, at.y });
+        };
     }
     try w.writeByte('\n');
 }
@@ -437,6 +459,58 @@ test "options print one view and what is under it, or stop at a depth" {
         \\        view 2 size=60x21
         \\
     , "{f}", .{tree(&window.core, .{ .detail = .rects, .max_depth = 4 })});
+}
+
+/// A list 50 high that scrolls, of a box 30 high and two cards, each a
+/// mounted view 40 high.
+const Shelf = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Shelf, ui: *Ui, _: Props) !void {
+        const list = ui.scroll(.{ .id = .named("list"), .width = .fill, .height = .{ .fixed = 50 } });
+        defer ui.close(list);
+        ui.close(ui.open(.{ .id = .named("top"), .width = .fill, .height = .{ .fixed = 30 } }));
+        _ = ui.mount(Item, .{}, .{ .id = .named("first"), .width = .fill });
+        _ = ui.mount(Item, .{}, .{ .id = .named("second"), .width = .fill });
+    }
+
+    const Item = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Item, ui: *Ui, _: Item.Props) !void {
+            ui.close(ui.open(.{ .id = .named("swatch"), .width = .fill, .height = .{ .fixed = 40 } }));
+        }
+    };
+};
+
+test "an element inside a scroll container prints and is found where the offset puts it" {
+    const gpa = testing.allocator;
+    var window: TestWindow = try .init(gpa, testing.io, Shelf, .{}, .{ .size = .{ .w = 100, .h = 100 } });
+    defer window.deinit();
+    try window.frame();
+    try window.dispatch(.{ .scroll = .{ .position = .{ .x = 50, .y = 25 }, .delta = .{ .y = 45 } } });
+    try window.frame();
+
+    var buffer: [512]u8 = undefined;
+    const printed = try std.mem.print(&buffer, "{f}", .{tree(&window.core, .{ .detail = .rects })});
+    try testing.expectEqualStrings(
+        \\view 0 size=100x50
+        \\  box 0,0 100x50
+        \\    box 0,-45 100x30
+        \\    slot 0,-15 100x40
+        \\      view 1 size=100x40
+        \\        box 0,-15 100x40
+        \\    slot 0,25 100x40
+        \\      view 2 size=100x40
+        \\        box 0,25 100x40
+        \\
+    , printed);
+    const full = try std.mem.print(&buffer, "{f}", .{tree(&window.core, .{ .max_depth = 1 })});
+    try testing.expectStringEndsWith(full, " scrolled=0,45\n");
+
+    try testing.expectEqual(geometry.Rect{ .y = -45, .w = 100, .h = 30 }, find(&window.core, .{ .id = .named("top") }).?);
+    try testing.expectEqual(geometry.Rect{ .y = 25, .w = 100, .h = 40 }, find(&window.core, .{ .id = .named("swatch"), .in = .named("second") }).?);
+    try testing.expectEqual(geometry.Rect{ .w = 100, .h = 50 }, find(&window.core, .{ .id = .named("list") }).?);
 }
 
 test "printing needs no allocator and fails only when the writer does" {
