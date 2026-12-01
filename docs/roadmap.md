@@ -58,6 +58,8 @@ Style sheets are compiled at build time: comptime is the first-class path, becau
 
 On 2026-12-01 the owner answered seven more. zui is MIT, in `LICENSE`. It draws with the GLSL shader, compiled by the forge's glslang. It ships the nine icons it has and draws more as they are needed. What speaks to a screen reader is zui's own, written in Zig over D-Bus, with no AccessKit and no Rust. The native backend becomes a package of its own, but only once zui is stable. The Rust toolchain for the gpui side of the benchmark lives in `~/opt/rust-1.100.0` on the development machine, out of any session's scratch directory. And the patches that `.audit/patches/` held for zig-xkbcommon and freetype went into the forks, which live under `github.com/gro-a-tog` since the account was renamed from `gro-old`.
 
+On 2026-12-01 the owner decided how zui picks a GPU and how it draws CSS's 3D planes. zui draws on the main GPU and falls back to the integrated one, since most PCs and laptops now have a good integrated GPU: `selectDevice` in `src/backend/vulkan/ffi/vk.zig` ranks a discrete GPU over an integrated one, and that over anything else. The record shader measures a 3D plane with screen derivatives, which drew the wall of 1,000 planes in 97.6 µs of the RTX 2060's time against 117.8 µs for the inverse map, at up to 4 steps of 255 off on a nearly edge-on face where the inverse map kept 2. If that error shows, the inverse map comes back, and `.audit/probes/css-3d-vulkan/` has both.
+
 ## Decisions that wait for the owner
 
 | Decision | What is known |
