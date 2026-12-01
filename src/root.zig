@@ -18,6 +18,7 @@ pub const backend = @import("backend.zig");
 pub const color = @import("color.zig");
 pub const edit = @import("edit.zig");
 pub const geometry = @import("geometry.zig");
+pub const image = @import("image.zig");
 pub const input = @import("input.zig");
 pub const layout = @import("layout.zig");
 pub const scene = @import("scene.zig");

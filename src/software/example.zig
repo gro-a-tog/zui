@@ -2,9 +2,10 @@
 //! what each kind of record looks like and how a program gets a picture of a
 //! scene with no GPU and no window.
 //!
-//! Run it from the repository root:
+//! Build it and run it from the repository root:
 //!
-//!     zig run --dep zui -Mroot=src/software/example.zig -Mzui=src/root.zig -- frame.png
+//!     zig build software-example
+//!     zig-out/bin/software-example frame.png
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -40,12 +41,7 @@ pub fn main(init: std.process.Init) !void {
     defer renderer.deinit();
     try renderer.draw(&scene);
 
-    var file = try std.Io.Dir.cwd().createFile(io, args[1], .{});
-    defer file.close(io);
-    var buffer: [64 * 1024]u8 = undefined;
-    var file_writer = file.writer(io, &buffer);
-    try zui.software.png.write(&file_writer.interface, size[0], size[1], renderer.pixels());
-    try file_writer.interface.flush();
+    try zui.image.writePngFile(gpa, io, .cwd(), args[1], size[0], size[1], renderer.pixels());
 }
 
 /// Adds a segment that holds `records` and returns its index.

@@ -8,6 +8,10 @@
             .url = "git+https://github.com/gro-a-tog/zig-xkbcommon#87e0910e12af79cbb74a37143c881abea32c96b7",
             .hash = "xkbcommon-0.4.0-dev-VDqIe3a9AQDQa1H4Vh7__mVphznD-7tyNWdnjFgf-9fC",
         },
+        .zigimg = .{
+            .url = "git+https://github.com/gro-a-tog/zigimg#cdbbdf285ea1dd862c83a8644714e4a9a67c3332",
+            .hash = "zigimg-0.1.0-8_eo2gRcQQAoXLllrhdic60uW_dSKSsmE9NF_4touY_s",
+        },
     },
     .paths = .{
         "build.zig",
