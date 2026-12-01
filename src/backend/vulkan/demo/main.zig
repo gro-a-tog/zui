@@ -44,7 +44,7 @@ fn drawToFile(init: std.process.Init, path: []const u8) !void {
     defer renderer.deinit();
     var drawn: scene.Scene = .empty;
     defer drawn.deinit(gpa);
-    try picture.build(gpa, &drawn, logicalSize(default_size), 1, 1, true);
+    try picture.build(gpa, &drawn, logicalSize(default_size), 1, 1, true, 0);
     try renderer.draw(&drawn);
     const pixels = try renderer.readPixels(gpa);
     defer gpa.free(pixels);
@@ -76,6 +76,8 @@ fn drawToWindow(init: std.process.Init) !void {
     var target_size: [2]u32 = .{ 0, 0 };
     var resizes: u32 = 0;
     var frame: u32 = 0;
+    // Each build of the picture gets a generation of its own.
+    var builds: u32 = 0;
     var envelopes: [32]zui.input.Envelope = undefined;
     while (true) {
         const count = try platform.wait(.none, &envelopes);
@@ -106,7 +108,8 @@ fn drawToWindow(init: std.process.Init) !void {
         target_size = size;
 
         const progress = @as(f32, @floatFromInt(index)) / (moving_frames - 1);
-        try picture.build(gpa, &drawn, window.size(), scale, progress, frame == 0);
+        builds +%= 1;
+        try picture.build(gpa, &drawn, window.size(), scale, progress, frame == 0, builds);
         try renderer.?.draw(&drawn);
         if (frame >= moving_frames) continue;
 

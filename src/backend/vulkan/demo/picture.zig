@@ -20,7 +20,11 @@ const palette = [_]Color{ .rgb(0xe06c75), .rgb(0xe5c07b), .rgb(0x98c379), .rgb(0
 /// large, at `scale` device pixels for each of them. `progress`, from 0 to
 /// 1, moves the one part that moves. `with_uploads` adds the texels of the
 /// two atlas bitmaps, which the first draw of a renderer needs.
-pub fn build(gpa: Allocator, drawn: *scene.Scene, size: Size, scale: f32, progress: f32, with_uploads: bool) !void {
+///
+/// Every segment gets `generation`. A renderer keeps a copy of a segment
+/// until its generation changes, so a caller that builds the picture again
+/// passes a new one.
+pub fn build(gpa: Allocator, drawn: *scene.Scene, size: Size, scale: f32, progress: f32, with_uploads: bool, generation: u32) !void {
     drawn.deinit(gpa);
     drawn.* = .empty;
     drawn.viewport = size;
@@ -109,6 +113,8 @@ pub fn build(gpa: Allocator, drawn: *scene.Scene, size: Size, scale: f32, progre
     try add(gpa, drawn, .{ .offset = .{ .x = progress * (size.w - 240), .y = size.h - 80 }, .clip = window }, &.{
         .quad(.{ .rect = .{ .w = 240, .h = 40 }, .background = .rgb(0x98c379), .border_color = ink, .border_widths = .all(2), .corner_radii = .all(20) }),
     });
+
+    for (drawn.segments.items) |*segment| segment.generation = generation;
 }
 
 /// Adds a segment that holds `records` and an item that draws all of it with

@@ -1,6 +1,6 @@
 //! Times the Vulkan renderer's `draw` over the benchmark's large grid, and
-//! prints one JSON object with the median, the spread, and the records each
-//! draw copied to the GPU.
+//! prints one JSON object with the median, the spread, and the fewest and the
+//! most records a measured draw copied to the GPU.
 //!
 //!     vulkan-bench <rebuild|one-cell|still> <frames> <warmup>
 //!
@@ -58,7 +58,8 @@ pub fn main(init: std.process.Init) !void {
 
     const samples = try gpa.alloc(u64, frames);
     defer gpa.free(samples);
-    var uploaded: ?usize = null;
+    var fewest_uploaded: usize = std.math.maxInt(usize);
+    var most_uploaded: usize = 0;
     for (0..warmup + frames) |frame| {
         switch (variant) {
             .rebuild => state.advance(.rebuild, frame),
@@ -75,10 +76,8 @@ pub fn main(init: std.process.Init) !void {
 
         if (frame < warmup) continue;
         samples[frame - warmup] = @intCast(elapsed.toNanoseconds());
-        const records = renderer.stats.records_uploaded;
-        if (uploaded) |first| {
-            if (first != records) std.process.fatal("a measured draw uploaded {d} records where the first uploaded {d}", .{ records, first });
-        } else uploaded = records;
+        fewest_uploaded = @min(fewest_uploaded, renderer.stats.records_uploaded);
+        most_uploaded = @max(most_uploaded, renderer.stats.records_uploaded);
     }
 
     var records_drawn: usize = 0;
@@ -89,12 +88,12 @@ pub fn main(init: std.process.Init) !void {
     var stdout = Io.File.stdout().writer(io, &buffer);
     try stdout.interface.print(
         "{{\"renderer\":\"vulkan\",\"scene\":\"grid\",\"size\":\"large\",\"variant\":\"{s}\",\"frames\":{d},\"warmup\":{d}," ++
-            "\"median_ns\":{d},\"p10_ns\":{d},\"p90_ns\":{d},\"min_ns\":{d},\"max_ns\":{d},\"records\":{d},\"records_uploaded_per_draw\":{d}}}\n",
+            "\"median_ns\":{d},\"p10_ns\":{d},\"p90_ns\":{d},\"min_ns\":{d},\"max_ns\":{d},\"records\":{d},\"records_uploaded_min\":{d},\"records_uploaded_max\":{d}}}\n",
         .{
             argv[1],                 frames,                   warmup,
             percentile(samples, 50), percentile(samples, 10),  percentile(samples, 90),
             samples[0],              samples[samples.len - 1], records_drawn,
-            uploaded.?,
+            fewest_uploaded,         most_uploaded,
         },
     );
     try stdout.interface.flush();

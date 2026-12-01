@@ -619,8 +619,9 @@ test "more records than the instance buffer starts with" {
     }
 }
 
-test "a headless renderer never asks its allocator for memory" {
-    var renderer: Renderer = try .init(testing.failing_allocator, testing.io, .headless, .{ 16, 16 });
+test "a steady draw asks its allocator for nothing" {
+    var failing: testing.FailingAllocator = .init(gpa, .{});
+    var renderer: Renderer = try .init(failing.allocator(), testing.io, .headless, .{ 16, 16 });
     defer renderer.deinit();
     var drawn: scene.Scene = .empty;
     defer drawn.deinit(gpa);
@@ -629,9 +630,73 @@ test "a headless renderer never asks its allocator for memory" {
     try drawn.segments.items[0].records.append(gpa, .quad(.{ .rect = .{ .w = 8, .h = 8 }, .background = orange }));
     try drawn.placements.append(gpa, .{ .clip = everything });
     try drawn.items.append(gpa, .{ .segment = 0, .first = 0, .len = 1, .placement = 0 });
+    const cold = failing.allocations;
+    // One draw for each frame in flight warms both.
+    for (0..2) |_| try renderer.draw(&drawn);
+    // The counts below would see an allocation.
+    try testing.expect(failing.allocations > cold);
+
+    const warm = failing.allocations;
     for (0..4) |_| try renderer.draw(&drawn);
     try renderer.resize(.{ 8, 8 });
+    drawn.segments.items[0].records.items[0].color = blue;
+    drawn.segments.items[0].generation +%= 1;
     try renderer.draw(&drawn);
+    try testing.expectEqual(warm, failing.allocations);
+}
+
+test "a draw copies only the segments that changed" {
+    var stage: Stage = try .init(.{ 32, 8 });
+    defer stage.deinit();
+    stage.drawn.background = black;
+    for (0..3) |index| {
+        const x: f32 = @floatFromInt(index * 8);
+        try stage.add(.{ .clip = everything }, &.{
+            .quad(.{ .rect = .{ .x = x, .w = 4, .h = 8 }, .background = red }),
+            .quad(.{ .rect = .{ .x = x + 4, .w = 4, .h = 8 }, .background = green }),
+        });
+    }
+    // The first draw of each frame in flight copies everything.
+    for (0..2) |_| {
+        var picture = try stage.draw();
+        defer picture.deinit();
+        try testing.expectEqual(6, stage.renderer.stats.records_uploaded);
+        try picture.expect(12, 4, green);
+    }
+    {
+        var picture = try stage.draw();
+        defer picture.deinit();
+        try testing.expectEqual(0, stage.renderer.stats.records_uploaded);
+        try picture.expect(12, 4, green);
+    }
+
+    // The middle segment changes. Each frame in flight copies it once.
+    const middle = &stage.drawn.segments.items[1];
+    middle.records.items[1].color = blue;
+    middle.generation +%= 1;
+    for ([_]usize{ 2, 2, 0, 0 }) |expected| {
+        var picture = try stage.draw();
+        defer picture.deinit();
+        try testing.expectEqual(expected, stage.renderer.stats.records_uploaded);
+        try picture.expect(4, 4, green);
+        try picture.expect(12, 4, blue);
+        try picture.expect(20, 4, green);
+    }
+
+    // A segment that grows past its run moves, and the others stay.
+    try stage.drawn.segments.items[0].records.append(gpa, .quad(.{ .rect = .{ .x = 24, .w = 8, .h = 8 }, .background = white }));
+    stage.drawn.segments.items[0].generation +%= 1;
+    stage.drawn.items.items[0].len = 3;
+    for ([_]usize{ 3, 3, 0 }) |expected| {
+        var picture = try stage.draw();
+        defer picture.deinit();
+        try testing.expectEqual(expected, stage.renderer.stats.records_uploaded);
+        try picture.expect(0, 4, red);
+        try picture.expect(12, 4, blue);
+        try picture.expect(20, 4, green);
+        // The record the first segment gained, past the third segment.
+        try picture.expect(28, 4, white);
+    }
 }
 
 test "unpremultiply gives the picture straight alpha" {
