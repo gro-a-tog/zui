@@ -1,0 +1,334 @@
+//! CSS's shared 3D space: the vectors and 4x4 matrices of 3D transforms, the
+//! map between a plane and the screen, and the order in which the planes of
+//! a 3D rendering context are drawn, back to front, split where they cross.
+//! `docs/research/css-3d.md` has the design and its measurements.
+//!
+//! std has no vector math of this kind. `Vec3`, `Vec4` and `Mat4` are the
+//! owner's `geom` package, `src/vec3.zig`, `src/vec4.zig` and `src/mat4.zig`
+//! at commit `51d6102`, cut to what zui calls, by way of the probe's copy in
+//! `.audit/probes/css-3d/geom.zig`. geom takes `mulAdd` from its `tween`
+//! package, and this copy uses `@mulAdd` in its place. They are value types
+//! whose methods return new values, as `std.math.Complex` is.
+//!
+//! A `Mat4` applies to a column vector and its fourth column translates, as
+//! the matrices of css-transforms-2 do, so `a.times(b)` applies `b` first.
+//! The constructors after `times` are CSS's transform functions, from
+//! "Mathematical Description of Transform Functions" in css-transforms-2.
+
+const std = @import("std");
+const geometry = @import("geometry.zig");
+
+pub const Bsp = @import("space/Bsp.zig");
+pub const Order = @import("space/Order.zig");
+pub const Overlap = @import("space/Overlap.zig");
+
+pub const Vec3 = extern struct {
+    x: f32,
+    y: f32,
+    z: f32,
+
+    pub const zero: Vec3 = .{ .x = 0, .y = 0, .z = 0 };
+
+    pub fn plus(self: Vec3, other: Vec3) Vec3 {
+        return .{ .x = self.x + other.x, .y = self.y + other.y, .z = self.z + other.z };
+    }
+
+    pub fn minus(self: Vec3, other: Vec3) Vec3 {
+        return .{ .x = self.x - other.x, .y = self.y - other.y, .z = self.z - other.z };
+    }
+
+    pub fn scaled(self: Vec3, factor: f32) Vec3 {
+        return .{ .x = self.x * factor, .y = self.y * factor, .z = self.z * factor };
+    }
+
+    pub fn innerProd(self: Vec3, other: Vec3) f32 {
+        return @mulAdd(f32, self.x, other.x, @mulAdd(f32, self.y, other.y, self.z * other.z));
+    }
+
+    pub fn mag(self: Vec3) f32 {
+        return @sqrt(self.innerProd(self));
+    }
+
+    /// `.zero` stays `.zero`.
+    pub fn normalized(self: Vec3) Vec3 {
+        const mag_sq = self.innerProd(self);
+        if (mag_sq == 0) return self;
+        return self.scaled(1.0 / @sqrt(mag_sq));
+    }
+};
+
+pub const Vec4 = extern struct {
+    x: f32,
+    y: f32,
+    z: f32,
+    w: f32,
+
+    pub fn innerProd(self: Vec4, other: Vec4) f32 {
+        return @mulAdd(f32, self.x, other.x, self.y * other.y) + @mulAdd(f32, self.z, other.z, self.w * other.w);
+    }
+
+    /// The point this homogeneous vector stands for, divided through by `w`.
+    pub fn toCartesian(self: Vec4) Vec3 {
+        return .{ .x = self.x / self.w, .y = self.y / self.w, .z = self.z / self.w };
+    }
+};
+
+pub const Mat4 = extern struct {
+    r0: Vec4,
+    r1: Vec4,
+    r2: Vec4,
+    r3: Vec4,
+
+    pub const identity: Mat4 = .{
+        .r0 = .{ .x = 1, .y = 0, .z = 0, .w = 0 },
+        .r1 = .{ .x = 0, .y = 1, .z = 0, .w = 0 },
+        .r2 = .{ .x = 0, .y = 0, .z = 1, .w = 0 },
+        .r3 = .{ .x = 0, .y = 0, .z = 0, .w = 1 },
+    };
+
+    /// `lhs` applied after `rhs`.
+    pub fn times(lhs: Mat4, rhs: Mat4) Mat4 {
+        const V4 = @Vector(4, f32);
+        const b: V4 = .{ rhs.r0.x, rhs.r0.y, rhs.r0.z, rhs.r0.w };
+        const d: V4 = .{ rhs.r1.x, rhs.r1.y, rhs.r1.z, rhs.r1.w };
+        const f: V4 = .{ rhs.r2.x, rhs.r2.y, rhs.r2.z, rhs.r2.w };
+        const h: V4 = .{ rhs.r3.x, rhs.r3.y, rhs.r3.z, rhs.r3.w };
+        var rows: [4]V4 = undefined;
+        for (&rows, [4]Vec4{ lhs.r0, lhs.r1, lhs.r2, lhs.r3 }) |*row, l| {
+            const temp2 = @mulAdd(V4, @splat(l.z), f, @as(V4, @splat(l.w)) * h);
+            const temp = @mulAdd(V4, @splat(l.y), d, temp2);
+            row.* = @mulAdd(V4, @splat(l.x), b, temp);
+        }
+        return .{
+            .r0 = .{ .x = rows[0][0], .y = rows[0][1], .z = rows[0][2], .w = rows[0][3] },
+            .r1 = .{ .x = rows[1][0], .y = rows[1][1], .z = rows[1][2], .w = rows[1][3] },
+            .r2 = .{ .x = rows[2][0], .y = rows[2][1], .z = rows[2][2], .w = rows[2][3] },
+            .r3 = .{ .x = rows[3][0], .y = rows[3][1], .z = rows[3][2], .w = rows[3][3] },
+        };
+    }
+
+    pub fn timesVec4(self: Mat4, v: Vec4) Vec4 {
+        return .{
+            .x = self.r0.innerProd(v),
+            .y = self.r1.innerProd(v),
+            .z = self.r2.innerProd(v),
+            .w = self.r3.innerProd(v),
+        };
+    }
+
+    /// The matrix with its row for z set to zero, which lays whatever it
+    /// places flat on the plane z = 0, as CSS flattens a 3D transformed
+    /// element into the plane of a parent whose `transform-style` is `flat`.
+    pub fn flattened(self: Mat4) Mat4 {
+        var flat = self;
+        flat.r2 = .{ .x = 0, .y = 0, .z = 0, .w = 0 };
+        return flat;
+    }
+
+    /// CSS's `translate3d(x, y, z)`.
+    pub fn translation(delta: Vec3) Mat4 {
+        return .{
+            .r0 = .{ .x = 1, .y = 0, .z = 0, .w = delta.x },
+            .r1 = .{ .x = 0, .y = 1, .z = 0, .w = delta.y },
+            .r2 = .{ .x = 0, .y = 0, .z = 1, .w = delta.z },
+            .r3 = .{ .x = 0, .y = 0, .z = 0, .w = 1 },
+        };
+    }
+
+    /// CSS's `scale3d(x, y, z)`.
+    pub fn scaling(factors: Vec3) Mat4 {
+        return .{
+            .r0 = .{ .x = factors.x, .y = 0, .z = 0, .w = 0 },
+            .r1 = .{ .x = 0, .y = factors.y, .z = 0, .w = 0 },
+            .r2 = .{ .x = 0, .y = 0, .z = factors.z, .w = 0 },
+            .r3 = .{ .x = 0, .y = 0, .z = 0, .w = 1 },
+        };
+    }
+
+    /// CSS's `rotateX(angle)`, with the angle in radians.
+    pub fn rotationX(angle: f32) Mat4 {
+        const c = @cos(angle);
+        const s = @sin(angle);
+        return .{
+            .r0 = .{ .x = 1, .y = 0, .z = 0, .w = 0 },
+            .r1 = .{ .x = 0, .y = c, .z = -s, .w = 0 },
+            .r2 = .{ .x = 0, .y = s, .z = c, .w = 0 },
+            .r3 = .{ .x = 0, .y = 0, .z = 0, .w = 1 },
+        };
+    }
+
+    /// CSS's `rotateY(angle)`, with the angle in radians.
+    pub fn rotationY(angle: f32) Mat4 {
+        const c = @cos(angle);
+        const s = @sin(angle);
+        return .{
+            .r0 = .{ .x = c, .y = 0, .z = s, .w = 0 },
+            .r1 = .{ .x = 0, .y = 1, .z = 0, .w = 0 },
+            .r2 = .{ .x = -s, .y = 0, .z = c, .w = 0 },
+            .r3 = .{ .x = 0, .y = 0, .z = 0, .w = 1 },
+        };
+    }
+
+    /// CSS's `rotateZ(angle)` and `rotate(angle)`, with the angle in
+    /// radians. A positive angle turns clockwise on screen, since y grows
+    /// downward.
+    pub fn rotationZ(angle: f32) Mat4 {
+        const c = @cos(angle);
+        const s = @sin(angle);
+        return .{
+            .r0 = .{ .x = c, .y = -s, .z = 0, .w = 0 },
+            .r1 = .{ .x = s, .y = c, .z = 0, .w = 0 },
+            .r2 = .{ .x = 0, .y = 0, .z = 1, .w = 0 },
+            .r3 = .{ .x = 0, .y = 0, .z = 0, .w = 1 },
+        };
+    }
+
+    /// CSS's `perspective(distance)`: the viewer stands `distance` in front
+    /// of the plane z = 0, and a point nearer to it draws larger.
+    pub fn perspective(distance: f32) Mat4 {
+        var m = identity;
+        m.r3.z = -1 / distance;
+        return m;
+    }
+
+    /// The matrix as it applies about `origin`, as CSS applies a transform
+    /// about its `transform-origin` and a perspective about its
+    /// `perspective-origin`: moved so that `origin` is where it turns.
+    pub fn about(self: Mat4, origin: Vec3) Mat4 {
+        return translation(origin).times(self).times(translation(origin.scaled(-1)));
+    }
+};
+
+/// A line in a plane's own coordinates, and the side of it to keep: the
+/// points where `a * x + b * y + c` is not negative.
+pub const HalfPlane = extern struct {
+    a: f32,
+    b: f32,
+    c: f32,
+
+    pub fn holds(half: HalfPlane, x: f32, y: f32) bool {
+        return @mulAdd(f32, half.a, x, @mulAdd(f32, half.b, y, half.c)) >= 0;
+    }
+
+    /// The same half-plane in the coordinates of another plane that lies in
+    /// this one, whose points `map` takes into this plane's coordinates. A
+    /// point keeps its side as long as `map` gives it a positive third
+    /// coordinate, which is true of a point in front of the viewer.
+    pub fn through(half: HalfPlane, map: Homography) HalfPlane {
+        const h = map.h;
+        return .{
+            .a = half.a * h[0][0] + half.b * h[1][0] + half.c * h[2][0],
+            .b = half.a * h[0][1] + half.b * h[1][1] + half.c * h[2][1],
+            .c = half.a * h[0][2] + half.b * h[1][2] + half.c * h[2][2],
+        };
+    }
+
+    /// The four half-planes whose common part is `rect`.
+    pub fn around(rect: geometry.Rect) [4]HalfPlane {
+        return .{
+            .{ .a = 1, .b = 0, .c = -rect.x },
+            .{ .a = -1, .b = 0, .c = rect.x + rect.w },
+            .{ .a = 0, .b = 1, .c = -rect.y },
+            .{ .a = 0, .b = -1, .c = rect.y + rect.h },
+        };
+    }
+};
+
+/// The map between a plane's own coordinates and the screen, or another
+/// plane. A point `(x, y)` of the plane lands at `h * (x, y, 1)`, divided
+/// by its third coordinate. It is the rows of a 4x4 matrix for x, y and w,
+/// and its columns for x, y and the translation, since the plane has z = 0.
+/// From the probe's `raster.zig`.
+pub const Homography = struct {
+    h: [3][3]f32,
+
+    /// The part of `m` that places the points of the plane z = 0.
+    pub fn of(m: Mat4) Homography {
+        return .{ .h = .{
+            .{ m.r0.x, m.r0.y, m.r0.w },
+            .{ m.r1.x, m.r1.y, m.r1.w },
+            .{ m.r3.x, m.r3.y, m.r3.w },
+        } };
+    }
+
+    /// The map that undoes this one. A map that flattens the plane to a line
+    /// has none, and gives a map of infinities.
+    pub fn inverse(map: Homography) Homography {
+        const m = map.h;
+        const c00 = m[1][1] * m[2][2] - m[1][2] * m[2][1];
+        const c01 = m[1][2] * m[2][0] - m[1][0] * m[2][2];
+        const c02 = m[1][0] * m[2][1] - m[1][1] * m[2][0];
+        const det = m[0][0] * c00 + m[0][1] * c01 + m[0][2] * c02;
+        const f = 1 / det;
+        return .{ .h = .{
+            .{ c00 * f, (m[0][2] * m[2][1] - m[0][1] * m[2][2]) * f, (m[0][1] * m[1][2] - m[0][2] * m[1][1]) * f },
+            .{ c01 * f, (m[0][0] * m[2][2] - m[0][2] * m[2][0]) * f, (m[0][2] * m[1][0] - m[0][0] * m[1][2]) * f },
+            .{ c02 * f, (m[0][1] * m[2][0] - m[0][0] * m[2][1]) * f, (m[0][0] * m[1][1] - m[0][1] * m[1][0]) * f },
+        } };
+    }
+
+    /// Where a point lands, as three coordinates whose third divides the
+    /// first two.
+    pub fn apply(map: Homography, x: f32, y: f32) [3]f32 {
+        const h = map.h;
+        return .{
+            h[0][0] * x + h[0][1] * y + h[0][2],
+            h[1][0] * x + h[1][1] * y + h[1][2],
+            h[2][0] * x + h[2][1] * y + h[2][2],
+        };
+    }
+};
+
+test "a perspective draws a point in front of the plane larger and keeps it in front" {
+    const m = Mat4.translation(.{ .x = 640, .y = 400, .z = 0 }).times(Mat4.perspective(1000));
+    const near = m.timesVec4(.{ .x = 100, .y = 0, .z = 500, .w = 1 }).toCartesian();
+    const far = m.timesVec4(.{ .x = 100, .y = 0, .z = -500, .w = 1 }).toCartesian();
+    try std.testing.expectApproxEqAbs(@as(f32, 840), near.x, 1e-3);
+    try std.testing.expectApproxEqAbs(@as(f32, 640 + 100.0 / 1.5), far.x, 1e-3);
+    try std.testing.expect(near.z > far.z);
+}
+
+test "a quarter turn about y takes x to minus z" {
+    const p = Mat4.rotationY(std.math.pi / 2.0).timesVec4(.{ .x = 1, .y = 0, .z = 0, .w = 1 });
+    try std.testing.expectApproxEqAbs(@as(f32, -1), p.z, 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f32, 0), p.x, 1e-6);
+}
+
+test "a turn about a point keeps that point where it is" {
+    const m = Mat4.rotationZ(1.1).about(.{ .x = 30, .y = 40, .z = 0 });
+    const kept = m.timesVec4(.{ .x = 30, .y = 40, .z = 0, .w = 1 });
+    try std.testing.expectApproxEqAbs(@as(f32, 30), kept.x, 1e-4);
+    try std.testing.expectApproxEqAbs(@as(f32, 40), kept.y, 1e-4);
+    const moved = m.timesVec4(.{ .x = 40, .y = 40, .z = 0, .w = 1 });
+    try std.testing.expectApproxEqAbs(@as(f32, 30 + 10 * @cos(1.1)), moved.x, 1e-4);
+    try std.testing.expectApproxEqAbs(@as(f32, 40 + 10 * @sin(1.1)), moved.y, 1e-4);
+}
+
+test "a homography and its inverse undo each other" {
+    const m = Mat4.translation(.{ .x = 200, .y = 150, .z = 0 }).times(Mat4.perspective(600)).times(Mat4.rotationY(0.6)).times(Mat4.rotationX(-0.3));
+    const map: Homography = .of(m);
+    const back = map.inverse();
+    const on_screen = map.apply(12, -7);
+    const again = back.apply(on_screen[0] / on_screen[2], on_screen[1] / on_screen[2]);
+    try std.testing.expectApproxEqAbs(@as(f32, 12), again[0] / again[2], 1e-3);
+    try std.testing.expectApproxEqAbs(@as(f32, -7), again[1] / again[2], 1e-3);
+}
+
+test "a half-plane keeps its points through a map into its plane" {
+    // The half x >= 10 of a plane, seen from a plane moved by (4, 0).
+    const half: HalfPlane = .{ .a = 1, .b = 0, .c = -10 };
+    const moved = half.through(.of(Mat4.translation(.{ .x = 4, .y = 0, .z = 0 })));
+    try std.testing.expect(moved.holds(6, 0));
+    try std.testing.expect(!moved.holds(5.9, 3));
+    const sides = HalfPlane.around(.{ .x = 1, .y = 2, .w = 3, .h = 4 });
+    for (sides) |side| try std.testing.expect(side.holds(2.5, 4));
+    try std.testing.expect(!sides[1].holds(4.5, 4));
+}
+
+test {
+    _ = Bsp;
+    _ = Order;
+    _ = Overlap;
+    _ = @import("space/scenes.zig");
+    _ = @import("space/test.zig");
+}
