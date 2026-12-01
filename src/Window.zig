@@ -17,6 +17,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const assert = std.debug.assert;
 const Io = std.Io;
+const accessibility = @import("accessibility.zig");
 const backend = @import("backend.zig");
 const geometry = @import("geometry.zig");
 const input = @import("input.zig");
@@ -108,6 +109,12 @@ now: Io.Timestamp align(8) = .zero,
 firing: ?timer.Fired = null,
 /// The clipboard both ways, and what an input method composes.
 text_input: TextInput = .empty,
+/// Whether a tool that reads the window, such as a screen reader, listens,
+/// as the window's accessibility provider last said. While it does not, the
+/// window does no accessibility work: `Ui.describe` returns at once.
+is_accessible: bool = false,
+/// What the window keeps to tell that tool what changed.
+accessible: accessibility.Recorder = .empty,
 
 /// The root view is always row 0.
 pub const root = 0;
@@ -193,6 +200,7 @@ pub fn deinit(core: *Self) void {
     core.text_fields.deinit(gpa);
     core.timers.deinit(gpa);
     core.text_input.deinit(gpa);
+    core.accessible.deinit(gpa);
     core.* = undefined;
 }
 
@@ -682,8 +690,9 @@ fn deviceSize(size: geometry.Size, scale: f32) [2]u32 {
     return .{ @round(size.w * scale), @round(size.h * scale) };
 }
 
-/// A window whose text a `Backend.Text` shapes and whose scene a
-/// `Backend.Renderer` draws.
+/// A window whose text a `Backend.Text` shapes, whose scene a
+/// `Backend.Renderer` draws, and which speaks to the tools that read it
+/// through the backend's accessibility provider.
 pub fn Window(comptime Backend: type) type {
     comptime backend.checkRenderer(Backend.Renderer);
     return struct {
@@ -692,6 +701,13 @@ pub fn Window(comptime Backend: type) type {
         /// renderer.
         text: text.System(Backend.Text),
         renderer: Backend.Renderer,
+        accessibility: Provider,
+
+        const Provider = backend.AccessibilityProvider(Backend);
+
+        /// Whether a tool may ever listen. A window on a backend with no
+        /// provider compiles every accessibility step out.
+        const speaks = Provider != backend.NullAccessibility;
 
         pub const Options = Self.Options;
         pub const FrameStats = Self.FrameStats;
@@ -726,15 +742,18 @@ pub fn Window(comptime Backend: type) type {
             errdefer core.deinit();
             var system: text.System(Backend.Text) = try .init(gpa, io, text_options);
             errdefer system.deinit(gpa);
+            var provider: Provider = try .init(gpa, io, options.wake);
+            errdefer provider.deinit();
             const size = deviceSize(options.size, options.scale);
             const renderer: Backend.Renderer = if (RendererContext == void)
                 try .init(gpa, io, options.surface, size)
             else
                 try .init(gpa, io, context, options.surface, size);
-            return .{ .core = core, .text = system, .renderer = renderer };
+            return .{ .core = core, .text = system, .renderer = renderer, .accessibility = provider };
         }
 
         pub fn deinit(window: *@This()) void {
+            window.accessibility.deinit();
             window.renderer.deinit();
             window.text.deinit(window.core.gpa);
             window.core.deinit();
@@ -828,23 +847,65 @@ pub fn Window(comptime Backend: type) type {
             return timer.hasFrame(&window.core);
         }
 
-        /// Whether the next `frame` has anything to draw. An app asks the
-        /// platform for a frame only while this holds.
+        /// Whether the next `frame` has anything to draw, or anything to
+        /// tell a tool that reads the window or to hear from it. An app asks
+        /// the platform for a frame only while this holds.
         pub fn needsFrame(window: *const @This()) bool {
+            if (speaks and window.providerWaits()) return true;
             return window.core.needsFrame();
         }
 
         /// Brings the scene up to date and draws it. A frame with nothing
-        /// marked does nothing and draws nothing.
+        /// marked does nothing and draws nothing. While a tool reads the
+        /// window, the frame first runs the actions it asked for, and ends
+        /// by telling it what changed.
         pub fn frame(window: *@This()) !void {
             const core = &window.core;
-            if (!try core.update(&window.text)) return;
+            if (speaks) try window.readProvider();
+            if (!try core.update(&window.text)) {
+                if (speaks) try window.updateProvider();
+                return;
+            }
             window.renderer.draw(&core.scene) catch |err| {
                 core.is_stale = true;
                 return err;
             };
             core.scene.uploads.clearRetainingCapacity();
             core.scene.upload_bytes.clearRetainingCapacity();
+            if (speaks) try window.updateProvider();
+        }
+
+        /// Whether the provider waits on the window: a tool started or
+        /// stopped listening, asked for an action, or has a change to hear
+        /// that no frame would bring about otherwise.
+        fn providerWaits(window: *const @This()) bool {
+            const core = &window.core;
+            const listening = window.accessibility.isActive();
+            if (listening != core.is_accessible) return true;
+            return listening and (window.accessibility.hasRequest() or core.accessible.hasChanges(core));
+        }
+
+        /// Learns from the provider whether a tool listens, and runs the
+        /// actions it asked for.
+        fn readProvider(window: *@This()) !void {
+            const core = &window.core;
+            accessibility.setListening(core, window.accessibility.isActive());
+            while (window.accessibility.takeRequest()) |request| {
+                if (core.is_accessible) try accessibility.perform(core, request);
+            }
+        }
+
+        /// Hands the provider what changed since the last update, while a
+        /// tool listens. An update that does not reach it makes the next
+        /// one hold every node.
+        fn updateProvider(window: *@This()) !void {
+            const core = &window.core;
+            if (!core.is_accessible) return;
+            const changes = try core.accessible.build(core) orelse return;
+            window.accessibility.update(&changes) catch |err| {
+                core.accessible.is_full = true;
+                return err;
+            };
         }
     };
 }

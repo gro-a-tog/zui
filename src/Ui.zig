@@ -25,6 +25,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const assert = std.debug.assert;
 const Io = std.Io;
+const accessibility = @import("accessibility.zig");
 const edit = @import("edit.zig");
 const field = @import("field.zig");
 const geometry = @import("geometry.zig");
@@ -816,6 +817,26 @@ fn appendIcon(ui: *Ui, drawn: Icon, look: style.Icon) Allocator.Error!void {
         .color = look.color orelse inherited.color,
         .color_source = if (look.color != null) Tape.own_color else ui.color_source,
     });
+}
+
+/// Says what `node` is to a tool that reads the window, such as a screen
+/// reader: its role, its name when the texts inside it do not give it one,
+/// and the states only the body knows, such as whether it is checked.
+/// Whether it can be clicked or focused, where it is and what is inside it,
+/// zui knows from the element itself. A text needs no description: it is a
+/// label, or it names the element around it when that element's role takes
+/// its name from its content, as a button's does.
+///
+/// `node` is any element the running body declared, a slot that `mount`
+/// returned among them, and a second description replaces the first. It
+/// does nothing while no tool listens and nothing in an event pass, so a
+/// component describes its element each time it declares it and pays one
+/// branch for it when nobody listens.
+pub fn describe(ui: *Ui, node: Node, description: accessibility.Description) void {
+    if (!ui.core.is_accessible or ui.mode != .render or ui.err != null) return;
+    ui.tape.describe(ui.core.gpa, @backingInt(node), description) catch |err| {
+        ui.err = err;
+    };
 }
 
 /// Runs the body of view `index`, whose state is `state`, into that view's
