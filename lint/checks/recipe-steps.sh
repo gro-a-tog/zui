@@ -20,6 +20,10 @@
 #   runs only when another recipe built it first. The text frame's
 #   benchmark found no zui-bench in a fresh worktree, and the keyboard's
 #   window got its demo from whichever recipe happened to build it.
+# - A step that edits the source more times than it runs a test and puts
+#   the file back, as "two more breaks, each undone with git checkout"
+#   followed by two bare edits. A run of every recipe applied both and left
+#   src/app.zig broken for the next recipe.
 #
 # With no file named, it reads every recipe under the map. Run from the
 # repository root.
@@ -45,6 +49,15 @@ hits=$(awk '
         for (i = 2; i <= n; i += 2)
             if (parts[i] ~ /^(\$V\/|zig |sh |env |bench\/|git |sed |magick |python3 |for |cd |\.\/)/ && parts[i] ~ /<[a-z][a-z0-9|-]*>/)
                 printf "%s:%d: a placeholder in a command: %s\n", FILENAME, FNR, substr(parts[i], 1, 100)
+        # Each edit of the source needs a test run and a restore of its own.
+        edits = 0; restores = 0; captures = 0
+        for (i = 2; i <= n; i += 2) {
+            if (parts[i] ~ /^(sed -i|perl -0?pi|git apply)/) edits++
+            if (parts[i] ~ /^git checkout/) restores++
+            if (parts[i] ~ /^\$V\/capture\.sh/ || parts[i] ~ /^\$V\/compositor\.sh start .*capture\.sh/) captures++
+        }
+        if (edits > restores || edits > captures)
+            printf "%s:%d: %d edits of the source against %d test runs and %d restores: %s\n", FILENAME, FNR, edits, captures, restores, substr($0, 1, 80)
         # Programs the steps run, and the steps they build, to compare at
         # the end of the file. zui-bench is what the step bench builds.
         rest = $0
