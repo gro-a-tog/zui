@@ -41,12 +41,13 @@ pub fn resolve(base: Tape.Paint, target: Tape.Target, state: State) Tape.Paint {
 /// and counts the rewrite. Nothing happens to an element that is gone or
 /// has no look.
 pub fn refresh(core: *Core, ref: Pointer.Ref) void {
-    // A text field's caret and selection show with its focus, which paint
-    // left at rest as it left the field's own look.
-    if (core.text_fields.states.count() != 0) field.showFocus(core, ref.element);
     const at = Pointer.locate(core, ref) orelse return;
     const target = core.views.items(.tape)[at.view].targets.items[at.target];
     if (!target.flags.hasAny(.looks)) return;
+    // A text field's caret and selection show with its focus, which paint
+    // left at rest as it left the field's own look. A field's box always
+    // has a focus look.
+    if (target.key_context == field.context) field.showFocus(core, ref.element);
     const pointer = &core.pointer;
     const state: State = .{
         .hovered = pointer.isOver(ref.element),

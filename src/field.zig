@@ -538,7 +538,7 @@ pub fn showFocus(core: *Core, key: Tape.Key) void {
         store.blinking = key;
         store.blink_start = nanosOf(core.now);
         reportCaret(core, key, state);
-        TextInput.afterPaint(core);
+        placeCaret(core, state);
     }
     const shows_caret = is_focused and !state.hides_caret and state.blink.isShownAfter(nanosOf(core.now) - store.blink_start);
     repaintMark(core, state, state.caret, if (shows_caret) state.caret_color else .transparent);
@@ -591,6 +591,20 @@ fn reportCaret(core: *Core, key: Tape.Key, state: *const State) void {
     const box = rects[state.box];
     const shown = rects[state.caret];
     TextInput.reportCaret(core, state.view, key, .{ .x = shown.x - box.x, .y = shown.y - box.y, .w = shown.w, .h = shown.h });
+}
+
+/// Puts the caret that `reportCaret` reported where the window shows it,
+/// as the frame after a paint would, for a field that gains the focus with
+/// no paint to come. It reaches the frame's `TextInput.afterPaint` no
+/// second way, since a second caller kept that from being inlined into the
+/// frame and cost every frame about 16 instructions.
+fn placeCaret(core: *Core, state: *const State) void {
+    const reported = if (core.text_input.caret) |*reported| reported else return;
+    const tape = &core.views.items(.tape)[state.view];
+    const shown = tape.nodes.items(.rect)[state.caret];
+    const origin = viewOrigin(core, state.view);
+    const moved = hit.shift(tape, state.caret, core.scene.scale);
+    reported.placed = .{ .x = (origin.x + shown.x) - moved.x, .y = (origin.y + shown.y) - moved.y, .w = shown.w, .h = shown.h };
 }
 
 /// Puts what is selected on the primary selection, when anything is.
@@ -1431,6 +1445,12 @@ test "the input method hears where the focused field draws its caret" {
     try testing.expectEqual(text_x + (2 * 7), drawn.x);
     try testing.expectEqual(drawn, asked.textInput().?.caret);
     try window.key("home");
+    try testing.expectEqual((try Marks.of(window)).caret.?, asked.textInput().?.caret);
+    // The focus leaves and comes back, and no body runs to report the caret.
+    try window.key("tab");
+    try testing.expectEqual(null, asked.textInput());
+    try window.key("shift+tab");
+    try testing.expectEqual(0, window.lastFrame().stats.views_rendered);
     try testing.expectEqual((try Marks.of(window)).caret.?, asked.textInput().?.caret);
     try window.click(.{ .id = .named("ok") });
     try testing.expectEqual(null, asked.textInput());
