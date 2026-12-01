@@ -88,6 +88,12 @@ pub fn Platform(comptime Inner: type, comptime design: geometry.Size) type {
                     .caret = .{ .x = caret.x * by, .y = caret.y * by, .w = caret.w * by, .h = caret.h * by },
                 });
             }
+
+            /// Whether the system stopped showing the window, as `Inner`
+            /// says where its window can tell (`zui.backend.isSuspended`).
+            pub fn isSuspended(window: *const Window) bool {
+                return zui.backend.isSuspended(window.inner);
+            }
         };
 
         pub fn init(gpa: Allocator, io: Io, options: Options) !Self {
@@ -282,6 +288,60 @@ test "the caret reaches the input method in the window's pixels" {
     try testing.expectEqual(geometry.Rect{ .x = 200, .y = 100, .w = 2, .h = 20 }, asked.caret);
     window.setTextInput(null);
     try testing.expectEqual(null, window.inner.text_input);
+}
+
+/// A platform of one window that says whether the system shows it, which is
+/// all that the test of `isSuspended` reaches of a platform.
+const Covered = struct {
+    window: Window = .{},
+
+    pub const Options = struct {};
+
+    pub const Window = struct {
+        is_suspended: bool = false,
+
+        pub fn isSuspended(window: *const Window) bool {
+            return window.is_suspended;
+        }
+    };
+
+    pub fn init(gpa: Allocator, io: Io, options: Options) Allocator.Error!Covered {
+        _ = gpa;
+        _ = io;
+        _ = options;
+        return .{};
+    }
+
+    pub fn deinit(covered: *Covered) void {
+        covered.* = undefined;
+    }
+
+    pub fn openWindow(covered: *Covered, options: zui.backend.WindowOptions) Allocator.Error!*Window {
+        _ = options;
+        return &covered.window;
+    }
+
+    pub fn closeWindow(covered: *Covered, window: *Window) void {
+        _ = covered;
+        _ = window;
+    }
+};
+
+test "a window is suspended when the platform under it says so, and shown when that platform cannot tell" {
+    var covered: Platform(Covered, full_hd) = try .init(testing.allocator, testing.io, .{});
+    defer covered.deinit();
+    const window = try covered.openWindow(.{});
+    defer covered.closeWindow(window);
+    try testing.expect(!window.isSuspended());
+    window.inner.is_suspended = true;
+    try testing.expect(window.isSuspended());
+
+    // The testing platform's windows say nothing of it.
+    var shown: Fitted = try .init(testing.allocator, testing.io, .{});
+    defer shown.deinit();
+    const plain = try shown.openWindow(.{});
+    defer shown.closeWindow(plain);
+    try testing.expect(!plain.isSuspended());
 }
 
 /// A view that fills its window with one color.
