@@ -1,0 +1,59 @@
+# Benchmark scenes
+
+The benchmark builds the same user interface in zui and in gpui and compares
+the CPU time each library needs to build one frame. This file defines the
+scenes. An implementation of a scene in either library must match it exactly,
+so that both sides do the same work.
+
+## What one sample measures
+
+One sample is the time to build one frame: from the change in application
+state to a finished scene that a renderer could draw. It covers running the
+application's view code, layout, hit-test bookkeeping, and painting into the
+scene, including whatever sorting or batching the library does before it
+hands the scene to its renderer. It excludes encoding GPU commands, GPU
+execution, and presentation.
+
+Both sides run headless, in a release build, at a scale factor of 1.0, in a
+window of 1920 by 1080 logical pixels.
+
+Every implementation prints, for each run, the number of rectangles its
+finished scene holds, so that a run that skipped the work is visible.
+
+## The grid scene
+
+A column of rows. Each row holds cells. Every element is on screen.
+
+| Element | Count | Layout | Paint |
+|---|---|---|---|
+| Root | 1 | Column. Fills the window. Padding `root_pad` on all sides. Gap `gap` between rows. | Nothing. |
+| Row | `rows` | Row. Fills the root's width. Height fits its cells. Padding `row_pad` on all sides. Gap `gap` between cells. | Background `#202020`. Corner radius 4. |
+| Cell | `rows * cells` | Height `cell_h`. A cell with an even index in its row has no width of its own and takes an equal share of the row's free width. A cell with an odd index has width `fixed_w`. | Background from the color rule. Border 1 pixel, white. Corner radius 3. |
+
+Sizes:
+
+| Size | `rows` | `cells` | `cell_h` | `row_pad` | `gap` | `fixed_w` | `root_pad` | Elements |
+|---|---|---|---|---|---|---|---|---|
+| `small` | 50 | 20 | 12 | 2 | 2 | 48 | 8 | 1,051 |
+| `large` | 100 | 100 | 6 | 1 | 2 | 8 | 8 | 10,101 |
+
+The color rule gives the cell at row `r` and index `c` the opaque color whose
+24-bit RGB value is `(r * 31 + c * 17 + v) mod 2^24`, where `v` is the cell's
+version. Every version starts at 0. The variant says how versions change from
+frame to frame, where `f` is the frame number.
+
+A finished grid scene holds one rectangle per row and one per cell, unless a
+library splits a rectangle into several for its own reasons. The printed
+count says which.
+
+## Variants
+
+| Variant | What changes between frames | What it shows |
+|---|---|---|
+| `rebuild` | Every cell's version is the frame number. | The cost of building a whole frame from nothing. |
+| `one-cell` | One cell's version increases. The cell is number `f mod (rows * cells)`, counting row by row. | How much of the frame the library rebuilds when one small thing changes. |
+| `text` | As `rebuild`, and each cell also shows the text `r<row>c<index>`, such as `r12c7`, in a 10 pixel sans-serif font, clipped to the cell. | The cost of text in a rebuilt frame. |
+
+Each side implements a variant the way a competent user of that library would
+write it for speed. For `one-cell`, that means each row is a unit the library
+can keep when it does not change: a cached view in gpui, a view in zui.
