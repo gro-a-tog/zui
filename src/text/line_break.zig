@@ -221,8 +221,8 @@ const State = struct {
     /// The unit right before the position.
     before: Unit,
     /// The class that an `X SP*` in a rule matches: of the unit before the
-    /// position, or of the unit before the spaces that end there. It is SP
-    /// itself when the text starts with spaces.
+    /// position, or of the unit before the spaces that end there. It stays
+    /// BK, which no such rule names, while the text has had spaces only.
     before_spaces: Class,
     /// Whether the unit before `before` is East Asian, for LB19a.
     is_east_asian_two_before: bool,
