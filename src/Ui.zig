@@ -972,7 +972,7 @@ inline fn append(ui: *Ui, kind: Tape.Kind, box: style.Box) Allocator.Error!Appen
         .payload = if (kind == .box) @backingInt(hit.Handle.init(box)) else 0,
         .rect = undefined,
     });
-    if (box.isTarget()) try ui.appendTarget(.init(index, box));
+    if (box.isTarget()) try ui.appendTarget(.init(index, kind, box));
     if (box.isClip()) try ui.appendClip(index, key, box.scroll);
     if (box.hasDecor()) try ui.appendDecor(.init(index, box));
     return .{ .index = index, .key = key };

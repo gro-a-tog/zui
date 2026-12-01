@@ -173,10 +173,14 @@ pub const Target = struct {
         scrollable: bool = false,
         /// The element is a scroll container, which zui moves.
         scrolls: bool = false,
-        _: u1 = 0,
+        /// The element is a box that declares a pointer shape or that it can
+        /// be dragged, which its `payload` holds as a `hit.Handle`. The flag
+        /// lets a hit test pass over every other element without reading
+        /// its payload.
+        handle: bool = false,
 
         /// What makes an element take the pointer.
-        pub const pointer: Flags = .{ .clickable = true, .hover = true, .focusable = true };
+        pub const pointer: Flags = .{ .clickable = true, .hover = true, .focusable = true, .handle = true };
 
         /// The looks an element may have.
         pub const looks: Flags = .{ .hover = true, .active = true, .focus = true };
@@ -187,8 +191,9 @@ pub const Target = struct {
         }
     };
 
-    /// What `box` declares for the element at `node`.
-    pub inline fn init(node: u32, box: style.Box) Target {
+    /// What `box` declares for the element at `node`, which is of `kind`.
+    /// Only a box holds a `hit.Handle`, so only a box has the flag `handle`.
+    pub inline fn init(node: u32, kind: Kind, box: style.Box) Target {
         return .{
             .node = node,
             .flags = .{
@@ -199,6 +204,7 @@ pub const Target = struct {
                 .focusable = box.focusable,
                 .scrollable = box.scrollable,
                 .scrolls = box.scroll != .none,
+                .handle = kind == .box and (box.cursor != .default or box.draggable),
             },
             .hover = box.hover,
             .active = box.active,
