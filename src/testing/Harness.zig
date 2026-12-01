@@ -250,13 +250,19 @@ pub const Driver = struct {
     }
 
     /// Presses and releases a key, written as a keymap writes it:
-    /// `"ctrl+shift+tab"`.
+    /// `"ctrl+shift+tab"`. With no modifier held, a key that types a
+    /// character types it right after the press, as a platform reports the
+    /// text of a press: `"space"` types a space. With a modifier held it
+    /// types nothing, since what it would type depends on the layout.
     pub fn key(driver: *Driver, comptime spec: []const u8) !void {
         const keystroke = comptime input.keymap(.{.{ spec, input.actions.activate }})[0].keystroke;
-        try driver.act(&.{
-            .{ .key = .{ .keystroke = keystroke, .pressed = true, .repeat = false } },
-            .{ .key = .{ .keystroke = keystroke, .pressed = false, .repeat = false } },
-        });
+        const down: input.Event = .{ .key = .{ .keystroke = keystroke, .pressed = true, .repeat = false } };
+        const up: input.Event = .{ .key = .{ .keystroke = keystroke, .pressed = false, .repeat = false } };
+        if (comptime typedBy(keystroke)) |typed| {
+            try driver.act(&.{ down, .{ .text = .init(typed) }, up });
+        } else {
+            try driver.act(&.{ down, up });
+        }
     }
 
     /// Commits `text` as an input method would, in pieces that each fit an
@@ -335,6 +341,18 @@ pub const Driver = struct {
         return focused.element == (try driver.find(target)).key;
     }
 };
+
+/// The text a press of `keystroke` types: the key's character when no
+/// modifier is held, and nothing for a key with a name or with a modifier.
+fn typedBy(comptime keystroke: input.Keystroke) ?[]const u8 {
+    if (@backingInt(keystroke.mods) != 0) return null;
+    const code_point = @backingInt(keystroke.key);
+    if (code_point == 0 or code_point > 0x10ffff) return null;
+    var buffer: [4]u8 = undefined;
+    const len = std.unicode.utf8Encode(@intCast(code_point), &buffer) catch return null;
+    const typed = buffer[0..len].*;
+    return &typed;
+}
 
 /// The key that element `node` of view `index` hashed its own key from.
 fn parentKey(core: *const Core, index: u32, node: u32) Tape.Key {

@@ -14,9 +14,11 @@
 //! `actions`, bound in `keymap` to the keys the desktop's own text fields
 //! use. The bindings name the key context `context`, so they apply only
 //! while a field has the focus, and there they beat a binding for
-//! everywhere on the same key: Enter submits the field and Space types a
-//! space, where elsewhere both activate. A window takes them in its keymap:
-//! `zui.input.default_keymap ++ zui.field.keymap`.
+//! everywhere on the same key: Enter submits the field where elsewhere it
+//! activates. Space is bound to `Action.none`, which takes it back from the
+//! binding that activates, so it types its space as any other key types its
+//! character. A window takes the bindings in its keymap, through
+//! `App.openWindow`: `zui.input.default_keymap ++ zui.field.keymap`.
 //!
 //! A field declares four elements: a box that takes the focus and clicks, a
 //! box inside its padding that clips the text, and in that a selection, the
@@ -77,8 +79,6 @@ pub const actions = struct {
     pub const select_all: input.Action = .named(context_name ++ ".select_all");
     /// What `Result.submitted` reports.
     pub const submit: input.Action = .named(context_name ++ ".submit");
-    /// Types a space, which outside a field is the key that activates.
-    pub const insert_space: input.Action = .named(context_name ++ ".insert_space");
 };
 
 /// The editing keys of the text fields of GTK and Qt, bound in `context`.
@@ -106,7 +106,7 @@ pub const keymap = input.keymap(.{
     .{ "ctrl+delete", actions.delete(.word_forward), context_name },
     .{ "ctrl+a", actions.select_all, context_name },
     .{ "enter", actions.submit, context_name },
-    .{ "space", actions.insert_space, context_name },
+    .{ "space", .none, context_name },
 });
 
 /// How a field looks. The defaults suit a light page.
@@ -303,7 +303,7 @@ fn react(ui: *Ui, box: Ui.Node, model: *Model, options: Options) Result {
         },
         .action => |action| {
             const focused = core.focused orelse return .{};
-            if (focused.element == key) return run(ui, model, options, action);
+            if (focused.element == key) return run(model, options, action);
         },
         else => {},
     }
@@ -311,7 +311,7 @@ fn react(ui: *Ui, box: Ui.Node, model: *Model, options: Options) Result {
 }
 
 /// Runs the command `action` names, if it is one of `actions`.
-fn run(ui: *Ui, model: *Model, options: Options, action: input.Action) Result {
+fn run(model: *Model, options: Options, action: input.Action) Result {
     const list = options.text;
     inline for (@typeInfo(Model.Motion).@"enum".field_names) |name| {
         const motion = @field(Model.Motion, name);
@@ -327,7 +327,6 @@ fn run(ui: *Ui, model: *Model, options: Options, action: input.Action) Result {
     }
     if (action == actions.select_all) model.selectAll(list.items);
     if (action == actions.submit) return .{ .submitted = true };
-    if (action == actions.insert_space) return .{ .changed = insert(ui, model, options, " ") };
     return .{};
 }
 
@@ -489,15 +488,17 @@ const Log = struct {
     sibling_runs: u32 = 0,
     changes: u32 = 0,
     submits: u32 = 0,
+    clicks: u32 = 0,
 
     fn deinit(log: *Log) void {
         log.text.deinit(log.gpa);
     }
 };
 
-/// A page with a field 200 wide at (10, 10), above a child view that never
-/// changes. The field's text starts at x 18, past its border and padding,
-/// and each character of the testing text stack is 7 wide.
+/// A page with a field 200 wide at (10, 10), above a button and a child
+/// view that never changes. The field's text starts at x 18, past its
+/// border and padding, and each character of the testing text stack is 7
+/// wide.
 const Form = struct {
     pub const Props = struct { log: *Log };
 
@@ -514,6 +515,9 @@ const Form = struct {
         });
         if (result.changed) log.changes += 1;
         if (result.submitted) log.submits += 1;
+        const button = ui.open(.{ .id = .named("ok"), .width = .{ .fixed = 40 }, .height = .{ .fixed = 20 }, .clickable = true, .focusable = true });
+        ui.close(button);
+        if (ui.wasClicked(button)) log.clicks += 1;
         _ = ui.mount(Sibling, .{ .log = log }, .{ .id = .named("sibling") });
     }
 
@@ -724,7 +728,7 @@ test "Backspace, Delete and typing replace the selection, and the word keys dele
     try testing.expectEqual(changes, log.changes);
 }
 
-test "Enter submits the field, and Space types a space where it would activate" {
+test "Enter submits the field, and Space types its space, where on a button both activate" {
     var log: Log = .{ .gpa = testing.allocator };
     defer log.deinit();
     var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
@@ -740,6 +744,16 @@ test "Enter submits the field, and Space types a space where it would activate" 
     try testing.expectEqual(1, log.submits);
     try testing.expectEqualStrings("a b", log.text.items);
     try testing.expectEqual(3, log.changes);
+
+    // The text a press of Space types reaches no element when a binding
+    // took the press.
+    try window.key("tab");
+    try testing.expect(try window.isFocused(.{ .id = .named("ok") }));
+    try window.key("space");
+    try window.key("enter");
+    try testing.expectEqual(2, log.clicks);
+    try testing.expectEqualStrings("a b", log.text.items);
+    try testing.expectEqual(1, log.submits);
 }
 
 test "a click puts the caret at the boundary nearest the pointer" {
