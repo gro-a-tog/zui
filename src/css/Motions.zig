@@ -1,0 +1,1178 @@
+//! What a sheet read at run time says of motion: its `@keyframes` rules,
+//! and its declarations of `transition` and `animation` and their
+//! longhands, read once into the values that `style.Keyframes`,
+//! `style.Transition` and `style.Animation` hold, and the cascade of those
+//! declarations for one element.
+//!
+//! **Keyframes** follow css-animations-1 §3. A `@keyframes` rule at the top
+//! of the sheet or inside `@layer` applies, and the last of one name wins.
+//! Its keyframe selectors are `from`, `to` and percentages, and keyframes
+//! of one offset merge, the later winning for each property. A declaration
+//! of `animation-timing-function` gives its keyframe's easing. Each other
+//! value is read by `css.compile`, as `Rules` reads a style rule's, but
+//! `transform`, which a keyframe holds as functions so that its angles
+//! keep their turns (`style.Transforms`).
+//!
+//! **Transitions and animations** follow css-transitions-1 §2 and
+//! css-animations-1 §4: each longhand is a list, a shorthand sets every
+//! longhand of its own, the first time in an item is its duration and the
+//! second its delay, and the lists of one element pair up by index, the
+//! others repeated to the length of `transition-property` or of
+//! `animation-name`. Each longhand cascades on its own, from the
+//! declaration of the largest `Rules.Rank` among the rules that match the
+//! element. What the winners make is built the first time an element needs
+//! it and kept by the winners, so that a steady frame allocates nothing.
+//!
+//! Modelled on `Rules`, after std/zig/Ast.zig: lists built once that index
+//! each other, freed by `deinit`, with what is built later in an
+//! `std.heap.ArenaAllocator`, as std/Build/Step.zig keeps what a build
+//! makes.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const classes = @import("classes.zig");
+const Rules = @import("cascade/Rules.zig");
+const Sheet = @import("Sheet.zig");
+const tokenizer = @import("tokenizer.zig");
+const values = @import("values.zig");
+const geometry = @import("../geometry.zig");
+const motion = @import("../motion.zig");
+const style = @import("../style.zig");
+const Token = tokenizer.Token;
+const Motions = @This();
+
+/// The keyframes of the sheet's `@keyframes` rules that apply.
+keyframes: []style.Keyframes,
+frames: []style.Keyframe,
+/// Every declaration of a longhand or a shorthand of motion that applies,
+/// in the sheet's order, and the items of their lists.
+reads: []const Read,
+items: []const Item,
+/// For each rule of the sheet, its reads in `reads`: those of its own
+/// declarations and of the `nested_declarations` rules inside it.
+runs: []const Sheet.Range,
+/// What the winners of an element's longhands built, by the winners.
+built: std.AutoHashMapUnmanaged(Winners, Built) = .empty,
+/// What `built` holds.
+arena: std.heap.ArenaAllocator,
+
+/// A longhand of `transition` or `animation`.
+pub const Longhand = enum(u4) {
+    transition_property,
+    transition_duration,
+    transition_timing_function,
+    transition_delay,
+    animation_name,
+    animation_duration,
+    animation_timing_function,
+    animation_delay,
+    animation_iteration_count,
+    animation_direction,
+    animation_fill_mode,
+    animation_play_state,
+};
+
+const longhand_count = @typeInfo(Longhand).@"enum".field_names.len;
+
+/// What one declaration sets: a list for each longhand it sets.
+pub const Read = struct {
+    /// Its index in `Sheet.declarations`.
+    declaration: u32,
+    important: bool,
+    sets: std.EnumSet(Longhand),
+    lists: std.EnumArray(Longhand, Sheet.Range),
+};
+
+/// One item of a longhand's list.
+pub const Item = union(enum) {
+    properties: style.Animatable.Set,
+    time: std.Io.Duration,
+    easing: motion.Easing,
+    /// An index into `keyframes`, or null for `none` or a name no rule has.
+    keyframes: ?u32,
+    count: f32,
+    direction: motion.css.Direction,
+    fill: motion.css.Fill,
+    play_state: style.Animation.PlayState,
+};
+
+/// For each longhand, the index into `reads` of its winning declaration,
+/// or `none`.
+pub const Winners = [longhand_count]u32;
+
+pub const none = std.math.maxInt(u32);
+
+/// What one element's winners make.
+pub const Built = struct {
+    transition: ?*const style.Transition = null,
+    animation: ?*const style.Animation = null,
+};
+
+/// Reads the keyframes and the motion declarations of `rules`, whose sheet
+/// it keeps pointers into, so `rules` outlives it.
+pub fn init(gpa: Allocator, rules: *const Rules) Allocator.Error!Motions {
+    var builder: Builder = .{ .gpa = gpa, .sheet = &rules.sheet };
+    errdefer builder.deinitOutput();
+    try builder.readKeyframes();
+    try builder.readDeclarations();
+    const frames = try builder.frames.toOwnedSlice(gpa);
+    errdefer gpa.free(frames);
+    // Each keyframes slices the frames, which may have moved.
+    var offset: usize = 0;
+    for (builder.keyframes.items) |*keyframes| {
+        keyframes.frames = frames[offset..][0..keyframes.frames.len];
+        offset += keyframes.frames.len;
+    }
+    const keyframes = try builder.keyframes.toOwnedSlice(gpa);
+    errdefer gpa.free(keyframes);
+    const reads = try builder.reads.toOwnedSlice(gpa);
+    errdefer gpa.free(reads);
+    return .{
+        .keyframes = keyframes,
+        .frames = frames,
+        .reads = reads,
+        .items = try builder.items.toOwnedSlice(gpa),
+        .runs = builder.runs,
+        .arena = .init(gpa),
+    };
+}
+
+pub fn deinit(motions: *Motions, gpa: Allocator) void {
+    gpa.free(motions.keyframes);
+    gpa.free(motions.frames);
+    gpa.free(motions.reads);
+    gpa.free(motions.items);
+    gpa.free(motions.runs);
+    motions.built.deinit(gpa);
+    motions.arena.deinit();
+    motions.* = undefined;
+}
+
+/// The transition and the animation that the rules of `rules` whose index
+/// entries are `entries` give the element they match.
+pub fn resolve(motions: *Motions, gpa: Allocator, rules: *const Rules, entries: []const u32) Allocator.Error!Built {
+    if (motions.reads.len == 0) return .{};
+    var winners: Winners = @splat(none);
+    var ranks: [longhand_count]Rules.Rank = undefined;
+    for (entries) |entry| {
+        const rule = rules.index.entries[entry].rule;
+        const run = motions.runs[rule];
+        for (motions.reads[run.start..run.end], run.start..) |read, r| {
+            var rank = if (read.important) rules.ranks[entry].important else rules.ranks[entry].normal;
+            rank.order = @intCast(@min(read.declaration, std.math.maxInt(u22)));
+            var longhands = read.sets.iterator();
+            while (longhands.next()) |longhand| {
+                const at = @backingInt(longhand);
+                if (winners[at] != none and rank.isBelow(ranks[at])) continue;
+                winners[at] = @intCast(r);
+                ranks[at] = rank;
+            }
+        }
+    }
+    const found = try motions.built.getOrPut(gpa, winners);
+    if (!found.found_existing) {
+        errdefer _ = motions.built.remove(winners);
+        found.value_ptr.* = try motions.build(winners);
+    }
+    return found.value_ptr.*;
+}
+
+/// The list of `longhand` that the winners give, or its initial value.
+fn listOf(motions: *const Motions, winners: Winners, longhand: Longhand, initial: *const [1]Item) []const Item {
+    const winner = winners[@backingInt(longhand)];
+    if (winner == none) return initial;
+    const range = motions.reads[winner].lists.get(longhand);
+    return motions.items[range.start..range.end];
+}
+
+/// Builds what `winners` make, in the arena.
+fn build(motions: *Motions, winners: Winners) Allocator.Error!Built {
+    const arena = motions.arena.allocator();
+    var built: Built = .{};
+    const has_transition = for (winners[0..4]) |winner| {
+        if (winner != none) break true;
+    } else false;
+    if (has_transition) {
+        const names = motions.listOf(winners, .transition_property, &.{.{ .properties = .full }});
+        const durations = motions.listOf(winners, .transition_duration, &.{.{ .time = .zero }});
+        const easings = motions.listOf(winners, .transition_timing_function, &.{.{ .easing = .ease }});
+        const delays = motions.listOf(winners, .transition_delay, &.{.{ .time = .zero }});
+        const list = try arena.alloc(style.Transition, names.len);
+        for (list, 0..) |*item, i| item.* = .{
+            .properties = names[i].properties,
+            .timing = .{ .eased = .{ .duration = durations[i % durations.len].time, .easing = easings[i % easings.len].easing } },
+            .delay = delays[i % delays.len].time,
+            .next = if (i + 1 < list.len) &list[i + 1] else null,
+        };
+        if (list.len != 0) built.transition = &list[0];
+    }
+    const has_animation = winners[@backingInt(Longhand.animation_name)] != none;
+    if (has_animation) {
+        const names = motions.listOf(winners, .animation_name, &.{.{ .keyframes = null }});
+        const durations = motions.listOf(winners, .animation_duration, &.{.{ .time = .zero }});
+        const easings = motions.listOf(winners, .animation_timing_function, &.{.{ .easing = .ease }});
+        const delays = motions.listOf(winners, .animation_delay, &.{.{ .time = .zero }});
+        const counts = motions.listOf(winners, .animation_iteration_count, &.{.{ .count = 1 }});
+        const directions = motions.listOf(winners, .animation_direction, &.{.{ .direction = .normal }});
+        const fills = motions.listOf(winners, .animation_fill_mode, &.{.{ .fill = .none }});
+        const states = motions.listOf(winners, .animation_play_state, &.{.{ .play_state = .running }});
+        var first: ?*style.Animation = null;
+        var last: ?*style.Animation = null;
+        for (names, 0..) |name, i| {
+            // `none`, or a name that no `@keyframes` rule has, animates
+            // nothing and keeps its place in the lists.
+            const index = name.keyframes orelse continue;
+            const item = try arena.create(style.Animation);
+            item.* = .{
+                .keyframes = &motions.keyframes[index],
+                .duration = durations[i % durations.len].time,
+                .easing = easings[i % easings.len].easing,
+                .delay = delays[i % delays.len].time,
+                .iterations = counts[i % counts.len].count,
+                .direction = directions[i % directions.len].direction,
+                .fill = fills[i % fills.len].fill,
+                .play_state = states[i % states.len].play_state,
+            };
+            if (last) |previous| previous.next = item else first = item;
+            last = item;
+        }
+        built.animation = first;
+    }
+    return built;
+}
+
+/// The properties of `style.Animatable` that a property named in
+/// `transition-property` moves, by its CSS name.
+fn animatedBy(name: []const u8) style.Animatable.Set {
+    const table = [_]struct { []const u8, []const style.Animatable }{
+        .{ "background", &.{.background} },
+        .{ "background-color", &.{.background} },
+        .{ "border", &.{ .border_color, .border_widths } },
+        .{ "border-color", &.{.border_color} },
+        .{ "border-radius", &.{.radius} },
+        .{ "border-width", &.{.border_widths} },
+        .{ "box-shadow", &.{.shadow} },
+        .{ "column-gap", &.{.gap} },
+        .{ "gap", &.{.gap} },
+        .{ "height", &.{.height} },
+        .{ "opacity", &.{.opacity} },
+        .{ "padding", &.{.padding} },
+        .{ "row-gap", &.{.gap} },
+        .{ "transform", &.{.transform} },
+        .{ "width", &.{.width} },
+    };
+    for (table) |entry| {
+        if (std.ascii.eqlIgnoreCase(entry[0], name)) return .initMany(entry[1]);
+    }
+    return .empty;
+}
+
+/// Reads tokens of one value: its items, split at the commas outside any
+/// function, and the parts of each, a token or a function with its
+/// arguments, with the whitespace left out.
+const Cursor = struct {
+    sheet: *const Sheet,
+    at: u32,
+    end: u32,
+
+    /// One part: a token, or a function's token and one past its `)`.
+    const Part = struct { start: u32, end: u32 };
+
+    fn tag(cursor: Cursor, index: u32) Token.Tag {
+        return cursor.sheet.tokens[index].tag;
+    }
+
+    fn text(cursor: Cursor, index: u32) []const u8 {
+        return cursor.sheet.tokenText(index);
+    }
+
+    /// The next part of the item, or null at its comma or its end.
+    fn next(cursor: *Cursor) ?Part {
+        while (cursor.at < cursor.end and cursor.tag(cursor.at) == .whitespace) cursor.at += 1;
+        if (cursor.at >= cursor.end or cursor.tag(cursor.at) == .comma) return null;
+        const start = cursor.at;
+        cursor.at += 1;
+        if (cursor.tag(start) == .function or cursor.tag(start) == .l_paren) {
+            var depth: u32 = 1;
+            while (cursor.at < cursor.end and depth > 0) : (cursor.at += 1) {
+                switch (cursor.tag(cursor.at)) {
+                    .function, .l_paren => depth += 1,
+                    .r_paren => depth -= 1,
+                    else => {},
+                }
+            }
+        }
+        return .{ .start = start, .end = cursor.at };
+    }
+
+    /// Moves past the comma that ends the item, and returns whether there
+    /// was one.
+    fn nextItem(cursor: *Cursor) bool {
+        while (cursor.at < cursor.end and cursor.tag(cursor.at) == .whitespace) cursor.at += 1;
+        if (cursor.at >= cursor.end or cursor.tag(cursor.at) != .comma) return false;
+        cursor.at += 1;
+        return true;
+    }
+
+    fn isIdent(cursor: Cursor, part: Part, name: []const u8) bool {
+        return part.end == part.start + 1 and cursor.tag(part.start) == .ident and std.ascii.eqlIgnoreCase(cursor.text(part.start), name);
+    }
+
+    /// The numbers inside a function's parentheses, in order, at most
+    /// `buffer.len`, with their units.
+    fn arguments(cursor: Cursor, part: Part, buffer: []values.Numeric) ?[]values.Numeric {
+        var len: usize = 0;
+        var at = part.start + 1;
+        while (at + 1 < part.end) : (at += 1) {
+            switch (cursor.tag(at)) {
+                .whitespace, .comma => continue,
+                .number, .percentage, .dimension => {
+                    if (len == buffer.len) return null;
+                    buffer[len] = values.Numeric.fromToken(cursor.sheet.tokens[at], cursor.sheet.source) orelse return null;
+                    len += 1;
+                },
+                else => return null,
+            }
+        }
+        return buffer[0..len];
+    }
+};
+
+/// A time: a dimension in seconds or milliseconds.
+fn timeOf(cursor: Cursor, part: Cursor.Part) ?std.Io.Duration {
+    if (part.end != part.start + 1 or cursor.tag(part.start) != .dimension) return null;
+    const numeric = (values.Numeric.fromToken(cursor.sheet.tokens[part.start], cursor.sheet.source) orelse return null).canonical();
+    if (numeric.unit != .s) return null;
+    return motion.time.fromSeconds(@floatCast(numeric.value));
+}
+
+/// An easing function of css-easing-1: a keyword, `cubic-bezier()` or
+/// `steps()`.
+fn easingOf(cursor: Cursor, part: Cursor.Part) ?motion.Easing {
+    const keywords = [_]struct { []const u8, motion.Easing }{
+        .{ "linear", .linear },
+        .{ "ease", .ease },
+        .{ "ease-in", .ease_in },
+        .{ "ease-out", .ease_out },
+        .{ "ease-in-out", .ease_in_out },
+        .{ "step-start", .step_start },
+        .{ "step-end", .step_end },
+    };
+    for (keywords) |entry| {
+        if (cursor.isIdent(part, entry[0])) return entry[1];
+    }
+    if (cursor.tag(part.start) != .function) return null;
+    const name = cursor.text(part.start);
+    var buffer: [4]values.Numeric = undefined;
+    if (std.ascii.eqlIgnoreCase(name, "cubic-bezier(")) {
+        const numbers = cursor.arguments(part, &buffer) orelse return null;
+        if (numbers.len != 4) return null;
+        for (numbers) |number| if (number.unit != .number) return null;
+        const x1: f32 = @floatCast(numbers[0].value);
+        const x2: f32 = @floatCast(numbers[2].value);
+        if (x1 < 0 or x1 > 1 or x2 < 0 or x2 > 1) return null;
+        return .{ .bezier = .{ .x1 = x1, .y1 = @floatCast(numbers[1].value), .x2 = x2, .y2 = @floatCast(numbers[3].value) } };
+    }
+    if (std.ascii.eqlIgnoreCase(name, "steps(")) {
+        var count: ?u32 = null;
+        var jump: motion.Steps.Jump = .end;
+        var at = part.start + 1;
+        while (at + 1 < part.end) : (at += 1) {
+            switch (cursor.tag(at)) {
+                .whitespace, .comma => {},
+                .number => {
+                    const value = tokenizer.numberValue(cursor.text(at));
+                    if (value < 1 or value != @floor(value)) return null;
+                    count = @intFromFloat(@min(value, 1 << 20));
+                },
+                .ident => {
+                    const word = cursor.text(at);
+                    const jumps = [_]struct { []const u8, motion.Steps.Jump }{
+                        .{ "jump-start", .start }, .{ "start", .start },
+                        .{ "jump-end", .end },     .{ "end", .end },
+                        .{ "jump-none", .none },   .{ "jump-both", .both },
+                    };
+                    jump = for (jumps) |entry| {
+                        if (std.ascii.eqlIgnoreCase(word, entry[0])) break entry[1];
+                    } else return null;
+                },
+                else => return null,
+            }
+        }
+        const steps = count orelse return null;
+        if (jump == .none and steps < 2) return null;
+        return .{ .steps = .{ .count = steps, .jump = jump } };
+    }
+    return null;
+}
+
+/// The value of one keyword of `options`, by its CSS name.
+fn keywordOf(comptime T: type, cursor: Cursor, part: Cursor.Part, options: []const struct { []const u8, T }) ?T {
+    for (options) |entry| {
+        if (cursor.isIdent(part, entry[0])) return entry[1];
+    }
+    return null;
+}
+
+const direction_names = [_]struct { []const u8, motion.css.Direction }{
+    .{ "normal", .normal },
+    .{ "reverse", .reverse },
+    .{ "alternate", .alternate },
+    .{ "alternate-reverse", .alternate_reverse },
+};
+
+const fill_names = [_]struct { []const u8, motion.css.Fill }{
+    .{ "none", .none },
+    .{ "forwards", .forwards },
+    .{ "backwards", .backwards },
+    .{ "both", .both },
+};
+
+const play_state_names = [_]struct { []const u8, style.Animation.PlayState }{
+    .{ "running", .running },
+    .{ "paused", .paused },
+};
+
+/// An iteration count: a number not below zero, or `infinite`.
+fn countOf(cursor: Cursor, part: Cursor.Part) ?f32 {
+    if (cursor.isIdent(part, "infinite")) return std.math.inf(f32);
+    if (part.end != part.start + 1 or cursor.tag(part.start) != .number) return null;
+    const value = tokenizer.numberValue(cursor.text(part.start));
+    if (value < 0) return null;
+    return @floatCast(value);
+}
+
+const Builder = struct {
+    gpa: Allocator,
+    sheet: *const Sheet,
+    keyframes: std.ArrayList(style.Keyframes) = .empty,
+    frames: std.ArrayList(style.Keyframe) = .empty,
+    reads: std.ArrayList(Read) = .empty,
+    items: std.ArrayList(Item) = .empty,
+    runs: []Sheet.Range = &.{},
+
+    fn deinitOutput(b: *Builder) void {
+        b.keyframes.deinit(b.gpa);
+        b.frames.deinit(b.gpa);
+        b.reads.deinit(b.gpa);
+        b.items.deinit(b.gpa);
+        b.gpa.free(b.runs);
+    }
+
+    /// Reads every `@keyframes` rule that applies and their keyframes,
+    /// sorted and merged by offset, each keyframes slicing `frames`.
+    fn readKeyframes(b: *Builder) Allocator.Error!void {
+        const sheet = b.sheet;
+        var found: std.ArrayList(u32) = .empty;
+        defer found.deinit(b.gpa);
+        try b.findKeyframes(sheet.topLevel(), &found);
+        // The values of each keyframe rule, read once for all its
+        // selectors, those `css.compile` reads through a class of one
+        // declaration, as `Rules` reads a style rule's.
+        var read: std.ArrayList(style.Keyframe) = .empty;
+        defer read.deinit(b.gpa);
+        var text: std.Io.Writer.Allocating = .init(b.gpa);
+        defer text.deinit();
+        var targets: std.ArrayList(Target) = .empty;
+        defer targets.deinit(b.gpa);
+        for (found.items) |r| {
+            var inside = sheet.children(r);
+            while (inside.next()) |k| {
+                const rule = sheet.rules[k];
+                if (rule.kind != .keyframe) continue;
+                var frame: style.Keyframe = .{ .offset = 0 };
+                for (sheet.declarations[rule.declarations.start..rule.declarations.end]) |d| {
+                    try b.readKeyframeValue(&frame, @intCast(read.items.len), d, &text.writer, &targets);
+                }
+                try read.append(b.gpa, frame);
+            }
+        }
+        try fillValues(b.gpa, &text, targets.items, read.items);
+        var at: usize = 0;
+        for (found.items) |r| {
+            const start = b.frames.items.len;
+            var inside = sheet.children(r);
+            while (inside.next()) |k| {
+                const rule = sheet.rules[k];
+                if (rule.kind != .keyframe) continue;
+                const frame = read.items[at];
+                at += 1;
+                var cursor: Cursor = .{ .sheet = sheet, .at = rule.prelude.start, .end = rule.prelude.end };
+                while (true) {
+                    const part = cursor.next() orelse break;
+                    const offset: ?f32 = if (cursor.isIdent(part, "from"))
+                        0
+                    else if (cursor.isIdent(part, "to"))
+                        1
+                    else if (part.end == part.start + 1 and cursor.tag(part.start) == .percentage)
+                        @floatCast(tokenizer.numberValue(cursor.text(part.start)) / 100)
+                    else
+                        null;
+                    if (offset) |placed| if (placed >= 0 and placed <= 1) {
+                        var copy = frame;
+                        copy.offset = placed;
+                        try b.frames.append(b.gpa, copy);
+                    };
+                    if (!cursor.nextItem()) break;
+                }
+            }
+            // Keyframes of one offset merge, the later winning for each
+            // property it sets. The sort keeps the order of equal offsets.
+            std.sort.insertion(style.Keyframe, b.frames.items[start..], {}, offsetBefore);
+            var kept = start;
+            for (start..b.frames.items.len) |i| {
+                const frame = b.frames.items[i];
+                if (kept > start and b.frames.items[kept - 1].offset == frame.offset) {
+                    merge(&b.frames.items[kept - 1], frame);
+                } else {
+                    b.frames.items[kept] = frame;
+                    kept += 1;
+                }
+            }
+            b.frames.shrinkRetainingCapacity(kept);
+            try b.keyframes.append(b.gpa, .{ .name = nameOf(sheet, sheet.rules[r]), .frames = &.{} });
+            b.keyframes.items[b.keyframes.items.len - 1].frames.len = kept - start;
+        }
+        // The list of frames stops moving here, and each keyframes slices it
+        // in order.
+        var offset: usize = 0;
+        for (b.keyframes.items) |*keyframes| {
+            const len = keyframes.frames.len;
+            keyframes.frames = b.frames.items[offset..][0..len];
+            offset += len;
+        }
+    }
+
+    /// The `@keyframes` rules among `rules` and inside the `@layer` blocks
+    /// among them, by their rule's index.
+    fn findKeyframes(b: *Builder, rules: Sheet.Children, found: *std.ArrayList(u32)) Allocator.Error!void {
+        var it = rules;
+        while (it.next()) |r| {
+            const rule = b.sheet.rules[r];
+            if (rule.kind != .at) continue;
+            switch (rule.at) {
+                .keyframes => try found.append(b.gpa, r),
+                .layer => if (rule.block != null) try b.findKeyframes(b.sheet.children(r), found),
+                else => {},
+            }
+        }
+    }
+
+    /// Where the value of one declaration of a keyframe goes: which read
+    /// keyframe, which property, and its class in the sheet that reads it.
+    const Target = struct {
+        frame: u32,
+        property: style.Animatable,
+        /// Of `border`, which sets the widths too.
+        both_borders: bool = false,
+        class: u32,
+    };
+
+    /// Reads declaration `d` of a keyframe into `frame`, the read keyframe
+    /// at `index`, or notes it for `fillValues` to read with `css.compile`.
+    fn readKeyframeValue(b: *Builder, frame: *style.Keyframe, index: u32, d: Sheet.Declaration, text: *std.Io.Writer, targets: *std.ArrayList(Target)) Allocator.Error!void {
+        const sheet = b.sheet;
+        const name = sheet.propertyName(d);
+        var cursor: Cursor = .{ .sheet = sheet, .at = d.value.start, .end = d.value.end };
+        if (std.ascii.eqlIgnoreCase(name, "animation-timing-function")) {
+            const part = cursor.next() orelse return;
+            if (easingOf(cursor, part)) |easing| frame.easing = easing;
+            return;
+        }
+        if (std.ascii.eqlIgnoreCase(name, "transform")) {
+            if (transformsOf(&cursor)) |transforms| frame.transform = transforms;
+            return;
+        }
+        const set = animatedBy(name);
+        if (set.count() == 0 or set.contains(.transform)) return;
+        const class: u32 = @intCast(targets.items.len);
+        text.print(".k{d} {{ {s}: {s} }}\n", .{ class, name, sheet.rangeText(d.value) }) catch return error.OutOfMemory;
+        var members = set.iterator();
+        try targets.append(b.gpa, .{ .frame = index, .property = members.next().?, .both_borders = set.count() == 2, .class = class });
+    }
+
+    /// Reads the values `targets` note with `css.compile`, and writes each
+    /// into its keyframe of `frames`. A value it does not read sets
+    /// nothing.
+    fn fillValues(gpa: Allocator, text: *std.Io.Writer.Allocating, targets: []const Target, frames: []style.Keyframe) Allocator.Error!void {
+        if (targets.len == 0) return;
+        text.writer.writeByte(0) catch return error.OutOfMemory;
+        const written = text.written();
+        const source: [:0]const u8 = written[0 .. written.len - 1 :0];
+        var parsed = Sheet.parse(gpa, source, null) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.ParseCss => return,
+        };
+        defer parsed.deinit(gpa);
+        var compiled = try classes.compile(gpa, &parsed);
+        defer compiled.deinit(gpa);
+        for (targets) |target| {
+            if (target.class >= compiled.classes.len) continue;
+            const box = compiled.classes[target.class].class.box;
+            const frame = &frames[target.frame];
+            switch (target.property) {
+                .background => frame.background = box.background orelse frame.background,
+                .border_color => {
+                    frame.border_color = box.border.color orelse frame.border_color;
+                    if (target.both_borders) frame.border_widths = box.border.widths orelse frame.border_widths;
+                },
+                .border_widths => frame.border_widths = box.border.widths orelse frame.border_widths,
+                .radius => frame.radius = box.radius orelse frame.radius,
+                .shadow => if (box.shadow) |shadow| {
+                    frame.shadow = shadow orelse .{ .color = .transparent };
+                },
+                .opacity => frame.opacity = box.opacity orelse frame.opacity,
+                .width => frame.width = box.width orelse frame.width,
+                .height => frame.height = box.height orelse frame.height,
+                .padding => frame.padding = box.padding orelse frame.padding,
+                .gap => frame.gap = box.gap orelse frame.gap,
+                .transform => {},
+            }
+        }
+    }
+
+    /// Reads every declaration of motion in a style rule that applies, rule
+    /// by rule.
+    fn readDeclarations(b: *Builder) Allocator.Error!void {
+        const sheet = b.sheet;
+        b.runs = try b.gpa.alloc(Sheet.Range, sheet.rules.len);
+        @memset(b.runs, .empty);
+        const live = try b.gpa.alloc(bool, sheet.rules.len);
+        defer b.gpa.free(live);
+        markLive(sheet, sheet.topLevel(), true, live);
+        for (sheet.rules, 0..) |rule, r| {
+            if (rule.kind != .style or !live[r]) continue;
+            const start: u32 = @intCast(b.reads.items.len);
+            try b.readRun(rule.declarations);
+            var inside = sheet.children(@intCast(r));
+            while (inside.next()) |child| {
+                if (sheet.rules[child].kind == .nested_declarations) try b.readRun(sheet.rules[child].declarations);
+            }
+            b.runs[r] = .{ .start = start, .end = @intCast(b.reads.items.len) };
+        }
+    }
+
+    fn readRun(b: *Builder, range: Sheet.Range) Allocator.Error!void {
+        for (range.start..range.end) |d| try b.readDeclaration(@intCast(d));
+    }
+
+    /// Reads declaration `d`, when it is one of motion and its value is
+    /// valid, into a read and its items.
+    fn readDeclaration(b: *Builder, d: u32) Allocator.Error!void {
+        const sheet = b.sheet;
+        const declaration = sheet.declarations[d];
+        const name = sheet.propertyName(declaration);
+        const kind = shorthandOf(name) orelse return;
+        const mark = b.items.items.len;
+        var read: Read = .{ .declaration = d, .important = declaration.important, .sets = .empty, .lists = .initFill(.empty) };
+        const ok = switch (kind) {
+            .transition => try b.readTransition(declaration.value, &read),
+            .animation => try b.readAnimation(declaration.value, &read),
+            .longhand => |longhand| try b.readLonghand(declaration.value, longhand, &read),
+        };
+        if (!ok) {
+            b.items.shrinkRetainingCapacity(mark);
+            return;
+        }
+        try b.reads.append(b.gpa, read);
+    }
+
+    const Kind = union(enum) { transition, animation, longhand: Longhand };
+
+    fn shorthandOf(name: []const u8) ?Kind {
+        if (std.ascii.eqlIgnoreCase(name, "transition")) return .transition;
+        if (std.ascii.eqlIgnoreCase(name, "animation")) return .animation;
+        inline for (@typeInfo(Longhand).@"enum".field_names) |field| {
+            const css_name = comptime dashed(field);
+            if (std.ascii.eqlIgnoreCase(name, css_name)) return .{ .longhand = @field(Longhand, field) };
+        }
+        return null;
+    }
+
+    fn dashed(comptime field: []const u8) []const u8 {
+        comptime {
+            var buffer: [field.len]u8 = undefined;
+            for (field, &buffer) |c, *out| out.* = if (c == '_') '-' else c;
+            const final = buffer;
+            return &final;
+        }
+    }
+
+    /// Whether `value` is a CSS-wide keyword, which sets a longhand to its
+    /// initial value: `inherit` too, since nothing inherits motion and the
+    /// parent's value is rarely another.
+    fn isWideKeyword(b: *const Builder, value: Sheet.Range) bool {
+        var cursor: Cursor = .{ .sheet = b.sheet, .at = value.start, .end = value.end };
+        const part = cursor.next() orelse return false;
+        if (cursor.next() != null) return false;
+        for ([_][]const u8{ "initial", "inherit", "unset", "revert", "revert-layer" }) |keyword| {
+            if (cursor.isIdent(part, keyword)) return true;
+        }
+        return false;
+    }
+
+    /// The initial value of `longhand`.
+    fn initialOf(longhand: Longhand) Item {
+        return switch (longhand) {
+            .transition_property => .{ .properties = .full },
+            .transition_duration, .transition_delay, .animation_duration, .animation_delay => .{ .time = .zero },
+            .transition_timing_function, .animation_timing_function => .{ .easing = .ease },
+            .animation_name => .{ .keyframes = null },
+            .animation_iteration_count => .{ .count = 1 },
+            .animation_direction => .{ .direction = .normal },
+            .animation_fill_mode => .{ .fill = .none },
+            .animation_play_state => .{ .play_state = .running },
+        };
+    }
+
+    fn setInitial(b: *Builder, read: *Read, longhand: Longhand) Allocator.Error!void {
+        const start: u32 = @intCast(b.items.items.len);
+        try b.items.append(b.gpa, initialOf(longhand));
+        read.sets.insert(longhand);
+        read.lists.set(longhand, .{ .start = start, .end = start + 1 });
+    }
+
+    /// Reads a longhand's list. Returns whether it is valid.
+    fn readLonghand(b: *Builder, value: Sheet.Range, longhand: Longhand, read: *Read) Allocator.Error!bool {
+        if (b.isWideKeyword(value)) {
+            try b.setInitial(read, longhand);
+            return true;
+        }
+        var cursor: Cursor = .{ .sheet = b.sheet, .at = value.start, .end = value.end };
+        const start: u32 = @intCast(b.items.items.len);
+        while (true) {
+            if (longhand == .transition_property) {
+                // `none` alone, or names, each moving what it names.
+                var set: style.Animatable.Set = .empty;
+                var parts: u32 = 0;
+                while (cursor.next()) |part| : (parts += 1) {
+                    if (cursor.tag(part.start) != .ident or part.end != part.start + 1) return false;
+                    const word = cursor.text(part.start);
+                    if (std.ascii.eqlIgnoreCase(word, "all")) set = .full else if (!std.ascii.eqlIgnoreCase(word, "none")) set.setUnion(animatedBy(word));
+                }
+                if (parts != 1) return false;
+                try b.items.append(b.gpa, .{ .properties = set });
+            } else {
+                const part = cursor.next() orelse return false;
+                const item: Item = switch (longhand) {
+                    .transition_property => unreachable,
+                    .transition_duration, .animation_duration => .{ .time = (timeOf(cursor, part) orelse return false) },
+                    .transition_delay, .animation_delay => .{ .time = timeOf(cursor, part) orelse return false },
+                    .transition_timing_function, .animation_timing_function => .{ .easing = easingOf(cursor, part) orelse return false },
+                    .animation_name => .{ .keyframes = b.keyframesNamed(cursor, part) orelse return false },
+                    .animation_iteration_count => .{ .count = countOf(cursor, part) orelse return false },
+                    .animation_direction => .{ .direction = keywordOf(motion.css.Direction, cursor, part, &direction_names) orelse return false },
+                    .animation_fill_mode => .{ .fill = keywordOf(motion.css.Fill, cursor, part, &fill_names) orelse return false },
+                    .animation_play_state => .{ .play_state = keywordOf(style.Animation.PlayState, cursor, part, &play_state_names) orelse return false },
+                };
+                if (item == .time and item.time.nanoseconds < 0 and (longhand == .transition_duration or longhand == .animation_duration)) return false;
+                if (cursor.next() != null) return false;
+                try b.items.append(b.gpa, item);
+            }
+            if (!cursor.nextItem()) break;
+        }
+        read.sets.insert(longhand);
+        read.lists.set(longhand, .{ .start = start, .end = @intCast(b.items.items.len) });
+        return true;
+    }
+
+    /// The keyframes `animation-name` names: `none`, an identifier or a
+    /// string, as an index into `keyframes`, or null for none. The outer
+    /// null is a value that is no name.
+    fn keyframesNamed(b: *const Builder, cursor: Cursor, part: Cursor.Part) ??u32 {
+        if (part.end != part.start + 1) return null;
+        const token_text = cursor.text(part.start);
+        const name = switch (cursor.tag(part.start)) {
+            .ident => if (std.ascii.eqlIgnoreCase(token_text, "none")) return @as(?u32, null) else token_text,
+            .string => if (token_text.len >= 2) token_text[1 .. token_text.len - 1] else return null,
+            else => return null,
+        };
+        var found: ?u32 = null;
+        for (b.keyframes.items, 0..) |keyframes, i| {
+            if (std.mem.eql(u8, keyframes.name, name)) found = @intCast(i);
+        }
+        return found;
+    }
+
+    /// Reads the `transition` shorthand, whose items each hold a property,
+    /// a duration, an easing and a delay in any order. Returns whether it is
+    /// valid.
+    fn readTransition(b: *Builder, value: Sheet.Range, read: *Read) Allocator.Error!bool {
+        const longhands = [_]Longhand{ .transition_property, .transition_duration, .transition_timing_function, .transition_delay };
+        if (b.isWideKeyword(value)) {
+            for (longhands) |longhand| try b.setInitial(read, longhand);
+            return true;
+        }
+        var lists: [4]std.ArrayList(Item) = @splat(.empty);
+        defer for (&lists) |*list| list.deinit(b.gpa);
+        var cursor: Cursor = .{ .sheet = b.sheet, .at = value.start, .end = value.end };
+        while (true) {
+            var property: ?style.Animatable.Set = null;
+            var duration: ?std.Io.Duration = null;
+            var easing: ?motion.Easing = null;
+            var delay: ?std.Io.Duration = null;
+            while (cursor.next()) |part| {
+                if (timeOf(cursor, part)) |time| {
+                    if (duration == null) {
+                        if (time.nanoseconds < 0) return false;
+                        duration = time;
+                    } else if (delay == null) delay = time else return false;
+                } else if (easingOf(cursor, part)) |found| {
+                    if (easing != null) return false;
+                    easing = found;
+                } else if (cursor.tag(part.start) == .ident and part.end == part.start + 1) {
+                    if (property != null) return false;
+                    const word = cursor.text(part.start);
+                    property = if (std.ascii.eqlIgnoreCase(word, "all")) .full else if (std.ascii.eqlIgnoreCase(word, "none")) .empty else animatedBy(word);
+                } else return false;
+            }
+            try lists[0].append(b.gpa, .{ .properties = property orelse .full });
+            try lists[1].append(b.gpa, .{ .time = duration orelse .zero });
+            try lists[2].append(b.gpa, .{ .easing = easing orelse .ease });
+            try lists[3].append(b.gpa, .{ .time = delay orelse .zero });
+            if (!cursor.nextItem()) break;
+        }
+        for (longhands, &lists) |longhand, *list| {
+            const start: u32 = @intCast(b.items.items.len);
+            try b.items.appendSlice(b.gpa, list.items);
+            read.sets.insert(longhand);
+            read.lists.set(longhand, .{ .start = start, .end = @intCast(b.items.items.len) });
+        }
+        return true;
+    }
+
+    /// Reads the `animation` shorthand, whose items each hold a name, a
+    /// duration, an easing, a delay, an iteration count, a direction, a
+    /// fill mode and a play state in any order. A keyword of another
+    /// longhand is that longhand's while it has none, and else the name.
+    /// Returns whether it is valid.
+    fn readAnimation(b: *Builder, value: Sheet.Range, read: *Read) Allocator.Error!bool {
+        const longhands = [_]Longhand{ .animation_name, .animation_duration, .animation_timing_function, .animation_delay, .animation_iteration_count, .animation_direction, .animation_fill_mode, .animation_play_state };
+        if (b.isWideKeyword(value)) {
+            for (longhands) |longhand| try b.setInitial(read, longhand);
+            return true;
+        }
+        var lists: [8]std.ArrayList(Item) = @splat(.empty);
+        defer for (&lists) |*list| list.deinit(b.gpa);
+        var cursor: Cursor = .{ .sheet = b.sheet, .at = value.start, .end = value.end };
+        while (true) {
+            var item: [8]?Item = @splat(null);
+            while (cursor.next()) |part| {
+                if (timeOf(cursor, part)) |time| {
+                    if (item[1] == null) {
+                        if (time.nanoseconds < 0) return false;
+                        item[1] = .{ .time = time };
+                    } else if (item[3] == null) item[3] = .{ .time = time } else return false;
+                } else if (item[2] == null and easingOf(cursor, part) != null) {
+                    item[2] = .{ .easing = easingOf(cursor, part).? };
+                } else if (item[4] == null and countOf(cursor, part) != null) {
+                    item[4] = .{ .count = countOf(cursor, part).? };
+                } else if (item[5] == null and keywordOf(motion.css.Direction, cursor, part, &direction_names) != null) {
+                    item[5] = .{ .direction = keywordOf(motion.css.Direction, cursor, part, &direction_names).? };
+                } else if (item[6] == null and keywordOf(motion.css.Fill, cursor, part, &fill_names) != null) {
+                    item[6] = .{ .fill = keywordOf(motion.css.Fill, cursor, part, &fill_names).? };
+                } else if (item[7] == null and keywordOf(style.Animation.PlayState, cursor, part, &play_state_names) != null) {
+                    item[7] = .{ .play_state = keywordOf(style.Animation.PlayState, cursor, part, &play_state_names).? };
+                } else if (item[0] == null) {
+                    item[0] = .{ .keyframes = b.keyframesNamed(cursor, part) orelse return false };
+                } else return false;
+            }
+            for (&lists, item, longhands) |*list, found, longhand| try list.append(b.gpa, found orelse initialOf(longhand));
+            if (!cursor.nextItem()) break;
+        }
+        for (longhands, &lists) |longhand, *list| {
+            const start: u32 = @intCast(b.items.items.len);
+            try b.items.appendSlice(b.gpa, list.items);
+            read.sets.insert(longhand);
+            read.lists.set(longhand, .{ .start = start, .end = @intCast(b.items.items.len) });
+        }
+        return true;
+    }
+};
+
+/// Marks the rules among `rules`, and those inside them, that apply: style
+/// rules at the top, nested in style rules and inside `@layer` blocks, as
+/// `Rules` applies them.
+fn markLive(sheet: *const Sheet, rules: Sheet.Children, is_live: bool, live: []bool) void {
+    var it = rules;
+    while (it.next()) |r| {
+        const rule = sheet.rules[r];
+        live[r] = is_live;
+        const inner = switch (rule.kind) {
+            .style => is_live,
+            .at => is_live and rule.at == .layer,
+            else => false,
+        };
+        if (rule.end > r + 1) markLive(sheet, sheet.children(r), inner, live);
+    }
+}
+
+/// The name of a `@keyframes` rule: an identifier or a string.
+fn nameOf(sheet: *const Sheet, rule: Sheet.Rule) []const u8 {
+    var cursor: Cursor = .{ .sheet = sheet, .at = rule.prelude.start, .end = rule.prelude.end };
+    const part = cursor.next() orelse return "";
+    const text = cursor.text(part.start);
+    return switch (cursor.tag(part.start)) {
+        .ident => text,
+        .string => if (text.len >= 2) text[1 .. text.len - 1] else "",
+        else => "",
+    };
+}
+
+fn offsetBefore(_: void, a: style.Keyframe, b: style.Keyframe) bool {
+    return a.offset < b.offset;
+}
+
+/// Puts what `later` sets over `earlier`, which stands at the same offset.
+fn merge(earlier: *style.Keyframe, later: style.Keyframe) void {
+    inline for (@typeInfo(style.Keyframe).@"struct".field_names) |name| {
+        if (comptime std.mem.eql(u8, name, "offset")) continue;
+        if (@field(later, name)) |value| @field(earlier, name) = value;
+    }
+}
+
+/// A transform of functions in the order `style.Transforms` holds them:
+/// translations, then rotations about x, y and z, then scales, each at
+/// most once, in pixels and in angles. `none` is no transform. Null for a
+/// list that does not fit.
+fn transformsOf(cursor: *Cursor) ?style.Transforms {
+    var transforms: style.Transforms = .identity;
+    // How far along the order the list has come.
+    var stage: u8 = 0;
+    var parts: u32 = 0;
+    while (cursor.next()) |part| : (parts += 1) {
+        if (cursor.isIdent(part, "none")) {
+            if (parts != 0) return null;
+            continue;
+        }
+        if (cursor.tag(part.start) != .function) return null;
+        const name = cursor.text(part.start);
+        const function = name[0 .. name.len - 1];
+        var buffer: [3]values.Numeric = undefined;
+        const args = cursor.arguments(part, &buffer) orelse return null;
+        const Stage = struct { order: u8, apply: *const fn (*style.Transforms, []const values.Numeric) bool };
+        const table = [_]struct { []const u8, Stage }{
+            .{ "translate", .{ .order = 1, .apply = translate2 } },
+            .{ "translatex", .{ .order = 1, .apply = translateX } },
+            .{ "translatey", .{ .order = 1, .apply = translateY } },
+            .{ "translatez", .{ .order = 1, .apply = translateZ } },
+            .{ "translate3d", .{ .order = 1, .apply = translate3 } },
+            .{ "rotatex", .{ .order = 2, .apply = rotateX } },
+            .{ "rotatey", .{ .order = 3, .apply = rotateY } },
+            .{ "rotate", .{ .order = 4, .apply = rotateZ } },
+            .{ "rotatez", .{ .order = 4, .apply = rotateZ } },
+            .{ "scale", .{ .order = 5, .apply = scale2 } },
+            .{ "scalex", .{ .order = 5, .apply = scaleX } },
+            .{ "scaley", .{ .order = 5, .apply = scaleY } },
+            .{ "scalez", .{ .order = 5, .apply = scaleZ } },
+            .{ "scale3d", .{ .order = 5, .apply = scale3 } },
+        };
+        const entry = for (table) |entry| {
+            if (std.ascii.eqlIgnoreCase(entry[0], function)) break entry[1];
+        } else return null;
+        if (entry.order <= stage and entry.order != 1 and entry.order != 5) return null;
+        if (entry.order < stage) return null;
+        stage = entry.order;
+        if (!entry.apply(&transforms, args)) return null;
+    }
+    if (parts == 0) return null;
+    return transforms;
+}
+
+fn pixels(numeric: values.Numeric) ?f32 {
+    if (numeric.unit == .number and numeric.value == 0) return 0;
+    const canonical = numeric.canonical();
+    if (canonical.unit != .px) return null;
+    return @floatCast(canonical.value);
+}
+
+fn degrees(numeric: values.Numeric) ?f32 {
+    if (numeric.unit == .number and numeric.value == 0) return 0;
+    const canonical = numeric.canonical();
+    if (canonical.unit != .deg) return null;
+    return @floatCast(canonical.value);
+}
+
+fn fraction(numeric: values.Numeric) ?f32 {
+    return switch (numeric.unit) {
+        .number => @floatCast(numeric.value),
+        .percent => @floatCast(numeric.value / 100),
+        else => null,
+    };
+}
+
+fn translate2(t: *style.Transforms, args: []const values.Numeric) bool {
+    if (args.len < 1 or args.len > 2) return false;
+    t.translate.x = pixels(args[0]) orelse return false;
+    if (args.len == 2) t.translate.y = pixels(args[1]) orelse return false;
+    return true;
+}
+
+fn translateX(t: *style.Transforms, args: []const values.Numeric) bool {
+    if (args.len != 1) return false;
+    t.translate.x = pixels(args[0]) orelse return false;
+    return true;
+}
+
+fn translateY(t: *style.Transforms, args: []const values.Numeric) bool {
+    if (args.len != 1) return false;
+    t.translate.y = pixels(args[0]) orelse return false;
+    return true;
+}
+
+fn translateZ(t: *style.Transforms, args: []const values.Numeric) bool {
+    if (args.len != 1) return false;
+    t.translate.z = pixels(args[0]) orelse return false;
+    return true;
+}
+
+fn translate3(t: *style.Transforms, args: []const values.Numeric) bool {
+    if (args.len != 3) return false;
+    t.translate = .{ .x = pixels(args[0]) orelse return false, .y = pixels(args[1]) orelse return false, .z = pixels(args[2]) orelse return false };
+    return true;
+}
+
+fn rotateX(t: *style.Transforms, args: []const values.Numeric) bool {
+    if (args.len != 1) return false;
+    t.rotate.x = degrees(args[0]) orelse return false;
+    return true;
+}
+
+fn rotateY(t: *style.Transforms, args: []const values.Numeric) bool {
+    if (args.len != 1) return false;
+    t.rotate.y = degrees(args[0]) orelse return false;
+    return true;
+}
+
+fn rotateZ(t: *style.Transforms, args: []const values.Numeric) bool {
+    if (args.len != 1) return false;
+    t.rotate.z = degrees(args[0]) orelse return false;
+    return true;
+}
+
+fn scale2(t: *style.Transforms, args: []const values.Numeric) bool {
+    if (args.len < 1 or args.len > 2) return false;
+    t.scale.x = fraction(args[0]) orelse return false;
+    t.scale.y = if (args.len == 2) fraction(args[1]) orelse return false else t.scale.x;
+    return true;
+}
+
+fn scaleX(t: *style.Transforms, args: []const values.Numeric) bool {
+    if (args.len != 1) return false;
+    t.scale.x = fraction(args[0]) orelse return false;
+    return true;
+}
+
+fn scaleY(t: *style.Transforms, args: []const values.Numeric) bool {
+    if (args.len != 1) return false;
+    t.scale.y = fraction(args[0]) orelse return false;
+    return true;
+}
+
+fn scaleZ(t: *style.Transforms, args: []const values.Numeric) bool {
+    if (args.len != 1) return false;
+    t.scale.z = fraction(args[0]) orelse return false;
+    return true;
+}
+
+fn scale3(t: *style.Transforms, args: []const values.Numeric) bool {
+    if (args.len != 3) return false;
+    t.scale = .{ .x = fraction(args[0]) orelse return false, .y = fraction(args[1]) orelse return false, .z = fraction(args[2]) orelse return false };
+    return true;
+}
+
+const testing = std.testing;
+
+fn motionsOf(source: [:0]const u8, rules: *Rules) !Motions {
+    try rules.init(testing.allocator, source, null);
+    return init(testing.allocator, rules);
+}
+
+test "a keyframes rule reads its offsets, its values and its easings, merged and in order" {
+    var rules: Rules = undefined;
+    var motions = try motionsOf(
+        \\@keyframes pulse {
+        \\  to { background-color: #0000ff; width: 200px; }
+        \\  from { background-color: #ff0000; animation-timing-function: steps(4, jump-start); }
+        \\  50%, 75% { opacity: 0.5; transform: translateX(10px) rotate(90deg); }
+        \\  50% { opacity: 0.25; }
+        \\}
+    , &rules);
+    defer rules.deinit(testing.allocator);
+    defer motions.deinit(testing.allocator);
+    try testing.expectEqual(1, motions.keyframes.len);
+    const frames = motions.keyframes[0].frames;
+    try testing.expectEqualStrings("pulse", motions.keyframes[0].name);
+    try testing.expectEqual(4, frames.len);
+    try testing.expectEqual(@as(f32, 0), frames[0].offset);
+    try testing.expectEqual(geometry.Color.rgb(0xff0000), frames[0].background.?);
+    try testing.expectEqual(motion.Easing{ .steps = .{ .count = 4, .jump = .start } }, frames[0].easing.?);
+    try testing.expectEqual(@as(f32, 0.5), frames[1].offset);
+    try testing.expectEqual(@as(f32, 0.25), frames[1].opacity.?);
+    try testing.expectEqual(@as(f32, 10), frames[1].transform.?.translate.x);
+    try testing.expectEqual(@as(f32, 90), frames[1].transform.?.rotate.z);
+    try testing.expectEqual(@as(f32, 0.75), frames[2].offset);
+    try testing.expectEqual(@as(f32, 0.5), frames[2].opacity.?);
+    try testing.expectEqual(@as(f32, 1), frames[3].offset);
+    try testing.expectEqual(style.Sizing{ .fixed = 200 }, frames[3].width.?);
+}
+
+test "a transition shorthand and its longhands cascade one by one and pair up by index" {
+    var rules: Rules = undefined;
+    var motions = try motionsOf(
+        \\.a { transition: opacity 1s ease-in 250ms, width 2s; }
+        \\.a.b { transition-duration: 3s; }
+    , &rules);
+    defer rules.deinit(testing.allocator);
+    defer motions.deinit(testing.allocator);
+    // The entries of `.a` and of `.a.b`, as the index files them.
+    var entries: [2]u32 = undefined;
+    for (rules.index.entries, 0..) |entry, i| entries[entry.rule] = @intCast(i);
+    const built = try motions.resolve(testing.allocator, &rules, &entries);
+    const first = built.transition.?;
+    try testing.expect(first.properties.eql(.initOne(.opacity)));
+    try testing.expectEqual(std.Io.Duration.fromSeconds(3), first.timing.eased.duration);
+    try testing.expectEqual(motion.Easing.ease_in, first.timing.eased.easing);
+    try testing.expectEqual(std.Io.Duration.fromMilliseconds(250), first.delay);
+    const second = first.next.?;
+    try testing.expect(second.properties.eql(.initOne(.width)));
+    try testing.expectEqual(std.Io.Duration.fromSeconds(3), second.timing.eased.duration);
+    try testing.expectEqual(motion.Easing.ease, second.timing.eased.easing);
+    try testing.expectEqual(null, second.next);
+    // The same winners find what was built, and allocate nothing.
+    try testing.expectEqual(built, try motions.resolve(testing.failing_allocator, &rules, &entries));
+}
+
+test "an animation shorthand reads its parts in any order, with a keyword of a longhand taken as the name only when the longhand has one" {
+    var rules: Rules = undefined;
+    var motions = try motionsOf(
+        \\@keyframes spin { to { transform: rotate(360deg); } }
+        \\@keyframes reverse { to { opacity: 0; } }
+        \\.a { animation: infinite linear spin 2s -500ms paused, reverse reverse 1s both; }
+    , &rules);
+    defer rules.deinit(testing.allocator);
+    defer motions.deinit(testing.allocator);
+    const entries = [_]u32{0};
+    const built = try motions.resolve(testing.allocator, &rules, &entries);
+    const spin = built.animation.?;
+    try testing.expectEqualStrings("spin", spin.keyframes.name);
+    try testing.expectEqual(std.math.inf(f32), spin.iterations);
+    try testing.expectEqual(motion.Easing.linear, spin.easing);
+    try testing.expectEqual(std.Io.Duration.fromSeconds(2), spin.duration);
+    try testing.expectEqual(std.Io.Duration.fromMilliseconds(-500), spin.delay);
+    try testing.expectEqual(style.Animation.PlayState.paused, spin.play_state);
+    const second = spin.next.?;
+    try testing.expectEqualStrings("reverse", second.keyframes.name);
+    try testing.expectEqual(motion.css.Direction.reverse, second.direction);
+    try testing.expectEqual(motion.css.Fill.both, second.fill);
+}
+
+test "a declaration of motion that is not valid applies nothing" {
+    var rules: Rules = undefined;
+    var motions = try motionsOf(
+        \\.a { transition: opacity -1s; transition-timing-function: cubic-bezier(2, 0, 1, 1); animation-duration: 1s 2s; }
+    , &rules);
+    defer rules.deinit(testing.allocator);
+    defer motions.deinit(testing.allocator);
+    try testing.expectEqual(0, motions.reads.len);
+}

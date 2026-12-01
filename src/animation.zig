@@ -1764,3 +1764,91 @@ test "a warm frame in the middle of a color or a width transition allocates noth
 }
 
 const TestWindow = @import("testing.zig").Window;
+
+/// A swatch styled by the window's sheet, open or closed as `on` says,
+/// which `:open` reads.
+const Sheeted = struct {
+    pub const Props = struct { on: *const bool, renders: *u32 };
+
+    pub fn render(_: *Sheeted, ui: *Ui, props: Props) !void {
+        props.renders.* += 1;
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        ui.close(ui.open(.{ .id = .named("swatch"), .classes = &.{.named("swatch")}, .states = .init(.{ .open = props.on.* }) }));
+    }
+};
+
+/// The swatch of `driver`'s window as the last frame left it, found by its
+/// rectangle among its view's records, since an element that a sheet gives
+/// a transition has no target whose record paint keeps.
+fn sheetedSwatch(driver: *const Harness.Driver) !Drawn {
+    const core = &driver.window.core;
+    const found = try driver.find(.{ .id = .named("swatch") });
+    const segment = core.scene.segments.items[core.views.items(.segment)[0]];
+    for (segment.records.items) |record| {
+        if (std.meta.eql(record.rect, found.rect)) return .{ .record = record, .rect = found.rect };
+    }
+    return .{ .record = undefined, .rect = found.rect };
+}
+
+const swatch_sheet =
+    \\.swatch { width: 100px; height: 50px; background-color: #ff0000; transition: background-color 1s linear, width 1s linear; }
+    \\.swatch:open { background-color: #0000ff; width: 200px; }
+;
+
+test "a sheet's transition moves what a state rule of the sheet changes, and runs no body for its frames" {
+    var on = false;
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Sheeted, .{ .on = &on, .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet = swatch_sheet });
+    try testing.expectEqual(Color.rgb(0xff0000), (try sheetedSwatch(driver)).record.color);
+    on = true;
+    driver.window.invalidate();
+    try harness.advance(.zero);
+    try testing.expectEqual(Color.rgb(0xff0000), (try sheetedSwatch(driver)).record.color);
+    try testing.expectEqual(@as(f32, 100), (try sheetedSwatch(driver)).rect.w);
+    try harness.advance(.fromMilliseconds(250));
+    try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
+    try testing.expectEqual(Color.rgb(0xbf0040), (try sheetedSwatch(driver)).record.color);
+    try testing.expectEqual(@as(f32, 125), (try sheetedSwatch(driver)).rect.w);
+    try harness.advance(.fromMilliseconds(750));
+    try testing.expectEqual(Color.rgb(0x0000ff), (try sheetedSwatch(driver)).record.color);
+    try testing.expectEqual(@as(f32, 200), (try sheetedSwatch(driver)).rect.w);
+    try testing.expect(!driver.window.hasFrameTimers());
+    try testing.expectEqual(2, renders);
+}
+
+test "a new sheet that changes a value starts its transition" {
+    var on = false;
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Sheeted, .{ .on = &on, .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet = swatch_sheet });
+    try driver.window.setSheet(
+        \\.swatch { width: 100px; height: 50px; background-color: #00ff00; transition: background-color 1s linear; }
+    , null);
+    try harness.advance(.zero);
+    try testing.expectEqual(Color.rgb(0xff0000), (try sheetedSwatch(driver)).record.color);
+    try harness.advance(.fromMilliseconds(500));
+    try testing.expectEqual(Color.rgb(0x808000), (try sheetedSwatch(driver)).record.color);
+    try harness.advance(.fromMilliseconds(500));
+    try testing.expectEqual(Color.rgb(0x00ff00), (try sheetedSwatch(driver)).record.color);
+    try testing.expectEqual(1, renders);
+}
+
+test "a sheet's keyframes, paused part of the way in by a negative delay, show that point at once" {
+    var on = false;
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Sheeted, .{ .on = &on, .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet =
+        \\@keyframes grow { from { width: 100px; background-color: #ff0000; } 50% { background-color: #0000ff; } to { width: 300px; } }
+        \\.swatch { height: 50px; width: 10px; background-color: #00ff00; animation: grow 4s linear -1s paused; }
+    });
+    // A quarter of the way: half way from red to blue, and a quarter of the
+    // way from 100 to 300.
+    try testing.expectEqual(Color.rgb(0x800080), (try sheetedSwatch(driver)).record.color);
+    try testing.expectEqual(@as(f32, 150), (try sheetedSwatch(driver)).rect.w);
+    try testing.expect(!driver.window.hasFrameTimers());
+}
