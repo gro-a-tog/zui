@@ -1,1 +1,0 @@
-.{ .rules = .{ .no_c_outside_ffi = .{ .severity = .off } } }
