@@ -25,6 +25,8 @@ const Scene = @import("scene.zig").Scene;
 const paintSegment = @import("scene.zig").paint;
 const composeScene = @import("scene.zig").compose;
 const Tape = @import("Tape.zig");
+const text = @import("text.zig");
+const text_element = @import("text/element.zig");
 const Ui = @import("Ui.zig");
 const view = @import("view.zig");
 const Self = @This();
@@ -47,6 +49,13 @@ renderRootFn: *const fn (header: *align(view.max_align) view.Header, ui: *Ui) Al
 /// The scene is behind the views even where no view is marked: a frame
 /// failed after its marks were cleared.
 is_stale: bool = false,
+/// How many frames had work to do. A text marks its line as used once in a
+/// frame, and this tells one frame from the next.
+frame: u32 = 0,
+/// The generation of the glyph atlas that the scene's glyph records point
+/// into. When the atlas has another, it started over, and every segment
+/// that holds glyphs is painted again.
+atlas_generation: u32 = 0,
 /// What the last `update` did.
 stats: FrameStats = .{},
 
@@ -133,7 +142,7 @@ pub fn invalidate(core: *Self, index: u32) void {
 /// Gives the window a new size in logical pixels and a new scale. The next
 /// `update` lays out again every view that takes its size from the window.
 /// A new scale lays out every view, because rectangles snap to device
-/// pixels.
+/// pixels and text is shaped at its size in device pixels.
 pub fn setViewport(core: *Self, size: geometry.Size, scale: f32) void {
     const scene = &core.scene;
     if (scene.viewport.w == size.w and scene.viewport.h == size.h and scene.scale == scale) return;
@@ -143,6 +152,7 @@ pub fn setViewport(core: *Self, size: geometry.Size, scale: f32) void {
             marks.has_content = false;
             marks.has_measured = false;
         }
+        for (core.views.items(.tape)) |*tape| tape.forgetLines();
     }
     scene.viewport = size;
     scene.scale = scale;
@@ -153,14 +163,19 @@ pub fn setViewport(core: *Self, size: geometry.Size, scale: f32) void {
 /// marked views, lays out and paints what changed, and composes. Returns
 /// whether the scene changed, which is whether a renderer has anything new
 /// to draw.
-pub fn update(core: *Self) Allocator.Error!bool {
+///
+/// `system` is a pointer to the `text.System` that sizes and paints the
+/// window's text. It is a parameter and not a field, because its type
+/// depends on the backend and this struct does not.
+pub fn update(core: *Self, system: anytype) @TypeOf(system.*).Error!bool {
     core.stats = .{};
     const marks = core.views.items(.dirty)[root];
     if (!marks.render and !marks.layout and core.repaint.items.len == 0 and !core.is_stale) return false;
     core.is_stale = true;
+    core.frame +%= 1;
     if (marks.render) try core.render();
-    _ = try core.layoutView(core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
-    try core.paint();
+    _ = try core.layoutView(system, core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
+    try core.paint(system);
     try composeScene(&core.scene, core.gpa, core.views.items(.segment)[root]);
     core.stats.placements = @intCast(core.scene.placements.items.len);
     core.is_stale = false;
@@ -211,7 +226,7 @@ pub fn beginRender(core: *Self, index: u32) *Tape {
     core.views.items(.renders)[index] +%= 1;
     core.stats.views_rendered += 1;
     const tape = core.tapeOf(index);
-    tape.nodes.clearRetainingCapacity();
+    tape.clearRetainingCapacity();
     return tape;
 }
 
@@ -247,34 +262,52 @@ pub fn endRender(core: *Self, index: u32) void {
     }
 }
 
-/// The context `layout.run` hands back with each slot it sizes: the rows,
-/// which do not move during layout, and which view each slot mounts.
-const Leaf = struct {
-    core: *Self,
-    views: Rows.Slice,
-    payloads: []const u32,
-};
+/// The context `layout.run` hands back with each leaf it sizes: the rows,
+/// which do not move during layout, the tape being laid out, and the text
+/// system, a `System`, that sizes the tape's texts.
+fn Leaf(comptime System: type) type {
+    return struct {
+        core: *Self,
+        system: *System,
+        views: Rows.Slice,
+        tape: *Tape,
+        kinds: []const Tape.Kind,
+        payloads: []const u32,
 
-/// Sizes the view a slot mounts. With no width it answers the size of the
-/// view's content, and with one, the height the view needs at that width.
-/// A view that is clean answers from what its last layout left.
-fn leafSize(leaf: Leaf, node: Tape.Node, width: ?f32) Allocator.Error!geometry.Size {
-    const views = leaf.views;
-    const index = leaf.payloads[@backingInt(node)];
+        /// Sizes the view a slot mounts, or a text. With no width it answers
+        /// the size of the content, and with one, the height the content
+        /// needs at that width.
+        fn size(leaf: @This(), node: Tape.Node, width: ?f32) System.Error!geometry.Size {
+            const core = leaf.core;
+            const payload = leaf.payloads[@backingInt(node)];
+            return switch (leaf.kinds[@backingInt(node)]) {
+                .box => unreachable,
+                .slot => core.viewSize(leaf.system, leaf.views, payload, width),
+                .text => text_element.measure(leaf.system, core.gpa, leaf.tape, payload, core.scene.scale, core.frame, width),
+            };
+        }
+    };
+}
+
+/// Sizes view `index` for the slot that mounts it. With no width it answers
+/// the size of the view's content, and with one, the height the view needs
+/// at that width. A view that is clean answers from what its last layout
+/// left.
+fn viewSize(core: *Self, system: anytype, views: Rows.Slice, index: u32, width: ?f32) @TypeOf(system.*).Error!geometry.Size {
     const marks = &views.items(.dirty)[index];
     const unbounded = std.math.inf(f32);
     if (width) |given| {
         if (marks.has_measured and (!marks.takes_width or views.items(.measured_width)[index] == given)) {
             return views.items(.measured)[index];
         }
-        const size = try leaf.core.layoutView(views, index, given, unbounded);
+        const size = try core.layoutView(system, views, index, given, unbounded);
         views.items(.measured)[index] = size;
         views.items(.measured_width)[index] = given;
         marks.has_measured = true;
         return size;
     }
     if (marks.has_content) return views.items(.content)[index];
-    const size = try leaf.core.layoutView(views, index, unbounded, unbounded);
+    const size = try core.layoutView(system, views, index, unbounded, unbounded);
     views.items(.content)[index] = size;
     marks.has_content = true;
     return size;
@@ -294,7 +327,8 @@ fn isLaidOut(views: Rows.Slice, index: u32, width: f32, height: f32) bool {
 /// Lays out the tape of view `index` in `width` by `height`, and then the
 /// views it mounts in the content boxes of their slots. Returns the size of
 /// the view. Nothing runs for a view that `isLaidOut`.
-fn layoutView(core: *Self, views: Rows.Slice, index: u32, width: f32, height: f32) Allocator.Error!geometry.Size {
+fn layoutView(core: *Self, system: anytype, views: Rows.Slice, index: u32, width: f32, height: f32) @TypeOf(system.*).Error!geometry.Size {
+    const System = @TypeOf(system.*);
     if (isLaidOut(views, index, width, height)) return views.items(.size)[index];
     const marks = &views.items(.dirty)[index];
     if (!marks.paint) {
@@ -303,14 +337,21 @@ fn layoutView(core: *Self, views: Rows.Slice, index: u32, width: f32, height: f3
     }
     const tape = &views.items(.tape)[index];
     const nodes = tape.nodes.slice();
-    const leaf: Leaf = .{ .core = core, .views = views, .payloads = nodes.items(.payload) };
-    const size = try layout.run(tape, .{ .width = width, .height = height, .scale = core.scene.scale }, leaf, leafSize);
+    const leaf: Leaf(System) = .{
+        .core = core,
+        .system = system,
+        .views = views,
+        .tape = tape,
+        .kinds = nodes.items(.kind),
+        .payloads = nodes.items(.payload),
+    };
+    const size = try layout.run(System.Error, tape, .{ .width = width, .height = height, .scale = core.scene.scale }, leaf, Leaf(System).size);
     marks.layout = false;
     views.items(.space)[index] = .{ .width = width, .height = height };
     views.items(.size)[index] = size;
     core.stats.layouts += 1;
 
-    // A slot's height is final only now, and `leafSize` never hears it.
+    // A slot's height is final only now, and `viewSize` never hears it.
     const rects = nodes.items(.rect);
     const layouts = nodes.items(.layout);
     const slots = views.items(.slot);
@@ -321,24 +362,54 @@ fn layoutView(core: *Self, views: Rows.Slice, index: u32, width: f32, height: f3
         const child_width = @max(rect.w - padding.left - padding.right, 0);
         const child_height = @max(rect.h - padding.top - padding.bottom, 0);
         if (isLaidOut(views, child, child_width, child_height)) continue;
-        _ = try core.layoutView(views, child, child_width, child_height);
+        _ = try core.layoutView(system, views, child, child_width, child_height);
     }
     return size;
 }
 
 /// Paints the segment of every view that was laid out since the last paint.
-fn paint(core: *Self) Allocator.Error!void {
+fn paint(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     const views = core.views.slice();
     const segments = views.items(.segment);
     for (core.repaint.items) |index| {
         const marks = &views.items(.dirty)[index];
         // A view listed by a frame that failed may have been destroyed since.
         if (!marks.paint) continue;
-        try paintSegment(&core.scene, core.gpa, &views.items(.tape)[index], segments[index], segments);
+        try paintSegment(&core.scene, core.gpa, system, core.frame, &views.items(.tape)[index], segments[index], segments);
         marks.paint = false;
         core.stats.segments_painted += 1;
     }
     core.repaint.clearRetainingCapacity();
+    if (system.atlas.generation != core.atlas_generation) try core.repaintText(system);
+}
+
+/// Paints again every view that shows text, after the glyph atlas started
+/// over: the glyph records painted before point at pages that were cleared,
+/// in views that have no other reason to paint.
+///
+/// A pass in which the atlas does not start over leaves every record good.
+/// The first pass may meet glyphs that nothing shows any more, left by a
+/// frame that failed. The second starts from an atlas that holds only what
+/// the first painted, so when the atlas starts over in both, the window's
+/// text does not fit in it all at once and the frame fails with
+/// `error.AtlasFull`. The scene stays behind, and the next frame tries again.
+fn repaintText(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
+    const views = core.views.slice();
+    const segments = views.items(.segment);
+    for (0..2) |_| {
+        const generation = system.atlas.generation;
+        // A row with no view has an empty tape.
+        for (views.items(.tape), 0..) |*tape, index| {
+            if (tape.texts.items.len == 0) continue;
+            try paintSegment(&core.scene, core.gpa, system, core.frame, tape, segments[index], segments);
+            core.stats.segments_painted += 1;
+        }
+        if (system.atlas.generation == generation) {
+            core.atlas_generation = generation;
+            return;
+        }
+    }
+    return error.AtlasFull;
 }
 
 /// Makes room for one more view and returns its row. After this, a mount
@@ -401,7 +472,7 @@ fn destroyView(core: *Self, index: u32) void {
     views.items(.header)[index] = undefined;
     const was_mounted = core.by_key.remove(views.items(.key)[index]);
     assert(was_mounted);
-    views.items(.tape)[index].nodes.clearRetainingCapacity();
+    views.items(.tape)[index].clearRetainingCapacity();
     views.items(.dirty)[index] = .{};
     const segment = &core.scene.segments.items[views.items(.segment)[index]];
     segment.records.clearRetainingCapacity();
@@ -415,11 +486,15 @@ fn deviceSize(size: geometry.Size, scale: f32) [2]u32 {
     return .{ @round(size.w * scale), @round(size.h * scale) };
 }
 
-/// A window whose scene a `Backend.Renderer` draws.
+/// A window whose text a `Backend.Text` shapes and whose scene a
+/// `Backend.Renderer` draws.
 pub fn Window(comptime Backend: type) type {
     comptime backend.checkRenderer(Backend.Renderer);
     return struct {
         core: Self,
+        /// The window's own text system, because one glyph atlas feeds one
+        /// renderer.
+        text: text.System(Backend.Text),
         renderer: Backend.Renderer,
 
         pub const Options = Self.Options;
@@ -431,12 +506,15 @@ pub fn Window(comptime Backend: type) type {
         pub fn init(gpa: Allocator, io: Io, comptime Root: type, props: Root.Props, options: Self.Options) !@This() {
             var core: Self = try .init(gpa, io, Root, props, options);
             errdefer core.deinit();
+            var system: text.System(Backend.Text) = try .init(gpa, io, .{});
+            errdefer system.deinit(gpa);
             const renderer: Backend.Renderer = try .init(gpa, io, options.surface, deviceSize(options.size, options.scale));
-            return .{ .core = core, .renderer = renderer };
+            return .{ .core = core, .text = system, .renderer = renderer };
         }
 
         pub fn deinit(window: *@This()) void {
             window.renderer.deinit();
+            window.text.deinit(window.core.gpa);
             window.core.deinit();
             window.* = undefined;
         }
@@ -471,7 +549,7 @@ pub fn Window(comptime Backend: type) type {
         /// marked does nothing and draws nothing.
         pub fn frame(window: *@This()) !void {
             const core = &window.core;
-            if (!try core.update()) return;
+            if (!try core.update(&window.text)) return;
             window.renderer.draw(&core.scene) catch |err| {
                 core.is_stale = true;
                 return err;

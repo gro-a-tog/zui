@@ -14,6 +14,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const geometry = @import("geometry.zig");
 const Tape = @import("Tape.zig");
+const text_element = @import("text/element.zig");
 const Color = geometry.Color;
 const Point = geometry.Point;
 const Rect = geometry.Rect;
@@ -205,12 +206,25 @@ pub const Scene = struct {
 };
 
 /// Paints a laid-out tape into the segment of its view: one quad for each
-/// element that has a background or a border, in declaration order, and one
-/// child for each slot. `segments` gives the segment of each view, by the
-/// index a slot holds.
-pub fn paint(scene: *Scene, gpa: Allocator, tape: *const Tape, index: u32, segments: []const u32) Allocator.Error!void {
+/// element that has a background or a border, in declaration order, the
+/// glyphs of each text, and one child for each slot. `segments` gives the
+/// segment of each view, by the index a slot holds. `system` is a pointer to
+/// the `text.System` that laid the texts out, and what it rasterizes on the
+/// way goes to `scene.uploads`. `frame` is the number of the frame, which
+/// `text/element.zig` explains.
+pub fn paint(
+    scene: *Scene,
+    gpa: Allocator,
+    system: anytype,
+    frame: u32,
+    tape: *Tape,
+    index: u32,
+    segments: []const u32,
+) @TypeOf(system.*).Error!void {
     const segment = &scene.segments.items[index];
     const nodes = tape.nodes.slice();
+    // Room for a quad for each element. A text takes more and gives the
+    // elements after it their room back.
     try segment.records.ensureTotalCapacity(gpa, nodes.len);
     segment.records.clearRetainingCapacity();
     segment.children.clearRetainingCapacity();
@@ -230,16 +244,49 @@ pub fn paint(scene: *Scene, gpa: Allocator, tape: *const Tape, index: u32, segme
             low = @min(low, @Vector(2, f32){ rect.x, rect.y });
             high = @max(high, @Vector(2, f32){ rect.x + rect.w, rect.y + rect.h });
         }
-        if (kind == .slot) {
-            const padding = nodes.items(.layout)[n].padding;
-            try segment.children.append(gpa, .{
-                .segment = segments[nodes.items(.payload)[n]],
-                .before = @intCast(segment.records.items.len),
-                .origin = .{ .x = rect.x + padding.left, .y = rect.y + padding.top },
-            });
+        switch (kind) {
+            .box => {},
+            .slot => {
+                const padding = nodes.items(.layout)[n].padding;
+                try segment.children.append(gpa, .{
+                    .segment = segments[nodes.items(.payload)[n]],
+                    .before = @intCast(segment.records.items.len),
+                    .origin = .{ .x = rect.x + padding.left, .y = rect.y + padding.top },
+                });
+            },
+            .text => {
+                const drawn = try paintText(scene, gpa, system, frame, tape, segment, n);
+                low = @min(low, @Vector(2, f32){ drawn.x, drawn.y });
+                high = @max(high, @Vector(2, f32){ drawn.x + drawn.w, drawn.y + drawn.h });
+            },
         }
     }
     segment.bounds = if (segment.records.items.len == 0) .{} else .{ .x = low[0], .y = low[1], .w = high[0] - low[0], .h = high[1] - low[1] };
+}
+
+/// Appends the glyphs of text element `n` of `tape` to a segment, leaves
+/// room for a quad for each element after it, and returns a rectangle that
+/// holds the element and its text.
+///
+/// Never inline, and it reads the element itself: with the code of a text
+/// in the loop of `paint`, or the loop handing it the element's columns, a
+/// tape with no text paid for it. The loop then ran up to 29% more
+/// instructions on the benchmark's `small rebuild`, counted with
+/// `perf stat`.
+noinline fn paintText(
+    scene: *Scene,
+    gpa: Allocator,
+    system: anytype,
+    frame: u32,
+    tape: *Tape,
+    segment: *Segment,
+    n: usize,
+) @TypeOf(system.*).Error!Rect {
+    const nodes = tape.nodes.slice();
+    const rect = nodes.items(.rect)[n];
+    const size = try text_element.paint(system, gpa, tape, nodes.items(.payload)[n], rect, frame, scene, &segment.records);
+    try segment.records.ensureUnusedCapacity(gpa, nodes.len - n);
+    return .{ .x = rect.x, .y = rect.y, .w = @max(rect.w, size.w), .h = @max(rect.h, size.h) };
 }
 
 fn hasBorder(widths: geometry.Edges) bool {

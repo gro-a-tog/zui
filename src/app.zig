@@ -1,0 +1,591 @@
+//! The app loop: a platform, the windows open on it, and the loop that sleeps
+//! in the platform until one of them has something to do.
+//!
+//! An app is a value its caller owns, in front of windows that each keep one
+//! address from `openWindow` until they close, as `std.http.Client` stands
+//! in front of its connections (std/http/Client.zig). A window's address
+//! must hold because its renderer and the caller both point at it.
+//!
+//! The loop draws a window when two things are true: something in it is
+//! marked, and the platform takes a frame. The platform takes one once it
+//! has said the window's size, and again each time it says so after a frame.
+//! So a window that is marked while nothing is on its way draws at once, a
+//! window that changes all the time draws once for each frame the platform
+//! shows, and a window the platform does not show draws nothing. After the
+//! last frame the platform says once more that it is ready, and from then on
+//! the loop sleeps until the next event.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const Io = std.Io;
+const backend = @import("backend.zig");
+const input = @import("input.zig");
+const Core = @import("Window.zig");
+
+/// What `App.run` has done since `init`.
+pub const Stats = struct {
+    /// How many times the platform's `wait` returned.
+    wakeups: u64 = 0,
+    /// How many events reached a window.
+    events: u64 = 0,
+    /// How many frames were drawn.
+    frames: u64 = 0,
+};
+
+/// An app whose windows open on `Backend.Platform` and draw with
+/// `Backend.Renderer`.
+pub fn App(comptime Backend: type) type {
+    comptime backend.checkPlatform(Backend.Platform);
+    return struct {
+        const Self = @This();
+
+        gpa: Allocator,
+        io: Io,
+        platform: Backend.Platform,
+        /// The open windows, oldest first.
+        windows: std.ArrayList(*Window) = .empty,
+        stats: Stats = .{},
+
+        pub const Options = Backend.Platform.Options;
+
+        /// One open window.
+        pub const Window = struct {
+            /// The platform's window: its size, its scale and its surface.
+            platform: *Backend.Platform.Window,
+            /// What the window shows: its views, their scene, and the
+            /// renderer that draws it.
+            content: Core.Window(Backend),
+            pace: Pace = .unsized,
+
+            /// Whether the platform takes a frame of this window now.
+            const Pace = enum {
+                /// The platform has not said the window's size yet. A frame
+                /// drawn before that has nowhere to go.
+                unsized,
+                ready,
+                /// A frame was drawn, and the platform has not yet said
+                /// that it takes the next.
+                waiting,
+            };
+
+            /// Says that app state changed. The loop draws the window the
+            /// next time the platform takes a frame of it. Call this from
+            /// the thread that runs the loop.
+            pub fn invalidate(window: *Window) void {
+                window.content.invalidate();
+            }
+
+            /// Whether `content.frame` has anything to draw.
+            fn isMarked(window: *const Window) bool {
+                const core = &window.content.core;
+                const marks = core.views.items(.dirty)[Core.root];
+                return marks.render or marks.layout or core.repaint.items.len != 0 or core.is_stale;
+            }
+        };
+
+        /// Connects to the platform. No window is open yet.
+        pub fn init(gpa: Allocator, io: Io, options: Options) !Self {
+            return .{ .gpa = gpa, .io = io, .platform = try .init(gpa, io, options) };
+        }
+
+        /// Closes every window that is still open, and the platform.
+        pub fn deinit(app: *Self) void {
+            while (app.windows.items.len != 0) {
+                app.closeWindow(app.windows.items[app.windows.items.len - 1]);
+            }
+            app.windows.deinit(app.gpa);
+            app.platform.deinit();
+            app.* = undefined;
+        }
+
+        /// Opens a window whose root view is a `Root`. The app keeps
+        /// whatever `props` points at alive until the window closes. The
+        /// window is the app's: it stays valid until `closeWindow`, until
+        /// the user closes it during `run`, or until `deinit`.
+        ///
+        /// Nothing is drawn here. `run` draws the first frame when the
+        /// platform says the size it gave the window, which may differ from
+        /// the size asked for.
+        pub fn openWindow(app: *Self, comptime Root: type, props: Root.Props, options: backend.WindowOptions) !*Window {
+            const gpa = app.gpa;
+            try app.windows.ensureUnusedCapacity(gpa, 1);
+            const window = try gpa.create(Window);
+            errdefer gpa.destroy(window);
+            const platform_window = try app.platform.openWindow(options);
+            errdefer app.platform.closeWindow(platform_window);
+            window.* = .{
+                .platform = platform_window,
+                .content = try .init(gpa, app.io, Root, props, .{
+                    .size = platform_window.size(),
+                    .scale = platform_window.scale(),
+                    .surface = platform_window.surface(),
+                }),
+            };
+            app.windows.appendAssumeCapacity(window);
+            return window;
+        }
+
+        /// Closes `window` and destroys its views. The pointer is invalid
+        /// afterwards.
+        pub fn closeWindow(app: *Self, window: *Window) void {
+            const index = std.mem.findScalar(*Window, app.windows.items, window).?;
+            _ = app.windows.orderedRemove(index);
+            // The renderer draws on the platform's surface, so it goes first.
+            window.content.deinit();
+            app.platform.closeWindow(window.platform);
+            app.gpa.destroy(window);
+        }
+
+        /// Runs the app until its last window closes. A request to close a
+        /// window closes it.
+        ///
+        /// An app with nothing marked and no event does not wake. An error
+        /// from the platform, from a view or from a renderer ends the run,
+        /// and the windows stay open for `deinit`.
+        pub fn run(app: *Self) !void {
+            while (app.windows.items.len != 0) try app.poll(.none);
+        }
+
+        /// One turn of the loop, for a caller that has a loop of its own:
+        /// sleeps in the platform until an event arrives, a window is woken
+        /// or `timeout` passes, hands each event to the window it names, and
+        /// draws the windows that are marked when the platform takes a frame
+        /// of them.
+        pub fn poll(app: *Self, timeout: Io.Timeout) !void {
+            // What the caller marked since the last turn must not wait for
+            // an event.
+            try app.drawMarked();
+            var envelopes: [64]input.Envelope = undefined;
+            const count = try app.platform.wait(timeout, &envelopes);
+            app.stats.wakeups += 1;
+            for (envelopes[0..count]) |envelope| try app.deliver(envelope);
+            try app.drawMarked();
+        }
+
+        /// Hands `envelope` to the window it names.
+        fn deliver(app: *Self, envelope: input.Envelope) !void {
+            // An event may name a window that an earlier event of the same
+            // wake closed.
+            const window = app.find(envelope.window) orelse return;
+            app.stats.events += 1;
+            try window.content.dispatch(envelope.event);
+            switch (envelope.event) {
+                .resize => if (window.pace == .unsized) {
+                    window.pace = .ready;
+                },
+                .frame_ready => window.pace = .ready,
+                .close_requested => app.closeWindow(window),
+                else => {},
+            }
+        }
+
+        /// Draws every window that is marked and that the platform takes a
+        /// frame of, and asks the platform to say when it takes the next.
+        fn drawMarked(app: *Self) !void {
+            for (app.windows.items) |window| {
+                if (window.pace != .ready or !window.isMarked()) continue;
+                try window.content.frame();
+                app.stats.frames += 1;
+                window.platform.requestFrame();
+                window.pace = .waiting;
+            }
+        }
+
+        fn find(app: *const Self, id: input.WindowId) ?*Window {
+            for (app.windows.items) |window| {
+                if (window.platform.id() == id) return window;
+            }
+            return null;
+        }
+    };
+}
+
+const testing = std.testing;
+const geometry = @import("geometry.zig");
+const Ui = @import("Ui.zig");
+
+/// A platform that reports what a test wrote ahead of time. Each `wait`
+/// returns the next wake of the script, and fails when none is left, so a
+/// loop that should have ended fails its test and does not hang.
+///
+/// `zui.testing.Backend.Platform` never has an event, so it cannot drive a
+/// loop.
+const Script = struct {
+    gpa: Allocator,
+    /// The wakes still to come. Each is the events one `wait` returns.
+    wakes: []const []const input.Envelope,
+    opened: u32 = 0,
+    /// The windows closed so far, oldest first.
+    closed: [4]input.WindowId = undefined,
+    closed_len: usize = 0,
+
+    pub const Options = struct {
+        wakes: []const []const input.Envelope = &.{},
+    };
+
+    pub const Window = struct {
+        number: input.WindowId,
+        logical_size: geometry.Size,
+        /// How many times the app asked to hear when the next frame is due.
+        frame_requests: u32 = 0,
+
+        pub fn id(window: *const Window) input.WindowId {
+            return window.number;
+        }
+
+        pub fn size(window: *const Window) geometry.Size {
+            return window.logical_size;
+        }
+
+        pub fn scale(window: *const Window) f32 {
+            _ = window;
+            return 1;
+        }
+
+        pub fn surface(window: *Window) backend.Surface {
+            _ = window;
+            return .headless;
+        }
+
+        pub fn requestFrame(window: *Window) void {
+            window.frame_requests += 1;
+        }
+
+        pub fn wake(window: *Window) void {
+            _ = window;
+        }
+    };
+
+    pub fn init(gpa: Allocator, io: Io, options: Options) !Script {
+        _ = io;
+        return .{ .gpa = gpa, .wakes = options.wakes };
+    }
+
+    pub fn deinit(platform: *Script) void {
+        platform.* = undefined;
+    }
+
+    pub fn openWindow(platform: *Script, options: backend.WindowOptions) !*Window {
+        const window = try platform.gpa.create(Window);
+        window.* = .{ .number = @fromBackingInt(platform.opened), .logical_size = options.size };
+        platform.opened += 1;
+        return window;
+    }
+
+    pub fn closeWindow(platform: *Script, window: *Window) void {
+        platform.closed[platform.closed_len] = window.number;
+        platform.closed_len += 1;
+        platform.gpa.destroy(window);
+    }
+
+    pub fn wait(platform: *Script, timeout: Io.Timeout, out: []input.Envelope) error{ScriptEnded}!usize {
+        _ = timeout;
+        if (platform.wakes.len == 0) return error.ScriptEnded;
+        const events = platform.wakes[0];
+        platform.wakes = platform.wakes[1..];
+        @memcpy(out[0..events.len], events);
+        return events.len;
+    }
+};
+
+const TestBackend = @import("testing.zig").Backend;
+
+/// The frame pipeline of the testing backend behind a platform that has
+/// events.
+const Scripted = struct {
+    pub const Platform = Script;
+    pub const Renderer = TestBackend.Renderer;
+    // A window asks its backend for a text stack once windows draw text,
+    // and the testing backend has one from the same change on. This holds
+    // on either side of it.
+    pub const Text: type = if (@hasDecl(TestBackend, "Text")) TestBackend.Text else void;
+};
+
+const TestApp = App(Scripted);
+
+/// A view that counts its runs and its end in a place its props point at.
+const Probe = struct {
+    log: ?*Log = null,
+
+    pub const Props = struct { log: *Log };
+
+    const Log = struct {
+        runs: u32 = 0,
+        ended: u32 = 0,
+    };
+
+    pub fn render(self: *Probe, ui: *Ui, props: Props) !void {
+        self.log = props.log;
+        props.log.runs += 1;
+        ui.close(ui.open(.{ .width = .fill, .height = .fill, .background = .rgb(0x336699) }));
+    }
+
+    pub fn deinit(self: *Probe, _: Io) void {
+        if (self.log) |log| log.ended += 1;
+    }
+};
+
+fn windowId(number: u32) input.WindowId {
+    return @fromBackingInt(number);
+}
+
+fn resized(window: u32, w: f32, h: f32) input.Envelope {
+    return .{ .window = windowId(window), .event = .{ .resize = .{ .size = .{ .w = w, .h = h }, .scale = 1 } } };
+}
+
+fn frameReady(window: u32) input.Envelope {
+    return .{ .window = windowId(window), .event = .frame_ready };
+}
+
+fn closeRequested(window: u32) input.Envelope {
+    return .{ .window = windowId(window), .event = .close_requested };
+}
+
+fn pointerMoved(window: u32, x: f32, y: f32) input.Envelope {
+    return .{ .window = windowId(window), .event = .{ .pointer_move = .{ .x = x, .y = y } } };
+}
+
+/// Wakes `app` once with `events`.
+fn wake(app: *TestApp, events: []const input.Envelope) !void {
+    app.platform.wakes = &.{events};
+    try app.poll(.none);
+}
+
+test "nothing is drawn until the platform says the window's size" {
+    var log: Probe.Log = .{};
+    var app: TestApp = try .init(testing.allocator, testing.io, .{});
+    defer app.deinit();
+    const window = try app.openWindow(Probe, .{ .log = &log }, .{ .size = .{ .w = 800, .h = 600 } });
+
+    try wake(&app, &.{});
+    try wake(&app, &.{pointerMoved(0, 10, 10)});
+    try testing.expectEqual(0, window.content.renderer.draws);
+    try testing.expectEqual(0, log.runs);
+    try testing.expectEqual(0, window.platform.frame_requests);
+
+    // The platform gave the window another size than the one asked for.
+    try wake(&app, &.{resized(0, 1280, 720)});
+    try testing.expectEqual(1, window.content.renderer.draws);
+    try testing.expectEqual([2]u32{ 1280, 720 }, window.content.renderer.size);
+    try testing.expectEqual(1, log.runs);
+    try testing.expectEqual(1, window.platform.frame_requests);
+    try testing.expectEqual(Stats{ .wakeups = 3, .events = 2, .frames = 1 }, app.stats);
+
+    const records = try window.content.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    try testing.expectEqual(1, records.len);
+    try testing.expectEqual(geometry.Rect{ .x = 0, .y = 0, .w = 1280, .h = 720 }, records[0].rect);
+}
+
+test "an event reaches the window it names and no other" {
+    var logs: [2]Probe.Log = @splat(.{});
+    var app: TestApp = try .init(testing.allocator, testing.io, .{});
+    defer app.deinit();
+    const first = try app.openWindow(Probe, .{ .log = &logs[0] }, .{});
+    const second = try app.openWindow(Probe, .{ .log = &logs[1] }, .{});
+
+    try wake(&app, &.{resized(1, 300, 200)});
+    try testing.expectEqual(0, first.content.renderer.draws);
+    try testing.expectEqual(1, second.content.renderer.draws);
+    try testing.expectEqual([2]u32{ 300, 200 }, second.content.renderer.size);
+    try testing.expectEqual([2]u32{ 800, 600 }, first.content.renderer.size);
+
+    try wake(&app, &.{ resized(0, 640, 480), frameReady(1) });
+    try testing.expectEqual(1, first.content.renderer.draws);
+    try testing.expectEqual([2]u32{ 640, 480 }, first.content.renderer.size);
+    try testing.expectEqual(1, second.content.renderer.draws);
+    try testing.expectEqual(.{ 1, 1 }, .{ logs[0].runs, logs[1].runs });
+
+    // An event for a window that was never opened is dropped.
+    try wake(&app, &.{resized(7, 10, 10)});
+    try testing.expectEqual(3, app.stats.events);
+}
+
+test "a marked window draws at once when no frame is on its way, and then once for each frame the platform takes" {
+    var log: Probe.Log = .{};
+    var app: TestApp = try .init(testing.allocator, testing.io, .{});
+    defer app.deinit();
+    const window = try app.openWindow(Probe, .{ .log = &log }, .{});
+    const renderer = &window.content.renderer;
+    try wake(&app, &.{resized(0, 400, 300)});
+    try testing.expectEqual(1, renderer.draws);
+
+    // The first frame is on its way. What is marked now waits for the
+    // platform, through any number of other events.
+    window.invalidate();
+    try wake(&app, &.{});
+    try wake(&app, &.{ pointerMoved(0, 1, 1), resized(0, 500, 300) });
+    try testing.expectEqual(1, renderer.draws);
+    try testing.expectEqual(1, window.platform.frame_requests);
+
+    try wake(&app, &.{frameReady(0)});
+    try testing.expectEqual(2, renderer.draws);
+    try testing.expectEqual([2]u32{ 500, 300 }, renderer.size);
+    try testing.expectEqual(2, window.platform.frame_requests);
+
+    // The platform takes the next frame and nothing is marked: no frame,
+    // and no request for another, so the app has nothing left to wake for.
+    try wake(&app, &.{frameReady(0)});
+    try testing.expectEqual(2, renderer.draws);
+    try testing.expectEqual(2, window.platform.frame_requests);
+
+    // Marked with no frame on its way, the window draws without waiting
+    // for an event.
+    window.invalidate();
+    try wake(&app, &.{});
+    try testing.expectEqual(3, renderer.draws);
+    try testing.expectEqual(3, window.platform.frame_requests);
+    try testing.expectEqual(3, log.runs);
+    try testing.expectEqual(3, app.stats.frames);
+}
+
+test "what is marked is drawn before the app sleeps" {
+    var log: Probe.Log = .{};
+    var app: TestApp = try .init(testing.allocator, testing.io, .{});
+    defer app.deinit();
+    const window = try app.openWindow(Probe, .{ .log = &log }, .{});
+    try wake(&app, &.{resized(0, 400, 300)});
+    try wake(&app, &.{frameReady(0)});
+
+    // The platform has nothing to report, so a frame that waited for an
+    // event would never be drawn.
+    window.invalidate();
+    app.platform.wakes = &.{};
+    try testing.expectError(error.ScriptEnded, app.poll(.none));
+    try testing.expectEqual(2, window.content.renderer.draws);
+}
+
+test "an idle app draws nothing, however often it wakes" {
+    var log: Probe.Log = .{};
+    var app: TestApp = try .init(testing.allocator, testing.io, .{});
+    defer app.deinit();
+    const window = try app.openWindow(Probe, .{ .log = &log }, .{});
+    try wake(&app, &.{resized(0, 400, 300)});
+    try wake(&app, &.{frameReady(0)});
+
+    for (0..100) |i| {
+        const x: f32 = @floatFromInt(i);
+        try wake(&app, &.{ pointerMoved(0, x, x), pointerMoved(0, x, x + 1) });
+        try wake(&app, &.{});
+    }
+    try testing.expectEqual(1, window.content.renderer.draws);
+    try testing.expectEqual(1, window.platform.frame_requests);
+    try testing.expectEqual(1, log.runs);
+    try testing.expectEqual(Stats{ .wakeups = 202, .events = 202, .frames = 1 }, app.stats);
+}
+
+test "a request to close a window closes it, destroys its views, and leaves the others" {
+    var logs: [2]Probe.Log = @splat(.{});
+    var app: TestApp = try .init(testing.allocator, testing.io, .{});
+    defer app.deinit();
+    _ = try app.openWindow(Probe, .{ .log = &logs[0] }, .{});
+    const second = try app.openWindow(Probe, .{ .log = &logs[1] }, .{});
+    try wake(&app, &.{ resized(0, 400, 300), resized(1, 400, 300) });
+
+    // The events after the request still name the window that is gone.
+    try wake(&app, &.{ closeRequested(0), pointerMoved(0, 5, 5), frameReady(0), frameReady(1) });
+    try testing.expectEqualSlices(*TestApp.Window, &.{second}, app.windows.items);
+    try testing.expectEqualSlices(input.WindowId, &.{windowId(0)}, app.platform.closed[0..app.platform.closed_len]);
+    try testing.expectEqual(.{ 1, 0 }, .{ logs[0].ended, logs[1].ended });
+    // Two resizes, the request, and the one event for the window that stays.
+    try testing.expectEqual(4, app.stats.events);
+
+    second.invalidate();
+    try wake(&app, &.{});
+    try testing.expectEqual(2, second.content.renderer.draws);
+}
+
+test "run returns when the last window closes" {
+    var logs: [2]Probe.Log = @splat(.{});
+    var app: TestApp = try .init(testing.allocator, testing.io, .{
+        .wakes = &.{
+            &.{ resized(0, 400, 300), resized(1, 640, 480) },
+            &.{ frameReady(0), frameReady(1) },
+            &.{closeRequested(1)},
+            &.{pointerMoved(0, 3, 4)},
+            &.{closeRequested(0)},
+            // `run` must not wait again: nothing is left to wait for.
+            &.{},
+        },
+    });
+    defer app.deinit();
+    _ = try app.openWindow(Probe, .{ .log = &logs[0] }, .{});
+    _ = try app.openWindow(Probe, .{ .log = &logs[1] }, .{});
+
+    try app.run();
+    try testing.expectEqual(0, app.windows.items.len);
+    try testing.expectEqual(1, app.platform.wakes.len);
+    try testing.expectEqualSlices(input.WindowId, &.{ windowId(1), windowId(0) }, app.platform.closed[0..app.platform.closed_len]);
+    try testing.expectEqual(.{ 1, 1 }, .{ logs[0].ended, logs[1].ended });
+    try testing.expectEqual(Stats{ .wakeups = 5, .events = 7, .frames = 2 }, app.stats);
+}
+
+test "run with no window open returns at once" {
+    var app: TestApp = try .init(testing.allocator, testing.io, .{});
+    defer app.deinit();
+    try app.run();
+    try testing.expectEqual(0, app.stats.wakeups);
+}
+
+test "an error from the platform ends the run and leaves the windows open" {
+    var log: Probe.Log = .{};
+    var app: TestApp = try .init(testing.allocator, testing.io, .{ .wakes = &.{&.{resized(0, 400, 300)}} });
+    defer app.deinit();
+    const window = try app.openWindow(Probe, .{ .log = &log }, .{});
+
+    try testing.expectError(error.ScriptEnded, app.run());
+    try testing.expectEqualSlices(*TestApp.Window, &.{window}, app.windows.items);
+    try testing.expectEqual(1, window.content.renderer.draws);
+    try testing.expectEqual(0, log.ended);
+}
+
+test "deinit closes the windows that are still open" {
+    var logs: [2]Probe.Log = @splat(.{});
+    {
+        var app: TestApp = try .init(testing.allocator, testing.io, .{});
+        defer app.deinit();
+        _ = try app.openWindow(Probe, .{ .log = &logs[0] }, .{});
+        _ = try app.openWindow(Probe, .{ .log = &logs[1] }, .{});
+        try wake(&app, &.{ resized(0, 400, 300), resized(1, 400, 300) });
+        try testing.expectEqual(.{ 0, 0 }, .{ logs[0].ended, logs[1].ended });
+    }
+    try testing.expectEqual(.{ 1, 1 }, .{ logs[0].ended, logs[1].ended });
+}
+
+test "a turn of a warm loop allocates nothing" {
+    var failing: testing.FailingAllocator = .init(testing.allocator, .{});
+    var log: Probe.Log = .{};
+    var app: TestApp = try .init(failing.allocator(), testing.io, .{});
+    defer app.deinit();
+    const window = try app.openWindow(Probe, .{ .log = &log }, .{});
+    const cold = failing;
+    try wake(&app, &.{resized(0, 400, 300)});
+    // The first frame has everything to allocate, which shows that the
+    // counts below would see an allocation.
+    try testing.expect(failing.allocations > cold.allocations);
+    try wake(&app, &.{frameReady(0)});
+
+    const before = failing;
+    for (0..3) |_| {
+        window.invalidate();
+        try wake(&app, &.{ pointerMoved(0, 1, 2), frameReady(0) });
+    }
+    try testing.expectEqual(4, window.content.renderer.draws);
+    try testing.expectEqual(before.allocations, failing.allocations);
+    try testing.expectEqual(before.deallocations, failing.deallocations);
+    try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
+    try testing.expectEqual(before.freed_bytes, failing.freed_bytes);
+}
+
+fn openAndClose(gpa: Allocator) !void {
+    var log: Probe.Log = .{};
+    var app: TestApp = try .init(gpa, testing.io, .{});
+    defer app.deinit();
+    _ = try app.openWindow(Probe, .{ .log = &log }, .{});
+    const second = try app.openWindow(Probe, .{ .log = &log }, .{});
+    app.closeWindow(second);
+}
+
+test "a window that fails to open leaves nothing behind" {
+    try testing.checkAllAllocationFailures(testing.allocator, openAndClose, .{});
+}

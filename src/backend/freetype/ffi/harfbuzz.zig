@@ -15,6 +15,13 @@ pub const Blob = struct {
         return .{ .handle = c.hb_blob_create_from_file_or_fail(path.ptr) orelse return error.FileUnreadable };
     }
 
+    /// A font file that is already in memory. `file` must outlive the blob
+    /// and every font made from it. Asserts that it is shorter than 4 GiB.
+    pub fn fixed(file: []const u8) error{OutOfMemory}!Blob {
+        const len: c_uint = @intCast(file.len);
+        return .{ .handle = c.hb_blob_create_or_fail(file.ptr, len, c.HB_MEMORY_MODE_READONLY, null, null) orelse return error.OutOfMemory };
+    }
+
     pub fn close(blob: *Blob) void {
         c.hb_blob_destroy(blob.handle);
         blob.* = undefined;
@@ -58,6 +65,14 @@ pub const Font = struct {
         font.* = undefined;
     }
 
+    /// Moves a variable font along the axis the font names `tag`, such as
+    /// `wght`. Every other axis goes to its default, and a font without
+    /// the axis stays as it is.
+    pub fn setVariation(font: Font, tag: [4]u8, value: f32) void {
+        const variation: c.hb_variation_t = .{ .tag = std.mem.readInt(u32, &tag, .big), .value = value };
+        c.hb_font_set_variations(font.handle, &variation, 1);
+    }
+
     /// Sets the font size, in sixty-fourths of a pixel. Positions and
     /// extents come back in the same unit.
     pub fn setSize(font: Font, size: u32) void {
@@ -95,16 +110,45 @@ pub const Direction = enum {
     right_to_left,
 };
 
-/// One shaped glyph. `codepoint` is the glyph's index in the font, where 0
-/// is the glyph a font shows for a character it lacks, and `cluster` is the
-/// byte offset of the text the glyph came from.
-// zlinter-disable-next-line declaration_naming - names a type, which the linter takes for a value
-pub const Glyph = c.hb_glyph_info_t;
+/// One shaped glyph, laid out as `hb_glyph_info_t`. `codepoint` is the
+/// glyph's index in the font, where 0 is the glyph a font shows for a
+/// character it lacks, and `cluster` is the byte offset of the text the
+/// glyph came from.
+pub const Glyph = extern struct {
+    codepoint: u32,
+    mask: u32,
+    cluster: u32,
+    /// HarfBuzz's own.
+    reserved: [2]u32,
 
-/// Where one shaped glyph goes, with y growing upward: its advance, and its
-/// offset from the pen.
-// zlinter-disable-next-line declaration_naming - names a type, which the linter takes for a value
-pub const Position = c.hb_glyph_position_t;
+    comptime {
+        assertSameLayout(Glyph, c.hb_glyph_info_t, &.{ "codepoint", "mask", "cluster" });
+    }
+};
+
+/// Where one shaped glyph goes, laid out as `hb_glyph_position_t`, with y
+/// growing upward: its advance, and its offset from the pen.
+pub const Position = extern struct {
+    x_advance: i32,
+    y_advance: i32,
+    x_offset: i32,
+    y_offset: i32,
+    /// HarfBuzz's own.
+    reserved: u32,
+
+    comptime {
+        assertSameLayout(Position, c.hb_glyph_position_t, &.{ "x_advance", "y_advance", "x_offset", "y_offset" });
+    }
+};
+
+/// Fails to compile unless `Ours` has the size of `Theirs` and each named
+/// field at the same offset, so that a slice of one reads as the other.
+fn assertSameLayout(comptime Ours: type, comptime Theirs: type, comptime fields: []const []const u8) void {
+    if (@sizeOf(Ours) != @sizeOf(Theirs)) @compileError(@typeName(Ours) ++ " differs in size from the C struct");
+    for (fields) |field| {
+        if (@offsetOf(Ours, field) != @offsetOf(Theirs, field)) @compileError(@typeName(Ours) ++ "." ++ field ++ " is not where C has it");
+    }
+}
 
 /// Text on its way to becoming glyphs. A buffer keeps its memory, so
 /// shaping with a warm one allocates nothing.
@@ -153,14 +197,14 @@ pub const Buffer = struct {
     /// next `shape` replaces them.
     pub fn glyphs(buffer: Buffer) []const Glyph {
         var len: c_uint = 0;
-        const infos: ?[*]const Glyph = c.hb_buffer_get_glyph_infos(buffer.handle, &len);
-        return (infos orelse return &.{})[0..len];
+        const infos: ?[*]const c.hb_glyph_info_t = c.hb_buffer_get_glyph_infos(buffer.handle, &len);
+        return @ptrCast((infos orelse return &.{})[0..len]);
     }
 
     /// One position for each of `glyphs`.
     pub fn positions(buffer: Buffer) []const Position {
         var len: c_uint = 0;
-        const all: ?[*]const Position = c.hb_buffer_get_glyph_positions(buffer.handle, &len);
-        return (all orelse return &.{})[0..len];
+        const all: ?[*]const c.hb_glyph_position_t = c.hb_buffer_get_glyph_positions(buffer.handle, &len);
+        return @ptrCast((all orelse return &.{})[0..len]);
     }
 };

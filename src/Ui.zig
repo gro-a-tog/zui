@@ -85,8 +85,11 @@ pub fn close(ui: *Ui, node: Node) void {
 pub fn mount(ui: *Ui, comptime V: type, props: V.Props, box: style.Box) Node {
     const slot = ui.append(.slot, box) catch |err| return ui.fail(err);
     const core = ui.core;
-    const child = core.mountView(V, slot.key, ui.current, slot.index) catch |err| return ui.fail(err);
+    const mounted = core.mountView(V, slot.key, ui.current, slot.index);
+    // The rows may have moved even where the mount then failed, and the
+    // body's end writes through this pointer.
     ui.tape = core.tapeOf(ui.current);
+    const child = mounted catch |err| return ui.fail(err);
     ui.nodes.items(.payload)[slot.index] = child;
 
     const hash = view.hashProps(props);
@@ -97,6 +100,47 @@ pub fn mount(ui: *Ui, comptime V: type, props: V.Props, box: style.Box) Node {
         ui.run(V, state, child, props) catch |err| return ui.fail(err);
     }
     return @fromBackingInt(slot.index);
+}
+
+/// Declares a text element that shows `bytes`, which must be UTF-8. The
+/// tape keeps a copy until the view's body runs again, so `bytes` need not
+/// outlive the call. A hard line break in the text starts a row.
+///
+/// Named for `std.Io.Writer.writeAll`, as `print` is for the writer's.
+pub fn write(ui: *Ui, bytes: []const u8, look: style.Text) void {
+    if (ui.err != null) return;
+    const start = ui.tape.bytes.items.len;
+    ui.tape.bytes.appendSlice(ui.core.gpa, bytes) catch |err| return ui.failText(err);
+    ui.appendText(start, look) catch |err| return ui.failText(err);
+}
+
+/// Declares a text element that shows `args` formatted by `fmt`, as
+/// `std.Io.Writer.print` formats them. The text goes straight into the tape.
+pub fn print(ui: *Ui, comptime fmt: []const u8, args: anytype, look: style.Text) void {
+    if (ui.err != null) return;
+    const start = ui.tape.bytes.items.len;
+    ui.tape.bytes.print(ui.core.gpa, fmt, args) catch |err| return ui.failText(err);
+    ui.appendText(start, look) catch |err| return ui.failText(err);
+}
+
+/// Declares the text element whose text is the tape's bytes from `start` on.
+fn appendText(ui: *Ui, start: usize, look: style.Text) Allocator.Error!void {
+    const tape = ui.tape;
+    try tape.texts.ensureUnusedCapacity(ui.core.gpa, 1);
+    const element = try ui.append(.text, .{ .id = look.id, .width = look.width });
+    ui.nodes.items(.payload)[element.index] = tape.appendTextAssumeCapacity(.{
+        .start = @intCast(start),
+        .len = @intCast(tape.bytes.items.len - start),
+        .font = look.font,
+        .size = look.size,
+        .line_height = look.line_height orelse 0,
+        .color = look.color,
+        .wrap = look.wrap,
+    });
+}
+
+fn failText(ui: *Ui, err: Allocator.Error) void {
+    if (ui.err == null) ui.err = err;
 }
 
 /// Runs the body of view `index`, whose state is `state`, into that view's
