@@ -248,6 +248,26 @@ pub const Clip = struct {
         const most = clip.limit();
         return .{ .x = std.math.clamp(offset.x, 0, most.x), .y = std.math.clamp(offset.y, 0, most.y) };
     }
+
+    /// The offset nearest to this clip's that shows `rect` whole, along
+    /// the axes the clip scrolls, or its top and its left edge where it is
+    /// larger than the clip. `rect` is in the coordinates of the clip's own
+    /// `rect`, before the offset moves anything. The content may not reach
+    /// that far, which `clamp` settles.
+    pub fn reveal(clip: Clip, rect: geometry.Rect) geometry.Point {
+        var offset = clip.offset;
+        if (clip.scroll.isHorizontal()) offset.x = nearest(offset.x, rect.x - clip.rect.x, (rect.x + rect.w) - (clip.rect.x + clip.rect.w));
+        if (clip.scroll.isVertical()) offset.y = nearest(offset.y, rect.y - clip.rect.y, (rect.y + rect.h) - (clip.rect.y + clip.rect.h));
+        return offset;
+    }
+
+    /// The length nearest to `offset` between `least` and `most`, or `most`
+    /// where `least` passes it.
+    fn nearest(offset: f32, most: f32, least: f32) f32 {
+        if (offset > most) return most;
+        if (offset < least) return @min(least, most);
+        return offset;
+    }
 };
 
 /// The rows of a virtual list: a scroll container whose children are rows
@@ -480,6 +500,17 @@ test hashKey {
     // A named element keeps its key wherever it stands among its siblings.
     try std.testing.expectEqual(hashKey(root, .named("save"), 0), hashKey(root, .named("save"), 7));
     try std.testing.expectEqual(hashKey(root, .index(3), 0), hashKey(root, .index(3), 1));
+}
+
+test "a clip reveals a rectangle by the least scroll, and shows the top of one taller than itself" {
+    const clip: Clip = .{ .node = 0, .key = @fromBackingInt(1), .parent = Clip.none, .scroll = .vertical, .offset = .{ .y = 50 }, .rect = .{ .x = 0, .y = 10, .w = 100, .h = 100 } };
+    // From 60 to 160 shows already.
+    try std.testing.expectEqual(geometry.Point{ .y = 50 }, clip.reveal(.{ .y = 70, .w = 10, .h = 20 }));
+    try std.testing.expectEqual(geometry.Point{ .y = 30 }, clip.reveal(.{ .y = 40, .w = 10, .h = 20 }));
+    try std.testing.expectEqual(geometry.Point{ .y = 90 }, clip.reveal(.{ .y = 180, .w = 10, .h = 20 }));
+    try std.testing.expectEqual(geometry.Point{ .y = 190 }, clip.reveal(.{ .y = 200, .w = 10, .h = 300 }));
+    // It moves nothing to the side, which this clip does not scroll.
+    try std.testing.expectEqual(geometry.Point{ .y = 50 }, clip.reveal(.{ .x = 500, .y = 70, .w = 10, .h = 20 }));
 }
 
 test List {
