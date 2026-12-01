@@ -1811,9 +1811,10 @@ fn placePlanes(tape: *Tape) void {
             transforms[found].style == .preserve_3d
         else
             false;
-        // An element that declares a transition has a plane at rest too, so
-        // that its transition moves a plane and paints nothing.
-        const is_transformed = declared.matrix != null or declared.transition != null;
+        // An element whose transition or animation moves its transform has
+        // a plane at rest too, so that its motion moves a plane and paints
+        // nothing.
+        const is_transformed = declared.matrix != null or declared.movesTransform();
         declared.outer = innermost;
         declared.plane = none;
         declared.role = if (is_participant)
