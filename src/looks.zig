@@ -53,6 +53,10 @@ pub fn resolve(base: Tape.Paint, target: Tape.Target, state: State) Tape.Paint {
 /// and counts the rewrite. Nothing happens to an element that is gone or
 /// has no look.
 pub fn refresh(core: *Core, ref: Pointer.Ref) void {
+    // A sheet whose rules read hover, press or focus restyles what the
+    // change reaches first, with no body, which may give the element
+    // another rest or another look.
+    if (core.styles) |styles| styles.noteInput(core);
     const at = Pointer.locate(core, ref) orelse return;
     const target = core.views.items(.tape)[at.view].targets.items[at.target];
     if (!target.flags.hasAny(.looks)) return;
