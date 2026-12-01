@@ -492,7 +492,9 @@ targets: std.ArrayList(Target) = .empty,
 selectables: std.ArrayList(Selectable) = .empty,
 /// The classes and the attributes of those elements, each element's in one
 /// run, and the attributes' values end to end. The body may free or change
-/// what it declared them from as soon as it returns.
+/// what it declared them from as soon as it returns. Only a record reaches
+/// into them, and they empty at a render's first record, so a render that
+/// declares none leaves those of an earlier one.
 classes: std.ArrayList(Class) = .empty,
 attributes: std.ArrayList(Attribute) = .empty,
 values: std.ArrayList(u8) = .empty,
@@ -534,9 +536,6 @@ pub fn clearRetainingCapacity(tape: *Tape) void {
     tape.texts.clearRetainingCapacity();
     tape.bytes.clearRetainingCapacity();
     tape.selectables.clearRetainingCapacity();
-    tape.classes.clearRetainingCapacity();
-    tape.attributes.clearRetainingCapacity();
-    tape.values.clearRetainingCapacity();
     tape.targets.clearRetainingCapacity();
     tape.decors.clearRetainingCapacity();
 }
@@ -668,6 +667,14 @@ pub fn appendSelectable(
     attributes: []const style.Attribute,
     states: Selectable.States,
 ) Allocator.Error!void {
+    // Emptied here and not with the rest of the tape, so that a view whose
+    // elements declare nothing pays for one list in each render and not
+    // four.
+    if (tape.selectables.items.len == 0) {
+        tape.classes.clearRetainingCapacity();
+        tape.attributes.clearRetainingCapacity();
+        tape.values.clearRetainingCapacity();
+    }
     var bytes: usize = 0;
     for (attributes) |attribute| bytes += attribute.value.len;
     try tape.selectables.ensureUnusedCapacity(gpa, 1);
