@@ -520,6 +520,12 @@ test "the input method is on with the caret in the window while an element that 
 
     try page.click(a);
     try testing.expectEqual(Rect{ .x = 20, .y = 12, .w = 1, .h = 16 }, asked.textInput().?.caret);
+    // A key moves the focus with no event pass for b's view, and the caret
+    // follows all the same.
+    try page.key("tab");
+    try testing.expectEqual(Rect{ .x = 25, .y = 41, .w = 1, .h = 16 }, asked.textInput().?.caret);
+    try page.key("shift+tab");
+    try testing.expectEqual(Rect{ .x = 20, .y = 12, .w = 1, .h = 16 }, asked.textInput().?.caret);
 
     // The body stops saying that a takes text.
     log.a_takes_text = false;
