@@ -1,0 +1,11 @@
+//! The model behind a text field, with no user interface in it: where the
+//! caret can stand, and what each editing command does to the text and the
+//! selection.
+
+const std = @import("std");
+
+pub const grapheme = @import("edit/grapheme.zig");
+
+test {
+    std.testing.refAllDecls(@This());
+}
