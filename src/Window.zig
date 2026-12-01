@@ -451,7 +451,7 @@ fn Leaf(comptime System: type) type {
             const core = leaf.core;
             const payload = leaf.payloads[@backingInt(node)];
             return switch (leaf.kinds[@backingInt(node)]) {
-                .box => unreachable,
+                .box, .icon => unreachable,
                 .slot => core.viewSize(leaf.system, leaf.views, payload, width),
                 .text => text_element.measure(leaf.system, core.gpa, leaf.tape, payload, core.scene.scale, core.frame, width),
             };
@@ -565,9 +565,9 @@ fn checkLists(core: *Self, index: u32) void {
     }
 }
 
-/// Paints again every view that shows text, after the glyph atlas started
-/// over: the glyph records painted before point at pages that were cleared,
-/// in views that have no other reason to paint.
+/// Paints again every view that shows text or icons, after the glyph atlas
+/// started over: the glyph records painted before point at pages that were
+/// cleared, in views that have no other reason to paint.
 ///
 /// A pass in which the atlas does not start over leaves every record good.
 /// The first pass may meet glyphs that nothing shows any more, left by a
@@ -582,7 +582,7 @@ fn repaintText(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
         const generation = system.atlas.generation;
         // A row with no view has an empty tape.
         for (views.items(.tape), 0..) |*tape, index| {
-            if (tape.texts.items.len == 0) continue;
+            if (tape.texts.items.len == 0 and tape.icons.items.len == 0) continue;
             try paintSegment(&core.scene, core.gpa, system, core.frame, tape, segments[index], segments);
             core.stats.segments_painted += 1;
         }
@@ -1407,4 +1407,62 @@ test "a view below the window's edge is not placed" {
     // the fifth at 72, past the edge at 60.
     try testing.expectEqual(4, window.core.stats.placements);
     try testing.expectEqual(8, window.renderer.count());
+}
+
+const icon = @import("icon.zig");
+
+/// Two views side by side, each a row of icons so large that four fill the
+/// atlas: a raster 1,100 pixels square takes a page of 2,048 to itself.
+const Posters = struct {
+    pub const Props = struct { second: *const []const icon.Icon, first_runs: *u32 };
+
+    const first: []const icon.Icon = &.{icon.set.check};
+
+    pub fn render(_: *Posters, ui: *Ui, props: Props) !void {
+        const row = ui.open(.{ .direction = .row });
+        defer ui.close(row);
+        _ = ui.mount(Poster, .{ .icons = first, .runs = props.first_runs }, .{ .id = .named("first") });
+        _ = ui.mount(Poster, .{ .icons = props.second.* }, .{ .id = .named("second") });
+    }
+
+    const Poster = struct {
+        pub const Props = struct { icons: []const icon.Icon, runs: ?*u32 = null };
+
+        pub fn render(_: *Poster, ui: *Ui, props: Poster.Props) !void {
+            if (props.runs) |runs| runs.* += 1;
+            const row = ui.open(.{ .direction = .row });
+            defer ui.close(row);
+            for (props.icons) |drawn| ui.icon(drawn, .{ .size = 1100 });
+        }
+    };
+};
+
+test "an atlas that fills and starts over paints again a view that shows only icons" {
+    var second: []const icon.Icon = &.{ icon.set.plus, icon.set.minus, icon.set.close };
+    var first_runs: u32 = 0;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Posters, .{ .second = &second, .first_runs = &first_runs }, .{ .size = .{ .w = 100, .h = 100 } });
+    defer window.deinit();
+    try window.frame();
+    try testing.expectEqual(0, window.text.atlas.generation);
+    try testing.expectEqual(4, window.text.stack.rasterize_icon_calls);
+
+    // A fifth icon finds no room, so the atlas starts over. The first view
+    // did not change, and its record points at a page that was cleared, so
+    // its segment is painted again and its icon rasterized again.
+    const segments = window.core.scene.segments.items;
+    const first_segment = window.core.views.items(.segment)[1];
+    const generation = segments[first_segment].generation;
+    second = &.{icon.set.search};
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(1, window.text.atlas.generation);
+    try testing.expectEqual(1, window.core.atlas_generation);
+    try testing.expectEqual(1, first_runs);
+    try testing.expect(segments[first_segment].generation != generation);
+    try testing.expectEqual(6, window.text.stack.rasterize_icon_calls);
+
+    const record = segments[first_segment].records.items[0];
+    const held = window.text.atlas.icons.get(.{ .id = icon.set.check.id, .width = 1100, .height = 1100 }).?;
+    try testing.expectEqual([4]u16{ held.rect.x, held.rect.y, held.rect.w, held.rect.h }, record.a);
+    try testing.expectEqual(held.page, record.page);
 }

@@ -16,6 +16,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const geometry = @import("geometry.zig");
+const icon = @import("icon.zig");
 const style = @import("style.zig");
 const text = @import("text.zig");
 const Tape = @This();
@@ -67,6 +68,9 @@ pub const Kind = enum(u8) {
     slot,
     /// A text. It is a leaf, and `payload` is its index in `texts`.
     text,
+    /// An icon. It is a leaf as large as it declared, and `payload` is its
+    /// index in `icons`.
+    icon,
 };
 
 /// The columns layout reads, kept together so that its passes touch nothing
@@ -100,8 +104,8 @@ pub const Element = struct {
     layout: Layout,
     paint: Paint,
     /// By kind: for a box, its `hit.Handle`. For a slot, the index of the
-    /// mounted view. For a text, its index in `texts`. Read it only after
-    /// checking `kind`.
+    /// mounted view. For a text, its index in `texts`, and for an icon, its
+    /// index in `icons`. Read it only after checking `kind`.
     payload: u32,
     /// Written by layout: the element's box in the view's coordinates, in
     /// logical pixels, with its edges on device pixels.
@@ -136,6 +140,16 @@ pub const Text = struct {
     /// The size of the text with only its hard line breaks, in logical
     /// pixels.
     content: geometry.Size = .{},
+};
+
+/// What an element of kind `icon` draws, and in what color.
+pub const Icon = struct {
+    /// The picture, whose document outlives every frame that draws it.
+    drawn: icon.Icon,
+    color: geometry.Color,
+    /// Written by paint: the icon's record in its view's segment, or
+    /// `Target.no_record` when it draws nothing.
+    record: u32 = Target.no_record,
 };
 
 /// An element that input can reach: what it declared past layout and paint.
@@ -377,6 +391,8 @@ texts: std.ArrayList(Text) = .empty,
 /// The text of every text element, end to end. The view's body may free or
 /// change what it declared a text from as soon as it returns.
 bytes: std.ArrayList(u8) = .empty,
+/// One for each element of kind `icon`, in declaration order.
+icons: std.ArrayList(Icon) = .empty,
 /// The texts and the bytes of the render before this one. A body mostly
 /// declares the texts it declared before. A text that stands at the same
 /// place with the same bytes, font, size and line height takes over the
@@ -400,6 +416,7 @@ pub fn deinit(tape: *Tape, gpa: Allocator) void {
     tape.nodes.deinit(gpa);
     tape.texts.deinit(gpa);
     tape.bytes.deinit(gpa);
+    tape.icons.deinit(gpa);
     tape.last_texts.deinit(gpa);
     tape.last_bytes.deinit(gpa);
     tape.targets.deinit(gpa);
@@ -419,6 +436,7 @@ pub fn clearRetainingCapacity(tape: *Tape) void {
     tape.nodes.clearRetainingCapacity();
     tape.texts.clearRetainingCapacity();
     tape.bytes.clearRetainingCapacity();
+    tape.icons.clearRetainingCapacity();
     tape.targets.clearRetainingCapacity();
     tape.decors.clearRetainingCapacity();
 }

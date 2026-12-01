@@ -29,6 +29,7 @@ const edit = @import("edit.zig");
 const field = @import("field.zig");
 const geometry = @import("geometry.zig");
 const hit = @import("hit.zig");
+const Icon = @import("icon.zig").Icon;
 const input = @import("input.zig");
 const Pointer = @import("Pointer.zig");
 const style = @import("style.zig");
@@ -477,6 +478,87 @@ test "a warm frame with inherited text styles allocates nothing" {
     try testing.expectEqual(allocations, failing.allocations);
 }
 
+/// An icon twice as wide as it is tall. The testing text stack draws any
+/// icon as solid coverage, whatever its document says.
+const wide_icon: Icon = .{ .tvg = "", .width = 48, .height = 24, .id = 0x1ce };
+
+/// Three icons in a row: one that sets its size, one that takes the size
+/// and the color that the row hands down, and one that sets both.
+const Icons = struct {
+    pub const Props = struct {};
+
+    const colors = [_]geometry.Color{ .rgb(0x000000), .rgb(0x102030), .rgb(0xff0000) };
+
+    pub fn render(_: *Icons, ui: *Ui, _: Props) !void {
+        const row = ui.open(.{ .direction = .row, .gap = 2 });
+        defer ui.close(row);
+        ui.icon(wide_icon, .{ .size = 10 });
+        ui.styleText(.{ .size = 20, .color = colors[1] });
+        ui.icon(@import("icon.zig").set.check, .{});
+        ui.icon(@import("icon.zig").set.plus, .{ .size = 12, .color = colors[2] });
+    }
+};
+
+test "an icon is a leaf of its size in its own proportions, and takes the font size and the text color around it" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Icons, .{}, .{});
+    defer window.deinit();
+    try window.frame();
+
+    const tape = window.core.tapeOf(Core.root);
+    const nodes = tape.nodes.slice();
+    try testing.expectEqualSlices(Tape.Kind, &.{ .box, .icon, .icon, .icon }, nodes.items(.kind));
+    try testing.expectEqualSlices(u32, &.{ 0, 1, 2 }, nodes.items(.payload)[1..]);
+    try testing.expectEqualSlices(Rect, &.{
+        .{ .w = 20, .h = 10 },
+        .{ .x = 22, .w = 20, .h = 20 },
+        .{ .x = 44, .w = 12, .h = 12 },
+    }, nodes.items(.rect)[1..]);
+    try testing.expectEqual(wide_icon, tape.icons.items[0].drawn);
+    for (tape.icons.items, Icons.colors) |drawn, color| try testing.expectEqual(color, drawn.color);
+}
+
+test "an icon draws one glyph record over its box, with twice the texels at a scale of 2, and rasterizes once" {
+    for ([_]f32{ 1, 2 }) |scale| {
+        var window: TestWindow = try .init(testing.allocator, testing.io, Icons, .{}, .{ .scale = scale });
+        defer window.deinit();
+        try window.frame();
+        const records = try window.renderer.records(testing.allocator);
+        defer testing.allocator.free(records);
+        const rects = window.core.tapeOf(Core.root).nodes.items(.rect)[1..];
+        try testing.expectEqual(3, records.len);
+        for (records, rects, Icons.colors) |record, rect, color| {
+            try testing.expectEqual(.glyph, record.kind);
+            try testing.expectEqual(rect, record.rect);
+            try testing.expectEqual(color, record.color);
+            // The texels are the box in device pixels.
+            try testing.expectEqual(rect.w * scale, @as(f32, @floatFromInt(record.a[2])));
+            try testing.expectEqual(rect.h * scale, @as(f32, @floatFromInt(record.a[3])));
+        }
+        try testing.expectEqual(3, window.text.stack.rasterize_icon_calls);
+
+        window.invalidate();
+        try window.frame();
+        try testing.expectEqual(1, window.core.stats.segments_painted);
+        try testing.expectEqual(3, window.text.stack.rasterize_icon_calls);
+    }
+}
+
+test "a warm frame with icons allocates nothing" {
+    var failing: std.testing.FailingAllocator = .init(testing.allocator, .{});
+    var window: TestWindow = try .init(failing.allocator(), testing.io, Icons, .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    window.invalidate();
+    try window.frame();
+
+    const before = failing;
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(1, window.core.stats.views_rendered);
+    try testing.expectEqual(before.allocations, failing.allocations);
+    try testing.expectEqual(before.deallocations, failing.deallocations);
+}
+
 /// The hash that decides whether a mounted view runs again: that of its
 /// props, and of the text style its slot hands down when an element sets
 /// one, since the view's tape holds texts resolved with it.
@@ -530,6 +612,33 @@ fn appendText(ui: *Ui, start: usize, look: style.Text) Allocator.Error!void {
 
 fn failText(ui: *Ui, err: Allocator.Error) void {
     if (ui.err == null) ui.err = err;
+}
+
+/// Declares an icon element that draws `drawn`, `look.size` logical pixels
+/// tall and as wide as its proportions make it, in `look.color`. A field
+/// that `look` leaves null takes what the elements around it hand down, as
+/// `styleText` sets it: the height the font size, and the color the text
+/// color. The icon is a leaf of that size, and at a scale of 2 it
+/// rasterizes at twice the pixels, as a glyph does.
+///
+/// The tape keeps `drawn`, so its document must outlive every frame that
+/// draws it, as the icons of `zui.icon.set` do.
+pub fn icon(ui: *Ui, drawn: Icon, look: style.Icon) void {
+    if (ui.err != null) return;
+    ui.appendIcon(drawn, look) catch |err| return ui.failText(err);
+}
+
+fn appendIcon(ui: *Ui, drawn: Icon, look: style.Icon) Allocator.Error!void {
+    const tape = ui.tape;
+    try tape.icons.ensureUnusedCapacity(ui.core.gpa, 1);
+    const height = look.size orelse ui.text_style.size;
+    const width = height * @as(f32, @floatFromInt(drawn.width)) / @as(f32, @floatFromInt(drawn.height));
+    const element = try ui.append(.icon, .{ .id = look.id, .width = .{ .fixed = width }, .height = .{ .fixed = height } });
+    ui.nodes.items(.payload)[element.index] = @intCast(tape.icons.items.len);
+    tape.icons.appendAssumeCapacity(.{
+        .drawn = drawn,
+        .color = look.color orelse ui.text_style.color,
+    });
 }
 
 /// Runs the body of view `index`, whose state is `state`, into that view's

@@ -359,6 +359,20 @@ pub const Text = struct {
     };
 };
 
+/// One icon element: what `Ui.icon` takes beside the icon. An icon draws in
+/// one color and is a leaf of its own size, so it has only these.
+pub const Icon = struct {
+    /// Tells this element from its siblings across frames.
+    id: Tape.Id = .none,
+    /// The height in logical pixels, or null for the font size that the
+    /// enclosing elements hand down, as an inline SVG one `em` tall takes.
+    /// The width follows from the icon's proportions.
+    size: ?f32 = null,
+    /// The color, or null for the text color that the enclosing elements
+    /// hand down, as CSS gives an inline SVG `currentColor`.
+    color: ?Color = null,
+};
+
 /// The text properties an element hands down to the texts inside it, which
 /// `Ui.styleText` sets. A null field keeps what the element above handed
 /// down. zui resolves them as the body declares each text, so they cost
