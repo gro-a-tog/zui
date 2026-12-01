@@ -259,19 +259,23 @@ pub const Declared = struct {
     animation: ?*const style.Animation = null,
 };
 
-/// Notes that the element at `node` of `tape`, of the view at row `index`,
-/// declares a transition or an animation: gives it a target whose record
-/// paint keeps, so that a step rewrites the record as a look does, and
-/// notes the view for `takeDeclared`. `Ui` calls it after the element's own
+/// Notes that the element of `declared` in `tape`, of the view at row
+/// `index`, declares a transition or an animation: gives it a target whose
+/// record paint keeps, so that a step rewrites the record as a look does,
+/// and notes the view for `takeDeclared`. An element whose motion moves its
+/// transform is a plane, whose records paint keeps nowhere a look finds
+/// them, and gets no such target. `Ui` calls it after the element's own
 /// target, if it has one.
-pub fn declare(core: *Core, tape: *Tape, index: u32, node: u32) Allocator.Error!void {
+pub fn declare(core: *Core, tape: *Tape, index: u32, declared: Tape.Transform) Allocator.Error!void {
+    try note(&core.scene.animations, core.gpa, index);
+    if (declared.movesTransform()) return;
+    const node = declared.node;
     const targets = &tape.targets;
     if (targets.items.len != 0 and targets.items[targets.items.len - 1].node == node) {
         targets.items[targets.items.len - 1].flags.animates = true;
     } else {
         try targets.append(core.gpa, .{ .node = node, .flags = .{ .animates = true }, .hover = .{}, .active = .{}, .focus = .{}, .key_context = .none });
     }
-    try note(&core.scene.animations, core.gpa, index);
 }
 
 /// Notes view `index` for the next `takeDeclared`, as a body or a sheet
@@ -895,15 +899,11 @@ fn move(core: *Core, view: u32, node: u32, property: Property, shown: Shown) All
     const table = &core.scene.animations;
     const reshaped = write(&core.views.items(.tape)[view], node, property, shown);
     const items = table.moved.items;
-    var found: ?*Moved = null;
-    var at = items.len;
-    while (at != 0) {
-        at -= 1;
-        if (items[at].view == view and items[at].node == node) {
-            found = &items[at];
-            break;
-        }
-    }
+    // The entries of one element are taken in together and lie side by side,
+    // so the last element noted is the one to look at. An element noted twice
+    // is rewritten twice, which changes nothing.
+    const last: ?*Moved = if (items.len != 0) &items[items.len - 1] else null;
+    const found: ?*Moved = if (last) |element| (if (element.view == view and element.node == node) element else null) else null;
     const element = found orelse added: {
         try table.moved.append(core.gpa, .{ .view = view, .node = node });
         break :added &table.moved.items[table.moved.items.len - 1];
@@ -948,6 +948,8 @@ fn paintOf(core: *const Core, tape: *const Tape, node: u32, target: Tape.Target,
     const table = &core.scene.animations;
     const own = tape.nodes.items(.paint)[node];
     const own_decor: Tape.Decor = if (tape.decorOf(node)) |index| tape.decors.items[index] else .{ .node = node, .shadow = null, .gradient = null, .opacity = 1 };
+    // An element with no look paints what its columns hold.
+    if (!target.flags.hasAny(.{ .hover = true, .active = true, .focus = true })) return .{ .paint = own, .decor = own_decor };
     var paint = looks.resolve(own, target, state);
     var decor = looks.resolveDecor(own_decor, target, state);
     const key = tape.nodes.items(.key)[node];

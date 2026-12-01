@@ -1328,7 +1328,7 @@ noinline fn appendTransform(ui: *Ui, transform: Tape.Transform) Allocator.Error!
     // An event pass paints nothing.
     if (ui.mode == .event) return;
     try ui.tape.appendTransform(ui.core.gpa, transform);
-    if (transform.transition != null or transform.animation != null) try animation.declare(ui.core, ui.tape, ui.current, transform.node);
+    if (transform.transition != null or transform.animation != null) try animation.declare(ui.core, ui.tape, ui.current, transform);
 }
 
 /// Keeps the shadow, the gradient and the opacity of an element. Out of
