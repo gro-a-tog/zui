@@ -13,6 +13,10 @@
 //! One atlas feeds one renderer, because the texels of a glyph are uploaded
 //! once, to the scene that first asked for it.
 //!
+//! Icons share the pages with glyphs. A raster of an icon is keyed by its
+//! document and its size in a map of its own, so a lookup of a glyph never
+//! hashes an icon's key, nor the reverse.
+//!
 //! The container follows std/hash_map.zig: `empty`, and the allocator on each
 //! call that needs one.
 
@@ -21,9 +25,11 @@ const Allocator = std.mem.Allocator;
 const assert = std.debug.assert;
 const scene = @import("../scene.zig");
 const text = @import("../text.zig");
+const icon = @import("../icon.zig");
 const Atlas = @This();
 
 glyphs: std.AutoHashMapUnmanaged(text.GlyphKey, Glyph) = .empty,
+icons: std.AutoHashMapUnmanaged(icon.Key, Glyph) = .empty,
 sheets: std.EnumArray(scene.AtlasFormat, Sheet) = .initFill(.{}),
 /// Holds one glyph's bitmap between the stack and the upload.
 bitmap: std.ArrayList(u8) = .empty,
@@ -31,7 +37,7 @@ bitmap: std.ArrayList(u8) = .empty,
 /// generation, and any record made from one, no longer says where the glyph
 /// is.
 generation: u32 = 0,
-/// How many times `get` ran.
+/// How many times `get` and `getIcon` ran.
 lookups: u64 = 0,
 
 pub const empty: Atlas = .{};
@@ -126,6 +132,7 @@ const Sheet = struct {
 
 pub fn deinit(atlas: *Atlas, gpa: Allocator) void {
     atlas.glyphs.deinit(gpa);
+    atlas.icons.deinit(gpa);
     for (&atlas.sheets.values) |*sheet| {
         for (&sheet.pages) |*page| page.shelves.deinit(gpa);
     }
@@ -133,9 +140,11 @@ pub fn deinit(atlas: *Atlas, gpa: Allocator) void {
     atlas.* = undefined;
 }
 
-/// Forgets every glyph, starts every page over, and changes `generation`.
+/// Forgets every glyph and icon, starts every page over, and changes
+/// `generation`.
 pub fn clear(atlas: *Atlas) void {
     atlas.glyphs.clearRetainingCapacity();
+    atlas.icons.clearRetainingCapacity();
     for (&atlas.sheets.values) |*sheet| sheet.clear();
     atlas.generation +%= 1;
 }
@@ -158,6 +167,28 @@ pub fn get(atlas: *Atlas, gpa: Allocator, stack: anytype, key: text.GlyphKey, ta
     const glyph = try atlas.add(gpa, image, atlas.bitmap.items, target);
     // `add` may have cleared the map, which keeps its capacity.
     atlas.glyphs.putAssumeCapacity(key, glyph);
+    return glyph;
+}
+
+/// Finds where icon `drawn` sits when it is rasterized `width` by `height`
+/// device pixels. A raster the atlas has not seen is made with
+/// `rasterizer`, a pointer to a type that declares `rasterizeIcon`, as
+/// `icon.record` describes it, and its texels go to `target` as an upload.
+///
+/// It may call `clear` and keeps an icon too large for a page as an empty
+/// one, as `get` does.
+pub fn getIcon(atlas: *Atlas, gpa: Allocator, rasterizer: anytype, drawn: icon.Icon, width: u16, height: u16, target: *scene.Scene) !Glyph {
+    atlas.lookups += 1;
+    const key: icon.Key = .{ .id = drawn.id, .width = width, .height = height };
+    if (atlas.icons.get(key)) |glyph| return glyph;
+
+    try atlas.icons.ensureUnusedCapacity(gpa, 1);
+    atlas.bitmap.clearRetainingCapacity();
+    try rasterizer.rasterizeIcon(gpa, drawn, width, height, &atlas.bitmap);
+    const image: text.GlyphImage = .{ .width = width, .height = height, .bearing_x = 0, .bearing_y = 0, .format = .a8 };
+    const glyph = try atlas.add(gpa, image, atlas.bitmap.items, target);
+    // `add` may have cleared the map, which keeps its capacity.
+    atlas.icons.putAssumeCapacity(key, glyph);
     return glyph;
 }
 
@@ -387,4 +418,47 @@ test "a glyph with no bitmap, or one too large for a page, takes no room" {
     _ = try atlas.get(gpa, &boxes, Boxes.key(0, 0, 0, .a8), &target);
     _ = try atlas.get(gpa, &boxes, Boxes.key(max_glyph_size + 1, 4, 1, .a8), &target);
     try std.testing.expectEqual(3, boxes.rasterize_calls);
+}
+
+/// A stand-in rasterizer of icons that covers the raster and counts.
+const Covers = struct {
+    calls: usize = 0,
+
+    pub fn rasterizeIcon(covers: *Covers, gpa: Allocator, drawn: icon.Icon, width: u16, height: u16, out: *std.ArrayList(u8)) Allocator.Error!void {
+        _ = drawn;
+        covers.calls += 1;
+        try out.appendNTimes(gpa, 0x80, @as(usize, width) * height);
+    }
+};
+
+test "an icon's raster shares the pages with glyphs, under a key of its own" {
+    const gpa = std.testing.allocator;
+    var atlas: Atlas = .empty;
+    defer atlas.deinit(gpa);
+    var target: scene.Scene = .empty;
+    defer target.deinit(gpa);
+    var boxes: Boxes = .{};
+    var covers: Covers = .{};
+    const drawn: icon.Icon = .{ .tvg = "", .width = 24, .height = 24, .id = 7 };
+
+    const glyph = try atlas.get(gpa, &boxes, Boxes.key(4, 4, 0, .a8), &target);
+    const small = try atlas.getIcon(gpa, &covers, drawn, 16, 16, &target);
+    try std.testing.expectEqual(scene.AtlasFormat.a8, small.format);
+    try std.testing.expectEqual(glyph.page, small.page);
+    try std.testing.expect(!overlaps(glyph.rect, small.rect));
+    try std.testing.expectEqual(16, small.rect.w);
+    try std.testing.expectEqual(0, small.bearing_x);
+
+    try std.testing.expectEqual(small, try atlas.getIcon(gpa, &covers, drawn, 16, 16, &target));
+    const large = try atlas.getIcon(gpa, &covers, drawn, 32, 32, &target);
+    try std.testing.expect(!overlaps(small.rect, large.rect));
+    const other = try atlas.getIcon(gpa, &covers, .{ .tvg = "", .width = 24, .height = 24, .id = 8 }, 16, 16, &target);
+    try std.testing.expect(!overlaps(small.rect, other.rect));
+    try std.testing.expectEqual(3, covers.calls);
+    try std.testing.expectEqual(4, target.uploads.items.len);
+
+    // Starting over forgets icons too.
+    atlas.clear();
+    _ = try atlas.getIcon(gpa, &covers, drawn, 16, 16, &target);
+    try std.testing.expectEqual(4, covers.calls);
 }
