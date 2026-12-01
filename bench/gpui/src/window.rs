@@ -158,8 +158,8 @@ fn open<V: Render>(
         let view = build(cx);
         let shown = view.clone();
         // gpui runs the callbacks of the next frame before that frame draws, so
-        // this one runs just before the first frame, and the one it leaves runs
-        // once the first frame is up.
+        // this one runs just before the first frame on screen, and the one it
+        // leaves runs once that frame is up.
         window.on_next_frame(move |window, _| {
             begin();
             let drawn_at = epoch_ms();
