@@ -36,6 +36,7 @@ const images = @import("image.zig");
 const inherit = @import("inherit.zig");
 const input = @import("input.zig");
 const looks = @import("looks.zig");
+const paths = @import("path.zig");
 const Pointer = @import("Pointer.zig");
 const style = @import("style.zig");
 const Tape = @import("Tape.zig");
@@ -957,7 +958,7 @@ fn appendImage(ui: *Ui, source: images.Source, box: style.Box, look: images.Look
         .failed, .removed => return .failed,
         .ready => {},
     }
-    const sized = imageBox(box, picture.width, picture.height);
+    const sized = imageBox(box, @floatFromInt(picture.width), @floatFromInt(picture.height));
     const element = try ui.append(.box, sized);
     // An event pass paints nothing and keeps no decor.
     if (ui.mode == .render) {
@@ -968,12 +969,47 @@ fn appendImage(ui: *Ui, source: images.Source, box: style.Box, look: images.Look
     return .shown;
 }
 
+/// Declares an element that draws `drawn` in a box that `box` sizes and
+/// paints, filled and stroked as `look` says, over the element's background
+/// and border and cut to its content box. Its content size is
+/// `paths.contentSize`, which sizes a side that `box` leaves to its content
+/// as a picture's size does for `image`, in proportion to the other side.
+///
+/// The tape keeps a copy of the path and of its dashes until the view's body
+/// runs again, so neither need outlive the call. The path is rasterized at
+/// its exact device size the first time a frame draws it at that size, and
+/// a frame that draws it the same rasterizes nothing and uploads nothing.
+pub fn path(ui: *Ui, drawn: paths.Path, box: style.Box, look: paths.Look) void {
+    if (ui.err != null) return;
+    ui.appendPath(drawn, box, look) catch |err| {
+        if (ui.err == null) ui.err = err;
+    };
+}
+
+fn appendPath(ui: *Ui, drawn: paths.Path, box: style.Box, look: paths.Look) Allocator.Error!void {
+    // Only a side that fits its content reads the content's size, which
+    // walks every point of the path.
+    const fits = box.width == .fit or box.height == .fit;
+    const content = if (fits) paths.contentSize(drawn, look) else geometry.Size{};
+    const sized = if (content.w > 0 and content.h > 0) imageBox(box, content.w, content.h) else box;
+    const element = try ui.append(.box, sized);
+    // An event pass paints nothing and keeps no path.
+    if (ui.mode != .render) return;
+    const core = ui.core;
+    const declared = try paths.Declared.of(core.gpa, &ui.tape.paths);
+    declared.forgetStale(ui.tape.decors.items);
+    const index = try declared.append(core.gpa, drawn, look);
+    if (!sized.hasDecor()) try ui.appendDecor(.init(element.index, sized));
+    const decors = ui.tape.decors.items;
+    decors[decors.len - 1].path = index;
+    declared.drawnBy(@intCast(decors.len - 1));
+    core.scene.paths.is_used = true;
+}
+
 /// `box` with the sides it leaves to its content sized by a picture of
-/// `width` by `height` texels, as `image` says.
-fn imageBox(box: style.Box, width: u32, height: u32) style.Box {
+/// `w` by `h` texels, as `image` says.
+fn imageBox(box: style.Box, w: f32, h: f32) style.Box {
     var sized = box;
-    const w: f32 = @floatFromInt(width);
-    const h: f32 = @floatFromInt(height);
     const insets = box.insets();
     const is_content_box = box.box_sizing == .content_box;
     // What a fixed length holds past the content, by the box sizing.

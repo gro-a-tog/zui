@@ -27,6 +27,7 @@ const style = @import("style.zig");
 const grid = @import("layout/grid.zig");
 const block = @import("layout/block.zig");
 const image_fit = @import("image/fit.zig");
+const Paths = @import("path/Declared.zig");
 const text = @import("text.zig");
 const Tape = @This();
 
@@ -492,6 +493,9 @@ pub const Decor = struct {
     /// gives it. An element that draws one always has a decor, so that it
     /// costs a tape that draws none nothing.
     image: ?Image = null,
+    /// The path the element draws in its content box, as an index into
+    /// `paths`, which `Ui.path` gives it, or `none`.
+    path: u32 = none,
     /// Written by paint, for a decor whose opacity is under one: the
     /// product of its opacity and the opacity of every element around it.
     alpha: f32 = 1,
@@ -870,6 +874,11 @@ decors: std.ArrayList(Decor) = .empty,
 /// the 1,841 a scroll of the benchmark costs, measured with `zig build
 /// bench-check`, where a pointer costs none.
 transforms: ?*std.ArrayList(Transform) = null,
+/// The paths the elements draw, in declaration order, or null for a tape
+/// that never had one, behind a pointer as `transforms` is. `Ui.path`
+/// empties it at a render's first path, since a line here cost the
+/// benchmark's `table past` 0.11%.
+paths: ?*Paths = null,
 /// The elements that described themselves for a tool that reads the window,
 /// in declaration order.
 accessibles: std.ArrayList(Accessible) = .empty,
@@ -906,6 +915,10 @@ pub fn deinit(tape: *Tape, gpa: Allocator) void {
     }
     tape.accessibles.deinit(gpa);
     tape.inherited.deinit(gpa);
+    if (tape.paths) |paths| {
+        paths.deinit(gpa);
+        gpa.destroy(paths);
+    }
     tape.* = undefined;
 }
 
@@ -1088,10 +1101,11 @@ pub fn appendTransform(tape: *Tape, gpa: Allocator, transform: Transform) Alloca
     try transforms.append(gpa, transform);
 }
 
-/// Whether an element of the tape draws a picture.
+/// Whether an element of the tape draws a picture or a path, whose texels
+/// are in the atlas.
 pub fn hasImages(tape: *const Tape) bool {
     for (tape.decors.items) |decor| {
-        if (decor.image != null) return true;
+        if (decor.image != null or decor.path != Decor.none) return true;
     }
     return false;
 }
