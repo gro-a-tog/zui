@@ -1,0 +1,600 @@
+//! The Vulkan renderer. It draws a `scene.Scene` as instanced rectangles,
+//! into a window's swapchain or into an image of its own that a test reads
+//! back.
+//!
+//! One draw copies the scene's atlas uploads into two array textures, clears
+//! the target, and then draws each item in order: its records go into a
+//! mapped instance buffer, its placement becomes the scissor and the push
+//! constants, and one call draws a four-vertex strip for each record. Colors
+//! are sRGB bytes blended as they are, premultiplied, on a `UNORM` target.
+//!
+//! Two frames are in flight, so the CPU records one while the GPU draws the
+//! other. Each has its own command buffer and buffers, which keep their
+//! capacity, so a steady frame allocates nothing.
+//!
+//! Raw Vulkan stays in `ffi/`. This file is the policy over it. Its shape,
+//! a file that is a struct with `init` and `deinit`, follows
+//! std/heap/ArenaAllocator.zig, and its buffers grow as std/array_list.zig
+//! grows a list.
+
+const Renderer = @This();
+
+const std = @import("std");
+const builtin = @import("builtin");
+const Allocator = std.mem.Allocator;
+const assert = std.debug.assert;
+const zui = @import("zui");
+const geometry = zui.geometry;
+const scene = zui.scene;
+const vk = @import("ffi/vk.zig");
+
+const log = std.log.scoped(.vulkan);
+
+gpa: Allocator,
+instance: vk.Instance,
+/// The window's surface, or null when headless.
+surface: ?vk.Surface,
+device: vk.Device,
+pool: vk.CommandPool,
+setup: Setup,
+sampler: vk.Sampler,
+/// The `a8` and the `rgba8` atlas, in the order of `scene.AtlasFormat`.
+atlases: [atlas_count]vk.Image,
+pipeline: vk.Pipeline,
+target: Target,
+frames: [frame_count]Frame,
+/// The frame the next draw records.
+next_frame: usize,
+
+const frame_count = 2;
+const atlas_count = @typeInfo(scene.AtlasFormat).@"enum".field_names.len;
+
+const vertex_shader: [@embedFile("record.vert.spv").len]u8 align(4) = @embedFile("record.vert.spv").*;
+const fragment_shader: [@embedFile("record.frag.spv").len]u8 align(4) = @embedFile("record.frag.spv").*;
+
+/// How the fields of a `scene.Record` reach the vertex shader.
+const attributes = [_]vk.Pipeline.Attribute{
+    .{ .location = 0, .format = .r32g32b32a32_sfloat, .offset = @offsetOf(scene.Record, "rect") },
+    .{ .location = 1, .format = .r16g16b16a16_uint, .offset = @offsetOf(scene.Record, "a") },
+    .{ .location = 2, .format = .r16g16b16a16_uint, .offset = @offsetOf(scene.Record, "b") },
+    .{ .location = 3, .format = .r8g8b8a8_unorm, .offset = @offsetOf(scene.Record, "color") },
+    .{ .location = 4, .format = .r8g8b8a8_unorm, .offset = @offsetOf(scene.Record, "border_color") },
+    .{ .location = 5, .format = .r8_uint, .offset = @offsetOf(scene.Record, "kind") },
+    .{ .location = 6, .format = .r16_uint, .offset = @offsetOf(scene.Record, "page") },
+};
+
+/// What both shader stages read for one draw item.
+const PushConstants = extern struct {
+    /// The window's size in logical pixels.
+    viewport: geometry.Size,
+    /// Added to every record's rectangle.
+    offset: geometry.Point,
+    /// Device pixels for each logical pixel.
+    scale: f32,
+    /// Multiplies the alpha of every record.
+    opacity: f32,
+    padding: [2]f32 = @splat(0),
+};
+
+comptime {
+    assert(@sizeOf(PushConstants) == 32);
+    assert(@offsetOf(scene.Record, "b") == 24);
+    assert(@offsetOf(scene.Record, "border_color") == 36);
+    zui.backend.checkRenderer(Renderer);
+}
+
+/// One command buffer for work outside a frame, which its caller waits for.
+const Setup = struct {
+    commands: vk.CommandBuffer,
+    finished: vk.Fence,
+
+    fn init(device: vk.Device, pool: vk.CommandPool) !Setup {
+        const commands = try pool.allocate(device);
+        return .{ .commands = commands, .finished = try device.createFence() };
+    }
+
+    fn deinit(setup: *Setup, device: vk.Device) void {
+        device.destroyFence(setup.finished);
+        setup.* = undefined;
+    }
+
+    fn begin(setup: Setup) !vk.CommandBuffer {
+        try setup.commands.begin();
+        return setup.commands;
+    }
+
+    /// Submits what was recorded since `begin` and blocks until the GPU has
+    /// finished it.
+    fn finish(setup: Setup, device: vk.Device) !void {
+        try setup.commands.end();
+        try device.resetFence(setup.finished);
+        try device.submit(setup.commands, .{ .fence = setup.finished });
+        try device.waitForFence(setup.finished);
+    }
+};
+
+/// What one frame owns while the GPU may still be reading it.
+const Frame = struct {
+    commands: vk.CommandBuffer,
+    /// Signaled when the GPU has finished the frame.
+    finished: vk.Fence,
+    /// Signaled when the swapchain image the frame draws into may be written.
+    acquired: vk.Semaphore,
+    /// The records of the frame's draw items, one item after another.
+    instances: vk.Buffer,
+    /// Atlas texels on their way to the textures.
+    staging: vk.Buffer,
+
+    const initial_record_capacity = 1024;
+    const initial_staging_capacity = 64 * 1024;
+
+    fn init(device: vk.Device, pool: vk.CommandPool) !Frame {
+        const commands = try pool.allocate(device);
+        const finished = try device.createFence();
+        errdefer device.destroyFence(finished);
+        const acquired = try device.createSemaphore();
+        errdefer device.destroySemaphore(acquired);
+        var instances: vk.Buffer = try .init(device, initial_record_capacity * @sizeOf(scene.Record), .vertex);
+        errdefer instances.deinit(device);
+        const staging: vk.Buffer = try .init(device, initial_staging_capacity, .transfer_source);
+        return .{
+            .commands = commands,
+            .finished = finished,
+            .acquired = acquired,
+            .instances = instances,
+            .staging = staging,
+        };
+    }
+
+    fn deinit(frame: *Frame, device: vk.Device) void {
+        frame.staging.deinit(device);
+        frame.instances.deinit(device);
+        device.destroySemaphore(frame.acquired);
+        device.destroyFence(frame.finished);
+        frame.* = undefined;
+    }
+};
+
+/// Replaces `buffer` with a larger one when it holds fewer than `size` bytes.
+/// The old contents are not kept. The GPU must have finished with the buffer.
+fn ensureCapacity(buffer: *vk.Buffer, device: vk.Device, size: usize, usage: vk.Buffer.Usage) !void {
+    if (buffer.bytes.len >= size) return;
+    const larger: vk.Buffer = try .init(device, std.ArrayList(u8).growCapacity(size), usage);
+    buffer.deinit(device);
+    buffer.* = larger;
+}
+
+/// An image of the renderer's own to draw into, and where to read it back.
+const Headless = struct {
+    image: vk.Image,
+    readback: vk.Buffer,
+    size: [2]u32,
+
+    const format: vk.Format = .r8g8b8a8_unorm;
+    const bytes_per_pixel = 4;
+
+    /// The image starts transparent and readable, so `readPixels` is valid
+    /// before the first draw.
+    fn init(device: vk.Device, setup: Setup, requested: [2]u32) !Headless {
+        // Vulkan has no image without pixels.
+        const size: [2]u32 = .{ @max(requested[0], 1), @max(requested[1], 1) };
+        var image: vk.Image = try .init(device, .{
+            .format = format,
+            .size = size,
+            .usage = .{ .color_attachment = true, .transfer_source = true, .transfer_destination = true },
+        });
+        errdefer image.deinit(device);
+        var readback: vk.Buffer = try .init(device, @as(usize, size[0]) * size[1] * bytes_per_pixel, .transfer_destination);
+        errdefer readback.deinit(device);
+
+        const commands = try setup.begin();
+        commands.transition(image.view, .undefined, .transfer_destination);
+        commands.clear(image.view, @splat(0));
+        commands.transition(image.view, .transfer_destination, .transfer_source);
+        try setup.finish(device);
+        return .{ .image = image, .readback = readback, .size = size };
+    }
+
+    fn deinit(headless: *Headless, device: vk.Device) void {
+        headless.readback.deinit(device);
+        headless.image.deinit(device);
+        headless.* = undefined;
+    }
+};
+
+/// A window's swapchain.
+const Window = struct {
+    swapchain: vk.Swapchain,
+    /// One for each swapchain image, signaled when the image is ready to
+    /// present.
+    rendered: []vk.Semaphore,
+
+    fn init(gpa: Allocator, device: vk.Device, surface: vk.Surface, size: [2]u32, old: ?*const Window) !Window {
+        var swapchain: vk.Swapchain = try .init(gpa, device, surface, size, if (old) |window| &window.swapchain else null);
+        errdefer swapchain.deinit(gpa, device);
+        const rendered = try gpa.alloc(vk.Semaphore, swapchain.views.len);
+        errdefer gpa.free(rendered);
+        var created: usize = 0;
+        errdefer for (rendered[0..created]) |semaphore| device.destroySemaphore(semaphore);
+        for (rendered) |*semaphore| {
+            semaphore.* = try device.createSemaphore();
+            created += 1;
+        }
+        return .{ .swapchain = swapchain, .rendered = rendered };
+    }
+
+    fn deinit(window: *Window, gpa: Allocator, device: vk.Device) void {
+        for (window.rendered) |semaphore| device.destroySemaphore(semaphore);
+        gpa.free(window.rendered);
+        window.swapchain.deinit(gpa, device);
+        window.* = undefined;
+    }
+};
+
+const Target = union(enum) {
+    headless: Headless,
+    window: Window,
+
+    fn format(target: Target) vk.Format {
+        return switch (target) {
+            .headless => Headless.format,
+            .window => |window| window.swapchain.format,
+        };
+    }
+
+    fn deinit(target: *Target, gpa: Allocator, device: vk.Device) void {
+        switch (target.*) {
+            .headless => |*headless| headless.deinit(device),
+            .window => |*window| window.deinit(gpa, device),
+        }
+    }
+};
+
+/// Creates a renderer that draws on `surface`, `size` device pixels large.
+///
+/// A debug build loads the Khronos validation layer when it is installed and
+/// logs what it reports under the scope `vulkan`.
+pub fn init(gpa: Allocator, io: std.Io, surface: zui.backend.Surface, size: [2]u32) !Renderer {
+    // Vulkan does its own waiting, so nothing here reads a clock or a file.
+    _ = io;
+
+    var instance: vk.Instance = try .init(.{
+        .wayland = surface == .wayland,
+        .validate = builtin.mode == .debug,
+    });
+    errdefer instance.deinit();
+
+    const window_surface: ?vk.Surface = switch (surface) {
+        .headless => null,
+        .wayland => |wayland| try instance.createWaylandSurface(wayland.display, wayland.surface),
+    };
+    errdefer if (window_surface) |created| instance.destroySurface(created);
+
+    var device: vk.Device = try .init(try instance.selectDevice(window_surface), .{ .swapchain = surface == .wayland });
+    errdefer device.deinit();
+
+    var pool: vk.CommandPool = try .init(device);
+    errdefer pool.deinit(device);
+    var setup: Setup = try .init(device, pool);
+    errdefer setup.deinit(device);
+
+    var target: Target = switch (surface) {
+        .headless => .{ .headless = try .init(device, setup, size) },
+        .wayland => .{ .window = try .init(gpa, device, window_surface.?, size, null) },
+    };
+    errdefer target.deinit(gpa, device);
+
+    const sampler = try device.createSampler();
+    errdefer device.destroySampler(sampler);
+
+    var atlases: [atlas_count]vk.Image = undefined;
+    var atlases_created: usize = 0;
+    errdefer for (atlases[0..atlases_created]) |*atlas| atlas.deinit(device);
+    for (&atlases, [atlas_count]vk.Format{ .r8_unorm, .r8g8b8a8_unorm }) |*atlas, atlas_format| {
+        atlas.* = try .init(device, .{
+            .format = atlas_format,
+            .size = @splat(scene.atlas_page_size),
+            .layers = scene.atlas_max_pages,
+            .usage = .{ .sampled = true, .transfer_destination = true },
+        });
+        atlases_created += 1;
+    }
+    // A texel nothing was uploaded to reads as zero, and not as whatever
+    // the memory held.
+    const commands = try setup.begin();
+    for (atlases) |atlas| {
+        commands.transition(atlas.view, .undefined, .transfer_destination);
+        commands.clear(atlas.view, @splat(0));
+        commands.transition(atlas.view, .transfer_destination, .shader_read);
+    }
+    try setup.finish(device);
+
+    var pipeline = try createPipeline(device, target.format(), atlases, sampler);
+    errdefer pipeline.deinit(device);
+
+    var frames: [frame_count]Frame = undefined;
+    var frames_created: usize = 0;
+    errdefer for (frames[0..frames_created]) |*frame| frame.deinit(device);
+    for (&frames) |*frame| {
+        frame.* = try .init(device, pool);
+        frames_created += 1;
+    }
+
+    return .{
+        .gpa = gpa,
+        .instance = instance,
+        .surface = window_surface,
+        .device = device,
+        .pool = pool,
+        .setup = setup,
+        .sampler = sampler,
+        .atlases = atlases,
+        .pipeline = pipeline,
+        .target = target,
+        .frames = frames,
+        .next_frame = 0,
+    };
+}
+
+pub fn deinit(renderer: *Renderer) void {
+    const device = renderer.device;
+    device.waitIdle();
+    for (&renderer.frames) |*frame| frame.deinit(device);
+    renderer.pipeline.deinit(device);
+    for (&renderer.atlases) |*atlas| atlas.deinit(device);
+    device.destroySampler(renderer.sampler);
+    renderer.target.deinit(renderer.gpa, device);
+    renderer.setup.deinit(device);
+    renderer.pool.deinit(device);
+    renderer.device.deinit();
+    if (renderer.surface) |surface| renderer.instance.destroySurface(surface);
+    renderer.instance.deinit();
+    renderer.* = undefined;
+}
+
+fn createPipeline(device: vk.Device, target_format: vk.Format, atlases: [atlas_count]vk.Image, sampler: vk.Sampler) !vk.Pipeline {
+    var textures: [atlas_count]vk.Pipeline.Texture = undefined;
+    for (&textures, atlases) |*texture, atlas| texture.* = .{ .view = atlas.view, .sampler = sampler };
+    return .init(device, .{
+        .vertex = &vertex_shader,
+        .fragment = &fragment_shader,
+        .stride = @sizeOf(scene.Record),
+        .attributes = &attributes,
+        .push_constant_size = @sizeOf(PushConstants),
+        .textures = &textures,
+        .target_format = target_format,
+    });
+}
+
+/// Makes the target `size` device pixels large. What it showed is gone until
+/// the next draw.
+pub fn resize(renderer: *Renderer, size: [2]u32) !void {
+    const device = renderer.device;
+    switch (renderer.target) {
+        .headless => |*headless| {
+            if (std.mem.eql(u32, &headless.size, &.{ @max(size[0], 1), @max(size[1], 1) })) return;
+            device.waitIdle();
+            const replacement: Headless = try .init(device, renderer.setup, size);
+            headless.deinit(device);
+            headless.* = replacement;
+        },
+        .window => |*window| {
+            if (std.mem.eql(u32, &window.swapchain.size, &size)) return;
+            try renderer.replaceSwapchain(window, size);
+        },
+    }
+}
+
+fn replaceSwapchain(renderer: *Renderer, window: *Window, size: [2]u32) !void {
+    const device = renderer.device;
+    device.waitIdle();
+    var replacement: Window = try .init(renderer.gpa, device, renderer.surface.?, size, window);
+    errdefer replacement.deinit(renderer.gpa, device);
+    if (replacement.swapchain.format != window.swapchain.format) {
+        const pipeline = try createPipeline(device, replacement.swapchain.format, renderer.atlases, renderer.sampler);
+        renderer.pipeline.deinit(device);
+        renderer.pipeline = pipeline;
+    }
+    window.deinit(renderer.gpa, device);
+    window.* = replacement;
+}
+
+/// Copies the scene's atlas uploads into the textures, draws every item in
+/// order over the scene's background, and presents. Headless, the picture
+/// stays in the renderer's image for `readPixels`.
+pub fn draw(renderer: *Renderer, drawn: *const scene.Scene) !void {
+    const device = renderer.device;
+    const frame = &renderer.frames[renderer.next_frame];
+    renderer.next_frame = (renderer.next_frame + 1) % frame_count;
+    try device.waitForFence(frame.finished);
+
+    // Everything that can fail for want of memory happens before an image
+    // is acquired, since an acquired image has to be presented.
+    var record_count: usize = 0;
+    for (drawn.items.items) |item| record_count += item.len;
+    try ensureCapacity(&frame.instances, device, record_count * @sizeOf(scene.Record), .vertex);
+    var staged_size: usize = 0;
+    for (drawn.uploads.items) |upload| staged_size = stagedOffset(staged_size) + texelBytes(upload);
+    try ensureCapacity(&frame.staging, device, staged_size, .transfer_source);
+
+    const acquired: struct { view: vk.ImageView, size: [2]u32, index: u32 } = switch (renderer.target) {
+        .headless => |headless| .{ .view = headless.image.view, .size = headless.size, .index = 0 },
+        .window => |*window| acquired: {
+            const index = try window.swapchain.acquire(device, frame.acquired) orelse index: {
+                try renderer.replaceSwapchain(window, window.swapchain.size);
+                break :index try window.swapchain.acquire(device, frame.acquired) orelse {
+                    log.warn("the swapchain was out of date twice in a row, so one frame was not drawn", .{});
+                    return;
+                };
+            };
+            break :acquired .{
+                .view = window.swapchain.views[index],
+                .size = window.swapchain.size,
+                .index = index,
+            };
+        },
+    };
+
+    const commands = frame.commands;
+    try commands.begin();
+    renderer.recordUploads(commands, frame, drawn);
+    commands.transition(acquired.view, .undefined, .color_attachment);
+    commands.beginRendering(acquired.view, acquired.size, premultiply(drawn.background));
+    commands.bindPipeline(renderer.pipeline, frame.instances);
+    renderer.recordItems(commands, frame, drawn, acquired.size);
+    commands.endRendering();
+    commands.transition(acquired.view, .color_attachment, switch (renderer.target) {
+        .headless => .transfer_source,
+        .window => .present,
+    });
+    try commands.end();
+
+    try device.resetFence(frame.finished);
+    switch (renderer.target) {
+        .headless => try device.submit(commands, .{ .fence = frame.finished }),
+        .window => |*window| {
+            const rendered = window.rendered[acquired.index];
+            try device.submit(commands, .{ .wait = frame.acquired, .signal = rendered, .fence = frame.finished });
+            if (!try window.swapchain.present(device, acquired.index, rendered)) {
+                try renderer.replaceSwapchain(window, window.swapchain.size);
+            }
+        },
+    }
+}
+
+/// The number of bytes the texels of `upload` take in `Scene.upload_bytes`.
+fn texelBytes(upload: scene.AtlasUpload) usize {
+    const texel_size: usize = switch (upload.format) {
+        .a8 => 1,
+        .rgba8 => 4,
+    };
+    return @as(usize, upload.rect.w) * upload.rect.h * texel_size;
+}
+
+/// Where the next upload starts in the staging buffer. A copy into an image
+/// must start at a multiple of the texel size, and four suits both formats.
+fn stagedOffset(end_of_previous: usize) usize {
+    return std.mem.alignForward(usize, end_of_previous, 4);
+}
+
+/// Stages the scene's uploads and records their copies into the atlases.
+fn recordUploads(renderer: *const Renderer, commands: vk.CommandBuffer, frame: *Frame, drawn: *const scene.Scene) void {
+    var has_uploads: [atlas_count]bool = @splat(false);
+    var end: usize = 0;
+    for (drawn.uploads.items) |upload| {
+        const size = texelBytes(upload);
+        if (size == 0) continue;
+        const start = stagedOffset(end);
+        end = start + size;
+        @memcpy(frame.staging.bytes[start..end], drawn.upload_bytes.items[upload.start..][0..size]);
+        has_uploads[@backingInt(upload.format)] = true;
+    }
+    for (renderer.atlases, has_uploads, 0..) |atlas, has_upload, atlas_index| {
+        if (!has_upload) continue;
+        commands.transition(atlas.view, .shader_read, .transfer_destination);
+        end = 0;
+        for (drawn.uploads.items) |upload| {
+            const size = texelBytes(upload);
+            if (size == 0) continue;
+            const start = stagedOffset(end);
+            end = start + size;
+            if (@backingInt(upload.format) != atlas_index) continue;
+            assert(upload.page < scene.atlas_max_pages);
+            assert(@as(u32, upload.rect.x) + upload.rect.w <= scene.atlas_page_size);
+            assert(@as(u32, upload.rect.y) + upload.rect.h <= scene.atlas_page_size);
+            commands.copyBufferToImage(frame.staging, start, atlas.view, upload.page, .{
+                .x = upload.rect.x,
+                .y = upload.rect.y,
+                .w = upload.rect.w,
+                .h = upload.rect.h,
+            });
+        }
+        commands.transition(atlas.view, .transfer_destination, .shader_read);
+    }
+}
+
+/// Copies each visible item's records into the instance buffer and records
+/// its draw.
+fn recordItems(renderer: *const Renderer, commands: vk.CommandBuffer, frame: *Frame, drawn: *const scene.Scene, size: [2]u32) void {
+    var first_instance: u32 = 0;
+    // The placement whose scissor and constants are set, and whether
+    // anything drawn with it can show.
+    var placement_index: ?u32 = null;
+    var is_visible = false;
+    for (drawn.items.items) |item| {
+        if (item.len == 0) continue;
+        if (placement_index != item.placement) {
+            placement_index = item.placement;
+            const placement = drawn.placements.items[item.placement];
+            const area = scissor(placement.clip, drawn.scale, size);
+            is_visible = area != null and placement.opacity > 0;
+            if (!is_visible) continue;
+            commands.setScissor(area.?);
+            const constants: PushConstants = .{
+                .viewport = drawn.viewport,
+                .offset = placement.offset,
+                .scale = drawn.scale,
+                .opacity = placement.opacity,
+            };
+            commands.pushConstants(renderer.pipeline, std.mem.asBytes(&constants));
+        }
+        if (!is_visible) continue;
+        const records = drawn.segments.items[item.segment].records.items[item.first..][0..item.len];
+        const bytes = std.mem.sliceAsBytes(records);
+        @memcpy(frame.instances.bytes[@as(usize, first_instance) * @sizeOf(scene.Record) ..][0..bytes.len], bytes);
+        commands.draw(4, item.len, first_instance);
+        first_instance += item.len;
+    }
+}
+
+/// The device pixels of a target `size` large that `clip`, in logical pixels,
+/// lets through, or null when it lets none through. An edge between two
+/// pixels moves to the nearer pixel boundary.
+fn scissor(clip: geometry.Rect, scale: f32, size: [2]u32) ?vk.Area {
+    const width: f32 = @floatFromInt(size[0]);
+    const height: f32 = @floatFromInt(size[1]);
+    const left = std.math.clamp(@round(clip.x * scale), 0, width);
+    const top = std.math.clamp(@round(clip.y * scale), 0, height);
+    const right = std.math.clamp(@round((clip.x + clip.w) * scale), 0, width);
+    const bottom = std.math.clamp(@round((clip.y + clip.h) * scale), 0, height);
+    // Written so that a NaN, which compares false, lets nothing through.
+    if (!(right > left and bottom > top)) return null;
+    return .{
+        .x = @trunc(left),
+        .y = @trunc(top),
+        .w = @trunc(right - left),
+        .h = @trunc(bottom - top),
+    };
+}
+
+/// A color as the premultiplied floats a `UNORM` target is cleared with.
+fn premultiply(color: geometry.Color) [4]f32 {
+    const alpha = @as(f32, color.a) / 255;
+    return .{
+        @as(f32, color.r) / 255 * alpha,
+        @as(f32, color.g) / 255 * alpha,
+        @as(f32, color.b) / 255 * alpha,
+        alpha,
+    };
+}
+
+/// Returns what the last draw left in the headless image: RGBA8 with
+/// premultiplied alpha, row by row from the top, four bytes for each device
+/// pixel. The caller owns the result. Asserts that the renderer is headless.
+pub fn readPixels(renderer: *Renderer, gpa: Allocator) ![]u8 {
+    const device = renderer.device;
+    const headless = &renderer.target.headless;
+    const pixels = try gpa.alloc(u8, headless.readback.bytes.len);
+    errdefer gpa.free(pixels);
+
+    for (renderer.frames) |frame| try device.waitForFence(frame.finished);
+    const commands = try renderer.setup.begin();
+    commands.copyImageToBuffer(headless.image.view, headless.size, headless.readback);
+    try renderer.setup.finish(device);
+    @memcpy(pixels, headless.readback.bytes);
+    return pixels;
+}
+
+test {
+    _ = @import("test.zig");
+}
