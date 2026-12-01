@@ -648,7 +648,8 @@ const Builder = struct {
     /// Gives a value's reader what the class knows: its own font size and
     /// line height for `em` and `lh`, and its color for `currentcolor`, as
     /// far as the property's value may take them (§font-relative-lengths,
-    /// css-color-4 §resolving-other-colors).
+    /// css-color-4 §resolving-other-colors), and whether the property
+    /// takes a percentage that zui's field has no room for.
     fn prepare(b: *Builder, values: *Values, class: usize, state: ?State, property: []const u8) void {
         const eql = std.mem.eql;
         const entry = &b.entries[class];
@@ -663,6 +664,10 @@ const Builder = struct {
             if (state) |s| {
                 if (lookOf(&entry.class.box, s).color) |set| values.current = set orelse values.current;
             }
+        }
+        // A percentage of these is of a size that only layout knows.
+        for ([_][]const u8{ "padding", "gap", "border-radius", "font-size" }) |name| {
+            if (eql(u8, property, name)) values.percentages = true;
         }
     }
 
@@ -879,6 +884,9 @@ const Values = struct {
     /// height, and its color.
     font: ?css_values.Font = null,
     current: ?Color = null,
+    /// Whether the property takes percentages, which wait for layout where
+    /// zui's field holds only pixels.
+    percentages: bool = false,
 
     fn all(v: *const Values) []const Token {
         return v.tokens orelse v.sheet.tokens;
@@ -945,10 +953,16 @@ const Values = struct {
     }
 
     /// A length that is not negative, in pixels: in any unit, a bare 0, or
-    /// a math function. `token` is the one just read.
+    /// a math function. `token` is the one just read. A percentage, where
+    /// the property takes one, waits for layout.
     fn lengthOf(v: *Values, token: Token) ?f32 {
         _ = token;
-        const numeric = v.numericOf(css_values.Accepts.length.nonNegative(), null) orelse return null;
+        const accepts: css_values.Accepts = if (v.percentages) .length_percentage else .length;
+        const numeric = v.numericOf(accepts.nonNegative(), null) orelse return null;
+        if (numeric.unit == .percent) {
+            v.context = true;
+            return null;
+        }
         return @floatCast(numeric.value);
     }
 
@@ -1157,10 +1171,10 @@ const Values = struct {
 
     /// A value of `box-shadow` that zui draws: `none`, or one outer shadow
     /// of two to four lengths and a color, the lengths together and before
-    /// or after the color, and nothing after it. `inset`, a second shadow
-    /// after a comma, and a shadow with no color read as null: the color
-    /// would be `currentcolor`, which zui does not know when it compiles a
-    /// class.
+    /// or after the color, and nothing after it. `inset` and a second
+    /// shadow after a comma read as null. A shadow with no color takes
+    /// `currentcolor` (css-backgrounds-3 §box-shadow), which is the class's
+    /// own color, and waits for context when the class sets none.
     fn shadow(v: *Values) ?Shadowed {
         if (v.isKeyword("none")) return if (v.isEnd()) .none else null;
         var measures: [4]f32 = undefined;
@@ -1185,11 +1199,15 @@ const Values = struct {
         if (count < 2) return null;
         const blur = if (count > 2) measures[2] else 0;
         if (blur < 0) return null;
+        const shadow_color = found_color orelse (v.current orelse {
+            v.context = true;
+            return null;
+        });
         return .{ .one = .{
             .offset = .{ .x = measures[0], .y = measures[1] },
             .blur = blur,
             .spread = if (count > 3) measures[3] else 0,
-            .color = found_color orelse return null,
+            .color = shadow_color,
         } };
     }
 
@@ -1401,6 +1419,7 @@ test "box-shadow maps one outer shadow with its color, and lists what zui cannot
         \\.two { box-shadow: 0 1px 2px black, 0 2px 4px black }
         \\.plain { box-shadow: 0 1px 2px }
         \\.split { box-shadow: 1px red 2px }
+        \\.inked { color: #654321; box-shadow: 0 1px 2px }
     );
     const raised: style.Shadow = .{ .offset = .{ .y = 4 }, .blur = 12, .spread = -2, .color = .rgba(0x00000040) };
     try std.testing.expectEqual(raised, app.class("raised").box.shadow.?.?);
@@ -1409,8 +1428,13 @@ test "box-shadow maps one outer shadow with its color, and lists what zui cannot
     // `none` takes away a shadow that a class under it gives.
     try std.testing.expectEqual(@as(?style.Shadow, null), app.class("flat").box.shadow.?);
     try std.testing.expectEqual(null, (style.Box{}).with(app.class("raised").with(app.class("flat")).box).shadow);
-    try std.testing.expectEqual(4, app.unmapped.len);
-    for (app.unmapped) |entry| try std.testing.expectEqual(Unmapped.Reason.value, entry.reason);
+    // A shadow with no color takes the class's own, and waits for the
+    // cascade in a class that sets none.
+    const inked: style.Shadow = .{ .offset = .{ .y = 1 }, .blur = 2, .color = .rgb(0x654321) };
+    try std.testing.expectEqual(inked, app.class("inked").box.shadow.?.?);
+    const reasons = [_]Unmapped.Reason{ .value, .value, .context, .value };
+    try std.testing.expectEqual(reasons.len, app.unmapped.len);
+    for (app.unmapped, reasons) |entry, reason| try std.testing.expectEqual(reason, entry.reason);
 }
 
 test "linear-gradient maps two stops at any angle or side as a background, and lists the rest" {
@@ -1566,7 +1590,7 @@ test "units and math functions fold to constants" {
     try expectReasons(clamped, &.{.value});
 }
 
-test "em, lh and currentcolor see the class's own font size, line height and color" {
+test "em, lh and currentcolor see the font size, line height and color the class sets" {
     const app = comptime sheet(
         \\.a { padding: 1em 0.5em; border: 0.1em solid currentcolor; color: red; font-size: 20px; line-height: 150%; gap: 1lh }
         \\.b { padding: 1em; background: currentColor; color: currentcolor; font-size: 2em; width: 50vw }
@@ -1603,7 +1627,7 @@ test "every color of css-color-4 folds, in looks too" {
     try expectReasons(app, &.{.context});
 }
 
-test "var() reads the class's custom properties, then :root's" {
+test "var() reads the custom properties of the class, then those of :root" {
     const app = comptime sheet(
         \\:root { --gap: 4px; --accent: #2563eb; --shared: 1px }
         \\.dark .card { --shared: 9px }
@@ -1665,4 +1689,13 @@ test "a math function that waits keeps its tree in the side table" {
     try std.testing.expectEqual(null, width.resolve(app.calc_nodes, .{ .font = .{ .size = 16 } }, accepts));
     const height: css_values.Value = .{ .calc = calcs[1].value };
     try std.testing.expectEqual(css_values.Numeric.init(64, .px), height.resolve(app.calc_nodes, .{ .viewport = .init(.{ .width = 800, .height = 600 }) }, accepts));
+}
+
+test "a percentage waits for layout where zui's field holds pixels" {
+    // A percentage of `padding`, `gap` and `border-radius` is of the box's
+    // size, and of `font-size` of the parent's font size, which the class
+    // does not know. `border-width` takes no percentage at all.
+    const app = comptime sheet(".p { padding: 5%; gap: 10%; border-radius: 50%; font-size: 120%; border-width: 5%; width: 25% }");
+    try expectReasons(app, &.{ .context, .context, .context, .context, .value });
+    try expectSome(style.Sizing, .{ .percent = 0.25 }, app.class("p").box.width);
 }
