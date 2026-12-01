@@ -116,6 +116,7 @@ const geometry = @import("geometry.zig");
 const style = @import("style.zig");
 const Tape = @import("Tape.zig");
 const Ui = @import("Ui.zig");
+const block = @import("layout/block.zig");
 const css_grid = @import("layout/grid.zig");
 
 /// What a tape is laid out in.
@@ -159,14 +160,33 @@ pub fn run(
     if (tape.layout_scratch != null) {
         if (tape.grids.items.len != 0) {
             @branchHint(.unlikely);
-            return runAs(true, true, Error, tape, space, context, leafSize);
+            return runScratch(true, Error, tape, space, context, leafSize);
         }
         if (tape.flexboxes.items.len != 0) {
             @branchHint(.unlikely);
-            return runAs(true, false, Error, tape, space, context, leafSize);
+            return runScratch(false, Error, tape, space, context, leafSize);
         }
     }
     return runAs(false, false, Error, tape, space, context, leafSize);
+}
+
+/// `run` for a tape with a flexbox or a grid. An element whose `display`
+/// makes no box sends the tape through a copy that leaves it out, so that
+/// the passes never look for one. Out of line, so that `run` costs a tape
+/// with neither what it did before `display`: in line, it cost 9
+/// instructions more for each view a frame of the benchmark's table lays
+/// out.
+noinline fn runScratch(
+    comptime gridded: bool,
+    comptime Error: type,
+    tape: *Tape,
+    space: Space,
+    context: anytype,
+    comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
+) Error!geometry.Size {
+    if (hasBoxless(tape.flexboxes.items)) return runBoxes(Error, tape, space, context, leafSize);
+    tape.layout_scratch.?.block.hidden.clearRetainingCapacity();
+    return runAs(true, gridded, Error, tape, space, context, leafSize);
 }
 
 fn runAs(
@@ -181,11 +201,15 @@ fn runAs(
     const nodes = tape.nodes.slice();
     if (nodes.len == 0) return .{};
     const scratch: *Tape.LayoutScratch = if (flexible) tape.layout_scratch.? else undefined;
+    var has_block = false;
     if (flexible) {
         const index = &scratch.flexbox_index;
         try index.resize(scratch.gpa, nodes.len);
         @memset(index.items, Tape.Flexbox.none);
-        for (tape.flexboxes.items, 0..) |flexbox, i| index.items[flexbox.node] = @intCast(i);
+        for (tape.flexboxes.items, 0..) |flexbox, i| {
+            index.items[flexbox.node] = @intCast(i);
+            has_block = has_block or flexbox.display != .flex;
+        }
     }
     if (gridded) {
         const index = &scratch.grid_index;
@@ -213,6 +237,7 @@ fn runAs(
         .scratch = scratch,
     };
     if (gridded) try prepareGrids(scratch, tape.grids.items, pass.columns);
+    if (has_block) try prepareBlocks(scratch, tape.flexboxes.items, pass.columns);
 
     var content = try @call(.always_inline, P.measure, .{ pass, .horizontal, 0, nodes.len, context });
     pass.placeRoot(.horizontal, space.width, content, space.width);
@@ -275,6 +300,19 @@ const Columns = struct {
             if (columns.flexbox[c] != Tape.Flexbox.none) return true;
         }
         return false;
+    }
+
+    /// Whether element `n` stacks its children as blocks, as `block` lays
+    /// them out: a box whose `display` is `block` or `flow_root`, or the
+    /// first element when it is `contents`, as css-display-3 makes the
+    /// root, and which a grid template does not make a grid container.
+    fn isBlock(columns: Columns, n: usize) bool {
+        const index = columns.flexbox[n];
+        if (index == Tape.Flexbox.none or columns.kind[n] != .box) return false;
+        const display = columns.flexboxes[index].display;
+        if (!display.isBlock() and !(n == 0 and display == .contents)) return false;
+        const record = if (columns.grid.len == 0) null else columns.gridOf(n);
+        return record == null or record.?.template == null;
     }
 
     /// How child `c` aligns across the direction of `n`.
@@ -601,7 +639,7 @@ fn Pass(
                 const content = switch (columns.kind[i]) {
                     .box, .icon => if (gridded and columns.isGridRoot(i))
                         try pass.gridContent(axis, i)
-                    else if (has_flexbox) pass.flexContent(axis, i) else contentExtent(flexible, axis, columns, i) orelse pass.flexContent(axis, i),
+                    else if (has_flexbox) try pass.ownContent(axis, i) else contentExtent(flexible, axis, columns, i) orelse pass.flexContent(axis, i),
                     .slot, .text => try pass.leafContent(axis, i, context),
                 };
                 const padding = axis.leading(layout.padding) + axis.trailing(layout.padding);
@@ -722,6 +760,194 @@ fn Pass(
             var c = n + 1;
             while (c < columns.end[n]) : (c = columns.end[c]) pass.addToLine(axis, n, c, basis, null, false, &line);
             return line.total();
+        }
+
+        /// What the children of element `n`, which declared a flexbox
+        /// record, need along `axis`: as blocks when it stacks them, and as
+        /// flex items otherwise.
+        fn ownContent(pass: Self, comptime axis: Axis, n: usize) Error!f32 {
+            return if (pass.columns.isBlock(n)) try pass.blockContent(axis, n) else pass.flexContent(axis, n);
+        }
+
+        /// What the children of block container `n` need along `axis`.
+        /// Across, the widest child with its margins, as CSS Box Sizing
+        /// Level 3 gives a block container its max-content width. Down, the
+        /// children stacked with their margins collapsed, as `blockHeight`
+        /// stacks them.
+        fn blockContent(pass: Self, comptime axis: Axis, n: usize) Error!f32 {
+            const columns = pass.columns;
+            if (axis == .vertical) return try pass.blockHeight(n);
+            var widest: f32 = 0;
+            var c = n + 1;
+            while (c < columns.end[n]) : (c = columns.end[c]) {
+                widest = @max(widest, columns.rect[c].w + pass.margins(.horizontal, c, null));
+            }
+            return widest;
+        }
+
+        /// Whether the margins of block container `n` collapse with its
+        /// children's: at its top when no border or padding stands there, at
+        /// its bottom when none does and its height is `auto`, and through
+        /// it when its height is `auto` or zero, its minimum height is zero
+        /// and nothing stands at either edge, as CSS 2.2 section 8.3.1 has
+        /// it. None of them do unless `n` is a block-level box of its
+        /// parent's block formatting context and starts none of its own,
+        /// which a `flow_root` and a scroll container do.
+        const Joins = struct { top: bool, bottom: bool, through: bool };
+
+        fn blockJoins(pass: Self, n: usize) Joins {
+            const columns = pass.columns;
+            const layout = &columns.layout[n];
+            const flexbox = columns.flexboxOf(n);
+            const is_in_flow = pass.scratch.block.entries.items[n].is_in_flow and flexbox.display == .block and layout.scroll == .none;
+            if (!is_in_flow) return .{ .top = false, .bottom = false, .through = false };
+            const is_auto = switch (layout.height) {
+                .fit => |fit| fit.min <= 0,
+                .grow => true,
+                .fixed => |length| length <= 0,
+                .percent => false,
+            };
+            const has_minimum = !(flexbox.min_height == .auto or flexbox.min_height.isZero());
+            return .{
+                .top = layout.padding.top == 0,
+                .bottom = layout.padding.bottom == 0 and (layout.height == .fit or layout.height == .grow),
+                .through = layout.padding.top == 0 and layout.padding.bottom == 0 and is_auto and !has_minimum,
+            };
+        }
+
+        /// The height of the content of block container `n`: its children
+        /// stacked down it as `block.Stack` places them, with the margins
+        /// of its first and last children left out where they collapse with
+        /// its own. It leaves in the block scratch the margins of its
+        /// children that collapse through its edges, which its parent joins
+        /// with its own margins, and the height of each child whose height
+        /// is a percent, which is of the height of `n` where that is fixed
+        /// and is its content otherwise, as CSS 2.2 section 10.5 has it.
+        fn blockHeight(pass: Self, n: usize) Error!f32 {
+            const columns = pass.columns;
+            const layout = &columns.layout[n];
+            const padding = layout.padding.top + layout.padding.bottom;
+            const width = @max(columns.rect[n].w - layout.padding.left - layout.padding.right, 0);
+            const definite: ?f32 = switch (layout.height) {
+                .fixed => |length| @max(pass.ownExtent(.vertical, n, @max(length, 0)) - padding, 0),
+                .fit, .grow, .percent => null,
+            };
+            const joins = pass.blockJoins(n);
+            var stack: block.Stack = .init(joins.top, .empty);
+            var c = n + 1;
+            while (c < columns.end[n]) : (c = columns.end[c]) {
+                if (columns.layout[c].height == .percent) columns.rect[c].h = try pass.percentHeight(c, definite);
+                _ = stack.place(pass.marginsOf(c, width), columns.rect[c].h);
+            }
+            const finished = stack.finish(joins.bottom, .empty, joins.through);
+            var kept = finished.margins;
+            if (joins.bottom and !kept.is_through) {
+                // WebKit drops the margins at the bottom when a minimum makes
+                // the box taller than its content.
+                const padded = finished.content + padding;
+                const extent = switch (layout.height) {
+                    .fit => |fit| @max(@min(padded, fit.max), fit.min),
+                    .grow, .fixed, .percent => padded,
+                };
+                if (pass.ownExtent(.vertical, n, extent) > padded) kept.bottom = .empty;
+            }
+            pass.scratch.block.entries.items[n].margins = kept;
+            return finished.content;
+        }
+
+        /// The height of child `c`, whose height is a percent: of
+        /// `definite`, the content box of its parent where that has a height
+        /// of its own, and as if it were `auto` otherwise.
+        fn percentHeight(pass: Self, c: usize, definite: ?f32) Error!f32 {
+            const columns = pass.columns;
+            const layout = &columns.layout[c];
+            const flexbox = columns.flexboxOf(c);
+            const extra = boxExtra(flexbox, layout.padding.top + layout.padding.bottom);
+            const height = if (definite) |known|
+                @max(layout.height.percent * known, 0) + extra
+            else
+                try pass.contentOf(.vertical, c);
+            return clampLimits(.vertical, flexbox, extra, definite, height);
+        }
+
+        /// The margins that child `c` of a block container offers the
+        /// children around it, with a percent of `width`, the width of the
+        /// container's content box, and `auto` as zero: its own, and those
+        /// of its children that collapse through its edges, which
+        /// `blockHeight` left for a block container and which no other
+        /// element has.
+        fn marginsOf(pass: Self, c: usize, width: f32) block.Margins {
+            const margin = pass.columns.flexboxOf(c).margin;
+            var result = pass.scratch.block.entries.items[c].margins;
+            result.top.add(resolveMargin(margin.top, width, 0));
+            result.bottom.add(resolveMargin(margin.bottom, width, 0));
+            if (result.is_through) {
+                result.top.join(result.bottom);
+                result.bottom = result.top;
+            }
+            return result;
+        }
+
+        /// Places the children of block container `n` along `axis` in its
+        /// content box, which starts at `start` and is `inner` long. Across,
+        /// each child takes the width and the margins that CSS 2.2 sections
+        /// 10.3.3 and 10.4 give it in the width of the content box. Down,
+        /// each goes under the one before it, after the margins that
+        /// collapse between them, as `blockHeight` stacked them.
+        fn blockArrange(pass: Self, comptime axis: Axis, n: usize, start: f32, inner: f32) void {
+            const columns = pass.columns;
+            switch (axis) {
+                .horizontal => {
+                    var c = n + 1;
+                    while (c < columns.end[n]) : (c = columns.end[c]) {
+                        const used = block.widths(inner, pass.declaredAcross(c, inner));
+                        columns.rect[c].x = start + used.margin_left;
+                        columns.rect[c].w = used.width;
+                    }
+                },
+                .vertical => {
+                    const layout = &columns.layout[n];
+                    const width = @max(columns.rect[n].w - layout.padding.left - layout.padding.right, 0);
+                    var stack: block.Stack = .init(pass.blockJoins(n).top, .empty);
+                    var c = n + 1;
+                    while (c < columns.end[n]) : (c = columns.end[c]) {
+                        columns.rect[c].y = start + stack.place(pass.marginsOf(c, width), columns.rect[c].h);
+                    }
+                },
+            }
+        }
+
+        /// What child `c` of a block container declares across a content
+        /// box `inner` wide, in the terms of `block.widths`: a `fit` or
+        /// `grow` width is `auto`, and a `fit` width's own bounds join its
+        /// minimum and maximum.
+        fn declaredAcross(pass: Self, c: usize, inner: f32) block.Declared {
+            const columns = pass.columns;
+            const layout = &columns.layout[c];
+            const flexbox = columns.flexboxOf(c);
+            const floor = layout.padding.left + layout.padding.right;
+            const extra = boxExtra(flexbox, floor);
+            const margin = flexbox.margin;
+            var declared: block.Declared = .{
+                .margin_left = if (margin.left == .auto) null else resolveMargin(margin.left, inner, 0),
+                .width = switch (layout.width) {
+                    .fit, .grow => null,
+                    .fixed => |length| @max(length, 0) + extra,
+                    .percent => |fraction| @max(fraction * inner, 0) + extra,
+                },
+                .margin_right = if (margin.right == .auto) null else resolveMargin(margin.right, inner, 0),
+                .floor = floor,
+                .least = resolveLimit(flexbox.min_width, extra, inner, 0),
+                .most = resolveLimit(flexbox.max_width, extra, inner, std.math.inf(f32)),
+            };
+            switch (layout.width) {
+                .fit => |fit| {
+                    declared.least = @max(declared.least, fit.min);
+                    declared.most = @min(declared.most, fit.max);
+                },
+                .grow, .fixed, .percent => {},
+            }
+            return declared;
         }
 
         /// What child `c` adds along the direction to a parent that fits
@@ -932,6 +1158,8 @@ fn Pass(
                         try pass.gridArrange(axis, n, start, inner);
                     } else if (gridded and columns.isSubgrid(n)) {
                         // The grid it is in placed its children.
+                    } else if (flexible and columns.isBlock(n)) {
+                        pass.blockArrange(axis, n, start, inner);
                     } else if (flexible and columns.isFlexbox(n)) {
                         if (layout.direction == axis.direction()) {
                             try pass.flexMain(axis, n, start, inner);
@@ -1079,7 +1307,7 @@ fn Pass(
                 else if (gridded and columns.isGridRoot(c))
                     try pass.gridContent(axis, c)
                 else if (columns.flexbox[c] != Tape.Flexbox.none)
-                    pass.flexContent(axis, c)
+                    try pass.ownContent(axis, c)
                 else
                     contentExtent(flexible, axis, columns, c) orelse pass.flexContent(axis, c),
                 .slot, .text => switch (axis) {
@@ -1118,7 +1346,7 @@ fn Pass(
                             sum += outer;
                             most = @max(most, outer);
                         }
-                        break :blk if (layout.direction == .row and flexbox.wrap == .nowrap) sum else most;
+                        break :blk if (layout.direction == .row and flexbox.wrap == .nowrap and !columns.isBlock(i)) sum else most;
                     },
                     .text => switch (layout.width) {
                         .fit => (try leafSize(pass.context, @fromBackingInt(@intCast(i)), 0)).w,
@@ -1598,6 +1826,142 @@ fn gridAxis(comptime axis: Axis) css_grid.Axis {
     };
 }
 
+/// Marks the children of every block container as block-level boxes of its
+/// block formatting context, and empties what block flow keeps of each
+/// element.
+fn prepareBlocks(scratch: *Tape.LayoutScratch, flexboxes: []const Tape.Flexbox, columns: Columns) Allocator.Error!void {
+    const entries = &scratch.block.entries;
+    try entries.resize(scratch.gpa, columns.end.len);
+    @memset(entries.items, .{});
+    for (flexboxes) |flexbox| {
+        const n = flexbox.node;
+        if (!columns.isBlock(n)) continue;
+        var c = n + 1;
+        while (c < columns.end[n]) : (c = columns.end[c]) entries.items[c].is_in_flow = true;
+    }
+}
+
+/// Whether an element of a tape declares a `display` that makes no box of
+/// its own.
+fn hasBoxless(flexboxes: []const Tape.Flexbox) bool {
+    for (flexboxes) |flexbox| {
+        if (flexbox.display == .contents or flexbox.display == .none) return true;
+    }
+    return false;
+}
+
+/// `run` for a tape on which an element's `display` is `contents` or
+/// `none`: gathers the elements that make a box into a tape of their own,
+/// lays that out, and copies each rectangle back. An element that makes no
+/// box gets an empty rectangle, which the pointer never hits.
+fn runBoxes(
+    comptime Error: type,
+    tape: *Tape,
+    space: Space,
+    context: anytype,
+    comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
+) Error!geometry.Size {
+    const scratch = tape.layout_scratch.?;
+    const kept = &scratch.block;
+    try gatherBoxes(scratch, tape);
+    const boxes = &kept.boxes;
+    if (boxes.nodes.len == 0) return .{};
+    const Leaf = BoxLeaf(Error, @TypeOf(context), leafSize);
+    const leaf: Leaf = .{ .context = context, .nodes = kept.nodes.items };
+    boxes.layout_scratch = scratch;
+    defer boxes.layout_scratch = null;
+    const size = if (boxes.grids.items.len != 0)
+        try runAs(true, true, Error, boxes, space, leaf, Leaf.size)
+    else
+        try runAs(true, false, Error, boxes, space, leaf, Leaf.size);
+    const rects = tape.nodes.items(.rect);
+    for (kept.nodes.items, boxes.nodes.items(.rect)) |node, rect| rects[node] = rect;
+    return size;
+}
+
+/// The leaf callback of a tape of boxes, which hands each leaf to
+/// `leafSize` by its index on the tape it was gathered from.
+fn BoxLeaf(
+    comptime Error: type,
+    comptime Context: type,
+    comptime leafSize: fn (Context, node: Tape.Node, width: ?f32) Error!geometry.Size,
+) type {
+    return struct {
+        context: Context,
+        nodes: []const u32,
+
+        fn size(leaf: @This(), node: Tape.Node, width: ?f32) Error!geometry.Size {
+            return leafSize(leaf.context, @fromBackingInt(leaf.nodes[@backingInt(node)]), width);
+        }
+    };
+}
+
+/// Gathers the elements of `tape` that make a box into the tape of boxes of
+/// the block scratch, where an element's children are those that make a
+/// box, and the children of any of them whose `display` is `contents`, as
+/// css-display-3 has it. Notes each element whose `display` is `none` and
+/// that is inside no other, which paint passes over.
+fn gatherBoxes(scratch: *Tape.LayoutScratch, tape: *Tape) Allocator.Error!void {
+    const gpa = scratch.gpa;
+    const kept = &scratch.block;
+    const nodes = tape.nodes.slice();
+    const ends = nodes.items(.end);
+    const parents = nodes.items(.parent);
+    const rects = nodes.items(.rect);
+    // A tape's records need not follow its elements, so each element finds
+    // its own through an index.
+    const index = &scratch.flexbox_index;
+    try index.resize(gpa, nodes.len);
+    @memset(index.items, Tape.Flexbox.none);
+    for (tape.flexboxes.items, 0..) |flexbox, i| index.items[flexbox.node] = @intCast(i);
+
+    kept.nodes.clearRetainingCapacity();
+    kept.hidden.clearRetainingCapacity();
+    try kept.before.resize(gpa, nodes.len + 1);
+    var hidden_end: u32 = 0;
+    for (0..nodes.len) |i| {
+        kept.before.items[i] = @intCast(kept.nodes.items.len);
+        const display: style.Display = if (index.items[i] == Tape.Flexbox.none) .flex else tape.flexboxes.items[index.items[i]].display;
+        if (i >= hidden_end and display == .none) {
+            hidden_end = ends[i];
+            try kept.hidden.append(gpa, @intCast(i));
+        }
+        if (i < hidden_end or (display == .contents and i != 0)) {
+            rects[i] = .{};
+            continue;
+        }
+        try kept.nodes.append(gpa, @intCast(i));
+    }
+    const before = kept.before.items;
+    before[nodes.len] = @intCast(kept.nodes.items.len);
+
+    const boxes = &kept.boxes;
+    boxes.nodes.clearRetainingCapacity();
+    boxes.flexboxes.clearRetainingCapacity();
+    boxes.grids.clearRetainingCapacity();
+    try boxes.nodes.ensureTotalCapacity(gpa, kept.nodes.items.len);
+    for (kept.nodes.items) |node| {
+        var element = nodes.get(node);
+        element.end = before[element.end];
+        var parent = element.parent;
+        while (before[parent + 1] == before[parent]) parent = parents[parent];
+        element.parent = before[parent];
+        boxes.nodes.appendAssumeCapacity(element);
+    }
+    for (tape.flexboxes.items) |flexbox| {
+        if (before[flexbox.node + 1] == before[flexbox.node]) continue;
+        var copy = flexbox;
+        copy.node = before[flexbox.node];
+        try boxes.flexboxes.append(gpa, copy);
+    }
+    for (tape.grids.items) |record| {
+        if (before[record.node + 1] == before[record.node]) continue;
+        var copy = record;
+        copy.node = before[record.node];
+        try boxes.grids.append(gpa, copy);
+    }
+}
+
 /// Finds which elements lay out a grid of their own and which are subgrids
 /// of the grid they are in, and gathers the items of each grid of its own,
 /// its subgrids' items after each subgrid, into the tape's scratch.
@@ -1901,6 +2265,10 @@ fn arrangeAcross(comptime axis: Axis, columns: Columns, n: usize, start: f32, in
             .baseline, .last_baseline => unreachable,
         };
     }
+}
+
+test {
+    _ = block;
 }
 
 /// Appends an element to a tape built by hand, in declaration order, and

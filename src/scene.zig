@@ -619,15 +619,44 @@ pub fn paint(
     // of elements under an opacity to track, and no alpha to apply. Each
     // has a copy of the walk, as `std/crypto/tls/Client.zig` has one of its
     // decryption for each cipher, and a tape with a plane has a third.
-    if (tape.decors.items.len == 0 and tape.transforms == null) return paintTape(false, scene, gpa, system, frame, tape, index, segments);
+    if (isHiding(tape)) {
+        @branchHint(.unlikely);
+        return paintTape(true, true, scene, gpa, system, frame, tape, index, segments);
+    }
+    if (tape.decors.items.len == 0 and tape.transforms == null) return paintTape(false, false, scene, gpa, system, frame, tape, index, segments);
     if (tape.declaredTransforms().len != 0) return paintSpatial(scene, gpa, system, frame, tape, index, segments);
-    return paintTape(true, scene, gpa, system, frame, tape, index, segments);
+    return paintTape(true, false, scene, gpa, system, frame, tape, index, segments);
+}
+
+/// Whether the last layout of `tape` found an element whose `display` is
+/// `none`, whose subtree paint passes over. Layout leaves the list as it
+/// was on a tape with no flexbox record, where no element declares a
+/// `display`. A tape with a plane walks its planes and does not.
+fn isHiding(tape: *const Tape) bool {
+    const scratch = tape.layout_scratch orelse return false;
+    return tape.flexboxes.items.len != 0 and scratch.block.hidden.items.len != 0 and tape.declaredTransforms().len == 0;
+}
+
+/// Forgets where the records of every element inside an element whose
+/// `display` is `none` are, since paint passes over them: those of a look,
+/// of a text and of an icon, which a look or a tint would otherwise rewrite
+/// in the view's segment.
+fn forgetHidden(tape: *Tape, hidden: []const u32) void {
+    const ends = tape.nodes.items(.end);
+    var targets = tape.targets.items;
+    for (hidden) |first| {
+        for (first..ends[first]) |n| forgetHeld(tape, @intCast(n));
+        while (targets.len != 0 and targets[0].node < first) targets = targets[1..];
+        while (targets.len != 0 and targets[0].node < ends[first]) : (targets = targets[1..]) targets[0].record = Tape.Target.no_record;
+    }
 }
 
 /// `paint` for a tape that has a decor when `decorated` is true, and has
-/// none otherwise.
+/// none otherwise. With `hiding`, the tape has elements whose `display` is
+/// `none`, and the walk passes over each with everything inside it.
 fn paintTape(
     comptime decorated: bool,
+    comptime hiding: bool,
     scene: *Scene,
     gpa: Allocator,
     system: anytype,
@@ -659,7 +688,11 @@ fn paintTape(
         .ends = nodes.items(.end),
         .len = nodes.len,
     };
-    while (runs.next(segment.records.items.len, decorated)) |run| {
+    if (hiding) {
+        runs.hidden = tape.layout_scratch.?.block.hidden.items;
+        forgetHidden(tape, runs.hidden);
+    }
+    while (runs.next(segment.records.items.len, decorated, hiding)) |run| {
         const first = segment.records.items.len;
         switch (run.kind) {
             // Each case is a loop of its own, so that the loop over elements
@@ -1051,6 +1084,9 @@ const Runs = struct {
     /// What multiplies the alpha of what the next run paints: the opacity
     /// of `group` and of every such element around it.
     alpha: f32 = 1,
+    /// The elements whose `display` is `none` that no run has reached, in
+    /// the order of their elements, each inside no other.
+    hidden: []const u32 = &.{},
 
     const Run = struct {
         kind: Kind,
@@ -1084,13 +1120,16 @@ const Runs = struct {
     /// run paints will be, which an element with a look is told. With
     /// `decorated` false, the tape has no decor, and the walk passes over
     /// groups and decors: every alpha is 1, as declaring the targets left
-    /// them, since nothing but a decor changes one.
-    fn next(runs: *Runs, record: usize, comptime decorated: bool) ?Run {
+    /// them, since nothing but a decor changes one. With `hiding`, it
+    /// passes over each element of `hidden` and its descendants.
+    fn next(runs: *Runs, record: usize, comptime decorated: bool, comptime hiding: bool) ?Run {
+        if (hiding) runs.skipHidden();
         const start = runs.start;
         // Where the innermost clip closes, or where the next one opens if
         // its element comes first, or where the innermost group ends if
         // that comes first.
         var stop = if (runs.innermost == Tape.Clip.none) runs.len else runs.ends[runs.clips[runs.innermost].node];
+        if (hiding and runs.hidden.len != 0) stop = @min(stop, runs.hidden[0]);
         var opens = false;
         if (runs.next_clip < runs.clips.len and runs.clips[runs.next_clip].node < stop) {
             stop = runs.clips[runs.next_clip].node + 1;
@@ -1170,6 +1209,20 @@ const Runs = struct {
             }
             runs.start = start + 1;
             return run;
+        }
+    }
+
+    /// Moves the walk past the element of `hidden` that it has reached, if
+    /// any, and past everything inside it: its targets, decors and clips
+    /// get no run.
+    fn skipHidden(runs: *Runs) void {
+        while (runs.hidden.len != 0 and runs.hidden[0] == runs.start) {
+            const end = runs.ends[runs.hidden[0]];
+            runs.hidden = runs.hidden[1..];
+            while (runs.targets.len != 0 and runs.targets[0].node < end) runs.targets = runs.targets[1..];
+            while (runs.next_decor < runs.decors.len and runs.decors[runs.next_decor].node < end) runs.next_decor += 1;
+            while (runs.next_clip < runs.clips.len and runs.clips[runs.next_clip].node < end) runs.next_clip += 1;
+            runs.start = end;
         }
     }
 };
