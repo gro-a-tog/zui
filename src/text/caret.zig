@@ -96,6 +96,20 @@ pub fn nearest(list: []const Edge, x: f32) u32 {
     return best;
 }
 
+/// Returns the offset where the grapheme cluster under `x` starts: the
+/// cluster whose edges hold `x` between them, in either reading direction.
+/// Past either end of the line, the cluster at the nearer end. A list with
+/// no cluster in it gives 0.
+pub fn clusterAt(list: []const Edge, x: f32) u32 {
+    if (list.len < 2) return 0;
+    for (list[0 .. list.len - 1], list[1..]) |edge, after| {
+        if (x >= @min(edge.x, after.x) and x < @max(edge.x, after.x)) return edge.offset;
+    }
+    const end = nearest(list, x);
+    // The end of the text starts no cluster, and the last one ends there.
+    return if (end == list[list.len - 1].offset) list[list.len - 2].offset else end;
+}
+
 fn orderByOffset(offset: usize, edge: Edge) std.math.Order {
     return std.math.order(offset, edge.offset);
 }
@@ -264,4 +278,27 @@ test nearest {
     try testing.expectEqual(0, nearest(&list, -5));
     // Halfway between two edges, the first in text order wins.
     try testing.expectEqual(0, nearest(&list, 3.5));
+}
+
+test clusterAt {
+    // "abc", 7 wide each, left to right.
+    const ltr = [_]Edge{ .{ .offset = 0, .x = 0 }, .{ .offset = 1, .x = 7 }, .{ .offset = 2, .x = 14 }, .{ .offset = 3, .x = 21 } };
+    try testing.expectEqual(0, clusterAt(&ltr, 0));
+    try testing.expectEqual(0, clusterAt(&ltr, 6.9));
+    try testing.expectEqual(1, clusterAt(&ltr, 7));
+    // On the right half of the last letter, where `nearest` finds the end.
+    try testing.expectEqual(2, clusterAt(&ltr, 20));
+    try testing.expectEqual(3, nearest(&ltr, 20));
+    try testing.expectEqual(0, clusterAt(&ltr, -5));
+    try testing.expectEqual(2, clusterAt(&ltr, 100));
+
+    // Two Hebrew letters, which stand right to left.
+    const rtl = [_]Edge{ .{ .offset = 0, .x = 14 }, .{ .offset = 2, .x = 7 }, .{ .offset = 4, .x = 0 } };
+    try testing.expectEqual(0, clusterAt(&rtl, 10));
+    try testing.expectEqual(2, clusterAt(&rtl, 3));
+    try testing.expectEqual(0, clusterAt(&rtl, 20));
+    try testing.expectEqual(2, clusterAt(&rtl, -3));
+
+    try testing.expectEqual(0, clusterAt(&.{.{ .offset = 0, .x = 0 }}, 5));
+    try testing.expectEqual(0, clusterAt(&.{}, 5));
 }

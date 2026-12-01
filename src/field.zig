@@ -14,15 +14,40 @@
 //! `actions`, bound in `keymap` to the keys the desktop's own text fields
 //! use. The bindings name the key context `context`, so they apply only
 //! while a field has the focus, and there they beat a binding for
-//! everywhere on the same key: Enter submits the field and Space types a
-//! space, where elsewhere both activate. A window takes them in its keymap:
-//! `zui.input.default_keymap ++ zui.field.keymap`.
+//! everywhere on the same key: Enter submits the field where elsewhere it
+//! activates. Space is bound to `Action.none`, which takes it back from the
+//! binding that activates, so it types its space as any other key types its
+//! character. A window takes the bindings in its keymap, through
+//! `App.openWindow`: `zui.input.default_keymap ++ zui.field.keymap`.
 //!
-//! A field declares four elements: a box that takes the focus and clicks, a
-//! box inside its padding that clips the text, and in that a selection, the
-//! text and a caret. The selection and the caret take no room in layout.
-//! Before a view paints, `place` puts them where the shaped text says, and
-//! moves the text sideways to keep the caret in view.
+//! A click puts the caret at the boundary nearest the pointer, a double
+//! click selects the word under it and a triple click its line, by the
+//! count of `Ui.clicked`. A drag selects from where the button went down to
+//! where the pointer is, by `Ui.dragged`, and the text scrolls to keep the
+//! end that moves in view. The pointer shows an I-beam over the field.
+//!
+//! Copy, cut and paste go through the clipboard, with `Ui.copy` and
+//! `Ui.requestPaste`, and a paste arrives later, as `Ui.pastedText`. A
+//! selection that a click, a drag or a key settles goes on the primary
+//! selection too, and a click of the middle button pastes that at the
+//! pointer, while the field has the focus. Pasted text, and text an input
+//! method commits, go in as typed text does. What an input method composes
+//! shows at the caret, underlined, and is not the author's text until the
+//! input method commits it. The field tells the input method where its
+//! caret is each time it places the caret.
+//!
+//! A field declares six elements: a box that takes the focus, clicks and
+//! drags, a box inside its padding that clips the text, and in that a
+//! selection, the text, the underline of a composition and a caret. The
+//! selection, the underline and the caret take no room in layout. Before a
+//! view paints, `place` puts them where the shaped text says, and moves the
+//! text sideways to keep the caret in view.
+//!
+//! The body never asks for the focus. The caret and the selection paint at
+//! rest, and zui rewrites their records as a look rewrites a background:
+//! `showFocus` shows them while the field has the focus, from the focus
+//! code of looks.zig, and `blinkCaret` shows and hides the caret on the
+//! window's clock, as `Blink` says. Neither runs a body.
 //!
 //! The kept state is a struct of unmanaged lists with `empty` and
 //! `deinit(gpa)`, as std/zig/Ast.zig keeps its lists. `Options` is an
@@ -31,13 +56,19 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const Io = std.Io;
 const Model = @import("edit/Field.zig");
+const grapheme = @import("edit/grapheme.zig");
 const utf8 = @import("edit/utf8.zig");
+const word = @import("edit/word.zig");
 const geometry = @import("geometry.zig");
 const hit = @import("hit.zig");
 const input = @import("input.zig");
+const Pointer = @import("Pointer.zig");
+const scene = @import("scene.zig");
 const style = @import("style.zig");
 const Tape = @import("Tape.zig");
+const TextInput = @import("TextInput.zig");
 const text = @import("text.zig");
 const caret = @import("text/caret.zig");
 const text_element = @import("text/element.zig");
@@ -77,11 +108,11 @@ pub const actions = struct {
     pub const select_all: input.Action = .named(context_name ++ ".select_all");
     /// What `Result.submitted` reports.
     pub const submit: input.Action = .named(context_name ++ ".submit");
-    /// Types a space, which outside a field is the key that activates.
-    pub const insert_space: input.Action = .named(context_name ++ ".insert_space");
 };
 
 /// The editing keys of the text fields of GTK and Qt, bound in `context`.
+/// The clipboard's keys are bound here too, so that a field keeps them in a
+/// window whose own bindings give them other work.
 pub const keymap = input.keymap(.{
     .{ "left", actions.move(.backward), context_name },
     .{ "right", actions.move(.forward), context_name },
@@ -105,8 +136,14 @@ pub const keymap = input.keymap(.{
     .{ "ctrl+backspace", actions.delete(.word_backward), context_name },
     .{ "ctrl+delete", actions.delete(.word_forward), context_name },
     .{ "ctrl+a", actions.select_all, context_name },
+    .{ "ctrl+c", input.actions.copy, context_name },
+    .{ "ctrl+insert", input.actions.copy, context_name },
+    .{ "ctrl+x", input.actions.cut, context_name },
+    .{ "shift+delete", input.actions.cut, context_name },
+    .{ "ctrl+v", input.actions.paste, context_name },
+    .{ "shift+insert", input.actions.paste, context_name },
     .{ "enter", actions.submit, context_name },
-    .{ "space", actions.insert_space, context_name },
+    .{ "space", .none, context_name },
 });
 
 /// How a field looks. The defaults suit a light page.
@@ -129,6 +166,56 @@ pub const Look = struct {
     selection: Color = .rgb(0xbfdbfe),
     caret: Color = .rgb(0x18181b),
     caret_width: f32 = 1,
+    blink: Blink = .{},
+};
+
+/// How the caret of a focused field blinks: shown for half of each cycle
+/// and hidden for the other half, from the moment the field gains the focus
+/// or an event reaches it, until `timeout_ms` after that moment, when it
+/// stays shown and the window stops waking for it.
+///
+/// The defaults are the `cursor-blink-time` and `cursor-blink-timeout` of
+/// GNOME's `org.gnome.desktop.interface` schema, and the even split of the
+/// cycle is what Qt documents for `QApplication::cursorFlashTime`. A cycle
+/// shorter than 2 ms never hides the caret. The times are in milliseconds,
+/// as `Pointer.MultiClick` keeps them, because an `Io.Duration` would make
+/// the window 16-byte aligned.
+pub const Blink = struct {
+    cycle_ms: u32 = 1200,
+    timeout_ms: u32 = 10_000,
+
+    /// A caret that never blinks.
+    pub const steady: Blink = .{ .cycle_ms = 0 };
+
+    /// Whether the caret shows `elapsed` nanoseconds after it started to
+    /// blink.
+    pub fn isShownAfter(blink: Blink, elapsed: i64) bool {
+        const half = blink.halfCycle() orelse return true;
+        if (elapsed < 0 or elapsed >= blink.timeout()) return true;
+        return @mod(@divFloor(elapsed, half), 2) == 0;
+    }
+
+    /// How long after it started to blink the caret next shows or hides,
+    /// once `elapsed` nanoseconds have passed, in nanoseconds. Null when it
+    /// shows from then on.
+    pub fn nextChangeAfter(blink: Blink, elapsed: i64) ?i64 {
+        const half = blink.halfCycle() orelse return null;
+        const end = blink.timeout();
+        if (elapsed >= end) return null;
+        const next = (@divFloor(elapsed, half) + 1) * half;
+        if (next < end) return next;
+        // A caret hidden when the blinking stops shows again then.
+        return if (blink.isShownAfter(elapsed)) null else end;
+    }
+
+    fn halfCycle(blink: Blink) ?i64 {
+        if (blink.cycle_ms < 2) return null;
+        return @as(i64, blink.cycle_ms / 2) * std.time.ns_per_ms;
+    }
+
+    fn timeout(blink: Blink) i64 {
+        return @as(i64, blink.timeout_ms) * std.time.ns_per_ms;
+    }
 };
 
 /// What `Ui.textField` takes beside the field's id and model.
@@ -164,11 +251,22 @@ pub const State = struct {
     area: u32,
     selection: u32,
     text: u32,
+    underline: u32,
     caret: u32,
-    /// The caret and the selection as the model had them.
+    /// The caret and the selection as the model had them, in offsets of the
+    /// text the field shows.
     caret_offset: usize,
     selected: Model.Range,
+    /// What an input method composes, in the text the field shows, where
+    /// the author's text has nothing. Empty while it composes nothing.
+    composed: Model.Range,
+    /// The input method hides the caret while it composes.
+    hides_caret: bool,
     caret_width: f32,
+    /// What the caret and a selection paint while they show.
+    caret_color: Color,
+    selection_color: Color,
+    blink: Blink,
     /// The text is empty and the placeholder shows.
     is_placeholder: bool,
     /// How far the text is scrolled to the left, in logical pixels.
@@ -180,6 +278,16 @@ pub const State = struct {
     edges: std.ArrayList(caret.Edge) = .empty,
     clusters: std.ArrayList(caret.Cluster) = .empty,
 
+    /// The offset in the author's text of `offset` in the text the field
+    /// shows. An offset inside a composition stands where the composition
+    /// does.
+    fn authorOffset(state: *const State, offset: usize) usize {
+        const composed = state.composed;
+        if (offset <= composed.start) return offset;
+        if (offset < composed.end) return composed.start;
+        return offset - composed.len();
+    }
+
     fn deinit(state: *State, gpa: Allocator) void {
         state.edges.deinit(gpa);
         state.clusters.deinit(gpa);
@@ -190,6 +298,12 @@ pub const State = struct {
 /// The fields of one window.
 pub const Store = struct {
     states: std.array_hash_map.Auto(Tape.Key, State) = .empty,
+    /// The field whose caret blinks, which is the focused field as
+    /// `showFocus` last saw it.
+    blinking: ?Tape.Key = null,
+    /// When that caret started to blink, in nanoseconds of the window's
+    /// clock. An `Io.Timestamp` would make the window 16-byte aligned.
+    blink_start: i64 = 0,
 
     pub const empty: Store = .{};
 
@@ -214,6 +328,8 @@ pub fn declare(ui: *Ui, id: Tape.Id, model: *Model, options: Options) Result {
         .radius = .all(look.radius),
         .focus = .{ .border_color = look.focus_border },
         .clickable = true,
+        .draggable = true,
+        .cursor = .text,
         .focusable = true,
         .key_context = context,
     });
@@ -221,27 +337,42 @@ pub fn declare(ui: *Ui, id: Tape.Id, model: *Model, options: Options) Result {
     if (ui.err != null) return .{};
     const result: Result = if (ui.mode == .event) react(ui, box, model, options) else .{};
 
-    const focused = ui.isFocused(box);
     const bytes = options.text.items;
-    const selected = model.selection(bytes);
-    const is_placeholder = bytes.len == 0;
+    const composing = ui.preedit(box);
+    const shown: Shown = .of(model.*, bytes, composing);
+    const is_placeholder = bytes.len == 0 and composing == null;
     const area = ui.open(.{ .direction = .row, .width = .{ .percent = 1 }, .clip = true });
+    // The focus look of the selection and the caret is never theirs to
+    // show, since neither takes the focus, but it gives each a record that
+    // `showFocus` rewrites.
     const selection = ui.open(.{
         .width = .{ .fixed = 0 },
         .height = .{ .fixed = 0 },
-        .background = if (focused and selected.len() != 0) look.selection else .transparent,
+        .focus = .{ .background = look.selection },
     });
     ui.close(selection);
     const text_node: u32 = @intCast(ui.nodes.len);
-    ui.write(if (is_placeholder) options.placeholder else bytes, .{
+    const text_look: style.Text = .{
         .font = look.font,
         .size = look.size,
         .color = if (is_placeholder) look.placeholder else look.color,
+    };
+    if (composing) |preedit| {
+        const at = shown.composed.start;
+        ui.print("{s}{s}{s}", .{ bytes[0..at], preedit.text, bytes[at..] }, text_look);
+    } else {
+        ui.write(if (is_placeholder) options.placeholder else bytes, text_look);
+    }
+    const underline = ui.open(.{
+        .width = .{ .fixed = 0 },
+        .height = .{ .fixed = 0 },
+        .background = if (composing != null) look.color else .transparent,
     });
+    ui.close(underline);
     const caret_node = ui.open(.{
         .width = .{ .fixed = 0 },
         .height = .{ .fixed = 0 },
-        .background = if (focused) look.caret else .transparent,
+        .focus = .{ .background = look.caret },
     });
     ui.close(caret_node);
     ui.close(area);
@@ -253,16 +384,51 @@ pub fn declare(ui: *Ui, id: Tape.Id, model: *Model, options: Options) Result {
         .area = @backingInt(area),
         .selection = @backingInt(selection),
         .text = text_node,
+        .underline = @backingInt(underline),
         .caret = @backingInt(caret_node),
-        // A command leaves the caret and the anchor in order and on
-        // boundaries, so the caret is the end of the selection it is past.
-        .caret_offset = if (model.caret >= model.anchor) selected.end else selected.start,
-        .selected = if (is_placeholder) .{ .start = 0, .end = 0 } else selected,
+        .caret_offset = shown.caret,
+        .selected = if (is_placeholder) .{ .start = 0, .end = 0 } else shown.selected,
+        .composed = shown.composed,
+        .hides_caret = shown.hides_caret,
         .caret_width = look.caret_width,
+        .caret_color = look.caret,
+        .selection_color = look.selection,
+        .blink = look.blink,
         .is_placeholder = is_placeholder,
     });
     return result;
 }
+
+/// The caret, the selection and what an input method composes, in offsets
+/// of the text a field shows, which holds the composition at the caret.
+const Shown = struct {
+    caret: usize,
+    selected: Model.Range,
+    composed: Model.Range,
+    hides_caret: bool = false,
+
+    fn of(model: Model, bytes: []const u8, composing: ?input.Preedit) Shown {
+        const selected = model.selection(bytes);
+        // A command leaves the caret and the anchor in order and on
+        // boundaries, so the caret is the end of the selection it is past.
+        const at = if (model.caret >= model.anchor) selected.end else selected.start;
+        const preedit = composing orelse return .{ .caret = at, .selected = selected, .composed = .{ .start = at, .end = at } };
+        const len = preedit.text.len;
+        const span = preedit.cursor orelse return .{
+            .caret = at + len,
+            .selected = .{ .start = at + len, .end = at + len },
+            .composed = .{ .start = at, .end = at + len },
+            .hides_caret = true,
+        };
+        const begin = at + @min(span.begin, len);
+        const end = at + @min(span.end, len);
+        return .{
+            .caret = end,
+            .selected = .{ .start = @min(begin, end), .end = @max(begin, end) },
+            .composed = .{ .start = at, .end = at + len },
+        };
+    }
+};
 
 /// Keeps what a render declared of a field, beside what zui kept for it
 /// before.
@@ -295,22 +461,160 @@ fn react(ui: *Ui, box: Ui.Node, model: *Model, options: Options) Result {
     switch (core.delivery.?) {
         .text => {
             const typed = ui.typedText(box) orelse return .{};
-            var buffer: [@typeInfo(@FieldType(input.Event.Text, "bytes")).array.len]u8 = undefined;
-            return .{ .changed = insert(ui, model, options, keepPrintable(typed, &buffer)) };
+            restartBlink(core, key);
+            return .{ .changed = insertPrintable(ui, model, options, typed) };
         },
-        .pointer => if (ui.clicked(box)) |click| {
-            if (click.button == .left) placeAt(core, key, model, options.text.items, click.position);
+        .pointer => {
+            const state = core.text_fields.states.getPtr(key) orelse return .{};
+            const bytes = options.text.items;
+            if (ui.clicked(box) != null or ui.dragged(box) != null) restartBlink(core, key);
+            if (ui.clicked(box)) |click| {
+                if (click.button == .middle) {
+                    if (textX(core, key, state, click.position)) |x| model.moveTo(bytes, state.authorOffset(caret.nearest(state.edges.items, x)), .collapse);
+                    ui.requestPaste(.primary);
+                    return .{};
+                }
+                clickAt(core, key, state, model, bytes, click);
+                copyPrimary(ui, model, bytes);
+            }
+            if (ui.dragged(box)) |drag| {
+                dragAt(core, key, state, model, bytes, drag);
+                if (drag.phase == .end or drag.phase == .cancel) copyPrimary(ui, model, bytes);
+            }
         },
         .action => |action| {
+            // Text too long for a key's event comes as an action that no
+            // keymap binds.
+            if (ui.pastedText(box) orelse ui.typedText(box)) |arrived| {
+                restartBlink(core, key);
+                return .{ .changed = insertPrintable(ui, model, options, arrived) };
+            }
             const focused = core.focused orelse return .{};
-            if (focused.element == key) return run(ui, model, options, action);
+            if (focused.element != key) return .{};
+            restartBlink(core, key);
+            const before = model.selection(options.text.items);
+            const result = run(ui, model, options, action);
+            if (!std.meta.eql(before, model.selection(options.text.items))) copyPrimary(ui, model, options.text.items);
+            return result;
         },
         else => {},
     }
     return .{};
 }
 
-/// Runs the command `action` names, if it is one of `actions`.
+/// Starts the caret of the field with `key` blinking again from now, shown,
+/// when the field has the focus. An event that reaches a field does this,
+/// as each act of the user does in GTK's fields.
+fn restartBlink(core: *Core, key: Tape.Key) void {
+    const focused = core.focused orelse return;
+    if (focused.element != key) return;
+    core.text_fields.blinking = key;
+    core.text_fields.blink_start = nanosOf(core.now);
+}
+
+fn nanosOf(timestamp: Io.Timestamp) i64 {
+    return @intCast(timestamp.nanoseconds);
+}
+
+/// Rewrites the records of the caret and the selection of the field whose
+/// box has `key` to what they show now: the selection while the field has
+/// the focus, and the caret while it has the focus and its blink shows it.
+/// A field that gains the focus starts its caret blinking and tells the
+/// input method where the caret is. Each record that changes counts as a
+/// patch, as a look's does, and no body runs. Nothing happens for an
+/// element that is no field, or a field that paint has not reached.
+///
+/// looks.zig calls this for each element whose look it refreshes, which is
+/// each element the focus leaves or reaches, and the focused element after
+/// each paint, since paint left both at rest.
+pub fn showFocus(core: *Core, key: Tape.Key) void {
+    const store = &core.text_fields;
+    const state = store.states.getPtr(key) orelse return;
+    if (!isDeclared(core, core.views.slice(), key, state)) return;
+    const is_focused = if (core.focused) |focused| focused.element == key else false;
+    if (!is_focused) {
+        if (std.meta.eql(store.blinking, key)) store.blinking = null;
+    } else if (!std.meta.eql(store.blinking, key)) {
+        store.blinking = key;
+        store.blink_start = nanosOf(core.now);
+        reportCaret(core, key, state);
+        placeCaret(core, state);
+    }
+    const shows_caret = is_focused and !state.hides_caret and state.blink.isShownAfter(nanosOf(core.now) - store.blink_start);
+    repaintMark(core, state, state.caret, if (shows_caret) state.caret_color else .transparent);
+    repaintMark(core, state, state.selection, if (is_focused and state.selected.len() != 0) state.selection_color else .transparent);
+}
+
+/// Shows or hides the caret of the focused field as its blink says on the
+/// window's clock, and runs no body. The window calls this each time it
+/// sets its clock, after the views whose timers came due.
+pub fn blinkCaret(core: *Core) void {
+    const focused = core.focused orelse return;
+    if (core.text_fields.states.count() == 0) return;
+    showFocus(core, focused.element);
+}
+
+/// When the caret of the focused field next shows or hides, on the
+/// window's clock, or null when no caret blinks. A loop that sleeps wakes
+/// no later than this.
+pub fn nextBlink(core: *const Core) ?Io.Timestamp {
+    const store = &core.text_fields;
+    const key = store.blinking orelse return null;
+    const focused = core.focused orelse return null;
+    if (focused.element != key) return null;
+    const state = store.states.getPtr(key) orelse return null;
+    if (state.hides_caret) return null;
+    const after = state.blink.nextChangeAfter(nanosOf(core.now) - store.blink_start) orelse return null;
+    return .{ .nanoseconds = store.blink_start + after };
+}
+
+/// Rewrites the record of element `node` of the field of `state`, the caret
+/// or the selection, to paint `color`, and counts the rewrite when the
+/// record changed.
+fn repaintMark(core: *Core, state: *const State, node: u32, color: Color) void {
+    const views = core.views.slice();
+    const tape = &views.items(.tape)[state.view];
+    const target = tape.targets.items[tape.targetOf(node) orelse return];
+    const segment = &core.scene.segments.items[views.items(.segment)[state.view]];
+    var paint = tape.nodes.items(.paint)[node];
+    paint.background = color;
+    if (scene.repaint(segment, target.record, tape.nodes.items(.rect)[node], paint, null, null, target.alpha)) {
+        core.pending.records_patched += 1;
+    }
+}
+
+/// Tells the input method where the caret of the field with `key` was last
+/// placed, from the field's top-left corner. Only the focused field's
+/// caret counts.
+fn reportCaret(core: *Core, key: Tape.Key, state: *const State) void {
+    const rects = core.views.items(.tape)[state.view].nodes.items(.rect);
+    const box = rects[state.box];
+    const shown = rects[state.caret];
+    TextInput.reportCaret(core, state.view, key, .{ .x = shown.x - box.x, .y = shown.y - box.y, .w = shown.w, .h = shown.h });
+}
+
+/// Puts the caret that `reportCaret` reported where the window shows it,
+/// as the frame after a paint would, for a field that gains the focus with
+/// no paint to come. It reaches the frame's `TextInput.afterPaint` no
+/// second way, since a second caller kept that from being inlined into the
+/// frame and cost every frame about 16 instructions.
+fn placeCaret(core: *Core, state: *const State) void {
+    const reported = if (core.text_input.caret) |*reported| reported else return;
+    const tape = &core.views.items(.tape)[state.view];
+    const shown = tape.nodes.items(.rect)[state.caret];
+    const origin = viewOrigin(core, state.view);
+    const moved = hit.shift(tape, state.caret, core.scene.scale);
+    reported.placed = .{ .x = (origin.x + shown.x) - moved.x, .y = (origin.y + shown.y) - moved.y, .w = shown.w, .h = shown.h };
+}
+
+/// Puts what is selected on the primary selection, when anything is.
+fn copyPrimary(ui: *Ui, model: *const Model, bytes: []const u8) void {
+    const selected = model.selected(bytes);
+    if (selected.len != 0) ui.copy(.primary, selected);
+}
+
+/// Runs the command `action` names, if it is one of `actions` or a command
+/// of the clipboard.
 fn run(ui: *Ui, model: *Model, options: Options, action: input.Action) Result {
     const list = options.text;
     inline for (@typeInfo(Model.Motion).@"enum".field_names) |name| {
@@ -325,9 +629,18 @@ fn run(ui: *Ui, model: *Model, options: Options, action: input.Action) Result {
         }
         if (action == actions.delete(motion)) return .{ .changed = model.delete(list, motion) };
     }
-    if (action == actions.select_all) model.selectAll(list.items);
-    if (action == actions.submit) return .{ .submitted = true };
-    if (action == actions.insert_space) return .{ .changed = insert(ui, model, options, " ") };
+    switch (action) {
+        actions.select_all => model.selectAll(list.items),
+        actions.submit => return .{ .submitted = true },
+        input.actions.copy, input.actions.cut => {
+            const selected = model.selected(list.items);
+            if (selected.len == 0) return .{};
+            ui.copy(.clipboard, selected);
+            if (action == input.actions.cut) return .{ .changed = model.delete(list, .forward) };
+        },
+        input.actions.paste => ui.requestPaste(.clipboard),
+        else => {},
+    }
     return .{};
 }
 
@@ -342,39 +655,112 @@ fn insert(ui: *Ui, model: *Model, options: Options, bytes: []const u8) bool {
     return bytes.len != 0 or replaced != 0;
 }
 
-/// Returns the code points of `typed` that a line of text shows, written
-/// into `buffer`. A key such as Tab or ctrl with a letter commits a control
-/// character, and a line ends at a line terminator, so a field drops both.
-fn keepPrintable(typed: []const u8, buffer: []u8) []const u8 {
-    var len: usize = 0;
-    var rest = typed;
-    while (rest.len > 0) {
-        const code_point = utf8.decodeFirst(rest);
-        const piece = rest[0..code_point.len];
-        rest = rest[code_point.len..];
-        switch (code_point.value) {
-            0...0x1f, 0x7f...0x9f, 0x2028, 0x2029 => continue,
-            else => {},
+/// Replaces the selection with the code points of `arrived` that a line of
+/// text shows, and returns whether the text changed. A key such as Tab or
+/// ctrl with a letter commits a control character, and a line ends at a
+/// line terminator, so a field drops both, as HTML's text input strips the
+/// line breaks of a paste. The first run of shown code points replaces the
+/// selection, even when it is empty, and each later run goes in after it.
+fn insertPrintable(ui: *Ui, model: *Model, options: Options, arrived: []const u8) bool {
+    var changed = false;
+    var rest = arrived;
+    var is_first = true;
+    while (is_first or rest.len > 0) : (is_first = false) {
+        var len: usize = 0;
+        while (len < rest.len) {
+            const code_point = utf8.decodeFirst(rest[len..]);
+            if (!isShown(code_point.value)) break;
+            len += code_point.len;
         }
-        @memcpy(buffer[len..][0..piece.len], piece);
-        len += piece.len;
+        if (len != 0 or is_first) changed = insert(ui, model, options, rest[0..len]) or changed;
+        if (ui.err != null) return changed;
+        rest = rest[len..];
+        while (rest.len > 0 and !isShown(utf8.decodeFirst(rest).value)) rest = rest[utf8.decodeFirst(rest).len..];
     }
-    return buffer[0..len];
+    return changed;
 }
 
-/// Puts the caret of the field with `key` at the boundary nearest to
-/// `pointer`, in the window's logical pixels, as the field was last laid
-/// out and scrolled.
-fn placeAt(core: *Core, key: Tape.Key, model: *Model, bytes: []const u8, pointer: Point) void {
-    const state = core.text_fields.states.getPtr(key) orelse return;
+/// Whether a line of text shows `code_point`, which a control character and
+/// a line or paragraph separator are not.
+fn isShown(code_point: u21) bool {
+    return switch (code_point) {
+        0...0x1f, 0x7f...0x9f, 0x2028, 0x2029 => false,
+        else => true,
+    };
+}
+
+/// What a click of the left button on the field with `key` does: one puts
+/// the caret at the boundary nearest the pointer, a double click selects
+/// the word under it, and a triple click or more selects its line, with
+/// the caret at the end.
+fn clickAt(core: *const Core, key: Tape.Key, state: *const State, model: *Model, bytes: []const u8, click: Pointer.Click) void {
+    if (click.button != .left) return;
+    const x = textX(core, key, state, click.position) orelse return;
+    const edges = state.edges.items;
+    switch (click.count) {
+        0, 1 => model.moveTo(bytes, state.authorOffset(caret.nearest(edges, x)), .collapse),
+        2 => {
+            const range = wordAround(bytes, state.authorOffset(caret.clusterAt(edges, x)));
+            model.moveTo(bytes, range.start, .collapse);
+            model.moveTo(bytes, range.end, .extend);
+        },
+        else => {
+            model.moveTo(bytes, state.authorOffset(caret.clusterAt(edges, x)), .collapse);
+            model.move(bytes, .line_start, .collapse);
+            model.move(bytes, .line_end, .extend);
+        },
+    }
+}
+
+/// What a step of a drag of the left button on the field with `key` does:
+/// the selection reaches from the boundary nearest where the button went
+/// down to the one nearest the pointer. A drag that is cancelled keeps what
+/// it selected.
+fn dragAt(core: *const Core, key: Tape.Key, state: *const State, model: *Model, bytes: []const u8, drag: Pointer.Drag) void {
+    if (drag.button != .left or drag.phase == .cancel) return;
+    const edges = state.edges.items;
+    if (drag.phase == .start) {
+        const from = textX(core, key, state, drag.start) orelse return;
+        model.moveTo(bytes, state.authorOffset(caret.nearest(edges, from)), .collapse);
+    }
+    const to = textX(core, key, state, drag.position) orelse return;
+    model.moveTo(bytes, state.authorOffset(caret.nearest(edges, to)), .extend);
+}
+
+/// The run of grapheme clusters of one kind, as `edit.word` tells them
+/// apart, that holds the cluster starting at `offset`: a word, a run of
+/// white space, or a run of punctuation.
+fn wordAround(bytes: []const u8, offset: usize) Model.Range {
+    if (bytes.len == 0) return .{ .start = 0, .end = 0 };
+    const at = @min(grapheme.alignBackward(bytes, offset), grapheme.previousBoundary(bytes, bytes.len));
+    var end = grapheme.nextBoundary(bytes, at);
+    const kind = word.kindOf(bytes[at..end]);
+    var start = at;
+    while (start > 0) {
+        const before = grapheme.previousBoundary(bytes, start);
+        if (word.kindOf(bytes[before..start]) != kind) break;
+        start = before;
+    }
+    while (end < bytes.len) {
+        const after = grapheme.nextBoundary(bytes, end);
+        if (word.kindOf(bytes[end..after]) != kind) break;
+        end = after;
+    }
+    return .{ .start = start, .end = end };
+}
+
+/// How far along the text of the field with `key` the window's point
+/// `pointer` is, from the text's origin, as the field was last laid out and
+/// scrolled. Null when the field's view has not laid it out since the field
+/// was declared.
+fn textX(core: *const Core, key: Tape.Key, state: *const State, pointer: Point) ?f32 {
     const views = core.views.slice();
-    if (!isDeclared(core, views, key, state) or views.items(.dirty)[state.view].layout) return;
+    if (!isDeclared(core, views, key, state) or views.items(.dirty)[state.view].layout) return null;
     const tape = &views.items(.tape)[state.view];
     const origin = viewOrigin(core, state.view);
     const moved = hit.shift(tape, state.area, core.scene.scale);
     const area = tape.nodes.items(.rect)[state.area];
-    const x = (pointer.x - origin.x) + moved.x - area.x + state.scroll;
-    model.moveTo(bytes, caret.nearest(state.edges.items, x), .collapse);
+    return (pointer.x - origin.x) + moved.x - area.x + state.scroll;
 }
 
 /// Where view `index` has its origin in the window, through the slots it
@@ -407,11 +793,12 @@ fn isDeclared(core: *const Core, views: Rows.Slice, key: Tape.Key, state: *const
     return state.box < keys.len and keys[state.box] == key;
 }
 
-/// Puts the selection, the text and the caret of every field whose view is
-/// about to paint where its text was shaped, scrolled to keep the caret in
-/// view, and forgets the fields that no view declares any more. `Window`
-/// calls this before it paints, with the `text.System` that laid the texts
-/// out.
+/// Puts the selection, the text, the underline and the caret of every field
+/// whose view is about to paint where its text was shaped, scrolled to keep
+/// the caret in view, tells the input method where the focused field's
+/// caret is, and forgets the fields that no view declares any more.
+/// `Window` calls this before it paints, with the `text.System` that laid
+/// the texts out.
 ///
 /// Inline, and the work out of line, as `hashLong` is in
 /// std/hash/xxhash.zig, so that a window with no field pays one test of
@@ -434,11 +821,12 @@ noinline fn placeAll(core: *Core, system: anytype) @TypeOf(system.*).Error!void 
             continue;
         }
         if (!views.items(.dirty)[state.view].paint) continue;
-        try placeOne(core, system, &views.items(.tape)[state.view], state);
+        try placeOne(core, system, states.keys()[i], state);
     }
 }
 
-fn placeOne(core: *Core, system: anytype, tape: *Tape, state: *State) @TypeOf(system.*).Error!void {
+fn placeOne(core: *Core, system: anytype, key: Tape.Key, state: *State) @TypeOf(system.*).Error!void {
+    const tape = &core.views.items(.tape)[state.view];
     const scale = core.scene.scale;
     const nodes = tape.nodes.slice();
     if (state.is_placeholder) {
@@ -470,9 +858,23 @@ fn placeOne(core: *Core, system: anytype, tape: *Tape, state: *State) @TypeOf(sy
     const line = &rects[state.text];
     line.x = origin;
     rects[state.caret] = .{ .x = snap(origin + caret_x, scale), .y = line.y, .w = width, .h = line.h };
-    const start = snap(caret.xOf(edges, state.selected.start), scale);
-    const end = snap(caret.xOf(edges, state.selected.end), scale);
-    rects[state.selection] = .{ .x = origin + @min(start, end), .y = line.y, .w = @abs(end - start), .h = line.h };
+    rects[state.selection] = rectOver(edges, state.selected, origin, line.*, scale);
+    var underline = rectOver(edges, state.composed, origin, line.*, scale);
+    underline.y = (line.y + line.h) - underline_width;
+    underline.h = underline_width;
+    rects[state.underline] = underline;
+    reportCaret(core, key, state);
+}
+
+/// How thick a composition's underline is, in logical pixels.
+const underline_width = 1;
+
+/// The rectangle over the part `range` of a line laid out at `line` and
+/// moved to `origin`, through the edges of its text.
+fn rectOver(edges: []const caret.Edge, range: Model.Range, origin: f32, line: geometry.Rect, scale: f32) geometry.Rect {
+    const start = snap(caret.xOf(edges, range.start), scale);
+    const end = snap(caret.xOf(edges, range.end), scale);
+    return .{ .x = origin + @min(start, end), .y = line.y, .w = @abs(end - start), .h = line.h };
 }
 
 /// `x` on the nearest device pixel.
@@ -497,15 +899,17 @@ const Log = struct {
     sibling_runs: u32 = 0,
     changes: u32 = 0,
     submits: u32 = 0,
+    clicks: u32 = 0,
 
     fn deinit(log: *Log) void {
         log.text.deinit(log.gpa);
     }
 };
 
-/// A page with a field 200 wide at (10, 10), above a child view that never
-/// changes. The field's text starts at x 18, past its border and padding,
-/// and each character of the testing text stack is 7 wide.
+/// A page with a field 200 wide at (10, 10), above a button and a child
+/// view that never changes. The field's text starts at x 18, past its
+/// border and padding, and each character of the testing text stack is 7
+/// wide.
 const Form = struct {
     pub const Props = struct { log: *Log };
 
@@ -522,6 +926,9 @@ const Form = struct {
         });
         if (result.changed) log.changes += 1;
         if (result.submitted) log.submits += 1;
+        const button = ui.open(.{ .id = .named("ok"), .width = .{ .fixed = 40 }, .height = .{ .fixed = 20 }, .clickable = true, .focusable = true });
+        ui.close(button);
+        if (ui.wasClicked(button)) log.clicks += 1;
         _ = ui.mount(Sibling, .{ .log = log }, .{ .id = .named("sibling") });
     }
 
@@ -732,7 +1139,7 @@ test "Backspace, Delete and typing replace the selection, and the word keys dele
     try testing.expectEqual(changes, log.changes);
 }
 
-test "Enter submits the field, and Space types a space where it would activate" {
+test "Enter submits the field, and Space types its space, where on a button both activate" {
     var log: Log = .{ .gpa = testing.allocator };
     defer log.deinit();
     var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
@@ -748,6 +1155,22 @@ test "Enter submits the field, and Space types a space where it would activate" 
     try testing.expectEqual(1, log.submits);
     try testing.expectEqualStrings("a b", log.text.items);
     try testing.expectEqual(3, log.changes);
+
+    // The text a press of Space types reaches no element when a binding
+    // took the press.
+    try window.key("tab");
+    try testing.expect(try window.isFocused(.{ .id = .named("ok") }));
+    try window.key("space");
+    try window.key("enter");
+    try testing.expectEqual(2, log.clicks);
+    try testing.expectEqualStrings("a b", log.text.items);
+    try testing.expectEqual(1, log.submits);
+}
+
+/// The point `x` past the start of the field's text, halfway down it, from
+/// the field's top-left corner.
+fn alongText(x: f32) Point {
+    return .{ .x = (text_x - 10) + x, .y = 13 };
 }
 
 test "a click puts the caret at the boundary nearest the pointer" {
@@ -759,18 +1182,413 @@ test "a click puts the caret at the boundary nearest the pointer" {
 
     try window.click(name_field);
     try window.typeText("hello");
-    const y = (try window.find(name_field)).center().y;
     // 16 past the text's start is nearer the edge at 14 than the one at 21.
     for ([_]struct { f32, usize }{ .{ 16, 2 }, .{ 19, 3 }, .{ 1, 0 }, .{ 150, 5 } }) |click| {
-        const at: Point = .{ .x = text_x + click[0], .y = y };
-        try window.act(&.{
-            .{ .pointer_move = at },
-            .{ .pointer_button = .{ .position = at, .button = .left, .pressed = true } },
-            .{ .pointer_button = .{ .position = at, .button = .left, .pressed = false } },
-        });
+        // Clicks this close together and this soon after would count up.
+        try harness.advance(.fromSeconds(1));
+        try window.clickAt(name_field, alongText(click[0]));
         try testing.expectEqual(click[1], log.model.caret);
         try testing.expectEqual(click[1], log.model.anchor);
     }
+}
+
+test "a double click selects the word under the pointer, and a triple click the whole line" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const window = try openForm(&harness, &log);
+
+    try window.click(name_field);
+    try window.typeText("one two, three");
+    try harness.advance(.fromSeconds(1));
+    // On the right half of the "o" of "two", whose nearest boundary is
+    // after it, the double click still selects the word it is on.
+    const on_two = alongText((6 * 7) + 5);
+    try window.clickAt(name_field, on_two);
+    try testing.expectEqual(7, log.model.caret);
+    try window.clickAt(name_field, on_two);
+    try testing.expectEqualStrings("two", log.model.selected(log.text.items));
+    try testing.expectEqual(7, log.model.caret);
+    try window.clickAt(name_field, on_two);
+    try testing.expectEqualStrings("one two, three", log.model.selected(log.text.items));
+    try testing.expectEqual(14, log.model.caret);
+
+    // A run of punctuation and a run of white space are words of their own,
+    // and past either end of the text, inside the field, is the word there.
+    const pairs = [_]struct { f32, []const u8 }{ .{ (7 * 7) + 2, "," }, .{ (8 * 7) + 2, " " }, .{ 150, "three" }, .{ -5, "one" } };
+    for (pairs) |pair| {
+        try harness.advance(.fromSeconds(1));
+        try window.clickAt(name_field, alongText(pair[0]));
+        try window.clickAt(name_field, alongText(pair[0]));
+        try testing.expectEqualStrings(pair[1], log.model.selected(log.text.items));
+    }
+    // The selection shows behind the word, while the field has the focus.
+    const shown = (try quadOf(window, (Look{}).selection)).?;
+    try testing.expectEqual(text_x, shown.x);
+    try testing.expectEqual(3 * 7, shown.w);
+}
+
+test "a drag selects from where the button went down to the pointer, either way" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const window = try openForm(&harness, &log);
+
+    try window.click(name_field);
+    try window.typeText("one two three");
+    // While the button is held, the selection follows the pointer.
+    const corner = (try window.find(name_field)).rect;
+    const from: Point = .{ .x = corner.x + alongText(0).x, .y = corner.y + alongText(0).y };
+    try window.act(&.{
+        .{ .pointer_move = from },
+        .{ .pointer_button = .{ .position = from, .button = .left, .pressed = true } },
+    });
+    try window.moveTo(.{ .x = from.x + (3 * 7), .y = from.y });
+    try testing.expectEqualStrings("one", log.model.selected(log.text.items));
+    try window.moveTo(.{ .x = from.x + (7 * 7), .y = from.y });
+    try testing.expectEqualStrings("one two", log.model.selected(log.text.items));
+    try window.release();
+    try testing.expectEqualStrings("one two", log.model.selected(log.text.items));
+
+    try window.dragAt(name_field, alongText(4 * 7), .{ .x = 5 * 7, .y = 0 }, 3);
+    try testing.expectEqualStrings("two t", log.model.selected(log.text.items));
+    try testing.expectEqual(9, log.model.caret);
+    try testing.expectEqual(4, log.model.anchor);
+    try window.dragAt(name_field, alongText(9 * 7), .{ .x = -7 * 7, .y = 4 }, 4);
+    try testing.expectEqualStrings("e two t", log.model.selected(log.text.items));
+    try testing.expectEqual(2, log.model.caret);
+    // Past the end of the field, outside the window, the selection reaches
+    // the end of the text.
+    try window.dragAt(name_field, alongText(0), .{ .x = 900, .y = 400 }, 2);
+    try testing.expectEqualStrings("one two three", log.model.selected(log.text.items));
+    // A drag selects and changes no text.
+    try testing.expectEqual(1, log.changes);
+}
+
+test "copy, cut and paste go through the clipboard, on the keys of the desktop's fields" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const window = try openForm(&harness, &log);
+
+    try window.click(name_field);
+    try window.typeText("one two three");
+    // Nothing selected copies nothing.
+    try window.key("ctrl+c");
+    try testing.expectEqual(null, window.takeCopy(.clipboard));
+    try window.key("ctrl+shift+left");
+    try window.key("ctrl+c");
+    try testing.expectEqualStrings("three", window.takeCopy(.clipboard).?);
+    try window.key("ctrl+insert");
+    try testing.expectEqualStrings("three", window.takeCopy(.clipboard).?);
+    try window.key("ctrl+x");
+    try testing.expectEqualStrings("three", window.takeCopy(.clipboard).?);
+    try testing.expectEqualStrings("one two ", log.text.items);
+
+    try window.key("home");
+    try window.key("ctrl+v");
+    try window.paste(.clipboard, "3 ");
+    try testing.expectEqualStrings("3 one two ", log.text.items);
+    try testing.expectEqual(2, log.model.caret);
+    try window.key("shift+end");
+    try window.key("shift+delete");
+    try testing.expectEqualStrings("one two ", window.takeCopy(.clipboard).?);
+    try window.key("shift+insert");
+    try window.paste(.clipboard, "pasted");
+    try testing.expectEqualStrings("3 pasted", log.text.items);
+    try window.expectText("3 pasted");
+    // A paste that nobody asked for brings nothing.
+    try testing.expectError(error.PasteNotRequested, window.paste(.clipboard, "unasked"));
+}
+
+test "a paste and a long commit go in as typed text, without what a line cannot show" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const window = try openForm(&harness, &log);
+
+    try window.click(name_field);
+    try window.typeText("[]");
+    try window.key("left");
+    try window.key("ctrl+v");
+    try window.paste(.clipboard, "first line\nsecond\tline\u{2029}");
+    try testing.expectEqualStrings("[first linesecondline]", log.text.items);
+    try testing.expectEqual(21, log.model.caret);
+    // Longer than the event of a key holds, from an input method.
+    const long = "a commit longer than thirty-two bytes";
+    try window.act(&.{.{ .commit = long }});
+    try testing.expectEqualStrings("[first linesecondline" ++ long ++ "]", log.text.items);
+    // Nothing a line shows still replaces the selection.
+    try window.key("ctrl+a");
+    try window.key("ctrl+v");
+    try window.paste(.clipboard, "\n");
+    try testing.expectEqualStrings("", log.text.items);
+}
+
+test "a settled selection goes on the primary selection, and the middle button pastes it at the pointer" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const window = try openForm(&harness, &log);
+
+    try window.click(name_field);
+    try window.typeText("one two three");
+    _ = window.takeCopy(.primary);
+    try harness.advance(.fromSeconds(1));
+    try window.clickAt(name_field, alongText((5 * 7) + 2));
+    try testing.expectEqual(null, window.takeCopy(.primary));
+    try window.clickAt(name_field, alongText((5 * 7) + 2));
+    try testing.expectEqualStrings("two", window.takeCopy(.primary).?);
+    try window.key("shift+right");
+    try testing.expectEqualStrings("two ", window.takeCopy(.primary).?);
+    // A drag puts what it selected there once it ends.
+    try window.dragAt(name_field, alongText(0), .{ .x = 3 * 7, .y = 0 }, 3);
+    try testing.expectEqualStrings("one", window.takeCopy(.primary).?);
+    try testing.expectEqual(null, window.takeCopy(.clipboard));
+
+    try window.clickWith(name_field, .middle);
+    try window.paste(.primary, "!");
+    try testing.expectEqualStrings("one two three!", log.text.items);
+    try harness.advance(.fromSeconds(1));
+    const at = (try window.find(name_field)).rect;
+    try window.act(&.{
+        .{ .pointer_button = .{ .position = .{ .x = at.x + alongText(3 * 7).x, .y = at.y + 10 }, .button = .middle, .pressed = true } },
+        .{ .pointer_button = .{ .position = .{ .x = at.x + alongText(3 * 7).x, .y = at.y + 10 }, .button = .middle, .pressed = false } },
+    });
+    try window.paste(.primary, ",");
+    try testing.expectEqualStrings("one, two three!", log.text.items);
+}
+
+/// The quads in the color of the field's text: the underline of a
+/// composition, which is one pixel tall, and the caret.
+const Marks = struct {
+    underline: ?Rect = null,
+    caret: ?Rect = null,
+
+    fn of(driver: *const Harness.Driver) !Marks {
+        const records = try driver.records(testing.allocator);
+        defer testing.allocator.free(records);
+        var marks: Marks = .{};
+        for (records) |record| {
+            if (record.kind != .quad or !std.meta.eql(record.color, (Look{}).color)) continue;
+            if (record.rect.h == underline_width) marks.underline = record.rect else marks.caret = record.rect;
+        }
+        return marks;
+    }
+};
+
+test "what an input method composes shows at the caret, underlined, and goes in only when it commits" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const window = try openForm(&harness, &log);
+    const look: Look = .{};
+
+    try window.click(name_field);
+    try window.typeText("ab");
+    try window.key("left");
+    try window.act(&.{.{ .preedit = .{ .text = "xyz", .cursor = .{ .begin = 3, .end = 3 } } }});
+    try window.expectText("axyzb");
+    try testing.expectEqualStrings("ab", log.text.items);
+    var marks: Marks = try .of(window);
+    try testing.expectEqual(text_x + 7, marks.underline.?.x);
+    try testing.expectEqual(3 * 7, marks.underline.?.w);
+    try testing.expectEqual(marks.caret.?.y + marks.caret.?.h - 1, marks.underline.?.y);
+    try testing.expectEqual(text_x + (4 * 7), marks.caret.?.x);
+
+    // The input method's cursor may stand inside what it composes, with a
+    // part highlighted, or not show at all.
+    try window.act(&.{.{ .preedit = .{ .text = "xyz", .cursor = .{ .begin = 0, .end = 2 } } }});
+    const highlighted = (try quadOf(window, look.selection)).?;
+    try testing.expectEqual(text_x + 7, highlighted.x);
+    try testing.expectEqual(2 * 7, highlighted.w);
+    try testing.expectEqual(text_x + (3 * 7), (try Marks.of(window)).caret.?.x);
+    try window.act(&.{.{ .preedit = .{ .text = "xyz", .cursor = null } }});
+    marks = try .of(window);
+    try testing.expectEqual(null, marks.caret);
+    try testing.expectEqual(3 * 7, marks.underline.?.w);
+
+    try window.act(&.{.{ .commit = "XY" }});
+    try testing.expectEqualStrings("aXYb", log.text.items);
+    try testing.expectEqual(3, log.model.caret);
+    try window.expectText("aXYb");
+    marks = try .of(window);
+    try testing.expectEqual(null, marks.underline);
+    try testing.expectEqual(text_x + (3 * 7), marks.caret.?.x);
+
+    // The composition ends with the focus.
+    try window.act(&.{.{ .preedit = .{ .text = "q" } }});
+    try window.expectText("aXYqb");
+    try window.click(.{ .id = .named("ok") });
+    try window.expectText("aXYb");
+}
+
+test "a click inside a composition finds its place in the author's text" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const window = try openForm(&harness, &log);
+
+    try window.click(name_field);
+    try window.typeText("ab");
+    try window.act(&.{.{ .preedit = .{ .text = "xyz" } }});
+    // With the caret after "a", "axyzb" shows. The boundaries inside "xyz"
+    // and after it stand where the composition does, and the one after "b"
+    // is the end of "ab".
+    for ([_]struct { f32, usize }{ .{ 5 * 7, 2 }, .{ 2 * 7, 1 }, .{ 4 * 7, 1 }, .{ 0, 0 } }) |click| {
+        try window.key("home");
+        try window.key("right");
+        try window.expectText("axyzb");
+        try harness.advance(.fromSeconds(1));
+        try window.clickAt(name_field, alongText(click[0]));
+        try testing.expectEqual(click[1], log.model.caret);
+    }
+}
+
+test "the input method hears where the focused field draws its caret" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const window = try openForm(&harness, &log);
+    const asked = &window.window.core.text_input;
+    try testing.expectEqual(null, asked.textInput());
+
+    try window.click(name_field);
+    try window.typeText("ab");
+    const drawn = (try Marks.of(window)).caret.?;
+    try testing.expectEqual(text_x + (2 * 7), drawn.x);
+    try testing.expectEqual(drawn, asked.textInput().?.caret);
+    try window.key("home");
+    try testing.expectEqual((try Marks.of(window)).caret.?, asked.textInput().?.caret);
+    // The focus leaves and comes back, and no body runs to report the caret.
+    try window.key("tab");
+    try testing.expectEqual(null, asked.textInput());
+    try window.key("shift+tab");
+    try testing.expectEqual(0, window.lastFrame().stats.views_rendered);
+    try testing.expectEqual((try Marks.of(window)).caret.?, asked.textInput().?.caret);
+    try window.click(.{ .id = .named("ok") });
+    try testing.expectEqual(null, asked.textInput());
+}
+
+test "the focus shows and hides the caret and the selection, and runs no body" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const window = try openForm(&harness, &log);
+    const look: Look = .{};
+
+    try window.click(name_field);
+    try window.typeText("one two");
+    try window.key("shift+left");
+    try testing.expectEqual(text_x + (6 * 7), (try quadOf(window, look.caret)).?.x);
+    try testing.expectEqual(7, (try quadOf(window, look.selection)).?.w);
+    const runs = log.form_runs;
+
+    try window.key("tab");
+    try testing.expect(try window.isFocused(.{ .id = .named("ok") }));
+    try testing.expectEqual(null, try quadOf(window, look.caret));
+    try testing.expectEqual(null, try quadOf(window, look.selection));
+    // The border, the caret and the selection, and nothing else.
+    try testing.expectEqual(Core.FrameStats{ .records_patched = 3 }, window.lastFrame().stats);
+    try testing.expectEqual(0, window.lastFrame().allocations);
+
+    try window.key("shift+tab");
+    try testing.expectEqual(text_x + (6 * 7), (try quadOf(window, look.caret)).?.x);
+    try testing.expectEqual(7, (try quadOf(window, look.selection)).?.w);
+    try testing.expectEqual(Core.FrameStats{ .records_patched = 3 }, window.lastFrame().stats);
+    try testing.expectEqual(runs, log.form_runs);
+}
+
+test "the caret blinks on the window's clock, runs no body, and stays shown once it times out" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const window = try openForm(&harness, &log);
+    const look: Look = .{};
+    const half: i64 = look.blink.cycle_ms / 2;
+
+    try window.click(name_field);
+    try window.typeText("abc");
+    const runs = log.form_runs;
+    try testing.expectEqual(Io.Timestamp.fromNanoseconds(half * std.time.ns_per_ms), nextBlink(&window.window.core).?);
+    try harness.advance(.fromMilliseconds(half - 1));
+    try testing.expectEqual(text_x + (3 * 7), (try quadOf(window, look.caret)).?.x);
+    try testing.expectEqual(0, window.lastFrame().frames);
+    for (0..4) |_| {
+        try harness.advance(.fromMilliseconds(1));
+        try testing.expectEqual(null, try quadOf(window, look.caret));
+        try testing.expectEqual(Core.FrameStats{ .records_patched = 1 }, window.lastFrame().stats);
+        try testing.expectEqual(1, window.lastFrame().frames);
+        try testing.expectEqual(0, window.lastFrame().allocations);
+        try harness.advance(.fromMilliseconds(half));
+        try testing.expectEqual(text_x + (3 * 7), (try quadOf(window, look.caret)).?.x);
+        try testing.expectEqual(Core.FrameStats{ .records_patched = 1 }, window.lastFrame().stats);
+        try harness.advance(.fromMilliseconds(half - 1));
+    }
+    try testing.expectEqual(runs, log.form_runs);
+    try testing.expectEqual(runs, log.form_runs);
+
+    // Ten seconds after the last key, the caret stays shown and the window
+    // has no reason to wake.
+    try harness.advance(.fromMilliseconds(look.blink.timeout_ms));
+    try testing.expectEqual(text_x + (3 * 7), (try quadOf(window, look.caret)).?.x);
+    try testing.expectEqual(null, nextBlink(&window.window.core));
+    try harness.advance(.fromMilliseconds(half));
+    try testing.expectEqual(0, window.lastFrame().frames);
+    // A key starts the blink again, from shown.
+    try window.key("left");
+    try testing.expect(nextBlink(&window.window.core) != null);
+    try harness.advance(.fromMilliseconds(half));
+    try testing.expectEqual(null, try quadOf(window, look.caret));
+    // A field without the focus blinks nothing.
+    try window.key("tab");
+    try testing.expectEqual(null, nextBlink(&window.window.core));
+}
+
+test Blink {
+    const ms = std.time.ns_per_ms;
+    const blink: Blink = .{ .cycle_ms = 1000, .timeout_ms = 2600 };
+    for ([_]struct { i64, bool, ?i64 }{
+        .{ 0, true, 500 },
+        .{ 499, true, 500 },
+        .{ 500, false, 1000 },
+        .{ 1999, false, 2000 },
+        .{ 2000, true, 2500 },
+        // Hidden when it times out, it shows then.
+        .{ 2500, false, 2600 },
+        .{ 2600, true, null },
+        .{ 9000, true, null },
+    }) |step| {
+        try testing.expectEqual(step[1], blink.isShownAfter(step[0] * ms));
+        try testing.expectEqual(if (step[2]) |next| next * ms else null, blink.nextChangeAfter(step[0] * ms));
+    }
+    // Shown when it times out, it stays so.
+    try testing.expectEqual(null, (Blink{ .cycle_ms = 1000, .timeout_ms = 2200 }).nextChangeAfter(2000 * ms));
+    try testing.expect(Blink.steady.isShownAfter(700 * ms));
+    try testing.expectEqual(null, Blink.steady.nextChangeAfter(0));
+}
+
+test "the pointer shows an I-beam over a field" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const window = try openForm(&harness, &log);
+
+    try window.hover(name_field);
+    try testing.expectEqual(.text, window.cursor());
+    try window.hover(.{ .id = .named("ok") });
+    try testing.expectEqual(.default, window.cursor());
 }
 
 test "the text scrolls sideways to keep the caret in view" {
