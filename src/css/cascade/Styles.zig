@@ -115,17 +115,6 @@ pub const Saved = struct {
     /// Its decor, or null when it declared none.
     decor: ?Tape.Decor,
 
-    /// What the element at `node` holds now.
-    fn of(tape: *const Tape, node: u32) Saved {
-        const nodes = tape.nodes.slice();
-        return .{
-            .node = node,
-            .layout = nodes.items(.layout)[node],
-            .paint = nodes.items(.paint)[node],
-            .decor = if (tape.decorOf(node)) |found| tape.decors.items[found] else null,
-        };
-    }
-
     fn style(saved: *const Saved) Style {
         return .fromColumns(saved.layout, saved.paint, saved.decor);
     }
@@ -283,16 +272,24 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
         const element: tree.Element = .{ .view = row, .node = node };
         const entries = styles.matched.rulesOf(element);
         if (entries.len == 0 and !was_saved) continue;
-        if (!was_saved) declared = .of(tape, node);
+        // The decor the element has now: what the last sheet gave it, or
+        // what it declared.
+        const found = tape.decorOf(node);
+        if (!was_saved) declared = .{
+            .node = node,
+            .layout = nodes.items(.layout)[node],
+            .paint = nodes.items(.paint)[node],
+            .decor = if (found) |index| tape.decors.items[index] else null,
+        };
         const declared_style = declared.style();
         var computed: Computed = .{ .style = declared_style };
         if (entries.len != 0) {
             styles.stats.elements += 1;
-            const outer = parentStyle(core, element);
+            var outer: Parent = .{ .core = core, .element = element };
             computed = cascade(&styles.rules, entries, declared_style, &outer);
         }
         if (computed.color) |color| colors[node] = .{ .node = node, .color = color, .is_important = computed.is_color_important };
-        if (try put(gpa, tape, view, &declared, &computed.style)) {
+        if (try put(gpa, tape, view, &declared, &declared_style, found, &computed.style)) {
             styles.stats.changed += 1;
             is_changed = true;
         }
@@ -300,14 +297,24 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
     if (is_changed) markLayout(core, row);
 }
 
-/// What the parent of `element` computed, which `inherit` takes: the
+/// What the parent of an element computed, which `inherit` takes: the
 /// element it is declared inside, or the slot that mounts its view, whose
 /// columns the cascade has written already. The root of the window has
-/// none, and inherits the initial values, as CSS's root element does.
-fn parentStyle(core: *const Core, element: tree.Element) Style {
-    const parent = tree.parent(core, element) orelse return Style.initial;
-    return Style.declared(&core.views.items(.tape)[parent.view], parent.node);
-}
+/// none, and inherits the initial values, as CSS's root element does. It is
+/// read only for an element whose rules ask for it.
+pub const Parent = struct {
+    core: *const Core,
+    element: tree.Element,
+    style: ?Style = null,
+
+    fn get(parent: *Parent) *const Style {
+        if (parent.style == null) {
+            const up = tree.parent(parent.core, parent.element);
+            parent.style = if (up) |at| Style.declared(&parent.core.views.items(.tape)[at.view], at.node) else Style.initial;
+        }
+        return &parent.style.?;
+    }
+};
 
 /// Gives a text or an icon that declared `declared` the color of the
 /// element `around` names, unless it sets its color itself or an element
@@ -334,19 +341,25 @@ fn colorRun(gpa: Allocator, view: *View, declared: SavedColor, around: Inherited
 /// Writes `computed` into the columns and decor of the element that
 /// declared `declared`, and keeps what it declared when the two differ.
 /// Returns whether the columns or the decor changed.
-fn put(gpa: Allocator, tape: *Tape, view: *View, declared: *const Saved, computed: *const Style) Allocator.Error!bool {
+fn put(
+    gpa: Allocator,
+    tape: *Tape,
+    view: *View,
+    declared: *const Saved,
+    declared_style: *const Style,
+    found: ?u32,
+    computed: *const Style,
+) Allocator.Error!bool {
     const node = declared.node;
     const nodes = tape.nodes.slice();
     const layout = &nodes.items(.layout)[node];
     const paint = &nodes.items(.paint)[node];
     const next_layout = computed.layoutColumn(declared.layout);
     const next_paint = computed.paintColumn();
-    const declared_style = declared.style();
     const is_decor_kept = std.meta.eql(declared_style.shadow, computed.shadow) and
         std.meta.eql(declared_style.gradient, computed.gradient) and declared_style.opacity == computed.opacity;
     const next_decor: ?Tape.Decor = if (is_decor_kept) declared.decor else .{ .node = node, .shadow = computed.shadow, .gradient = computed.gradient, .opacity = computed.opacity };
 
-    const found = tape.decorOf(node);
     const decor: ?Tape.Decor = if (found) |index| tape.decors.items[index] else null;
     const is_changed = !std.meta.eql(next_layout, layout.*) or !std.meta.eql(next_paint, paint.*) or !eqlDecor(decor, next_decor);
     const is_restyled = !std.meta.eql(next_layout, declared.layout) or !std.meta.eql(next_paint, declared.paint) or !eqlDecor(declared.decor, next_decor);
@@ -463,7 +476,7 @@ pub const Computed = struct {
 /// `declared`, what it declared itself, with `parent` as what its parent
 /// computed. `entries` are the entries of `rules.index` that match it, in
 /// any order.
-pub fn cascade(rules: *const Rules, entries: []const u32, declared: Style, parent: *const Style) Computed {
+pub fn cascade(rules: *const Rules, entries: []const u32, declared: Style, parent: *Parent) Computed {
     var winners: Winners = .{};
     for (entries) |entry| {
         const ranks = rules.ranks[entry];
@@ -514,7 +527,7 @@ fn resolve(
     winners: *const Winners,
     property: Style.Property,
     declared: Style,
-    parent: *const Style,
+    parent: *Parent,
     color: ?Color,
 ) ?Style.Value {
     const index = @backingInt(property);
@@ -526,8 +539,8 @@ fn resolve(
     while (true) {
         switch (value) {
             .initial => return initialOf(property, color),
-            .inherit => return parent.get(property),
-            .unset => return if (property.isInherited()) parent.get(property) else initialOf(property, color),
+            .inherit => return parent.get().get(property),
+            .unset => return if (property.isInherited()) parent.get().get(property) else initialOf(property, color),
             .revert => return Style.agent.get(property),
             .revert_layer => {
                 // What the layers below the declaration's own say, or else
