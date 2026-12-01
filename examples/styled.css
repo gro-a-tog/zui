@@ -12,6 +12,7 @@
   font-size: 16px;
 }
 
+/* A card that floats over the page on a soft shadow. */
 .card {
   padding: 24px 32px;
   gap: 16px;
@@ -19,6 +20,7 @@
   background-color: #1f2329;
   border: 1px solid #2e333b;
   border-radius: 12px;
+  box-shadow: 0 16px 40px -8px rgba(0, 0, 0, 0.7);
 }
 
 .title {
@@ -43,6 +45,12 @@
     background-color: #e5484d;
     border-color: #e5484d;
   }
+
+  &:disabled {
+    background-color: #24282e;
+    border-color: #2e333b;
+    color: #6b7280;
+  }
 }
 
 .button:hover {
@@ -54,9 +62,36 @@
   border-color: #f5a524;
 }
 
+/* Over .button: a gradient from blue to violet that reaches the edge
+   through a clear border, lighter under the pointer, darker when pressed. */
+.gradient {
+  background: linear-gradient(to right, #3e63dd, #8e4ec6);
+  border-color: transparent;
+
+  &:hover {
+    background: linear-gradient(to right, #5b7be6, #a66fd6);
+    border-color: transparent;
+  }
+
+  &:active {
+    background: linear-gradient(to right, #2f4fb8, #6e3aa6);
+    border-color: transparent;
+  }
+}
+
+/* Over .button: a quieter one. Its border keeps the widths of .button. */
 .quiet {
   background-color: #2e333b;
-  border: 3px solid #2e333b;
+  border-color: #2e333b;
+}
+
+/* A panel faded to half, its text with it. */
+.note {
+  padding: 8px 16px;
+  border-radius: 8px;
+  background-color: #30a46c;
+  color: #ffffff;
+  opacity: 0.5;
 }
 
 /* zui keeps this rule in the parsed sheet for the queries to come. It is

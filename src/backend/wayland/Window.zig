@@ -40,9 +40,9 @@ frame_callback: ?*wl.Callback = null,
 fill_buffer: ?*wl.Buffer = null,
 /// The size in logical pixels.
 extent: Extent,
-/// The size the compositor proposed in the group of events that its next
-/// `xdg_surface.configure` ends. A zero leaves that dimension to the window.
-proposed: Extent = .{ .width = 0, .height = 0 },
+/// What the compositor proposed in the group of events that its next
+/// `xdg_surface.configure` ends.
+proposed: Proposed = .{},
 /// The scale, in 120ths as the fractional-scale protocol counts it.
 scale_120: u32 = 120,
 /// The scale the compositor was last told the buffers have. It takes 1
@@ -51,6 +51,9 @@ buffer_scale: u31 = 1,
 /// Whether the compositor has configured the window. Before that the
 /// window may show nothing and its size is only the one asked for.
 is_configured: bool = false,
+/// Whether the compositor has stopped showing the window, as of the last
+/// configure.
+is_suspended: bool = false,
 /// The shape the pointer takes over the window.
 cursor: zui.backend.Cursor = .default,
 /// What the window asks of the input method. Null keeps it off.
@@ -70,6 +73,15 @@ pub const Extent = struct {
             .height = @intCast(@max(1, (@as(u64, extent.height) * scale_120 + 60) / 120)),
         };
     }
+};
+
+/// What one group of configure events proposes.
+const Proposed = struct {
+    /// The size in logical pixels. A zero leaves that dimension to the
+    /// window.
+    extent: Extent = .{ .width = 0, .height = 0 },
+    /// Whether the compositor stops showing the window.
+    is_suspended: bool = false,
 };
 
 pub const FillError = Allocator.Error || posix.MemFdCreateError || Io.File.SetLengthError || posix.MMapError || error{
@@ -177,6 +189,15 @@ pub fn surface(window: *Window) zui.backend.Surface {
     return libwayland.toBackend(window.connection.display, window.wl_surface);
 }
 
+/// Whether the compositor has stopped showing the window, as when another
+/// window covers it or the screen is locked. xdg-shell says so from
+/// version 6 on, so a window is shown always on a compositor that offers an
+/// older one or never suspends a window. `wait` returns when the compositor
+/// shows the window again.
+pub fn isSuspended(window: *const Window) bool {
+    return window.is_suspended;
+}
+
 /// Asks the compositor to say when it will take another frame. A
 /// `frame_ready` event follows, once, however often this is called before
 /// it. A window that has shown nothing yet gets none, so draw the first
@@ -278,8 +299,11 @@ pub fn fill(window: *Window, color: geometry.Color) FillError!void {
 fn onToplevel(window: *Window, event: xdg.Toplevel.Event) void {
     switch (event) {
         .configure => |configure| window.proposed = .{
-            .width = std.math.lossyCast(u31, configure.width),
-            .height = std.math.lossyCast(u31, configure.height),
+            .extent = .{
+                .width = std.math.lossyCast(u31, configure.width),
+                .height = std.math.lossyCast(u31, configure.height),
+            },
+            .is_suspended = std.mem.findScalar(xdg.Toplevel.State, configure.states.slice(xdg.Toplevel.State), .suspended) != null,
         },
         .close => window.connection.push(window, .close_requested),
         .configure_bounds, .wm_capabilities => {},
@@ -290,16 +314,26 @@ fn onXdgSurface(window: *Window, event: xdg.Surface.Event) void {
     switch (event) {
         .configure => |configure| {
             window.xdg_surface.ackConfigure(configure.serial);
-            const extent: Extent = .{
-                .width = if (window.proposed.width != 0) window.proposed.width else window.extent.width,
-                .height = if (window.proposed.height != 0) window.proposed.height else window.extent.height,
-            };
-            if (window.is_configured and std.meta.eql(extent, window.extent)) return;
-            window.is_configured = true;
-            window.extent = extent;
-            window.resized();
+            window.configured();
         },
     }
+}
+
+/// Takes on what the group of events that a configure ends proposed.
+fn configured(window: *Window) void {
+    const proposed = window.proposed;
+    // An app draws nothing while the window is suspended, so what changed
+    // meanwhile waits for a turn of its loop.
+    if (window.is_suspended and !proposed.is_suspended) window.wake();
+    window.is_suspended = proposed.is_suspended;
+    const extent: Extent = .{
+        .width = if (proposed.extent.width != 0) proposed.extent.width else window.extent.width,
+        .height = if (proposed.extent.height != 0) proposed.extent.height else window.extent.height,
+    };
+    if (window.is_configured and std.meta.eql(extent, window.extent)) return;
+    window.is_configured = true;
+    window.extent = extent;
+    window.resized();
 }
 
 /// The scale to draw at comes in 120ths: 180 is one and a half.
@@ -396,5 +430,83 @@ test "a scale that is not a whole number" {
     // set by hand.
     try window.fill(.rgb(0x663399));
     window.requestFrame();
+    try display_test.expectEvent(&platform, window, .frame_ready);
+}
+
+/// The array of states that an `xdg_toplevel.configure` carries. It points
+/// at `states`.
+fn statesArray(states: []xdg.Toplevel.State) wl.Array {
+    const bytes = std.mem.sliceAsBytes(states);
+    return .{ .size = bytes.len, .alloc = bytes.len, .data = bytes.ptr };
+}
+
+test "a suspended window, and the wait that ends when it is shown again" {
+    var platform = try display_test.connect();
+    defer platform.deinit();
+    const window = try platform.openWindow(.{ .title = "suspended" });
+    defer platform.closeWindow(window);
+    const first = try display_test.expectEvent(&platform, window, .resize);
+    try std.testing.expect(!window.isSuspended());
+
+    // cage 0.3.1 offers xdg-shell 5, which cannot suspend a window, so this
+    // hands the window what 6 would: an `xdg_toplevel.configure` whose
+    // states hold `suspended`, and the end of the group, which the listener
+    // of `xdg_surface.configure` reaches once it has acknowledged the group
+    // to the compositor.
+    var hidden = [_]xdg.Toplevel.State{ .activated, .suspended };
+    var hidden_states = statesArray(&hidden);
+    onToplevel(window, .{ .configure = .{ .width = 0, .height = 0, .states = &hidden_states } });
+    try std.testing.expect(!window.isSuspended());
+    window.configured();
+    try std.testing.expect(window.isSuspended());
+    try std.testing.expectEqual(first.size, window.size());
+    try display_test.expectNoEvent(&platform, window, .resize);
+
+    var shown = [_]xdg.Toplevel.State{.activated};
+    var shown_states = statesArray(&shown);
+    onToplevel(window, .{ .configure = .{ .width = 0, .height = 0, .states = &shown_states } });
+    window.configured();
+    try std.testing.expect(!window.isSuspended());
+    // The window has no event to report, so only its coming back ends this.
+    var envelopes: [4]input.Envelope = undefined;
+    const start = Io.Clock.awake.now(std.testing.io);
+    while (try platform.wait(display_test.milliseconds(5000), &envelopes) != 0) {}
+    try std.testing.expect(start.untilNow(std.testing.io, .awake).toMilliseconds() < 2000);
+}
+
+// Where the compositor cannot say that it hides a window, the loop goes on
+// drawing it, and a frame that only a slow timer asks for asks the
+// compositor for nothing first, as app.zig's test of an idle clock holds.
+// That is what a window that cage 0.3.1 covers gets: cage offers xdg-shell
+// 5, so it cannot say so, and it answers no frame callback of the window
+// until it shows it again. What that risks is the driver's. One that
+// presents in FIFO mode waits in each present for the answer to the frame
+// before, so the second tick after the cover blocks the renderer's worker
+// in the present. The loop hands the worker one more frame and blocks in
+// the draw of the tick after, and no timer, input or other window of the
+// app runs until the window shows again.
+// .audit/probes/hidden-windows/findings.md has the stacks.
+test "a window that another covers is not told, and gets no frame until it shows again" {
+    var platform = try display_test.connect();
+    defer platform.deinit();
+    const window = try platform.openWindow(.{ .title = "covered" });
+    defer platform.closeWindow(window);
+    _ = try display_test.expectEvent(&platform, window, .resize);
+    try window.fill(.rgb(0x445566));
+    window.requestFrame();
+    try display_test.expectEvent(&platform, window, .frame_ready);
+
+    // cage shows the newest window and nothing under it.
+    const cover = try platform.openWindow(.{ .title = "cover" });
+    {
+        errdefer platform.closeWindow(cover);
+        _ = try display_test.expectEvent(&platform, cover, .resize);
+        try cover.fill(.rgb(0x663399));
+        try display_test.roundtrip(&platform);
+        window.requestFrame();
+        try display_test.expectNoEvent(&platform, window, .frame_ready);
+        try std.testing.expect(!window.isSuspended());
+    }
+    platform.closeWindow(cover);
     try display_test.expectEvent(&platform, window, .frame_ready);
 }

@@ -1,12 +1,20 @@
 //! The compile-time seams. A backend is a struct with three declarations:
 //! `Platform` for windows and input, `Renderer` to draw a scene, and `Text`,
-//! a text stack. zui is generic over it, so every call into a backend is
-//! direct and zui has no runtime interface of its own.
+//! a text stack. It may declare a fourth, `Accessibility`, which speaks to
+//! the tools that read a window, such as a screen reader. zui is generic
+//! over it, so every call into a backend is direct and zui has no runtime
+//! interface of its own.
 //!
 //! The checks test declarations with `@hasDecl` and fail with
-//! `@compileError`, as std/start.zig does for the root file.
+//! `@compileError`, as std/start.zig does for the root file. A declaration a
+//! backend may leave out falls back to a default, as std/std.zig falls back
+//! to default options when the root file declares no `std_options`.
 
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const accessibility = @import("accessibility.zig");
 const geometry = @import("geometry.zig");
+const input = @import("input.zig");
 const style = @import("style.zig");
 const text = @import("text.zig");
 
@@ -65,6 +73,9 @@ pub const WindowOptions = struct {
 /// has arrived, which may take many calls to `wait` and must block none of
 /// them. `setTextInput` turns the input method on for the window, or off
 /// with null.
+///
+/// A window may also declare `isSuspended`, which `isSuspended` below
+/// reads.
 pub fn checkPlatform(comptime Platform: type) void {
     inline for (.{ "Options", "init", "deinit", "openWindow", "closeWindow", "wait", "Window" }) |name| {
         if (!@hasDecl(Platform, name)) @compileError(@typeName(Platform) ++ " is not a platform: it has no `" ++ name ++ "`");
@@ -75,6 +86,38 @@ pub fn checkPlatform(comptime Platform: type) void {
     inline for (.{ "copy", "requestPaste", "setTextInput" }) |name| {
         if (!@hasDecl(Platform.Window, name)) @compileError(@typeName(Platform.Window) ++ " is not a platform window: it has no `" ++ name ++ "`");
     }
+}
+
+/// Whether the system has stopped showing `window`, a pointer to a
+/// platform's window, as when another window covers it or the screen is
+/// locked. A window says so where it declares
+///
+///     isSuspended(window: *const Window) bool
+///
+/// and a window that does not is shown until it closes, as
+/// std/json/Stringify.zig writes a value its own way only where the type
+/// declares `jsonStringify`.
+///
+/// An app draws nothing in a suspended window, since nobody sees it and a
+/// present may wait for a frame that the system does not take. A platform
+/// makes `wait` return when it shows a window again, so that the app draws
+/// at once what changed meanwhile.
+pub fn isSuspended(window: anytype) bool {
+    const Window = @typeInfo(@TypeOf(window)).pointer.child;
+    return if (std.meta.hasFn(Window, "isSuspended")) window.isSuspended() else false;
+}
+
+test isSuspended {
+    const Shown = struct {};
+    const Hidden = struct {
+        pub fn isSuspended(_: *const @This()) bool {
+            return true;
+        }
+    };
+    var shown: Shown = .{};
+    var hidden: Hidden = .{};
+    try std.testing.expect(!isSuspended(&shown));
+    try std.testing.expect(isSuspended(&hidden));
 }
 
 /// Fails to compile unless `Renderer` is a renderer. A renderer declares:
@@ -112,8 +155,85 @@ pub fn RendererContext(comptime Renderer: type) type {
     return if (@hasDecl(Renderer, "Context")) Renderer.Context else void;
 }
 
+/// Fails to compile unless `Accessibility` is an accessibility provider:
+/// what speaks for one window to the tools that read it, such as a screen
+/// reader. A provider declares:
+///
+///     init(gpa: Allocator, io: std.Io, wake: ?*input.Wake) !Accessibility
+///     deinit(provider: *Accessibility) void
+///     isActive(provider: *const Accessibility) bool
+///     hasRequest(provider: *const Accessibility) bool
+///     takeRequest(provider: *Accessibility) ?accessibility.Request
+///     update(provider: *Accessibility, update: *const accessibility.Update) !void
+///
+/// `isActive` says whether a tool listens. The window asks before each
+/// frame, and while the answer is false it does no accessibility work. When
+/// it turns true, every view renders once and the next `update` holds every
+/// node. `update` hands over what changed after a frame, by the rule that
+/// `accessibility.Update` states, and the provider answers the tool from
+/// what it keeps, as `accessibility.Tree` keeps it. `takeRequest` hands the
+/// window the oldest action a tool asked for, and `hasRequest` says whether
+/// there is one. The window takes them before each frame and runs each as a
+/// click or a move of the focus.
+///
+/// The window asks `isActive` and `hasRequest` from `needsFrame`, so a
+/// provider that hears a tool on a thread of its own posts
+/// `accessibility.wake_token` to `wake` after either answer changes, which
+/// wakes the loop. The window moves its provider as it moves its renderer,
+/// so a provider keeps what such a thread shares on the heap.
+pub fn checkAccessibility(comptime Accessibility: type) void {
+    inline for (.{ "init", "deinit", "isActive", "hasRequest", "takeRequest", "update" }) |name| {
+        if (!@hasDecl(Accessibility, name)) @compileError(@typeName(Accessibility) ++ " is not an accessibility provider: it has no `" ++ name ++ "`");
+    }
+}
+
+/// The accessibility provider of `Backend`: `Backend.Accessibility` when the
+/// backend declares one, which must pass `checkAccessibility`, and
+/// `NullAccessibility` when it does not.
+pub fn AccessibilityProvider(comptime Backend: type) type {
+    if (!@hasDecl(Backend, "Accessibility")) return NullAccessibility;
+    checkAccessibility(Backend.Accessibility);
+    return Backend.Accessibility;
+}
+
+/// The provider of a backend that speaks to no tool. No tool ever listens,
+/// and a window whose provider this is compiles every accessibility step
+/// out, so it costs nothing.
+pub const NullAccessibility = struct {
+    pub fn init(gpa: Allocator, io: std.Io, wake: ?*input.Wake) error{}!NullAccessibility {
+        _ = gpa;
+        _ = io;
+        _ = wake;
+        return .{};
+    }
+
+    pub fn deinit(provider: *NullAccessibility) void {
+        _ = provider;
+    }
+
+    pub fn isActive(provider: *const NullAccessibility) bool {
+        _ = provider;
+        return false;
+    }
+
+    pub fn hasRequest(provider: *const NullAccessibility) bool {
+        _ = provider;
+        return false;
+    }
+
+    pub fn takeRequest(provider: *NullAccessibility) ?accessibility.Request {
+        _ = provider;
+        return null;
+    }
+
+    pub fn update(provider: *NullAccessibility, changes: *const accessibility.Update) error{}!void {
+        _ = provider;
+        _ = changes;
+    }
+};
+
 /// Fails to compile unless `Backend` has a platform, a renderer and a text
-/// stack.
+/// stack, and an accessibility provider when it declares one.
 pub fn check(comptime Backend: type) void {
     inline for (.{ "Platform", "Renderer", "Text" }) |name| {
         if (!@hasDecl(Backend, name)) @compileError(@typeName(Backend) ++ " is not a backend: it has no `" ++ name ++ "`");
@@ -121,4 +241,15 @@ pub fn check(comptime Backend: type) void {
     checkPlatform(Backend.Platform);
     checkRenderer(Backend.Renderer);
     text.check(Backend.Text);
+    _ = AccessibilityProvider(Backend);
+}
+
+test NullAccessibility {
+    comptime checkAccessibility(NullAccessibility);
+    var provider: NullAccessibility = try .init(std.testing.allocator, std.testing.io, null);
+    defer provider.deinit();
+    try std.testing.expect(!provider.isActive());
+    try std.testing.expectEqual(null, provider.takeRequest());
+    try provider.update(&.{ .nodes = &.{}, .focus = null });
+    try std.testing.expectEqual(0, @sizeOf(NullAccessibility));
 }
