@@ -6,7 +6,9 @@
 //! to scratch tapes, the views beside the path do not run, and a query such
 //! as `Ui.wasClicked` answers for the element the event names. The path is
 //! then marked, so that the next frame runs the same bodies to render and
-//! shows whatever they changed.
+//! shows whatever they changed. A body that changed nothing declares what it
+//! declared before, and that frame then lays out, paints and draws nothing
+//! for its view, as `keepUnchanged` in Window.zig says.
 //!
 //! A `Delivery` says what happened in one tagged union with a payload for
 //! each case, as `Term` in std/process/Child.zig says how a child ended.
@@ -93,6 +95,7 @@ fn markPath(core: *Core, target: u32, on: bool) void {
 }
 
 const testing = std.testing;
+const Io = std.Io;
 const TestWindow = @import("testing.zig").Window;
 const FrameStats = Core.FrameStats;
 
@@ -521,4 +524,107 @@ test "a wake that a worker posts runs its view in an event pass, and the next fr
     const gone: input.Wake.Token = @fromBackingInt(12345);
     try window.wake(.{ .tokens = &.{gone} });
     try testing.expect(!window.needsFrame());
+}
+
+/// A view that shows the number at `source`, which it takes when a worker's
+/// post wakes it, as a view takes the progress of its work.
+const Reader = struct {
+    shown: u32 = 0,
+
+    pub const Props = struct { source: *const u32 };
+
+    pub fn render(self: *Reader, ui: *Ui, props: Props) !void {
+        if (ui.wasWoken()) self.shown = props.source.*;
+        const box = ui.open(.{ .width = .fill, .height = .fill, .background = .rgb(0x101010) });
+        defer ui.close(box);
+        ui.print("{d}", .{self.shown}, .{});
+    }
+};
+
+/// Posts the `Invalidator` of the root view of `window`, as a worker does,
+/// and hands the window what its queue drains.
+fn postRoot(window: *TestWindow, inbox: *Inbox) !void {
+    const invalidator: input.Invalidator = .{ .wake = &inbox.wake, .token = @fromBackingInt(@backingInt(Core.root_key)) };
+    invalidator.post(testing.io);
+    var buffer: [input.Wake.capacity]input.Wake.Token = undefined;
+    try window.wake(inbox.wake.drain(testing.io, &buffer));
+}
+
+test "a wake whose body declares what it declared before draws no frame, and one that changes a text draws one" {
+    var source: u32 = 7;
+    var inbox: Inbox = .{};
+    var window: TestWindow = try .init(testing.allocator, testing.io, Reader, .{ .source = &source }, .{ .wake = &inbox.wake });
+    defer window.deinit();
+    try window.frame();
+    try testing.expectEqual(1, window.renderer.draws);
+
+    // The post brings 7 where 0 showed.
+    try postRoot(&window, &inbox);
+    try window.frame();
+    try testing.expectEqual(2, window.renderer.draws);
+    try testing.expectEqual(FrameStats{ .views_rendered = 1, .layouts = 1, .segments_painted = 1, .placements = 1, .event_passes = 1, .event_views = 1 }, window.core.stats);
+    try testing.expectEqualStrings("7", window.core.tapeOf(Core.root).bytes.items);
+
+    // Nothing changed since: the body runs, declares what it declared, and
+    // the frame lays out, paints and draws nothing.
+    try postRoot(&window, &inbox);
+    try testing.expect(window.needsFrame());
+    try window.frame();
+    try testing.expect(!window.is_drawn);
+    try testing.expectEqual(2, window.renderer.draws);
+    try testing.expectEqual(FrameStats{ .views_rendered = 1, .event_passes = 1, .event_views = 1 }, window.core.stats);
+    try testing.expect(!window.needsFrame());
+
+    // The tape it kept is the one laid out and painted, and the next change
+    // draws in its place.
+    source = 8;
+    try postRoot(&window, &inbox);
+    try window.frame();
+    try testing.expect(window.is_drawn);
+    try testing.expectEqual(3, window.renderer.draws);
+    try testing.expectEqualStrings("8", window.core.tapeOf(Core.root).bytes.items);
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    try testing.expectEqual(geometry.Rect{ .x = 0, .y = 0, .w = 800, .h = 600 }, records[0].rect);
+    try testing.expectEqual(2, records.len);
+}
+
+/// A view whose timer comes due every 10 ms and counts, and which shows a
+/// bar 10 wide for each two counts.
+const Ticker = struct {
+    ticks: u32 = 0,
+
+    pub const Props = struct {};
+
+    pub fn render(self: *Ticker, ui: *Ui, _: Props) !void {
+        ui.runEvery(tick, .fromMilliseconds(10));
+        if (ui.isDue(tick)) self.ticks += 1;
+        const column = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(column);
+        ui.close(ui.open(.{ .width = .{ .fixed = 10 * @as(f32, @floatFromInt(self.ticks / 2)) }, .height = .{ .fixed = 10 }, .background = .rgb(0xaaaaaa) }));
+    }
+
+    const tick: Tape.Id = .named("tick");
+};
+
+test "a timer whose body changes nothing that shows draws no frame" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Ticker, .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    try testing.expectEqual(1, window.renderer.draws);
+
+    // The first count shows no bar more.
+    try window.runTimers(Io.Timestamp.zero.addDuration(.fromMilliseconds(10)));
+    try testing.expect(window.needsFrame());
+    try window.frame();
+    try testing.expectEqual(1, window.renderer.draws);
+    try testing.expectEqual(FrameStats{ .views_rendered = 1, .event_passes = 1, .event_views = 1 }, window.core.stats);
+
+    // The second does.
+    try window.runTimers(Io.Timestamp.zero.addDuration(.fromMilliseconds(20)));
+    try window.frame();
+    try testing.expectEqual(2, window.renderer.draws);
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    try testing.expectEqual(10, records[0].rect.w);
 }

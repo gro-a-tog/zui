@@ -16,9 +16,16 @@
 //! `transforms` for 3D transforms, `accessibles` for what a tool that reads
 //! the window sees, `flexboxes` and `grids` for flexbox, `display` and CSS
 //! grid, and `inherited` for what an element hands down to its descendants.
+//!
+//! A tape keeps the tape of the render before, `before`, as a segment of
+//! the scene keeps what it was drawn with: a render declares into the lists
+//! the render before left behind, and `eql` then tells whether it declared
+//! the same. When it did, `restore` gives back the tape that was laid out
+//! and painted, and the window lays out, paints and draws nothing for it.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const assert = std.debug.assert;
 const accessibility = @import("accessibility.zig");
 const geometry = @import("geometry.zig");
 const icon = @import("icon.zig");
@@ -832,13 +839,6 @@ texts: std.ArrayList(Text) = .empty,
 bytes: std.ArrayList(u8) = .empty,
 /// One for each element of kind `icon`, in declaration order.
 icons: std.ArrayList(Icon) = .empty,
-/// The texts and the bytes of the render before this one. A body mostly
-/// declares the texts it declared before. A text that stands at the same
-/// place with the same bytes, font, size and line height takes over the
-/// line and the size that were found for it then, so that a view which runs
-/// again hashes and measures only the texts that changed.
-last_texts: std.ArrayList(Text) = .empty,
-last_bytes: std.ArrayList(u8) = .empty,
 /// The elements that input can reach, in declaration order.
 targets: std.ArrayList(Target) = .empty,
 /// The elements that declare anything selectors read, in declaration order.
@@ -851,10 +851,8 @@ selectables: std.ArrayList(Selectable) = .empty,
 classes: std.ArrayList(Class) = .empty,
 attributes: std.ArrayList(Attribute) = .empty,
 values: std.ArrayList(u8) = .empty,
-/// The elements that clip their children, in declaration order, and those
-/// of the render before, whose offsets a render takes over.
+/// The elements that clip their children, in declaration order.
 clips: std.ArrayList(Clip) = .empty,
-last_clips: std.ArrayList(Clip) = .empty,
 /// What elements declared of flexbox.
 flexboxes: std.ArrayList(Flexbox) = .empty,
 /// What elements declared of CSS grid.
@@ -885,23 +883,43 @@ accessibles: std.ArrayList(Accessible) = .empty,
 /// The elements that declared what their descendants inherit, in
 /// declaration order.
 inherited: std.ArrayList(Inherited) = .empty,
+/// The tape of the render before this one, which `turn` swaps in. Every
+/// tape a body declares into has one, which `init` makes, and only a tape
+/// made as `empty` has none. A body mostly
+/// declares what it declared before. A text that stands at the same place
+/// with the same bytes, font, size and line height takes over the line and
+/// the size found for it then, so that a view which runs again hashes and
+/// measures only the texts that changed, and a scroll container takes over
+/// its offset. Its own `before` and `layout_scratch` are always null.
+before: ?*Tape = null,
+/// Whether `before` holds what the window shows: the tape that was laid out
+/// when the render under way began, with its rectangles and the records it
+/// was painted to. Only then may `restore` take it back.
+is_before_shown: bool = false,
 
 pub const empty: Tape = .{};
+
+/// A tape for a body to declare into, with an empty tape of the render
+/// before, which `appendTextAssumeCapacity` and `appendClipAssumeCapacity`
+/// take what they carry over from. A fallible `init` with the allocator,
+/// as `init` of std/array_hash_map.zig is.
+pub fn init(gpa: Allocator) Allocator.Error!Tape {
+    const before = try gpa.create(Tape);
+    before.* = .empty;
+    return .{ .before = before };
+}
 
 pub fn deinit(tape: *Tape, gpa: Allocator) void {
     tape.nodes.deinit(gpa);
     tape.texts.deinit(gpa);
     tape.bytes.deinit(gpa);
     tape.icons.deinit(gpa);
-    tape.last_texts.deinit(gpa);
-    tape.last_bytes.deinit(gpa);
     tape.targets.deinit(gpa);
     tape.selectables.deinit(gpa);
     tape.classes.deinit(gpa);
     tape.attributes.deinit(gpa);
     tape.values.deinit(gpa);
     tape.clips.deinit(gpa);
-    tape.last_clips.deinit(gpa);
     tape.flexboxes.deinit(gpa);
     tape.grids.deinit(gpa);
     if (tape.layout_scratch) |scratch| {
@@ -919,15 +937,16 @@ pub fn deinit(tape: *Tape, gpa: Allocator) void {
         paths.deinit(gpa);
         gpa.destroy(paths);
     }
+    if (tape.before) |before| {
+        before.deinit(gpa);
+        gpa.destroy(before);
+    }
     tape.* = undefined;
 }
 
-/// Empties the tape for the next run of its view's body. The texts and the
-/// clips it held become those of the render before.
+/// Empties the tape for the next run of a body. The tape of the render
+/// before stays as it is.
 pub fn clearRetainingCapacity(tape: *Tape) void {
-    std.mem.swap(std.ArrayList(Text), &tape.texts, &tape.last_texts);
-    std.mem.swap(std.ArrayList(u8), &tape.bytes, &tape.last_bytes);
-    std.mem.swap(std.ArrayList(Clip), &tape.clips, &tape.last_clips);
     tape.clips.clearRetainingCapacity();
     tape.nodes.clearRetainingCapacity();
     tape.texts.clearRetainingCapacity();
@@ -941,6 +960,319 @@ pub fn clearRetainingCapacity(tape: *Tape) void {
     tape.inherited.clearRetainingCapacity();
     tape.flexboxes.clearRetainingCapacity();
     tape.grids.clearRetainingCapacity();
+}
+
+/// Readies the tape for the next run of its view's body to render. What it
+/// holds becomes the tape of the render before, and it takes that tape's
+/// lists, emptied, to declare into, as `keepDrawn` in Window.zig swaps the
+/// records of a segment with those it was drawn with. `is_shown` says
+/// whether what it holds is laid out and painted as the window shows it.
+/// A tape with no `before`, or one that holds nothing, keeps nothing and is
+/// only emptied.
+pub fn turn(tape: *Tape, is_shown: bool) void {
+    tape.is_before_shown = false;
+    if (tape.nodes.len != 0) {
+        if (tape.before) |before| {
+            swapDeclared(tape, before);
+            tape.is_before_shown = is_shown;
+        }
+    }
+    tape.clearRetainingCapacity();
+}
+
+/// Takes back the tape of the render before, which the render that just
+/// ran declared again, with what layout and paint wrote into it. What the
+/// render declared becomes the tape of the render before. Asserts that the
+/// tape of the render before is what the window shows.
+pub fn restore(tape: *Tape) void {
+    assert(tape.is_before_shown);
+    swapDeclared(tape, tape.before.?);
+    tape.is_before_shown = false;
+}
+
+/// Empties the tape of the render before, so that the next render takes
+/// over no line and no offset from it, as a new view in the row needs.
+pub fn forgetBefore(tape: *Tape) void {
+    if (tape.before) |before| before.clearRetainingCapacity();
+    tape.is_before_shown = false;
+}
+
+/// Makes the tape of the render before when the tape has none, and gives
+/// it room for what the tape holds now, as `notePainted` in Window.zig
+/// gives the records a paint swaps in the capacity this one needed. The
+/// next render declares into it, and allocates nothing when it declares no
+/// more than this one did.
+pub fn reserveBefore(tape: *Tape, gpa: Allocator) Allocator.Error!void {
+    const before = tape.before orelse made: {
+        const made = try gpa.create(Tape);
+        made.* = .empty;
+        tape.before = made;
+        break :made made;
+    };
+    const info = @typeInfo(Tape).@"struct";
+    inline for (info.field_names, info.field_types) |name, Field| {
+        if (comptime isKept(name)) continue;
+        const kept = &@field(before, name);
+        const held = &@field(tape, name);
+        if (comptime isList(Field)) {
+            if (kept.capacity < held.capacity) try kept.ensureTotalCapacityPrecise(gpa, held.capacity);
+        } else if (comptime std.mem.eql(u8, name, "nodes")) {
+            // Exactly, as `ensureTotalCapacityPrecise` does for a list: room
+            // to grow on would make the two tapes outgrow each other in turn.
+            if (kept.capacity < held.capacity) try kept.setCapacity(gpa, held.capacity);
+        } else if (comptime std.mem.eql(u8, name, "transforms")) {
+            if (held.*) |transforms| {
+                if (kept.* == null) {
+                    const made = try gpa.create(std.ArrayList(Transform));
+                    made.* = .empty;
+                    kept.* = made;
+                }
+                try kept.*.?.ensureTotalCapacityPrecise(gpa, transforms.capacity);
+            }
+        } else if (comptime std.mem.eql(u8, name, "paths")) {
+            if (held.*) |paths| {
+                const room = try Paths.of(gpa, kept);
+                try room.entries.ensureTotalCapacityPrecise(gpa, paths.entries.capacity);
+                try room.verbs.ensureTotalCapacityPrecise(gpa, paths.verbs.capacity);
+                try room.points.ensureTotalCapacityPrecise(gpa, paths.points.capacity);
+                try room.dashes.ensureTotalCapacityPrecise(gpa, paths.dashes.capacity);
+            }
+        } else {
+            @compileError("reserveBefore does not know the field " ++ name);
+        }
+    }
+}
+
+/// Whether `a` and `b` declare the same: the same elements in the same
+/// order, with every field their bodies declared, and the same records in
+/// every list beside them. What layout and paint write into them, which
+/// `writtenBy` names, does not count. The lengths come first, and then the
+/// colors and the text, which a render that changes something changes most
+/// often, so that two tapes that differ part early.
+pub fn eql(a: *const Tape, b: *const Tape) bool {
+    const info = @typeInfo(Tape).@"struct";
+    if (a.nodes.len != b.nodes.len) return false;
+    const a_nodes = a.nodes.slice();
+    const b_nodes = b.nodes.slice();
+    if (!eqlItems(Paint, a_nodes.items(.paint), b_nodes.items(.paint))) return false;
+    inline for (info.field_names, info.field_types) |name, Field| {
+        if (comptime isList(Field) and !isLazy(name)) {
+            if (@field(a, name).items.len != @field(b, name).items.len) return false;
+        }
+    }
+    if (!eqlItems(u8, a.bytes.items, b.bytes.items)) return false;
+    if (!eqlItems(Text, a.texts.items, b.texts.items)) return false;
+    inline for (@typeInfo(Element).@"struct".field_names) |name| {
+        if (comptime std.mem.eql(u8, name, "paint") or isWritten(Element, name)) continue;
+        const column = @field(std.MultiArrayList(Element).Field, name);
+        if (!eqlItems(@FieldType(Element, name), a_nodes.items(column), b_nodes.items(column))) return false;
+    }
+    inline for (info.field_names, info.field_types) |name, Field| {
+        if (comptime isKept(name) or isLazy(name) or std.mem.eql(u8, name, "bytes") or std.mem.eql(u8, name, "texts")) continue;
+        if (comptime isList(Field)) {
+            if (!eqlItems(@typeInfo(@FieldType(Field, "items")).pointer.child, @field(a, name).items, @field(b, name).items)) return false;
+        } else if (comptime std.mem.eql(u8, name, "transforms")) {
+            if (!eqlItems(Transform, a.declaredTransforms(), b.declaredTransforms())) return false;
+        } else if (comptime !std.mem.eql(u8, name, "nodes") and !std.mem.eql(u8, name, "paths")) {
+            @compileError("eql does not know the field " ++ name);
+        }
+    }
+    // A render that declares nothing for selectors leaves the classes, the
+    // attributes and the values of an earlier one.
+    if (a.selectables.items.len != 0) {
+        if (!eqlItems(Class, a.classes.items, b.classes.items)) return false;
+        if (!eqlItems(Attribute, a.attributes.items, b.attributes.items)) return false;
+        if (!eqlItems(u8, a.values.items, b.values.items)) return false;
+    }
+    return eqlPaths(a, b);
+}
+
+/// Whether the paths that the decors of `a` and `b` draw are the same. The
+/// decors are the same already. A render that draws no path leaves the
+/// paths of an earlier one, as `Paths` says.
+fn eqlPaths(a: *const Tape, b: *const Tape) bool {
+    for (a.decors.items) |decor| {
+        if (decor.path != Decor.none) break;
+    } else return true;
+    const a_paths = a.paths.?;
+    const b_paths = b.paths.?;
+    if (a_paths.entries.items.len != b_paths.entries.items.len) return false;
+    for (a_paths.entries.items, b_paths.entries.items) |x, y| {
+        var x_kept = x;
+        var y_kept = y;
+        // The dashes are in their own list, which comes next.
+        if (x_kept.look.stroke) |*stroke| stroke.dashes = no_dashes;
+        if (y_kept.look.stroke) |*stroke| stroke.dashes = no_dashes;
+        if (!eqlBits(x_kept, y_kept)) return false;
+    }
+    return eqlItems(@typeInfo(@FieldType(@FieldType(Paths, "verbs"), "items")).pointer.child, a_paths.verbs.items, b_paths.verbs.items) and
+        eqlItems(geometry.Point, a_paths.points.items, b_paths.points.items) and
+        eqlItems(f32, a_paths.dashes.items, b_paths.dashes.items);
+}
+
+const no_dashes: []const f32 = &.{};
+
+/// Swaps every list a body fills between `a` and `b`, and leaves what
+/// `isKept` names. The two tapes swap whole, as `std.mem.swap` swaps them,
+/// and the kept fields go back: field by field, the swap took about 250
+/// instructions, which cost the benchmark's one-cell grid 1% a frame.
+fn swapDeclared(a: *Tape, b: *Tape) void {
+    const a_kept = keptOf(a);
+    const b_kept = keptOf(b);
+    std.mem.swap(Tape, a, b);
+    putKept(a, a_kept);
+    putKept(b, b_kept);
+}
+
+/// The fields `isKept` names, which stay with their tape.
+const Kept = struct {
+    before: ?*Tape,
+    is_before_shown: bool,
+    layout_scratch: ?*LayoutScratch,
+};
+
+fn keptOf(tape: *const Tape) Kept {
+    var kept: Kept = undefined;
+    inline for (@typeInfo(Kept).@"struct".field_names) |name| @field(kept, name) = @field(tape, name);
+    return kept;
+}
+
+fn putKept(tape: *Tape, kept: Kept) void {
+    inline for (@typeInfo(Kept).@"struct".field_names) |name| @field(tape, name) = @field(kept, name);
+}
+
+/// Whether field `name` stays with its tape when `turn` swaps the rest:
+/// the tape of the render before itself, and what layout keeps across
+/// renders.
+fn isKept(comptime name: []const u8) bool {
+    return @hasField(Kept, name);
+}
+
+/// Whether list `name` holds an earlier render's records when this render
+/// declared none, so that its length says nothing alone.
+fn isLazy(comptime name: []const u8) bool {
+    return std.mem.eql(u8, name, "classes") or std.mem.eql(u8, name, "attributes") or std.mem.eql(u8, name, "values");
+}
+
+/// Whether `Field` is a `std.ArrayList`.
+fn isList(comptime Field: type) bool {
+    return @typeInfo(Field) == .@"struct" and @hasField(Field, "items") and @hasField(Field, "capacity");
+}
+
+/// The fields of a record of type `T` that layout and paint write, or that
+/// a render takes over from the render before for them, which no body
+/// declares. A field a body declares and that is not here counts in `eql`,
+/// so a field added to a record counts until it is named here.
+fn writtenBy(comptime T: type) []const []const u8 {
+    return switch (T) {
+        Element => &.{"rect"},
+        Text => &.{ "has_content", "line", "used", "content", "first_record", "end_record" },
+        Icon => &.{"record"},
+        Target => &.{ "record", "alpha" },
+        Decor => &.{ "alpha", "parent" },
+        Transform => &.{ "role", "outer", "plane" },
+        Grid => &.{ "role", "layout", "first", "last" },
+        Clip => &.{ "rect", "content" },
+        else => &.{},
+    };
+}
+
+fn isWritten(comptime T: type, comptime name: []const u8) bool {
+    for (writtenBy(T)) |written| {
+        if (std.mem.eql(u8, written, name)) return true;
+    }
+    return false;
+}
+
+/// Whether `a` and `b` hold the same records, compared as `eqlBits` does
+/// with the fields `writtenBy` names left out. Records whose bytes are
+/// their value go through `std.mem.eql` on the bytes, as `std.mem.eql`
+/// itself does for a type with a unique representation.
+fn eqlItems(comptime T: type, a: []const T, b: []const T) bool {
+    if (a.len != b.len) return false;
+    if (comptime writtenBy(T).len == 0 and isBitwise(T)) return std.mem.eql(u8, std.mem.sliceAsBytes(a), std.mem.sliceAsBytes(b));
+    for (a, b) |x, y| {
+        if (@typeInfo(T) != .@"struct") {
+            if (!eqlBits(x, y)) return false;
+            continue;
+        }
+        inline for (@typeInfo(T).@"struct".field_names) |name| {
+            if (comptime isWritten(T, name)) continue;
+            if (!eqlBits(@field(x, name), @field(y, name))) return false;
+        }
+    }
+    return true;
+}
+
+/// Whether every value of `T` is its bytes, with no padding and no unused
+/// bits, as `std.meta.hasUniqueRepresentation` asks, except that a float
+/// counts too: `eqlBits` compares a float by its bits.
+fn isBitwise(comptime T: type) bool {
+    return switch (@typeInfo(T)) {
+        .float => @sizeOf(T) * 8 == @bitSizeOf(T),
+        .array => |array| isBitwise(array.child),
+        .@"struct" => |info| {
+            if (info.layout == .@"bitpack") return @sizeOf(T) * 8 == @bitSizeOf(T);
+            var size: usize = 0;
+            inline for (info.field_attrs, info.field_types) |attrs, Field| {
+                if (attrs.@"comptime") continue;
+                if (!isBitwise(Field)) return false;
+                size += @sizeOf(Field);
+            }
+            return @sizeOf(T) == size;
+        },
+        else => std.meta.hasUniqueRepresentation(T),
+    };
+}
+
+/// Whether `a` and `b` are the same, field by field, as `std.meta.eql`
+/// compares them (std/meta.zig), except that a float is compared by its
+/// bits. A body that declares the same declares the same bits, and two
+/// floats that compare equal, as 0 and -0 do, may still draw apart.
+fn eqlBits(a: anytype, b: @TypeOf(a)) bool {
+    const T = @TypeOf(a);
+    switch (@typeInfo(T)) {
+        .@"struct" => |info| {
+            if (info.layout == .@"bitpack") return a == b;
+            inline for (info.field_names) |name| {
+                if (!eqlBits(@field(a, name), @field(b, name))) return false;
+            }
+            return true;
+        },
+        .@"union" => |info| {
+            if (info.layout == .@"bitpack") return a == b;
+            if (info.tag_type == null) @compileError("cannot compare untagged union type " ++ @typeName(T));
+            if (std.meta.activeTag(a) != std.meta.activeTag(b)) return false;
+            return switch (a) {
+                inline else => |value, tag| eqlBits(value, @field(b, @tagName(tag))),
+            };
+        },
+        .array => {
+            for (a, b) |x, y| {
+                if (!eqlBits(x, y)) return false;
+            }
+            return true;
+        },
+        .vector => |info| {
+            if (@typeInfo(info.child) != .float) return @reduce(.And, a == b);
+            const Bits = @Vector(info.len, @Int(.unsigned, @bitSizeOf(info.child)));
+            return @reduce(.And, @as(Bits, @bitCast(a)) == @as(Bits, @bitCast(b)));
+        },
+        .pointer => |info| return switch (info.size) {
+            .one, .many, .c => a == b,
+            .slice => a.ptr == b.ptr and a.len == b.len,
+        },
+        .optional => {
+            const some_a = a orelse return b == null;
+            const some_b = b orelse return false;
+            return eqlBits(some_a, some_b);
+        },
+        .float => {
+            const Bits = @Int(.unsigned, @bitSizeOf(T));
+            return @as(Bits, @bitCast(a)) == @as(Bits, @bitCast(b));
+        },
+        else => return a == b,
+    }
 }
 
 /// What layout keeps for the flexboxes and the grids of a tape.
@@ -1008,16 +1340,19 @@ pub fn appendGrid(tape: *Tape, gpa: Allocator, record: Grid) Allocator.Error!voi
 }
 
 /// Appends a text and returns its index. `run` names bytes that are in
-/// `bytes` already, and holds no line yet. Asserts that `texts` has room.
+/// `bytes` already, and holds no line yet. Asserts that `texts` has room,
+/// and that the tape has a tape of the render before: a check for one cost
+/// the benchmark's grid of labels 3 instructions a text.
 pub fn appendTextAssumeCapacity(tape: *Tape, run: Text) u32 {
     const index = tape.texts.items.len;
     const added = tape.texts.addOneAssumeCapacity();
     added.* = run;
-    if (index < tape.last_texts.items.len) {
-        const last = &tape.last_texts.items[index];
+    const before = tape.before.?;
+    if (index < before.texts.items.len) {
+        const last = &before.texts.items[index];
         if (last.len == run.len and last.size == run.size and last.line_height == run.line_height and
             std.meta.eql(last.font, run.font) and
-            std.mem.eql(u8, tape.last_bytes.items[last.start..][0..last.len], tape.textBytes(run)))
+            std.mem.eql(u8, before.bytes.items[last.start..][0..last.len], tape.textBytes(run)))
         {
             added.line = last.line;
             added.used = last.used;
@@ -1040,21 +1375,20 @@ pub fn forgetLines(tape: *Tape) void {
         run.line = .none;
         run.has_content = false;
     }
-    tape.last_texts.clearRetainingCapacity();
-    tape.last_bytes.clearRetainingCapacity();
+    if (tape.before) |before| before.forgetLines();
 }
 
 /// Appends a clip for the element at `node`, which has the key `key` and
 /// whose innermost clipping ancestor is clip `parent`. A clip of the render
 /// before with the same key gives it its offset and content. Asserts that
-/// `clips` has room.
+/// `clips` has room, and that the tape has a tape of the render before.
 pub fn appendClipAssumeCapacity(tape: *Tape, node: u32, key: Key, parent: u32, scroll: style.Scroll) void {
     const index = tape.clips.items.len;
     const added = tape.clips.addOneAssumeCapacity();
     added.* = .{ .node = node, .key = key, .parent = parent, .scroll = scroll };
     if (scroll == .none) return;
     // A body mostly declares its clips where it declared them before.
-    const last = tape.last_clips.items;
+    const last = tape.before.?.clips.items;
     const found = if (index < last.len and last[index].key == key) index else for (last, 0..) |clip, i| {
         if (clip.key == key) break i;
     } else return;
@@ -1298,6 +1632,109 @@ fn orderAccessible(node: u32, record: Accessible) std.math.Order {
 pub fn accessibleName(tape: *const Tape, record: Accessible) ?[]const u8 {
     const name = record.name orelse return null;
     return tape.bytes.items[name.start..][0..name.len];
+}
+
+/// A tape with a box, a text and a target in it, as a body declares them,
+/// for the tests of `eql` and `turn`.
+fn declareSample(tape: *Tape, gpa: Allocator) Allocator.Error!void {
+    try tape.nodes.append(gpa, .{
+        .kind = .box,
+        .parent = 0,
+        .end = 2,
+        .key = @fromBackingInt(1),
+        .layout = .{ .direction = .row, .align_main = .start, .align_cross = .start, .width = .{ .fixed = 40 }, .height = .{ .fit = .{} }, .padding = .all(2), .gap = 0, .scroll = .none },
+        .paint = .{ .background = .rgb(0x112233), .border_color = .transparent, .border_widths = .{}, .radius = .{} },
+        .payload = 0,
+        .rect = undefined,
+    });
+    try tape.nodes.append(gpa, .{
+        .kind = .text,
+        .parent = 0,
+        .end = 2,
+        .key = @fromBackingInt(2),
+        .layout = .{ .direction = .column, .align_main = .start, .align_cross = .start, .width = .{ .fit = .{} }, .height = .{ .fit = .{} }, .padding = .{}, .gap = 0, .scroll = .none },
+        .paint = .{ .background = .transparent, .border_color = .transparent, .border_widths = .{}, .radius = .{} },
+        .payload = 0,
+        .rect = undefined,
+    });
+    try tape.bytes.appendSlice(gpa, "hi");
+    try tape.texts.append(gpa, .{ .start = 0, .len = 2, .font = .{}, .size = 16, .line_height = 0, .color = .rgb(0xffffff), .wrap = .words });
+    try tape.targets.append(gpa, .init(0, .{ .clickable = true, .hover = .{ .background = .rgb(0x445566) } }));
+}
+
+test eql {
+    const gpa = std.testing.allocator;
+    var a: Tape = .empty;
+    defer a.deinit(gpa);
+    var b: Tape = .empty;
+    defer b.deinit(gpa);
+    try declareSample(&a, gpa);
+    try declareSample(&b, gpa);
+    try std.testing.expect(a.eql(&b));
+
+    // What layout and paint write does not count.
+    for (b.nodes.items(.rect)) |*rect| rect.* = .{ .w = 5 };
+    b.texts.items[0].first_record = 3;
+    b.texts.items[0].has_content = true;
+    b.targets.items[0].record = 4;
+    try std.testing.expect(a.eql(&b));
+
+    // Each kind of field a body declares does: layout, paint, text and a
+    // look, and a float by its bits, so that -0 is not 0.
+    const layouts = b.nodes.items(.layout);
+    layouts[0].gap = -0.0;
+    try std.testing.expect(!a.eql(&b));
+    layouts[0].gap = 0;
+    layouts[0].width = .{ .fixed = 41 };
+    try std.testing.expect(!a.eql(&b));
+    layouts[0].width = .{ .fixed = 40 };
+    b.nodes.items(.paint)[0].background = .rgb(0x112234);
+    try std.testing.expect(!a.eql(&b));
+    b.nodes.items(.paint)[0].background = .rgb(0x112233);
+    b.bytes.items[1] = 'o';
+    try std.testing.expect(!a.eql(&b));
+    b.bytes.items[1] = 'i';
+    b.texts.items[0].color = .rgb(0xfffffe);
+    try std.testing.expect(!a.eql(&b));
+    b.texts.items[0].color = .rgb(0xffffff);
+    b.targets.items[0].hover.background = .rgb(0x445567);
+    try std.testing.expect(!a.eql(&b));
+    b.targets.items[0].hover.background = .rgb(0x445566);
+    try std.testing.expect(a.eql(&b));
+    try b.decors.append(gpa, .init(0, .{ .opacity = 0.5 }));
+    try std.testing.expect(!a.eql(&b));
+}
+
+test turn {
+    const gpa = std.testing.allocator;
+    var tape: Tape = .empty;
+    defer tape.deinit(gpa);
+    try declareSample(&tape, gpa);
+    // A tape with nothing kept of the render before keeps nothing.
+    tape.turn(true);
+    try std.testing.expect(!tape.is_before_shown);
+
+    try declareSample(&tape, gpa);
+    tape.nodes.items(.rect)[0] = .{ .w = 40, .h = 20 };
+    try tape.reserveBefore(gpa);
+    tape.turn(true);
+    try std.testing.expectEqual(0, tape.nodes.len);
+    try std.testing.expect(tape.is_before_shown);
+
+    // The render declares the same, and takes back the tape that was laid
+    // out, with its rectangles.
+    try declareSample(&tape, gpa);
+    try std.testing.expect(tape.eql(tape.before.?));
+    tape.restore();
+    try std.testing.expectEqual(geometry.Rect{ .w = 40, .h = 20 }, tape.nodes.items(.rect)[0]);
+
+    // A tape that was not laid out when the render began is not what the
+    // window shows.
+    tape.turn(false);
+    try std.testing.expect(!tape.is_before_shown);
+    try std.testing.expectEqual(2, tape.before.?.nodes.len);
+    tape.forgetBefore();
+    try std.testing.expectEqual(0, tape.before.?.nodes.len);
 }
 
 test hashKey {
