@@ -1,0 +1,38 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+@font-face { font-family: Inter; font-style: italic; font-weight: 100 900; src: url("InterVariable-Italic.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  span { white-space: nowrap; flex-shrink: 0; }
+}
+</style>
+<style id="sheet">
+/* A sheet's color and font size on an element reach the texts of the
+   views mounted inside it, two views down. zui mounts a view where each
+   unnamed box is, and the boxes here stand for the views' slots. */
+.page { padding: 12px; gap: 8px; color: #1d4ed8; font-size: 16px; }
+.warm { color: #b91c1c; font-size: 20px; gap: 4px; }
+.quiet { color: #4b5563; font-size: 12px; }
+</style>
+<div class="page">
+  <span>Blue at sixteen from the page</span>
+  <div>
+    <div>
+      <span>A view takes the page's blue</span>
+      <div class="warm">
+        <span>Red at twenty inside it</span>
+        <div>
+          <div>
+            <span>A view inside takes the red</span>
+            <div class="quiet"><span>Grey at twelve, two views down</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <span>Blue again after the views</span>
+</div>
