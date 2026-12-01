@@ -35,7 +35,7 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
             .imports = &.{.{ .name = "zui", .module = zui }},
         }),
     });
-    test_step.dependOn(&b.addRunArtifact(tests).step);
+    test_step.dependOn(&@import("tests.zig").run(b, tests).step);
 
     addTextExample(b, zui);
 }
