@@ -569,11 +569,30 @@ const Counts = struct {
     changed: u64 = 0,
 };
 
+/// Puts in `out` the rules of `element` that matching every view of the
+/// window from nothing finds, sorted, which `fresh` holds. The tests of
+/// `Matched` hold those to what checking every rule against every element
+/// finds.
+fn freshRules(gpa: Allocator, fresh: *const Matched, element: tree.Element, out: *std.ArrayList(u32)) !void {
+    out.clearRetainingCapacity();
+    try out.appendSlice(gpa, fresh.rulesOf(element));
+    std.mem.sort(u32, out.items, {}, std.sort.asc(u32));
+}
+
+/// Matches every view of `core` from nothing into `fresh`, with what the
+/// pointer does as `input` says.
+fn matchFresh(gpa: Allocator, fresh: *Matched, core: *const Core, index: *const Index, input: *const Input) !void {
+    fresh.input = input.*;
+    defer fresh.input = .{};
+    fresh.reset();
+    try fresh.refresh(gpa, core, index);
+}
+
 /// Changes a class of random elements with 20 or more elements inside
 /// them, `changes` times, and runs the bodies that declare them. Fails
 /// unless the sets name every element whose rules the change changed, and
-/// unless every element holds the rules that matching it whole finds once
-/// the elements they name are matched again.
+/// unless every element holds the rules that matching the window from
+/// nothing finds once the elements they name are matched again.
 fn runClassChanges(gpa: Allocator, plan: *random.Plan, source: [:0]const u8, seed: u64, changes: u32) !Counts {
     var window: TestWindow = try .init(gpa, testing.io, random.View, .{ .plan = plan, .root = 0 }, .{});
     defer window.deinit();
@@ -588,6 +607,8 @@ fn runClassChanges(gpa: Allocator, plan: *random.Plan, source: [:0]const u8, see
     var matched: Matched = .{};
     defer matched.deinit(gpa);
     try matched.refresh(gpa, core, &index);
+    var fresh: Matched = .{};
+    defer fresh.deinit(gpa);
 
     const count = plan.elements.len;
     var elements: std.ArrayList(tree.Element) = .empty;
@@ -654,12 +675,9 @@ fn runClassChanges(gpa: Allocator, plan: *random.Plan, source: [:0]const u8, see
             if (!is_named[i]) counts.named += 1;
             is_named[i] = true;
         }
-        var context: check.Context = .init(core, &index);
+        try matchFresh(gpa, &fresh, core, &index, &matched.input);
         for (elements.items, 0..) |each, i| {
-            expected.clearRetainingCapacity();
-            for (0..index.entries.len) |entry| {
-                if (context.matchesEntry(@intCast(entry), each)) try expected.append(gpa, @intCast(entry));
-            }
+            try freshRules(gpa, &fresh, each, &expected);
             const kept = try gpa.dupe(u32, matched.rulesOf(each));
             defer gpa.free(kept);
             std.mem.sort(u32, kept, {}, std.sort.asc(u32));
@@ -726,6 +744,8 @@ test "a change of hover reaches every element whose rules it changes" {
     var matched: Matched = .{};
     defer matched.deinit(gpa);
     try matched.refresh(gpa, core, &index);
+    var fresh: Matched = .{};
+    defer fresh.deinit(gpa);
 
     var elements: std.ArrayList(tree.Element) = .empty;
     defer elements.deinit(gpa);
@@ -764,13 +784,9 @@ test "a change of hover reaches every element whose rules it changes" {
         for (named.items) |each| {
             if (try matched.rematch(gpa, core, &index, each)) changed += 1;
         }
-        var context: check.Context = .init(core, &index);
-        context.input = &matched.input;
+        try matchFresh(gpa, &fresh, core, &index, &matched.input);
         for (elements.items) |each| {
-            expected.clearRetainingCapacity();
-            for (0..index.entries.len) |entry| {
-                if (context.matchesEntry(@intCast(entry), each)) try expected.append(gpa, @intCast(entry));
-            }
+            try freshRules(gpa, &fresh, each, &expected);
             const kept = try gpa.dupe(u32, matched.rulesOf(each));
             defer gpa.free(kept);
             std.mem.sort(u32, kept, {}, std.sort.asc(u32));
