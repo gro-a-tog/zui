@@ -56,27 +56,7 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
     run_tests.has_side_effects = true;
     b.step("test-vulkan", "Run the Vulkan renderer's tests, which need a GPU").dependOn(&run_tests.step);
 
-    // The demo makes a bare window of its own, so it needs the xdg-shell
-    // protocol, which wayland-scanner turns into a header and its code.
-    const scanner = b.findProgramLazy(.{ .names = &.{"wayland-scanner"} });
-    const xdg_shell = b.graph.cwdRelativePath("/usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml");
-    const scan_header = b.addRunFile(scanner);
-    scan_header.addArg("client-header");
-    scan_header.addFileArg(xdg_shell);
-    const generated = b.addWriteFiles();
-    _ = generated.addCopyFile(scan_header.addOutputFileArg2("xdg-shell-client-protocol.h", .{}), "xdg-shell-client-protocol.h");
-    const scan_code = b.addRunFile(scanner);
-    scan_code.addArg("private-code");
-    scan_code.addFileArg(xdg_shell);
-
-    const translate_wayland = b.addTranslateC(.{
-        .root_source_file = b.path("src/backend/vulkan/demo/ffi/wayland.h"),
-        .target = target,
-        .optimize = optimize,
-    });
-    translate_wayland.addIncludePath(generated.getDirectory());
-    translate_wayland.linkSystemLibrary("wayland-client", .{});
-
+    // The demo draws into a file, or into a window of the Wayland platform.
     const demo = b.createModule(.{
         .root_source_file = b.path("src/backend/vulkan/demo/main.zig"),
         .target = target,
@@ -84,10 +64,9 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
         .imports = &.{
             .{ .name = "zui", .module = zui },
             .{ .name = "vulkan", .module = renderer },
-            .{ .name = "wayland_c", .module = translate_wayland.createModule() },
+            .{ .name = "wayland", .module = @import("wayland.zig").module(b, zui) },
         },
     });
-    demo.addCSourceFile(.{ .file = scan_code.addOutputFileArg2("xdg-shell-protocol.c", .{}) });
     const demo_exe = b.addExecutable(.{ .name = "vulkan-demo", .root_module = demo });
     b.step("vulkan-demo", "Build the Vulkan renderer's demo into zig-out/bin").dependOn(&b.addInstallArtifact(demo_exe, .{}).step);
 }
