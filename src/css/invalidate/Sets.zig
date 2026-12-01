@@ -695,3 +695,89 @@ test "a class change reaches every element whose rules it changes, and a fractio
         try testing.expect(counts.changed > 0);
     }
 }
+
+test "a change of hover reaches every element whose rules it changes" {
+    const gpa = testing.allocator;
+    var plan: random.Plan = try .init(gpa, .{ .elements = 1500, .seed = 47 });
+    defer plan.deinit(gpa);
+    // A third of the random compounds end in a pseudo-class, `:hover` and
+    // `:focus-within` among them, in any place of the selector, and the
+    // rules after them read hover around their subjects in every way.
+    const random_rules = try random.selectorSheet(gpa, 53, 400, .full);
+    defer gpa.free(random_rules);
+    const around =
+        \\:hover > .c0 {} .c1:hover .c2 {} t3:hover ~ .c0 {} :hover + * {}
+        \\:not(:hover) > t1 {} .c0:has(> :hover) {} :is(.c3:hover, t5:hover) .c1 {}
+        \\.c2 { &:hover .c4 {} } :nth-child(odd of :hover) {}
+    ;
+    const source = try std.mem.concatWithSentinel(gpa, u8, &.{ random_rules, around }, 0);
+    defer gpa.free(source);
+    var window: TestWindow = try .init(gpa, testing.io, random.View, .{ .plan = &plan, .root = 0 }, .{});
+    defer window.deinit();
+    try window.frame();
+    const core = &window.core;
+    var sheet = try Sheet.parse(gpa, source, null);
+    defer sheet.deinit(gpa);
+    var index: Index = try .init(gpa, &sheet);
+    defer index.deinit(gpa);
+    var sets: Sets = try .init(gpa, &index);
+    defer sets.deinit(gpa);
+    try testing.expect(sets.readsState(.hover));
+    var matched: Matched = .{};
+    defer matched.deinit(gpa);
+    try matched.refresh(gpa, core, &index);
+
+    var elements: std.ArrayList(tree.Element) = .empty;
+    defer elements.deinit(gpa);
+    try collectPlan(gpa, core, Core.root, &elements);
+    var before: std.ArrayList(tree.Element) = .empty;
+    defer before.deinit(gpa);
+    var named: std.ArrayList(tree.Element) = .empty;
+    defer named.deinit(gpa);
+    var expected: std.ArrayList(u32) = .empty;
+    defer expected.deinit(gpa);
+    var prng: std.Random.DefaultPrng = .init(59);
+    const pick = prng.random();
+    var changed: u32 = 0;
+    for (0..60) |_| {
+        // The pointer moves onto a random element: it and every element
+        // around it are hovered.
+        before.clearRetainingCapacity();
+        try before.appendSlice(gpa, matched.input.hovered.items);
+        const on = elements.items[pick.uintLessThan(usize, elements.items.len)];
+        matched.input.hovered.clearRetainingCapacity();
+        try matched.input.hovered.append(gpa, on);
+        var ancestors: tree.Ancestors = .init(core, on);
+        while (ancestors.next()) |up| try matched.input.hovered.append(gpa, up);
+
+        named.clearRetainingCapacity();
+        for ([2][]const tree.Element{ before.items, matched.input.hovered.items }, 0..) |chain, side| {
+            const other = if (side == 0) matched.input.hovered.items else before.items;
+            for (chain) |element| {
+                const is_kept = for (other) |each| {
+                    if (std.meta.eql(each, element)) break true;
+                } else false;
+                if (is_kept or !sets.passes(core, sets.anchors.get(.hover), element)) continue;
+                try sets.collect(gpa, core, .userState(.hover), element, &named);
+            }
+        }
+        for (named.items) |each| {
+            if (try matched.rematch(gpa, core, &index, each)) changed += 1;
+        }
+        var context: check.Context = .init(core, &index);
+        context.input = &matched.input;
+        for (elements.items) |each| {
+            expected.clearRetainingCapacity();
+            for (0..index.entries.len) |entry| {
+                if (context.matchesEntry(@intCast(entry), each)) try expected.append(gpa, @intCast(entry));
+            }
+            const kept = try gpa.dupe(u32, matched.rulesOf(each));
+            defer gpa.free(kept);
+            std.mem.sort(u32, kept, {}, std.sort.asc(u32));
+            try testing.expectEqualSlices(u32, expected.items, kept);
+        }
+    }
+    // Some of the moves changed rules that read the hover of an element
+    // around the one under the pointer.
+    try testing.expect(changed > 0);
+}
