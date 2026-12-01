@@ -35,7 +35,7 @@ pub const Break = struct {
 /// Asserts that `text` is no longer than a `u32` can count.
 pub fn opportunities(gpa: Allocator, text: []const u8, out: *std.ArrayList(Break)) Allocator.Error!void {
     assert(text.len <= std.math.maxInt(u32));
-    var units: Units = .{ .text = text };
+    var units: Units = .init(text);
     var state: State = .start_of_text;
     // LB2: never break at the start of text.
     state.advance(units.next() orelse return);
@@ -108,17 +108,35 @@ const Unit = struct {
 /// Iterates over the units of a text, with a look ahead of two.
 const Units = struct {
     text: []const u8,
-    /// The offset of the first byte that no unit holds yet.
-    index: usize = 0,
+    /// The offset of the first code point that no unit holds yet.
+    index: usize,
+    /// The properties of that code point and its length in bytes, decoded
+    /// ahead so that each code point is decoded once. The length is 0 at the
+    /// end of the text.
+    upcoming: Properties,
+    upcoming_len: u3,
     /// The units that `peek` took before `next` asked for them.
-    ahead: [2]Unit = undefined,
-    ahead_len: u2 = 0,
+    ahead: [2]Unit,
+    ahead_len: u2,
+
+    fn init(text: []const u8) Units {
+        var units: Units = .{
+            .text = text,
+            .index = 0,
+            .upcoming = undefined,
+            .upcoming_len = 0,
+            .ahead = undefined,
+            .ahead_len = 0,
+        };
+        units.decode();
+        return units;
+    }
 
     fn next(units: *Units) ?Unit {
         if (units.ahead_len == 0) return units.take();
         const unit = units.ahead[0];
-        units.ahead[0] = units.ahead[1];
         units.ahead_len -= 1;
+        if (units.ahead_len != 0) units.ahead[0] = units.ahead[1];
         return unit;
     }
 
@@ -134,54 +152,66 @@ const Units = struct {
     }
 
     fn take(units: *Units) ?Unit {
-        if (units.index == units.text.len) return null;
-        const offset: u32 = @intCast(units.index);
-        const base = units.takeCodePoint();
+        if (units.upcoming_len == 0) return null;
         var unit: Unit = .{
-            .offset = offset,
-            .properties = base,
-            .ends_with_joiner = base.class == .zwj,
+            .offset = @intCast(units.index),
+            .properties = units.upcoming,
+            .ends_with_joiner = units.upcoming.class == .zwj,
         };
-        switch (base.class) {
+        units.skip();
+        switch (unit.properties.class) {
             // LB9 folds nothing into these.
             .bk, .cr, .lf, .nl, .sp, .zw => return unit,
             // LB10: no base came before this one.
             .cm, .zwj => unit.properties = baseless_mark,
             else => {},
         }
-        while (units.index < units.text.len) {
-            const before_mark = units.index;
-            switch (units.takeCodePoint().class) {
+        while (units.upcoming_len != 0) : (units.skip()) {
+            switch (units.upcoming.class) {
                 .cm => unit.ends_with_joiner = false,
                 .zwj => unit.ends_with_joiner = true,
-                else => {
-                    units.index = before_mark;
-                    break;
-                },
+                else => break,
             }
         }
         return unit;
     }
 
-    /// Asserts that the text has a byte left.
-    fn takeCodePoint(units: *Units) Properties {
+    /// Steps over the upcoming code point.
+    fn skip(units: *Units) void {
+        units.index += units.upcoming_len;
+        units.decode();
+    }
+
+    /// Decodes the code point at `index` into `upcoming`.
+    fn decode(units: *Units) void {
         const bytes = units.text[units.index..];
-        const len = std.unicode.utf8ByteSequenceLength(bytes[0]) catch 1;
-        const code_point: ?u21 = if (len > bytes.len) null else switch (len) {
-            1 => if (bytes[0] < 0x80) bytes[0] else null,
-            2 => std.unicode.utf8Decode2(bytes[0..2].*) catch null,
-            3 => std.unicode.utf8Decode3(bytes[0..3].*) catch null,
-            4 => std.unicode.utf8Decode4(bytes[0..4].*) catch null,
-            else => unreachable,
-        };
-        if (code_point) |valid| {
-            units.index += len;
-            return lookup(valid);
+        if (bytes.len == 0) {
+            units.upcoming_len = 0;
+        } else if (decodeFirst(bytes)) |decoded| {
+            const code_point, units.upcoming_len = decoded;
+            units.upcoming = lookup(code_point);
+        } else {
+            units.upcoming = invalid_byte;
+            units.upcoming_len = 1;
         }
-        units.index += 1;
-        return invalid_byte;
     }
 };
+
+/// Decodes the code point that `bytes` starts with, and gives its length in
+/// bytes. Returns null when `bytes` starts with no valid sequence. Asserts
+/// that `bytes` is not empty.
+fn decodeFirst(bytes: []const u8) ?struct { u21, u3 } {
+    const len = std.unicode.utf8ByteSequenceLength(bytes[0]) catch return null;
+    if (len > bytes.len) return null;
+    const code_point: u21 = switch (len) {
+        1 => bytes[0],
+        2 => std.unicode.utf8Decode2(bytes[0..2].*) catch return null,
+        3 => std.unicode.utf8Decode3(bytes[0..3].*) catch return null,
+        4 => std.unicode.utf8Decode4(bytes[0..4].*) catch return null,
+        else => unreachable,
+    };
+    return .{ code_point, len };
+}
 
 /// What the rules decide about the position between two units.
 const Verdict = enum { prohibited, allowed, mandatory };
@@ -283,6 +313,11 @@ const State = struct {
         if (state.before_spaces == .zw) return .allowed;
         // LB8a: ZWJ ×
         if (state.before.ends_with_joiner) return .prohibited;
+        // Most positions lie inside a word or between two ideographs, and the
+        // rules below take the longest to say so: none before LB28 matches
+        // two AL, and none before LB31 matches two ID.
+        if (a == .al and b == .al) return .prohibited;
+        if (a == .id and b == .id) return .allowed;
         // LB11: × WJ, WJ ×
         if (a == .wj or b == .wj) return .prohibited;
         // LB12: GL ×
