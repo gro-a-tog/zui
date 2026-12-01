@@ -58,6 +58,13 @@ is_configured: bool = false,
 /// Whether the compositor has stopped showing the window, as of the last
 /// configure.
 is_suspended: bool = false,
+/// Whether the compositor draws the window as the one its user works in,
+/// as of the last configure. xdg-shell promises no keyboard with it, and
+/// `Seat` follows the keyboard.
+is_activated: bool = false,
+/// Whether the window has the keyboard's focus, as its last `focus` event
+/// said, or null before it has said.
+is_focused: ?bool = null,
 /// The shape the pointer takes over the window.
 cursor: zui.backend.Cursor = .default,
 /// What the window asks of the input method. Null keeps it off.
@@ -86,6 +93,8 @@ const Proposed = struct {
     extent: Extent = .{ .width = 0, .height = 0 },
     /// Whether the compositor stops showing the window.
     is_suspended: bool = false,
+    /// Whether the compositor activates the window.
+    is_activated: bool = false,
 };
 
 pub const FillError = Allocator.Error || posix.MemFdCreateError || Io.File.SetLengthError || posix.MMapError || error{
@@ -334,12 +343,16 @@ pub fn fill(window: *Window, color: geometry.Color) FillError!void {
 /// the group of events that describe the window's new state.
 fn onToplevel(window: *Window, event: xdg.Toplevel.Event) void {
     switch (event) {
-        .configure => |configure| window.proposed = .{
-            .extent = .{
-                .width = std.math.lossyCast(u31, configure.width),
-                .height = std.math.lossyCast(u31, configure.height),
-            },
-            .is_suspended = std.mem.findScalar(xdg.Toplevel.State, configure.states.slice(xdg.Toplevel.State), .suspended) != null,
+        .configure => |configure| {
+            const states = configure.states.slice(xdg.Toplevel.State);
+            window.proposed = .{
+                .extent = .{
+                    .width = std.math.lossyCast(u31, configure.width),
+                    .height = std.math.lossyCast(u31, configure.height),
+                },
+                .is_suspended = std.mem.findScalar(xdg.Toplevel.State, states, .suspended) != null,
+                .is_activated = std.mem.findScalar(xdg.Toplevel.State, states, .activated) != null,
+            };
         },
         .close => window.connection.push(window, .close_requested),
         .configure_bounds, .wm_capabilities => {},
@@ -362,14 +375,29 @@ fn configured(window: *Window) void {
     // meanwhile waits for a turn of its loop.
     if (window.is_suspended and !proposed.is_suspended) window.wake();
     window.is_suspended = proposed.is_suspended;
+    window.is_activated = proposed.is_activated;
     const extent: Extent = .{
         .width = if (proposed.extent.width != 0) proposed.extent.width else window.extent.width,
         .height = if (proposed.extent.height != 0) proposed.extent.height else window.extent.height,
     };
-    if (window.is_configured and std.meta.eql(extent, window.extent)) return;
-    window.is_configured = true;
-    window.extent = extent;
-    window.resized();
+    if (!window.is_configured or !std.meta.eql(extent, window.extent)) {
+        window.is_configured = true;
+        window.extent = extent;
+        window.resized();
+    }
+    window.reportFocus();
+}
+
+/// Reports the window's focus with a `focus` event, the first time and
+/// whenever it differs from the last report. The window has the focus
+/// while the compositor activates it or the seat's keyboard is on it: a
+/// compositor that says nothing of the one still sends the other, and cage
+/// sends both.
+pub fn reportFocus(window: *Window) void {
+    const is_focused = window.is_activated or window.connection.seat.keyboard_focus == window;
+    if (window.is_focused == is_focused) return;
+    window.is_focused = is_focused;
+    window.connection.push(window, .{ .focus = is_focused });
 }
 
 /// The scale to draw at comes in 120ths: 180 is one and a half.
@@ -508,6 +536,83 @@ test "a suspended window, and the wait that ends when it is shown again" {
     const start = Io.Clock.awake.now(std.testing.io);
     while (try platform.wait(display_test.milliseconds(5000), &envelopes) != 0) {}
     try std.testing.expect(start.untilNow(std.testing.io, .awake).toMilliseconds() < 2000);
+}
+
+test "a configure that activates the window reports the focus, and one that does not reports its loss" {
+    var platform = try display_test.connect();
+    defer platform.deinit();
+    const window = try platform.openWindow(.{ .title = "activated" });
+    defer platform.closeWindow(window);
+    // The first configure says the focus along with the size. A window that
+    // has shown nothing has neither the compositor's activation nor the
+    // keyboard.
+    _ = try display_test.expectEvent(&platform, window, .resize);
+    try std.testing.expect(!try display_test.expectEvent(&platform, window, .focus));
+
+    // The compositor of the tests activates no window that shows nothing,
+    // so this hands the window the configures of one that it does: the
+    // states, and the end of the group.
+    var active = [_]xdg.Toplevel.State{ .maximized, .activated };
+    var active_states = statesArray(&active);
+    onToplevel(window, .{ .configure = .{ .width = 0, .height = 0, .states = &active_states } });
+    window.configured();
+    try std.testing.expect(try display_test.expectEvent(&platform, window, .focus));
+    // A configure that changes nothing of it is no news.
+    onToplevel(window, .{ .configure = .{ .width = 0, .height = 0, .states = &active_states } });
+    window.configured();
+    try display_test.expectNoEvent(&platform, window, .focus);
+
+    var inactive = [_]xdg.Toplevel.State{.maximized};
+    var inactive_states = statesArray(&inactive);
+    onToplevel(window, .{ .configure = .{ .width = 0, .height = 0, .states = &inactive_states } });
+    window.configured();
+    try std.testing.expect(!try display_test.expectEvent(&platform, window, .focus));
+    try display_test.expectNoEvent(&platform, window, .resize);
+}
+
+/// Hands out events until the last `focus` event of each of `windows` has
+/// said what `expected` says at the same index, and fails when five seconds
+/// pass first. Other events are dropped.
+fn expectFocus(platform: *@import("Platform.zig"), windows: []const *const Window, expected: []const bool) !void {
+    var reported: [4]?bool = @splat(null);
+    const deadline = display_test.milliseconds(5000).toDeadline(std.testing.io);
+    var envelopes: [1]input.Envelope = undefined;
+    while (true) {
+        var is_done = true;
+        for (reported[0..windows.len], expected) |said, wanted| is_done = is_done and said == wanted;
+        if (is_done) return;
+        if (try platform.wait(deadline, &envelopes) == 0) return error.TestExpectedEvent;
+        const envelope = envelopes[0];
+        if (envelope.event != .focus) continue;
+        for (windows, 0..) |window, i| {
+            if (window.id() == envelope.window) reported[i] = envelope.event.focus;
+        }
+    }
+}
+
+test "the newest window that shows has the focus, and the one under it has it again when that closes" {
+    var platform = try display_test.connect();
+    defer platform.deinit();
+    if (platform.connection.seat.proxy == null) return error.SkipZigTest;
+    const window = try platform.openWindow(.{ .title = "under" });
+    defer platform.closeWindow(window);
+    _ = try display_test.expectEvent(&platform, window, .resize);
+    // A window that shows something is mapped, and cage gives it the
+    // keyboard and activates it.
+    try window.fill(.rgb(0x445566));
+    try expectFocus(&platform, &.{window}, &.{true});
+
+    const cover = try platform.openWindow(.{ .title = "cover" });
+    {
+        errdefer platform.closeWindow(cover);
+        _ = try display_test.expectEvent(&platform, cover, .resize);
+        try cover.fill(.rgb(0x663399));
+        try expectFocus(&platform, &.{ window, cover }, &.{ false, true });
+        try std.testing.expectEqual(cover, platform.connection.seat.keyboard_focus);
+    }
+    platform.closeWindow(cover);
+    try expectFocus(&platform, &.{window}, &.{true});
+    try std.testing.expectEqual(window, platform.connection.seat.keyboard_focus);
 }
 
 // That is what a window that cage 0.3.1 covers gets: cage offers xdg-shell
