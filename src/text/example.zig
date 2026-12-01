@@ -6,9 +6,10 @@
 //! wide as the font size. The picture shows where text goes, how it wraps,
 //! and that its glyphs reach a renderer, not what letters look like.
 //!
-//! Run it from the repository root:
+//! Build it and run it from the repository root:
 //!
-//!     zig run --dep zui -Mroot=src/text/example.zig -Mzui=src/root.zig -- text.png
+//!     zig build text-example
+//!     zig-out/bin/text-example text.png
 
 const std = @import("std");
 const zui = @import("zui");
@@ -95,11 +96,6 @@ pub fn main(init: std.process.Init) !void {
     const stack = &window.text.stack;
     std.debug.print("{d} glyph records, {d} lines shaped, {d} glyphs rasterized\n", .{ glyphs, stack.shape_calls, stack.rasterize_calls });
 
-    var file = try std.Io.Dir.cwd().createFile(io, args[1], .{});
-    defer file.close(io);
-    var buffer: [64 * 1024]u8 = undefined;
-    var file_writer = file.writer(io, &buffer);
     const size = window.renderer.size;
-    try zui.software.png.write(&file_writer.interface, size[0], size[1], window.renderer.pixels());
-    try file_writer.interface.flush();
+    try zui.image.writePngFile(gpa, io, .cwd(), args[1], size[0], size[1], window.renderer.pixels());
 }
