@@ -85,6 +85,26 @@ pub inline fn open(ui: *Ui, box: style.Box) Node {
     return @fromBackingInt(element.index);
 }
 
+/// Opens a scroll container, which is an element as `open` makes one with
+/// `box`, and which `close` closes. Its children lay out with no bound
+/// along the axes it scrolls, and nothing of theirs shows outside its
+/// border. A wheel or a touchpad that scrolls over it moves them, as far as
+/// they reach and no further, and no body runs and nothing is laid out for
+/// it. It scrolls along `box.scroll`, or, when that is `none`, along its
+/// direction.
+///
+/// zui keeps how far it scrolled while the body declares it under the same
+/// key, so a container whose place among its siblings changes needs an
+/// `id`. `scrollOffset` reads the offset and `scrollTo` sets it.
+pub inline fn scroll(ui: *Ui, box: style.Box) Node {
+    var container = box;
+    if (container.scroll == .none) container.scroll = switch (box.direction) {
+        .column => .vertical,
+        .row => .horizontal,
+    };
+    return ui.open(container);
+}
+
 /// Closes `node`, which must be the innermost open element.
 pub fn close(ui: *Ui, node: Node) void {
     if (ui.err != null) return;
@@ -292,7 +312,7 @@ pub fn typedText(ui: *const Ui, node: Node) ?[]const u8 {
 pub fn scrollDelta(ui: *const Ui, node: Node) ?geometry.Point {
     if (ui.mode != .event or ui.err != null) return null;
     return switch (ui.core.delivery.?) {
-        .scroll => |scroll| if (scroll.target == ui.keyOf(node)) scroll.delta else null,
+        .scroll => |scrolled| if (scrolled.target == ui.keyOf(node)) scrolled.delta else null,
         else => null,
     };
 }
@@ -396,6 +416,7 @@ inline fn append(ui: *Ui, kind: Tape.Kind, box: style.Box) Allocator.Error!Appen
             .height = box.height,
             .padding = box.padding,
             .gap = box.gap,
+            .scroll = box.scroll,
         },
         .paint = .{
             .background = box.background,
@@ -407,6 +428,7 @@ inline fn append(ui: *Ui, kind: Tape.Kind, box: style.Box) Allocator.Error!Appen
         .rect = undefined,
     });
     if (box.isTarget()) try ui.appendTarget(.init(index, box));
+    if (box.isClip()) try ui.appendClip(index, key, box.scroll);
     return .{ .index = index, .key = key };
 }
 
@@ -416,6 +438,31 @@ noinline fn appendTarget(ui: *Ui, target: Tape.Target) Allocator.Error!void {
     // An event pass tests nothing against what its bodies declare.
     if (ui.mode == .event) return;
     try ui.tape.targets.append(ui.core.gpa, target);
+}
+
+/// Keeps the clip of the element at `index`. Out of line for the reason
+/// `appendTarget` is.
+noinline fn appendClip(ui: *Ui, index: u32, key: Tape.Key, scroll_axes: style.Scroll) Allocator.Error!void {
+    // A slot's content is a view, whose size its parent's layout does not
+    // know, so a slot clips and does not scroll.
+    assert(ui.nodes.items(.kind)[index] != .slot or scroll_axes == .none);
+    if (ui.mode == .event) return;
+    const tape = ui.tape;
+    try tape.clips.ensureUnusedCapacity(ui.core.gpa, 1);
+    // The innermost clip around the element is that of its nearest
+    // ancestor that clips. Every ancestor is open, and declared before it.
+    const parents = ui.nodes.items(.parent);
+    var parent: u32 = Tape.Clip.none;
+    var at = parents[index];
+    while (at != index) {
+        if (tape.clipOf(at)) |clip| {
+            parent = clip;
+            break;
+        }
+        if (parents[at] == at) break;
+        at = parents[at];
+    }
+    tape.appendClipAssumeCapacity(index, key, parent, scroll_axes);
 }
 
 /// Makes room in the tape for one more element.

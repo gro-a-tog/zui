@@ -31,6 +31,10 @@
 //!   children.
 //! - A text is a leaf as a slot is. It wraps to the width it is given, so
 //!   one that fits its content stays on one row unless a `max` stops it.
+//! - Along an axis it scrolls, a scroll container takes no size from its
+//!   children unless it fits its content. One that grows is then as large
+//!   as its share and its padding, its children are laid out as they would
+//!   be anywhere and run past its far edge, and paint measures how far.
 //! - Every edge moves to the nearest device pixel by itself, and a size is
 //!   the distance between two snapped edges. Children are placed from their
 //!   parent's edges as they were before snapping, so edges that coincide
@@ -121,6 +125,15 @@ const Axis = enum {
         };
     }
 
+    /// Whether a scroll container that scrolls along `scroll` moves its
+    /// children along this axis.
+    fn scrolls(comptime axis: Axis, scroll: style.Scroll) bool {
+        return switch (axis) {
+            .horizontal => scroll.isHorizontal(),
+            .vertical => scroll.isVertical(),
+        };
+    }
+
     fn sizing(comptime axis: Axis, layout: *const Tape.Layout) style.Sizing {
         return switch (axis) {
             .horizontal => layout.width,
@@ -181,7 +194,7 @@ fn measure(
         const layout = &columns.layout[i];
         const rect = &columns.rect[i];
         const content = switch (columns.kind[i]) {
-            .box => contentExtent(axis, columns, i),
+            .box => if (axis.scrolls(layout.scroll) and axis.sizing(layout) != .fit) 0 else contentExtent(axis, columns, i),
             .slot, .text => switch (axis) {
                 .horizontal => switch (layout.width) {
                     .fit => (try leafSize(context, @fromBackingInt(@intCast(i)), null)).w,
@@ -407,6 +420,7 @@ fn append(tape: *Tape, kind: Tape.Kind, parent: ?Tape.Node, box: style.Box) !Tap
             .height = box.height,
             .padding = box.padding,
             .gap = box.gap,
+            .scroll = box.scroll,
         },
         .paint = .{
             .background = box.background,
@@ -459,6 +473,11 @@ fn runBothWays(tape: *Tape, space: Space) !geometry.Size {
             .column => .row,
         };
         std.mem.swap(style.Sizing, &layout.width, &layout.height);
+        layout.scroll = switch (layout.scroll) {
+            .vertical => .horizontal,
+            .horizontal => .vertical,
+            .none, .both => layout.scroll,
+        };
         const padding = layout.padding;
         layout.padding = .{ .top = padding.left, .right = padding.bottom, .bottom = padding.right, .left = padding.top };
     }
@@ -1012,6 +1031,66 @@ const Paragraph = struct {
         };
     }
 };
+
+test "a scroll container that grows takes its share, and its children run past its far edge" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    const root = try append(&tape, .box, null, fixed(100, 100));
+    _ = try append(&tape, .box, root, fixed(100, 20));
+    const list = try append(&tape, .box, root, .{ .width = .fill, .height = .fill, .padding = .all(4), .gap = 2, .scroll = .vertical });
+    for (0..4) |_| _ = try append(&tape, .box, list, fixed(30, 25));
+
+    _ = try runBothWays(&tape, .{ .width = 800, .height = 600 });
+
+    // The list's content is 4 + 4 * 25 + 3 * 2 + 4 = 114 high. It takes
+    // the 80 below the bar, and its last child ends at 20 + 4 + 106 = 130,
+    // past the list's bottom edge at 100. Across, it still fits nothing
+    // larger than the root gives it.
+    try expectRects(&.{
+        .{ .x = 0, .y = 0, .w = 100, .h = 100 },
+        .{ .x = 0, .y = 0, .w = 100, .h = 20 },
+        .{ .x = 0, .y = 20, .w = 100, .h = 80 },
+        .{ .x = 4, .y = 24, .w = 30, .h = 25 },
+        .{ .x = 4, .y = 51, .w = 30, .h = 25 },
+        .{ .x = 4, .y = 78, .w = 30, .h = 25 },
+        .{ .x = 4, .y = 105, .w = 30, .h = 25 },
+    }, tape);
+}
+
+test "a scroll container that fits its content is as large as it, up to its max" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    const root = try append(&tape, .box, null, .{ .direction = .row, .gap = 10 });
+    const short = try append(&tape, .box, root, .{ .scroll = .vertical });
+    _ = try append(&tape, .box, short, fixed(20, 30));
+    const capped = try append(&tape, .box, root, .{ .height = .{ .fit = .{ .max = 40 } }, .scroll = .vertical });
+    for (0..3) |_| _ = try append(&tape, .box, capped, fixed(20, 30));
+
+    _ = try runBothWays(&tape, .{ .width = 800, .height = 600 });
+
+    try expectRects(&.{
+        .{ .x = 0, .y = 0, .w = 50, .h = 40 },
+        .{ .x = 0, .y = 0, .w = 20, .h = 30 },
+        .{ .x = 0, .y = 0, .w = 20, .h = 30 },
+        .{ .x = 30, .y = 0, .w = 20, .h = 40 },
+        .{ .x = 30, .y = 0, .w = 20, .h = 30 },
+        .{ .x = 30, .y = 30, .w = 20, .h = 30 },
+        .{ .x = 30, .y = 60, .w = 20, .h = 30 },
+    }, tape);
+}
+
+test "a scroll container at the root of a space with no bound is as large as its padding along its axis" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    const root = try append(&tape, .box, null, .{ .width = .fill, .height = .fill, .padding = .all(6), .scroll = .vertical });
+    _ = try append(&tape, .box, root, fixed(40, 500));
+
+    // This is how a view whose root scrolls is measured for its slot: it
+    // asks for no more than its padding, so the slot decides its height.
+    const size = try runBothWays(&tape, .{ .width = std.math.inf(f32), .height = std.math.inf(f32) });
+
+    try std.testing.expectEqual(geometry.Size{ .w = 52, .h = 12 }, size);
+}
 
 test "a slot that fits is asked for its content, then for its height" {
     var tape: Tape = .empty;

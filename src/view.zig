@@ -148,7 +148,9 @@ pub const Watches = bitpack struct(u8) {
     press: bool = false,
     /// It called `Ui.isFocused`.
     focus: bool = false,
-    _: u5 = 0,
+    /// It called `Ui.scrollOffset`.
+    scroll: bool = false,
+    _: u4 = 0,
 
     /// Whether any state of `what` is watched.
     pub fn hasAny(watches: Watches, what: Watches) bool {
