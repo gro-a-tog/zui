@@ -289,8 +289,10 @@ pub fn note(table: *Table, gpa: Allocator, index: u32) Allocator.Error!void {
 /// writes what moves into its element's columns. With `everything`, takes
 /// in every view that has an entry, after a new sheet restyled them all.
 /// `Window` calls it after the bodies of a frame and the sheet's restyle,
-/// before layout, when the table has an entry or a view was noted.
-pub fn takeDeclared(core: *Core, everything: bool) Allocator.Error!void {
+/// before layout, when the table has an entry or a view was noted. Out of
+/// line, as `drop` is, so that a frame with no animation pays for the test
+/// before the call alone.
+pub noinline fn takeDeclared(core: *Core, everything: bool) Allocator.Error!void {
     const table = &core.scene.animations;
     const gpa = core.gpa;
     const views = core.views.slice();
