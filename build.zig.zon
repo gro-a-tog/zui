@@ -3,7 +3,12 @@
     .version = "0.0.0",
     .fingerprint = 0xc00160db3c1a7c28, // Changing this has security and trust implications.
     .minimum_zig_version = "0.18.0-dev.1300+5f414f449",
-    .dependencies = .{},
+    .dependencies = .{
+        .zigimg = .{
+            .url = "git+https://github.com/gro-a-tog/zigimg#cdbbdf285ea1dd862c83a8644714e4a9a67c3332",
+            .hash = "zigimg-0.1.0-8_eo2gRcQQAoXLllrhdic60uW_dSKSsmE9NF_4touY_s",
+        },
+    },
     .paths = .{
         "build.zig",
         "build.zig.zon",
