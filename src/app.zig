@@ -35,7 +35,10 @@
 //! its views, and a frame timer waits with what they ask to draw. When the
 //! platform shows the window again, `wait` returns, and the window draws
 //! one frame with what its views hold then. A platform that cannot say so
-//! shows every window, and a hidden one goes on drawing as a shown one does.
+//! shows every window, so a hidden one goes on drawing its ticks. A driver
+//! whose present waits for the compositor to take the frame before then
+//! stops the loop until the window shows again, as the test of a covered
+//! window in backend/wayland/Window.zig says.
 //!
 //! Each window has a queue where workers post wakes for its views. A post
 //! makes the platform's `wait` return, and the loop drains every window's
