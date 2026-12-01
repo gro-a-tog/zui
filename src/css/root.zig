@@ -3,7 +3,8 @@
 //!
 //! `sheet` parses a sheet in the compiler and turns each class it names
 //! into a `Class`: `zui.css.sheet(@embedFile("app.css")).class("card")`.
-//! `Sheet.parse` reads a sheet at run time. Both accept all of CSS Syntax
+//! `Sheet.parse` reads a sheet at run time, and `compile` compiles its
+//! classes as `sheet` does in the compiler. Both accept all of CSS Syntax
 //! Level 3 and Selectors Level 4, and refuse text that is not valid CSS.
 //! `classes.zig` says which rules become classes and why the rest wait for
 //! the cascade.
@@ -23,6 +24,7 @@ pub const properties = syntax.properties;
 pub const selector = syntax.selector;
 pub const tokenizer = syntax.tokenizer;
 
+pub const compile = classes.compile;
 pub const sheet = classes.sheet;
 
 test {

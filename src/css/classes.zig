@@ -17,11 +17,17 @@
 //! does not draw. Later declarations win over earlier ones, as they do in
 //! the cascade for rules of one specificity.
 //!
+//! `compile` does at run time what `sheet` does in the compiler, for a
+//! sheet that `Sheet.parse` read, so that a tool can count what real
+//! sheets ask for. Both size their room by a first walk over the sheet, as
+//! `Sheet.parse` and `Sheet.parseComptime` count before they write.
+//!
 //! The merge over the partial follows `style.merge`, and the comptime
 //! entry point follows how `std.fmt.comptimePrint` turns a value known in
 //! the compiler into a constant.
 
 const std = @import("std");
+const Allocator = std.mem.Allocator;
 const geometry = @import("../geometry.zig");
 const style = @import("../style.zig");
 const text = @import("../text.zig");
@@ -78,6 +84,8 @@ pub const Compiled = struct {
     sheet: Sheet,
     classes: []const Named,
     unmapped: []const Unmapped,
+    /// The name of every class, end to end, which `classes` slices.
+    names: []const u8,
 
     pub const Named = struct {
         name: []const u8,
@@ -92,6 +100,14 @@ pub const Compiled = struct {
         } else @compileError("the sheet has no class '." ++ name ++ "'");
         return found;
     }
+
+    /// Frees what `compile` allocated. The sheet stays its owner's.
+    pub fn deinit(compiled: *Compiled, gpa: Allocator) void {
+        gpa.free(compiled.classes);
+        gpa.free(compiled.unmapped);
+        gpa.free(compiled.names);
+        compiled.* = undefined;
+    }
 };
 
 /// Parses `source` and compiles its classes, in the compiler. Text that is
@@ -100,95 +116,176 @@ pub fn sheet(comptime source: [:0]const u8) Compiled {
     comptime {
         const parsed = Sheet.parseComptime(source);
         @setEvalBranchQuota(200_000 + 5_000 * parsed.declarations.len);
-        var builder: Builder = .{ .sheet = &parsed };
-        var top = parsed.topLevel();
-        while (top.next()) |index| builder.rule(index);
-        builder.finish();
-        const classes = builder.classes[0..builder.len].*;
-        const unmapped = builder.unmapped[0..builder.unmapped_len].*;
-        return .{ .sheet = parsed, .classes = &classes, .unmapped = &unmapped };
+        const bounds: Bounds = .of(&parsed);
+        var entries: [bounds.classes]Entry = undefined;
+        var names: [bounds.name_bytes]u8 = undefined;
+        var unmapped: [bounds.unmapped]Unmapped = undefined;
+        var builder: Builder = .{ .sheet = &parsed, .entries = &entries, .names = &names, .unmapped = &unmapped };
+        builder.run();
+        const final_names = names[0..builder.names_len].*;
+        var classes: [builder.len]Compiled.Named = undefined;
+        for (&classes, entries[0..builder.len]) |*named, entry| {
+            named.* = .{ .name = final_names[entry.name_start..][0..entry.name_len], .class = entry.class };
+        }
+        const final_classes = classes;
+        const final_unmapped = unmapped[0..builder.unmapped_len].*;
+        return .{ .sheet = parsed, .classes = &final_classes, .unmapped = &final_unmapped, .names = &final_names };
     }
 }
 
+/// Compiles the classes of `parsed`, a sheet that `Sheet.parse` read at
+/// run time, into what `sheet` makes of the same text in the compiler, so
+/// that a tool or a test can read what a sheet asks for that zui does not
+/// draw. The result holds slices of `parsed`, which must outlive it, and
+/// `Compiled.deinit` frees it.
+pub fn compile(gpa: Allocator, parsed: *const Sheet) Allocator.Error!Compiled {
+    const bounds: Bounds = .of(parsed);
+    const entries = try gpa.alloc(Entry, bounds.classes);
+    defer gpa.free(entries);
+    const names = try gpa.alloc(u8, bounds.name_bytes);
+    defer gpa.free(names);
+    const unmapped = try gpa.alloc(Unmapped, bounds.unmapped);
+    defer gpa.free(unmapped);
+    var builder: Builder = .{ .sheet = parsed, .entries = entries, .names = names, .unmapped = unmapped };
+    builder.run();
+
+    const final_names = try gpa.dupe(u8, names[0..builder.names_len]);
+    errdefer gpa.free(final_names);
+    const final_unmapped = try gpa.dupe(Unmapped, unmapped[0..builder.unmapped_len]);
+    errdefer gpa.free(final_unmapped);
+    const classes = try gpa.alloc(Compiled.Named, builder.len);
+    for (classes, entries[0..builder.len]) |*named, entry| {
+        named.* = .{ .name = final_names[entry.name_start..][0..entry.name_len], .class = entry.class };
+    }
+    return .{ .sheet = parsed.*, .classes = classes, .unmapped = final_unmapped, .names = final_names };
+}
+
+/// Calls `visitor.visit(name, state, declarations)` for each run of
+/// declarations of a rule that makes a class: a rule whose selector is a
+/// class alone or a class and a state, with `name` the class's name token
+/// and `state` null or that state, and a rule nested in it as `&:hover` is.
+fn walk(parsed: *const Sheet, visitor: anytype) void {
+    var top = parsed.topLevel();
+    while (top.next()) |index| {
+        const r = parsed.rules[index];
+        if (r.kind != .style) continue;
+        var parts = r.selectors.start;
+        while (parts < r.selectors.end) {
+            const complex = parsed.selectors[parts].complex;
+            if (classSelector(parsed, parts + 1, complex.end)) |target| {
+                visitor.visit(target.name, target.state, r.declarations);
+                var inside = parsed.children(index);
+                while (inside.next()) |child| nested(parsed, target.name, child, visitor);
+            }
+            parts = complex.end;
+        }
+    }
+}
+
+/// A rule nested in the rule of the class named at `name`: `&:hover` and
+/// its kin.
+fn nested(parsed: *const Sheet, name: Token.Loc, index: u32, visitor: anytype) void {
+    const r = parsed.rules[index];
+    if (r.kind != .style) return;
+    var parts = r.selectors.start;
+    while (parts < r.selectors.end) {
+        const complex = parsed.selectors[parts].complex;
+        const body = parsed.selectors[parts + 1 .. complex.end];
+        if (body.len == 2 and body[0] == .nesting and body[1] == .pseudo_class) {
+            if (stateOf(body[1].pseudo_class.kind)) |state| visitor.visit(name, state, r.declarations);
+        }
+        parts = complex.end;
+    }
+}
+
+/// A class a selector names, and the state it styles.
+const Target = struct { name: Token.Loc, state: ?State };
+
+/// The class that the parts `start..end` of one complex selector name,
+/// if they are a class alone or a class and a state.
+fn classSelector(parsed: *const Sheet, start: u32, end: u32) ?Target {
+    const parts = parsed.selectors[start..end];
+    if (parts.len == 0 or parts.len > 2 or parts[0] != .class) return null;
+    var state: ?State = null;
+    if (parts.len == 2) {
+        if (parts[1] != .pseudo_class) return null;
+        state = stateOf(parts[1].pseudo_class.kind) orelse return null;
+    }
+    return .{ .name = parts[0].class, .state = state };
+}
+
+/// The most room compiling a sheet's classes takes: a class for each run
+/// of declarations, with room for its name as long as four bytes for each
+/// byte the sheet spells it with, and an unmapped declaration for each
+/// declaration of a run. `walk` counts them, as the parser counts what a
+/// sheet holds before `Sheet.parse` allocates.
+const Bounds = struct {
+    classes: usize = 0,
+    name_bytes: usize = 0,
+    unmapped: usize = 0,
+
+    fn of(parsed: *const Sheet) Bounds {
+        var bounds: Bounds = .{};
+        walk(parsed, &bounds);
+        return bounds;
+    }
+
+    fn visit(bounds: *Bounds, name: Token.Loc, _: ?State, declarations: Sheet.Range) void {
+        bounds.classes += 1;
+        bounds.name_bytes += 4 * (name.end - name.start);
+        bounds.unmapped += declarations.len();
+    }
+};
+
+/// A class while the sheet compiles.
+const Entry = struct {
+    class: Class = .{},
+    /// Where its name is in `Builder.names`.
+    name_start: u32,
+    name_len: u32,
+    /// The weight of `flex-grow`, and whether the class sets its width and
+    /// its height itself, which `flex-grow` leaves alone.
+    grow: ?f32 = null,
+    sizes_set: [2]bool = .{ false, false },
+};
+
+/// Compiles the classes of a sheet into room that `Bounds` sized, in the
+/// compiler or at run time.
 const Builder = struct {
     sheet: *const Sheet,
-    classes: [max_classes]Compiled.Named = undefined,
-    /// Per class: the weight of `flex-grow`, and whether the class sets its
-    /// width and height itself, which `flex-grow` leaves alone.
-    grow: [max_classes]?f32 = @splat(null),
-    sizes_set: [max_classes][2]bool = @splat(.{ false, false }),
+    entries: []Entry,
     len: usize = 0,
-    unmapped: [max_unmapped]Unmapped = undefined,
+    /// The decoded name of every class, end to end.
+    names: []u8,
+    names_len: usize = 0,
+    unmapped: []Unmapped,
     unmapped_len: usize = 0,
 
-    const max_classes = 512;
-    const max_unmapped = 1024;
-
-    /// Compiles the style rule at `index` if it makes classes, and the
-    /// rules nested in it that style a state.
-    fn rule(b: *Builder, index: u32) void {
-        const r = b.sheet.rules[index];
-        if (r.kind != .style) return;
-        var parts = r.selectors.start;
-        while (parts < r.selectors.end) {
-            const complex = b.sheet.selectors[parts].complex;
-            if (b.classSelector(parts + 1, complex.end)) |target| {
-                b.declarations(target.class, target.state, r.declarations);
-                var inside = b.sheet.children(index);
-                while (inside.next()) |child| b.nested(target.class, child);
-            }
-            parts = complex.end;
-        }
+    fn run(b: *Builder) void {
+        walk(b.sheet, b);
+        b.finish();
     }
 
-    /// A rule nested in a class's rule: `&:hover` and its kin.
-    fn nested(b: *Builder, class: usize, index: u32) void {
-        const r = b.sheet.rules[index];
-        if (r.kind != .style) return;
-        var parts = r.selectors.start;
-        while (parts < r.selectors.end) {
-            const complex = b.sheet.selectors[parts].complex;
-            const body = b.sheet.selectors[parts + 1 .. complex.end];
-            if (body.len == 2 and body[0] == .nesting and body[1] == .pseudo_class) {
-                if (stateOf(body[1].pseudo_class.kind)) |state| b.declarations(class, state, r.declarations);
-            }
-            parts = complex.end;
-        }
-    }
-
-    const Target = struct { class: usize, state: ?State };
-
-    /// The class that the parts `start..end` of one complex selector name,
-    /// if they are a class alone or a class and a state.
-    fn classSelector(b: *Builder, start: u32, end: u32) ?Target {
-        const parts = b.sheet.selectors[start..end];
-        if (parts.len == 0 or parts.len > 2 or parts[0] != .class) return null;
-        var state: ?State = null;
-        if (parts.len == 2) {
-            if (parts[1] != .pseudo_class) return null;
-            state = stateOf(parts[1].pseudo_class.kind) orelse return null;
-        }
-        return .{ .class = b.find(parts[0].class), .state = state };
+    fn visit(b: *Builder, name: Token.Loc, state: ?State, declarations: Sheet.Range) void {
+        const class = b.find(name);
+        for (declarations.start..declarations.end) |i| b.declaration(class, state, @intCast(i));
     }
 
     /// The index of the class named at `loc`, added if it is new.
     fn find(b: *Builder, loc: Token.Loc) usize {
-        const name = decode(loc.slice(b.sheet.source));
-        for (b.classes[0..b.len], 0..) |named, i| {
-            if (std.mem.eql(u8, named.name, name)) return i;
+        const start = b.names_len;
+        const len = decode(loc.slice(b.sheet.source), b.names[start..]);
+        const name = b.names[start..][0..len];
+        for (b.entries[0..b.len], 0..) |entry, i| {
+            if (std.mem.eql(u8, b.names[entry.name_start..][0..entry.name_len], name)) return i;
         }
-        if (b.len == max_classes) @compileError("a sheet compiles at most 512 classes");
-        b.classes[b.len] = .{ .name = name, .class = .{} };
+        b.names_len += len;
+        b.entries[b.len] = .{ .name_start = @intCast(start), .name_len = @intCast(len) };
         b.len += 1;
         return b.len - 1;
     }
 
-    fn declarations(b: *Builder, class: usize, state: ?State, range: Sheet.Range) void {
-        for (range.start..range.end) |i| b.declaration(class, state, @intCast(i));
-    }
-
     fn skip(b: *Builder, index: u32, reason: Unmapped.Reason) void {
-        if (b.unmapped_len == max_unmapped) @compileError("a sheet lists at most 1024 declarations zui does not map");
         b.unmapped[b.unmapped_len] = .{ .declaration = index, .reason = reason };
         b.unmapped_len += 1;
     }
@@ -197,16 +294,20 @@ const Builder = struct {
         const d = b.sheet.declarations[index];
         const mapping = properties.mapping(d.property) orelse return b.skip(index, .property);
         var values: Values = .{ .sheet = b.sheet, .index = d.value.start, .end = d.value.end };
-        const target = &b.classes[class].class;
+        const target = &b.entries[class].class;
         if (state) |s| {
             if (!mapping.in_look) return b.skip(index, .look);
-            const field = @tagName(s);
-            if (!@hasField(style.Box, field)) return b.skip(index, .state);
-            const color = values.color() orelse return b.skip(index, .value);
-            if (!values.isEnd()) return b.skip(index, .value);
-            var look: style.Look = @field(target.box, field) orelse .{};
-            if (std.mem.eql(u8, mapping.fields[0], "background")) look.background = color else look.border_color = color;
-            @field(target.box, field) = look;
+            switch (s) {
+                inline else => |tag| {
+                    const field = @tagName(tag);
+                    if (!@hasField(style.Box, field)) return b.skip(index, .state);
+                    const color = values.color() orelse return b.skip(index, .value);
+                    if (!values.isEnd()) return b.skip(index, .value);
+                    var look: style.Look = @field(target.box, field) orelse .{};
+                    if (std.mem.eql(u8, mapping.fields[0], "background")) look.background = color else look.border_color = color;
+                    @field(target.box, field) = look;
+                },
+            }
             return;
         }
         if (!b.apply(class, mapping.property, &values) or !values.isEnd()) b.skip(index, .value);
@@ -215,8 +316,9 @@ const Builder = struct {
     /// Reads the value of `property` and sets what it maps to. Returns
     /// false when zui cannot read the value, having set nothing.
     fn apply(b: *Builder, class: usize, property: []const u8, values: *Values) bool {
-        const box = &b.classes[class].class.box;
-        const inherited = &b.classes[class].class.text;
+        const entry = &b.entries[class];
+        const box = &entry.class.box;
+        const inherited = &entry.class.text;
         const eql = std.mem.eql;
         if (eql(u8, property, "padding")) {
             box.padding = values.edges() orelse return false;
@@ -226,9 +328,9 @@ const Builder = struct {
             const sizing = values.sizing() orelse return false;
             const axis: usize = if (eql(u8, property, "width")) 0 else 1;
             if (axis == 0) box.width = sizing else box.height = sizing;
-            b.sizes_set[class][axis] = true;
+            entry.sizes_set[axis] = true;
         } else if (eql(u8, property, "flex-grow")) {
-            b.grow[class] = values.number() orelse return false;
+            entry.grow = values.number() orelse return false;
         } else if (eql(u8, property, "flex-direction")) {
             box.direction = values.keyword(style.Direction, &.{ .{ "row", .row }, .{ "column", .column } }) orelse return false;
         } else if (eql(u8, property, "align-items")) {
@@ -282,10 +384,10 @@ const Builder = struct {
     /// it `grow` fills the parent as CSS's default `align-items: stretch`
     /// does. A width or a height the class sets itself wins.
     fn finish(b: *Builder) void {
-        for (b.classes[0..b.len], b.grow[0..b.len], b.sizes_set[0..b.len]) |*named, grow, set| {
-            const weight = grow orelse continue;
-            if (!set[0]) named.class.box.width = .{ .grow = weight };
-            if (!set[1]) named.class.box.height = .{ .grow = weight };
+        for (b.entries[0..b.len]) |*entry| {
+            const weight = entry.grow orelse continue;
+            if (!entry.sizes_set[0]) entry.class.box.width = .{ .grow = weight };
+            if (!entry.sizes_set[1]) entry.class.box.height = .{ .grow = weight };
         }
     }
 };
@@ -300,16 +402,13 @@ fn stateOf(kind: selector.PseudoClass) ?State {
     };
 }
 
-/// A class's name with its escapes decoded, in the compiler.
-fn decode(comptime raw: []const u8) []const u8 {
-    comptime {
-        var buffer: [raw.len * 4]u8 = undefined;
-        var len: usize = 0;
-        var it: tokenizer.CodePoints = .{ .raw = raw };
-        while (it.next()) |c| len += std.unicode.utf8Encode(c, buffer[len..]) catch unreachable;
-        const name = buffer[0..len].*;
-        return &name;
-    }
+/// Writes a class's name with its escapes decoded to `out`, which has room
+/// for four bytes for each byte of `raw`, and returns how many it wrote.
+fn decode(raw: []const u8, out: []u8) usize {
+    var len: usize = 0;
+    var it: tokenizer.CodePoints = .{ .raw = raw };
+    while (it.next()) |c| len += std.unicode.utf8Encode(c, out[len..]) catch unreachable;
+    return len;
 }
 
 /// The tokens of one value, read with the whitespace between them skipped.
@@ -649,4 +748,28 @@ test "classes compose" {
 test "an escaped class name" {
     const app = comptime sheet(".sm\\:p-4 { padding: 16px }");
     try std.testing.expectEqual(geometry.Edges.all(16), app.class("sm:p-4").box.padding.?);
+}
+
+test "a sheet compiled at run time equals the same sheet compiled in the compiler" {
+    const source =
+        \\.card { padding: 8px; border: 1px solid red; display: grid; &:hover { background: #222 } }
+        \\.card:focus { border-color: blue; padding: 2px }
+        \\.sm\:p-4 { padding: 16px }
+        \\.grow { flex-grow: 1 }
+        \\.list > .item { color: red }
+    ;
+    const at_compile_time = comptime sheet(source);
+    var parsed = try Sheet.parse(std.testing.allocator, source, null);
+    defer parsed.deinit(std.testing.allocator);
+    var at_run_time = try compile(std.testing.allocator, &parsed);
+    defer at_run_time.deinit(std.testing.allocator);
+    try std.testing.expectEqual(3, at_run_time.classes.len);
+    try std.testing.expectEqual(at_compile_time.classes.len, at_run_time.classes.len);
+    for (at_compile_time.classes, at_run_time.classes) |expected, actual| {
+        try std.testing.expectEqualStrings(expected.name, actual.name);
+        try std.testing.expectEqualDeep(expected.class, actual.class);
+    }
+    try std.testing.expectEqualStrings("sm:p-4", at_run_time.classes[1].name);
+    try std.testing.expectEqualSlices(Unmapped, at_compile_time.unmapped, at_run_time.unmapped);
+    try std.testing.expectEqual(2, at_run_time.unmapped.len);
 }
