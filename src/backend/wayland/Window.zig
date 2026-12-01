@@ -41,6 +41,9 @@ extent: Extent,
 proposed: Extent = .{ .width = 0, .height = 0 },
 /// The scale, in 120ths as the fractional-scale protocol counts it.
 scale_120: u32 = 120,
+/// The scale the compositor was last told the buffers have. It takes 1
+/// until told, and only a window with no viewport tells it.
+buffer_scale: u31 = 1,
 /// Whether the compositor has configured the window. Before that the
 /// window may show nothing and its size is only the one asked for.
 is_configured: bool = false,
@@ -290,7 +293,11 @@ fn resized(window: *Window) void {
         viewport.setDestination(window.extent.width, window.extent.height);
     } else {
         // With no viewport the scale is a whole number.
-        window.wl_surface.setBufferScale(@intCast(window.scale_120 / 120));
+        const buffer_scale: u31 = @intCast(window.scale_120 / 120);
+        if (buffer_scale != window.buffer_scale) {
+            window.wl_surface.setBufferScale(buffer_scale);
+            window.buffer_scale = buffer_scale;
+        }
     }
     window.connection.push(window, .{ .resize = .{ .size = window.size(), .scale = window.scale() } });
 }
@@ -305,4 +312,39 @@ test "Extent.scaled rounds half up" {
     try std.testing.expectEqual(Extent{ .width = 1600, .height = 901 }, extent.scaled(150));
     const dot: Extent = .{ .width = 1, .height = 1 };
     try std.testing.expectEqual(dot, dot.scaled(30));
+}
+
+const display_test = @import("test.zig");
+
+test "a scale that is not a whole number" {
+    var platform = try display_test.connect();
+    defer platform.deinit();
+    const window = try platform.openWindow(.{ .title = "fractional scale" });
+    defer platform.closeWindow(window);
+    const first = try display_test.expectEvent(&platform, window, .resize);
+    // Only a viewport shows a buffer one and a half times the window's size.
+    if (window.viewport == null) return error.SkipZigTest;
+
+    // The compositor of the tests has no fractional-scale global, so this
+    // hands the window what a `wp_fractional_scale_v1` would report.
+    onFractionalScale(window, .{ .preferred_scale = 180 });
+    const scaled = try display_test.expectEvent(&platform, window, .resize);
+    try std.testing.expectEqual(first.size, scaled.size);
+    try std.testing.expectEqual(1.5, scaled.scale);
+    try std.testing.expectEqual(1.5, window.scale());
+    const expected = window.extent.scaled(180);
+    try std.testing.expectEqual([2]u32{ expected.width, expected.height }, window.pixelSize());
+    try std.testing.expect(window.pixelSize()[0] > window.extent.width);
+
+    // The same scale again is no news.
+    onFractionalScale(window, .{ .preferred_scale = 180 });
+    try display_test.expectNoEvent(&platform, window, .resize);
+
+    // The compositor takes the larger buffer and still sends frames. This
+    // comes last: once the window shows, the compositor of the tests says
+    // which whole-number scale it prefers, and that would undo the scale
+    // set by hand.
+    try window.fill(.rgb(0x663399));
+    window.requestFrame();
+    try display_test.expectEvent(&platform, window, .frame_ready);
 }
