@@ -11,6 +11,7 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
         .target = target,
         .optimize = .fast,
     });
+    @import("core.zig").addImports(b, zui_fast);
     const exe = b.addExecutable(.{
         .name = "zui-bench",
         .root_module = b.createModule(.{

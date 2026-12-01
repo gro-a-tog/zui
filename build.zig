@@ -10,6 +10,7 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
     });
+    @import("build/core.zig").addImports(b, zui);
 
     const test_step = b.step("test", "Run tests");
     const tests = b.addTest(.{
