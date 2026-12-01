@@ -7,6 +7,7 @@
 //! `@compileError`, as std/start.zig does for the root file.
 
 const geometry = @import("geometry.zig");
+const style = @import("style.zig");
 const text = @import("text.zig");
 
 /// A Wayland display connection, as a platform hands it to a renderer.
@@ -21,6 +22,9 @@ pub const Surface = union(enum) {
     headless,
     wayland: struct { display: *WaylandDisplay, surface: *WaylandSurface },
 };
+
+/// The shape of the pointer, which a platform's `setCursor` takes.
+pub const Cursor = style.Cursor;
 
 pub const WindowOptions = struct {
     title: []const u8 = "zui",
@@ -43,17 +47,20 @@ pub const WindowOptions = struct {
 ///         surface(window: *Window) Surface
 ///         requestFrame(window: *Window) void
 ///         wake(window: *Window) void
+///         setCursor(window: *Window, shape: style.Cursor) void
 ///
 /// `wait` blocks until an event arrives, a window is woken, or the timeout
 /// passes. It fills `out` and returns how many events it wrote. `size` is in
 /// logical pixels. `requestFrame` asks the system to say when it will take
 /// another frame, and a `frame_ready` event follows. `wake` may be called
-/// from any thread and makes `wait` return.
+/// from any thread and makes `wait` return. `setCursor` gives the pointer
+/// that shape while it is over the window, from now on and each time it
+/// comes back, and a platform that has no such shape shows its default.
 pub fn checkPlatform(comptime Platform: type) void {
     inline for (.{ "Options", "init", "deinit", "openWindow", "closeWindow", "wait", "Window" }) |name| {
         if (!@hasDecl(Platform, name)) @compileError(@typeName(Platform) ++ " is not a platform: it has no `" ++ name ++ "`");
     }
-    inline for (.{ "id", "size", "scale", "surface", "requestFrame", "wake" }) |name| {
+    inline for (.{ "id", "size", "scale", "surface", "requestFrame", "wake", "setCursor" }) |name| {
         if (!@hasDecl(Platform.Window, name)) @compileError(@typeName(Platform.Window) ++ " is not a platform window: it has no `" ++ name ++ "`");
     }
 }
