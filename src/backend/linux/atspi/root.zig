@@ -9,6 +9,7 @@ const std = @import("std");
 
 pub const Application = @import("Application.zig");
 pub const constants = @import("constants.zig");
+pub const Context = @import("Context.zig");
 pub const events = @import("events.zig");
 pub const Provider = @import("Provider.zig");
 

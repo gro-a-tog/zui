@@ -1,6 +1,9 @@
-//! The AT-SPI objects of one zui window, which a tool reads as one
-//! application: the application at `/org/a11y/atspi/accessible/root`, and an
-//! object for each node of the window's tree, answered from the tree.
+//! The AT-SPI objects of one zui app, which a tool reads as one application:
+//! the application at `/org/a11y/atspi/accessible/root`, a frame under it for
+//! each window, which is the node of the window, and an object for each node
+//! of each window's tree, answered from that tree. The path of a node's
+//! object carries the window's number and the node's id, since two windows
+//! may declare the same ids.
 //!
 //! The interfaces are those of at-spi2-core's `xml/` directory, version
 //! 2.58: `Accessible` for every object, `Application` for the root,
@@ -33,8 +36,9 @@ const accessibility = zui.accessibility;
 const constants = @import("constants.zig");
 
 gpa: Allocator,
-/// The window's tree, as the updates left it.
-tree: accessibility.Tree = .empty,
+/// A frame for each window that handed over a tree, in the order the
+/// windows opened.
+frames: std.ArrayList(Frame) = .empty,
 /// What a tool reads as the application's name, which is the program's.
 name: []u8,
 /// The application's parent, the root that the registry answered `Embed`
@@ -80,7 +84,8 @@ pub fn init(gpa: Allocator, name: []const u8) Allocator.Error!Application {
 }
 
 pub fn deinit(app: *Application) void {
-    app.tree.deinit(app.gpa);
+    for (app.frames.items) |*frame| frame.tree.deinit(app.gpa);
+    app.frames.deinit(app.gpa);
     app.gpa.free(app.name);
     app.desktop_name.deinit(app.gpa);
     app.desktop_path.deinit(app.gpa);
@@ -101,25 +106,112 @@ pub fn register(app: *Application, bus_name: []const u8, desktop_name: []const u
     }
 }
 
+/// What the application keeps of one window: the tree its updates built.
+pub const Frame = struct {
+    /// The window's number, which the paths of its objects carry.
+    number: u32,
+    tree: accessibility.Tree = .empty,
+    /// Whether an update reached the tree since a tool last started
+    /// listening.
+    is_fresh: bool = false,
+};
+
+/// The frame of window `number`, or null when it has handed over no tree.
+/// The pointer is good until a frame is added or removed.
+pub fn frameOf(app: *Application, number: u32) ?*Frame {
+    return &app.frames.items[app.frameIndex(number) orelse return null];
+}
+
+fn frameIndex(app: *const Application, number: u32) ?usize {
+    for (app.frames.items, 0..) |frame, index| {
+        if (frame.number == number) return index;
+    }
+    return null;
+}
+
+/// Adds an empty frame for window `number`, which has none, in the order
+/// of the windows' numbers.
+pub fn addFrame(app: *Application, number: u32) Allocator.Error!*Frame {
+    var index: usize = app.frames.items.len;
+    while (index > 0 and app.frames.items[index - 1].number > number) index -= 1;
+    try app.frames.insert(app.gpa, index, .{ .number = number });
+    return &app.frames.items[index];
+}
+
+/// What `removeFrame` took out.
+pub const Removed = struct {
+    /// The node of the window.
+    root: accessibility.Id,
+    /// Where the frame was among the application's children.
+    index: usize,
+};
+
+/// Takes out the frame of window `number`, which has closed, and forgets its
+/// tree. Returns what it was to a tool, or null when no tool could see it.
+pub fn removeFrame(app: *Application, number: u32) ?Removed {
+    const index = app.frameIndex(number) orelse return null;
+    const frame = &app.frames.items[index];
+    const removed: ?Removed = if (frame.tree.root) |root| .{ .root = root, .index = app.childIndexOf(frame).? } else null;
+    frame.tree.deinit(app.gpa);
+    _ = app.frames.orderedRemove(index);
+    return removed;
+}
+
+/// How many frames a tool sees under the application: those whose tree has
+/// a window.
+fn childCount(app: *const Application) usize {
+    var count: usize = 0;
+    for (app.frames.items) |*frame| count += @intFromBool(frame.tree.root != null);
+    return count;
+}
+
+/// The frame a tool sees at `index` under the application.
+fn childFrame(app: *Application, index: usize) ?*Frame {
+    var remaining = index;
+    for (app.frames.items) |*frame| {
+        if (frame.tree.root == null) continue;
+        if (remaining == 0) return frame;
+        remaining -= 1;
+    }
+    return null;
+}
+
+/// Where a tool sees `frame` under the application, or null when it does
+/// not see it.
+pub fn childIndexOf(app: *const Application, frame: *const Frame) ?usize {
+    if (frame.tree.root == null) return null;
+    var index: usize = 0;
+    for (app.frames.items) |*each| {
+        if (each == frame) return index;
+        index += @intFromBool(each.tree.root != null);
+    }
+    return null;
+}
+
 /// One of the objects a call names.
 const Object = union(enum) {
     application,
-    node: accessibility.Id,
+    node: Node,
+
+    const Node = struct { frame: *Frame, id: accessibility.Id };
 };
 
 /// The object at `path`, or null when none is there.
-fn objectAt(app: *const Application, path: []const u8) ?Object {
+fn objectAt(app: *Application, path: []const u8) ?Object {
     if (std.mem.eql(u8, path, root_path)) return .application;
     if (!std.mem.startsWith(u8, path, node_prefix)) return null;
-    const number = std.fmt.parseInt(u64, path[node_prefix.len..], 10) catch return null;
-    const id: accessibility.Id = @fromBackingInt(number);
-    if (app.tree.get(id) == null) return null;
-    return .{ .node = id };
+    var parts = std.mem.splitScalar(u8, path[node_prefix.len..], '/');
+    const number = std.fmt.parseInt(u32, parts.next().?, 10) catch return null;
+    const id: accessibility.Id = @fromBackingInt(std.fmt.parseInt(u64, parts.next() orelse return null, 10) catch return null);
+    if (parts.next() != null) return null;
+    const frame = app.frameOf(number) orelse return null;
+    if (frame.tree.get(id) == null) return null;
+    return .{ .node = .{ .frame = frame, .id = id } };
 }
 
-/// The path of the object of node `id`, in `buffer`.
-pub fn nodePath(buffer: *[64]u8, id: accessibility.Id) []const u8 {
-    return std.mem.print(buffer, node_prefix ++ "{d}", .{@backingInt(id)}) catch unreachable;
+/// The path of the object of node `id` of window `number`, in `buffer`.
+pub fn nodePath(buffer: *[64]u8, number: u32, id: accessibility.Id) []const u8 {
+    return std.mem.print(buffer, node_prefix ++ "{d}/{d}", .{ number, @backingInt(id) }) catch unreachable;
 }
 
 /// The errors a call gets back, by the names of the D-Bus Specification's
@@ -142,10 +234,10 @@ fn refusalName(refusal: Refusal) []const u8 {
 
 pub const Error: type = Connection.WriteError;
 
-/// Answers the method call `call` with `connection`, from the tree. An
+/// Answers the method call `call` with `connection`, from the trees. An
 /// action a tool asks for, with `DoAction` or `GrabFocus`, goes to
-/// `asker.ask(request)`, which returns whether it was taken, and the reply
-/// says that.
+/// `asker.ask(number, request)`, with the number of the window whose node
+/// it names, which returns whether it was taken, and the reply says that.
 pub fn answer(app: *Application, connection: *Connection, call: *const Message, asker: anytype) Error!void {
     std.debug.assert(call.kind == .method_call);
     const path = call.path.?;
@@ -190,8 +282,8 @@ const Call = struct {
             .application => {
                 if (std.mem.eql(u8, interface, application_interface)) return c.application(member);
             },
-            .node => |id| {
-                const node = c.app.tree.get(id).?;
+            .node => |at| {
+                const node = at.frame.tree.get(at.id).?;
                 if (std.mem.eql(u8, interface, component_interface)) return c.component(member, &node, asker);
                 if (std.mem.eql(u8, interface, action_interface) and node.actions.count() != 0) return c.action(member, &node, asker);
                 if (std.mem.eql(u8, interface, text_interface) and constants.hasText(node.role)) return c.text(member, &node);
@@ -287,8 +379,8 @@ const Call = struct {
         if (std.mem.eql(u8, interface, accessible_interface)) return true;
         switch (c.object) {
             .application => return std.mem.eql(u8, interface, application_interface),
-            .node => |id| {
-                const node = c.app.tree.get(id).?;
+            .node => |at| {
+                const node = at.frame.tree.get(at.id).?;
                 if (std.mem.eql(u8, interface, component_interface)) return true;
                 if (std.mem.eql(u8, interface, action_interface)) return node.actions.count() != 0;
                 if (std.mem.eql(u8, interface, text_interface)) return constants.hasText(node.role);
@@ -328,7 +420,7 @@ const Call = struct {
                 var buffer: [20]u8 = undefined;
                 const digits = switch (c.object) {
                     .application => "",
-                    .node => |id| std.mem.print(&buffer, "{d}", .{@backingInt(id)}) catch unreachable,
+                    .node => |at| std.mem.print(&buffer, "{d}", .{@backingInt(at.id)}) catch unreachable,
                 };
                 return writeVariantString(out, digits);
             }
@@ -345,7 +437,7 @@ const Call = struct {
             // Version and ToolkitVersion.
             return writeVariantString(out, "0.0.0");
         }
-        const node = app.tree.get(c.object.node).?;
+        const node = c.object.node.frame.tree.get(c.object.node.id).?;
         if (is(interface, action_interface)) {
             try out.beginVariant("i");
             return out.writeInt(i32, @intCast(node.actions.count()));
@@ -364,14 +456,14 @@ const Call = struct {
     fn objectName(c: *const Call) []const u8 {
         return switch (c.object) {
             .application => c.app.name,
-            .node => |id| c.app.tree.get(id).?.name,
+            .node => |at| at.frame.tree.get(at.id).?.name,
         };
     }
 
     fn childCount(c: *const Call) usize {
         return switch (c.object) {
-            .application => @intFromBool(c.app.tree.root != null),
-            .node => |id| c.app.tree.get(id).?.children.len,
+            .application => c.app.childCount(),
+            .node => |at| at.frame.tree.get(at.id).?.children.len,
         };
     }
 
@@ -379,8 +471,11 @@ const Call = struct {
     fn childAt(c: *const Call, index: i64) ?Object {
         if (index < 0 or index >= c.childCount()) return null;
         return switch (c.object) {
-            .application => .{ .node = c.app.tree.root.? },
-            .node => |id| .{ .node = c.app.tree.get(id).?.children[@intCast(index)] },
+            .application => application: {
+                const frame = c.app.childFrame(@intCast(index)).?;
+                break :application .{ .node = .{ .frame = frame, .id = frame.tree.root.? } };
+            },
+            .node => |at| .{ .node = .{ .frame = at.frame, .id = at.frame.tree.get(at.id).?.children[@intCast(index)] } },
         };
     }
 
@@ -391,10 +486,10 @@ const Call = struct {
                 try out.writeString(c.app.desktop_name.items);
                 try out.writeObjectPath(if (c.app.desktop_path.items.len != 0) c.app.desktop_path.items else null_path);
             },
-            .node => |id| {
-                if (id == c.app.tree.root) return c.app.writeReference(out, .application);
-                const parent = c.app.tree.parentOf(id) orelse return writeNull(out);
-                return c.app.writeReference(out, .{ .node = parent });
+            .node => |at| {
+                if (at.id == at.frame.tree.root) return c.app.writeReference(out, .application);
+                const parent = at.frame.tree.parentOf(at.id) orelse return writeNull(out);
+                return c.app.writeReference(out, .{ .node = .{ .frame = at.frame, .id = parent } });
             },
         }
     }
@@ -427,7 +522,9 @@ const Call = struct {
             _ = try c.expectArgs("");
             const index: i32 = switch (c.object) {
                 .application => -1,
-                .node => |id| if (id == app.tree.root) 0 else if (app.tree.indexInParent(id)) |at| @intCast(at) else -1,
+                .node => |at| if (at.id == at.frame.tree.root)
+                    if (app.childIndexOf(at.frame)) |frame_index| @intCast(frame_index) else -1
+                else if (at.frame.tree.indexInParent(at.id)) |node_index| @intCast(node_index) else -1,
             };
             return c.replyInt(index);
         }
@@ -490,14 +587,14 @@ const Call = struct {
     fn role(c: *const Call) constants.Role {
         return switch (c.object) {
             .application => .application,
-            .node => |id| constants.roleOf(c.app.tree.get(id).?.role),
+            .node => |at| constants.roleOf(at.frame.tree.get(at.id).?.role),
         };
     }
 
     fn states(c: *const Call) constants.States {
         return switch (c.object) {
             .application => .{},
-            .node => |id| constants.statesOf(&c.app.tree.get(id).?, c.app.tree.focus == id),
+            .node => |at| constants.statesOf(&at.frame.tree.get(at.id).?, at.frame.tree.focus == at.id),
         };
     }
 
@@ -562,9 +659,10 @@ const Call = struct {
             // is moved into the window's, where every box is compared.
             const origin = try c.extentsIn(node.id, coords);
             const own = try c.extentsIn(node.id, coord_window);
-            const hit = app.deepestAt(node.id, x - origin[0] + own[0], y - origin[1] + own[1]);
+            const frame = c.object.node.frame;
+            const hit = deepestAt(&frame.tree, node.id, x - origin[0] + own[0], y - origin[1] + own[1]);
             const out = try c.reply("(so)");
-            if (hit) |id| try app.writeReference(out, .{ .node = id }) else try writeNull(out);
+            if (hit) |id| try app.writeReference(out, .{ .node = .{ .frame = frame, .id = id } }) else try writeNull(out);
             return c.send();
         }
         if (is(member, "GetLayer")) {
@@ -585,7 +683,7 @@ const Call = struct {
         if (is(member, "GrabFocus")) {
             _ = try c.expectArgs("");
             if (!node.actions.contains(.focus)) return c.replyBoolean(false);
-            return c.replyBoolean(asker.ask(.{ .target = node.id, .action = .focus }));
+            return c.replyBoolean(asker.ask(c.object.node.frame.number, .{ .target = node.id, .action = .focus }));
         }
         if (is(member, "SetExtents") or is(member, "SetPosition") or is(member, "SetSize") or is(member, "ScrollTo") or is(member, "ScrollToPoint")) {
             // A zui window places its own elements.
@@ -598,12 +696,13 @@ const Call = struct {
     /// width and height in whole pixels. A Wayland client cannot learn where
     /// its window is, so the screen's coordinates are the window's.
     fn extentsIn(c: *const Call, id: accessibility.Id, coords: u32) Refusal![4]i32 {
-        const box = pixels(c.app.tree.windowBounds(id).?);
+        const tree = &c.object.node.frame.tree;
+        const box = pixels(tree.windowBounds(id).?);
         switch (coords) {
             coord_screen, coord_window => return box,
             coord_parent => {
-                const parent = c.app.tree.parentOf(id) orelse return box;
-                const outer = pixels(c.app.tree.windowBounds(parent).?);
+                const parent = tree.parentOf(id) orelse return box;
+                const outer = pixels(tree.windowBounds(parent).?);
                 return .{ box[0] - outer[0], box[1] - outer[1], box[2], box[3] };
             },
             else => return error.InvalidArgs,
@@ -637,7 +736,7 @@ const Call = struct {
         const chosen = nthAction(node.actions, index) orelse return error.InvalidArgs;
         if (is(member, "GetName") or is(member, "GetLocalizedName")) return c.replyString(constants.actionName(chosen));
         if (is(member, "GetDescription") or is(member, "GetKeyBinding")) return c.replyString("");
-        if (is(member, "DoAction")) return c.replyBoolean(asker.ask(.{ .target = node.id, .action = chosen }));
+        if (is(member, "DoAction")) return c.replyBoolean(asker.ask(c.object.node.frame.number, .{ .target = node.id, .action = chosen }));
         return error.UnknownMethod;
     }
 
@@ -794,9 +893,9 @@ fn writeReference(app: *const Application, out: *dbus.Encoder, object: Object) E
     try out.writeString(app.bus_name.items);
     switch (object) {
         .application => try out.writeObjectPath(root_path),
-        .node => |id| {
+        .node => |at| {
             var buffer: [64]u8 = undefined;
-            try out.writeObjectPath(nodePath(&buffer, id));
+            try out.writeObjectPath(nodePath(&buffer, at.frame.number, at.id));
         },
     }
 }
@@ -808,17 +907,17 @@ fn writeNull(out: *dbus.Encoder) Error!void {
     try out.writeObjectPath(null_path);
 }
 
-/// The deepest node at or under `id` whose box holds the point, in the
-/// window's coordinates, or null when the point is outside `id`.
-fn deepestAt(app: *const Application, id: accessibility.Id, x: i32, y: i32) ?accessibility.Id {
-    const box = pixels(app.tree.windowBounds(id) orelse return null);
+/// The deepest node of `tree` at or under `id` whose box holds the point,
+/// in the window's coordinates, or null when the point is outside `id`.
+fn deepestAt(tree: *const accessibility.Tree, id: accessibility.Id, x: i32, y: i32) ?accessibility.Id {
+    const box = pixels(tree.windowBounds(id) orelse return null);
     if (!contains(box, x, y)) return null;
     // The last child drawn is on top.
-    const children = app.tree.get(id).?.children;
+    const children = tree.get(id).?.children;
     var index = children.len;
     while (index > 0) {
         index -= 1;
-        if (app.deepestAt(children[index], x, y)) |hit| return hit;
+        if (deepestAt(tree, children[index], x, y)) |hit| return hit;
     }
     return id;
 }
@@ -917,14 +1016,17 @@ const counter_nodes = [_]accessibility.Node{
     .{ .id = @fromBackingInt(3), .role = .button, .name = "Increment", .bounds = .{ .x = 16, .y = 56, .w = 120, .h = 44 }, .states = .initOne(.focusable), .actions = .initMany(&.{ .click, .focus }) },
 };
 
-/// What a test's `ask` was handed.
+/// What a test's `ask` was handed: the number of the window, and what was
+/// asked of it.
 const Asked = struct {
+    windows: [4]u32 = undefined,
     requests: [4]accessibility.Request = undefined,
     len: usize = 0,
     accept: bool = true,
 
-    fn ask(asked: *Asked, request: accessibility.Request) bool {
+    fn ask(asked: *Asked, number: u32, request: accessibility.Request) bool {
         if (!asked.accept) return false;
+        asked.windows[asked.len] = number;
         asked.requests[asked.len] = request;
         asked.len += 1;
         return true;
@@ -949,7 +1051,8 @@ const Fixture = struct {
     fn init() !Fixture {
         var app: Application = try .init(testing.allocator, "counter");
         errdefer app.deinit();
-        try app.tree.apply(testing.allocator, &.{ .nodes = &counter_nodes, .focus = @fromBackingInt(3) });
+        const frame = try app.addFrame(1);
+        try frame.tree.apply(testing.allocator, &.{ .nodes = &counter_nodes, .focus = @fromBackingInt(3) });
         try app.register(":1.9", ":1.1", root_path);
         return .{ .app = app, .pair = try .init(testing.allocator, testing.io), .request = .init(testing.allocator) };
     }
@@ -980,9 +1083,9 @@ test "the application's child is the window, whose children are the label and th
     var body = reply.decoder();
     try body.beginStruct();
     try testing.expectEqualStrings(":1.9", try body.readString());
-    try testing.expectEqualStrings(nodePath(&buffer, accessibility.window_id), try body.readObjectPath());
+    try testing.expectEqualStrings(nodePath(&buffer, 1, accessibility.window_id), try body.readObjectPath());
 
-    try buildCall(&f.request, nodePath(&buffer, accessibility.window_id), accessible_interface, "GetChildren", "");
+    try buildCall(&f.request, nodePath(&buffer, 1, accessibility.window_id), accessible_interface, "GetChildren", "");
     reply = try f.answerCall();
     body = reply.decoder();
     const array = try body.beginArray(.struct_begin);
@@ -994,20 +1097,20 @@ test "the application's child is the window, whose children are the label and th
         paths[count] = try body.readObjectPath();
     }
     try testing.expectEqual(2, count);
-    try testing.expectEqualStrings(node_prefix ++ "2", paths[0]);
-    try testing.expectEqualStrings(node_prefix ++ "3", paths[1]);
+    try testing.expectEqualStrings(node_prefix ++ "1/2", paths[0]);
+    try testing.expectEqualStrings(node_prefix ++ "1/3", paths[1]);
 }
 
 test "roles, names and states as libatspi reads them" {
     var f: Fixture = try .init();
     defer f.deinit();
 
-    try buildCall(&f.request, node_prefix ++ "3", accessible_interface, "GetRole", "");
+    try buildCall(&f.request, node_prefix ++ "1/3", accessible_interface, "GetRole", "");
     var reply = try f.answerCall();
     var body = reply.decoder();
     try testing.expectEqual(43, try body.readInt(u32));
 
-    try buildCall(&f.request, node_prefix ++ "2", properties_interface, "Get", "ss");
+    try buildCall(&f.request, node_prefix ++ "1/2", properties_interface, "Get", "ss");
     try f.request.writeString(accessible_interface);
     try f.request.writeString("Name");
     reply = try f.answerCall();
@@ -1015,7 +1118,7 @@ test "roles, names and states as libatspi reads them" {
     try testing.expectEqualStrings("s", try body.readVariant());
     try testing.expectEqualStrings("Clicked 0 times", try body.readString());
 
-    try buildCall(&f.request, node_prefix ++ "3", accessible_interface, "GetState", "");
+    try buildCall(&f.request, node_prefix ++ "1/3", accessible_interface, "GetState", "");
     reply = try f.answerCall();
     body = reply.decoder();
     const array = try body.beginArray(.uint32);
@@ -1038,22 +1141,23 @@ test "the button's click goes to ask, and the reply says whether it was taken" {
     var f: Fixture = try .init();
     defer f.deinit();
 
-    try buildCall(&f.request, node_prefix ++ "3", action_interface, "GetName", "i");
+    try buildCall(&f.request, node_prefix ++ "1/3", action_interface, "GetName", "i");
     try f.request.writeInt(i32, 0);
     var reply = try f.answerCall();
     var body = reply.decoder();
     try testing.expectEqualStrings("click", try body.readString());
 
-    try buildCall(&f.request, node_prefix ++ "3", action_interface, "DoAction", "i");
+    try buildCall(&f.request, node_prefix ++ "1/3", action_interface, "DoAction", "i");
     try f.request.writeInt(i32, 0);
     reply = try f.answerCall();
     body = reply.decoder();
     try testing.expect(try body.readBoolean());
     try testing.expectEqual(1, f.asked.len);
+    try testing.expectEqual(1, f.asked.windows[0]);
     try testing.expectEqual(accessibility.Request{ .target = @fromBackingInt(3), .action = .click }, f.asked.requests[0]);
 
     f.asked.accept = false;
-    try buildCall(&f.request, node_prefix ++ "3", action_interface, "DoAction", "i");
+    try buildCall(&f.request, node_prefix ++ "1/3", action_interface, "DoAction", "i");
     try f.request.writeInt(i32, 0);
     reply = try f.answerCall();
     body = reply.decoder();
@@ -1065,14 +1169,14 @@ test "extents, and the accessible under a point" {
     defer f.deinit();
     var buffer: [64]u8 = undefined;
 
-    try buildCall(&f.request, node_prefix ++ "3", component_interface, "GetExtents", "u");
+    try buildCall(&f.request, node_prefix ++ "1/3", component_interface, "GetExtents", "u");
     try f.request.writeInt(u32, coord_window);
     var reply = try f.answerCall();
     var body = reply.decoder();
     try body.beginStruct();
     for ([_]i32{ 16, 56, 120, 44 }) |value| try testing.expectEqual(value, try body.readInt(i32));
 
-    try buildCall(&f.request, nodePath(&buffer, accessibility.window_id), component_interface, "GetAccessibleAtPoint", "iiu");
+    try buildCall(&f.request, nodePath(&buffer, 1, accessibility.window_id), component_interface, "GetAccessibleAtPoint", "iiu");
     try f.request.writeInt(i32, 20);
     try f.request.writeInt(i32, 60);
     try f.request.writeInt(u32, coord_window);
@@ -1080,9 +1184,9 @@ test "extents, and the accessible under a point" {
     body = reply.decoder();
     try body.beginStruct();
     _ = try body.readString();
-    try testing.expectEqualStrings(node_prefix ++ "3", try body.readObjectPath());
+    try testing.expectEqualStrings(node_prefix ++ "1/3", try body.readObjectPath());
 
-    try buildCall(&f.request, nodePath(&buffer, accessibility.window_id), component_interface, "GetAccessibleAtPoint", "iiu");
+    try buildCall(&f.request, nodePath(&buffer, 1, accessibility.window_id), component_interface, "GetAccessibleAtPoint", "iiu");
     try f.request.writeInt(i32, 400);
     try f.request.writeInt(i32, 60);
     try f.request.writeInt(u32, coord_window);
@@ -1097,14 +1201,14 @@ test "a label's text, word by word" {
     var f: Fixture = try .init();
     defer f.deinit();
 
-    try buildCall(&f.request, node_prefix ++ "2", text_interface, "GetText", "ii");
+    try buildCall(&f.request, node_prefix ++ "1/2", text_interface, "GetText", "ii");
     try f.request.writeInt(i32, 0);
     try f.request.writeInt(i32, -1);
     var reply = try f.answerCall();
     var body = reply.decoder();
     try testing.expectEqualStrings("Clicked 0 times", try body.readString());
 
-    try buildCall(&f.request, node_prefix ++ "2", text_interface, "GetTextAtOffset", "iu");
+    try buildCall(&f.request, node_prefix ++ "1/2", text_interface, "GetTextAtOffset", "iu");
     try f.request.writeInt(i32, 10);
     try f.request.writeInt(u32, 1);
     reply = try f.answerCall();
@@ -1114,7 +1218,7 @@ test "a label's text, word by word" {
     try testing.expectEqual(15, try body.readInt(i32));
 
     // A space belongs to the word before it, which runs to the next start.
-    try buildCall(&f.request, node_prefix ++ "2", text_interface, "GetTextAtOffset", "iu");
+    try buildCall(&f.request, node_prefix ++ "1/2", text_interface, "GetTextAtOffset", "iu");
     try f.request.writeInt(i32, 9);
     try f.request.writeInt(u32, 1);
     reply = try f.answerCall();
@@ -1123,14 +1227,14 @@ test "a label's text, word by word" {
     try testing.expectEqual(8, try body.readInt(i32));
     try testing.expectEqual(10, try body.readInt(i32));
 
-    try buildCall(&f.request, node_prefix ++ "2", text_interface, "GetTextBeforeOffset", "iu");
+    try buildCall(&f.request, node_prefix ++ "1/2", text_interface, "GetTextBeforeOffset", "iu");
     try f.request.writeInt(i32, 10);
     try f.request.writeInt(u32, 1);
     reply = try f.answerCall();
     body = reply.decoder();
     try testing.expectEqualStrings("0 ", try body.readString());
 
-    try buildCall(&f.request, node_prefix ++ "2", text_interface, "GetStringAtOffset", "iu");
+    try buildCall(&f.request, node_prefix ++ "1/2", text_interface, "GetStringAtOffset", "iu");
     try f.request.writeInt(i32, 2);
     try f.request.writeInt(u32, 1);
     reply = try f.answerCall();
@@ -1138,7 +1242,7 @@ test "a label's text, word by word" {
     try testing.expectEqualStrings("Clicked ", try body.readString());
 
     // The button shows its name as no text a tool reads with `Text`.
-    try buildCall(&f.request, node_prefix ++ "3", text_interface, "GetText", "ii");
+    try buildCall(&f.request, node_prefix ++ "1/3", text_interface, "GetText", "ii");
     try f.request.writeInt(i32, 0);
     try f.request.writeInt(i32, -1);
     reply = try f.answerCall();
@@ -1149,20 +1253,20 @@ test "what a tool asks wrongly is refused with the error D-Bus names" {
     var f: Fixture = try .init();
     defer f.deinit();
 
-    try buildCall(&f.request, node_prefix ++ "99", accessible_interface, "GetRole", "");
+    try buildCall(&f.request, node_prefix ++ "1/99", accessible_interface, "GetRole", "");
     var reply = try f.answerCall();
     try testing.expectEqualStrings("org.freedesktop.DBus.Error.UnknownObject", reply.error_name.?);
 
-    try buildCall(&f.request, node_prefix ++ "3", accessible_interface, "GetChildAtIndex", "s");
+    try buildCall(&f.request, node_prefix ++ "1/3", accessible_interface, "GetChildAtIndex", "s");
     try f.request.writeString("zero");
     reply = try f.answerCall();
     try testing.expectEqualStrings("org.freedesktop.DBus.Error.InvalidArgs", reply.error_name.?);
 
-    try buildCall(&f.request, node_prefix ++ "3", accessible_interface, "Frobnicate", "");
+    try buildCall(&f.request, node_prefix ++ "1/3", accessible_interface, "Frobnicate", "");
     reply = try f.answerCall();
     try testing.expectEqualStrings(Connection.unknown_method, reply.error_name.?);
 
-    try buildCall(&f.request, node_prefix ++ "3", properties_interface, "Get", "ss");
+    try buildCall(&f.request, node_prefix ++ "1/3", properties_interface, "Get", "ss");
     try f.request.writeString(accessible_interface);
     try f.request.writeString("Colour");
     reply = try f.answerCall();
@@ -1180,4 +1284,62 @@ test "the registry sets the application's id" {
     const reply = try f.answerCall();
     try testing.expectEqual(.method_return, reply.kind);
     try testing.expectEqual(12, f.app.id);
+}
+
+test "two windows are two frames of one application, and each node is its own window's" {
+    var f: Fixture = try .init();
+    defer f.deinit();
+    var buffer: [64]u8 = undefined;
+    // A second counter, whose nodes have the same ids as the first's.
+    var second = counter_nodes;
+    second[0].bounds = .{ .w = 200, .h = 100 };
+    second[1].name = "Clicked 5 times";
+    const frame = try f.app.addFrame(2);
+    try frame.tree.apply(testing.allocator, &.{ .nodes = &second, .focus = null });
+
+    try buildCall(&f.request, root_path, properties_interface, "Get", "ss");
+    try f.request.writeString(accessible_interface);
+    try f.request.writeString("ChildCount");
+    var reply = try f.answerCall();
+    var body = reply.decoder();
+    _ = try body.readVariant();
+    try testing.expectEqual(2, try body.readInt(i32));
+
+    try buildCall(&f.request, root_path, accessible_interface, "GetChildAtIndex", "i");
+    try f.request.writeInt(i32, 1);
+    reply = try f.answerCall();
+    body = reply.decoder();
+    try body.beginStruct();
+    _ = try body.readString();
+    try testing.expectEqualStrings(nodePath(&buffer, 2, accessibility.window_id), try body.readObjectPath());
+
+    // The frame's parent is the application, and it stands second there.
+    try buildCall(&f.request, nodePath(&buffer, 2, accessibility.window_id), accessible_interface, "GetIndexInParent", "");
+    reply = try f.answerCall();
+    body = reply.decoder();
+    try testing.expectEqual(1, try body.readInt(i32));
+
+    try buildCall(&f.request, node_prefix ++ "2/2", properties_interface, "Get", "ss");
+    try f.request.writeString(accessible_interface);
+    try f.request.writeString("Name");
+    reply = try f.answerCall();
+    body = reply.decoder();
+    _ = try body.readVariant();
+    try testing.expectEqualStrings("Clicked 5 times", try body.readString());
+
+    try buildCall(&f.request, node_prefix ++ "2/3", action_interface, "DoAction", "i");
+    try f.request.writeInt(i32, 0);
+    reply = try f.answerCall();
+    try testing.expectEqual(1, f.asked.len);
+    try testing.expectEqual(2, f.asked.windows[0]);
+
+    // The first window closes, and the second is the only child left.
+    try testing.expectEqual(Removed{ .root = accessibility.window_id, .index = 0 }, f.app.removeFrame(1).?);
+    try buildCall(&f.request, node_prefix ++ "1/2", accessible_interface, "GetRole", "");
+    reply = try f.answerCall();
+    try testing.expectEqualStrings("org.freedesktop.DBus.Error.UnknownObject", reply.error_name.?);
+    try buildCall(&f.request, nodePath(&buffer, 2, accessibility.window_id), accessible_interface, "GetIndexInParent", "");
+    reply = try f.answerCall();
+    body = reply.decoder();
+    try testing.expectEqual(0, try body.readInt(i32));
 }

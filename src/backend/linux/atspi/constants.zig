@@ -178,12 +178,13 @@ pub const States = bitpack struct(u64) {
 };
 
 /// The AT-SPI states of a zui node. Every node is shown, visible and,
-/// unless it is disabled, enabled and sensitive. zui knows no window that a
-/// tool could see and not use, so the window is active.
+/// unless it is disabled, enabled and sensitive. The node of a window is
+/// active while the window has the keyboard's focus, which its own state
+/// `active` says.
 pub fn statesOf(node: *const accessibility.Node, is_focused: bool) States {
     const disabled = node.states.contains(.disabled);
     return .{
-        .active = node.role == .window,
+        .active = node.states.contains(.active),
         .enabled = !disabled,
         .sensitive = !disabled,
         .showing = true,

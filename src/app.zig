@@ -89,6 +89,10 @@ pub fn App(comptime Backend: type) type {
         platform: Backend.Platform,
         /// What the renderer of every window shares, made once in `init`.
         renderers: RendererContext,
+        /// What the accessibility provider of every window shares, made once
+        /// in `init`: on Linux, the one application that a screen reader
+        /// finds, with a frame for each window.
+        providers: ProviderContext,
         /// The open windows, oldest first.
         windows: std.ArrayList(*Window) = .empty,
         stats: Stats = .{},
@@ -101,6 +105,7 @@ pub fn App(comptime Backend: type) type {
 
         pub const Options = Backend.Platform.Options;
         const RendererContext = Core.Window(Backend).RendererContext;
+        const ProviderContext: type = Core.Window(Backend).AccessibilityContext;
 
         /// What `openWindow` takes: what the platform opens the window
         /// with, the bindings that its key presses go through, and the
@@ -212,25 +217,28 @@ pub fn App(comptime Backend: type) type {
             }
         };
 
-        /// Connects to the platform, and makes what the renderers share. No
-        /// window is open yet.
+        /// Connects to the platform, and makes what the renderers share and
+        /// what the accessibility providers share. No window is open yet.
         pub fn init(gpa: Allocator, io: Io, options: Options) !Self {
             var platform: Backend.Platform = try .init(gpa, io, options);
             errdefer platform.deinit();
             // The other way round, the NVIDIA driver reports a lost surface
             // from a present while the compositor goes away, before the
             // platform can say that the connection ended.
-            const renderers: RendererContext = if (RendererContext == void) {} else try .init(gpa, io);
-            return .{ .gpa = gpa, .io = io, .platform = platform, .renderers = renderers };
+            var renderers: RendererContext = if (RendererContext == void) {} else try .init(gpa, io);
+            errdefer if (RendererContext != void) renderers.deinit();
+            const providers: ProviderContext = if (ProviderContext == void) {} else try .init(gpa, io);
+            return .{ .gpa = gpa, .io = io, .platform = platform, .renderers = renderers, .providers = providers };
         }
 
-        /// Closes every window that is still open, then what the renderers
-        /// share, and the platform.
+        /// Closes every window that is still open, then what the providers
+        /// and the renderers share, and the platform.
         pub fn deinit(app: *Self) void {
             while (app.windows.items.len != 0) {
                 app.closeWindow(app.windows.items[app.windows.items.len - 1]);
             }
             app.windows.deinit(app.gpa);
+            if (ProviderContext != void) app.providers.deinit();
             if (RendererContext != void) app.renderers.deinit();
             app.platform.deinit();
             app.* = undefined;
@@ -252,7 +260,8 @@ pub fn App(comptime Backend: type) type {
             const platform_window = try app.platform.openWindow(.{ .title = options.title, .size = options.size });
             errdefer app.platform.closeWindow(platform_window);
             window.* = .{ .platform = platform_window, .content = undefined };
-            window.content = try .initShared(gpa, app.io, &app.renderers, Root, props, .{
+            window.content = try .initContexts(gpa, app.io, .{ .renderer = &app.renderers, .accessibility = &app.providers }, Root, props, .{
+                .title = options.title,
                 .size = platform_window.size(),
                 .scale = platform_window.scale(),
                 .surface = platform_window.surface(),

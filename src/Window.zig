@@ -882,6 +882,20 @@ pub fn Window(comptime Backend: type) type {
         const draws_damage = backend.drawsDamage(Backend.Renderer);
         /// What the renderers of an app's windows share, or `void`.
         pub const RendererContext = backend.RendererContext(Backend.Renderer);
+        /// What the accessibility providers of an app's windows share, such
+        /// as the one application that a screen reader finds on Linux, or
+        /// `void`. A provider that declares a `Context` takes it after `io`,
+        /// as a renderer that declares one does.
+        pub const AccessibilityContext: type = if (@hasDecl(Provider, "Context")) Provider.Context else void;
+
+        /// What the windows of one app share, which `initContexts` takes:
+        /// what their renderers share and what their accessibility providers
+        /// share, each a pointer to `{}` when the backend shares nothing
+        /// there. Both outlive the window and keep their addresses.
+        pub const Contexts = struct {
+            renderer: *RendererContext,
+            accessibility: *AccessibilityContext,
+        };
 
         /// Creates a window whose root view is a `Root`. The app keeps
         /// whatever `props` points at alive until `deinit`. Nothing is drawn
@@ -897,11 +911,28 @@ pub fn Window(comptime Backend: type) type {
         /// and whose text system takes `text_options`, which hold the
         /// options of its text stack. The context outlives the window and
         /// keeps its address. A renderer with no `Context` takes a pointer to
-        /// `{}`, as `init` hands it.
+        /// `{}`, as `init` hands it. An accessibility provider with a
+        /// `Context` needs `initContexts`.
         pub fn initShared(
             gpa: Allocator,
             io: Io,
             context: *RendererContext,
+            comptime Root: type,
+            props: Root.Props,
+            options: Self.Options,
+            text_options: text.System(Backend.Text).Options,
+        ) !@This() {
+            if (AccessibilityContext != void) @compileError(@typeName(Provider) ++ " takes a context: create the window with `initContexts`");
+            var none: void = {};
+            return initContexts(gpa, io, .{ .renderer = context, .accessibility = &none }, Root, props, options, text_options);
+        }
+
+        /// Creates a window as `initShared` does, whose renderer and
+        /// accessibility provider take what `contexts` points at.
+        pub fn initContexts(
+            gpa: Allocator,
+            io: Io,
+            contexts: Contexts,
             comptime Root: type,
             props: Root.Props,
             options: Self.Options,
@@ -913,13 +944,16 @@ pub fn Window(comptime Backend: type) type {
             errdefer core.deinit();
             var system: text.System(Backend.Text) = try .init(gpa, io, text_options);
             errdefer system.deinit(gpa);
-            var provider: Provider = try .init(gpa, io, options.wake);
+            var provider: Provider = if (AccessibilityContext == void)
+                try .init(gpa, io, options.wake)
+            else
+                try .init(gpa, io, contexts.accessibility, options.wake);
             errdefer provider.deinit();
             const size = deviceSize(options.size, options.scale);
             const renderer: Backend.Renderer = if (RendererContext == void)
                 try .init(gpa, io, options.surface, size)
             else
-                try .init(gpa, io, context, options.surface, size);
+                try .init(gpa, io, contexts.renderer, options.surface, size);
             return .{ .core = core, .text = system, .renderer = renderer, .accessibility = provider };
         }
 
