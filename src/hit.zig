@@ -30,12 +30,19 @@
 //! neither drawn nor hit. A transformed element outside a 3D context is a
 //! context of its own, hit the same way.
 //!
+//! A view whose elements position themselves or declare a `z-index` paints
+//! in the order of its stacking contexts, and is hit in the same order: the
+//! element that the last paint drew last at a point takes it, each element
+//! moved as paint placed it, through the clips that apply to it and the
+//! offsets of the sticky elements around it.
+//!
 //! `find` walks each list back from its end and stops at the first match, as
 //! `findScalarLast` does in std/mem.zig. `Ancestors` is an iterator with a
 //! `next`, as `TokenIterator` is there.
 
 const std = @import("std");
 const geometry = @import("geometry.zig");
+const position = @import("layout/position.zig");
 const scene = @import("scene.zig");
 const space = @import("space.zig");
 const style = @import("style.zig");
@@ -121,11 +128,14 @@ fn findIn(comptime is_flat: bool, noalias views: *const Views, noalias drawn: *c
     // A tape that changed since its layout has no rectangles yet.
     if (views.dirty[index].layout) return null;
     const tape = &views.tape[index];
+    // A tape that positions an element has a list of transforms too, so a
+    // tape with neither pays for one test.
     if (!is_flat and tape.transforms != null) {
         const segment = views.segment[index];
         if (segment < drawn.spatial.items.len and drawn.spatial.items[segment].planes.items.len != 0) {
             return findSpatial(views, drawn, index, point, wanted, scale);
         }
+        if (isStacked(tape)) return findStacked(views, drawn, index, point, wanted, scale);
     }
     const nodes = tape.nodes.slice();
     const rects = nodes.items(.rect);
@@ -176,6 +186,63 @@ fn findIn(comptime is_flat: bool, noalias views: *const Views, noalias drawn: *c
     }
     if (under) |hit| return hit;
     return if (own) |target| .{ .view = index, .target = target } else null;
+}
+
+/// `findIn` for a view whose last paint followed its stacking contexts: the
+/// element hit is the one with the highest place in the order of that
+/// paint, and a view mounted in a slot stands at the slot's place. Out of
+/// line, as `findSpatial` is, so that a view with no positioned element pays
+/// for none of it.
+noinline fn findStacked(views: *const Views, drawn: *const scene.Scene, index: u32, point: Point, wanted: Tape.Target.Flags, scale: f32) ?Hit {
+    const tape = &views.tape[index];
+    const rank = tape.positionScratch().?.rank.items;
+    const nodes = tape.nodes.slice();
+    const rects = nodes.items(.rect);
+    const targets = tape.targets.items;
+
+    var own: ?u32 = null;
+    var best: u32 = 0;
+    for (targets, 0..) |target, i| {
+        if (!target.flags.hasAny(wanted)) continue;
+        const place = rank[target.node];
+        if (place == position.none or (own != null and place < best)) continue;
+        const at = position.reach(tape, target.node, point, scale) orelse continue;
+        if (contains(rects[target.node], at)) {
+            own = @intCast(i);
+            best = place;
+        }
+    }
+
+    var under: ?Hit = null;
+    const segments = drawn.segments.items;
+    const layouts = nodes.items(.layout);
+    for (views.children[index].items) |child| {
+        const slot = views.slot[child];
+        const place = rank[slot];
+        if (place == position.none or ((own != null or under != null) and place < best)) continue;
+        const at = position.reach(tape, slot, point, scale) orelse continue;
+        if (tape.clipOf(slot)) |clip| {
+            if (!contains(tape.clips.items[clip].rect, at)) continue;
+        }
+        const padding = layouts[slot].padding;
+        const inside: Point = .{
+            .x = at.x - rects[slot].x - padding.left,
+            .y = at.y - rects[slot].y - padding.top,
+        };
+        if (views.children[child].items.len == 0 and !contains(segments[views.segment[child]].bounds, inside)) continue;
+        if (findIn(false, views, drawn, child, inside, wanted, scale)) |hit| {
+            under = hit;
+            best = place;
+        }
+    }
+    if (under) |hit| return hit;
+    return if (own) |target| .{ .view = index, .target = target } else null;
+}
+
+/// Whether the last paint of `tape` followed its stacking contexts.
+fn isStacked(tape: *const Tape) bool {
+    const positions = tape.positionScratch() orelse return false;
+    return positions.records.items.len != 0 and positions.rank.items.len == tape.nodes.len;
 }
 
 /// `findIn` for a view whose last paint gave it planes. Its elements that

@@ -16,6 +16,8 @@
 //! `transforms` for 3D transforms, `accessibles` for what a tool that reads
 //! the window sees, `flexboxes` and `grids` for flexbox, `display` and CSS
 //! grid, and `inherited` for what an element hands down to its descendants.
+//! What elements declare of positioning and `z-index` lives in the layout
+//! scratch, as `LayoutScratch.position`.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -27,6 +29,8 @@ const style = @import("style.zig");
 const grid = @import("layout/grid.zig");
 const block = @import("layout/block.zig");
 const image_fit = @import("image/fit.zig");
+const Paths = @import("path/Declared.zig");
+const position = @import("layout/position.zig");
 const text = @import("text.zig");
 const Tape = @This();
 
@@ -492,6 +496,9 @@ pub const Decor = struct {
     /// gives it. An element that draws one always has a decor, so that it
     /// costs a tape that draws none nothing.
     image: ?Image = null,
+    /// The path the element draws in its content box, as an index into
+    /// `paths`, which `Ui.path` gives it, or `none`.
+    path: u32 = none,
     /// Written by paint, for a decor whose opacity is under one: the
     /// product of its opacity and the opacity of every element around it.
     alpha: f32 = 1,
@@ -505,6 +512,23 @@ pub const Decor = struct {
     /// What `box` declares for the element at `node`.
     pub fn init(node: u32, box: style.Box) Decor {
         return .{ .node = node, .shadow = box.shadow, .gradient = box.gradient, .opacity = box.opacity };
+    }
+};
+
+/// What an element declares of positioning and stacking: how it is placed,
+/// its insets and its `z-index`. Few elements declare any, so it lives in
+/// `LayoutScratch.position`, and an element that lacks it pays nothing for
+/// it.
+pub const Position = struct {
+    /// The element, as an index into `nodes`.
+    node: u32,
+    position: style.Position,
+    inset: style.Inset,
+    z_index: ?i32,
+
+    /// What `box` declares for the element at `node`.
+    pub inline fn init(node: u32, box: style.Box) Position {
+        return .{ .node = node, .position = box.position, .inset = box.inset, .z_index = box.z_index };
     }
 };
 
@@ -870,6 +894,11 @@ decors: std.ArrayList(Decor) = .empty,
 /// the 1,841 a scroll of the benchmark costs, measured with `zig build
 /// bench-check`, where a pointer costs none.
 transforms: ?*std.ArrayList(Transform) = null,
+/// The paths the elements draw, in declaration order, or null for a tape
+/// that never had one, behind a pointer as `transforms` is. `Ui.path`
+/// empties it at a render's first path, since a line here cost the
+/// benchmark's `table past` 0.11%.
+paths: ?*Paths = null,
 /// The elements that described themselves for a tool that reads the window,
 /// in declaration order.
 accessibles: std.ArrayList(Accessible) = .empty,
@@ -906,6 +935,10 @@ pub fn deinit(tape: *Tape, gpa: Allocator) void {
     }
     tape.accessibles.deinit(gpa);
     tape.inherited.deinit(gpa);
+    if (tape.paths) |paths| {
+        paths.deinit(gpa);
+        gpa.destroy(paths);
+    }
     tape.* = undefined;
 }
 
@@ -923,7 +956,10 @@ pub fn clearRetainingCapacity(tape: *Tape) void {
     tape.selectables.clearRetainingCapacity();
     tape.targets.clearRetainingCapacity();
     tape.decors.clearRetainingCapacity();
-    if (tape.transforms) |transforms| transforms.clearRetainingCapacity();
+    if (tape.transforms) |transforms| {
+        transforms.clearRetainingCapacity();
+        if (tape.positionScratch()) |positions| positions.records.clearRetainingCapacity();
+    }
     tape.accessibles.clearRetainingCapacity();
     tape.inherited.clearRetainingCapacity();
     tape.flexboxes.clearRetainingCapacity();
@@ -957,6 +993,10 @@ pub const LayoutScratch = struct {
     /// What layout keeps for block flow and for the elements whose
     /// `display` makes no box.
     block: block.Scratch = .{},
+    /// What the elements that position themselves or declare a `z-index`
+    /// declared, with what layout and paint keep for them, or null for a
+    /// tape that never had one.
+    position: ?*position.Scratch = null,
 
     pub fn deinit(scratch: *LayoutScratch) void {
         const gpa = scratch.gpa;
@@ -968,6 +1008,10 @@ pub const LayoutScratch = struct {
         scratch.grid_nodes.deinit(gpa);
         scratch.grid_subgrids.deinit(gpa);
         scratch.block.deinit(gpa);
+        if (scratch.position) |positions| {
+            positions.deinit();
+            gpa.destroy(positions);
+        }
         scratch.* = undefined;
     }
 };
@@ -992,6 +1036,44 @@ pub fn appendFlexbox(tape: *Tape, gpa: Allocator, flexbox: Flexbox) Allocator.Er
 pub fn appendGrid(tape: *Tape, gpa: Allocator, record: Grid) Allocator.Error!void {
     try tape.ensureLayoutScratch(gpa);
     try tape.grids.append(gpa, record);
+}
+
+/// Keeps what an element declared of positioning and stacking, in the
+/// tape's `layout_scratch`. The tape gets a list of transforms too, empty or
+/// not, so that the tests on the path of every frame that pass over a tape
+/// with no transform, in `clearRetainingCapacity` and in a hit test, pass
+/// over a tape with no positioned element as well. A field of its own made
+/// every tape 8 bytes larger, which cost a frame of the benchmark's text
+/// scene 2,014 instructions, as `zig build bench-check` counted them.
+pub fn appendPosition(tape: *Tape, gpa: Allocator, record: Position) Allocator.Error!void {
+    try tape.ensureLayoutScratch(gpa);
+    if (tape.transforms == null) {
+        const made = try gpa.create(std.ArrayList(Transform));
+        made.* = .empty;
+        tape.transforms = made;
+    }
+    const scratch = tape.layout_scratch.?;
+    const positions = scratch.position orelse made: {
+        const made = try gpa.create(position.Scratch);
+        made.* = .{ .gpa = gpa };
+        scratch.position = made;
+        break :made made;
+    };
+    try positions.records.append(gpa, record);
+}
+
+/// What layout and paint keep for the positioned elements of the tape, or
+/// null for a tape that never declared one.
+pub fn positionScratch(tape: *const Tape) ?*position.Scratch {
+    const scratch = tape.layout_scratch orelse return null;
+    return scratch.position;
+}
+
+/// What the elements of the tape declare of positioning and stacking, in
+/// declaration order.
+pub fn declaredPositions(tape: *const Tape) []const Position {
+    const positions = tape.positionScratch() orelse return &.{};
+    return positions.records.items;
 }
 
 /// Appends a text and returns its index. `run` names bytes that are in
@@ -1088,10 +1170,11 @@ pub fn appendTransform(tape: *Tape, gpa: Allocator, transform: Transform) Alloca
     try transforms.append(gpa, transform);
 }
 
-/// Whether an element of the tape draws a picture.
+/// Whether an element of the tape draws a picture or a path, whose texels
+/// are in the atlas.
 pub fn hasImages(tape: *const Tape) bool {
     for (tape.decors.items) |decor| {
-        if (decor.image != null) return true;
+        if (decor.image != null or decor.path != Decor.none) return true;
     }
     return false;
 }

@@ -3,13 +3,14 @@
 //! Each code point is one glyph whose advance is half the font size, so a
 //! test can work out every position by hand. A rasterized glyph is a solid
 //! box, and white space has no bitmap. An icon covers its whole raster, as
-//! `zui.icon.record` asks of a backend. The stack counts the calls made to it,
+//! `zui.icon.record` asks of a backend, and so does a path. The stack counts the calls made to it,
 //! as `std.testing.FailingAllocator` counts allocations, so that a test can
 //! tell cached work from repeated work.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Icon = @import("../icon.zig").Icon;
+const path = @import("../path.zig");
 const scene = @import("../scene.zig");
 const text = @import("../text.zig");
 const Text = @This();
@@ -22,6 +23,8 @@ shape_calls: usize = 0,
 rasterize_calls: usize = 0,
 /// How many times `rasterizeIcon` ran.
 rasterize_icon_calls: usize = 0,
+/// How many times `rasterizePath` ran.
+rasterize_path_calls: usize = 0,
 
 pub const Options = struct {};
 
@@ -126,6 +129,23 @@ pub fn rasterizeIcon(
 ) Allocator.Error!void {
     _ = icon;
     stack.rasterize_icon_calls += 1;
+    try out.appendNTimes(gpa, 0xff, @as(usize, width) * height);
+}
+
+/// Appends `width` times `height` bytes of full coverage, whatever `drawn`
+/// and `paint` say, as `zui.path.element` asks of a stack.
+pub fn rasterizePath(
+    stack: *Text,
+    gpa: Allocator,
+    drawn: path.Path,
+    paint: path.Paint,
+    width: u16,
+    height: u16,
+    out: *std.ArrayList(u8),
+) Allocator.Error!void {
+    _ = drawn;
+    _ = paint;
+    stack.rasterize_path_calls += 1;
     try out.appendNTimes(gpa, 0xff, @as(usize, width) * height);
 }
 
