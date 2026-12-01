@@ -5,6 +5,15 @@
 //! A debug build loads the validation layer and logs what it reports as
 //! errors, and the test runner fails a test that logged one. So every test
 //! here also checks that the renderer used Vulkan as the layer demands.
+//!
+//! What a pixel holds follows from one rule of the record shader. A quad
+//! covers a pixel by how far the pixel's center is inside the quad's edge:
+//! all of it from half a pixel inside, none of it from half a pixel outside,
+//! and in between the share that grows evenly with the distance. The center
+//! of pixel 10 is at 10.5. So a quad from 16 to 48 fills the pixels 16 to 47
+//! and leaves 15 and 48 alone, a quad from 10.5 covers half of pixel 10, and
+//! a quad from 10.25 covers three quarters of it. `shaders/test.zig` tests
+//! the shader itself. These tests are about what the renderer hands it.
 
 const std = @import("std");
 const testing = std.testing;
@@ -95,6 +104,19 @@ const Picture = struct {
         return picture.expectNear(x, y, expected, 0);
     }
 
+    /// Fails unless the pixel is `color` over nothing, where the record
+    /// covers `share` of the pixel. One step either way is the rounding of a
+    /// float to a byte.
+    fn expectShare(picture: Picture, x: u32, y: u32, color: Color, share: f32) !void {
+        const alpha = @as(f32, color.a) / 255 * share;
+        return picture.expectNear(x, y, .{
+            .r = @round(@as(f32, color.r) * alpha),
+            .g = @round(@as(f32, color.g) * alpha),
+            .b = @round(@as(f32, color.b) * alpha),
+            .a = @round(255 * alpha),
+        }, 1);
+    }
+
     /// Fails unless every channel of the pixel is within `tolerance` of
     /// `expected`.
     fn expectNear(picture: Picture, x: u32, y: u32, expected: Color, tolerance: u8) !void {
@@ -117,6 +139,7 @@ const white: Color = .rgb(0xffffff);
 const red: Color = .rgb(0xff0000);
 const green: Color = .rgb(0x00ff00);
 const blue: Color = .rgb(0x0000ff);
+const yellow: Color = .rgb(0xffcc00);
 
 test "a scene with no items is its background" {
     var stage: Stage = try .init(.{ 8, 4 });
@@ -326,6 +349,157 @@ test "a placement's opacity scales alpha" {
     try picture.expectNear(12, 8, .{ .r = 128, .g = 128, .b = 128, .a = 128 }, 1);
     try picture.expectNear(20, 8, .{ .r = 64, .g = 64, .b = 64, .a = 64 }, 1);
     try picture.expect(28, 8, .transparent);
+}
+
+test "an edge inside a pixel covers the share of the pixel that lies inside it" {
+    var stage: Stage = try .init(.{ 64, 16 });
+    defer stage.deinit();
+    try stage.add(.{ .clip = everything }, &.{
+        // Edges at 10.5 and 30.5, through the centers of two pixels.
+        .quad(.{ .rect = .{ .x = 10.5, .y = 2, .w = 20, .h = 4 }, .background = orange }),
+        // Edges at 10.25 and 30.25, a quarter of a pixel before two centers.
+        .quad(.{ .rect = .{ .x = 10.25, .y = 10, .w = 20, .h = 4 }, .background = orange }),
+    });
+    var picture = try stage.draw();
+    defer picture.deinit();
+
+    try picture.expect(9, 3, .transparent);
+    try picture.expectShare(10, 3, orange, 0.5);
+    try picture.expect(11, 3, orange);
+    try picture.expect(29, 3, orange);
+    try picture.expectShare(30, 3, orange, 0.5);
+    try picture.expect(31, 3, .transparent);
+
+    try picture.expect(9, 11, .transparent);
+    try picture.expectShare(10, 11, orange, 0.75);
+    try picture.expect(11, 11, orange);
+    try picture.expect(29, 11, orange);
+    try picture.expectShare(30, 11, orange, 0.25);
+    try picture.expect(31, 11, .transparent);
+}
+
+test "a clip cuts an antialiased edge at the nearest pixel boundary" {
+    var stage: Stage = try .init(.{ 64, 16 });
+    defer stage.deinit();
+    // The quad covers half of the pixels 10 and 30, as the test above shows.
+    const quad: scene.Record = .quad(.{ .rect = .{ .x = 10.5, .w = 20, .h = 4 }, .background = orange });
+    // A clip from 11 to 30 lets neither half through.
+    try stage.add(.{ .offset = .{ .y = 2 }, .clip = .{ .x = 11, .w = 19, .h = 16 } }, &.{quad});
+    // A clip from 10.25 to 30.25 becomes one from 10 to 30.
+    try stage.add(.{ .offset = .{ .y = 10 }, .clip = .{ .x = 10.25, .w = 20, .h = 16 } }, &.{quad});
+    var picture = try stage.draw();
+    defer picture.deinit();
+
+    try picture.expect(10, 3, .transparent);
+    try picture.expect(11, 3, orange);
+    try picture.expect(29, 3, orange);
+    try picture.expect(30, 3, .transparent);
+
+    try picture.expect(9, 11, .transparent);
+    try picture.expectShare(10, 11, orange, 0.5);
+    try picture.expect(29, 11, orange);
+    try picture.expect(30, 11, .transparent);
+}
+
+test "a quad has its rounded corners and its border at its placement's offset and the scene's scale" {
+    var stage: Stage = try .init(.{ 64, 64 });
+    defer stage.deinit();
+    stage.drawn.viewport = .{ .w = 32, .h = 32 };
+    stage.drawn.scale = 2;
+    stage.drawn.background = navy;
+    // In device pixels the quad covers 8 to 48 across and 12 to 44 down. Its
+    // border is 2 wide, and its corners turn with a radius of 8.
+    try stage.add(.{ .offset = .{ .x = 3, .y = 5 }, .clip = everything }, &.{.quad(.{
+        .rect = .{ .x = 1, .y = 1, .w = 20, .h = 16 },
+        .background = blue,
+        .border_color = yellow,
+        .border_widths = .all(1),
+        .corner_radii = .all(4),
+    })});
+    var picture = try stage.draw();
+    defer picture.deinit();
+
+    try picture.expect(7, 28, navy);
+    try picture.expect(8, 28, yellow);
+    try picture.expect(9, 28, yellow);
+    try picture.expect(10, 28, blue);
+    try picture.expect(45, 28, blue);
+    try picture.expect(46, 28, yellow);
+    try picture.expect(47, 28, yellow);
+    try picture.expect(48, 28, navy);
+    try picture.expect(28, 11, navy);
+    try picture.expect(28, 12, yellow);
+    try picture.expect(28, 13, yellow);
+    try picture.expect(28, 14, blue);
+    try picture.expect(28, 43, yellow);
+    try picture.expect(28, 44, navy);
+    // The top-left arc has its center at 16, 20. These two centers are more
+    // than 8.5 from it.
+    try picture.expect(8, 12, navy);
+    try picture.expect(9, 13, navy);
+    // 7.1 from it: inside the outer arc and outside the inner one, of 6.
+    try picture.expect(10, 15, yellow);
+    // 3.5 from it.
+    try picture.expect(13, 17, blue);
+    // The bottom-right arc has its center at 40, 36.
+    try picture.expect(47, 43, navy);
+}
+
+test "a glyph larger than its source mixes the texels on either side of a pixel" {
+    var stage: Stage = try .init(.{ 16, 16 });
+    defer stage.deinit();
+    stage.drawn.background = black;
+    // Two texels, drawn four pixels wide. The four centers lie at 0.25,
+    // 0.75, 1.25 and 1.75 texels, and a texel's own center at half a texel.
+    const source: scene.AtlasRect = .{ .x = 100, .y = 50, .w = 2, .h = 1 };
+    try stage.upload(.a8, 0, source, &.{ 0, 255 });
+    // The texels around the source, which the glyph must not show.
+    try stage.upload(.a8, 0, .{ .x = 99, .y = 50, .w = 1, .h = 1 }, &.{255});
+    try stage.upload(.a8, 0, .{ .x = 102, .y = 50, .w = 1, .h = 1 }, &.{0});
+    try stage.add(.{ .clip = everything }, &.{.glyph(.{ .x = 4, .y = 4, .w = 4, .h = 2 }, source, 0, white)});
+    var picture = try stage.draw();
+    defer picture.deinit();
+
+    // Before the first texel's center there is nothing to mix it with.
+    try picture.expect(4, 4, black);
+    // A quarter of the way from the first texel to the second, then three.
+    try picture.expectNear(5, 4, .{ .r = 64, .g = 64, .b = 64, .a = 255 }, 1);
+    try picture.expectNear(6, 4, .{ .r = 191, .g = 191, .b = 191, .a = 255 }, 1);
+    try picture.expect(7, 4, white);
+    try picture.expect(3, 4, black);
+    try picture.expect(8, 4, black);
+}
+
+test "a record lands at its rectangle times the scale on a target of another size than the viewport" {
+    // A window one device pixel wider and taller than the scene was laid out
+    // for, as in the middle of a resize.
+    var stage: Stage = try .init(.{ 65, 65 });
+    defer stage.deinit();
+    stage.drawn.viewport = .{ .w = 64, .h = 64 };
+    stage.drawn.background = black;
+    var coverage: [16]u8 = undefined;
+    for (&coverage, 0..) |*texel, index| texel.* = @intCast(index * 16 + 15);
+    const source: scene.AtlasRect = .{ .x = 8, .y = 8, .w = 4, .h = 4 };
+    try stage.upload(.a8, 0, source, &coverage);
+    try stage.add(.{ .clip = everything }, &.{
+        .glyph(.{ .x = 60, .y = 10, .w = 4, .h = 4 }, source, 0, white),
+        .quad(.{ .rect = .{ .x = 60, .y = 60, .w = 4, .h = 4 }, .background = orange }),
+    });
+    var picture = try stage.draw();
+    defer picture.deinit();
+
+    // Every pixel shows one texel, and none shows a mix of two.
+    for (coverage, 0..) |texel, index| {
+        const x: u32 = @intCast(index % 4);
+        const y: u32 = @intCast(index / 4);
+        try picture.expect(60 + x, 10 + y, .{ .r = texel, .g = texel, .b = texel, .a = 255 });
+    }
+    try picture.expect(59, 60, black);
+    try picture.expect(60, 60, orange);
+    try picture.expect(63, 63, orange);
+    // The pixels the scene was not laid out for hold the background.
+    try picture.expect(64, 62, black);
+    try picture.expect(62, 64, black);
 }
 
 test "a glyph record shows the coverage that was uploaded" {

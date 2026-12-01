@@ -8,6 +8,14 @@
 //! constants, and one call draws a four-vertex strip for each record. Colors
 //! are sRGB bytes blended as they are, premultiplied, on a `UNORM` target.
 //!
+//! `shaders/record.vert` and `shaders/record.frag` turn a record into
+//! pixels, and say how. Two of their rules shape this file. The fragment
+//! stage measures in device pixels from the target's top-left corner, so the
+//! viewport covers the whole target and a record lands at its rectangle
+//! times the scene's scale. And a quad draws half a device pixel past its
+//! rectangle, where its edge is antialiased, so the scissor is what keeps a
+//! placement's clip.
+//!
 //! Two frames are in flight, so the CPU records one while the GPU draws the
 //! other. Each has its own command buffer and buffers, which keep their
 //! capacity, so a steady frame allocates nothing.
@@ -63,9 +71,10 @@ const attributes = [_]vk.Pipeline.Attribute{
     .{ .location = 6, .format = .r16_uint, .offset = @offsetOf(scene.Record, "page") },
 };
 
-/// What both shader stages read for one draw item.
+/// What the vertex stage reads for one draw item, laid out as the `Frame`
+/// block of `shaders/record.vert`.
 const PushConstants = extern struct {
-    /// The window's size in logical pixels.
+    /// The target's size in logical pixels.
     viewport: geometry.Size,
     /// Added to every record's rectangle.
     offset: geometry.Point,
@@ -516,6 +525,14 @@ fn recordUploads(renderer: *const Renderer, commands: vk.CommandBuffer, frame: *
 /// Copies each visible item's records into the instance buffer and records
 /// its draw.
 fn recordItems(renderer: *const Renderer, commands: vk.CommandBuffer, frame: *Frame, drawn: *const scene.Scene, size: [2]u32) void {
+    // The target's size in logical pixels, and not the scene's viewport. The
+    // two differ when a window's size is not a whole number of device pixels,
+    // or when a scene laid out for one size is drawn on a target of another.
+    // Mapping by the target keeps one device pixel for each texel of a glyph.
+    const viewport: geometry.Size = .{
+        .w = @as(f32, @floatFromInt(size[0])) / drawn.scale,
+        .h = @as(f32, @floatFromInt(size[1])) / drawn.scale,
+    };
     var first_instance: u32 = 0;
     // The placement whose scissor and constants are set, and whether
     // anything drawn with it can show.
@@ -531,7 +548,7 @@ fn recordItems(renderer: *const Renderer, commands: vk.CommandBuffer, frame: *Fr
             if (!is_visible) continue;
             commands.setScissor(area.?);
             const constants: PushConstants = .{
-                .viewport = drawn.viewport,
+                .viewport = viewport,
                 .offset = placement.offset,
                 .scale = drawn.scale,
                 .opacity = placement.opacity,
