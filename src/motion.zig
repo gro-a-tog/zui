@@ -11,6 +11,8 @@ pub const Easing = @import("motion/easing.zig").Easing;
 pub const Spring = @import("motion/Spring.zig");
 pub const Steps = @import("motion/Steps.zig");
 
+pub const interpolate = @import("motion/interpolate.zig");
+pub const lerp = interpolate.lerp;
 pub const time = @import("motion/time.zig");
 
 test {
