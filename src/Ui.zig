@@ -72,6 +72,11 @@ err: ?Allocator.Error = null,
 /// The text style in effect where the body is declaring: what a text that
 /// sets nothing of its own shows with.
 text_style: style.Inherited.Resolved = .{},
+/// The innermost open element of the running body that set a text color,
+/// as an index into its tape, or the root when none did. A text or an icon
+/// declared here takes its color from it, and so do the looks that reach
+/// one: see `Tape.Text.color_source`.
+color_source: u32 = 0,
 /// The elements that set a text style and are open, innermost last, of
 /// which the first `text_depth` hold. A fixed array, because a `Ui` lasts
 /// one pass and a list that it owned would allocate in every frame.
@@ -87,6 +92,8 @@ const TextScope = struct {
     owner: u32,
     /// The style in effect outside it, which its `close` puts back.
     outer: style.Inherited.Resolved,
+    /// The `color_source` outside it, which its `close` puts back too.
+    outer_source: u32,
 };
 
 pub const Mode = enum {
@@ -250,6 +257,7 @@ pub fn close(ui: *Ui, node: Node) void {
     if (ui.text_depth != 0 and ui.text_scopes[ui.text_depth - 1].owner == core.open.items.len) {
         ui.text_depth -= 1;
         ui.text_style = ui.text_scopes[ui.text_depth].outer;
+        ui.color_source = ui.text_scopes[ui.text_depth].outer_source;
     }
 }
 
@@ -269,10 +277,11 @@ pub fn styleText(ui: *Ui, over: style.Inherited) void {
     const owner: u32 = @intCast(open_len - 1);
     if (ui.text_depth == 0 or ui.text_scopes[ui.text_depth - 1].owner != owner) {
         if (ui.text_depth == max_text_depth) return ui.failText(error.OutOfMemory);
-        ui.text_scopes[ui.text_depth] = .{ .owner = owner, .outer = ui.text_style };
+        ui.text_scopes[ui.text_depth] = .{ .owner = owner, .outer = ui.text_style, .outer_source = ui.color_source };
         ui.text_depth += 1;
     }
     ui.text_style = ui.text_style.with(over);
+    if (over.color != null) ui.color_source = ui.core.open.items[owner].node;
 }
 
 /// Mounts a child view of type `V` in a slot that `box` sizes and paints,
@@ -604,6 +613,7 @@ fn appendText(ui: *Ui, start: usize, look: style.Text) Allocator.Error!void {
         .size = resolved.size,
         .line_height = resolved.line_height,
         .color = resolved.color,
+        .color_source = if (look.color != null) Tape.own_color else ui.color_source,
         .wrap = look.wrap,
         .overflow = look.overflow,
         .max_lines = look.max_lines,
@@ -618,8 +628,9 @@ fn failText(ui: *Ui, err: Allocator.Error) void {
 /// tall and as wide as its proportions make it, in `look.color`. A field
 /// that `look` leaves null takes what the elements around it hand down, as
 /// `styleText` sets it: the height the font size, and the color the text
-/// color. The icon is a leaf of that size, and at a scale of 2 it
-/// rasterizes at twice the pixels, as a glyph does.
+/// color, which a look's `color` then reaches as it reaches a text. The
+/// icon is a leaf of that size, and at a scale of 2 it rasterizes at twice
+/// the pixels, as a glyph does.
 ///
 /// The tape keeps `drawn`, so its document must outlive every frame that
 /// draws it, as the icons of `zui.icon.set` do.
@@ -638,6 +649,7 @@ fn appendIcon(ui: *Ui, drawn: Icon, look: style.Icon) Allocator.Error!void {
     tape.icons.appendAssumeCapacity(.{
         .drawn = drawn,
         .color = look.color orelse ui.text_style.color,
+        .color_source = if (look.color != null) Tape.own_color else ui.color_source,
     });
 }
 
@@ -668,6 +680,7 @@ pub fn run(ui: *Ui, comptime V: type, state: *V, index: u32, props: V.Props) All
     const outer_key = ui.key;
     const outer_base = ui.base;
     const outer_nodes = ui.nodes;
+    const outer_source = ui.color_source;
 
     const tape = switch (ui.mode) {
         .render => core.beginRender(index),
@@ -679,6 +692,9 @@ pub fn run(ui: *Ui, comptime V: type, state: *V, index: u32, props: V.Props) All
     ui.depth += 1;
     ui.tape = tape;
     ui.nodes = tape.nodes.slice();
+    // A view takes its text color from its slot, which is outside its tape
+    // and stands where its root does.
+    ui.color_source = 0;
     const result: Allocator.Error!void = state.render(ui, props);
     result catch |err| {
         if (ui.err == null) ui.err = err;
@@ -701,6 +717,7 @@ pub fn run(ui: *Ui, comptime V: type, state: *V, index: u32, props: V.Props) All
     // The body that ran may have moved the rows or the scratch tapes.
     if (ui.depth != 0) ui.tape = ui.tapeOfCurrent();
     ui.nodes = outer_nodes;
+    ui.color_source = outer_source;
 }
 
 /// The tape that the innermost running body declares into, wherever it is

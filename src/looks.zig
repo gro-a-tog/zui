@@ -9,8 +9,15 @@
 //! A `style.Look` is a set of optional overrides over what the element
 //! declared, resolved with `orelse` as `resolveTargetQuery` in
 //! std/zig/system.zig resolves a `Target.Query` over the native target.
+//!
+//! A look's `color` reaches the texts and icons inside the element, as
+//! CSS's `color` reaches what inherits it. `apply` rewrites the color of
+//! their glyph records too, each to the color it shows now: that of the
+//! innermost element around it whose look sets a color and applies, up to
+//! the element it takes its color from, or else its own.
 
 const std = @import("std");
+const Color = @import("geometry.zig").Color;
 const hit = @import("hit.zig");
 const Pointer = @import("Pointer.zig");
 const scene = @import("scene.zig");
@@ -43,13 +50,17 @@ pub fn refresh(core: *Core, ref: Pointer.Ref) void {
     const at = Pointer.locate(core, ref) orelse return;
     const target = core.views.items(.tape)[at.view].targets.items[at.target];
     if (!target.flags.hasAny(.looks)) return;
+    if (apply(core, at, stateOf(core, ref.element))) core.pending.records_patched += 1;
+}
+
+/// What the pointer and the keyboard are doing to the element with `key`.
+fn stateOf(core: *const Core, key: Tape.Key) State {
     const pointer = &core.pointer;
-    const state: State = .{
-        .hovered = pointer.isOver(ref.element),
-        .pressed = pointer.isPressing(ref.element),
-        .focused = if (core.focused) |focused| focused.element == ref.element else false,
+    return .{
+        .hovered = pointer.isOver(key),
+        .pressed = pointer.isPressing(key),
+        .focused = if (core.focused) |focused| focused.element == key else false,
     };
-    if (apply(core, at, state)) core.pending.records_patched += 1;
 }
 
 fn override(paint: *Tape.Paint, look: style.Look) void {
@@ -75,6 +86,17 @@ fn overrideDecor(decor: *Tape.Decor, look: style.Look) void {
     decor.gradient = look.gradient orelse decor.gradient;
 }
 
+/// The color that the looks of `target` give the texts and icons inside its
+/// element in `state`, or null when none that applies sets one. A later
+/// look wins, as in `resolve`.
+pub fn colorOf(target: Tape.Target, state: State) ?Color {
+    var color: ?Color = null;
+    if (state.focused) color = target.focus.color orelse color;
+    if (state.hovered) color = target.hover.color orelse color;
+    if (state.pressed) color = target.active.color orelse color;
+    return color;
+}
+
 /// Rewrites the record of the element `at` names to what the element paints
 /// in `state`, and returns whether that changed the record. An element that
 /// paint has not reached since its view last rendered has no record yet, and
@@ -89,16 +111,92 @@ pub fn apply(core: *Core, at: hit.Hit, state: State) bool {
     // again.
     if (target.record >= segment.records.items.len) return false;
 
+    const tinted = (target.hover.color != null or target.active.color != null or target.focus.color != null) and
+        tintInside(core, at.view, target.node, state);
     const nodes = tape.nodes.slice();
     const paint = resolve(nodes.items(.paint)[target.node], target, state);
     const none: Tape.Decor = .{ .node = target.node, .shadow = null, .gradient = null, .opacity = 1 };
     const base = if (tape.decorOf(target.node)) |index| tape.decors.items[index] else none;
     const decor = resolveDecor(base, target, state);
-    return scene.repaint(segment, target.record, nodes.items(.rect)[target.node], paint, decor.shadow, decor.gradient, target.alpha);
+    return scene.repaint(segment, target.record, nodes.items(.rect)[target.node], paint, decor.shadow, decor.gradient, target.alpha) or tinted;
+}
+
+/// Rewrites the glyph records of the texts and icons inside element `node`
+/// of view `index` that take their color from the element or from one
+/// around it, each to the color it shows now. `state` is what the pointer
+/// and the keyboard are doing to element `node`. Returns whether a record
+/// changed.
+fn tintInside(core: *Core, index: u32, node: u32, state: State) bool {
+    const views = core.views.slice();
+    const tape = &views.items(.tape)[index];
+    const segment = &core.scene.segments.items[views.items(.segment)[index]];
+    const nodes = tape.nodes.slice();
+    var changed = false;
+    for (node + 1..nodes.items(.end)[node]) |n| {
+        const payload = nodes.items(.payload)[n];
+        switch (nodes.items(.kind)[n]) {
+            .box, .slot => {},
+            .text => {
+                const run = tape.texts.items[payload];
+                if (run.color_source > node) continue;
+                const color = lookColor(core, tape, n, run.color_source, node, state) orelse run.color;
+                changed = tint(segment.records.items, run.first_record, run.end_record, color, run.alpha) or changed;
+            },
+            .icon => {
+                const drawn = tape.icons.items[payload];
+                if (drawn.color_source > node or drawn.record == Tape.Target.no_record) continue;
+                const color = lookColor(core, tape, n, drawn.color_source, node, state) orelse drawn.color;
+                changed = tint(segment.records.items, drawn.record, drawn.record + 1, color, drawn.alpha) or changed;
+            },
+        }
+    }
+    if (changed) segment.generation +%= 1;
+    return changed;
+}
+
+/// The color that the looks around element `n` of `tape` give it, from its
+/// parent out to element `source`, which it takes its color from: that of
+/// the innermost whose look sets a color and applies, or null when none
+/// does. Element `looked` is in `state`, and every other element in what
+/// the pointer and the keyboard are doing to it now.
+fn lookColor(core: *const Core, tape: *const Tape, n: usize, source: u32, looked: u32, state: State) ?Color {
+    const nodes = tape.nodes.slice();
+    const parents = nodes.items(.parent);
+    var at = parents[n];
+    while (at >= source) : (at = parents[at]) {
+        if (tape.targetOf(at)) |found| {
+            const around = if (at == looked) state else stateOf(core, nodes.items(.key)[at]);
+            if (colorOf(tape.targets.items[found], around)) |color| return color;
+        }
+        // The root is its own parent.
+        if (parents[at] == at) break;
+    }
+    return null;
+}
+
+/// Gives the glyph records from `first` up to `end` the color `color`, as
+/// `text.System.emit` colors them, faded by `alpha` as `scene.Record.faded`
+/// fades them: a glyph of coverage takes the color whole, and a glyph in
+/// color takes its alpha. Returns whether a record changed. A range that a
+/// failed paint left behind may pass the records, and changes nothing.
+fn tint(records: []scene.Record, first: u32, end: u32, color: Color, alpha: f32) bool {
+    if (first > end or end > records.len) return false;
+    const a: u8 = @round(@as(f32, @floatFromInt(color.a)) * alpha);
+    var changed = false;
+    for (records[first..end]) |*record| {
+        const next: Color = switch (record.kind) {
+            .glyph => .{ .r = color.r, .g = color.g, .b = color.b, .a = a },
+            .image => .{ .r = 255, .g = 255, .b = 255, .a = a },
+            .quad, .shadow, .gradient => continue,
+        };
+        if (std.meta.eql(record.color, next)) continue;
+        record.color = next;
+        changed = true;
+    }
+    return changed;
 }
 
 const testing = std.testing;
-const Color = @import("geometry.zig").Color;
 
 test resolve {
     const base: Tape.Paint = .{ .background = .rgb(0x111111), .border_color = .rgb(0x222222), .border_widths = .all(1), .radius = .all(2) };
@@ -131,4 +229,183 @@ test resolve {
     try testing.expectEqual(Color.rgb(0x777777), focused.border_color);
     const both = resolve(base, target, .{ .focused = true, .hovered = true });
     try testing.expectEqual(Color.rgb(0x333333), both.background);
+}
+
+test colorOf {
+    const target: Tape.Target = .{
+        .node = 0,
+        .flags = .{ .hover = true, .active = true, .focus = true },
+        .hover = .{ .color = .rgb(0x333333) },
+        .active = .{ .background = .rgb(0x555555) },
+        .focus = .{ .color = .rgb(0x666666) },
+        .key_context = .none,
+    };
+    try testing.expectEqual(null, colorOf(target, .{}));
+    try testing.expectEqual(Color.rgb(0x333333), colorOf(target, .{ .hovered = true }));
+    // A look that sets no color leaves the one under it.
+    try testing.expectEqual(Color.rgb(0x333333), colorOf(target, .{ .hovered = true, .pressed = true }));
+    try testing.expectEqual(Color.rgb(0x666666), colorOf(target, .{ .focused = true }));
+    try testing.expectEqual(Color.rgb(0x333333), colorOf(target, .{ .focused = true, .hovered = true }));
+}
+
+const Harness = @import("testing.zig").Harness;
+const Ui = @import("Ui.zig");
+const icon_set = @import("icon.zig").set;
+
+/// The colors of the glyph records a window draws, in order.
+fn glyphColors(driver: *const Harness.Driver, out: []Color) ![]const Color {
+    const records = try driver.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var len: usize = 0;
+    for (records) |record| {
+        if (record.kind != .glyph) continue;
+        out[len] = record.color;
+        len += 1;
+    }
+    return out[0..len];
+}
+
+/// A button whose looks color its icon and its label, which take their
+/// color from around it, and leave alone a text of its own color and a
+/// badge inside it that sets a text color of its own.
+const Labelled = struct {
+    pub const Props = struct { runs: *u32, opacity: f32 = 1 };
+
+    const ink: Color = .rgb(0x101010);
+    const lit: Color = .rgb(0x2080f0);
+    const pressed: Color = .rgb(0xf02020);
+    const own: Color = .rgb(0x00ff00);
+    const muted: Color = .rgb(0x808080);
+
+    pub fn render(_: *Labelled, ui: *Ui, props: Props) !void {
+        props.runs.* += 1;
+        const root = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(10), .opacity = props.opacity });
+        defer ui.close(root);
+        ui.styleText(.{ .color = ink, .size = 10 });
+        const button = ui.open(.{
+            .id = .named("button"),
+            .direction = .row,
+            .gap = 4,
+            .padding = .all(4),
+            .hover = .{ .color = lit },
+            .active = .{ .color = pressed },
+            .clickable = true,
+        });
+        defer ui.close(button);
+        ui.icon(icon_set.check, .{});
+        ui.write("ok", .{});
+        ui.write("!", .{ .color = own });
+        const badge = ui.open(.{ .direction = .row });
+        defer ui.close(badge);
+        ui.styleText(.{ .color = muted });
+        ui.write("3", .{});
+        ui.icon(icon_set.plus, .{});
+    }
+};
+
+test "a look's color reaches the texts and icons that take their color from around it, and runs no body" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var runs: u32 = 0;
+    const driver = try harness.openWindow(Labelled, .{ .runs = &runs }, .{ .size = .{ .w = 200, .h = 60 } });
+    const L = Labelled;
+    var buffer: [8]Color = undefined;
+    // The icon, the two glyphs of "ok", "!", "3" and the icon in the badge.
+    try testing.expectEqualSlices(Color, &.{ L.ink, L.ink, L.ink, L.own, L.muted, L.muted }, try glyphColors(driver, &buffer));
+
+    try driver.hover(.{ .id = .named("button") });
+    try testing.expectEqualSlices(Color, &.{ L.lit, L.lit, L.lit, L.own, L.muted, L.muted }, try glyphColors(driver, &buffer));
+    try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
+    try testing.expectEqual(0, driver.lastFrame().stats.segments_painted);
+    try testing.expectEqual(1, driver.lastFrame().stats.records_patched);
+
+    try driver.press(.{ .id = .named("button") });
+    try testing.expectEqualSlices(Color, &.{ L.pressed, L.pressed, L.pressed, L.own, L.muted, L.muted }, try glyphColors(driver, &buffer));
+    try driver.release();
+    try testing.expectEqualSlices(Color, &.{ L.lit, L.lit, L.lit, L.own, L.muted, L.muted }, try glyphColors(driver, &buffer));
+
+    try driver.leave();
+    try testing.expectEqualSlices(Color, &.{ L.ink, L.ink, L.ink, L.own, L.muted, L.muted }, try glyphColors(driver, &buffer));
+    // The body ran for the first frame, and for the click in an event pass
+    // and then to render. The hover and the press ran nothing.
+    try testing.expectEqual(3, runs);
+}
+
+test "a look's color fades with the opacity around the text" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var runs: u32 = 0;
+    const driver = try harness.openWindow(Labelled, .{ .runs = &runs, .opacity = 0.5 }, .{ .size = .{ .w = 200, .h = 60 } });
+    var buffer: [8]Color = undefined;
+    const half = @round(@as(f32, 255) * 0.5);
+    for (try glyphColors(driver, &buffer)) |color| try testing.expectEqual(half, @as(f32, @floatFromInt(color.a)));
+
+    try driver.hover(.{ .id = .named("button") });
+    const colors = try glyphColors(driver, &buffer);
+    try testing.expectEqual(Labelled.lit.r, colors[0].r);
+    for (colors) |color| try testing.expectEqual(half, @as(f32, @floatFromInt(color.a)));
+}
+
+/// A card whose hover look colors what is inside it, around a button with a
+/// hover look of another color.
+const Card = struct {
+    pub const Props = struct {};
+
+    const ink: Color = .rgb(0x101010);
+    const card: Color = .rgb(0x0000aa);
+    const button: Color = .rgb(0xaa0000);
+
+    pub fn render(_: *Card, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .id = .named("card"), .width = .fill, .height = .fill, .padding = .all(20), .hover = .{ .color = card } });
+        defer ui.close(root);
+        ui.styleText(.{ .color = ink, .size = 10 });
+        {
+            const inner = ui.open(.{ .id = .named("button"), .padding = .all(4), .hover = .{ .color = button }, .focus = .{ .color = button }, .focusable = true });
+            defer ui.close(inner);
+            ui.write("b", .{});
+        }
+        ui.write("c", .{});
+    }
+};
+
+test "the innermost look that sets a color wins, and the one around it takes over when it ends" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Card, .{}, .{ .size = .{ .w = 200, .h = 100 } });
+    var buffer: [4]Color = undefined;
+    try testing.expectEqualSlices(Color, &.{ Card.ink, Card.ink }, try glyphColors(driver, &buffer));
+
+    try driver.hover(.{ .id = .named("button") });
+    try testing.expectEqualSlices(Color, &.{ Card.button, Card.card }, try glyphColors(driver, &buffer));
+    // Off the button and still on the card: the button's text takes the
+    // card's color through it.
+    try driver.moveTo(.{ .x = 150, .y = 80 });
+    try testing.expectEqualSlices(Color, &.{ Card.card, Card.card }, try glyphColors(driver, &buffer));
+    try driver.leave();
+    try testing.expectEqualSlices(Color, &.{ Card.ink, Card.ink }, try glyphColors(driver, &buffer));
+
+    // The keyboard's focus colors too, with no pointer at all.
+    try driver.key("tab");
+    try testing.expectEqualSlices(Color, &.{ Card.button, Card.ink }, try glyphColors(driver, &buffer));
+    try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
+}
+
+test "a warm frame after a look colors texts and icons allocates nothing" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var runs: u32 = 0;
+    const driver = try harness.openWindow(Labelled, .{ .runs = &runs }, .{ .size = .{ .w = 200, .h = 60 } });
+    try driver.hover(.{ .id = .named("button") });
+    try driver.leave();
+    driver.window.invalidate();
+    try driver.settle();
+
+    try driver.hover(.{ .id = .named("button") });
+    try testing.expectEqual(0, driver.lastFrame().allocations);
+    driver.window.invalidate();
+    try driver.settle();
+    try testing.expectEqual(1, driver.lastFrame().stats.views_rendered);
+    try testing.expectEqual(0, driver.lastFrame().allocations);
+    try driver.leave();
+    try testing.expectEqual(0, driver.lastFrame().allocations);
 }

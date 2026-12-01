@@ -58,6 +58,10 @@ pub fn hashKey(parent: Key, id: Id, ordinal: u32) Key {
 /// An element of one tape. It is valid until the view renders again.
 pub const Node = enum(u32) { root = 0, _ };
 
+/// The `color_source` of a text or an icon that set its color itself, which
+/// no look changes. It is past every element.
+pub const own_color = std.math.maxInt(u32);
+
 pub const Kind = enum(u8) {
     /// A container that arranges its children. `payload` is its
     /// `hit.Handle`: the pointer shape it declares, and whether it can be
@@ -124,6 +128,13 @@ pub const Text = struct {
     /// for what the font's metrics give.
     line_height: f32,
     color: geometry.Color,
+    /// Where `color` comes from, which says which looks reach the text: the
+    /// innermost element around it that set a text color with
+    /// `Ui.styleText`, as an index into `nodes`, or the root when none did,
+    /// since the root stands for the slot of the view and the defaults.
+    /// `own_color` when the text set its color itself. A look's `color` on
+    /// this element, or on one inside it and around the text, colors it.
+    color_source: u32 = 0,
     wrap: style.Wrap,
     overflow: style.Text.Overflow = .visible,
     max_lines: ?u32 = null,
@@ -140,6 +151,15 @@ pub const Text = struct {
     /// The size of the text with only its hard line breaks, in logical
     /// pixels.
     content: geometry.Size = .{},
+    /// Written by paint: the text's glyph records in its view's segment,
+    /// from `first_record` up to `end_record`, which a look that colors the
+    /// text rewrites.
+    first_record: u32 = 0,
+    end_record: u32 = 0,
+    /// Written by paint, with the records: what multiplies their alpha,
+    /// from the opacity of every element around the text, as
+    /// `Target.alpha` does an element's.
+    alpha: f32 = 1,
 };
 
 /// What an element of kind `icon` draws, and in what color.
@@ -147,9 +167,14 @@ pub const Icon = struct {
     /// The picture, whose document outlives every frame that draws it.
     drawn: icon.Icon,
     color: geometry.Color,
+    /// Where `color` comes from, as for a `Text`.
+    color_source: u32 = 0,
     /// Written by paint: the icon's record in its view's segment, or
     /// `Target.no_record` when it draws nothing.
     record: u32 = Target.no_record,
+    /// Written by paint, with `record`: what multiplies its alpha, as for a
+    /// `Text`.
+    alpha: f32 = 1,
 };
 
 /// An element that input can reach: what it declared past layout and paint.
