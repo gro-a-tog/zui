@@ -54,13 +54,14 @@ On 2026-12-01 the owner decided two more things. Styling comes in three layers: 
 
 The owner also decided, on 2026-12-01, that zui supports all of CSS that applies to an interface with no HTML, keeps its lead over gpui at every landing, and is substantially faster than Tauri and Electron. gpui is the comparison of a Rust toolkit with a Zig one. Tauri draws with WebKitGTK, so its frames are WebKit's, and its Rust side is the app's state and the IPC that carries each change to the page.
 
+Style sheets are compiled at build time: comptime is the first-class path, because it is the fast one. A sheet loaded at run time is an option for faster app development, such as reloading a sheet while the app runs, and takes the slower interpreter. The owner decided this on 2026-12-01.
+
 ## Decisions that wait for the owner
 
 | Decision | What is known |
 |---|---|
 | Draw with the GLSL shader or the Zig one. | Both pass the same tests. GLSL needs glslang built once. The Zig one needs no tool, is younger, and three faults of the SPIR-V backend give an invalid module with no compiler error. GLSL is taken until the owner says otherwise. |
 | The license. | None is set. |
-| Style sheets loaded at run time by a released app. | The design compiles sheets at build time and keeps an interpreter for reloading them in debug builds. A sheet a released app loads at run time, such as a user's theme, takes the interpreter, which matches at 400 to 600 ns an element where a compiled class costs about 20. Taken until the owner says otherwise: allowed, through the interpreter. |
 | Whether a body may read computed style. | `ui.inherited()` would let a body read the inherited values, and its view runs again when they change. Without it, no body ever sees computed style. Taken until the owner says otherwise: allowed, with that dependency tracked. |
 | Whether 3D transforms are in scope. | `transform-style: preserve-3d` is the one place where paint needs a sort by depth. All of CSS includes it. Taken until the owner says otherwise: in scope, built after the rest of paint. |
 | Whether zui ships a larger icon set. | zui ships nine icons drawn for it, made from SVG at build time and drawn like glyphs, and an app brings its own as TinyVG through `zui.icon.Icon.init`. No icon set is on the forge. dvui's Entypo set rasterizes, all 333 icons, but its license is not in dvui's checkout. Zed's 292 icons convert, and they belong to Zed. |
