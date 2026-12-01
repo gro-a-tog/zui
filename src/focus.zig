@@ -56,7 +56,42 @@ pub fn move(core: *Core, direction: Direction) void {
         .next => if (walk.found) walk.after orelse walk.first else walk.first,
         .prev => if (walk.found) walk.before orelse walk.last else walk.last,
     };
-    if (to) |ref| set(core, ref);
+    const ref = to orelse return;
+    set(core, ref);
+    if (Pointer.locate(core, ref)) |at| reveal(core, at);
+}
+
+/// Scrolls each scroll container around the element at `at`, from the
+/// innermost out, the least distance that shows the element whole, as far
+/// as each container can move. A virtual list that moves this way past the
+/// rows it declared runs its view, which declares the rows around the
+/// element.
+fn reveal(core: *Core, at: hit.Hit) void {
+    var index = at.view;
+    var node = core.views.items(.tape)[index].targets.items[at.target].node;
+    // The element as each container sees it: in the coordinates of the
+    // container's clip, moved by the containers inside it.
+    var rect = core.views.items(.tape)[index].nodes.items(.rect)[node];
+    while (true) {
+        const tape = core.tapeOf(index);
+        var clip = tape.clipAround(node);
+        while (clip != Tape.Clip.none) : (clip = tape.clips.items[clip].parent) {
+            const entry = tape.clips.items[clip];
+            if (entry.scroll != .none) _ = core.scrollTo(index, clip, entry.reveal(rect));
+            const placed = tape.clips.items[clip].placed(core.scene.scale);
+            rect.x -= placed.x;
+            rect.y -= placed.y;
+        }
+        if (index == Core.root) return;
+        const parent = core.views.items(.parent)[index];
+        const slot = core.views.items(.slot)[index];
+        const nodes = core.tapeOf(parent).nodes.slice();
+        const padding = nodes.items(.layout)[slot].padding;
+        rect.x += nodes.items(.rect)[slot].x + padding.left;
+        rect.y += nodes.items(.rect)[slot].y + padding.top;
+        index = parent;
+        node = slot;
+    }
 }
 
 /// The focusable elements of every tape in declaration order, and where the

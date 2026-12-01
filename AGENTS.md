@@ -127,6 +127,7 @@ A directory that would need a list of its files keeps none: `docs/research/`, `.
 | A build step has an entry in the verification map. | `lint/checks/steps-in-map.sh`. |
 | Evidence lives in the repository, not in a scratch directory, and a probe under `.audit/probes/` runs anywhere. | `lint/checks/no-scratch-paths.sh`. |
 | A recipe of the verification map states a test count as a floor, "at least N passed and none failed". | `lint/checks/recipe-counts.sh`. |
+| A proof command reaches no desktop display. | `capture.sh` of the `verify-zui` skill gives every command it runs outside a session of `compositor.sh` a Wayland display that no compositor serves. |
 | No AI attribution line in a commit, and no private word in a commit, a branch or a tag. | `.githooks/commit-msg` and `.githooks/pre-push`. `.githooks/post-checkout` deletes a leftover branch by itself. |
 
 | Rule | Why nothing can check it |
@@ -135,7 +136,7 @@ A directory that would need a list of its files keeps none: `docs/research/`, `.
 | Take a library from the owner's forge before writing its job by hand. | No check knows that a library exists. |
 | Work follows what changed. | Tests read the frame counters for the cases someone thought of. A new path that runs app code needs a new test. |
 | A number needs its evidence. | The benchmark runs only when someone runs it, and a loaded machine makes a threshold lie. |
-| A window proof runs inside the isolated compositor, never on the owner's desktop. | `compositor.sh` makes the right way easy. Nothing stops a program started outside it. |
+| A window proof runs inside the isolated compositor, never on the owner's desktop. | `capture.sh` keeps what it runs off the desktop, but nothing checks a program started without it. A runner that took a path in a recipe for a command opened four windows on the owner's desktop on 2026-12-01. |
 | A commit message says why, in whole sentences. | The owner's own commit hook checks style, outside this repository. |
 | A lane of a swarm lands through `.audit/swarm/land.sh`: a merge, never a cherry-pick. | Nothing can tell a cherry-picked commit from another. The script is the supported way, and it will not start while a merge or a cherry-pick is half done. |
 | A lane whose change alters what a recipe prints updates that recipe, whichever lane wrote it. | Only running every recipe would show it, and the recipes that need a GPU or a window do not run in `zig build lint`. |

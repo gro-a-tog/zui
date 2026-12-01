@@ -15,8 +15,10 @@ const std = @import("std");
 const Io = std.Io;
 const zui = @import("zui");
 const grid = @import("grid.zig");
+const table = @import("table.zig");
 
-const usage = "usage: zui-bench <small|large> <rebuild|one-cell|text|scroll> <frames> <warmup> [styled|plain]";
+const usage = "usage: zui-bench <small|large> <rebuild|one-cell|text|scroll> <frames> <warmup> [styled|plain]\n" ++
+    "       zui-bench table <frames> <warmup>";
 
 /// The exit code for a variant this program knows of and does not run.
 const not_implemented = 3;
@@ -70,6 +72,13 @@ pub fn main(init: std.process.Init) !void {
     const gpa = init.gpa;
     const io = init.io;
     const argv = try init.minimal.args.toSlice(init.arena.allocator());
+    if (argv.len > 1 and std.mem.eql(u8, argv[1], "table")) {
+        if (argv.len != 4) fail("{s}", .{usage});
+        const frames = std.fmt.parseInt(usize, argv[2], 10) catch fail("{s}", .{usage});
+        const warmup = std.fmt.parseInt(usize, argv[3], 10) catch fail("{s}", .{usage});
+        if (frames == 0) fail("{s}", .{usage});
+        return table.run(gpa, io, frames, warmup);
+    }
     const args = Args.parse(argv[1..]) catch |err| switch (err) {
         error.Usage => fail("{s}", .{usage}),
         error.NotImplemented => {
@@ -174,6 +183,7 @@ const TextWork = struct {
 
 test {
     _ = grid;
+    _ = table;
 }
 
 test "arguments parse as the gpui side's do, and text is for the small grid only" {
