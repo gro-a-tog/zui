@@ -42,6 +42,10 @@ pub const Key = enum(u32) {
 
     pub const space: Key = .char(' ');
 
+    /// A key that has neither a name here nor a character: a modifier, a dead
+    /// key, a media key.
+    pub const unidentified: Key = .char(0);
+
     /// The key that types `code_point`.
     pub fn char(code_point: u21) Key {
         return @fromBackingInt(code_point);

@@ -51,7 +51,7 @@ pub const Press = struct {
 
 /// The key of a press that has neither a name in `input.Key` nor a code
 /// point, such as a modifier, a dead key or a media key.
-pub const unidentified: input.Key = .char(0);
+pub const unidentified: input.Key = .unidentified;
 
 const Layout = struct {
     keymap: xkb.Keymap,
