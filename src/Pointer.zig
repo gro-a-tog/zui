@@ -1499,11 +1499,19 @@ test "presses on the same element soon after and close by count up to a triple c
         .{ .pointer_button = .{ .position = .{ .x = 45, .y = 40 }, .button = .left, .pressed = false } },
     });
     try testing.expectEqual(1, heard.clicks[4].count);
+    // And one on another element, however close.
+    try driver.act(&.{
+        .{ .pointer_button = .{ .position = .{ .x = 28, .y = 20 }, .button = .left, .pressed = true } },
+        .{ .pointer_button = .{ .position = .{ .x = 28, .y = 20 }, .button = .left, .pressed = false } },
+        .{ .pointer_button = .{ .position = .{ .x = 32, .y = 20 }, .button = .left, .pressed = true } },
+        .{ .pointer_button = .{ .position = .{ .x = 32, .y = 20 }, .button = .left, .pressed = false } },
+    });
+    try testing.expectEqual(1, heard.clicks[5].count);
     // And one that comes too late.
     driver.window.core.pointer.multi_click.milliseconds = 1;
     try testing.io.sleep(.fromMilliseconds(5), .awake);
     try driver.clickWith(link, .left);
-    try testing.expectEqual(1, heard.clicks[5].count);
+    try testing.expectEqual(1, heard.clicks[6].count);
 }
 
 test "the middle and the right button click, and neither presses the element or counts as wasClicked" {

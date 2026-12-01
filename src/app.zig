@@ -409,7 +409,8 @@ const Sleeper = struct {
 
 /// A view with one button, which it counts the clicks of. The button has a
 /// hover look, a pressed look and a pointing hand, and is the second record
-/// of the scene.
+/// of the scene. Under it is a label of the same size with an I-beam, which
+/// paints nothing.
 const Clicker = struct {
     pub const Props = struct { log: *Log };
 
@@ -439,6 +440,7 @@ const Clicker = struct {
         });
         ui.close(button);
         if (ui.wasClicked(button)) props.log.clicks += 1;
+        ui.close(ui.open(.{ .width = .{ .fixed = 100 }, .height = .{ .fixed = 40 }, .cursor = .text }));
     }
 
     fn buttonColor(window: *const TestApp.Window) !geometry.Color {
@@ -653,6 +655,12 @@ test "the platform hears of each new pointer shape once, and no body runs for it
     try wake(&app, &.{frameReady(0)});
     try wake(&app, &.{pointerMoved(0, 300, 200)});
     try testing.expectEqualSlices(backend.Cursor, &.{ .pointer, .default }, window.platform.cursors[0..window.platform.cursors_len]);
+    // Onto the label, which has no look, so no frame is drawn.
+    try wake(&app, &.{frameReady(0)});
+    const draws = window.content.renderer.draws;
+    try wake(&app, &.{pointerMoved(0, 50, 80)});
+    try testing.expectEqualSlices(backend.Cursor, &.{ .pointer, .default, .text }, window.platform.cursors[0..window.platform.cursors_len]);
+    try testing.expectEqual(draws, window.content.renderer.draws);
     try testing.expectEqual(1, log.runs);
     try testing.expectEqual(0, app.stats.event_views);
 }
