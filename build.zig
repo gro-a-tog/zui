@@ -33,9 +33,13 @@ pub fn build(b: *std.Build) void {
     // Each part of zui that has build steps of its own keeps them in a file
     // under build/, so that work on one part does not touch another's.
     @import("build/bench.zig").add(b, zui, test_step);
-    @import("build/vulkan.zig").add(b, zui, test_step);
+    @import("build/image.zig").add(b, zui, test_step);
     @import("build/shaders.zig").add(b, zui, test_step);
+    @import("build/text.zig").add(b, zui, test_step);
+    @import("build/unicode.zig").add(b, zui, test_step);
+    @import("build/vulkan.zig").add(b, zui, test_step);
     @import("build/wayland.zig").add(b, zui, test_step);
     @import("build/xkb.zig").add(b, zui, test_step);
-    @import("build/text.zig").add(b, zui, test_step);
+    // The native backend is made of the parts above, so it comes last.
+    @import("build/native.zig").add(b, zui, test_step);
 }

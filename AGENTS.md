@@ -58,24 +58,33 @@ zui exists to build a frame faster than gpui. Three rules keep it so.
   pressed and focus looks, scrolling, and transitions run no app code.
   `docs/design.md` states the rule in full. Keep it true.
 - **A steady frame allocates nothing.** Per-frame lists keep their capacity.
-  A test that reads `FrameStats.allocations` is the guard.
+  The guard is a test that wraps the allocator in
+  `std.testing.FailingAllocator` and compares its counts across a warm frame.
 - **A number needs its evidence.** A change on the frame path, which is
   declare, lay out, paint and compose, runs the benchmark in `bench/` before
   and after. Report the median, the range, the number of runs, and what
   limits the result. One run is a ballpark, and say so.
 
-## Interfaces, C, and dependencies
+## Interfaces, C, and libraries
 
 Reach first for concrete types, typed callbacks and comptime generics. Ask
-the owner before any of these three, and say why nothing else works:
+the owner before either of these two, and say why nothing else works:
 
 - A runtime interface. The linter flags a `VTable` struct and a `vtable`
   field. An approved one carries the disable comment with its reason.
 - Raw C outside an FFI directory. `@ptrCast`, `@alignCast`, `@constCast`,
   `anyopaque`, `[*c]T` and translated headers belong in a directory whose
-  `zlinter.zon` turns `no_c_outside_ffi` off. zui has none yet.
-- A dependency. The ones zui has are the two linters, fetched from
-  `github.com` by commit.
+  `zlinter.zon` turns `no_c_outside_ffi` off, behind typed wrappers. Each
+  backend keeps one, such as `src/backend/vulkan/ffi/`.
+
+**Libraries come from the owner's forge.** The owner keeps forks of Zig
+libraries on Zig master at `https://github.com/gro-a-tog`. Before
+you write a codec, a binding, a data table or a parser, look there. If the
+forge has a library for it, use that and write none of it by hand. Fetch it
+by commit, and prove in a scratch directory that it builds with the
+installed compiler before you depend on it. If it does not build, say so
+with the compiler's errors and a patch for the owner, who applies it to the
+fork. Ask the owner before a library from anywhere else.
 
 ## Proof
 
