@@ -13,6 +13,7 @@ pub const Tape = @import("Tape.zig");
 pub const scene = @import("scene.zig");
 pub const text = @import("text.zig");
 pub const input = @import("input.zig");
+pub const layout = @import("layout.zig");
 pub const backend = @import("backend.zig");
 
 test {
