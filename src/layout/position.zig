@@ -59,9 +59,8 @@
 //!   the insets leave, and not raised to the content's least width.
 //! - A tape with a transform paints in declaration order, its anchored
 //!   elements too.
-//! - An anchored element ignores its insets and margins, sizes against the
-//!   space its view lays out in, and stays where layout put it when a
-//!   scroll moves its anchor.
+//! - An anchored element ignores its insets and margins, and where it fits
+//!   its content, its content is unbounded.
 //!
 //! `Scratch` is modelled on `LayoutScratch` in src/Tape.zig, which holds the
 //! allocator it grows with as std/heap/arena_allocator.zig does. `run` takes
