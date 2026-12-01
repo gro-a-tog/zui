@@ -8,6 +8,14 @@ Each page is loaded in a WebKit view of 400 by 300 pixels at scale 1, with
 have loaded, the view's visible region goes to `<out-dir>/<name>.png`, where
 `<name>` is the directory that holds the page.
 
+A page whose `<meta name="sizes" content="360x300 560x300 800x300">` lists
+sizes is rendered once at each, in a view of that size, to
+`<out-dir>/<name>@<width>x<height>.png`, so that its media and container
+queries are seen on both sides of their breakpoints. A page whose
+`<meta name="prefers" content="dark">` asks for a dark color scheme is
+rendered with GTK's `gtk-application-prefer-dark-theme` set, which is what
+WebKitGTK's `prefers-color-scheme` reads.
+
 A page whose `<meta name="input" content="...">` holds steps, split by
 `;`, has them done before the snapshot: `move <x> <y>` sends the view a
 pointer motion, `press <x> <y>` a motion and a press of the left button,
@@ -28,6 +36,26 @@ import sys
 WIDTH = 400
 HEIGHT = 300
 INPUT = re.compile(r'<meta name="input" content="([^"]*)">')
+SIZES = re.compile(r'<meta name="sizes" content="([^"]*)">')
+PREFERS = re.compile(r'<meta name="prefers" content="([^"]*)">')
+
+
+def jobs_of(path):
+    """The renderings a page asks for: its file, the size of each, the name
+    of its picture, and whether it asks for a dark color scheme."""
+    with open(path, encoding="utf-8") as page:
+        text = page.read()
+    name = os.path.basename(os.path.dirname(os.path.abspath(path)))
+    found = PREFERS.search(text)
+    is_dark = bool(found) and "dark" in found.group(1).split()
+    found = SIZES.search(text)
+    if not found:
+        return [(path, WIDTH, HEIGHT, name, is_dark)]
+    jobs = []
+    for size in found.group(1).split():
+        width, height = (int(part) for part in size.split("x"))
+        jobs.append((path, width, height, f"{name}@{width}x{height}", is_dark))
+    return jobs
 
 
 def refuse_foreign_display():
@@ -61,21 +89,33 @@ def main():
     from gi.repository import GLib, Gdk, Gtk, WebKit2
 
     out_dir, font_dir = sys.argv[1], os.path.abspath(sys.argv[2])
-    pages = sys.argv[3:]
+    pages = [job for path in sys.argv[3:] for job in jobs_of(path)]
     base_uri = GLib.filename_to_uri(font_dir + "/", None)
 
-    window = Gtk.OffscreenWindow()
-    window.set_default_size(WIDTH, HEIGHT)
-    view = WebKit2.WebView()
-    view.set_size_request(WIDTH, HEIGHT)
-    settings = view.get_settings()
-    settings.set_allow_file_access_from_file_urls(True)
-    settings.set_enable_javascript(True)
-    window.add(view)
-    window.show_all()
-
+    window = None
+    view = None
     failures = []
-    state = {"index": -1, "steps": []}
+    state = {"index": -1, "steps": [], "size": None}
+
+    def open_view(width, height):
+        """Makes a window and a view of the size, unless the last were of
+        it. An offscreen window grows to a new size but does not shrink."""
+        nonlocal window, view
+        if state["size"] == (width, height):
+            return
+        if window is not None:
+            window.destroy()
+        window = Gtk.OffscreenWindow()
+        window.set_default_size(width, height)
+        view = WebKit2.WebView()
+        view.set_size_request(width, height)
+        settings = view.get_settings()
+        settings.set_allow_file_access_from_file_urls(True)
+        settings.set_enable_javascript(True)
+        window.add(view)
+        window.show_all()
+        view.connect("load-changed", on_load_changed)
+        state["size"] = (width, height)
 
     def devices():
         seat = Gdk.Display.get_default().get_default_seat()
@@ -133,14 +173,16 @@ def main():
             elif words[0] == "press":
                 press(float(words[1]), float(words[2]))
             else:
-                failures.append(f"{pages[state['index']]}: no input step is named {words[0]}")
+                failures.append(f"{pages[state['index']][0]}: no input step is named {words[0]}")
 
     def next_page():
         state["index"] += 1
         if state["index"] == len(pages):
             Gtk.main_quit()
             return
-        path = pages[state["index"]]
+        path, width, height, _name, is_dark = pages[state["index"]]
+        Gtk.Settings.get_default().set_property("gtk-application-prefer-dark-theme", is_dark)
+        open_view(width, height)
         with open(path, encoding="utf-8") as page:
             text = page.read()
         found = INPUT.search(text)
@@ -161,7 +203,7 @@ def main():
             -1, None, None, None, None, on_fonts_ready, None)
 
     def on_fonts_ready(_view, result, _data):
-        path = pages[state["index"]]
+        path = pages[state["index"]][0]
         try:
             has_inter = view.call_async_javascript_function_finish(result).to_boolean()
         except GLib.Error as err:
@@ -182,20 +224,18 @@ def main():
         try:
             view.call_async_javascript_function_finish(result)
         except GLib.Error as err:
-            failures.append(f"{pages[state['index']]}: {err.message}")
+            failures.append(f"{pages[state['index']][0]}: {err.message}")
         view.get_snapshot(WebKit2.SnapshotRegion.VISIBLE, WebKit2.SnapshotOptions(0), None, on_snapshot, None)
 
     def on_snapshot(_view, result, _data):
-        path = pages[state["index"]]
-        name = os.path.basename(os.path.dirname(os.path.abspath(path)))
+        path, width, height, name, _is_dark = pages[state["index"]]
         surface = view.get_snapshot_finish(result)
         size = (surface.get_width(), surface.get_height())
-        if size != (WIDTH, HEIGHT):
-            failures.append(f"{path}: the snapshot is {size[0]}x{size[1]}, not {WIDTH}x{HEIGHT}")
+        if size != (width, height):
+            failures.append(f"{path}: the snapshot is {size[0]}x{size[1]}, not {width}x{height}")
         surface.write_to_png(os.path.join(out_dir, name + ".png"))
         next_page()
 
-    view.connect("load-changed", on_load_changed)
     os.makedirs(out_dir, exist_ok=True)
     GLib.idle_add(next_page)
     Gtk.main()

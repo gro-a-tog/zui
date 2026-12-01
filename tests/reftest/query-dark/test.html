@@ -1,0 +1,29 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="sizes" content="360x300 560x300 800x300">
+<meta name="prefers" content="dark">
+<style>
+html, body { margin: 0; width: 100%; height: 100%; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* A page in a dark color scheme, whose cards grow with the width. */
+.page { width: 100%; height: 100%; padding: 16px; gap: 12px; background-color: #f8fafc; }
+.card { width: 200px; height: 60px; background-color: #ffffff; border: 2px solid #cbd5e1; }
+@media (prefers-color-scheme: dark) {
+  .page { background-color: #0f172a; }
+  .card { background-color: #1e293b; border-color: #475569; }
+}
+@media (prefers-color-scheme: light) { .card { border-width: 6px; } }
+@media not (prefers-color-scheme: dark) { .card { height: 10px; } }
+@media (prefers-color-scheme: dark) and (width >= 500px) { .card { width: 300px; } }
+@media (prefers-color-scheme: dark) and (width >= 700px) { .page { flex-direction: row; } .card { width: 200px; height: 120px; } }
+</style>
+<div class="page">
+  <div class="card"></div>
+  <div class="card"></div>
+  <div class="card"></div>
+</div>
