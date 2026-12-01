@@ -29,6 +29,9 @@ proxy: ?*wl.Seat = null,
 /// The registry's number for the seat, to know it when the compositor
 /// takes the seat away.
 name: u32 = 0,
+/// The serial of the last input event, which a request to set a selection
+/// carries.
+serial: u32 = 0,
 
 pointer: ?*wl.Pointer = null,
 /// The window under the pointer.
@@ -186,6 +189,7 @@ fn onPointer(seat: *Seat, event: wl.Pointer.Event) void {
     const connection = seat.connection;
     switch (event) {
         .enter => |enter| {
+            seat.serial = enter.serial;
             const window = connection.windowOf(enter.surface) orelse return;
             seat.pointer_focus = window;
             seat.pointer_position = .{ .x = pixels(enter.surface_x), .y = pixels(enter.surface_y) };
@@ -203,6 +207,7 @@ fn onPointer(seat: *Seat, event: wl.Pointer.Event) void {
             connection.push(window, .{ .pointer_move = seat.pointer_position });
         },
         .button => |button| {
+            seat.serial = button.serial;
             const window = seat.pointer_focus orelse return;
             connection.push(window, .{ .pointer_button = .{
                 .position = seat.pointer_position,
@@ -251,12 +256,16 @@ fn pushScroll(seat: *Seat) void {
 fn onKeyboard(seat: *Seat, event: wl.Keyboard.Event) void {
     switch (event) {
         .keymap => |keymap| seat.setKeymap(keymap.format, keymap.fd, keymap.size),
-        .enter => |enter| seat.keyboard_focus = seat.connection.windowOf(enter.surface),
+        .enter => |enter| {
+            seat.serial = enter.serial;
+            seat.keyboard_focus = seat.connection.windowOf(enter.surface);
+        },
         .leave => {
             seat.keyboard_focus = null;
             seat.repeating = null;
         },
         .key => |key| {
+            seat.serial = key.serial;
             const keys = if (seat.keys) |*keys| keys else return;
             const pressed = key.state == .pressed;
             const press = keys.key(key.key, pressed);

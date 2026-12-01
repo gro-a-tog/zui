@@ -2,6 +2,11 @@
 //! platform reports, one a line. A press of the left button changes the
 //! color, so that a click shows in a screenshot.
 //!
+//! It also drives the clipboard. Ctrl+C copies `copy_text` and Ctrl+L
+//! copies `long_lines` numbered lines, 312,000 bytes. Ctrl+V pastes the
+//! clipboard and a press of the middle button pastes the primary selection.
+//! A paste prints its text, or its length and SHA-256 when it is long.
+//!
 //! It is the platform's proof before a renderer exists, and it runs only
 //! inside the compositor of the `verify-zui` skill.
 
@@ -13,6 +18,17 @@ const zui = @import("zui");
 const input = zui.input;
 
 const colors = [_]zui.geometry.Color{ .rgb(0x2d6cdf), .rgb(0xdf6c2d), .rgb(0x2ddf6c) };
+
+const copy_text = "copied from the zui demo";
+
+/// How many lines Ctrl+L copies, each as `longLine` writes it.
+const long_lines = 12000;
+
+/// Writes line `number` of what Ctrl+L copies, so that a shell can make the
+/// same text: `seq -f 'zui long copy line %06g' 1 12000`.
+fn longLine(out: *Io.Writer, number: usize) Io.Writer.Error!void {
+    try out.print("zui long copy line {d:0>6}\n", .{number});
+}
 
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
@@ -27,6 +43,10 @@ pub fn main(init: std.process.Init) !void {
     const window = try platform.openWindow(.{ .title = "zui wayland demo" });
     defer platform.closeWindow(window);
 
+    var long_copy: Io.Writer.Allocating = .init(init.gpa);
+    defer long_copy.deinit();
+    for (1..long_lines + 1) |number| try longLine(&long_copy.writer, number);
+
     var color: usize = 0;
     var envelopes: [32]input.Envelope = undefined;
     while (true) {
@@ -38,10 +58,20 @@ pub fn main(init: std.process.Init) !void {
                     try window.fill(colors[color]);
                     window.requestFrame();
                 },
-                .pointer_button => |button| if (button.pressed and button.button == .left) {
-                    color = (color + 1) % colors.len;
-                    try window.fill(colors[color]);
-                    window.requestFrame();
+                .pointer_button => |button| if (button.pressed) switch (button.button) {
+                    .left => {
+                        color = (color + 1) % colors.len;
+                        try window.fill(colors[color]);
+                        window.requestFrame();
+                    },
+                    .middle => window.requestPaste(.primary),
+                    .right => {},
+                },
+                .key => |key| if (key.pressed and key.keystroke.mods == input.Mods{ .ctrl = true }) switch (key.keystroke.key) {
+                    input.Key.char('c') => try window.copy(.clipboard, copy_text),
+                    input.Key.char('l') => try window.copy(.clipboard, long_copy.written()),
+                    input.Key.char('v') => window.requestPaste(.clipboard),
+                    else => {},
                 },
                 .close_requested => return out.flush(),
                 else => {},
@@ -88,6 +118,21 @@ fn printEnvelope(out: *Io.Writer, envelope: input.Envelope) Io.Writer.Error!void
             if (key.repeat) try out.writeAll(" repeat");
         },
         .text => |text| try out.print("text \"{s}\"", .{text.slice()}),
+        .commit => |text| try out.print("commit \"{s}\"", .{text}),
+        .preedit => |preedit| {
+            try out.print("preedit \"{s}\"", .{preedit.text});
+            if (preedit.cursor) |cursor| try out.print(" cursor {d}..{d}", .{ cursor.begin, cursor.end });
+        },
+        .paste => |pasted| {
+            try out.print("paste {t} ", .{pasted.selection});
+            if (pasted.text.len <= 64 and std.mem.findScalar(u8, pasted.text, '\n') == null) {
+                try out.print("\"{s}\"", .{pasted.text});
+            } else {
+                var digest: [std.crypto.hash.sha2.Sha256.digest_length]u8 = undefined;
+                std.crypto.hash.sha2.Sha256.hash(pasted.text, &digest, .{});
+                try out.print("{d} bytes sha256 {x}", .{ pasted.text.len, &digest });
+            }
+        },
         .resize => |resize| try out.print("resize {d}x{d} scale {d}", .{ resize.size.w, resize.size.h, resize.scale }),
         .frame_ready => try out.writeAll("frame_ready"),
         .close_requested => try out.writeAll("close_requested"),
@@ -96,7 +141,7 @@ fn printEnvelope(out: *Io.Writer, envelope: input.Envelope) Io.Writer.Error!void
 }
 
 test printEnvelope {
-    var buffer: [256]u8 = undefined;
+    var buffer: [1024]u8 = undefined;
     var out: Io.Writer = .fixed(&buffer);
     const window: input.WindowId = @fromBackingInt(3);
     try printEnvelope(&out, .{ .window = window, .event = .{ .resize = .{ .size = .{ .w = 1280, .h = 720 }, .scale = 1.5 } } });
@@ -121,6 +166,11 @@ test printEnvelope {
         .repeat = false,
     } } });
     try printEnvelope(&out, .{ .window = window, .event = .{ .text = .init("é") } });
+    try printEnvelope(&out, .{ .window = window, .event = .{ .commit = "日本" } });
+    try printEnvelope(&out, .{ .window = window, .event = .{ .preedit = .{ .text = "にほ", .cursor = .{ .begin = 3, .end = 6 } } } });
+    try printEnvelope(&out, .{ .window = window, .event = .{ .preedit = .{} } });
+    try printEnvelope(&out, .{ .window = window, .event = .{ .paste = .{ .selection = .primary, .text = "hi" } } });
+    try printEnvelope(&out, .{ .window = window, .event = .{ .paste = .{ .selection = .clipboard, .text = "a\nb" } } });
     try std.testing.expectEqualStrings(
         \\window 3: resize 1280x720 scale 1.5
         \\window 3: pointer_button left pressed at 10.5,20
@@ -128,6 +178,19 @@ test printEnvelope {
         \\window 3: key enter released
         \\window 3: key ctrl+U+0000 pressed
         \\window 3: text "é"
+        \\window 3: commit "日本"
+        \\window 3: preedit "にほ" cursor 3..6
+        \\window 3: preedit ""
+        \\window 3: paste primary "hi"
+        \\window 3: paste clipboard 3 bytes sha256 7e18f737311b2dc3b2f269dd78396b0351f14fb66efa879f768cb23181883c78
         \\
     , out.buffered());
+}
+
+test longLine {
+    var buffer: [64]u8 = undefined;
+    var out: Io.Writer = .fixed(&buffer);
+    try longLine(&out, 7);
+    try longLine(&out, long_lines);
+    try std.testing.expectEqualStrings("zui long copy line 000007\nzui long copy line 012000\n", out.buffered());
 }
