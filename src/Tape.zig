@@ -14,7 +14,8 @@
 //! `selectables` for what selectors read, `clips` for clipping and
 //! scrolling, `decors` for shadows, gradients and opacity, `transforms` for
 //! 3D transforms, `accessibles` for what a tool that reads the window sees,
-//! and `flexboxes` and `grids` for flexbox, `display` and CSS grid.
+//! `flexboxes` and `grids` for flexbox, `display` and CSS grid, and
+//! `inherited` for what an element hands down to its descendants.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -263,12 +264,17 @@ pub const Text = struct {
     line_height: f32,
     color: geometry.Color,
     /// Where `color` comes from, which says which looks reach the text: the
-    /// innermost element around it that set a text color with
-    /// `Ui.styleText`, as an index into `nodes`, or the root when none did,
-    /// since the root stands for the slot of the view and the defaults.
-    /// `own_color` when the text set its color itself. A look's `color` on
-    /// this element, or on one inside it and around the text, colors it.
+    /// innermost element around it that set a text color, with
+    /// `Ui.styleText` or by a sheet, as an index into `nodes`, or the root
+    /// when none did, since the root stands for the slot of the view and
+    /// what the slot hands down. `own_color` when the text set its color
+    /// itself. A look's `color` on this element, or on one inside it and
+    /// around the text, colors it.
     color_source: u32 = 0,
+    /// Which of `font`, `size`, `line_height` and `color` the text set
+    /// itself. A restyle keeps those and takes the rest from the elements
+    /// around it again.
+    own: Own = .{},
     wrap: style.Wrap,
     overflow: style.Text.Overflow = .visible,
     max_lines: ?u32 = null,
@@ -299,9 +305,47 @@ pub const Icon = struct {
     color: geometry.Color,
     /// Where `color` comes from, as for a `Text`.
     color_source: u32 = 0,
+    /// Whether the icon set its size and its color itself. Its size is the
+    /// height of its element, which a restyle sets again when the icon takes
+    /// the font size from around it.
+    own: Own = .{},
     /// Written by paint: the icon's record in its view's segment, or
     /// `Target.no_record` when it draws nothing.
     record: u32 = Target.no_record,
+};
+
+/// Which of the inherited properties a text or an icon set itself, one bit
+/// for each field of `style.Inherited`.
+pub const Own = bitpack struct(u8) {
+    font: bool = false,
+    weight: bool = false,
+    size: bool = false,
+    line_height: bool = false,
+    color: bool = false,
+    _: u3 = 0,
+
+    /// The properties `declared` sets. Inline, so that a text whose look the
+    /// compiler knows stores a constant.
+    pub inline fn of(declared: style.Inherited) Own {
+        return .{
+            .font = declared.font != null,
+            .weight = declared.weight != null,
+            .size = declared.size != null,
+            .line_height = declared.line_height != null,
+            .color = declared.color != null,
+        };
+    }
+};
+
+/// What an element declared of the properties its descendants inherit,
+/// with `Ui.styleText`, which is how a restyle with no body finds what the
+/// element hands down. Most elements declare none of it and have no
+/// record. A text and an icon keep what they set themselves in their own
+/// row, as `Own`.
+pub const Inherited = struct {
+    /// The element, as an index into `nodes`.
+    node: u32,
+    declared: style.Inherited,
 };
 
 /// An element that input can reach: what it declared past layout and paint.
@@ -797,6 +841,9 @@ transforms: ?*std.ArrayList(Transform) = null,
 /// The elements that described themselves for a tool that reads the window,
 /// in declaration order.
 accessibles: std.ArrayList(Accessible) = .empty,
+/// The elements that declared what their descendants inherit, in
+/// declaration order.
+inherited: std.ArrayList(Inherited) = .empty,
 
 pub const empty: Tape = .{};
 
@@ -826,6 +873,7 @@ pub fn deinit(tape: *Tape, gpa: Allocator) void {
         gpa.destroy(transforms);
     }
     tape.accessibles.deinit(gpa);
+    tape.inherited.deinit(gpa);
     tape.* = undefined;
 }
 
@@ -845,6 +893,7 @@ pub fn clearRetainingCapacity(tape: *Tape) void {
     tape.decors.clearRetainingCapacity();
     if (tape.transforms) |transforms| transforms.clearRetainingCapacity();
     tape.accessibles.clearRetainingCapacity();
+    tape.inherited.clearRetainingCapacity();
     tape.flexboxes.clearRetainingCapacity();
     tape.grids.clearRetainingCapacity();
 }
@@ -1150,6 +1199,34 @@ pub fn describe(tape: *Tape, gpa: Allocator, node: u32, description: accessibili
     } else {
         records.insertAssumeCapacity(at, record);
     }
+}
+
+/// Keeps `declared` as what the element at `node` hands down to its
+/// descendants, in place of what it declared before in this render.
+pub fn declareInherited(tape: *Tape, gpa: Allocator, node: u32, declared: style.Inherited) Allocator.Error!void {
+    const records = &tape.inherited;
+    // An element mostly declares it as soon as it opens, after every
+    // element that declared it before.
+    if (records.items.len == 0 or records.items[records.items.len - 1].node < node) {
+        return records.append(gpa, .{ .node = node, .declared = declared });
+    }
+    const at = std.sort.lowerBound(Inherited, records.items, node, orderInherited);
+    if (at < records.items.len and records.items[at].node == node) {
+        records.items[at].declared = declared;
+    } else {
+        try records.insert(gpa, at, .{ .node = node, .declared = declared });
+    }
+}
+
+/// What the element at `node` declared of what its descendants inherit, or
+/// null when it declared none.
+pub fn inheritedOf(tape: *const Tape, node: u32) ?style.Inherited {
+    const index = std.sort.binarySearch(Inherited, tape.inherited.items, node, orderInherited) orelse return null;
+    return tape.inherited.items[index].declared;
+}
+
+fn orderInherited(node: u32, record: Inherited) std.math.Order {
+    return std.math.order(node, record.node);
 }
 
 /// The record of the element at `node`, as an index into `accessibles`, or

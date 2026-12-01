@@ -22,6 +22,7 @@ const animation = @import("animation.zig");
 const backend = @import("backend.zig");
 const cascade = @import("css/cascade.zig");
 const geometry = @import("geometry.zig");
+const inherit = @import("inherit.zig");
 const input = @import("input.zig");
 const layout = @import("layout.zig");
 const Pointer = @import("Pointer.zig");
@@ -61,6 +62,17 @@ removed_keys: u32 = 0,
 scene: Scene = .empty,
 /// The open elements of the views whose bodies are running, outermost first.
 open: std.ArrayList(Ui.Open) = .empty,
+/// The open elements of those that declared what their descendants
+/// inherit, outermost first, each with the group it hands down. An element
+/// of `open` hands down the group of the last of these at or below it.
+scopes: std.ArrayList(Ui.Scope) = .empty,
+/// Every group of inherited values the window met, and the memo that finds
+/// the group an element hands down.
+groups: inherit.Groups = .empty,
+/// By view, as an index into `views`: what its slot hands it.
+handed: std.ArrayList(inherit.Handed) = .empty,
+/// The views to restyle with no body, and the room to do it in.
+restyles: inherit.Restyles = .{},
 /// The views laid out since the last paint, which is the views to paint.
 repaint: std.ArrayList(u32) = .empty,
 /// Runs the body of the root view, whose type only `init` could name.
@@ -218,6 +230,10 @@ pub fn deinit(core: *Self) void {
     core.by_key.deinit(gpa);
     core.scene.deinit(gpa);
     core.open.deinit(gpa);
+    core.scopes.deinit(gpa);
+    core.groups.deinit(gpa);
+    core.handed.deinit(gpa);
+    core.restyles.deinit(gpa);
     core.repaint.deinit(gpa);
     core.pointer.deinit(gpa);
     for (core.scratch.items) |*tape| tape.deinit(gpa);
@@ -506,12 +522,26 @@ fn notePainted(core: *Self, index: u32) Allocator.Error!void {
 }
 
 /// Runs the bodies of the marked views, from the root down, and restyles
-/// them from the window's sheet, if it has one.
+/// them from the window's sheet, if it has one, and the views whose slots
+/// hand them another group with no body.
+///
+/// A restyle marks a view whose body read its group to run, when the group
+/// changed in a view whose body did not run, and the bodies on the way to
+/// it run once more, at most twice. A frame whose bodies keep changing
+/// what such a view reads leaves the last marks for the next frame.
 pub fn render(core: *Self) Allocator.Error!void {
-    core.open.clearRetainingCapacity();
-    var ui: Ui = .{ .core = core, .current = root, .key = root_key, .tape = core.tapeOf(root), .base = 0 };
-    try core.renderRootFn(core.views.items(.header)[root], &ui);
-    if (core.styles) |styles| try styles.restyle(core);
+    for (0..3) |_| {
+        // A `Ui` starts with no scope, whatever `scopes` still holds.
+        core.open.clearRetainingCapacity();
+        var ui: Ui = .{ .core = core, .current = root, .key = root_key, .tape = core.tapeOf(root), .base = 0 };
+        try core.renderRootFn(core.views.items(.header)[root], &ui);
+        if (core.styles) |styles| {
+            try styles.restyle(core);
+        } else if (core.restyles.queue.items.len != 0) {
+            try inherit.restyleQueued(core);
+        }
+        if (!core.views.items(.dirty)[root].render) return;
+    }
 }
 
 /// The tape of view `index`. A mount that adds a row moves it.
@@ -823,10 +853,12 @@ fn reserveView(core: *Self) Allocator.Error!u32 {
     if (core.free_views.pop()) |index| return index;
 
     try core.views.ensureUnusedCapacity(gpa, 1);
+    try core.handed.ensureUnusedCapacity(gpa, 1);
     try core.free_views.ensureTotalCapacity(gpa, core.views.len + 1);
     try core.scene.segments.ensureUnusedCapacity(gpa, 1);
     try core.scene.drawn.ensureUnusedCapacity(gpa, 1);
     const index: u32 = @intCast(core.views.addOneAssumeCapacity());
+    core.handed.appendAssumeCapacity(.{});
     const views = core.views.slice();
     views.items(.tape)[index] = .empty;
     views.items(.children)[index] = .empty;
