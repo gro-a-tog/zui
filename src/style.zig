@@ -197,6 +197,55 @@ pub const Margin = struct {
     }
 };
 
+/// How an element is placed: CSS's `position`, from css-position-3. Every
+/// kind but `static` makes the element positioned, which paints it over the
+/// elements in flow around it and makes it the containing block of the
+/// absolutely positioned elements inside it.
+pub const Position = enum(u3) {
+    /// In flow, where its parent's layout puts it. Its insets do nothing.
+    static,
+    /// In flow, and then moved by its insets, which lay nothing else out
+    /// again: css-position-3 section 3.1.
+    relative,
+    /// Out of flow, so its parent lays out as though it were not there, and
+    /// placed by its insets against its containing block, the padding box
+    /// of the nearest positioned element around it: section 3.2. Along an
+    /// axis where both insets are `auto`, it stays where it would be in
+    /// flow, its static position.
+    absolute,
+    /// As `absolute`, against the window, and no scroll moves it.
+    fixed,
+    /// In flow, and moved by a scroll no further than its insets let it
+    /// leave the scroll container's edge, while it stays inside its
+    /// parent's content box: section 3.4. A scroll moves it with no body
+    /// run, no layout and no paint.
+    sticky,
+
+    /// Whether its parent lays out as though it were not there.
+    pub inline fn isOutOfFlow(position: Position) bool {
+        return position == .absolute or position == .fixed;
+    }
+};
+
+/// How far a positioned element's edges stand inside its containing
+/// block's: CSS's `top`, `right`, `bottom` and `left`. A percent is of the
+/// containing block's height for `top` and `bottom` and of its width for the
+/// other two. `auto` leaves the element where `Position` says.
+pub const Inset = struct {
+    top: Length = .auto,
+    right: Length = .auto,
+    bottom: Length = .auto,
+    left: Length = .auto,
+
+    /// The same length on every side.
+    pub fn all(length: f32) Inset {
+        return .{ .top = .{ .fixed = length }, .right = .{ .fixed = length }, .bottom = .{ .fixed = length }, .left = .{ .fixed = length } };
+    }
+
+    /// Every edge on its containing block's: CSS's `inset: 0`.
+    pub const zero: Inset = .all(0);
+};
+
 /// What a child starts from along its parent's direction before it grows or
 /// shrinks: CSS's `flex-basis`.
 pub const Basis = union(enum) {
@@ -602,7 +651,7 @@ pub const Attribute = struct {
 };
 
 /// One element. Layout fields first, then paint, then input, then what
-/// selectors read, then `display`.
+/// selectors read, then `display`, then positioning.
 pub const Box = struct {
     /// Tells this element from its siblings across frames. A stateful
     /// element, a mounted view, and an element declared in a loop need one.
@@ -788,6 +837,27 @@ pub const Box = struct {
     /// moved the small fields beside it, and the text scene of the
     /// benchmark cost 0.4% more instructions a frame for that.
     display: Display = .flex,
+
+    /// How it is placed: in flow, moved from there, or out of flow against
+    /// a containing block. The positioning fields come after `display`, so
+    /// that the fields every element sets keep their places.
+    position: Position = .static,
+    /// How far its edges stand inside its containing block's, for a
+    /// `position` other than `static`.
+    inset: Inset = .{},
+    /// Its level among the elements of its stacking context, which paint in
+    /// ascending order and, within one level, in declaration order: CSS's
+    /// `z-index`, with null for `auto`. A level makes the element a
+    /// stacking context of its own when it is positioned or is an item of a
+    /// flex or a grid container, which every child of a `flex` box is. The
+    /// pointer takes the element drawn on top.
+    z_index: ?i32 = null,
+
+    /// Whether the element declares a position or a level, which is whether
+    /// the tape keeps a `Tape.Position` for it.
+    pub inline fn isPositioned(box: Box) bool {
+        return box.position != .static or box.z_index != null;
+    }
 
     /// Whether the element asks for anything past layout and paint, which is
     /// whether the tape keeps a `Tape.Target` for it. A disabled element

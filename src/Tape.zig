@@ -17,6 +17,9 @@
 //! the window sees, `flexboxes` and `grids` for flexbox, `display` and CSS
 //! grid, and `inherited` for what an element hands down to its descendants.
 //!
+//! What elements declare of positioning and `z-index` lives in the layout
+//! scratch, as `LayoutScratch.position`.
+//!
 //! A tape keeps the tape of the render before, `before`, as a segment of
 //! the scene keeps what it was drawn with: a render declares into the lists
 //! the render before left behind, and `eql` then tells whether it declared
@@ -35,6 +38,7 @@ const grid = @import("layout/grid.zig");
 const block = @import("layout/block.zig");
 const image_fit = @import("image/fit.zig");
 const Paths = @import("path/Declared.zig");
+const position = @import("layout/position.zig");
 const text = @import("text.zig");
 const Tape = @This();
 
@@ -519,6 +523,23 @@ pub const Decor = struct {
     }
 };
 
+/// What an element declares of positioning and stacking: how it is placed,
+/// its insets and its `z-index`. Few elements declare any, so it lives in
+/// `LayoutScratch.position`, and an element that lacks it pays nothing for
+/// it.
+pub const Position = struct {
+    /// The element, as an index into `nodes`.
+    node: u32,
+    position: style.Position,
+    inset: style.Inset,
+    z_index: ?i32,
+
+    /// What `box` declares for the element at `node`.
+    pub inline fn init(node: u32, box: style.Box) Position {
+        return .{ .node = node, .position = box.position, .inset = box.inset, .z_index = box.z_index };
+    }
+};
+
 /// What an element that draws a picture draws, and how.
 pub const Image = struct {
     /// The picture, as a slot of the window's `image.Store`, which keeps it
@@ -955,7 +976,10 @@ pub fn clearRetainingCapacity(tape: *Tape) void {
     tape.selectables.clearRetainingCapacity();
     tape.targets.clearRetainingCapacity();
     tape.decors.clearRetainingCapacity();
-    if (tape.transforms) |transforms| transforms.clearRetainingCapacity();
+    if (tape.transforms) |transforms| {
+        transforms.clearRetainingCapacity();
+        if (tape.positionScratch()) |positions| positions.records.clearRetainingCapacity();
+    }
     tape.accessibles.clearRetainingCapacity();
     tape.inherited.clearRetainingCapacity();
     tape.flexboxes.clearRetainingCapacity();
@@ -973,8 +997,11 @@ pub fn turn(tape: *Tape, is_shown: bool) void {
     tape.is_before_shown = false;
     if (tape.nodes.len != 0) {
         if (tape.before) |before| {
-            swapDeclared(tape, before);
-            tape.is_before_shown = is_shown;
+            const is_whole = swapDeclared(tape, before);
+            tape.is_before_shown = is_shown and is_whole;
+            // What the elements declared of positioning stayed, with no
+            // room in the tape before for it, and goes now.
+            if (!is_whole) tape.positionScratch().?.records.clearRetainingCapacity();
         }
     }
     tape.clearRetainingCapacity();
@@ -986,7 +1013,8 @@ pub fn turn(tape: *Tape, is_shown: bool) void {
 /// tape of the render before is what the window shows.
 pub fn restore(tape: *Tape) void {
     assert(tape.is_before_shown);
-    swapDeclared(tape, tape.before.?);
+    const is_whole = swapDeclared(tape, tape.before.?);
+    assert(is_whole);
     tape.is_before_shown = false;
 }
 
@@ -1041,6 +1069,18 @@ pub fn reserveBefore(tape: *Tape, gpa: Allocator) Allocator.Error!void {
             @compileError("reserveBefore does not know the field " ++ name);
         }
     }
+    // What the elements declare of positioning, which lives with what
+    // layout keeps, as `swapDeclared` says.
+    const positions = tape.positionScratch() orelse return;
+    try before.ensureLayoutScratch(gpa);
+    const scratch = before.layout_scratch.?;
+    const room = scratch.position orelse made: {
+        const made = try gpa.create(position.Scratch);
+        made.* = .{ .gpa = gpa };
+        scratch.position = made;
+        break :made made;
+    };
+    try room.records.ensureTotalCapacityPrecise(gpa, positions.records.capacity);
 }
 
 /// Whether `a` and `b` declare the same: the same elements in the same
@@ -1077,6 +1117,7 @@ pub fn eql(a: *const Tape, b: *const Tape) bool {
             @compileError("eql does not know the field " ++ name);
         }
     }
+    if (!eqlItems(Position, a.declaredPositions(), b.declaredPositions())) return false;
     // A render that declares nothing for selectors leaves the classes, the
     // attributes and the values of an earlier one.
     if (a.selectables.items.len != 0) {
@@ -1116,12 +1157,21 @@ const no_dashes: []const f32 = &.{};
 /// `isKept` names. The two tapes swap whole, as `std.mem.swap` swaps them,
 /// and the kept fields go back: field by field, the swap took about 250
 /// instructions, which cost the benchmark's one-cell grid 1% a frame.
-fn swapDeclared(a: *Tape, b: *Tape) void {
+///
+/// What the elements declare of positioning lives with what layout keeps,
+/// which stays, so those records swap on their own. Returns whether they
+/// did: `a` holds some, and `b` has no room for them, which
+/// `reserveBefore` makes.
+fn swapDeclared(a: *Tape, b: *Tape) bool {
     const a_kept = keptOf(a);
     const b_kept = keptOf(b);
     std.mem.swap(Tape, a, b);
     putKept(a, a_kept);
     putKept(b, b_kept);
+    const a_positions = a.positionScratch() orelse return true;
+    const b_positions = b.positionScratch() orelse return false;
+    std.mem.swap(std.ArrayList(Position), &a_positions.records, &b_positions.records);
+    return true;
 }
 
 /// The fields `isKept` names, which stay with their tape.
@@ -1302,6 +1352,10 @@ pub const LayoutScratch = struct {
     /// What layout keeps for block flow and for the elements whose
     /// `display` makes no box.
     block: block.Scratch = .{},
+    /// What the elements that position themselves or declare a `z-index`
+    /// declared, with what layout and paint keep for them, or null for a
+    /// tape that never had one.
+    position: ?*position.Scratch = null,
 
     pub fn deinit(scratch: *LayoutScratch) void {
         const gpa = scratch.gpa;
@@ -1313,6 +1367,10 @@ pub const LayoutScratch = struct {
         scratch.grid_nodes.deinit(gpa);
         scratch.grid_subgrids.deinit(gpa);
         scratch.block.deinit(gpa);
+        if (scratch.position) |positions| {
+            positions.deinit();
+            gpa.destroy(positions);
+        }
         scratch.* = undefined;
     }
 };
@@ -1337,6 +1395,44 @@ pub fn appendFlexbox(tape: *Tape, gpa: Allocator, flexbox: Flexbox) Allocator.Er
 pub fn appendGrid(tape: *Tape, gpa: Allocator, record: Grid) Allocator.Error!void {
     try tape.ensureLayoutScratch(gpa);
     try tape.grids.append(gpa, record);
+}
+
+/// Keeps what an element declared of positioning and stacking, in the
+/// tape's `layout_scratch`. The tape gets a list of transforms too, empty or
+/// not, so that the tests on the path of every frame that pass over a tape
+/// with no transform, in `clearRetainingCapacity` and in a hit test, pass
+/// over a tape with no positioned element as well. A field of its own made
+/// every tape 8 bytes larger, which cost a frame of the benchmark's text
+/// scene 2,014 instructions, as `zig build bench-check` counted them.
+pub fn appendPosition(tape: *Tape, gpa: Allocator, record: Position) Allocator.Error!void {
+    try tape.ensureLayoutScratch(gpa);
+    if (tape.transforms == null) {
+        const made = try gpa.create(std.ArrayList(Transform));
+        made.* = .empty;
+        tape.transforms = made;
+    }
+    const scratch = tape.layout_scratch.?;
+    const positions = scratch.position orelse made: {
+        const made = try gpa.create(position.Scratch);
+        made.* = .{ .gpa = gpa };
+        scratch.position = made;
+        break :made made;
+    };
+    try positions.records.append(gpa, record);
+}
+
+/// What layout and paint keep for the positioned elements of the tape, or
+/// null for a tape that never declared one.
+pub fn positionScratch(tape: *const Tape) ?*position.Scratch {
+    const scratch = tape.layout_scratch orelse return null;
+    return scratch.position;
+}
+
+/// What the elements of the tape declare of positioning and stacking, in
+/// declaration order.
+pub fn declaredPositions(tape: *const Tape) []const Position {
+    const positions = tape.positionScratch() orelse return &.{};
+    return positions.records.items;
 }
 
 /// Appends a text and returns its index. `run` names bytes that are in
@@ -1396,6 +1492,13 @@ pub fn appendClipAssumeCapacity(tape: *Tape, node: u32, key: Key, parent: u32, s
     added.content = last[found].content;
     // A virtual list sizes its window of rows from the last paint's.
     added.rect = last[found].rect;
+}
+
+/// The clips of the render before, whose offsets a render takes over, or
+/// none for a tape that keeps no tape of the render before.
+pub fn clipsBefore(tape: *const Tape) []const Clip {
+    const before = tape.before orelse return &.{};
+    return before.clips.items;
 }
 
 /// The clip of the element at `node`, as an index into `clips`, or null
@@ -1735,6 +1838,31 @@ test turn {
     try std.testing.expectEqual(2, tape.before.?.nodes.len);
     tape.forgetBefore();
     try std.testing.expectEqual(0, tape.before.?.nodes.len);
+}
+
+test "a change of what an element declares of positioning alone is caught, and the declarations swap with the tape" {
+    const gpa = std.testing.allocator;
+    var tape: Tape = try .init(gpa);
+    defer tape.deinit(gpa);
+    try declareSample(&tape, gpa);
+    try tape.appendPosition(gpa, .{ .node = 0, .position = .relative, .inset = .{ .top = .{ .fixed = 10 } }, .z_index = 1 });
+    try tape.reserveBefore(gpa);
+    tape.turn(true);
+    try std.testing.expect(tape.is_before_shown);
+    try std.testing.expectEqual(0, tape.declaredPositions().len);
+
+    // The render moves the element down by one more pixel and declares
+    // nothing else that differs.
+    try declareSample(&tape, gpa);
+    try tape.appendPosition(gpa, .{ .node = 0, .position = .relative, .inset = .{ .top = .{ .fixed = 11 } }, .z_index = 1 });
+    try std.testing.expect(!tape.eql(tape.before.?));
+    tape.positionScratch().?.records.items[0].inset.top = .{ .fixed = 10 };
+    try std.testing.expect(tape.eql(tape.before.?));
+
+    // Taken back, the tape has the declaration it was laid out with.
+    tape.positionScratch().?.records.items[0].z_index = 2;
+    tape.restore();
+    try std.testing.expectEqual(1, tape.declaredPositions()[0].z_index);
 }
 
 test hashKey {

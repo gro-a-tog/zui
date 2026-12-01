@@ -1521,6 +1521,7 @@ inline fn append(ui: *Ui, kind: Tape.Kind, declared: style.Box) Allocator.Error!
     if (box.isFlexbox()) try ui.appendFlexbox(.init(index, box));
     if (box.isGrid()) try ui.appendGrid(.init(index, box));
     if (box.hasTransform()) try ui.appendTransform(.init(index, box));
+    if (box.isPositioned()) try ui.appendPosition(.init(index, box));
     return .{ .index = index, .key = key };
 }
 
@@ -1547,6 +1548,14 @@ noinline fn appendTransform(ui: *Ui, transform: Tape.Transform) Allocator.Error!
     if (ui.mode == .event) return;
     try ui.tape.appendTransform(ui.core.gpa, transform);
     if (transform.transition != null or transform.animation != null) try animation.declare(ui.core, ui.tape, ui.current, transform);
+}
+
+/// Keeps what an element declares of positioning and stacking. Out of line
+/// for the reason `appendTarget` is.
+noinline fn appendPosition(ui: *Ui, record: Tape.Position) Allocator.Error!void {
+    // An event pass lays nothing out and paints nothing.
+    if (ui.mode == .event) return;
+    try ui.tape.appendPosition(ui.core.gpa, record);
 }
 
 /// Keeps the shadow, the gradient and the opacity of an element. Out of

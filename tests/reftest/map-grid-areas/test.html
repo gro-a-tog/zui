@@ -1,0 +1,37 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* A grid from a sheet: `grid-template` names the areas with their rows
+   and gives the columns, `grid-area` and `grid-column` place the items,
+   `gap` sets the gutters, and `justify-self` and `align-self` place an
+   item inside its area. */
+.grid { display: grid; width: 300px; grid-template: "head head head" 30px "nav main side" 80px "foot foot foot" 24px / 60px 1fr 50px; gap: 6px 8px; padding: 8px; align-items: normal; background-color: #e5e7eb; }
+.head { grid-area: head; background-color: #e6194b; }
+.nav { grid-area: nav; background-color: #f58231; }
+.main { grid-area: main; justify-self: center; align-self: center; width: 60px; height: 30px; background-color: #4363d8; }
+.side { grid-area: side; justify-self: end; width: 20px; background-color: #3cb44b; }
+.foot { grid-column: 1 / -1; grid-row: 3; background-color: #911eb4; }
+.auto { display: grid; width: 200px; margin-top: 10px; grid-template-columns: repeat(3, 1fr); grid-auto-rows: 20px; column-gap: 4px; row-gap: 4px; align-items: normal; background-color: #d1d5db; }
+.cell { background-color: #42d4f4; }
+.wide { grid-column: span 2; background-color: #f032e6; }
+</style>
+<div class="grid">
+  <div class="main"></div>
+  <div class="head"></div>
+  <div class="foot"></div>
+  <div class="nav"></div>
+  <div class="side"></div>
+</div>
+<div class="auto">
+  <div class="cell"></div>
+  <div class="wide"></div>
+  <div class="cell"></div>
+  <div class="cell"></div>
+</div>

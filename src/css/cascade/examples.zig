@@ -130,7 +130,7 @@ test "element-attached declarations: an element's own fields win over every norm
     // An important declaration wins over it.
     try testing.expectEqual(Color.rgb(0xff0000), own.background);
     // A field the element left at its default is the rule's to set.
-    try testing.expectEqual(4, own.gap);
+    try testing.expectEqual(4, own.row_gap);
     try testing.expectEqual(Edges.all(2), computed(&window, .named("left")).padding);
 }
 
@@ -152,7 +152,7 @@ test "layers: unlayered wins for normal declarations, the earliest layer for imp
     defer window.deinit();
     const audio = computed(&window, .named("audio"));
     try testing.expectEqual(style.Direction.row, audio.direction);
-    try testing.expectEqual(3, audio.gap);
+    try testing.expectEqual(3, audio.row_gap);
     try testing.expectEqual(Edges.all(1), audio.padding);
 }
 
@@ -169,7 +169,7 @@ test "specificity and order of appearance decide within a layer" {
     );
     defer window.deinit();
     const x = computed(&window, .named("x"));
-    try testing.expectEqual(9, x.gap);
+    try testing.expectEqual(9, x.row_gap);
     try testing.expectEqual(Edges.all(2), x.padding);
     // Two classes beat one, whatever comes later.
     try testing.expectEqual(Color.rgb(0x000002), x.background);
@@ -230,7 +230,7 @@ test "revert-layer rolls back to the layers before, and past them to zui's defau
     const div = computed(&window, .named("div"));
     try testing.expectEqual(style.Sizing{ .fixed = 100 }, div.width);
     // No layer below sets `gap`, so it falls to the user agent origin.
-    try testing.expectEqual(0, div.gap);
+    try testing.expectEqual(0, div.row_gap);
     // From the outer layer, every explicit layer is below: two's wins.
     try testing.expectEqual(Edges.all(5), div.padding);
 }
@@ -247,7 +247,7 @@ test "revert-layer from an important declaration reverts every layer from its ow
     defer window.deinit();
     // The element's own 8, the unlayered 3 and top's own level all go, and
     // base's normal declaration is left.
-    try testing.expectEqual(1, computed(&window, .named("y")).gap);
+    try testing.expectEqual(1, computed(&window, .named("y")).row_gap);
 }
 
 test "color reaches the texts inside the element, and loses to what is nearer to them" {
@@ -279,7 +279,7 @@ test "rules inside a condition no lane decides apply nothing" {
     var window = try open(&root, "@media (width > 1px) { .a { gap: 3px } } @supports (display: grid) { .a { gap: 4px } } .a { padding: 1px }");
     defer window.deinit();
     const a = computed(&window, .named("a"));
-    try testing.expectEqual(0, a.gap);
+    try testing.expectEqual(0, a.row_gap);
     try testing.expectEqual(Edges.all(1), a.padding);
 }
 
