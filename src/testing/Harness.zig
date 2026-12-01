@@ -26,7 +26,6 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const backend = @import("../backend.zig");
-const field = @import("../field.zig");
 const geometry = @import("../geometry.zig");
 const hit = @import("../hit.zig");
 const input = @import("../input.zig");
@@ -102,12 +101,7 @@ pub fn advance(harness: *Harness, duration: Io.Duration) !void {
     harness.now = harness.now.addDuration(duration);
     for (harness.windows.items) |driver| {
         const start = harness.counter.allocations;
-        // The pointer times presses on the awake clock, which this clock
-        // does not move, so the press it counts the next one from moves back
-        // in time instead.
-        if (driver.window.core.pointer.last) |*last| last.at -= @intCast(duration.nanoseconds);
         try driver.window.runTimers(harness.now);
-        field.blinkCaret(&driver.window.core);
         try driver.window.runFrameTimers();
         try driver.settleFrom(start);
     }

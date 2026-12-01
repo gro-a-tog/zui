@@ -800,9 +800,11 @@ pub fn Window(comptime Backend: type) type {
         }
 
         /// Sets the window's clock to `now`, a reading of the awake clock,
-        /// and runs the views whose timers are due by then.
+        /// runs the views whose timers are due by then, and shows or hides
+        /// the focused field's caret as its blink says, which runs no body.
         pub fn runTimers(window: *@This(), now: Io.Timestamp) !void {
             try timer.runDue(&window.core, now);
+            field.blinkCaret(&window.core);
         }
 
         /// Runs the views that asked to run at the next frame. An app
@@ -811,10 +813,14 @@ pub fn Window(comptime Backend: type) type {
             try timer.runFrame(&window.core);
         }
 
-        /// When the first timer that has a time comes due, on the clock
-        /// `runTimers` reads. An app sleeps no longer than this.
+        /// When the first timer that has a time comes due, or the focused
+        /// field's caret next shows or hides, on the clock `runTimers`
+        /// reads. An app sleeps no longer than this.
         pub fn nextDeadline(window: *const @This()) ?Io.Timestamp {
-            return timer.nextDeadline(&window.core);
+            const due = timer.nextDeadline(&window.core);
+            const blink = field.nextBlink(&window.core) orelse return due;
+            const first = due orelse return blink;
+            return if (first.nanoseconds <= blink.nanoseconds) first else blink;
         }
 
         /// Whether a view waits for the next frame.
