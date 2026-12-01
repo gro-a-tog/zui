@@ -221,6 +221,13 @@ pub fn match(bindings: []const Binding, pressed: Keystroke, contexts: []const Ta
     return action;
 }
 
+pub const Wake = @import("input/Wake.zig");
+pub const Invalidator = Wake.Invalidator;
+
+test {
+    _ = Wake;
+}
+
 test Key {
     try std.testing.expectEqual(Key.char('a'), Key.char(0x61));
     try std.testing.expectEqual(0x20, @backingInt(Key.space));
