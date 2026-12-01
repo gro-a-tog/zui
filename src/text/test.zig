@@ -191,12 +191,13 @@ test "a warm frame with text allocates nothing and looks up no glyph" {
 
     // Counts of the same length, then a count shown before: each frame
     // declares no more than a frame before it did. The first new count
-    // shapes a line, so the measured frames start after it.
+    // shapes a line, so the measured frames start after it. A hundred
+    // frames show that nothing grows a little in each.
     count = 1;
     window.invalidate();
     try window.frame();
-    for ([_]u32{ 0, 1, 0, 0 }) |next| {
-        count = next;
+    for (0..100) |frame| {
+        count = @intFromBool(frame % 3 == 1);
         const before = failing;
         const lookups = window.text.atlas.lookups;
         const calls = Calls.of(&window);
@@ -210,7 +211,7 @@ test "a warm frame with text allocates nothing and looks up no glyph" {
         try testing.expectEqual(lookups, window.text.atlas.lookups);
         try testing.expectEqual(calls, Calls.of(&window));
     }
-    try testing.expectEqual(6, window.renderer.draws);
+    try testing.expectEqual(102, window.renderer.draws);
 }
 
 test "the tape keeps the text, so a body may format it into a buffer of its own" {
