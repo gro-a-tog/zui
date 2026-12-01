@@ -272,7 +272,7 @@ const Stages = struct {
 
     fn initBits(arena: mem.Allocator, table: []const Properties, block_bits: u5) !Stages {
         const block_len = @as(usize, 1) << block_bits;
-        var blocks: std.StringArrayHashMapUnmanaged(void) = .empty;
+        var blocks: std.array_hash_map.String(void) = .empty;
         const stage1 = try arena.alloc(u16, table.len >> block_bits);
         for (stage1, 0..) |*index, i| {
             const block = table[i << block_bits ..][0..block_len];
