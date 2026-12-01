@@ -625,7 +625,7 @@ test "LineBreakTest.txt" {
     const gpa = std.testing.allocator;
     var text: std.ArrayList(u8) = .empty;
     defer text.deinit(gpa);
-    var expected: std.ArrayList(u32) = .empty;
+    var expected: std.ArrayList(Break) = .empty;
     defer expected.deinit(gpa);
     var breaks: std.ArrayList(Break) = .empty;
     defer breaks.deinit(gpa);
@@ -644,6 +644,9 @@ test "LineBreakTest.txt" {
         text.clearRetainingCapacity();
         expected.clearRetainingCapacity();
         var is_break = false;
+        // The file marks a break and does not say which kind. LB4 and LB5 do:
+        // a break is mandatory when a hard line break comes right before it.
+        var is_after_hard_break = false;
         var tokens = std.mem.tokenizeAny(u8, line, " \t");
         while (tokens.next()) |token| {
             if (std.mem.eql(u8, token, "÷")) {
@@ -651,23 +654,23 @@ test "LineBreakTest.txt" {
             } else if (std.mem.eql(u8, token, "×")) {
                 is_break = false;
             } else {
-                if (is_break) try expected.append(gpa, @intCast(text.items.len));
+                if (is_break) try expected.append(gpa, .{ .offset = @intCast(text.items.len), .mandatory = is_after_hard_break });
+                const code_point = try std.fmt.parseInt(u21, token, 16);
                 var encoded: [4]u8 = undefined;
-                const len = try std.unicode.utf8Encode(try std.fmt.parseInt(u21, token, 16), &encoded);
+                const len = try std.unicode.utf8Encode(code_point, &encoded);
                 try text.appendSlice(gpa, encoded[0..len]);
+                is_after_hard_break = hard_breaks.contains(lookup(code_point).class);
             }
         }
-        // Every test ends in `÷`, for the end of text, and none starts with it.
+        // Every test ends in `÷`, which is LB3 at the end of text.
+        // `opportunities` reports the end only after a hard line break.
         try std.testing.expect(is_break);
+        if (is_after_hard_break) try expected.append(gpa, .{ .offset = @intCast(text.items.len), .mandatory = true });
 
         breaks.clearRetainingCapacity();
         try opportunities(gpa, text.items, &breaks);
-        // `opportunities` reports the end of the text only after a hard break.
-        if (breaks.getLastOrNull()) |last| {
-            if (last.offset == text.items.len) breaks.items.len -= 1;
-        }
-        const is_equal = breaks.items.len == expected.items.len and for (breaks.items, expected.items) |found, offset| {
-            if (found.offset != offset) break false;
+        const is_equal = breaks.items.len == expected.items.len and for (breaks.items, expected.items) |found, wanted| {
+            if (!std.meta.eql(found, wanted)) break false;
         } else true;
         if (!is_equal) {
             failures += 1;
