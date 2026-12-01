@@ -126,6 +126,7 @@ A directory that would need a list of its files keeps none: `docs/research/`, `.
 | Raw C stays in an FFI directory. | `no_c_outside_ffi`. |
 | A steady frame allocates nothing. | The test "a warm frame allocates nothing" in `src/Window.zig`. |
 | A build step has an entry in the verification map. | `lint/checks/steps-in-map.sh`. |
+| A project that fetches zui can build it, so the build reads only files that `.paths` of `build.zig.zon` names. | `lint/checks/package.sh`. |
 | Evidence lives in the repository, not in a scratch directory, and a probe under `.audit/probes/` runs anywhere. | `lint/checks/no-scratch-paths.sh`. |
 | A recipe of the verification map states a test count as a floor, "at least N passed and none failed". | `lint/checks/recipe-counts.sh`. |
 | Each step of a recipe gives its own commands. | `lint/checks/recipe-steps.sh`. A break that edits more than one line is a patch in `.claude/skills/verify-zui/breaks/`. |
