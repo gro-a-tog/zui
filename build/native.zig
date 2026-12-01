@@ -10,6 +10,7 @@ const examples = [_][]const u8{
     "counter",
     "paragraph",
     "scroll",
+    "styled",
     "table",
     "todo",
 };

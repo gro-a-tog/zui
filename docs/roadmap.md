@@ -31,9 +31,11 @@ The owner decided on 2026-12-01 that zui supports CSS fully, and that a zui app 
 | C6. Paint | Every border style, backgrounds with images and gradients, shadows, transforms, filters, clipping and masks, blend modes. | As C3. |
 | C7. Motion | Transitions and `@keyframes` animations that run no app code per frame. | As C3, at sampled times. |
 | C8. Queries | Media queries and container queries. | As C3, at several window sizes. |
-| W. Web speed | The benchmark's scenes and a styled app, in Electron and in Tauri, beside zui. | zui starts sooner, holds less memory, and builds each frame faster than both, by the benchmark. |
+| W. Web speed | The benchmark's scenes and a styled app, in Electron and in Tauri, beside zui. A Tauri app keeps its state in Rust and sends each change through Tauri's IPC to its page, and the benchmark times that path too. | zui is substantially faster than Tauri and Electron on every measure, by the benchmark: the time from a change of state to the frame, start-up, memory and the cost of sitting idle. The bar for "substantially" is set from the first numbers. |
 
 WebKitGTK 2.54 is on the development machine, so a reference test can render the same HTML and CSS with it and compare pictures with zui's software renderer. `zig build reftest` does it for each directory of `tests/reftest/`, and `.audit/probes/reftest/README.md` lists where zui and CSS differ.
+
+`docs/research/css-engine.md` designs the engine: the element tree that selectors read, matching and the cascade compiled at build time, computed values, the layout modes, paint, and where zui spends less than a browser. Its section 8 orders the work as 21 lanes, each with the check that ends it.
 
 ## Decisions the owner made
 
@@ -50,13 +52,17 @@ On 2026-11-30 the owner decided that zui takes its libraries from the forks the 
 
 On 2026-12-01 the owner decided two more things. Styling comes in three layers: CSS's vocabulary as fields an element can set, reusable styles merged at compile time, and real `.css` files parsed at compile time into those styles, both the Zig way and the files. And the GPU and the compositor redraw only what changed: zui computes the damage of each frame, tells the compositor, and draws only that. Lanes `looks`, `style-classes`, `css-files` and `damage` build them.
 
+The owner also decided, on 2026-12-01, that zui supports all of CSS that applies to an interface with no HTML, keeps its lead over gpui at every landing, and is substantially faster than Tauri and Electron. gpui is the comparison of a Rust toolkit with a Zig one. Tauri draws with WebKitGTK, so its frames are WebKit's, and its Rust side is the app's state and the IPC that carries each change to the page.
+
+Style sheets are compiled at build time: comptime is the first-class path, because it is the fast one. A sheet loaded at run time is an option for faster app development, such as reloading a sheet while the app runs, and takes the slower interpreter. The owner decided this on 2026-12-01. The same day the owner decided two more. A body may read the style it inherits through `ui.inherited()`, and its view runs again only when a value it read changes. And zui supports CSS's shared 3D space, `transform-style: preserve-3d`, extremely fast: elements of one 3D rendering context are split where they intersect and drawn back to front. The owner's game engine at `~/projects/gamedev/engine` splits polygons with a BSP tree in `src/csg.zig` and has its vector math in its `geom` module, and is the reference for that work.
+
 ## Decisions that wait for the owner
 
 | Decision | What is known |
 |---|---|
 | Draw with the GLSL shader or the Zig one. | Both pass the same tests. GLSL needs glslang built once. The Zig one needs no tool, is younger, and three faults of the SPIR-V backend give an invalid module with no compiler error. GLSL is taken until the owner says otherwise. |
 | The license. | None is set. |
-| Which icon set zui ships. | `docs/research/vector.md` recommends TinyVG made from SVG at build time and drawn like a glyph. No icon set is on the forge. dvui's Entypo set rasterizes, all 333 icons, but its license is not in dvui's checkout. Zed's 292 icons convert, and they belong to Zed. |
+| Whether zui ships a larger icon set. | zui ships nine icons drawn for it, made from SVG at build time and drawn like glyphs, and an app brings its own as TinyVG through `zui.icon.Icon.init`. No icon set is on the forge. dvui's Entypo set rasterizes, all 333 icons, but its license is not in dvui's checkout. Zed's 292 icons convert, and they belong to Zed. |
 | FreeType from the forge, and libpng with it. | The forge's `freetype` builds, and the text stack runs on it once the fork takes `.audit/patches/freetype.patch`, which adds a PNG decoder for color emoji and keeps FreeType's functions out of the program's symbol table. The decoder links the system's libpng, since the forge has none. The switch gains little alone: Fontconfig and HarfBuzz still load the system's FreeType, so it stays in the process. `.audit/probes/freetype/faults.md` has the evidence. |
 | What speaks to a screen reader. | The core's half needs no decision and no library. For the other half, AccessKit works from Zig through its C API and brings text, diffing and two more platforms, at the cost of Rust and 87 crates in the native backend's build. A provider written in Zig over a D-Bus client works for a button and has text still to write. Neither library is on the forge. `docs/research/accessibility.md` has both probes. |
 | Whether the native backend becomes a package of its own, as the linters are. | Every library in `build.zig.zon` is fetched and its build script runs for every build of zui, the core's tests included. Since the platform moved to zig-wayland, `zig build test` needs `pkg-config` and the Wayland protocol files, because the fork's scanner looks them up when the build is configured. A fix in the fork cures that one case. A package of its own for Wayland, Vulkan and the text libraries would keep the core free of all of them, for zui and for every project that depends on it. |
