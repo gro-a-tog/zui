@@ -20,6 +20,10 @@ pub fn add(b: *std.Build, lint_step: *std.Build.Step) void {
     // A scratch directory is emptied when its session ends, so nothing the
     // repository keeps may cite one.
     lint_step.dependOn(&script(b, "lint/checks/no-scratch-paths.sh").step);
+
+    // An exact test count in a recipe goes stale whenever any lane adds a
+    // test, so recipes state floors.
+    lint_step.dependOn(&script(b, "lint/checks/recipe-counts.sh").step);
 }
 
 /// Runs a shell script from the repository root.
