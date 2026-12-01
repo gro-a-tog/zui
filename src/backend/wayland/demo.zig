@@ -182,6 +182,7 @@ fn printEnvelope(out: *Io.Writer, envelope: input.Envelope) Io.Writer.Error!void
             }
         },
         .resize => |resize| try out.print("resize {d}x{d} scale {d}", .{ resize.size.w, resize.size.h, resize.scale }),
+        .focus => |is_focused| try out.writeAll(if (is_focused) "focus in" else "focus out"),
         .frame_ready => try out.writeAll("frame_ready"),
         .close_requested => try out.writeAll("close_requested"),
     }
@@ -193,6 +194,8 @@ test printEnvelope {
     var out: Io.Writer = .fixed(&buffer);
     const window: input.WindowId = @fromBackingInt(3);
     try printEnvelope(&out, .{ .window = window, .event = .{ .resize = .{ .size = .{ .w = 1280, .h = 720 }, .scale = 1.5 } } });
+    try printEnvelope(&out, .{ .window = window, .event = .{ .focus = true } });
+    try printEnvelope(&out, .{ .window = window, .event = .{ .focus = false } });
     try printEnvelope(&out, .{ .window = window, .event = .{ .pointer_button = .{
         .position = .{ .x = 10.5, .y = 20 },
         .button = .left,
@@ -221,6 +224,8 @@ test printEnvelope {
     try printEnvelope(&out, .{ .window = window, .event = .{ .paste = .{ .selection = .clipboard, .text = "a\nb" } } });
     try std.testing.expectEqualStrings(
         \\window 3: resize 1280x720 scale 1.5
+        \\window 3: focus in
+        \\window 3: focus out
         \\window 3: pointer_button left pressed at 10.5,20
         \\window 3: key ctrl+shift+'p' pressed repeat
         \\window 3: key enter released

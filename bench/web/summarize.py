@@ -5,9 +5,11 @@ The first table has one row per configuration of the grid and one per kind
 of frame of the table, and for each side the number of runs, the time of a
 frame with its range, and the rectangle count. The last columns divide each
 web side's time by zui's, so a value above 1 means zui is faster. The
-second table has one row per app that the startup runs opened: the time
-from the launch to the first frame on screen, and the memory of its
-processes once the scene was up.
+second table has one row per app that the startup and idle runs opened, on
+zui, gpui and each web side: the time from the launch to the first frame on
+screen, the memory of its processes once the scene was up, and its cost
+over an idle minute. The third divides each of those of gpui and the web
+sides by zui's window of the same scene.
 
 bench/summarize.py reads the lines of run.sh. This reads the lines of
 run-web.sh, which hold the table's two kinds of frame in one line, the
@@ -22,10 +24,11 @@ import sys
 # is larger than the variation from one run to the next.
 MIN_ROUNDS = 5
 SUBJECT = "zui"
-SIDES = ["zui", "electron", "tauri", "tauri-ipc"]
-# The zui window that shows the same scene as a web app, for a ratio of
-# start-up, memory and idle cost. Each scene of the benchmark has a window
-# of its own, bench/zui/window.zig. An app with no pair here is set against
+SIDES = ["zui", "gpui", "electron", "tauri", "tauri-ipc"]
+# The zui window that shows the same scene as an app of gpui or of a web
+# side, for a ratio of start-up, memory and idle cost. Each scene of the
+# benchmark has a window of its own on zui, bench/zui/window.zig, and on
+# gpui, bench/gpui/src/window.rs. An app with no pair here is set against
 # the zui app that measured worst, which can only make zui's ratio smaller.
 PAIRS = {"grid-small": "grid-small", "grid-large": "grid-large", "table": "table"}
 # A clock that steps by this much or more cannot time a frame of a few
@@ -195,7 +198,7 @@ def apps_table(startups, idles):
 
 
 def app_ratio(side, subject):
-    """The web side's median over zui's, with a note when the ranges overlap."""
+    """The other side's median over zui's, with a note when the ranges overlap."""
     if min(len(side), len(subject)) < MIN_ROUNDS:
         return "withheld"
     if statistics.median(subject) == 0:
@@ -209,13 +212,13 @@ def app_ratio(side, subject):
 
 
 def ratio_table(startups, idles):
-    """zui's advantage on each measure, as the web side's median over zui's."""
+    """zui's advantage on each measure, as the other side's median over zui's."""
     sources = {"startup": startups, "idle": idles}
-    web = sorted({key for source in sources.values() for key in source if key[1] != SUBJECT}, key=lambda key: (side_order(key[1]), key[0]))
+    others = sorted({key for source in sources.values() for key in source if key[1] != SUBJECT}, key=lambda key: (side_order(key[1]), key[0]))
     header = ["side", "app", "against"] + [title for title, _, _ in MEASURES]
     print("| " + " | ".join(header) + " |")
     print("|" + "|".join(" --- " for _ in header) + "|")
-    for app, lib in web:
+    for app, lib in others:
         against = PAIRS.get(app)
         cells = [lib, app, against or "zui's worst example"]
         for _, where, value in MEASURES:
@@ -230,7 +233,7 @@ def ratio_table(startups, idles):
             cells.append(app_ratio(side, subject) if side and subject else "-")
         print("| " + " | ".join(cells) + " |")
     print(
-        "\nA ratio is the web side's median over zui's, so a value above 1 means zui does better. "
+        "\nA ratio is the other side's median over zui's, so a value above 1 means zui does better. "
         "It says (ranges overlap) when the two ranges overlap, and withheld below "
         f"{MIN_ROUNDS} runs a side."
     )

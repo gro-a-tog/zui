@@ -220,6 +220,8 @@ test "a wake before a wait is kept" {
     const window = try platform.openWindow(.{ .title = "early wake" });
     defer platform.closeWindow(window);
     _ = try expectEvent(&platform, window, .resize);
+    // The configure that brought the size reports the focus too.
+    _ = try expectEvent(&platform, window, .focus);
 
     window.wake();
     var envelopes: [4]input.Envelope = undefined;
@@ -250,13 +252,14 @@ test "events that do not fit stay for the next wait" {
     const second = try platform.openWindow(.{});
     defer platform.closeWindow(second);
 
-    // Both windows are configured by the time either resize is handed out.
+    // Both windows are configured, each with a resize and a focus, by the
+    // time any event is handed out.
     var envelopes: [1]input.Envelope = undefined;
-    while (platform.connection.events.len < 2) {
+    while (platform.connection.events.len < 4) {
         try testing.expectEqual(0, try platform.wait(milliseconds(5000), &.{}));
     }
-    try testing.expectEqual(1, try platform.wait(milliseconds(5000), &envelopes));
-    try testing.expectEqual(first.id(), envelopes[0].window);
-    try testing.expectEqual(1, try platform.wait(milliseconds(5000), &envelopes));
-    try testing.expectEqual(second.id(), envelopes[0].window);
+    for ([_]*const Window{ first, first, second, second }) |window| {
+        try testing.expectEqual(1, try platform.wait(milliseconds(5000), &envelopes));
+        try testing.expectEqual(window.id(), envelopes[0].window);
+    }
 }

@@ -29,6 +29,10 @@ pub fn add(b: *std.Build, lint_step: *std.Build.Step) void {
     // runs it alone, so each step gives its own commands.
     lint_step.dependOn(&script(b, "lint/checks/recipe-steps.sh").step);
 
+    // A break that edits code which has moved breaks nothing, and its test
+    // passes, so every edit a recipe makes must still change its file.
+    lint_step.dependOn(&script(b, "lint/checks/recipe-edits.sh").step);
+
     // A project that fetches zui gets only the files that `.paths` of
     // build.zig.zon names, and every other test runs inside the repository.
     lint_step.dependOn(&script(b, "lint/checks/package.sh").step);
