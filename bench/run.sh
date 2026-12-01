@@ -41,6 +41,18 @@ skipped=
 run_one() {
     lib=$1
     key="$lib/$size/$variant/$style"
+    # gpui's side has no scroll scene yet, and it answers a variant it does
+    # not know with a usage error. Take this out when it gains one.
+    if [ "$lib $variant" = "gpui scroll" ]; then
+        case " $skipped " in
+            *" $key "*) ;;
+            *)
+                skipped="$skipped $key"
+                echo "run.sh: gpui has no scroll scene yet, skipping $size scroll $style" >&2
+                ;;
+        esac
+        return 0
+    fi
     case " $skipped " in
         *" $key "*) return 0 ;;
     esac
@@ -77,7 +89,7 @@ while [ "$round" -lt "$rounds" ]; do
             small) frames=300 warmup=30 ;;
             large) frames=100 warmup=10 ;;
         esac
-        for variant in rebuild one-cell text; do
+        for variant in rebuild one-cell text scroll; do
             # scenes.md defines text for the small size only.
             [ "$size $variant" = "large text" ] && continue
             for style in styled plain; do
