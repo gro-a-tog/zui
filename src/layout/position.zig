@@ -563,6 +563,7 @@ fn placeOut(
     context: anytype,
     comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
 ) Error!void {
+    if (isPlainLeaf(tape, n)) return placeLeaf(scratch, tape, n, space);
     try gather(scratch, tape, n);
     const record = scratch.recordOf(n).?;
     const cb = containingBlock(scratch, tape, n, record.position, space);
@@ -600,7 +601,7 @@ fn placeOut(
     const static = staticPosition(scratch, tape, n, parent, content, .{
         .w = placed.w + (margin_left orelse 0) + (margin_right orelse 0),
         .h = placed.h + (margin_top orelse 0) + (margin_bottom orelse 0),
-    });
+    }, left == null and right == null, top == null and bottom == null);
     const is_wide = declared_width == .fixed or declared_width == .percent;
     const is_high = declared_height == .fixed or declared_height == .percent;
     const x = cb.x + placeAlong(cb.w, left, right, is_wide, placed.w, margin_left, margin_right, static.x + (margin_left orelse 0) - cb.x, true);
@@ -611,19 +612,75 @@ fn placeOut(
     moveRelative(scratch, tape, n, nodes.items(.end)[n], space);
 }
 
+/// Whether element `n` is a box with no children and no flexbox or grid
+/// record, whose size its own fields give with no layout.
+fn isPlainLeaf(tape: *const Tape, n: u32) bool {
+    const nodes = tape.nodes.slice();
+    if (nodes.items(.kind)[n] != .box or nodes.items(.end)[n] != n + 1) return false;
+    if (std.sort.binarySearch(Tape.Flexbox, tape.flexboxes.items, n, orderFlexbox) != null) return false;
+    return std.sort.binarySearch(Tape.Grid, tape.grids.items, n, orderGrid) == null;
+}
+
+/// The size of a leaf with no content along one axis, from the sizing and
+/// the space that `along` gives: its padding where it fits its content, and
+/// the whole space where it grows.
+fn leafExtent(sizing: style.Sizing, space: f32, padding: f32) f32 {
+    return switch (sizing) {
+        .fit => |fit| @max(@min(padding, fit.max), fit.min),
+        .grow => @max(space, 0),
+        .fixed => |length| @max(length, 0),
+        .percent => |fraction| @max(fraction * space, 0),
+    };
+}
+
+/// `placeOut` for element `n`, which `isPlainLeaf` says needs no layout:
+/// its size and its place by the same sections, with no part to gather and
+/// lay out. Its edges land on device pixels as layout lands them.
+fn placeLeaf(scratch: *const Scratch, tape: *Tape, n: u32, space: layout.Space) void {
+    const record = scratch.recordOf(n).?;
+    const cb = containingBlock(scratch, tape, n, record.position, space);
+    const nodes = tape.nodes.slice();
+    const rects = nodes.items(.rect);
+    const own = nodes.items(.layout)[n];
+    const left = resolveLength(record.inset.left, cb.w);
+    const right = resolveLength(record.inset.right, cb.w);
+    const top = resolveLength(record.inset.top, cb.h);
+    const bottom = resolveLength(record.inset.bottom, cb.h);
+    const parent = boxParent(tape, n);
+    const content = inside(rects[parent], nodes.items(.layout)[parent].padding);
+    const across = along(own.width, cb.w, left, right, left orelse if (right == null) content.x - cb.x else 0, 0);
+    const down = along(own.height, cb.h, top, bottom, top orelse if (bottom == null) content.y - cb.y else 0, 0);
+    const w = leafExtent(across.sizing, across.space, own.padding.left + own.padding.right);
+    const h = leafExtent(down.sizing, down.space, own.padding.top + own.padding.bottom);
+    const static = staticPosition(scratch, tape, n, parent, content, .{ .w = w, .h = h }, left == null and right == null, top == null and bottom == null);
+    const is_wide = own.width == .fixed or own.width == .percent;
+    const is_high = own.height == .fixed or own.height == .percent;
+    const x = cb.x + placeAlong(cb.w, left, right, is_wide, w, 0, 0, static.x - cb.x, true);
+    const y = cb.y + placeAlong(cb.h, top, bottom, is_high, h, 0, 0, static.y - cb.y, false);
+    const scale = space.scale;
+    const low_x = @round(x * scale) / scale;
+    const low_y = @round(y * scale) / scale;
+    rects[n] = .{ .x = low_x, .y = low_y, .w = @round((x + w) * scale) / scale - low_x, .h = @round((y + h) * scale) / scale - low_y };
+}
+
 /// The static position of element `n`, out of flow, whose margin box is
 /// `outer`: where the top left corner of its margin box would stand if it
 /// were in flow, in the view's coordinates (CSS 2.2 section 10.3.7). In a
 /// block container that is under the bottom margin of the last child in
 /// flow before it. In a flex or a grid container, it is where the element
 /// would go as the container's only item, aligned as the container aligns
-/// its items (css-flexbox-1 section 4.1, css-grid-2 section 10.2).
-fn staticPosition(scratch: *const Scratch, tape: *const Tape, n: u32, parent: u32, content: Rect, outer: geometry.Size) Point {
+/// its items (css-flexbox-1 section 4.1, css-grid-2 section 10.2). An axis
+/// that `across` or `down` does not ask for is the content box's start,
+/// since the walk over the siblings in block flow costs time in proportion
+/// to them.
+fn staticPosition(scratch: *const Scratch, tape: *const Tape, n: u32, parent: u32, content: Rect, outer: geometry.Size, across: bool, down: bool) Point {
     const nodes = tape.nodes.slice();
     const ends = nodes.items(.end);
     const rects = nodes.items(.rect);
+    if (!across and !down) return .{ .x = content.x, .y = content.y };
     if (isBlockContainer(tape, parent)) {
         var y = content.y;
+        if (!down) return .{ .x = content.x, .y = y };
         var c = parent + 1;
         while (c < n) {
             if (ends[c] > n) {
@@ -727,12 +784,22 @@ fn keepStickies(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
             }
             if (at == 0) break;
         }
+        var bounds = inside(rects[parent], nodes.items(.layout)[parent].padding);
+        if (clip != none and tape.clips.items[clip].node == parent) {
+            // Its parent scrolls, and the content it holds runs on past its
+            // box: a header stays stuck through all of it.
+            var c = parent + 1;
+            while (c < ends[parent]) : (c = ends[c]) {
+                bounds.w = @max(bounds.w, rects[c].x + rects[c].w - bounds.x);
+                bounds.h = @max(bounds.h, rects[c].y + rects[c].h - bounds.y);
+            }
+        }
         try scratch.stickies.append(scratch.gpa, .{
             .node = n,
             .clip = clip,
             .inset = record.inset,
             .rect = rects[n],
-            .bounds = inside(rects[parent], nodes.items(.layout)[parent].padding),
+            .bounds = bounds,
         });
     }
 }
@@ -888,7 +955,9 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
 
 /// Whether stacked element `a` paints before `b` among the stacked elements
 /// of one stacking context: by context, then by level. The sort is stable,
-/// so one level keeps declaration order.
+/// so one level keeps declaration order. The unstable `std.mem.sortUnstable`
+/// with declaration order as a third key cost a frame of 1,000 boxes 27,525
+/// instructions more, by `.audit/probes/layout-position/cost.zig`.
 fn lessStacked(stacked: []const Stacked, a: u32, b: u32) bool {
     const left = stacked[a];
     const right = stacked[b];
@@ -1513,8 +1582,16 @@ test "a sticky header stays at the top of its scroll container, and a scroll mov
     });
     try testing.expectEqual(1, state.header_clicks);
 
+    // Scrolled to the end of the rows, it is still at the top: the rows its
+    // parent scrolls are its bounds, past the parent's own box.
+    try driver.scroll(.{ .id = .named("list") }, .{ .y = 170 });
+    try testing.expectEqual(Point{ .y = 220 }, try driver.scrollOffset(.{ .id = .named("list") }));
+    const end = try driver.window.renderer.placed(testing.allocator);
+    defer testing.allocator.free(end);
+    try testing.expectEqual(Rect{ .w = 200, .h = 20 }, end[10].shown());
+
     // Scrolled back, it lies where flow put it.
-    try driver.scroll(.{ .id = .named("list") }, .{ .y = -50 });
+    try driver.scroll(.{ .id = .named("list") }, .{ .y = -220 });
     const back = try driver.window.renderer.placed(testing.allocator);
     defer testing.allocator.free(back);
     try testing.expectEqual(Rect{ .w = 200, .h = 20 }, back[10].shown());
