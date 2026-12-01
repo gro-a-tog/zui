@@ -282,3 +282,135 @@ test "rules inside a condition no lane decides apply nothing" {
     try testing.expectEqual(0, a.gap);
     try testing.expectEqual(Edges.all(1), a.padding);
 }
+
+/// The color and the font size of each glyph `window` painted, in order.
+/// The testing text stack makes a glyph half as wide as its size.
+fn glyphs(window: *const TestWindow, out: [][2]u32) ![]const [2]u32 {
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var len: usize = 0;
+    for (records) |record| {
+        if (record.kind != .glyph) continue;
+        const color = record.color;
+        out[len] = .{ (@as(u32, color.r) << 16) | (@as(u32, color.g) << 8) | color.b, @intFromFloat(record.rect.w * 2) };
+        len += 1;
+    }
+    return out[0..len];
+}
+
+/// A page whose element of class `class` mounts a view that declares a
+/// text, and the times that view's body ran.
+const Handing = struct {
+    pub const Props = struct { class: *const Tape.Class, runs: *u32 };
+
+    pub fn render(_: *Handing, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .classes = (props.class)[0..1] });
+        defer ui.close(page);
+        ui.write("a", .{});
+        _ = ui.mount(Inner, .{ .runs = props.runs }, .{});
+    }
+
+    const Inner = struct {
+        pub const Props = struct { runs: *u32 };
+
+        pub fn render(_: *Inner, ui: *Ui, props: Inner.Props) !void {
+            props.runs.* += 1;
+            const box = ui.open(.{});
+            defer ui.close(box);
+            ui.write("b", .{});
+        }
+    };
+};
+
+test "a sheet's color and font size on an element reach the texts of a view it mounts, which a change restyles with no body" {
+    var class: Tape.Class = .named("red");
+    var runs: u32 = 0;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Handing, .{ .class = &class, .runs = &runs }, .{
+        .sheet = ".red { color: #ff0000; font-size: 20px } .blue { color: #0000ff; font-size: 10px; line-height: 30px }",
+    });
+    defer window.deinit();
+    try window.frame();
+    var buffer: [2][2]u32 = undefined;
+    try testing.expectEqualSlices([2]u32, &.{ .{ 0xff0000, 20 }, .{ 0xff0000, 20 } }, try glyphs(&window, &buffer));
+    try testing.expectEqual(1, runs);
+
+    // The page's body runs, and the view it mounts takes the new values
+    // with no body.
+    class = .named("blue");
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(1, runs);
+    try testing.expectEqual(1, window.core.stats.views_rendered);
+    try testing.expectEqualSlices([2]u32, &.{ .{ 0x0000ff, 10 }, .{ 0x0000ff, 10 } }, try glyphs(&window, &buffer));
+    // Its text is as tall as the line height the sheet hands down.
+    try testing.expectEqual(30, window.core.views.items(.size)[1].h);
+
+    // A sheet that hands down nothing leaves the defaults, with no body.
+    try window.setSheet(".red { gap: 1px }", null);
+    try window.frame();
+    try testing.expectEqual(1, runs);
+    try testing.expectEqualSlices([2]u32, &.{ .{ 0x000000, 14 }, .{ 0x000000, 14 } }, try glyphs(&window, &buffer));
+}
+
+test "inherit and unset of an inherited property take the parent's, and initial takes CSS's initial value" {
+    const root: Element = .{ .box = .{ .id = .named("outer"), .classes = classes(&.{"outer"}) }, .children = &.{
+        .{ .box = .{ .id = .named("inherit"), .classes = classes(&.{ "a", "inherit" }) }, .text_style = .rgb(0x00ff00), .text = "inherit" },
+        .{ .box = .{ .id = .named("unset"), .classes = classes(&.{ "a", "unset" }) }, .text = "unset" },
+        .{ .box = .{ .id = .named("initial"), .classes = classes(&.{ "a", "initial" }) }, .text = "initial" },
+    } };
+    var window = try open(&root,
+        \\.outer { color: #ff0000; font-size: 20px }
+        \\.a { color: #0000ff; font-size: 12px }
+        \\.inherit { color: inherit !important; font-size: inherit }
+        \\.unset { color: unset; font-size: unset }
+        \\.initial { color: initial; font-size: initial }
+    );
+    defer window.deinit();
+    // An important `inherit` wins over the color the element declares
+    // itself, and takes the outer element's.
+    try testing.expectEqual(Color.rgb(0xff0000), textColor(&window, .named("inherit")));
+    try testing.expectEqual(Color.rgb(0xff0000), textColor(&window, .named("unset")));
+    // CSS starts `color` at black and `font-size` at `medium`, 16 pixels.
+    try testing.expectEqual(Color.rgb(0x000000), textColor(&window, .named("initial")));
+    var buffer: [20][2]u32 = undefined;
+    const painted = try glyphs(&window, &buffer);
+    try testing.expectEqual(20, painted[0][1]);
+    try testing.expectEqual(20, painted["inherit".len][1]);
+    try testing.expectEqual(16, painted["inheritunset".len][1]);
+}
+
+/// A view that reads what it inherits and writes its color as hex.
+const Reading = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Reading, ui: *Ui, _: Props) !void {
+        const box = ui.open(.{});
+        defer ui.close(box);
+        const around = ui.inherited();
+        ui.print("{x:0>2}{x:0>2}{x:0>2}", .{ around.color.r, around.color.g, around.color.b }, .{});
+    }
+};
+
+/// A page whose element of class `page` mounts a `Reading`.
+const ReadingPage = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *ReadingPage, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .classes = classes(&.{"page"}) });
+        defer ui.close(page);
+        _ = ui.mount(Reading, .{}, .{});
+    }
+};
+
+test "a view that reads what it inherits sees a sheet's value, in the frame the sheet comes" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, ReadingPage, .{}, .{ .sheet = ".page { color: #123456 }" });
+    defer window.deinit();
+    try window.frame();
+    const tape = &window.core.views.items(.tape)[1];
+    try testing.expectEqualStrings("123456", tape.textBytes(tape.texts.items[0]));
+
+    try window.setSheet(".page { color: #abcdef }", null);
+    try window.frame();
+    const after = &window.core.views.items(.tape)[1];
+    try testing.expectEqualStrings("abcdef", after.textBytes(after.texts.items[0]));
+}

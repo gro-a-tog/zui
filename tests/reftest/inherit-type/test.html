@@ -1,0 +1,28 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+@font-face { font-family: Inter; font-style: italic; font-weight: 100 900; src: url("InterVariable-Italic.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  span { white-space: nowrap; flex-shrink: 0; }
+}
+</style>
+<style id="sheet">
+/* `font-weight` and `line-height` from a sheet reach the texts below the
+   element that sets them, and so does a `font-size` that a line height in
+   pixels does not follow. */
+.page { padding: 12px; gap: 8px; }
+.bold { font-weight: 700; color: #111827; }
+.semi { font-weight: 600; font-size: 18px; }
+.loose { width: 300px; line-height: 31px; background-color: #e5e7eb; }
+.tight { width: 300px; line-height: 14px; font-size: 20px; background-color: #fde68a; }
+</style>
+<div class="page">
+  <div class="bold"><span>Bold from the box around</span><div><span>Still bold a box below</span></div></div>
+  <div class="semi"><span>Semibold at eighteen</span></div>
+  <div class="loose"><span>Lines thirty-one pixels apart</span><span>The second of them</span></div>
+  <div class="tight"><span>Twenty on lines of fourteen</span></div>
+</div>
