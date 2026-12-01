@@ -81,10 +81,10 @@ pub const Record = extern struct {
         /// draws as a quad with no border does.
         shadow,
         /// A quad whose background changes along a line from `color` to
-        /// `end_color`. The line runs through the center of the rectangle
-        /// in device pixels, and its two ends are where lines across it
-        /// through the corners farthest along it cross it. The colors mix
-        /// with their alpha multiplied in.
+        /// `end_color`. The line runs through the center of the rectangle,
+        /// and its two ends are where lines across it through the corners
+        /// farthest along it cross it. The colors mix with their alpha
+        /// multiplied in.
         gradient,
     };
 

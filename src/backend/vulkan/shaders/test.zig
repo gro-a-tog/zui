@@ -620,12 +620,13 @@ test "a shadow fades as a Gaussian does across a straight edge" {
 test "a gradient mixes its colors along its line" {
     const drawing: Drawing = try .init(scenes.gradient);
     try drawing.expectPixels(&.{
-        // At 90 degrees the line runs from the left edge to the right.
+        // At 90 degrees the line runs from the left edge to the right, and
+        // the center of pixel 31 is 31.5 of its 64 pixels along.
         .{ 0, 8, .{ 2, 2, 2, 255 } },
-        .{ 31, 8, .{ 127, 127, 127, 255 } },
+        .{ 31, 8, .{ 126, 126, 126, 255 } },
         .{ 63, 8, .{ 253, 253, 253, 255 } },
         // At 0 it runs from the bottom up.
-        .{ 8, 59, .{ 2, 2, 2, 255 } },
+        .{ 8, 59, .{ 3, 3, 3, 255 } },
         .{ 8, 20, .{ 252, 252, 252, 255 } },
         // At 45 it runs from the bottom-left corner to the top-right, and
         // the colors mix with their alpha multiplied in.

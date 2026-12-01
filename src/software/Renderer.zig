@@ -1057,6 +1057,62 @@ test "a radius larger than half the shorter side makes a pill" {
     try expectPixel(&renderer, 52, 22, black);
 }
 
+/// Whether the pixel is a gray within a step of `level`.
+fn expectGray(renderer: *const Renderer, x: usize, y: usize, level: u8) !void {
+    const pixel = pixelAt(renderer, x, y);
+    try testing.expect(pixel.r == pixel.g and pixel.g == pixel.b);
+    try testing.expect(@abs(@as(i16, pixel.r) - level) <= 1);
+}
+
+test "a shadow fades across a straight edge as a Gaussian does" {
+    // A standard deviation of two pixels, and the top edge through the
+    // centers of row 8.
+    var renderer = try drawRecords(.{ 64, 40 }, &.{
+        .shadow(.{ .rect = .{ .x = 8, .y = 8.5, .w = 48, .h = 24 }, .blur = 4, .color = .rgb(0xffffff) }),
+    });
+    defer renderer.deinit();
+
+    try expectGray(&renderer, 32, 20, 255);
+    // Half of the Gaussian lies inside at the edge, 15.9% one standard
+    // deviation out, and 2.3% two out.
+    try expectGray(&renderer, 32, 8, 128);
+    try expectGray(&renderer, 32, 6, 40);
+    try expectGray(&renderer, 32, 4, 6);
+    // Two and a half out the shadow still shows, at 0.6%.
+    try expectGray(&renderer, 32, 3, 2);
+    // Past three standard deviations and half a pixel, nothing is drawn.
+    try expectPixel(&renderer, 32, 1, black);
+}
+
+test "a shadow with no blur is a quad with no border" {
+    var renderer = try drawRecords(.{ 40, 30 }, &.{
+        .shadow(.{ .rect = .{ .x = 10, .y = 8, .w = 20, .h = 12 }, .color = amber }),
+    });
+    defer renderer.deinit();
+
+    for ([_][2]usize{ .{ 10, 8 }, .{ 29, 8 }, .{ 20, 14 }, .{ 29, 19 } }) |inside| {
+        try expectPixel(&renderer, inside[0], inside[1], amber);
+    }
+    for ([_][2]usize{ .{ 9, 14 }, .{ 30, 14 }, .{ 20, 7 }, .{ 20, 20 } }) |outside| {
+        try expectPixel(&renderer, outside[0], outside[1], black);
+    }
+}
+
+test "a gradient mixes its colors along its line, with their alpha multiplied in" {
+    var renderer = try drawRecords(.{ 64, 24 }, &.{
+        .gradient(.{ .rect = .{ .w = 64, .h = 8 } }, .{ .angle = 90, .from = black, .to = .rgb(0xffffff) }),
+        .gradient(.{ .rect = .{ .y = 12, .w = 64, .h = 8 } }, .{ .angle = 90, .from = .rgba(0xff000000), .to = .rgb(0xffffff) }),
+    });
+    defer renderer.deinit();
+
+    // The center of pixel 31 is 31.5 of the line's 64 pixels along.
+    try expectGray(&renderer, 0, 4, 2);
+    try expectGray(&renderer, 31, 4, 126);
+    try expectGray(&renderer, 63, 4, 253);
+    // A transparent red brings no red to the mix.
+    try expectGray(&renderer, 31, 16, 126);
+}
+
 test "a later record covers an earlier one" {
     var scene: Scene = .empty;
     defer scene.deinit(testing.allocator);
