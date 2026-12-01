@@ -61,6 +61,14 @@ pub fn Transition(comptime T: type) type {
             return begin(interpolate.toVector(T, from), zero, to, start, timing);
         }
 
+        /// A transition from `from` to `to` that starts at `start` already
+        /// moving at `velocity`, for each second, as `retarget` hands one
+        /// over. A caller that keeps a value in coordinates of its own, as
+        /// `matrix.Transition` keeps a rotation, retargets with it.
+        pub fn moving(from: T, velocity: Vector, to: T, start: Timestamp, timing: Timing) Self {
+            return begin(interpolate.toVector(T, from), velocity, to, start, timing);
+        }
+
         /// A value that is not moving. `retarget` sets it off.
         pub fn resting(value: T) Self {
             const vector = interpolate.toVector(T, value);
