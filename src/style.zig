@@ -43,12 +43,12 @@ pub const Scroll = enum(u2) {
 
     /// Whether it moves its children up and down.
     pub inline fn isVertical(scroll: Scroll) bool {
-        return scroll == .vertical or scroll == .both;
+        return (@backingInt(scroll) & @backingInt(Scroll.vertical)) != 0;
     }
 
     /// Whether it moves its children left and right.
     pub inline fn isHorizontal(scroll: Scroll) bool {
-        return scroll == .horizontal or scroll == .both;
+        return (@backingInt(scroll) & @backingInt(Scroll.horizontal)) != 0;
     }
 };
 

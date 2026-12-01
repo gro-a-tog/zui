@@ -151,6 +151,11 @@ pub const AtlasUpload = struct {
 };
 
 /// What one view painted, in its own coordinates.
+///
+/// What a scroll container or a box that clips holds is a run of the same
+/// segment, which draws with a placement of its own. A scroll then moves
+/// that one placement, and every record stays where its view painted it,
+/// so that a look still finds its element's record in its view's segment.
 pub const Segment = struct {
     /// Changes whenever `records` changes, so that a renderer can keep a
     /// copy on the GPU and upload again only when it differs.
@@ -159,7 +164,11 @@ pub const Segment = struct {
     /// The segments of the views this one mounts, in paint order. A renderer
     /// does not read them: `compose` turns them into placements and items.
     children: std.ArrayList(Child) = .empty,
-    /// A rectangle that holds every record, in the segment's coordinates.
+    /// The runs that clip, in paint order, an outer one before the runs
+    /// inside it. A renderer does not read them either.
+    clips: std.ArrayList(Clip) = .empty,
+    /// A rectangle that holds everything the segment draws, in the
+    /// segment's coordinates.
     bounds: Rect = .{},
 
     /// A segment that draws inside another one.
@@ -170,6 +179,27 @@ pub const Segment = struct {
         before: u32,
         /// Where the child's origin is, in the parent's coordinates.
         origin: Point,
+    };
+
+    /// A run of the segment's records, with the children painted among
+    /// them, that draws moved by `origin` and cut by `rect`. Runs nest as
+    /// elements do in a tape: `end_clip` is one past the last run inside
+    /// this one, as `end` is one past the last descendant there.
+    pub const Clip = struct {
+        /// The run's records, from `first` up to `end`.
+        first: u32,
+        end: u32,
+        /// The children painted in the run, from `first_child` up to
+        /// `end_child`.
+        first_child: u32,
+        end_child: u32,
+        end_clip: u32,
+        /// Added to the place of the run's records and children: the scroll
+        /// offset of its element, negated.
+        origin: Point,
+        /// Nothing in the run draws outside this, in the segment's
+        /// coordinates as they are before `origin` moves anything.
+        rect: Rect,
     };
 };
 
@@ -195,6 +225,7 @@ pub const Scene = struct {
         for (scene.segments.items) |*segment| {
             segment.records.deinit(gpa);
             segment.children.deinit(gpa);
+            segment.clips.deinit(gpa);
         }
         scene.segments.deinit(gpa);
         scene.placements.deinit(gpa);
@@ -227,8 +258,10 @@ pub fn paint(
     // Room for a quad for each element. A text takes more and gives the
     // elements after it their room back.
     try segment.records.ensureTotalCapacity(gpa, nodes.len);
+    try segment.clips.ensureTotalCapacity(gpa, tape.clips.items.len);
     segment.records.clearRetainingCapacity();
     segment.children.clearRetainingCapacity();
+    segment.clips.clearRetainingCapacity();
     segment.generation +%= 1;
 
     var low: @Vector(2, f32) = @splat(std.math.inf(f32));
@@ -236,12 +269,12 @@ pub fn paint(
     const kinds = nodes.items(.kind);
     const looks = nodes.items(.paint);
     const rects = nodes.items(.rect);
-    var runs: Runs = .{ .targets = tape.targets.items, .end = nodes.len };
-    while (runs.next(segment.records.items.len)) |run| switch (run.has_look) {
+    var runs: Runs = .{ .targets = tape.targets.items, .clips = tape.clips.items, .ends = nodes.items(.end), .len = nodes.len };
+    while (runs.next(segment.records.items.len)) |run| switch (run.kind) {
         // Each case is a loop of its own, so that the loop over elements
         // with no look does not ask about one.
-        inline else => |has_look| for (kinds[run.start..run.end], looks[run.start..run.end], rects[run.start..run.end], run.start..) |kind, *look, rect, n| {
-            if (has_look or look.background.a != 0 or (look.border_color.a != 0 and hasBorder(look.border_widths))) {
+        inline .elements, .look => |kind| for (kinds[run.start..run.end], looks[run.start..run.end], rects[run.start..run.end], run.start..) |element, *look, rect, n| {
+            if (kind == .look or look.background.a != 0 or (look.border_color.a != 0 and hasBorder(look.border_widths))) {
                 segment.records.appendAssumeCapacity(.quad(.{
                     .rect = rect,
                     .background = look.background,
@@ -252,7 +285,7 @@ pub fn paint(
                 low = @min(low, @Vector(2, f32){ rect.x, rect.y });
                 high = @max(high, @Vector(2, f32){ rect.x + rect.w, rect.y + rect.h });
             }
-            switch (kind) {
+            switch (element) {
                 .box => {},
                 .slot => {
                     const padding = nodes.items(.layout)[n].padding;
@@ -268,6 +301,17 @@ pub fn paint(
                     high = @max(high, @Vector(2, f32){ drawn.x + drawn.w, drawn.y + drawn.h });
                 },
             }
+        },
+        .open => {
+            const rect = openClip(scene.scale, tape, segment, @intCast(run.start));
+            low = @min(low, @Vector(2, f32){ rect.x, rect.y });
+            high = @max(high, @Vector(2, f32){ rect.x + rect.w, rect.y + rect.h });
+        },
+        .close => {
+            const clip = &segment.clips.items[run.start];
+            clip.end = @intCast(segment.records.items.len);
+            clip.end_child = @intCast(segment.children.items.len);
+            clip.end_clip = @intCast(segment.clips.items.len);
         },
     };
     segment.bounds = if (segment.records.items.len == 0) .{} else .{ .x = low[0], .y = low[1], .w = high[0] - low[0], .h = high[1] - low[1] };
@@ -298,6 +342,50 @@ noinline fn paintText(
     return .{ .x = rect.x, .y = rect.y, .w = @max(rect.w, size.w), .h = @max(rect.h, size.h) };
 }
 
+/// Opens the run of clip `index` of `tape` in `segment`, right after paint
+/// wrote the clip's element. Measures the element's content, keeps its
+/// offset within it, and returns the rectangle the run is cut by.
+fn openClip(scale: f32, tape: *Tape, segment: *Segment, index: u32) Rect {
+    const nodes = tape.nodes.slice();
+    const clip = &tape.clips.items[index];
+    const n = clip.node;
+    const rect = nodes.items(.rect)[n];
+    const widths = nodes.items(.paint)[n].border_widths;
+    clip.rect = .{
+        .x = rect.x + widths.left,
+        .y = rect.y + widths.top,
+        .w = @max(rect.w - widths.left - widths.right, 0),
+        .h = @max(rect.h - widths.top - widths.bottom, 0),
+    };
+    if (clip.scroll != .none) {
+        const ends = nodes.items(.end);
+        const rects = nodes.items(.rect);
+        const padding = nodes.items(.layout)[n].padding;
+        var right = clip.rect.x + clip.rect.w;
+        var bottom = clip.rect.y + clip.rect.h;
+        var child = n + 1;
+        while (child < ends[n]) : (child = ends[child]) {
+            right = @max(right, rects[child].x + rects[child].w + padding.right);
+            bottom = @max(bottom, rects[child].y + rects[child].h + padding.bottom);
+        }
+        clip.content = .{ .w = right - clip.rect.x, .h = bottom - clip.rect.y };
+    }
+    clip.offset = clip.clamp(clip.offset);
+    const placed = clip.placed(scale);
+    // A slot's view is the child that paint added for the slot just now.
+    const is_slot = nodes.items(.kind)[n] == .slot;
+    segment.clips.appendAssumeCapacity(.{
+        .first = @intCast(segment.records.items.len),
+        .end = 0,
+        .first_child = @intCast(segment.children.items.len - @intFromBool(is_slot)),
+        .end_child = 0,
+        .end_clip = 0,
+        .origin = .{ .x = -placed.x, .y = -placed.y },
+        .rect = clip.rect,
+    });
+    return clip.rect;
+}
+
 fn hasBorder(widths: geometry.Edges) bool {
     return widths.top > 0 or widths.right > 0 or widths.bottom > 0 or widths.left > 0;
 }
@@ -305,42 +393,80 @@ fn hasBorder(widths: geometry.Edges) bool {
 /// The elements of a tape as paint walks them: the elements between two
 /// targets in one run, and an element with a look in a run of its own. An
 /// element with no target then costs nothing for the targets of others.
-/// An iterator with a `next`, as `std.mem.TokenIterator` is.
+/// Where the descendants of an element that clips start and end, a run
+/// opens or closes the clip instead. An iterator with a `next`, as
+/// `std.mem.TokenIterator` is.
 const Runs = struct {
     /// The targets no run has reached, in the order of their elements.
     targets: []Tape.Target,
+    clips: []const Tape.Clip,
+    ends: []const u32,
+    /// How many elements the tape has.
+    len: usize,
     /// The first element no run has covered.
     start: usize = 0,
-    /// One past the last element.
-    end: usize,
+    /// The next clip to open.
+    next_clip: u32 = 0,
+    /// The innermost open clip, or `Tape.Clip.none`.
+    innermost: u32 = Tape.Clip.none,
 
     const Run = struct {
+        kind: Kind,
+        /// For elements, the first of them and one past the last. For a
+        /// clip, `start` is its index.
         start: usize,
         end: usize,
-        /// The run is one element that has a look. It paints a record even
-        /// when it shows nothing, because the look rewrites that record.
-        has_look: bool,
+    };
+
+    const Kind = enum {
+        elements,
+        /// One element that has a look. It paints a record even when it
+        /// shows nothing, because the look rewrites that record.
+        look,
+        /// The descendants of a clip's element start here.
+        open,
+        /// The descendants of the innermost open clip's element end here.
+        close,
     };
 
     /// Returns the next run. `record` is where the first record that the
     /// run paints will be, which an element with a look is told.
     fn next(runs: *Runs, record: usize) ?Run {
         const start = runs.start;
+        // Where the innermost clip closes, or where the next one opens if
+        // its element comes first.
+        var stop = if (runs.innermost == Tape.Clip.none) runs.len else runs.ends[runs.clips[runs.innermost].node];
+        var opens = false;
+        if (runs.next_clip < runs.clips.len and runs.clips[runs.next_clip].node < stop) {
+            stop = runs.clips[runs.next_clip].node + 1;
+            opens = true;
+        }
+        if (start == stop) {
+            if (opens) {
+                const clip = runs.next_clip;
+                runs.next_clip += 1;
+                runs.innermost = clip;
+                return .{ .kind = .open, .start = clip, .end = clip };
+            }
+            if (runs.innermost == Tape.Clip.none) return null;
+            const clip = runs.innermost;
+            runs.innermost = runs.clips[clip].parent;
+            return .{ .kind = .close, .start = clip, .end = clip };
+        }
         while (runs.targets.len != 0) {
             const target = &runs.targets[0];
             if (target.node > start) {
-                runs.start = target.node;
-                return .{ .start = start, .end = target.node, .has_look = false };
+                runs.start = @min(target.node, stop);
+                return .{ .kind = .elements, .start = start, .end = runs.start };
             }
             runs.targets = runs.targets[1..];
             if (!target.flags.hasAny(.looks)) continue;
             target.record = @intCast(record);
             runs.start = start + 1;
-            return .{ .start = start, .end = start + 1, .has_look = true };
+            return .{ .kind = .look, .start = start, .end = start + 1 };
         }
-        if (start == runs.end) return null;
-        runs.start = runs.end;
-        return .{ .start = start, .end = runs.end, .has_look = false };
+        runs.start = stop;
+        return .{ .kind = .elements, .start = start, .end = stop };
     }
 };
 
@@ -358,30 +484,54 @@ pub fn quadOf(rect: Rect, look: Tape.Paint) Record {
 
 /// Fills `placements` and `items` for the segments that show in the
 /// viewport, walking down from the segment `root`. A segment gets one
-/// placement, and one item for each run of its records between two children,
-/// so the cost follows the segments and not the records in them.
+/// placement, and each run that clips one more, and one item for each run
+/// of records between two children or clips, so the cost follows the
+/// segments and their clips and not the records in them.
 pub fn compose(scene: *Scene, gpa: Allocator, root: u32) Allocator.Error!void {
     scene.placements.clearRetainingCapacity();
     scene.items.clearRetainingCapacity();
-    // A segment is reached once. It has one run more than it has children,
-    // and every segment but the root is one child, so twice the segments
-    // bounds the items.
-    const count = scene.segments.items.len;
+    // A segment or a clip is reached once and has one placement. Its items
+    // are one more than the children and clips directly inside it, and
+    // every segment but the root is one child and every clip is inside one
+    // segment or clip, so twice the sum bounds the items.
+    var count = scene.segments.items.len;
+    for (scene.segments.items) |*segment| count += segment.clips.items.len;
     try scene.placements.ensureTotalCapacity(gpa, count);
     try scene.items.ensureTotalCapacity(gpa, 2 * count);
     composeSegment(scene, root, .{}, .{ .w = scene.viewport.w, .h = scene.viewport.h });
 }
 
+/// What one placement of a segment draws: a range of its records, and the
+/// children and clips painted among them.
+const Span = struct {
+    first: u32,
+    end: u32,
+    first_child: u32,
+    end_child: u32,
+    first_clip: u32,
+    end_clip: u32,
+};
+
 fn composeSegment(scene: *Scene, index: u32, offset: Point, clip: Rect) void {
     const segment = &scene.segments.items[index];
     const len: u32 = @intCast(segment.records.items.len);
     const bounds = segment.bounds;
-    const is_visible = len > 0 and
+    const is_visible = len > 0 and clip.w > 0 and clip.h > 0 and
         offset.x + bounds.x < clip.x + clip.w and offset.x + bounds.x + bounds.w > clip.x and
         offset.y + bounds.y < clip.y + clip.h and offset.y + bounds.y + bounds.h > clip.y;
+    if (segment.clips.items.len != 0) return composeSpan(scene, index, .{
+        .first = 0,
+        .end = len,
+        .first_child = 0,
+        .end_child = @intCast(segment.children.items.len),
+        .first_clip = 0,
+        .end_clip = @intCast(segment.clips.items.len),
+    }, offset, clip, is_visible);
+
+    // Most segments clip nothing, and the frame that changes one cell of
+    // the benchmark's large grid spends a tenth of its time here.
     const placement: u32 = @intCast(scene.placements.items.len);
     if (is_visible) scene.placements.appendAssumeCapacity(.{ .offset = offset, .clip = clip });
-
     var first: u32 = 0;
     for (segment.children.items) |child| {
         if (is_visible and child.before > first) {
@@ -393,6 +543,64 @@ fn composeSegment(scene: *Scene, index: u32, offset: Point, clip: Rect) void {
     if (is_visible and len > first) {
         scene.items.appendAssumeCapacity(.{ .segment = index, .first = first, .len = len - first, .placement = placement });
     }
+}
+
+fn composeSpan(scene: *Scene, index: u32, span: Span, offset: Point, clip: Rect, is_visible: bool) void {
+    const segment = &scene.segments.items[index];
+    const placement: u32 = @intCast(scene.placements.items.len);
+    if (is_visible) scene.placements.appendAssumeCapacity(.{ .offset = offset, .clip = clip });
+
+    var first = span.first;
+    var child = span.first_child;
+    var next_clip = span.first_clip;
+    while (true) {
+        const children_end = if (next_clip < span.end_clip) segment.clips.items[next_clip].first_child else span.end_child;
+        while (child < children_end) : (child += 1) {
+            const inner = segment.children.items[child];
+            if (is_visible and inner.before > first) {
+                scene.items.appendAssumeCapacity(.{ .segment = index, .first = first, .len = inner.before - first, .placement = placement });
+                first = inner.before;
+            }
+            composeSegment(scene, inner.segment, .{ .x = offset.x + inner.origin.x, .y = offset.y + inner.origin.y }, clip);
+        }
+        if (next_clip == span.end_clip) break;
+        const run = segment.clips.items[next_clip];
+        if (is_visible and run.first > first) {
+            scene.items.appendAssumeCapacity(.{ .segment = index, .first = first, .len = run.first - first, .placement = placement });
+        }
+        const cut = intersect(clip, .{ .x = offset.x + run.rect.x, .y = offset.y + run.rect.y, .w = run.rect.w, .h = run.rect.h });
+        composeSpan(scene, index, .{
+            .first = run.first,
+            .end = run.end,
+            .first_child = run.first_child,
+            .end_child = run.end_child,
+            .first_clip = next_clip + 1,
+            .end_clip = run.end_clip,
+        }, .{ .x = offset.x + run.origin.x, .y = offset.y + run.origin.y }, cut, run.end > run.first and cut.w > 0 and cut.h > 0);
+        first = run.end;
+        child = run.end_child;
+        next_clip = run.end_clip;
+    }
+    if (is_visible and span.end > first) {
+        scene.items.appendAssumeCapacity(.{ .segment = index, .first = first, .len = span.end - first, .placement = placement });
+    }
+}
+
+/// The part of `a` that is inside `b`, which is empty where they do not
+/// meet.
+pub fn intersect(a: Rect, b: Rect) Rect {
+    const x = @max(a.x, b.x);
+    const y = @max(a.y, b.y);
+    return .{ .x = x, .y = y, .w = @max(@min(a.x + a.w, b.x + b.w) - x, 0), .h = @max(@min(a.y + a.h, b.y + b.h) - y, 0) };
+}
+
+/// Moves the run of clip `index` of a segment to show `placed`, the scroll
+/// offset on device pixels. The records stay as they are, so a renderer
+/// uploads nothing, and the next `compose` places the run anew.
+pub fn moveClip(segment: *Segment, index: u32, placed: Point) void {
+    // A paint that failed may have left the run out.
+    if (index >= segment.clips.items.len) return;
+    segment.clips.items[index].origin = .{ .x = -placed.x, .y = -placed.y };
 }
 
 test "a quad keeps radii and border widths to a sixty-fourth of a pixel" {

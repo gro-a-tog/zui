@@ -194,7 +194,7 @@ fn measure(
         const layout = &columns.layout[i];
         const rect = &columns.rect[i];
         const content = switch (columns.kind[i]) {
-            .box => if (axis.scrolls(layout.scroll) and axis.sizing(layout) != .fit) 0 else contentExtent(axis, columns, i),
+            .box => contentExtent(axis, columns, i),
             .slot, .text => switch (axis) {
                 .horizontal => switch (layout.width) {
                     .fit => (try leafSize(context, @fromBackingInt(@intCast(i)), null)).w,
@@ -207,14 +207,21 @@ fn measure(
                 )).h,
             },
         };
-        padded = content + axis.leading(layout.padding) + axis.trailing(layout.padding);
+        const padding = axis.leading(layout.padding) + axis.trailing(layout.padding);
+        padded = content + padding;
         axis.extent(rect).* = switch (axis.sizing(layout)) {
             .fit => |fit| @max(@min(padded, fit.max), fit.min),
-            .grow => padded,
+            // Only here does a scroll container's content count, since a
+            // percent adds nothing and the other two ignore the content.
+            .grow => if (axis.scrolls(layout.scroll)) padding else padded,
             .fixed => |length| @max(length, 0),
             .percent => 0,
         };
     }
+    // What a root that grows or is a percent takes where the space has no
+    // bound.
+    const root = &columns.layout[0];
+    if (axis.scrolls(root.scroll) and axis.sizing(root) != .fit) return axis.leading(root.padding) + axis.trailing(root.padding);
     return padded;
 }
 

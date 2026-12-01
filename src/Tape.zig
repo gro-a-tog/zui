@@ -217,10 +217,9 @@ pub const Clip = struct {
     /// Written by paint: the element's box less its border, which nothing
     /// inside draws outside of, in the view's coordinates.
     rect: geometry.Rect = .{},
-    /// Written by paint: the size of a box at the element's corner that
-    /// holds its children unmoved, its padding after them, and its border.
-    /// It is never smaller than the element. The offset reaches at most the
-    /// difference.
+    /// Written by paint: the size of a box at the corner of `rect` that
+    /// holds the children unmoved and the padding after them. It is never
+    /// smaller than `rect`, and the offset reaches at most the difference.
     content: geometry.Size = .{},
 
     pub const none = std.math.maxInt(u32);
@@ -232,11 +231,17 @@ pub const Clip = struct {
     }
 
     /// The largest offset the content allows.
-    pub fn limit(clip: Clip, rect: geometry.Rect) geometry.Point {
+    pub fn limit(clip: Clip) geometry.Point {
         return .{
-            .x = if (clip.scroll.isHorizontal()) @max(clip.content.w - rect.w, 0) else 0,
-            .y = if (clip.scroll.isVertical()) @max(clip.content.h - rect.h, 0) else 0,
+            .x = if (clip.scroll.isHorizontal()) @max(clip.content.w - clip.rect.w, 0) else 0,
+            .y = if (clip.scroll.isVertical()) @max(clip.content.h - clip.rect.h, 0) else 0,
         };
+    }
+
+    /// `offset` as far as the content allows.
+    pub fn clamp(clip: Clip, offset: geometry.Point) geometry.Point {
+        const most = clip.limit();
+        return .{ .x = std.math.clamp(offset.x, 0, most.x), .y = std.math.clamp(offset.y, 0, most.y) };
     }
 };
 

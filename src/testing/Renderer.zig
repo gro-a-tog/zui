@@ -8,8 +8,10 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const backend = @import("../backend.zig");
+const Rect = @import("../geometry.zig").Rect;
 const Record = @import("../scene.zig").Record;
 const Scene = @import("../scene.zig").Scene;
+const intersect = @import("../scene.zig").intersect;
 const Renderer = @This();
 
 /// The scene of the last `draw`.
@@ -45,6 +47,37 @@ pub fn count(renderer: *const Renderer) usize {
     var total: usize = 0;
     for (scene.items.items) |item| total += item.len;
     return total;
+}
+
+/// A record as the last scene draws it: its rectangle in window coordinates,
+/// and the clip of its placement, outside of which nothing of it shows.
+pub const Placed = struct {
+    record: Record,
+    clip: Rect,
+
+    /// What of the record shows: its rectangle, cut by its clip.
+    pub fn shown(drawn: Placed) Rect {
+        return intersect(drawn.record.rect, drawn.clip);
+    }
+};
+
+/// Every record the last scene draws, in the order a renderer draws them,
+/// with its rectangle in window coordinates and its clip. The caller frees
+/// the result.
+pub fn placed(renderer: *const Renderer, gpa: Allocator) Allocator.Error![]Placed {
+    const scene = renderer.scene orelse return &.{};
+    const result = try gpa.alloc(Placed, renderer.count());
+    var i: usize = 0;
+    for (scene.items.items) |item| {
+        const placement = scene.placements.items[item.placement];
+        for (scene.segments.items[item.segment].records.items[item.first..][0..item.len]) |record| {
+            result[i] = .{ .record = record, .clip = placement.clip };
+            result[i].record.rect.x += placement.offset.x;
+            result[i].record.rect.y += placement.offset.y;
+            i += 1;
+        }
+    }
+    return result;
 }
 
 /// Every record the last scene draws, in the order a renderer draws them,

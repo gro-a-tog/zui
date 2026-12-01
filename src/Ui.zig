@@ -317,6 +317,52 @@ pub fn scrollDelta(ui: *const Ui, node: Node) ?geometry.Point {
     };
 }
 
+/// How far scroll container `node` has moved its children up and to the
+/// left, in logical pixels, which is the point of its content that shows at
+/// its top-left corner. Zero for an element that does not scroll.
+///
+/// A scroll runs no body, except that of a view that asked this the last
+/// time it rendered: it runs again when a container of its view scrolls.
+pub fn scrollOffset(ui: *Ui, node: Node) geometry.Point {
+    if (ui.err != null) return .{};
+    ui.watch(.{ .scroll = true });
+    const located = ui.locateClip(node) orelse return .{};
+    return located.tape.clips.items[located.clip].offset;
+}
+
+/// Moves the children of scroll container `node` so that the point
+/// `offset` of its content shows at its top-left corner, as far as the
+/// content reaches. The next frame shows it. In an event pass it moves the
+/// container that the view rendered last, and the render that follows
+/// keeps the offset.
+pub fn scrollTo(ui: *Ui, node: Node, offset: geometry.Point) void {
+    if (ui.err != null) return;
+    const located = ui.locateClip(node) orelse return;
+    switch (ui.mode) {
+        // Paint keeps it within the content once layout has measured it.
+        .render => located.tape.clips.items[located.clip].offset = offset,
+        .event => _ = ui.core.scrollTo(ui.current, located.clip, offset),
+    }
+}
+
+const Located = struct { tape: *Tape, clip: u32 };
+
+/// The clip of `node`: in the tape the body declares into when it renders,
+/// and in its view's tape as the last render left it in an event pass.
+fn locateClip(ui: *const Ui, node: Node) ?Located {
+    switch (ui.mode) {
+        .render => {
+            const clip = ui.tape.clipOf(@backingInt(node)) orelse return null;
+            return .{ .tape = ui.tape, .clip = clip };
+        },
+        .event => {
+            const tape = ui.core.tapeOf(ui.current);
+            const clip = tape.clipByKey(ui.keyOf(node)) orelse return null;
+            return .{ .tape = tape, .clip = clip };
+        },
+    }
+}
+
 /// Whether the event this body runs for is a worker's post of this view's
 /// `Invalidator`. When the window's queue overflowed, every view is woken.
 /// The views above it run too, and are not woken.

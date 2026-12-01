@@ -11,6 +11,11 @@
 //! to the elements. An element takes the pointer anywhere in its rectangle,
 //! round corners included.
 //!
+//! Inside a scroll container, an element is where the container's offset
+//! moves it, and a point outside the clip of a container or a box that
+//! clips reaches nothing inside it. The offsets and clips are those of the
+//! last paint, as the scene shows them.
+//!
 //! `find` walks each list back from its end and stops at the first match, as
 //! `findScalarLast` does in std/mem.zig. `Ancestors` is an iterator with a
 //! `next`, as `TokenIterator` is there.
@@ -36,12 +41,12 @@ pub const Hit = struct {
 /// The element on top at `point`, in window coordinates, among those that
 /// have a flag of `wanted`. Null when no such element is there.
 pub fn find(core: *const Core, point: Point, wanted: Tape.Target.Flags) ?Hit {
-    return findIn(core.views.slice(), Core.root, point, wanted);
+    return findIn(core.views.slice(), Core.root, point, wanted, core.scene.scale);
 }
 
 /// The element on top at `point` in view `index` and the views under it.
 /// `point` is in the view's own coordinates.
-fn findIn(views: Rows.Slice, index: u32, point: Point, wanted: Tape.Target.Flags) ?Hit {
+fn findIn(views: Rows.Slice, index: u32, point: Point, wanted: Tape.Target.Flags, scale: f32) ?Hit {
     // A tape that changed since its layout has no rectangles yet.
     if (views.items(.dirty)[index].layout) return null;
     const tape = &views.items(.tape)[index];
@@ -53,7 +58,9 @@ fn findIn(views: Rows.Slice, index: u32, point: Point, wanted: Tape.Target.Flags
     var i = targets.len;
     while (i != 0) {
         i -= 1;
-        if (targets[i].flags.hasAny(wanted) and contains(rects[targets[i].node], point)) {
+        if (!targets[i].flags.hasAny(wanted)) continue;
+        const at = reach(tape, targets[i].node, point, scale) orelse continue;
+        if (contains(rects[targets[i].node], at)) {
             own = @intCast(i);
             break;
         }
@@ -69,18 +76,58 @@ fn findIn(views: Rows.Slice, index: u32, point: Point, wanted: Tape.Target.Flags
     for (views.items(.children)[index].items) |child| {
         const slot = slots[child];
         if (slot < lowest_slot) continue;
+        const at = reach(tape, slot, point, scale) orelse continue;
+        if (tape.clipOf(slot)) |clip| {
+            if (!contains(tape.clips.items[clip].rect, at)) continue;
+        }
         const padding = layouts[slot].padding;
         const inside: Point = .{
-            .x = point.x - rects[slot].x - padding.left,
-            .y = point.y - rects[slot].y - padding.top,
+            .x = at.x - rects[slot].x - padding.left,
+            .y = at.y - rects[slot].y - padding.top,
         };
-        if (findIn(views, child, inside, wanted)) |hit| {
+        if (findIn(views, child, inside, wanted, scale)) |hit| {
             under = hit;
             lowest_slot = slot;
         }
     }
     if (under) |hit| return hit;
     return if (own) |target| .{ .view = index, .target = target } else null;
+}
+
+/// Where `point`, in the coordinates of a view, falls among the rectangles
+/// layout gave its tape, as seen by the element at `node`: moved by the
+/// offsets of the scroll containers around the element. Null when the clip
+/// of one of them, or of a box around the element that clips, leaves the
+/// point out. `scale` is the window's, which places every offset.
+pub fn reach(tape: *const Tape, node: u32, point: Point, scale: f32) ?Point {
+    const clips = tape.clips.items;
+    if (clips.len == 0) return point;
+    const innermost = tape.clipAround(node);
+    const total = shift(tape, node, scale);
+    // A clip's own rectangle moves with the containers around it alone.
+    var inside: Point = .{};
+    var at = innermost;
+    while (at != Tape.Clip.none) : (at = clips[at].parent) {
+        const placed = clips[at].placed(scale);
+        inside = .{ .x = inside.x + placed.x, .y = inside.y + placed.y };
+        const seen: Point = .{ .x = point.x + total.x - inside.x, .y = point.y + total.y - inside.y };
+        if (!contains(clips[at].rect, seen)) return null;
+    }
+    return .{ .x = point.x + total.x, .y = point.y + total.y };
+}
+
+/// How far the scroll containers around the element at `node` move it up
+/// and to the left, all together, as the scene places them at `scale`.
+pub fn shift(tape: *const Tape, node: u32, scale: f32) Point {
+    const clips = tape.clips.items;
+    if (clips.len == 0) return .{};
+    var total: Point = .{};
+    var at = tape.clipAround(node);
+    while (at != Tape.Clip.none) : (at = clips[at].parent) {
+        const placed = clips[at].placed(scale);
+        total = .{ .x = total.x + placed.x, .y = total.y + placed.y };
+    }
+    return total;
 }
 
 /// Whether `point` is in `rect`. The right and bottom edges belong to

@@ -20,6 +20,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const geometry = @import("../geometry.zig");
+const hit = @import("../hit.zig");
 const input = @import("../input.zig");
 const Record = @import("../scene.zig").Record;
 const Tape = @import("../Tape.zig");
@@ -91,7 +92,8 @@ pub const Target = struct {
 /// An element that `find` found.
 pub const Found = struct {
     key: Tape.Key,
-    /// Where it is in the window, in logical pixels, from the last layout.
+    /// Where it is in the window, in logical pixels, from the last layout,
+    /// moved by the scroll containers around it as the last paint left them.
     rect: geometry.Rect,
 
     pub fn center(found: Found) geometry.Point {
@@ -133,8 +135,9 @@ pub const Driver = struct {
                 if (found != null) return error.AmbiguousTarget;
                 var rect = tape.nodes.items(.rect)[n];
                 const origin = originOf(core, @intCast(index));
-                rect.x += origin.x;
-                rect.y += origin.y;
+                const moved = hit.shift(tape, @intCast(n), core.scene.scale);
+                rect.x += origin.x - moved.x;
+                rect.y += origin.y - moved.y;
                 found = .{ .key = element_key, .rect = rect };
             }
         }
@@ -252,6 +255,18 @@ pub const Driver = struct {
         return driver.window.renderer.records(gpa);
     }
 
+    /// How far the scroll container `target` names has moved its children
+    /// up and to the left, as the last frame left it. Zero for an element
+    /// that does not scroll.
+    pub fn scrollOffset(driver: *const Driver, target: Target) FindError!geometry.Point {
+        const wanted = (try driver.find(target)).key;
+        for (driver.window.core.views.items(.tape)) |*tape| {
+            const clip = tape.clipByKey(wanted) orelse continue;
+            return tape.clips.items[clip].offset;
+        }
+        return .{};
+    }
+
     /// Whether the element `target` names has the keyboard's focus.
     pub fn isFocused(driver: *const Driver, target: Target) FindError!bool {
         const focused = driver.window.core.focused orelse return false;
@@ -286,17 +301,20 @@ fn isInside(core: *const Core, index: u32, node: u32, id: Tape.Id) bool {
     }
 }
 
-/// Where view `index` draws in the window: the content box of its slot.
+/// Where view `index` draws in the window: the content box of its slot,
+/// where the scroll containers around the slot move it.
 fn originOf(core: *const Core, index: u32) geometry.Point {
     if (index == Core.root) return .{};
     const views = core.views.slice();
     const parent = views.items(.parent)[index];
     const slot = views.items(.slot)[index];
-    const nodes = views.items(.tape)[parent].nodes.slice();
+    const tape = &views.items(.tape)[parent];
+    const nodes = tape.nodes.slice();
     const rect = nodes.items(.rect)[slot];
     const padding = nodes.items(.layout)[slot].padding;
+    const moved = hit.shift(tape, slot, core.scene.scale);
     const above = originOf(core, parent);
-    return .{ .x = above.x + rect.x + padding.left, .y = above.y + rect.y + padding.top };
+    return .{ .x = above.x + rect.x + padding.left - moved.x, .y = above.y + rect.y + padding.top - moved.y };
 }
 
 const testing = std.testing;
