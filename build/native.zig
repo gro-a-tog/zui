@@ -66,6 +66,8 @@ fn addScreenReader(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.
     const tests = @import("tests.zig");
     const bus = dbusModule(b, zui);
     test_step.dependOn(&tests.run(b, b.addTest(.{ .name = "dbus", .root_module = bus })).step);
+    const provider = atspiModule(b, zui);
+    test_step.dependOn(&tests.run(b, b.addTest(.{ .name = "atspi", .root_module = provider })).step);
 
     const bus_tests = b.addTest(.{
         .name = "dbus-bus",
@@ -76,8 +78,22 @@ fn addScreenReader(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.
             .imports = &.{.{ .name = "dbus", .module = bus }},
         }),
     });
+    const provider_tests = b.addTest(.{
+        .name = "atspi-bus",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/backend/linux/atspi/provider_test.zig"),
+            .target = bus.resolved_target,
+            .optimize = bus.optimize,
+            .imports = &.{
+                .{ .name = "atspi", .module = provider },
+                .{ .name = "dbus", .module = bus },
+                .{ .name = "zui", .module = zui },
+            },
+        }),
+    });
     const step = b.step("test-atspi", "Run the tests of the D-Bus client and the screen reader provider that start a bus with dbus-daemon");
     step.dependOn(&tests.run(b, bus_tests).step);
+    step.dependOn(&tests.run(b, provider_tests).step);
 }
 
 /// Returns the D-Bus client, a module with no import and nothing linked.
@@ -88,6 +104,21 @@ fn dbusModule(b: *std.Build, zui: *std.Build.Module) *std.Build.Module {
         .root_source_file = b.path("src/backend/linux/dbus/root.zig"),
         .target = zui.resolved_target orelse b.graph.host,
         .optimize = zui.optimize orelse .debug,
+    });
+}
+
+/// Returns the screen reader provider, which imports the D-Bus client and
+/// the core and links nothing. Every call returns the same module.
+fn atspiModule(b: *std.Build, zui: *std.Build.Module) *std.Build.Module {
+    if (b.modules.get("atspi")) |provider| return provider;
+    return b.addModule("atspi", .{
+        .root_source_file = b.path("src/backend/linux/atspi/root.zig"),
+        .target = zui.resolved_target orelse b.graph.host,
+        .optimize = zui.optimize orelse .debug,
+        .imports = &.{
+            .{ .name = "zui", .module = zui },
+            .{ .name = "dbus", .module = dbusModule(b, zui) },
+        },
     });
 }
 

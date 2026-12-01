@@ -5,7 +5,11 @@
 //! std/testing.zig is.
 
 const std = @import("std");
+const Allocator = std.mem.Allocator;
 const Io = std.Io;
+const linux = std.os.linux;
+
+const Connection = @import("Connection.zig");
 
 /// A message bus that `dbus-daemon` runs for one test.
 pub const Bus = struct {
@@ -79,5 +83,35 @@ pub const Bus = struct {
     /// The address the bus printed, with its GUID.
     pub fn address(bus: *const Bus) []const u8 {
         return bus.address_buffer[0..bus.address_len];
+    }
+};
+
+/// Two connections joined by a socket pair, with no bus and no
+/// authentication between them, as the D-Bus Specification allows between
+/// two peers. A test writes messages with one and reads them with the
+/// other.
+pub const Pair = struct {
+    connections: [2]Connection,
+
+    pub fn init(gpa: Allocator, io: Io) !Pair {
+        var fds: [2]linux.fd_t = undefined;
+        switch (linux.errno(linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &fds))) {
+            .SUCCESS => {},
+            else => |err| return std.posix.unexpectedErrno(err),
+        }
+        var pair: Pair = undefined;
+        for (&pair.connections, fds) |*connection, fd| connection.* = .{
+            .gpa = gpa,
+            .io = io,
+            .stream = .{ .socket = .{ .handle = fd, .address = .{ .ip4 = .loopback(0) } } },
+            .guid = @splat('0'),
+            .out = .init(gpa),
+        };
+        return pair;
+    }
+
+    pub fn deinit(pair: *Pair) void {
+        for (&pair.connections) |*connection| connection.deinit();
+        pair.* = undefined;
     }
 };
