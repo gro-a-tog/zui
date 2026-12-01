@@ -124,6 +124,7 @@ const Ui = @import("Ui.zig");
 const block = @import("layout/block.zig");
 const css_grid = @import("layout/grid.zig");
 const css_position = @import("layout/position.zig");
+const inline_layout = @import("layout/inline.zig");
 
 /// What a tape is laid out in.
 pub const Space = struct {
@@ -188,6 +189,10 @@ inline fn runWith(
     // frame of the benchmark's table that lays out 21 views. A tape that
     // positions an element has scratch too, so it costs the others nothing.
     if (tape.layout_scratch != null) {
+        if (tape.declaredParagraphs().len != 0) {
+            @branchHint(.unlikely);
+            return @call(.never_inline, runParagraphs, .{ positioned, Error, tape, space, context, leafSize });
+        }
         if (positioned and tape.declaredPositions().len != 0) {
             @branchHint(.unlikely);
             return @call(.never_inline, css_position.run, .{ Error, tape, space, context, leafSize });
@@ -1858,6 +1863,178 @@ fn gridAxis(comptime axis: Axis) css_grid.Axis {
         .horizontal => .horizontal,
         .vertical => .vertical,
     };
+}
+
+/// `run` for a tape that declares a paragraph. A paragraph is a leaf of the
+/// passes, which its anchor sizes, so they lay out a copy of the tape that
+/// leaves out what is inside each paragraph, and then each element inside
+/// goes where the paragraph's lines put it, as `layout/inline.zig` cut
+/// them. A tape that positions an element lays out by `position.run`, whose
+/// parts come back here through `runInFlow`.
+///
+/// Before the passes, each view mounted inside a paragraph is asked for the
+/// size of its content, which is the size it takes on its line.
+fn runParagraphs(
+    comptime positioned: bool,
+    comptime Error: type,
+    tape: *Tape,
+    space: Space,
+    context: anytype,
+    comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
+) Error!geometry.Size {
+    if (positioned and tape.declaredPositions().len != 0) return css_position.run(Error, tape, space, context, leafSize);
+    const paragraphs = tape.paragraphScratch().?;
+    try gatherParagraphs(paragraphs, tape);
+    const nodes = tape.nodes.slice();
+    if (nodes.len == 0) return .{};
+    const kinds = nodes.items(.kind);
+    const ends = nodes.items(.end);
+    for (paragraphs.found.items) |found| {
+        const kept = &paragraphs.kept.items[found.paragraph];
+        try kept.sizes.resize(paragraphs.gpa, ends[found.node] - found.node - 1);
+        @memset(kept.sizes.items, .{});
+        for (found.node + 1..ends[found.node]) |n| {
+            if (kinds[n] != .slot) continue;
+            kept.sizes.items[n - found.node - 1] = try leafSize(context, @fromBackingInt(@intCast(n)), null);
+        }
+    }
+
+    const copy = &paragraphs.copy;
+    const Leaf = ParagraphLeaf(Error, @TypeOf(context), leafSize);
+    const leaf: Leaf = .{ .context = context, .nodes = paragraphs.copy_nodes.items, .kinds = kinds };
+    copy.layout_scratch = tape.layout_scratch;
+    defer copy.layout_scratch = null;
+    const size = if (copy.grids.items.len != 0)
+        try runScratch(true, Error, copy, space, leaf, Leaf.size)
+    else if (copy.flexboxes.items.len != 0)
+        try runScratch(false, Error, copy, space, leaf, Leaf.size)
+    else
+        try runAs(false, false, Error, copy, space, leaf, Leaf.size);
+    // Paint reads which elements are hidden by their place in the tape.
+    if (copy.flexboxes.items.len != 0) {
+        for (tape.layout_scratch.?.block.hidden.items) |*hidden| hidden.* = paragraphs.copy_nodes.items[hidden.*];
+    }
+    const rects = nodes.items(.rect);
+    for (paragraphs.copy_nodes.items, copy.nodes.items(.rect)) |n, rect| rects[n] = rect;
+    try placeParagraphs(Error, paragraphs, tape, space.scale, context, leafSize);
+    return size;
+}
+
+/// Gathers into the paragraph scratch a copy of `tape` in which each
+/// paragraph is a leaf with nothing inside it, and notes the paragraphs.
+/// A paragraph is a box whose first child is the anchor of a paragraph the
+/// tape declared with the box's key, which holds in a part of the tape as
+/// in the tape itself.
+fn gatherParagraphs(paragraphs: *inline_layout.Scratch, tape: *const Tape) Allocator.Error!void {
+    const gpa = paragraphs.gpa;
+    const nodes = tape.nodes.slice();
+    const kinds = nodes.items(.kind);
+    const ends = nodes.items(.end);
+    const payloads = nodes.items(.payload);
+    const keys = nodes.items(.key);
+    const kept = &paragraphs.copy_nodes;
+    kept.clearRetainingCapacity();
+    paragraphs.found.clearRetainingCapacity();
+    try paragraphs.before.resize(gpa, nodes.len + 1);
+    const before = paragraphs.before.items;
+    var inside_end: u32 = 0;
+    for (0..nodes.len) |i| {
+        before[i] = @intCast(kept.items.len);
+        if (i < inside_end) continue;
+        try kept.append(gpa, @intCast(i));
+        if (kinds[i] != .box or i + 1 >= ends[i] or kinds[i + 1] != .text) continue;
+        const p = paragraphs.paragraphOfAnchor(payloads[i + 1]) orelse continue;
+        if (paragraphs.declared.items[p].key != keys[i]) continue;
+        try paragraphs.found.append(gpa, .{ .node = @intCast(i), .paragraph = p });
+        inside_end = ends[i];
+    }
+    before[nodes.len] = @intCast(kept.items.len);
+
+    const copy = &paragraphs.copy;
+    copy.nodes.clearRetainingCapacity();
+    copy.flexboxes.clearRetainingCapacity();
+    copy.grids.clearRetainingCapacity();
+    try copy.nodes.ensureTotalCapacity(gpa, kept.items.len);
+    var next_found: usize = 0;
+    for (kept.items) |n| {
+        var element = nodes.get(n);
+        element.end = before[element.end];
+        element.parent = before[element.parent];
+        if (next_found < paragraphs.found.items.len and paragraphs.found.items[next_found].node == n) {
+            // A leaf of the passes, which `ParagraphLeaf` hands to the anchor.
+            element.kind = .text;
+            next_found += 1;
+        }
+        copy.nodes.appendAssumeCapacity(element);
+    }
+    for (tape.flexboxes.items) |flexbox| {
+        if (before[flexbox.node + 1] == before[flexbox.node]) continue;
+        var record = flexbox;
+        record.node = before[flexbox.node];
+        try copy.flexboxes.append(gpa, record);
+    }
+    for (tape.grids.items) |grid| {
+        if (before[grid.node + 1] == before[grid.node]) continue;
+        var record = grid;
+        record.node = before[grid.node];
+        try copy.grids.append(gpa, record);
+    }
+}
+
+/// The leaf callback of the copy that `gatherParagraphs` makes, which hands
+/// each leaf to `leafSize` by its index on the tape it was gathered from,
+/// and a paragraph to its anchor.
+fn ParagraphLeaf(
+    comptime Error: type,
+    comptime Context: type,
+    comptime leafSize: fn (Context, node: Tape.Node, width: ?f32) Error!geometry.Size,
+) type {
+    return struct {
+        context: Context,
+        nodes: []const u32,
+        /// The kinds of the elements of the tape gathered from.
+        kinds: []const Tape.Kind,
+
+        fn size(leaf: @This(), node: Tape.Node, width: ?f32) Error!geometry.Size {
+            const at = leaf.nodes[@backingInt(node)];
+            // A box is a leaf of the copy only when it is a paragraph.
+            const asked = if (leaf.kinds[at] == .box) at + 1 else at;
+            return leafSize(leaf.context, @fromBackingInt(asked), width);
+        }
+    };
+}
+
+/// Puts each element inside each paragraph that `gatherParagraphs` found
+/// where the paragraph's lines put it, from the corner of the paragraph's
+/// content box. A paragraph whose last layout was for another width than
+/// its content box's is laid out again for that width first.
+fn placeParagraphs(
+    comptime Error: type,
+    paragraphs: *inline_layout.Scratch,
+    tape: *Tape,
+    scale: f32,
+    context: anytype,
+    comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
+) Error!void {
+    const nodes = tape.nodes.slice();
+    const rects = nodes.items(.rect);
+    const layouts = nodes.items(.layout);
+    const ends = nodes.items(.end);
+    for (paragraphs.found.items) |found| {
+        const n = found.node;
+        const padding = layouts[n].padding;
+        const rect = rects[n];
+        const width = @max(rect.w - padding.left - padding.right, 0);
+        const kept = &paragraphs.kept.items[found.paragraph];
+        if (!kept.is_shaped or kept.limit != width * scale) _ = try leafSize(context, @fromBackingInt(n + 1), width);
+        const x = rect.x + padding.left;
+        const y = rect.y + padding.top;
+        const inside = rects[n + 1 .. ends[n]];
+        for (inside, 0..) |*to, offset| {
+            const placed: geometry.Rect = if (offset < kept.placed.items.len) kept.placed.items[offset] else .{};
+            to.* = .{ .x = x + placed.x, .y = y + placed.y, .w = placed.w, .h = placed.h };
+        }
+    }
 }
 
 /// Marks the children of every block container as block-level boxes of its

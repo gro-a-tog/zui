@@ -228,6 +228,22 @@ pub fn System(comptime Stack: type) type {
             return if (line_height) |distance| text.GlyphKey.sizeFromPixels(distance) else LineCache.font_line_height;
         }
 
+        /// The vertical metrics of `font` at `px` device pixels, as the
+        /// stack reports them.
+        pub fn fontMetrics(system: *Self, gpa: Allocator, font: text.Font, px: f32) Error!text.Metrics {
+            const face = try system.matchFont(gpa, font);
+            return system.stack.metrics(face, px);
+        }
+
+        /// The x-height of `font` at `px` device pixels: what a stack that
+        /// declares `xHeight` reports, or half the size, as css-values-4
+        /// takes `1ex` to be when a font gives no x-height.
+        pub fn xHeight(system: *Self, gpa: Allocator, font: text.Font, px: f32) Error!f32 {
+            if (comptime !@hasDecl(Stack, "xHeight")) return px / 2;
+            const face = try system.matchFont(gpa, font);
+            return system.stack.xHeight(face, px);
+        }
+
         fn matchFont(system: *Self, gpa: Allocator, font: text.Font) !text.FontId {
             if (system.fonts.get(font)) |face| return face;
             try system.fonts.ensureUnusedCapacity(gpa, 1);
@@ -294,8 +310,10 @@ pub fn System(comptime Stack: type) type {
         /// The record of one glyph whose pen stands `x` from the start of
         /// its row, relative to the top-left corner of the first row, or
         /// null for a glyph with no bitmap. The record is stale when the
-        /// atlas's generation changed in the call.
-        fn glyphRecord(
+        /// atlas's generation changed in the call. A paragraph's glyphs
+        /// take their records from here too, with `x` and `baseline` from
+        /// the corner of its content box.
+        pub fn glyphRecord(
             system: *Self,
             gpa: Allocator,
             size: u32,

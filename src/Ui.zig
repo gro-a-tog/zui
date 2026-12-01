@@ -32,6 +32,7 @@ const field = @import("field.zig");
 const geometry = @import("geometry.zig");
 const hit = @import("hit.zig");
 const Icon = @import("icon.zig").Icon;
+const paragraph = @import("layout/inline.zig");
 const images = @import("image.zig");
 const inherit = @import("inherit.zig");
 const input = @import("input.zig");
@@ -833,6 +834,70 @@ pub fn print(ui: *Ui, comptime fmt: []const u8, args: anytype, look: style.Text)
     const start = ui.tape.bytes.items.len;
     ui.tape.bytes.print(ui.core.gpa, fmt, args) catch |err| return ui.failText(err);
     ui.appendText(start, look) catch |err| return ui.failText(err);
+}
+
+/// Opens a paragraph: an element that `box` sizes and paints, whose
+/// children lay out on lines, as css-inline-3 lays out an inline formatting
+/// context. A text declared inside it with `write` or `print` is a run, a
+/// box opened inside it is an inline box, and an icon or a mounted view is
+/// an atomic inline. Runs shape across their boundaries where the font
+/// allows, lines break where Unicode allows at the width layout gives the
+/// paragraph, and every line aligns its boxes on its baselines.
+///
+/// The paragraph's text style, which `styleText` sets once it is open,
+/// is the strut of each line: the least a line is tall, whatever runs are
+/// on it. `look.text_align` places each line within the paragraph's
+/// width. `closeParagraph` closes it.
+///
+/// A paragraph wraps to the width it is given, so it needs one that its
+/// content does not set: `fill`, `fixed`, `percent`, or a `fit` with a
+/// `max`, as a text that wraps does.
+pub fn openParagraph(ui: *Ui, box: style.Box, look: paragraph.Look) Node {
+    const node = ui.open(box);
+    if (ui.err != null) return node;
+    ui.declareParagraph(node, look) catch |err| return ui.fail(err);
+    return node;
+}
+
+fn declareParagraph(ui: *Ui, node: Node, look: paragraph.Look) Allocator.Error!void {
+    // The anchor: a text of no bytes in the paragraph's own style.
+    try ui.appendText(ui.tape.bytes.items.len, .{ .max_lines = Tape.paragraph_lines });
+    if (ui.mode == .event) return;
+    const index = @backingInt(node);
+    try ui.tape.appendParagraph(ui.core.gpa, .{
+        .node = index,
+        .key = ui.nodes.items(.key)[index],
+        .anchor = @intCast(ui.tape.texts.items.len - 1),
+        .text_align = look.text_align,
+    });
+}
+
+/// Closes a paragraph that `openParagraph` opened. Its strut takes the text
+/// style in effect here, so that a `styleText` after `openParagraph` sets
+/// it.
+pub fn closeParagraph(ui: *Ui, node: Node) void {
+    if (ui.err != null) return;
+    const index = @backingInt(node);
+    const anchor_node = index + 1;
+    if (anchor_node < ui.nodes.len and ui.nodes.items(.kind)[anchor_node] == .text) {
+        const anchor = &ui.tape.texts.items[ui.nodes.items(.payload)[anchor_node]];
+        const resolved: style.Inherited.Resolved = if (ui.scope_depth != 0) ui.textStyle() else .{};
+        anchor.font = resolved.font;
+        anchor.size = resolved.size;
+        anchor.line_height = resolved.line_height;
+        anchor.color = resolved.color;
+        if (ui.scope_depth != 0) anchor.color_source = ui.color_source;
+    }
+    ui.close(node);
+}
+
+/// Sets where the element declared last sits on its line: an icon, a
+/// mounted view or an inline box inside a paragraph, as CSS's
+/// `vertical-align` places it. An element that sets none sits on the
+/// baseline.
+pub fn alignInline(ui: *Ui, value: paragraph.VerticalAlign) void {
+    if (ui.err != null or ui.mode == .event or ui.nodes.len == 0) return;
+    ui.tape.appendInlineAlign(ui.core.gpa, .{ .node = @intCast(ui.nodes.len - 1), .vertical_align = value }) catch |err| ui.failText(err);
 }
 
 /// Declares the text element whose text is the tape's bytes from `start` on.

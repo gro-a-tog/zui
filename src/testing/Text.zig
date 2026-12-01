@@ -1,7 +1,9 @@
 //! A text stack for tests, which needs no font.
 //!
 //! Each code point is one glyph whose advance is half the font size, so a
-//! test can work out every position by hand. A rasterized glyph is a solid
+//! test can work out every position by hand. The one exception is "<=",
+//! which is one glyph, U+2264, as a programming font ligates the two, so
+//! that a test can tell what was shaped as one text from what was not. A rasterized glyph is a solid
 //! box, and white space has no bitmap. An icon covers its whole raster, as
 //! `zui.icon.record` asks of a backend, and so does a path. The stack counts the calls made to it,
 //! as `std.testing.FailingAllocator` counts allocations, so that a test can
@@ -58,8 +60,16 @@ pub fn metrics(stack: *Text, font: text.FontId, px: f32) text.Metrics {
     return .{ .ascent = px * 0.75, .descent = px * 0.25, .line_gap = 0 };
 }
 
+/// The x-height is half the size.
+pub fn xHeight(stack: *Text, font: text.FontId, px: f32) f32 {
+    _ = stack;
+    _ = font;
+    return px / 2;
+}
+
 /// One glyph for each code point, left to right. The glyph is the code
 /// point, and a byte that is not UTF-8 becomes the replacement character.
+/// "<=" is one glyph, U+2264, whose cluster is that of "<".
 pub fn shape(
     stack: *Text,
     gpa: Allocator,
@@ -73,6 +83,12 @@ pub fn shape(
     var x: f32 = 0;
     var offset: usize = 0;
     while (offset < line.len) {
+        if (std.mem.startsWith(u8, line[offset..], "<=")) {
+            try out.append(gpa, .{ .glyph = 0x2264, .font = font, .x = x, .y = 0, .advance = advance, .cluster = @intCast(offset) });
+            x += advance;
+            offset += 2;
+            continue;
+        }
         const decoded = decode(line[offset..]);
         try out.append(gpa, .{
             .glyph = decoded.code_point,
