@@ -37,6 +37,7 @@ pub const looks = @import("looks.zig");
 pub const motion = @import("motion.zig");
 pub const scene = @import("scene.zig");
 pub const software = @import("software/root.zig");
+pub const space = @import("space.zig");
 pub const style = @import("style.zig");
 pub const testing = @import("testing.zig");
 pub const text = @import("text.zig");

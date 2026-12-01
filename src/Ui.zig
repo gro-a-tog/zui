@@ -1301,6 +1301,7 @@ inline fn append(ui: *Ui, kind: Tape.Kind, declared: style.Box) Allocator.Error!
     if (box.hasDecor()) try ui.appendDecor(.init(index, box));
     if (box.isFlexbox()) try ui.appendFlexbox(.init(index, box));
     if (box.isGrid()) try ui.appendGrid(.init(index, box));
+    if (box.hasTransform()) try ui.appendTransform(.init(index, box));
     return .{ .index = index, .key = key };
 }
 
@@ -1318,6 +1319,14 @@ noinline fn appendGrid(ui: *Ui, record: Tape.Grid) Allocator.Error!void {
     // An event pass lays nothing out.
     if (ui.mode == .event) return;
     try ui.tape.appendGrid(ui.core.gpa, record);
+}
+
+/// Keeps what an element declares of CSS's shared 3D space. Out of line for
+/// the reason `appendTarget` is.
+noinline fn appendTransform(ui: *Ui, transform: Tape.Transform) Allocator.Error!void {
+    // An event pass paints nothing.
+    if (ui.mode == .event) return;
+    try ui.tape.appendTransform(ui.core.gpa, transform);
 }
 
 /// Keeps the shadow, the gradient and the opacity of an element. Out of

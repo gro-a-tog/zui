@@ -61,7 +61,9 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
 
 /// The screen reader provider and the D-Bus client under it. Their own
 /// tests need nothing from the system and run in the shared step. The tests
-/// that start a bus need `dbus-daemon`, and have a step of their own.
+/// that start a bus need `dbus-daemon`, and the test that the native backend
+/// declares the provider links the backend's libraries, so they have a step
+/// of their own.
 fn addScreenReader(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) void {
     const tests = @import("tests.zig");
     const bus = dbusModule(b, zui);
@@ -91,25 +93,11 @@ fn addScreenReader(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.
             },
         }),
     });
-    const step = b.step("test-atspi", "Run the tests of the D-Bus client and the screen reader provider that start a bus with dbus-daemon");
+    const native_tests = b.addTest(.{ .name = "native", .root_module = module(b, zui) });
+    const step = b.step("test-atspi", "Run the tests of the D-Bus client and the screen reader provider that start a bus with dbus-daemon, and the native backend's test that it declares the provider");
     step.dependOn(&tests.run(b, bus_tests).step);
     step.dependOn(&tests.run(b, provider_tests).step);
-
-    const native = module(b, zui);
-    const demo = b.addExecutable(.{
-        .name = "atspi-counter",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/backend/linux/atspi/demo.zig"),
-            .target = native.resolved_target,
-            .optimize = native.optimize,
-            .imports = &.{
-                .{ .name = "zui", .module = zui },
-                .{ .name = "native", .module = native },
-                .{ .name = "atspi", .module = provider },
-            },
-        }),
-    });
-    b.step("atspi-counter", "Build a counter that a screen reader can read and press, which opens a window").dependOn(&b.addInstallArtifact(demo, .{}).step);
+    step.dependOn(&tests.run(b, native_tests).step);
 }
 
 /// Returns the D-Bus client, a module with no import and nothing linked.
@@ -152,8 +140,7 @@ pub fn module(b: *std.Build, zui: *std.Build.Module) *std.Build.Module {
         .imports = &.{
             .{ .name = "zui", .module = zui },
             .{ .name = "wayland", .module = @import("wayland.zig").module(b, zui) },
-            // `build/vulkan.zig` adds the renderer before this file runs.
-            .{ .name = "vulkan", .module = b.modules.get("vulkan").? },
+            .{ .name = "vulkan", .module = @import("vulkan.zig").module(b, zui) },
             .{ .name = "text", .module = @import("text.zig").module(b, zui) },
             .{ .name = "atspi", .module = atspiModule(b, zui) },
         },

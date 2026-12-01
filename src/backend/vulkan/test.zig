@@ -986,3 +986,14 @@ test "a draw of a scene with no damage draws nothing" {
     defer gpa.free(after);
     try testing.expectEqualSlices(u8, before, after);
 }
+
+test "a headless renderer presents nothing, so no present carries what a platform asked of the next commit" {
+    var stage: Stage = try .init(.{ 8, 4 });
+    defer stage.deinit();
+    stage.drawn.background = navy;
+    var picture = try stage.draw();
+    defer picture.deinit();
+    try picture.expect(0, 0, navy);
+    try testing.expect(!stage.renderer.takePresent());
+    try testing.expect(!stage.renderer.takeMissedPresent());
+}

@@ -351,12 +351,19 @@ test "the primary selection is a selection of its own" {
     try display_test.roundtrip(&platform);
     window.requestPaste(.primary);
     window.requestPaste(.clipboard);
-    const first = try display_test.expectEvent(&platform, window, .paste);
-    const second = try display_test.expectEvent(&platform, window, .paste);
-    // The pipes may finish in either order.
-    const primary_text, const clipboard_text = if (first.selection == .primary) .{ first.text, second.text } else .{ second.text, first.text };
-    try testing.expectEqualStrings("selected", primary_text);
-    try testing.expectEqualStrings("copied", clipboard_text);
+    // The two pipes end in either order, and not always in the same wait.
+    // The next wait takes a paste's text away, so each is checked as it
+    // comes.
+    var pasted: std.EnumSet(input.Selection) = .empty;
+    while (!pasted.eql(.full)) {
+        const paste = try display_test.expectEvent(&platform, window, .paste);
+        try testing.expect(!pasted.contains(paste.selection));
+        pasted.insert(paste.selection);
+        try testing.expectEqualStrings(switch (paste.selection) {
+            .clipboard => "copied",
+            .primary => "selected",
+        }, paste.text);
+    }
 }
 
 test "a paste reads what another client copied, while both run" {

@@ -74,8 +74,8 @@ pub const WindowOptions = struct {
 /// them. `setTextInput` turns the input method on for the window, or off
 /// with null.
 ///
-/// A window may also declare `isSuspended`, which `isSuspended` below
-/// reads.
+/// A window may also declare `isSuspended` and `requestFrameOnPresent`,
+/// which the functions of the same names below read and call.
 pub fn checkPlatform(comptime Platform: type) void {
     inline for (.{ "Options", "init", "deinit", "openWindow", "closeWindow", "wait", "Window" }) |name| {
         if (!@hasDecl(Platform, name)) @compileError(@typeName(Platform) ++ " is not a platform: it has no `" ++ name ++ "`");
@@ -120,6 +120,24 @@ test isSuspended {
     try std.testing.expect(isSuspended(&hidden));
 }
 
+/// Asks the platform to say when it takes the frame that the renderer
+/// presents next, with a request that waits for the present's commit, and
+/// returns true, where `window`, a pointer to a platform's window, declares
+///
+///     requestFrameOnPresent(window: *Window) void
+///
+/// A window that does not has only `requestFrame`, which commits its
+/// request at once, and this returns false. The calls are made only where
+/// a type declares them, as std/json/Stringify.zig calls `jsonStringify`.
+pub fn requestFrameOnPresent(window: anytype) bool {
+    const Window = @typeInfo(@TypeOf(window)).pointer.child;
+    if (std.meta.hasFn(Window, "requestFrameOnPresent")) {
+        window.requestFrameOnPresent();
+        return true;
+    }
+    return false;
+}
+
 /// Fails to compile unless `Renderer` is a renderer. A renderer declares:
 ///
 ///     init(gpa: Allocator, io: std.Io, surface: Surface, size: [2]u32) !Renderer
@@ -141,6 +159,9 @@ test isSuspended {
 /// `wl_surface.damage_buffer` in device pixels, which a Vulkan swapchain
 /// sends from the rectangles a present names, since it attaches, damages
 /// and commits the surface itself.
+///
+/// A renderer may also declare `takePresent` and `takeMissedPresent`,
+/// which the functions of the same names below read.
 ///
 /// A renderer may also declare `Context`, what the renderers of one app
 /// share, such as a GPU device that is costly or unsafe to make again for
@@ -168,6 +189,29 @@ pub fn drawsDamage(comptime Renderer: type) bool {
     return @hasDecl(Renderer, "draws_damage") and Renderer.draws_damage;
 }
 
+/// Whether a draw since the last call handed `renderer` a frame that it
+/// presents on the window's surface, where the renderer declares
+///
+///     takePresent(renderer: *Renderer) bool
+///
+/// A renderer that does not presents nothing there, and its frames carry
+/// no request of the platform's.
+pub fn takePresent(renderer: anytype) bool {
+    const Renderer = @typeInfo(@TypeOf(renderer)).pointer.child;
+    return if (std.meta.hasFn(Renderer, "takePresent")) renderer.takePresent() else false;
+}
+
+/// Whether a frame that `renderer` was to present has failed to reach the
+/// window's surface since the last call, where the renderer declares
+///
+///     takeMissedPresent(renderer: *Renderer) bool
+///
+/// and false where it does not.
+pub fn takeMissedPresent(renderer: anytype) bool {
+    const Renderer = @typeInfo(@TypeOf(renderer)).pointer.child;
+    return if (std.meta.hasFn(Renderer, "takeMissedPresent")) renderer.takeMissedPresent() else false;
+}
+
 /// What the renderers of one app share: `Renderer.Context` when the renderer
 /// declares one, and nothing otherwise.
 pub fn RendererContext(comptime Renderer: type) type {
@@ -184,6 +228,16 @@ pub fn RendererContext(comptime Renderer: type) type {
 ///     hasRequest(provider: *const Accessibility) bool
 ///     takeRequest(provider: *Accessibility) ?accessibility.Request
 ///     update(provider: *Accessibility, update: *const accessibility.Update) !void
+///
+/// A provider may also declare `Context`, what the providers of one app
+/// share, such as the one connection through which a screen reader finds
+/// the app as a single application. An app makes one before its first
+/// window, and the provider takes it after `io`, as a renderer takes its
+/// own:
+///
+///     Context.init(gpa: Allocator, io: std.Io) !Context
+///     Context.deinit(context: *Context) void
+///     init(gpa: Allocator, io: std.Io, context: *Context, wake: ?*input.Wake) !Accessibility
 ///
 /// `isActive` says whether a tool listens. The window asks before each
 /// frame, and while the answer is false it does no accessibility work. When
@@ -204,6 +258,17 @@ pub fn checkAccessibility(comptime Accessibility: type) void {
     inline for (.{ "init", "deinit", "isActive", "hasRequest", "takeRequest", "update" }) |name| {
         if (!@hasDecl(Accessibility, name)) @compileError(@typeName(Accessibility) ++ " is not an accessibility provider: it has no `" ++ name ++ "`");
     }
+    if (@hasDecl(Accessibility, "Context")) {
+        inline for (.{ "init", "deinit" }) |name| {
+            if (!@hasDecl(Accessibility.Context, name)) @compileError(@typeName(Accessibility.Context) ++ " is not an accessibility context: it has no `" ++ name ++ "`");
+        }
+    }
+}
+
+/// What the accessibility providers of one app share: `Accessibility.Context`
+/// when the provider declares one, and nothing otherwise.
+pub fn AccessibilityContext(comptime Accessibility: type) type {
+    return if (@hasDecl(Accessibility, "Context")) Accessibility.Context else void;
 }
 
 /// The accessibility provider of `Backend`: `Backend.Accessibility` when the

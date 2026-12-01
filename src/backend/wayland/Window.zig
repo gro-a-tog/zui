@@ -36,6 +36,10 @@ viewport: ?*wp.Viewport,
 fractional_scale: ?*wp.FractionalScaleV1,
 /// The request for a frame that the compositor has not answered yet.
 frame_callback: ?*wl.Callback = null,
+/// Whether a commit of the window's own has carried `frame_callback`. One
+/// that `requestFrameOnPresent` made waits for a commit that the window
+/// does not see, the renderer's present.
+is_frame_committed: bool = false,
 /// The buffer that `fill` attached last.
 fill_buffer: ?*wl.Buffer = null,
 /// The size in logical pixels.
@@ -205,13 +209,45 @@ pub fn isSuspended(window: *const Window) bool {
 ///
 /// This commits the surface, because a compositor only hears the request
 /// with a commit, and one made after the frame was drawn would otherwise
-/// wait for the next frame that never comes.
+/// wait for the next frame that never comes. So it also sends a request
+/// that `requestFrameOnPresent` left for a present that never came.
 pub fn requestFrame(window: *Window) void {
+    if (window.frame_callback == null) window.askFrame() catch |err| return window.connection.fail(err);
+    if (window.is_frame_committed) return;
+    window.wl_surface.commit();
+    window.is_frame_committed = true;
+}
+
+/// Asks the compositor to say when it takes the frame that the window's
+/// renderer presents next, as `requestFrame` asks for any frame. A
+/// `frame_ready` event follows, once. The request waits for the next commit
+/// of the surface, which the present makes, so call this before handing
+/// the renderer the frame. A request already on its way stays the only
+/// one.
+///
+/// A driver that presents in FIFO order waits in each present for the
+/// compositor to take the frame before, and a compositor takes no frame of
+/// a window it hides. A renderer that gets its next frame only once the
+/// answer has come never waits there, however long the window stays
+/// hidden, and the rest of the app goes on.
+///
+/// A frame that reaches no present, because it showed nothing new or its
+/// present failed, carries nothing: `requestFrame` then sends the request.
+/// Call that only once the renderer is done with the frame, since a commit
+/// from this thread in the middle of a present would show the present's
+/// buffer early.
+pub fn requestFrameOnPresent(window: *Window) void {
     if (window.frame_callback != null) return;
-    const callback = window.wl_surface.frame() catch |err| return window.connection.fail(err);
+    window.askFrame() catch |err| return window.connection.fail(err);
+}
+
+/// Makes a request for a frame that the next commit carries.
+fn askFrame(window: *Window) Allocator.Error!void {
+    assert(window.frame_callback == null);
+    const callback = try window.wl_surface.frame();
     listen(callback, window, onFrame);
     window.frame_callback = callback;
-    window.wl_surface.commit();
+    window.is_frame_committed = false;
 }
 
 /// Makes `wait` return. Any thread may call this.
@@ -474,18 +510,15 @@ test "a suspended window, and the wait that ends when it is shown again" {
     try std.testing.expect(start.untilNow(std.testing.io, .awake).toMilliseconds() < 2000);
 }
 
-// Where the compositor cannot say that it hides a window, the loop goes on
-// drawing it, and a frame that only a slow timer asks for asks the
-// compositor for nothing first, as app.zig's test of an idle clock holds.
 // That is what a window that cage 0.3.1 covers gets: cage offers xdg-shell
-// 5, so it cannot say so, and it answers no frame callback of the window
-// until it shows it again. What that risks is the driver's. One that
-// presents in FIFO mode waits in each present for the answer to the frame
-// before, so the second tick after the cover blocks the renderer's worker
-// in the present. The loop hands the worker one more frame and blocks in
-// the draw of the tick after, and no timer, input or other window of the
-// app runs until the window shows again.
-// .audit/probes/hidden-windows/findings.md has the stacks.
+// 5, so it cannot say that it hides the window, and it answers no frame
+// callback of the window until it shows it again. A driver that presents in
+// FIFO mode waits in each present for the answer to the frame before, so a
+// loop that handed the renderer frames at its own pace blocked behind the
+// worker until the window showed again, as
+// .audit/probes/hidden-windows/findings.md records. The loop now asks with
+// `requestFrameOnPresent` before each frame and draws the next only once
+// the answer has come, so a covered window draws once more and waits.
 test "a window that another covers is not told, and gets no frame until it shows again" {
     var platform = try display_test.connect();
     defer platform.deinit();
@@ -509,4 +542,34 @@ test "a window that another covers is not told, and gets no frame until it shows
     }
     platform.closeWindow(cover);
     try display_test.expectEvent(&platform, window, .frame_ready);
+}
+
+test "a request that a present is to carry waits for the next commit, and requestFrame sends one that none carried" {
+    var platform = try display_test.connect();
+    defer platform.deinit();
+    const window = try platform.openWindow(.{ .title = "on present" });
+    defer platform.closeWindow(window);
+    _ = try display_test.expectEvent(&platform, window, .resize);
+    try window.fill(.rgb(0x336699));
+    window.requestFrame();
+    try display_test.expectEvent(&platform, window, .frame_ready);
+
+    // Nothing commits the surface, so the compositor has not heard it.
+    window.requestFrameOnPresent();
+    try display_test.roundtrip(&platform);
+    try display_test.expectNoEvent(&platform, window, .frame_ready);
+    // The commit that brings the next buffer carries it, as a present's
+    // does, and a second request before the answer adds none.
+    window.requestFrameOnPresent();
+    try window.fill(.rgb(0x663399));
+    try display_test.expectEvent(&platform, window, .frame_ready);
+    try display_test.expectNoEvent(&platform, window, .frame_ready);
+
+    // A frame that reached no present: the window commits the request
+    // itself, once.
+    window.requestFrameOnPresent();
+    window.requestFrame();
+    window.requestFrame();
+    try display_test.expectEvent(&platform, window, .frame_ready);
+    try display_test.expectNoEvent(&platform, window, .frame_ready);
 }
