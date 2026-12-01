@@ -1363,6 +1363,8 @@ const Heard = struct {
     /// The clicks on the handle and on the plain box.
     handle_clicks: u32 = 0,
     plain_clicks: u32 = 0,
+    /// The count of the last click on the handle.
+    handle_last_count: u32 = 0,
     /// Every step of a drag of the handle.
     drags: [16]Drag = undefined,
     drags_len: usize = 0,
@@ -1424,6 +1426,7 @@ const Canvas = struct {
         });
         ui.close(handle);
         if (ui.wasClicked(handle)) heard.handle_clicks += 1;
+        if (ui.clicked(handle)) |each| heard.handle_last_count = each.count;
         if (ui.dragged(handle)) |drag| {
             heard.drags[heard.drags_len] = drag;
             heard.drags_len += 1;
@@ -1520,6 +1523,9 @@ test "the middle and the right button click, and neither presses the element or 
 
     try driver.act(&.{.{ .pointer_button = .{ .position = .{ .x = 40, .y = 40 }, .button = .right, .pressed = true } }});
     try expectLinkColor(driver, Canvas.rest);
+    // A move on the link finds again what it shows.
+    try driver.moveTo(.{ .x = 45, .y = 45 });
+    try expectLinkColor(driver, Canvas.rest);
     try driver.act(&.{.{ .pointer_button = .{ .position = .{ .x = 40, .y = 40 }, .button = .right, .pressed = false } }});
 
     // While the left button is down on the link, the right one does
@@ -1561,6 +1567,13 @@ test "a press on a draggable element becomes a drag past a few pixels, and every
     // The release of a drag is no click.
     try testing.expectEqual(0, heard.handle_clicks);
     try testing.expect(!heard.was_dragging);
+
+    // A drag starts the count of clicks again.
+    try driver.clickWith(.{ .id = .named("handle") }, .left);
+    try driver.drag(.{ .id = .named("handle") }, .{ .x = 0, .y = 20 }, 1);
+    try driver.clickWith(.{ .id = .named("handle") }, .left);
+    try testing.expectEqual(2, heard.handle_clicks);
+    try testing.expectEqual(1, heard.handle_last_count);
 }
 
 test "while a drag lasts, the dragged element's body knows, and its shape holds wherever the pointer goes" {
@@ -1578,7 +1591,9 @@ test "while a drag lasts, the dragged element's body knows, and its shape holds 
     // Over the link, whose own shape waits for the drag to end.
     try driver.moveTo(.{ .x = 30, .y = 30 });
     try testing.expectEqual(.grabbing, driver.cursor());
-    try driver.release();
+    // The release ends the drag where the button went up.
+    try driver.act(&.{.{ .pointer_button = .{ .position = .{ .x = 35, .y = 25 }, .button = .left, .pressed = false } }});
+    try testing.expectEqual(Point{ .x = 35, .y = 25 }, heard.drags[heard.drags_len - 1].position);
     try testing.expect(!heard.was_dragging);
     try testing.expectEqual(.pointer, driver.cursor());
     // A drag that ends on another element is no click there.
