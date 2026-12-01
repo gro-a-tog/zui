@@ -18,6 +18,7 @@ pub const Ui = @import("Ui.zig");
 pub const Window = @import("Window.zig").Window;
 
 pub const accessibility = @import("accessibility.zig");
+pub const animation = @import("animation.zig");
 pub const backend = @import("backend.zig");
 pub const color = @import("color.zig");
 pub const css = @import("css/root.zig");

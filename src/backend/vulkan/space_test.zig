@@ -514,12 +514,10 @@ test "a moving context draws only what it covered before and covers now, and tha
 
     // What an animation of the cube's transform does each frame.
     const core = &window.core;
-    const index = core.views.items(.segment)[0];
     const root = for (core.tapeOf(0).declaredTransforms()) |declared| {
         if (declared.role == .root) break declared.plane;
     } else unreachable;
-    try scene.movePlane(drawn, index, root, Mat4.rotationX(0.2).times(.rotationY(1.4)));
-    core.is_stale = true;
+    try core.movePlane(0, root, Mat4.rotationX(0.2).times(.rotationY(1.4)));
     try window.frame();
     try testing.expectEqual(0, core.stats.views_rendered);
     try testing.expect(!drawn.damage.isEmpty());

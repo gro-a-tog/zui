@@ -4,6 +4,7 @@
 
 const std = @import("std");
 const geometry = @import("geometry.zig");
+const motion = @import("motion.zig");
 const space = @import("space.zig");
 const Tape = @import("Tape.zig");
 const text = @import("text.zig");
@@ -313,6 +314,31 @@ pub const Origin = struct {
     z: f32 = 0,
 };
 
+/// Whether an element shows when its back faces the viewer, as CSS's
+/// `backface-visibility` says.
+pub const BackfaceVisibility = enum(u1) {
+    visible,
+    /// Hidden while its back faces the viewer, by the test of
+    /// css-transforms-2: the element's accumulated 3D transformation matrix
+    /// has a negative component in row 3, column 3. Neither drawn nor hit.
+    hidden,
+};
+
+/// How an element moves to a new `transform` instead of jumping to it, as
+/// CSS's `transition` declares a transition of `transform`. A body that
+/// declares another transform for the element starts it, and each frame
+/// after moves the element's plane with no body run, no layout and no
+/// paint. A new transform while one runs takes over from where the element
+/// is and how fast it moves.
+pub const Transition = struct {
+    /// For how long and along which easing, or as a spring: CSS's
+    /// `transition-duration` and `transition-timing-function`.
+    timing: motion.Timing,
+    /// How long after the change it starts to move, as CSS's
+    /// `transition-delay`.
+    delay: std.Io.Duration = .zero,
+};
+
 /// What an element paints differently while the pointer or the keyboard is
 /// on it. A null field keeps what the element declared. zui applies a look
 /// by rewriting the element's record, so a look runs no body and no layout,
@@ -486,6 +512,16 @@ pub const Box = struct {
     /// none. The viewer stands across from `perspective_origin`.
     perspective: ?f32 = null,
     perspective_origin: Origin = .{},
+    /// Whether it shows while its back faces the viewer, as CSS's
+    /// `backface-visibility`. An element that hides its back inside an
+    /// element whose `transform_style` is `preserve_3d` is a plane of that
+    /// element's 3D space, with a transform or not.
+    backface_visibility: BackfaceVisibility = .visible,
+    /// How it moves to a new `transform`, as CSS's `transition` of
+    /// `transform`, or null to jump. A pointer, so that the box does not
+    /// grow by a transition's size, to a value that outlives the frame, as
+    /// constants do.
+    transition: ?*const Transition = null,
     /// What it paints while the pointer is over it or over an element
     /// inside it.
     hover: Look = .{},
@@ -616,11 +652,13 @@ pub const Box = struct {
             (box.states.contains(.disabled) and box.disabled.gradient != null)) and box.display != .contents;
     }
 
-    /// Whether the element declares a transform, a 3D transform style or a
-    /// perspective, which is whether the tape keeps a `Tape.Transform` for
-    /// it. One that makes no box of its own has nothing to transform.
+    /// Whether the element declares a transform, a 3D transform style, a
+    /// perspective, a hidden back or a transition, which is whether the tape
+    /// keeps a `Tape.Transform` for it. One that makes no box of its own has
+    /// nothing to transform.
     pub inline fn hasTransform(box: Box) bool {
-        return (box.transform != null or box.transform_style != .flat or box.perspective != null) and box.display != .contents;
+        return (box.transform != null or box.transform_style != .flat or box.perspective != null or
+            box.backface_visibility != .visible or box.transition != null) and box.display != .contents;
     }
 
     /// Whether the element clips its children, which is whether the tape

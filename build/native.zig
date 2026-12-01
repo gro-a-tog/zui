@@ -6,6 +6,7 @@ const std = @import("std");
 /// step `example-<name>` builds it into `zig-out/bin/example-<name>`.
 const examples = [_][]const u8{
     "boxes",
+    "cards",
     "clock",
     "counter",
     "icons",
