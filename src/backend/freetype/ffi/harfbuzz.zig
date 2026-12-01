@@ -110,16 +110,45 @@ pub const Direction = enum {
     right_to_left,
 };
 
-/// One shaped glyph. `codepoint` is the glyph's index in the font, where 0
-/// is the glyph a font shows for a character it lacks, and `cluster` is the
-/// byte offset of the text the glyph came from.
-// zlinter-disable-next-line declaration_naming - names a type, which the linter takes for a value
-pub const Glyph = c.hb_glyph_info_t;
+/// One shaped glyph, laid out as `hb_glyph_info_t`. `codepoint` is the
+/// glyph's index in the font, where 0 is the glyph a font shows for a
+/// character it lacks, and `cluster` is the byte offset of the text the
+/// glyph came from.
+pub const Glyph = extern struct {
+    codepoint: u32,
+    mask: u32,
+    cluster: u32,
+    /// HarfBuzz's own.
+    reserved: [2]u32,
 
-/// Where one shaped glyph goes, with y growing upward: its advance, and its
-/// offset from the pen.
-// zlinter-disable-next-line declaration_naming - names a type, which the linter takes for a value
-pub const Position = c.hb_glyph_position_t;
+    comptime {
+        assertSameLayout(Glyph, c.hb_glyph_info_t, &.{ "codepoint", "mask", "cluster" });
+    }
+};
+
+/// Where one shaped glyph goes, laid out as `hb_glyph_position_t`, with y
+/// growing upward: its advance, and its offset from the pen.
+pub const Position = extern struct {
+    x_advance: i32,
+    y_advance: i32,
+    x_offset: i32,
+    y_offset: i32,
+    /// HarfBuzz's own.
+    reserved: u32,
+
+    comptime {
+        assertSameLayout(Position, c.hb_glyph_position_t, &.{ "x_advance", "y_advance", "x_offset", "y_offset" });
+    }
+};
+
+/// Fails to compile unless `Ours` has the size of `Theirs` and each named
+/// field at the same offset, so that a slice of one reads as the other.
+fn assertSameLayout(comptime Ours: type, comptime Theirs: type, comptime fields: []const []const u8) void {
+    if (@sizeOf(Ours) != @sizeOf(Theirs)) @compileError(@typeName(Ours) ++ " differs in size from the C struct");
+    for (fields) |field| {
+        if (@offsetOf(Ours, field) != @offsetOf(Theirs, field)) @compileError(@typeName(Ours) ++ "." ++ field ++ " is not where C has it");
+    }
+}
 
 /// Text on its way to becoming glyphs. A buffer keeps its memory, so
 /// shaping with a warm one allocates nothing.
@@ -168,14 +197,14 @@ pub const Buffer = struct {
     /// next `shape` replaces them.
     pub fn glyphs(buffer: Buffer) []const Glyph {
         var len: c_uint = 0;
-        const infos: ?[*]const Glyph = c.hb_buffer_get_glyph_infos(buffer.handle, &len);
-        return (infos orelse return &.{})[0..len];
+        const infos: ?[*]const c.hb_glyph_info_t = c.hb_buffer_get_glyph_infos(buffer.handle, &len);
+        return @ptrCast((infos orelse return &.{})[0..len]);
     }
 
     /// One position for each of `glyphs`.
     pub fn positions(buffer: Buffer) []const Position {
         var len: c_uint = 0;
-        const all: ?[*]const Position = c.hb_buffer_get_glyph_positions(buffer.handle, &len);
-        return (all orelse return &.{})[0..len];
+        const all: ?[*]const c.hb_glyph_position_t = c.hb_buffer_get_glyph_positions(buffer.handle, &len);
+        return @ptrCast((all orelse return &.{})[0..len]);
     }
 };
