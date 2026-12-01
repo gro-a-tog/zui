@@ -6,6 +6,7 @@
 //! The checks test declarations with `@hasDecl` and fail with
 //! `@compileError`, as std/start.zig does for the root file.
 
+const std = @import("std");
 const geometry = @import("geometry.zig");
 const style = @import("style.zig");
 const text = @import("text.zig");
@@ -65,6 +66,9 @@ pub const WindowOptions = struct {
 /// has arrived, which may take many calls to `wait` and must block none of
 /// them. `setTextInput` turns the input method on for the window, or off
 /// with null.
+///
+/// A window may also declare `isSuspended`, which `isSuspended` below
+/// reads.
 pub fn checkPlatform(comptime Platform: type) void {
     inline for (.{ "Options", "init", "deinit", "openWindow", "closeWindow", "wait", "Window" }) |name| {
         if (!@hasDecl(Platform, name)) @compileError(@typeName(Platform) ++ " is not a platform: it has no `" ++ name ++ "`");
@@ -75,6 +79,38 @@ pub fn checkPlatform(comptime Platform: type) void {
     inline for (.{ "copy", "requestPaste", "setTextInput" }) |name| {
         if (!@hasDecl(Platform.Window, name)) @compileError(@typeName(Platform.Window) ++ " is not a platform window: it has no `" ++ name ++ "`");
     }
+}
+
+/// Whether the system has stopped showing `window`, a pointer to a
+/// platform's window, as when another window covers it or the screen is
+/// locked. A window says so where it declares
+///
+///     isSuspended(window: *const Window) bool
+///
+/// and a window that does not is shown until it closes, as
+/// std/json/Stringify.zig writes a value its own way only where the type
+/// declares `jsonStringify`.
+///
+/// An app draws nothing in a suspended window, since nobody sees it and a
+/// present may wait for a frame that the system does not take. A platform
+/// makes `wait` return when it shows a window again, so that the app draws
+/// at once what changed meanwhile.
+pub fn isSuspended(window: anytype) bool {
+    const Window = @typeInfo(@TypeOf(window)).pointer.child;
+    return if (std.meta.hasFn(Window, "isSuspended")) window.isSuspended() else false;
+}
+
+test isSuspended {
+    const Shown = struct {};
+    const Hidden = struct {
+        pub fn isSuspended(_: *const @This()) bool {
+            return true;
+        }
+    };
+    var shown: Shown = .{};
+    var hidden: Hidden = .{};
+    try std.testing.expect(!isSuspended(&shown));
+    try std.testing.expect(isSuspended(&hidden));
 }
 
 /// Fails to compile unless `Renderer` is a renderer. A renderer declares:
