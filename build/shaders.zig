@@ -50,10 +50,9 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
     tests_module.addAnonymousImport("record.zig.spv", .{ .root_source_file = compileZig(b).getEmittedBin() });
 
     const tests = b.addTest(.{ .name = "shaders", .root_module = tests_module });
-    const run = b.addRunArtifact(tests);
+    const run = @import("tests.zig").run(b, tests);
     // The tests save images under a path that starts at the build root.
     run.setCwd(b.path("."));
-    run.has_side_effects = true;
     b.step("test-shaders", "Draw records with the shaders on a GPU and check pixels").dependOn(&run.step);
 }
 

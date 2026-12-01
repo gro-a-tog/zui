@@ -1,0 +1,1072 @@
+//! Selectors by the grammar of Selectors Level 4, section 18, parsed into
+//! a flat list of parts that a later stage matches against zui's element
+//! tree and orders by specificity.
+//!
+//! A selector list is a run of complex selectors. Each starts with a
+//! `complex` part that holds its specificity and the index one past its
+//! last part, as an element of `zui.Tape` holds the index one past its last
+//! descendant, so a reader skips a selector without walking it. A
+//! pseudo-class whose argument is a selector list, such as `:is()` or
+//! `:has()`, is followed by that list's parts and holds the index one past
+//! them. Parts are written once, in order, so the parser works the same at
+//! compile time and at run time, and allocates nothing of its own.
+//!
+//! The parser checks the grammar and the names. It does not check what
+//! only matching can tell, such as a pseudo-class after a pseudo-element
+//! that the pseudo-element does not allow, and it keeps the arguments of
+//! `:lang()`, `:dir()`, `:state()`, `::part()` and their kin as the bytes
+//! they were written with. A vendor's pseudo-class or pseudo-element, such
+//! as `:-moz-focusring`, is kept by name.
+
+const std = @import("std");
+const Diagnostics = @import("Diagnostics.zig");
+const tokenizer = @import("tokenizer.zig");
+const Token = tokenizer.Token;
+const Tokenizer = tokenizer.Tokenizer;
+
+pub const Error = error{ParseCss};
+
+/// The specificity of a selector, section 17: ids, then classes,
+/// attributes and pseudo-classes, then types and pseudo-elements.
+pub const Specificity = struct {
+    a: u16 = 0,
+    b: u16 = 0,
+    c: u16 = 0,
+
+    pub fn add(x: Specificity, y: Specificity) Specificity {
+        return .{ .a = x.a +| y.a, .b = x.b +| y.b, .c = x.c +| y.c };
+    }
+
+    pub fn max(x: Specificity, y: Specificity) Specificity {
+        return if (x.order(y) == .lt) y else x;
+    }
+
+    pub fn order(x: Specificity, y: Specificity) std.math.Order {
+        if (x.a != y.a) return std.math.order(x.a, y.a);
+        if (x.b != y.b) return std.math.order(x.b, y.b);
+        return std.math.order(x.c, y.c);
+    }
+};
+
+pub const Combinator = enum(u8) {
+    /// Whitespace.
+    descendant,
+    /// `>`
+    child,
+    /// `+`
+    next_sibling,
+    /// `~`
+    subsequent_sibling,
+    /// `||`
+    column,
+};
+
+/// The namespace a type or attribute selector names.
+pub const Namespace = union(enum) {
+    /// No prefix: the default namespace for a type, none for an attribute.
+    default,
+    /// `*|`
+    any,
+    /// `|`, no namespace.
+    none,
+    /// `prefix|`
+    prefix: Token.Loc,
+};
+
+pub const Attribute = struct {
+    namespace: Namespace,
+    name: Token.Loc,
+    matcher: Matcher,
+    /// The value's token, a string with its quotes or an ident. Empty when
+    /// the matcher is `exists`.
+    value: Token.Loc,
+    case: Case,
+
+    pub const Matcher = enum(u8) {
+        /// `[a]`
+        exists,
+        /// `[a=v]`
+        equal,
+        /// `[a~=v]`
+        includes,
+        /// `[a|=v]`
+        dash,
+        /// `[a^=v]`
+        prefix,
+        /// `[a$=v]`
+        suffix,
+        /// `[a*=v]`
+        substring,
+    };
+
+    pub const Case = enum(u8) {
+        /// As the document language says.
+        default,
+        /// `i`
+        insensitive,
+        /// `s`
+        sensitive,
+    };
+};
+
+/// The `An+B` of `:nth-child()` and its kin, section 6 of CSS Syntax
+/// Level 3.
+pub const Nth = struct {
+    a: i32,
+    b: i32,
+};
+
+/// Pseudo-classes of Selectors Level 4 and of the specifications that add
+/// to it, each named as it is written with `_` for `-`.
+pub const PseudoClass = enum(u8) {
+    // Logical combinations, section 4.
+    is,
+    not,
+    where,
+    has,
+    // Linguistic, section 7.
+    dir,
+    lang,
+    // Location, section 8.
+    any_link,
+    link,
+    visited,
+    local_link,
+    target,
+    target_within,
+    scope,
+    // User action, section 9.
+    hover,
+    active,
+    focus,
+    focus_visible,
+    focus_within,
+    // Time-dimensional, section 10.
+    current,
+    past,
+    future,
+    // Resource state, section 11.
+    playing,
+    paused,
+    seeking,
+    buffering,
+    stalled,
+    muted,
+    volume_locked,
+    // Element display state, section 12.
+    open,
+    closed,
+    modal,
+    fullscreen,
+    picture_in_picture,
+    popover_open,
+    // Input, section 13.
+    enabled,
+    disabled,
+    read_only,
+    read_write,
+    placeholder_shown,
+    autofill,
+    default,
+    checked,
+    indeterminate,
+    blank,
+    valid,
+    invalid,
+    in_range,
+    out_of_range,
+    required,
+    optional,
+    user_valid,
+    user_invalid,
+    // Tree-structural, section 14.
+    root,
+    empty,
+    nth_child,
+    nth_last_child,
+    first_child,
+    last_child,
+    only_child,
+    nth_of_type,
+    nth_last_of_type,
+    first_of_type,
+    last_of_type,
+    only_of_type,
+    // Grid-structural, section 15.
+    nth_col,
+    nth_last_col,
+    // CSS Scoping and Custom States.
+    host,
+    host_context,
+    defined,
+    state,
+    /// A vendor's, such as `:-moz-focusring`, kept by name.
+    vendor,
+
+    /// What the pseudo-class takes in parentheses.
+    pub const Argument = enum {
+        none,
+        /// `:is()` and `:where()`, which drop an item they cannot read.
+        forgiving_list,
+        list,
+        relative_list,
+        compound,
+        nth,
+        nth_of,
+        /// Bytes kept as written.
+        raw,
+    };
+
+    /// Its argument when written as a function, or null when it is never
+    /// one. `:host` and `:current` may be written either way.
+    pub fn argument(pseudo: PseudoClass) ?Argument {
+        return switch (pseudo) {
+            .is, .where => .forgiving_list,
+            .not => .list,
+            .has => .relative_list,
+            .host, .host_context => .compound,
+            .current => .list,
+            .nth_child, .nth_last_child => .nth_of,
+            .nth_of_type, .nth_last_of_type, .nth_col, .nth_last_col => .nth,
+            .dir, .lang, .state, .vendor => .raw,
+            else => null,
+        };
+    }
+
+    /// Whether it may be written without an argument.
+    pub fn isBare(pseudo: PseudoClass) bool {
+        return switch (pseudo) {
+            .host, .current, .vendor => true,
+            else => pseudo.argument() == null,
+        };
+    }
+};
+
+/// Pseudo-elements of CSS Pseudo-Elements Level 4 and the specifications
+/// that add to it.
+pub const PseudoElement = enum(u8) {
+    before,
+    after,
+    first_line,
+    first_letter,
+    marker,
+    placeholder,
+    selection,
+    target_text,
+    spelling_error,
+    grammar_error,
+    highlight,
+    backdrop,
+    file_selector_button,
+    details_content,
+    cue,
+    cue_region,
+    part,
+    slotted,
+    view_transition,
+    view_transition_group,
+    view_transition_image_pair,
+    view_transition_old,
+    view_transition_new,
+    scroll_marker,
+    scroll_marker_group,
+    scroll_button,
+    column,
+    checkmark,
+    picker_icon,
+    picker,
+    /// A vendor's, such as `::-webkit-scrollbar`, kept by name.
+    vendor,
+
+    pub fn argument(pseudo: PseudoElement) ?PseudoClass.Argument {
+        return switch (pseudo) {
+            .slotted => .compound,
+            .cue, .cue_region => .list,
+            .highlight, .part, .view_transition_group, .view_transition_image_pair, .view_transition_old, .view_transition_new, .scroll_button, .picker, .vendor => .raw,
+            else => null,
+        };
+    }
+
+    pub fn isBare(pseudo: PseudoElement) bool {
+        return switch (pseudo) {
+            .cue, .cue_region, .vendor, .view_transition_group, .view_transition_image_pair, .view_transition_old, .view_transition_new => true,
+            else => pseudo.argument() == null,
+        };
+    }
+};
+
+/// One part of a parsed selector list.
+pub const Part = union(enum) {
+    /// Starts a complex selector.
+    complex: struct {
+        /// One past its last part.
+        end: u32,
+        specificity: Specificity,
+    },
+    combinator: Combinator,
+    /// A type selector. Its name is empty for `*`.
+    type: struct { namespace: Namespace, name: Token.Loc },
+    /// `#name`, the range after the `#`.
+    id: Token.Loc,
+    /// `.name`, the range after the `.`.
+    class: Token.Loc,
+    attribute: Attribute,
+    pseudo_class: Pseudo(PseudoClass),
+    pseudo_element: Pseudo(PseudoElement),
+    /// `&`, which stands for the selector of the rule around it.
+    nesting,
+};
+
+pub fn Pseudo(comptime Kind: type) type {
+    return struct {
+        kind: Kind,
+        /// Its name as written, after the colons.
+        name: Token.Loc,
+        /// The argument's bytes inside the parentheses, empty when written
+        /// bare.
+        argument: Token.Loc,
+        /// The argument of `:nth-child()` and its kin.
+        nth: Nth = .{ .a = 0, .b = 0 },
+        /// One past the parts of a selector list in its argument, which
+        /// follow it. The index after its own when it has none.
+        end: u32,
+    };
+}
+
+/// Where the parts go: a slice that receives them while it has room, and
+/// the count of parts there would be. The parse counts with an empty slice
+/// first and writes into one of that length after.
+pub fn Buffer(comptime T: type) type {
+    return struct {
+        items: []T,
+        len: u32 = 0,
+
+        const Self = @This();
+
+        pub fn append(buffer: *Self, item: T) u32 {
+            const index = buffer.len;
+            if (index < buffer.items.len) buffer.items[index] = item;
+            buffer.len += 1;
+            return index;
+        }
+
+        /// The item at `index`, or null while the parse only counts.
+        pub fn at(buffer: *Self, index: u32) ?*T {
+            return if (index < buffer.items.len) &buffer.items[index] else null;
+        }
+    };
+}
+
+/// What kind of selector list a prelude or an argument holds.
+pub const ListKind = enum {
+    /// Complex selectors.
+    complex,
+    /// Complex selectors that may start with a combinator, as in `:has(> a)`
+    /// and a nested rule's `> .child`.
+    relative,
+    /// Compound selectors, as `:host()` takes.
+    compound,
+};
+
+/// Parses the selector list in `loc` of `source` into `parts`.
+pub fn parseList(
+    source: [:0]const u8,
+    loc: Token.Loc,
+    kind: ListKind,
+    parts: *Buffer(Part),
+    diagnostics: ?*Diagnostics,
+) Error!Specificity {
+    var parser: Parser = .{
+        .stream = .{ .tokenizer = .initRange(source, loc) },
+        .parts = parts,
+        .diagnostics = diagnostics,
+    };
+    const specificity = try parser.list(kind, false);
+    const token = parser.stream.peek();
+    if (token.tag != .eof) return parser.fail(.unexpected_token, token.loc);
+    return specificity;
+}
+
+const Stream = struct {
+    tokenizer: Tokenizer,
+    peeked: ?Token = null,
+
+    fn peek(s: *Stream) Token {
+        if (s.peeked == null) s.peeked = s.tokenizer.next();
+        return s.peeked.?;
+    }
+
+    fn next(s: *Stream) Token {
+        const token = s.peek();
+        s.peeked = null;
+        return token;
+    }
+
+    /// The token after the next.
+    fn peekSecond(s: *Stream) Token {
+        var copy = s.*;
+        _ = copy.next();
+        return copy.peek();
+    }
+
+    /// Skips whitespace, and returns whether there was any.
+    fn skipWhitespace(s: *Stream) bool {
+        var skipped = false;
+        while (s.peek().tag == .whitespace) {
+            _ = s.next();
+            skipped = true;
+        }
+        return skipped;
+    }
+
+    fn isDelim(s: *Stream, token: Token, c: u8) bool {
+        return token.tag == .delim and s.tokenizer.buffer[token.loc.start] == c;
+    }
+
+    fn text(s: *const Stream, token: Token) []const u8 {
+        return token.loc.slice(s.tokenizer.buffer);
+    }
+};
+
+const Parser = struct {
+    stream: Stream,
+    parts: *Buffer(Part),
+    diagnostics: ?*Diagnostics,
+
+    fn fail(p: *Parser, tag: Diagnostics.Tag, loc: Token.Loc) Error {
+        if (p.diagnostics) |d| d.set(tag, loc);
+        return error.ParseCss;
+    }
+
+    /// Whether the list ends at this token: the end of the range, or the
+    /// `)` of the function it is the argument of.
+    fn isListEnd(token: Token, nested: bool) bool {
+        return token.tag == .eof or (nested and token.tag == .r_paren);
+    }
+
+    fn list(p: *Parser, kind: ListKind, nested: bool) Error!Specificity {
+        var specificity: Specificity = .{};
+        while (true) {
+            _ = p.stream.skipWhitespace();
+            specificity = specificity.max(try p.complex(kind, nested));
+            const token = p.stream.peek();
+            if (token.tag == .comma) {
+                _ = p.stream.next();
+                continue;
+            }
+            if (isListEnd(token, nested)) return specificity;
+            return p.fail(.unexpected_token, token.loc);
+        }
+    }
+
+    /// A forgiving list, section 4.2: an item it cannot read is dropped,
+    /// and an empty list is allowed.
+    fn forgivingList(p: *Parser, kind: ListKind) Error!Specificity {
+        var specificity: Specificity = .{};
+        while (true) {
+            _ = p.stream.skipWhitespace();
+            if (p.stream.peek().tag == .r_paren) return specificity;
+            const parts_len = p.parts.len;
+            const quiet: Parser = .{ .stream = p.stream, .parts = p.parts, .diagnostics = null };
+            var attempt = quiet;
+            if (attempt.complex(kind, true)) |item| {
+                _ = attempt.stream.skipWhitespace();
+                const after = attempt.stream.peek();
+                if (after.tag == .comma or after.tag == .r_paren) {
+                    p.stream = attempt.stream;
+                    specificity = specificity.max(item);
+                } else {
+                    p.parts.len = parts_len;
+                    p.skipItem();
+                }
+            } else |_| {
+                p.parts.len = parts_len;
+                p.skipItem();
+            }
+            if (p.stream.peek().tag == .comma) {
+                _ = p.stream.next();
+                continue;
+            }
+            if (p.stream.peek().tag == .r_paren) return specificity;
+            return p.fail(.eof_in_block, p.stream.peek().loc);
+        }
+    }
+
+    /// Skips to the `,` or `)` that ends a list item, past nested blocks.
+    fn skipItem(p: *Parser) void {
+        var depth: u32 = 0;
+        while (true) {
+            const token = p.stream.peek();
+            switch (token.tag) {
+                .eof => return,
+                .comma => if (depth == 0) return,
+                .r_paren => if (depth == 0) return else {
+                    depth -= 1;
+                },
+                .r_bracket, .r_brace => depth -|= 1,
+                .function, .l_paren, .l_bracket, .l_brace => depth += 1,
+                else => {},
+            }
+            _ = p.stream.next();
+        }
+    }
+
+    fn complex(p: *Parser, kind: ListKind, nested: bool) Error!Specificity {
+        const header = p.parts.append(.{ .complex = .{ .end = 0, .specificity = .{} } });
+        var specificity: Specificity = .{};
+        if (kind == .relative) {
+            if (p.combinator()) |found| {
+                _ = p.parts.append(.{ .combinator = found });
+                _ = p.stream.skipWhitespace();
+            }
+        }
+        while (true) {
+            specificity = specificity.add(try p.compound());
+            if (kind == .compound) break;
+            const had_whitespace = p.stream.skipWhitespace();
+            const token = p.stream.peek();
+            if (token.tag == .comma or isListEnd(token, nested)) break;
+            if (p.combinator()) |found| {
+                _ = p.parts.append(.{ .combinator = found });
+                _ = p.stream.skipWhitespace();
+                const after = p.stream.peek();
+                if (after.tag == .comma or isListEnd(after, nested)) return p.fail(.dangling_combinator, token.loc);
+                continue;
+            }
+            if (had_whitespace) {
+                _ = p.parts.append(.{ .combinator = .descendant });
+                continue;
+            }
+            return p.fail(.unexpected_token, token.loc);
+        }
+        _ = p.stream.skipWhitespace();
+        if (p.parts.at(header)) |part| part.* = .{ .complex = .{ .end = p.parts.len, .specificity = specificity } };
+        return specificity;
+    }
+
+    /// Consumes a combinator other than whitespace, if one is next.
+    fn combinator(p: *Parser) ?Combinator {
+        const token = p.stream.peek();
+        if (token.tag != .delim) return null;
+        const found: Combinator = switch (p.stream.text(token)[0]) {
+            '>' => .child,
+            '+' => .next_sibling,
+            '~' => .subsequent_sibling,
+            '|' => if (p.stream.isDelim(p.stream.peekSecond(), '|')) .column else return null,
+            else => return null,
+        };
+        _ = p.stream.next();
+        if (found == .column) _ = p.stream.next();
+        return found;
+    }
+
+    /// A compound selector: a type, then subclasses, then pseudo-elements
+    /// each followed by pseudo-classes.
+    fn compound(p: *Parser) Error!Specificity {
+        var specificity: Specificity = .{};
+        const start = p.parts.len;
+        const first = p.stream.peek();
+        if (try p.typeSelector()) |is_universal| {
+            if (!is_universal) specificity.c += 1;
+        }
+        var after_element = false;
+        while (true) {
+            const token = p.stream.peek();
+            switch (token.tag) {
+                .hash => {
+                    if (after_element) return p.fail(.after_pseudo_element, token.loc);
+                    if (!token.flags.is_id) return p.fail(.invalid_id, token.loc);
+                    _ = p.stream.next();
+                    _ = p.parts.append(.{ .id = .{ .start = token.loc.start + 1, .end = token.loc.end } });
+                    specificity.a += 1;
+                },
+                .l_bracket => {
+                    if (after_element) return p.fail(.after_pseudo_element, token.loc);
+                    _ = p.stream.next();
+                    _ = p.parts.append(.{ .attribute = try p.attribute() });
+                    specificity.b += 1;
+                },
+                .colon => {
+                    _ = p.stream.next();
+                    if (p.stream.peek().tag == .colon) {
+                        _ = p.stream.next();
+                        specificity = specificity.add(try p.pseudoElement(false));
+                        after_element = true;
+                    } else {
+                        const pseudo = try p.pseudoClass();
+                        specificity = specificity.add(pseudo.specificity);
+                        after_element = after_element or pseudo.is_element;
+                    }
+                },
+                .delim => switch (p.stream.text(token)[0]) {
+                    '.' => {
+                        if (after_element) return p.fail(.after_pseudo_element, token.loc);
+                        _ = p.stream.next();
+                        const name = p.stream.next();
+                        if (name.tag != .ident or name.loc.start != token.loc.end) return p.fail(.unexpected_token, name.loc);
+                        _ = p.parts.append(.{ .class = name.loc });
+                        specificity.b += 1;
+                    },
+                    '&' => {
+                        _ = p.stream.next();
+                        _ = p.parts.append(.nesting);
+                    },
+                    else => break,
+                },
+                else => break,
+            }
+        }
+        if (p.parts.len == start) return p.fail(.expected_selector, first.loc);
+        return specificity;
+    }
+
+    /// A type selector or `*`, with its namespace, if one is next. Returns
+    /// whether it was `*`.
+    fn typeSelector(p: *Parser) Error!?bool {
+        const token = p.stream.peek();
+        const is_star = p.stream.isDelim(token, '*');
+        const is_bar = p.stream.isDelim(token, '|') and !p.stream.isDelim(p.stream.peekSecond(), '|');
+        if (token.tag != .ident and !is_star and !is_bar) return null;
+        var namespace: Namespace = .default;
+        if (is_bar) {
+            _ = p.stream.next();
+            namespace = .none;
+        } else if (p.stream.isDelim(p.stream.peekSecond(), '|')) {
+            var copy = p.stream;
+            _ = copy.next();
+            _ = copy.next();
+            const after = copy.peek();
+            // `ns|name`, `ns|*`, but not `a||b`, nor `[a|=b]` in an attribute.
+            if (after.tag == .ident or copy.isDelim(after, '*')) {
+                namespace = if (is_star) .any else .{ .prefix = token.loc };
+                p.stream = copy;
+            }
+        }
+        const name = p.stream.next();
+        if (name.tag == .ident) {
+            _ = p.parts.append(.{ .type = .{ .namespace = namespace, .name = name.loc } });
+            return false;
+        }
+        if (p.stream.isDelim(name, '*')) {
+            _ = p.parts.append(.{ .type = .{ .namespace = namespace, .name = .{ .start = name.loc.end, .end = name.loc.end } } });
+            return true;
+        }
+        return p.fail(.expected_selector, name.loc);
+    }
+
+    /// The inside of `[...]`, after the `[`.
+    fn attribute(p: *Parser) Error!Attribute {
+        _ = p.stream.skipWhitespace();
+        var namespace: Namespace = .default;
+        var token = p.stream.next();
+        const second = p.stream.peek();
+        const bar_then_name = p.stream.isDelim(second, '|') and p.stream.peekSecond().tag == .ident;
+        if (p.stream.isDelim(token, '|') and second.tag == .ident) {
+            namespace = .none;
+            token = p.stream.next();
+        } else if ((token.tag == .ident or p.stream.isDelim(token, '*')) and bar_then_name) {
+            namespace = if (token.tag == .ident) .{ .prefix = token.loc } else .any;
+            _ = p.stream.next();
+            token = p.stream.next();
+        }
+        if (token.tag != .ident) return p.fail(.invalid_attribute, token.loc);
+        var result: Attribute = .{ .namespace = namespace, .name = token.loc, .matcher = .exists, .value = .{ .start = 0, .end = 0 }, .case = .default };
+        _ = p.stream.skipWhitespace();
+        token = p.stream.next();
+        if (token.tag == .r_bracket) return result;
+        if (token.tag != .delim) return p.fail(.invalid_attribute, token.loc);
+        result.matcher = switch (p.stream.text(token)[0]) {
+            '=' => .equal,
+            '~' => .includes,
+            '|' => .dash,
+            '^' => .prefix,
+            '$' => .suffix,
+            '*' => .substring,
+            else => return p.fail(.invalid_attribute, token.loc),
+        };
+        if (result.matcher != .equal) {
+            const equals = p.stream.next();
+            if (!p.stream.isDelim(equals, '=') or equals.loc.start != token.loc.end) return p.fail(.invalid_attribute, equals.loc);
+        }
+        _ = p.stream.skipWhitespace();
+        token = p.stream.next();
+        if (token.tag != .ident and token.tag != .string) return p.fail(.invalid_attribute, token.loc);
+        result.value = token.loc;
+        _ = p.stream.skipWhitespace();
+        token = p.stream.next();
+        if (token.tag == .ident) {
+            const text = p.stream.text(token);
+            result.case = if (tokenizer.eqlKeyword(text, "i")) .insensitive else if (tokenizer.eqlKeyword(text, "s")) .sensitive else return p.fail(.invalid_attribute, token.loc);
+            _ = p.stream.skipWhitespace();
+            token = p.stream.next();
+        }
+        if (token.tag != .r_bracket) return p.fail(.invalid_attribute, token.loc);
+        return result;
+    }
+
+    /// A pseudo-class after its `:`. The four pseudo-elements of CSS 2 may
+    /// be written with one colon, and come out as pseudo-elements.
+    fn pseudoClass(p: *Parser) Error!struct { specificity: Specificity, is_element: bool } {
+        const token = p.stream.peek();
+        if (token.tag != .ident and token.tag != .function) return p.fail(.expected_selector, token.loc);
+        const name = nameOf(p.stream.text(token), token.tag == .function);
+        inline for (.{ "before", "after", "first-line", "first-letter" }) |legacy| {
+            if (token.tag == .ident and tokenizer.eqlKeyword(name, legacy)) {
+                return .{ .specificity = try p.pseudoElement(true), .is_element = true };
+            }
+        }
+        const kind = lookup(PseudoClass, name) orelse return p.fail(.unknown_pseudo_class, token.loc);
+        const pseudo = try p.pseudoRest(PseudoClass, kind, token);
+        var specificity = pseudo.specificity;
+        // `:where()` adds nothing, and the others that take a list add only
+        // their argument's most specific selector, section 17.
+        switch (kind) {
+            .where => specificity = .{},
+            .is, .not, .has => {},
+            else => specificity.b += 1,
+        }
+        return .{ .specificity = specificity, .is_element = false };
+    }
+
+    fn pseudoElement(p: *Parser, legacy: bool) Error!Specificity {
+        const token = p.stream.peek();
+        if (token.tag != .ident and token.tag != .function) return p.fail(.expected_selector, token.loc);
+        const name = nameOf(p.stream.text(token), token.tag == .function);
+        const kind = lookup(PseudoElement, name) orelse return p.fail(.unknown_pseudo_element, token.loc);
+        if (legacy) std.debug.assert(token.tag == .ident);
+        var specificity = (try p.pseudoRest(PseudoElement, kind, token)).specificity;
+        specificity.c += 1;
+        return specificity;
+    }
+
+    /// The rest of a pseudo-class or pseudo-element at `token`: its
+    /// argument, if it is a function.
+    fn pseudoRest(p: *Parser, comptime Kind: type, kind: Kind, token: Token) Error!struct { specificity: Specificity } {
+        _ = p.stream.next();
+        const name: Token.Loc = .{ .start = token.loc.start, .end = if (token.tag == .function) token.loc.end - 1 else token.loc.end };
+        const index = p.parts.append(@unionInit(Part, if (Kind == PseudoClass) "pseudo_class" else "pseudo_element", .{
+            .kind = kind,
+            .name = name,
+            .argument = .{ .start = token.loc.end, .end = token.loc.end },
+            .end = 0,
+        }));
+        var specificity: Specificity = .{};
+        var nth: Nth = .{ .a = 0, .b = 0 };
+        const argument_start = p.stream.peek().loc.start;
+        if (token.tag == .ident) {
+            if (!kind.isBare()) return p.fail(.pseudo_class_form, token.loc);
+        } else {
+            const form = kind.argument() orelse return p.fail(.pseudo_class_form, token.loc);
+            switch (form) {
+                .none => unreachable,
+                .forgiving_list => specificity = try p.forgivingList(.complex),
+                .list => specificity = try p.list(.complex, true),
+                .relative_list => specificity = try p.list(.relative, true),
+                .compound => {
+                    _ = p.stream.skipWhitespace();
+                    specificity = try p.complex(.compound, true);
+                },
+                .nth, .nth_of => {
+                    nth = try p.anPlusB();
+                    _ = p.stream.skipWhitespace();
+                    const of = p.stream.peek();
+                    if (form == .nth_of and of.tag == .ident and tokenizer.eqlKeyword(p.stream.text(of), "of")) {
+                        _ = p.stream.next();
+                        specificity = try p.list(.complex, true);
+                    }
+                },
+                .raw => p.skipItemsToParen(),
+            }
+            const close = p.stream.next();
+            if (close.tag != .r_paren) return p.fail(if (close.tag == .eof) .eof_in_block else .unexpected_token, close.loc);
+            if (p.parts.at(index)) |part| switch (part.*) {
+                inline .pseudo_class, .pseudo_element => |*value| {
+                    value.argument = .{ .start = argument_start, .end = close.loc.start };
+                    value.nth = nth;
+                },
+                else => unreachable,
+            };
+        }
+        if (p.parts.at(index)) |part| switch (part.*) {
+            inline .pseudo_class, .pseudo_element => |*value| value.end = p.parts.len,
+            else => unreachable,
+        };
+        return .{ .specificity = specificity };
+    }
+
+    /// Skips the bytes of a raw argument, up to its `)`.
+    fn skipItemsToParen(p: *Parser) void {
+        while (true) {
+            p.skipItem();
+            if (p.stream.peek().tag != .comma) return;
+            _ = p.stream.next();
+        }
+    }
+
+    /// `An+B`, by section 6.2 of CSS Syntax Level 3.
+    fn anPlusB(p: *Parser) Error!Nth {
+        _ = p.stream.skipWhitespace();
+        var token = p.stream.next();
+        var a_sign: i32 = 1;
+        if (p.stream.isDelim(token, '+')) {
+            // `+n`, with nothing between the sign and the n.
+            const after = p.stream.next();
+            if (after.tag != .ident or after.loc.start != token.loc.end) return p.fail(.invalid_nth, after.loc);
+            token = after;
+        }
+        const text = p.stream.text(token);
+        switch (token.tag) {
+            .number => {
+                if (!token.flags.is_integer) return p.fail(.invalid_nth, token.loc);
+                return .{ .a = 0, .b = try p.integer(token, text) };
+            },
+            .ident => {
+                if (tokenizer.eqlKeyword(text, "odd")) return .{ .a = 2, .b = 1 };
+                if (tokenizer.eqlKeyword(text, "even")) return .{ .a = 2, .b = 0 };
+                var rest = text;
+                if (rest[0] == '-') {
+                    a_sign = -1;
+                    rest = rest[1..];
+                }
+                return p.nPart(a_sign, rest, token);
+            },
+            .dimension => {
+                if (!token.flags.is_integer) return p.fail(.invalid_nth, token.loc);
+                const number_len = tokenizer.numberLength(text);
+                const a = try p.integer(token, text[0..number_len]);
+                return p.nPart(a, text[number_len..], token);
+            },
+            else => return p.fail(.invalid_nth, token.loc),
+        }
+    }
+
+    /// The part of `An+B` from the `n` on, where `rest` starts at the `n`
+    /// of `token`.
+    fn nPart(p: *Parser, a: i32, rest: []const u8, token: Token) Error!Nth {
+        if (rest.len == 0 or (rest[0] != 'n' and rest[0] != 'N')) return p.fail(.invalid_nth, token.loc);
+        const after_n = rest[1..];
+        if (after_n.len == 0) {
+            // `An`, `An+B`, `An + B`, `An -B`.
+            var copy = p.stream;
+            _ = copy.skipWhitespace();
+            const next = copy.peek();
+            if (next.tag == .number and next.flags.is_integer and (copy.text(next)[0] == '+' or copy.text(next)[0] == '-')) {
+                p.stream = copy;
+                _ = p.stream.next();
+                return .{ .a = a, .b = try p.integer(next, copy.text(next)) };
+            }
+            if (copy.isDelim(next, '+') or copy.isDelim(next, '-')) {
+                p.stream = copy;
+                _ = p.stream.next();
+                const sign: i32 = if (copy.isDelim(next, '-')) -1 else 1;
+                return .{ .a = a, .b = sign * try p.signlessInteger() };
+            }
+            return .{ .a = a, .b = 0 };
+        }
+        if (after_n[0] != '-') return p.fail(.invalid_nth, token.loc);
+        if (after_n.len == 1) return .{ .a = a, .b = -try p.signlessInteger() };
+        for (after_n[1..]) |c| if (!std.ascii.isDigit(c)) return p.fail(.invalid_nth, token.loc);
+        return .{ .a = a, .b = try p.integer(token, after_n) };
+    }
+
+    fn signlessInteger(p: *Parser) Error!i32 {
+        _ = p.stream.skipWhitespace();
+        const token = p.stream.next();
+        const text = p.stream.text(token);
+        if (token.tag != .number or !token.flags.is_integer or text[0] == '+' or text[0] == '-') return p.fail(.invalid_nth, token.loc);
+        return p.integer(token, text);
+    }
+
+    fn integer(p: *Parser, token: Token, text: []const u8) Error!i32 {
+        return std.fmt.parseInt(i32, text, 10) catch p.fail(.invalid_nth, token.loc);
+    }
+};
+
+/// The name of an ident or a function token, without the `(`.
+fn nameOf(text: []const u8, is_function: bool) []const u8 {
+    return if (is_function) text[0 .. text.len - 1] else text;
+}
+
+/// The member of `Kind` named `name`, compared as CSS compares keywords,
+/// or `vendor` for a name with a vendor's prefix.
+fn lookup(comptime Kind: type, name: []const u8) ?Kind {
+    if (name.len > 1 and name[0] == '-' and name[1] != '-') return .vendor;
+    var buffer: [32]u8 = undefined;
+    var len: usize = 0;
+    var it: tokenizer.CodePoints = .{ .raw = name };
+    while (it.next()) |c| {
+        if (len == buffer.len or c > 0x7f) return null;
+        buffer[len] = if (c == '-') '_' else std.ascii.toLower(@intCast(c));
+        len += 1;
+    }
+    const kind = std.meta.stringToEnum(Kind, buffer[0..len]) orelse return null;
+    return if (kind == .vendor) null else kind;
+}
+
+/// Parses `source` as a selector list into a fixed buffer, for the tests.
+fn testParse(source: [:0]const u8, kind: ListKind, storage: []Part) !struct { []Part, Specificity } {
+    var parts: Buffer(Part) = .{ .items = storage };
+    var diagnostics: Diagnostics = .{ .source = source };
+    const specificity = parseList(source, .{ .start = 0, .end = @intCast(source.len) }, kind, &parts, &diagnostics) catch |err| {
+        std.debug.print("{f}\n", .{diagnostics});
+        return err;
+    };
+    try std.testing.expect(parts.len <= storage.len);
+    return .{ storage[0..parts.len], specificity };
+}
+
+fn expectSpecificity(expected: Specificity, source: [:0]const u8) !void {
+    var storage: [32]Part = undefined;
+    _, const specificity = try testParse(source, .complex, &storage);
+    try std.testing.expectEqual(expected, specificity);
+}
+
+fn expectFailure(tag: Diagnostics.Tag, column: u32, source: [:0]const u8) !void {
+    var storage: [32]Part = undefined;
+    var parts: Buffer(Part) = .{ .items = &storage };
+    var diagnostics: Diagnostics = .{ .source = source };
+    try std.testing.expectError(error.ParseCss, parseList(source, .{ .start = 0, .end = @intCast(source.len) }, .complex, &parts, &diagnostics));
+    try std.testing.expectEqual(tag, diagnostics.tag);
+    try std.testing.expectEqual(column, diagnostics.location().column);
+}
+
+fn expectNth(expected: Nth, comptime argument: []const u8) !void {
+    var storage: [4]Part = undefined;
+    const parts, _ = try testParse(":nth-child(" ++ argument ++ ")", .complex, &storage);
+    try std.testing.expectEqual(expected, parts[1].pseudo_class.nth);
+}
+
+test "a complex selector" {
+    const source = "ul.menu > li:hover a[href^='http' i]";
+    var storage: [16]Part = undefined;
+    const parts, const specificity = try testParse(source, .complex, &storage);
+    try std.testing.expectEqual(9, parts.len);
+    try std.testing.expectEqual(9, parts[0].complex.end);
+    try std.testing.expectEqualStrings("ul", parts[1].type.name.slice(source));
+    try std.testing.expectEqualStrings("menu", parts[2].class.slice(source));
+    try std.testing.expectEqual(Combinator.child, parts[3].combinator);
+    try std.testing.expectEqual(PseudoClass.hover, parts[5].pseudo_class.kind);
+    try std.testing.expectEqual(Combinator.descendant, parts[6].combinator);
+    try std.testing.expectEqual(Attribute.Matcher.prefix, parts[8].attribute.matcher);
+    try std.testing.expectEqual(Attribute.Case.insensitive, parts[8].attribute.case);
+    try std.testing.expectEqualStrings("'http'", parts[8].attribute.value.slice(source));
+    try std.testing.expectEqual(Specificity{ .a = 0, .b = 3, .c = 3 }, specificity);
+}
+
+test "lists, namespaces and combinators" {
+    var storage: [32]Part = undefined;
+    const source = "a, svg|rect, *|*, |b, *, a ~ b + c || d, &.x";
+    const parts, _ = try testParse(source, .complex, &storage);
+    try std.testing.expectEqualStrings("svg", parts[3].type.namespace.prefix.slice(source));
+    try std.testing.expectEqual(Namespace.any, parts[5].type.namespace);
+    try std.testing.expectEqualStrings("", parts[5].type.name.slice(source));
+    try std.testing.expectEqual(Namespace.none, parts[7].type.namespace);
+    try std.testing.expectEqual(Combinator.subsequent_sibling, parts[12].combinator);
+    try std.testing.expectEqual(Combinator.next_sibling, parts[14].combinator);
+    try std.testing.expectEqual(Combinator.column, parts[16].combinator);
+    try std.testing.expectEqual(Part.nesting, parts[19]);
+}
+
+test "relative selectors" {
+    var storage: [8]Part = undefined;
+    const parts, _ = try testParse("> .child, + b", .relative, &storage);
+    try std.testing.expectEqual(Combinator.child, parts[1].combinator);
+    try std.testing.expectEqual(Combinator.next_sibling, parts[4].combinator);
+}
+
+test "pseudo-classes with selector lists" {
+    var storage: [16]Part = undefined;
+    const source = "a:not(.x, #y):has(> img)";
+    const parts, _ = try testParse(source, .complex, &storage);
+    const not = parts[2].pseudo_class;
+    try std.testing.expectEqual(PseudoClass.not, not.kind);
+    try std.testing.expectEqualStrings(".x, #y", not.argument.slice(source));
+    try std.testing.expectEqual(7, not.end);
+    try std.testing.expectEqual(PseudoClass.has, parts[7].pseudo_class.kind);
+    try std.testing.expectEqual(Combinator.child, parts[9].combinator);
+    try std.testing.expectEqual(parts.len, parts[7].pseudo_class.end);
+}
+
+test "specificity follows section 17" {
+    try expectSpecificity(.{}, "*");
+    try expectSpecificity(.{ .c = 1 }, "li");
+    try expectSpecificity(.{ .c = 2 }, "li::before");
+    try expectSpecificity(.{ .c = 2 }, "li:before");
+    try expectSpecificity(.{ .b = 1, .c = 2 }, "ul li.red");
+    try expectSpecificity(.{ .a = 1 }, "#x");
+    try expectSpecificity(.{ .a = 1 }, ":is(em, #x) ");
+    try expectSpecificity(.{ .b = 1 }, ".a:where(#x, .b .c)");
+    try expectSpecificity(.{ .a = 1, .b = 1 }, ":not(.a, #b.c, d)");
+    try expectSpecificity(.{ .b = 2 }, ":nth-child(2n of .x)");
+    try expectSpecificity(.{ .b = 1, .c = 1 }, "a:hover");
+    try expectSpecificity(.{ .b = 1 }, "[href]");
+}
+
+test "an+b" {
+    try expectNth(.{ .a = 2, .b = 1 }, "odd");
+    try expectNth(.{ .a = 2, .b = 0 }, "EVEN");
+    try expectNth(.{ .a = 0, .b = 3 }, "3");
+    try expectNth(.{ .a = 0, .b = -3 }, "-3");
+    try expectNth(.{ .a = 1, .b = 0 }, "n");
+    try expectNth(.{ .a = -1, .b = 3 }, "-n+3");
+    try expectNth(.{ .a = 1, .b = 2 }, "+n+2");
+    try expectNth(.{ .a = 2, .b = 1 }, "2n+1");
+    try expectNth(.{ .a = 2, .b = 1 }, " 2n + 1 ");
+    try expectNth(.{ .a = 2, .b = -1 }, "2n-1");
+    try expectNth(.{ .a = 2, .b = -1 }, "2n- 1");
+    try expectNth(.{ .a = 2, .b = -1 }, "2n - 1");
+    try expectNth(.{ .a = -2, .b = 4 }, "-2n+4");
+    try expectNth(.{ .a = 1, .b = -5 }, "n-5");
+    try expectNth(.{ .a = 3, .b = 0 }, "3N");
+}
+
+test "forgiving lists drop what they cannot read" {
+    var storage: [16]Part = undefined;
+    const parts, const specificity = try testParse(":is(.a, 4px, #b) :where()", .complex, &storage);
+    try std.testing.expectEqual(PseudoClass.is, parts[1].pseudo_class.kind);
+    try std.testing.expectEqual(6, parts[1].pseudo_class.end);
+    try std.testing.expectEqual(Specificity{ .a = 1 }, specificity);
+}
+
+test "raw arguments and vendors" {
+    var storage: [16]Part = undefined;
+    const source = ":lang(en, \"fr\")::part(label icon):-moz-focusring::-webkit-scrollbar";
+    const parts, _ = try testParse(source, .complex, &storage);
+    try std.testing.expectEqualStrings("en, \"fr\"", parts[1].pseudo_class.argument.slice(source));
+    try std.testing.expectEqualStrings("label icon", parts[2].pseudo_element.argument.slice(source));
+    try std.testing.expectEqual(PseudoClass.vendor, parts[3].pseudo_class.kind);
+    try std.testing.expectEqualStrings("-moz-focusring", parts[3].pseudo_class.name.slice(source));
+    try std.testing.expectEqual(PseudoElement.vendor, parts[4].pseudo_element.kind);
+}
+
+test "escaped names" {
+    var storage: [4]Part = undefined;
+    const source = ".sm\\:p-4";
+    const parts, _ = try testParse(source, .complex, &storage);
+    try std.testing.expect(tokenizer.eqlName(parts[1].class.slice(source), "sm:p-4"));
+}
+
+test "it counts before it writes" {
+    var parts: Buffer(Part) = .{ .items = &.{} };
+    const source = "a > b:is(.c, .d)";
+    _ = try parseList(source, .{ .start = 0, .end = source.len }, .complex, &parts, null);
+    try std.testing.expectEqual(9, parts.len);
+}
+
+test "selectors outside the grammar" {
+    try expectFailure(.expected_selector, 1, "");
+    try expectFailure(.expected_selector, 4, "a, , b");
+    try expectFailure(.dangling_combinator, 3, "a >");
+    try expectFailure(.invalid_id, 1, "#1a");
+    try expectFailure(.unknown_pseudo_class, 3, "a:hovered");
+    try expectFailure(.unknown_pseudo_element, 4, "a::befor");
+    try expectFailure(.pseudo_class_form, 2, ":hover(x)");
+    try expectFailure(.pseudo_class_form, 2, ":nth-child");
+    try expectFailure(.invalid_nth, 12, ":nth-child(2x)");
+    try expectFailure(.after_pseudo_element, 10, "a::before.x");
+    try expectFailure(.invalid_attribute, 4, "[a=]");
+    try expectFailure(.invalid_attribute, 6, "[a=b x]");
+    try expectFailure(.unexpected_token, 2, "a{");
+    try expectFailure(.unexpected_token, 2, ". a");
+    try expectFailure(.eof_in_block, 8, ":not(.a");
+}

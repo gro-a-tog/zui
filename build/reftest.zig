@@ -14,7 +14,7 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
             .optimize = zui.optimize,
         }),
     });
-    test_step.dependOn(&b.addRunArtifact(compare_tests).step);
+    test_step.dependOn(&@import("tests.zig").run(b, compare_tests).step);
 
     // WebKitGTK renders each page as a client of an isolated headless
     // compositor. The run takes under a second and reads the pages, the
