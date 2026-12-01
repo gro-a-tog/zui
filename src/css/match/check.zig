@@ -17,6 +17,7 @@
 
 const std = @import("std");
 const Index = @import("Index.zig");
+const Input = @import("Input.zig");
 const Matched = @import("Matched.zig");
 const Sheet = @import("../Sheet.zig");
 const selector = @import("../selector.zig");
@@ -48,16 +49,46 @@ pub const Context = struct {
     /// The element whose rules a walk is finding, and its siblings.
     subject: ?tree.Element = null,
     subject_siblings: ?*Siblings = null,
+    /// What the pointer and the keyboard are doing, which the user action
+    /// pseudo-classes read.
+    input: *const Input = &Input.none,
+    /// The subject compound whose user action pseudo-classes are left to
+    /// the cascade while an entry is checked, and the element it is
+    /// checked against.
+    deferred: ?Deferred = null,
+
+    const Deferred = struct { element: tree.Element, compound: u32 };
 
     pub fn init(core: *const Core, index: *const Index) Context {
         return .{ .core = core, .index = index, .views = core.views.slice() };
     }
 
-    /// Whether entry `entry` of the index matches `element`, checked whole:
-    /// whether it is full is not read.
+    /// Whether entry `entry` of the index matches `element`, checked whole,
+    /// but for the user action pseudo-classes of its subject compound that
+    /// `Index.Entry.requires` names, which the cascade decides: the result
+    /// holds whatever the pointer and the keyboard do to `element` itself.
+    /// Whether the entry is full is not read.
     pub fn matchesEntry(context: *Context, entry: u32, element: tree.Element) bool {
         const filed = context.index.entries[entry];
+        const complex = context.index.complexes[filed.selector];
+        if (filed.requires.count() == 0 or complex.is_never) return context.matchesComplex(filed.selector, element, .{ .rule = filed.rule, .anchor = null });
+        context.deferred = .{ .element = element, .compound = context.index.compounds[complex.compounds.end - 1].start };
+        defer context.deferred = null;
         return context.matchesComplex(filed.selector, element, .{ .rule = filed.rule, .anchor = null });
+    }
+
+    /// Whether entry `entry` matches `element` as the pointer and the
+    /// keyboard stand now, every part of it checked.
+    pub fn matchesEntryNow(context: *Context, entry: u32, element: tree.Element) bool {
+        const filed = context.index.entries[entry];
+        return context.matchesComplex(filed.selector, element, .{ .rule = filed.rule, .anchor = null });
+    }
+
+    /// Whether the user action pseudo-classes of `compound` are left to the
+    /// cascade while it is checked against `element`.
+    fn isDeferred(context: *const Context, compound: Index.Compound, element: tree.Element) bool {
+        const deferred = context.deferred orelse return false;
+        return deferred.compound == compound.start and std.meta.eql(deferred.element, element);
     }
 
     /// What `element` declares for selectors.
@@ -229,6 +260,7 @@ pub const Context = struct {
                     if (declared == null) declared = context.declaredOf(element);
                     if (declared.?.states.contains(prepared.state)) return false;
                 },
+                .user_state => if (!context.isDeferred(compound, element) and !context.input.has(element, prepared.user_state)) return false,
                 .pseudo => if (!context.matchesPseudo(parts[i].pseudo_class, i, element, scope)) return false,
                 .nesting => if (!context.matchesNesting(element, scope)) return false,
             }

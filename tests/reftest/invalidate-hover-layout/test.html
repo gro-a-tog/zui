@@ -1,0 +1,29 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; outline: none; }
+  span { white-space: nowrap; flex-shrink: 0; }
+}
+</style>
+<style id="sheet">
+/* The pointer rests on the first card. Its hover rule grows its padding,
+   which restyles and lays it out, the rule on the bars inside it reaches
+   them through the descendant set of :hover, and the rule on the card after
+   it through the sibling set. */
+.page { flex-direction: row; padding: 20px; gap: 12px; }
+.card { width: 120px; padding: 8px; gap: 6px; border: 2px solid #d1d5db; background-color: #f3f4f6; }
+.card:hover { padding: 16px; border-color: #f59e0b; }
+.bar { width: 60px; height: 10px; background-color: #9ca3af; }
+.card:hover .bar { height: 24px; background-color: #f59e0b; }
+.card:hover + .card { background-color: #fde68a; }
+</style>
+<meta name="input" content="move 60 40">
+<div class="page">
+  <div class="card"><div class="bar"></div><div class="bar"></div></div>
+  <div class="card"><div class="bar"></div><div class="bar"></div></div>
+  <div class="card"><div class="bar"></div><div class="bar"></div></div>
+</div>
