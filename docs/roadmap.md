@@ -24,16 +24,16 @@ The owner decided on 2026-12-01 that zui supports CSS fully, and that a zui app 
 | Milestone | What it adds | Done when |
 |---|---|---|
 | C1. Syntax | CSS Syntax Level 3 and Selectors Level 4, parsed whole, at compile time and at run time. | A corpus of real stylesheets parses with no error, and every construct the specifications define has a test. |
-| C2. Cascade | Selector matching against zui's element tree, specificity, origins, `!important`, inheritance, custom properties, `calc()` and every unit. | Computed styles of test trees match the specifications' own examples. |
-| C3. Flexbox | Flexbox whole: wrapping, basis, grow and shrink, `order`, `align-self` and `align-content`, auto margins. | Reference tests match WebKitGTK's rendering of the same HTML and CSS. |
+| C2. Cascade | Selector matching against zui's element tree, specificity, origins, `!important`, inheritance, custom properties, `calc()` and every unit. Inheritance takes over from `Ui.styleText`, whose fixed array holds 32 nested levels and fails the frame past them, and keeps no limit. | Computed styles of test trees match the specifications' own examples. |
+| C3. Flexbox | Flexbox whole: wrapping, basis, grow and shrink, `order`, `align-self` and `align-content`, auto margins. Borders take layout space and `box-sizing` resolves as CSS says, where a zui border took none. | Reference tests match WebKitGTK's rendering of the same HTML and CSS. |
 | C4. Grid | Grid whole: tracks, `fr`, `minmax()`, `repeat()`, auto placement, areas, spans. | As C3. |
-| C5. Flow | Block and inline flow, margins that collapse, positioning, floats, and stacking contexts with `z-index`. | As C3. |
+| C5. Flow | Block and inline flow, margins that collapse, positioning, floats, and stacking contexts with `z-index`. A text keeps the fraction of its width, which `sizeOf` in `src/text/LineCache.zig` rounds up today, so the reference test `text-width` passes. | As C3. |
 | C6. Paint | Every border style, backgrounds with images and gradients, shadows, transforms, filters, clipping and masks, blend modes. | As C3. |
 | C7. Motion | Transitions and `@keyframes` animations that run no app code per frame. | As C3, at sampled times. |
 | C8. Queries | Media queries and container queries. | As C3, at several window sizes. |
 | W. Web speed | The benchmark's scenes and a styled app, in Electron and in Tauri, beside zui. | zui starts sooner, holds less memory, and builds each frame faster than both, by the benchmark. |
 
-WebKitGTK 2.54 is on the development machine, so a reference test can render the same HTML and CSS with it and compare pictures with zui's software renderer.
+WebKitGTK 2.54 is on the development machine, so a reference test can render the same HTML and CSS with it and compare pictures with zui's software renderer. `zig build reftest` does it for each directory of `tests/reftest/`, and `.audit/probes/reftest/README.md` lists where zui and CSS differ.
 
 ## Decisions the owner made
 

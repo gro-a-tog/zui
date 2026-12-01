@@ -1,0 +1,852 @@
+//! A text field: one line of text that a person types into, and what zui
+//! keeps for it.
+//!
+//! The author keeps the text, a `std.ArrayList(u8)`, and the caret and the
+//! selection, a `zui.edit.Field`, in its own state, and hands both to
+//! `Ui.textField` each time its body runs. A body that runs for an event
+//! edits them in place, and the render that follows shows the change. zui
+//! keeps what is zui's, per element and by the element's key: how far the
+//! text is scrolled, where the caret was drawn, and where a caret can stand
+//! in the text as the last layout shaped it. A click finds the caret's place
+//! from that, with no text system at hand.
+//!
+//! The editing keys reach a field through the keymap, as the actions of
+//! `actions`, bound in `keymap` to the keys the desktop's own text fields
+//! use. The bindings name the key context `context`, so they apply only
+//! while a field has the focus, and there they beat a binding for
+//! everywhere on the same key: Enter submits the field and Space types a
+//! space, where elsewhere both activate. A window takes them in its keymap:
+//! `zui.input.default_keymap ++ zui.field.keymap`.
+//!
+//! A field declares four elements: a box that takes the focus and clicks, a
+//! box inside its padding that clips the text, and in that a selection, the
+//! text and a caret. The selection and the caret take no room in layout.
+//! Before a view paints, `place` puts them where the shaped text says, and
+//! moves the text sideways to keep the caret in view.
+//!
+//! The kept state is a struct of unmanaged lists with `empty` and
+//! `deinit(gpa)`, as std/zig/Ast.zig keeps its lists. `Options` is an
+//! options struct with its defaults in place, as `std.json.ParseOptions` is
+//! (std/json/static.zig).
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const Model = @import("edit/Field.zig");
+const utf8 = @import("edit/utf8.zig");
+const geometry = @import("geometry.zig");
+const hit = @import("hit.zig");
+const input = @import("input.zig");
+const style = @import("style.zig");
+const Tape = @import("Tape.zig");
+const text = @import("text.zig");
+const caret = @import("text/caret.zig");
+const text_element = @import("text/element.zig");
+const Ui = @import("Ui.zig");
+const view = @import("view.zig");
+const Core = @import("Window.zig");
+const Color = geometry.Color;
+const Point = geometry.Point;
+const Rows = std.MultiArrayList(view.Record);
+
+/// The name of the key context a field declares.
+const context_name = "zui.field";
+
+/// The key context of every text field, which the bindings of `keymap`
+/// name.
+pub const context: Tape.Id = .named(context_name);
+
+/// The actions a text field takes, which a keymap binds in `context`.
+pub const actions = struct {
+    /// Moves the caret by `motion` and selects nothing.
+    pub fn move(comptime motion: Model.Motion) input.Action {
+        return comptime .named(context_name ++ ".move_" ++ @tagName(motion));
+    }
+
+    /// Moves the caret by `motion` and keeps the anchor, which selects the
+    /// text between them.
+    pub fn select(comptime motion: Model.Motion) input.Action {
+        return comptime .named(context_name ++ ".select_" ++ @tagName(motion));
+    }
+
+    /// Deletes the selection, or with nothing selected, the text between the
+    /// caret and where `motion` would move it.
+    pub fn delete(comptime motion: Model.Motion) input.Action {
+        return comptime .named(context_name ++ ".delete_" ++ @tagName(motion));
+    }
+
+    pub const select_all: input.Action = .named(context_name ++ ".select_all");
+    /// What `Result.submitted` reports.
+    pub const submit: input.Action = .named(context_name ++ ".submit");
+    /// Types a space, which outside a field is the key that activates.
+    pub const insert_space: input.Action = .named(context_name ++ ".insert_space");
+};
+
+/// The editing keys of the text fields of GTK and Qt, bound in `context`.
+pub const keymap = input.keymap(.{
+    .{ "left", actions.move(.backward), context_name },
+    .{ "right", actions.move(.forward), context_name },
+    .{ "ctrl+left", actions.move(.word_backward), context_name },
+    .{ "ctrl+right", actions.move(.word_forward), context_name },
+    .{ "home", actions.move(.line_start), context_name },
+    .{ "end", actions.move(.line_end), context_name },
+    .{ "ctrl+home", actions.move(.text_start), context_name },
+    .{ "ctrl+end", actions.move(.text_end), context_name },
+    .{ "shift+left", actions.select(.backward), context_name },
+    .{ "shift+right", actions.select(.forward), context_name },
+    .{ "ctrl+shift+left", actions.select(.word_backward), context_name },
+    .{ "ctrl+shift+right", actions.select(.word_forward), context_name },
+    .{ "shift+home", actions.select(.line_start), context_name },
+    .{ "shift+end", actions.select(.line_end), context_name },
+    .{ "ctrl+shift+home", actions.select(.text_start), context_name },
+    .{ "ctrl+shift+end", actions.select(.text_end), context_name },
+    .{ "backspace", actions.delete(.backward), context_name },
+    .{ "shift+backspace", actions.delete(.backward), context_name },
+    .{ "delete", actions.delete(.forward), context_name },
+    .{ "ctrl+backspace", actions.delete(.word_backward), context_name },
+    .{ "ctrl+delete", actions.delete(.word_forward), context_name },
+    .{ "ctrl+a", actions.select_all, context_name },
+    .{ "enter", actions.submit, context_name },
+    .{ "space", actions.insert_space, context_name },
+});
+
+/// How a field looks. The defaults suit a light page.
+pub const Look = struct {
+    font: text.Font = .{},
+    /// The font size in logical pixels.
+    size: f32 = 14,
+    color: Color = .rgb(0x18181b),
+    /// The color of the placeholder, which shows while the text is empty.
+    placeholder: Color = .rgb(0x71717a),
+    background: Color = .rgb(0xffffff),
+    border: Color = .rgb(0xa1a1aa),
+    /// The color of the border while the field has the focus.
+    focus_border: Color = .rgb(0x2563eb),
+    border_width: f32 = 1,
+    radius: f32 = 4,
+    /// The room between the border and the text.
+    padding: geometry.Edges = .symmetric(8, 6),
+    /// What the selected text stands on while the field has the focus.
+    selection: Color = .rgb(0xbfdbfe),
+    caret: Color = .rgb(0x18181b),
+    caret_width: f32 = 1,
+};
+
+/// What `Ui.textField` takes beside the field's id and model.
+pub const Options = struct {
+    /// The text the field shows and edits, which the author owns.
+    text: *std.ArrayList(u8),
+    /// What the text grows with.
+    gpa: Allocator,
+    /// What the field shows while its text is empty.
+    placeholder: []const u8 = "",
+    width: style.Sizing = .fill,
+    look: Look = .{},
+};
+
+/// What happened to a field in the pass that declared it. Every field is
+/// false when the body runs to render.
+pub const Result = struct {
+    /// The text changed.
+    changed: bool = false,
+    /// Enter was pressed while the field had the focus.
+    submitted: bool = false,
+};
+
+/// What zui keeps for one field, by the key of its element.
+pub const State = struct {
+    /// The view that declared the field, its key, and its `renders` then.
+    /// A view that rendered since without declaring the field dropped it.
+    view: u32,
+    view_key: Tape.Key,
+    renders: u32,
+    /// The field's elements in that view's tape.
+    box: u32,
+    area: u32,
+    selection: u32,
+    text: u32,
+    caret: u32,
+    /// The caret and the selection as the model had them.
+    caret_offset: usize,
+    selected: Model.Range,
+    caret_width: f32,
+    /// The text is empty and the placeholder shows.
+    is_placeholder: bool,
+    /// How far the text is scrolled to the left, in logical pixels.
+    scroll: f32 = 0,
+    /// Where the caret was drawn, from the text's origin.
+    caret_x: f32 = 0,
+    /// Where a caret can stand, as the last layout shaped the text, in
+    /// logical pixels from the text's origin.
+    edges: std.ArrayList(caret.Edge) = .empty,
+    clusters: std.ArrayList(caret.Cluster) = .empty,
+
+    fn deinit(state: *State, gpa: Allocator) void {
+        state.edges.deinit(gpa);
+        state.clusters.deinit(gpa);
+        state.* = undefined;
+    }
+};
+
+/// The fields of one window.
+pub const Store = struct {
+    states: std.array_hash_map.Auto(Tape.Key, State) = .empty,
+
+    pub const empty: Store = .{};
+
+    pub fn deinit(store: *Store, gpa: Allocator) void {
+        for (store.states.values()) |*state| state.deinit(gpa);
+        store.states.deinit(gpa);
+        store.* = undefined;
+    }
+};
+
+/// Declares a field and reacts to the event the body runs for. `Ui`
+/// documents it as `textField`.
+pub fn declare(ui: *Ui, id: Tape.Id, model: *Model, options: Options) Result {
+    const look = options.look;
+    const box = ui.open(.{
+        .id = id,
+        .direction = .row,
+        .width = options.width,
+        .padding = look.padding,
+        .background = look.background,
+        .border = .{ .widths = .all(look.border_width), .color = look.border },
+        .radius = .all(look.radius),
+        .focus = .{ .border_color = look.focus_border },
+        .clickable = true,
+        .focusable = true,
+        .key_context = context,
+    });
+    defer ui.close(box);
+    if (ui.err != null) return .{};
+    const result: Result = if (ui.mode == .event) react(ui, box, model, options) else .{};
+
+    const focused = ui.isFocused(box);
+    const bytes = options.text.items;
+    const selected = model.selection(bytes);
+    const is_placeholder = bytes.len == 0;
+    const area = ui.open(.{ .direction = .row, .width = .{ .percent = 1 }, .clip = true });
+    const selection = ui.open(.{
+        .width = .{ .fixed = 0 },
+        .height = .{ .fixed = 0 },
+        .background = if (focused and selected.len() != 0) look.selection else .transparent,
+    });
+    ui.close(selection);
+    const text_node: u32 = @intCast(ui.nodes.len);
+    ui.write(if (is_placeholder) options.placeholder else bytes, .{
+        .font = look.font,
+        .size = look.size,
+        .color = if (is_placeholder) look.placeholder else look.color,
+    });
+    const caret_node = ui.open(.{
+        .width = .{ .fixed = 0 },
+        .height = .{ .fixed = 0 },
+        .background = if (focused) look.caret else .transparent,
+    });
+    ui.close(caret_node);
+    ui.close(area);
+    if (ui.mode == .render and ui.err == null) keep(ui, .{
+        .view = ui.current,
+        .view_key = ui.core.views.items(.key)[ui.current],
+        .renders = ui.core.views.items(.renders)[ui.current],
+        .box = @backingInt(box),
+        .area = @backingInt(area),
+        .selection = @backingInt(selection),
+        .text = text_node,
+        .caret = @backingInt(caret_node),
+        // A command leaves the caret and the anchor in order and on
+        // boundaries, so the caret is the end of the selection it is past.
+        .caret_offset = if (model.caret >= model.anchor) selected.end else selected.start,
+        .selected = if (is_placeholder) .{ .start = 0, .end = 0 } else selected,
+        .caret_width = look.caret_width,
+        .is_placeholder = is_placeholder,
+    });
+    return result;
+}
+
+/// Keeps what a render declared of a field, beside what zui kept for it
+/// before.
+fn keep(ui: *Ui, declared: State) void {
+    const core = ui.core;
+    const key = ui.nodes.items(.key)[declared.box];
+    const entry = core.text_fields.states.getOrPut(core.gpa, key) catch |err| {
+        ui.err = err;
+        return;
+    };
+    if (!entry.found_existing) {
+        entry.value_ptr.* = declared;
+        return;
+    }
+    const kept = entry.value_ptr;
+    var next = declared;
+    next.scroll = kept.scroll;
+    next.caret_x = kept.caret_x;
+    next.edges = kept.edges;
+    next.clusters = kept.clusters;
+    kept.* = next;
+}
+
+/// Reacts to the event the body runs for, which reaches the field at `box`
+/// when it is typed into, clicked, or has the focus as a binding of
+/// `keymap` matches.
+fn react(ui: *Ui, box: Ui.Node, model: *Model, options: Options) Result {
+    const core = ui.core;
+    const key = ui.nodes.items(.key)[@backingInt(box)];
+    switch (core.delivery.?) {
+        .text => {
+            const typed = ui.typedText(box) orelse return .{};
+            var buffer: [@typeInfo(@FieldType(input.Event.Text, "bytes")).array.len]u8 = undefined;
+            return .{ .changed = insert(ui, model, options, keepPrintable(typed, &buffer)) };
+        },
+        .pointer => if (ui.clicked(box)) |click| {
+            if (click.button == .left) placeAt(core, key, model, options.text.items, click.position);
+        },
+        .action => |action| {
+            const focused = core.focused orelse return .{};
+            if (focused.element == key) return run(ui, model, options, action);
+        },
+        else => {},
+    }
+    return .{};
+}
+
+/// Runs the command `action` names, if it is one of `actions`.
+fn run(ui: *Ui, model: *Model, options: Options, action: input.Action) Result {
+    const list = options.text;
+    inline for (@typeInfo(Model.Motion).@"enum".field_names) |name| {
+        const motion = @field(Model.Motion, name);
+        if (action == actions.move(motion)) {
+            model.move(list.items, motion, .collapse);
+            return .{};
+        }
+        if (action == actions.select(motion)) {
+            model.move(list.items, motion, .extend);
+            return .{};
+        }
+        if (action == actions.delete(motion)) return .{ .changed = model.delete(list, motion) };
+    }
+    if (action == actions.select_all) model.selectAll(list.items);
+    if (action == actions.submit) return .{ .submitted = true };
+    if (action == actions.insert_space) return .{ .changed = insert(ui, model, options, " ") };
+    return .{};
+}
+
+/// Replaces the selection with `bytes`, and returns whether the text
+/// changed. A failure to grow the text fails the frame.
+fn insert(ui: *Ui, model: *Model, options: Options, bytes: []const u8) bool {
+    const replaced = model.selection(options.text.items).len();
+    model.insert(options.gpa, options.text, bytes) catch |err| {
+        if (ui.err == null) ui.err = err;
+        return false;
+    };
+    return bytes.len != 0 or replaced != 0;
+}
+
+/// Returns the code points of `typed` that a line of text shows, written
+/// into `buffer`. A key such as Tab or ctrl with a letter commits a control
+/// character, and a line ends at a line terminator, so a field drops both.
+fn keepPrintable(typed: []const u8, buffer: []u8) []const u8 {
+    var len: usize = 0;
+    var rest = typed;
+    while (rest.len > 0) {
+        const code_point = utf8.decodeFirst(rest);
+        const piece = rest[0..code_point.len];
+        rest = rest[code_point.len..];
+        switch (code_point.value) {
+            0...0x1f, 0x7f...0x9f, 0x2028, 0x2029 => continue,
+            else => {},
+        }
+        @memcpy(buffer[len..][0..piece.len], piece);
+        len += piece.len;
+    }
+    return buffer[0..len];
+}
+
+/// Puts the caret of the field with `key` at the boundary nearest to
+/// `pointer`, in the window's logical pixels, as the field was last laid
+/// out and scrolled.
+fn placeAt(core: *Core, key: Tape.Key, model: *Model, bytes: []const u8, pointer: Point) void {
+    const state = core.text_fields.states.getPtr(key) orelse return;
+    const views = core.views.slice();
+    if (!isDeclared(core, views, key, state) or views.items(.dirty)[state.view].layout) return;
+    const tape = &views.items(.tape)[state.view];
+    const origin = viewOrigin(core, state.view);
+    const moved = hit.shift(tape, state.area, core.scene.scale);
+    const area = tape.nodes.items(.rect)[state.area];
+    const x = (pointer.x - origin.x) + moved.x - area.x + state.scroll;
+    model.moveTo(bytes, caret.nearest(state.edges.items, x), .collapse);
+}
+
+/// Where view `index` has its origin in the window, through the slots it
+/// and the views above it are mounted in, as the last paint placed them.
+fn viewOrigin(core: *const Core, index: u32) Point {
+    const views = core.views.slice();
+    var origin: Point = .{};
+    var at = index;
+    while (at != Core.root) {
+        const parent = views.items(.parent)[at];
+        const slot = views.items(.slot)[at];
+        const tape = &views.items(.tape)[parent];
+        const rect = tape.nodes.items(.rect)[slot];
+        const padding = tape.nodes.items(.layout)[slot].padding;
+        const moved = hit.shift(tape, slot, core.scene.scale);
+        origin.x += (rect.x + padding.left) - moved.x;
+        origin.y += (rect.y + padding.top) - moved.y;
+        at = parent;
+    }
+    return origin;
+}
+
+/// Whether the field with `key` is what its view declared when it last
+/// rendered, and that view is still mounted.
+fn isDeclared(core: *const Core, views: Rows.Slice, key: Tape.Key, state: *const State) bool {
+    if (state.view >= views.len) return false;
+    if (core.by_key.get(state.view_key) != state.view) return false;
+    if (views.items(.renders)[state.view] != state.renders) return false;
+    const keys = views.items(.tape)[state.view].nodes.items(.key);
+    return state.box < keys.len and keys[state.box] == key;
+}
+
+/// Puts the selection, the text and the caret of every field whose view is
+/// about to paint where its text was shaped, scrolled to keep the caret in
+/// view, and forgets the fields that no view declares any more. `Window`
+/// calls this before it paints, with the `text.System` that laid the texts
+/// out.
+pub fn place(core: *Core, system: anytype) @TypeOf(system.*).Error!void {
+    const states = &core.text_fields.states;
+    if (states.count() == 0) return;
+    const views = core.views.slice();
+    var i = states.count();
+    while (i > 0) {
+        i -= 1;
+        const state = &states.values()[i];
+        if (!isDeclared(core, views, states.keys()[i], state)) {
+            state.deinit(core.gpa);
+            states.swapRemoveAt(i);
+            continue;
+        }
+        if (!views.items(.dirty)[state.view].paint) continue;
+        try placeOne(core, system, &views.items(.tape)[state.view], state);
+    }
+}
+
+fn placeOne(core: *Core, system: anytype, tape: *Tape, state: *State) @TypeOf(system.*).Error!void {
+    const scale = core.scene.scale;
+    const nodes = tape.nodes.slice();
+    if (state.is_placeholder) {
+        state.edges.clearRetainingCapacity();
+        try state.edges.append(core.gpa, .{ .offset = 0, .x = 0 });
+    } else {
+        const payload = nodes.items(.payload)[state.text];
+        try text_element.caretEdges(system, core.gpa, tape, payload, scale, core.frame, &state.clusters, &state.edges);
+    }
+    const edges = state.edges.items;
+    var content: f32 = 0;
+    for (edges) |edge| content = @max(content, edge.x);
+
+    const rects = nodes.items(.rect);
+    const area = rects[state.area];
+    const caret_x = caret.xOf(edges, state.caret_offset);
+    const width = state.caret_width;
+    // The least scroll that shows the caret, and none that shows room past
+    // the end of the text.
+    var scroll = state.scroll;
+    if (caret_x < scroll) scroll = caret_x;
+    if (caret_x + width > scroll + area.w) scroll = (caret_x + width) - area.w;
+    scroll = std.math.clamp(scroll, 0, @max((content + width) - area.w, 0));
+    scroll = snap(scroll, scale);
+    state.scroll = scroll;
+    state.caret_x = caret_x;
+
+    const origin = area.x - scroll;
+    const line = &rects[state.text];
+    line.x = origin;
+    rects[state.caret] = .{ .x = snap(origin + caret_x, scale), .y = line.y, .w = width, .h = line.h };
+    const start = snap(caret.xOf(edges, state.selected.start), scale);
+    const end = snap(caret.xOf(edges, state.selected.end), scale);
+    rects[state.selection] = .{ .x = origin + @min(start, end), .y = line.y, .w = @abs(end - start), .h = line.h };
+}
+
+/// `x` on the nearest device pixel.
+fn snap(x: f32, scale: f32) f32 {
+    return @round(x * scale) / scale;
+}
+
+const testing = std.testing;
+const Harness = @import("testing.zig").Harness;
+const Rect = geometry.Rect;
+
+/// The keymap of the tests: the default bindings and a field's.
+const test_keymap = input.default_keymap ++ keymap;
+
+/// What the views of these tests share with the test: the text and the
+/// model of the field, and what the bodies saw.
+const Log = struct {
+    gpa: Allocator,
+    text: std.ArrayList(u8) = .empty,
+    model: Model = .{},
+    form_runs: u32 = 0,
+    sibling_runs: u32 = 0,
+    changes: u32 = 0,
+    submits: u32 = 0,
+
+    fn deinit(log: *Log) void {
+        log.text.deinit(log.gpa);
+    }
+};
+
+/// A page with a field 200 wide at (10, 10), above a child view that never
+/// changes. The field's text starts at x 18, past its border and padding,
+/// and each character of the testing text stack is 7 wide.
+const Form = struct {
+    pub const Props = struct { log: *Log };
+
+    pub fn render(_: *Form, ui: *Ui, props: Props) !void {
+        const log = props.log;
+        log.form_runs += 1;
+        const page = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(10), .gap = 4 });
+        defer ui.close(page);
+        const result = ui.textField(.named("name"), &log.model, .{
+            .text = &log.text,
+            .gpa = log.gpa,
+            .placeholder = "Your name",
+            .width = .{ .fixed = 200 },
+        });
+        if (result.changed) log.changes += 1;
+        if (result.submitted) log.submits += 1;
+        _ = ui.mount(Sibling, .{ .log = log }, .{ .id = .named("sibling") });
+    }
+
+    const Sibling = struct {
+        pub const Props = struct { log: *Log };
+
+        pub fn render(_: *Sibling, ui: *Ui, props: Sibling.Props) !void {
+            props.log.sibling_runs += 1;
+            ui.write("beside", .{});
+        }
+    };
+};
+
+const name_field: Harness.Target = .{ .id = .named("name") };
+/// Where the field's text starts in the window.
+const text_x = 18;
+
+/// The quad drawn in `color`, which a test expects to be the only one.
+fn quadOf(driver: *const Harness.Driver, color: Color) !?Rect {
+    const records = try driver.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var found: ?Rect = null;
+    for (records) |record| {
+        if (record.kind != .quad or !std.meta.eql(record.color, color)) continue;
+        try testing.expect(found == null);
+        found = record.rect;
+    }
+    return found;
+}
+
+/// The x of the first glyph drawn, which is where the text starts on
+/// screen once it is scrolled.
+fn firstGlyphX(driver: *const Harness.Driver) !f32 {
+    const records = try driver.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var least = std.math.inf(f32);
+    for (records) |record| {
+        if (record.kind == .glyph and record.rect.y < 40) least = @min(least, record.rect.x);
+    }
+    return least;
+}
+
+fn openForm(harness: *Harness, log: *Log) !*Harness.Driver {
+    return harness.openWindow(Form, .{ .log = log }, .{ .size = .{ .w = 400, .h = 300 } });
+}
+
+test "typing puts the text in at the caret, and runs only the field's view" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const window = try openForm(&harness, &log);
+
+    try window.click(name_field);
+    const runs_before = log.sibling_runs;
+    try window.typeText("hello");
+    try testing.expectEqualStrings("hello", log.text.items);
+    try testing.expectEqual(5, log.model.caret);
+    try testing.expectEqual(1, log.changes);
+    const frame = window.lastFrame().stats;
+    try testing.expectEqual(1, frame.event_views);
+    try testing.expectEqual(1, frame.views_rendered);
+    try testing.expectEqual(runs_before, log.sibling_runs);
+
+    // The caret stands after the fifth character.
+    const drawn = (try quadOf(window, (Look{}).caret)).?;
+    try testing.expectEqual(text_x + (5 * 7), drawn.x);
+    try testing.expectEqual(1, drawn.w);
+    // It is as tall as the line, which is the field less its padding.
+    try testing.expectEqual((try window.find(name_field)).rect.h - 12, drawn.h);
+
+    // Text typed in the middle goes in at the caret.
+    try window.key("left");
+    try window.key("left");
+    try window.typeText("XY");
+    try testing.expectEqualStrings("helXYlo", log.text.items);
+    try testing.expectEqual(5, log.model.caret);
+}
+
+test "a field takes no control characters and no line breaks from typed text" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const window = try openForm(&harness, &log);
+
+    try window.click(name_field);
+    try window.typeText("a\tb\nc\u{7f}\u{2028}é");
+    try testing.expectEqualStrings("abcé", log.text.items);
+}
+
+test "the keys move the caret as a desktop text field does" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const window = try openForm(&harness, &log);
+
+    try window.click(name_field);
+    try window.typeText("one two three");
+    const moves = [_]struct { []const u8, usize }{
+        .{ "home", 0 },
+        .{ "right", 1 },
+        .{ "ctrl+right", 3 },
+        .{ "ctrl+right", 7 },
+        .{ "ctrl+left", 4 },
+        .{ "left", 3 },
+        .{ "end", 13 },
+        .{ "right", 13 },
+        .{ "ctrl+left", 8 },
+        .{ "ctrl+home", 0 },
+        .{ "left", 0 },
+        .{ "ctrl+end", 13 },
+    };
+    inline for (moves) |step| {
+        try window.key(step[0]);
+        try testing.expectEqual(step[1], log.model.caret);
+        try testing.expectEqual(step[1], log.model.anchor);
+    }
+    // A move changes no text.
+    try testing.expectEqualStrings("one two three", log.text.items);
+    try testing.expectEqual(1, log.changes);
+}
+
+test "shift with a move selects, and the selection shows behind the text" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const window = try openForm(&harness, &log);
+    const look: Look = .{};
+
+    try window.click(name_field);
+    try window.typeText("one two three");
+    try testing.expectEqual(null, try quadOf(window, look.selection));
+
+    try window.key("shift+left");
+    try window.key("shift+left");
+    try testing.expectEqualStrings("ee", log.model.selected(log.text.items));
+    try window.key("ctrl+shift+left");
+    try testing.expectEqualStrings("three", log.model.selected(log.text.items));
+    const shown = (try quadOf(window, look.selection)).?;
+    try testing.expectEqual(text_x + (8 * 7), shown.x);
+    try testing.expectEqual(5 * 7, shown.w);
+
+    try window.key("shift+home");
+    try testing.expectEqualStrings("one two three", log.model.selected(log.text.items));
+    try window.key("shift+right");
+    try testing.expectEqualStrings("ne two three", log.model.selected(log.text.items));
+    try window.key("ctrl+shift+end");
+    try testing.expectEqualStrings("", log.model.selected(log.text.items));
+    try window.key("ctrl+shift+home");
+    try window.key("ctrl+shift+right");
+    try testing.expectEqualStrings(" two three", log.model.selected(log.text.items));
+    try window.key("home");
+    try window.key("ctrl+shift+right");
+    try testing.expectEqualStrings("one", log.model.selected(log.text.items));
+    try window.key("shift+end");
+    try window.key("ctrl+shift+left");
+    try testing.expectEqualStrings("one two ", log.model.selected(log.text.items));
+
+    // A collapsing move goes to that end of the selection.
+    try window.key("right");
+    try testing.expectEqual(8, log.model.caret);
+    try testing.expectEqual(8, log.model.anchor);
+    try testing.expectEqual(null, try quadOf(window, look.selection));
+
+    try window.key("ctrl+a");
+    try testing.expectEqualStrings("one two three", log.model.selected(log.text.items));
+    try testing.expectEqual(13, log.model.caret);
+}
+
+test "Backspace, Delete and typing replace the selection, and the word keys delete words" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const window = try openForm(&harness, &log);
+
+    try window.click(name_field);
+    try window.typeText("one two three");
+    try window.key("ctrl+shift+left");
+    try window.key("backspace");
+    try testing.expectEqualStrings("one two ", log.text.items);
+    try window.key("backspace");
+    try testing.expectEqualStrings("one two", log.text.items);
+    try window.key("ctrl+backspace");
+    try testing.expectEqualStrings("one ", log.text.items);
+    try window.key("home");
+    try window.key("delete");
+    try testing.expectEqualStrings("ne ", log.text.items);
+    try window.key("ctrl+delete");
+    try testing.expectEqualStrings(" ", log.text.items);
+
+    try window.typeText("abc");
+    try window.key("shift+left");
+    try window.key("shift+left");
+    try window.key("delete");
+    try testing.expectEqualStrings("a ", log.text.items);
+    try window.key("ctrl+a");
+    try window.typeText("x");
+    try testing.expectEqualStrings("x", log.text.items);
+    try testing.expectEqual(1, log.model.caret);
+
+    // A delete with nothing to take changes nothing.
+    const changes = log.changes;
+    try window.key("delete");
+    try testing.expectEqual(changes, log.changes);
+}
+
+test "Enter submits the field, and Space types a space where it would activate" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const window = try openForm(&harness, &log);
+
+    try window.click(name_field);
+    try window.typeText("a");
+    try window.key("space");
+    try window.typeText("b");
+    try testing.expectEqualStrings("a b", log.text.items);
+    try window.key("enter");
+    try testing.expectEqual(1, log.submits);
+    try testing.expectEqualStrings("a b", log.text.items);
+    try testing.expectEqual(3, log.changes);
+}
+
+test "a click puts the caret at the boundary nearest the pointer" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const window = try openForm(&harness, &log);
+
+    try window.click(name_field);
+    try window.typeText("hello");
+    const y = (try window.find(name_field)).center().y;
+    // 16 past the text's start is nearer the edge at 14 than the one at 21.
+    for ([_]struct { f32, usize }{ .{ 16, 2 }, .{ 19, 3 }, .{ 1, 0 }, .{ 150, 5 } }) |click| {
+        const at: Point = .{ .x = text_x + click[0], .y = y };
+        try window.act(&.{
+            .{ .pointer_move = at },
+            .{ .pointer_button = .{ .position = at, .button = .left, .pressed = true } },
+            .{ .pointer_button = .{ .position = at, .button = .left, .pressed = false } },
+        });
+        try testing.expectEqual(click[1], log.model.caret);
+        try testing.expectEqual(click[1], log.model.anchor);
+    }
+}
+
+test "the text scrolls sideways to keep the caret in view" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const window = try openForm(&harness, &log);
+    const look: Look = .{};
+    // The text shows in 184 between the padding: 200 less 8 on each side.
+    const shown = 184;
+
+    try window.click(name_field);
+    try window.typeText("abcdefghijklmnopqrstuvwxyz0123456789ABCD");
+    const scroll = (40 * 7 + 1) - shown;
+    try testing.expectEqual(text_x - scroll, try firstGlyphX(window));
+    try testing.expectEqual(text_x + shown - 1, (try quadOf(window, look.caret)).?.x);
+
+    // A caret that moves inside the shown part moves the text not at all.
+    try window.key("left");
+    try window.key("left");
+    try testing.expectEqual(text_x - scroll, try firstGlyphX(window));
+    try window.key("home");
+    try testing.expectEqual(text_x, try firstGlyphX(window));
+    try testing.expectEqual(text_x, (try quadOf(window, look.caret)).?.x);
+
+    // A click on the scrolled text finds the character under the pointer.
+    try window.key("end");
+    const y = (try window.find(name_field)).center().y;
+    const at: Point = .{ .x = text_x + 10, .y = y };
+    try window.act(&.{
+        .{ .pointer_button = .{ .position = at, .button = .left, .pressed = true } },
+        .{ .pointer_button = .{ .position = at, .button = .left, .pressed = false } },
+    });
+    try testing.expectEqual(@divFloor(scroll + 10 + 3, 7), log.model.caret);
+
+    // Deleting the text pulls it back to the start.
+    try window.key("ctrl+a");
+    try window.key("backspace");
+    try testing.expectEqual(text_x, (try quadOf(window, look.caret)).?.x);
+}
+
+test "the caret shows only while the field has the focus, and the placeholder while it is empty" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const window = try openForm(&harness, &log);
+    const look: Look = .{};
+
+    try testing.expectEqual(null, try quadOf(window, look.caret));
+    try testing.expectEqual(text_x, try firstGlyphX(window));
+    const records = try window.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var placeholder_glyphs: usize = 0;
+    for (records) |record| {
+        if (record.kind == .glyph and std.meta.eql(record.color, look.placeholder)) placeholder_glyphs += 1;
+    }
+    try testing.expectEqual("Your name".len - 1, placeholder_glyphs);
+
+    try window.key("tab");
+    try testing.expect(try window.isFocused(name_field));
+    try testing.expectEqual(text_x, (try quadOf(window, look.caret)).?.x);
+    try window.click(.{ .id = .named("sibling") });
+    try testing.expectEqual(null, try quadOf(window, look.caret));
+}
+
+test "a warm frame with a focused field allocates nothing" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const window = try openForm(&harness, &log);
+
+    try window.click(name_field);
+    // The first text the field shapes grows what zui keeps for it, which
+    // shows that the counts below would see an allocation.
+    try window.typeText("warm");
+    try testing.expect(window.lastFrame().allocations > 0);
+    try window.key("shift+left");
+    for (0..3) |_| {
+        window.window.invalidate();
+        try window.settle();
+        try testing.expectEqual(1, window.lastFrame().frames);
+        try testing.expectEqual(0, window.lastFrame().allocations);
+    }
+}

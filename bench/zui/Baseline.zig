@@ -37,8 +37,8 @@ pub const empty: Baseline = .{ .zig_version = "", .cpu = "", .scenes = &.{} };
 /// (`.audit/probes/speed-guard/README.md`). A frame takes the same path
 /// through the same code each time, the counter leaves out what the kernel
 /// does, and a check reads no clock. One instruction of the smallest scene,
-/// a turn of the wheel at 1,822, is 0.055%, and a tenth of a percent is the
-/// least that stays clear of it in every scene. It lets no more cost than
+/// a turn of the wheel at about 1,900, is 0.05%, and a tenth of a percent is
+/// the least that stays clear of it in every scene. It lets no more cost than
 /// that in without a change to the baseline.
 pub const tolerance_percent = 0.1;
 
