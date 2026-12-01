@@ -96,6 +96,12 @@ pub const Event = union(enum) {
     paste: Paste,
     /// The window's size in logical pixels or its scale changed.
     resize: struct { size: geometry.Size, scale: f32 },
+    /// The window took the keyboard's focus, or lost it. The window that has
+    /// it is the one its user works in, and a screen reader reads it as the
+    /// active window. A platform reports it once it knows it, and again
+    /// after each change. A window whose platform never reports it counts
+    /// as focused.
+    focus: bool,
     /// The compositor is ready to take another frame.
     frame_ready,
     close_requested,

@@ -3,9 +3,12 @@
 //!
 //!     vulkan-demo headless <out.png>
 //!     vulkan-demo window
+//!     vulkan-demo cube
 //!
-//! `window` connects to the compositor that `WAYLAND_DISPLAY` names. Run it
-//! only inside the isolated compositor of the `verify-zui` skill.
+//! `window` connects to the compositor that `WAYLAND_DISPLAY` names, and so
+//! does `cube`, which opens a zui app whose window shows CSS's 3D planes:
+//! a cube and two panels that pass through each other. Run both only
+//! inside the isolated compositor of the `verify-zui` skill.
 //!
 //! Modelled on `src/backend/wayland/demo.zig`, the platform's own demo, for
 //! the loop over the platform's events.
@@ -16,6 +19,7 @@ const scene = zui.scene;
 const Platform = @import("wayland");
 const Renderer = @import("vulkan");
 const picture = @import("picture.zig");
+const space = @import("space.zig");
 
 /// The size of the isolated compositor's output, so that the two modes draw
 /// the same picture.
@@ -28,7 +32,8 @@ pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     if (args.len == 3 and std.mem.eql(u8, args[1], "headless")) return drawToFile(init, args[2]);
     if (args.len == 2 and std.mem.eql(u8, args[1], "window")) return drawToWindow(init);
-    std.debug.print("usage: vulkan-demo headless <out.png>\n       vulkan-demo window\n", .{});
+    if (args.len == 2 and std.mem.eql(u8, args[1], "cube")) return space.run(init);
+    std.debug.print("usage: vulkan-demo headless <out.png>\n       vulkan-demo window\n       vulkan-demo cube\n", .{});
     std.process.exit(2);
 }
 

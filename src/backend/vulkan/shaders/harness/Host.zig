@@ -4,11 +4,13 @@
 //!
 //! The pipeline is built on the shader interface the renderer uses: one
 //! instance binding laid out as `scene.Record`, 32 bytes of push constants,
-//! the two atlases as array textures in set 0, a strip of four vertices, and
-//! premultiplied blending into an `R8G8B8A8_UNORM` target. The host gives
-//! the push constants to the vertex stage alone and the atlases to the
-//! fragment stage alone, which is the least a renderer can give, so a shader
-//! that draws here draws under any wider layout.
+//! the two atlases as array textures in set 0 and the storage buffer of
+//! planes after them, a strip of four vertices, and premultiplied blending
+//! into an `R8G8B8A8_UNORM` target. The host gives the push constants to the
+//! vertex stage alone and the atlases to the fragment stage alone, which is
+//! the least a renderer can give, so a shader that draws here draws under
+//! any wider layout. Each program is two pipelines, one for each value of
+//! the shaders' specialization constant 0: flat, and through a plane.
 //!
 //! The validation layer watches every call, and what it reports fails the
 //! call that caused it.
@@ -26,6 +28,7 @@ const zui = @import("zui");
 const AtlasFormat = zui.scene.AtlasFormat;
 const AtlasRect = zui.scene.AtlasRect;
 const Record = zui.scene.Record;
+const space = zui.space;
 
 const log = std.log.scoped(.shader_host);
 
@@ -48,6 +51,8 @@ target: Image = .{},
 readback: Buffer = .{},
 /// The instance buffer.
 records: Buffer = .{},
+/// The map and the half-planes of a frame drawn through a plane.
+planes: Buffer = .{},
 /// Holds texels on their way to an atlas.
 staging: Buffer = .{},
 /// Indexed by `AtlasFormat`.
@@ -68,6 +73,8 @@ pub const Options = struct {
     atlas_pages: u32 = 2,
     /// The most records one draw takes.
     max_records: u32 = 64,
+    /// The most half-planes a frame drawn through a plane takes.
+    max_half_planes: u32 = 16,
     filter: Filter = .linear,
 
     /// How the atlases are sampled.
@@ -95,6 +102,20 @@ pub const Frame = struct {
     opacity: f32 = 1,
     /// What the target shows where nothing is drawn.
     background: zui.geometry.Color = .transparent,
+    /// The plane the records are drawn through, or null to draw them flat.
+    plane: ?Plane = null,
+};
+
+/// A plane of a 3D rendering context, as a renderer hands one to the
+/// shaders.
+pub const Plane = struct {
+    /// Takes a point of the records, in logical pixels with z = 0, to device
+    /// pixels once divided by its w. The frame's offset moves the records
+    /// before it.
+    matrix: space.Mat4,
+    /// The half-planes a point of the records must be inside, in the
+    /// records' logical pixels.
+    half_planes: []const space.HalfPlane = &.{},
 };
 
 /// A vertex shader and a fragment shader as SPIR-V, and the name of the
@@ -106,23 +127,27 @@ pub const Shaders = struct {
     fragment_entry: [:0]const u8 = "main",
 };
 
-/// A pair of shaders made into a pipeline.
+/// A pair of shaders made into two pipelines: one that draws flat, and one
+/// that draws through a plane.
 pub const Program = struct {
     vertex: vk.VkShaderModule = null,
     fragment: vk.VkShaderModule = null,
     pipeline: vk.VkPipeline = null,
+    projective: vk.VkPipeline = null,
 
     pub fn init(host: *Host, shaders: Shaders) Error!Program {
         var program: Program = .{};
         errdefer program.deinit(host);
         program.vertex = try host.createShaderModule(shaders.vertex);
         program.fragment = try host.createShaderModule(shaders.fragment);
-        program.pipeline = try host.createPipeline(program, shaders);
+        program.pipeline = try host.createPipeline(program, shaders, false);
+        program.projective = try host.createPipeline(program, shaders, true);
         try host.expectNoReports();
         return program;
     }
 
     pub fn deinit(program: *Program, host: *Host) void {
+        vk.vkDestroyPipeline(host.device, program.projective, null);
         vk.vkDestroyPipeline(host.device, program.pipeline, null);
         vk.vkDestroyShaderModule(host.device, program.fragment, null);
         vk.vkDestroyShaderModule(host.device, program.vertex, null);
@@ -136,7 +161,8 @@ const Constants = extern struct {
     offset: [2]f32,
     scale: f32,
     opacity: f32,
-    padding: [8]u8 = @splat(0),
+    plane: u32 = 0,
+    half_planes: u32 = 0,
 };
 
 comptime {
@@ -176,6 +202,7 @@ pub fn init(gpa: Allocator, options: Options) Error!Host {
     host.target = try host.createImage(target_format, options.width, options.height, 1, vk.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | vk.VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
     host.readback = try host.createBuffer(pixels, vk.VK_BUFFER_USAGE_TRANSFER_DST_BIT);
     host.records = try host.createBuffer(@as(u64, options.max_records) * @sizeOf(Record), vk.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+    host.planes = try host.createBuffer((6 + @as(u64, options.max_half_planes)) * @sizeOf([4]f32), vk.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     host.staging = try host.createBuffer(@as(u64, options.atlas_page_size) * options.atlas_page_size * 4, vk.VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
 
     try host.createAtlases();
@@ -193,6 +220,7 @@ pub fn deinit(host: *Host) void {
         vk.vkDestroySampler(host.device, host.sampler, null);
         for (host.atlases) |atlas| host.destroyImage(atlas);
         host.destroyBuffer(host.staging);
+        host.destroyBuffer(host.planes);
         host.destroyBuffer(host.records);
         host.destroyBuffer(host.readback);
         host.destroyImage(host.target);
@@ -262,6 +290,20 @@ pub fn draw(host: *Host, program: Program, frame: Frame, records: []const Record
 
     const bytes = std.mem.sliceAsBytes(records);
     @memcpy(host.records.bytes[0..bytes.len], bytes);
+    var half_planes: u32 = 0;
+    if (frame.plane) |plane| {
+        assert(plane.half_planes.len <= host.options.max_half_planes);
+        // As `planes` in `record.vert` lays them out: the map, the inverse
+        // map into the plane's device pixels, and the half-planes.
+        const vectors = std.mem.bytesAsSlice([4]f32, host.planes.bytes);
+        const map: space.Homography = .of(plane.matrix);
+        const back = map.inverse();
+        const s = frame.scale;
+        for (vectors[0..3], map.h) |*vector, row| vector.* = .{ row[0], row[1], row[2], 0 };
+        for (vectors[3..6], back.h, [3]f32{ s, s, 1 }) |*vector, row, factor| vector.* = .{ row[0] * factor, row[1] * factor, row[2] * factor, 0 };
+        for (vectors[6..][0..plane.half_planes.len], plane.half_planes) |*vector, half| vector.* = .{ half.a, half.b, half.c * s, 0 };
+        half_planes = @intCast(plane.half_planes.len);
+    }
 
     try host.begin();
     host.transition(host.target.handle, .undefined, .color_target);
@@ -291,7 +333,7 @@ pub fn draw(host: *Host, program: Program, frame: Frame, records: []const Record
     };
     vk.vkCmdBeginRendering(host.commands, &rendering);
     if (records.len != 0) {
-        vk.vkCmdBindPipeline(host.commands, vk.VK_PIPELINE_BIND_POINT_GRAPHICS, program.pipeline);
+        vk.vkCmdBindPipeline(host.commands, vk.VK_PIPELINE_BIND_POINT_GRAPHICS, if (frame.plane != null) program.projective else program.pipeline);
         const viewport: vk.VkViewport = .{ .width = @floatFromInt(width), .height = @floatFromInt(height), .maxDepth = 1 };
         vk.vkCmdSetViewport(host.commands, 0, 1, &viewport);
         vk.vkCmdSetScissor(host.commands, 0, 1, &area);
@@ -303,6 +345,7 @@ pub fn draw(host: *Host, program: Program, frame: Frame, records: []const Record
             .offset = .{ frame.offset.x, frame.offset.y },
             .scale = frame.scale,
             .opacity = frame.opacity,
+            .half_planes = half_planes,
         };
         vk.vkCmdPushConstants(host.commands, host.pipeline_layout, vk.VK_SHADER_STAGE_VERTEX_BIT, 0, @sizeOf(Constants), &constants);
         vk.vkCmdDraw(host.commands, 4, @intCast(records.len), 0, 0);
@@ -395,9 +438,12 @@ fn createDevice(host: *Host) Error!void {
     host.device_name = properties.deviceName;
     vk.vkGetPhysicalDeviceMemoryProperties(physical_device, &host.memory_properties);
 
+    // The fragment shader ends the invocation of a pixel outside a
+    // half-plane.
     var features: vk.VkPhysicalDeviceVulkan13Features = .{
         .sType = vk.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
         .dynamicRendering = vk.VK_TRUE,
+        .shaderTerminateInvocation = vk.VK_TRUE,
     };
     const priority: f32 = 1;
     const queue_info: vk.VkDeviceQueueCreateInfo = .{
@@ -480,15 +526,21 @@ fn clearAtlases(host: *Host, from: Use) Error!void {
     try host.submit();
 }
 
-/// Creates the descriptor set that holds the atlases and the pipeline layout
-/// every program shares.
+/// Creates the descriptor set that holds the atlases and the planes, and the
+/// pipeline layout every program shares.
 fn createLayouts(host: *Host) Error!void {
-    var bindings: [2]vk.VkDescriptorSetLayoutBinding = undefined;
-    for (&bindings, 0..) |*binding, index| binding.* = .{
+    var bindings: [3]vk.VkDescriptorSetLayoutBinding = undefined;
+    for (bindings[0..2], 0..) |*binding, index| binding.* = .{
         .binding = @intCast(index),
         .descriptorType = vk.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
         .descriptorCount = 1,
         .stageFlags = vk.VK_SHADER_STAGE_FRAGMENT_BIT,
+    };
+    bindings[2] = .{
+        .binding = 2,
+        .descriptorType = vk.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+        .descriptorCount = 1,
+        .stageFlags = vk.VK_SHADER_STAGE_VERTEX_BIT | vk.VK_SHADER_STAGE_FRAGMENT_BIT,
     };
     const set_layout_info: vk.VkDescriptorSetLayoutCreateInfo = .{
         .sType = vk.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
@@ -497,15 +549,15 @@ fn createLayouts(host: *Host) Error!void {
     };
     try check(vk.vkCreateDescriptorSetLayout(host.device, &set_layout_info, null, &host.set_layout));
 
-    const pool_size: vk.VkDescriptorPoolSize = .{
-        .type = vk.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-        .descriptorCount = bindings.len,
+    const pool_sizes = [_]vk.VkDescriptorPoolSize{
+        .{ .type = vk.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .descriptorCount = 2 },
+        .{ .type = vk.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = 1 },
     };
     const pool_info: vk.VkDescriptorPoolCreateInfo = .{
         .sType = vk.VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
         .maxSets = 1,
-        .poolSizeCount = 1,
-        .pPoolSizes = &pool_size,
+        .poolSizeCount = pool_sizes.len,
+        .pPoolSizes = &pool_sizes,
     };
     try check(vk.vkCreateDescriptorPool(host.device, &pool_info, null, &host.descriptor_pool));
     const set_info: vk.VkDescriptorSetAllocateInfo = .{
@@ -517,8 +569,8 @@ fn createLayouts(host: *Host) Error!void {
     try check(vk.vkAllocateDescriptorSets(host.device, &set_info, &host.descriptor_set));
 
     var images: [2]vk.VkDescriptorImageInfo = undefined;
-    var writes: [2]vk.VkWriteDescriptorSet = undefined;
-    for (&images, &writes, host.atlases, 0..) |*image, *write, atlas, index| {
+    var writes: [3]vk.VkWriteDescriptorSet = undefined;
+    for (&images, writes[0..2], host.atlases, 0..) |*image, *write, atlas, index| {
         image.* = .{
             .sampler = host.sampler,
             .imageView = atlas.view,
@@ -533,6 +585,15 @@ fn createLayouts(host: *Host) Error!void {
             .pImageInfo = image,
         };
     }
+    const planes: vk.VkDescriptorBufferInfo = .{ .buffer = host.planes.handle, .range = vk.VK_WHOLE_SIZE };
+    writes[2] = .{
+        .sType = vk.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        .dstSet = host.descriptor_set,
+        .dstBinding = 2,
+        .descriptorCount = 1,
+        .descriptorType = vk.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+        .pBufferInfo = &planes,
+    };
     vk.vkUpdateDescriptorSets(host.device, writes.len, &writes, 0, null);
 
     const constants: vk.VkPushConstantRange = .{
@@ -565,19 +626,33 @@ fn createShaderModule(host: *Host, code: []const u8) Error!vk.VkShaderModule {
     return module;
 }
 
-fn createPipeline(host: *Host, program: Program, shaders: Shaders) Error!vk.VkPipeline {
+/// Makes the program's shaders into a pipeline, with specialization
+/// constant 0, which says whether the records go through a plane, set to
+/// `is_projective`.
+fn createPipeline(host: *Host, program: Program, shaders: Shaders, is_projective: bool) Error!vk.VkPipeline {
+    // A boolean specialization constant is four bytes.
+    const projective: vk.VkBool32 = if (is_projective) vk.VK_TRUE else vk.VK_FALSE;
+    const entry: vk.VkSpecializationMapEntry = .{ .constantID = 0, .offset = 0, .size = @sizeOf(vk.VkBool32) };
+    const specialization: vk.VkSpecializationInfo = .{
+        .mapEntryCount = 1,
+        .pMapEntries = &entry,
+        .dataSize = @sizeOf(vk.VkBool32),
+        .pData = &projective,
+    };
     const stages = [_]vk.VkPipelineShaderStageCreateInfo{
         .{
             .sType = vk.VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
             .stage = vk.VK_SHADER_STAGE_VERTEX_BIT,
             .module = program.vertex,
             .pName = shaders.vertex_entry,
+            .pSpecializationInfo = &specialization,
         },
         .{
             .sType = vk.VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
             .stage = vk.VK_SHADER_STAGE_FRAGMENT_BIT,
             .module = program.fragment,
             .pName = shaders.fragment_entry,
+            .pSpecializationInfo = &specialization,
         },
     };
 

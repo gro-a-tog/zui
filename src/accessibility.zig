@@ -902,8 +902,9 @@ pub fn setWindowName(core: *Core, name: []const u8) Allocator.Error!void {
 }
 
 /// Says whether `core`'s window has the keyboard's focus, as its platform
-/// reports it. While it has, the node of the window is active, and while it
-/// has not, no node is focused. A tool that listens hears of a change in the
+/// reports it with a `focus` event, which the window's `dispatch` hands on
+/// here. While it has, the node of the window is active, and while it has
+/// not, no node is focused. A tool that listens hears of a change in the
 /// next update, which runs no body.
 pub fn setWindowFocused(core: *Core, is_focused: bool) void {
     const recorder = &core.accessible;

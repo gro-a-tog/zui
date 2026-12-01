@@ -1022,6 +1022,7 @@ pub fn Window(comptime Backend: type) type {
                 .commit => |committed| try TextInput.commit(core, committed),
                 .preedit => |preedit| try TextInput.setPreedit(core, preedit),
                 .paste => |pasted| try TextInput.paste(core, pasted),
+                .focus => |is_focused| accessibility.setWindowFocused(core, is_focused),
                 .frame_ready, .close_requested => {},
             }
         }

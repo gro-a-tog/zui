@@ -13,6 +13,7 @@ const std = @import("std");
 const zui = @import("zui");
 const Color = zui.geometry.Color;
 const Record = zui.scene.Record;
+const Mat4 = zui.space.Mat4;
 const build_options = @import("build_options");
 const Host = @import("harness/Host.zig");
 
@@ -383,6 +384,60 @@ const scenes = struct {
             .quad(.{ .rect = .{ .x = 7, .y = 7, .w = 20, .h = 20 }, .background = blue, .border_color = yellow, .border_widths = .all(1) }),
         },
     };
+
+    /// A quad drawn through a plane whose map doubles every length. Its
+    /// left edge lands a quarter of a pixel into column 10 and its right
+    /// edge a quarter of a pixel into column 50, as in `half`.
+    pub const doubled: Scene = .{
+        .name = "doubled",
+        .frame = .{ .plane = .{ .matrix = .scaling(.{ .x = 2, .y = 2, .z = 1 }) } },
+        .records = &.{
+            .quad(.{ .rect = .{ .x = 5.125, .y = 4, .w = 20, .h = 10 }, .background = blue }),
+        },
+    };
+
+    /// Two quads drawn through a plane whose map moves them by 8, 4, and cut
+    /// by four half-planes that keep 20.3 to 40.6 across and 10 to 50 down
+    /// in the records' coordinates.
+    pub const cut: Scene = .{
+        .name = "cut",
+        .frame = .{ .plane = .{
+            .matrix = .translation(.{ .x = 8, .y = 4, .z = 0 }),
+            .half_planes = &.{
+                .{ .a = 1, .b = 0, .c = -20.3 },
+                .{ .a = 0, .b = 1, .c = -10 },
+                .{ .a = -1, .b = 0, .c = 40.6 },
+                .{ .a = 0, .b = -1, .c = 50 },
+            },
+        } },
+        .records = &.{
+            .quad(.{ .rect = .{ .x = 4, .y = 4, .w = 40, .h = 20 }, .background = blue }),
+            .quad(.{ .rect = .{ .x = 4, .y = 30, .w = 40, .h = 26 }, .background = orange }),
+        },
+    };
+
+    /// A card turned away about its middle and seen through a perspective,
+    /// with every kind of record on it, and cut by a slanted half-plane.
+    pub const turned: Scene = .{
+        .name = "turned",
+        .uploads = &(glyph_uploads ++ image_uploads),
+        .frame = .{ .background = .rgb(0x202020), .plane = .{
+            .matrix = Mat4.translation(.{ .x = 32, .y = 32, .z = 0 })
+                .times(.perspective(90))
+                .times(.rotationY(0.7))
+                .times(.rotationX(-0.3))
+                .times(.translation(.{ .x = -32, .y = -32, .z = 0 })),
+            .half_planes = &.{.{ .a = 0.3, .b = -1, .c = 40 }},
+        } },
+        .records = &.{
+            .shadow(.{ .rect = .{ .x = 8, .y = 10, .w = 48, .h = 44 }, .corner_radii = .all(6), .blur = 4, .color = .rgba(0x000000c0) }),
+            .quad(.{ .rect = .{ .x = 6, .y = 6, .w = 52, .h = 46 }, .background = blue, .border_color = yellow, .border_widths = .{ .top = 2, .right = 3, .bottom = 4, .left = 1.5 }, .corner_radii = .{ .top_left = 3, .top_right = 9, .bottom_right = 12, .bottom_left = 5 } }),
+            .gradient(.{ .rect = .{ .x = 12, .y = 12, .w = 40, .h = 10 }, .corner_radii = .all(5) }, .{ .angle = 90, .from = .rgb(0xff0000), .to = .rgb(0x00ff00) }),
+            .glyph(.{ .x = 14, .y = 28, .w = 8, .h = 8 }, glyph_source, 1, orange),
+            .image(.{ .x = 30, .y = 28, .w = 8, .h = 8 }, image_source, 1, .rgb(0xffffff)),
+            .quad(.{ .rect = .{ .x = 40.5, .y = 30, .w = 0.5, .h = 12 }, .background = .rgb(0xffffff) }),
+        },
+    };
 };
 
 test "a quad shows its background inside its rectangle and nothing outside" {
@@ -735,6 +790,53 @@ test "a fractional scale antialiases the edges it puts between pixels" {
         .{ 39, 20, yellow_pixel },
         .{ 40, 20, .{ 128, 102, 0, 128 } },
         .{ 41, 20, nothing },
+    });
+}
+
+test "through a plane, a quad lands where the map puts it and its edge is smoothed over one pixel on screen" {
+    const drawing: Drawing = try .init(scenes.doubled);
+    try drawing.expectPixels(&.{
+        // A quarter of a pixel on screen is an eighth of the plane's unit,
+        // so the edge must be measured on screen to cover three quarters.
+        .{ 9, 16, nothing },
+        .{ 10, 16, .{ 24, 48, 144, 191 } },
+        .{ 11, 16, blue_pixel },
+        .{ 49, 16, blue_pixel },
+        .{ 50, 16, .{ 8, 16, 48, 64 } },
+        .{ 51, 16, nothing },
+        // From 8 to 28 down.
+        .{ 30, 7, nothing },
+        .{ 30, 8, blue_pixel },
+        .{ 30, 27, blue_pixel },
+        .{ 30, 28, nothing },
+    });
+}
+
+test "four half-planes cut a quad hard to their common part" {
+    const drawing: Drawing = try .init(scenes.cut);
+    try drawing.expectPixels(&.{
+        // On screen the half-planes keep 28.3 to 48.6 across and 14 to 54
+        // down, with no smoothing. The first quad lies from 12 to 52 across
+        // and 8 to 28 down.
+        .{ 12, 20, nothing },
+        .{ 27, 20, nothing },
+        .{ 28, 20, blue_pixel },
+        .{ 48, 20, blue_pixel },
+        .{ 49, 20, nothing },
+        .{ 30, 13, nothing },
+        .{ 30, 14, blue_pixel },
+        .{ 30, 27, blue_pixel },
+        .{ 30, 28, nothing },
+        // The second lies from 34 to 60 down, so the last half-plane cuts
+        // it at 54.
+        .{ 27, 40, nothing },
+        .{ 28, 40, orange_pixel },
+        .{ 48, 40, orange_pixel },
+        .{ 49, 40, nothing },
+        .{ 40, 33, nothing },
+        .{ 40, 34, orange_pixel },
+        .{ 40, 53, orange_pixel },
+        .{ 40, 54, nothing },
     });
 }
 

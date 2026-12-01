@@ -1,12 +1,19 @@
 #version 450
+#extension GL_EXT_terminate_invocation : require
 
 // Colors one pixel of a `scene.Record`. The output is premultiplied, for
 // blending with source `ONE` and destination `ONE_MINUS_SRC_ALPHA`.
 //
-// `record.vert` describes what each input holds.
+// `record.vert` describes what each input holds, and `is_projective` and
+// `planes`.
+
+layout(constant_id = 0) const bool is_projective = false;
 
 layout(set = 0, binding = 0) uniform sampler2DArray a8;
 layout(set = 0, binding = 1) uniform sampler2DArray rgba8;
+layout(std430, set = 0, binding = 2) readonly buffer Planes {
+    vec4 planes[];
+};
 
 layout(location = 0) in vec2 texel;
 layout(location = 1) flat in vec4 texel_bounds;
@@ -22,6 +29,7 @@ layout(location = 10) flat in float layer;
 layout(location = 11) in float along;
 layout(location = 12) flat in vec4 fill_end;
 layout(location = 13) flat in vec4 band_end;
+layout(location = 14) flat in uvec2 cuts;
 
 layout(location = 0) out vec4 pixel;
 
@@ -77,21 +85,83 @@ float coverage(vec2 from_corner, vec2 corner_radii, vec2 half_size, float limit)
     return along.x * along.y;
 }
 
+// The share of a pixel that a rectangle with rounded corners covers, in a
+// plane of a 3D context. `p` is the point of the plane from the
+// rectangle's center, in the plane's device pixels, and `dx` and `dy` are
+// how far that point moves for a step of one device pixel across and down
+// the screen: the Jacobian of the inverse map. The distance to the edge is
+// measured in the plane and turned into device pixels along the direction
+// it grows fastest, and no rectangle covers more of a pixel than it is
+// wide on screen.
+float coverageInPlane(vec2 p, vec2 half_size, float radius, vec2 dx, vec2 dy) {
+    if (min(half_size.x, half_size.y) <= 0.0) return 0.0;
+    vec2 s = vec2(p.x < 0.0 ? -1.0 : 1.0, p.y < 0.0 ? -1.0 : 1.0);
+    vec2 q = abs(p) - half_size + radius;
+    float d;
+    vec2 g;
+    if (q.x > 0.0 && q.y > 0.0) {
+        float l = length(q);
+        d = l - radius;
+        g = s * q / l;
+    } else if (q.x > q.y) {
+        d = q.x - radius;
+        g = vec2(s.x, 0.0);
+    } else {
+        d = q.y - radius;
+        g = vec2(0.0, s.y);
+    }
+    float per_pixel = max(length(vec2(dot(g, dx), dot(g, dy))), 1e-6);
+    float limit_x = clamp(2.0 * half_size.x / max(length(vec2(dx.x, dy.x)), 1e-6), 0.0, 1.0);
+    float limit_y = clamp(2.0 * half_size.y / max(length(vec2(dx.y, dy.y)), 1e-6), 0.0, 1.0);
+    return min(clamp(0.5 - d / per_pixel, 0.0, 1.0), limit_x * limit_y);
+}
+
 void main() {
+    vec2 at_pixel = gl_FragCoord.xy;
+    vec2 dx = vec2(0.0);
+    vec2 dy = vec2(0.0);
+    if (is_projective) {
+        // The point of the plane under the center of the pixel, by the
+        // inverse map, and how far it moves for a step of one device pixel
+        // across and down the screen there.
+        vec3 back_x = planes[cuts.x].xyz;
+        vec3 back_y = planes[cuts.x + 1u].xyz;
+        vec3 back_w = planes[cuts.x + 2u].xyz;
+        vec3 screen = vec3(gl_FragCoord.xy, 1.0);
+        vec3 q = vec3(dot(back_x, screen), dot(back_y, screen), dot(back_w, screen));
+        vec2 point = q.xy / q.z;
+        dx = (vec2(back_x.x, back_y.x) - point * back_w.x) / q.z;
+        dy = (vec2(back_x.y, back_y.y) - point * back_w.y) / q.z;
+        // A pixel whose center is behind the viewer, or outside a
+        // half-plane, shows nothing. A half-plane cuts hard. Two pieces of
+        // a split plane draw the same quad with opposite half-planes, so
+        // the center of a pixel passes the test of one of them.
+        bool is_outside = !(q.z > 0.0);
+        for (uint i = 0u; i < cuts.y; i++) {
+            vec3 half_plane = planes[cuts.x + 3u + i].xyz;
+            if (half_plane.x * point.x + half_plane.y * point.y + half_plane.z < 0.0) is_outside = true;
+        }
+        if (is_outside) terminateInvocation;
+        at_pixel = point;
+    }
+
     if (record_kind == kind_quad || record_kind == kind_gradient) {
-        vec2 from_outer = gl_FragCoord.xy - outer.xy;
-        float outer_coverage = coverage(
-            abs(from_outer) - outer.zw, vec2(cornerRadius(from_outer)), outer.zw, limits.x);
+        vec2 from_outer = at_pixel - outer.xy;
+        float outer_coverage = is_projective
+            ? coverageInPlane(from_outer, outer.zw, cornerRadius(from_outer), dx, dy)
+            : coverage(abs(from_outer) - outer.zw, vec2(cornerRadius(from_outer)), outer.zw, limits.x);
 
         // What the border surrounds: the rectangle moved in by the width of
         // each side, with each corner's radius less the two widths that
-        // meet there.
-        vec2 from_inner = gl_FragCoord.xy - inner.xy;
+        // meet there. In a plane the corner is round, less the wider of the
+        // two.
+        vec2 from_inner = at_pixel - inner.xy;
         vec2 width = vec2(
             from_inner.x < 0.0 ? widths.w : widths.y,
             from_inner.y < 0.0 ? widths.x : widths.z);
-        float inner_coverage = min(outer_coverage, coverage(
-            abs(from_inner) - inner.zw, max(cornerRadius(from_inner) - width, 0.0), inner.zw, limits.y));
+        float inner_coverage = min(outer_coverage, is_projective
+            ? coverageInPlane(from_inner, inner.zw, max(cornerRadius(from_inner) - max(width.x, width.y), 0.0), dx, dy)
+            : coverage(abs(from_inner) - inner.zw, max(cornerRadius(from_inner) - width, 0.0), inner.zw, limits.y));
 
         vec4 background = fill;
         vec4 border = band;
@@ -104,8 +174,9 @@ void main() {
         }
         pixel = background * inner_coverage + border * (outer_coverage - inner_coverage);
     } else if (record_kind == kind_shadow) {
-        // `record.vert` says where each of the shadow's values is.
-        vec2 from_center = gl_FragCoord.xy - outer.xy;
+        // `record.vert` says where each of the shadow's values is. In a
+        // plane the blur is measured there.
+        vec2 from_center = at_pixel - outer.xy;
         int corner = from_center.x < 0.0 ? (from_center.y < 0.0 ? 0 : 3) : (from_center.y < 0.0 ? 1 : 2);
         float radius = radii[corner];
         float exponent = widths[corner];
