@@ -54,7 +54,7 @@ const windows = [_]struct { step: []const u8, scene: []const u8 }{
 /// which `bench/run-web.sh` builds with -Doptimize=fast, and the tests of
 /// the files they share, which open no window.
 fn addWindows(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) void {
-    const native = nativeBackend(b, zui);
+    const native = @import("native.zig").module(b, zui);
     for (windows) |window| {
         const options = b.addOptions();
         options.addOption([]const u8, "scene", window.scene);
@@ -87,66 +87,6 @@ fn addWindows(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step)
         });
         test_step.dependOn(&@import("tests.zig").run(b, tests).step);
     }
-}
-
-/// The native backend, made of the modules `build/native.zig` makes it of.
-/// `build.zig` runs this file before `build/vulkan.zig`, which adds the
-/// renderer module that `native.module` looks up, so this makes a renderer
-/// module of its own from the same files, the way `build/vulkan.zig` does,
-/// and the screen reader's modules the way `build/native.zig` does. Once
-/// `build/vulkan.zig` makes its module through a function that returns the
-/// same one on every call, as `build/wayland.zig` does, this can call
-/// `native.module` instead.
-fn nativeBackend(b: *std.Build, zui: *std.Build.Module) *std.Build.Module {
-    const target = zui.resolved_target.?;
-    const optimize = zui.optimize.?;
-    const translate = b.addTranslateC(.{
-        .root_source_file = b.path("src/backend/vulkan/ffi/vulkan.h"),
-        .target = target,
-        .optimize = optimize,
-    });
-    translate.linkSystemLibrary("vulkan", .{});
-    const renderer = b.createModule(.{
-        .root_source_file = b.path("src/backend/vulkan/Renderer.zig"),
-        .target = target,
-        .optimize = optimize,
-        .link_libc = true,
-        .imports = &.{
-            .{ .name = "zui", .module = zui },
-            .{ .name = "vulkan_c", .module = translate.createModule() },
-        },
-    });
-    for ([_][]const u8{ "record.vert", "record.frag" }) |name| {
-        renderer.addAnonymousImport(b.fmt("{s}.spv", .{name}), .{
-            .root_source_file = @import("shaders.zig").compileGlsl(b, name),
-        });
-    }
-    const bus = b.createModule(.{
-        .root_source_file = b.path("src/backend/linux/dbus/root.zig"),
-        .target = target,
-        .optimize = optimize,
-    });
-    const provider = b.createModule(.{
-        .root_source_file = b.path("src/backend/linux/atspi/root.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{
-            .{ .name = "zui", .module = zui },
-            .{ .name = "dbus", .module = bus },
-        },
-    });
-    return b.createModule(.{
-        .root_source_file = b.path("src/backend/native/root.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{
-            .{ .name = "zui", .module = zui },
-            .{ .name = "wayland", .module = @import("wayland.zig").module(b, zui) },
-            .{ .name = "vulkan", .module = renderer },
-            .{ .name = "text", .module = @import("text.zig").module(b, zui) },
-            .{ .name = "atspi", .module = provider },
-        },
-    });
 }
 
 /// The step that fails when a scene of the benchmark costs more

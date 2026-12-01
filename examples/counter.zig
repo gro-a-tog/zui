@@ -1,11 +1,15 @@
 //! Opens one window with a label that reads "Clicked N times" and a button
 //! under it that adds one to N. It is the first call site of
-//! `docs/design.md`, "Usage", made to run.
+//! `docs/design.md`, "Usage", made to run. With a number as its argument,
+//! as in `example-counter 2`, it opens that many windows, each a counter of
+//! its own, named "Counter 1", "Counter 2" and on.
 //!
 //! The button is a function over `*Ui`, and its looks are data: the pointer
 //! on it, a press, and the keyboard's focus each paint it another way and
 //! run no app code. Tab moves the focus to it, and Enter or Space then
-//! clicks it through the default keymap.
+//! clicks it through the default keymap. It says once that it is a button,
+//! so a screen reader finds it by its role, names it by its label, and can
+//! press it.
 //!
 //! When the window closes it logs how often the app woke, how many frames it
 //! drew, and how many times a view's body ran, which is how a hover shows
@@ -17,6 +21,9 @@ const Native = @import("native");
 const Color = zui.geometry.Color;
 
 pub fn main(init: std.process.Init) !void {
+    const args = try init.minimal.args.toSlice(init.arena.allocator());
+    const count: u8 = if (args.len < 2) 1 else std.fmt.parseInt(u8, args[1], 10) catch 0;
+    if (args.len > 2 or count == 0) std.process.fatal("usage: example-counter [windows], with 1 to 255 windows", .{});
     var app: zui.App(Native) = try .init(init.gpa, init.io, .{ .app_id = "dev.zui.counter" });
     defer app.deinit();
     defer std.log.info("{d} wakeups, {d} events, {d} frames, {d} bodies rendered, {d} bodies in event passes", .{
@@ -26,7 +33,12 @@ pub fn main(init: std.process.Init) !void {
         app.stats.views_rendered,
         app.stats.event_views,
     });
-    _ = try app.openWindow(Counter, .{}, .{ .title = "Counter" });
+    for (1..@as(usize, count) + 1) |number| {
+        var buffer: [16]u8 = undefined;
+        // The window keeps a copy of its title.
+        const title = if (count == 1) "Counter" else std.mem.print(&buffer, "Counter {d}", .{number}) catch unreachable;
+        _ = try app.openWindow(Counter, .{}, .{ .title = title });
+    }
     try app.run();
 }
 
@@ -71,7 +83,8 @@ pub const ButtonOptions = struct {
 };
 
 /// Declares a button that reads `label`, and returns whether this run of
-/// the body is for a click on it.
+/// the body is for a click on it, from the pointer, the keyboard or a
+/// screen reader.
 pub fn button(ui: *zui.Ui, label: []const u8, options: ButtonOptions) bool {
     const node = ui.open(.{
         .id = options.id,
@@ -86,6 +99,7 @@ pub fn button(ui: *zui.Ui, label: []const u8, options: ButtonOptions) bool {
         .focusable = true,
     });
     defer ui.close(node);
+    ui.describe(node, .{ .role = .button });
     ui.write(label, .{ .size = 16, .color = ink });
     return ui.wasClicked(node);
 }
