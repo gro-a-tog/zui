@@ -115,6 +115,8 @@ impossible, or add a check to `zig build lint` whose message names the file
 to change. When the owner corrects you, fix the mistake and add the rule
 here, with what enforces it. Drop a rule once its mistake cannot happen.
 
+A directory that would need a list of its files keeps none: `docs/research/`, `.audit/patches/` and the verification map say in one sentence that each file there is one entry. A lane adds its file and edits no index, so no rule is needed for it.
+
 | Rule | What fails when it is broken |
 |---|---|
 | Write the Zig that master compiles. | The compiler. `no_deprecated` fails a name std marks deprecated. |
@@ -123,7 +125,8 @@ here, with what enforces it. Drop a rule once its mistake cannot happen.
 | Raw C stays in an FFI directory. | `no_c_outside_ffi`. |
 | A steady frame allocates nothing. | The test "a warm frame allocates nothing" in `src/Window.zig`. |
 | A build step has an entry in the verification map. | `lint/checks/steps-in-map.sh`. |
-| Evidence lives in the repository, not in a scratch directory. | `lint/checks/no-scratch-paths.sh`. |
+| Evidence lives in the repository, not in a scratch directory, and a probe under `.audit/probes/` runs anywhere. | `lint/checks/no-scratch-paths.sh`. |
+| A recipe of the verification map states a test count as a floor, "at least N passed and none failed". | `lint/checks/recipe-counts.sh`. |
 | No AI attribution line in a commit, and no private word in a commit, a branch or a tag. | `.githooks/commit-msg` and `.githooks/pre-push`. `.githooks/post-checkout` deletes a leftover branch by itself. |
 
 | Rule | Why nothing can check it |
@@ -134,3 +137,7 @@ here, with what enforces it. Drop a rule once its mistake cannot happen.
 | A number needs its evidence. | The benchmark runs only when someone runs it, and a loaded machine makes a threshold lie. |
 | A window proof runs inside the isolated compositor, never on the owner's desktop. | `compositor.sh` makes the right way easy. Nothing stops a program started outside it. |
 | A commit message says why, in whole sentences. | The owner's own commit hook checks style, outside this repository. |
+| A lane of a swarm lands through `.audit/swarm/land.sh`: a merge, never a cherry-pick. | Nothing can tell a cherry-picked commit from another. The script is the supported way, and it will not start while a merge or a cherry-pick is half done. |
+| A lane whose change alters what a recipe prints updates that recipe, whichever lane wrote it. | Only running every recipe would show it, and the recipes that need a GPU or a window do not run in `zig build lint`. |
+| A finding a later reader needs, such as a fault report or a probe of a bug, goes under `.audit/probes/<lane>/` and is committed. | Nothing can tell a finding from a run's transcript under `.verify/`. |
+| Check a lane's numbers and file names against its evidence before it lands. | A report is prose. Only a reader can set it beside the repository. |
