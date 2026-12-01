@@ -11,6 +11,7 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
         .target = target,
         .optimize = .fast,
     });
+    @import("core.zig").addImports(b, zui_fast);
     const exe = b.addExecutable(.{
         .name = "zui-bench",
         .root_module = b.createModule(.{
@@ -33,4 +34,24 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
         }),
     });
     test_step.dependOn(&b.addRunArtifact(tests).step);
+
+    addTextExample(b, zui);
+}
+
+/// The program that draws a frame of text on the CPU and saves it as a PNG.
+/// It is the text lane's, and lives here because this is that lane's file
+/// under build/. It shows on the testing backend what the `text` variant of
+/// the benchmark draws.
+fn addTextExample(b: *std.Build, zui: *std.Build.Module) void {
+    const example = b.addExecutable(.{
+        .name = "text-example",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/text/example.zig"),
+            .target = zui.resolved_target.?,
+            .optimize = zui.optimize.?,
+            .imports = &.{.{ .name = "zui", .module = zui }},
+        }),
+    });
+    const step = b.step("text-example", "Build the program that draws a frame of text on the CPU and saves it as a PNG");
+    step.dependOn(&b.addInstallArtifact(example, .{}).step);
 }

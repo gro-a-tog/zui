@@ -3,7 +3,24 @@
     .version = "0.0.0",
     .fingerprint = 0xc00160db3c1a7c28, // Changing this has security and trust implications.
     .minimum_zig_version = "0.18.0-dev.1300+5f414f449",
-    .dependencies = .{},
+    .dependencies = .{
+        .inter = .{
+            .url = "git+https://github.com/gro-a-tog/inter#1a9dadce88ab9c10742cdd0581982bb763840d94",
+            .hash = "inter-4.1.0-blojAzpiGwDdrRru-iH_Xyawvox5RgKAISpGdsxCYNtK",
+        },
+        .wayland = .{
+            .url = "git+https://github.com/gro-a-tog/zig-wayland#0487dec1c149a4a46967b474ccf46db9d2cd7914",
+            .hash = "wayland-0.5.0-dev-lQa1kgTQAQBz1XpFMDCmQS4--ue-umvNWqreT9tqdAbN",
+        },
+        .xkbcommon = .{
+            .url = "git+https://github.com/gro-a-tog/zig-xkbcommon#87e0910e12af79cbb74a37143c881abea32c96b7",
+            .hash = "xkbcommon-0.4.0-dev-VDqIe3a9AQDQa1H4Vh7__mVphznD-7tyNWdnjFgf-9fC",
+        },
+        .zigimg = .{
+            .url = "git+https://github.com/gro-a-tog/zigimg#cdbbdf285ea1dd862c83a8644714e4a9a67c3332",
+            .hash = "zigimg-0.1.0-8_eo2gRcQQAoXLllrhdic60uW_dSKSsmE9NF_4touY_s",
+        },
+    },
     .paths = .{
         "build.zig",
         "build.zig.zon",

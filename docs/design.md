@@ -159,7 +159,7 @@ No independent judge scored the candidates. The decision rests on their agreemen
 - **The core does not count allocations.** Counting needs an allocator that wraps the app's, which is a runtime interface with `anyopaque`. The test that guards a warm frame wraps the allocator in `std.testing.FailingAllocator` and compares its counts across the frame. `FrameStats` has no `allocations`.
 - **A view is laid out in the content box of its slot.** The slot's padding and background belong to the parent. A view whose first element grows takes the slot's final height in a second layout, because a slot's height is known only after its parent's layout ends.
 - **`Ui.open` is inline.** A `Box` handed over in memory made `open` wait on the stores of its caller. Inline, the large `rebuild` frame took about 298 µs where it had taken about 390 µs, as the medians of three interleaved runs on a loaded machine.
-- **The naming rule takes a view with no state for a namespace.** `declaration_naming` wants snake_case for a struct with no fields, which a stateless view and `Props = struct {}` both are. zui's own tests and benchmark carry the disable comment. An app linted with the same rules would need it on every such view.
+- **The linter does not judge the name of a struct with no fields.** `declaration_naming` took a stateless view and `Props = struct {}` for namespaces and asked for snake_case. That check is off, so a view with no state keeps its TitleCase name with no comment. `lint/README.md` has the count that decided it.
 
 ## Next implementation step
 

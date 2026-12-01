@@ -6,14 +6,17 @@
 //! rectangle into the same rows.
 //!
 //! Modelled on std/zig/Ast.zig: `nodes` is a `MultiArrayList`, and a node
-//! refers to anything of variable size by index. What few elements have
-//! lives in a list beside `nodes`, as `extra_data` does there, so that an
+//! refers to anything of variable size by index. A text element names its
+//! text as a node of std/zig/Zir.zig names a string: by where it starts in
+//! one list of bytes. What few elements have past layout and paint lives in
+//! a list beside `nodes`, as `extra_data` does in Ast.zig, so that an
 //! element which lacks it pays nothing for it.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const geometry = @import("geometry.zig");
 const style = @import("style.zig");
+const text = @import("text.zig");
 const Tape = @This();
 
 /// A name the app gives an element or a mounted view. It is stable across
@@ -59,6 +62,8 @@ pub const Kind = enum(u8) {
     /// A mounted child view. It is a leaf here, and `payload` is the index
     /// of the view.
     slot,
+    /// A text. It is a leaf, and `payload` is its index in `texts`.
+    text,
 };
 
 /// The columns layout reads, kept together so that its passes touch nothing
@@ -90,11 +95,40 @@ pub const Element = struct {
     key: Key,
     layout: Layout,
     paint: Paint,
-    /// By kind: for a slot, the index of the mounted view.
+    /// By kind: for a slot, the index of the mounted view. For a text, its
+    /// index in `texts`.
     payload: u32,
     /// Written by layout: the element's box in the view's coordinates, in
     /// logical pixels, with its edges on device pixels.
     rect: geometry.Rect,
+};
+
+/// What an element of kind `text` shows, and how.
+pub const Text = struct {
+    /// Where the text starts in `bytes`, and how many bytes it has.
+    start: u32,
+    len: u32,
+    font: text.Font,
+    /// The font size in logical pixels.
+    size: f32,
+    /// The distance from one baseline to the next in logical pixels, or 0
+    /// for what the font's metrics give.
+    line_height: f32,
+    color: geometry.Color,
+    wrap: style.Wrap,
+    /// Whether `content` holds the size of this text.
+    has_content: bool = false,
+    /// The shaped line of this text, as the last layout or paint found it.
+    /// The next one hands it back and so finds the line without reading the
+    /// bytes. It is for one scale, and `forgetLines` drops it.
+    line: text.LineRef = .none,
+    /// The frame in which the line was last marked as used. Once in a frame
+    /// is enough, and later lookups in that frame only check that the line
+    /// is still there.
+    used: u32 = 0,
+    /// The size of the text with only its hard line breaks, in logical
+    /// pixels.
+    content: geometry.Size = .{},
 };
 
 /// An element that input can reach: what it declared past layout and paint.
@@ -161,6 +195,18 @@ pub const Target = struct {
 };
 
 nodes: std.MultiArrayList(Element) = .empty,
+/// One for each element of kind `text`, in declaration order.
+texts: std.ArrayList(Text) = .empty,
+/// The text of every text element, end to end. The view's body may free or
+/// change what it declared a text from as soon as it returns.
+bytes: std.ArrayList(u8) = .empty,
+/// The texts and the bytes of the render before this one. A body mostly
+/// declares the texts it declared before. A text that stands at the same
+/// place with the same bytes, font, size and line height takes over the
+/// line and the size that were found for it then, so that a view which runs
+/// again hashes and measures only the texts that changed.
+last_texts: std.ArrayList(Text) = .empty,
+last_bytes: std.ArrayList(u8) = .empty,
 /// The elements that input can reach, in declaration order.
 targets: std.ArrayList(Target) = .empty,
 
@@ -168,15 +214,60 @@ pub const empty: Tape = .{};
 
 pub fn deinit(tape: *Tape, gpa: Allocator) void {
     tape.nodes.deinit(gpa);
+    tape.texts.deinit(gpa);
+    tape.bytes.deinit(gpa);
+    tape.last_texts.deinit(gpa);
+    tape.last_bytes.deinit(gpa);
     tape.targets.deinit(gpa);
     tape.* = undefined;
 }
 
-/// Forgets every element and keeps the memory, for the next run of the
-/// view's body.
-pub fn clear(tape: *Tape) void {
+/// Empties the tape for the next run of its view's body. The texts it held
+/// become those of the render before.
+pub fn clearRetainingCapacity(tape: *Tape) void {
+    std.mem.swap(std.ArrayList(Text), &tape.texts, &tape.last_texts);
+    std.mem.swap(std.ArrayList(u8), &tape.bytes, &tape.last_bytes);
     tape.nodes.clearRetainingCapacity();
+    tape.texts.clearRetainingCapacity();
+    tape.bytes.clearRetainingCapacity();
     tape.targets.clearRetainingCapacity();
+}
+
+/// Appends a text and returns its index. `run` names bytes that are in
+/// `bytes` already, and holds no line yet. Asserts that `texts` has room.
+pub fn appendTextAssumeCapacity(tape: *Tape, run: Text) u32 {
+    const index = tape.texts.items.len;
+    const added = tape.texts.addOneAssumeCapacity();
+    added.* = run;
+    if (index < tape.last_texts.items.len) {
+        const last = &tape.last_texts.items[index];
+        if (last.len == run.len and last.size == run.size and last.line_height == run.line_height and
+            std.meta.eql(last.font, run.font) and
+            std.mem.eql(u8, tape.last_bytes.items[last.start..][0..last.len], tape.textBytes(run)))
+        {
+            added.line = last.line;
+            added.used = last.used;
+            added.has_content = last.has_content;
+            added.content = last.content;
+        }
+    }
+    return @intCast(index);
+}
+
+/// The bytes of a text of this tape.
+pub fn textBytes(tape: *const Tape, run: Text) []const u8 {
+    return tape.bytes.items[run.start..][0..run.len];
+}
+
+/// Drops the shaped line every text holds on to. A line is shaped for one
+/// size in device pixels, so a new scale needs this.
+pub fn forgetLines(tape: *Tape) void {
+    for (tape.texts.items) |*run| {
+        run.line = .none;
+        run.has_content = false;
+    }
+    tape.last_texts.clearRetainingCapacity();
+    tape.last_bytes.clearRetainingCapacity();
 }
 
 /// The target of the element at `node`, as an index into `targets`, or null

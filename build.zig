@@ -10,6 +10,7 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
     });
+    @import("build/core.zig").addImports(b, zui);
 
     const test_step = b.step("test", "Run tests");
     const tests = b.addTest(.{
@@ -28,7 +29,8 @@ pub fn build(b: *std.Build) void {
     lint.setCwd(b.path("lint"));
     lint.addPassthruArgs();
     lint.has_side_effects = true;
-    b.step("lint", "Check the code against the conventions std follows").dependOn(&lint.step);
+    const lint_step = b.step("lint", "Check the code against the conventions std follows, and the repository against its own rules");
+    lint_step.dependOn(&lint.step);
 
     // Each part of zui that has build steps of its own keeps them in a file
     // under build/, so that work on one part does not touch another's.
@@ -42,4 +44,6 @@ pub fn build(b: *std.Build) void {
     @import("build/xkb.zig").add(b, zui, test_step);
     // The native backend is made of the parts above, so it comes last.
     @import("build/native.zig").add(b, zui, test_step);
+
+    @import("build/checks.zig").add(b, lint_step);
 }

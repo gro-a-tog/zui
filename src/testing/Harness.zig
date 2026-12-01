@@ -43,13 +43,13 @@ pub const Options = struct {
 /// that marks itself in every frame never lets a window settle.
 pub const max_frames = 64;
 
-pub const Error = Allocator.Error || error{
+/// Why `Driver.find` found no element. An action fails for these reasons
+/// too, and for any reason `Window.dispatch` and `Window.frame` fail.
+pub const FindError = error{
     /// No element has the id the target names.
     TargetNotFound,
     /// More than one element has it. Name an element around it with `in`.
     AmbiguousTarget,
-    /// The window still had something to draw after `max_frames` frames.
-    FrameLoop,
 };
 
 pub fn init(gpa: Allocator, io: Io, options: Options) Harness {
@@ -119,7 +119,7 @@ pub const Driver = struct {
     pointer: geometry.Point = .{},
 
     /// Finds the element `target` names in the last frame's layout.
-    pub fn find(driver: *const Driver, target: Target) Error!Found {
+    pub fn find(driver: *const Driver, target: Target) FindError!Found {
         const core = &driver.window.core;
         const views = core.views.slice();
         var found: ?Found = null;
@@ -143,7 +143,7 @@ pub const Driver = struct {
 
     /// Moves the pointer to the middle of the element, then presses and
     /// releases the left button there.
-    pub fn click(driver: *Driver, target: Target) Error!void {
+    pub fn click(driver: *Driver, target: Target) !void {
         const at = (try driver.find(target)).center();
         try driver.act(&.{
             .{ .pointer_move = at },
@@ -153,14 +153,14 @@ pub const Driver = struct {
     }
 
     /// Moves the pointer to the middle of the element.
-    pub fn hover(driver: *Driver, target: Target) Error!void {
+    pub fn hover(driver: *Driver, target: Target) !void {
         const at = (try driver.find(target)).center();
         try driver.act(&.{.{ .pointer_move = at }});
     }
 
     /// Moves the pointer to the middle of the element and presses the left
     /// button there, and holds it until `release`.
-    pub fn press(driver: *Driver, target: Target) Error!void {
+    pub fn press(driver: *Driver, target: Target) !void {
         const at = (try driver.find(target)).center();
         try driver.act(&.{
             .{ .pointer_move = at },
@@ -169,24 +169,24 @@ pub const Driver = struct {
     }
 
     /// Releases the left button where the pointer is.
-    pub fn release(driver: *Driver) Error!void {
+    pub fn release(driver: *Driver) !void {
         try driver.act(&.{.{ .pointer_button = .{ .position = driver.pointer, .button = .left, .pressed = false } }});
     }
 
     /// Moves the pointer out of the window.
-    pub fn leave(driver: *Driver) Error!void {
+    pub fn leave(driver: *Driver) !void {
         try driver.act(&.{.pointer_leave});
     }
 
     /// Scrolls by `delta` with the pointer in the middle of the element.
-    pub fn scroll(driver: *Driver, target: Target, delta: geometry.Point) Error!void {
+    pub fn scroll(driver: *Driver, target: Target, delta: geometry.Point) !void {
         const at = (try driver.find(target)).center();
         try driver.act(&.{.{ .scroll = .{ .position = at, .delta = delta } }});
     }
 
     /// Presses and releases a key, written as a keymap writes it:
     /// `"ctrl+shift+tab"`.
-    pub fn key(driver: *Driver, comptime spec: []const u8) Error!void {
+    pub fn key(driver: *Driver, comptime spec: []const u8) !void {
         const keystroke = comptime input.keymap(.{.{ spec, input.actions.activate }})[0].keystroke;
         try driver.act(&.{
             .{ .key = .{ .keystroke = keystroke, .pressed = true, .repeat = false } },
@@ -196,7 +196,7 @@ pub const Driver = struct {
 
     /// Commits `text` as an input method would, in pieces that each fit an
     /// event and never split a character.
-    pub fn typeText(driver: *Driver, text: []const u8) Error!void {
+    pub fn typeText(driver: *Driver, text: []const u8) !void {
         const start = driver.harness.counter.allocations;
         var rest = text;
         while (rest.len > 0) {
@@ -209,7 +209,7 @@ pub const Driver = struct {
     }
 
     /// Hands the events to the window, then runs frames until it settles.
-    pub fn act(driver: *Driver, events: []const input.Event) Error!void {
+    pub fn act(driver: *Driver, events: []const input.Event) !void {
         const start = driver.harness.counter.allocations;
         for (events) |event| {
             switch (event) {
@@ -224,11 +224,13 @@ pub const Driver = struct {
     }
 
     /// Runs frames until the window has nothing left to draw.
-    pub fn settle(driver: *Driver) Error!void {
+    /// Fails with `error.FrameLoop` when the window still has something to
+    /// draw after `max_frames` frames.
+    pub fn settle(driver: *Driver) !void {
         try driver.settleFrom(driver.harness.counter.allocations);
     }
 
-    fn settleFrom(driver: *Driver, start: usize) Error!void {
+    fn settleFrom(driver: *Driver, start: usize) !void {
         driver.last = .{};
         while (driver.window.needsFrame()) {
             if (driver.last.frames == max_frames) return error.FrameLoop;
@@ -251,7 +253,7 @@ pub const Driver = struct {
     }
 
     /// Whether the element `target` names has the keyboard's focus.
-    pub fn isFocused(driver: *const Driver, target: Target) Error!bool {
+    pub fn isFocused(driver: *const Driver, target: Target) FindError!bool {
         const focused = driver.window.core.focused orelse return false;
         return focused.element == (try driver.find(target)).key;
     }

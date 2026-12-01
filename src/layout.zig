@@ -29,15 +29,18 @@
 //!   than its content, and `stretch` stops at the child's `max`.
 //! - A slot's padding goes around its view, as a box's goes around its
 //!   children.
+//! - A text is a leaf as a slot is. It wraps to the width it is given, so
+//!   one that fits its content stays on one row unless a `max` stops it.
 //! - Every edge moves to the nearest device pixel by itself, and a size is
 //!   the distance between two snapped edges. Children are placed from their
 //!   parent's edges as they were before snapping, so edges that coincide
 //!   stay together and an error never adds up along a row.
 //!
 //! Modelled on std/sort.zig for the comptime callback and its context, which
-//! `insertion` takes as `lessThanFn`, and on std/multi_array_list.zig for
-//! choosing a field with a comptime enum, as `Slice.items` does. std has no
-//! layout code.
+//! `insertion` takes as `lessThanFn` after the type it sorts, as `run` takes
+//! `leafSize` after the errors it may fail with, and on
+//! std/multi_array_list.zig for choosing a field with a comptime enum, as
+//! `Slice.items` does. std has no layout code.
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -59,17 +62,19 @@ pub const Space = struct {
 
 /// Writes the `rect` of every element of `tape` and returns the root's size.
 ///
-/// `leafSize` sizes a slot. A slot whose width is `fit` is asked for its
-/// content size, with a null `width`. Every slot is then asked once more,
-/// when its width is final, with the width of its content box, and only the
-/// height of that answer is read. Slots are asked from the last to the
-/// first. When `leafSize` fails, the rectangles are left half written.
+/// `leafSize` sizes a leaf, which is a slot or a text. A leaf whose width is
+/// `fit` is asked for its content size, with a null `width`. Every leaf is
+/// then asked once more, when its width is final, with the width of its
+/// content box, and only the height of that answer is read. Leaves are asked
+/// from the last to the first. When `leafSize` fails with one of `Error`,
+/// the rectangles are left half written.
 pub fn run(
+    comptime Error: type,
     tape: *Tape,
     space: Space,
     context: anytype,
-    comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Allocator.Error!geometry.Size,
-) Allocator.Error!geometry.Size {
+    comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
+) Error!geometry.Size {
     assert(space.scale > 0);
     const nodes = tape.nodes.slice();
     if (nodes.len == 0) return .{};
@@ -82,12 +87,12 @@ pub fn run(
     const root = &columns.rect[0];
     const root_layout = &columns.layout[0];
 
-    var content = try measure(.horizontal, columns, context, leafSize);
+    var content = try measure(Error, .horizontal, columns, context, leafSize);
     root.x = 0;
     root.w = rootExtent(root_layout.width, space.width, root.w, content);
     arrange(.horizontal, columns, space.scale);
 
-    content = try measure(.vertical, columns, context, leafSize);
+    content = try measure(Error, .vertical, columns, context, leafSize);
     root.y = 0;
     root.h = rootExtent(root_layout.height, space.height, root.h, content);
     arrange(.vertical, columns, space.scale);
@@ -159,11 +164,12 @@ const Axis = enum {
 /// `fixed`, the least it can be for `grow`, and nothing for `percent`.
 /// Returns the root's content and padding.
 fn measure(
+    comptime Error: type,
     comptime axis: Axis,
     columns: Columns,
     context: anytype,
-    comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Allocator.Error!geometry.Size,
-) Allocator.Error!f32 {
+    comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
+) Error!f32 {
     var padded: f32 = 0;
     var i = columns.rect.len;
     while (i > 0) {
@@ -176,7 +182,7 @@ fn measure(
         const rect = &columns.rect[i];
         const content = switch (columns.kind[i]) {
             .box => contentExtent(axis, columns, i),
-            .slot => switch (axis) {
+            .slot, .text => switch (axis) {
                 .horizontal => switch (layout.width) {
                     .fit => (try leafSize(context, @fromBackingInt(@intCast(i)), null)).w,
                     .grow, .fixed, .percent => 0,
@@ -442,7 +448,7 @@ fn noLeaf(_: void, _: Tape.Node, _: ?f32) Allocator.Error!geometry.Size {
 /// Only a slot tells one axis from the other, so every rule a test checks
 /// this way holds along both.
 fn runBothWays(tape: *Tape, space: Space) !geometry.Size {
-    const size = try run(tape, space, {}, noLeaf);
+    const size = try run(Allocator.Error, tape, space, {}, noLeaf);
 
     var mirror: Tape = .{ .nodes = try tape.nodes.clone(std.testing.allocator) };
     defer mirror.deinit(std.testing.allocator);
@@ -456,7 +462,7 @@ fn runBothWays(tape: *Tape, space: Space) !geometry.Size {
         const padding = layout.padding;
         layout.padding = .{ .top = padding.left, .right = padding.bottom, .bottom = padding.right, .left = padding.top };
     }
-    const mirror_size = try run(&mirror, .{ .width = space.height, .height = space.width, .scale = space.scale }, {}, noLeaf);
+    const mirror_size = try run(Allocator.Error, &mirror, .{ .width = space.height, .height = space.width, .scale = space.scale }, {}, noLeaf);
 
     try std.testing.expectEqual(geometry.Size{ .w = size.h, .h = size.w }, mirror_size);
     for (tape.nodes.items(.rect), mirror.nodes.items(.rect)) |rect, mirrored| {
@@ -1015,7 +1021,7 @@ test "a slot that fits is asked for its content, then for its height" {
     var calls: [4]Paragraph.Call = undefined;
     var paragraph: Paragraph = .{ .line = .{ .w = 120, .h = 16 }, .calls = .initBuffer(&calls) };
 
-    const size = try run(&tape, .{ .width = 800, .height = 600 }, &paragraph, Paragraph.leafSize);
+    const size = try run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, &paragraph, Paragraph.leafSize);
 
     try std.testing.expectEqual(geometry.Size{ .w = 140, .h = 36 }, size);
     try expectRects(&.{
@@ -1037,7 +1043,7 @@ test "a slot given a width is asked only for its height" {
     var calls: [4]Paragraph.Call = undefined;
     var paragraph: Paragraph = .{ .line = .{ .w = 120, .h = 16 }, .calls = .initBuffer(&calls) };
 
-    const size = try run(&tape, .{ .width = 800, .height = 600 }, &paragraph, Paragraph.leafSize);
+    const size = try run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, &paragraph, Paragraph.leafSize);
 
     // The slot is 80 wide and its content box 60, so 120 of content takes
     // two lines, and the root is as high as the slot.
@@ -1060,7 +1066,7 @@ test "a slot's max makes its content wrap" {
     var calls: [4]Paragraph.Call = undefined;
     var paragraph: Paragraph = .{ .line = .{ .w = 120, .h = 16 }, .calls = .initBuffer(&calls) };
 
-    const size = try run(&tape, .{ .width = 800, .height = 600 }, &paragraph, Paragraph.leafSize);
+    const size = try run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, &paragraph, Paragraph.leafSize);
 
     try std.testing.expectEqual(geometry.Size{ .w = 60, .h = 32 }, size);
     try expectRects(&.{
@@ -1081,7 +1087,7 @@ test "a slot that is stretched is asked for its height at the stretched width" {
     var calls: [4]Paragraph.Call = undefined;
     var paragraph: Paragraph = .{ .line = .{ .w = 120, .h = 16 }, .calls = .initBuffer(&calls) };
 
-    _ = try run(&tape, .{ .width = 800, .height = 600 }, &paragraph, Paragraph.leafSize);
+    _ = try run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, &paragraph, Paragraph.leafSize);
 
     try expectRects(&.{
         .{ .x = 0, .y = 0, .w = 200, .h = 16 },
@@ -1102,7 +1108,7 @@ test "a slot with a height of its own is still told its width" {
     var calls: [4]Paragraph.Call = undefined;
     var paragraph: Paragraph = .{ .line = .{ .w = 120, .h = 16 }, .calls = .initBuffer(&calls) };
 
-    _ = try run(&tape, .{ .width = 800, .height = 600 }, &paragraph, Paragraph.leafSize);
+    _ = try run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, &paragraph, Paragraph.leafSize);
 
     try expectRects(&.{
         .{ .x = 0, .y = 0, .w = 100, .h = 55 },
@@ -1123,7 +1129,7 @@ test "a tape that is one slot" {
     var calls: [4]Paragraph.Call = undefined;
     var paragraph: Paragraph = .{ .line = .{ .w = 120, .h = 16 }, .calls = .initBuffer(&calls) };
 
-    const size = try run(&tape, .{ .width = 800, .height = 600 }, &paragraph, Paragraph.leafSize);
+    const size = try run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, &paragraph, Paragraph.leafSize);
 
     try std.testing.expectEqual(geometry.Size{ .w = 128, .h = 24 }, size);
     try expectRects(&.{.{ .x = 0, .y = 0, .w = 128, .h = 24 }}, tape);
@@ -1140,7 +1146,7 @@ test "a failure to size a slot fails the layout" {
     _ = try append(&tape, .slot, root, .{});
     var paragraph: Paragraph = .{ .line = .{ .w = 120, .h = 16 }, .calls = .initBuffer(&.{}) };
 
-    try std.testing.expectError(error.OutOfMemory, run(&tape, .{ .width = 800, .height = 600 }, &paragraph, Paragraph.leafSize));
+    try std.testing.expectError(error.OutOfMemory, run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, &paragraph, Paragraph.leafSize));
 }
 
 test "edges snap to device pixels at scale 1.5" {

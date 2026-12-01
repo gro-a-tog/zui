@@ -2,6 +2,9 @@
 //! pointer and the keyboard, over libwayland-client and libxkbcommon.
 //! `zui.backend.checkPlatform` accepts it.
 //!
+//! It speaks the protocols through the bindings that zig-wayland generates
+//! from their XML. What those leave to raw C is in `ffi/`.
+//!
 //! A platform is a handle and may be moved. What the compositor's listeners
 //! point at lives in a `Connection` and in each `Window`, on the heap. The
 //! split follows `std.http.Client` and its connections: a value that the
@@ -63,9 +66,6 @@ test {
     _ = @import("Seat.zig");
     _ = @import("Wake.zig");
     _ = @import("Window.zig");
-    _ = @import("ffi/object.zig");
-    _ = @import("ffi/wl.zig");
-    _ = @import("ffi/wp.zig");
-    _ = @import("ffi/xdg.zig");
+    _ = @import("ffi/libwayland.zig");
     _ = @import("test.zig");
 }

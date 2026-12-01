@@ -5,6 +5,7 @@
 const std = @import("std");
 const geometry = @import("geometry.zig");
 const Tape = @import("Tape.zig");
+const text = @import("text.zig");
 const Color = geometry.Color;
 
 /// How an element sizes along one axis.
@@ -104,8 +105,44 @@ pub const Box = struct {
     }
 };
 
+/// Where a text may start a new row besides its hard line breaks.
+pub const Wrap = enum(u8) {
+    /// Nowhere. A text wider than its element runs past the far edge.
+    none,
+    /// Where Unicode's line breaking algorithm allows, which in most scripts
+    /// is between words. A word wider than the element runs past the edge.
+    words,
+};
+
+/// One text element: what `Ui.write` and `Ui.print` take beside the text.
+pub const Text = struct {
+    /// Tells this element from its siblings across frames.
+    id: Tape.Id = .none,
+
+    font: text.Font = .{},
+    /// The font size in logical pixels.
+    size: f32 = 14,
+    /// The distance from one baseline to the next in logical pixels, or null
+    /// for what the font's metrics give. Whatever it has beyond the font's
+    /// ascent and descent goes half above the text and half below.
+    line_height: ?f32 = null,
+    color: Color = .rgb(0x000000),
+    wrap: Wrap = .none,
+    /// The element is as high as its rows. A text that wraps does so at the
+    /// width this gives it, so it needs one that its content does not set:
+    /// `fill`, `fixed`, `percent`, or a `fit` with a `max`.
+    width: Sizing = .auto,
+};
+
 test Sizing {
     const box: Box = .{ .width = .fill };
     try std.testing.expectEqual(Sizing{ .grow = 1 }, box.width);
     try std.testing.expectEqual(Sizing{ .fit = .{} }, box.height);
+}
+
+test Text {
+    const label: Text = .{ .size = 18 };
+    try std.testing.expectEqual(Wrap.none, label.wrap);
+    try std.testing.expectEqual(text.Font{ .family = .sans }, label.font);
+    try std.testing.expectEqual(Sizing{ .fit = .{} }, label.width);
 }

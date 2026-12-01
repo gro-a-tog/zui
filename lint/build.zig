@@ -13,16 +13,14 @@
 const std = @import("std");
 const zlinter = @import("zlinter");
 
-/// The directories no linter reads, from zui's root. This is the only list:
-/// everything else that holds Zig is linted.
+/// The directories no linter reads although git tracks them, from zui's
+/// root. This is the only list: every other Zig file that git does not
+/// ignore is linted.
 const unlinted: []const []const u8 = &.{
-    // The decision trail: design candidates and prototypes kept as evidence,
-    // which were never meant to compile.
+    // The decision trail: design candidates, prototypes and probes kept as
+    // evidence, which were never meant to compile.
     ".audit",
-    // Packages fetched for zui and for this lint package.
-    "zig-pkg",
-    "lint/zig-pkg",
-    // The gpui side of the benchmark, which is Rust with a large build tree.
+    // The gpui side of the benchmark, which is Rust.
     "bench/gpui",
 };
 
@@ -92,12 +90,20 @@ pub fn build(b: *std.Build) void {
     });
     builder.addRule(.{ .custom = .{ .name = "no_unapproved_vtable", .path = "rules/no_unapproved_vtable.zig" } }, .{});
 
-    // Both linters read every Zig file in the repository, so that a new
-    // directory is linted without anyone adding it to a list. zlinter leaves
-    // out `.zig-cache` and `zig-out` by itself.
-    builder.addPaths(.{ .include_dirs = &.{b.path("..")} });
-    for (unlinted) |directory| {
-        builder.addPaths(.{ .exclude_dirs = &.{b.path(b.fmt("../{s}", .{directory}))} });
+    // Both linters read every Zig file in the repository that git does not
+    // ignore, tracked or not. A new directory is linted without anyone
+    // adding it to a list, and a directory git ignores, such as the evidence
+    // of a proof run, never is. `ziglint.sh` asks git the same question.
+    const root = std.mem.trimEnd(u8, b.run(&.{ "git", "rev-parse", "--show-toplevel" }), "\n");
+    const listed = b.run(&.{ "git", "-C", root, "ls-files", "--cached", "--others", "--exclude-standard", "--", "*.zig" });
+    var files = std.mem.tokenizeScalar(u8, listed, '\n');
+    next_file: while (files.next()) |file| {
+        for (unlinted) |directory| {
+            if (isUnder(file, directory)) continue :next_file;
+        }
+        // A file that was deleted and not yet staged is still on git's list.
+        std.Io.Dir.cwd().access(b.graph.io, b.pathJoin(&.{ root, file }), .{}) catch continue;
+        builder.addPaths(.{ .include_files = &.{b.path(b.fmt("../{s}", .{file}))} });
     }
 
     // Run from zui's root, so the linter reports paths relative to it.
@@ -121,4 +127,9 @@ pub fn build(b: *std.Build) void {
     const lint_step = b.step("lint", "Lint zui, after testing the project's own rules");
     lint_step.dependOn(run_linter);
     lint_step.dependOn(&run_ziglint.step);
+}
+
+/// Whether `path` names something inside `directory`.
+fn isUnder(path: []const u8, directory: []const u8) bool {
+    return path.len > directory.len and path[directory.len] == '/' and std.mem.startsWith(u8, path, directory);
 }

@@ -19,12 +19,16 @@ const Io = std.Io;
 const posix = std.posix;
 const log = std.log.scoped(.wayland);
 
+const protocols = @import("wayland_protocols");
+const wl = protocols.client.wl;
+const wp = protocols.client.wp;
+const xdg = protocols.client.xdg;
+const zxdg = protocols.client.zxdg;
 const zui = @import("zui");
 const input = zui.input;
 
-const wl = @import("ffi/wl.zig");
-const wp = @import("ffi/wp.zig");
-const xdg = @import("ffi/xdg.zig");
+const libwayland = @import("ffi/libwayland.zig");
+const listen = @import("listen.zig").listen;
 const Seat = @import("Seat.zig");
 const Wake = @import("Wake.zig");
 const Window = @import("Window.zig");
@@ -42,8 +46,8 @@ wake: Wake,
 compositor: ?*wl.Compositor = null,
 wm_base: ?*xdg.WmBase = null,
 shm: ?*wl.Shm = null,
-decoration_manager: ?*xdg.DecorationManager = null,
-fractional_scale_manager: ?*wp.FractionalScaleManager = null,
+decoration_manager: ?*zxdg.DecorationManagerV1 = null,
+fractional_scale_manager: ?*wp.FractionalScaleManagerV1 = null,
 viewporter: ?*wp.Viewporter = null,
 
 seat: Seat,
@@ -66,13 +70,24 @@ pub const Options = struct {
     display: ?[]const u8 = null,
 };
 
-pub const CreateError = Allocator.Error || wl.Display.ConnectError || wl.Display.Error || Wake.InitError || error{
+pub const CreateError = Allocator.Error || DisplayError || Wake.InitError || error{
+    /// No compositor answers at the name given, or the environment names
+    /// none.
+    NoDisplay,
     /// The compositor has no `wl_compositor` or no `xdg_wm_base`, and so
     /// no way to show a window.
     ProtocolUnsupported,
 };
 
-pub const WaitError = Allocator.Error || wl.Display.Error || error{SystemResources} || posix.UnexpectedError;
+pub const WaitError = Allocator.Error || DisplayError || error{SystemResources} || posix.UnexpectedError;
+
+/// The connection is dead after either of these.
+pub const DisplayError = error{
+    /// The compositor closed the connection, or the socket failed.
+    ConnectionLost,
+    /// The compositor rejected a request. The log says which.
+    ProtocolError,
+};
 
 pub fn create(gpa: Allocator, io: Io, options: Options) CreateError!*Connection {
     const connection = try gpa.create(Connection);
@@ -84,7 +99,7 @@ pub fn create(gpa: Allocator, io: Io, options: Options) CreateError!*Connection 
     const display = display: {
         const name = if (options.display) |name| try gpa.dupeSentinel(u8, name, 0) else null;
         defer if (name) |owned| gpa.free(owned);
-        break :display try wl.Display.connect(if (name) |owned| owned.ptr else null);
+        break :display wl.Display.connect(if (name) |owned| owned.ptr else null) catch return error.NoDisplay;
     };
     errdefer display.disconnect();
 
@@ -102,13 +117,14 @@ pub fn create(gpa: Allocator, io: Io, options: Options) CreateError!*Connection 
         .seat = .init(connection),
     };
     errdefer connection.destroyGlobals();
-    registry.setListener(Connection, onRegistry, connection);
+    listen(registry, connection, onRegistry);
 
     // The compositor answers the registry with every global it has.
-    display.roundtrip() catch |err| return connection.report(err);
+    if (display.roundtrip() != .SUCCESS) return connection.displayError();
     if (connection.failure) |err| return err;
     if (connection.compositor == null or connection.wm_base == null) {
-        log.err("the compositor offers no {s}", .{if (connection.compositor == null) wl.Compositor.name else xdg.WmBase.name});
+        const missing = if (connection.compositor == null) wl.Compositor.interface else xdg.WmBase.interface;
+        log.err("the compositor offers no {s}", .{missing.name});
         return error.ProtocolUnsupported;
     }
     return connection;
@@ -201,15 +217,16 @@ fn pump(connection: *Connection, deadline: ?Io.Clock.Timestamp) WaitError!Round 
     defer if (owes_read) display.cancelRead();
 
     var fds = [_]posix.pollfd{
-        .{ .fd = display.fd(), .events = posix.POLL.IN, .revents = 0 },
+        .{ .fd = display.getFd(), .events = posix.POLL.IN, .revents = 0 },
         .{ .fd = connection.wake.fd, .events = posix.POLL.IN, .revents = 0 },
     };
-    display.flush() catch |err| switch (err) {
+    switch (display.flush()) {
+        .SUCCESS => {},
         // The socket is full. Sleep until it has room as well, and the
         // next round sends the rest.
-        error.WouldBlock => fds[0].events |= posix.POLL.OUT,
-        else => |e| return connection.report(e),
-    };
+        .AGAIN => fds[0].events |= posix.POLL.OUT,
+        else => return connection.displayError(),
+    }
 
     const sleep: ?posix.timespec = sleep: {
         // Events that the dispatch above queued go out now, and this round
@@ -235,7 +252,7 @@ fn pump(connection: *Connection, deadline: ?Io.Clock.Timestamp) WaitError!Round 
 
     if (fds[0].revents & (posix.POLL.IN | posix.POLL.ERR | posix.POLL.HUP) != 0) {
         owes_read = false;
-        display.readEvents() catch |err| return connection.report(err);
+        if (display.readEvents() != .SUCCESS) return connection.displayError();
     }
     try connection.dispatch();
     connection.seat.repeat(Io.Clock.awake.now(io));
@@ -251,63 +268,75 @@ fn pump(connection: *Connection, deadline: ?Io.Clock.Timestamp) WaitError!Round 
 }
 
 /// Calls the listeners of the events libwayland has read.
-fn dispatch(connection: *Connection) (Allocator.Error || wl.Display.Error)!void {
-    connection.display.dispatchPending() catch |err| return connection.report(err);
+fn dispatch(connection: *Connection) (Allocator.Error || DisplayError)!void {
+    if (connection.display.dispatchPending() != .SUCCESS) return connection.displayError();
     if (connection.failure) |err| {
         connection.failure = null;
         return err;
     }
 }
 
-/// Logs why the connection died, and returns the error.
-fn report(connection: *Connection, err: wl.Display.Error) wl.Display.Error {
-    switch (err) {
-        error.ConnectionLost => log.err("the connection to the compositor is lost", .{}),
-        error.ProtocolError => {
-            const protocol_error = connection.display.protocolError();
-            log.err("the compositor rejected a request: error {d} on {s}#{d}", .{
-                protocol_error.code,
-                protocol_error.interface orelse "an unknown object",
-                protocol_error.id,
-            });
-        },
+/// Says why the display failed: logs the reason, and returns it as the
+/// error the caller hands on. libwayland keeps the reason once any of its
+/// calls has failed.
+fn displayError(connection: *Connection) DisplayError {
+    if (connection.display.getError() != @backingInt(posix.E.PROTO)) {
+        log.err("the connection to the compositor is lost", .{});
+        return error.ConnectionLost;
     }
-    return err;
+    const protocol_error = libwayland.protocolError(connection.display);
+    log.err("the compositor rejected a request: error {d} on {s}#{d}", .{
+        protocol_error.code,
+        protocol_error.interface orelse "an unknown object",
+        protocol_error.id,
+    });
+    return error.ProtocolError;
 }
 
 fn onRegistry(connection: *Connection, event: wl.Registry.Event) void {
     switch (event) {
         .global => |global| connection.bind(global) catch |err| connection.fail(err),
-        .global_remove => |name| connection.seat.remove(name),
+        .global_remove => |removed| connection.seat.remove(removed.name),
     }
 }
 
+/// One thing the compositor offers: its number in the registry, the name
+/// of its interface, and the newest version of it the compositor speaks.
+const Global = @FieldType(wl.Registry.Event, "global");
+
 /// Binds `global` if the platform uses it and has none of its kind yet.
-fn bind(connection: *Connection, global: wl.Registry.Global) Allocator.Error!void {
+/// zig-wayland binds the version the compositor offers or the newest one
+/// the build generated, whichever is older.
+fn bind(connection: *Connection, global: Global) Allocator.Error!void {
     const registry = connection.registry;
-    if (global.is(wl.Compositor)) {
-        if (connection.compositor == null) connection.compositor = try registry.bind(global, wl.Compositor);
-    } else if (global.is(xdg.WmBase)) {
+    if (offers(global, wl.Compositor)) {
+        if (connection.compositor == null) connection.compositor = try registry.bind(global.name, wl.Compositor, global.version);
+    } else if (offers(global, xdg.WmBase)) {
         if (connection.wm_base != null) return;
-        const wm_base = try registry.bind(global, xdg.WmBase);
-        wm_base.setListener(Connection, onWmBase, connection);
+        const wm_base = try registry.bind(global.name, xdg.WmBase, global.version);
+        listen(wm_base, connection, onWmBase);
         connection.wm_base = wm_base;
-    } else if (global.is(wl.Shm)) {
-        if (connection.shm == null) connection.shm = try registry.bind(global, wl.Shm);
-    } else if (global.is(xdg.DecorationManager)) {
-        if (connection.decoration_manager == null) connection.decoration_manager = try registry.bind(global, xdg.DecorationManager);
-    } else if (global.is(wp.FractionalScaleManager)) {
-        if (connection.fractional_scale_manager == null) connection.fractional_scale_manager = try registry.bind(global, wp.FractionalScaleManager);
-    } else if (global.is(wp.Viewporter)) {
-        if (connection.viewporter == null) connection.viewporter = try registry.bind(global, wp.Viewporter);
-    } else if (global.is(wl.Seat)) {
-        try connection.seat.bind(registry, global);
+    } else if (offers(global, wl.Shm)) {
+        if (connection.shm == null) connection.shm = try registry.bind(global.name, wl.Shm, global.version);
+    } else if (offers(global, zxdg.DecorationManagerV1)) {
+        if (connection.decoration_manager == null) connection.decoration_manager = try registry.bind(global.name, zxdg.DecorationManagerV1, global.version);
+    } else if (offers(global, wp.FractionalScaleManagerV1)) {
+        if (connection.fractional_scale_manager == null) connection.fractional_scale_manager = try registry.bind(global.name, wp.FractionalScaleManagerV1, global.version);
+    } else if (offers(global, wp.Viewporter)) {
+        if (connection.viewporter == null) connection.viewporter = try registry.bind(global.name, wp.Viewporter, global.version);
+    } else if (offers(global, wl.Seat)) {
+        try connection.seat.bind(registry, global.name, global.version);
     }
+}
+
+/// Whether `global` is of the interface that the object type `T` speaks.
+fn offers(global: Global, comptime T: type) bool {
+    return std.mem.orderZ(u8, global.interface, T.interface.name) == .eq;
 }
 
 fn onWmBase(connection: *Connection, event: xdg.WmBase.Event) void {
     switch (event) {
-        .ping => |serial| connection.wm_base.?.pong(serial),
+        .ping => |ping| connection.wm_base.?.pong(ping.serial),
     }
 }
 
@@ -318,4 +347,18 @@ pub fn windowOf(connection: *const Connection, surface: ?*wl.Surface) ?*Window {
         if (window.wl_surface == wanted) return window;
     }
     return null;
+}
+
+test offers {
+    const seat: Global = .{ .name = 7, .interface = "wl_seat", .version = 9 };
+    try std.testing.expect(offers(seat, wl.Seat));
+    try std.testing.expect(!offers(seat, wl.Shm));
+
+    // Each global the platform binds, by the name a compositor gives it.
+    const decoration: Global = .{ .name = 11, .interface = "zxdg_decoration_manager_v1", .version = 1 };
+    try std.testing.expect(offers(decoration, zxdg.DecorationManagerV1));
+    try std.testing.expect(offers(.{ .name = 1, .interface = "wl_compositor", .version = 6 }, wl.Compositor));
+    try std.testing.expect(offers(.{ .name = 2, .interface = "xdg_wm_base", .version = 6 }, xdg.WmBase));
+    try std.testing.expect(offers(.{ .name = 3, .interface = "wp_fractional_scale_manager_v1", .version = 1 }, wp.FractionalScaleManagerV1));
+    try std.testing.expect(offers(.{ .name = 4, .interface = "wp_viewporter", .version = 1 }, wp.Viewporter));
 }
