@@ -72,6 +72,53 @@ pub const Look = struct {
     }
 };
 
+/// The shape of the pointer over an element. The names are those of CSS and
+/// of the Wayland cursor shape protocol, which a platform maps them to. A
+/// platform that has no image for a shape shows `default`.
+pub const Cursor = enum(u8) {
+    /// What the platform shows over a window: an arrow.
+    default,
+    /// A hand that points: a link or a button.
+    pointer,
+    /// An I-beam: text that can be selected or typed into.
+    text,
+    crosshair,
+    /// An open hand: something that can be dragged.
+    grab,
+    /// A closed hand: something being dragged.
+    grabbing,
+    /// Something that moves in every direction.
+    move,
+    /// What the pointer is on does not take it now.
+    not_allowed,
+    wait,
+    /// Busy, and still taking input.
+    progress,
+    help,
+    context_menu,
+    copy,
+    alias,
+    /// Resizes left and right, or up and down.
+    ew_resize,
+    ns_resize,
+    /// Resizes along a diagonal: up and right with down and left, or up and
+    /// left with down and right.
+    nesw_resize,
+    nwse_resize,
+    /// Resizes a column or a row of a table or a split.
+    col_resize,
+    row_resize,
+    /// Resizes from one edge or corner, named by its compass direction.
+    n_resize,
+    e_resize,
+    s_resize,
+    w_resize,
+    ne_resize,
+    nw_resize,
+    se_resize,
+    sw_resize,
+};
+
 /// One element. Layout fields first, then paint, then input.
 pub const Box = struct {
     /// Tells this element from its siblings across frames. A stateful
@@ -94,8 +141,9 @@ pub const Box = struct {
     /// inside it.
     hover: Look = .{},
     /// What it paints from a press of the left button on it until the
-    /// release, while the pointer stays on it. Only a `clickable` element
-    /// is pressed. Where `hover` sets the same field, `active` wins.
+    /// release, while the pointer stays on it. Only a `clickable` or a
+    /// `draggable` element is pressed. Where `hover` sets the same field,
+    /// `active` wins.
     active: Look = .{},
     /// What it paints while it has the keyboard's focus. Where `hover` or
     /// `active` sets the same field, they win.
@@ -104,6 +152,18 @@ pub const Box = struct {
     /// A press and a release of the pointer's left button on it are a click,
     /// which `Ui.wasClicked` reports.
     clickable: bool = false,
+    /// A press of a pointer button on it and a move of more than a few
+    /// pixels before the release is a drag, which `Ui.dragged` reports on
+    /// each move until the release, wherever the pointer goes. A drag is no
+    /// click. The pointer moving with a button held over an element that is
+    /// not draggable runs no body.
+    draggable: bool = false,
+    /// The shape of the pointer while it is over the element, or over an
+    /// element inside it that declares none, and while the element is being
+    /// dragged. An element with a shape takes the pointer, as a clickable
+    /// one does. On a slot, give the mounted view's first element the shape
+    /// instead: a slot has none of its own.
+    cursor: Cursor = .default,
     /// It takes the keyboard's focus: from a press of the pointer's left
     /// button on it, and from the actions `focus_next` and `focus_prev`,
     /// which go through focusable elements in declaration order.
@@ -131,7 +191,7 @@ pub const Box = struct {
     /// Whether the element asks for anything past layout and paint, which is
     /// whether the tape keeps a `Tape.Target` for it.
     pub inline fn isTarget(box: Box) bool {
-        return box.clickable or box.focusable or box.scrollable or box.key_context != .none or
+        return box.clickable or box.draggable or box.cursor != .default or box.focusable or box.scrollable or box.key_context != .none or
             box.hover.isSet() or box.active.isSet() or box.focus.isSet() or box.scroll != .none;
     }
 
