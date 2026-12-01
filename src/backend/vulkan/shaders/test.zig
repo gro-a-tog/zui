@@ -225,6 +225,16 @@ const scenes = struct {
         },
     };
 
+    pub const wide: Scene = .{
+        .name = "wide",
+        .records = &.{
+            // A border wider than the quad leaves no room for a background.
+            .quad(.{ .rect = .{ .x = 4, .y = 4, .w = 16, .h = 16 }, .background = blue, .border_color = yellow, .border_widths = .all(100) }),
+            // A left border that reaches past the middle of the quad.
+            .quad(.{ .rect = .{ .x = 28, .y = 4, .w = 16, .h = 16 }, .background = blue, .border_color = yellow, .border_widths = .{ .left = 12 } }),
+        },
+    };
+
     /// One quad from 4 to 60 on both axes, with a radius and a border width
     /// of its own at every corner and side.
     pub const corners: Scene = .{
@@ -405,6 +415,25 @@ test "a border is drawn over the background, inside the shape" {
         .{ 37, 46, yellow_pixel },
         .{ 38, 46, .{ 144, 134, 96, 255 } },
         .{ 39, 46, blue_pixel },
+    });
+}
+
+test "a border wider than half the quad ends where its width says" {
+    const drawing: Drawing = try .init(scenes.wide);
+    try drawing.expectPixels(&.{
+        .{ 4, 4, yellow_pixel },
+        .{ 12, 12, yellow_pixel },
+        .{ 19, 19, yellow_pixel },
+        .{ 20, 12, nothing },
+        // The quad covers 28 to 44, and its left border ends at 40, which
+        // is right of its middle.
+        .{ 28, 12, yellow_pixel },
+        .{ 36, 4, yellow_pixel },
+        .{ 39, 12, yellow_pixel },
+        .{ 40, 12, blue_pixel },
+        .{ 41, 4, blue_pixel },
+        .{ 43, 19, blue_pixel },
+        .{ 44, 12, nothing },
     });
 }
 
