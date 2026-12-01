@@ -27,10 +27,9 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
             .{ .name = "vulkan_c", .module = translate.createModule() },
         },
     });
-    const glslc = b.findProgramLazy(.{ .names = &.{"glslc"} });
     for ([_][]const u8{ "record.vert", "record.frag" }) |name| {
         renderer.addAnonymousImport(b.fmt("{s}.spv", .{name}), .{
-            .root_source_file = compileShader(b, glslc, b.fmt("src/backend/vulkan/shaders/{s}", .{name})),
+            .root_source_file = @import("shaders.zig").compileGlsl(b, name),
         });
     }
 
@@ -74,16 +73,4 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
     demo.addCSourceFile(.{ .file = scan_code.addOutputFileArg2("xdg-shell-protocol.c", .{}) });
     const demo_exe = b.addExecutable(.{ .name = "vulkan-demo", .root_module = demo });
     b.step("vulkan-demo", "Build the Vulkan renderer's demo into zig-out/bin").dependOn(&b.addInstallArtifact(demo_exe, .{}).step);
-}
-
-/// Compiles one GLSL shader to SPIR-V with the system's `glslc`. The depfile
-/// makes a change to a file the shader includes compile it again.
-fn compileShader(b: *std.Build, glslc: std.Build.LazyPath, source: []const u8) std.Build.LazyPath {
-    const run = b.addRunFile(glslc);
-    run.addArgs(&.{ "--target-env=vulkan1.3", "-O" });
-    run.addFileArg(b.path(source));
-    run.addArgs(&.{ "-MD", "-MF" });
-    _ = run.addDepFileOutputArg2("shader.d", .{});
-    run.addArg("-o");
-    return run.addOutputFileArg2(b.fmt("{s}.spv", .{std.Io.Dir.path.basename(source)}), .{});
 }
