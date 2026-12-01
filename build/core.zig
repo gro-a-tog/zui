@@ -11,4 +11,5 @@ const std = @import("std");
 /// each built for that copy's target and mode.
 pub fn addImports(b: *std.Build, zui: *std.Build.Module) void {
     @import("image.zig").import(b, zui);
+    @import("unicode.zig").import(b, zui);
 }
