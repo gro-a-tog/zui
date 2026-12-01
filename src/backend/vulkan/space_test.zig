@@ -446,3 +446,63 @@ test "a steady frame of a turning cube asks the renderer's allocator for nothing
         if (round == 1) try testing.expectEqual(before, failing.allocations);
     }
 }
+
+test "a draw of a 3D context that runs out of memory leaves nothing of it to the next draw" {
+    var turn: f32 = 0.25;
+    var window: zui.testing.Window = try .init(gpa, testing.io, Clipped, .{ .turn = &turn }, .{ .size = .{ .w = 160, .h = 120 }, .background = paper });
+    defer window.deinit();
+    try window.frame();
+    const drawn = &window.core.scene;
+    const size = drawn.pixelSize();
+
+    // A scene of one quad and no 3D context, with fewer segments than the
+    // 3D scene draws.
+    var flat: scene.Scene = .empty;
+    defer flat.deinit(gpa);
+    flat.viewport = drawn.viewport;
+    flat.background = paper;
+    try flat.segments.append(gpa, .{});
+    try flat.segments.items[0].records.append(gpa, .quad(.{ .rect = .{ .x = 20, .y = 20, .w = 40, .h = 30 }, .background = faces[1] }));
+    try flat.placements.append(gpa, .{ .clip = .{ .w = 4096, .h = 4096 } });
+    try flat.items.append(gpa, .{ .segment = 0, .first = 0, .len = 1, .placement = 0 });
+
+    var sound: Renderer = try .init(gpa, testing.io, try test_context.get(), .headless, size);
+    defer sound.deinit();
+    try sound.draw(drawn);
+    const expected = try sound.readPixels(gpa);
+    defer gpa.free(expected);
+    // The renderer keeps the last frame and draws only the damage.
+    flat.damageAll();
+    try sound.draw(&flat);
+    const expected_flat = try sound.readPixels(gpa);
+    defer gpa.free(expected_flat);
+
+    // Each allocation of the first draw fails in turn. The flat scene drawn
+    // into the same frame after it must show nothing of the context, and
+    // the 3D scene drawn again must show all of it.
+    var failures: usize = 0;
+    var index: usize = 0;
+    while (true) : (index += 1) {
+        var failing: testing.FailingAllocator = .init(gpa, .{ .fail_index = index });
+        var renderer: Renderer = try .init(failing.allocator(), testing.io, try test_context.get(), .headless, size);
+        defer renderer.deinit();
+        renderer.draw(drawn) catch |err| switch (err) {
+            error.OutOfMemory => {},
+            else => return err,
+        };
+        if (!failing.has_induced_failure) break;
+        failures += 1;
+        failing.fail_index = std.math.maxInt(usize);
+        flat.damageAll();
+        try renderer.draw(&flat);
+        const flat_pixels = try renderer.readPixels(gpa);
+        defer gpa.free(flat_pixels);
+        try testing.expectEqualSlices(u8, expected_flat, flat_pixels);
+        drawn.damageAll();
+        try renderer.draw(drawn);
+        const pixels = try renderer.readPixels(gpa);
+        defer gpa.free(pixels);
+        try testing.expectEqualSlices(u8, expected, pixels);
+    }
+    try testing.expect(failures > 4);
+}

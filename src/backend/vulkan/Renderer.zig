@@ -1071,6 +1071,12 @@ fn placeContexts(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) 
     const snapshot = &frame.snapshot;
     snapshot.contexts.clearRetainingCapacity();
     snapshot.runs.clearRetainingCapacity();
+    // A frame with no context then holds no run, which `draw` relies on to
+    // pass over a frame of a scene with no 3D context.
+    errdefer {
+        snapshot.contexts.clearRetainingCapacity();
+        snapshot.runs.clearRetainingCapacity();
+    }
     if (drawn.spatial.items.len == 0) return;
     const gpa = renderer.gpa;
     renderer.plane_vectors.clearRetainingCapacity();
