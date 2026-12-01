@@ -987,11 +987,18 @@ test "a paragraph whose runs and width did not change is neither shaped nor cut 
     try testing.expectEqual(layouts, kept.layouts);
 
     // The bold run is an item of its own: the others hit the line cache.
-    middle = "bbbb";
+    // Its bytes change and its length does not, so the key must hold them.
+    middle = "zzz";
     window.invalidate();
     try window.frame();
     try testing.expectEqual(4, window.text.stack.shape_calls);
     try testing.expectEqual(layouts + 1, kept.layouts);
+
+    middle = "bbbb";
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(5, window.text.stack.shape_calls);
+    try testing.expectEqual(layouts + 2, kept.layouts);
     try testing.expectEqual(Rect{ .x = 32, .w = 32, .h = 16 }, rectsOf(&window)[4]);
 }
 
