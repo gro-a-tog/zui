@@ -5,6 +5,10 @@ The table has one row per configuration. For each library it gives the number
 of runs, the median of the run medians with its range, the rectangle count,
 and the rows rendered per frame. Where both gpui and zui ran a configuration,
 the last column is the ratio of gpui's median to zui's.
+
+The table scene takes two rows, one for each kind of frame zui reports: those
+that stayed inside its overscan margin and those that left it. gpui has no
+margin and reports one kind of frame, so its runs stand in both rows.
 """
 import json
 import statistics
@@ -25,6 +29,25 @@ def fail(message):
     sys.exit(1)
 
 
+# The kinds of frame of the table scene, as zui names them in its JSON line.
+TABLE_FRAMES = ("inside", "past")
+
+
+def table_rows(run):
+    """The table scene's run as one (configuration, run) pair per kind of frame."""
+    if run["lib"] != SUBJECT:
+        # gpui builds each row that shows, and its first row twice more to measure them.
+        run["rows_rendered_per_frame"] = run.get("rows_built_most")
+        return [(("table", "-", kind, "-"), run) for kind in TABLE_FRAMES]
+    pairs = []
+    for kind in TABLE_FRAMES:
+        frames = dict(run[kind], lib=run["lib"], quads=run["quads"])
+        # The table's own body runs with the rows that came in.
+        frames["rows_rendered_per_frame"] = max(frames["views_rendered_most"] - 1, 0)
+        pairs.append((("table", "-", kind, "-"), frames))
+    return pairs
+
+
 def read_runs(lines):
     """Returns {configuration: {library: [run, ...]}} in the order of the input."""
     table = {}
@@ -33,12 +56,16 @@ def read_runs(lines):
             continue
         try:
             run = json.loads(line)
-            key = (run["size"], run["variant"], run["style"])
-            library = run["lib"]
-            run["median_ns"] + 0
+            if run.get("scene") == "table":
+                pairs = table_rows(run)
+            else:
+                pairs = [((run.get("scene", "grid"), run["size"], run["variant"], run["style"]), run)]
+            for key, frames in pairs:
+                frames["median_ns"] + 0
         except (ValueError, KeyError, TypeError) as error:
             fail(f"line {number} is not a benchmark run: {error!r}")
-        table.setdefault(key, {}).setdefault(library, []).append(run)
+        for key, frames in pairs:
+            table.setdefault(key, {}).setdefault(run["lib"], []).append(frames)
     return table
 
 
@@ -88,7 +115,7 @@ def main():
     libraries += sorted(seen - {BASELINE, SUBJECT})
     has_ratio = BASELINE in seen and SUBJECT in seen
 
-    header = ["size", "variant", "style"]
+    header = ["scene", "size", "variant", "style"]
     for library in libraries:
         header += [f"{library} runs", f"{library} median ms (range)", f"{library} rects", f"{library} rows"]
     if has_ratio:
@@ -125,6 +152,12 @@ def main():
         print("| " + " | ".join(cells) + " |")
 
     notes = []
+    if any(key[0] == "table" for key in table):
+        notes.append(
+            "The table scene. zui's frames that stayed inside its overscan margin are the row "
+            "`inside`, and those that left it the row `past`. gpui's `uniform_list` has no margin "
+            "and builds the rows that show in every frame, so both rows give gpui's one set of frames."
+        )
     fewest = min(len(group) for row in table.values() for group in row.values())
     if fewest < MIN_ROUNDS:
         notes.append(

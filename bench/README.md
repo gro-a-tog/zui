@@ -1,7 +1,7 @@
 # Running the benchmark
 
-The benchmark builds the same grid in zui and in gpui and compares the CPU
-time each needs to build one frame. `scenes.md` defines the scenes and what
+The benchmark builds the same scenes in zui and in gpui, a grid and a table
+of 100,000 rows, and compares the CPU time each needs to build one frame. `scenes.md` defines the scenes and what
 one sample measures. This file says how to build both sides, run them, read
 the table, and what a number must meet before you report it.
 
@@ -30,6 +30,18 @@ a div with `overflow_y_scroll`, and hands it each turn of the wheel with
 `Window::dispatch_event`. A binary exits with code 3 for a configuration it
 does not implement.
 
+Both binaries also take `table <frames> <warmup>` for the table scene, and
+print one JSON object for the run. gpui's side builds the table with
+`uniform_list`, which builds the rows that reach into the list and none past
+them, so it has no margin, every frame is of one kind, and its object says
+`"margin":"none"` and holds one set of frames. `uniform_list` also builds its
+first row twice more in each frame to measure the rows, so `rows_built_most`
+is the rows that show and two. gpui's side fails when a frame built any other
+number of rows, and when the finished scene holds other than six rectangles
+for each row that reaches into the window. zui's side puts the frames that
+stayed inside its overscan margin in `inside` and those that left it in
+`past`.
+
 ## Run
 
 ```sh
@@ -37,8 +49,8 @@ bench/run.sh 5 >runs.jsonl
 bench/summarize.py <runs.jsonl
 ```
 
-`run.sh [rounds]` runs every configuration of `scenes.md` once per round with
-each binary that exists, and prints the JSON lines on stdout. The default is 5
+`run.sh [rounds]` runs every configuration of `scenes.md`, the grid's and the
+table's, once per round with each binary that exists, and prints the JSON lines on stdout. The default is 5
 rounds. It prints `uptime` on stderr before and after, a line for each binary
 it did not find, and a line for each configuration a binary skipped with code
 3. Any other failure stops the run with a non-zero exit code.
@@ -60,15 +72,17 @@ summarize.py` works for a quick look, but a pipe hides the exit code of
 
 ## Read the table
 
-`summarize.py` prints one row per configuration. Each library has four
-columns:
+`summarize.py` prints one row per configuration. The table scene takes two
+rows, `inside` and `past`, one for each kind of zui's frames. gpui has no
+margin, so its one set of frames stands in both rows, and a line under the
+table says so. Each library has four columns:
 
 | Column | Meaning |
 |---|---|
 | `runs` | How many runs of this configuration the input holds. It is 0 where the library skipped the configuration. |
 | `median ms (range)` | The median of the run medians, then the lowest and the highest run median. Each run median is the median frame time of that run. |
 | `rects` | The rectangles in the finished scene. It shows that the work happened. gpui splits a bordered or rounded rectangle into several, so its `styled` count is higher than the element count. In `scroll`, gpui's scene holds only what the container shows, because gpui leaves out a primitive that its clip hides, while zui keeps every rectangle and clips it. gpui's side then checks its count and colors against the rows and cells the container shows. |
-| `rows` | The rows whose view code ran per frame, for `one-cell` only. It shows whether the library kept the rows that did not change. |
+| `rows` | The rows whose view code ran per frame, for `one-cell` and the table. In `one-cell` it shows whether the library kept the rows that did not change. In the table it is the most in any frame: for gpui the rows its list callback built, which are the rows that show and two to measure them, and for zui the row views whose body ran. |
 
 When both libraries ran a configuration, the last column is gpui's median
 divided by zui's, so a value above 1 means zui is faster. The column says

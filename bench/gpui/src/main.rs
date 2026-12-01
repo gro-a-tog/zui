@@ -1,4 +1,5 @@
 mod grid;
+mod table;
 
 use std::fmt::Display;
 use std::process::exit;
@@ -12,6 +13,7 @@ use gpui::{
 use grid::{Counters, FONT_FAMILY, Grid, GridView, SCROLL_POINT, Scroller, Style, Variant};
 
 const USAGE: &str = "usage: gpui-bench <small|large> <rebuild|one-cell|text|scroll> <frames> <warmup> [styled|plain]\n\
+                     \x20      gpui-bench table <frames> <warmup>\n\
                      text is defined for small only";
 
 struct Args {
@@ -67,7 +69,6 @@ struct SceneStats {
     glyph_sprites: Option<usize>,
 }
 
-#[cfg(any(feature = "scene-stats", feature = "scene-census"))]
 fn colors_match(quads: &[gpui::Quad], cell_colors: &[u32]) -> bool {
     use std::collections::HashSet;
 
@@ -89,11 +90,11 @@ fn colors_match(quads: &[gpui::Quad], cell_colors: &[u32]) -> bool {
 #[cfg(feature = "scene-census")]
 const SCENE_ACCESS: &str = "bench-support";
 #[cfg(feature = "scene-census")]
-fn scene_stats(window: &Window, cell_colors: &[u32]) -> SceneStats {
+fn scene_stats(window: &Window, check: impl Fn(&[gpui::Quad]) -> bool) -> SceneStats {
     let scene = window.rendered_scene();
     SceneStats {
         quads: Some(scene.quads.len()),
-        colors_match: Some(colors_match(&scene.quads, cell_colors)),
+        colors_match: Some(check(&scene.quads)),
         glyph_sprites: Some(scene.monochrome_sprites.len() + scene.subpixel_sprites.len()),
     }
 }
@@ -101,11 +102,11 @@ fn scene_stats(window: &Window, cell_colors: &[u32]) -> SceneStats {
 #[cfg(all(feature = "scene-stats", not(feature = "scene-census")))]
 const SCENE_ACCESS: &str = "test-support";
 #[cfg(all(feature = "scene-stats", not(feature = "scene-census")))]
-fn scene_stats(window: &Window, cell_colors: &[u32]) -> SceneStats {
+fn scene_stats(window: &Window, check: impl Fn(&[gpui::Quad]) -> bool) -> SceneStats {
     let quads = window.painted_quads();
     SceneStats {
         quads: Some(quads.len()),
-        colors_match: Some(colors_match(&quads, cell_colors)),
+        colors_match: Some(check(&quads)),
         glyph_sprites: None,
     }
 }
@@ -113,7 +114,7 @@ fn scene_stats(window: &Window, cell_colors: &[u32]) -> SceneStats {
 #[cfg(not(any(feature = "scene-stats", feature = "scene-census")))]
 const SCENE_ACCESS: &str = "none";
 #[cfg(not(any(feature = "scene-stats", feature = "scene-census")))]
-fn scene_stats(_window: &Window, _cell_colors: &[u32]) -> SceneStats {
+fn scene_stats(_window: &Window, _check: impl Fn(&[gpui::Quad]) -> bool) -> SceneStats {
     SceneStats::default()
 }
 
@@ -140,7 +141,12 @@ fn fail(message: impl Display) -> ! {
     exit(1)
 }
 
-fn run(args: Args, cx: &mut App) {
+/// Opens the 1920 by 1080 window of every scene on the headless platform,
+/// with the view that `build` makes as its root.
+fn open<V: Render>(
+    cx: &mut App,
+    build: impl FnOnce(&mut App) -> Entity<V>,
+) -> (AnyWindowHandle, Entity<V>) {
     if cx.compositor_name() != "headless" {
         fail(format!(
             "expected the headless platform, got {:?}",
@@ -148,9 +154,8 @@ fn run(args: Args, cx: &mut App) {
         ));
     }
 
-    let counters = Rc::new(Counters::default());
     let viewport = size(px(1920.), px(1080.));
-    let mut view: Option<Entity<GridView>> = None;
+    let mut view: Option<Entity<V>> = None;
     let window: AnyWindowHandle = cx
         .open_window(
             WindowOptions {
@@ -160,17 +165,10 @@ fn run(args: Args, cx: &mut App) {
                 ))),
                 ..Default::default()
             },
-            |_, cx| {
-                view.insert(
-                    cx.new(|cx| GridView::new(args.grid, args.variant, counters.clone(), cx)),
-                )
-                .clone()
-            },
+            |_, cx| view.insert(build(cx)).clone(),
         )
         .unwrap_or_else(|error| fail(format!("open_window: {error:#}")))
         .into();
-    let view = view.unwrap();
-    counters.take();
     cx.update_window(window, |_, window, _| {
         if window.viewport_size() != viewport || window.scale_factor() != 1. {
             fail(format!(
@@ -181,6 +179,15 @@ fn run(args: Args, cx: &mut App) {
         }
     })
     .unwrap_or_else(|error| fail(format!("update_window: {error:#}")));
+    (window, view.unwrap())
+}
+
+fn run(args: Args, cx: &mut App) {
+    let counters = Rc::new(Counters::default());
+    let (window, view) = open(cx, |cx| {
+        cx.new(|cx| GridView::new(args.grid, args.variant, counters.clone(), cx))
+    });
+    counters.take();
 
     let mut draw_ns = Vec::with_capacity(args.frames);
     let mut clear_ns = Vec::with_capacity(args.frames);
@@ -216,7 +223,7 @@ fn run(args: Args, cx: &mut App) {
             }
             if frame + 1 == args.warmup + args.frames {
                 let (rows, cell_colors) = view.read(cx).painted(cx);
-                stats = scene_stats(window, &cell_colors);
+                stats = scene_stats(window, |quads| colors_match(quads, &cell_colors));
                 if let Some(quads) = stats.quads
                     && args.grid.is_plain()
                     && quads != rows + cell_colors.len()
@@ -284,8 +291,137 @@ fn run(args: Args, cx: &mut App) {
     exit(0)
 }
 
+/// Whether `quads` hold exactly the solid colors of `expected`, one quad for
+/// each entry and no other quad that paints.
+fn colors_are(quads: &[gpui::Quad], expected: &[u32]) -> bool {
+    let bits = |color: gpui::Hsla| [color.h, color.s, color.l, color.a].map(f32::to_bits);
+    let mut want: Vec<_> = expected
+        .iter()
+        .map(|&color| bits(gpui::rgb(color).into()))
+        .collect();
+    let mut painted: Vec<_> = quads
+        .iter()
+        .filter_map(|quad| quad.background.as_solid())
+        .filter(|color| color.a > 0.)
+        .map(bits)
+        .collect();
+    want.sort_unstable();
+    painted.sort_unstable();
+    painted == want
+}
+
+/// Times the table scene of `scenes.md`. gpui's `uniform_list` builds the rows
+/// that reach into its bounds and no more, so it has no margin to stay inside,
+/// and every frame is of one kind.
+fn run_table(frames: usize, warmup: usize, cx: &mut App) {
+    let rows_built = Rc::new(table::RowsBuilt::default());
+    let (window, view) = open(cx, |cx| cx.new(|_| table::TableView::new(rows_built.clone())));
+    rows_built.take();
+
+    let mut draw_ns = Vec::with_capacity(frames);
+    let mut clear_ns = Vec::with_capacity(frames);
+    let mut built = (usize::MAX, 0);
+    let mut stats = SceneStats::default();
+    let mut scroller = table::Scroller::new();
+
+    for frame in 0..warmup + frames {
+        let turn = PlatformInput::Scroll(ScrollEvent {
+            position: table::SCROLL_POINT,
+            delta: ScrollDelta::Pixels(point(px(0.), px(-scroller.next()))),
+            ..Default::default()
+        });
+        cx.update_window(window, |_, window, cx| {
+            let start = Instant::now();
+            window.dispatch_event(turn, cx);
+            let arena = window.draw(cx);
+            let drawn = Instant::now();
+            arena.clear(cx);
+            let cleared = Instant::now();
+
+            // `uniform_list` builds its first row twice more each frame, to
+            // measure the height of every row in layout and again in prepaint.
+            let rows = rows_built.take();
+            let shows = table::rows_that_show(scroller.offset()).len();
+            if rows != shows + 2 {
+                fail(format!(
+                    "frame {frame} built {rows} rows, not the {shows} that show and two to measure"
+                ));
+            }
+            if frame < warmup {
+                return;
+            }
+            draw_ns.push((drawn - start).as_nanos() as u64);
+            clear_ns.push((cleared - drawn).as_nanos() as u64);
+            built = (built.0.min(rows), built.1.max(rows));
+            if frame + 1 == warmup + frames {
+                let expected = table::painted_colors(scroller.offset());
+                stats = scene_stats(window, |quads| colors_are(quads, &expected));
+                if let Some(quads) = stats.quads
+                    && quads != expected.len()
+                {
+                    fail(format!(
+                        "the scene holds {quads} quads, not six for each of the {} rows that show",
+                        expected.len() / 6
+                    ));
+                }
+            }
+        })
+        .unwrap_or_else(|error| fail(format!("update_window: {error:#}")));
+    }
+
+    // The rows moved up by as much as the wheel scrolled them.
+    let offset = view.read(cx).offset();
+    if offset != px(scroller.offset()) {
+        fail(format!(
+            "the table is scrolled to {offset:?}, not {}",
+            scroller.offset()
+        ));
+    }
+
+    draw_ns.sort_unstable();
+    clear_ns.sort_unstable();
+    println!(
+        "{{\"lib\":\"gpui\",\"scene\":\"table\",\"rows\":{},\"cells\":{},\"frames\":{},\"warmup\":{},\"offset\":{},\
+         \"margin\":\"none\",\"median_ns\":{},\"p10_ns\":{},\"p90_ns\":{},\"min_ns\":{},\"max_ns\":{},\
+         \"quads\":{},\"colors_match\":{},\"rows_built_least\":{},\"rows_built_most\":{},\
+         \"arena_clear_median_ns\":{},\"scene_access\":\"{}\"}}",
+        table::ROWS,
+        table::CELLS,
+        frames,
+        warmup,
+        scroller.offset(),
+        percentile(&draw_ns, 50),
+        percentile(&draw_ns, 10),
+        percentile(&draw_ns, 90),
+        draw_ns[0],
+        draw_ns[draw_ns.len() - 1],
+        json(stats.quads),
+        json(stats.colors_match),
+        built.0,
+        built.1,
+        percentile(&clear_ns, 50),
+        SCENE_ACCESS,
+    );
+    exit(0)
+}
+
+/// Reads `table <frames> <warmup>`, the table scene's arguments.
+fn parse_table(mut args: impl Iterator<Item = String>) -> Option<(usize, usize)> {
+    let frames = args.next()?.parse().ok().filter(|&frames| frames > 0)?;
+    let warmup = args.next()?.parse().ok()?;
+    args.next().is_none().then_some((frames, warmup))
+}
+
 fn main() {
-    let Some(args) = Args::parse(std::env::args().skip(1)) else {
+    let mut args = std::env::args().skip(1).peekable();
+    if args.peek().map(String::as_str) == Some("table") {
+        let Some((frames, warmup)) = parse_table(args.skip(1)) else {
+            fail(USAGE)
+        };
+        gpui_platform::headless().run(move |cx| run_table(frames, warmup, cx));
+        return;
+    }
+    let Some(args) = Args::parse(args) else {
         fail(USAGE)
     };
     gpui_platform::headless().run(move |cx| run(args, cx));

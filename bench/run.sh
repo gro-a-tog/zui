@@ -35,26 +35,31 @@ if [ -z "$present" ]; then
     exit 1
 fi
 
-# The configurations a binary said it does not implement, as lib/size/variant/style.
+# The configurations a binary said it does not implement, as lib/arguments
+# with the arguments joined by slashes.
 skipped=
 
+# run_one <lib> <argument>...
+# Runs one configuration with the binary of <lib> and prints its JSON line.
 run_one() {
     lib=$1
-    key="$lib/$size/$variant/$style"
+    shift
+    name="$*"
+    key="$lib/$(printf '%s' "$name" | tr ' ' /)"
     case " $skipped " in
         *" $key "*) return 0 ;;
     esac
     eval "binary=\$$lib"
     code=0
-    line=$("$binary" "$size" "$variant" "$frames" "$warmup" "$style") || code=$?
+    line=$("$binary" "$@") || code=$?
     case $code in
         0) printf '%s\n' "$line" ;;
         3)
             skipped="$skipped $key"
-            echo "run.sh: $lib does not implement $size $variant $style, skipping it" >&2
+            echo "run.sh: $lib does not implement $name, skipping it" >&2
             ;;
         *)
-            echo "run.sh: $lib failed on $size $variant $style with exit code $code" >&2
+            echo "run.sh: $lib failed on $name with exit code $code" >&2
             exit 1
             ;;
     esac
@@ -82,10 +87,14 @@ while [ "$round" -lt "$rounds" ]; do
             [ "$size $variant" = "large text" ] && continue
             for style in styled plain; do
                 for lib in $order; do
-                    run_one "$lib"
+                    run_one "$lib" "$size" "$variant" "$frames" "$warmup" "$style"
                 done
             done
         done
+    done
+    # The table scene, whose frames scroll a list of 100,000 rows.
+    for lib in $order; do
+        run_one "$lib" table 300 30
     done
     round=$((round + 1))
 done
