@@ -41,7 +41,6 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const Io = std.Io;
 const event_pass = @import("event_pass.zig");
 const focus = @import("focus.zig");
 const geometry = @import("geometry.zig");
@@ -128,9 +127,10 @@ const Last = struct {
     ref: Ref,
     button: Button,
     position: Point,
-    /// When it went down, in nanoseconds of the awake clock. An
-    /// `Io.Timestamp` would make every struct that holds a window 16-byte
-    /// aligned.
+    /// When it went down, in nanoseconds of the window's clock, which the
+    /// app sets from the awake clock each time it wakes and a test's harness
+    /// moves by hand. An `Io.Timestamp` would make every struct that holds a
+    /// window 16-byte aligned.
     at: i64,
     count: u32,
 };
@@ -250,7 +250,7 @@ pub fn press(core: *Core, at: Point, button: Button) Allocator.Error!void {
         try letGo(core, .cancel);
     }
     if (pointer.innermostPressable()) |over| {
-        const now: i64 = @intCast(Io.Timestamp.now(core.io, .awake).nanoseconds);
+        const now: i64 = @intCast(core.now.nanoseconds);
         const count = pointer.countPress(over.ref, button, at, now);
         pointer.held = .{ .over = over, .button = button, .start = at, .count = count };
         pointer.last = .{ .ref = over.ref, .button = button, .position = at, .at = now, .count = count };
@@ -1508,8 +1508,7 @@ test "presses on the same element soon after and close by count up to a triple c
     });
     try testing.expectEqual(1, heard.clicks[5].count);
     // And one that comes too late.
-    driver.window.core.pointer.multi_click.milliseconds = 1;
-    try testing.io.sleep(.fromMilliseconds(5), .awake);
+    try harness.advance(.fromMilliseconds(driver.window.core.pointer.multi_click.milliseconds + 1));
     try driver.clickWith(link, .left);
     try testing.expectEqual(1, heard.clicks[6].count);
 }

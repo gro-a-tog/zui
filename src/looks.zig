@@ -22,6 +22,7 @@
 
 const std = @import("std");
 const Color = @import("geometry.zig").Color;
+const field = @import("field.zig");
 const hit = @import("hit.zig");
 const Pointer = @import("Pointer.zig");
 const scene = @import("scene.zig");
@@ -54,6 +55,10 @@ pub fn refresh(core: *Core, ref: Pointer.Ref) void {
     const at = Pointer.locate(core, ref) orelse return;
     const target = core.views.items(.tape)[at.view].targets.items[at.target];
     if (!target.flags.hasAny(.looks)) return;
+    // A text field's caret and selection show with its focus, which paint
+    // left at rest as it left the field's own look. A field's box always
+    // has a focus look.
+    if (target.key_context == field.context) field.showFocus(core, ref.element);
     if (apply(core, at, stateOf(core, ref.element))) core.pending.records_patched += 1;
 }
 
