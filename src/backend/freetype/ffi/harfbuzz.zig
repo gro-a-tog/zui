@@ -15,6 +15,13 @@ pub const Blob = struct {
         return .{ .handle = c.hb_blob_create_from_file_or_fail(path.ptr) orelse return error.FileUnreadable };
     }
 
+    /// A font file that is already in memory. `file` must outlive the blob
+    /// and every font made from it. Asserts that it is shorter than 4 GiB.
+    pub fn fixed(file: []const u8) error{OutOfMemory}!Blob {
+        const len: c_uint = @intCast(file.len);
+        return .{ .handle = c.hb_blob_create_or_fail(file.ptr, len, c.HB_MEMORY_MODE_READONLY, null, null) orelse return error.OutOfMemory };
+    }
+
     pub fn close(blob: *Blob) void {
         c.hb_blob_destroy(blob.handle);
         blob.* = undefined;
@@ -56,6 +63,14 @@ pub const Font = struct {
     pub fn deinit(font: *Font) void {
         c.hb_font_destroy(font.handle);
         font.* = undefined;
+    }
+
+    /// Moves a variable font along the axis the font names `tag`, such as
+    /// `wght`. Every other axis goes to its default, and a font without
+    /// the axis stays as it is.
+    pub fn setVariation(font: Font, tag: [4]u8, value: f32) void {
+        const variation: c.hb_variation_t = .{ .tag = std.mem.readInt(u32, &tag, .big), .value = value };
+        c.hb_font_set_variations(font.handle, &variation, 1);
     }
 
     /// Sets the font size, in sixty-fourths of a pixel. Positions and

@@ -95,6 +95,40 @@ pub const Face = struct {
         };
     }
 
+    pub const VariationError = error{ OutOfMemory, AxisNotFound };
+
+    /// Moves a variable font along the axis the font names `tag`, such as
+    /// `wght`. Every other axis goes to its default.
+    pub fn setVariation(face: Face, tag: [4]u8, value: f32) VariationError!void {
+        var handle: [*c]c.FT_MM_Var = null;
+        switch (c.FT_Get_MM_Var(face.handle, &handle)) {
+            c.FT_Err_Ok => {},
+            c.FT_Err_Out_Of_Memory => return error.OutOfMemory,
+            // A font with no axes, or a FreeType built without them.
+            else => return error.AxisNotFound,
+        }
+        const axes = @as(?*c.FT_MM_Var, handle) orelse return error.AxisNotFound;
+        const slot: *c.struct_FT_GlyphSlotRec_ = face.handle.glyph;
+        defer _ = c.FT_Done_MM_Var(slot.library, axes);
+
+        const wanted = std.mem.readInt(u32, &tag, .big);
+        // FreeType takes the axes in the font's order, as far as the last
+        // one that leaves its default.
+        var coordinates: [16]c.FT_Fixed = undefined;
+        const count = @min(axes.num_axis, coordinates.len);
+        const index = for (axes.axis[0..count], coordinates[0..count], 0..) |axis, *coordinate, index| {
+            if (axis.tag == wanted) break index;
+            coordinate.* = axis.def;
+        } else return error.AxisNotFound;
+        // Sixteen bits of fraction.
+        coordinates[index] = @round(value * 65536);
+        return switch (c.FT_Set_Var_Design_Coordinates(face.handle, @intCast(index + 1), &coordinates)) {
+            c.FT_Err_Ok => {},
+            c.FT_Err_Out_Of_Memory => error.OutOfMemory,
+            else => error.AxisNotFound,
+        };
+    }
+
     pub const RenderOptions = struct {
         /// Shifts an outline right before it is rendered, in sixty-fourths
         /// of a pixel.

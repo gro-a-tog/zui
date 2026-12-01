@@ -7,6 +7,12 @@
 //! that has the characters the first one lacks. A font file is mapped into
 //! memory once, and both HarfBuzz and FreeType read it there.
 //!
+//! The stack carries the Inter typeface, so a request always gets a face.
+//! Inter serves the family of that name, any request that no installed font
+//! can serve, and every request when the options turn the installed fonts
+//! off. Each weight is one setting of the `wght` axis of a variable font
+//! that the binary holds, upright and italic.
+//!
 //! The stack reads fonts in an OpenType container and no others, as HarfBuzz
 //! does. A line is shaped in one direction, guessed from its text: nothing
 //! here reorders a line that mixes left-to-right and right-to-left text.
@@ -27,7 +33,8 @@ const log = std.log.scoped(.text);
 /// Allocates what the stack keeps. The allocator a call takes is only for
 /// the list that call appends to.
 gpa: Allocator,
-config: fontconfig.Config,
+/// Null when the options turned the installed fonts off.
+config: ?fontconfig.Config,
 library: freetype.Library,
 /// Shapes a line with the font asked for.
 buffer: harfbuzz.Buffer,
@@ -40,10 +47,28 @@ matches: std.AutoHashMapUnmanaged(text.Font, FontId),
 preferences: std.ArrayList(Preference),
 /// Indexed by `FontId`.
 faces: std.ArrayList(Face),
+/// The face of the bundled typeface at each weight, upright and then
+/// italic, once a request loaded it.
+bundled: [2]std.EnumArray(text.Font.Weight, ?FontId),
 
 pub const Options = struct {
-    /// The names that `text.Family.named` may ask for.
+    /// The names that `text.Family.named` may ask for. `Inter` needs no
+    /// entry: the stack carries that family.
     families: []const []const u8 = &.{},
+    /// Whether Fontconfig finds faces among the fonts installed on the
+    /// machine. Without them every family resolves to Inter, listed here or
+    /// not, and the fonts of the machine change nothing about the text.
+    system_fonts: bool = true,
+};
+
+/// The typeface the stack carries. The build takes the two files from the
+/// `inter` package.
+const inter = struct {
+    const family: text.Family = .named("Inter");
+    const upright = @embedFile("InterVariable.ttf");
+    const italic = @embedFile("InterVariable-Italic.ttf");
+    /// The axis of both files that a weight is a setting of.
+    const weight_axis = "wght".*;
 };
 
 comptime {
@@ -71,20 +96,29 @@ const Preference = struct {
 };
 
 const Face = struct {
-    /// The font file, and which face of it this is. Together they identify
-    /// the face. The path is Fontconfig's and lives as long as `config`.
-    path: [:0]const u8,
-    index: u32,
+    source: Source,
     blob: harfbuzz.Blob,
     font: harfbuzz.Font,
     raster: freetype.Face,
     /// The preference to search for a character this face lacks: the one
-    /// the face was first loaded for.
-    preference: u32,
+    /// the face was first loaded for. Null when the installed fonts are
+    /// off, and then nothing is searched.
+    preference: ?u32,
     /// The size `raster` was last set for, and the size of the bitmaps it
     /// renders at that setting, both in sixty-fourths of a pixel.
     raster_size: ?u32 = null,
     rendered_size: u32 = 0,
+
+    /// Where the font of a face comes from.
+    const Source = union(enum) {
+        /// A font file, and which face of it this is. Together they
+        /// identify the face. The path is Fontconfig's and lives as long as
+        /// `config`.
+        file: struct { path: [:0]const u8, index: u32 },
+        /// The typeface the stack carries. `bundled` tells these faces
+        /// apart.
+        bundled,
+    };
 
     fn deinit(face: *Face) void {
         face.raster.close();
@@ -138,8 +172,9 @@ const Face = struct {
 
 pub const InitError = Allocator.Error || fontconfig.Config.InitError || freetype.Library.InitError;
 
-/// Reads this machine's font configuration. `io` goes unused: the three
-/// libraries open and read font files themselves.
+/// Reads this machine's font configuration, unless the options turn the
+/// installed fonts off. `io` goes unused: the three libraries open and read
+/// font files themselves.
 pub fn init(gpa: Allocator, io: std.Io, options: Options) InitError!Text {
     _ = io;
 
@@ -152,8 +187,8 @@ pub fn init(gpa: Allocator, io: std.Io, options: Options) InitError!Text {
         families.putAssumeCapacityNoClobber(family, try gpa.dupeSentinel(u8, name, 0));
     }
 
-    var config: fontconfig.Config = try .init();
-    errdefer config.deinit();
+    var config: ?fontconfig.Config = if (options.system_fonts) try .init() else null;
+    errdefer if (config) |*installed| installed.deinit();
     var library: freetype.Library = try .init();
     errdefer library.deinit();
     var buffer: harfbuzz.Buffer = try .init();
@@ -170,6 +205,7 @@ pub fn init(gpa: Allocator, io: std.Io, options: Options) InitError!Text {
         .matches = .empty,
         .preferences = .empty,
         .faces = .empty,
+        .bundled = @splat(.initFill(null)),
     };
 }
 
@@ -186,7 +222,7 @@ pub fn deinit(stack: *Text) void {
     stack.fallback_buffer.deinit();
     stack.buffer.deinit();
     stack.library.deinit();
-    stack.config.deinit();
+    if (stack.config) |*config| config.deinit();
     stack.* = undefined;
 }
 
@@ -199,26 +235,38 @@ fn deinitFamilies(families: *std.AutoHashMapUnmanaged(text.Family, [:0]const u8)
 pub const MatchError = Allocator.Error || error{
     /// The font names a family that the options did not list.
     UnknownFamily,
-    /// No installed font is one the stack can read.
+    /// No installed font serves the request, and the libraries cannot read
+    /// Inter either, as a FreeType built without variable fonts cannot.
     FontNotFound,
 };
 
 /// Returns the installed face that Fontconfig ranks closest to `font`. A
 /// family that is not installed gets the face Fontconfig substitutes for
-/// it. The same face always has the same id, whatever request finds it.
+/// it. Inter comes from the binary: for the family of that name, when no
+/// installed font can be read, and for every family when the options
+/// turned the installed fonts off. The same face always has the same id,
+/// whatever request finds it.
 pub fn matchFont(stack: *Text, font: text.Font) MatchError!FontId {
     if (stack.matches.get(font)) |id| return id;
+    try stack.matches.ensureUnusedCapacity(stack.gpa, 1);
+    const id = try stack.match(font);
+    stack.matches.putAssumeCapacityNoClobber(font, id);
+    return id;
+}
 
+/// Finds the face for a request that `matches` does not hold.
+fn match(stack: *Text, font: text.Font) MatchError!FontId {
+    const config = stack.config orelse return stack.bundledFace(font, null);
     const family: [:0]const u8 = switch (font.family) {
         .sans => "sans-serif",
         .serif => "serif",
         .mono => "monospace",
+        inter.family => "Inter",
         _ => stack.families.get(font.family) orelse return error.UnknownFamily,
     };
-    try stack.matches.ensureUnusedCapacity(stack.gpa, 1);
     try stack.preferences.ensureUnusedCapacity(stack.gpa, 1);
 
-    var set = try stack.config.sort(.{
+    var set = try config.sort(.{
         .family = family,
         .weight = switch (font.weight) {
             .regular => .regular,
@@ -238,11 +286,63 @@ pub fn matchFont(stack: *Text, font: text.Font) MatchError!FontId {
     // Nothing refers to a preference that gave no face, so it can go.
     errdefer _ = stack.preferences.pop();
 
-    const id = for (0..slots.len) |index| {
-        if (try stack.candidate(preference, index)) |id| break id;
-    } else return error.FontNotFound;
-    stack.matches.putAssumeCapacityNoClobber(font, id);
-    return id;
+    // Inter is the same on every machine, so an installed copy of it never
+    // stands in for the one in the binary. The preference still says where
+    // to look for the characters Inter lacks.
+    if (font.family != inter.family) {
+        for (0..slots.len) |index| {
+            if (try stack.candidate(preference, index)) |id| return id;
+        }
+    }
+    return stack.bundledFace(font, preference);
+}
+
+/// Returns the face of Inter at the weight and slant of `font`, loading it
+/// on first use. `preference` is where shaping looks for a character the
+/// face lacks, when this call loads it.
+fn bundledFace(stack: *Text, font: text.Font, preference: ?u32) MatchError!FontId {
+    const slot = stack.bundled[@intFromBool(font.italic)].getPtr(font.weight);
+    if (slot.*) |id| return id;
+
+    const id = std.math.cast(@typeInfo(FontId).@"enum".tag_type, stack.faces.items.len) orelse return error.FontNotFound;
+    try stack.faces.ensureUnusedCapacity(stack.gpa, 1);
+
+    const file = if (font.italic) inter.italic else inter.upright;
+    const weight: f32 = switch (font.weight) {
+        .regular => 400,
+        .medium => 500,
+        .semibold => 600,
+        .bold => 700,
+    };
+    var blob: harfbuzz.Blob = try .fixed(file);
+    errdefer blob.close();
+    var shaper = harfbuzz.Font.init(blob, 0, null) catch |err| return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.UnsupportedFont => error.FontNotFound,
+    };
+    errdefer shaper.deinit();
+    shaper.setVariation(inter.weight_axis, weight);
+    var raster = stack.library.openFace(file, 0) catch |err| return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.UnsupportedFont => error.FontNotFound,
+    };
+    errdefer raster.close();
+    // The two libraries must agree on the weight, or glyphs would be drawn
+    // narrower than they are spaced.
+    raster.setVariation(inter.weight_axis, weight) catch |err| return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.AxisNotFound => error.FontNotFound,
+    };
+
+    stack.faces.appendAssumeCapacity(.{
+        .source = .bundled,
+        .blob = blob,
+        .font = shaper,
+        .raster = raster,
+        .preference = preference,
+    });
+    slot.* = @fromBackingInt(id);
+    return @fromBackingInt(id);
 }
 
 /// Returns the face of one font of a preference, loading it on first use,
@@ -274,9 +374,10 @@ fn load(stack: *Text, pattern: fontconfig.Pattern, preference: u32) (Allocator.E
     if (pattern.isVariable()) return error.Unusable;
     const path = pattern.file() orelse return error.Unusable;
     const index = pattern.index();
-    for (stack.faces.items, 0..) |face, id| {
-        if (face.index == index and std.mem.eql(u8, face.path, path)) return @fromBackingInt(@intCast(id));
-    }
+    for (stack.faces.items, 0..) |face, id| switch (face.source) {
+        .file => |file| if (file.index == index and std.mem.eql(u8, file.path, path)) return @fromBackingInt(@intCast(id)),
+        .bundled => {},
+    };
 
     const id = std.math.cast(@typeInfo(FontId).@"enum".tag_type, stack.faces.items.len) orelse return error.Unusable;
     try stack.faces.ensureUnusedCapacity(stack.gpa, 1);
@@ -306,8 +407,7 @@ fn load(stack: *Text, pattern: fontconfig.Pattern, preference: u32) (Allocator.E
     };
 
     stack.faces.appendAssumeCapacity(.{
-        .path = path,
-        .index = index,
+        .source = .{ .file = .{ .path = path, .index = index } },
         .blob = blob,
         .font = font,
         .raster = raster,
@@ -334,7 +434,9 @@ pub const ShapeError = Allocator.Error;
 /// `font` at `px` device pixels. HarfBuzz guesses the direction and the
 /// script from the text. Where `font` lacks a character, the run is shaped
 /// with the first face Fontconfig prefers that has it, and its glyphs name
-/// that face. A character no installed face has keeps glyph 0 of `font`.
+/// that face. A character no installed face has keeps glyph 0 of `font`,
+/// and so does every character `font` lacks when the installed fonts are
+/// off.
 pub fn shape(stack: *Text, gpa: Allocator, line: []const u8, font: FontId, px: f32, out: *std.ArrayList(text.ShapedGlyph)) ShapeError!void {
     const size = text.GlyphKey.sizeFromPixels(px);
     const primary = stack.faces.items[@backingInt(font)].font;
@@ -387,7 +489,7 @@ fn fallbackFor(stack: *Text, font: FontId, cluster: []const u8) Allocator.Error!
     var characters: Characters = .init(cluster);
     if (characters.next() == null) return null;
 
-    const preference = stack.faces.items[@backingInt(font)].preference;
+    const preference = stack.faces.items[@backingInt(font)].preference orelse return null;
     const set = stack.preferences.items[preference].set;
     for (0..set.len()) |index| {
         // Fontconfig's record of the file answers first, so that a font
@@ -1079,9 +1181,21 @@ test "a color glyph rasterizes at the key's size with straight alpha" {
 }
 
 test "warm requests allocate nothing" {
+    try expectWarmRequestsAllocateNothing(.{}, .{ .weight = .medium });
+}
+
+test "warm requests for Inter allocate nothing" {
+    try expectWarmRequestsAllocateNothing(.{ .system_fonts = false }, .{ .weight = .medium });
+    // Here the character Inter lacks comes from an installed face.
+    try expectWarmRequestsAllocateNothing(.{}, .{ .family = .named("Inter"), .weight = .medium });
+}
+
+/// Asks a new stack twice for the face, the metrics, the glyphs and the
+/// bitmaps of one line, and fails unless the second time allocates nothing.
+fn expectWarmRequestsAllocateNothing(options: Options, request: text.Font) !void {
     var counting: testing.FailingAllocator = .init(testing.allocator, .{});
     const gpa = counting.allocator();
-    var stack: Text = try .init(gpa, testing.io, .{});
+    var stack: Text = try .init(gpa, testing.io, options);
     defer stack.deinit();
 
     // The line needs a second face on any machine whose sans face has no
@@ -1096,7 +1210,7 @@ test "warm requests allocate nothing" {
     var bytes: [2]usize = undefined;
     for (&allocations, &bytes) |*allocation_count, *byte_count| {
         glyphs.clearRetainingCapacity();
-        const font = try stack.matchFont(.{ .weight = .medium });
+        const font = try stack.matchFont(request);
         _ = stack.metrics(font, 16);
         try stack.shape(gpa, line, font, 16, &glyphs);
         for (glyphs.items) |glyph| {
@@ -1114,6 +1228,241 @@ test "warm requests allocate nothing" {
     try testing.expect(allocations[0] > 0);
     try testing.expectEqual(allocations[0], allocations[1]);
     try testing.expectEqual(bytes[0], bytes[1]);
+}
+
+test "without the installed fonts every family resolves to Inter" {
+    var stack: Text = try .init(testing.allocator, testing.io, .{ .system_fonts = false });
+    defer stack.deinit();
+
+    const regular = try stack.matchFont(.{});
+    // The options listed neither name.
+    for ([_]text.Family{ .sans, .serif, .mono, .named("Inter"), .named("No Such Family 7f3a") }) |family| {
+        try testing.expectEqual(regular, try stack.matchFont(.{ .family = family }));
+    }
+    const bold = try stack.matchFont(.{ .weight = .bold });
+    try testing.expect(regular != bold);
+    try testing.expectEqual(bold, try stack.matchFont(.{ .family = .mono, .weight = .bold }));
+    try testing.expect(regular != try stack.matchFont(.{ .italic = true }));
+
+    // Inter's own line metrics: 1984 up and 494 down of 2048 units an em,
+    // and no gap.
+    const metrics_at_16 = stack.metrics(regular, 16);
+    try testing.expectApproxEqAbs(15.5, metrics_at_16.ascent, 1.0 / 64.0);
+    try testing.expectApproxEqAbs(3.859375, metrics_at_16.descent, 1.0 / 64.0);
+    try testing.expectEqual(0, metrics_at_16.line_gap);
+}
+
+test "Latin text shapes and rasterizes from Inter without the installed fonts" {
+    const gpa = testing.allocator;
+    var stack: Text = try .init(gpa, testing.io, .{ .system_fonts = false });
+    defer stack.deinit();
+    const font = try stack.matchFont(.{});
+
+    var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+    try stack.shape(gpa, hello, font, 16, &glyphs);
+    try testing.expectEqual(hello.len, glyphs.items.len);
+    // The font is the same bytes on every machine, so the line is as wide
+    // on every machine.
+    try testing.expectApproxEqAbs(38.5625, lineWidth(glyphs.items), 1.0 / 16.0);
+
+    var bitmap: std.ArrayList(u8) = .empty;
+    defer bitmap.deinit(gpa);
+    for (glyphs.items, 0..) |glyph, index| {
+        try testing.expect(glyph.glyph != 0);
+        try testing.expectEqual(font, glyph.font);
+        try testing.expectEqual(index, glyph.cluster);
+
+        bitmap.clearRetainingCapacity();
+        const image = try stack.rasterize(gpa, .{
+            .font = glyph.font,
+            .glyph = glyph.glyph,
+            .size = text.GlyphKey.sizeFromPixels(16),
+            .subpixel_x = 0,
+        }, &bitmap);
+        try testing.expectEqual(.a8, image.format);
+        try testing.expectEqual(@as(usize, image.width) * image.height, bitmap.items.len);
+        try testing.expect(std.mem.max(u8, bitmap.items) > 192);
+    }
+}
+
+test "each heavier weight of Inter shapes wider and draws darker" {
+    const gpa = testing.allocator;
+    var stack: Text = try .init(gpa, testing.io, .{ .system_fonts = false });
+    defer stack.deinit();
+
+    var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+    var bitmap: std.ArrayList(u8) = .empty;
+    defer bitmap.deinit(gpa);
+    var lighter_width: f32 = 0;
+    var lighter_ink: usize = 0;
+    for ([_]text.Font.Weight{ .regular, .medium, .semibold, .bold }) |weight| {
+        const font = try stack.matchFont(.{ .weight = weight });
+        glyphs.clearRetainingCapacity();
+        try stack.shape(gpa, hello, font, 32, &glyphs);
+        const width = lineWidth(glyphs.items);
+        try testing.expect(width > lighter_width);
+        lighter_width = width;
+
+        bitmap.clearRetainingCapacity();
+        _ = try stack.rasterize(gpa, .{
+            .font = font,
+            .glyph = glyphs.items[0].glyph,
+            .size = text.GlyphKey.sizeFromPixels(32),
+            .subpixel_x = 0,
+        }, &bitmap);
+        var ink: usize = 0;
+        for (bitmap.items) |coverage| ink += coverage;
+        // The stems of a weight are at least a tenth heavier than those of
+        // the weight before it.
+        try testing.expect(ink * 10 > lighter_ink * 11);
+        lighter_ink = ink;
+    }
+}
+
+test "italic Inter leans" {
+    const gpa = testing.allocator;
+    var stack: Text = try .init(gpa, testing.io, .{ .system_fonts = false });
+    defer stack.deinit();
+
+    var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+    var bitmap: std.ArrayList(u8) = .empty;
+    defer bitmap.deinit(gpa);
+    var widths: [2]u16 = undefined;
+    for (&widths, [_]bool{ false, true }) |*width, italic| {
+        const font = try stack.matchFont(.{ .italic = italic });
+        glyphs.clearRetainingCapacity();
+        try stack.shape(gpa, "l", font, 32, &glyphs);
+        bitmap.clearRetainingCapacity();
+        const image = try stack.rasterize(gpa, .{
+            .font = font,
+            .glyph = glyphs.items[0].glyph,
+            .size = text.GlyphKey.sizeFromPixels(32),
+            .subpixel_x = 0,
+        }, &bitmap);
+        try testing.expectEqual(24, image.height);
+        width.* = image.width;
+    }
+    // An upright stem covers its own width. A stem that leans covers more.
+    try testing.expect(widths[1] >= widths[0] + 2);
+}
+
+test "a character Inter lacks draws the missing glyph without the installed fonts" {
+    const gpa = testing.allocator;
+    var stack: Text = try .init(gpa, testing.io, .{ .system_fonts = false });
+    defer stack.deinit();
+    const font = try stack.matchFont(.{});
+
+    // Inter has no CJK.
+    var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+    try stack.shape(gpa, "a\u{4e2d}b", font, 16, &glyphs);
+
+    try testing.expectEqual(3, glyphs.items.len);
+    try testing.expectEqual(0, glyphs.items[1].glyph);
+    try testing.expectEqual(font, glyphs.items[1].font);
+    try testing.expectEqual(1, glyphs.items[1].cluster);
+    try testing.expect(glyphs.items[1].advance > 0);
+    try testing.expect(glyphs.items[2].glyph != 0);
+    try testing.expectEqual(4, glyphs.items[2].cluster);
+
+    // The glyph is a box that stands on the baseline: ink around a hollow.
+    var bitmap: std.ArrayList(u8) = .empty;
+    defer bitmap.deinit(gpa);
+    const image = try stack.rasterize(gpa, .{
+        .font = font,
+        .glyph = 0,
+        .size = text.GlyphKey.sizeFromPixels(16),
+        .subpixel_x = 0,
+    }, &bitmap);
+    try testing.expectEqual(.a8, image.format);
+    try testing.expect(image.width >= 4);
+    try testing.expect(image.height >= 12);
+    try testing.expect(std.mem.max(u8, bitmap.items) > 192);
+    try testing.expect(std.mem.min(u8, bitmap.items) < 64);
+}
+
+test "the family named Inter comes from the binary, listed or not" {
+    const gpa = testing.allocator;
+    // Neither stack was told the name, and only the first asks Fontconfig.
+    var stacks: [2]Text = .{
+        try .init(gpa, testing.io, .{}),
+        try .init(gpa, testing.io, .{ .system_fonts = false }),
+    };
+    defer for (&stacks) |*stack| stack.deinit();
+
+    var lines: [2]std.ArrayList(text.ShapedGlyph) = @splat(.empty);
+    defer for (&lines) |*line| line.deinit(gpa);
+    for (&stacks, &lines) |*stack, *line| {
+        const font = try stack.matchFont(.{ .family = .named("Inter"), .weight = .semibold });
+        try stack.shape(gpa, hello, font, 16, line);
+    }
+    try testing.expectEqual(hello.len, lines[0].items.len);
+    for (lines[0].items, lines[1].items) |installed, bundled| {
+        try testing.expect(installed.glyph != 0);
+        try testing.expectEqual(bundled.glyph, installed.glyph);
+        try testing.expectEqual(bundled.advance, installed.advance);
+    }
+}
+
+test "Inter takes a character it lacks from an installed face" {
+    const gpa = testing.allocator;
+    const line = "a\u{4e2d}";
+    try skipUnlessInstalled(line);
+
+    var stack: Text = try .init(gpa, testing.io, .{});
+    defer stack.deinit();
+    const font = try stack.matchFont(.{ .family = .named("Inter") });
+
+    var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+    try stack.shape(gpa, line, font, 16, &glyphs);
+    try testing.expectEqual(2, glyphs.items.len);
+    try testing.expectEqual(font, glyphs.items[0].font);
+    try testing.expect(glyphs.items[1].glyph != 0);
+    try testing.expect(glyphs.items[1].font != font);
+}
+
+test "a request that no installed font serves gets Inter" {
+    // Only a machine with no font installed has such a request. The build
+    // runs these tests a second time as one.
+    {
+        var config: fontconfig.Config = try .init();
+        defer config.deinit();
+        var set = try config.sort(.{ .family = "sans-serif" });
+        defer set.deinit();
+        if (set.len() != 0) return;
+    }
+
+    const gpa = testing.allocator;
+    var stacks: [2]Text = .{
+        try .init(gpa, testing.io, .{ .families = &.{"No Such Family 7f3a"} }),
+        try .init(gpa, testing.io, .{ .system_fonts = false }),
+    };
+    defer for (&stacks) |*stack| stack.deinit();
+
+    const requests = [_]text.Font{
+        .{},
+        .{ .family = .serif, .weight = .bold },
+        .{ .family = .mono, .italic = true },
+        .{ .family = .named("No Such Family 7f3a") },
+    };
+    var lines: [2]std.ArrayList(text.ShapedGlyph) = @splat(.empty);
+    defer for (&lines) |*line| line.deinit(gpa);
+    for (requests) |request| {
+        for (&stacks, &lines) |*stack, *line| {
+            line.clearRetainingCapacity();
+            try stack.shape(gpa, hello, try stack.matchFont(request), 16, line);
+        }
+        try testing.expectEqual(hello.len, lines[0].items.len);
+        for (lines[0].items, lines[1].items) |fallen, bundled| {
+            try testing.expect(fallen.glyph != 0);
+            try testing.expectEqual(bundled.glyph, fallen.glyph);
+            try testing.expectEqual(bundled.advance, fallen.advance);
+        }
+    }
 }
 
 test "the ink of a drawn line sits on its baseline" {
@@ -1153,10 +1502,13 @@ test "the ink of a drawn line sits on its baseline" {
 test "a specimen of drawn lines, written when ZUI_TEXT_SPECIMEN names a file" {
     const path = testing.environ.getPosix("ZUI_TEXT_SPECIMEN") orelse return;
     const gpa = testing.allocator;
-    var stack: Text = try .init(gpa, testing.io, .{ .families = &.{"emoji"} });
-    defer stack.deinit();
+    var installed: Text = try .init(gpa, testing.io, .{ .families = &.{"emoji"} });
+    defer installed.deinit();
+    var bundled: Text = try .init(gpa, testing.io, .{ .system_fonts = false });
+    defer bundled.deinit();
 
-    const Line = struct { font: text.Font, px: f32, string: []const u8 };
+    const Line = struct { font: text.Font, px: f32, string: []const u8, stack: enum { installed, bundled } = .installed };
+    const inter_family: text.Family = .named("Inter");
     const lines = [_]Line{
         .{ .font = .{}, .px = 32, .string = "Hxgjy Hello, zui! 0123456789" },
         .{ .font = .{}, .px = 13, .string = "The quick brown fox jumps over the lazy dog. office waffle AVATAR" },
@@ -1170,6 +1522,18 @@ test "a specimen of drawn lines, written when ZUI_TEXT_SPECIMEN names a file" {
         .{ .font = .{ .family = .named("emoji") }, .px = 40, .string = "\u{1f642}\u{1f1ef}\u{1f1f5}" },
         .{ .font = .{}, .px = 24, .string = "\u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{5e2}\u{5d5}\u{5dc}\u{5dd}" },
         .{ .font = .{}, .px = 24, .string = "\u{645}\u{631}\u{62d}\u{628}\u{627}" },
+        // Inter from the binary. These rows look the same on every machine.
+        .{ .font = .{}, .px = 32, .string = "Hxgjy Hello, zui! 0123456789", .stack = .bundled },
+        .{ .font = .{}, .px = 13, .string = "The quick brown fox jumps over the lazy dog. office waffle AVATAR", .stack = .bundled },
+        .{ .font = .{ .weight = .medium }, .px = 20, .string = "Inter medium 500,", .stack = .bundled },
+        .{ .font = .{ .weight = .semibold }, .px = 20, .string = "semibold 600,", .stack = .bundled },
+        .{ .font = .{ .weight = .bold }, .px = 20, .string = "bold 700,", .stack = .bundled },
+        .{ .font = .{ .italic = true }, .px = 20, .string = "italic, ", .stack = .bundled },
+        .{ .font = .{ .weight = .bold, .italic = true }, .px = 20, .string = "bold italic.", .stack = .bundled },
+        // The same line twice: with no installed font to turn to, then
+        // with them.
+        .{ .font = .{ .family = inter_family }, .px = 24, .string = "A\u{e9}\u{4e2d}\u{6587} \u{3a9}\u{43c}\u{435}\u{433}\u{430} \u{1f642}", .stack = .bundled },
+        .{ .font = .{ .family = inter_family }, .px = 24, .string = "A\u{e9}\u{4e2d}\u{6587} \u{3a9}\u{43c}\u{435}\u{433}\u{430} \u{1f642}" },
     };
 
     const margin = 12;
@@ -1179,11 +1543,15 @@ test "a specimen of drawn lines, written when ZUI_TEXT_SPECIMEN names a file" {
     var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
     defer glyphs.deinit(gpa);
     for (lines, 0..) |line, row| {
+        const stack = switch (line.stack) {
+            .installed => &installed,
+            .bundled => &bundled,
+        };
         const font = try stack.matchFont(line.font);
         glyphs.clearRetainingCapacity();
         try stack.shape(gpa, line.string, font, line.px, &glyphs);
         const baseline: f32 = @floatFromInt(((row + 1) * row_height) - 8);
-        try canvas.draw(gpa, &stack, glyphs.items, line.px, margin, baseline);
+        try canvas.draw(gpa, stack, glyphs.items, line.px, margin, baseline);
     }
     try canvas.write(testing.io, path);
 }
