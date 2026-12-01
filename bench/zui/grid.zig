@@ -42,7 +42,13 @@ pub const Variant = enum {
     rebuild,
     /// The version of one cell goes up, a different cell each frame.
     one_cell,
+    /// As `rebuild`, and every cell shows its label.
+    text,
 };
+
+/// How a cell's label looks: 10 pixels of the sans-serif font on a line of
+/// 12, which is the height of a cell of the small grid.
+pub const label_look: zui.style.Text = .{ .size = 10, .line_height = 12 };
 
 /// The color of the cell at `row` and `index` whose version is `version`.
 pub fn cellColor(row: usize, index: usize, version: u32) Color {
@@ -59,26 +65,56 @@ pub const State = struct {
     /// changes. A row view takes it beside the pointer it reads the versions
     /// through, so that zui runs the row again.
     revisions: []u32,
+    /// The label of every cell, row by row: `r<row>c<index>`. A label never
+    /// changes, so the app formats each once and not in every frame, as the
+    /// gpui side keeps a string for each.
+    labels: []const []const u8,
+    /// What `labels` point into.
+    label_bytes: []const u8,
 
     pub fn init(gpa: std.mem.Allocator, grid: Grid, style: Style) std.mem.Allocator.Error!State {
         const versions = try gpa.alloc(u32, grid.rows * grid.cells);
         errdefer gpa.free(versions);
         const revisions = try gpa.alloc(u32, grid.rows);
+        errdefer gpa.free(revisions);
         @memset(versions, 0);
         @memset(revisions, 0);
-        return .{ .grid = grid, .style = style, .versions = versions, .revisions = revisions };
+
+        var len: usize = 0;
+        for (0..grid.rows) |row| {
+            for (0..grid.cells) |index| len += std.fmt.count(label_format, .{ row, index });
+        }
+        const label_bytes = try gpa.alloc(u8, len);
+        errdefer gpa.free(label_bytes);
+        const labels = try gpa.alloc([]const u8, grid.rows * grid.cells);
+        var rest = label_bytes;
+        for (labels, 0..) |*label, cell| {
+            label.* = std.mem.print(rest, label_format, .{ cell / grid.cells, cell % grid.cells }) catch unreachable;
+            rest = rest[label.len..];
+        }
+        return .{ .grid = grid, .style = style, .versions = versions, .revisions = revisions, .labels = labels, .label_bytes = label_bytes };
     }
 
     pub fn deinit(state: *State, gpa: std.mem.Allocator) void {
         gpa.free(state.versions);
         gpa.free(state.revisions);
+        gpa.free(state.labels);
+        gpa.free(state.label_bytes);
         state.* = undefined;
+    }
+
+    const label_format = "r{d}c{d}";
+
+    /// How many glyphs the labels have between them. Every byte of a label
+    /// is one letter or digit.
+    pub fn labelGlyphs(state: *const State) usize {
+        return state.label_bytes.len;
     }
 
     /// Changes the state as `variant` says for frame number `frame`.
     pub fn advance(state: *State, variant: Variant, frame: usize) void {
         switch (variant) {
-            .rebuild => {
+            .rebuild, .text => {
                 @memset(state.versions, @intCast(frame));
                 for (state.revisions) |*revision| revision.* +%= 1;
             },
@@ -105,9 +141,13 @@ pub const State = struct {
         };
     }
 
-    fn declareCells(state: *const State, ui: *Ui, row: usize) void {
+    /// Declares the cells of `row`, each with its label inside it when
+    /// `with_labels` says so. The choice is made at compile time, so that a
+    /// grid with no text runs the code it ran before text existed.
+    fn declareCells(state: *const State, ui: *Ui, row: usize, comptime with_labels: bool) void {
         const grid = state.grid;
         const versions = state.versions[row * grid.cells ..][0..grid.cells];
+        const labels = state.labels[row * grid.cells ..][0..grid.cells];
         for (versions, 0..) |version, index| {
             var cell: zui.style.Box = .{
                 .width = if (index % 2 == 0) .fill else .{ .fixed = grid.fixed_w },
@@ -118,7 +158,9 @@ pub const State = struct {
                 cell.border = .{ .widths = .all(1), .color = .rgb(0xffffff) };
                 cell.radius = .all(3);
             }
-            ui.close(ui.open(cell));
+            const node = ui.open(cell);
+            if (with_labels) ui.write(labels[index], label_look);
+            ui.close(node);
         }
     }
 };
@@ -135,7 +177,23 @@ pub const Whole = struct {
         for (0..state.grid.rows) |row| {
             const node = ui.open(state.rowBox());
             defer ui.close(node);
-            state.declareCells(ui, row);
+            state.declareCells(ui, row, false);
+        }
+    }
+};
+
+/// The whole grid in one view with a label in every cell, for `text`.
+pub const Labelled = struct {
+    pub const Props = struct { state: *const State };
+
+    pub fn render(_: *Labelled, ui: *Ui, props: Props) !void {
+        const state = props.state;
+        const root = ui.open(state.rootBox());
+        defer ui.close(root);
+        for (0..state.grid.rows) |row| {
+            const node = ui.open(state.rowBox());
+            defer ui.close(node);
+            state.declareCells(ui, row, true);
         }
     }
 };
@@ -162,7 +220,7 @@ pub const Row = struct {
         const state = props.state;
         const node = ui.open(state.rowBox());
         defer ui.close(node);
-        state.declareCells(ui, props.row);
+        state.declareCells(ui, props.row, false);
     }
 };
 
@@ -170,21 +228,40 @@ pub const Row = struct {
 pub const window_options: zui.testing.Window.Options = .{ .size = .{ .w = 1920, .h = 1080 } };
 
 /// Whether `records` are the grid's rectangles in paint order, each row and
-/// then its cells, in the colors the state gives them. This is how a run
-/// shows that the frame it timed painted the state it was given.
-pub fn matches(state: *const State, records: []const zui.scene.Record) bool {
+/// then its cells, in the colors the state gives them, and nothing else.
+/// With `with_labels`, each cell is followed by one glyph inside it for each
+/// byte of its label. This is how a run shows that the frame it timed
+/// painted the state it was given.
+pub fn matches(state: *const State, records: []const zui.scene.Record, with_labels: bool) bool {
     const grid = state.grid;
-    if (records.len != grid.rectangles()) return false;
     var next: usize = 0;
     for (0..grid.rows) |row| {
+        if (next == records.len or records[next].kind != .quad) return false;
         if (!std.meta.eql(records[next].color, row_background)) return false;
         next += 1;
         for (0..grid.cells) |index| {
-            if (!std.meta.eql(records[next].color, cellColor(row, index, state.versions[(row * grid.cells) + index]))) return false;
+            if (next == records.len or records[next].kind != .quad) return false;
+            const cell = records[next];
+            if (!std.meta.eql(cell.color, cellColor(row, index, state.versions[(row * grid.cells) + index]))) return false;
             next += 1;
+            if (!with_labels) continue;
+            for (state.labels[(row * grid.cells) + index]) |_| {
+                if (next == records.len or records[next].kind != .glyph) return false;
+                const glyph = records[next].rect;
+                if (glyph.x < cell.rect.x or glyph.x + glyph.w > cell.rect.x + cell.rect.w) return false;
+                if (glyph.y < cell.rect.y or glyph.y + glyph.h > cell.rect.y + cell.rect.h) return false;
+                next += 1;
+            }
         }
     }
-    return true;
+    return next == records.len;
+}
+
+/// How many of `records` are of `kind`.
+pub fn countOf(records: []const zui.scene.Record, kind: zui.scene.Record.Kind) usize {
+    var count: usize = 0;
+    for (records) |record| count += @intFromBool(record.kind == kind);
+    return count;
 }
 
 const testing = std.testing;
@@ -202,7 +279,7 @@ fn expectScene(grid: Grid, style: Style, comptime View: type) !void {
     try testing.expectEqual(grid.rectangles(), window.renderer.count());
     const records = try window.renderer.records(gpa);
     defer gpa.free(records);
-    try testing.expect(matches(&state, records));
+    try testing.expect(matches(&state, records, false));
     // Every element is on screen.
     for (records) |record| {
         try testing.expect(record.rect.x >= 0 and record.rect.x + record.rect.w <= 1920);
@@ -261,7 +338,7 @@ test "rebuild renders every view" {
         try testing.expectEqual(FrameStats{ .views_rendered = 1, .layouts = 1, .segments_painted = 1, .placements = 1 }, window.core.stats);
         const records = try window.renderer.records(gpa);
         defer gpa.free(records);
-        try testing.expect(matches(&state, records));
+        try testing.expect(matches(&state, records, false));
     }
 }
 
@@ -299,6 +376,52 @@ test "one-cell renders the root and one row" {
         try testing.expectEqual(frame < 20, segments[1].generation != generation);
         const records = try window.renderer.records(gpa);
         defer gpa.free(records);
-        try testing.expect(matches(&state, records));
+        try testing.expect(matches(&state, records, false));
     }
+}
+
+test "text shows a label in every cell, 5,300 glyphs in all, and a warm frame asks the text stack nothing" {
+    const gpa = testing.allocator;
+    var state: State = try .init(gpa, .small, .styled);
+    defer state.deinit(gpa);
+    try testing.expectEqualStrings("r0c0", state.labels[0]);
+    try testing.expectEqualStrings("r12c7", state.labels[(12 * 20) + 7]);
+    try testing.expectEqualStrings("r49c19", state.labels[999]);
+    try testing.expectEqual(5300, state.labelGlyphs());
+
+    var window: Window = try .init(gpa, testing.io, Labelled, .{ .state = &state }, window_options);
+    defer window.deinit();
+    for (0..3) |frame| {
+        const stack = window.text.stack;
+        const lookups = window.text.atlas.lookups;
+        state.advance(.text, frame);
+        window.invalidate();
+        try window.frame();
+        try testing.expectEqual(FrameStats{ .views_rendered = 1, .layouts = 1, .segments_painted = 1, .placements = 1 }, window.core.stats);
+
+        const records = try window.renderer.records(gpa);
+        defer gpa.free(records);
+        try testing.expect(matches(&state, records, true));
+        try testing.expect(!matches(&state, records, false));
+        try testing.expectEqual(Grid.small.rectangles(), countOf(records, .quad));
+        try testing.expectEqual(5300, countOf(records, .glyph));
+        if (frame == 0) {
+            // A thousand labels, and the twelve glyphs they are made of.
+            try testing.expectEqual(1000, window.text.stack.shape_calls);
+            try testing.expectEqual(12, window.text.stack.rasterize_calls);
+        } else {
+            try testing.expectEqual(stack, window.text.stack);
+            try testing.expectEqual(lookups, window.text.atlas.lookups);
+        }
+    }
+
+    // A label is as high as its cell, and its glyphs are the stack's boxes
+    // of 5 by 8 on a baseline 8 below the top.
+    const records = try window.renderer.records(gpa);
+    defer gpa.free(records);
+    try testing.expectEqual(zui.geometry.Rect{ .x = 10, .y = 10, .w = 138, .h = 12 }, records[1].rect);
+    try testing.expectEqual(zui.geometry.Rect{ .x = 10, .y = 10, .w = 5, .h = 8 }, records[2].rect);
+    try testing.expectEqual(zui.geometry.Rect{ .x = 25, .y = 10, .w = 5, .h = 8 }, records[5].rect);
+    const tape = &window.core.views.items(.tape)[0];
+    try testing.expectEqual(zui.geometry.Rect{ .x = 10, .y = 10, .w = 20, .h = 12 }, tape.nodes.items(.rect)[3]);
 }
