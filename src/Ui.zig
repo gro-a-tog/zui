@@ -128,8 +128,7 @@ fn appendText(ui: *Ui, start: usize, look: style.Text) Allocator.Error!void {
     const tape = ui.tape;
     try tape.texts.ensureUnusedCapacity(ui.core.gpa, 1);
     const element = try ui.append(.text, .{ .id = look.id, .width = look.width });
-    ui.nodes.items(.payload)[element.index] = @intCast(tape.texts.items.len);
-    tape.texts.appendAssumeCapacity(.{
+    ui.nodes.items(.payload)[element.index] = tape.appendTextAssumeCapacity(.{
         .start = @intCast(start),
         .len = @intCast(tape.bytes.items.len - start),
         .font = look.font,

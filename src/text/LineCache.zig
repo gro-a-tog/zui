@@ -215,11 +215,16 @@ pub fn count(cache: *const LineCache) usize {
     return cache.index.count();
 }
 
+/// Whether `ref` is to a line the cache still holds. It marks nothing as
+/// used.
+pub fn isLive(cache: *const LineCache, ref: text.LineRef) bool {
+    return ref.index < cache.slots.items.len and cache.slots.items[ref.index].generation == ref.generation;
+}
+
 /// Marks a line as used now. Returns false when `ref` is to no line or to an
 /// evicted one.
 pub fn touch(cache: *LineCache, ref: text.LineRef) bool {
-    if (ref.index >= cache.slots.items.len) return false;
-    if (cache.slots.items[ref.index].generation != ref.generation) return false;
+    if (!cache.isLive(ref)) return false;
     if (cache.newest != ref.index) {
         cache.unlink(ref.index);
         cache.linkNewest(ref.index);

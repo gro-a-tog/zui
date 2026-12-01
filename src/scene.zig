@@ -210,11 +210,13 @@ pub const Scene = struct {
 /// glyphs of each text, and one child for each slot. `segments` gives the
 /// segment of each view, by the index a slot holds. `system` is a pointer to
 /// the `text.System` that laid the texts out, and what it rasterizes on the
-/// way goes to `scene.uploads`.
+/// way goes to `scene.uploads`. `frame` is the number of the frame, which
+/// `text/element.zig` explains.
 pub fn paint(
     scene: *Scene,
     gpa: Allocator,
     system: anytype,
+    frame: u32,
     tape: *Tape,
     index: u32,
     segments: []const u32,
@@ -253,14 +255,38 @@ pub fn paint(
                 });
             },
             .text => {
-                const size = try text_element.paint(system, gpa, tape, nodes.items(.payload)[n], rect, scene, &segment.records);
-                try segment.records.ensureUnusedCapacity(gpa, nodes.len - n);
-                low = @min(low, @Vector(2, f32){ rect.x, rect.y });
-                high = @max(high, @Vector(2, f32){ rect.x + @max(rect.w, size.w), rect.y + @max(rect.h, size.h) });
+                const drawn = try paintText(scene, gpa, system, frame, tape, segment, nodes.items(.payload)[n], &nodes.items(.rect)[n], nodes.len - n);
+                low = @min(low, @Vector(2, f32){ drawn.x, drawn.y });
+                high = @max(high, @Vector(2, f32){ drawn.x + drawn.w, drawn.y + drawn.h });
             },
         }
     }
     segment.bounds = if (segment.records.items.len == 0) .{} else .{ .x = low[0], .y = low[1], .w = high[0] - low[0], .h = high[1] - low[1] };
+}
+
+/// Appends the glyphs of text `index` of `tape` to a segment, leaves room
+/// for `rest` more records after them, and returns a rectangle that holds
+/// the text's element, which is `rect`, and the text.
+///
+/// Never inline, and it takes the element's rectangle by pointer: with the
+/// code of a text in the loop of `paint`, or the loop's copy of the
+/// rectangle handed to it, a tape with no text paid for it. The loop then
+/// ran 29% more instructions on the benchmark's `small rebuild`, counted
+/// with `perf stat`.
+noinline fn paintText(
+    scene: *Scene,
+    gpa: Allocator,
+    system: anytype,
+    frame: u32,
+    tape: *Tape,
+    segment: *Segment,
+    index: u32,
+    rect: *const Rect,
+    rest: usize,
+) @TypeOf(system.*).Error!Rect {
+    const size = try text_element.paint(system, gpa, tape, index, rect.*, frame, scene, &segment.records);
+    try segment.records.ensureUnusedCapacity(gpa, rest);
+    return .{ .x = rect.x, .y = rect.y, .w = @max(rect.w, size.w), .h = @max(rect.h, size.h) };
 }
 
 fn hasBorder(widths: geometry.Edges) bool {

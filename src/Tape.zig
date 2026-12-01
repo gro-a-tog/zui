@@ -114,10 +114,19 @@ pub const Text = struct {
     line_height: f32,
     color: geometry.Color,
     wrap: style.Wrap,
+    /// Whether `content` holds the size of this text.
+    has_content: bool = false,
     /// The shaped line of this text, as the last layout or paint found it.
     /// The next one hands it back and so finds the line without reading the
     /// bytes. It is for one scale, and `forgetLines` drops it.
     line: text.LineRef = .none,
+    /// The frame in which the line was last marked as used. Once in a frame
+    /// is enough, and later lookups in that frame only check that the line
+    /// is still there.
+    used: u32 = 0,
+    /// The size of the text with only its hard line breaks, in logical
+    /// pixels.
+    content: geometry.Size = .{},
 };
 
 nodes: std.MultiArrayList(Element) = .empty,
@@ -126,6 +135,13 @@ texts: std.ArrayList(Text) = .empty,
 /// The text of every text element, end to end. The view's body may free or
 /// change what it declared a text from as soon as it returns.
 bytes: std.ArrayList(u8) = .empty,
+/// The texts and the bytes of the render before this one. A body mostly
+/// declares the texts it declared before. A text that stands at the same
+/// place with the same bytes, font, size and line height takes over the
+/// line and the size that were found for it then, so that a view which runs
+/// again hashes and measures only the texts that changed.
+last_texts: std.ArrayList(Text) = .empty,
+last_bytes: std.ArrayList(u8) = .empty,
 
 pub const empty: Tape = .{};
 
@@ -133,14 +149,40 @@ pub fn deinit(tape: *Tape, gpa: Allocator) void {
     tape.nodes.deinit(gpa);
     tape.texts.deinit(gpa);
     tape.bytes.deinit(gpa);
+    tape.last_texts.deinit(gpa);
+    tape.last_bytes.deinit(gpa);
     tape.* = undefined;
 }
 
-/// Empties the tape for the next run of its view's body.
+/// Empties the tape for the next run of its view's body. The texts it held
+/// become those of the render before.
 pub fn clearRetainingCapacity(tape: *Tape) void {
+    std.mem.swap(std.ArrayList(Text), &tape.texts, &tape.last_texts);
+    std.mem.swap(std.ArrayList(u8), &tape.bytes, &tape.last_bytes);
     tape.nodes.clearRetainingCapacity();
     tape.texts.clearRetainingCapacity();
     tape.bytes.clearRetainingCapacity();
+}
+
+/// Appends a text and returns its index. `run` names bytes that are in
+/// `bytes` already, and holds no line yet. Asserts that `texts` has room.
+pub fn appendTextAssumeCapacity(tape: *Tape, run: Text) u32 {
+    const index = tape.texts.items.len;
+    const added = tape.texts.addOneAssumeCapacity();
+    added.* = run;
+    if (index < tape.last_texts.items.len) {
+        const last = &tape.last_texts.items[index];
+        if (last.len == run.len and last.size == run.size and last.line_height == run.line_height and
+            std.meta.eql(last.font, run.font) and
+            std.mem.eql(u8, tape.last_bytes.items[last.start..][0..last.len], tape.textBytes(run)))
+        {
+            added.line = last.line;
+            added.used = last.used;
+            added.has_content = last.has_content;
+            added.content = last.content;
+        }
+    }
+    return @intCast(index);
 }
 
 /// The bytes of a text of this tape.
@@ -151,7 +193,12 @@ pub fn textBytes(tape: *const Tape, run: Text) []const u8 {
 /// Drops the shaped line every text holds on to. A line is shaped for one
 /// size in device pixels, so a new scale needs this.
 pub fn forgetLines(tape: *Tape) void {
-    for (tape.texts.items) |*run| run.line = .none;
+    for (tape.texts.items) |*run| {
+        run.line = .none;
+        run.has_content = false;
+    }
+    tape.last_texts.clearRetainingCapacity();
+    tape.last_bytes.clearRetainingCapacity();
 }
 
 test hashKey {

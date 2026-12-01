@@ -103,7 +103,7 @@ pub fn System(comptime Stack: type) type {
             line_height: ?f32,
         ) Error!text.LineRef {
             const size = text.GlyphKey.sizeFromPixels(px);
-            const row_distance = if (line_height) |distance| text.GlyphKey.sizeFromPixels(distance) else LineCache.font_line_height;
+            const row_distance = rowDistance(line_height);
             if (system.lines.touch(ref)) {
                 if (builtin.mode.runtimeSafety()) assert(system.lines.at(ref).isFor(bytes, font, size, row_distance));
                 return ref;
@@ -174,6 +174,11 @@ pub fn System(comptime Stack: type) type {
                 to.rect.y = from.rect.y + options.origin.y;
                 to.color = if (from.kind == .glyph) options.color else image_tint;
             }
+        }
+
+        /// A line height in device pixels as a line's key holds it.
+        fn rowDistance(line_height: ?f32) u32 {
+            return if (line_height) |distance| text.GlyphKey.sizeFromPixels(distance) else LineCache.font_line_height;
         }
 
         fn matchFont(system: *Self, gpa: Allocator, font: text.Font) !text.FontId {

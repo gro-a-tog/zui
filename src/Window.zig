@@ -49,6 +49,9 @@ renderRootFn: *const fn (header: *align(view.max_align) view.Header, ui: *Ui) Al
 /// The scene is behind the views even where no view is marked: a frame
 /// failed after its marks were cleared.
 is_stale: bool = false,
+/// How many frames had work to do. A text marks its line as used once in a
+/// frame, and this tells one frame from the next.
+frame: u32 = 0,
 /// The generation of the glyph atlas that the scene's glyph records point
 /// into. When the atlas has another, it started over, and every segment
 /// that holds glyphs is painted again.
@@ -169,6 +172,7 @@ pub fn update(core: *Self, system: anytype) @TypeOf(system.*).Error!bool {
     const marks = core.views.items(.dirty)[root];
     if (!marks.render and !marks.layout and core.repaint.items.len == 0 and !core.is_stale) return false;
     core.is_stale = true;
+    core.frame +%= 1;
     if (marks.render) try core.render();
     _ = try core.layoutView(system, core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
     try core.paint(system);
@@ -279,7 +283,7 @@ fn Leaf(comptime System: type) type {
             return switch (leaf.kinds[@backingInt(node)]) {
                 .box => unreachable,
                 .slot => core.viewSize(leaf.system, leaf.views, payload, width),
-                .text => text_element.measure(leaf.system, core.gpa, leaf.tape, payload, core.scene.scale, width),
+                .text => text_element.measure(leaf.system, core.gpa, leaf.tape, payload, core.scene.scale, core.frame, width),
             };
         }
     };
@@ -371,7 +375,7 @@ fn paint(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
         const marks = &views.items(.dirty)[index];
         // A view listed by a frame that failed may have been destroyed since.
         if (!marks.paint) continue;
-        try paintSegment(&core.scene, core.gpa, system, &views.items(.tape)[index], segments[index], segments);
+        try paintSegment(&core.scene, core.gpa, system, core.frame, &views.items(.tape)[index], segments[index], segments);
         marks.paint = false;
         core.stats.segments_painted += 1;
     }
@@ -397,7 +401,7 @@ fn repaintText(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
         // A row with no view has an empty tape.
         for (views.items(.tape), 0..) |*tape, index| {
             if (tape.texts.items.len == 0) continue;
-            try paintSegment(&core.scene, core.gpa, system, tape, segments[index], segments);
+            try paintSegment(&core.scene, core.gpa, system, core.frame, tape, segments[index], segments);
             core.stats.segments_painted += 1;
         }
         if (system.atlas.generation == generation) {

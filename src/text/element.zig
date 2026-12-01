@@ -6,8 +6,9 @@
 //!
 //! Both functions take `system`, a pointer to a `text.System`, as
 //! `Atlas.get` takes its stack: the type is known at compile time and the
-//! calls are direct. Both hand the system the line they kept from the call
-//! before, which is how a text that did not change is found without a hash.
+//! calls are direct. Both take the number of the frame they run in. A text
+//! is asked for three times in a frame that lays it out and paints it, and
+//! only the first of them looks its line up and marks it as used.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -26,11 +27,13 @@ pub fn measure(
     tape: *Tape,
     index: u32,
     scale: f32,
+    frame: u32,
     width: ?f32,
 ) @TypeOf(system.*).Error!geometry.Size {
     const run = &tape.texts.items[index];
-    run.line = try system.line(gpa, run.line, tape.textBytes(run.*), run.font, run.size * scale, lineHeight(run.*, scale));
-    const size = system.measure(run.line, limit(run.wrap, width, scale));
+    try find(system, gpa, tape, run, scale, frame);
+    const limit = wrapLimit(run.wrap, width, scale) orelse return content(system, run, scale);
+    const size = system.measure(run.line, limit);
     return .{ .w = size.w / scale, .h = size.h / scale };
 }
 
@@ -45,31 +48,55 @@ pub fn paint(
     tape: *Tape,
     index: u32,
     rect: geometry.Rect,
+    frame: u32,
     target: *scene.Scene,
     out: *std.ArrayList(scene.Record),
 ) @TypeOf(system.*).Error!geometry.Size {
     const scale = target.scale;
     const run = &tape.texts.items[index];
-    run.line = try system.line(gpa, run.line, tape.textBytes(run.*), run.font, run.size * scale, lineHeight(run.*, scale));
-    const width = limit(run.wrap, rect.w, scale);
+    try find(system, gpa, tape, run, scale, frame);
+    const limit = wrapLimit(run.wrap, rect.w, scale);
     try system.emit(gpa, run.line, .{
         .origin = .{ .x = rect.x, .y = rect.y },
         .color = run.color,
         .scale = scale,
-        .width = width,
+        .width = limit,
     }, target, out);
-    const size = system.measure(run.line, width);
+    const size = system.measure(run.line, limit orelse return content(system, run, scale));
     return .{ .w = size.w / scale, .h = size.h / scale };
 }
 
-/// The line height of a text in device pixels, or null for the font's own.
-fn lineHeight(run: Tape.Text, scale: f32) ?f32 {
-    return if (run.line_height > 0) run.line_height * scale else null;
+/// Leaves in `run.line` the shaped line of a text, good until the next call
+/// for another text. The first call in a frame marks the line as used, and
+/// a later one in that frame only checks that the line is still cached.
+fn find(
+    system: anytype,
+    gpa: Allocator,
+    tape: *const Tape,
+    run: *Tape.Text,
+    scale: f32,
+    frame: u32,
+) @TypeOf(system.*).Error!void {
+    if (run.used == frame and system.lines.isLive(run.line)) return;
+    const line_height: ?f32 = if (run.line_height > 0) run.line_height * scale else null;
+    run.line = try system.line(gpa, run.line, tape.textBytes(run.*), run.font, run.size * scale, line_height);
+    run.used = frame;
+}
+
+/// The size of a text with only its hard line breaks, in logical pixels. It
+/// is the same for as long as the text stands, so the tape keeps it.
+fn content(system: anytype, run: *Tape.Text, scale: f32) geometry.Size {
+    if (!run.has_content) {
+        const size = system.measure(run.line, null);
+        run.content = .{ .w = size.w / scale, .h = size.h / scale };
+        run.has_content = true;
+    }
+    return run.content;
 }
 
 /// The width in device pixels that a text in a box `width` logical pixels
 /// wide wraps to, or null when it does not wrap.
-fn limit(wrap: style.Wrap, width: ?f32, scale: f32) ?f32 {
+fn wrapLimit(wrap: style.Wrap, width: ?f32, scale: f32) ?f32 {
     return switch (wrap) {
         .none => null,
         .words => if (width) |logical| logical * scale else null,
