@@ -93,11 +93,44 @@ skill in `.claude/skills/` has the steps, the helper scripts, and the map of
 what to drive. A change that adds something a user can touch adds its file
 to that map, with commands that were run.
 
-Run `zig build test` and `zig build lint`. `lint/README.md` explains each
-rule and why it is on or off.
+Run `zig build test` and `zig build lint`. The second runs both linters
+over every Zig file in the repository and then the repository's own checks.
+`lint/README.md` explains each rule and each check, and why it is on or off.
 
 ## Commits
 
 Write the subject in the imperative and the body as whole sentences in
 active voice, saying why. Leave out AI attribution lines. The branch is
 `master`.
+
+The hooks in `.githooks/` refuse a message that breaks the last rule. Git
+runs them once `core.hooksPath` points at them, and `doctor.sh` of the
+`verify-zui` skill fails with the command when it does not.
+
+## Rules and what enforces them
+
+Each rule above has something behind it, or it is a judgment call. When a
+rule in the second table is broken twice, move it up: make the mistake
+impossible, or add a check to `zig build lint` whose message names the file
+to change. When the owner corrects you, fix the mistake and add the rule
+here, with what enforces it. Drop a rule once its mistake cannot happen.
+
+| Rule | What fails when it is broken |
+|---|---|
+| Write the Zig that master compiles. | The compiler. `no_deprecated` fails a name std marks deprecated. |
+| Name things as std does, with no prefix. | `declaration_naming`, `function_naming`, `field_naming`, `file_naming` and `no_name_prefix`, over every Zig file. |
+| No runtime interface without approval. | `no_unapproved_vtable`. |
+| Raw C stays in an FFI directory. | `no_c_outside_ffi`. |
+| A steady frame allocates nothing. | The test "a warm frame allocates nothing" in `src/Window.zig`. |
+| A build step has an entry in the verification map. | `lint/checks/steps-in-map.sh`. |
+| Evidence lives in the repository, not in a scratch directory. | `lint/checks/no-scratch-paths.sh`. |
+| No AI attribution line in a commit, and no private word in a commit, a branch or a tag. | `.githooks/commit-msg` and `.githooks/pre-push`. `.githooks/post-checkout` deletes a leftover branch by itself. |
+
+| Rule | Why nothing can check it |
+|---|---|
+| Study std before a write, and name the std file you followed. | Only a reader can tell a model from a guess. |
+| Take a library from the owner's forge before writing its job by hand. | No check knows that a library exists. |
+| Work follows what changed. | Tests read the frame counters for the cases someone thought of. A new path that runs app code needs a new test. |
+| A number needs its evidence. | The benchmark runs only when someone runs it, and a loaded machine makes a threshold lie. |
+| A window proof runs inside the isolated compositor, never on the owner's desktop. | `compositor.sh` makes the right way easy. Nothing stops a program started outside it. |
+| A commit message says why, in whole sentences. | The owner's own commit hook checks style, outside this repository. |

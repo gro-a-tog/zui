@@ -15,6 +15,10 @@ files=$(git ls-files --cached --others --exclude-standard -- '*.zig')
 for directory in "$@"; do
     files=$(printf '%s\n' "$files" | grep -v "^$directory/" || true)
 done
+# A file that was deleted and not yet staged is still on git's list.
+files=$(printf '%s\n' "$files" | while IFS= read -r file; do
+    if [ -f "$file" ]; then printf '%s\n' "$file"; fi
+done)
 if [ -z "$files" ]; then
     exit 0
 fi
