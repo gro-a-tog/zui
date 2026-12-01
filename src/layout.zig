@@ -71,6 +71,11 @@
 //! round of the grid sizing algorithm, since widths are final before any
 //! height is known, and baseline alignment, which starts an item instead.
 //!
+//! A tape that positions an element or declares a `z-index` lays out by
+//! `layout/position.zig`, which lays out its elements in flow by these
+//! passes, with `runInFlow`, and then each element out of flow as a part of
+//! its own, once its containing block is placed.
+//!
 //! Rows and columns are what flexbox does with these mappings, which the
 //! tests check by laying out every tape both ways:
 //!
@@ -118,6 +123,7 @@ const Tape = @import("Tape.zig");
 const Ui = @import("Ui.zig");
 const block = @import("layout/block.zig");
 const css_grid = @import("layout/grid.zig");
+const css_position = @import("layout/position.zig");
 
 /// What a tape is laid out in.
 pub const Space = struct {
@@ -148,6 +154,29 @@ pub fn run(
     context: anytype,
     comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
 ) Error!geometry.Size {
+    return runWith(true, Error, tape, space, context, leafSize);
+}
+
+/// `run` with every element in flow where it stands, its position aside,
+/// which `position.run` lays out the parts of a tape with.
+pub fn runInFlow(
+    comptime Error: type,
+    tape: *Tape,
+    space: Space,
+    context: anytype,
+    comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
+) Error!geometry.Size {
+    return runWith(false, Error, tape, space, context, leafSize);
+}
+
+inline fn runWith(
+    comptime positioned: bool,
+    comptime Error: type,
+    tape: *Tape,
+    space: Space,
+    context: anytype,
+    comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
+) Error!geometry.Size {
     assert(space.scale > 0);
     // A tape that declares no flexbox lays out by passes that never look
     // for one, which cost what rows and columns cost before flexbox.
@@ -156,8 +185,13 @@ pub fn run(
     // keeps the code of the other passes as cheap as it was before them.
     // A tape that has either has scratch, so a tape with neither pays one
     // test here where the two lists would cost two: 42 instructions on a
-    // frame of the benchmark's table that lays out 21 views.
+    // frame of the benchmark's table that lays out 21 views. A tape that
+    // positions an element has scratch too, so it costs the others nothing.
     if (tape.layout_scratch != null) {
+        if (positioned and tape.declaredPositions().len != 0) {
+            @branchHint(.unlikely);
+            return @call(.never_inline, css_position.run, .{ Error, tape, space, context, leafSize });
+        }
         if (tape.grids.items.len != 0) {
             @branchHint(.unlikely);
             return runScratch(true, Error, tape, space, context, leafSize);

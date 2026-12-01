@@ -1,0 +1,1614 @@
+//! Positioning, from css-position-3, and the order a stacking context paints
+//! in, from CSS 2.2 Appendix E.
+//!
+//! Layout. `run` lays out a tape whose elements declare a `Tape.Position`.
+//! An element whose position is `absolute` or `fixed` is out of flow
+//! (css-position-3 section 3.2): its parent lays out as though it were not
+//! there. The elements in flow lay out first, as a part of the tape that
+//! leaves the others out. Each element out of flow then lays out in
+//! declaration order, so that its parent and its containing block are
+//! placed before it, as a part of its own: sized and placed against its
+//! containing block by CSS 2.2 sections 10.3.7 and 10.6.4, in `placeOut`.
+//! Its containing block is the padding box of the nearest positioned
+//! element around it, or the space the tape lays out in (section 2.1 of
+//! css-position-3). Along an axis where both its insets are `auto`, it keeps
+//! its static position, where it would stand in flow (section 2.2). A
+//! `relative` element then moves with everything inside it (section 3.1),
+//! in `moveRelative`. A `sticky` element lays out in flow, and `Sticky`
+//! keeps what a scroll needs to move it at compose time (section 3.4).
+//!
+//! Paint. `plan` writes the order in which paint walks the elements, as
+//! steps that the paint loop of src/scene.zig carries out one after the
+//! other. A stacking context paints its own records, then the stacking
+//! contexts inside it whose `z-index` is negative, then its elements in
+//! flow in declaration order, then its positioned elements whose `z-index`
+//! is `auto` or zero in declaration order, then those whose `z-index` is
+//! positive: steps 1, 2, 3 to 7, 8 and 9 of Appendix E. A stacking context
+//! comes from a `z-index` on a positioned element or on a flex or grid
+//! item, from `fixed` and `sticky`, and from an opacity under one
+//! (css-position-3 section 4, css-flexbox-1 section 5.4, css-color-4
+//! section 15). One stable sort by stacking context and `z-index` orders
+//! every stacked element at once, so those on one level keep declaration
+//! order. An element painted away from its place in declaration order
+//! paints inside copies of the clips around it that apply to it, which a
+//! scroll moves with the clips they copy. A clip applies to an element
+//! unless the element is out of flow and its containing block is outside
+//! the element that clips, as css-overflow-3 section 3 has it.
+//!
+//! Hit testing. `reach` maps a point into an element's coordinates as paint
+//! placed it, through the clips that apply to it and the offsets of the
+//! sticky elements around it, and `Scratch.rank` holds each element's place
+//! in the order of the last paint, so that the element drawn on top takes
+//! the pointer.
+//!
+//! Where zui departs from CSS:
+//!
+//! - Steps 3 to 7 of Appendix E are one: an element in flow paints with
+//!   everything in flow inside it, as a flex item paints (css-flexbox-1
+//!   section 5.4), where a block container paints the backgrounds of all
+//!   its blocks before any text in them.
+//! - A view is a stacking context: a `z-index` orders the elements of its
+//!   own view, and a mounted view paints where its slot does.
+//! - `fixed` places against the space its view lays out in, which for the
+//!   root view of a window is the window.
+//! - A width that shrinks to fit is the content's width bounded by the room
+//!   the insets leave, and not raised to the content's least width.
+//! - A tape with a transform paints in declaration order.
+//!
+//! `Scratch` is modelled on `LayoutScratch` in src/Tape.zig, which holds the
+//! allocator it grows with as std/heap/arena_allocator.zig does. `run` takes
+//! its context and comptime leaf callback as std/sort.zig takes a context
+//! and `lessThanFn`. The steps of `plan` are a list of tagged instructions
+//! that one loop carries out, as std/zig/Zir.zig lists its instructions,
+//! and the stacked elements are ordered with `std.mem.sort`, which is
+//! stable.
+
+const std = @import("std");
+const assert = std.debug.assert;
+const Allocator = std.mem.Allocator;
+const geometry = @import("../geometry.zig");
+const style = @import("../style.zig");
+const Tape = @import("../Tape.zig");
+const layout = @import("../layout.zig");
+const Point = geometry.Point;
+const Rect = geometry.Rect;
+
+/// An index into a list that names nothing.
+pub const none = std.math.maxInt(u32);
+
+/// What a tape's elements declare of positioning and stacking, and what
+/// layout and paint keep for them. Every list keeps its capacity, so that a
+/// steady frame allocates nothing.
+pub const Scratch = struct {
+    /// The allocator the records were declared with, which layout and paint
+    /// grow these lists with.
+    gpa: Allocator,
+    /// What the elements declared, in declaration order.
+    records: std.ArrayList(Tape.Position) = .empty,
+
+    /// Written by layout: each element's index in `records`, or `none`.
+    index: std.ArrayList(u32) = .empty,
+    /// Written by layout: the elements whose `display` is `none` and that
+    /// are inside no other such element, in declaration order.
+    hidden: std.ArrayList(u32) = .empty,
+    /// Written by layout: the elements out of flow, in declaration order.
+    outs: std.ArrayList(u32) = .empty,
+    /// Written by layout: the sticky elements, in declaration order.
+    stickies: std.ArrayList(Sticky) = .empty,
+    /// Scratch of layout: a part of the tape laid out on its own, the
+    /// element of the tape each of its elements stands for, and for each
+    /// element of the tape, how many elements of the part come before it.
+    part: Tape = .empty,
+    part_nodes: std.ArrayList(u32) = .empty,
+    before: std.ArrayList(u32) = .empty,
+
+    /// Written by paint: the steps of the last paint, in order.
+    steps: std.ArrayList(Step) = .empty,
+    /// Written by paint: each element's place in the order of the last
+    /// paint, or `none` for one that paints nothing.
+    rank: std.ArrayList(u32) = .empty,
+    /// Scratch of paint: each element's clip, as an index into the tape's
+    /// `clips`, and its index in `stacked`, or `none`.
+    clip_of: std.ArrayList(u32) = .empty,
+    member: std.ArrayList(u32) = .empty,
+    /// Scratch of paint: the stacked elements in declaration order, their
+    /// indices sorted by stacking context and level, and a stack that the
+    /// walks push to and pop from.
+    stacked: std.ArrayList(Stacked) = .empty,
+    order: std.ArrayList(u32) = .empty,
+    pending: std.ArrayList(u32) = .empty,
+
+    pub fn deinit(scratch: *Scratch) void {
+        const gpa = scratch.gpa;
+        scratch.records.deinit(gpa);
+        scratch.index.deinit(gpa);
+        scratch.hidden.deinit(gpa);
+        scratch.outs.deinit(gpa);
+        scratch.stickies.deinit(gpa);
+        // The part borrows the layout scratch of the tape it is made from
+        // while it is laid out, and holds none of its own.
+        assert(scratch.part.layout_scratch == null);
+        scratch.part.deinit(gpa);
+        scratch.part_nodes.deinit(gpa);
+        scratch.before.deinit(gpa);
+        scratch.steps.deinit(gpa);
+        scratch.rank.deinit(gpa);
+        scratch.clip_of.deinit(gpa);
+        scratch.member.deinit(gpa);
+        scratch.stacked.deinit(gpa);
+        scratch.order.deinit(gpa);
+        scratch.pending.deinit(gpa);
+        scratch.* = undefined;
+    }
+
+    /// Whether element `n` is inside an element whose `display` is `none`,
+    /// or is one, by the last layout.
+    pub fn isHidden(scratch: *const Scratch, ends: []const u32, n: u32) bool {
+        const hidden = scratch.hidden.items;
+        if (hidden.len == 0) return false;
+        const after = std.sort.upperBound(u32, hidden, n, orderU32);
+        return after != 0 and n < ends[hidden[after - 1]];
+    }
+
+    /// The record of element `n`, or null when it declared none.
+    fn recordOf(scratch: *const Scratch, n: u32) ?Tape.Position {
+        const at = scratch.index.items[n];
+        return if (at == none) null else scratch.records.items[at];
+    }
+
+    /// How element `n` is placed, by the last layout.
+    pub fn positionOf(scratch: *const Scratch, n: u32) style.Position {
+        const record = scratch.recordOf(n) orelse return .static;
+        return record.position;
+    }
+
+    /// The sticky element `n`, as an index into `stickies`, or null when it
+    /// is not one.
+    pub fn stickyOf(scratch: *const Scratch, n: u32) ?u32 {
+        const index = std.sort.binarySearch(Sticky, scratch.stickies.items, n, orderSticky) orelse return null;
+        return @intCast(index);
+    }
+};
+
+fn orderU32(key: u32, item: u32) std.math.Order {
+    return std.math.order(key, item);
+}
+
+fn orderSticky(node: u32, sticky: Sticky) std.math.Order {
+    return std.math.order(node, sticky.node);
+}
+
+fn orderRecord(node: u32, record: Tape.Position) std.math.Order {
+    return std.math.order(node, record.node);
+}
+
+fn orderFlexbox(node: u32, flexbox: Tape.Flexbox) std.math.Order {
+    return std.math.order(node, flexbox.node);
+}
+
+fn orderGrid(node: u32, record: Tape.Grid) std.math.Order {
+    return std.math.order(node, record.node);
+}
+
+/// What a scroll needs to move a sticky element: css-position-3 section
+/// 3.4. Each inset that is not `auto` keeps the element's edge at least that
+/// far inside the scrollport, the padding box of the nearest scroll
+/// container around it, as the content scrolls, and the element never
+/// leaves its parent's content box.
+pub const Sticky = struct {
+    /// The element, as an index into the tape's `nodes`.
+    node: u32,
+    /// The scroll container whose scroll moves it, as an index into the
+    /// tape's `clips`, or `none` when no element around it scrolls, and the
+    /// space its view lays out in is its scrollport.
+    clip: u32,
+    inset: style.Inset,
+    /// Its border box as it lies in flow, in the view's coordinates.
+    rect: Rect,
+    /// Its parent's content box, which it does not leave.
+    bounds: Rect,
+
+    /// How far the element moves, on device pixels at `scale`, when its
+    /// scrollport is `port` and the content is scrolled by `scroll`, which
+    /// moves the element's place up and to the left by as much. A percent
+    /// inset is of the scrollport. Where `top` and `bottom` would both move
+    /// it, `top` wins, and `left` wins over `right`.
+    pub fn offset(sticky: Sticky, port: Rect, scroll: Point, scale: f32) Point {
+        const x = shift(sticky.inset.left, sticky.inset.right, port.x, port.w, sticky.rect.x - scroll.x, sticky.rect.w, sticky.rect.x, sticky.bounds.x, sticky.bounds.w);
+        const y = shift(sticky.inset.top, sticky.inset.bottom, port.y, port.h, sticky.rect.y - scroll.y, sticky.rect.h, sticky.rect.y, sticky.bounds.y, sticky.bounds.h);
+        return .{ .x = @round(x * scale) / scale, .y = @round(y * scale) / scale };
+    }
+
+    /// The offset along one axis: `seen` is where the element's leading
+    /// edge shows, `start` where it lies in flow, and the bounds are its
+    /// parent's content box.
+    fn shift(leading: style.Length, trailing: style.Length, port_start: f32, port_size: f32, seen: f32, size: f32, start: f32, bounds_start: f32, bounds_size: f32) f32 {
+        var moved: f32 = 0;
+        if (resolveLength(trailing, port_size)) |inset| {
+            const room = (port_start + port_size - inset) - (seen + size);
+            moved = @max(@min(room, 0), @min(bounds_start - start, 0));
+        }
+        if (resolveLength(leading, port_size)) |inset| {
+            const room = (port_start + inset) - seen;
+            moved = @min(@max(room, moved), @max(bounds_start + bounds_size - (start + size), moved));
+        }
+        return moved;
+    }
+};
+
+/// A length in logical pixels, where a percent is of `basis`, or null for
+/// `auto`.
+fn resolveLength(length: style.Length, basis: f32) ?f32 {
+    return switch (length) {
+        .auto => null,
+        .fixed => |value| value,
+        .percent => |fraction| fraction * basis,
+    };
+}
+
+/// The box inside `rect` less `edges`.
+fn inside(rect: Rect, edges: geometry.Edges) Rect {
+    return .{ .x = rect.x + edges.left, .y = rect.y + edges.top, .w = @max(rect.w - edges.left - edges.right, 0), .h = @max(rect.h - edges.top - edges.bottom, 0) };
+}
+
+/// What the flexbox record of element `n` declares, or the defaults.
+fn flexboxOf(tape: *const Tape, n: u32) Tape.Flexbox {
+    const found = std.sort.binarySearch(Tape.Flexbox, tape.flexboxes.items, n, orderFlexbox) orelse return .{ .node = n };
+    return tape.flexboxes.items[found];
+}
+
+/// Whether element `n` lays out its children as blocks: a `block` or a
+/// `flow_root` with no grid template.
+fn isBlockContainer(tape: *const Tape, n: u32) bool {
+    if (!flexboxOf(tape, n).display.isBlock()) return false;
+    const found = std.sort.binarySearch(Tape.Grid, tape.grids.items, n, orderGrid) orelse return true;
+    return tape.grids.items[found].template == null;
+}
+
+/// The nearest element around `n` that makes a box, past those whose
+/// `display` is `contents`.
+fn boxParent(tape: *const Tape, n: u32) u32 {
+    const parents = tape.nodes.items(.parent);
+    var at = parents[n];
+    while (at != 0 and flexboxOf(tape, at).display == .contents) at = parents[at];
+    return at;
+}
+
+/// What an element out of flow is placed against when no positioned
+/// element around it is its containing block: the space the tape lays out
+/// in, or the root's box along an axis that space leaves unbounded.
+fn initialBlock(space: layout.Space, root: Rect) Rect {
+    return .{
+        .w = if (std.math.isFinite(space.width)) space.width else root.w,
+        .h = if (std.math.isFinite(space.height)) space.height else root.h,
+    };
+}
+
+/// The containing block of element `n`, which is out of flow: the padding
+/// box of the nearest positioned element around an `absolute` element, and
+/// the initial containing block otherwise (css-position-3 section 2.1).
+fn containingBlock(scratch: *const Scratch, tape: *const Tape, n: u32, position: style.Position, space: layout.Space) Rect {
+    const nodes = tape.nodes.slice();
+    if (position == .absolute) {
+        if (positionedAround(scratch, nodes.items(.parent), n)) |at| {
+            return inside(nodes.items(.rect)[at], nodes.items(.paint)[at].border_widths);
+        }
+    }
+    return initialBlock(space, nodes.items(.rect)[0]);
+}
+
+/// The nearest positioned element around `n`, or null when none is.
+fn positionedAround(scratch: *const Scratch, parents: []const u32, n: u32) ?u32 {
+    if (n == 0) return null;
+    var at = parents[n];
+    while (true) : (at = parents[at]) {
+        if (scratch.positionOf(at) != .static) return at;
+        if (at == 0) return null;
+    }
+}
+
+/// Lays out `tape`, whose elements declare at least one `Tape.Position`, as
+/// `layout.run` does, and returns the root's size with its margins.
+pub fn run(
+    comptime Error: type,
+    tape: *Tape,
+    space: layout.Space,
+    context: anytype,
+    comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
+) Error!geometry.Size {
+    const scratch = tape.positionScratch().?;
+    const gpa = scratch.gpa;
+    const nodes = tape.nodes.slice();
+    if (nodes.len == 0) return .{};
+    const ends = nodes.items(.end);
+
+    try findHidden(scratch, tape);
+    try scratch.index.resize(gpa, nodes.len);
+    @memset(scratch.index.items, none);
+    scratch.outs.clearRetainingCapacity();
+    for (scratch.records.items, 0..) |record, i| {
+        scratch.index.items[record.node] = @intCast(i);
+        if (!record.position.isOutOfFlow() or record.node == 0 or scratch.isHidden(ends, record.node)) continue;
+        // An element that makes no box has nothing to place.
+        if (flexboxOf(tape, record.node).display == .contents) continue;
+        try scratch.outs.append(gpa, record.node);
+    }
+
+    var size: geometry.Size = undefined;
+    if (scratch.outs.items.len == 0) {
+        // Through a leaf of a type of its own, so that the passes `run`
+        // calls with `context` keep the one caller they had, which LLVM
+        // inlines: a second cost a frame of the benchmark's text scene
+        // 2,006 instructions, on tapes that position nothing.
+        const Leaf = Whole(Error, @TypeOf(context), leafSize);
+        size = try layout.runInFlow(Error, tape, space, Leaf{ .context = context }, Leaf.size);
+        moveRelative(scratch, tape, 0, @intCast(nodes.len), space);
+    } else {
+        try gather(scratch, tape, 0);
+        size = try layOutPart(Error, scratch, tape, space, context, leafSize, .{});
+        moveRelative(scratch, tape, 0, @intCast(nodes.len), space);
+        for (scratch.outs.items) |n| try placeOut(Error, scratch, tape, n, space, context, leafSize);
+    }
+    try keepStickies(scratch, tape);
+
+    // Paint reads which elements are hidden from the layout scratch, which
+    // the parts laid out last have written for themselves.
+    const kept = &tape.layout_scratch.?.block.hidden;
+    kept.clearRetainingCapacity();
+    if (tape.flexboxes.items.len != 0) try kept.appendSlice(tape.layout_scratch.?.gpa, scratch.hidden.items);
+    return size;
+}
+
+/// Notes the elements whose `display` is `none` and that are inside no
+/// other such element.
+fn findHidden(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
+    const ends = tape.nodes.items(.end);
+    scratch.hidden.clearRetainingCapacity();
+    var hidden_end: u32 = 0;
+    for (tape.flexboxes.items) |flexbox| {
+        if (flexbox.node < hidden_end or flexbox.display != .none) continue;
+        try scratch.hidden.append(scratch.gpa, flexbox.node);
+        hidden_end = ends[flexbox.node];
+    }
+}
+
+/// Gathers into `scratch.part` the elements of the subtree of `root` that
+/// are in flow from where `root` stands: all of them but those out of flow
+/// and their subtrees, `root` itself aside. `root` is the part's first
+/// element, and its own parent.
+fn gather(scratch: *Scratch, tape: *const Tape, root: u32) Allocator.Error!void {
+    const gpa = scratch.gpa;
+    const nodes = tape.nodes.slice();
+    const ends = nodes.items(.end);
+    const part = &scratch.part;
+    part.nodes.clearRetainingCapacity();
+    part.flexboxes.clearRetainingCapacity();
+    part.grids.clearRetainingCapacity();
+    scratch.part_nodes.clearRetainingCapacity();
+    try scratch.before.resize(gpa, nodes.len + 1);
+    const before = scratch.before.items;
+
+    const outs = scratch.outs.items;
+    var next_out = std.sort.upperBound(u32, outs, root, orderU32);
+    var i = root;
+    var kept: u32 = 0;
+    while (i < ends[root]) {
+        if (next_out < outs.len and outs[next_out] == i) {
+            const stop = ends[i];
+            while (i < stop) : (i += 1) before[i] = kept;
+            while (next_out < outs.len and outs[next_out] < stop) next_out += 1;
+            continue;
+        }
+        before[i] = kept;
+        try scratch.part_nodes.append(gpa, i);
+        kept += 1;
+        i += 1;
+    }
+    before[ends[root]] = kept;
+
+    try part.nodes.ensureTotalCapacity(gpa, kept);
+    for (scratch.part_nodes.items) |n| {
+        var element = nodes.get(n);
+        element.end = before[element.end];
+        element.parent = if (n == root) 0 else before[element.parent];
+        part.nodes.appendAssumeCapacity(element);
+    }
+    const first_flexbox = std.sort.lowerBound(Tape.Flexbox, tape.flexboxes.items, root, orderFlexbox);
+    for (tape.flexboxes.items[first_flexbox..]) |flexbox| {
+        if (flexbox.node >= ends[root]) break;
+        if (!isKept(scratch, flexbox.node)) continue;
+        var copy = flexbox;
+        copy.node = before[flexbox.node];
+        try part.flexboxes.append(gpa, copy);
+    }
+    const first_grid = std.sort.lowerBound(Tape.Grid, tape.grids.items, root, orderGrid);
+    for (tape.grids.items[first_grid..]) |record| {
+        if (record.node >= ends[root]) break;
+        if (!isKept(scratch, record.node)) continue;
+        var copy = record;
+        copy.node = before[record.node];
+        try part.grids.append(gpa, copy);
+    }
+}
+
+/// Whether element `n` of the tape is in the part that `gather` made last.
+fn isKept(scratch: *const Scratch, n: u32) bool {
+    const at = scratch.before.items[n];
+    return at < scratch.part_nodes.items.len and scratch.part_nodes.items[at] == n;
+}
+
+/// The leaf callback of a whole tape, which hands each leaf to `leafSize`
+/// as it is.
+fn Whole(
+    comptime Error: type,
+    comptime Context: type,
+    comptime leafSize: fn (Context, node: Tape.Node, width: ?f32) Error!geometry.Size,
+) type {
+    return struct {
+        context: Context,
+
+        fn size(whole: @This(), node: Tape.Node, width: ?f32) Error!geometry.Size {
+            return leafSize(whole.context, node, width);
+        }
+    };
+}
+
+/// The leaf callback of a part, which hands each leaf to `leafSize` by its
+/// index on the tape the part was gathered from.
+fn Part(
+    comptime Error: type,
+    comptime Context: type,
+    comptime leafSize: fn (Context, node: Tape.Node, width: ?f32) Error!geometry.Size,
+) type {
+    return struct {
+        context: Context,
+        nodes: []const u32,
+
+        fn size(part: @This(), node: Tape.Node, width: ?f32) Error!geometry.Size {
+            return leafSize(part.context, @fromBackingInt(part.nodes[@backingInt(node)]), width);
+        }
+    };
+}
+
+/// Lays out the part that `gather` made last in `space`, and copies each
+/// rectangle back to the tape moved by `by`. Returns the part's size with
+/// the margins of its first element.
+fn layOutPart(
+    comptime Error: type,
+    scratch: *Scratch,
+    tape: *Tape,
+    space: layout.Space,
+    context: anytype,
+    comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
+    by: Point,
+) Error!geometry.Size {
+    const part = &scratch.part;
+    const Leaf = Part(Error, @TypeOf(context), leafSize);
+    const leaf: Leaf = .{ .context = context, .nodes = scratch.part_nodes.items };
+    part.layout_scratch = tape.layout_scratch;
+    defer part.layout_scratch = null;
+    const size = try layout.runInFlow(Error, part, space, leaf, Leaf.size);
+    copyBack(scratch, tape, by);
+    return size;
+}
+
+/// Copies each rectangle of the part back to the element of the tape it
+/// stands for, moved by `by`.
+fn copyBack(scratch: *Scratch, tape: *Tape, by: Point) void {
+    const rects = tape.nodes.items(.rect);
+    for (scratch.part_nodes.items, scratch.part.nodes.items(.rect)) |n, rect| {
+        rects[n] = .{ .x = rect.x + by.x, .y = rect.y + by.y, .w = rect.w, .h = rect.h };
+    }
+}
+
+/// How an element out of flow lays out along one axis, and the space its
+/// part lays out in along it.
+const Along = struct {
+    sizing: style.Sizing,
+    space: f32,
+};
+
+/// The sizing that an element out of flow lays out by along one axis, by
+/// CSS 2.2 section 10.3.7 across and 10.6.4 down: an `auto` size between two
+/// insets fills what they leave, and one beside an `auto` inset shrinks to
+/// fit the room left from its leading edge. `basis` is the containing
+/// block's size, `lead` the leading inset, or the static position's
+/// distance from the containing block's edge, and `margins` the two margins
+/// that are not `auto`.
+fn along(sizing: style.Sizing, basis: f32, leading: ?f32, trailing: ?f32, lead: f32, margins: f32) Along {
+    return switch (sizing) {
+        .fit => |fit| if (leading != null and trailing != null)
+            .{ .sizing = .{ .grow = 1 }, .space = basis - leading.? - trailing.? }
+        else
+            .{ .sizing = .{ .fit = .{ .min = fit.min, .max = @min(fit.max, @max(basis - lead - (trailing orelse 0) - margins, 0)) } }, .space = basis },
+        .grow => .{ .sizing = .{ .grow = 1 }, .space = basis - lead - (trailing orelse 0) },
+        .fixed, .percent => .{ .sizing = sizing, .space = basis },
+    };
+}
+
+/// Where an element out of flow goes along one axis, as the distance of its
+/// border edge from the containing block's leading edge, by sections 10.3.7
+/// and 10.6.4: from its leading inset, from its trailing inset, or at its
+/// static position `static`. `size` is its border box and the margins are
+/// null for `auto`. With both insets and a size of its own, `auto` margins
+/// share the room left, which across is never negative.
+fn placeAlong(basis: f32, leading: ?f32, trailing: ?f32, is_sized: bool, size: f32, margin_leading: ?f32, margin_trailing: ?f32, static: f32, is_across: bool) f32 {
+    const before = margin_leading orelse 0;
+    const after = margin_trailing orelse 0;
+    if (leading) |lead| {
+        if (trailing) |trail| {
+            if (is_sized and margin_leading == null) {
+                const free = basis - lead - trail - size - after;
+                if (margin_trailing == null) {
+                    const half = (basis - lead - trail - size) / 2;
+                    return lead + if (is_across) @max(half, 0) else half;
+                }
+                return lead + if (is_across) @max(free, 0) else free;
+            }
+        }
+        return lead + before;
+    }
+    if (trailing) |trail| return basis - trail - after - size;
+    return static;
+}
+
+/// Lays out element `n`, which is out of flow, after its containing block
+/// and its parent, and puts it in place.
+fn placeOut(
+    comptime Error: type,
+    scratch: *Scratch,
+    tape: *Tape,
+    n: u32,
+    space: layout.Space,
+    context: anytype,
+    comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
+) Error!void {
+    try gather(scratch, tape, n);
+    const record = scratch.recordOf(n).?;
+    const cb = containingBlock(scratch, tape, n, record.position, space);
+    const nodes = tape.nodes.slice();
+    const rects = nodes.items(.rect);
+    const flexbox = flexboxOf(tape, n);
+
+    const left = resolveLength(record.inset.left, cb.w);
+    const right = resolveLength(record.inset.right, cb.w);
+    const top = resolveLength(record.inset.top, cb.h);
+    const bottom = resolveLength(record.inset.bottom, cb.h);
+    // A percent margin is of the containing block's width, along both axes.
+    const margin_left = resolveLength(flexbox.margin.left, cb.w);
+    const margin_right = resolveLength(flexbox.margin.right, cb.w);
+    const margin_top = resolveLength(flexbox.margin.top, cb.w);
+    const margin_bottom = resolveLength(flexbox.margin.bottom, cb.w);
+
+    // The static position before the element's size is known, at the start
+    // of its parent's content box, which is where the room it may take
+    // across starts.
+    const parent = boxParent(tape, n);
+    const content = inside(rects[parent], nodes.items(.layout)[parent].padding);
+    const start: Point = .{ .x = content.x - cb.x, .y = content.y - cb.y };
+
+    const root = &scratch.part.nodes.items(.layout)[0];
+    const declared_width = root.width;
+    const declared_height = root.height;
+    const across = along(root.width, cb.w, left, right, left orelse if (right == null) start.x else 0, (margin_left orelse 0) + (margin_right orelse 0));
+    const down = along(root.height, cb.h, top, bottom, top orelse if (bottom == null) start.y else 0, (margin_top orelse 0) + (margin_bottom orelse 0));
+    root.width = across.sizing;
+    root.height = down.sizing;
+    _ = try layOutPart(Error, scratch, tape, .{ .width = across.space, .height = down.space, .scale = space.scale }, context, leafSize, .{});
+
+    const placed = scratch.part.nodes.items(.rect)[0];
+    const static = staticPosition(scratch, tape, n, parent, content, .{
+        .w = placed.w + (margin_left orelse 0) + (margin_right orelse 0),
+        .h = placed.h + (margin_top orelse 0) + (margin_bottom orelse 0),
+    });
+    const is_wide = declared_width == .fixed or declared_width == .percent;
+    const is_high = declared_height == .fixed or declared_height == .percent;
+    const x = cb.x + placeAlong(cb.w, left, right, is_wide, placed.w, margin_left, margin_right, static.x + (margin_left orelse 0) - cb.x, true);
+    const y = cb.y + placeAlong(cb.h, top, bottom, is_high, placed.h, margin_top, margin_bottom, static.y + (margin_top orelse 0) - cb.y, false);
+    // Moved by whole device pixels, the edges layout snapped stay snapped.
+    const scale = space.scale;
+    copyBack(scratch, tape, .{ .x = @round((x - placed.x) * scale) / scale, .y = @round((y - placed.y) * scale) / scale });
+    moveRelative(scratch, tape, n, nodes.items(.end)[n], space);
+}
+
+/// The static position of element `n`, out of flow, whose margin box is
+/// `outer`: where the top left corner of its margin box would stand if it
+/// were in flow, in the view's coordinates (CSS 2.2 section 10.3.7). In a
+/// block container that is under the bottom margin of the last child in
+/// flow before it. In a flex or a grid container, it is where the element
+/// would go as the container's only item, aligned as the container aligns
+/// its items (css-flexbox-1 section 4.1, css-grid-2 section 10.2).
+fn staticPosition(scratch: *const Scratch, tape: *const Tape, n: u32, parent: u32, content: Rect, outer: geometry.Size) Point {
+    const nodes = tape.nodes.slice();
+    const ends = nodes.items(.end);
+    const rects = nodes.items(.rect);
+    if (isBlockContainer(tape, parent)) {
+        var y = content.y;
+        var c = parent + 1;
+        while (c < n) {
+            if (ends[c] > n) {
+                // A wrapper whose `display` is `contents` holds `n`.
+                c += 1;
+                continue;
+            }
+            const is_in_flow = !scratch.positionOf(c).isOutOfFlow() and !scratch.isHidden(ends, c) and flexboxOf(tape, c).display != .contents;
+            if (is_in_flow) {
+                const below = resolveLength(flexboxOf(tape, c).margin.bottom, content.w) orelse 0;
+                y = rects[c].y + rects[c].h + below;
+            }
+            c = ends[c];
+        }
+        return .{ .x = content.x, .y = y };
+    }
+    const own = &nodes.items(.layout)[parent];
+    const parent_flexbox = flexboxOf(tape, parent);
+    const main = share(own.align_main, parent_flexbox.reverse);
+    const cross: f32 = switch (flexboxOf(tape, n).align_self) {
+        .auto => switch (own.align_cross) {
+            .center => 0.5,
+            .end => 1,
+            .start, .stretch, .baseline, .last_baseline => 0,
+        },
+        .center => 0.5,
+        .end => 1,
+        .start, .stretch, .baseline, .last_baseline => 0,
+    };
+    const free_x = content.w - outer.w;
+    const free_y = content.h - outer.h;
+    return switch (own.direction) {
+        .row => .{ .x = content.x + (main * free_x), .y = content.y + (cross * free_y) },
+        .column => .{ .x = content.x + (cross * free_x), .y = content.y + (main * free_y) },
+    };
+}
+
+/// The share of the free space before a container's only item along its
+/// direction.
+fn share(alignment: style.AlignMain, reverse: bool) f32 {
+    const ahead: f32 = switch (alignment) {
+        .start, .space_between => 0,
+        .center, .space_around, .space_evenly => 0.5,
+        .end => 1,
+    };
+    return if (reverse) 1 - ahead else ahead;
+}
+
+/// Moves each `relative` element from `begin` up to `end` by its insets,
+/// with everything inside it: css-position-3 section 3.1. `left` wins over
+/// `right` and `top` over `bottom`, and a percent is of the parent's content
+/// box. An outer element moves first, so an inner one moves from where the
+/// outer one took it.
+fn moveRelative(scratch: *const Scratch, tape: *Tape, begin: u32, end: u32, space: layout.Space) void {
+    const nodes = tape.nodes.slice();
+    const ends = nodes.items(.end);
+    const rects = nodes.items(.rect);
+    const records = scratch.records.items;
+    var at = std.sort.lowerBound(Tape.Position, records, begin, orderRecord);
+    while (at < records.len and records[at].node < end) : (at += 1) {
+        const record = records[at];
+        if (record.position != .relative) continue;
+        const n = record.node;
+        if (scratch.isHidden(ends, n)) continue;
+        const basis = if (n == 0) initialBlock(space, rects[0]) else blk: {
+            const parent = boxParent(tape, n);
+            break :blk inside(rects[parent], nodes.items(.layout)[parent].padding);
+        };
+        const dx = if (resolveLength(record.inset.left, basis.w)) |left| left else if (resolveLength(record.inset.right, basis.w)) |right| -right else 0;
+        const dy = if (resolveLength(record.inset.top, basis.h)) |top| top else if (resolveLength(record.inset.bottom, basis.h)) |bottom| -bottom else 0;
+        const x = @round(dx * space.scale) / space.scale;
+        const y = @round(dy * space.scale) / space.scale;
+        if (x == 0 and y == 0) continue;
+        for (rects[n..ends[n]]) |*rect| {
+            rect.x += x;
+            rect.y += y;
+        }
+    }
+}
+
+/// Notes each sticky element, where it lies in flow, its parent's content
+/// box, and the scroll container around it.
+fn keepStickies(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
+    const nodes = tape.nodes.slice();
+    const ends = nodes.items(.end);
+    const parents = nodes.items(.parent);
+    const rects = nodes.items(.rect);
+    scratch.stickies.clearRetainingCapacity();
+    for (scratch.records.items) |record| {
+        if (record.position != .sticky or record.node == 0 or scratch.isHidden(ends, record.node)) continue;
+        const n = record.node;
+        const parent = boxParent(tape, n);
+        var clip: u32 = none;
+        var at = parents[n];
+        while (true) : (at = parents[at]) {
+            if (tape.clipOf(at)) |found| {
+                if (tape.clips.items[found].scroll != .none) {
+                    clip = found;
+                    break;
+                }
+            }
+            if (at == 0) break;
+        }
+        try scratch.stickies.append(scratch.gpa, .{
+            .node = n,
+            .clip = clip,
+            .inset = record.inset,
+            .rect = rects[n],
+            .bounds = inside(rects[parent], nodes.items(.layout)[parent].padding),
+        });
+    }
+}
+
+/// The scrollport of sticky element `sticky` and how far it is scrolled, as
+/// the last paint left its scroll container: the container's padding box,
+/// or for a sticky element with none around it, the root's box.
+pub fn portOf(tape: *const Tape, sticky: Sticky, scale: f32) struct { Rect, Point } {
+    if (sticky.clip == none) return .{ tape.nodes.items(.rect)[0], .{} };
+    const clip = tape.clips.items[sticky.clip];
+    return .{ clip.rect, clip.placed(scale) };
+}
+
+/// One thing the paint loop does.
+pub const Step = struct {
+    kind: Kind,
+    /// For `own` and `open`, the element, as an index into `nodes`. For
+    /// `copy`, the clip, as an index into `clips`. For `sticky`, the sticky
+    /// element, as an index into `Scratch.stickies`.
+    index: u32,
+    /// For `own`, what multiplies the alpha of the element's records: its
+    /// opacity and that of every element around it.
+    alpha: f32 = 1,
+
+    pub const Kind = enum(u8) {
+        /// Paint the element's own records.
+        own,
+        /// Open the run of the element's own clip, right after its records.
+        open,
+        /// Open a run that copies a clip: cut by its rectangle and moved by
+        /// its scroll.
+        copy,
+        /// Open a run that moves what it holds by the offset of a sticky
+        /// element.
+        sticky,
+        /// Close the innermost run open.
+        close,
+    };
+};
+
+/// An element that paints away from its place in declaration order: one
+/// that is positioned or is a stacking context.
+pub const Stacked = struct {
+    node: u32,
+    /// Its level: its `z-index`, or 0 for `auto`.
+    z: i32,
+    /// Whether it is a stacking context, rather than an element that paints
+    /// as one whose positioned elements and stacking contexts belong to the
+    /// stacking context around it.
+    is_context: bool,
+    position: style.Position,
+    /// Its stacking context: the nearest stacking context around it, as an
+    /// index into `nodes`, which is the root's 0 when none is.
+    context: u32 = 0,
+    /// Its index in `Scratch.stickies`, or `none`.
+    sticky: u32 = none,
+};
+
+/// The opacity of element `n`, between 0 and 1.
+fn opacityOf(tape: *const Tape, n: u32) f32 {
+    const found = tape.decorOf(n) orelse return 1;
+    return std.math.clamp(tape.decors.items[found].opacity, 0, 1);
+}
+
+/// Whether element `n` is an item of a flex or a grid container, where a
+/// `z-index` applies to it whether it is positioned or not.
+fn isItem(tape: *const Tape, n: u32) bool {
+    return !isBlockContainer(tape, boxParent(tape, n));
+}
+
+/// Leaves in the scratch what layout leaves of a tape that positions
+/// nothing, which `run` did not lay out: no record for any element, no
+/// sticky element, and the hidden elements that `layout.run` found.
+fn forgetLayout(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
+    try scratch.index.resize(scratch.gpa, tape.nodes.len);
+    @memset(scratch.index.items, none);
+    scratch.stickies.clearRetainingCapacity();
+    scratch.hidden.clearRetainingCapacity();
+    if (tape.flexboxes.items.len != 0) try scratch.hidden.appendSlice(scratch.gpa, tape.layout_scratch.?.block.hidden.items);
+}
+
+/// Writes the steps by which paint walks `tape` in the order of CSS 2.2
+/// Appendix E, and each element's place in that order. Reads what the last
+/// layout left in the scratch.
+pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
+    const gpa = scratch.gpa;
+    const nodes = tape.nodes.slice();
+    const ends = nodes.items(.end);
+    const len = nodes.len;
+    if (scratch.records.items.len == 0) try forgetLayout(scratch, tape);
+    scratch.steps.clearRetainingCapacity();
+    try scratch.rank.resize(gpa, len);
+    @memset(scratch.rank.items, none);
+    try scratch.clip_of.resize(gpa, len);
+    @memset(scratch.clip_of.items, none);
+    for (tape.clips.items, 0..) |clip, i| scratch.clip_of.items[clip.node] = @intCast(i);
+    try scratch.member.resize(gpa, len);
+    @memset(scratch.member.items, none);
+    if (len == 0 or scratch.isHidden(ends, 0)) return;
+
+    // The stacked elements, from the records and the opacities under one,
+    // both in declaration order.
+    scratch.stacked.clearRetainingCapacity();
+    const records = scratch.records.items;
+    const decors = tape.decors.items;
+    var r: usize = 0;
+    var d: usize = 0;
+    while (r < records.len or d < decors.len) {
+        const record_node: u32 = if (r < records.len) records[r].node else none;
+        const decor_node: u32 = if (d < decors.len) decors[d].node else none;
+        const n = @min(record_node, decor_node);
+        const record: ?Tape.Position = if (record_node == n) records[r] else null;
+        const is_faded = decor_node == n and decors[d].opacity < 1;
+        if (record_node == n) r += 1;
+        if (decor_node == n) d += 1;
+        if (n == 0 or scratch.isHidden(ends, n) or flexboxOf(tape, n).display == .contents) continue;
+        const position: style.Position = if (record) |found| found.position else .static;
+        const z_index: ?i32 = if (record) |found| found.z_index else null;
+        // css-position-3 section 4: a level makes a positioned element a
+        // stacking context, as it does a flex or grid item, and `fixed` and
+        // `sticky` always do. css-color-4 section 15: so does an opacity
+        // under one.
+        const is_leveled = z_index != null and (position != .static or isItem(tape, n));
+        const is_context = is_leveled or position == .fixed or position == .sticky or is_faded;
+        if (position == .static and !is_context) continue;
+        scratch.member.items[n] = @intCast(scratch.stacked.items.len);
+        try scratch.stacked.append(gpa, .{
+            .node = n,
+            .z = if (is_leveled) z_index.? else 0,
+            .is_context = is_context,
+            .position = position,
+            .sticky = if (position == .sticky) scratch.stickyOf(n) orelse none else none,
+        });
+    }
+
+    // Each stacked element's stacking context, from a stack of the contexts
+    // open at it.
+    scratch.pending.clearRetainingCapacity();
+    for (scratch.stacked.items) |*stacked| {
+        while (scratch.pending.items.len != 0 and ends[scratch.pending.items[scratch.pending.items.len - 1]] <= stacked.node) _ = scratch.pending.pop();
+        stacked.context = if (scratch.pending.items.len == 0) 0 else scratch.pending.items[scratch.pending.items.len - 1];
+        if (stacked.is_context) try scratch.pending.append(gpa, stacked.node);
+    }
+    scratch.pending.clearRetainingCapacity();
+
+    try scratch.order.resize(gpa, scratch.stacked.items.len);
+    for (scratch.order.items, 0..) |*index, i| index.* = @intCast(i);
+    std.mem.sort(u32, scratch.order.items, @as([]const Stacked, scratch.stacked.items), lessStacked);
+
+    var planner: Planner = .{ .scratch = scratch, .tape = tape };
+    try planner.context(0, 1);
+}
+
+/// Whether stacked element `a` paints before `b` among the stacked elements
+/// of one stacking context: by context, then by level. The sort is stable,
+/// so one level keeps declaration order.
+fn lessStacked(stacked: []const Stacked, a: u32, b: u32) bool {
+    const left = stacked[a];
+    const right = stacked[b];
+    if (left.context != right.context) return left.context < right.context;
+    return left.z < right.z;
+}
+
+/// A stacking context to find among the stacked elements that
+/// `Scratch.order` sorts, as `std.sort.lowerBound` takes a key.
+const ContextKey = struct {
+    context: u32,
+    stacked: []const Stacked,
+};
+
+fn orderContext(key: ContextKey, index: u32) std.math.Order {
+    return std.math.order(key.context, key.stacked[index].context);
+}
+
+/// The walk that writes the steps of `plan`.
+const Planner = struct {
+    scratch: *Scratch,
+    tape: *const Tape,
+    /// The next element's place in paint order.
+    next_rank: u32 = 0,
+
+    fn step(planner: *Planner, kind: Step.Kind, index: u32) Allocator.Error!void {
+        try planner.scratch.steps.append(planner.scratch.gpa, .{ .kind = kind, .index = index });
+    }
+
+    fn own(planner: *Planner, n: u32, alpha: f32) Allocator.Error!void {
+        const scratch = planner.scratch;
+        scratch.rank.items[n] = planner.next_rank;
+        planner.next_rank += 1;
+        try scratch.steps.append(scratch.gpa, .{ .kind = .own, .index = n, .alpha = alpha });
+    }
+
+    /// Paints stacking context `n`, whose elements outside it are faded by
+    /// `outer`, in the phases of Appendix E.
+    fn context(planner: *Planner, n: u32, outer: f32) Allocator.Error!void {
+        const scratch = planner.scratch;
+        const alpha = outer * opacityOf(planner.tape, n);
+        try planner.own(n, alpha);
+        const clips = scratch.clip_of.items[n] != none;
+        if (clips) try planner.step(.open, n);
+        const stacked = scratch.stacked.items;
+        const key: ContextKey = .{ .context = n, .stacked = stacked };
+        const first = std.sort.lowerBound(u32, scratch.order.items, key, orderContext);
+        const last = std.sort.upperBound(u32, scratch.order.items, key, orderContext);
+        var at = first;
+        // Step 2: the stacking contexts with a negative level.
+        while (at < last and stacked[scratch.order.items[at]].z < 0) : (at += 1) try planner.member(scratch.order.items[at], n, alpha);
+        // Steps 3 to 7: the elements in flow.
+        try planner.flow(n, alpha);
+        // Steps 8 and 9: the positioned elements and stacking contexts at
+        // level 0, then those above.
+        while (at < last) : (at += 1) try planner.member(scratch.order.items[at], n, alpha);
+        if (clips) try planner.step(.close, 0);
+    }
+
+    /// Paints stacked element `index` among the stacked elements of stacking
+    /// context `around`, inside copies of the clips between the two that
+    /// apply to it, and the run of its sticky offset.
+    fn member(planner: *Planner, index: u32, around: u32, alpha: f32) Allocator.Error!void {
+        const scratch = planner.scratch;
+        const stacked = scratch.stacked.items[index];
+        const parents = planner.tape.nodes.items(.parent);
+        const mark = scratch.pending.items.len;
+        var walk: Applying = .init(scratch, parents, stacked.node);
+        while (walk.next()) |outer| {
+            if (outer.node == around) break;
+            const clip = scratch.clip_of.items[outer.node];
+            if (outer.applies and clip != none) try scratch.pending.append(scratch.gpa, clip);
+        }
+        var opened: u32 = 0;
+        var i = scratch.pending.items.len;
+        while (i > mark) {
+            i -= 1;
+            try planner.step(.copy, scratch.pending.items[i]);
+            opened += 1;
+        }
+        scratch.pending.shrinkRetainingCapacity(mark);
+        if (stacked.sticky != none) {
+            try planner.step(.sticky, stacked.sticky);
+            opened += 1;
+        }
+        if (stacked.is_context) {
+            try planner.context(stacked.node, alpha);
+        } else {
+            try planner.own(stacked.node, alpha);
+            const clips = scratch.clip_of.items[stacked.node] != none;
+            if (clips) try planner.step(.open, stacked.node);
+            try planner.flow(stacked.node, alpha);
+            if (clips) try planner.step(.close, 0);
+        }
+        while (opened != 0) : (opened -= 1) try planner.step(.close, 0);
+    }
+
+    /// Paints the elements inside `n` that are in flow and not stacked, in
+    /// declaration order, each with its clip around the elements inside it.
+    fn flow(planner: *Planner, n: u32, alpha: f32) Allocator.Error!void {
+        const scratch = planner.scratch;
+        const ends = planner.tape.nodes.items(.end);
+        const mark = scratch.pending.items.len;
+        var i = n + 1;
+        while (i < ends[n]) {
+            while (scratch.pending.items.len > mark and scratch.pending.items[scratch.pending.items.len - 1] <= i) {
+                _ = scratch.pending.pop();
+                try planner.step(.close, 0);
+            }
+            if (scratch.member.items[i] != none or scratch.isHidden(ends, i)) {
+                i = ends[i];
+                continue;
+            }
+            try planner.own(i, alpha);
+            if (scratch.clip_of.items[i] != none) {
+                try planner.step(.open, i);
+                try scratch.pending.append(scratch.gpa, ends[i]);
+            }
+            i += 1;
+        }
+        while (scratch.pending.items.len > mark) {
+            _ = scratch.pending.pop();
+            try planner.step(.close, 0);
+        }
+    }
+};
+
+/// The elements around an element, from the innermost out, each with
+/// whether its clip applies to the element: every one does, but those
+/// between an element out of flow and its containing block, which
+/// css-overflow-3 section 3 leaves out, and for a `fixed` element, those
+/// around it. An iterator with a `next`, as `std.mem.TokenIterator` is.
+pub const Applying = struct {
+    scratch: *const Scratch,
+    parents: []const u32,
+    /// The element whose parent comes next.
+    at: u32,
+    is_done: bool = false,
+    /// The element whose clip applies again past an element out of flow,
+    /// `none` while every clip applies, or `all` when none does.
+    resume_at: u32 = none,
+
+    const all = none - 1;
+
+    pub const Outer = struct {
+        node: u32,
+        applies: bool,
+    };
+
+    pub fn init(scratch: *const Scratch, parents: []const u32, n: u32) Applying {
+        var walk: Applying = .{ .scratch = scratch, .parents = parents, .at = n };
+        walk.skipFor(n);
+        return walk;
+    }
+
+    /// Leaves out the clips that do not apply past element `n` when it is
+    /// out of flow.
+    fn skipFor(walk: *Applying, n: u32) void {
+        if (walk.resume_at != none) return;
+        switch (walk.scratch.positionOf(n)) {
+            .absolute => walk.resume_at = positionedAround(walk.scratch, walk.parents, n) orelse all,
+            .fixed => walk.resume_at = all,
+            .static, .relative, .sticky => {},
+        }
+    }
+
+    /// The next element around, or null past the root.
+    pub fn next(walk: *Applying) ?Outer {
+        if (walk.is_done or walk.at == 0) {
+            walk.is_done = true;
+            return null;
+        }
+        const n = walk.parents[walk.at];
+        walk.at = n;
+        if (walk.resume_at == n) walk.resume_at = none;
+        const applies = walk.resume_at == none;
+        walk.skipFor(n);
+        return .{ .node = n, .applies = applies };
+    }
+};
+
+/// Where `point`, in the coordinates of a view, falls among the rectangles
+/// layout gave its tape, as seen by element `n` as the last paint placed
+/// it: moved by the scroll of each clip around it that applies to it and by
+/// the offset of each sticky element around it or that it is. Null when the
+/// clip of one of those leaves the point out. Reads the scratch of the last
+/// paint of the tape.
+pub fn reach(tape: *const Tape, n: u32, point: Point, scale: f32) ?Point {
+    const scratch = tape.positionScratch().?;
+    const parents = tape.nodes.items(.parent);
+    const clips = tape.clips.items;
+    // What every mover around the element adds, then each clip's rectangle
+    // checked in the coordinates of the movers around it alone.
+    var total: Point = .{};
+    var walk: Movers = .init(scratch, tape, parents, n, scale);
+    while (walk.next()) |moved| total = .{ .x = total.x + moved.by.x, .y = total.y + moved.by.y };
+    var within: Point = .{};
+    walk = .init(scratch, tape, parents, n, scale);
+    while (walk.next()) |moved| {
+        if (moved.clip) |clip| {
+            within = .{ .x = within.x + moved.by.x, .y = within.y + moved.by.y };
+            const seen: Point = .{ .x = point.x + total.x - within.x, .y = point.y + total.y - within.y };
+            if (!contains(clips[clip].rect, seen)) return null;
+        } else {
+            within = .{ .x = within.x + moved.by.x, .y = within.y + moved.by.y };
+        }
+    }
+    return .{ .x = point.x + total.x, .y = point.y + total.y };
+}
+
+/// Whether `point` is in `rect`, its right and bottom edges left out, as
+/// src/hit.zig tests it.
+fn contains(rect: Rect, point: Point) bool {
+    return point.x >= rect.x and point.x < rect.x + rect.w and
+        point.y >= rect.y and point.y < rect.y + rect.h;
+}
+
+/// What moves an element where paint draws it, from the innermost out: the
+/// sticky offset of the element itself, then for each element around it,
+/// the scroll of its clip where the clip applies, then its sticky offset.
+const Movers = struct {
+    scratch: *const Scratch,
+    tape: *const Tape,
+    walk: Applying,
+    scale: f32,
+    /// The element whose sticky offset comes next, or `none`.
+    sticky_at: u32,
+
+    const Moved = struct {
+        /// What it adds to a point of the window to find the point among
+        /// the rectangles of layout.
+        by: Point,
+        /// The clip that moves it, as an index into the tape's `clips`, or
+        /// null for a sticky offset.
+        clip: ?u32,
+    };
+
+    fn init(scratch: *const Scratch, tape: *const Tape, parents: []const u32, n: u32, scale: f32) Movers {
+        return .{ .scratch = scratch, .tape = tape, .walk = .init(scratch, parents, n), .scale = scale, .sticky_at = n };
+    }
+
+    fn next(movers: *Movers) ?Moved {
+        while (true) {
+            if (movers.sticky_at != none) {
+                const n = movers.sticky_at;
+                movers.sticky_at = none;
+                if (movers.scratch.stickyOf(n)) |index| {
+                    const sticky = movers.scratch.stickies.items[index];
+                    const port, const scroll = portOf(movers.tape, sticky, movers.scale);
+                    const offset = sticky.offset(port, scroll, movers.scale);
+                    return .{ .by = .{ .x = -offset.x, .y = -offset.y }, .clip = null };
+                }
+            }
+            const outer = movers.walk.next() orelse return null;
+            movers.sticky_at = outer.node;
+            if (!outer.applies) continue;
+            const clip = movers.tape.clipOf(outer.node) orelse continue;
+            return .{ .by = movers.tape.clips.items[clip].placed(movers.scale), .clip = clip };
+        }
+    }
+};
+
+const testing = std.testing;
+const TestWindow = @import("../testing.zig").Window;
+const Harness = @import("../testing.zig").Harness;
+const Ui = @import("../Ui.zig");
+const hit = @import("../hit.zig");
+const Color = geometry.Color;
+
+const red: Color = .rgb(0xff0000);
+const green: Color = .rgb(0x00ff00);
+const blue: Color = .rgb(0x0000ff);
+const yellow: Color = .rgb(0xffff00);
+const gray: Color = .rgb(0x808080);
+
+fn fixed(length: f32) style.Length {
+    return .{ .fixed = length };
+}
+
+fn sized(w: f32, h: f32, color: Color, extra: style.Box) style.Box {
+    var box = extra;
+    box.width = .{ .fixed = w };
+    box.height = .{ .fixed = h };
+    box.background = color;
+    return box;
+}
+
+fn declare(ui: *Ui, box: style.Box) void {
+    ui.close(ui.open(box));
+}
+
+/// The window of the tests, 200 wide and 100 high.
+const small: TestWindow.Options = .{ .size = .{ .w = 200, .h = 100 } };
+
+/// Checks that the window draws one record of each color, in this order,
+/// at these rectangles.
+fn expectDrawn(window: *const TestWindow, expected: []const struct { Color, Rect }) !void {
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    try testing.expectEqual(expected.len, records.len);
+    for (expected, records) |wanted, record| {
+        try testing.expectEqual(wanted[0], record.color);
+        try testing.expectEqual(wanted[1], record.rect);
+    }
+}
+
+const Relative = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Relative, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .direction = .row, .width = .fill, .height = .fill, .padding = .all(10) });
+        defer ui.close(root);
+        declare(ui, sized(50, 20, red, .{}));
+        declare(ui, sized(50, 20, green, .{ .position = .relative, .inset = .{ .top = fixed(5), .left = fixed(7) } }));
+        declare(ui, sized(50, 20, blue, .{ .position = .relative, .inset = .{ .bottom = .{ .percent = 0.1 }, .right = fixed(3) } }));
+        declare(ui, sized(30, 20, yellow, .{}));
+    }
+};
+
+test "a relative element moves by its insets, and its siblings stay where flow put them (css-position-3 3.1)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Relative, .{}, small);
+    defer window.deinit();
+    try window.frame();
+    // The two in flow paint first, and the positioned ones after them in
+    // declaration order (CSS 2.2 Appendix E, steps 3 to 8). A percent is of
+    // the parent's content box, 80 high, and `bottom` and `right` move up
+    // and to the left.
+    try expectDrawn(&window, &.{
+        .{ red, .{ .x = 10, .y = 10, .w = 50, .h = 20 } },
+        .{ yellow, .{ .x = 160, .y = 10, .w = 30, .h = 20 } },
+        .{ green, .{ .x = 67, .y = 15, .w = 50, .h = 20 } },
+        .{ blue, .{ .x = 107, .y = 2, .w = 50, .h = 20 } },
+    });
+}
+
+const OutOfFlow = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *OutOfFlow, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const column = ui.open(.{ .background = gray });
+        defer ui.close(column);
+        declare(ui, sized(50, 20, red, .{}));
+        declare(ui, sized(100, 100, green, .{ .position = .absolute }));
+        declare(ui, sized(50, 20, blue, .{}));
+    }
+};
+
+test "an absolute element is out of flow: its parent lays out as though it were not there (css-position-3 3.2)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, OutOfFlow, .{}, small);
+    defer window.deinit();
+    try window.frame();
+    // The column fits the two in flow, and the absolute element keeps its
+    // static position at the start of the column, over everything in flow.
+    try expectDrawn(&window, &.{
+        .{ gray, .{ .w = 50, .h = 40 } },
+        .{ red, .{ .w = 50, .h = 20 } },
+        .{ blue, .{ .y = 20, .w = 50, .h = 20 } },
+        .{ green, .{ .w = 100, .h = 100 } },
+    });
+}
+
+const Contained = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Contained, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const outer = ui.open(sized(200, 100, gray, .{
+            .position = .relative,
+            .margin = .{ .left = fixed(20), .top = fixed(10) },
+            .border = .{ .widths = .all(5) },
+            .padding = .all(10),
+        }));
+        defer ui.close(outer);
+        const wrapper = ui.open(.{ .padding = .all(7) });
+        defer ui.close(wrapper);
+        declare(ui, sized(30, 30, red, .{ .position = .absolute, .inset = .{ .top = fixed(0), .left = fixed(0) } }));
+        declare(ui, sized(30, 30, green, .{ .position = .absolute, .inset = .{ .bottom = fixed(0), .right = fixed(0) } }));
+        declare(ui, sized(20, 20, blue, .{ .position = .absolute, .inset = .{ .left = .{ .percent = 0.5 }, .top = .{ .percent = 0.2 } } }));
+    }
+};
+
+test "an absolute element is placed in the padding box of the nearest positioned element around it (css-position-3 2.1)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Contained, .{}, small);
+    defer window.deinit();
+    try window.frame();
+    // The positioned box's border box runs from 20 to 220 across and from
+    // 10 to 110 down, so its padding box from 25 to 215 and from 15 to 105.
+    // The wrapper between them is not positioned and places nothing. A
+    // percent is of the padding box: half of 190 and a fifth of 90.
+    try expectDrawn(&window, &.{
+        .{ gray, .{ .x = 20, .y = 10, .w = 200, .h = 100 } },
+        .{ red, .{ .x = 25, .y = 15, .w = 30, .h = 30 } },
+        .{ green, .{ .x = 185, .y = 75, .w = 30, .h = 30 } },
+        .{ blue, .{ .x = 120, .y = 33, .w = 20, .h = 20 } },
+    });
+}
+
+const Stretched = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Stretched, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        declare(ui, .{ .position = .absolute, .inset = .{ .left = fixed(10), .right = fixed(30), .top = fixed(5) }, .height = .{ .fixed = 10 }, .background = red });
+        declare(ui, sized(60, 40, green, .{ .position = .absolute, .inset = .zero, .margin = .auto }));
+        const fitted = ui.open(.{ .position = .absolute, .inset = .{ .right = fixed(0), .bottom = fixed(0) }, .padding = .all(5), .background = blue });
+        defer ui.close(fitted);
+        declare(ui, sized(25, 15, yellow, .{}));
+    }
+};
+
+test "insets on both sides stretch an auto size, auto margins center a sized box, and an auto size beside an auto inset fits its content (CSS 2.2 10.3.7, 10.6.4)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Stretched, .{}, small);
+    defer window.deinit();
+    try window.frame();
+    // No element around them is positioned, so the window of 200 by 100 is
+    // their containing block.
+    try expectDrawn(&window, &.{
+        .{ red, .{ .x = 10, .y = 5, .w = 160, .h = 10 } },
+        .{ green, .{ .x = 70, .y = 30, .w = 60, .h = 40 } },
+        .{ blue, .{ .x = 165, .y = 75, .w = 35, .h = 25 } },
+        .{ yellow, .{ .x = 170, .y = 80, .w = 25, .h = 15 } },
+    });
+}
+
+const Static = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Static, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .direction = .row, .width = .fill, .height = .fill });
+        defer ui.close(root);
+        {
+            const blocks = ui.open(.{ .display = .block, .width = .{ .fixed = 100 }, .padding = .all(10), .background = gray });
+            defer ui.close(blocks);
+            declare(ui, .{ .height = .{ .fixed = 20 }, .margin = .{ .bottom = fixed(5) }, .background = red });
+            declare(ui, sized(30, 30, green, .{ .position = .absolute }));
+            declare(ui, .{ .height = .{ .fixed = 10 }, .background = blue });
+        }
+        const centered = ui.open(.{ .direction = .row, .width = .{ .fixed = 100 }, .height = .{ .fixed = 50 }, .align_main = .center, .align_cross = .center, .background = yellow });
+        defer ui.close(centered);
+        declare(ui, sized(20, 10, red, .{ .position = .absolute }));
+    }
+};
+
+test "an absolute element with auto insets keeps its static position, in block flow and in a flex container (CSS 2.2 10.3.7, css-flexbox-1 4.1)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Static, .{}, small);
+    defer window.deinit();
+    try window.frame();
+    // In block flow it stands under the last block before it and its
+    // margin, and the block after it stands where it would without it. In
+    // a flex container it is placed as the container's only item would be.
+    try expectDrawn(&window, &.{
+        .{ gray, .{ .w = 100, .h = 55 } },
+        .{ red, .{ .x = 10, .y = 10, .w = 80, .h = 20 } },
+        .{ blue, .{ .x = 10, .y = 35, .w = 80, .h = 10 } },
+        .{ yellow, .{ .x = 100, .w = 100, .h = 50 } },
+        .{ green, .{ .x = 10, .y = 35, .w = 30, .h = 30 } },
+        .{ red, .{ .x = 140, .y = 20, .w = 20, .h = 10 } },
+    });
+}
+
+const Levels = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Levels, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        declare(ui, sized(40, 10, red, .{ .position = .relative, .z_index = 2 }));
+        declare(ui, sized(40, 10, green, .{}));
+        declare(ui, sized(40, 10, blue, .{ .position = .relative, .z_index = -1 }));
+        declare(ui, sized(40, 10, yellow, .{ .position = .relative }));
+        declare(ui, sized(40, 10, gray, .{ .opacity = 0.5 }));
+        declare(ui, sized(40, 10, red, .{ .z_index = 1 }));
+    }
+};
+
+test "a stacking context paints its levels below zero, then flow, then level zero, then the levels above, as CSS 2.2 Appendix E orders them" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Levels, .{}, small);
+    defer window.deinit();
+    try window.frame();
+    const faded = fade(gray);
+    // Step 2, the negative level; steps 3 to 7, flow; step 8, the
+    // positioned element at `auto` and the stacking context that an opacity
+    // makes, in declaration order; step 9, levels 1 and 2. A flex item's
+    // level counts though it is not positioned (css-flexbox-1 5.4).
+    try expectDrawn(&window, &.{
+        .{ blue, .{ .y = 20, .w = 40, .h = 10 } },
+        .{ green, .{ .y = 10, .w = 40, .h = 10 } },
+        .{ yellow, .{ .y = 30, .w = 40, .h = 10 } },
+        .{ faded, .{ .y = 40, .w = 40, .h = 10 } },
+        .{ red, .{ .y = 50, .w = 40, .h = 10 } },
+        .{ red, .{ .w = 40, .h = 10 } },
+    });
+}
+
+const scene = @import("../scene.zig");
+
+/// `color` as a record of it faded to half shows it.
+fn fade(color: Color) Color {
+    return scene.Record.quad(.{ .rect = .{}, .background = color }).faded(0.5).color;
+}
+
+const Trapped = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Trapped, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        {
+            const faded = ui.open(sized(50, 50, red, .{ .opacity = 0.5 }));
+            defer ui.close(faded);
+            declare(ui, sized(30, 30, green, .{ .position = .relative, .z_index = 10 }));
+        }
+        declare(ui, sized(50, 50, blue, .{ .position = .relative, .z_index = 1 }));
+    }
+};
+
+test "an opacity under one makes a stacking context, which keeps the levels inside it (css-color-4 15)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Trapped, .{}, small);
+    defer window.deinit();
+    try window.frame();
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    // Level 10 orders the green box among what the faded box holds, and the
+    // faded box paints at level 0, under the blue box at level 1.
+    try testing.expectEqual(3, records.len);
+    try testing.expectEqual(fade(red), records[0].color);
+    try testing.expectEqual(fade(green), records[1].color);
+    try testing.expectEqual(blue, records[2].color);
+}
+
+/// Two clickable boxes that overlap, the first raised by a level, and what
+/// a click hit.
+const Overlap = struct {
+    pub const State = struct { clicked: ?enum { raised, later } = null };
+    pub const Props = struct { state: *State };
+
+    pub fn render(_: *Overlap, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const raised = ui.open(sized(100, 60, red, .{ .id = .named("raised"), .position = .absolute, .inset = .{ .left = fixed(10), .top = fixed(10) }, .z_index = 2, .clickable = true }));
+        ui.close(raised);
+        if (ui.wasClicked(raised)) props.state.clicked = .raised;
+        const later = ui.open(sized(100, 60, blue, .{ .id = .named("later"), .position = .absolute, .inset = .{ .left = fixed(60), .top = fixed(30) }, .clickable = true }));
+        ui.close(later);
+        if (ui.wasClicked(later)) props.state.clicked = .later;
+    }
+};
+
+test "a click where two positioned elements overlap goes to the one with the higher level, though it is declared first" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var state: Overlap.State = .{};
+    const driver = try harness.openWindow(Overlap, .{ .state = &state }, .{ .size = .{ .w = 200, .h = 100 } });
+    const at: Point = .{ .x = 80, .y = 50 };
+    try driver.act(&.{
+        .{ .pointer_move = at },
+        .{ .pointer_button = .{ .position = at, .button = .left, .pressed = true } },
+        .{ .pointer_button = .{ .position = at, .button = .left, .pressed = false } },
+    });
+    try testing.expectEqual(.raised, state.clicked.?);
+    // Where only the later one is, it takes the click.
+    const below: Point = .{ .x = 150, .y = 80 };
+    try driver.act(&.{
+        .{ .pointer_move = below },
+        .{ .pointer_button = .{ .position = below, .button = .left, .pressed = true } },
+        .{ .pointer_button = .{ .position = below, .button = .left, .pressed = false } },
+    });
+    try testing.expectEqual(.later, state.clicked.?);
+}
+
+/// A scroll container 100 high with a sticky header and ten rows.
+const Headed = struct {
+    pub const State = struct { runs: u32 = 0, header_clicks: u32 = 0 };
+    pub const Props = struct { state: *State };
+
+    pub fn render(_: *Headed, ui: *Ui, props: Props) !void {
+        props.state.runs += 1;
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const list = ui.open(.{ .id = .named("list"), .width = .fill, .height = .{ .fixed = 100 }, .scroll = .vertical });
+        defer ui.close(list);
+        const header = ui.open(.{ .id = .named("header"), .width = .fill, .height = .{ .fixed = 20 }, .position = .sticky, .inset = .{ .top = fixed(0) }, .background = red, .clickable = true });
+        ui.close(header);
+        if (ui.wasClicked(header)) props.state.header_clicks += 1;
+        for (0..10) |i| declare(ui, .{ .id = .index(i), .width = .fill, .height = .{ .fixed = 30 }, .background = if (i % 2 == 0) blue else green, .clickable = true });
+    }
+};
+
+test "a sticky header stays at the top of its scroll container, and a scroll moves it with no body, layout or paint (css-position-3 3.4)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var state: Headed.State = .{};
+    const driver = try harness.openWindow(Headed, .{ .state = &state }, .{ .size = .{ .w = 200, .h = 100 } });
+    try driver.scroll(.{ .id = .named("list") }, .{ .y = 50 });
+    try testing.expectEqual(Point{ .y = 50 }, try driver.scrollOffset(.{ .id = .named("list") }));
+    const frame = driver.lastFrame();
+    try testing.expectEqual(1, frame.frames);
+    try testing.expectEqual(0, frame.stats.views_rendered);
+    try testing.expectEqual(0, frame.stats.layouts);
+    try testing.expectEqual(0, frame.stats.segments_painted);
+    try testing.expectEqual(1, state.runs);
+
+    const placed = try driver.window.renderer.placed(testing.allocator);
+    defer testing.allocator.free(placed);
+    // The rows paint first, moved up by the scroll, and the header over
+    // them, held at the top of the scrollport.
+    try testing.expectEqual(11, placed.len);
+    try testing.expectEqual(Rect{ .y = 20 - 50, .w = 200, .h = 30 }, placed[0].record.rect);
+    try testing.expectEqual(red, placed[10].record.color);
+    try testing.expectEqual(Rect{ .w = 200, .h = 20 }, placed[10].shown());
+
+    // The header takes a click where it is drawn, over the row below it.
+    const at: Point = .{ .x = 100, .y = 10 };
+    try driver.act(&.{
+        .{ .pointer_move = at },
+        .{ .pointer_button = .{ .position = at, .button = .left, .pressed = true } },
+        .{ .pointer_button = .{ .position = at, .button = .left, .pressed = false } },
+    });
+    try testing.expectEqual(1, state.header_clicks);
+
+    // Scrolled back, it lies where flow put it.
+    try driver.scroll(.{ .id = .named("list") }, .{ .y = -50 });
+    const back = try driver.window.renderer.placed(testing.allocator);
+    defer testing.allocator.free(back);
+    try testing.expectEqual(Rect{ .w = 200, .h = 20 }, back[10].shown());
+    try testing.expectEqual(Rect{ .y = 20, .w = 200, .h = 30 }, back[0].record.rect);
+}
+
+const Escaping = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Escaping, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const clipped = ui.open(sized(50, 50, gray, .{ .clip = true, .margin = .{ .left = fixed(10), .top = fixed(10) } }));
+        defer ui.close(clipped);
+        declare(ui, sized(80, 20, red, .{ .position = .relative, .inset = .{ .left = fixed(5) }, .clickable = true }));
+        declare(ui, sized(80, 20, green, .{ .position = .absolute, .inset = .{ .left = fixed(30), .top = fixed(60) }, .clickable = true }));
+    }
+};
+
+test "a clip holds a relative element inside it, and leaves out an absolute one whose containing block is outside it (css-overflow-3 3)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Escaping, .{}, small);
+    defer window.deinit();
+    try window.frame();
+    const placed = try window.renderer.placed(testing.allocator);
+    defer testing.allocator.free(placed);
+    try testing.expectEqual(3, placed.len);
+    const box: Rect = .{ .x = 10, .y = 10, .w = 50, .h = 50 };
+    try testing.expectEqual(red, placed[1].record.color);
+    try testing.expectEqual(box, placed[1].clip);
+    try testing.expectEqual(Rect{ .x = 15, .y = 10, .w = 45, .h = 20 }, placed[1].shown());
+    try testing.expectEqual(green, placed[2].record.color);
+    try testing.expectEqual(Rect{ .x = 30, .y = 60, .w = 80, .h = 20 }, placed[2].shown());
+    // The pointer finds the absolute element outside the clip, and the
+    // relative one only inside it.
+    const tape = window.core.tapeOf(0);
+    const escaped = hit.find(&window.core, .{ .x = 100, .y = 70 }, .pointer).?;
+    try testing.expectEqual(3, tape.targets.items[escaped.target].node);
+    const inside_clip = hit.find(&window.core, .{ .x = 50, .y = 20 }, .pointer).?;
+    try testing.expectEqual(2, tape.targets.items[inside_clip.target].node);
+    try testing.expectEqual(null, hit.find(&window.core, .{ .x = 70, .y = 20 }, .pointer));
+}
+
+const Hidden = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Hidden, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        {
+            const none_box = ui.open(.{ .display = .none });
+            defer ui.close(none_box);
+            declare(ui, sized(50, 50, red, .{ .position = .absolute, .inset = .zero, .z_index = 3, .clickable = true }));
+        }
+        declare(ui, sized(50, 50, blue, .{ .position = .relative, .inset = .{ .left = fixed(10) } }));
+    }
+};
+
+test "a positioned element inside an element whose display is none paints nothing and takes no pointer" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Hidden, .{}, small);
+    defer window.deinit();
+    try window.frame();
+    try expectDrawn(&window, &.{.{ blue, .{ .x = 10, .w = 50, .h = 50 } }});
+    try testing.expectEqual(null, hit.find(&window.core, .{ .x = 5, .y = 5 }, .pointer));
+}
+
+test "a warm frame of positioned elements allocates nothing" {
+    var failing: std.testing.FailingAllocator = .init(testing.allocator, .{});
+    var window: TestWindow = try .init(failing.allocator(), testing.io, Contained, .{}, .{ .size = .{ .w = 300, .h = 200 } });
+    defer window.deinit();
+    try window.frame();
+    window.invalidate();
+    try window.frame();
+    const before = failing;
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(before.allocations, failing.allocations);
+    try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
+}
+
+test Sticky {
+    // A header 20 high that lies 40 down a scrollport from 0 to 100, in a
+    // parent whose content box runs from 30 to 130.
+    const sticky: Sticky = .{ .node = 1, .clip = 0, .inset = .{ .top = fixed(5) }, .rect = .{ .y = 40, .w = 50, .h = 20 }, .bounds = .{ .y = 30, .w = 50, .h = 100 } };
+    const port: Rect = .{ .w = 50, .h = 100 };
+    // Unscrolled, its edge is 40 inside, past the 5 it keeps.
+    try testing.expectEqual(Point{}, sticky.offset(port, .{}, 1));
+    // Scrolled by 60, it would show at -20, and it stays at 5.
+    try testing.expectEqual(Point{ .y = 25 }, sticky.offset(port, .{ .y = 60 }, 1));
+    // Its parent ends at 130, which its bottom edge at 60 does not pass: 70
+    // at most.
+    try testing.expectEqual(Point{ .y = 70 }, sticky.offset(port, .{ .y = 500 }, 1));
+    // A bottom inset holds it inside the scrollport's bottom edge, above
+    // where it lies, but never above its parent's top.
+    const low: Sticky = .{ .node = 1, .clip = 0, .inset = .{ .bottom = fixed(0) }, .rect = .{ .y = 150, .w = 50, .h = 20 }, .bounds = .{ .y = 120, .w = 50, .h = 60 } };
+    try testing.expectEqual(Point{ .y = -30 }, low.offset(port, .{}, 1));
+    try testing.expectEqual(Point{ .y = -20 }, low.offset(port, .{ .y = 50 }, 1));
+}

@@ -15,6 +15,7 @@ const Allocator = std.mem.Allocator;
 const animation = @import("animation.zig");
 const geometry = @import("geometry.zig");
 const icon = @import("icon.zig");
+const position = @import("layout/position.zig");
 const space = @import("space.zig");
 const style = @import("style.zig");
 const Tape = @import("Tape.zig");
@@ -274,6 +275,9 @@ pub const Segment = struct {
     /// element of its view that input can reach, in the segment's
     /// coordinates.
     bounds: Rect = .{},
+    /// What its last paint kept for a scroll when it followed its view's
+    /// stacking contexts, and nothing otherwise.
+    stacking: Stacking = .{},
 
     /// A segment that draws inside another one.
     pub const Child = struct {
@@ -308,6 +312,51 @@ pub const Segment = struct {
         /// coordinates as they are before `origin` moves anything.
         rect: Rect,
     };
+};
+
+/// What a segment that `position.plan` ordered keeps so that a scroll moves
+/// its runs with no paint. Its runs do not stand in the order of its view's
+/// clips, and a clip may have more than one: its own, and a copy around each
+/// element painted away from its place inside the clip. Each sticky element
+/// has a run that moves what it holds by the element's offset.
+pub const Stacking = struct {
+    /// For each run, by its index, the clip it is or copies, as an index
+    /// into its view's `Tape.clips`, or `position.none` for a sticky
+    /// element's run. Empty for a segment painted in declaration order.
+    sources: std.ArrayList(u32) = .empty,
+    /// The sticky elements' runs, behind a pointer, so that a segment is
+    /// 128 bytes: at 104, `compose` lost a register to the stride, and a
+    /// frame of the benchmark's large grid that changes one cell cost 295
+    /// instructions more.
+    stickies: ?*std.ArrayList(StickyRun) = null,
+
+    /// The run of a sticky element, and what a scroll needs to move it.
+    pub const StickyRun = struct {
+        /// The run, as an index into the segment's `clips`.
+        run: u32,
+        /// The clip whose scroll moves it, as an index into its view's
+        /// `Tape.clips`, or `position.none`.
+        clip: u32,
+        sticky: position.Sticky,
+        /// The scrollport as paint found it.
+        port: Rect,
+        scale: f32,
+    };
+
+    pub fn deinit(stacking: *Stacking, gpa: Allocator) void {
+        stacking.sources.deinit(gpa);
+        if (stacking.stickies) |stickies| {
+            stickies.deinit(gpa);
+            gpa.destroy(stickies);
+        }
+        stacking.* = undefined;
+    }
+
+    /// The sticky elements' runs that the last paint kept.
+    pub fn stickyRuns(stacking: *const Stacking) []const StickyRun {
+        const stickies = stacking.stickies orelse return &.{};
+        return stickies.items;
+    }
 };
 
 /// What damage keeps of one segment: where the last `compose` placed it,
@@ -576,6 +625,7 @@ pub const Scene = struct {
             segment.records.deinit(gpa);
             segment.children.deinit(gpa);
             segment.clips.deinit(gpa);
+            segment.stacking.deinit(gpa);
         }
         for (scene.drawn.items) |*drawn| {
             drawn.records.deinit(gpa);
@@ -619,13 +669,23 @@ pub fn paint(
     // of elements under an opacity to track, and no alpha to apply. Each
     // has a copy of the walk, as `std/crypto/tls/Client.zig` has one of its
     // decryption for each cipher, and a tape with a plane has a third.
-    if (isHiding(tape)) {
+    // A tape that positions an element has a list of transforms, empty or
+    // not, so it passes over the first two.
+    if (isHiding(tape) and tape.transforms == null) {
         @branchHint(.unlikely);
         return paintTape(true, true, scene, gpa, system, frame, tape, index, segments);
     }
-    if (tape.decors.items.len == 0 and tape.transforms == null) return paintTape(false, false, scene, gpa, system, frame, tape, index, segments);
-    if (tape.declaredTransforms().len != 0) return paintSpatial(scene, gpa, system, frame, tape, index, segments);
-    return paintTape(true, false, scene, gpa, system, frame, tape, index, segments);
+    // The two walks are inlined, as LLVM inlined them before positioning:
+    // left to it, it kept one of them out of line once `paintPositioned`
+    // called it too, and a frame of the benchmark's large grid that changes
+    // one cell, whose root paints a hundred slots, cost 400 instructions
+    // more.
+    if (tape.decors.items.len == 0 and tape.transforms == null) return @call(.always_inline, paintTape, .{ false, false, scene, gpa, system, frame, tape, index, segments });
+    if (tape.transforms) |transforms| {
+        if (transforms.items.len != 0) return paintSpatial(scene, gpa, system, frame, tape, index, segments);
+        return paintPositioned(scene, gpa, system, frame, tape, index, segments);
+    }
+    return @call(.always_inline, paintTape, .{ true, false, scene, gpa, system, frame, tape, index, segments });
 }
 
 /// Whether the last layout of `tape` found an element whose `display` is
@@ -635,6 +695,212 @@ pub fn paint(
 fn isHiding(tape: *const Tape) bool {
     const scratch = tape.layout_scratch orelse return false;
     return tape.flexboxes.items.len != 0 and scratch.block.hidden.items.len != 0 and tape.declaredTransforms().len == 0;
+}
+
+/// Says that segment `segment` was not painted in the order of stacking
+/// contexts, so that a scroll moves its runs by their indices.
+fn forgetStacking(segment: *Segment) void {
+    segment.stacking.sources.clearRetainingCapacity();
+    if (segment.stacking.stickies) |stickies| stickies.clearRetainingCapacity();
+}
+
+/// A rectangle past every edge, which cuts nothing.
+const everywhere: Rect = .{ .x = -1e9, .y = -1e9, .w = 2e9, .h = 2e9 };
+
+/// `paint` for a tape with an empty list of transforms, which is one that
+/// positions an element or declares a `z-index`, or did: in the order of
+/// its stacking contexts, or as `paint` paints any other once it positions
+/// nothing. Out of line, so that `paint` costs what it did before
+/// positioning. It calls `paintTape` for the second reason: with
+/// `paintStacked` alone, LLVM compiled `paint` and the walk it inlines with
+/// other registers, and a frame of the benchmark's small grid that rebuilds
+/// every cell cost 1,053 instructions more, as `zig build bench-check`
+/// counted them.
+noinline fn paintPositioned(
+    scene: *Scene,
+    gpa: Allocator,
+    system: anytype,
+    frame: u32,
+    tape: *Tape,
+    index: u32,
+    segments: []const u32,
+) @TypeOf(system.*).Error!void {
+    if (tape.declaredPositions().len != 0) return paintStacked(scene, gpa, system, frame, tape, index, segments);
+    forgetStacking(&scene.segments.items[index]);
+    if (isHiding(tape)) return paintTape(true, true, scene, gpa, system, frame, tape, index, segments);
+    return paintTape(true, false, scene, gpa, system, frame, tape, index, segments);
+}
+
+/// `paint` for a tape with an empty list of transforms: walks the steps
+/// that `position.plan` writes, which paint each element in the order of
+/// CSS 2.2 Appendix E, and opens and closes the runs they name. With nothing
+/// positioned, that order is declaration order. Each element paints as
+/// `paintTape` paints it. A run's source goes into the segment's
+/// `Stacking`, so that a scroll finds every run of its clip and each sticky
+/// element's run.
+fn paintStacked(
+    scene: *Scene,
+    gpa: Allocator,
+    system: anytype,
+    frame: u32,
+    tape: *Tape,
+    index: u32,
+    segments: []const u32,
+) @TypeOf(system.*).Error!void {
+    const scratch = tape.positionScratch().?;
+    try position.plan(scratch, tape);
+    const segment = &scene.segments.items[index];
+    const stacking = &segment.stacking;
+    if (stacking.stickies == null) {
+        const made = try gpa.create(std.ArrayList(Stacking.StickyRun));
+        made.* = .empty;
+        stacking.stickies = made;
+    }
+    const sticky_runs = stacking.stickies.?;
+    const steps = scratch.steps.items;
+    var runs: usize = 0;
+    for (steps) |step| runs += @intFromBool(step.kind == .open or step.kind == .copy or step.kind == .sticky);
+    const nodes = tape.nodes.slice();
+    try segment.records.ensureTotalCapacity(gpa, nodes.len + tape.decors.items.len);
+    try segment.clips.ensureTotalCapacity(gpa, runs);
+    try stacking.sources.ensureTotalCapacity(gpa, runs);
+    try sticky_runs.ensureTotalCapacity(gpa, scratch.stickies.items.len);
+    try scratch.pending.ensureTotalCapacity(gpa, runs);
+    segment.records.clearRetainingCapacity();
+    segment.children.clearRetainingCapacity();
+    segment.clips.clearRetainingCapacity();
+    stacking.sources.clearRetainingCapacity();
+    sticky_runs.clearRetainingCapacity();
+    scratch.pending.clearRetainingCapacity();
+    segment.generation +%= 1;
+    if (isHiding(tape)) forgetHidden(tape, tape.layout_scratch.?.block.hidden.items);
+
+    var low: @Vector(2, f32) = @splat(std.math.inf(f32));
+    var high: @Vector(2, f32) = @splat(-std.math.inf(f32));
+    for (steps) |step| {
+        const drawn: ?Rect = switch (step.kind) {
+            .own => try paintOwn(scene, gpa, system, frame, tape, segment, segments, step.index, step.alpha),
+            .open => drawn: {
+                const clip = scratch.clip_of.items[step.index];
+                const rect = openClip(scene.scale, tape, segment, clip);
+                stacking.sources.appendAssumeCapacity(clip);
+                scratch.pending.appendAssumeCapacity(@intCast(segment.clips.items.len - 1));
+                break :drawn rect;
+            },
+            .copy => drawn: {
+                const rect = measureClip(tape, step.index);
+                const placed = tape.clips.items[step.index].placed(scene.scale);
+                scratch.pending.appendAssumeCapacity(@intCast(segment.clips.items.len));
+                openRun(segment, .{ .x = -placed.x, .y = -placed.y }, rect);
+                stacking.sources.appendAssumeCapacity(step.index);
+                break :drawn null;
+            },
+            .sticky => drawn: {
+                const sticky = scratch.stickies.items[step.index];
+                const port, const scroll = position.portOf(tape, sticky, scene.scale);
+                const run: u32 = @intCast(segment.clips.items.len);
+                scratch.pending.appendAssumeCapacity(run);
+                openRun(segment, sticky.offset(port, scroll, scene.scale), everywhere);
+                stacking.sources.appendAssumeCapacity(position.none);
+                sticky_runs.appendAssumeCapacity(.{ .run = run, .clip = sticky.clip, .sticky = sticky, .port = port, .scale = scene.scale });
+                // With no scroll container around it, it moves inside its
+                // parent's content box.
+                break :drawn sticky.bounds;
+            },
+            .close => drawn: {
+                const clip = &segment.clips.items[scratch.pending.pop().?];
+                clip.end = @intCast(segment.records.items.len);
+                clip.end_child = @intCast(segment.children.items.len);
+                clip.end_clip = @intCast(segment.clips.items.len);
+                break :drawn null;
+            },
+        };
+        if (drawn) |rect| {
+            low = @min(low, @Vector(2, f32){ rect.x, rect.y });
+            high = @max(high, @Vector(2, f32){ rect.x + rect.w, rect.y + rect.h });
+        }
+    }
+    const rects = nodes.items(.rect);
+    for (tape.targets.items) |target| {
+        const rect = rects[target.node];
+        low = @min(low, @Vector(2, f32){ rect.x, rect.y });
+        high = @max(high, @Vector(2, f32){ rect.x + rect.w, rect.y + rect.h });
+    }
+    const is_empty = segment.records.items.len == 0 and tape.targets.items.len == 0;
+    segment.bounds = if (is_empty) .{} else .{ .x = low[0], .y = low[1], .w = high[0] - low[0], .h = high[1] - low[1] };
+}
+
+/// Opens a run of `segment` that moves what it holds by `origin` and cuts
+/// it by `rect`, at the records and children painted so far.
+fn openRun(segment: *Segment, origin: Point, rect: Rect) void {
+    segment.clips.appendAssumeCapacity(.{
+        .first = @intCast(segment.records.items.len),
+        .end = 0,
+        .first_child = @intCast(segment.children.items.len),
+        .end_child = 0,
+        .end_clip = 0,
+        .origin = origin,
+        .rect = rect,
+    });
+}
+
+/// Paints element `n` of `tape` alone, faded by `alpha`, as `paintTape`
+/// paints it in its run, and returns a rectangle that holds what it drew, or
+/// null when it drew nothing. An element with a look always has a record,
+/// and its target learns where.
+fn paintOwn(
+    scene: *Scene,
+    gpa: Allocator,
+    system: anytype,
+    frame: u32,
+    tape: *Tape,
+    segment: *Segment,
+    segments: []const u32,
+    n: u32,
+    alpha: f32,
+) @TypeOf(system.*).Error!?Rect {
+    const nodes = tape.nodes.slice();
+    const first = segment.records.items.len;
+    const target: ?*Tape.Target = if (tape.targetOf(n)) |found| &tape.targets.items[found] else null;
+    const has_look = if (target) |found| found.flags.hasAny(.looks) else false;
+    var drawn: ?Rect = null;
+    if (tape.decorOf(n)) |found| {
+        const decor = &tape.decors.items[found];
+        if (decor.opacity != 1) decor.alpha = alpha;
+        drawn = try paintDecorated(scene, gpa, system, frame, tape, segment, segments, .{ .kind = .decor, .start = n, .end = n + 1, .decor = found, .has_look = has_look }, alpha);
+    } else {
+        const look = nodes.items(.paint)[n];
+        const rect = nodes.items(.rect)[n];
+        if (has_look or look.background.a != 0 or (look.border_color.a != 0 and hasBorder(look.border_widths))) {
+            segment.records.appendAssumeCapacity(.quad(.{
+                .rect = rect,
+                .background = look.background,
+                .border_color = look.border_color,
+                .border_widths = look.border_widths,
+                .corner_radii = look.radius,
+            }));
+            drawn = rect;
+        }
+        switch (nodes.items(.kind)[n]) {
+            .box => {},
+            .slot => try appendChild(gpa, &nodes, segment, segments, n, rect, alpha),
+            .text => {
+                const text_rect = try paintText(scene, gpa, system, frame, tape, segment, n);
+                drawn = if (drawn) |inside| hull(inside, text_rect) else text_rect;
+            },
+            .icon => if (try paintIcon(scene, gpa, system, tape, segment, n)) |icon_rect| {
+                drawn = if (drawn) |inside| hull(inside, icon_rect) else icon_rect;
+            },
+        }
+    }
+    if (has_look) {
+        target.?.record = @intCast(first);
+        target.?.alpha = alpha;
+    }
+    if (alpha != 1) {
+        for (segment.records.items[first..]) |*record| record.* = record.faded(alpha);
+    }
+    return drawn;
 }
 
 /// Forgets where the records of every element inside an element whose
@@ -1003,6 +1269,27 @@ fn IconRasterizer(comptime Stack: type) type {
 /// wrote the clip's element. Measures the element's content, keeps its
 /// offset within it, and returns the rectangle the run is cut by.
 fn openClip(scale: f32, tape: *Tape, segment: *Segment, index: u32) Rect {
+    const rect = measureClip(tape, index);
+    const clip = &tape.clips.items[index];
+    const placed = clip.placed(scale);
+    // A slot's view is the child that paint added for the slot just now.
+    const is_slot = tape.nodes.items(.kind)[clip.node] == .slot;
+    segment.clips.appendAssumeCapacity(.{
+        .first = @intCast(segment.records.items.len),
+        .end = 0,
+        .first_child = @intCast(segment.children.items.len - @intFromBool(is_slot)),
+        .end_child = 0,
+        .end_clip = 0,
+        .origin = .{ .x = -placed.x, .y = -placed.y },
+        .rect = rect,
+    });
+    return rect;
+}
+
+/// Measures clip `index` of `tape` from the last layout: the rectangle its
+/// run is cut by, which it returns, and for a scroll container, its
+/// content, within which it keeps its offset.
+inline fn measureClip(tape: *Tape, index: u32) Rect {
     const nodes = tape.nodes.slice();
     const clip = &tape.clips.items[index];
     const n = clip.node;
@@ -1035,18 +1322,6 @@ fn openClip(scale: f32, tape: *Tape, segment: *Segment, index: u32) Rect {
         clip.content = .{ .w = right - clip.rect.x, .h = bottom - clip.rect.y };
     }
     clip.offset = clip.clamp(clip.offset);
-    const placed = clip.placed(scale);
-    // A slot's view is the child that paint added for the slot just now.
-    const is_slot = nodes.items(.kind)[n] == .slot;
-    segment.clips.appendAssumeCapacity(.{
-        .first = @intCast(segment.records.items.len),
-        .end = 0,
-        .first_child = @intCast(segment.children.items.len - @intFromBool(is_slot)),
-        .end_child = 0,
-        .end_clip = 0,
-        .origin = .{ .x = -placed.x, .y = -placed.y },
-        .rect = clip.rect,
-    });
     return clip.rect;
 }
 
@@ -1570,9 +1845,27 @@ pub fn intersect(a: Rect, b: Rect) Rect {
 /// offset on device pixels. The records stay as they are, so a renderer
 /// uploads nothing, and the next `compose` places the run anew.
 pub fn moveClip(segment: *Segment, index: u32, placed: Point) void {
+    if (segment.stacking.sources.items.len != 0) return moveStacked(segment, index, placed);
     // A paint that failed may have left the run out.
     if (index >= segment.clips.items.len) return;
     segment.clips.items[index].origin = .{ .x = -placed.x, .y = -placed.y };
+}
+
+/// `moveClip` for a segment painted in the order of stacking contexts:
+/// moves every run of clip `index`, and the run of each sticky element that
+/// the clip's scroll moves to where css-position-3 section 3.4 keeps it.
+noinline fn moveStacked(segment: *Segment, index: u32, placed: Point) void {
+    const runs = segment.clips.items;
+    const stacking = &segment.stacking;
+    // A paint that failed may have left runs out.
+    const len = @min(runs.len, stacking.sources.items.len);
+    for (stacking.sources.items[0..len], runs[0..len]) |source, *run| {
+        if (source == index) run.origin = .{ .x = -placed.x, .y = -placed.y };
+    }
+    for (stacking.stickyRuns()) |sticky| {
+        if (sticky.clip != index or sticky.run >= len) continue;
+        runs[sticky.run].origin = sticky.sticky.offset(sticky.port, placed, sticky.scale);
+    }
 }
 
 /// A plane of a 3D rendering context: an element whose records, and what
@@ -1752,6 +2045,8 @@ noinline fn paintSpatial(
     index: u32,
     segments: []const u32,
 ) @TypeOf(system.*).Error!void {
+    // A scroll moves this segment's runs by their indices again.
+    forgetStacking(&scene.segments.items[index]);
     placePlanes(tape);
     if (scene.spatial.items.len <= index) try scene.spatial.appendNTimes(gpa, .{}, index + 1 - scene.spatial.items.len);
     if (scene.spatial.items[index].segment == Plane.none) {

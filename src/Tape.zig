@@ -15,6 +15,8 @@
 //! scrolling, `decors` for shadows, gradients and opacity, `transforms` for
 //! 3D transforms, `accessibles` for what a tool that reads the window sees,
 //! and `flexboxes` and `grids` for flexbox, `display` and CSS grid.
+//! What elements declare of positioning and `z-index` lives in the layout
+//! scratch, as `LayoutScratch.position`.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -25,6 +27,7 @@ const space = @import("space.zig");
 const style = @import("style.zig");
 const grid = @import("layout/grid.zig");
 const block = @import("layout/block.zig");
+const position = @import("layout/position.zig");
 const text = @import("text.zig");
 const Tape = @This();
 
@@ -455,6 +458,23 @@ pub const Decor = struct {
     }
 };
 
+/// What an element declares of positioning and stacking: how it is placed,
+/// its insets and its `z-index`. Few elements declare any, so it lives in
+/// `LayoutScratch.position`, and an element that lacks it pays nothing for
+/// it.
+pub const Position = struct {
+    /// The element, as an index into `nodes`.
+    node: u32,
+    position: style.Position,
+    inset: style.Inset,
+    z_index: ?i32,
+
+    /// What `box` declares for the element at `node`.
+    pub inline fn init(node: u32, box: style.Box) Position {
+        return .{ .node = node, .position = box.position, .inset = box.inset, .z_index = box.z_index };
+    }
+};
+
 /// What an element declares of CSS's shared 3D space: a transform, a
 /// transform style or a perspective. Most elements declare none of it and
 /// have no record.
@@ -843,7 +863,10 @@ pub fn clearRetainingCapacity(tape: *Tape) void {
     tape.selectables.clearRetainingCapacity();
     tape.targets.clearRetainingCapacity();
     tape.decors.clearRetainingCapacity();
-    if (tape.transforms) |transforms| transforms.clearRetainingCapacity();
+    if (tape.transforms) |transforms| {
+        transforms.clearRetainingCapacity();
+        if (tape.positionScratch()) |positions| positions.records.clearRetainingCapacity();
+    }
     tape.accessibles.clearRetainingCapacity();
     tape.flexboxes.clearRetainingCapacity();
     tape.grids.clearRetainingCapacity();
@@ -876,6 +899,10 @@ pub const LayoutScratch = struct {
     /// What layout keeps for block flow and for the elements whose
     /// `display` makes no box.
     block: block.Scratch = .{},
+    /// What the elements that position themselves or declare a `z-index`
+    /// declared, with what layout and paint keep for them, or null for a
+    /// tape that never had one.
+    position: ?*position.Scratch = null,
 
     pub fn deinit(scratch: *LayoutScratch) void {
         const gpa = scratch.gpa;
@@ -887,6 +914,10 @@ pub const LayoutScratch = struct {
         scratch.grid_nodes.deinit(gpa);
         scratch.grid_subgrids.deinit(gpa);
         scratch.block.deinit(gpa);
+        if (scratch.position) |positions| {
+            positions.deinit();
+            gpa.destroy(positions);
+        }
         scratch.* = undefined;
     }
 };
@@ -911,6 +942,44 @@ pub fn appendFlexbox(tape: *Tape, gpa: Allocator, flexbox: Flexbox) Allocator.Er
 pub fn appendGrid(tape: *Tape, gpa: Allocator, record: Grid) Allocator.Error!void {
     try tape.ensureLayoutScratch(gpa);
     try tape.grids.append(gpa, record);
+}
+
+/// Keeps what an element declared of positioning and stacking, in the
+/// tape's `layout_scratch`. The tape gets a list of transforms too, empty or
+/// not, so that the tests on the path of every frame that pass over a tape
+/// with no transform, in `clearRetainingCapacity` and in a hit test, pass
+/// over a tape with no positioned element as well. A field of its own made
+/// every tape 8 bytes larger, which cost a frame of the benchmark's text
+/// scene 2,014 instructions, as `zig build bench-check` counted them.
+pub fn appendPosition(tape: *Tape, gpa: Allocator, record: Position) Allocator.Error!void {
+    try tape.ensureLayoutScratch(gpa);
+    if (tape.transforms == null) {
+        const made = try gpa.create(std.ArrayList(Transform));
+        made.* = .empty;
+        tape.transforms = made;
+    }
+    const scratch = tape.layout_scratch.?;
+    const positions = scratch.position orelse made: {
+        const made = try gpa.create(position.Scratch);
+        made.* = .{ .gpa = gpa };
+        scratch.position = made;
+        break :made made;
+    };
+    try positions.records.append(gpa, record);
+}
+
+/// What layout and paint keep for the positioned elements of the tape, or
+/// null for a tape that never declared one.
+pub fn positionScratch(tape: *const Tape) ?*position.Scratch {
+    const scratch = tape.layout_scratch orelse return null;
+    return scratch.position;
+}
+
+/// What the elements of the tape declare of positioning and stacking, in
+/// declaration order.
+pub fn declaredPositions(tape: *const Tape) []const Position {
+    const positions = tape.positionScratch() orelse return &.{};
+    return positions.records.items;
 }
 
 /// Appends a text and returns its index. `run` names bytes that are in
