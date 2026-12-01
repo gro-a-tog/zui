@@ -86,7 +86,7 @@ pub fn takePasteRequest(text_input: *TextInput, selection: input.Selection) bool
 /// element, as the last frame placed it. Null turns it off.
 pub fn textInput(text_input: *const TextInput) ?input.TextInput {
     const caret = text_input.caret orelse return null;
-    return .{ .caret = caret.placed orelse return null };
+    return .{ .element = caret.ref.element, .caret = caret.placed orelse return null };
 }
 
 /// A caret that a body reported.

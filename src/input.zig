@@ -150,6 +150,9 @@ pub const Preedit = struct {
 /// What a platform's input method needs to know while an element that takes
 /// text has the focus.
 pub const TextInput = struct {
+    /// The element that takes the text. Another element starts afresh with
+    /// the input method, even in the same window.
+    element: Tape.Key,
     /// The caret, in logical pixels of the window. The input method puts
     /// what it offers beside it.
     caret: geometry.Rect,
