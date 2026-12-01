@@ -1,21 +1,31 @@
 //! One scene with every kind of record, drawn by this renderer and by
 //! `zui.software.Renderer`, and compared pixel by pixel.
 //!
-//! The two renderers share four rules. A corner's radius is limited to half
-//! the shorter side of its quad. The edges of a clip move to the nearest
-//! boundary between two device pixels. An atlas is sampled linearly. And a
-//! quad's antialiasing reaches half a device pixel outside its rectangle.
-//! Where both keep the rules, a channel differs by at most one step, which is
-//! the rounding of a float to a byte.
+//! The two renderers keep the same rules:
 //!
-//! The scene is a grid of cells, and each cell holds one part: a few records
-//! that try one thing. Most parts must agree to that one step. A part where
-//! the renderers differ by more holds one cause alone, says which renderer
-//! is wrong there, and states the most its cell may differ, so the test
-//! fails when either renderer drifts. The report lists what each part
-//! measured at each scale, and where its largest difference lies. Beside it
-//! go three pictures for each scale: what each renderer drew, and where the
-//! two differ by more than one step, brighter the more they differ.
+//! - A corner's radius is limited to half the shorter side of its quad.
+//! - The edges of a clip move to the nearest boundary between two device
+//!   pixels.
+//! - An atlas is sampled linearly, and never outside the source rectangle a
+//!   record names: a lookup stops at the centers of the source's outermost
+//!   texels, so that a neighbor in a packed atlas never shows.
+//! - A quad's antialiasing reaches half a device pixel outside its
+//!   rectangle.
+//! - A pixel's coverage never exceeds the area of the shape inside it.
+//!   Where the shape is a rectangle, the coverage is that area exactly: the
+//!   share along one axis times the share along the other. Around an arc it
+//!   is half a pixel less the distance to the arc, which for a quarter of an
+//!   ellipse is the estimate that has a slope of one at the edge.
+//! - The background of a quad takes the coverage of what its border
+//!   surrounds, and the border takes the rest of the quad's.
+//!
+//! Where both keep the rules, a channel differs by at most one step, which is
+//! the rounding of a float to a byte. The scene is a grid of cells, and each
+//! cell holds one part: a few records that try one thing. Every part is held
+//! to that one step. The report lists what each part measured at each scale,
+//! and where its largest difference lies. Beside it go three pictures for
+//! each scale: what each renderer drew, and where the two differ by more
+//! than one step, brighter the more they differ.
 //!
 //! A length that must fall on a pixel boundary at every scale is an even
 //! number of logical pixels.
@@ -49,13 +59,19 @@ const Part = struct {
     /// all of the cell.
     clip: ?Rect = null,
     opacity: f32 = 1,
-    /// The most the two pictures may differ in any channel of any pixel of
-    /// the cell.
-    bound: u8 = 1,
-    /// For a bound over one step: which renderer draws the part wrong, and
-    /// how.
-    cause: []const u8 = "",
+    /// Rectangles of the cell, in the cell's coordinates, where every pixel
+    /// whose center lies inside must have exactly one color in both
+    /// pictures, opaque.
+    solids: []const Solid = &.{},
+
+    const Solid = struct { rect: Rect, color: Color };
 };
+
+/// The most the two pictures may differ in any channel of any pixel. One
+/// step covers the rounding of a float to a byte, which the two renderers do
+/// at different points: the shader once, as it writes, and the software
+/// renderer after every blend.
+const tolerance = 1;
 
 const navy: Color = .rgb(0x102030);
 const blue: Color = .rgb(0x2040c0);
@@ -74,6 +90,10 @@ const glyph_page = 1;
 const image_source: scene.AtlasRect = .{ .x = 200, .y = 100, .w = 12, .h = 12 };
 const image_beside_others: scene.AtlasRect = .{ .x = 240, .y = 100, .w = 12, .h = 12 };
 const image_page = 2;
+/// Two glyphs packed side by side, with no texel between them: one of full
+/// coverage on the left and one of none on the right.
+const packed_first: scene.AtlasRect = .{ .x = 120, .y = 80, .w = 4, .h = 4 };
+const packed_second: scene.AtlasRect = .{ .x = 124, .y = 80, .w = 4, .h = 4 };
 
 const parts = parts: {
     // Every quad turns its lengths into fixed point while the table is made.
@@ -98,8 +118,6 @@ const parts = parts: {
                 // The inside of this border has such corners too.
                 .quad(.{ .rect = .{ .x = 4, .y = 26, .w = 24, .h = 18 }, .background = blue, .border_color = yellow, .border_widths = .all(2.5) }),
             },
-            .bound = 26,
-            .cause = "The software renderer measures from a pixel diagonally outside a square corner to the nearer side and not to the corner itself, so it covers that pixel by up to 0.15 more than the distance to the edge gives.",
         },
         .{
             .name = "radius",
@@ -123,8 +141,6 @@ const parts = parts: {
                 .quad(.{ .rect = .{ .x = 40.3, .y = 4, .w = 0.3, .h = 30 }, .background = blue }),
                 .quad(.{ .rect = .{ .x = 4, .y = 40.25, .w = 50, .h = 0.5 }, .background = blue }),
             },
-            .bound = 43,
-            .cause = "The software renderer covers a pixel by its distance to the nearest edge alone, so a quad narrower than a pixel covers more of the pixel than its area. The shader limits the coverage to the area.",
         },
         .{
             .name = "border",
@@ -150,16 +166,12 @@ const parts = parts: {
                 .quad(.{ .rect = .{ .x = 24, .y = 4.5, .w = 16, .h = 15.5 }, .background = blue, .border_color = yellow, .border_widths = .{ .bottom = 4 } }),
                 .quad(.{ .rect = .{ .x = 44, .y = 4.375, .w = 16, .h = 15.625 }, .background = blue, .border_color = yellow, .border_widths = .{ .bottom = 4 } }),
             },
-            .bound = 15,
-            .cause = "The software renderer paints the border's color along a side that has no border, in the pixels whose centers lie outside that side's edge. It puts the inner edge of such a side half a pixel outside the quad, and the antialiasing reaches that far.",
         },
         .{
             .name = "border that ends at a side between pixels",
             .records = &.{
                 .quad(.{ .rect = .{ .x = 4.25, .y = 4, .w = 39.5, .h = 20 }, .background = blue, .border_color = yellow, .border_widths = .{ .bottom = 2.5 } }),
             },
-            .bound = 29,
-            .cause = "The record shader is wrong here, in the one pixel at each end of the border. It gives the background no more of a pixel than the quad covers, which is right where two edges run side by side and wrong where they cross: the border gets too little of that pixel.",
         },
         .{ .name = "border around a radius", .records = &.{
             .quad(.{ .rect = .{ .x = 4, .y = 4, .w = 56, .h = 40 }, .background = blue, .border_color = yellow, .border_widths = .all(3), .corner_radii = .all(10) }),
@@ -175,8 +187,6 @@ const parts = parts: {
                     .corner_radii = .{ .top_left = 4, .top_right = 8, .bottom_right = 12, .bottom_left = 16 },
                 }),
             },
-            .bound = 20,
-            .cause = "The inside of such a border turns in a quarter of an ellipse, which has no exact distance. The software renderer scales a circle's distance by the mean of the two radii, so its edge is antialiased over more or less than one pixel. The shader's estimate keeps one pixel all the way around.",
         },
         .{ .name = "clip", .clip = .{ .x = 8.4, .y = 6.6, .w = 40.2, .h = 30.9 }, .records = &.{
             .quad(.{ .rect = .{ .x = -10, .y = -10, .w = 100, .h = 100 }, .background = orange }),
@@ -210,8 +220,20 @@ const parts = parts: {
                 .image(.{ .x = 4.5, .y = 28.25, .w = 12, .h = 12 }, image_beside_others, image_page, white),
                 .image(.{ .x = 24, .y = 26, .w = 18, .h = 18 }, image_beside_others, image_page, white),
             },
-            .bound = 150,
-            .cause = "The software renderer mixes in texels outside the source a record names, wherever a pixel's center is less than half a texel inside the source's edge. In a packed atlas those belong to another glyph or image. The shader stops at the centers of the source's outermost texels.",
+        },
+        .{
+            .name = "glyphs packed side by side",
+            // Stretched, and with edges inside pixels, so that the pixels
+            // along the edge the two glyphs share sample less than half a
+            // texel from the other glyph.
+            .records = &.{
+                .glyph(.{ .x = 2.25, .y = 4.25, .w = 26.5, .h = 26.5 }, packed_first, glyph_page, orange),
+                .glyph(.{ .x = 34.25, .y = 4.25, .w = 26.5, .h = 26.5 }, packed_second, glyph_page, orange),
+            },
+            .solids = &.{
+                .{ .rect = .{ .x = 2.25, .y = 4.25, .w = 26.5, .h = 26.5 }, .color = orange },
+                .{ .rect = .{ .x = 34.25, .y = 4.25, .w = 26.5, .h = 26.5 }, .color = navy },
+            },
         },
         .{ .name = "opacity", .opacity = 0.5, .records = &.{
             .quad(.{ .rect = .{ .x = 4, .y = 4, .w = 24, .h = 24 }, .background = blue, .border_color = yellow, .border_widths = .all(4), .corner_radii = .all(6) }),
@@ -288,6 +310,13 @@ fn imageBlock(beside_others: bool) [block_side * block_side * 4]u8 {
     return texels;
 }
 
+/// The texels of both packed glyphs, row by row.
+const packed_texels = texels: {
+    var texels: [4 * 8]u8 = undefined;
+    for (&texels, 0..) |*texel, index| texel.* = if (index % 8 < 4) 255 else 0;
+    break :texels texels;
+};
+
 /// The block around `source`: the source and its ring.
 fn blockOf(source: scene.AtlasRect) scene.AtlasRect {
     return .{ .x = source.x - 1, .y = source.y - 1, .w = block_side, .h = block_side };
@@ -314,6 +343,13 @@ fn build(drawn: *scene.Scene, scale: f32) !void {
         });
         try drawn.upload_bytes.appendSlice(gpa, upload[3]);
     }
+    try drawn.uploads.append(gpa, .{
+        .format = .a8,
+        .page = glyph_page,
+        .rect = .{ .x = packed_first.x, .y = packed_first.y, .w = 8, .h = 4 },
+        .start = @intCast(drawn.upload_bytes.items.len),
+    });
+    try drawn.upload_bytes.appendSlice(gpa, &packed_texels);
 
     for (parts, 0..) |part, index| {
         const origin = cellOrigin(index);
@@ -361,6 +397,29 @@ fn premultiplied(straight: [4]u8) [4]u8 {
         channel.* = @round(@as(f32, channel.*) * @as(f32, straight[3]) / 255);
     }
     return pixel;
+}
+
+/// A pixel that has a color other than the one its place calls for.
+const Stray = struct { x: usize, y: usize, pixel: [4]u8 };
+
+/// The first pixel whose center lies inside `solid`, in the cell at
+/// `origin`, and that does not have exactly the solid's color.
+fn findStray(pixels: []const u8, width: u32, scale: f32, origin: [2]f32, solid: Part.Solid) ?Stray {
+    const left = (origin[0] + solid.rect.x) * scale;
+    const top = (origin[1] + solid.rect.y) * scale;
+    // Pixel `i` has its center at `i + 0.5`.
+    const first_x: usize = @ceil(left - 0.5);
+    const end_x: usize = @ceil(left + solid.rect.w * scale - 0.5);
+    const first_y: usize = @ceil(top - 0.5);
+    const end_y: usize = @ceil(top + solid.rect.h * scale - 0.5);
+    const expected: [4]u8 = .{ solid.color.r, solid.color.g, solid.color.b, 255 };
+    for (first_y..end_y) |y| {
+        for (first_x..end_x) |x| {
+            const pixel = pixels[(y * width + x) * 4 ..][0..4].*;
+            if (!std.mem.eql(u8, &pixel, &expected)) return .{ .x = x, .y = y, .pixel = pixel };
+        }
+    }
+    return null;
 }
 
 test "the software renderer draws every kind of record as this one does" {
@@ -415,7 +474,7 @@ test "the software renderer draws every kind of record as this one does" {
                     const theirs = premultiplied(software_pixels[at..][0..4].*);
                     var largest: u8 = 0;
                     for (ours, theirs) |a, b| largest = @max(largest, @max(a, b) - @min(a, b));
-                    if (largest > 1) {
+                    if (largest > tolerance) {
                         differing += 1;
                         const brightness: u8 = @intCast(@min(255, 63 + @as(u32, largest) * 4));
                         difference_pixels[at..][0..3].* = @splat(brightness);
@@ -431,13 +490,20 @@ test "the software renderer draws every kind of record as this one does" {
                     difference.x, difference.y, difference.vulkan, difference.software,
                 });
             }
-            if (differing != 0) try out.print(", and {d} pixels differ by more than 1", .{differing});
-            if (difference.largest > part.bound) {
-                try out.print(", which is over the part's bound of {d}", .{part.bound});
+            if (differing != 0) try out.print(", and {d} pixels differ by more than {d}", .{ differing, tolerance });
+            if (difference.largest > tolerance) {
+                try out.print(", which is over the tolerance of {d}", .{tolerance});
                 failed = true;
             }
             try out.writeByte('\n');
-            if (difference.largest > 1 and part.cause.len != 0) try out.print("    {s}\n", .{part.cause});
+            for (part.solids) |solid| {
+                inline for (.{ "Vulkan", "software" }, .{ vulkan_pixels, software_pixels }) |name, pixels| {
+                    if (findStray(pixels, size[0], scale, origin, solid)) |stray| {
+                        try out.print("    {s} has {any} at {d}, {d}, where only {any} belongs\n", .{ name, stray.pixel, stray.x, stray.y, solid.color });
+                        failed = true;
+                    }
+                }
+            }
             if (difference.largest > overall.largest) {
                 overall = difference;
                 overall_part = part.name;

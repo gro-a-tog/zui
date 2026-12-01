@@ -262,6 +262,15 @@ const scenes = struct {
 
     /// One quad from 4 to 60 on both axes, with a radius and a border width
     /// of its own at every corner and side.
+    pub const crossing: Scene = .{
+        .name = "crossing",
+        .records = &.{
+            // The left side lies a quarter of a pixel into column 4, and the
+            // top of the border half way down row 21.
+            .quad(.{ .rect = .{ .x = 4.25, .y = 4, .w = 39.5, .h = 20 }, .background = blue, .border_color = yellow, .border_widths = .{ .bottom = 2.5 } }),
+        },
+    };
+
     pub const corners: Scene = .{
         .name = "corners",
         .records = &.{.quad(.{
@@ -459,6 +468,18 @@ test "a border wider than half the quad ends where its width says" {
         .{ 41, 4, blue_pixel },
         .{ 43, 19, blue_pixel },
         .{ 44, 12, nothing },
+    });
+}
+
+test "where a border ends at an antialiased side, each color covers its share of the pixel" {
+    const drawing: Drawing = try .init(scenes.crossing);
+    try drawing.expectPixels(&.{
+        // Three quarters of column 4 is inside the quad.
+        .{ 4, 10, .{ 24, 48, 144, 191 } },
+        .{ 4, 22, .{ 191, 153, 0, 191 } },
+        // Half of that three quarters is background and half border.
+        .{ 4, 21, .{ 108, 100, 72, 191 } },
+        .{ 5, 21, .{ 144, 134, 96, 255 } },
     });
 }
 

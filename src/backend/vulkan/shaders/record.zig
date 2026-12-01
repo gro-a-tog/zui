@@ -178,11 +178,13 @@ export fn fragment() callconv(.{ .spirv_fragment = .{} }) void {
 
         const outer = in.outer.*;
         const from_outer = at - Vec2{ outer[0], outer[1] };
-        const outer_distance = cornerDistance(
-            @abs(from_outer) - Vec2{ outer[2], outer[3] },
+        const outer_half_size: Vec2 = .{ outer[2], outer[3] };
+        const outer_coverage = coverage(
+            @abs(from_outer) - outer_half_size,
             vec2(cornerRadius(from_outer, radii)),
+            outer_half_size,
+            limits[0],
         );
-        const outer_coverage = clamp(0.5 - outer_distance, 0.0, limits[0]);
 
         const inner = in.inner.*;
         const from_inner = at - Vec2{ inner[0], inner[1] };
@@ -190,19 +192,21 @@ export fn fragment() callconv(.{ .spirv_fragment = .{} }) void {
             if (from_inner[0] < 0.0) widths[3] else widths[1],
             if (from_inner[1] < 0.0) widths[0] else widths[2],
         };
-        const inner_distance = cornerDistance(
-            @abs(from_inner) - Vec2{ inner[2], inner[3] },
+        const inner_half_size: Vec2 = .{ inner[2], inner[3] };
+        const inner_coverage = @min(outer_coverage, coverage(
+            @abs(from_inner) - inner_half_size,
             @max(vec2(cornerRadius(from_inner, radii)) - width, vec2(0)),
-        );
-        const inner_coverage = clamp(0.5 - inner_distance, 0.0, @min(limits[1], outer_coverage));
+            inner_half_size,
+            limits[1],
+        ));
 
         pixel.* = fill * vec4(inner_coverage) + in.band.* * vec4(outer_coverage - inner_coverage);
     } else {
         const bounds = in.texel_bounds.*;
         const at = @min(@max(in.texel.*, Vec2{ bounds[0], bounds[1] }), Vec2{ bounds[2], bounds[3] });
         if (in.kind.* == kind_glyph) {
-            const coverage = sample(a8, at, in.layer.*)[0];
-            pixel.* = fill * vec4(coverage);
+            const covered = sample(a8, at, in.layer.*)[0];
+            pixel.* = fill * vec4(covered);
         } else {
             const straight = sample(rgba8, at, in.layer.*);
             pixel.* = fill * Vec4{ straight[0] * straight[3], straight[1] * straight[3], straight[2] * straight[3], straight[3] };
@@ -244,20 +248,23 @@ fn cornerRadius(point: Vec2, radii: Vec4) f32 {
     return if (point[1] < 0.0) radii[1] else radii[2];
 }
 
-/// The signed distance from a point to the edge of a rectangle near one of
-/// its corners, negative inside. `from_corner` is the vector from that corner
-/// to the point, positive on each axis where the point is past the edge, and
-/// `corner_radii` are the two radii of the ellipse that rounds the corner.
-fn cornerDistance(from_corner: Vec2, corner_radii: Vec2) f32 {
-    const straight = @max(from_corner[0], from_corner[1]);
-    if (@min(corner_radii[0], corner_radii[1]) <= 0.0) {
-        return length(@max(from_corner, vec2(0.0))) + @min(straight, 0.0);
-    }
+/// The share of a pixel that a rectangle with rounded corners covers, near
+/// one of its corners. `from_corner` is the vector from that corner to the
+/// pixel's center, positive on each axis where the center is past the edge,
+/// `corner_radii` are the two radii of the ellipse that rounds the corner,
+/// `half_size` is half the rectangle's size, and `limit` is the most of a
+/// pixel the rectangle can cover.
+fn coverage(from_corner: Vec2, corner_radii: Vec2, half_size: Vec2, limit: f32) f32 {
+    const span = @min(@max(half_size * vec2(2.0), vec2(0.0)), vec2(1.0));
     const from_center = from_corner + corner_radii;
-    if (@min(from_center[0], from_center[1]) <= 0.0) return straight;
-    const k0 = length(from_center / corner_radii);
-    const k1 = length(from_center / (corner_radii * corner_radii));
-    return @max(k0 * (k0 - 1.0) / k1, straight);
+    if (@min(corner_radii[0], corner_radii[1]) > 0.0 and @min(from_center[0], from_center[1]) > 0.0) {
+        const k0 = length(from_center / corner_radii);
+        const k1 = length(from_center / (corner_radii * corner_radii));
+        const distance = @max(k0 * (k0 - 1.0) / k1, @max(from_corner[0], from_corner[1]));
+        return clamp(0.5 - distance, 0.0, limit);
+    }
+    const along = @min(@max(vec2(0.5) - from_corner, vec2(0.0)), span);
+    return along[0] * along[1];
 }
 
 /// The texel of `atlas` at `at`, which is in texels, on the page `layer`.

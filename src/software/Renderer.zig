@@ -346,34 +346,85 @@ const Source = struct {
     origin: Vec2,
     /// The number of texels across and down.
     size: Vec2,
+    /// The centers of the source's first and last texels, where a lookup
+    /// stops so that it mixes in none of the texels around the source.
+    first: Vec2,
+    last: Vec2,
 
     /// Null when the record names no texels.
     fn init(record: Record, box: Box) ?Source {
         if (record.a[2] == 0 or record.a[3] == 0) return null;
-        return .{ .box = box, .origin = .{ record.a[0], record.a[1] }, .size = .{ record.a[2], record.a[3] } };
+        const origin: Vec2 = .{ record.a[0], record.a[1] };
+        const size: Vec2 = .{ record.a[2], record.a[3] };
+        const inset = @min(size / @as(Vec2, @splat(2)), @as(Vec2, @splat(0.5)));
+        return .{
+            .box = box,
+            .origin = origin,
+            .size = size,
+            .first = origin + inset,
+            .last = origin + size - inset,
+        };
     }
 
     /// The position in the atlas page that lies under `point`, in texels.
-    /// The rectangle maps onto its source evenly.
+    /// The rectangle maps onto its source evenly, and a position past the
+    /// center of an outermost texel stays on that center.
     fn positionUnder(source: Source, point: Vec2) Vec2 {
         const along = (point - source.box.min) / (source.box.max - source.box.min);
-        return source.origin + along * source.size;
+        return std.math.clamp(source.origin + along * source.size, source.first, source.last);
     }
 };
 
 /// A quad in device pixels.
 const Quad = struct {
-    center: Vec2,
-    half_size: Vec2,
+    outer: Rectangle,
+    /// What the border surrounds: the quad moved in by the width of each
+    /// side.
+    inner: Rectangle,
     /// Top-left, top-right, bottom-right, bottom-left.
     radii: [4]f32,
     /// Top, right, bottom, left.
     border_widths: [4]f32,
     background: Premultiplied,
-    border: Premultiplied,
+    /// The border over the background.
+    band: Premultiplied,
+
+    /// A rectangle as its center and half its size.
+    const Rectangle = struct {
+        center: Vec2,
+        half_size: Vec2,
+        /// The most of one pixel the rectangle can cover. Under one when
+        /// the rectangle is thinner than a pixel.
+        limit: f32,
+
+        fn init(center: Vec2, half_size: Vec2) Rectangle {
+            const span = spanOf(half_size);
+            return .{ .center = center, .half_size = half_size, .limit = span[0] * span[1] };
+        }
+
+        /// The share of a pixel that the rectangle, with rounded corners,
+        /// covers near one of its corners. `from_corner` is the vector from
+        /// that corner to the pixel's center, positive on each axis where
+        /// the center is past the edge, and `corner_radii` are the two radii
+        /// of the ellipse that rounds the corner.
+        fn coverage(rectangle: Rectangle, from_corner: Vec2, corner_radii: Vec2) f32 {
+            const from_arc_center = from_corner + corner_radii;
+            if (@reduce(.Min, corner_radii) > 0 and @reduce(.Min, from_arc_center) > 0) {
+                const distance = @max(ellipseDistance(from_arc_center, corner_radii), @reduce(.Max, from_corner));
+                return std.math.clamp(0.5 - distance, 0, rectangle.limit);
+            }
+            // Away from an arc the shape is a rectangle, and the share of a
+            // pixel it covers is its share along one axis times its share
+            // along the other. That holds where two edges cross the pixel as
+            // well as where one does, and where both edges of one axis do.
+            const along = std.math.clamp(@as(Vec2, @splat(0.5)) - from_corner, zero2, spanOf(rectangle.half_size));
+            return along[0] * along[1];
+        }
+    };
 
     fn init(record: Record, box: Box, scale: f32) Quad {
         const half_size = (box.max - box.min) / @as(Vec2, @splat(2));
+        const center = box.min + half_size;
         // A corner cannot be rounder than half the shorter side.
         const largest_radius = @min(half_size[0], half_size[1]);
         var radii: [4]f32 = undefined;
@@ -382,80 +433,67 @@ const Quad = struct {
             radius.* = @min(@as(f32, a) / Record.fixed_steps * scale, largest_radius);
             border_width.* = @as(f32, b) / Record.fixed_steps * scale;
         }
+        const top, const right, const bottom, const left = border_widths;
+        const inner_center = center + @as(Vec2, .{ left - right, top - bottom }) / @as(Vec2, @splat(2));
+        const inner_half_size = half_size - @as(Vec2, .{ left + right, top + bottom }) / @as(Vec2, @splat(2));
+        const background = premultiply(record.color);
         return .{
-            .center = box.min + half_size,
-            .half_size = half_size,
+            .outer = .init(center, half_size),
+            .inner = .init(inner_center, inner_half_size),
             .radii = radii,
             .border_widths = border_widths,
-            .background = premultiply(record.color),
-            .border = premultiply(record.border_color),
+            .background = background,
+            .band = over(premultiply(record.border_color), background),
         };
     }
 
     /// The color the quad gives the pixel centered on `point`, with the
     /// share of the pixel that the quad covers in its alpha.
     fn colorAt(quad: Quad, point: Vec2) Premultiplied {
-        const from_center = point - quad.center;
-        const is_left = from_center[0] < 0;
-        const is_top = from_center[1] < 0;
-        const radius = quad.radii[if (is_top) (if (is_left) 0 else 1) else (if (is_left) 3 else 2)];
+        const from_outer = point - quad.outer.center;
+        const outer = quad.outer.coverage(
+            @abs(from_outer) - quad.outer.half_size,
+            @splat(quad.cornerRadius(from_outer)),
+        );
+
+        // Each corner of what the border surrounds has the outer radius
+        // less the two widths that meet there.
+        const from_inner = point - quad.inner.center;
         const border_width: Vec2 = .{
-            quad.border_widths[if (is_left) 3 else 1],
-            quad.border_widths[if (is_top) 0 else 2],
+            quad.border_widths[if (from_inner[0] < 0) 3 else 1],
+            quad.border_widths[if (from_inner[1] < 0) 0 else 2],
         };
+        const inner = @min(outer, quad.inner.coverage(
+            @abs(from_inner) - quad.inner.half_size,
+            @max(@as(Vec2, @splat(quad.cornerRadius(from_inner))) - border_width, zero2),
+        ));
 
-        // The four quarters are alike, so fold the point into one. Each
-        // distance below is measured toward the outside of the quad.
-        const from_corner = @abs(from_center) - quad.half_size;
-        const from_arc_center = from_corner + @as(Vec2, @splat(radius));
-        const outer = outerDistance(from_arc_center, radius);
+        return quad.background * splat4(inner) + quad.band * splat4(outer - inner);
+    }
 
-        // The border's inner edge lies a border width inside the outer one.
-        // A side with no border has its inner edge half a pixel outside
-        // instead, so that the edge's antialiasing leaves none of the
-        // border's color on that side.
-        const inset = @select(f32, border_width == zero2, @as(Vec2, @splat(-0.5)), border_width);
-        const from_inner_corner = from_corner + inset;
-        const inner = if (from_arc_center[0] <= 0 or from_arc_center[1] <= 0)
-            // Beside a straight side, the inner edge is straight too.
-            @max(from_inner_corner[0], from_inner_corner[1])
-        else if (from_inner_corner[0] > 0 or from_inner_corner[1] > 0)
-            // In a corner, and past where the straight inner edges would
-            // meet, so the border covers the pixel whole.
-            1
-        else if (inset[0] == inset[1])
-            // Two equal widths make an inner arc with the outer arc's center.
-            outer + inset[0]
-        else
-            // Two different widths make a quarter of an ellipse.
-            quarterEllipseDistance(from_arc_center, @max(@as(Vec2, @splat(radius)) - inset, zero2));
-
-        const border = quad.border * splat4(1 - edgeCoverage(inner));
-        return over(border, quad.background) * splat4(edgeCoverage(outer));
+    /// The radius of the corner in the quarter that `from_center` points
+    /// into.
+    fn cornerRadius(quad: Quad, from_center: Vec2) f32 {
+        const is_left = from_center[0] < 0;
+        return quad.radii[if (from_center[1] < 0) (if (is_left) 0 else 1) else (if (is_left) 3 else 2)];
     }
 };
 
-/// The share of a pixel that lies inside an edge which passes `distance`
-/// from the pixel's center, where a negative distance is inside.
-fn edgeCoverage(distance: f32) f32 {
-    return std.math.clamp(0.5 - distance, 0, 1);
+/// Along each axis, the most of a pixel that a rectangle of `half_size`
+/// spans.
+fn spanOf(half_size: Vec2) Vec2 {
+    return std.math.clamp(half_size * @as(Vec2, @splat(2)), zero2, @as(Vec2, @splat(1)));
 }
 
-/// The signed distance from a point to the outer edge of a quad, negative
-/// inside. The point is folded into one quarter and measured from the
-/// center of that corner's arc.
-fn outerDistance(from_arc_center: Vec2, radius: f32) f32 {
-    const nearest_side = @max(from_arc_center[0], from_arc_center[1]);
-    if (radius == 0) return nearest_side;
-    return length(@max(from_arc_center, zero2)) + @min(0, nearest_side) - radius;
-}
-
-/// An estimate of the signed distance from a point to a quarter of an
-/// ellipse that shares the arc's center, negative inside.
-fn quarterEllipseDistance(from_arc_center: Vec2, radii: Vec2) f32 {
-    // Squeeze the ellipse into a unit circle, measure there, and stretch
-    // the result back by the mean of the two radii.
-    return (length(from_arc_center / radii) - 1) * (radii[0] + radii[1]) / 2;
+/// An estimate of the signed distance from a point to an ellipse, negative
+/// inside. An ellipse has no closed-form distance. This is its implicit
+/// function divided by the length of its gradient, which is exact for a
+/// circle and has a slope of one at the edge of any ellipse, so the edge is
+/// antialiased over one pixel all the way around.
+fn ellipseDistance(from_center: Vec2, radii: Vec2) f32 {
+    const k0 = length(from_center / radii);
+    const k1 = length(from_center / (radii * radii));
+    return k0 * (k0 - 1) / k1;
 }
 
 fn length(vector: Vec2) f32 {
@@ -1061,10 +1099,34 @@ test "a stretched image mixes each pixel from the texels nearest to it" {
     try expectPixel(&renderer, 2, 2, .rgb(0xc80000));
     try expectPixel(&renderer, 3, 2, .rgb(0x960032));
     try expectPixel(&renderer, 4, 2, .rgb(0x320096));
-    // The last pixel reaches past the source, into the texel beside it.
-    try expectPixel(&renderer, 5, 2, .rgb(0x003296));
+    // The last pixel reaches past the source's last texel, and takes that
+    // texel alone: the green beside it belongs to something else.
+    try expectPixel(&renderer, 5, 2, .rgb(0x0000c8));
     try expectPixel(&renderer, 1, 2, black);
     try expectPixel(&renderer, 6, 2, black);
+}
+
+test "two glyphs packed side by side in an atlas take none of each other's texels" {
+    var scene: Scene = .empty;
+    defer scene.deinit(testing.allocator);
+    scene.background = black;
+    // One glyph of full coverage and, touching its right side, one of none.
+    var texels: [4 * 8]u8 = undefined;
+    for (&texels, 0..) |*texel_value, index| texel_value.* = if (index % 8 < 4) 255 else 0;
+    try addTexels(&scene, .a8, 0, .{ .x = 0, .y = 0, .w = 8, .h = 4 }, &texels);
+    // Stretched, and between two pixels, so that pixel centers near each
+    // glyph's edge fall less than half a texel from the other glyph.
+    try place(&scene, everywhere, &.{
+        .glyph(.{ .x = 2.25, .y = 2.25, .w = 10, .h = 10 }, .{ .x = 0, .y = 0, .w = 4, .h = 4 }, 0, amber),
+        .glyph(.{ .x = 20.25, .y = 2.25, .w = 10, .h = 10 }, .{ .x = 4, .y = 0, .w = 4, .h = 4 }, 0, amber),
+    });
+    var renderer = try drawScene(.{ 34, 16 }, &scene);
+    defer renderer.deinit();
+
+    for (2..12) |y| {
+        for (2..12) |x| try expectPixel(&renderer, x, y, amber);
+        for (20..30) |x| try expectPixel(&renderer, x, y, black);
+    }
 }
 
 test "a glyph between two device pixels spreads its coverage over both" {
