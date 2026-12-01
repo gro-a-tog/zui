@@ -105,9 +105,8 @@ pub fn colorOf(target: Tape.Target, state: State) ?Color {
 /// given its `states`. A disabled element paints its `disabled` look over
 /// what it declared, with `orelse` as `resolve` puts a look over an
 /// element's paint, has no other look, and takes no click, no drag and not
-/// the focus. Any other element keeps `box` as it is. The result declares
-/// no state, since it holds what the states do, so resolving it again
-/// changes nothing.
+/// the focus. Any other element keeps `box` as it is. The result keeps its
+/// states for selectors to read, and resolving it again changes nothing.
 ///
 /// A declared state changes only when a body runs, which paints the view
 /// again, so the look resolves here, as the body declares the element, and
@@ -117,7 +116,7 @@ pub inline fn resolveDeclared(box: style.Box) style.Box {
     var resolved = box;
     // One return, and fields set in place, so that a box known to be enabled
     // costs nothing where this is inlined.
-    if (box.states.disabled) {
+    if (box.states.contains(.disabled)) {
         const look = box.disabled;
         resolved.background = look.background orelse box.background;
         resolved.border.color = look.border_color orelse box.border.color;
@@ -129,7 +128,6 @@ pub inline fn resolveDeclared(box: style.Box) style.Box {
         resolved.clickable = false;
         resolved.draggable = false;
         resolved.focusable = false;
-        resolved.states = .{};
     }
     return resolved;
 }
@@ -297,7 +295,7 @@ test resolveDeclared {
     try testing.expectEqual(button, resolveDeclared(button));
 
     var declared = button;
-    declared.states.disabled = true;
+    declared.states.insert(.disabled);
     const disabled = resolveDeclared(declared);
     try testing.expectEqual(Color.rgb(0x444444), disabled.background);
     // What the look leaves alone stays as declared, and so does every field
@@ -360,7 +358,7 @@ const Form = struct {
             .clickable = true,
             .focusable = true,
         };
-        const save = ui.open(looks.with(.{ .id = .named("save"), .cursor = props.cursor, .states = .{ .disabled = props.disabled.* } }));
+        const save = ui.open(looks.with(.{ .id = .named("save"), .cursor = props.cursor, .states = .init(.{ .disabled = props.disabled.* }) }));
         if (ui.wasClicked(save)) props.clicks[1] += 1;
         ui.close(save);
         const next = ui.open(looks.with(.{ .id = .named("next") }));
@@ -629,7 +627,7 @@ const Muted = struct {
     pub const Props = struct { disabled: *const bool };
 
     pub fn render(_: *Muted, ui: *Ui, props: Props) !void {
-        const button = ui.open(.{ .padding = .all(4), .disabled = .{ .color = button_paint.grey }, .states = .{ .disabled = props.disabled.* } });
+        const button = ui.open(.{ .padding = .all(4), .disabled = .{ .color = button_paint.grey }, .states = .init(.{ .disabled = props.disabled.* }) });
         defer ui.close(button);
         ui.styleText(.{ .color = .rgb(0xffffff) });
         ui.write("ok", .{});

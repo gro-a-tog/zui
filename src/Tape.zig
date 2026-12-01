@@ -10,8 +10,9 @@
 //! text as a node of std/zig/Zir.zig names a string: by where it starts in
 //! one list of bytes. What few elements have past layout and paint lives in
 //! a list beside `nodes`, as `extra_data` does in Ast.zig, so that an
-//! element which lacks it pays nothing for it: `targets` for input, `clips`
-//! for clipping and scrolling, `decors` for shadows, gradients and opacity.
+//! element which lacks it pays nothing for it: `targets` for input,
+//! `selectables` for what selectors read, `clips` for clipping and
+//! scrolling, `decors` for shadows, gradients and opacity.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -37,6 +38,40 @@ pub const Id = enum(u64) {
         return @fromBackingInt(std.hash.Wyhash.hash(1, std.mem.asBytes(&i)) | 1);
     }
 };
+
+/// The type of an element, as a type selector names it: `button` in
+/// `button:hover`. `none` means the element declares no type.
+pub const Tag = Atom(2);
+
+/// A class of an element, as `.card` names it in a selector.
+pub const Class = Atom(3);
+
+/// A name that selectors match, as a hash of the name, as `Id` names an
+/// element. `named` takes the hash in the compiler from a literal, and
+/// `fromName` at run time from bytes, so a body's literal, a string the app
+/// builds, a sheet compiled at build time and a sheet read at run time all
+/// give one value for one name, with no table of names shared between them.
+/// Each kind of name hashes with its own seed, so a tag and a class of the
+/// same name differ, and neither equals an `Id`.
+fn Atom(comptime seed: u64) type {
+    return enum(u64) {
+        none = 0,
+        _,
+
+        const Self = @This();
+
+        /// The atom of a name known at compile time.
+        pub fn named(comptime name: []const u8) Self {
+            return comptime fromName(name);
+        }
+
+        /// The atom of a name known only at run time.
+        pub fn fromName(name: []const u8) Self {
+            // The lowest bit keeps every name off `none`.
+            return @fromBackingInt(std.hash.Wyhash.hash(seed, name) | 1);
+        }
+    };
+}
 
 /// An element's identity in its window: a hash of the owning view's key, the
 /// parent element's key, and the element's `Id`, or its place among its
@@ -311,6 +346,73 @@ pub const Decor = struct {
     }
 };
 
+/// What an element declares for selectors to read past its id: its tag, its
+/// classes, its attributes and its states. zui itself reads none of it. Most
+/// elements declare none of it and have no record.
+pub const Selectable = struct {
+    /// The element, as an index into `nodes`.
+    node: u32,
+    tag: Tag,
+    states: States,
+    /// Its classes in `classes`.
+    classes: Run,
+    /// Its attributes in `attributes`.
+    attributes: Run,
+
+    /// A state an element declares, as an input or a display pseudo-class
+    /// reads it: `:disabled` and `:enabled`, `:checked`, `:open` and
+    /// `:closed`, `:invalid` and `:valid`, `:read-only` and `:read-write`,
+    /// `:placeholder-shown`. Hover, press and focus are no declared states:
+    /// the pointer and the focus know them by the element's key.
+    pub const State = enum { disabled, checked, open, invalid, read_only, placeholder_shown };
+
+    /// The states an element declares, one bit each.
+    pub const States = std.EnumSet(State);
+
+    /// A run of a list from `start` up to `end`, as `Ast.Node.SubRange` in
+    /// std/zig/Ast.zig names a run of `extra_data`.
+    pub const Run = struct {
+        start: u32,
+        end: u32,
+    };
+};
+
+/// An attribute an element declares, as the tape keeps it.
+pub const Attribute = struct {
+    name: Name,
+    /// Where the value starts in `values`, and how many bytes it has.
+    start: u32,
+    len: u32,
+
+    /// The name of an attribute, as `[type]` names it in a selector.
+    pub const Name = Atom(4);
+};
+
+/// What an element declares for selectors, as `declaredBy` reads it back
+/// from the tape. An element with no record declares nothing.
+pub const Declared = struct {
+    tag: Tag = .none,
+    classes: []const Class = &.{},
+    attributes: []const Attribute = &.{},
+    states: Selectable.States = .empty,
+    /// The bytes that the values of `attributes` are in.
+    values: []const u8 = "",
+
+    /// Whether the element has `class`.
+    pub fn hasClass(declared: Declared, class: Class) bool {
+        return std.mem.findScalar(Class, declared.classes, class) != null;
+    }
+
+    /// The value of the first attribute named `name`, or null when the
+    /// element declares none by that name.
+    pub fn attribute(declared: Declared, name: Attribute.Name) ?[]const u8 {
+        for (declared.attributes) |declared_attribute| {
+            if (declared_attribute.name == name) return declared.values[declared_attribute.start..][0..declared_attribute.len];
+        }
+        return null;
+    }
+};
+
 /// An element that clips its children: a scroll container, or a box that
 /// declared `clip`. A scroll container's offset is state that zui keeps for
 /// the element: a render that declares the element again under the same key
@@ -466,6 +568,16 @@ last_texts: std.ArrayList(Text) = .empty,
 last_bytes: std.ArrayList(u8) = .empty,
 /// The elements that input can reach, in declaration order.
 targets: std.ArrayList(Target) = .empty,
+/// The elements that declare anything selectors read, in declaration order.
+selectables: std.ArrayList(Selectable) = .empty,
+/// The classes and the attributes of those elements, each element's in one
+/// run, and the attributes' values end to end. The body may free or change
+/// what it declared them from as soon as it returns. Only a record reaches
+/// into them, and they empty at a render's first record, so a render that
+/// declares none leaves those of an earlier one.
+classes: std.ArrayList(Class) = .empty,
+attributes: std.ArrayList(Attribute) = .empty,
+values: std.ArrayList(u8) = .empty,
 /// The elements that clip their children, in declaration order, and those
 /// of the render before, whose offsets a render takes over.
 clips: std.ArrayList(Clip) = .empty,
@@ -484,6 +596,10 @@ pub fn deinit(tape: *Tape, gpa: Allocator) void {
     tape.last_texts.deinit(gpa);
     tape.last_bytes.deinit(gpa);
     tape.targets.deinit(gpa);
+    tape.selectables.deinit(gpa);
+    tape.classes.deinit(gpa);
+    tape.attributes.deinit(gpa);
+    tape.values.deinit(gpa);
     tape.clips.deinit(gpa);
     tape.last_clips.deinit(gpa);
     tape.decors.deinit(gpa);
@@ -501,6 +617,7 @@ pub fn clearRetainingCapacity(tape: *Tape) void {
     tape.texts.clearRetainingCapacity();
     tape.bytes.clearRetainingCapacity();
     tape.icons.clearRetainingCapacity();
+    tape.selectables.clearRetainingCapacity();
     tape.targets.clearRetainingCapacity();
     tape.decors.clearRetainingCapacity();
 }
@@ -620,6 +737,74 @@ fn orderNode(node: u32, target: Target) std.math.Order {
     return std.math.order(node, target.node);
 }
 
+/// Appends what the element at `node` declares for selectors, which is at
+/// least one of `tag`, `classes`, `attributes` and `states`. The classes and
+/// the attributes go into the tape, values and all.
+pub fn appendSelectable(
+    tape: *Tape,
+    gpa: Allocator,
+    node: u32,
+    tag: Tag,
+    classes: []const Class,
+    attributes: []const style.Attribute,
+    states: Selectable.States,
+) Allocator.Error!void {
+    // Emptied here and not with the rest of the tape, so that a view whose
+    // elements declare nothing pays for one list in each render and not
+    // four.
+    if (tape.selectables.items.len == 0) {
+        tape.classes.clearRetainingCapacity();
+        tape.attributes.clearRetainingCapacity();
+        tape.values.clearRetainingCapacity();
+    }
+    var bytes: usize = 0;
+    for (attributes) |attribute| bytes += attribute.value.len;
+    try tape.selectables.ensureUnusedCapacity(gpa, 1);
+    try tape.classes.ensureUnusedCapacity(gpa, classes.len);
+    try tape.attributes.ensureUnusedCapacity(gpa, attributes.len);
+    try tape.values.ensureUnusedCapacity(gpa, bytes);
+
+    const first_class: u32 = @intCast(tape.classes.items.len);
+    tape.classes.appendSliceAssumeCapacity(classes);
+    const first_attribute: u32 = @intCast(tape.attributes.items.len);
+    for (attributes) |attribute| {
+        tape.attributes.appendAssumeCapacity(.{ .name = attribute.name, .start = @intCast(tape.values.items.len), .len = @intCast(attribute.value.len) });
+        tape.values.appendSliceAssumeCapacity(attribute.value);
+    }
+    tape.selectables.appendAssumeCapacity(.{
+        .node = node,
+        .tag = tag,
+        .states = states,
+        .classes = .{ .start = first_class, .end = @intCast(tape.classes.items.len) },
+        .attributes = .{ .start = first_attribute, .end = @intCast(tape.attributes.items.len) },
+    });
+}
+
+/// The record of the element at `node`, as an index into `selectables`, or
+/// null when the element declares nothing that selectors read.
+pub fn selectableOf(tape: *const Tape, node: u32) ?u32 {
+    const index = std.sort.binarySearch(Selectable, tape.selectables.items, node, orderSelectable) orelse return null;
+    return @intCast(index);
+}
+
+fn orderSelectable(node: u32, selectable: Selectable) std.math.Order {
+    return std.math.order(node, selectable.node);
+}
+
+/// What the element at `node` declares for selectors. The slices are good
+/// until the view renders again.
+pub fn declaredBy(tape: *const Tape, node: u32) Declared {
+    const index = tape.selectableOf(node) orelse return .{};
+    const selectable = tape.selectables.items[index];
+    return .{
+        .tag = selectable.tag,
+        .classes = tape.classes.items[selectable.classes.start..selectable.classes.end],
+        .attributes = tape.attributes.items[selectable.attributes.start..selectable.attributes.end],
+        .states = selectable.states,
+        .values = tape.values.items,
+    };
+}
+
 test hashKey {
     const root: Key = @fromBackingInt(0);
     const first = hashKey(root, .none, 0);
@@ -681,4 +866,23 @@ test Id {
     try std.testing.expectEqual(Id.named("save"), Id.named("save"));
     try std.testing.expect(Id.index(1) != Id.index(2));
     try std.testing.expect(Id.index(0) != .none);
+}
+
+test Class {
+    // A name read at run time reaches the atom its literal has.
+    var name: [4]u8 = "card".*;
+    _ = &name;
+    try std.testing.expectEqual(Class.named("card"), Class.fromName(&name));
+    try std.testing.expect(Class.named("card") != Class.named("cards"));
+    try std.testing.expect(Class.fromName("") != .none);
+    // One name is a different atom for each kind of name, and no id.
+    try std.testing.expect(@backingInt(Tag.named("card")) != @backingInt(Class.named("card")));
+    try std.testing.expect(@backingInt(Attribute.Name.named("card")) != @backingInt(Class.named("card")));
+    try std.testing.expect(@backingInt(Id.named("card")) != @backingInt(Class.named("card")));
+}
+
+// The walks that read the side list of `Selectable` records live with the
+// rest of the style engine, whose `css/root.zig` does not reach them yet.
+test {
+    _ = @import("css/tree.zig");
 }

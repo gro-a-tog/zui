@@ -117,18 +117,6 @@ pub const Look = struct {
     }
 };
 
-/// What an app declares about an element, which CSS's input pseudo-classes
-/// such as `:disabled` read. A state changes only when a body runs, which
-/// paints its view again, so zui resolves what a state does as the body
-/// declares the element, and no look is patched for it.
-pub const States = struct {
-    /// It takes no click, no drag and not the focus, and paints its
-    /// `disabled` look in place of its hover, active and focus looks. The
-    /// pointer passes through it to the element under it, unless it declares
-    /// a `cursor`, and its shape, its scrolling and its key context stay.
-    disabled: bool = false,
-};
-
 /// The shape of the pointer over an element. The names are those of CSS and
 /// of the Wayland cursor shape protocol, which a platform maps them to. A
 /// platform that has no image for a shape shows `default`.
@@ -176,7 +164,15 @@ pub const Cursor = enum(u8) {
     sw_resize,
 };
 
-/// One element. Layout fields first, then paint, then input.
+/// An attribute an element declares for selectors to read, as
+/// `[type="submit"]` reads it. An empty value still matches `[open]`.
+pub const Attribute = struct {
+    name: Tape.Attribute.Name,
+    value: []const u8 = "",
+};
+
+/// One element. Layout fields first, then paint, then input, then what
+/// selectors read.
 pub const Box = struct {
     /// Tells this element from its siblings across frames. A stateful
     /// element, a mounted view, and an element declared in a loop need one.
@@ -214,13 +210,11 @@ pub const Box = struct {
     /// What it paints while it has the keyboard's focus. Where `hover` or
     /// `active` sets the same field, they win.
     focus: Look = .{},
-    /// What it paints while `states.disabled` holds, in place of its other
-    /// looks, as CSS's `:disabled` styles an element. Its `color` reaches
-    /// the texts and icons inside it that take their color from it or from
-    /// around it, over the text style it sets itself.
+    /// What it paints while `states` holds `disabled`, in place of its
+    /// other looks, as CSS's `:disabled` styles an element. Its `color`
+    /// reaches the texts and icons inside it that take their color from it
+    /// or from around it, over the text style it sets itself.
     disabled: Look = .{},
-    /// What the app declares about it.
-    states: States = .{},
 
     /// A press and a release of the pointer's left button on it are a click,
     /// which `Ui.wasClicked` reports.
@@ -261,13 +255,31 @@ pub const Box = struct {
     /// A slot does not scroll.
     scroll: Scroll = .none,
 
+    /// The element's type, as `button` names it in `button:hover`. This
+    /// field and the three after it are for selectors, and zui itself reads
+    /// none of them but the disabled state. An element that sets none of
+    /// them costs nothing for them.
+    tag: Tape.Tag = .none,
+    /// Its classes, as `.card` names one: `&.{ .named("card") }`. The body
+    /// may free what it declared them from as soon as it returns.
+    classes: []const Tape.Class = &.{},
+    /// Its attributes, as `[type="submit"]` reads them. The tape keeps a
+    /// copy of each value.
+    attributes: []const Attribute = &.{},
+    /// The states it declares, as `:disabled` and `:checked` read them:
+    /// `.init(.{ .checked = on })`. A disabled element takes no click, no
+    /// drag and not the focus, and paints its `disabled` look in place of
+    /// its others. The pointer passes through it to what is around it,
+    /// unless it declares a `cursor`.
+    states: Tape.Selectable.States = .empty,
+
     /// Whether the element asks for anything past layout and paint, which is
     /// whether the tape keeps a `Tape.Target` for it. A disabled element
     /// asks for no click, drag, focus or look.
     pub inline fn isTarget(box: Box) bool {
         const takes_input = box.clickable or box.draggable or box.focusable or
             box.hover.isSet() or box.active.isSet() or box.focus.isSet();
-        return (takes_input and !box.states.disabled) or box.cursor != .default or box.scrollable or
+        return (takes_input and !box.states.contains(.disabled)) or box.cursor != .default or box.scrollable or
             box.key_context != .none or box.scroll != .none;
     }
 
@@ -276,13 +288,19 @@ pub const Box = struct {
     /// whose `disabled` look sets a gradient paints one.
     pub inline fn hasDecor(box: Box) bool {
         return box.shadow != null or box.gradient != null or box.opacity != 1 or
-            (box.states.disabled and box.disabled.gradient != null);
+            (box.states.contains(.disabled) and box.disabled.gradient != null);
     }
 
     /// Whether the element clips its children, which is whether the tape
     /// keeps a `Tape.Clip` for it.
     pub inline fn isClip(box: Box) bool {
         return box.clip or box.scroll != .none;
+    }
+
+    /// Whether the element declares anything that selectors read past its
+    /// id, which is whether the tape keeps a `Tape.Selectable` for it.
+    pub inline fn isSelectable(box: Box) bool {
+        return box.tag != .none or box.classes.len != 0 or box.attributes.len != 0 or !box.states.eql(.empty);
     }
 
     /// The box with every field that `partial` sets put over it, so that a
@@ -307,21 +325,20 @@ pub const Box = struct {
 /// partial sets it. A partial of `Box` is a class: the fields it sets go
 /// over a box with `Box.with`, and over another partial with `merge`.
 ///
-/// A field whose type is a struct of styles, such as `Border` or `Look`, is
-/// a partial of that struct, so that a class sets only the fields it names
-/// inside it. A struct of styles is a struct with the default layout. A
-/// value with a layout of its own, such as `geometry.Edges` or `Color`, is
-/// set whole, as every other field is, and such a field is optional here
-/// and null unless set. A field of `T` that is itself optional is doubly
-/// optional, and a partial sets it to null with `@as(?F, null)`.
+/// A field whose type is one of `structs_of_styles`, such as `Border` or
+/// `Look`, is a partial of that struct, so that a class sets only the fields
+/// it names inside it. Every other field is set whole, a value such as
+/// `geometry.Edges` or `Color` included, and is optional here and null
+/// unless set. A field of `T` that is itself optional is doubly optional,
+/// and a partial sets it to null with `@as(?F, null)`.
 ///
 /// A partial of a struct of styles is made here and has no declarations, so
 /// a class writes its fields, `.border = .{ .widths = .all(1) }`, and not a
 /// constructor of the struct.
 ///
 /// Made as `std.enums.EnumFieldStruct` makes its struct, in std/enums.zig,
-/// and nested by the layout of a field's type, as `std.meta.eql` in
-/// std/meta.zig compares a bitpack struct whole and walks any other.
+/// and nested by a field's type, as `std.meta.eql` in std/meta.zig walks
+/// into a field by its type.
 pub fn Partial(comptime T: type) type {
     const info = @typeInfo(T).@"struct";
     @setEvalBranchQuota(walk_quota * info.field_names.len);
@@ -342,15 +359,19 @@ pub fn Partial(comptime T: type) type {
 /// The backward branches the compiler may take for each field of a struct
 /// that `Partial`, `merge` or `Box.with` walks, the structs of styles in it
 /// included, as std/enums.zig sizes the quota of its own walks.
-const walk_quota = 100;
+const walk_quota = 500;
 
-/// Whether a field of type `T` holds a struct of styles, which a partial
-/// sets field by field.
+/// The structs whose fields CSS sets one property at a time, as
+/// `border-color` sets a border's color alone, and which a partial sets
+/// field by field. A struct with constructors, such as `std.EnumSet`, is a
+/// value that a partial sets whole.
+const structs_of_styles = [_]type{ Border, Look };
+
+/// Whether a field of type `T` holds a struct of styles.
 fn isStyles(comptime T: type) bool {
-    return switch (@typeInfo(T)) {
-        .@"struct" => |info| info.layout == .auto and !info.is_tuple,
-        else => false,
-    };
+    return for (structs_of_styles) |Styles| {
+        if (T == Styles) break true;
+    } else false;
 }
 
 /// The partial that sets what `over` sets, and what `under` sets where `over`
@@ -569,7 +590,7 @@ test "a partial sets only the fields it names inside a struct of styles" {
 test "a disabled box asks for no input and no look, and keeps its shape" {
     const button: Box = .{ .clickable = true, .focusable = true, .hover = .{ .background = .rgb(0x111111) } };
     try std.testing.expect(button.isTarget());
-    const disabled = button.with(.{ .states = .{ .disabled = true } });
+    const disabled = button.with(.{ .states = .init(.{ .disabled = true }) });
     try std.testing.expect(!disabled.isTarget());
     try std.testing.expect(disabled.with(.{ .cursor = .not_allowed }).isTarget());
     try std.testing.expect(!disabled.hasDecor());

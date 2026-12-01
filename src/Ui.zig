@@ -121,7 +121,7 @@ pub inline fn open(ui: *Ui, box: style.Box) Node {
     if (core.open.items.len == core.open.capacity) ui.reserveOpen() catch |err| return ui.fail(err);
     const element = ui.append(.box, box) catch |err| return ui.fail(err);
     core.open.appendAssumeCapacity(.{ .node = element.index, .key = element.key, .children = 0 });
-    if (box.states.disabled) if (box.disabled.color) |color| ui.colorDisabled(color);
+    if (box.states.contains(.disabled)) if (box.disabled.color) |color| ui.colorDisabled(color);
     return @fromBackingInt(element.index);
 }
 
@@ -1000,8 +1000,10 @@ pub fn runNextFrame(ui: *Ui, id: Tape.Id) void {
 /// views above it run too, and their timers are not due.
 pub fn isDue(ui: *const Ui, id: Tape.Id) bool {
     if (ui.mode != .event or ui.err != null) return false;
-    const fired = ui.core.firing orelse return false;
-    return fired.view == ui.current and fired.id == id;
+    return switch (ui.core.delivery.?) {
+        .timer => |due| due.view == ui.current and due.id == id,
+        else => false,
+    };
 }
 
 /// The window's clock: a reading of the awake clock that the app took when
@@ -1119,6 +1121,7 @@ inline fn append(ui: *Ui, kind: Tape.Kind, declared: style.Box) Allocator.Error!
         .rect = undefined,
     });
     if (box.isTarget()) try ui.appendTarget(.init(index, box));
+    if (box.isSelectable()) try ui.appendSelectable(index, box.tag, box.classes, box.attributes, box.states);
     if (box.isClip()) try ui.appendClip(index, key, box.scroll);
     if (box.hasDecor()) try ui.appendDecor(.init(index, box));
     return .{ .index = index, .key = key };
@@ -1163,6 +1166,21 @@ noinline fn appendClip(ui: *Ui, index: u32, key: Tape.Key, scroll_axes: style.Sc
         at = parents[at];
     }
     tape.appendClipAssumeCapacity(index, key, parent, scroll_axes);
+}
+
+/// Keeps what the element at `index` declared for selectors to read. Out of
+/// line for the reason `appendTarget` is.
+noinline fn appendSelectable(
+    ui: *Ui,
+    index: u32,
+    tag: Tape.Tag,
+    classes: []const Tape.Class,
+    attributes: []const style.Attribute,
+    states: Tape.Selectable.States,
+) Allocator.Error!void {
+    // An event pass matches no selector against what its bodies declare.
+    if (ui.mode == .event) return;
+    try ui.tape.appendSelectable(ui.core.gpa, index, tag, classes, attributes, states);
 }
 
 /// Makes room in the tape for one more element.

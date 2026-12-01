@@ -282,7 +282,7 @@ pub const Classes = struct {
             .disabled = .{
                 .background = theme.surface.rest,
                 .border = .{ .widths = .all(1), .color = theme.surface.rest },
-                .states = .{ .disabled = true },
+                .states = .init(.{ .disabled = true }),
             },
             .disabled_text = .{ .color = theme.text.muted },
             .field = .{
