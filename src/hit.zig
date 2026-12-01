@@ -9,7 +9,9 @@
 //! Only the elements that have a `Tape.Target` are looked at, so a test
 //! costs in proportion to the mounted views and the targets in them, and not
 //! to the elements. An element takes the pointer anywhere in its rectangle,
-//! round corners included.
+//! round corners included. A box that declares a pointer shape or that it
+//! can be dragged keeps that in its element's `payload`, as a `Handle`, and
+//! takes the pointer as a clickable element does.
 //!
 //! Inside a scroll container, an element is where the container's offset
 //! moves it, and a point outside the clip of a container or a box that
@@ -22,6 +24,7 @@
 
 const std = @import("std");
 const geometry = @import("geometry.zig");
+const style = @import("style.zig");
 const Tape = @import("Tape.zig");
 const view = @import("view.zig");
 const Core = @import("Window.zig");
@@ -39,8 +42,37 @@ pub const Hit = struct {
     target: u32,
 };
 
+/// What a box declares for the pointer beyond its target's flags. A box has
+/// no other use for its element's `payload`, and the flags have no room for
+/// it, so the payload holds it, packed as `Tape.Target.Flags` packs flags.
+pub const Handle = bitpack struct(u32) {
+    cursor: style.Cursor = .default,
+    draggable: bool = false,
+    _: u23 = 0,
+
+    /// What `box` declares.
+    pub inline fn init(box: style.Box) Handle {
+        return .{ .cursor = box.cursor, .draggable = box.draggable };
+    }
+
+    /// Whether it makes its element take the pointer.
+    pub fn takesPointer(handle: Handle) bool {
+        return handle.cursor != .default or handle.draggable;
+    }
+};
+
+/// What the element at `node` of `tape` declares for the pointer. Only a box
+/// declares anything.
+pub fn handleOf(tape: *const Tape, node: u32) Handle {
+    const nodes = tape.nodes.slice();
+    if (nodes.items(.kind)[node] != .box) return .{};
+    return @fromBackingInt(nodes.items(.payload)[node]);
+}
+
 /// The element on top at `point`, in window coordinates, among those that
-/// have a flag of `wanted`. Null when no such element is there.
+/// have a flag of `wanted`. Null when no such element is there. When
+/// `wanted` has a flag of `Tape.Target.Flags.pointer`, a box whose `Handle`
+/// takes the pointer counts as having it.
 pub fn find(core: *const Core, point: Point, wanted: Tape.Target.Flags) ?Hit {
     return findIn(core.views.slice(), core.scene.segments.items, Core.root, point, wanted, core.scene.scale);
 }
@@ -55,12 +87,13 @@ fn findIn(views: Rows.Slice, segments: []const Segment, index: u32, point: Point
     const rects = nodes.items(.rect);
     const targets = tape.targets.items;
     var reacher: Reacher = .{ .tape = tape, .point = point, .scale = scale };
+    const wants_handle = wanted.hasAny(.pointer);
 
     var own: ?u32 = null;
     var i = targets.len;
     while (i != 0) {
         i -= 1;
-        if (!targets[i].flags.hasAny(wanted)) continue;
+        if (!targets[i].flags.hasAny(wanted) and !(wants_handle and handleOf(tape, targets[i].node).takesPointer())) continue;
         const at = reacher.reach(targets[i].node) orelse continue;
         if (contains(rects[targets[i].node], at)) {
             own = @intCast(i);
