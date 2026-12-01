@@ -23,11 +23,11 @@ import sys
 MIN_ROUNDS = 5
 SUBJECT = "zui"
 SIDES = ["zui", "electron", "tauri", "tauri-ipc"]
-# The zui example that does the same job as a web app's scene, for a ratio
-# of start-up, memory and idle cost. zui has no window of the grid scenes,
-# so a grid page is set against the zui example that measured worst, which
-# can only make zui's ratio smaller.
-PAIRS = {"table": "example-table"}
+# The zui window that shows the same scene as a web app, for a ratio of
+# start-up, memory and idle cost. Each scene of the benchmark has a window
+# of its own, bench/zui/window.zig. An app with no pair here is set against
+# the zui app that measured worst, which can only make zui's ratio smaller.
+PAIRS = {"grid-small": "grid-small", "grid-large": "grid-large", "table": "table"}
 # A clock that steps by this much or more cannot time a frame of a few
 # milliseconds one by one, so a run on it reports the mean of frames that
 # start at random points between the steps, which bench.js arranges.

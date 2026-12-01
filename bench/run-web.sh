@@ -9,8 +9,9 @@
 #         on each side, as run.sh does for zui and gpui: zui-bench on the
 #         testing backend, and each web page in a window. The grid also runs
 #         as `tauri-ipc`, with its state in Tauri's Rust side.
-# startup opens each web page and each of zui's examples once per round,
-#         and measures the time from the launch to the first frame on
+# startup opens the small grid, the large grid and the table once per round
+#         on each side, in zui's windows of those scenes and in each web
+#         page, and measures the time from the launch to the first frame on
 #         screen and the memory of the app's processes once the scene is up.
 # idle    opens the same apps, each in a compositor of its own and all of a
 #         round at once, and counts the wakeups and the CPU time of their
@@ -39,7 +40,9 @@ state_root=${WEB_BENCH_STATE:-$root/.verify/web-bench/$(date -u +%Y%m%dT%H%M%SZ)
 zui=$root/zig-out/bin/zui-bench
 electron=$root/bench/web/electron/node_modules/electron/dist/electron
 tauri=$root/bench/web/tauri/target/release/web-bench-tauri
-examples="boxes counter paragraph scroll table"
+# The scenes that start-up and idle open on every side. zui's window of
+# each is zig-out/bin/bench-window-<scene>.
+scenes="grid-small grid-large table"
 
 case $rounds in
     '' | *[!0-9]* | 0)
@@ -72,8 +75,8 @@ echo "run-web.sh: building zui's side and the Tauri app from the source as it is
 (cd "$root" && zig build bench) >&2
 if [ "$what" != frames ]; then
     steps=
-    for example in $examples; do
-        steps="$steps example-$example"
+    for scene in $scenes; do
+        steps="$steps bench-window-$scene"
     done
     # One word to a step, split on purpose.
     (cd "$root" && zig build $steps -Doptimize=fast) >&2
@@ -189,18 +192,19 @@ open_scene() {
 }
 
 # Calls <function> <lib> <app> <command...> for every app of round <n>:
-# zui's examples, and the startup page of each scene on each web side.
+# zui's window of each scene, and the startup page of each scene on each
+# web side.
 each_app() {
     function=$1 round=$2
     for lib in $(order "$round"); do
         case $lib in
             zui)
-                for example in $examples; do
-                    "$function" zui "example-$example" "$root/zig-out/bin/example-$example"
+                for scene in $scenes; do
+                    "$function" zui "$scene" "$root/zig-out/bin/bench-window-$scene"
                 done
                 ;;
             electron | tauri)
-                for scene in grid-small grid-large table; do
+                for scene in $scenes; do
                     case $scene in
                         grid-small) page=grid.html query="size=small&variant=rebuild&style=styled&mode=startup" ;;
                         grid-large) page=grid.html query="size=large&variant=rebuild&style=styled&mode=startup" ;;

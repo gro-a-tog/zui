@@ -23,7 +23,11 @@ page among the processes that map it, so a library that Electron's
 processes share counts once. Memory a GPU driver holds for the app is in
 neither.
 
-startup prints one JSON line with both, for the session's app.
+startup prints one JSON line with both, for the session's app. When the
+app printed what its scene holds, as zui's window of each scene does once
+its first frame is up, the line also holds the count of its elements and
+of its rectangles, the rows a table declared, and whether the colors match
+the scene, and a scene in the wrong colors fails the run.
 
 counters saves to <file> the CPU time and the context switches of every
 thread of the app's processes, and idle prints one JSON line with what each
@@ -62,6 +66,19 @@ def scene_ms(state):
         if line.startswith("{"):
             return json.loads(line).get("first_frame_epoch_ms")
     return None
+
+
+def checked(state):
+    """What the app's first line says its scene holds, or nothing when it
+    says nothing of that. A web page's startup line says nothing of it."""
+    path = os.path.join(state, "out.jsonl")
+    if not os.path.exists(path):
+        return {}
+    for line in read(path).splitlines():
+        if line.startswith("{"):
+            report = json.loads(line)
+            return {key: report[key] for key in ("elements", "rows_declared", "quads", "colors_match") if key in report}
+    return {}
 
 
 def first_frame(state):
@@ -186,6 +203,10 @@ def main():
             fail(f"no frame of the scene in {state}/cage.log")
         line = {"kind": "startup", "lib": sys.argv[3], "app": sys.argv[4], "first_frame_ms": round(ms, 1)}
         line.update(memory(state))
+        scene = checked(state)
+        if scene.get("colors_match") is False:
+            fail(f"{sys.argv[3]} painted {sys.argv[4]} in colors that are not the scene's; see {state}/out.jsonl")
+        line.update(scene)
         print(json.dumps(line))
     elif command == "counters" and len(sys.argv) == 4:
         with open(sys.argv[3], "w", encoding="utf-8") as file:
