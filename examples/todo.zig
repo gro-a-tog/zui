@@ -34,10 +34,7 @@ pub fn main(init: std.process.Init) !void {
         app.stats.views_rendered,
         app.stats.event_views,
     });
-    const window = try app.openWindow(TodoApp, .{ .todos = &todos, .gpa = init.gpa }, .{ .title = "Todos", .size = .{ .w = 480, .h = 640 } });
-    // `App.openWindow` takes no keymap, so the window gets the field's
-    // bindings here, before the first event.
-    window.content.core.keymap = &keymap;
+    _ = try app.openWindow(TodoApp, .{ .todos = &todos, .gpa = init.gpa }, .{ .title = "Todos", .size = .{ .w = 480, .h = 640 }, .keymap = &keymap });
     try app.run();
 }
 

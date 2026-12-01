@@ -154,7 +154,9 @@ pub fn App(comptime Backend: type) type {
         /// Opens a window whose root view is a `Root`. The app keeps
         /// whatever `props` points at alive until the window closes. The
         /// window is the app's: it stays valid until `closeWindow`, until
-        /// the user closes it during `run`, or until `deinit`.
+        /// the user closes it during `run`, or until `deinit`. Its key
+        /// presses go through `options.keymap`, which the app keeps alive as
+        /// long as the window.
         ///
         /// Nothing is drawn here. `run` draws the first frame when the
         /// platform says the size it gave the window, which may differ from
@@ -171,6 +173,7 @@ pub fn App(comptime Backend: type) type {
                 .size = platform_window.size(),
                 .scale = platform_window.scale(),
                 .surface = platform_window.surface(),
+                .keymap = options.keymap,
                 .wake = &window.queue,
             });
             app.windows.appendAssumeCapacity(window);
@@ -839,6 +842,36 @@ fn openAndClose(gpa: Allocator) !void {
 
 test "a window that fails to open leaves nothing behind" {
     try testing.checkAllAllocationFailures(testing.allocator, openAndClose, .{});
+}
+
+/// A view that counts the presses of a key bound to `save` that reach it.
+const Saver = struct {
+    pub const Props = struct { saves: *u32 };
+
+    const save: input.Action = .named("test.save");
+
+    pub fn render(_: *Saver, ui: *Ui, props: Props) !void {
+        if (ui.wasAction(save)) props.saves.* += 1;
+        ui.close(ui.open(.{ .width = .fill, .height = .fill }));
+    }
+};
+
+fn ctrlS(window: u32) input.Envelope {
+    const keystroke: input.Keystroke = .{ .key = .char('s'), .mods = .{ .ctrl = true } };
+    return .{ .window = windowId(window), .event = .{ .key = .{ .keystroke = keystroke, .pressed = true, .repeat = false } } };
+}
+
+test "a window's key presses go through the keymap that openWindow gives it, and the default one otherwise" {
+    var saves: [2]u32 = @splat(0);
+    var app: TestApp = try .init(testing.allocator, testing.io, .{});
+    defer app.deinit();
+    const keymap = input.default_keymap ++ input.keymap(.{.{ "ctrl+s", Saver.save }});
+    _ = try app.openWindow(Saver, .{ .saves = &saves[0] }, .{ .keymap = &keymap });
+    _ = try app.openWindow(Saver, .{ .saves = &saves[1] }, .{});
+
+    try wake(&app, &.{ resized(0, 100, 100), resized(1, 100, 100) });
+    try wake(&app, &.{ ctrlS(0), ctrlS(1) });
+    try testing.expectEqual(.{ 1, 0 }, .{ saves[0], saves[1] });
 }
 
 /// A view that asks once to run after the delay its props give, and one
