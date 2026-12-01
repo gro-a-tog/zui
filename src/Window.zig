@@ -155,9 +155,10 @@ pub fn init(gpa: Allocator, io: Io, comptime Root: type, props: Root.Props, opti
 pub fn deinit(core: *Self) void {
     const gpa = core.gpa;
     if (core.by_key.count() != 0) core.destroyView(root);
-    for (core.views.items(.tape), core.views.items(.children)) |*tape, *children| {
+    for (core.views.items(.tape), core.views.items(.children), core.views.items(.retired)) |*tape, *children, retired| {
         tape.deinit(gpa);
         children.deinit(gpa);
+        if (retired) |header| header.free(gpa);
     }
     core.views.deinit(gpa);
     core.free_views.deinit(gpa);
@@ -318,12 +319,27 @@ pub fn mountView(core: *Self, comptime V: type, key: Tape.Key, parent: u32, slot
     }
     try core.views.items(.children)[parent].ensureUnusedCapacity(core.gpa, 1);
     const index = try core.reserveView();
-    const header = view.Instance(V).create(core.gpa) catch |err| {
+    const header = core.reuseRetired(V, index) orelse (view.Instance(V).create(core.gpa) catch |err| {
         core.free_views.appendAssumeCapacity(index);
         return err;
-    };
+    });
     core.commitView(index, header, key, parent, slot);
     return index;
+}
+
+/// Takes the instance that the last view destroyed in free row `index`
+/// left there, for a new view of type `V`. Frees it and returns null when
+/// it is of another type.
+fn reuseRetired(core: *Self, comptime V: type, index: u32) ?*align(view.max_align) view.Header {
+    const retired = &core.views.items(.retired)[index];
+    const header = retired.* orelse return null;
+    retired.* = null;
+    if (view.Instance(V).owns(header)) {
+        view.Instance(V).reuse(header);
+        return header;
+    }
+    header.free(core.gpa);
+    return null;
 }
 
 /// Starts a run of the body of view `index` and returns its tape, emptied.
@@ -545,6 +561,7 @@ fn reserveView(core: *Self) Allocator.Error!u32 {
     const views = core.views.slice();
     views.items(.tape)[index] = .empty;
     views.items(.children)[index] = .empty;
+    views.items(.retired)[index] = null;
     views.items(.segment)[index] = @intCast(core.scene.segments.items.len);
     views.items(.dirty)[index] = .{};
     core.scene.segments.appendAssumeCapacity(.{});
@@ -588,7 +605,9 @@ fn destroyView(core: *Self, index: u32) void {
     for (children.items) |child| core.destroyView(child);
     children.clearRetainingCapacity();
 
-    views.items(.header)[index].destroy(core.gpa, core.io);
+    // The memory waits in the row for the next view of the same type.
+    views.items(.header)[index].retire(core.io);
+    views.items(.retired)[index] = views.items(.header)[index];
     views.items(.header)[index] = undefined;
     const was_mounted = core.by_key.remove(views.items(.key)[index]);
     assert(was_mounted);
@@ -896,6 +915,53 @@ test "a view of another type in the same place replaces the view that was there"
     try core.render();
     try testing.expectEqual(1, log.dropped['p']);
     try testing.expectEqual(2, core.by_key.count());
+}
+
+test "a view that takes the row of a destroyed view of its type reuses its memory and starts from the defaults" {
+    const Shelf = struct {
+        pub const Props = struct { names: *const []const u8 };
+
+        pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
+            const node = ui.open(.{});
+            defer ui.close(node);
+            for (props.names.*) |name| _ = ui.mount(Item, .{}, .{ .id = .index(name) });
+        }
+
+        const Item = struct {
+            renders: u32 = 0,
+
+            pub const Props = struct {};
+
+            pub fn render(self: *Item, ui: *Ui, _: Item.Props) !void {
+                self.renders += 1;
+                ui.close(ui.open(.{}));
+            }
+        };
+    };
+
+    var failing: testing.FailingAllocator = .init(testing.allocator, .{});
+    var names: []const u8 = "ab";
+    var core: Self = try .init(failing.allocator(), testing.io, Shelf, .{ .names = &names }, .{});
+    defer core.deinit();
+    try core.render();
+    // The new views come while the old ones still stand, so these allocate,
+    // and the old ones leave their memory in their rows.
+    names = "cd";
+    core.invalidate(root);
+    try core.render();
+
+    const before = failing;
+    names = "ef";
+    core.invalidate(root);
+    try core.render();
+    try testing.expectEqual(before.allocations, failing.allocations);
+    try testing.expectEqual(before.deallocations, failing.deallocations);
+    const list = Tape.hashKey(root_key, .none, 0);
+    for ("ef") |name| {
+        const index = core.by_key.get(Tape.hashKey(list, .index(name), 0)).?;
+        const item = view.Instance(Shelf.Item).stateOf(core.views.items(.header)[index]);
+        try testing.expectEqual(1, item.renders);
+    }
 }
 
 test "destroying a window destroys every view" {
