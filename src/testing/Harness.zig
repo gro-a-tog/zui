@@ -13,15 +13,18 @@
 //! such as `std.heap.ArenaAllocator` does.
 //!
 //! The windows run on a clock that only `advance` moves, so a test of a
-//! timer says how much time passes and waits for none of it.
+//! timer says how much time passes and waits for none of it. A press of the
+//! pointer counts one more than the press before only while that press is
+//! as recent on this clock as `Pointer.MultiClick` says.
 //!
 //! The windows draw on the testing backend with a provider that keeps the
 //! tree a screen reader would read, so a test can turn a reader on, read the
 //! tree back, and invoke a node's action as a reader does.
 //!
 //! Modelled on std/testing.zig for the `expect` style of failing with an
-//! error, and on std/heap/arena_allocator.zig for a struct that wraps the
-//! allocator it is given.
+//! error after printing what was wanted and what was found, as
+//! `expectStringStartsWith` does, and on std/heap/arena_allocator.zig for a
+//! struct that wraps the allocator it is given.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -197,7 +200,17 @@ pub const Driver = struct {
     /// Moves the pointer to the middle of the element, then presses and
     /// releases the left button there.
     pub fn click(driver: *Driver, target: Target) !void {
-        const at = (try driver.find(target)).center();
+        const found = try driver.find(target);
+        try driver.clickAt(target, .{ .x = found.rect.w / 2, .y = found.rect.h / 2 });
+    }
+
+    /// Moves the pointer to the point `offset` from the top-left corner of
+    /// the element, then presses and releases the left button there. Two
+    /// clicks at one point count as a double click, unless the harness
+    /// clock moves on between them.
+    pub fn clickAt(driver: *Driver, target: Target, offset: geometry.Point) !void {
+        const corner = (try driver.find(target)).rect;
+        const at: geometry.Point = .{ .x = corner.x + offset.x, .y = corner.y + offset.y };
         try driver.act(&.{
             .{ .pointer_move = at },
             .{ .pointer_button = .{ .position = at, .button = .left, .pressed = true } },
@@ -221,7 +234,16 @@ pub const Driver = struct {
     /// pointer by `by` in `steps` equal moves, and releases it there. The
     /// end may lie outside the window.
     pub fn drag(driver: *Driver, target: Target, by: geometry.Point, steps: u32) !void {
-        const from = (try driver.find(target)).center();
+        const found = try driver.find(target);
+        try driver.dragAt(target, .{ .x = found.rect.w / 2, .y = found.rect.h / 2 }, by, steps);
+    }
+
+    /// Presses the left button at the point `offset` from the top-left
+    /// corner of the element, moves the pointer by `by` in `steps` equal
+    /// moves, and releases it there. The end may lie outside the window.
+    pub fn dragAt(driver: *Driver, target: Target, offset: geometry.Point, by: geometry.Point, steps: u32) !void {
+        const corner = (try driver.find(target)).rect;
+        const from: geometry.Point = .{ .x = corner.x + offset.x, .y = corner.y + offset.y };
         try driver.act(&.{
             .{ .pointer_move = from },
             .{ .pointer_button = .{ .position = from, .button = .left, .pressed = true } },
@@ -278,13 +300,19 @@ pub const Driver = struct {
     }
 
     /// Presses and releases a key, written as a keymap writes it:
-    /// `"ctrl+shift+tab"`.
+    /// `"ctrl+shift+tab"`. With no modifier held, a key that types a
+    /// character types it right after the press, as a platform reports the
+    /// text of a press: `"space"` types a space. With a modifier held it
+    /// types nothing, since what it would type depends on the layout.
     pub fn key(driver: *Driver, comptime spec: []const u8) !void {
         const keystroke = comptime input.keymap(.{.{ spec, input.actions.activate }})[0].keystroke;
-        try driver.act(&.{
-            .{ .key = .{ .keystroke = keystroke, .pressed = true, .repeat = false } },
-            .{ .key = .{ .keystroke = keystroke, .pressed = false, .repeat = false } },
-        });
+        const down: input.Event = .{ .key = .{ .keystroke = keystroke, .pressed = true, .repeat = false } };
+        const up: input.Event = .{ .key = .{ .keystroke = keystroke, .pressed = false, .repeat = false } };
+        if (comptime typedBy(keystroke)) |typed| {
+            try driver.act(&.{ down, .{ .text = .init(typed) }, up });
+        } else {
+            try driver.act(&.{ down, up });
+        }
     }
 
     /// Commits `text` as an input method would, in pieces that each fit an
@@ -365,6 +393,59 @@ pub const Driver = struct {
         return focused.element == (try driver.find(target)).key;
     }
 
+    /// The text the window's bodies last put on `selection`, when they put
+    /// any there since the last call, which is what the app hands the
+    /// platform after an event.
+    pub fn takeCopy(driver: *Driver, selection: input.Selection) ?[]const u8 {
+        return driver.window.core.text_input.takeCopy(selection);
+    }
+
+    /// Answers the paste of `selection` that a body asked for, with `text`,
+    /// as a platform does once the text has arrived, then runs frames until
+    /// the window settles. Fails with `error.PasteNotRequested` when no body
+    /// asked for one since the last.
+    pub fn paste(driver: *Driver, selection: input.Selection, text: []const u8) !void {
+        if (!driver.window.core.text_input.takePasteRequest(selection)) return error.PasteNotRequested;
+        try driver.act(&.{.{ .paste = .{ .selection = selection, .text = text } }});
+    }
+
+    /// Passes when a view the window shows declares a text whose bytes are
+    /// `wanted`, as its last render left it, whether or not the text is
+    /// scrolled into view. Otherwise prints every text the window declares
+    /// and fails with `error.TestExpectedText`.
+    pub fn expectText(driver: *const Driver, wanted: []const u8) error{TestExpectedText}!void {
+        if (driver.isShowing(wanted)) return;
+        std.testing.failPrint("\n====== expected a text that reads: =====\n", .{});
+        std.testing.failPrintWithVisibleNewlines(wanted);
+        std.testing.failPrint("\n====== the window declares: ============\n", .{});
+        var texts: Texts = .{ .core = &driver.window.core };
+        while (texts.next()) |bytes| {
+            std.testing.failPrintWithVisibleNewlines(bytes);
+            std.testing.failPrint("\n", .{});
+        }
+        std.testing.failPrint("========================================\n", .{});
+        return error.TestExpectedText;
+    }
+
+    /// Passes when no view the window shows declares a text whose bytes are
+    /// `unwanted`. Otherwise prints it and fails with
+    /// `error.TestUnexpectedText`.
+    pub fn expectNoText(driver: *const Driver, unwanted: []const u8) error{TestUnexpectedText}!void {
+        if (!driver.isShowing(unwanted)) return;
+        std.testing.failPrint("\n====== expected no text that reads: ====\n", .{});
+        std.testing.failPrintWithVisibleNewlines(unwanted);
+        std.testing.failPrint("\n========================================\n", .{});
+        return error.TestUnexpectedText;
+    }
+
+    fn isShowing(driver: *const Driver, wanted: []const u8) bool {
+        var texts: Texts = .{ .core = &driver.window.core };
+        while (texts.next()) |bytes| {
+            if (std.mem.eql(u8, bytes, wanted)) return true;
+        }
+        return false;
+    }
+
     /// Says that a tool such as a screen reader starts listening to the
     /// window, then runs frames until it settles. Every view renders once
     /// for it, and the window's provider then holds the whole tree.
@@ -416,6 +497,44 @@ fn findIn(tree: *const accessibility.Tree, id: accessibility.Id, target: Accessi
         found.* = id;
     }
     for (node.children) |child| try findIn(tree, child, target, found);
+}
+
+/// The bytes of every text that a mounted view declared when it last
+/// rendered, view by view in the order of their rows. An iterator with a
+/// `next`, as `std.mem.TokenIterator` is.
+const Texts = struct {
+    core: *const Core,
+    view: usize = 0,
+    text: usize = 0,
+
+    fn next(texts: *Texts) ?[]const u8 {
+        const views = texts.core.views.slice();
+        while (texts.view < views.len) : ({
+            texts.view += 1;
+            texts.text = 0;
+        }) {
+            // A row whose view was destroyed waits on the free list.
+            if (texts.core.by_key.get(views.items(.key)[texts.view]) != @as(u32, @intCast(texts.view))) continue;
+            const tape = &views.items(.tape)[texts.view];
+            if (texts.text < tape.texts.items.len) {
+                texts.text += 1;
+                return tape.textBytes(tape.texts.items[texts.text - 1]);
+            }
+        }
+        return null;
+    }
+};
+
+/// The text a press of `keystroke` types: the key's character when no
+/// modifier is held, and nothing for a key with a name or with a modifier.
+fn typedBy(comptime keystroke: input.Keystroke) ?[]const u8 {
+    if (@backingInt(keystroke.mods) != 0) return null;
+    const code_point = @backingInt(keystroke.key);
+    if (code_point == 0 or code_point > 0x10ffff) return null;
+    var buffer: [4]u8 = undefined;
+    const len = std.unicode.utf8Encode(@intCast(code_point), &buffer) catch return null;
+    const typed = buffer[0..len].*;
+    return &typed;
 }
 
 /// The key that element `node` of view `index` hashed its own key from.
@@ -527,9 +646,9 @@ const Board = struct {
             const line = ui.open(.{ .direction = .row, .gap = 4 });
             defer ui.close(line);
             if (button(ui, .named("increment"))) props.counts.rows[props.row] += 1;
-            const field = ui.open(.{ .id = .named("field"), .width = .{ .fixed = 40 }, .height = .{ .fixed = 24 }, .focusable = true });
-            defer ui.close(field);
-            if (ui.typedText(field)) |text| {
+            const entry = ui.open(.{ .id = .named("field"), .width = .{ .fixed = 40 }, .height = .{ .fixed = 24 }, .focusable = true });
+            defer ui.close(entry);
+            if (ui.typedText(entry)) |text| {
                 if (!std.unicode.utf8ValidateSlice(text)) props.counts.broken += 1;
                 @memcpy(props.counts.typed[props.counts.typed_len..][0..text.len], text);
                 props.counts.typed_len += text.len;
@@ -656,4 +775,73 @@ test "a warm action allocates nothing" {
     try w.key("tab");
     try testing.expectEqual(0, w.lastFrame().allocations);
     try testing.expectEqual(3, counts.rows[0]);
+}
+
+/// Two buttons 60 by 24 side by side, 4 apart inside a row with a padding
+/// of 8, that count their clicks, and a text that reads both counts.
+const Pair = struct {
+    pub const Props = struct { heard: *Heard };
+
+    const Heard = struct {
+        clicks: [2]u32 = @splat(0),
+        /// The count of the last click on each, which a double click makes 2.
+        counts: [2]u32 = @splat(0),
+    };
+
+    pub fn render(_: *Pair, ui: *Ui, props: Props) !void {
+        const heard = props.heard;
+        const page = ui.open(.{ .width = .fill, .height = .fill, .gap = 4 });
+        defer ui.close(page);
+        const row = ui.open(.{ .id = .named("row"), .direction = .row, .padding = .all(8), .gap = 4 });
+        for ([_]Tape.Id{ .named("left"), .named("right") }, 0..) |id, i| {
+            const node = ui.open(.{ .id = id, .width = .{ .fixed = 60 }, .height = .{ .fixed = 24 }, .clickable = true });
+            ui.close(node);
+            if (ui.clicked(node)) |click| {
+                heard.clicks[i] += 1;
+                heard.counts[i] = click.count;
+            }
+        }
+        ui.close(row);
+        ui.print("{d} and {d}", .{ heard.clicks[0], heard.clicks[1] }, .{});
+    }
+};
+
+test "a click at an offset inside an element lands on what is there, and the text that shows it can be expected" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var heard: Pair.Heard = .{};
+    const w = try harness.openWindow(Pair, .{ .heard = &heard }, .{ .size = .{ .w = 300, .h = 200 } });
+    try w.expectText("0 and 0");
+
+    // 10 into the second button, past the padding, the first and the gap.
+    try w.clickAt(.{ .id = .named("row") }, .{ .x = 8 + 60 + 4 + 10, .y = 12 });
+    try testing.expectEqual([2]u32{ 0, 1 }, heard.clicks);
+    try w.expectText("0 and 1");
+    try w.expectNoText("0 and 0");
+    try testing.expect(!w.isShowing("1 and 1"));
+    try testing.expect(!w.isShowing("0 and"));
+    // Into the padding, which takes no click.
+    try w.clickAt(.{ .id = .named("row") }, .{ .x = 4, .y = 12 });
+    try testing.expectEqual([2]u32{ 0, 1 }, heard.clicks);
+}
+
+test "presses farther apart on the harness clock than the double-click time count from one again" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var heard: Pair.Heard = .{};
+    const w = try harness.openWindow(Pair, .{ .heard = &heard }, .{ .size = .{ .w = 300, .h = 200 } });
+    const left: Target = .{ .id = .named("left") };
+    const time = w.window.core.pointer.multi_click.milliseconds;
+
+    try w.click(left);
+    try w.click(left);
+    try testing.expectEqual(2, heard.counts[0]);
+    try harness.advance(.fromMilliseconds(time - 1));
+    try w.click(left);
+    try testing.expectEqual(3, heard.counts[0]);
+    try harness.advance(.fromMilliseconds(time + 1));
+    try w.click(left);
+    try testing.expectEqual(1, heard.counts[0]);
+    try w.click(left);
+    try testing.expectEqual(2, heard.counts[0]);
 }

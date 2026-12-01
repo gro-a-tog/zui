@@ -274,7 +274,10 @@ pub const Target = struct {
         }
     };
 
-    pub const Flags = bitpack struct(u8) {
+    /// Sixteen bits, since the eight that fit a byte ran out. A target
+    /// keeps the room it had, as its flags stand in the padding after
+    /// `node`.
+    pub const Flags = bitpack struct(u16) {
         clickable: bool = false,
         /// The element has a hover look.
         hover: bool = false,
@@ -288,9 +291,15 @@ pub const Target = struct {
         scrolls: bool = false,
         /// A look of the element sets a color.
         tints: bool = false,
+        /// The element is a box that declares a pointer shape or that it can
+        /// be dragged, which its `payload` holds as a `hit.Handle`. The flag
+        /// lets a hit test pass over every other element without reading
+        /// its payload.
+        handle: bool = false,
+        _: u7 = 0,
 
         /// What makes an element take the pointer.
-        pub const pointer: Flags = .{ .clickable = true, .hover = true, .focusable = true };
+        pub const pointer: Flags = .{ .clickable = true, .hover = true, .focusable = true, .handle = true };
 
         /// The looks an element may have.
         pub const looks: Flags = .{ .hover = true, .active = true, .focus = true };
@@ -301,7 +310,8 @@ pub const Target = struct {
         }
     };
 
-    /// What `box` declares for the element at `node`.
+    /// What `box` declares for the element at `node`. Only a box holds a
+    /// `hit.Handle`, so `Ui` clears the flag `handle` for any other kind.
     pub inline fn init(node: u32, box: style.Box) Target {
         return .{
             .node = node,
@@ -314,6 +324,7 @@ pub const Target = struct {
                 .scrollable = box.scrollable,
                 .scrolls = box.scroll != .none,
                 .tints = box.hover.color != null or box.active.color != null or box.focus.color != null,
+                .handle = box.cursor != .default or box.draggable,
             },
             .hover = .init(box.hover),
             .active = .init(box.active),
