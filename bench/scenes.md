@@ -63,6 +63,24 @@ shows how much of a result comes from that.
 | `rebuild` | Every cell's version is the frame number. | The cost of building a whole frame from nothing. |
 | `one-cell` | One cell's version increases. The cell is number `f mod (rows * cells)`, counting row by row. | How much of the frame the library rebuilds when one small thing changes. |
 | `text` | As `rebuild`, and each cell also shows the text `r<row>c<index>`, such as `r12c7`, in a 10 pixel sans-serif font with a line height of 12 pixels, on one line, clipped to the cell. Defined for the `small` size only, whose cells are as tall as the line. | The cost of text in a rebuilt frame. |
+| `scroll` | No version changes. The grid is in a scroll container, as the next section says, and a mouse wheel over it scrolls it down by 3 pixels, or back to the top when 3 more would pass the end of its content. | The cost of a frame in which only a scroll offset changed. |
+
+## The scroll container
+
+In the `scroll` variant the root is a column that fills the window, with no
+padding, and its one child is a scroll container that scrolls vertically.
+The container fills the root's width, is 540 pixels high, and clips its
+children. It takes the root's padding `root_pad` and gap `gap` from the grid
+table, and the rows are its children. Both sizes run past its bottom edge:
+the `small` grid's content is 914 pixels high and the `large` grid's 1,014,
+so they scroll by at most 374 and 474. Elements below the container's edge
+are part of the scene and are clipped, not left out. The container is one
+element more than the grid table counts, and paints nothing.
+
+The wheel turns at (960, 270), inside the container, between two frames. A
+sample of `scroll` covers handing the wheel event to the library as well as
+building the frame, because the event is the change in state. The library
+keeps the scroll offset, so no application code needs to run.
 
 Each side implements a variant the way a competent user of that library would
 write it for speed. For `one-cell`, that means each row is a unit the library

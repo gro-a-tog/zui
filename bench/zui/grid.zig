@@ -26,6 +26,13 @@ pub const Grid = struct {
         return 1 + grid.rows + (grid.rows * grid.cells);
     }
 
+    /// The height of the root's content and padding, which is what the
+    /// scroll container of `scroll` holds.
+    pub fn contentHeight(grid: Grid) f32 {
+        const rows: f32 = @floatFromInt(grid.rows);
+        return (2 * grid.root_pad) + (rows * (grid.cell_h + (2 * grid.row_pad))) + ((rows - 1) * grid.gap);
+    }
+
     /// The rows and the cells, which are the elements that paint.
     pub fn rectangles(grid: Grid) u32 {
         return grid.rows + (grid.rows * grid.cells);
@@ -44,6 +51,38 @@ pub const Variant = enum {
     one_cell,
     /// As `rebuild`, and every cell shows its label.
     text,
+    /// Nothing changes but how far a wheel scrolled the grid, which is in a
+    /// scroll container half as high as the window.
+    scroll,
+};
+
+/// The height of the scroll container of `scroll`: half the window, so that
+/// either grid runs past its bottom edge.
+pub const scroll_height = 540;
+
+/// How far `scroll` scrolls the grid between two frames.
+pub const scroll_step = 3;
+
+/// Where the wheel of `scroll` turns: inside the scroll container.
+pub const scroll_point: zui.geometry.Point = .{ .x = 960, .y = 270 };
+
+/// How far `scroll` has scrolled the grid, and the next turn of the wheel.
+pub const Scroller = struct {
+    offset: f32 = 0,
+    /// How far the grid scrolls at most.
+    limit: f32,
+
+    pub fn init(grid: Grid) Scroller {
+        return .{ .limit = grid.contentHeight() - scroll_height };
+    }
+
+    /// The scroll that moves the grid on by `scroll_step`, or back to the
+    /// top when that would pass the end.
+    pub fn next(scroller: *Scroller) f32 {
+        const to = if (scroller.offset + scroll_step > scroller.limit) 0 else scroller.offset + scroll_step;
+        defer scroller.offset = to;
+        return to - scroller.offset;
+    }
 };
 
 /// How a cell's label looks: 10 pixels of the sans-serif font on a line of
@@ -123,6 +162,8 @@ pub const State = struct {
                 state.versions[cell] += 1;
                 state.revisions[cell / state.grid.cells] +%= 1;
             },
+            // A scroll changes no state of the app's.
+            .scroll => {},
         }
     }
 
@@ -221,6 +262,29 @@ pub const Row = struct {
         const node = ui.open(state.rowBox());
         defer ui.close(node);
         state.declareCells(ui, props.row, false);
+    }
+};
+
+/// The whole grid in a scroll container of `scroll_height`, in one view, for
+/// `scroll`. The rows are the root's children in the other variants, and
+/// here they are the container's, with the root's padding and gap.
+pub const Scrolled = struct {
+    pub const Props = struct { state: *const State };
+
+    pub fn render(_: *Scrolled, ui: *Ui, props: Props) !void {
+        const state = props.state;
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        var box = state.rootBox();
+        box.id = .named("grid");
+        box.height = .{ .fixed = scroll_height };
+        const list = ui.scroll(box);
+        defer ui.close(list);
+        for (0..state.grid.rows) |row| {
+            const node = ui.open(state.rowBox());
+            defer ui.close(node);
+            state.declareCells(ui, row, false);
+        }
     }
 };
 
@@ -424,4 +488,39 @@ test "text shows a label in every cell, 5,300 glyphs in all, and a warm frame as
     try testing.expectEqual(zui.geometry.Rect{ .x = 25, .y = 10, .w = 5, .h = 8 }, records[5].rect);
     const tape = &window.core.views.items(.tape)[0];
     try testing.expectEqual(zui.geometry.Rect{ .x = 10, .y = 10, .w = 20, .h = 12 }, tape.nodes.items(.rect)[3]);
+}
+
+test "scroll moves the grid in its container, and renders, lays out and paints nothing" {
+    const gpa = testing.allocator;
+    for ([_]Grid{ .small, .large }) |grid| {
+        var state: State = try .init(gpa, grid, .styled);
+        defer state.deinit(gpa);
+        var window: Window = try .init(gpa, testing.io, Scrolled, .{ .state = &state }, window_options);
+        defer window.deinit();
+        try window.frame();
+        const first = try window.renderer.records(gpa);
+        defer gpa.free(first);
+        try testing.expect(matches(&state, first, false));
+
+        var scroller: Scroller = .init(grid);
+        // Far enough to pass the end once and start again from the top.
+        const turns: usize = @intFromFloat(@ceil(scroller.limit / scroll_step) + 2);
+        var went_back = false;
+        for (0..turns) |_| {
+            try window.dispatch(.{ .scroll = .{ .position = scroll_point, .delta = .{ .y = scroller.next() } } });
+            try window.frame();
+            try testing.expectEqual(0, window.core.stats.views_rendered);
+            try testing.expectEqual(0, window.core.stats.layouts);
+            try testing.expectEqual(0, window.core.stats.segments_painted);
+            const records = try window.renderer.records(gpa);
+            defer gpa.free(records);
+            try testing.expect(matches(&state, records, false));
+            // The first row moved up by the offset, from the container's
+            // padding at y = 8.
+            try testing.expectEqual(grid.root_pad - scroller.offset, records[0].rect.y);
+            if (scroller.offset == 0) went_back = true;
+        }
+        try testing.expect(went_back);
+        try testing.expectEqual(1 + turns, window.renderer.draws);
+    }
 }

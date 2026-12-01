@@ -7,14 +7,16 @@
 //! many calls the measured frames made.
 //!
 //! One sample is one `window.frame()` after the state change, on the testing
-//! backend: the bodies, layout, paint and compose, and nothing of a GPU.
+//! backend: the bodies, layout, paint and compose, and nothing of a GPU. In
+//! the `scroll` variant the change is a turn of the wheel, and the sample
+//! holds the `window.dispatch` that hands it over as well.
 
 const std = @import("std");
 const Io = std.Io;
 const zui = @import("zui");
 const grid = @import("grid.zig");
 
-const usage = "usage: zui-bench <small|large> <rebuild|one-cell|text> <frames> <warmup> [styled|plain]";
+const usage = "usage: zui-bench <small|large> <rebuild|one-cell|text|scroll> <frames> <warmup> [styled|plain]";
 
 /// The exit code for a variant this program knows of and does not run.
 const not_implemented = 3;
@@ -33,7 +35,7 @@ const Args = struct {
     fn parse(args: []const []const u8) ParseError!Args {
         if (args.len < 4 or args.len > 5) return error.Usage;
         const sizes: std.StaticStringMap(grid.Grid) = .initComptime(.{ .{ "small", grid.Grid.small }, .{ "large", grid.Grid.large } });
-        const variants: std.StaticStringMap(grid.Variant) = .initComptime(.{ .{ "rebuild", .rebuild }, .{ "one-cell", .one_cell }, .{ "text", .text } });
+        const variants: std.StaticStringMap(grid.Variant) = .initComptime(.{ .{ "rebuild", .rebuild }, .{ "one-cell", .one_cell }, .{ "text", .text }, .{ "scroll", .scroll } });
         const variant = variants.get(args[1]) orelse return error.Usage;
         const frames = std.fmt.parseInt(usize, args[2], 10) catch return error.Usage;
         if (frames == 0) return error.Usage;
@@ -83,8 +85,14 @@ pub fn main(init: std.process.Init) !void {
         .rebuild => try .init(gpa, io, grid.Whole, .{ .state = &state }, grid.window_options),
         .one_cell => try .init(gpa, io, grid.ByRow, .{ .state = &state }, grid.window_options),
         .text => try .init(gpa, io, grid.Labelled, .{ .state = &state }, grid.window_options),
+        .scroll => try .init(gpa, io, grid.Scrolled, .{ .state = &state }, grid.window_options),
     };
     defer window.deinit();
+    // A wheel reaches only what a frame laid out, so the first frame comes
+    // before the first turn.
+    var scroller: grid.Scroller = .init(args.grid);
+    const is_scroll = args.variant == .scroll;
+    if (is_scroll) try window.frame();
 
     const samples = try gpa.alloc(u64, args.frames);
     defer gpa.free(samples);
@@ -93,9 +101,11 @@ pub fn main(init: std.process.Init) !void {
     for (0..args.warmup + args.frames) |frame| {
         if (frame == args.warmup) text_work = .of(&window);
         state.advance(args.variant, frame);
-        window.invalidate();
+        const turn: zui.input.Event = .{ .scroll = .{ .position = grid.scroll_point, .delta = .{ .y = if (is_scroll) scroller.next() else 0 } } };
+        if (!is_scroll) window.invalidate();
 
         const start = Io.Clock.awake.now(io);
+        if (is_scroll) try window.dispatch(turn);
         try window.frame();
         const elapsed = start.durationTo(Io.Clock.awake.now(io));
 
@@ -119,7 +129,11 @@ pub fn main(init: std.process.Init) !void {
     const glyphs = grid.countOf(records, .glyph);
     if (glyphs != if (has_text) state.labelGlyphs() else 0) fail("the scene holds {d} glyphs", .{glyphs});
     const views = window.core.by_key.count();
-    if (window.renderer.draws != args.warmup + args.frames) fail("{d} frames were drawn, not {d}", .{ window.renderer.draws, args.warmup + args.frames });
+    const draws = args.warmup + args.frames + @intFromBool(is_scroll);
+    if (window.renderer.draws != draws) fail("{d} frames were drawn, not {d}", .{ window.renderer.draws, draws });
+    // The rows moved up by as much as the wheel scrolled them, from the
+    // container's padding.
+    if (records[0].rect.y != args.grid.root_pad - scroller.offset) fail("the first row is at {d} after a scroll to {d}", .{ records[0].rect.y, scroller.offset });
 
     std.mem.sort(u64, samples, {}, std.sort.asc(u64));
     var buffer: [1024]u8 = undefined;
@@ -134,7 +148,7 @@ pub fn main(init: std.process.Init) !void {
             args.size,                               args.variant_name,                                                            @as(grid.Style, args.style),
             args.frames,                             args.warmup,                                                                  percentile(samples, 50),
             percentile(samples, 10),                 percentile(samples, 90),                                                      samples[0],
-            samples[samples.len - 1],                args.grid.elements(),                                                         grid.countOf(records, .quad),
+            samples[samples.len - 1],                args.grid.elements() + @intFromBool(is_scroll),                               grid.countOf(records, .quad),
             grid.matches(&state, records, has_text), @as(?u32, if (args.variant == .one_cell) stats.views_rendered - 1 else null), views,
             stats.views_rendered,                    stats.layouts,                                                                stats.segments_painted,
             stats.placements,                        glyphs,                                                                       @as([]const u8, if (has_text) "\"zui.testing.Text\"" else "null"),
@@ -173,7 +187,8 @@ test "arguments parse as the gpui side's do, and text is for the small grid only
 
     try std.testing.expectEqual(.text, (try Args.parse(&.{ "small", "text", "300", "30" })).variant);
     try std.testing.expectError(error.NotImplemented, Args.parse(&.{ "large", "text", "300", "30" }));
-    try std.testing.expectError(error.Usage, Args.parse(&.{ "small", "scroll", "300", "30" }));
+    try std.testing.expectEqual(.scroll, (try Args.parse(&.{ "large", "scroll", "100", "10" })).variant);
+    try std.testing.expectError(error.Usage, Args.parse(&.{ "small", "scrolled", "300", "30" }));
     try std.testing.expectError(error.Usage, Args.parse(&.{ "tiny", "rebuild", "300", "30" }));
     try std.testing.expectError(error.Usage, Args.parse(&.{ "small", "rebuild", "0", "30" }));
     try std.testing.expectError(error.Usage, Args.parse(&.{ "small", "rebuild", "300" }));
