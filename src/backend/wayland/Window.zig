@@ -1,0 +1,305 @@
+//! One window: a `wl_surface` in its part as an `xdg_toplevel`, with the
+//! objects that give it a frame and a scale.
+//!
+//! A window lives at one address from `create` to `destroy`, because its
+//! listeners hold a pointer to it.
+
+const Window = @This();
+
+const std = @import("std");
+const assert = std.debug.assert;
+const Allocator = std.mem.Allocator;
+const Io = std.Io;
+const posix = std.posix;
+
+const zui = @import("zui");
+const geometry = zui.geometry;
+const input = zui.input;
+
+const Connection = @import("Connection.zig");
+const wl = @import("ffi/wl.zig");
+const wp = @import("ffi/wp.zig");
+const xdg = @import("ffi/xdg.zig");
+
+connection: *Connection,
+number: input.WindowId,
+wl_surface: *wl.Surface,
+xdg_surface: *xdg.Surface,
+toplevel: *xdg.Toplevel,
+decoration: ?*xdg.ToplevelDecoration,
+/// Shows a buffer at the window's logical size, whatever the buffer's own.
+viewport: ?*wp.Viewport,
+fractional_scale: ?*wp.FractionalScale,
+/// The request for a frame that the compositor has not answered yet.
+frame_callback: ?*wl.Callback = null,
+/// The buffer that `fill` attached last.
+fill_buffer: ?*wl.Buffer = null,
+/// The size in logical pixels.
+extent: Extent,
+/// The size the compositor proposed in the group of events that its next
+/// `xdg_surface.configure` ends. A zero leaves that dimension to the window.
+proposed: Extent = .{ .width = 0, .height = 0 },
+/// The scale, in 120ths as the fractional-scale protocol counts it.
+scale_120: u32 = 120,
+/// Whether the compositor has configured the window. Before that the
+/// window may show nothing and its size is only the one asked for.
+is_configured: bool = false,
+
+/// A size in whole pixels.
+pub const Extent = struct {
+    width: u31,
+    height: u31,
+
+    /// The size in device pixels of `extent` logical pixels at `scale_120`,
+    /// rounded half up as the fractional-scale protocol says.
+    pub fn scaled(extent: Extent, scale_120: u32) Extent {
+        return .{
+            .width = @intCast((@as(u64, extent.width) * scale_120 + 60) / 120),
+            .height = @intCast((@as(u64, extent.height) * scale_120 + 60) / 120),
+        };
+    }
+};
+
+pub const FillError = Allocator.Error || posix.MemFdCreateError || Io.File.SetLengthError || posix.MMapError || error{
+    /// The compositor has no `wl_shm`.
+    ShmUnsupported,
+};
+
+pub fn create(connection: *Connection, options: zui.backend.WindowOptions) Allocator.Error!*Window {
+    const gpa = connection.gpa;
+    const window = try gpa.create(Window);
+    errdefer gpa.destroy(window);
+    try connection.windows.ensureUnusedCapacity(gpa, 1);
+
+    const title = try gpa.dupeSentinel(u8, options.title, 0);
+    defer gpa.free(title);
+
+    const wl_surface = try connection.compositor.?.createSurface();
+    errdefer wl_surface.destroy();
+    const xdg_surface = try connection.wm_base.?.getXdgSurface(wl_surface);
+    errdefer xdg_surface.destroy();
+    const toplevel = try xdg_surface.getToplevel();
+    errdefer toplevel.destroy();
+    const decoration = if (connection.decoration_manager) |manager| try manager.getToplevelDecoration(toplevel) else null;
+    errdefer if (decoration) |object| object.destroy();
+    const viewport = if (connection.viewporter) |viewporter| try viewporter.getViewport(wl_surface) else null;
+    errdefer if (viewport) |object| object.destroy();
+    // A scale that is not a whole number needs the viewport: the buffer's
+    // size is then no whole multiple of the window's.
+    const fractional_scale = if (viewport == null) null else if (connection.fractional_scale_manager) |manager|
+        try manager.getFractionalScale(wl_surface)
+    else
+        null;
+
+    window.* = .{
+        .connection = connection,
+        .number = @fromBackingInt(connection.next_window_id),
+        .wl_surface = wl_surface,
+        .xdg_surface = xdg_surface,
+        .toplevel = toplevel,
+        .decoration = decoration,
+        .viewport = viewport,
+        .fractional_scale = fractional_scale,
+        .extent = .{
+            .width = @max(1, std.math.lossyCast(u31, @round(options.size.w))),
+            .height = @max(1, std.math.lossyCast(u31, @round(options.size.h))),
+        },
+    };
+    connection.next_window_id += 1;
+    connection.windows.appendAssumeCapacity(window);
+
+    xdg_surface.setListener(Window, onXdgSurface, window);
+    toplevel.setListener(Window, onToplevel, window);
+    if (fractional_scale) |object| {
+        object.setListener(Window, onFractionalScale, window);
+    } else {
+        wl_surface.setListener(Window, onSurface, window);
+    }
+
+    toplevel.setTitle(title);
+    toplevel.setAppId(connection.app_id);
+    if (decoration) |object| object.setMode(.server_side);
+    // A commit with no buffer asks the compositor to configure the window.
+    wl_surface.commit();
+    return window;
+}
+
+pub fn destroy(window: *Window) void {
+    const connection = window.connection;
+    connection.forget(window);
+    if (window.frame_callback) |callback| callback.destroy();
+    if (window.fill_buffer) |buffer| buffer.destroy();
+    if (window.fractional_scale) |object| object.destroy();
+    if (window.viewport) |object| object.destroy();
+    // The protocol wants the decoration gone before its toplevel.
+    if (window.decoration) |object| object.destroy();
+    window.toplevel.destroy();
+    window.xdg_surface.destroy();
+    window.wl_surface.destroy();
+    connection.gpa.destroy(window);
+}
+
+pub fn id(window: *const Window) input.WindowId {
+    return window.number;
+}
+
+/// The size in logical pixels. Until the first `resize` event it is the
+/// size the window was opened with.
+pub fn size(window: *const Window) geometry.Size {
+    return .{ .w = @floatFromInt(window.extent.width), .h = @floatFromInt(window.extent.height) };
+}
+
+/// How many device pixels one logical pixel covers in each direction.
+pub fn scale(window: *const Window) f32 {
+    return @as(f32, @floatFromInt(window.scale_120)) / 120;
+}
+
+/// The size in device pixels, which is the size to give the window's
+/// buffers.
+pub fn pixelSize(window: *const Window) [2]u32 {
+    const pixels = window.extent.scaled(window.scale_120);
+    return .{ pixels.width, pixels.height };
+}
+
+pub fn surface(window: *Window) zui.backend.Surface {
+    return .{ .wayland = .{
+        .display = window.connection.display.toBackend(),
+        .surface = window.wl_surface.toBackend(),
+    } };
+}
+
+/// Asks the compositor to say when it will take another frame. A
+/// `frame_ready` event follows, once, however often this is called before
+/// it. A window that has shown nothing yet gets none, so draw the first
+/// frame on the first `resize`.
+///
+/// This commits the surface, because a compositor only hears the request
+/// with a commit, and one made after the frame was drawn would otherwise
+/// wait for the next frame that never comes.
+pub fn requestFrame(window: *Window) void {
+    if (window.frame_callback != null) return;
+    const callback = window.wl_surface.frame() catch |err| return window.connection.fail(err);
+    callback.setListener(Window, onFrame, window);
+    window.frame_callback = callback;
+    window.wl_surface.commit();
+}
+
+/// Makes `wait` return. Any thread may call this.
+pub fn wake(window: *Window) void {
+    window.connection.wake.set();
+}
+
+/// Shows `color` over the whole window, from memory shared with the
+/// compositor. Its alpha is ignored. A window appears on screen with its
+/// first buffer, so this shows a window that no renderer draws yet.
+///
+/// The compositor rejects a buffer on a window it has not configured, so
+/// call this after the window's first `resize` event, and again after each
+/// later one.
+pub fn fill(window: *Window, color: geometry.Color) FillError!void {
+    assert(window.is_configured);
+    const connection = window.connection;
+    const shm = connection.shm orelse return error.ShmUnsupported;
+    const pixels = window.extent.scaled(window.scale_120);
+    // `wl_shm` counts bytes in an `i32`.
+    const stride = std.math.mul(u31, 4, pixels.width) catch return error.FileTooBig;
+    const len = std.math.mul(u31, stride, pixels.height) catch return error.FileTooBig;
+
+    const fd = try posix.memfd_create("zui-fill", std.os.linux.MFD.CLOEXEC);
+    const file: Io.File = .{ .handle = fd, .flags = .{ .nonblocking = false } };
+    defer file.close(connection.io);
+    try file.setLength(connection.io, len);
+    {
+        const bytes = try posix.mmap(null, len, .{ .READ = true, .WRITE = true }, .{ .TYPE = .SHARED }, fd, 0);
+        defer posix.munmap(bytes);
+        @memset(std.mem.bytesAsSlice([4]u8, bytes), .{ color.b, color.g, color.r, 0xff });
+    }
+
+    const pool = try shm.createPool(fd, len);
+    defer pool.destroy();
+    const buffer = try pool.createBuffer(0, pixels.width, pixels.height, stride, .xrgb8888);
+
+    window.wl_surface.attach(buffer);
+    window.wl_surface.damageAll();
+    window.wl_surface.commit();
+    if (window.fill_buffer) |old| old.destroy();
+    window.fill_buffer = buffer;
+}
+
+fn onToplevel(window: *Window, event: xdg.Toplevel.Event) void {
+    switch (event) {
+        .configure => |configure| window.proposed = .{
+            .width = std.math.lossyCast(u31, configure.width),
+            .height = std.math.lossyCast(u31, configure.height),
+        },
+        .close => window.connection.push(window, .close_requested),
+    }
+}
+
+fn onXdgSurface(window: *Window, event: xdg.Surface.Event) void {
+    switch (event) {
+        .configure => |serial| {
+            window.xdg_surface.ackConfigure(serial);
+            const extent: Extent = .{
+                .width = if (window.proposed.width != 0) window.proposed.width else window.extent.width,
+                .height = if (window.proposed.height != 0) window.proposed.height else window.extent.height,
+            };
+            if (window.is_configured and std.meta.eql(extent, window.extent)) return;
+            window.is_configured = true;
+            window.extent = extent;
+            window.resized();
+        },
+    }
+}
+
+fn onFractionalScale(window: *Window, event: wp.FractionalScale.Event) void {
+    switch (event) {
+        .preferred_scale => |scale_120| window.setScale(scale_120),
+    }
+}
+
+fn onSurface(window: *Window, event: wl.Surface.Event) void {
+    switch (event) {
+        .preferred_buffer_scale => |factor| window.setScale(120 * std.math.lossyCast(u32, @max(1, factor))),
+    }
+}
+
+fn onFrame(window: *Window, event: wl.Callback.Event) void {
+    switch (event) {
+        .done => {
+            window.frame_callback.?.destroy();
+            window.frame_callback = null;
+            window.connection.push(window, .frame_ready);
+        },
+    }
+}
+
+fn setScale(window: *Window, scale_120: u32) void {
+    if (scale_120 == window.scale_120) return;
+    window.scale_120 = scale_120;
+    // The first configure reports the scale along with the size.
+    if (window.is_configured) window.resized();
+}
+
+/// Tells the compositor how the window's buffers map to its logical size,
+/// and reports the size and the scale. The mapping takes effect with the
+/// next commit, which is the one that brings a buffer of the new size.
+fn resized(window: *Window) void {
+    if (window.viewport) |viewport| {
+        viewport.setDestination(window.extent.width, window.extent.height);
+    } else {
+        // With no viewport the scale is a whole number.
+        window.wl_surface.setBufferScale(@intCast(window.scale_120 / 120));
+    }
+    window.connection.push(window, .{ .resize = .{ .size = window.size(), .scale = window.scale() } });
+}
+
+test "Extent.scaled rounds half up" {
+    const extent: Extent = .{ .width = 1280, .height = 721 };
+    try std.testing.expectEqual(extent, extent.scaled(120));
+    try std.testing.expectEqual(Extent{ .width = 2560, .height = 1442 }, extent.scaled(240));
+    // 721 logical pixels at one and a half are 1081.5 device pixels.
+    try std.testing.expectEqual(Extent{ .width = 1920, .height = 1082 }, extent.scaled(180));
+    // 721 at one and a quarter are 901.25.
+    try std.testing.expectEqual(Extent{ .width = 1600, .height = 901 }, extent.scaled(150));
+}
