@@ -13,11 +13,13 @@ const std = @import("std");
 pub const App = @import("app.zig").App;
 pub const Pointer = @import("Pointer.zig");
 pub const Tape = @import("Tape.zig");
+pub const TextInput = @import("TextInput.zig");
 pub const Ui = @import("Ui.zig");
 pub const Window = @import("Window.zig").Window;
 
 pub const backend = @import("backend.zig");
 pub const color = @import("color.zig");
+pub const css = @import("css/root.zig");
 pub const edit = @import("edit.zig");
 pub const event_pass = @import("event_pass.zig");
 pub const field = @import("field.zig");

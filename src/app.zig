@@ -82,6 +82,8 @@ pub fn App(comptime Backend: type) type {
             pace: Pace = .unsized,
             /// The shape the platform was last told to give the pointer.
             cursor: backend.Cursor = .default,
+            /// What the platform's input method was last told.
+            text_input: ?input.TextInput = null,
 
             /// Whether the platform takes a frame of this window now.
             const Pace = enum {
@@ -124,6 +126,21 @@ pub fn App(comptime Backend: type) type {
             fn drainWakes(window: *Window, io: Io) !void {
                 var tokens: [input.Wake.capacity]input.Wake.Token = undefined;
                 try window.content.wake(window.queue.drain(io, &tokens));
+            }
+
+            /// Hands the platform what the window's bodies asked of it since
+            /// the last call: text to put on a selection and pastes to fetch.
+            /// Tells the input method where the caret is when that changed.
+            fn flush(window: *Window) Allocator.Error!void {
+                const asked = &window.content.core.text_input;
+                for (std.enums.values(input.Selection)) |selection| {
+                    if (asked.takeCopy(selection)) |text| try window.platform.copy(selection, text);
+                    if (asked.takePasteRequest(selection)) window.platform.requestPaste(selection);
+                }
+                const wanted = asked.textInput();
+                if (std.meta.eql(wanted, window.text_input)) return;
+                window.platform.setTextInput(wanted);
+                window.text_input = wanted;
             }
         };
 
@@ -208,6 +225,7 @@ pub fn App(comptime Backend: type) type {
             // an event.
             try app.runTimers();
             try app.drawChanged();
+            for (app.windows.items) |window| try window.flush();
             var envelopes: [64]input.Envelope = undefined;
             const count = try app.platform.wait(app.untilTimer(timeout), &envelopes);
             app.stats.wakeups += 1;
@@ -215,6 +233,7 @@ pub fn App(comptime Backend: type) type {
             for (envelopes[0..count]) |envelope| try app.deliver(envelope);
             for (app.windows.items) |window| try window.drainWakes(app.io);
             try app.drawChanged();
+            for (app.windows.items) |window| try window.flush();
         }
 
         /// Hands `envelope` to the window it names.
@@ -319,6 +338,14 @@ const Script = struct {
         /// The shapes `setCursor` gave the pointer, oldest first.
         cursors: [8]backend.Cursor = undefined,
         cursors_len: usize = 0,
+        /// What the app last put on each selection. It points into the
+        /// window's own copy, which holds until the next copy.
+        copied: std.EnumArray(input.Selection, ?[]const u8) = .initFill(null),
+        /// How many times the app asked for a paste of each selection.
+        paste_requests: std.EnumArray(input.Selection, u32) = .initFill(0),
+        text_input: ?input.TextInput = null,
+        /// How many times the app told the input method something.
+        text_input_calls: u32 = 0,
 
         pub fn id(window: *const Window) input.WindowId {
             return window.number;
@@ -349,6 +376,19 @@ const Script = struct {
         pub fn setCursor(window: *Window, shape: backend.Cursor) void {
             window.cursors[window.cursors_len] = shape;
             window.cursors_len += 1;
+        }
+
+        pub fn copy(window: *Window, selection: input.Selection, text: []const u8) Allocator.Error!void {
+            window.copied.set(selection, text);
+        }
+
+        pub fn requestPaste(window: *Window, selection: input.Selection) void {
+            window.paste_requests.getPtr(selection).* += 1;
+        }
+
+        pub fn setTextInput(window: *Window, text_input: ?input.TextInput) void {
+            window.text_input = text_input;
+            window.text_input_calls += 1;
         }
     };
 
@@ -505,6 +545,73 @@ fn closeRequested(window: u32) input.Envelope {
 
 fn pointerMoved(window: u32, x: f32, y: f32) input.Envelope {
     return .{ .window = windowId(window), .event = .{ .pointer_move = .{ .x = x, .y = y } } };
+}
+
+fn keyDown(window: u32, comptime spec: []const u8) input.Envelope {
+    const keystroke = comptime input.keymap(.{.{ spec, input.actions.activate }})[0].keystroke;
+    return .{ .window = windowId(window), .event = .{ .key = .{ .keystroke = keystroke, .pressed = true, .repeat = false } } };
+}
+
+/// A view with one field that takes text. It copies a line of its own on
+/// the copy action and asks for a paste on the paste action while the field
+/// has the focus, and keeps what a paste brings.
+const Paster = struct {
+    pub const Props = struct { log: *Log };
+
+    const Log = struct {
+        pasted: [64]u8 = undefined,
+        len: usize = 0,
+    };
+
+    pub fn render(_: *Paster, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(20) });
+        defer ui.close(page);
+        const node = ui.open(.{ .id = .named("field"), .width = .{ .fixed = 100 }, .height = .{ .fixed = 40 }, .focusable = true });
+        defer ui.close(node);
+        ui.reportCaret(node, .{ .x = 4, .y = 4, .w = 1, .h = 32 });
+        if (ui.isFocused(node)) {
+            if (ui.wasAction(input.actions.copy)) ui.copy(.clipboard, "from the app");
+            if (ui.wasAction(input.actions.paste)) ui.requestPaste(.clipboard);
+        }
+        if (ui.pastedText(node)) |text| {
+            @memcpy(props.log.pasted[props.log.len..][0..text.len], text);
+            props.log.len += text.len;
+        }
+    }
+};
+
+test "the app hands the platform what bodies copy and ask to paste, and where the caret is" {
+    var log: Paster.Log = .{};
+    var app: TestApp = try .init(testing.allocator, testing.io, .{});
+    defer app.deinit();
+    const window = try app.openWindow(Paster, .{ .log = &log }, .{});
+    const platform = window.platform;
+    try wake(&app, &.{resized(0, 400, 300)});
+    try testing.expectEqual(null, platform.text_input);
+    try testing.expectEqual(0, platform.text_input_calls);
+
+    // The focus turns the input method on once the frame has placed the
+    // caret, which is 4 into the field that the page pads by 20.
+    try wake(&app, &.{ leftButton(0, 50, 30, true), leftButton(0, 50, 30, false), frameReady(0) });
+    try testing.expectEqual(geometry.Rect{ .x = 24, .y = 24, .w = 1, .h = 32 }, platform.text_input.?.caret);
+    try testing.expectEqual(1, platform.text_input_calls);
+
+    try wake(&app, &.{keyDown(0, "ctrl+c")});
+    try testing.expectEqualStrings("from the app", platform.copied.get(.clipboard).?);
+    try testing.expectEqual(null, platform.copied.get(.primary));
+    try testing.expectEqual(0, platform.paste_requests.get(.clipboard));
+
+    try wake(&app, &.{keyDown(0, "ctrl+v")});
+    try testing.expectEqual(1, platform.paste_requests.get(.clipboard));
+    try wake(&app, &.{.{ .window = windowId(0), .event = .{ .paste = .{ .selection = .clipboard, .text = "from the platform" } } }});
+    try testing.expectEqualStrings("from the platform", log.pasted[0..log.len]);
+    try testing.expectEqual(1, platform.paste_requests.get(.clipboard));
+    // The caret stayed where it was, so the input method heard of it once.
+    try testing.expectEqual(1, platform.text_input_calls);
+
+    try wake(&app, &.{ leftButton(0, 300, 250, true), leftButton(0, 300, 250, false), frameReady(0) });
+    try testing.expectEqual(null, platform.text_input);
+    try testing.expectEqual(2, platform.text_input_calls);
 }
 
 /// Wakes `app` once with `events`.
