@@ -512,6 +512,8 @@ pub fn render(core: *Self) Allocator.Error!void {
     var ui: Ui = .{ .core = core, .current = root, .key = root_key, .tape = core.tapeOf(root), .base = 0 };
     try core.renderRootFn(core.views.items(.header)[root], &ui);
     if (core.styles) |styles| try styles.restyle(core);
+    const animations = &core.scene.animations;
+    if (animations.declared.items.len != 0 or animations.entries.count() != 0) try animation.takeDeclared(core, false);
 }
 
 /// The tape of view `index`. A mount that adds a row moves it.

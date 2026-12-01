@@ -392,13 +392,17 @@ pub const Target = struct {
         /// lets a hit test pass over every other element without reading
         /// its payload.
         handle: bool = false,
-        _: u7 = 0,
+        /// The element declares a transition or an animation, which moves
+        /// its record with no paint, as a look rewrites it.
+        animates: bool = false,
+        _: u6 = 0,
 
         /// What makes an element take the pointer.
         pub const pointer: Flags = .{ .clickable = true, .hover = true, .focusable = true, .handle = true };
 
-        /// The looks an element may have.
-        pub const looks: Flags = .{ .hover = true, .active = true, .focus = true };
+        /// The looks an element may have, and its motion, which rewrites
+        /// its record as a look does.
+        pub const looks: Flags = .{ .hover = true, .active = true, .focus = true, .animates = true };
 
         /// Whether any flag of `wanted` is set.
         pub fn hasAny(flags: Flags, wanted: Flags) bool {
@@ -471,9 +475,12 @@ pub const Transform = struct {
     perspective: ?f32,
     perspective_origin: style.Origin,
     backface: style.BackfaceVisibility,
-    /// How the element moves to a new transform, which `animation` reads
-    /// when the body that declares it ends.
+    /// How the element moves to new values of what it declares, which
+    /// `animation` reads when the body that declares it ends.
     transition: ?*const style.Transition,
+    /// The animations it runs through keyframes, which `animation` reads as
+    /// it reads `transition`.
+    animation: ?*const style.Animation,
     /// Written by paint: how the element's plane meets the planes around
     /// it, or `none` when the element draws in the plane around it.
     role: Role = .none,
@@ -516,7 +523,16 @@ pub const Transform = struct {
             .perspective_origin = box.perspective_origin,
             .backface = box.backface_visibility,
             .transition = box.transition,
+            .animation = box.animation,
         };
+    }
+
+    /// Whether its transition or its animation moves `transform`, which
+    /// gives the element a plane of its own, at rest too.
+    pub fn movesTransform(transform: *const Transform) bool {
+        if (transform.transition) |transition| if (transition.moves(.transform)) return true;
+        if (transform.animation) |animation| if (animation.sets(.transform)) return true;
+        return false;
     }
 };
 

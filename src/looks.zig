@@ -21,6 +21,7 @@
 //! paint draws it at rest.
 
 const std = @import("std");
+const animation = @import("animation.zig");
 const Color = @import("geometry.zig").Color;
 const field = @import("field.zig");
 const hit = @import("hit.zig");
@@ -63,7 +64,7 @@ pub fn refresh(core: *Core, ref: Pointer.Ref) void {
 }
 
 /// What the pointer and the keyboard are doing to the element with `key`.
-fn stateOf(core: *const Core, key: Tape.Key) State {
+pub fn stateOf(core: *const Core, key: Tape.Key) State {
     const pointer = &core.pointer;
     return .{
         .hovered = pointer.isOver(key),
@@ -152,6 +153,7 @@ pub fn apply(core: *Core, at: hit.Hit, state: State) bool {
     if (target.record >= segment.records.items.len) return false;
 
     const tinted = target.flags.tints and tintInside(core, at.view, target.node, state);
+    if (target.flags.animates) return animation.restate(core, at, state) or tinted;
     const nodes = tape.nodes.slice();
     const paint = resolve(nodes.items(.paint)[target.node], target, state);
     const none: Tape.Decor = .{ .node = target.node, .shadow = null, .gradient = null, .opacity = 1 };
@@ -219,7 +221,7 @@ fn lookColor(core: *const Core, tape: *const Tape, n: usize, source: u32, looked
 /// What multiplies the alpha of the records of element `n` of `tape`: the
 /// alpha that paint gave the innermost element around it whose opacity is
 /// not one, which holds the opacity of those around it too, or one.
-fn alphaOf(tape: *const Tape, n: usize) f32 {
+pub fn alphaOf(tape: *const Tape, n: usize) f32 {
     const parents = tape.nodes.items(.parent);
     var at = parents[n];
     while (true) : (at = parents[at]) {

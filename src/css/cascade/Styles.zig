@@ -47,6 +47,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const animation = @import("../../animation.zig");
 const Diagnostics = @import("../Diagnostics.zig");
 const Matched = @import("../match/Matched.zig");
 const tree = @import("../tree.zig");
@@ -83,8 +84,12 @@ pub const View = struct {
     /// what the elements declared from, as a tape keeps `last_texts`.
     last_saved: std.ArrayList(Saved) = .empty,
     last_colors: std.ArrayList(SavedColor) = .empty,
+    /// The transitions and animations the sheet gives the view's elements,
+    /// which `animation` reads beside what their bodies declare.
+    motions: std.ArrayList(animation.Declared) = .empty,
 
     fn deinit(view: *View, gpa: Allocator) void {
+        view.motions.deinit(gpa);
         view.saved.deinit(gpa);
         view.saved_colors.deinit(gpa);
         view.last_saved.deinit(gpa);
@@ -201,6 +206,13 @@ pub fn setSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics) Er
     styles.matched.reset();
     markLayout(core, Core.root);
     try styles.restyle(core);
+}
+
+/// What the sheet gives the elements of view `row` that a transition or an
+/// animation names, in the order of their elements.
+pub fn motionsOf(styles: *const Styles, row: u32) []const animation.Declared {
+    if (row >= styles.views.items.len) return &.{};
+    return styles.views.items[row].motions.items;
 }
 
 /// Forgets what was kept of view `row`, whose view was destroyed. Its tape
