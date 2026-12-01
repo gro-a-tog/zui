@@ -368,6 +368,11 @@ fn openClip(scale: f32, tape: *Tape, segment: *Segment, index: u32) Rect {
             right = @max(right, rects[child].x + rects[child].w + padding.right);
             bottom = @max(bottom, rects[child].y + rects[child].h + padding.bottom);
         }
+        // A virtual list holds every row, declared or not.
+        if (clip.list) |list| {
+            const rows = @as(f32, @floatFromInt(list.count)) * list.row_height;
+            bottom = @max(bottom, rect.y + padding.top + rows + padding.bottom);
+        }
         clip.content = .{ .w = right - clip.rect.x, .h = bottom - clip.rect.y };
     }
     clip.offset = clip.clamp(clip.offset);

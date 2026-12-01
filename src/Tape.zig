@@ -223,6 +223,9 @@ pub const Clip = struct {
     /// holds the children unmoved and the padding after them. It is never
     /// smaller than `rect`, and the offset reaches at most the difference.
     content: geometry.Size = .{},
+    /// The rows of the virtual list this clip belongs to, or null for any
+    /// other clip.
+    list: ?List = null,
 
     pub const none = std.math.maxInt(u32);
 
@@ -244,6 +247,75 @@ pub const Clip = struct {
     pub fn clamp(clip: Clip, offset: geometry.Point) geometry.Point {
         const most = clip.limit();
         return .{ .x = std.math.clamp(offset.x, 0, most.x), .y = std.math.clamp(offset.y, 0, most.y) };
+    }
+};
+
+/// The rows of a virtual list: a scroll container whose children are rows
+/// of one height, of which its body declares only a run. It is kept with
+/// the container's clip.
+///
+/// The body declares the rows that show, one more on each side, which is
+/// the row the keyboard's focus moves to next, and `overscan` more. A
+/// scroll runs the body again only once the rows declared stop holding the
+/// rows that show and the one on each side, so a scroll of up to `overscan`
+/// rows either way runs no body.
+pub const List = struct {
+    /// How many rows the list has.
+    count: u32,
+    /// The height of every row, in logical pixels.
+    row_height: f32,
+    /// How many rows the body declares on each side past those that show and
+    /// the one beyond them.
+    overscan: u32,
+    /// How far below the top of the clip, in its content, the first row
+    /// starts: the container's padding less its border.
+    lead: f32,
+    /// The rows the body declared.
+    rows: Rows = .{},
+
+    /// A run of rows by index: from `first` up to `end`, as
+    /// `Ast.SubRange` in std/zig/Ast.zig names a run of `extra_data`.
+    pub const Rows = struct {
+        first: u32 = 0,
+        end: u32 = 0,
+    };
+
+    /// The rows that show, whole or in part, in a clip `extent` high whose
+    /// content is scrolled down by `offset`.
+    pub fn shown(list: List, offset: f32, extent: f32) Rows {
+        const count: f32 = @floatFromInt(list.count);
+        // An offset kept from before the list had fewer rows may pass the
+        // last row. The padding after the rows is left out, which shows a
+        // row more at the top and never one less.
+        const most = @max(list.lead + (count * list.row_height) - extent, 0);
+        const from = std.math.clamp(offset, 0, most);
+        const top = std.math.clamp(@floor((from - list.lead) / list.row_height), 0, count);
+        const bottom = std.math.clamp(@ceil((from + extent - list.lead) / list.row_height), top, count);
+        return .{ .first = @trunc(top), .end = @trunc(bottom) };
+    }
+
+    /// The rows a body declares for a clip `extent` high whose content is
+    /// scrolled down by `offset`.
+    pub fn window(list: List, offset: f32, extent: f32) Rows {
+        const rows = list.shown(offset, extent);
+        const margin = list.overscan +| 1;
+        return .{ .first = rows.first -| margin, .end = @min(rows.end +| margin, list.count) };
+    }
+
+    /// Whether the rows the body declared hold the rows that show in a clip
+    /// `extent` high whose content is scrolled down by `offset`, and the row
+    /// past each edge.
+    pub fn covers(list: List, offset: f32, extent: f32) bool {
+        const rows = list.shown(offset, extent);
+        return list.rows.first <= rows.first -| 1 and @min(rows.end +| 1, list.count) <= list.rows.end;
+    }
+
+    /// The index of the row whose box holds `y`, a height in the clip's
+    /// content, or null when no row does.
+    pub fn rowAt(list: List, y: f32) ?u32 {
+        const row = @floor((y - list.lead) / list.row_height);
+        if (row < 0 or row >= @as(f32, @floatFromInt(list.count))) return null;
+        return @trunc(row);
     }
 };
 
@@ -347,6 +419,8 @@ pub fn appendClipAssumeCapacity(tape: *Tape, node: u32, key: Key, parent: u32, s
     } else return;
     added.offset = last[found].offset;
     added.content = last[found].content;
+    // A virtual list sizes its window of rows from the last paint's.
+    added.rect = last[found].rect;
 }
 
 /// The clip of the element at `node`, as an index into `clips`, or null
@@ -406,6 +480,39 @@ test hashKey {
     // A named element keeps its key wherever it stands among its siblings.
     try std.testing.expectEqual(hashKey(root, .named("save"), 0), hashKey(root, .named("save"), 7));
     try std.testing.expectEqual(hashKey(root, .index(3), 0), hashKey(root, .index(3), 1));
+}
+
+test List {
+    // Rows 20 high from 4 below the top of a clip 100 high.
+    var list: List = .{ .count = 1000, .row_height = 20, .overscan = 2, .lead = 4 };
+    try std.testing.expectEqual(List.Rows{ .first = 0, .end = 5 }, list.shown(0, 100));
+    try std.testing.expectEqual(List.Rows{ .first = 0, .end = 8 }, list.window(0, 100));
+    // Scrolled by 30, the clip shows from 26 into the second row to 6 into
+    // the seventh.
+    try std.testing.expectEqual(List.Rows{ .first = 1, .end = 7 }, list.shown(30, 100));
+    try std.testing.expectEqual(List.Rows{ .first = 0, .end = 10 }, list.window(30, 100));
+    try std.testing.expectEqual(List.Rows{ .first = 995, .end = 1000 }, list.shown(1e6, 100));
+    try std.testing.expectEqual(List.Rows{ .first = 992, .end = 1000 }, list.window(1e6, 100));
+
+    list.rows = list.window(0, 100);
+    try std.testing.expect(list.covers(0, 100));
+    // Scrolled by 44, the seventh row ends at the clip's bottom, and the
+    // eighth, the last declared, is the one past the edge.
+    try std.testing.expect(list.covers(44, 100));
+    try std.testing.expect(!list.covers(45, 100));
+    list.rows = list.window(1e6, 100);
+    try std.testing.expect(list.covers(1e6, 100));
+    try std.testing.expect(!list.covers(0, 100));
+
+    try std.testing.expectEqual(null, list.rowAt(3));
+    try std.testing.expectEqual(0, list.rowAt(4));
+    try std.testing.expectEqual(1, list.rowAt(24));
+    try std.testing.expectEqual(999, list.rowAt(20003.5));
+    try std.testing.expectEqual(null, list.rowAt(20004));
+
+    const none: List = .{ .count = 0, .row_height = 20, .overscan = 2, .lead = 0 };
+    try std.testing.expectEqual(List.Rows{}, none.window(500, 100));
+    try std.testing.expect(none.covers(500, 100));
 }
 
 test Id {

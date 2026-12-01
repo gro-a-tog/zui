@@ -213,6 +213,9 @@ pub fn scrollTo(core: *Self, index: u32, clip: u32, offset: geometry.Point) bool
         core.is_stale = true;
     }
     core.wakeWatching(views.items(.key)[index], .{ .scroll = true });
+    if (entry.list) |list| {
+        if (!list.covers(next.y, entry.rect.h)) core.invalidate(index);
+    }
     return true;
 }
 
@@ -256,6 +259,14 @@ pub fn update(core: *Self, system: anytype) @TypeOf(system.*).Error!bool {
     if (core.views.items(.dirty)[root].render) try core.render();
     _ = try core.layoutView(system, core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
     try core.paint(system);
+    // A virtual list that paint found taller, or scrolled while it
+    // rendered, declares the rows it shows now. Should it still lack rows,
+    // the next frame tries again.
+    if (core.views.items(.dirty)[root].render) {
+        try core.render();
+        _ = try core.layoutView(system, core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
+        try core.paint(system);
+    }
     // An element may have moved out from under the pointer, and paint left
     // every element at rest.
     try Pointer.refresh(core);
@@ -513,9 +524,20 @@ fn paint(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
         try paintSegment(&core.scene, core.gpa, system, core.frame, &views.items(.tape)[index], segments[index], segments);
         marks.paint = false;
         core.stats.segments_painted += 1;
+        core.checkLists(index);
     }
     core.repaint.clearRetainingCapacity();
     if (system.atlas.generation != core.atlas_generation) try core.repaintText(system);
+}
+
+/// Marks view `index` to run when a virtual list of its tape, as paint just
+/// measured it, lacks some of the rows it shows: the list grew taller, or
+/// its body scrolled it, after the body chose the rows.
+fn checkLists(core: *Self, index: u32) void {
+    for (core.views.items(.tape)[index].clips.items) |clip| {
+        const list = clip.list orelse continue;
+        if (!list.covers(clip.offset.y, clip.rect.h)) return core.invalidate(index);
+    }
 }
 
 /// Paints again every view that shows text, after the glyph atlas started
