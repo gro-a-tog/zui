@@ -1,0 +1,30 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Margins in block flow, from a sheet: the vertical margins of siblings
+   collapse to the larger, auto margins center a narrower block, a negative
+   margin pulls a block out, the logical shorthands give the physical
+   sides, and a percentage is of the containing block's width. */
+.page { display: block; width: 300px; padding: 10px; background-color: #e5e7eb; }
+.a { display: block; height: 20px; margin: 10px 0 15px; background-color: #fca5a5; }
+.b { display: block; height: 20px; margin-top: 5px; margin-bottom: 8px; background-color: #fdba74; }
+.centered { display: block; width: 120px; height: 16px; margin: 0 auto; background-color: #22d3ee; }
+.pulled { display: block; height: 12px; margin: -4px 40px 0 -10px; background-color: #86efac; }
+.wrap { display: flow-root; margin-block: 12px; margin-inline: 20px 30px; padding: 6px; background-color: #c4b5fd; }
+.inner { display: block; height: 10px; margin: 8px 10% 0; background-color: #6d28d9; }
+.right { display: block; width: 50px; height: 10px; margin-left: auto; margin-inline-end: 5px; background-color: #f43f5e; }
+</style>
+<div class="page">
+  <div class="a"></div>
+  <div class="b"></div>
+  <div class="centered"></div>
+  <div class="pulled"></div>
+  <div class="wrap"><div class="inner"></div><div class="right"></div></div>
+</div>

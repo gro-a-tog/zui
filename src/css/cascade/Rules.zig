@@ -33,6 +33,11 @@
 //! the compiler. A `var()` takes the custom properties of the sheet's
 //! `:root` rules, as a class's does. A value that `css.compile` leaves
 //! unmapped is listed in `skipped` with its reason, and applies nothing.
+//! A longhand that a class alone cannot compose, such as `row-gap` with no
+//! direction, applies, since the cascade composes it. The sheet of one
+//! class for each declaration and what `css.compile` made of it stay while
+//! the rules do, since the grid's lists of a value point into them, and so
+//! do the templates that restyles compose, which `internTemplate` keeps.
 //!
 //! Modelled on std/zig/Ast.zig, as `Sheet` and `Index` are: lists that
 //! index each other, built once and freed by `deinit`. `init` fills a
@@ -43,6 +48,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const classes = @import("../classes.zig");
 const Diagnostics = @import("../Diagnostics.zig");
+const grid = @import("../../layout/grid.zig");
 const Index = @import("../match/Index.zig");
 const properties = @import("../properties.zig");
 const selector = @import("../selector.zig");
@@ -68,6 +74,25 @@ skipped: []const Skipped,
 /// For each rule of the sheet, the place of its layer in the layer order:
 /// the larger, the later. Declarations in no layer take the largest.
 layers: []const u16,
+/// The sheet of one class for each declaration, and its classes, which the
+/// grid's lists and names in `values` point into.
+one_class: ?OneClass = null,
+/// The grid templates that restyles composed, each once.
+templates: std.ArrayList(*const grid.Template) = .empty,
+
+/// The sheet that `css.compile` read the values from, its text, and what
+/// it compiled.
+pub const OneClass = struct {
+    source: [:0]const u8,
+    sheet: Sheet,
+    compiled: classes.Compiled,
+
+    fn deinit(one: *OneClass, gpa: Allocator) void {
+        one.compiled.deinit(gpa);
+        one.sheet.deinit(gpa);
+        gpa.free(one.source);
+    }
+};
 
 /// Where a declaration enters the cascade. The larger wins.
 pub const Rank = bitpack struct(u64) {
@@ -193,6 +218,7 @@ pub fn init(rules: *Rules, gpa: Allocator, source: []const u8, diagnostics: ?*Di
     try builder.findContexts();
     try builder.rankEntries();
     try builder.readValues();
+    rules.one_class = builder.one_class;
     rules.ranks = builder.ranks;
     rules.layers = builder.layers;
     rules.runs = builder.runs;
@@ -204,6 +230,9 @@ pub fn init(rules: *Rules, gpa: Allocator, source: []const u8, diagnostics: ?*Di
 }
 
 pub fn deinit(rules: *Rules, gpa: Allocator) void {
+    for (rules.templates.items) |template| gpa.destroy(template);
+    rules.templates.deinit(gpa);
+    if (rules.one_class) |*one| one.deinit(gpa);
     gpa.free(rules.ranks);
     gpa.free(rules.runs);
     gpa.free(rules.applications);
@@ -214,6 +243,21 @@ pub fn deinit(rules: *Rules, gpa: Allocator) void {
     rules.sheet.deinit(gpa);
     gpa.free(rules.source);
     rules.* = undefined;
+}
+
+/// The template `template`, kept while the rules stand: the one kept
+/// before when it is the same, so that a restyle that composes the same
+/// template keeps the element's layout, and else a copy. Its lists are
+/// those of the sheet or of an element's own template, which outlive it.
+pub fn internTemplate(rules: *Rules, gpa: Allocator, template: grid.Template) Allocator.Error!*const grid.Template {
+    for (rules.templates.items) |kept| {
+        if (std.meta.eql(kept.*, template)) return kept;
+    }
+    try rules.templates.ensureUnusedCapacity(gpa, 1);
+    const made = try gpa.create(grid.Template);
+    made.* = template;
+    rules.templates.appendAssumeCapacity(made);
+    return made;
 }
 
 /// The applications of the rule that entry `entry` of the index belongs to.
@@ -263,6 +307,7 @@ const Builder = struct {
     applications: std.ArrayList(Application) = .empty,
     values: std.ArrayList(Style.Value) = .empty,
     skipped: std.ArrayList(Skipped) = .empty,
+    one_class: ?OneClass = null,
 
     fn deinitScratch(b: *Builder) void {
         b.gpa.free(b.is_live);
@@ -278,6 +323,7 @@ const Builder = struct {
         b.applications.deinit(b.gpa);
         b.values.deinit(b.gpa);
         b.skipped.deinit(b.gpa);
+        if (b.one_class) |*one| one.deinit(b.gpa);
     }
 
     /// An at-rule or style rule whose block is open, and what held outside
@@ -451,9 +497,9 @@ const Builder = struct {
         }
         // The custom properties of the `:root` rules at the top, for `var()`.
         try writeRootCustoms(sheet, &text.writer);
-        text.writer.writeByte(0) catch return error.OutOfMemory;
-        const written = text.written();
-        const one_class_source: [:0]const u8 = written[0 .. written.len - 1 :0];
+        const one_class_source = text.toOwnedSliceSentinel(0) catch return error.OutOfMemory;
+        var one_class_kept = false;
+        defer if (!one_class_kept) b.gpa.free(one_class_source);
 
         var one_class: ?Sheet = Sheet.parse(b.gpa, one_class_source, null) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
@@ -462,9 +508,13 @@ const Builder = struct {
             // reads as unmapped.
             error.ParseCss => null,
         };
-        defer if (one_class) |*parsed| parsed.deinit(b.gpa);
+        errdefer if (one_class) |*parsed| parsed.deinit(b.gpa);
         var compiled: ?classes.Compiled = if (one_class) |*parsed| try classes.compile(b.gpa, parsed) else null;
-        defer if (compiled) |*c| c.deinit(b.gpa);
+        if (one_class) |parsed| {
+            b.one_class = .{ .source = one_class_source, .sheet = parsed, .compiled = compiled.? };
+            one_class_kept = true;
+            compiled = b.one_class.?.compiled;
+        }
         const reasons = try b.gpa.alloc(?Skipped.Reason, classes_len);
         defer b.gpa.free(reasons);
         @memset(reasons, if (compiled == null) .value else null);
@@ -530,15 +580,19 @@ const Builder = struct {
                     for (Style.propertiesOf(name)) |property| try b.add(property, declaration.important, order, keyword);
                 },
                 .class => |class| {
-                    if (reasons[class]) |reason| {
-                        try b.skipped.append(b.gpa, .{ .declaration = @intCast(d), .reason = reason });
-                        continue;
-                    }
+                    // A class lists a longhand it cannot compose, which
+                    // the cascade composes, and reads its value all the
+                    // same.
                     const name = properties.mapping(declaration.property).?.property;
-                    const read = compiled.?.classes[class].class;
-                    for (Style.propertiesOf(name)) |property| {
-                        if (valueOf(property, read)) |value| try b.add(property, declaration.important, order, value);
-                    }
+                    const read = if (compiled) |c| c.classes[class] else null;
+                    var applied = false;
+                    if (read) |named| for (Style.propertiesOf(name)) |property| {
+                        const value = valueOf(property, named) orelse continue;
+                        if (reasons[class] != null and !isLonghand(property)) continue;
+                        try b.add(property, declaration.important, order, value);
+                        applied = true;
+                    };
+                    if (!applied) try b.skipped.append(b.gpa, .{ .declaration = @intCast(d), .reason = reasons[class] orelse .value });
                 },
             }
         }
@@ -560,35 +614,37 @@ const Builder = struct {
 };
 
 /// The value of `property` that a class of one declaration sets, or null
-/// when it sets none, as `background-color` sets no gradient.
-fn valueOf(property: Style.Property, class: classes.Class) ?Style.Value {
-    const box = class.box;
+/// when it sets none, as `background-color` sets no gradient. A property
+/// that is a longhand of `css.Longhands` takes the class's longhand, and
+/// one that is a field of the box the class's field.
+fn valueOf(property: Style.Property, named: classes.Compiled.Named) ?Style.Value {
+    const box = named.class.box;
+    const text = named.class.text;
     return switch (property) {
-        .direction => .{ .direction = box.direction orelse return null },
-        .align_main => .{ .align_main = box.align_main orelse return null },
-        .align_cross => .{ .align_cross = box.align_cross orelse return null },
-        .width => .{ .sizing = box.width orelse return null },
-        .height => .{ .sizing = box.height orelse return null },
-        .padding => .{ .edges = box.padding orelse return null },
-        .gap => .{ .length = box.gap orelse return null },
-        // `css.compile` gives the weight of `flex-grow` to both axes.
-        .grow => .{ .length = switch (box.width orelse return null) {
-            .grow => |weight| weight,
-            else => return null,
-        } },
         .background => .{ .color = box.background orelse return null },
         .gradient => .{ .gradient = box.gradient orelse return null },
         .border_widths => .{ .edges = box.border.widths orelse return null },
         .border_color => .{ .color = box.border.color orelse return null },
-        .radius => .{ .corners = box.radius orelse return null },
-        .shadow => .{ .shadow = box.shadow orelse return null },
-        .opacity => .{ .length = box.opacity orelse return null },
         // `currentcolor` in `color` is the inherited color, which a class
         // leaves unset.
-        .color => if (class.text.color) |color| .{ .color = color } else .inherit,
-        .font_size => .{ .length = class.text.size orelse return null },
-        .font_weight => .{ .weight = class.text.weight orelse return null },
-        .line_height => .{ .length = class.text.line_height orelse return null },
+        .color => if (text.color) |color| .{ .color = color } else .inherit,
+        .font_size => .{ .length = text.size orelse return null },
+        .font_weight => .{ .weight = text.weight orelse return null },
+        .line_height => .{ .length = text.line_height orelse return null },
+        inline else => |tag| {
+            const name = @tagName(tag);
+            const T = @FieldType(Style, name);
+            if (comptime @hasField(classes.Longhands, name)) return .of(T, @field(named.longhands, name) orelse return null);
+            return .of(T, @field(box, name) orelse return null);
+        },
+    };
+}
+
+/// Whether `property` is a longhand of `css.Longhands`, which the cascade
+/// composes where a class alone cannot.
+fn isLonghand(property: Style.Property) bool {
+    return switch (property) {
+        inline else => |tag| comptime @hasField(classes.Longhands, @tagName(tag)),
     };
 }
 
@@ -712,12 +768,14 @@ test "important declarations reverse the layers and rank over the element's own 
     const unlayered = rules.ranks[1];
     const apps = rules.applicationsOf(0);
     const later = rules.applicationsOf(1);
+    // `gap` applies its two longhands, then `padding` applies.
+    try testing.expectEqual(Style.Property.padding, apps[2].property);
     // Normal: the unlayered rule wins. Important: the layered one does.
-    try testing.expect(layered.of(apps[1]).isBelow(unlayered.of(later[1])));
+    try testing.expect(layered.of(apps[2]).isBelow(unlayered.of(later[2])));
     try testing.expect(unlayered.of(later[0]).isBelow(layered.of(apps[0])));
     // Every normal declaration ranks below the element's own fields, every
     // important one above them.
-    try testing.expect(unlayered.of(later[1]).isBelow(Rank.attached));
+    try testing.expect(unlayered.of(later[2]).isBelow(Rank.attached));
     try testing.expect(Rank.attached.isBelow(unlayered.of(later[0])));
     try testing.expectEqual(layered.normal.layer, layered.important.normalLayer());
 }
@@ -733,15 +791,18 @@ test "declarations read into values, keywords stay keywords, and what applies no
     try rules.init(testing.allocator, source, null);
     defer rules.deinit(testing.allocator);
     const apps = rules.applicationsOf(1);
-    var found: [5]Style.Property = undefined;
-    for (apps[0..5], &found) |app, *property| property.* = app.property;
-    try testing.expectEqualSlices(Style.Property, &.{ .padding, .gap, .background, .gradient, .color }, &found);
+    var found: [7]Style.Property = undefined;
+    for (apps[0..7], &found) |app, *property| property.* = app.property;
+    try testing.expectEqualSlices(Style.Property, &.{ .padding, .row_gap, .column_gap, .background, .gradient, .color, .display }, &found);
     try testing.expectEqual(Style.Value{ .edges = .symmetric(4, 2) }, rules.values[apps[0].value]);
     try testing.expectEqual(Style.Value{ .length = 6 }, rules.values[apps[1].value]);
-    try testing.expectEqual(Style.Value{ .gradient = null }, rules.values[apps[3].value]);
-    try testing.expectEqual(Style.Value.revert_layer, rules.values[apps[4].value]);
+    try testing.expectEqual(Style.Value{ .length = 6 }, rules.values[apps[2].value]);
+    try testing.expectEqual(Style.Value{ .gradient = null }, rules.values[apps[4].value]);
+    try testing.expectEqual(Style.Value.revert_layer, rules.values[apps[5].value]);
+    try testing.expectEqual(Style.Value{ .display = .grid }, rules.values[apps[6].value]);
     var reasons: std.ArrayList(Skipped.Reason) = .empty;
     defer reasons.deinit(testing.allocator);
     for (rules.skipped) |skipped| try reasons.append(testing.allocator, skipped.reason);
-    try testing.expectEqualSlices(Skipped.Reason, &.{ .custom, .input, .property, .property, .condition, .context }, reasons.items);
+    // `1em` in `margin` waits for the element's font size.
+    try testing.expectEqualSlices(Skipped.Reason, &.{ .custom, .input, .context, .condition, .context }, reasons.items);
 }
