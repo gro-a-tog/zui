@@ -201,7 +201,10 @@ pub const Margin = struct {
 /// kind but `static` makes the element positioned, which paints it over the
 /// elements in flow around it and makes it the containing block of the
 /// absolutely positioned elements inside it.
-pub const Position = enum(u3) {
+///
+/// A tagged union, as `Term` is in std/process/Child.zig, since one kind
+/// carries what it is placed against.
+pub const Position = union(enum) {
     /// In flow, where its parent's layout puts it. Its insets do nothing.
     static,
     /// In flow, and then moved by its insets, which lay nothing else out
@@ -220,11 +223,79 @@ pub const Position = enum(u3) {
     /// parent's content box: section 3.4. A scroll moves it with no body
     /// run, no layout and no paint.
     sticky,
+    /// Out of flow, and placed beside another element of the same body
+    /// once layout has placed that one, as css-anchor-position-1 places an
+    /// element against its anchor. It draws in the top layer: above every
+    /// view, with what is inside it, in the order such elements were first
+    /// declared, and the pointer reaches it before anything else. Its
+    /// insets do nothing, and no clip around it cuts it.
+    anchored: Anchor,
 
     /// Whether its parent lays out as though it were not there.
     pub inline fn isOutOfFlow(position: Position) bool {
-        return position == .absolute or position == .fixed;
+        return position == .absolute or position == .fixed or position == .anchored;
     }
+};
+
+/// What an anchored element is placed against, and how: on `side` of the
+/// element `to` names, `gap` away from it, lined up with it by `alignment`.
+/// When it would leave the window there, it takes the first of these that
+/// keeps it inside: the other side, the other alignment, then both, as the
+/// fallbacks `flip-block`, `flip-inline` and both together do in
+/// css-anchor-position-1. When none does, it keeps the side it names.
+pub const Anchor = struct {
+    /// The element it is placed against, which the same body declared
+    /// before it. Any other node places it against its parent.
+    to: Tape.Node,
+    side: Side = .bottom,
+    alignment: Alignment = .start,
+    /// The space between it and the anchor, in logical pixels.
+    gap: f32 = 0,
+
+    /// Which edge of the anchor it stands against.
+    pub const Side = enum(u2) {
+        top,
+        right,
+        bottom,
+        left,
+
+        /// The edge across from this one.
+        pub fn opposite(side: Side) Side {
+            return switch (side) {
+                .top => .bottom,
+                .right => .left,
+                .bottom => .top,
+                .left => .right,
+            };
+        }
+    };
+
+    /// How it lines up with the anchor along that edge: by their leading
+    /// edges, their centers, or their trailing edges.
+    pub const Alignment = enum(u2) {
+        start,
+        center,
+        end,
+
+        /// The alignment from the other end.
+        pub fn opposite(alignment: Alignment) Alignment {
+            return switch (alignment) {
+                .start => .end,
+                .center => .center,
+                .end => .start,
+            };
+        }
+    };
+};
+
+/// What ends an anchored element besides the action `dismiss` while the
+/// focus is inside it, which `Ui.wasDismissed` reports.
+pub const Dismiss = enum(u1) {
+    /// Nothing else.
+    none,
+    /// A press of any pointer button outside it, which then reaches
+    /// nothing under it, as a popover's light dismiss does in HTML.
+    outside_press,
 };
 
 /// How far a positioned element's edges stand inside its containing
@@ -852,6 +923,13 @@ pub const Box = struct {
     /// flex or a grid container, which every child of a `flex` box is. The
     /// pointer takes the element drawn on top.
     z_index: ?i32 = null,
+    /// What ends an anchored element besides the action `dismiss`. Any
+    /// other element ignores it.
+    dismiss: Dismiss = .none,
+    /// Gives the first focusable element inside an anchored element the
+    /// focus when it is first declared, and the focus goes back to where it
+    /// was once it is gone. Any other element ignores it.
+    autofocus: bool = false,
 
     /// Whether the element declares a position or a level, which is whether
     /// the tape keeps a `Tape.Position` for it.

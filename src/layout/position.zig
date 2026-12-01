@@ -16,6 +16,8 @@
 //! `relative` element then moves with everything inside it (section 3.1),
 //! in `moveRelative`. A `sticky` element lays out in flow, and `Sticky`
 //! keeps what a scroll needs to move it at compose time (section 3.4).
+//! An `anchored` element lays out as a `fixed` one does, and `placeAnchored`
+//! puts it beside its anchor by src/overlay/anchor.zig.
 //!
 //! Paint. `plan` writes the order in which paint walks the elements, as
 //! steps that the paint loop of src/scene.zig carries out one after the
@@ -23,7 +25,9 @@
 //! contexts inside it whose `z-index` is negative, then its elements in
 //! flow in declaration order, then its positioned elements whose `z-index`
 //! is `auto` or zero in declaration order, then those whose `z-index` is
-//! positive: steps 1, 2, 3 to 7, 8 and 9 of Appendix E. A stacking context
+//! positive: steps 1, 2, 3 to 7, 8 and 9 of Appendix E. Each anchored
+//! element then paints, with what is inside it, in a run of its own, which
+//! src/scene.zig composes above every view: the top layer. A stacking context
 //! comes from a `z-index` on a positioned element or on a flex or grid
 //! item, from `fixed` and `sticky`, and from an opacity under one
 //! (css-position-3 section 4, css-flexbox-1 section 5.4, css-color-4
@@ -53,7 +57,11 @@
 //!   root view of a window is the window.
 //! - A width that shrinks to fit is the content's width bounded by the room
 //!   the insets leave, and not raised to the content's least width.
-//! - A tape with a transform paints in declaration order.
+//! - A tape with a transform paints in declaration order, its anchored
+//!   elements too.
+//! - An anchored element ignores its insets and margins, sizes against the
+//!   space its view lays out in, and stays where layout put it when a
+//!   scroll moves its anchor.
 //!
 //! `Scratch` is modelled on `LayoutScratch` in src/Tape.zig, which holds the
 //! allocator it grows with as std/heap/arena_allocator.zig does. `run` takes
@@ -70,6 +78,7 @@ const geometry = @import("../geometry.zig");
 const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
 const layout = @import("../layout.zig");
+const anchor = @import("../overlay/anchor.zig");
 const Point = geometry.Point;
 const Rect = geometry.Rect;
 
@@ -117,6 +126,9 @@ pub const Scratch = struct {
     stacked: std.ArrayList(Stacked) = .empty,
     order: std.ArrayList(u32) = .empty,
     pending: std.ArrayList(u32) = .empty,
+    /// Written by paint: the run of each anchored element in its view's
+    /// segment, in declaration order.
+    tops: std.ArrayList(Top) = .empty,
 
     pub fn deinit(scratch: *Scratch) void {
         const gpa = scratch.gpa;
@@ -138,6 +150,7 @@ pub const Scratch = struct {
         scratch.stacked.deinit(gpa);
         scratch.order.deinit(gpa);
         scratch.pending.deinit(gpa);
+        scratch.tops.deinit(gpa);
         scratch.* = undefined;
     }
 
@@ -168,6 +181,15 @@ pub const Scratch = struct {
         const index = std.sort.binarySearch(Sticky, scratch.stickies.items, n, orderSticky) orelse return null;
         return @intCast(index);
     }
+};
+
+/// The run an anchored element paints in, which src/scene.zig composes
+/// above every view.
+pub const Top = struct {
+    /// The element, as an index into the tape's `nodes`.
+    node: u32,
+    /// Its run, as an index into the segment's `clips`.
+    run: u32,
 };
 
 fn orderU32(key: u32, item: u32) std.math.Order {
@@ -563,9 +585,13 @@ fn placeOut(
     context: anytype,
     comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
 ) Error!void {
+    const record = scratch.recordOf(n).?;
+    switch (record.position) {
+        .anchored => |anchored| return placeAnchored(Error, scratch, tape, n, anchored, space, context, leafSize),
+        else => {},
+    }
     if (isPlainLeaf(tape, n)) return placeLeaf(scratch, tape, n, space);
     try gather(scratch, tape, n);
-    const record = scratch.recordOf(n).?;
     const cb = containingBlock(scratch, tape, n, record.position, space);
     const nodes = tape.nodes.slice();
     const rects = nodes.items(.rect);
@@ -610,6 +636,51 @@ fn placeOut(
     const scale = space.scale;
     copyBack(scratch, tape, .{ .x = @round((x - placed.x) * scale) / scale, .y = @round((y - placed.y) * scale) / scale });
     moveRelative(scratch, tape, n, nodes.items(.end)[n], space);
+}
+
+/// Lays out element `n`, which is anchored, as `placeOut` lays out a
+/// `fixed` element with `auto` insets, but with its content unbounded along
+/// an axis where it fits its content, and puts it beside its anchor inside
+/// the space its view lays out in by `anchor.place`. The top layer
+/// moves it again once the window has placed every view, for the window's
+/// edges.
+fn placeAnchored(
+    comptime Error: type,
+    scratch: *Scratch,
+    tape: *Tape,
+    n: u32,
+    anchored: style.Anchor,
+    space: layout.Space,
+    context: anytype,
+    comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
+) Error!void {
+    try gather(scratch, tape, n);
+    const nodes = tape.nodes.slice();
+    const rects = nodes.items(.rect);
+    const bounds = initialBlock(space, rects[0]);
+    const root = &scratch.part.nodes.items(.layout)[0];
+    if (root.width == .grow) root.width = .{ .grow = 1 };
+    if (root.height == .grow) root.height = .{ .grow = 1 };
+    // A size that fits the content takes as much as the content needs:
+    // the view may be far smaller than the window it opens over.
+    const unbounded = std.math.inf(f32);
+    const width = if (root.width == .fit) unbounded else bounds.w;
+    const height = if (root.height == .fit) unbounded else bounds.h;
+    _ = try layOutPart(Error, scratch, tape, .{ .width = width, .height = height, .scale = space.scale }, context, leafSize, .{});
+    const placed = scratch.part.nodes.items(.rect)[0];
+    const target = rects[anchorOf(tape, n, anchored)];
+    const at = anchor.place(target, .{ .w = placed.w, .h = placed.h }, anchored, bounds);
+    const scale = space.scale;
+    copyBack(scratch, tape, .{ .x = @round((at.x - placed.x) * scale) / scale, .y = @round((at.y - placed.y) * scale) / scale });
+    moveRelative(scratch, tape, n, nodes.items(.end)[n], space);
+}
+
+/// The element that element `n`, anchored by `anchored`, is placed against:
+/// the one it names when the body declared that one before it, and its
+/// parent otherwise, past those whose `display` is `contents`.
+pub fn anchorOf(tape: *const Tape, n: u32, anchored: style.Anchor) u32 {
+    const to = @backingInt(anchored.to);
+    return if (to < n) to else boxParent(tape, n);
 }
 
 /// Whether element `n` is a box with no children and no flexbox or grid
@@ -816,7 +887,7 @@ pub fn portOf(tape: *const Tape, sticky: Sticky, scale: f32) struct { Rect, Poin
 /// One thing the paint loop does.
 pub const Step = struct {
     kind: Kind,
-    /// For `own` and `open`, the element, as an index into `nodes`. For
+    /// For `own`, `open` and `top`, the element, as an index into `nodes`. For
     /// `copy`, the clip, as an index into `clips`. For `sticky`, the sticky
     /// element, as an index into `Scratch.stickies`.
     index: u32,
@@ -837,6 +908,9 @@ pub const Step = struct {
         sticky,
         /// Close the innermost run open.
         close,
+        /// Open the run of an anchored element, which src/scene.zig
+        /// composes above every view.
+        top,
     };
 };
 
@@ -923,7 +997,7 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
         // `sticky` always do. css-color-4 section 15: so does an opacity
         // under one.
         const is_leveled = z_index != null and (position != .static or isItem(tape, n));
-        const is_context = is_leveled or position == .fixed or position == .sticky or is_faded;
+        const is_context = is_leveled or position == .fixed or position == .sticky or position == .anchored or is_faded;
         if (position == .static and !is_context) continue;
         scratch.member.items[n] = @intCast(scratch.stacked.items.len);
         try scratch.stacked.append(gpa, .{
@@ -941,6 +1015,9 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
     for (scratch.stacked.items) |*stacked| {
         while (scratch.pending.items.len != 0 and ends[scratch.pending.items[scratch.pending.items.len - 1]] <= stacked.node) _ = scratch.pending.pop();
         stacked.context = if (scratch.pending.items.len == 0) 0 else scratch.pending.items[scratch.pending.items.len - 1];
+        // An anchored element belongs to no stacking context of the view,
+        // and sorts after every element that does.
+        if (stacked.position == .anchored) stacked.context = none;
         if (stacked.is_context) try scratch.pending.append(gpa, stacked.node);
     }
     scratch.pending.clearRetainingCapacity();
@@ -951,6 +1028,14 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
 
     var planner: Planner = .{ .scratch = scratch, .tape = tape };
     try planner.context(0, 1);
+    // The top layer: each anchored element in declaration order, faded by
+    // nothing around it.
+    for (scratch.stacked.items) |stacked| {
+        if (stacked.position != .anchored) continue;
+        try planner.step(.top, stacked.node);
+        try planner.context(stacked.node, 1);
+        try planner.step(.close, 0);
+    }
 }
 
 /// Whether stacked element `a` paints before `b` among the stacked elements
@@ -1088,8 +1173,8 @@ const Planner = struct {
 /// The elements around an element, from the innermost out, each with
 /// whether its clip applies to the element: every one does, but those
 /// between an element out of flow and its containing block, which
-/// css-overflow-3 section 3 leaves out, and for a `fixed` element, those
-/// around it. An iterator with a `next`, as `std.mem.TokenIterator` is.
+/// css-overflow-3 section 3 leaves out, and for a `fixed` or an `anchored`
+/// element, those around it. An iterator with a `next`, as `std.mem.TokenIterator` is.
 pub const Applying = struct {
     scratch: *const Scratch,
     parents: []const u32,
@@ -1119,7 +1204,7 @@ pub const Applying = struct {
         if (walk.resume_at != none) return;
         switch (walk.scratch.positionOf(n)) {
             .absolute => walk.resume_at = positionedAround(walk.scratch, walk.parents, n) orelse all,
-            .fixed => walk.resume_at = all,
+            .fixed, .anchored => walk.resume_at = all,
             .static, .relative, .sticky => {},
         }
     }
@@ -1655,6 +1740,38 @@ test "a positioned element inside an element whose display is none paints nothin
     try window.frame();
     try expectDrawn(&window, &.{.{ blue, .{ .x = 10, .w = 50, .h = 50 } }});
     try testing.expectEqual(null, hit.find(&window.core, .{ .x = 5, .y = 5 }, .pointer));
+}
+
+/// A box 40 by 20 in the middle of the window, with a box anchored to each
+/// of its sides, each lined up another way.
+const Anchored = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Anchored, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .align_main = .center, .align_cross = .center });
+        defer ui.close(root);
+        const target = ui.open(sized(40, 20, gray, .{}));
+        ui.close(target);
+        declare(ui, sized(30, 10, red, .{ .position = .{ .anchored = .{ .to = target, .side = .top, .alignment = .start, .gap = 2 } } }));
+        declare(ui, sized(10, 30, green, .{ .position = .{ .anchored = .{ .to = target, .side = .right, .alignment = .center } } }));
+        declare(ui, sized(30, 10, blue, .{ .position = .{ .anchored = .{ .to = target, .side = .bottom, .alignment = .end, .gap = 2 } } }));
+        declare(ui, sized(10, 10, yellow, .{ .position = .{ .anchored = .{ .to = target, .side = .left, .alignment = .end, .gap = 4 } } }));
+    }
+};
+
+test "an anchored element stands on the side of its anchor that it names, lined up as it says, and draws after everything" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Anchored, .{}, small);
+    defer window.deinit();
+    try window.frame();
+    // The anchor runs from 80,40 to 120,60. The anchored boxes draw after
+    // it, in the order the body declared them.
+    try expectDrawn(&window, &.{
+        .{ gray, .{ .x = 80, .y = 40, .w = 40, .h = 20 } },
+        .{ red, .{ .x = 80, .y = 28, .w = 30, .h = 10 } },
+        .{ green, .{ .x = 120, .y = 35, .w = 10, .h = 30 } },
+        .{ blue, .{ .x = 90, .y = 62, .w = 30, .h = 10 } },
+        .{ yellow, .{ .x = 66, .y = 50, .w = 10, .h = 10 } },
+    });
 }
 
 test "a warm frame of positioned elements allocates nothing" {

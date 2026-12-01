@@ -37,6 +37,7 @@ pub const inspect = @import("inspect.zig");
 pub const layout = @import("layout.zig");
 pub const looks = @import("looks.zig");
 pub const motion = @import("motion.zig");
+pub const overlay = @import("overlay/root.zig");
 pub const path = @import("path.zig");
 pub const position = @import("layout/position.zig");
 pub const scene = @import("scene.zig");
