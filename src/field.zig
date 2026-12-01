@@ -799,9 +799,17 @@ fn isDeclared(core: *const Core, views: Rows.Slice, key: Tape.Key, state: *const
 /// caret is, and forgets the fields that no view declares any more.
 /// `Window` calls this before it paints, with the `text.System` that laid
 /// the texts out.
-pub fn place(core: *Core, system: anytype) @TypeOf(system.*).Error!void {
+///
+/// Inline, and the work out of line, as `hashLong` is in
+/// std/hash/xxhash.zig, so that a window with no field pays one test of
+/// a length for it. Inlined whole, the work cost every paint of such a
+/// window about 7 instructions in the registers it took.
+pub inline fn place(core: *Core, system: anytype) @TypeOf(system.*).Error!void {
+    if (core.text_fields.states.count() != 0) try placeAll(core, system);
+}
+
+noinline fn placeAll(core: *Core, system: anytype) @TypeOf(system.*).Error!void {
     const states = &core.text_fields.states;
-    if (states.count() == 0) return;
     const views = core.views.slice();
     var i = states.count();
     while (i > 0) {
