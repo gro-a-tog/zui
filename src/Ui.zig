@@ -26,12 +26,14 @@ const Allocator = std.mem.Allocator;
 const assert = std.debug.assert;
 const Io = std.Io;
 const accessibility = @import("accessibility.zig");
+const animation = @import("animation.zig");
 const edit = @import("edit.zig");
 const field = @import("field.zig");
 const geometry = @import("geometry.zig");
 const hit = @import("hit.zig");
 const Icon = @import("icon.zig").Icon;
 const images = @import("image.zig");
+const inherit = @import("inherit.zig");
 const input = @import("input.zig");
 const looks = @import("looks.zig");
 const Pointer = @import("Pointer.zig");
@@ -73,43 +75,48 @@ base: usize,
 /// How many bodies are running, one inside the other.
 depth: u32 = 0,
 err: ?Allocator.Error = null,
-/// The text style in effect where the body is declaring: what a text that
-/// sets nothing of its own shows with. Read it through `textStyle`, which
-/// first ends the styles of the elements that closed since.
+/// The group the innermost open element hands down, as the elements of the
+/// running bodies declared it in Zig: what a text that sets nothing of its
+/// own shows with. Read it through `currentGroup`, which first ends the
+/// groups of the elements that closed since. It is the defaults while no
+/// scope holds.
+group: inherit.Group = .defaults,
+/// The values of `group`, which a text copies. Read it through
+/// `textStyle`, as `group` is read.
 text_style: style.Inherited.Resolved = .{},
 /// The innermost open element of the running body that set a text color,
 /// as an index into its tape, or the root when none did. A text or an icon
 /// declared here takes its color from it, and so do the looks that reach
-/// one: see `Tape.Text.color_source`. Read it after `textStyle`, as
-/// `text_style` is read.
+/// one: see `Tape.Text.color_source`. Read it after `currentGroup`, as
+/// `group` is read.
 color_source: u32 = 0,
-/// The elements that set a text style, innermost last, of which the first
-/// `text_depth` hold. One that closed stays until `textStyle` next runs,
-/// so that `close` costs nothing for the many elements that set none. A
-/// fixed array, because a `Ui` lasts one pass and a list that it owned
-/// would allocate in every frame.
-text_scopes: [max_text_depth]TextScope = undefined,
-text_depth: u8 = 0,
+/// How many of the window's `scopes` hold, from the first. One whose
+/// element closed stays until `currentGroup` next runs, so that `close`
+/// costs nothing for the many elements that set nothing, and the list
+/// keeps those past the depth until the next push.
+scope_depth: u32 = 0,
 
-/// How many open elements, one inside another, can set a text style.
-pub const max_text_depth = 32;
-
-/// An element that set a text style. It names the element as
+/// An open element that declared what its descendants inherit, which
+/// `styleText` pushes onto the window's `scopes`. It names the element as
 /// `std.Progress.Ipc.Index` names a slot, by its place and by what tells it
 /// from whatever takes the place after it: its index in `core.open`, and
 /// its node and key, which an element opened there after it closed does not
 /// share.
-const TextScope = struct {
+pub const Scope = struct {
     owner: u32,
     node: u32,
     key: Tape.Key,
     /// How many bodies were running, one inside the other, when it was
     /// pushed: the `depth` of its body.
     depth: u32,
-    /// The style in effect outside it, which takes over once it closes.
-    outer: style.Inherited.Resolved,
+    /// The group in effect outside it, which takes over once it closes, and
+    /// its values.
+    outer: inherit.Group,
+    outer_style: style.Inherited.Resolved,
     /// The `color_source` outside it, which takes over too.
     outer_source: u32,
+    /// What the element declared, which a second `styleText` goes over.
+    declared: style.Inherited = .{},
     /// The color of the element's disabled look, which goes over any text
     /// style the element sets, as a look's color goes over the element's
     /// own text color.
@@ -144,7 +151,7 @@ pub inline fn open(ui: *Ui, box: style.Box) Node {
 fn colorDisabled(ui: *Ui, color: geometry.Color) void {
     ui.styleText(.{ .color = color });
     if (ui.err != null) return;
-    ui.text_scopes[ui.text_depth - 1].disabled_color = color;
+    ui.core.scopes.items[ui.scope_depth - 1].disabled_color = color;
 }
 
 /// Opens a scroll container, which is an element as `open` makes one with
@@ -285,57 +292,130 @@ pub fn close(ui: *Ui, node: Node) void {
     ui.nodes.items(.end)[innermost.node] = @intCast(ui.nodes.len);
 }
 
-/// Sets the text style that the texts inside the innermost open element
-/// take, from here to its `close`, where they set none of their own. It
-/// goes over what the elements around it set, and a second call for the
-/// same element goes over the first. A view mounted inside the element
-/// inherits it, and runs again when it changes, as when its props do.
+/// Sets what the texts and icons inside the innermost open element take,
+/// from here to its `close`, where they set none of their own: the font,
+/// the weight, the size, the line height and the color. It goes over what
+/// the elements around it hand down, and a second call for the same
+/// element goes over the first. A view mounted inside the element inherits
+/// it, and a change of it restyles the view with no body, unless the
+/// view's body read it with `inherited`.
 ///
-/// The element must belong to the body that is running. At most
-/// `max_text_depth` elements, one inside another, set a text style, and
-/// one more fails the frame with `error.OutOfMemory`.
+/// The element must belong to the body that is running. Elements that set
+/// a text style nest to any depth.
 pub fn styleText(ui: *Ui, over: style.Inherited) void {
     if (ui.err != null) return;
-    const opened = ui.core.open.items;
+    ui.declareText(over) catch |err| ui.failText(err);
+}
+
+fn declareText(ui: *Ui, over: style.Inherited) Allocator.Error!void {
+    const core = ui.core;
+    const opened = core.open.items;
     assert(opened.len > ui.base);
     const owner: u32 = @intCast(opened.len - 1);
-    const outer = ui.textStyle();
-    if (ui.text_depth == 0 or ui.text_scopes[ui.text_depth - 1].owner != owner) {
-        if (ui.text_depth == max_text_depth) return ui.failText(error.OutOfMemory);
-        ui.text_scopes[ui.text_depth] = .{
+    const outer = ui.currentGroup();
+    if (ui.scope_depth == 0 or core.scopes.items[ui.scope_depth - 1].owner != owner) {
+        // The scopes past the depth ended.
+        core.scopes.shrinkRetainingCapacity(ui.scope_depth);
+        try core.scopes.append(core.gpa, .{
             .owner = owner,
             .node = opened[owner].node,
             .key = opened[owner].key,
             .depth = ui.depth,
             .outer = outer,
+            .outer_style = ui.text_style,
             .outer_source = ui.color_source,
-        };
-        ui.text_depth += 1;
+        });
+        ui.scope_depth += 1;
     }
-    ui.text_style = outer.with(over);
-    if (ui.text_scopes[ui.text_depth - 1].disabled_color) |color| ui.text_style.color = color;
-    if (over.color != null) ui.color_source = opened[owner].node;
+    const scope = &core.scopes.items[ui.scope_depth - 1];
+    scope.declared = putOver(scope.declared, over);
+    if (scope.disabled_color) |color| scope.declared.color = color;
+    ui.group = try core.groups.step(core.gpa, scope.outer, scope.declared);
+    ui.text_style = core.groups.get(ui.group);
+    if (scope.declared.color != null) ui.color_source = scope.node;
+    // A restyle with no body reads it from the tape. An event pass keeps
+    // nothing of what its bodies declare.
+    if (ui.mode == .render) try ui.tape.declareInherited(core.gpa, scope.node, scope.declared);
 }
 
-/// The text style in effect where the body is declaring. The style of each
+/// `declared` with each field `over` sets put over it. A font that `over`
+/// sets takes the place of the weight `declared` set, as a weight goes
+/// over the font that is in effect when it is set.
+fn putOver(declared: style.Inherited, over: style.Inherited) style.Inherited {
+    return .{
+        .font = over.font orelse declared.font,
+        .weight = over.weight orelse if (over.font != null) null else declared.weight,
+        .size = over.size orelse declared.size,
+        .line_height = over.line_height orelse declared.line_height,
+        .color = over.color orelse declared.color,
+    };
+}
+
+/// The group in effect where the body is declaring. The group of each
 /// element that closed since the last call ends here, innermost first, as
 /// its `close` would have ended it. Every scope under one whose element is
 /// open is open too, since each was pushed by an element inside the last.
 ///
-/// The text style passes from a body to the views it mounts, but the color
+/// The group passes from a body to the views it mounts, but the color
 /// source is an index into one body's tape, which `run` keeps for each
 /// body. So a scope that a body which has since ended pushed gives back its
-/// style and not its color source.
-fn textStyle(ui: *Ui) style.Inherited.Resolved {
-    const opened = ui.core.open.items;
-    while (ui.text_depth != 0) {
-        const scope = &ui.text_scopes[ui.text_depth - 1];
+/// group and not its color source.
+fn currentGroup(ui: *Ui) inherit.Group {
+    const core = ui.core;
+    const opened = core.open.items;
+    while (ui.scope_depth != 0) {
+        const scope = &core.scopes.items[ui.scope_depth - 1];
         if (scope.owner < opened.len and opened[scope.owner].node == scope.node and opened[scope.owner].key == scope.key) break;
-        ui.text_style = scope.outer;
+        ui.group = scope.outer;
+        ui.text_style = scope.outer_style;
         if (scope.depth == ui.depth) ui.color_source = scope.outer_source;
-        ui.text_depth -= 1;
+        ui.scope_depth -= 1;
     }
+    // The list keeps its length, which `declareText` cuts before it pushes.
+    // Cut here, in the branch that every declaration of a text inlines, it
+    // cost each text of the benchmark's text scene, which runs no branch of
+    // it, five instructions.
+    return ui.group;
+}
+
+/// The values of the group in effect where the body is declaring, as
+/// `currentGroup` finds it.
+fn textStyle(ui: *Ui) style.Inherited.Resolved {
+    _ = ui.currentGroup();
     return ui.text_style;
+}
+
+/// What a text declared here takes from the elements around it where it
+/// sets none of its own: the font, the size, the line height and the
+/// color, with what a sheet gives the elements around the view's slot. A
+/// body that reads it runs again whenever its view's slot hands it another
+/// group, as when its props change, where a view whose body did not read
+/// it is restyled with no body.
+///
+/// What a sheet gives the elements of the running body itself is not in
+/// it, since a sheet applies once the bodies have run.
+pub fn inherited(ui: *Ui) style.Inherited.Resolved {
+    if (ui.err != null) return .{};
+    const core = ui.core;
+    if (ui.mode == .render) core.handed.items[ui.current].read_at = core.views.items(.renders)[ui.current];
+    const group = ui.inheritedGroup() catch |err| {
+        ui.failText(err);
+        return .{};
+    };
+    return core.groups.get(group);
+}
+
+fn inheritedGroup(ui: *Ui) Allocator.Error!inherit.Group {
+    const core = ui.core;
+    const declared: inherit.Group = if (ui.scope_depth != 0) ui.currentGroup() else .defaults;
+    if (core.styles == null) return declared;
+    // The slot's group holds a sheet's values, and this body's elements go
+    // over it.
+    var group = core.handed.items[ui.current].group;
+    for (core.scopes.items[0..ui.scope_depth]) |scope| {
+        if (scope.depth == ui.depth) group = try core.groups.step(core.gpa, group, scope.declared);
+    }
+    return group;
 }
 
 /// Mounts a child view of type `V` in a slot that `box` sizes and paints,
@@ -368,10 +448,42 @@ pub fn mount(ui: *Ui, comptime V: type, props: V.Props, box: style.Box) Node {
     const views = core.views.slice();
     if (views.items(.dirty)[child].render or views.items(.props_hash)[child] != hash) {
         views.items(.props_hash)[child] = hash;
-        const state = view.Instance(V).stateOf(views.items(.header)[child]);
-        ui.run(V, state, child, props) catch |err| return ui.fail(err);
+        // With no scope, the hash is that of the props alone.
+        const props_hash = if (ui.scope_depth == 0) hash else view.hashProps(props);
+        const runs = ui.handDown(child, props_hash, views.items(.dirty)[child].render) catch |err| return ui.fail(err);
+        if (runs) {
+            const state = view.Instance(V).stateOf(views.items(.header)[child]);
+            ui.run(V, state, child, props) catch |err| return ui.fail(err);
+        }
     }
     return @fromBackingInt(slot.index);
+}
+
+/// Hands view `child` the group that the elements around its slot declared
+/// in Zig, and says whether its body runs: when it is marked, when its
+/// props hash to another `props_hash` than the last time it ran, or when
+/// its group changed and its body read it. Otherwise a changed group
+/// restyles the view after the bodies, with no body: from the queue in a
+/// window with no sheet, and from the sheet's restyle of the running view
+/// in one with a sheet, whose groups this one leaves out. Inline: as a
+/// call, it cost each row that the benchmark's table mounts more than its
+/// own work, by `zig build bench-check`.
+inline fn handDown(ui: *Ui, child: u32, props_hash: u64, is_marked: bool) Allocator.Error!bool {
+    const core = ui.core;
+    const record = &core.handed.items[child];
+    // `hashMount` ended the groups of the elements that closed.
+    const group: inherit.Group = if (ui.scope_depth != 0) ui.group else .defaults;
+    const is_changed = record.declared != group;
+    const runs = is_marked or record.props_hash != props_hash or (is_changed and record.isReading(core, child));
+    record.props_hash = props_hash;
+    if (is_changed) {
+        record.declared = group;
+        if (core.styles == null) {
+            record.group = group;
+            if (!runs) try inherit.queue(core, child);
+        }
+    }
+    return runs;
 }
 
 /// Texts at each depth of nested elements that set a text style, for the
@@ -439,7 +551,7 @@ test "a text takes the style of the innermost element that set one, and its own 
     }, try paintedText(&window, &buffer));
 }
 
-test "a mounted view runs again when the style its slot hands down changes, and not otherwise" {
+test "a mounted view whose slot hands down another style is restyled and runs no body" {
     var ink: geometry.Color = .rgb(0x102030);
     var window: TestWindow = try .init(testing.allocator, testing.io, Inheriting, .{ .color = &ink }, .{});
     defer window.deinit();
@@ -452,7 +564,7 @@ test "a mounted view runs again when the style its slot hands down changes, and 
     ink = .rgb(0x405060);
     window.invalidate();
     try window.frame();
-    try testing.expectEqual(2, window.core.stats.views_rendered);
+    try testing.expectEqual(1, window.core.stats.views_rendered);
     var buffer: [8][2]u32 = undefined;
     const painted = try paintedText(&window, &buffer);
     try testing.expectEqual([2]u32{ 0x405060, 20 }, painted[4]);
@@ -500,44 +612,20 @@ test "a second text style on the same element goes over the first, and both end 
     try testing.expectEqualSlices([2]u32, &.{ .{ 0x102030, 10 }, .{ 0x000000, 20 } }, try paintedText(&window, &buffer));
 }
 
-test "one more element setting a text style than the stack holds fails the frame" {
-    const Deep = struct {
-        pub const Props = struct { depth: usize };
-
-        pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
-            var nodes: [max_text_depth + 1]Node = undefined;
-            for (nodes[0..props.depth]) |*node| {
-                node.* = ui.open(.{});
-                ui.styleText(.{ .size = 12 });
-            }
-            ui.write("a", .{});
-            var index = props.depth;
-            while (index > 0) {
-                index -= 1;
-                ui.close(nodes[index]);
-            }
-        }
-    };
-    var full: TestWindow = try .init(testing.allocator, testing.io, Deep, .{ .depth = max_text_depth }, .{});
-    defer full.deinit();
-    try full.frame();
-    var over: TestWindow = try .init(testing.allocator, testing.io, Deep, .{ .depth = max_text_depth + 1 }, .{});
-    defer over.deinit();
-    try testing.expectError(error.OutOfMemory, over.frame());
-}
-
-/// More siblings that set a text style than the stack holds, one more
-/// with their id that sets none, and a mounted view that sets its own, all
-/// inside an element that sets one. The siblings share an id, so each takes
-/// the place and the key of the one before.
+/// Siblings that set a text style, more than a fixed stack of 32 held, one
+/// more with their id that sets none, and a mounted view that sets its own,
+/// all inside an element that sets one. The siblings share an id, so each
+/// takes the place and the key of the one before.
 const Closing = struct {
     pub const Props = struct {};
+
+    const twins = 40;
 
     pub fn render(_: *Closing, ui: *Ui, _: Props) !void {
         const outer = ui.open(.{});
         defer ui.close(outer);
         ui.styleText(.{ .size = 20 });
-        for (0..max_text_depth + 1) |_| {
+        for (0..twins) |_| {
             const twin = ui.open(.{ .id = .named("twin") });
             defer ui.close(twin);
             ui.styleText(.{ .size = 10, .color = .rgb(0xff0000) });
@@ -570,16 +658,16 @@ test "a text style ends at its element's close, whatever opens in its place, and
     defer window.deinit();
     try window.frame();
 
-    var buffer: [max_text_depth + 5][2]u32 = undefined;
+    var buffer: [Closing.twins + 4][2]u32 = undefined;
     const painted = try paintedText(&window, &buffer);
-    try testing.expectEqual(max_text_depth + 5, painted.len);
-    for (painted[0 .. max_text_depth + 1]) |glyph| try testing.expectEqual([2]u32{ 0xff0000, 10 }, glyph);
+    try testing.expectEqual(Closing.twins + 4, painted.len);
+    for (painted[0..Closing.twins]) |glyph| try testing.expectEqual([2]u32{ 0xff0000, 10 }, glyph);
     try testing.expectEqualSlices([2]u32, &.{
         .{ 0x000000, 20 }, // b: the box that took the last sibling's place sets nothing
         .{ 0x000000, 20 }, // c
         .{ 0x00ff00, 16 }, // e: the mounted view's own
         .{ 0x000000, 20 }, // d: the outer style again, past the view
-    }, painted[max_text_depth + 1 ..]);
+    }, painted[Closing.twins..]);
 
     // The style the slot hands down is the same in every frame.
     window.invalidate();
@@ -711,22 +799,23 @@ test "a warm frame with icons allocates nothing" {
     try testing.expectEqual(3, window.core.tapeOf(Core.root).icons.items.len);
 }
 
-/// The hash that decides whether a mounted view runs again: that of its
-/// props, and of the text style its slot hands down when an element sets
-/// one, since the view's tape holds texts resolved with it.
+/// The hash that decides whether `mount` looks at a view again: that of
+/// its props, and of the group its slot hands down when an element around
+/// the slot declared one in Zig, so that a change of either reaches
+/// `handDown`.
 fn hashMount(ui: *Ui, props: anytype) u64 {
     const hash = view.hashProps(props);
-    if (ui.text_depth == 0) return hash;
-    const inherited = ui.textStyle();
-    if (ui.text_depth == 0) return hash;
-    return view.hashProps(.{ hash, inherited });
+    if (ui.scope_depth == 0) return hash;
+    const group = ui.currentGroup();
+    if (group == .defaults) return hash;
+    return view.hashProps(.{ hash, @backingInt(group) });
 }
 
 /// Declares a text element that shows `bytes`, which must be UTF-8. The
 /// tape keeps a copy until the view's body runs again, so `bytes` need not
 /// outlive the call. A hard line break in the text starts a row. Each text
-/// property that `look` leaves null takes the one `styleText` set on the
-/// innermost element around it that set it.
+/// property that `look` leaves null takes the one that the innermost
+/// element around it that set it gave, with `styleText` or by a sheet.
 ///
 /// Named for `std.Io.Writer.writeAll`, as `print` is for the writer's.
 pub fn write(ui: *Ui, bytes: []const u8, look: style.Text) void {
@@ -755,7 +844,7 @@ pub fn print(ui: *Ui, comptime fmt: []const u8, args: anytype, look: style.Text)
 /// other case out of line, a call that never ran cost the benchmark's grid
 /// of labels 17 instructions a text in spills.
 fn appendText(ui: *Ui, start: usize, look: style.Text) Allocator.Error!void {
-    if (ui.text_depth != 0) {
+    if (ui.scope_depth != 0) {
         const outer = ui.textStyle();
         return ui.appendTextOver(start, look, outer, ui.color_source);
     }
@@ -780,6 +869,7 @@ inline fn appendTextOver(ui: *Ui, start: usize, look: style.Text, outer: style.I
         .line_height = resolved.line_height,
         .color = resolved.color,
         .color_source = if (look.color != null) Tape.own_color else source,
+        .own = .of(look.inherited()),
         .wrap = look.wrap,
         .overflow = look.overflow,
         .max_lines = look.max_lines,
@@ -808,15 +898,16 @@ pub fn icon(ui: *Ui, drawn: Icon, look: style.Icon) void {
 fn appendIcon(ui: *Ui, drawn: Icon, look: style.Icon) Allocator.Error!void {
     const tape = ui.tape;
     try tape.icons.ensureUnusedCapacity(ui.core.gpa, 1);
-    const inherited = ui.textStyle();
-    const height = look.size orelse inherited.size;
+    const outer: style.Inherited.Resolved = if (ui.scope_depth != 0) ui.textStyle() else .{};
+    const height = look.size orelse outer.size;
     const width = height * @as(f32, @floatFromInt(drawn.width)) / @as(f32, @floatFromInt(drawn.height));
     const element = try ui.append(.icon, .{ .id = look.id, .width = .{ .fixed = width }, .height = .{ .fixed = height } });
     ui.nodes.items(.payload)[element.index] = @intCast(tape.icons.items.len);
     tape.icons.appendAssumeCapacity(.{
         .drawn = drawn,
-        .color = look.color orelse inherited.color,
+        .color = look.color orelse outer.color,
         .color_source = if (look.color != null) Tape.own_color else ui.color_source,
+        .own = .{ .size = look.size != null, .color = look.color != null },
     });
 }
 
@@ -947,7 +1038,7 @@ fn pass(ui: *Ui, comptime V: type, props: V.Props, key: Tape.Key) Allocator.Erro
     // `run` keeps the color source for after the body, so the scopes of the
     // elements that closed before the slot end first, as a mount's hash ends
     // them to render.
-    if (ui.text_depth != 0) _ = ui.textStyle();
+    if (ui.scope_depth != 0) _ = ui.currentGroup();
     try ui.run(V, view.Instance(V).stateOf(header), child, props);
 }
 
@@ -1420,6 +1511,7 @@ noinline fn appendTransform(ui: *Ui, transform: Tape.Transform) Allocator.Error!
     // An event pass paints nothing.
     if (ui.mode == .event) return;
     try ui.tape.appendTransform(ui.core.gpa, transform);
+    if (transform.transition != null or transform.animation != null) try animation.declare(ui.core, ui.tape, ui.current, transform);
 }
 
 /// Keeps what an element declares of positioning and stacking. Out of line

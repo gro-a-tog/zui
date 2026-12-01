@@ -22,20 +22,23 @@
 //! element set, and a field equal to its default is one it left, so an
 //! element cannot set a field to its default over a sheet's rule.
 //!
-//! Inherited properties reach descendants through the text scopes of
-//! `Ui.styleText` until lane css-inherit replaces them. Until then:
+//! The inherited properties, `color`, `font-size`, `font-weight` and
+//! `line-height`, reach every descendant, across views, as `zui.inherit`
+//! has it. Restyling a view walks its elements in declaration order with
+//! the group each hands down: an element's own declarations are what it
+//! declared with `Ui.styleText`, which the tape keeps, with the sheet's
+//! declarations over them by rank, and the group it hands down is the one
+//! the window's `Groups` finds from its parent's group and those. A text
+//! or an icon takes from its parent's group what it does not set itself,
+//! and a slot hands its group to the view it mounts. A view whose body did
+//! not run and whose group changed is restyled in the same frame, with no
+//! body, and so are the views under it whose group changes in turn.
 //!
-//!   - `color` reaches the texts declared inside the element, in its own
-//!     view, that take their color from around them and have no element
-//!     nearer to them that sets one, by a sheet or by `Ui.styleText`. A
-//!     text or an icon that sets its color itself keeps it. A view mounted
-//!     inside the element keeps what its slot handed it.
-//!   - `font-size`, `font-weight` and `line-height` are computed for the
-//!     element alone: the tape does not keep which texts set them
-//!     themselves, so no text takes them from a sheet yet.
-//!   - `inherit`, `revert` and `unset` of an inherited property leave what
-//!     the text scopes hand down, which is what an element that no rule
-//!     names inherits.
+//! `inherit` and `unset` of an inherited property leave it to the parent's
+//! group, and so do `revert` and a `revert-layer` that rolls back past the
+//! sheet, since zui's defaults set none of them: the element hands down
+//! what its parent hands down. `initial` gives the value CSS starts the
+//! property at.
 //!
 //! A view whose body did not run keeps its rules when an element in a view
 //! above it changed what it declares. Which views such a change reaches is
@@ -47,13 +50,16 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const animation = @import("../../animation.zig");
 const Diagnostics = @import("../Diagnostics.zig");
 const Matched = @import("../match/Matched.zig");
+const Motions = @import("../Motions.zig");
 const tree = @import("../tree.zig");
 const Sheet = @import("../Sheet.zig");
 const Rules = @import("Rules.zig");
 const Style = @import("Style.zig");
 const geometry = @import("../../geometry.zig");
+const inherit = @import("../../inherit.zig");
 const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
 const Core = @import("../../Window.zig");
@@ -61,12 +67,13 @@ const Color = geometry.Color;
 const Styles = @This();
 
 rules: Rules,
+/// What the sheet says of transitions and animations.
+motions: Motions,
 matched: Matched = .{},
 /// By view, as an index into the window's views.
 views: std.ArrayList(View) = .empty,
-/// For each element of the view being restyled, the nearest element at or
-/// around it, in that view, whose color a sheet sets.
-colors: std.ArrayList(Inherited) = .empty,
+/// How many times `restyle` ran, which tells a view restyled in this one.
+pass: u32 = 0,
 /// What restyling did since `stats` was last set to zero.
 stats: Stats = .{},
 
@@ -74,35 +81,30 @@ pub const View = struct {
     /// The view's `renders` when its elements were last restyled, or null
     /// for a row never restyled or whose view was destroyed since.
     renders: ?u32 = null,
+    /// The `pass` that last restyled it.
+    pass: u32 = 0,
     /// What the elements the sheet restyled declared, in declaration order.
     saved: std.ArrayList(Saved) = .empty,
-    /// What the texts and icons that took a sheet's color declared, in
-    /// declaration order.
-    saved_colors: std.ArrayList(SavedColor) = .empty,
-    /// The lists of the restyle before, which a restyle with no body reads
+    /// The list of the restyle before, which a restyle with no body reads
     /// what the elements declared from, as a tape keeps `last_texts`.
     last_saved: std.ArrayList(Saved) = .empty,
-    last_colors: std.ArrayList(SavedColor) = .empty,
+    /// The transitions and animations the sheet gives the view's elements,
+    /// which `animation` reads beside what their bodies declare.
+    motions: std.ArrayList(animation.Declared) = .empty,
 
     fn deinit(view: *View, gpa: Allocator) void {
+        view.motions.deinit(gpa);
         view.saved.deinit(gpa);
-        view.saved_colors.deinit(gpa);
         view.last_saved.deinit(gpa);
-        view.last_colors.deinit(gpa);
     }
 
-    /// Makes the lists of this restyle those of the restyle before, and
-    /// empties them. Empties both when the view's body ran, since its tape
+    /// Makes the list of this restyle that of the restyle before, and
+    /// empties it. Empties both when the view's body ran, since its tape
     /// holds what it declared.
     fn turn(view: *View, has_run: bool) void {
         std.mem.swap(std.ArrayList(Saved), &view.saved, &view.last_saved);
-        std.mem.swap(std.ArrayList(SavedColor), &view.saved_colors, &view.last_colors);
         view.saved.clearRetainingCapacity();
-        view.saved_colors.clearRetainingCapacity();
-        if (has_run) {
-            view.last_saved.clearRetainingCapacity();
-            view.last_colors.clearRetainingCapacity();
-        }
+        if (has_run) view.last_saved.clearRetainingCapacity();
     }
 };
 
@@ -118,26 +120,6 @@ pub const Saved = struct {
     fn style(saved: *const Saved) Style {
         return .fromColumns(saved.layout, saved.paint, saved.decor);
     }
-};
-
-/// What a text or an icon declared of its color before a sheet colored it.
-pub const SavedColor = struct {
-    /// The element, as an index into the tape's `nodes`.
-    node: u32,
-    color: Color,
-    color_source: u32,
-};
-
-/// The nearest element whose color a sheet sets, as an index into the
-/// view's tape, or `none`.
-pub const Inherited = struct {
-    node: u32 = none,
-    color: Color = .transparent,
-    /// Whether the declaration that set it is important, which wins over
-    /// what the element sets with `Ui.styleText`.
-    is_important: bool = false,
-
-    pub const none = std.math.maxInt(u32);
 };
 
 pub const Error = Allocator.Error || Sheet.Error;
@@ -157,16 +139,18 @@ pub const Stats = struct {
 pub fn create(gpa: Allocator, source: []const u8, diagnostics: ?*Diagnostics) Error!*Styles {
     const styles = try gpa.create(Styles);
     errdefer gpa.destroy(styles);
-    styles.* = .{ .rules = undefined };
+    styles.* = .{ .rules = undefined, .motions = undefined };
     try styles.rules.init(gpa, source, diagnostics);
+    errdefer styles.rules.deinit(gpa);
+    styles.motions = try .init(gpa, &styles.rules);
     return styles;
 }
 
 pub fn destroy(styles: *Styles, gpa: Allocator) void {
     for (styles.views.items) |*view| view.deinit(gpa);
     styles.views.deinit(gpa);
-    styles.colors.deinit(gpa);
     styles.matched.deinit(gpa);
+    styles.motions.deinit(gpa);
     styles.rules.deinit(gpa);
     gpa.destroy(styles);
 }
@@ -174,33 +158,56 @@ pub fn destroy(styles: *Styles, gpa: Allocator) void {
 /// Styles `core` from `source`, or from no sheet when it is null, and marks
 /// what changed for the next frame to lay out. A sheet that does not parse
 /// changes nothing, and `diagnostics` says why. A new sheet restyles every
-/// view and runs no body.
+/// view and runs no body. What its elements show of a transition or an
+/// animation is put back to what they declared before it restyles them,
+/// and taken in after, so that a value the new sheet changes starts its
+/// transition.
 pub fn setSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics) Error!void {
+    animation.restoreDeclared(core);
+    try replaceSheet(core, source, diagnostics);
+    try animation.takeDeclared(core, true);
+}
+
+fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics) Error!void {
     const gpa = core.gpa;
     const text = source orelse {
         const styles = core.styles orelse return;
         styles.restoreAll(core);
         styles.destroy(gpa);
         core.styles = null;
-        return;
+        // The texts and icons took what the sheet handed down.
+        return inherit.restyleAll(core);
     };
     const styles = core.styles orelse {
         const made = try create(gpa, text, diagnostics);
         core.styles = made;
         // Even a sheet that matches nothing takes a frame, so that the
         // caller sees one.
-        markLayout(core, Core.root);
+        inherit.markLayout(core, Core.root);
         return made.restyle(core);
     };
     var next: Rules = undefined;
     try next.init(gpa, text, diagnostics);
+    const next_motions = Motions.init(gpa, &next) catch |err| {
+        next.deinit(gpa);
+        return err;
+    };
+    styles.motions.deinit(gpa);
+    styles.motions = next_motions;
     styles.rules.deinit(gpa);
     styles.rules = next;
     // The index points at the sheet, which moved with the rest.
     styles.rules.index.sheet = &styles.rules.sheet;
     styles.matched.reset();
-    markLayout(core, Core.root);
+    inherit.markLayout(core, Core.root);
     try styles.restyle(core);
+}
+
+/// What the sheet gives the elements of view `row` that a transition or an
+/// animation names, in the order of their elements.
+pub fn motionsOf(styles: *const Styles, row: u32) []const animation.Declared {
+    if (row >= styles.views.items.len) return &.{};
+    return styles.views.items[row].motions.items;
 }
 
 /// Forgets what was kept of view `row`, whose view was destroyed. Its tape
@@ -211,17 +218,45 @@ pub fn forget(styles: *Styles, row: u32) void {
     const view = &styles.views.items[row];
     view.renders = null;
     view.turn(true);
+    view.motions.clearRetainingCapacity();
 }
 
 /// Finds the rules of the views whose bodies ran, or of every view after a
-/// new sheet, and restyles their elements. Marks for layout each view a
-/// sheet restyled differently than before, and the views around it.
+/// new sheet, and restyles their elements, and then the views whose slot
+/// handed them another group. Marks for layout each view a sheet restyled
+/// differently than before, and the views around it, and for paint each
+/// view whose texts took another color alone.
 pub fn restyle(styles: *Styles, core: *Core) Allocator.Error!void {
+    styles.pass +%= 1;
     try styles.matched.refresh(core.gpa, core, &styles.rules.index);
     for (styles.matched.rematched.items) |row| try styles.restyleView(core, row);
+    var i: usize = 0;
+    while (i < core.restyles.queue.items.len) : (i += 1) {
+        const queued = core.restyles.queue.items[i];
+        if (!inherit.isLive(core, queued)) continue;
+        // A view whose body ran was restyled after its slot handed it its
+        // group, since a view comes after its parent.
+        if (queued.row < styles.views.items.len and styles.views.items[queued.row].pass == styles.pass) continue;
+        try styles.restyleView(core, queued.row);
+    }
+    core.restyles.queue.clearRetainingCapacity();
 }
 
-/// Restyles every element of view `row` from the rules `matched` keeps.
+/// Restyles every view from the root with the rules `matched` keeps, after
+/// the window forgot its groups. It runs no body.
+pub fn restyleAll(styles: *Styles, core: *Core) Allocator.Error!void {
+    core.handed.items[Core.root].group = .defaults;
+    try styles.restyleTree(core, Core.root);
+    core.restyles.queue.clearRetainingCapacity();
+}
+
+fn restyleTree(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
+    try styles.restyleView(core, row);
+    for (core.views.items(.children)[row].items) |child| try styles.restyleTree(core, child);
+}
+
+/// Restyles every element of view `row` from the rules `matched` keeps,
+/// and its texts and icons from the groups its elements hand down.
 fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
     const gpa = core.gpa;
     if (styles.views.items.len <= row) try styles.views.appendNTimes(gpa, .{}, row + 1 - styles.views.items.len);
@@ -230,39 +265,48 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
     const tape = &views.items(.tape)[row];
     const renders = views.items(.renders)[row];
     // A body that ran declared the tape anew. Otherwise the tape holds what
-    // the last sheet computed, and the last lists hold what was declared
+    // the last sheet computed, and the last list holds what was declared
     // under it.
     view.turn(view.renders != renders);
+    view.motions.clearRetainingCapacity();
     view.renders = renders;
+    view.pass = styles.pass;
     styles.stats.views += 1;
 
     const nodes = tape.nodes.slice();
     const kinds = nodes.items(.kind);
     const parents = nodes.items(.parent);
     const payloads = nodes.items(.payload);
-    try styles.colors.resize(gpa, nodes.len);
-    const colors = styles.colors.items;
+    try core.restyles.reserve(gpa, nodes.len);
+    const groups = core.restyles.groups.items;
+    const sources = core.restyles.sources.items;
+    const base = core.handed.items[row].group;
+    const records = tape.inherited.items;
+    var next_record: usize = 0;
     var last: usize = 0;
-    var last_color: usize = 0;
-    var is_changed = false;
+    var change: inherit.Change = .none;
     for (0..nodes.len) |i| {
         const node: u32 = @intCast(i);
         const parent = parents[node];
-        const around: Inherited = if (parent != node) colors[parent] else .{};
-        colors[node] = around;
+        const outer = if (parent == node) base else groups[parent];
+        const outer_source = if (parent == node) 0 else sources[parent];
         switch (kinds[node]) {
-            inline .text, .icon => |kind| {
-                const run = if (kind == .text) &tape.texts.items[payloads[node]] else &tape.icons.items[payloads[node]];
-                var declared: SavedColor = .{ .node = node, .color = run.color, .color_source = run.color_source };
-                if (last_color < view.last_colors.items.len and view.last_colors.items[last_color].node == node) {
-                    declared = view.last_colors.items[last_color];
-                    last_color += 1;
-                }
-                if (try colorRun(gpa, view, declared, around, &run.color, &run.color_source)) is_changed = true;
+            .text => {
+                change = change.max(try inherit.restyleText(core, &tape.texts.items[payloads[node]], outer, outer_source));
+                continue;
+            },
+            .icon => {
+                change = change.max(try inherit.restyleIcon(core, tape, node, &tape.icons.items[payloads[node]], outer, outer_source));
                 continue;
             },
             .box, .slot => {},
         }
+        var attached: style.Inherited = .{};
+        if (next_record < records.len and records[next_record].node == node) {
+            attached = records[next_record].declared;
+            next_record += 1;
+        }
+        var own = attached;
         var declared: Saved = undefined;
         const was_saved = last < view.last_saved.items.len and view.last_saved.items[last].node == node;
         if (was_saved) {
@@ -271,30 +315,80 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
         }
         const element: tree.Element = .{ .view = row, .node = node };
         const entries = styles.matched.rulesOf(element);
-        if (entries.len == 0 and !was_saved) continue;
-        // The decor the element has now: what the last sheet gave it, or
-        // what it declared.
-        const found = tape.decorOf(node);
-        if (!was_saved) declared = .{
-            .node = node,
-            .layout = nodes.items(.layout)[node],
-            .paint = nodes.items(.paint)[node],
-            .decor = if (found) |index| tape.decors.items[index] else null,
-        };
-        const declared_style = declared.style();
-        var computed: Computed = .{ .style = declared_style };
-        if (entries.len != 0) {
-            styles.stats.elements += 1;
-            var outer: Parent = .{ .core = core, .element = element };
-            computed = cascade(&styles.rules, entries, declared_style, &outer);
+        if (entries.len != 0 or was_saved) {
+            // The decor the element has now: what the last sheet gave it, or
+            // what it declared.
+            const found = tape.decorOf(node);
+            if (!was_saved) declared = .{
+                .node = node,
+                .layout = nodes.items(.layout)[node],
+                .paint = nodes.items(.paint)[node],
+                .decor = if (found) |index| tape.decors.items[index] else null,
+            };
+            const declared_style = withAttached(declared.style(), attached);
+            var computed = declared_style;
+            if (entries.len != 0) {
+                styles.stats.elements += 1;
+                var up: Parent = .{ .core = core, .element = element, .color = core.groups.get(outer).color };
+                computed = cascade(&styles.rules, entries, declared_style, &up);
+                own = ownOf(attached, &computed);
+                const moves = try styles.motions.resolve(gpa, &styles.rules, entries);
+                if (moves.transition != null or moves.animation != null) try view.motions.append(gpa, .{ .node = node, .transition = moves.transition, .animation = moves.animation });
+            }
+            if (try put(gpa, tape, view, &declared, &declared_style, found, &computed)) {
+                styles.stats.changed += 1;
+                change = .layout;
+            }
         }
-        if (computed.color) |color| colors[node] = .{ .node = node, .color = color, .is_important = computed.is_color_important };
-        if (try put(gpa, tape, view, &declared, &declared_style, found, &computed.style)) {
-            styles.stats.changed += 1;
-            is_changed = true;
+        groups[node] = outer;
+        sources[node] = outer_source;
+        if (!std.meta.eql(own, style.Inherited{})) {
+            groups[node] = try core.groups.step(gpa, outer, own);
+            if (own.color != null) sources[node] = node;
+        }
+        if (kinds[node] == .slot) {
+            const child = payloads[node];
+            switch (inherit.handDown(core, child, groups[node])) {
+                .same, .marked => {},
+                // A view whose body ran comes later in this restyle.
+                .changed => if (!styles.hasRun(core, child)) try inherit.queue(core, child),
+            }
         }
     }
-    if (is_changed) markLayout(core, row);
+    try inherit.mark(core, row, change);
+    if (view.motions.items.len != 0) try animation.note(&core.scene.animations, gpa, row);
+}
+
+/// Whether the body of view `row` ran since a sheet last restyled it.
+fn hasRun(styles: *const Styles, core: *const Core, row: u32) bool {
+    if (row >= styles.views.items.len) return true;
+    const renders = styles.views.items[row].renders orelse return true;
+    return renders != core.views.items(.renders)[row];
+}
+
+/// `declared` with the inherited properties an element declared itself,
+/// with `Ui.styleText`, which rank as its own fields do. A font's weight is
+/// the weight it declares when it declares no weight of its own.
+fn withAttached(declared: Style, attached: style.Inherited) Style {
+    var result = declared;
+    result.color = attached.color;
+    result.font_size = attached.size;
+    result.font_weight = attached.weight orelse if (attached.font) |font| font.weight else null;
+    result.line_height = attached.line_height;
+    return result;
+}
+
+/// What an element hands down over its parent's group: the inherited
+/// properties the cascade computed for it, null where it inherits, and the
+/// font it declared itself, which no sheet sets.
+fn ownOf(attached: style.Inherited, computed: *const Style) style.Inherited {
+    return .{
+        .font = attached.font,
+        .weight = computed.font_weight,
+        .size = computed.font_size,
+        .line_height = computed.line_height,
+        .color = computed.color,
+    };
 }
 
 /// What the parent of an element computed, which `inherit` takes: the
@@ -305,6 +399,9 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
 pub const Parent = struct {
     core: *const Core,
     element: tree.Element,
+    /// The color the element inherits, which `currentcolor` reads where it
+    /// sets none.
+    color: Color = Style.initial.color.?,
     style: ?Style = null,
 
     fn get(parent: *Parent) *const Style {
@@ -315,28 +412,6 @@ pub const Parent = struct {
         return &parent.style.?;
     }
 };
-
-/// Gives a text or an icon that declared `declared` the color of the
-/// element `around` names, unless it sets its color itself or an element
-/// nearer to it sets one with `Ui.styleText`, and writes it to `color` and
-/// `color_source`. Returns whether they changed.
-fn colorRun(gpa: Allocator, view: *View, declared: SavedColor, around: Inherited, color: *Color, color_source: *u32) Allocator.Error!bool {
-    var next: SavedColor = declared;
-    const source = declared.color_source;
-    // The root stands for both an element and the slot of the view, so a
-    // source at the root reads as one the sheet's element is inside.
-    const takes = around.node != Inherited.none and source != Tape.own_color and around.node >= source and
-        (around.node != source or around.node == 0 or around.is_important);
-    if (takes) {
-        next.color = around.color;
-        next.color_source = around.node;
-    }
-    if (!std.meta.eql(next, declared)) try view.saved_colors.append(gpa, declared);
-    const is_changed = !std.meta.eql(next.color, color.*) or next.color_source != color_source.*;
-    color.* = next.color;
-    color_source.* = next.color_source;
-    return is_changed;
-}
 
 /// Writes `computed` into the columns and decor of the element that
 /// declared `declared`, and keeps what it declared when the two differ.
@@ -394,8 +469,8 @@ fn orderDecor(node: u32, decor: Tape.Decor) std.math.Order {
     return std.math.order(node, decor.node);
 }
 
-/// Puts back what the elements, texts and icons of `view` declared, and
-/// returns whether there was any.
+/// Puts back what the elements of `view` declared, and returns whether
+/// there was any.
 fn restore(tape: *Tape, view: *View) bool {
     const nodes = tape.nodes.slice();
     for (view.saved.items) |saved| {
@@ -409,23 +484,8 @@ fn restore(tape: *Tape, view: *View) bool {
             _ = tape.decors.orderedRemove(index);
         }
     }
-    for (view.saved_colors.items) |saved| {
-        const payload = nodes.items(.payload)[saved.node];
-        switch (nodes.items(.kind)[saved.node]) {
-            .text => {
-                tape.texts.items[payload].color = saved.color;
-                tape.texts.items[payload].color_source = saved.color_source;
-            },
-            .icon => {
-                tape.icons.items[payload].color = saved.color;
-                tape.icons.items[payload].color_source = saved.color_source;
-            },
-            .box, .slot => unreachable,
-        }
-    }
-    const had_any = view.saved.items.len + view.saved_colors.items.len != 0;
+    const had_any = view.saved.items.len != 0;
     view.saved.clearRetainingCapacity();
-    view.saved_colors.clearRetainingCapacity();
     return had_any;
 }
 
@@ -437,69 +497,36 @@ fn restoreAll(styles: *Styles, core: *Core) void {
         if (view.renders == null or row >= views.len) continue;
         // A view whose body ran since was declared anew and holds no style.
         if (view.renders != views.items(.renders)[row]) continue;
-        if (restore(&views.items(.tape)[row], view)) markLayout(core, @intCast(row));
+        if (restore(&views.items(.tape)[row], view)) inherit.markLayout(core, @intCast(row));
     }
 }
-
-/// Marks view `row` and every view around it to lay out again, with no
-/// size kept, as a body that ran marks its view.
-fn markLayout(core: *Core, row: u32) void {
-    const views = core.views.slice();
-    const dirty = views.items(.dirty);
-    const parents = views.items(.parent);
-    const nodes = &views.items(.tape)[row].nodes;
-    if (nodes.len > 0) {
-        const first = nodes.items(.layout)[0];
-        dirty[row].takes_width = first.width == .grow or first.width == .percent;
-        dirty[row].takes_height = first.height == .grow or first.height == .percent;
-    }
-    var at = row;
-    while (true) {
-        dirty[at].layout = true;
-        dirty[at].has_content = false;
-        dirty[at].has_measured = false;
-        if (parents[at] == at) break;
-        at = parents[at];
-    }
-}
-
-/// The style of one element, and the color its texts take.
-pub const Computed = struct {
-    style: Style,
-    /// The color the sheet gives the element, or null when it gives none
-    /// or the element's own fields win.
-    color: ?Color = null,
-    is_color_important: bool = false,
-};
 
 /// The declarations of `rules` that match one element, applied over
 /// `declared`, what it declared itself, with `parent` as what its parent
 /// computed. `entries` are the entries of `rules.index` that match it, in
 /// any order.
-pub fn cascade(rules: *const Rules, entries: []const u32, declared: Style, parent: *Parent) Computed {
+pub fn cascade(rules: *const Rules, entries: []const u32, declared: Style, parent: *Parent) Style {
     var winners: Winners = .{};
     for (entries) |entry| {
         const ranks = rules.ranks[entry];
         for (rules.applicationsOf(entry)) |application| winners.offer(application.property, ranks.of(application), application.value);
     }
-    var result: Computed = .{ .style = declared };
-    const computed = &result.style;
+    var result = declared;
+    const computed = &result;
     var from_sheet: std.EnumSet(Style.Property) = .empty;
     // `color` first, since the initial `currentcolor` of `border-color`
     // reads it.
     var order = winners.set;
     if (order.contains(.color)) {
         order.remove(.color);
-        if (resolve(rules, entries, &winners, .color, declared, parent, null)) |value| {
+        if (resolve(rules, entries, &winners, .color, declared, parent, parent.color)) |value| {
             computed.set(.color, value);
             from_sheet.insert(.color);
-            result.color = computed.color;
-            result.is_color_important = winners.ranks[@backingInt(Style.Property.color)].band == .important;
         }
     }
     var properties = order.iterator();
     while (properties.next()) |property| {
-        const value = resolve(rules, entries, &winners, property, declared, parent, computed.color) orelse continue;
+        const value = resolve(rules, entries, &winners, property, declared, parent, computed.color orelse parent.color) orelse continue;
         computed.set(property, value);
         from_sheet.insert(property);
     }
@@ -520,7 +547,8 @@ fn isLeft(declared: Style, property: Style.Property) bool {
 
 /// The value the cascade gives `property`, with its keywords resolved, or
 /// null when the element's own field wins. `color` is the element's
-/// computed color, which `currentcolor` reads.
+/// computed color, which `currentcolor` reads. An inherited property that
+/// the element inherits resolves to `inherit`.
 fn resolve(
     rules: *const Rules,
     entries: []const u32,
@@ -528,7 +556,7 @@ fn resolve(
     property: Style.Property,
     declared: Style,
     parent: *Parent,
-    color: ?Color,
+    color: Color,
 ) ?Style.Value {
     const index = @backingInt(property);
     var rank = winners.ranks[index];
@@ -539,8 +567,8 @@ fn resolve(
     while (true) {
         switch (value) {
             .initial => return initialOf(property, color),
-            .inherit => return parent.get().get(property),
-            .unset => return if (property.isInherited()) parent.get().get(property) else initialOf(property, color),
+            .inherit => return if (property.isInherited()) .inherit else parent.get().get(property),
+            .unset => return if (property.isInherited()) .inherit else initialOf(property, color),
             .revert => return Style.agent.get(property),
             .revert_layer => {
                 // What the layers below the declaration's own say, or else
@@ -565,8 +593,8 @@ fn resolve(
 }
 
 /// The initial value of `property`, with `currentcolor` as `color`.
-fn initialOf(property: Style.Property, color: ?Color) Style.Value {
-    if (property == .border_color) return .{ .color = color orelse Style.initial.color.? };
+fn initialOf(property: Style.Property, color: Color) Style.Value {
+    if (property == .border_color) return .{ .color = color };
     return Style.initial.get(property);
 }
 

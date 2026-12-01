@@ -1,0 +1,35 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* One animation from 40 to 240 pixels wide in a second, paused at sampled
+   times with each direction, iteration count and fill mode: forwards and
+   backwards at a quarter, alternate and alternate-reverse in their second
+   iteration, a fill of backwards and of none in a delay, and an alternate
+   animation of two and a half iterations held where it ended. */
+@keyframes slide { from { width: 40px; } to { width: 240px; } }
+.page { padding: 20px; gap: 8px; }
+.bar { height: 20px; width: 10px; background-color: #10b981; }
+.normal { animation: slide 1s linear -250ms paused; }
+.reverse { animation: slide 1s linear -250ms paused reverse; }
+.alternate { animation: slide 1s linear -1250ms paused alternate 3; }
+.alternate-reverse { animation: slide 1s linear -1250ms paused alternate-reverse 3; }
+.backwards { animation: slide 1s linear 1s paused backwards; }
+.none { animation: slide 1s linear 1s paused; }
+.ended { animation: slide 1s linear -5s paused alternate 2.5 both; }
+</style>
+<div class="page">
+  <div class="bar normal"></div>
+  <div class="bar reverse"></div>
+  <div class="bar alternate"></div>
+  <div class="bar alternate-reverse"></div>
+  <div class="bar backwards"></div>
+  <div class="bar none"></div>
+  <div class="bar ended"></div>
+</div>

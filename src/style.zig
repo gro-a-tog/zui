@@ -373,19 +373,200 @@ pub const BackfaceVisibility = enum(u1) {
     hidden,
 };
 
-/// How an element moves to a new `transform` instead of jumping to it, as
-/// CSS's `transition` declares a transition of `transform`. A body that
-/// declares another transform for the element starts it, and each frame
-/// after moves the element's plane with no body run, no layout and no
-/// paint. A new transform while one runs takes over from where the element
-/// is and how fast it moves.
+/// A property that zui moves from one value to another over time, which
+/// css-transitions-1 calls animatable: what a transition names in its
+/// `properties` and what a keyframe of `Keyframes` sets.
+pub const Animatable = enum(u4) {
+    /// `Box.transform`, which moves the element's plane.
+    transform,
+    background,
+    border_color,
+    radius,
+    shadow,
+    opacity,
+    width,
+    height,
+    padding,
+    gap,
+    border_widths,
+
+    pub const Set = std.EnumSet(Animatable);
+
+    /// Whether layout reads it, so that a frame that moves it lays the
+    /// element's view out again. Paint alone reads every other.
+    pub fn isLayout(property: Animatable) bool {
+        return switch (property) {
+            .width, .height, .padding, .gap, .border_widths => true,
+            else => false,
+        };
+    }
+};
+
+/// How an element moves to new values of the properties it names instead
+/// of jumping to them, as one item of CSS's `transition` list declares it
+/// (css-transitions-1 §2). A body or a sheet that gives the element another
+/// value starts it, from the value the element shows. Each frame after
+/// moves the element with no body run: a `transform` moves its plane, a
+/// property that paint alone reads rewrites its records, and one that
+/// layout reads lays out its view.
+///
+/// A change while one runs follows §3 of css-transitions-1: back to where
+/// it came from, it takes the time it has run so far, and to anywhere else
+/// it starts again from where the element shows. A `transform` is the
+/// exception: it takes over from where the element is and how fast it
+/// moves, as `motion.matrix.Transition.retarget` does.
 pub const Transition = struct {
+    /// The properties it moves, as CSS's `transition-property`: every one,
+    /// as `all` names them, unless it says.
+    properties: Animatable.Set = .full,
     /// For how long and along which easing, or as a spring: CSS's
     /// `transition-duration` and `transition-timing-function`.
     timing: motion.Timing,
     /// How long after the change it starts to move, as CSS's
-    /// `transition-delay`.
+    /// `transition-delay`. A negative delay starts it part of the way in.
     delay: std.Io.Duration = .zero,
+    /// The transition of other properties, as the next item of a `transition`
+    /// list. Where two items name a property, the later one moves it.
+    next: ?*const Transition = null,
+
+    /// The item of this list that moves `property`, or null when none names
+    /// it.
+    pub fn of(transition: *const Transition, property: Animatable) ?*const Transition {
+        var found: ?*const Transition = null;
+        var at: ?*const Transition = transition;
+        while (at) |item| : (at = item.next) {
+            if (item.properties.contains(property)) found = item;
+        }
+        return found;
+    }
+
+    /// Whether an item of this list moves `property`.
+    pub fn moves(transition: *const Transition, property: Animatable) bool {
+        return transition.of(property) != null;
+    }
+};
+
+/// A transform as CSS's `translate3d()`, `rotateX()`, `rotateY()`,
+/// `rotateZ()` and `scale3d()` in that order, which a keyframe holds instead
+/// of a matrix so that its angles keep their turns. Two of them interpolate
+/// function by function, as css-transforms-2 §interpolation-of-transforms
+/// does for lists whose functions match, so from `rotate(0deg)` to
+/// `rotate(360deg)` turns once, where two matrices would not move.
+pub const Transforms = struct {
+    /// In logical pixels.
+    translate: space.Vec3 = .zero,
+    /// In degrees about x, then y, then z.
+    rotate: space.Vec3 = .zero,
+    scale: space.Vec3 = .{ .x = 1, .y = 1, .z = 1 },
+
+    pub const identity: Transforms = .{};
+
+    /// The matrix of the functions, the first applied last, as a list of
+    /// transform functions multiplies from the left.
+    pub fn matrix(transforms: Transforms) space.Mat4 {
+        const radians = std.math.pi / 180.0;
+        return space.Mat4.translation(transforms.translate)
+            .times(.rotationX(transforms.rotate.x * radians))
+            .times(.rotationY(transforms.rotate.y * radians))
+            .times(.rotationZ(transforms.rotate.z * radians))
+            .times(.scaling(transforms.scale));
+    }
+};
+
+/// One keyframe of `Keyframes`: where it stands in an iteration, the easing
+/// that leads from it to the next keyframe, and the values it sets, null
+/// where it sets none, as a block of CSS's `@keyframes` does
+/// (css-animations-1 §3).
+pub const Keyframe = struct {
+    /// From 0 to 1, as the selector `50%` places a keyframe at 0.5.
+    offset: f32,
+    /// The easing from here to the next keyframe that sets a property, as
+    /// `animation-timing-function` inside a keyframe, or null for the
+    /// animation's own.
+    easing: ?motion.Easing = null,
+    transform: ?Transforms = null,
+    background: ?Color = null,
+    border_color: ?Color = null,
+    radius: ?geometry.Corners = null,
+    shadow: ?Shadow = null,
+    opacity: ?f32 = null,
+    width: ?Sizing = null,
+    height: ?Sizing = null,
+    padding: ?geometry.Edges = null,
+    gap: ?f32 = null,
+    border_widths: ?geometry.Edges = null,
+
+    /// Whether it sets `property`.
+    pub fn sets(keyframe: *const Keyframe, property: Animatable) bool {
+        return switch (property) {
+            inline else => |tag| @field(keyframe, @tagName(tag)) != null,
+        };
+    }
+};
+
+/// What CSS's `@keyframes` rule names: the keyframes of an animation, in
+/// order of their offsets. A property that no keyframe at 0 or 1 sets takes
+/// the element's own value there (css-animations-1 §3).
+pub const Keyframes = struct {
+    /// The name `animation-name` finds it by.
+    name: []const u8 = "",
+    frames: []const Keyframe,
+
+    /// The properties some keyframe sets.
+    pub fn properties(keyframes: *const Keyframes) Animatable.Set {
+        var set: Animatable.Set = .empty;
+        for (keyframes.frames) |*frame| {
+            for (std.enums.values(Animatable)) |property| {
+                if (frame.sets(property)) set.insert(property);
+            }
+        }
+        return set;
+    }
+};
+
+/// An animation through keyframes that runs from the moment an element
+/// first declares it, with no body run for its frames, as one item of CSS's
+/// `animation` list (css-animations-1 §4). Its values win over the
+/// element's own while it applies.
+pub const Animation = struct {
+    /// What it moves through: CSS's `animation-name`.
+    keyframes: *const Keyframes,
+    /// One iteration: CSS's `animation-duration`.
+    duration: std.Io.Duration,
+    /// The easing of each keyframe that names none: CSS's
+    /// `animation-timing-function`.
+    easing: motion.Easing = .ease,
+    /// How long after it is first declared it starts: CSS's
+    /// `animation-delay`. A negative delay starts it part of the way in.
+    delay: std.Io.Duration = .zero,
+    /// How many iterations it runs, a fraction included, or
+    /// `std.math.inf(f32)` for `infinite`: CSS's
+    /// `animation-iteration-count`.
+    iterations: f32 = 1,
+    /// Which way each iteration runs: CSS's `animation-direction`.
+    direction: motion.css.Direction = .normal,
+    /// What it shows outside the time it runs: CSS's
+    /// `animation-fill-mode`. `backwards` shows its first keyframe during
+    /// its delay, and `forwards` its last after it ends.
+    fill: motion.css.Fill = .none,
+    /// Whether its time runs: CSS's `animation-play-state`. A paused
+    /// animation holds where it is, and runs on from there when it runs
+    /// again.
+    play_state: PlayState = .running,
+    /// The next item of an `animation` list. Where two set a property, the
+    /// later one wins.
+    next: ?*const Animation = null,
+
+    pub const PlayState = enum(u1) { running, paused };
+
+    /// Whether an item of this list sets `property`.
+    pub fn sets(animation: *const Animation, property: Animatable) bool {
+        var at: ?*const Animation = animation;
+        while (at) |item| : (at = item.next) {
+            if (item.keyframes.properties().contains(property)) return true;
+        }
+        return false;
+    }
 };
 
 /// What an element paints differently while the pointer or the keyboard is
@@ -566,11 +747,17 @@ pub const Box = struct {
     /// element whose `transform_style` is `preserve_3d` is a plane of that
     /// element's 3D space, with a transform or not.
     backface_visibility: BackfaceVisibility = .visible,
-    /// How it moves to a new `transform`, as CSS's `transition` of
-    /// `transform`, or null to jump. A pointer, so that the box does not
-    /// grow by a transition's size, to a value that outlives the frame, as
-    /// constants do.
+    /// How it moves to new values of the properties the transition names,
+    /// as CSS's `transition`, or null to jump. A pointer, so that the box
+    /// does not grow by a transition's size, to a value that outlives the
+    /// frame, as constants do. One whose transition moves `transform` is a
+    /// plane of its own.
     transition: ?*const Transition = null,
+    /// The animations it runs through keyframes, as CSS's `animation`, or
+    /// null for none. A pointer to a value that outlives the frame, as for
+    /// `transition`. One whose animation sets `transform` is a plane of its
+    /// own.
+    animation: ?*const Animation = null,
     /// What it paints while the pointer is over it or over an element
     /// inside it.
     hover: Look = .{},
@@ -723,12 +910,12 @@ pub const Box = struct {
     }
 
     /// Whether the element declares a transform, a 3D transform style, a
-    /// perspective, a hidden back or a transition, which is whether the tape
-    /// keeps a `Tape.Transform` for it. One that makes no box of its own has
-    /// nothing to transform.
+    /// perspective, a hidden back, a transition or an animation, which is
+    /// whether the tape keeps a `Tape.Transform` for it. One that makes no
+    /// box of its own has nothing to transform or animate.
     pub inline fn hasTransform(box: Box) bool {
         return (box.transform != null or box.transform_style != .flat or box.perspective != null or
-            box.backface_visibility != .visible or box.transition != null) and box.display != .contents;
+            box.backface_visibility != .visible or box.transition != null or box.animation != null) and box.display != .contents;
     }
 
     /// Whether the element clips its children, which is whether the tape

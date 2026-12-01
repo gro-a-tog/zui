@@ -31,6 +31,7 @@ pub const grid = @import("layout/grid.zig");
 pub const hit = @import("hit.zig");
 pub const icon = @import("icon.zig");
 pub const image = @import("image.zig");
+pub const inherit = @import("inherit.zig");
 pub const input = @import("input.zig");
 pub const inspect = @import("inspect.zig");
 pub const layout = @import("layout.zig");
