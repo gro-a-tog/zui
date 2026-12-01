@@ -255,7 +255,7 @@ pub fn paint(
                 });
             },
             .text => {
-                const drawn = try paintText(scene, gpa, system, frame, tape, segment, nodes.items(.payload)[n], &nodes.items(.rect)[n], nodes.len - n);
+                const drawn = try paintText(scene, gpa, system, frame, tape, segment, n);
                 low = @min(low, @Vector(2, f32){ drawn.x, drawn.y });
                 high = @max(high, @Vector(2, f32){ drawn.x + drawn.w, drawn.y + drawn.h });
             },
@@ -264,15 +264,15 @@ pub fn paint(
     segment.bounds = if (segment.records.items.len == 0) .{} else .{ .x = low[0], .y = low[1], .w = high[0] - low[0], .h = high[1] - low[1] };
 }
 
-/// Appends the glyphs of text `index` of `tape` to a segment, leaves room
-/// for `rest` more records after them, and returns a rectangle that holds
-/// the text's element, which is `rect`, and the text.
+/// Appends the glyphs of text element `n` of `tape` to a segment, leaves
+/// room for a quad for each element after it, and returns a rectangle that
+/// holds the element and its text.
 ///
-/// Never inline, and it takes the element's rectangle by pointer: with the
-/// code of a text in the loop of `paint`, or the loop's copy of the
-/// rectangle handed to it, a tape with no text paid for it. The loop then
-/// ran 29% more instructions on the benchmark's `small rebuild`, counted
-/// with `perf stat`.
+/// Never inline, and it reads the element itself: with the code of a text
+/// in the loop of `paint`, or the loop handing it the element's columns, a
+/// tape with no text paid for it. The loop then ran up to 29% more
+/// instructions on the benchmark's `small rebuild`, counted with
+/// `perf stat`.
 noinline fn paintText(
     scene: *Scene,
     gpa: Allocator,
@@ -280,12 +280,12 @@ noinline fn paintText(
     frame: u32,
     tape: *Tape,
     segment: *Segment,
-    index: u32,
-    rect: *const Rect,
-    rest: usize,
+    n: usize,
 ) @TypeOf(system.*).Error!Rect {
-    const size = try text_element.paint(system, gpa, tape, index, rect.*, frame, scene, &segment.records);
-    try segment.records.ensureUnusedCapacity(gpa, rest);
+    const nodes = tape.nodes.slice();
+    const rect = nodes.items(.rect)[n];
+    const size = try text_element.paint(system, gpa, tape, nodes.items(.payload)[n], rect, frame, scene, &segment.records);
+    try segment.records.ensureUnusedCapacity(gpa, nodes.len - n);
     return .{ .x = rect.x, .y = rect.y, .w = @max(rect.w, size.w), .h = @max(rect.h, size.h) };
 }
 
