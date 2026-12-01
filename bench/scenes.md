@@ -85,3 +85,34 @@ keeps the scroll offset, so no application code needs to run.
 Each side implements a variant the way a competent user of that library would
 write it for speed. For `one-cell`, that means each row is a unit the library
 can keep when it does not change: a cached view in gpui, a view in zui.
+
+## The table scene
+
+A virtual list of 100,000 rows of five cells, which a mouse wheel scrolls a
+little between frames. Only the rows near what shows exist in a frame.
+
+| Element | Count | Layout | Paint |
+|---|---|---|---|
+| Root | 1 | Column. Fills the window. No padding. | Nothing. |
+| List | 1 | Fills the root. Scrolls vertically and clips its children. Its content is 100,000 rows of 24 pixels, 2,400,000 pixels high, so it scrolls by at most 2,398,920. | Nothing. |
+| Row | 100,000 in the content, 45 or 46 on screen | Row. Fills the list's width. Height 24. Padding 2 on all sides. Gap 2 between cells. Row `r` starts `24 * r` below the top of the content. | Background `#202020` on an even row and `#262626` on an odd one. |
+| Cell | 5 in each row | Height 20. Each takes an equal share of the row's free width. | Background of the opaque color whose 24-bit RGB value is `(r * 31 + c * 17) mod 2^24`, for the cell at index `c` of row `r`. No border, square corners. |
+
+The wheel turns at (960, 540) between two frames and scrolls the list down
+by 40 pixels, or back to the top when 40 more would pass the end. A sample
+covers handing the wheel event to the library and building the frame, as in
+the grid's `scroll` variant. Nothing of the app's state changes.
+
+A finished table scene holds the rectangles of the rows that show and of
+their cells: six for each row that reaches into the window. A library may
+build rows past the window's edges, and it clips or leaves out what does
+not show.
+
+Each side builds only the rows near what shows, the way a competent user of
+that library would: `uniform_list` in gpui, `ui.scrollList` in zui with each
+row a view. How many rows past the edges a side builds is its own choice.
+zui declares one row past each edge and an overscan of eight more, so most
+frames move an offset and run no body, and every fifth or sixth frame runs
+the table's body and the bodies of the rows that came in. The two kinds of
+frame cost different amounts, so zui reports each kind apart, as `inside`
+and `past`. `zig-out/bin/zui-bench table <frames> <warmup>` runs it.
