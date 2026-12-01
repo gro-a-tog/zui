@@ -196,13 +196,12 @@ pub fn System(comptime Stack: type) type {
             gpa: Allocator,
             ref: text.LineRef,
             options: text.EmitOptions,
-            cut: wrap.Cut,
             target: *scene.Scene,
             out: *std.ArrayList(scene.Record),
         ) Error!void {
             assert(options.scale > 0);
             const cached = system.lines.at(ref);
-            cached.cut(options.width, cut);
+            cached.cut(options.width, options.cut);
             if (cached.records_scale != options.scale or cached.records_generation != system.atlas.generation) {
                 try system.makeRecords(gpa, cached, options.scale, target);
             }
@@ -433,7 +432,7 @@ test "hard line breaks start rows, and the last one opens an empty row" {
     try std.testing.expectEqual(5, system.lines.at(ref).glyphs.len);
     try std.testing.expectEqual(geometry.Size{ .w = 3 * 8, .h = 3 * 16 }, system.measure(ref, null, .{}));
 
-    try system.emit(gpa, ref, .{ .color = red }, .{}, &target, &out);
+    try system.emit(gpa, ref, .{ .color = red }, &target, &out);
     try expectRects(&.{
         .{ .x = 0, .y = 0, .w = 8, .h = 12 },
         .{ .x = 8, .y = 0, .w = 8, .h = 12 },
@@ -460,7 +459,7 @@ test "a stated line height sets the rows apart and puts the text in the middle o
     // more, of which 4 go above the text.
     const spaced = try system.line(gpa, .none, "a\nb", .{}, 16, 24);
     try std.testing.expectEqual(geometry.Size{ .w = 8, .h = 2 * 24 }, system.measure(spaced, null, .{}));
-    try system.emit(gpa, spaced, .{ .color = red }, .{}, &target, &out);
+    try system.emit(gpa, spaced, .{ .color = red }, &target, &out);
     try expectRects(&.{ .{ .x = 0, .y = 4, .w = 8, .h = 12 }, .{ .x = 0, .y = 28, .w = 8, .h = 12 } }, out.items);
 
     // The same text with the font's own line height is another line.
@@ -475,7 +474,7 @@ test "a stated line height sets the rows apart and puts the text in the middle o
     out.clearRetainingCapacity();
     const tight = try system.line(gpa, .none, "a\nb", .{}, 16, 10.4);
     try std.testing.expectEqual(geometry.Size{ .w = 8, .h = 2 * 10 }, system.measure(tight, null, .{}));
-    try system.emit(gpa, tight, .{ .color = red }, .{}, &target, &out);
+    try system.emit(gpa, tight, .{ .color = red }, &target, &out);
     try expectRects(&.{ .{ .x = 0, .y = -3, .w = 8, .h = 12 }, .{ .x = 0, .y = 7, .w = 8, .h = 12 } }, out.items);
 }
 
@@ -489,7 +488,7 @@ test "a second emit copies the records to its origin and asks the stack and the 
     defer out.deinit(gpa);
 
     const ref = try system.line(gpa, .none, "ab a", .{}, 16, null);
-    try system.emit(gpa, ref, .{ .origin = .{ .x = 10, .y = 20 }, .color = red }, .{}, &target, &out);
+    try system.emit(gpa, ref, .{ .origin = .{ .x = 10, .y = 20 }, .color = red }, &target, &out);
 
     // A box is 8 by 12 and stands on the baseline, 12 below the top. The
     // space has no bitmap. Each bitmap sits one texel inside its cell, and
@@ -504,7 +503,7 @@ test "a second emit copies the records to its origin and asks the stack and the 
     try std.testing.expectEqual(4, system.atlas.lookups);
 
     const blue: geometry.Color = .rgba(0x0000ff80);
-    try system.emit(gpa, ref, .{ .origin = .{ .x = 110, .y = 220 }, .color = blue }, .{}, &target, &out);
+    try system.emit(gpa, ref, .{ .origin = .{ .x = 110, .y = 220 }, .color = blue }, &target, &out);
 
     try std.testing.expectEqual(1, system.stack.shape_calls);
     try std.testing.expectEqual(3, system.stack.rasterize_calls);
@@ -541,7 +540,7 @@ test "a warm line, measure and emit allocate nothing" {
         ref = try system.line(gpa, ref, bytes, .{}, 16, null);
         try std.testing.expectEqual(ref, try system.line(gpa, .none, bytes, .{}, 16, null));
         frame.* = .{ system.measure(ref, null, .{}), system.measure(ref, width, .{}) };
-        try system.emit(gpa, ref, .{ .color = red, .width = width }, .{}, &target, &out);
+        try system.emit(gpa, ref, .{ .color = red, .width = width }, &target, &out);
 
         if (frame == &sizes[0]) {
             try std.testing.expect(failing.allocations > before.allocations);
@@ -569,7 +568,7 @@ test "wrapped rows are emitted one line height apart, each from the left" {
     defer out.deinit(gpa);
 
     const ref = try system.line(gpa, .none, "aa bb", .{}, 16, null);
-    try system.emit(gpa, ref, .{ .color = red, .width = 3 * 8 }, .{}, &target, &out);
+    try system.emit(gpa, ref, .{ .color = red, .width = 3 * 8 }, &target, &out);
     try expectRects(&.{
         .{ .x = 0, .y = 0, .w = 8, .h = 12 },
         .{ .x = 8, .y = 0, .w = 8, .h = 12 },
@@ -581,7 +580,7 @@ test "wrapped rows are emitted one line height apart, each from the left" {
     // Rows cut another way make the records again, one lookup for each of
     // the five glyphs. Any width that holds the whole line is one way.
     out.clearRetainingCapacity();
-    try system.emit(gpa, ref, .{ .color = red }, .{}, &target, &out);
+    try system.emit(gpa, ref, .{ .color = red }, &target, &out);
     try expectRects(&.{
         .{ .x = 0, .y = 0, .w = 8, .h = 12 },
         .{ .x = 8, .y = 0, .w = 8, .h = 12 },
@@ -589,7 +588,7 @@ test "wrapped rows are emitted one line height apart, each from the left" {
         .{ .x = 32, .y = 0, .w = 8, .h = 12 },
     }, out.items);
     try std.testing.expectEqual(10, system.atlas.lookups);
-    try system.emit(gpa, ref, .{ .color = red, .width = 400 }, .{}, &target, &out);
+    try system.emit(gpa, ref, .{ .color = red, .width = 400 }, &target, &out);
     try std.testing.expectEqual(10, system.atlas.lookups);
     try std.testing.expectEqual(3, system.stack.rasterize_calls);
 }
@@ -606,7 +605,7 @@ test "records are in logical pixels at any scale" {
     // A 16 pixel font on a display of scale 2 is shaped at 32 device pixels.
     const ref = try system.line(gpa, .none, "ab", .{}, 32, null);
     try std.testing.expectEqual(geometry.Size{ .w = 32, .h = 32 }, system.measure(ref, null, .{}));
-    try system.emit(gpa, ref, .{ .origin = .{ .x = 5, .y = 7 }, .color = red, .scale = 2 }, .{}, &target, &out);
+    try system.emit(gpa, ref, .{ .origin = .{ .x = 5, .y = 7 }, .color = red, .scale = 2 }, &target, &out);
     try std.testing.expectEqualSlices(scene.Record, &.{
         .glyph(.{ .x = 5, .y = 7, .w = 8, .h = 12 }, .{ .x = 1, .y = 1, .w = 16, .h = 24 }, 0, red),
         .glyph(.{ .x = 13, .y = 7, .w = 8, .h = 12 }, .{ .x = 19, .y = 1, .w = 16, .h = 24 }, 0, red),
@@ -614,7 +613,7 @@ test "records are in logical pixels at any scale" {
 
     // The same line at another scale gets records of its own.
     out.clearRetainingCapacity();
-    try system.emit(gpa, ref, .{ .color = red, .scale = 1 }, .{}, &target, &out);
+    try system.emit(gpa, ref, .{ .color = red, .scale = 1 }, &target, &out);
     try expectRects(&.{ .{ .x = 0, .y = 0, .w = 16, .h = 24 }, .{ .x = 16, .y = 0, .w = 16, .h = 24 } }, out.items);
     try std.testing.expectEqual(2, system.stack.rasterize_calls);
 }
@@ -629,7 +628,7 @@ test "a color glyph is an image record that takes only the alpha of the text col
     defer out.deinit(gpa);
 
     const ref = try system.line(gpa, .none, "a\u{1F600}", .{}, 16, null);
-    try system.emit(gpa, ref, .{ .color = .rgba(0xff000080) }, .{}, &target, &out);
+    try system.emit(gpa, ref, .{ .color = .rgba(0xff000080) }, &target, &out);
     try std.testing.expectEqualSlices(scene.Record, &.{
         .glyph(.{ .x = 0, .y = 0, .w = 8, .h = 12 }, .{ .x = 1, .y = 1, .w = 8, .h = 12 }, 0, .rgba(0xff000080)),
         .image(.{ .x = 8, .y = 0, .w = 8, .h = 12 }, .{ .x = 1, .y = 1, .w = 8, .h = 12 }, 0, .rgba(0xffffff80)),
@@ -689,7 +688,7 @@ test "a pen between pixels picks the bitmap for its quarter" {
 
     const ref = try system.line(gpa, .none, "aaaaa", .{}, 16, null);
     try std.testing.expectEqual(geometry.Size{ .w = 7, .h = 16 }, system.measure(ref, null, .{}));
-    try system.emit(gpa, ref, .{ .color = red }, .{}, &target, &out);
+    try system.emit(gpa, ref, .{ .color = red }, &target, &out);
 
     // Pens at 0, 1.25, 2.5, 3.75 and 5: the fifth shares the first's bitmap.
     const xs = [_]f32{ 0, 1, 2, 3, 5 };
@@ -715,13 +714,13 @@ test "a line is painted again after the atlas starts over" {
     // atlas holds eight.
     const px = 2000;
     const eight = try system.line(gpa, .none, "abcdefgh", .{}, px, null);
-    try system.emit(gpa, eight, .{ .color = red }, .{}, &target, &out);
+    try system.emit(gpa, eight, .{ .color = red }, &target, &out);
     try std.testing.expectEqual(0, system.atlas.generation);
     try std.testing.expectEqual(scene.atlas_max_pages - 1, out.items[7].page);
 
     out.clearRetainingCapacity();
     const two = try system.line(gpa, .none, "ab", .{}, px, null);
-    try system.emit(gpa, two, .{ .color = red }, .{}, &target, &out);
+    try system.emit(gpa, two, .{ .color = red }, &target, &out);
     try std.testing.expectEqual(0, system.atlas.generation);
     try std.testing.expectEqual([2]u16{ 0, 1 }, .{ out.items[0].page, out.items[0].a[0] });
     try std.testing.expectEqual([2]u16{ 0, 1003 }, .{ out.items[1].page, out.items[1].a[0] });
@@ -731,7 +730,7 @@ test "a line is painted again after the atlas starts over" {
     // at a cleared page.
     out.clearRetainingCapacity();
     const four = try system.line(gpa, .none, "abxy", .{}, px, null);
-    try system.emit(gpa, four, .{ .color = red }, .{}, &target, &out);
+    try system.emit(gpa, four, .{ .color = red }, &target, &out);
     try std.testing.expectEqual(1, system.atlas.generation);
     try std.testing.expectEqual(4, out.items.len);
     const pages = [_]u16{ 0, 1, 0, 1 };
@@ -746,7 +745,7 @@ test "a line is painted again after the atlas starts over" {
     out.clearRetainingCapacity();
     const lookups = system.atlas.lookups;
     const rasterize_calls = system.stack.rasterize_calls;
-    try system.emit(gpa, two, .{ .color = red }, .{}, &target, &out);
+    try system.emit(gpa, two, .{ .color = red }, &target, &out);
     try std.testing.expectEqual(lookups + 2, system.atlas.lookups);
     try std.testing.expectEqual(rasterize_calls, system.stack.rasterize_calls);
     try std.testing.expectEqual(1, system.atlas.generation);
@@ -756,7 +755,7 @@ test "a line is painted again after the atlas starts over" {
     target.uploads.clearRetainingCapacity();
     target.upload_bytes.clearRetainingCapacity();
     const nine = try system.line(gpa, .none, "abcdefghi", .{}, px, null);
-    try std.testing.expectError(error.AtlasFull, system.emit(gpa, nine, .{ .color = red }, .{}, &target, &out));
+    try std.testing.expectError(error.AtlasFull, system.emit(gpa, nine, .{ .color = red }, &target, &out));
 }
 
 /// A stack whose font has no glyph for U+2026, which it shapes as glyph 0.
@@ -815,7 +814,7 @@ test "an ellipsis is shaped once for each font and size, and is three dots where
     // Three dots of 8 leave room for "aaa" in 48.
     const cut: wrap.Cut = .{ .wrap = false, .ellipsis = true };
     try std.testing.expectEqual(geometry.Size{ .w = 48, .h = 16 }, system.measure(ref, 48, cut));
-    try system.emit(gpa, ref, .{ .color = red, .width = 48 }, cut, &target, &out);
+    try system.emit(gpa, ref, .{ .color = red, .width = 48, .cut = cut }, &target, &out);
     try expectRects(&.{
         .{ .x = 0, .y = 0, .w = 8, .h = 12 },
         .{ .x = 8, .y = 0, .w = 8, .h = 12 },

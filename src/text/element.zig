@@ -77,7 +77,8 @@ pub fn paint(
         .color = run.color,
         .scale = scale,
         .width = limit,
-    }, cut, target, out);
+        .cut = cut,
+    }, target, out);
     if (isWhole(run.*, limit)) return content(system, run, scale);
     return cutSize(system, run.*, rect.w, scale);
 }
