@@ -21,4 +21,5 @@ test {
     _ = Sets;
     _ = @import("invalidate/bodies.zig");
     _ = @import("invalidate/frames.zig");
+    _ = @import("invalidate/time.zig");
 }
