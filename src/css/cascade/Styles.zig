@@ -47,8 +47,10 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const animation = @import("../../animation.zig");
 const Diagnostics = @import("../Diagnostics.zig");
 const Matched = @import("../match/Matched.zig");
+const Motions = @import("../Motions.zig");
 const tree = @import("../tree.zig");
 const Sheet = @import("../Sheet.zig");
 const Rules = @import("Rules.zig");
@@ -61,6 +63,8 @@ const Color = geometry.Color;
 const Styles = @This();
 
 rules: Rules,
+/// What the sheet says of transitions and animations.
+motions: Motions,
 matched: Matched = .{},
 /// By view, as an index into the window's views.
 views: std.ArrayList(View) = .empty,
@@ -83,8 +87,12 @@ pub const View = struct {
     /// what the elements declared from, as a tape keeps `last_texts`.
     last_saved: std.ArrayList(Saved) = .empty,
     last_colors: std.ArrayList(SavedColor) = .empty,
+    /// The transitions and animations the sheet gives the view's elements,
+    /// which `animation` reads beside what their bodies declare.
+    motions: std.ArrayList(animation.Declared) = .empty,
 
     fn deinit(view: *View, gpa: Allocator) void {
+        view.motions.deinit(gpa);
         view.saved.deinit(gpa);
         view.saved_colors.deinit(gpa);
         view.last_saved.deinit(gpa);
@@ -157,8 +165,10 @@ pub const Stats = struct {
 pub fn create(gpa: Allocator, source: []const u8, diagnostics: ?*Diagnostics) Error!*Styles {
     const styles = try gpa.create(Styles);
     errdefer gpa.destroy(styles);
-    styles.* = .{ .rules = undefined };
+    styles.* = .{ .rules = undefined, .motions = undefined };
     try styles.rules.init(gpa, source, diagnostics);
+    errdefer styles.rules.deinit(gpa);
+    styles.motions = try .init(gpa, &styles.rules);
     return styles;
 }
 
@@ -167,6 +177,7 @@ pub fn destroy(styles: *Styles, gpa: Allocator) void {
     styles.views.deinit(gpa);
     styles.colors.deinit(gpa);
     styles.matched.deinit(gpa);
+    styles.motions.deinit(gpa);
     styles.rules.deinit(gpa);
     gpa.destroy(styles);
 }
@@ -174,8 +185,17 @@ pub fn destroy(styles: *Styles, gpa: Allocator) void {
 /// Styles `core` from `source`, or from no sheet when it is null, and marks
 /// what changed for the next frame to lay out. A sheet that does not parse
 /// changes nothing, and `diagnostics` says why. A new sheet restyles every
-/// view and runs no body.
+/// view and runs no body. What its elements show of a transition or an
+/// animation is put back to what they declared before it restyles them,
+/// and taken in after, so that a value the new sheet changes starts its
+/// transition.
 pub fn setSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics) Error!void {
+    animation.restoreDeclared(core);
+    try replaceSheet(core, source, diagnostics);
+    try animation.takeDeclared(core, true);
+}
+
+fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics) Error!void {
     const gpa = core.gpa;
     const text = source orelse {
         const styles = core.styles orelse return;
@@ -194,6 +214,12 @@ pub fn setSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics) Er
     };
     var next: Rules = undefined;
     try next.init(gpa, text, diagnostics);
+    const next_motions = Motions.init(gpa, &next) catch |err| {
+        next.deinit(gpa);
+        return err;
+    };
+    styles.motions.deinit(gpa);
+    styles.motions = next_motions;
     styles.rules.deinit(gpa);
     styles.rules = next;
     // The index points at the sheet, which moved with the rest.
@@ -201,6 +227,13 @@ pub fn setSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics) Er
     styles.matched.reset();
     markLayout(core, Core.root);
     try styles.restyle(core);
+}
+
+/// What the sheet gives the elements of view `row` that a transition or an
+/// animation names, in the order of their elements.
+pub fn motionsOf(styles: *const Styles, row: u32) []const animation.Declared {
+    if (row >= styles.views.items.len) return &.{};
+    return styles.views.items[row].motions.items;
 }
 
 /// Forgets what was kept of view `row`, whose view was destroyed. Its tape
@@ -211,6 +244,7 @@ pub fn forget(styles: *Styles, row: u32) void {
     const view = &styles.views.items[row];
     view.renders = null;
     view.turn(true);
+    view.motions.clearRetainingCapacity();
 }
 
 /// Finds the rules of the views whose bodies ran, or of every view after a
@@ -233,6 +267,7 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
     // the last sheet computed, and the last lists hold what was declared
     // under it.
     view.turn(view.renders != renders);
+    view.motions.clearRetainingCapacity();
     view.renders = renders;
     styles.stats.views += 1;
 
@@ -287,6 +322,8 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
             styles.stats.elements += 1;
             var outer: Parent = .{ .core = core, .element = element };
             computed = cascade(&styles.rules, entries, declared_style, &outer);
+            const moves = try styles.motions.resolve(gpa, &styles.rules, entries);
+            if (moves.transition != null or moves.animation != null) try view.motions.append(gpa, .{ .node = node, .transition = moves.transition, .animation = moves.animation });
         }
         if (computed.color) |color| colors[node] = .{ .node = node, .color = color, .is_important = computed.is_color_important };
         if (try put(gpa, tape, view, &declared, &declared_style, found, &computed.style)) {
@@ -295,6 +332,7 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
         }
     }
     if (is_changed) markLayout(core, row);
+    if (view.motions.items.len != 0) try animation.note(&core.scene.animations, gpa, row);
 }
 
 /// What the parent of an element computed, which `inherit` takes: the

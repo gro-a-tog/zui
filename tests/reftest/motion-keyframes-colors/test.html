@@ -1,0 +1,31 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* A keyframe animation of the background and the border color, paused at
+   0, 1, 2 and 3 seconds of 4 by a negative delay, and held at its end by
+   forwards. CSS mixes the colors in gamma-encoded sRGB. */
+@keyframes tint {
+  from { background-color: #ff0000; border-color: #000000; }
+  to { background-color: #0000ff; border-color: #ffffff; }
+}
+.page { padding: 20px; gap: 12px; flex-direction: row; }
+.tile { width: 60px; height: 60px; border-width: 8px; border-style: solid; border-color: #888888; background-color: #00ff00; animation: tint 4s linear paused; }
+.tile.t1 { animation-delay: -1s; }
+.tile.t2 { animation-delay: -2s; }
+.tile.t3 { animation-delay: -3s; }
+.tile.end { animation-delay: -4s; animation-fill-mode: forwards; }
+</style>
+<div class="page">
+  <div class="tile"></div>
+  <div class="tile t1"></div>
+  <div class="tile t2"></div>
+  <div class="tile t3"></div>
+  <div class="tile end"></div>
+</div>
