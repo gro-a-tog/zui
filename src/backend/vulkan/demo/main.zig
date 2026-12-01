@@ -46,7 +46,7 @@ fn drawToFile(init: std.process.Init, path: []const u8) !void {
     defer renderer.deinit();
     var drawn: scene.Scene = .empty;
     defer drawn.deinit(gpa);
-    try picture.build(gpa, &drawn, logicalSize(default_size), 1, 1, true, 0);
+    try picture.build(gpa, io, &drawn, logicalSize(default_size), 1, 1, true, 0);
     try renderer.draw(&drawn);
     const pixels = try renderer.readPixels(gpa);
     defer gpa.free(pixels);
@@ -113,7 +113,7 @@ fn drawToWindow(init: std.process.Init) !void {
 
         const progress = @as(f32, @floatFromInt(index)) / (moving_frames - 1);
         builds +%= 1;
-        try picture.build(gpa, &drawn, window.size(), scale, progress, frame == 0, builds);
+        try picture.build(gpa, io, &drawn, window.size(), scale, progress, frame == 0, builds);
         try renderer.?.draw(&drawn);
         if (frame >= moving_frames) continue;
 
