@@ -21,9 +21,13 @@ const backend = @import("backend.zig");
 const geometry = @import("geometry.zig");
 const input = @import("input.zig");
 const layout = @import("layout.zig");
+const Pointer = @import("Pointer.zig");
 const Scene = @import("scene.zig").Scene;
 const paintSegment = @import("scene.zig").paint;
 const composeScene = @import("scene.zig").compose;
+const event_pass = @import("event_pass.zig");
+const Delivery = event_pass.Delivery;
+const focus = @import("focus.zig");
 const Tape = @import("Tape.zig");
 const text = @import("text.zig");
 const text_element = @import("text/element.zig");
@@ -58,11 +62,32 @@ frame: u32 = 0,
 atlas_generation: u32 = 0,
 /// What the last `update` did.
 stats: FrameStats = .{},
+/// Where the pointer is and which elements it is on.
+pointer: Pointer = .empty,
+/// What events did since the last `update`, which the next one reports.
+pending: FrameStats = .{},
+/// What the event pass under way brings to the bodies it runs. Null
+/// outside an event pass.
+delivery: ?Delivery = null,
+/// The tapes that bodies declare into during an event pass, one for each
+/// view on the path, outermost first. They keep their memory between
+/// passes.
+scratch: std.ArrayList(Tape) = .empty,
+/// The element that has the keyboard's focus.
+focused: ?Pointer.Ref = null,
+/// The bindings that key presses go through.
+keymap: []const input.Binding,
+/// The key contexts on the way out from the focused element, kept for
+/// their memory.
+contexts: std.ArrayList(Tape.Id) = .empty,
+/// Where a worker posts the wake that `Ui.invalidator` hands it.
+wake: ?*input.Wake,
 
 /// The root view is always row 0.
 pub const root = 0;
 
-const root_key: Tape.Key = @fromBackingInt(1);
+/// The key of the root view, which no slot mounts.
+pub const root_key: Tape.Key = @fromBackingInt(1);
 
 /// What one frame did.
 pub const FrameStats = struct {
@@ -75,6 +100,13 @@ pub const FrameStats = struct {
     segments_painted: u32 = 0,
     /// Segments placed, which is what composing cost.
     placements: u32 = 0,
+    /// How many times a look rewrote a record, in this frame and in the
+    /// events before it.
+    records_patched: u32 = 0,
+    /// Event passes run since the frame before.
+    event_passes: u32 = 0,
+    /// Bodies those passes ran.
+    event_views: u32 = 0,
 };
 
 pub const Options = struct {
@@ -86,12 +118,18 @@ pub const Options = struct {
     background: geometry.Color = .transparent,
     /// What a renderer draws on. The core itself draws nothing.
     surface: backend.Surface = .headless,
+    /// The bindings that key presses go through. The window keeps the
+    /// slice, so it lives as long as the window.
+    keymap: []const input.Binding = &input.default_keymap,
+    /// The queue that the owner of the window drains and hands to `wake`.
+    /// A body asks for an `Invalidator` only when the window has one.
+    wake: ?*input.Wake = null,
 };
 
 /// Creates a window whose root view is a `Root`. The first frame runs its
 /// body. The app keeps whatever `props` points at alive until `deinit`.
 pub fn init(gpa: Allocator, io: Io, comptime Root: type, props: Root.Props, options: Options) Allocator.Error!Self {
-    var core: Self = .{ .gpa = gpa, .io = io, .renderRootFn = view.Root(Root).render };
+    var core: Self = .{ .gpa = gpa, .io = io, .renderRootFn = view.Root(Root).render, .keymap = options.keymap, .wake = options.wake };
     errdefer core.deinit();
     core.scene.viewport = options.size;
     core.scene.scale = options.scale;
@@ -121,6 +159,10 @@ pub fn deinit(core: *Self) void {
     core.scene.deinit(gpa);
     core.open.deinit(gpa);
     core.repaint.deinit(gpa);
+    core.pointer.deinit(gpa);
+    for (core.scratch.items) |*tape| tape.deinit(gpa);
+    core.scratch.deinit(gpa);
+    core.contexts.deinit(gpa);
     core.* = undefined;
 }
 
@@ -137,6 +179,13 @@ pub fn invalidate(core: *Self, index: u32) void {
         dirty[at].render = true;
         at = parents[at];
     }
+}
+
+/// Marks the view whose key is `key` to run if its body asked about a state
+/// of `what` the last time it rendered. A view that is gone is left alone.
+pub fn wakeWatching(core: *Self, key: Tape.Key, what: view.Watches) void {
+    const index = core.by_key.get(key) orelse return;
+    if (core.views.items(.watches)[index].hasAny(what)) core.invalidate(index);
 }
 
 /// Gives the window a new size in logical pixels and a new scale. The next
@@ -169,17 +218,46 @@ pub fn setViewport(core: *Self, size: geometry.Size, scale: f32) void {
 /// depends on the backend and this struct does not.
 pub fn update(core: *Self, system: anytype) @TypeOf(system.*).Error!bool {
     core.stats = .{};
-    const marks = core.views.items(.dirty)[root];
-    if (!marks.render and !marks.layout and core.repaint.items.len == 0 and !core.is_stale) return false;
+    if (!core.hasWork()) {
+        // Looks alone changed some records. Every placement stands.
+        core.takePending();
+        return core.stats.records_patched != 0;
+    }
     core.is_stale = true;
     core.frame +%= 1;
-    if (marks.render) try core.render();
+    if (core.views.items(.dirty)[root].render) try core.render();
     _ = try core.layoutView(system, core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
     try core.paint(system);
+    // An element may have moved out from under the pointer, and paint left
+    // every element at rest.
+    try Pointer.refresh(core);
+    focus.afterPaint(core);
     try composeScene(&core.scene, core.gpa, core.views.items(.segment)[root]);
     core.stats.placements = @intCast(core.scene.placements.items.len);
+    core.takePending();
     core.is_stale = false;
     return true;
+}
+
+/// Whether a view has work to do or the scene is behind the views, which is
+/// whether `update` has more to do than report what looks rewrote.
+fn hasWork(core: *const Self) bool {
+    const marks = core.views.items(.dirty)[root];
+    return marks.render or marks.layout or core.repaint.items.len != 0 or core.is_stale;
+}
+
+/// Whether the next `update` will change the scene, which is whether the
+/// window needs a frame.
+pub fn needsFrame(core: *const Self) bool {
+    return core.hasWork() or core.pending.records_patched != 0;
+}
+
+/// Moves what events did since the last `update` into `stats`.
+fn takePending(core: *Self) void {
+    core.stats.records_patched = core.pending.records_patched;
+    core.stats.event_passes = core.pending.event_passes;
+    core.stats.event_views = core.pending.event_views;
+    core.pending = .{};
 }
 
 /// Runs the bodies of the marked views, from the root down.
@@ -225,7 +303,21 @@ pub fn mountView(core: *Self, comptime V: type, key: Tape.Key, parent: u32, slot
 pub fn beginRender(core: *Self, index: u32) *Tape {
     core.views.items(.renders)[index] +%= 1;
     core.stats.views_rendered += 1;
+    // The rectangles are those of the elements that are about to go, which
+    // is so even when the body fails halfway.
+    core.views.items(.dirty)[index].layout = true;
+    core.views.items(.watches)[index] = .{};
     const tape = core.tapeOf(index);
+    tape.clearRetainingCapacity();
+    return tape;
+}
+
+/// Starts a run of a body in an event pass and returns the scratch tape it
+/// declares into, emptied. `depth` is how many bodies are running around it.
+pub fn beginEvent(core: *Self, depth: u32) Allocator.Error!*Tape {
+    if (depth == core.scratch.items.len) try core.scratch.append(core.gpa, .empty);
+    core.pending.event_views += 1;
+    const tape = &core.scratch.items[depth];
     tape.clearRetainingCapacity();
     return tape;
 }
@@ -443,6 +535,7 @@ fn commitView(core: *Self, index: u32, header: *align(view.max_align) view.Heade
     views.items(.seen)[index] = views.items(.renders)[parent];
     // A new view runs at once: the body that mounts it is running.
     views.items(.dirty)[index] = .{ .render = true };
+    views.items(.watches)[index] = .{};
     views.items(.space)[index] = .{};
     views.items(.size)[index] = .{};
     views.items(.content)[index] = .{};
@@ -538,11 +631,42 @@ pub fn Window(comptime Backend: type) type {
         /// hands over every event, and calls `frame` when the platform says
         /// it is ready for one.
         pub fn dispatch(window: *@This(), event: input.Event) !void {
+            const core = &window.core;
             switch (event) {
                 .resize => |to| try window.resize(to.size, to.scale),
-                // The pointer and the keyboard reach no view yet.
-                else => {},
+                .pointer_move => |to| try Pointer.move(core, to),
+                .pointer_leave => try Pointer.leave(core),
+                .pointer_button => |button| switch (button.button) {
+                    .left => if (button.pressed) try Pointer.press(core, button.position) else try Pointer.release(core, button.position),
+                    // The other buttons reach no view yet.
+                    .middle, .right => try Pointer.move(core, button.position),
+                },
+                .scroll => |scroll| try Pointer.scroll(core, scroll.position, scroll.delta),
+                .key => |key| if (key.pressed) try focus.keyDown(core, key.keystroke),
+                .text => |committed| try focus.commitText(core, committed),
+                .frame_ready, .close_requested => {},
             }
+        }
+
+        /// Runs the views that the wakes `drained` from the window's queue
+        /// name, each in an event pass where `Ui.wasWoken` is true, and
+        /// marks them to render. A wake for a view that is gone does
+        /// nothing.
+        pub fn wake(window: *@This(), drained: input.Wake.Drained) !void {
+            const core = &window.core;
+            switch (drained) {
+                .tokens => |tokens| for (tokens) |token| {
+                    const index = core.by_key.get(@fromBackingInt(@backingInt(token))) orelse continue;
+                    try event_pass.run(core, index, .{ .wake = index });
+                },
+                .everything => try event_pass.runAll(core, .{ .wake = null }),
+            }
+        }
+
+        /// Whether the next `frame` has anything to draw. An app asks the
+        /// platform for a frame only while this holds.
+        pub fn needsFrame(window: *const @This()) bool {
+            return window.core.needsFrame();
         }
 
         /// Brings the scene up to date and draws it. A frame with nothing

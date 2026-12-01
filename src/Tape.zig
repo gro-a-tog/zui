@@ -8,7 +8,9 @@
 //! Modelled on std/zig/Ast.zig: `nodes` is a `MultiArrayList`, and a node
 //! refers to anything of variable size by index. A text element names its
 //! text as a node of std/zig/Zir.zig names a string: by where it starts in
-//! one list of bytes.
+//! one list of bytes. What few elements have past layout and paint lives in
+//! a list beside `nodes`, as `extra_data` does in Ast.zig, so that an
+//! element which lacks it pays nothing for it.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -129,6 +131,69 @@ pub const Text = struct {
     content: geometry.Size = .{},
 };
 
+/// An element that input can reach: what it declared past layout and paint.
+/// Most elements declare none of it and have no target.
+pub const Target = struct {
+    /// The element, as an index into `nodes`.
+    node: u32,
+    flags: Flags,
+    hover: style.Look,
+    active: style.Look,
+    focus: style.Look,
+    key_context: Id,
+    /// Written by paint: the element's record in its view's segment. An
+    /// element with a look always has one, so that the look has a record to
+    /// rewrite and never has to move another.
+    record: u32 = no_record,
+
+    /// The `record` of an element that paint has not reached or that has no
+    /// look. It is past the end of every segment.
+    pub const no_record = std.math.maxInt(u32);
+
+    pub const Flags = bitpack struct(u8) {
+        clickable: bool = false,
+        /// The element has a hover look.
+        hover: bool = false,
+        /// The element has an active look.
+        active: bool = false,
+        /// The element has a focus look.
+        focus: bool = false,
+        focusable: bool = false,
+        scrollable: bool = false,
+        _: u2 = 0,
+
+        /// What makes an element take the pointer.
+        pub const pointer: Flags = .{ .clickable = true, .hover = true, .focusable = true };
+
+        /// The looks an element may have.
+        pub const looks: Flags = .{ .hover = true, .active = true, .focus = true };
+
+        /// Whether any flag of `wanted` is set.
+        pub fn hasAny(flags: Flags, wanted: Flags) bool {
+            return (@backingInt(flags) & @backingInt(wanted)) != 0;
+        }
+    };
+
+    /// What `box` declares for the element at `node`.
+    pub inline fn init(node: u32, box: style.Box) Target {
+        return .{
+            .node = node,
+            .flags = .{
+                .clickable = box.clickable,
+                .hover = box.hover.isSet(),
+                .active = box.active.isSet(),
+                .focus = box.focus.isSet(),
+                .focusable = box.focusable,
+                .scrollable = box.scrollable,
+            },
+            .hover = box.hover,
+            .active = box.active,
+            .focus = box.focus,
+            .key_context = box.key_context,
+        };
+    }
+};
+
 nodes: std.MultiArrayList(Element) = .empty,
 /// One for each element of kind `text`, in declaration order.
 texts: std.ArrayList(Text) = .empty,
@@ -142,6 +207,8 @@ bytes: std.ArrayList(u8) = .empty,
 /// again hashes and measures only the texts that changed.
 last_texts: std.ArrayList(Text) = .empty,
 last_bytes: std.ArrayList(u8) = .empty,
+/// The elements that input can reach, in declaration order.
+targets: std.ArrayList(Target) = .empty,
 
 pub const empty: Tape = .{};
 
@@ -151,6 +218,7 @@ pub fn deinit(tape: *Tape, gpa: Allocator) void {
     tape.bytes.deinit(gpa);
     tape.last_texts.deinit(gpa);
     tape.last_bytes.deinit(gpa);
+    tape.targets.deinit(gpa);
     tape.* = undefined;
 }
 
@@ -162,6 +230,7 @@ pub fn clearRetainingCapacity(tape: *Tape) void {
     tape.nodes.clearRetainingCapacity();
     tape.texts.clearRetainingCapacity();
     tape.bytes.clearRetainingCapacity();
+    tape.targets.clearRetainingCapacity();
 }
 
 /// Appends a text and returns its index. `run` names bytes that are in
@@ -199,6 +268,17 @@ pub fn forgetLines(tape: *Tape) void {
     }
     tape.last_texts.clearRetainingCapacity();
     tape.last_bytes.clearRetainingCapacity();
+}
+
+/// The target of the element at `node`, as an index into `targets`, or null
+/// when the element has none.
+pub fn targetOf(tape: *const Tape, node: u32) ?u32 {
+    const index = std.sort.binarySearch(Target, tape.targets.items, node, orderNode) orelse return null;
+    return @intCast(index);
+}
+
+fn orderNode(node: u32, target: Target) std.math.Order {
+    return std.math.order(node, target.node);
 }
 
 test hashKey {

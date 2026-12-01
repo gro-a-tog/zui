@@ -11,6 +11,7 @@
 const std = @import("std");
 
 pub const App = @import("app.zig").App;
+pub const Pointer = @import("Pointer.zig");
 pub const Tape = @import("Tape.zig");
 pub const Ui = @import("Ui.zig");
 pub const Window = @import("Window.zig").Window;
@@ -18,11 +19,15 @@ pub const Window = @import("Window.zig").Window;
 pub const backend = @import("backend.zig");
 pub const color = @import("color.zig");
 pub const edit = @import("edit.zig");
+pub const event_pass = @import("event_pass.zig");
+pub const focus = @import("focus.zig");
 pub const geometry = @import("geometry.zig");
+pub const hit = @import("hit.zig");
 pub const image = @import("image.zig");
 pub const input = @import("input.zig");
 pub const inspect = @import("inspect.zig");
 pub const layout = @import("layout.zig");
+pub const looks = @import("looks.zig");
 pub const motion = @import("motion.zig");
 pub const scene = @import("scene.zig");
 pub const software = @import("software/root.zig");

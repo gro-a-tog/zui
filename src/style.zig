@@ -40,7 +40,21 @@ pub const Border = struct {
     color: Color = .transparent,
 };
 
-/// One element. Layout fields first, then paint.
+/// What an element paints differently while the pointer or the keyboard is
+/// on it. A null field keeps what the element declared. zui applies a look
+/// by rewriting the element's record, so a look runs no body and no layout,
+/// and so it has no field that layout reads.
+pub const Look = struct {
+    background: ?Color = null,
+    border_color: ?Color = null,
+
+    /// Whether the look changes anything.
+    pub inline fn isSet(look: Look) bool {
+        return look.background != null or look.border_color != null;
+    }
+};
+
+/// One element. Layout fields first, then paint, then input.
 pub const Box = struct {
     /// Tells this element from its siblings across frames. A stateful
     /// element, a mounted view, and an element declared in a loop need one.
@@ -58,6 +72,37 @@ pub const Box = struct {
     background: Color = .transparent,
     border: Border = .{},
     radius: geometry.Corners = .{},
+    /// What it paints while the pointer is over it or over an element
+    /// inside it.
+    hover: Look = .{},
+    /// What it paints from a press of the left button on it until the
+    /// release, while the pointer stays on it. Only a `clickable` element
+    /// is pressed. Where `hover` sets the same field, `active` wins.
+    active: Look = .{},
+    /// What it paints while it has the keyboard's focus. Where `hover` or
+    /// `active` sets the same field, they win.
+    focus: Look = .{},
+
+    /// A press and a release of the pointer's left button on it are a click,
+    /// which `Ui.wasClicked` reports.
+    clickable: bool = false,
+    /// It takes the keyboard's focus: from a press of the pointer's left
+    /// button on it, and from the actions `focus_next` and `focus_prev`,
+    /// which go through focusable elements in declaration order.
+    focusable: bool = false,
+    /// A wheel or a touchpad that scrolls over it reaches it, unless an
+    /// element over it asks for scrolling too. `Ui.scrollDelta` reports it.
+    scrollable: bool = false,
+    /// While the focused element is this one or is inside it, the bindings
+    /// of the keymap that name this context apply.
+    key_context: Tape.Id = .none,
+
+    /// Whether the element asks for anything past layout and paint, which is
+    /// whether the tape keeps a `Tape.Target` for it.
+    pub inline fn isTarget(box: Box) bool {
+        return box.clickable or box.focusable or box.scrollable or box.key_context != .none or
+            box.hover.isSet() or box.active.isSet() or box.focus.isSet();
+    }
 };
 
 /// Where a text may start a new row besides its hard line breaks.

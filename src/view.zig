@@ -133,7 +133,32 @@ pub const Dirty = bitpack struct(u8) {
     /// the view takes its size from the space it is laid out in.
     takes_width: bool = false,
     takes_height: bool = false,
-    _: u1 = 0,
+    /// The body runs in the event pass that is under way: the event is for
+    /// this view or for one under it.
+    event: bool = false,
+};
+
+/// What a body asked about the last time it ran to render. A change of one
+/// of these on an element of the view runs the body again, and a view that
+/// asked about none is left alone, which is how a look costs no app code.
+pub const Watches = bitpack struct(u8) {
+    /// It called `Ui.isHovered`.
+    hover: bool = false,
+    /// It called `Ui.isPressed`.
+    press: bool = false,
+    /// It called `Ui.isFocused`.
+    focus: bool = false,
+    _: u5 = 0,
+
+    /// Whether any state of `what` is watched.
+    pub fn hasAny(watches: Watches, what: Watches) bool {
+        return (@backingInt(watches) & @backingInt(what)) != 0;
+    }
+
+    /// The states of both.
+    pub fn with(watches: Watches, what: Watches) Watches {
+        return @fromBackingInt(@backingInt(watches) | @backingInt(what));
+    }
 };
 
 /// The width and height a view was laid out in.
@@ -156,6 +181,7 @@ pub const Record = struct {
     /// number is behind was not mounted by the parent's last render.
     seen: u32,
     dirty: Dirty,
+    watches: Watches,
     tape: Tape,
     /// The segment this view paints into.
     segment: u32,

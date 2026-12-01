@@ -206,12 +206,13 @@ pub const Scene = struct {
 };
 
 /// Paints a laid-out tape into the segment of its view: one quad for each
-/// element that has a background or a border, in declaration order, the
-/// glyphs of each text, and one child for each slot. `segments` gives the
-/// segment of each view, by the index a slot holds. `system` is a pointer to
-/// the `text.System` that laid the texts out, and what it rasterizes on the
-/// way goes to `scene.uploads`. `frame` is the number of the frame, which
-/// `text/element.zig` explains.
+/// element that has a background, a border or a look, in declaration order,
+/// the glyphs of each text, and one child for each slot. Every element
+/// paints as it does at rest, and each target learns where its record is.
+/// `segments` gives the segment of each view, by the index a slot holds.
+/// `system` is a pointer to the `text.System` that laid the texts out, and
+/// what it rasterizes on the way goes to `scene.uploads`. `frame` is the
+/// number of the frame, which `text/element.zig` explains.
 pub fn paint(
     scene: *Scene,
     gpa: Allocator,
@@ -232,35 +233,43 @@ pub fn paint(
 
     var low: @Vector(2, f32) = @splat(std.math.inf(f32));
     var high: @Vector(2, f32) = @splat(-std.math.inf(f32));
-    for (nodes.items(.kind), nodes.items(.paint), nodes.items(.rect), 0..) |kind, *look, rect, n| {
-        if (look.background.a != 0 or (look.border_color.a != 0 and hasBorder(look.border_widths))) {
-            segment.records.appendAssumeCapacity(.quad(.{
-                .rect = rect,
-                .background = look.background,
-                .border_color = look.border_color,
-                .border_widths = look.border_widths,
-                .corner_radii = look.radius,
-            }));
-            low = @min(low, @Vector(2, f32){ rect.x, rect.y });
-            high = @max(high, @Vector(2, f32){ rect.x + rect.w, rect.y + rect.h });
-        }
-        switch (kind) {
-            .box => {},
-            .slot => {
-                const padding = nodes.items(.layout)[n].padding;
-                try segment.children.append(gpa, .{
-                    .segment = segments[nodes.items(.payload)[n]],
-                    .before = @intCast(segment.records.items.len),
-                    .origin = .{ .x = rect.x + padding.left, .y = rect.y + padding.top },
-                });
-            },
-            .text => {
-                const drawn = try paintText(scene, gpa, system, frame, tape, segment, n);
-                low = @min(low, @Vector(2, f32){ drawn.x, drawn.y });
-                high = @max(high, @Vector(2, f32){ drawn.x + drawn.w, drawn.y + drawn.h });
-            },
-        }
-    }
+    const kinds = nodes.items(.kind);
+    const looks = nodes.items(.paint);
+    const rects = nodes.items(.rect);
+    var runs: Runs = .{ .targets = tape.targets.items, .end = nodes.len };
+    while (runs.next(segment.records.items.len)) |run| switch (run.has_look) {
+        // Each case is a loop of its own, so that the loop over elements
+        // with no look does not ask about one.
+        inline else => |has_look| for (kinds[run.start..run.end], looks[run.start..run.end], rects[run.start..run.end], run.start..) |kind, *look, rect, n| {
+            if (has_look or look.background.a != 0 or (look.border_color.a != 0 and hasBorder(look.border_widths))) {
+                segment.records.appendAssumeCapacity(.quad(.{
+                    .rect = rect,
+                    .background = look.background,
+                    .border_color = look.border_color,
+                    .border_widths = look.border_widths,
+                    .corner_radii = look.radius,
+                }));
+                low = @min(low, @Vector(2, f32){ rect.x, rect.y });
+                high = @max(high, @Vector(2, f32){ rect.x + rect.w, rect.y + rect.h });
+            }
+            switch (kind) {
+                .box => {},
+                .slot => {
+                    const padding = nodes.items(.layout)[n].padding;
+                    try segment.children.append(gpa, .{
+                        .segment = segments[nodes.items(.payload)[n]],
+                        .before = @intCast(segment.records.items.len),
+                        .origin = .{ .x = rect.x + padding.left, .y = rect.y + padding.top },
+                    });
+                },
+                .text => {
+                    const drawn = try paintText(scene, gpa, system, frame, tape, segment, n);
+                    low = @min(low, @Vector(2, f32){ drawn.x, drawn.y });
+                    high = @max(high, @Vector(2, f32){ drawn.x + drawn.w, drawn.y + drawn.h });
+                },
+            }
+        },
+    };
     segment.bounds = if (segment.records.items.len == 0) .{} else .{ .x = low[0], .y = low[1], .w = high[0] - low[0], .h = high[1] - low[1] };
 }
 
@@ -291,6 +300,60 @@ noinline fn paintText(
 
 fn hasBorder(widths: geometry.Edges) bool {
     return widths.top > 0 or widths.right > 0 or widths.bottom > 0 or widths.left > 0;
+}
+
+/// The elements of a tape as paint walks them: the elements between two
+/// targets in one run, and an element with a look in a run of its own. An
+/// element with no target then costs nothing for the targets of others.
+/// An iterator with a `next`, as `std.mem.TokenIterator` is.
+const Runs = struct {
+    /// The targets no run has reached, in the order of their elements.
+    targets: []Tape.Target,
+    /// The first element no run has covered.
+    start: usize = 0,
+    /// One past the last element.
+    end: usize,
+
+    const Run = struct {
+        start: usize,
+        end: usize,
+        /// The run is one element that has a look. It paints a record even
+        /// when it shows nothing, because the look rewrites that record.
+        has_look: bool,
+    };
+
+    /// Returns the next run. `record` is where the first record that the
+    /// run paints will be, which an element with a look is told.
+    fn next(runs: *Runs, record: usize) ?Run {
+        const start = runs.start;
+        while (runs.targets.len != 0) {
+            const target = &runs.targets[0];
+            if (target.node > start) {
+                runs.start = target.node;
+                return .{ .start = start, .end = target.node, .has_look = false };
+            }
+            runs.targets = runs.targets[1..];
+            if (!target.flags.hasAny(.looks)) continue;
+            target.record = @intCast(record);
+            runs.start = start + 1;
+            return .{ .start = start, .end = start + 1, .has_look = true };
+        }
+        if (start == runs.end) return null;
+        runs.start = runs.end;
+        return .{ .start = start, .end = runs.end, .has_look = false };
+    }
+};
+
+/// The record of an element whose rectangle is `rect` and that paints as
+/// `look` says, which is the record `paint` writes for it.
+pub fn quadOf(rect: Rect, look: Tape.Paint) Record {
+    return .quad(.{
+        .rect = rect,
+        .background = look.background,
+        .border_color = look.border_color,
+        .border_widths = look.border_widths,
+        .corner_radii = look.radius,
+    });
 }
 
 /// Fills `placements` and `items` for the segments that show in the

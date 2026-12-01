@@ -15,8 +15,15 @@ pub const Backend = struct {
 /// A window on the testing backend.
 pub const Window = @import("Window.zig").Window(Backend);
 
+/// Drives windows on the testing backend as a user does.
+pub const Harness = @import("testing/Harness.zig");
+
 test Backend {
     comptime backend.check(Backend);
     std.testing.refAllDecls(Backend.Platform);
     std.testing.refAllDecls(Backend.Renderer);
+}
+
+test Harness {
+    _ = Harness;
 }
