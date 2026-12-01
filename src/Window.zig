@@ -19,6 +19,7 @@ const assert = std.debug.assert;
 const Io = std.Io;
 const accessibility = @import("accessibility.zig");
 const backend = @import("backend.zig");
+const cascade = @import("css/cascade.zig");
 const geometry = @import("geometry.zig");
 const input = @import("input.zig");
 const layout = @import("layout.zig");
@@ -118,6 +119,9 @@ is_accessible: bool = false,
 accessible: accessibility.Recorder = .empty,
 /// The elements that could show a look at the last `update`.
 lit: Lit = .{},
+/// The sheet read at run time that styles the window, and what the cascade
+/// keeps for it, or null for none.
+styles: ?*cascade.Styles = null,
 
 /// The root view is always row 0.
 pub const root = 0;
@@ -167,11 +171,14 @@ pub const Options = struct {
     /// changed. A window whose renderer draws only the damage always does,
     /// and one whose renderer draws all of every frame need not.
     has_damage: bool = false,
+    /// A sheet in CSS that styles the window's elements at run time, over
+    /// what each declares, as `setSheet` sets one. The window keeps a copy.
+    sheet: ?[]const u8 = null,
 };
 
 /// Creates a window whose root view is a `Root`. The first frame runs its
 /// body. The app keeps whatever `props` points at alive until `deinit`.
-pub fn init(gpa: Allocator, io: Io, comptime Root: type, props: Root.Props, options: Options) Allocator.Error!Self {
+pub fn init(gpa: Allocator, io: Io, comptime Root: type, props: Root.Props, options: Options) cascade.Styles.Error!Self {
     var core: Self = .{ .gpa = gpa, .io = io, .renderRootFn = view.Root(Root).render, .keymap = options.keymap, .wake = options.wake };
     errdefer core.deinit();
     try accessibility.setWindowName(&core, options.title);
@@ -189,6 +196,7 @@ pub fn init(gpa: Allocator, io: Io, comptime Root: type, props: Root.Props, opti
         return err;
     };
     core.commitView(index, header, root_key, root, 0);
+    if (options.sheet) |source| try core.setSheet(source, null);
     return core;
 }
 
@@ -201,6 +209,7 @@ pub fn deinit(core: *Self) void {
         children.deinit(gpa);
         if (retired) |header| header.free(gpa);
     }
+    if (core.styles) |styles| styles.destroy(gpa);
     core.views.deinit(gpa);
     core.free_views.deinit(gpa);
     core.by_key.deinit(gpa);
@@ -482,16 +491,28 @@ fn notePainted(core: *Self, index: u32) Allocator.Error!void {
     try drawn.origins.ensureTotalCapacity(core.gpa, segment.clips.items.len);
 }
 
-/// Runs the bodies of the marked views, from the root down.
+/// Runs the bodies of the marked views, from the root down, and restyles
+/// them from the window's sheet, if it has one.
 pub fn render(core: *Self) Allocator.Error!void {
     core.open.clearRetainingCapacity();
     var ui: Ui = .{ .core = core, .current = root, .key = root_key, .tape = core.tapeOf(root), .base = 0 };
     try core.renderRootFn(core.views.items(.header)[root], &ui);
+    if (core.styles) |styles| try styles.restyle(core);
 }
 
 /// The tape of view `index`. A mount that adds a row moves it.
 pub fn tapeOf(core: *Self, index: u32) *Tape {
     return &core.views.items(.tape)[index];
+}
+
+/// Styles the window from `source`, a sheet in CSS, or from no sheet when
+/// it is null, and marks what it restyled for the next frame to lay out and
+/// paint. The window keeps a copy. It restyles every view and runs no body,
+/// so it must not be called from a body that renders. A sheet that is not
+/// valid CSS changes nothing and fails with `error.ParseCss`, and
+/// `diagnostics` says why.
+pub fn setSheet(core: *Self, source: ?[]const u8, diagnostics: ?*cascade.Diagnostics) cascade.Styles.Error!void {
+    try cascade.Styles.setSheet(core, source, diagnostics);
 }
 
 /// Finds the view of type `V` that the slot with `key` mounted the last time
@@ -841,6 +862,7 @@ fn destroyView(core: *Self, index: u32) void {
     children.clearRetainingCapacity();
 
     if (core.timers.count() != 0) timer.drop(core, index);
+    if (core.styles) |styles| styles.forget(index);
     // The memory waits in the row for the next view of the same type.
     views.items(.header)[index].retire(core.io);
     views.items(.retired)[index] = views.items(.header)[index];
@@ -988,6 +1010,14 @@ pub fn Window(comptime Backend: type) type {
         /// last time it ran.
         pub fn invalidate(window: *@This()) void {
             window.core.invalidate(root);
+        }
+
+        /// Styles the window from `source`, a sheet in CSS, from the next
+        /// frame on, as `Options.sheet` does, or from no sheet when it is
+        /// null. The next frame restyles every view and runs no body. A
+        /// sheet that is not valid CSS changes nothing.
+        pub fn setSheet(window: *@This(), source: ?[]const u8, diagnostics: ?*cascade.Diagnostics) cascade.Styles.Error!void {
+            try window.core.setSheet(source, diagnostics);
         }
 
         /// Gives the window a new size in logical pixels and a new scale,
