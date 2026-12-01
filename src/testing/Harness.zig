@@ -12,6 +12,9 @@
 //! harness stays where it is once it has opened a window, as an allocator
 //! such as `std.heap.ArenaAllocator` does.
 //!
+//! The windows run on a clock that only `advance` moves, so a test of a
+//! timer says how much time passes and waits for none of it.
+//!
 //! Modelled on std/testing.zig for the `expect` style of failing with an
 //! error, and on std/heap/arena_allocator.zig for a struct that wraps the
 //! allocator it is given.
@@ -35,6 +38,9 @@ io: Io,
 counter: std.testing.FailingAllocator,
 options: Options,
 windows: std.ArrayList(*Driver) = .empty,
+/// The windows' clock, which only `advance` moves, so that a test of a
+/// timer takes no real time.
+now: Io.Timestamp = .zero,
 
 pub const Options = struct {
     /// The keymap of every window the harness opens.
@@ -78,9 +84,24 @@ pub fn openWindow(harness: *Harness, comptime Root: type, props: Root.Props, opt
     if (options.keymap.ptr == &input.default_keymap) window_options.keymap = harness.options.keymap;
     driver.* = .{ .harness = harness, .window = try .init(harness.counter.allocator(), harness.io, Root, props, window_options) };
     errdefer driver.window.deinit();
+    try driver.window.runTimers(harness.now);
     try driver.settle();
     harness.windows.appendAssumeCapacity(driver);
     return driver;
+}
+
+/// Moves the clock on by `duration`. Then, in each window, runs the views
+/// whose timers came due and those that asked for the next frame, and runs
+/// frames until the window settles. Each call stands for one frame the
+/// platform takes, so a frame timer comes due once in each.
+pub fn advance(harness: *Harness, duration: Io.Duration) !void {
+    harness.now = harness.now.addDuration(duration);
+    for (harness.windows.items) |driver| {
+        const start = harness.counter.allocations;
+        try driver.window.runTimers(harness.now);
+        try driver.window.runFrameTimers();
+        try driver.settleFrom(start);
+    }
 }
 
 /// An element, by the `id` it was declared with. When several elements have
