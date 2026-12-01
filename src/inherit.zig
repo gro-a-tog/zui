@@ -163,6 +163,24 @@ pub fn restyleQueued(core: *Core) Allocator.Error!void {
     core.restyles.queue.clearRetainingCapacity();
 }
 
+/// A group that no window hands out, which every comparison with one tells
+/// apart. Only `Handed.declared` holds it, which is compared and never
+/// read for its values.
+const forgotten: Group = @fromBackingInt(std.math.maxInt(u32));
+
+/// Forgets every group of the window, which met more than its limit, and
+/// what each view's slot handed it, so that every mount looks at its view
+/// again. A view's group is the defaults until `restyleAll` restyles every
+/// view after the frame's bodies, and the groups the frame needs come back,
+/// in the capacity the forgotten ones left.
+pub fn forget(core: *Core) void {
+    core.groups.clearRetainingCapacity();
+    for (core.handed.items) |*record| {
+        record.group = .defaults;
+        record.declared = forgotten;
+    }
+}
+
 /// Restyles every view from the root, with no body, in a window with no
 /// sheet: after a sheet goes, and after the groups were forgotten.
 pub fn restyleAll(core: *Core) Allocator.Error!void {
@@ -581,6 +599,30 @@ const Deep = struct {
         }
     }
 };
+
+test "a window that met more groups than its limit forgets them, and draws as before with no body" {
+    for ([_]?[]const u8{ null, ".x { gap: 1px }" }) |sheet| {
+        var failing: std.testing.FailingAllocator = .init(testing.allocator, .{});
+        var ink: Ink = .{};
+        var window: TestWindow = try .init(failing.allocator(), testing.io, Page(Middle), .{ .ink = &ink }, .{ .sheet = sheet });
+        defer window.deinit();
+        window.core.groups.limit = 4;
+        try window.frame();
+        var allocations: usize = 0;
+        for (0..20) |i| {
+            // The first rounds grow what the forgetting reuses.
+            if (i == 10) allocations = failing.allocations;
+            ink.color = .rgb(@intCast(0x010000 * (i + 1)));
+            window.invalidate();
+            try window.frame();
+            try testing.expect(window.core.groups.count() <= window.core.groups.limit + 1);
+            var buffer: [2]Glyph = undefined;
+            for (try glyphs(&window, &buffer)) |glyph| try testing.expectEqual(ink.color, glyph.color);
+        }
+        try testing.expectEqual([3]u32{ 21, 1, 1 }, ink.runs);
+        try testing.expectEqual(allocations, failing.allocations);
+    }
+}
 
 test "a warm frame allocates nothing with deep nesting, a sheet, and a restyle with no body" {
     for ([_]?[]const u8{ null, ".ten { color: #00ff00; line-height: 20px }" }) |sheet| {

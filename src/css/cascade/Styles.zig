@@ -208,6 +208,19 @@ pub fn restyle(styles: *Styles, core: *Core) Allocator.Error!void {
     core.restyles.queue.clearRetainingCapacity();
 }
 
+/// Restyles every view from the root with the rules `matched` keeps, after
+/// the window forgot its groups. It runs no body.
+pub fn restyleAll(styles: *Styles, core: *Core) Allocator.Error!void {
+    core.handed.items[Core.root].group = .defaults;
+    try styles.restyleTree(core, Core.root);
+    core.restyles.queue.clearRetainingCapacity();
+}
+
+fn restyleTree(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
+    try styles.restyleView(core, row);
+    for (core.views.items(.children)[row].items) |child| try styles.restyleTree(core, child);
+}
+
 /// Restyles every element of view `row` from the rules `matched` keeps,
 /// and its texts and icons from the groups its elements hand down.
 fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {

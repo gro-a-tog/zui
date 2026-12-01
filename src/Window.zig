@@ -531,7 +531,13 @@ fn notePainted(core: *Self, index: u32) Allocator.Error!void {
 /// changed in a view whose body did not run, and the bodies on the way to
 /// it run once more, at most twice. A frame whose bodies keep changing
 /// what such a view reads leaves the last marks for the next frame.
+///
+/// A window that met more groups than `Groups.limit` forgets them all as
+/// the frame starts, and restyles every view after the first bodies, which
+/// runs no body.
 pub fn render(core: *Self) Allocator.Error!void {
+    var is_forgetting = core.groups.count() > core.groups.limit;
+    if (is_forgetting) inherit.forget(core);
     for (0..3) |_| {
         // A `Ui` starts with no scope, whatever `scopes` still holds.
         core.open.clearRetainingCapacity();
@@ -539,9 +545,13 @@ pub fn render(core: *Self) Allocator.Error!void {
         try core.renderRootFn(core.views.items(.header)[root], &ui);
         if (core.styles) |styles| {
             try styles.restyle(core);
+            if (is_forgetting) try styles.restyleAll(core);
+        } else if (is_forgetting) {
+            try inherit.restyleAll(core);
         } else if (core.restyles.queue.items.len != 0) {
             try inherit.restyleQueued(core);
         }
+        is_forgetting = false;
         if (!core.views.items(.dirty)[root].render) return;
     }
 }

@@ -34,6 +34,11 @@ const Groups = @This();
 /// entry's.
 values: std.array_hash_map.Auto(Key, void) = .empty,
 memo: std.AutoHashMapUnmanaged(Step, Group) = .empty,
+/// How many groups it keeps before the window forgets them all, which
+/// `Window.render` checks as a frame starts. Values that change in every
+/// frame, such as an animated color, would otherwise grow it for as long
+/// as they change.
+limit: usize = 4096,
 
 pub const empty: Groups = .{};
 
