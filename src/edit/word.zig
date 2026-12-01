@@ -86,6 +86,28 @@ test kindOf {
     try std.testing.expectEqual(.punctuation, kindOf("👋🏽"));
 }
 
+test "a space is a code point with the White_Space property, and no other is" {
+    // The ranges that `PropList.txt` of Unicode 18.0.0 gives the property.
+    const white_space = [_]struct { u21, u21 }{
+        .{ 0x0009, 0x000D }, .{ 0x0020, 0x0020 }, .{ 0x0085, 0x0085 }, .{ 0x00A0, 0x00A0 },
+        .{ 0x1680, 0x1680 }, .{ 0x2000, 0x200A }, .{ 0x2028, 0x2029 }, .{ 0x202F, 0x202F },
+        .{ 0x205F, 0x205F }, .{ 0x3000, 0x3000 },
+    };
+    var code_point: u21 = 0;
+    while (code_point <= 0x10FFFF) : (code_point += 1) {
+        // A surrogate has no encoding to hand to `kindOf`.
+        if (!std.unicode.utf8ValidCodepoint(code_point)) continue;
+        var buffer: [4]u8 = undefined;
+        const len = try std.unicode.utf8Encode(code_point, &buffer);
+        const is_white_space = for (white_space) |range| {
+            const first, const last = range;
+            if (code_point >= first and code_point <= last) break true;
+        } else false;
+        errdefer std.debug.print("failed on U+{X:0>4}\n", .{code_point});
+        try std.testing.expectEqual(is_white_space, kindOf(buffer[0..len]) == .space);
+    }
+}
+
 /// Checks `nextEnd` against `marked`, which is the text with a `|` at the
 /// offset to start from and at every stop that moving forward makes after it.
 fn expectStops(marked: []const u8) !void {
