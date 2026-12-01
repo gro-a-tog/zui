@@ -82,6 +82,13 @@ sample of `scroll` covers handing the wheel event to the library as well as
 building the frame, because the event is the change in state. The library
 keeps the scroll offset, so no application code needs to run.
 
+A library may leave out of its scene the rectangles its clip hides
+entirely, so the two sides count different rectangles for `scroll`, and
+that is not a fault. gpui leaves them out as it inserts them into its scene
+and counts what shows. zui keeps every rectangle under the clip and lets the
+GPU's scissor cut it, so it counts the whole grid and hands the GPU more to
+draw, which this sample of CPU time does not show.
+
 Each side implements a variant the way a competent user of that library would
 write it for speed. For `one-cell`, that means each row is a unit the library
 can keep when it does not change: a cached view in gpui, a view in zui.
