@@ -27,6 +27,25 @@
 //! that frame. Everything keeps its capacity, so a steady frame allocates
 //! nothing.
 //!
+//! A worker, a task that `io` runs on a thread of its own from the first
+//! draw until `deinit`, records the commands, submits them and presents, so
+//! that the caller of `draw` spends little more than what building the frame
+//! cost. `draw` keeps what reads the scene's records and texels: the copy of
+//! the segments that changed and of the uploaded texels to memory the GPU
+//! reads. It copies the rest of what recording reads, the items, the
+//! placements and the uploads, into a `Snapshot` the frame owns, and wakes
+//! the worker. The core may then rewrite the scene while the worker records.
+//! The worker is started with `io.concurrent` and stopped with `cancel`, as
+//! `std.Progress` (std/Progress.zig) runs its updates, and the two sides
+//! share their counts under a mutex with a condition for each direction, as
+//! `std.Io.Queue` (std/Io.zig) shares its buffer.
+//!
+//! A draw waits for the worker only when the worker still records the frame
+//! the draw reuses, the one from two draws back, since it reads that frame's
+//! snapshot and buffers. `resize`, `readPixels`, `waitIdle` and `deinit`
+//! wait until the worker has finished every frame it was handed, since they
+//! replace or read what it draws into.
+//!
 //! The instance and the device are not the renderer's. A `Context` holds
 //! them for every renderer of an app, and `Context.zig` says why one per
 //! renderer fails.
@@ -50,6 +69,8 @@ pub const Context = @import("Context.zig");
 const log = std.log.scoped(.vulkan);
 
 gpa: Allocator,
+/// What the worker runs on, and what its waits block through.
+io: std.Io,
 /// Where the instance and the device come from.
 context: *Context,
 /// The window's surface, or null when headless.
@@ -64,12 +85,36 @@ atlases: [atlas_count]vk.Image,
 pipeline: vk.Pipeline,
 target: Target,
 frames: [frame_count]Frame,
-/// The frame the next draw records.
-next_frame: usize,
 /// Counts draws, so that a slot can say which draw last looked at it.
 draws: u32 = 0,
 /// What the last draw did.
 stats: Stats = .{},
+/// The task that records, submits and presents what `draw` hands it.
+worker: Worker = .unstarted,
+/// Guards `handed`, `finished` and `failure`, which `draw` and the worker
+/// share.
+lock: std.Io.Mutex = .init,
+/// Signaled when `handed` grows.
+handed_changed: std.Io.Condition = .init,
+/// Signaled when `finished` grows.
+finished_changed: std.Io.Condition = .init,
+/// The frames handed to the worker, and the frames it finished, each
+/// counted from the first and wrapping. Frame `n` is `frames[n % frame_count]`,
+/// so the next draw records `frames[handed % frame_count]`.
+handed: u32 = 0,
+finished: u32 = 0,
+/// The first error the worker met. Every later draw returns it, since the
+/// frame that failed may have left a fence that is never signaled.
+failure: ?vk.Error = null,
+
+/// Whether the worker runs.
+const Worker = union(enum) {
+    /// No draw has started it yet.
+    unstarted,
+    /// `io` runs nothing concurrently, so `draw` records each frame itself.
+    unavailable,
+    running: std.Io.Future(std.Io.Cancelable!void),
+};
 
 /// What one draw did, for a test or a benchmark to read.
 pub const Stats = struct {
@@ -140,11 +185,11 @@ const Setup = struct {
 
     /// Submits what was recorded since `begin` and blocks until the GPU has
     /// finished it.
-    fn finish(setup: Setup, device: vk.Device) !void {
+    fn finish(setup: Setup, context: *Context, io: std.Io) !void {
         try setup.commands.end();
-        try device.resetFence(setup.finished);
-        try device.submit(setup.commands, .{ .fence = setup.finished });
-        try device.waitForFence(setup.finished);
+        try context.device.resetFence(setup.finished);
+        try context.submit(io, setup.commands, .{ .fence = setup.finished });
+        try context.device.waitForFence(setup.finished);
     }
 };
 
@@ -164,6 +209,8 @@ const Frame = struct {
     used: u32 = 0,
     /// Atlas texels on their way to the textures.
     staging: vk.Buffer,
+    /// What the worker records the frame from.
+    snapshot: Snapshot = .{},
 
     /// The copy of one segment.
     const Slot = struct {
@@ -201,12 +248,44 @@ const Frame = struct {
     }
 
     fn deinit(frame: *Frame, gpa: Allocator, device: vk.Device) void {
+        frame.snapshot.deinit(gpa);
         frame.slots.deinit(gpa);
         frame.staging.deinit(device);
         frame.instances.deinit(device);
         device.destroySemaphore(frame.acquired);
         device.destroyFence(frame.finished);
         frame.* = undefined;
+    }
+};
+
+/// What recording a frame reads of the scene, copied by `draw`, so that the
+/// core may rewrite the scene while the worker records.
+const Snapshot = struct {
+    scale: f32 = 1,
+    background: geometry.Color = .transparent,
+    items: std.ArrayList(scene.DrawItem) = .empty,
+    placements: std.ArrayList(scene.Placement) = .empty,
+    /// Where each upload goes in an atlas. `draw` has already copied the
+    /// texels to the frame's staging buffer, so `start` is not read.
+    uploads: std.ArrayList(scene.AtlasUpload) = .empty,
+
+    /// Copies what recording reads of `drawn`, keeping the lists' memory.
+    fn copy(snapshot: *Snapshot, gpa: Allocator, drawn: *const scene.Scene) Allocator.Error!void {
+        snapshot.scale = drawn.scale;
+        snapshot.background = drawn.background;
+        snapshot.items.clearRetainingCapacity();
+        try snapshot.items.appendSlice(gpa, drawn.items.items);
+        snapshot.placements.clearRetainingCapacity();
+        try snapshot.placements.appendSlice(gpa, drawn.placements.items);
+        snapshot.uploads.clearRetainingCapacity();
+        try snapshot.uploads.appendSlice(gpa, drawn.uploads.items);
+    }
+
+    fn deinit(snapshot: *Snapshot, gpa: Allocator) void {
+        snapshot.items.deinit(gpa);
+        snapshot.placements.deinit(gpa);
+        snapshot.uploads.deinit(gpa);
+        snapshot.* = undefined;
     }
 };
 
@@ -230,7 +309,8 @@ const Headless = struct {
 
     /// The image starts transparent and readable, so `readPixels` is valid
     /// before the first draw.
-    fn init(device: vk.Device, setup: Setup, requested: [2]u32) !Headless {
+    fn init(context: *Context, io: std.Io, setup: Setup, requested: [2]u32) !Headless {
+        const device = context.device;
         // Vulkan has no image without pixels.
         const size: [2]u32 = .{ @max(requested[0], 1), @max(requested[1], 1) };
         var image: vk.Image = try .init(device, .{
@@ -246,7 +326,7 @@ const Headless = struct {
         commands.transition(image.view, .undefined, .transfer_destination);
         commands.clear(image.view, @splat(0));
         commands.transition(image.view, .transfer_destination, .transfer_source);
-        try setup.finish(device);
+        try setup.finish(context, io);
         return .{ .image = image, .readback = readback, .size = size };
     }
 
@@ -307,14 +387,19 @@ const Target = union(enum) {
 
 /// Creates a renderer that draws on `surface`, `size` device pixels large,
 /// with the instance and the device of `context`. The context outlives the
-/// renderer and keeps its address. The renderers of one context use its
-/// queue, so they draw from one thread.
+/// renderer and keeps its address. The renderers of one context may draw
+/// from threads of their own, since the context guards the queue they share.
+///
+/// The first draw starts the worker on `io`, which points at the renderer,
+/// so the renderer keeps its address from its first draw until `deinit`.
+/// On a window, the worker makes the swapchain again with `gpa` when the
+/// surface says it is out of date, so there `gpa` must be threadsafe, as
+/// `std.process.Init.gpa` is. Everything else allocates on the caller's
+/// thread.
 ///
 /// A surface the context's device cannot present to fails with
 /// `error.NoSuitableDevice`.
 pub fn init(gpa: Allocator, io: std.Io, context: *Context, surface: zui.backend.Surface, size: [2]u32) !Renderer {
-    // Vulkan does its own waiting, so nothing here reads a clock or a file.
-    _ = io;
     const device = context.device;
 
     const window_surface: ?vk.Surface = switch (surface) {
@@ -335,7 +420,7 @@ pub fn init(gpa: Allocator, io: std.Io, context: *Context, surface: zui.backend.
     errdefer setup.deinit(device);
 
     var target: Target = switch (surface) {
-        .headless => .{ .headless = try .init(device, setup, size) },
+        .headless => .{ .headless = try .init(context, io, setup, size) },
         .wayland => .{ .window = try .init(gpa, device, window_surface.?, size, null) },
     };
     errdefer target.deinit(gpa, device);
@@ -363,7 +448,7 @@ pub fn init(gpa: Allocator, io: std.Io, context: *Context, surface: zui.backend.
         commands.clear(atlas.view, @splat(0));
         commands.transition(atlas.view, .transfer_destination, .shader_read);
     }
-    try setup.finish(device);
+    try setup.finish(context, io);
 
     var pipeline = try createPipeline(device, target.format(), atlases, sampler);
     errdefer pipeline.deinit(device);
@@ -378,6 +463,7 @@ pub fn init(gpa: Allocator, io: std.Io, context: *Context, surface: zui.backend.
 
     return .{
         .gpa = gpa,
+        .io = io,
         .context = context,
         .surface = window_surface,
         .device = device,
@@ -388,13 +474,19 @@ pub fn init(gpa: Allocator, io: std.Io, context: *Context, surface: zui.backend.
         .pipeline = pipeline,
         .target = target,
         .frames = frames,
-        .next_frame = 0,
     };
 }
 
+/// Stops the worker once it has finished the frames it was handed, and
+/// destroys what the renderer made.
 pub fn deinit(renderer: *Renderer) void {
+    switch (renderer.worker) {
+        // The worker returns `error.Canceled`, which is what was asked.
+        .running => |*future| future.cancel(renderer.io) catch {},
+        .unstarted, .unavailable => {},
+    }
     const device = renderer.device;
-    device.waitIdle();
+    renderer.context.waitIdle(renderer.io);
     for (&renderer.frames) |*frame| frame.deinit(renderer.gpa, device);
     renderer.pipeline.deinit(device);
     for (&renderer.atlases) |*atlas| atlas.deinit(device);
@@ -421,14 +513,16 @@ fn createPipeline(device: vk.Device, target_format: vk.Format, atlases: [atlas_c
 }
 
 /// Makes the target `size` device pixels large. What it showed is gone until
-/// the next draw.
+/// the next draw. Waits for the worker to finish the frames it was handed,
+/// since it draws into the target.
 pub fn resize(renderer: *Renderer, size: [2]u32) !void {
+    try renderer.waitForWorker(0);
     const device = renderer.device;
     switch (renderer.target) {
         .headless => |*headless| {
             if (std.mem.eql(u32, &headless.size, &.{ @max(size[0], 1), @max(size[1], 1) })) return;
-            device.waitIdle();
-            const replacement: Headless = try .init(device, renderer.setup, size);
+            renderer.context.waitIdle(renderer.io);
+            const replacement: Headless = try .init(renderer.context, renderer.io, renderer.setup, size);
             headless.deinit(device);
             headless.* = replacement;
         },
@@ -439,9 +533,11 @@ pub fn resize(renderer: *Renderer, size: [2]u32) !void {
     }
 }
 
+/// Makes the swapchain again, from the worker when the surface says it is out
+/// of date and from `resize` once the worker has finished.
 fn replaceSwapchain(renderer: *Renderer, window: *Window, size: [2]u32) !void {
     const device = renderer.device;
-    device.waitIdle();
+    renderer.context.waitIdle(renderer.io);
     var replacement: Window = try .init(renderer.gpa, device, renderer.surface.?, size, window);
     errdefer replacement.deinit(renderer.gpa, device);
     if (replacement.swapchain.format != window.swapchain.format) {
@@ -456,10 +552,16 @@ fn replaceSwapchain(renderer: *Renderer, window: *Window, size: [2]u32) !void {
 /// Copies the scene's atlas uploads into the textures, draws every item in
 /// order over the scene's background, and presents. Headless, the picture
 /// stays in the renderer's image for `readPixels`.
+///
+/// The worker does the drawing and the presenting after `draw` returns. The
+/// scene may change as soon as it does: `draw` has copied the segments that
+/// changed and the uploaded texels to memory the GPU reads, and the rest of
+/// what the worker reads to the frame's snapshot. An error the worker met
+/// with an earlier frame comes back from this draw and every later one.
 pub fn draw(renderer: *Renderer, drawn: *const scene.Scene) !void {
     const device = renderer.device;
-    const frame = &renderer.frames[renderer.next_frame];
-    renderer.next_frame = (renderer.next_frame + 1) % frame_count;
+    try renderer.waitForWorker(frame_count - 1);
+    const frame = &renderer.frames[renderer.handed % frame_count];
     try device.waitForFence(frame.finished);
 
     // Everything that can fail for want of memory happens before an image
@@ -468,7 +570,83 @@ pub fn draw(renderer: *Renderer, drawn: *const scene.Scene) !void {
     var staged_size: usize = 0;
     for (drawn.uploads.items) |upload| staged_size = stagedOffset(staged_size) + texelBytes(upload);
     try ensureCapacity(&frame.staging, device, staged_size, .transfer_source);
+    stageUploads(frame, drawn);
+    try frame.snapshot.copy(renderer.gpa, drawn);
+    try renderer.handOff(frame);
+}
 
+/// Gives the worker `frame`, which is ready to record, and starts the worker
+/// with the first frame. When `io` runs nothing concurrently, records the
+/// frame here instead.
+fn handOff(renderer: *Renderer, frame: *Frame) !void {
+    assert(frame == &renderer.frames[renderer.handed % frame_count]);
+    const io = renderer.io;
+    if (renderer.worker == .unstarted) {
+        renderer.worker = if (io.concurrent(work, .{renderer})) |future| .{ .running = future } else |_| .unavailable;
+    }
+    switch (renderer.worker) {
+        .unstarted => unreachable,
+        .running => {
+            renderer.lock.lockUncancelable(io);
+            renderer.handed +%= 1;
+            renderer.lock.unlock(io);
+            renderer.handed_changed.signal(io);
+        },
+        .unavailable => {
+            renderer.handed +%= 1;
+            renderer.finished +%= 1;
+            try renderer.record(frame);
+        },
+    }
+}
+
+/// Blocks until at most `unfinished` of the frames handed to the worker are
+/// left for it to finish, and returns the first error it met.
+fn waitForWorker(renderer: *Renderer, unfinished: u32) vk.Error!void {
+    const io = renderer.io;
+    renderer.lock.lockUncancelable(io);
+    defer renderer.lock.unlock(io);
+    while (renderer.handed -% renderer.finished > unfinished) renderer.finished_changed.waitUncancelable(io, &renderer.lock);
+    if (renderer.failure) |failure| return failure;
+}
+
+/// The worker: records, submits and presents each frame `draw` hands it, in
+/// order, until `deinit` cancels it. Waiting for a frame is its one
+/// cancelation point, so it finishes every frame it was handed first.
+fn work(renderer: *Renderer) std.Io.Cancelable!void {
+    const io = renderer.io;
+    while (true) {
+        const next = next: {
+            renderer.lock.lockUncancelable(io);
+            defer renderer.lock.unlock(io);
+            while (renderer.handed == renderer.finished) try renderer.handed_changed.wait(io, &renderer.lock);
+            break :next renderer.finished;
+        };
+        const result = renderer.record(&renderer.frames[next % frame_count]);
+        {
+            renderer.lock.lockUncancelable(io);
+            defer renderer.lock.unlock(io);
+            renderer.finished = next +% 1;
+            result catch |err| {
+                if (renderer.failure == null) renderer.failure = err;
+            };
+        }
+        renderer.finished_changed.signal(io);
+    }
+}
+
+/// Blocks until the GPU has finished every frame drawn so far, and returns
+/// the first error the worker met.
+pub fn waitIdle(renderer: *Renderer) !void {
+    try renderer.waitForWorker(0);
+    for (renderer.frames) |frame| try renderer.device.waitForFence(frame.finished);
+}
+
+/// Records the commands of `frame` from its snapshot, submits them, and on a
+/// window presents the picture.
+fn record(renderer: *Renderer, frame: *Frame) vk.Error!void {
+    const device = renderer.device;
+    const drawn = &frame.snapshot;
     const acquired: struct { view: vk.ImageView, size: [2]u32, index: u32 } = switch (renderer.target) {
         .headless => |headless| .{ .view = headless.image.view, .size = headless.size, .index = 0 },
         .window => |*window| acquired: {
@@ -503,11 +681,11 @@ pub fn draw(renderer: *Renderer, drawn: *const scene.Scene) !void {
 
     try device.resetFence(frame.finished);
     switch (renderer.target) {
-        .headless => try device.submit(commands, .{ .fence = frame.finished }),
+        .headless => try renderer.context.submit(renderer.io, commands, .{ .fence = frame.finished }),
         .window => |*window| {
             const rendered = window.rendered[acquired.index];
-            try device.submit(commands, .{ .wait = frame.acquired, .signal = rendered, .fence = frame.finished });
-            if (!try window.swapchain.present(device, acquired.index, rendered)) {
+            try renderer.context.submit(renderer.io, commands, .{ .wait = frame.acquired, .signal = rendered, .fence = frame.finished });
+            if (!try renderer.context.present(renderer.io, &window.swapchain, acquired.index, rendered)) {
                 try renderer.replaceSwapchain(window, window.swapchain.size);
             }
         },
@@ -601,9 +779,9 @@ fn stagedOffset(end_of_previous: usize) usize {
     return std.mem.alignForward(usize, end_of_previous, 4);
 }
 
-/// Stages the scene's uploads and records their copies into the atlases.
-fn recordUploads(renderer: *const Renderer, commands: vk.CommandBuffer, frame: *Frame, drawn: *const scene.Scene) void {
-    var has_uploads: [atlas_count]bool = @splat(false);
+/// Copies the texels of the scene's uploads to the frame's staging buffer,
+/// where `recordUploads` finds them.
+fn stageUploads(frame: *Frame, drawn: *const scene.Scene) void {
     var end: usize = 0;
     for (drawn.uploads.items) |upload| {
         const size = texelBytes(upload);
@@ -611,8 +789,16 @@ fn recordUploads(renderer: *const Renderer, commands: vk.CommandBuffer, frame: *
         const start = stagedOffset(end);
         end = start + size;
         @memcpy(frame.staging.bytes[start..end], drawn.upload_bytes.items[upload.start..][0..size]);
-        has_uploads[@backingInt(upload.format)] = true;
     }
+}
+
+/// Records the copies of the staged uploads into the atlases.
+fn recordUploads(renderer: *const Renderer, commands: vk.CommandBuffer, frame: *Frame, drawn: *const Snapshot) void {
+    var has_uploads: [atlas_count]bool = @splat(false);
+    for (drawn.uploads.items) |upload| {
+        if (texelBytes(upload) != 0) has_uploads[@backingInt(upload.format)] = true;
+    }
+    var end: usize = 0;
     for (renderer.atlases, has_uploads, 0..) |atlas, has_upload, atlas_index| {
         if (!has_upload) continue;
         commands.transition(atlas.view, .shader_read, .transfer_destination);
@@ -639,7 +825,7 @@ fn recordUploads(renderer: *const Renderer, commands: vk.CommandBuffer, frame: *
 
 /// Records the draw of each visible item, from its segment's copy in the
 /// instance buffer.
-fn recordItems(renderer: *const Renderer, commands: vk.CommandBuffer, frame: *Frame, drawn: *const scene.Scene, size: [2]u32) void {
+fn recordItems(renderer: *const Renderer, commands: vk.CommandBuffer, frame: *Frame, drawn: *const Snapshot, size: [2]u32) void {
     // The target's size in logical pixels, and not the scene's viewport. The
     // two differ when a window's size is not a whole number of device pixels,
     // or when a scene laid out for one size is drawn on a target of another.
@@ -709,15 +895,14 @@ fn premultiply(color: geometry.Color) [4]f32 {
 /// premultiplied alpha, row by row from the top, four bytes for each device
 /// pixel. The caller owns the result. Asserts that the renderer is headless.
 pub fn readPixels(renderer: *Renderer, gpa: Allocator) ![]u8 {
-    const device = renderer.device;
+    try renderer.waitIdle();
     const headless = &renderer.target.headless;
     const pixels = try gpa.alloc(u8, headless.readback.bytes.len);
     errdefer gpa.free(pixels);
 
-    for (renderer.frames) |frame| try device.waitForFence(frame.finished);
     const commands = try renderer.setup.begin();
     commands.copyImageToBuffer(headless.image.view, headless.size, headless.readback);
-    try renderer.setup.finish(device);
+    try renderer.setup.finish(renderer.context, renderer.io);
     @memcpy(pixels, headless.readback.bytes);
     return pixels;
 }
