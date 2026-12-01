@@ -102,11 +102,18 @@ pub const Look = struct {
     shadow_color: ?Color = null,
     /// A gradient in place of the element's own gradient or background.
     gradient: ?Gradient = null,
+    /// The color of the texts and icons inside the element that take their
+    /// color from it or from an element around it, as CSS's `color` under
+    /// `:hover` colors what inherits it. A text or an icon that sets its own
+    /// color keeps it, and so does one inside an element nearer to it that
+    /// sets a text color. It reaches what the element's own view declares,
+    /// and not a view mounted inside it.
+    color: ?Color = null,
 
     /// Whether the look changes anything.
     pub inline fn isSet(look: Look) bool {
         return look.background != null or look.border_color != null or
-            look.shadow_color != null or look.gradient != null;
+            look.shadow_color != null or look.gradient != null or look.color != null;
     }
 };
 
@@ -357,6 +364,20 @@ pub const Text = struct {
         /// the text's own font.
         ellipsis,
     };
+};
+
+/// One icon element: what `Ui.icon` takes beside the icon. An icon draws in
+/// one color and is a leaf of its own size, so it has only these.
+pub const Icon = struct {
+    /// Tells this element from its siblings across frames.
+    id: Tape.Id = .none,
+    /// The height in logical pixels, or null for the font size that the
+    /// enclosing elements hand down, as an inline SVG one `em` tall takes.
+    /// The width follows from the icon's proportions.
+    size: ?f32 = null,
+    /// The color, or null for the text color that the enclosing elements
+    /// hand down, as CSS gives an inline SVG `currentColor`.
+    color: ?Color = null,
 };
 
 /// The text properties an element hands down to the texts inside it, which

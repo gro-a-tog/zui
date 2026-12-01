@@ -194,7 +194,7 @@ fn measure(
         const layout = &columns.layout[i];
         const rect = &columns.rect[i];
         const content = switch (columns.kind[i]) {
-            .box => contentExtent(axis, columns, i),
+            .box, .icon => contentExtent(axis, columns, i),
             .slot, .text => switch (axis) {
                 .horizontal => switch (layout.width) {
                     .fit => (try leafSize(context, @fromBackingInt(@intCast(i)), null)).w,
