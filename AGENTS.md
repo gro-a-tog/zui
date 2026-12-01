@@ -119,6 +119,7 @@ A directory that would need a list of its files keeps none: `docs/research/`, `.
 
 | Rule | What fails when it is broken |
 |---|---|
+| The benchmark times the source as it is. | `bench/run.sh` builds zui's binary before the rounds and refuses a gpui binary older than its source. |
 | Write the Zig that master compiles. | The compiler. `no_deprecated` fails a name std marks deprecated. |
 | Name things as std does, with no prefix. | `declaration_naming`, `function_naming`, `field_naming`, `file_naming` and `no_name_prefix`, over every Zig file. |
 | No runtime interface without approval. | `no_unapproved_vtable`. |
@@ -127,7 +128,8 @@ A directory that would need a list of its files keeps none: `docs/research/`, `.
 | A build step has an entry in the verification map. | `lint/checks/steps-in-map.sh`. |
 | Evidence lives in the repository, not in a scratch directory, and a probe under `.audit/probes/` runs anywhere. | `lint/checks/no-scratch-paths.sh`. |
 | A recipe of the verification map states a test count as a floor, "at least N passed and none failed". | `lint/checks/recipe-counts.sh`. |
-| A proof command reaches no desktop display. | `capture.sh` of the `verify-zui` skill gives every command it runs outside a session of `compositor.sh` a Wayland display that no compositor serves. |
+| Each step of a recipe gives its own commands. | `lint/checks/recipe-steps.sh`. A break that edits more than one line is a patch in `.claude/skills/verify-zui/breaks/`. |
+| A proof command reaches no desktop display. | `capture.sh` of the `verify-zui` skill gives every command it runs outside a session of `compositor.sh` a Wayland display that no compositor serves, and no X display. |
 | No AI attribution line in a commit, and no private word in a commit, a branch or a tag. | `.githooks/commit-msg` and `.githooks/pre-push`. `.githooks/post-checkout` deletes a leftover branch by itself. |
 
 | Rule | Why nothing can check it |
@@ -141,4 +143,4 @@ A directory that would need a list of its files keeps none: `docs/research/`, `.
 | A lane of a swarm lands through `.audit/swarm/land.sh`: a merge, never a cherry-pick. | Nothing can tell a cherry-picked commit from another. The script is the supported way, and it will not start while a merge or a cherry-pick is half done. |
 | A lane whose change alters what a recipe prints updates that recipe, whichever lane wrote it. | Only running every recipe would show it, and the recipes that need a GPU or a window do not run in `zig build lint`. |
 | A finding a later reader needs, such as a fault report or a probe of a bug, goes under `.audit/probes/<lane>/` and is committed. | Nothing can tell a finding from a run's transcript under `.verify/`. |
-| Check a lane's numbers and file names against its evidence before it lands. | A report is prose. Only a reader can set it beside the repository. |
+| Check a lane's numbers and file names against its evidence before it lands. | A report is a message, not a file, so no check can read it. Three reports stated something false: a file list, a count of parts, a directory said to be gone. The lane rules now ask that a claim of absence or failure quote the command that showed it. |
