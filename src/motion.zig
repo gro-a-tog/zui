@@ -8,7 +8,10 @@ const std = @import("std");
 
 pub const Bezier = @import("motion/Bezier.zig");
 pub const Easing = @import("motion/easing.zig").Easing;
+pub const Spring = @import("motion/Spring.zig");
 pub const Steps = @import("motion/Steps.zig");
+
+pub const time = @import("motion/time.zig");
 
 test {
     std.testing.refAllDecls(@This());
