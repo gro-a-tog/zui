@@ -129,6 +129,8 @@ pub fn build(gpa: Allocator, io: std.Io, drawn: *scene.Scene, size: Size, scale:
     });
 
     for (drawn.segments.items) |*segment| segment.generation = generation;
+    // The picture moves as a whole, and is drawn whole.
+    drawn.damageAll();
 }
 
 /// A row as an app declares it, which the core lays out and paints: cards
