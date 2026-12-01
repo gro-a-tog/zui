@@ -77,6 +77,11 @@ scratch: std.ArrayList(Tape) = .empty,
 focused: ?Pointer.Ref = null,
 /// The bindings that key presses go through.
 keymap: []const input.Binding,
+/// Whether the last event was a key press that a binding took. A platform
+/// reports the text a press types right after the press, and that text has
+/// done its work when the press triggered an action, so it reaches no
+/// element.
+key_took_action: bool = false,
 /// The key contexts on the way out from the focused element, kept for
 /// their memory.
 contexts: std.ArrayList(Tape.Id) = .empty,
@@ -632,6 +637,8 @@ pub fn Window(comptime Backend: type) type {
         /// it is ready for one.
         pub fn dispatch(window: *@This(), event: input.Event) !void {
             const core = &window.core;
+            const after_action = core.key_took_action;
+            core.key_took_action = false;
             switch (event) {
                 .resize => |to| try window.resize(to.size, to.scale),
                 .pointer_move => |to| try Pointer.move(core, to),
@@ -642,8 +649,10 @@ pub fn Window(comptime Backend: type) type {
                     .middle, .right => try Pointer.move(core, button.position),
                 },
                 .scroll => |scroll| try Pointer.scroll(core, scroll.position, scroll.delta),
-                .key => |key| if (key.pressed) try focus.keyDown(core, key.keystroke),
-                .text => |committed| try focus.commitText(core, committed),
+                .key => |key| if (key.pressed) {
+                    core.key_took_action = try focus.keyDown(core, key.keystroke);
+                },
+                .text => |committed| if (!after_action) try focus.commitText(core, committed),
                 .frame_ready, .close_requested => {},
             }
         }

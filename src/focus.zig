@@ -126,23 +126,38 @@ pub fn pointerPressed(core: *Core) void {
 }
 
 /// A key went down, or repeats.
-pub fn keyDown(core: *Core, keystroke: input.Keystroke) Allocator.Error!void {
+///
+/// Returns whether a binding took the key, as `std.process.Args.Iterator.skip`
+/// returns whether it consumed an argument. The window then keeps the text
+/// the same press types from the focused element.
+pub fn keyDown(core: *Core, keystroke: input.Keystroke) Allocator.Error!bool {
     const focused: ?hit.Hit = if (core.focused) |ref| Pointer.locate(core, ref) else null;
     try collectContexts(core, focused);
     const action = input.match(core.keymap, keystroke, core.contexts.items) orelse {
-        const at = focused orelse return;
-        return event_pass.run(core, at.view, .{ .key = .{ .target = core.focused.?.element, .keystroke = keystroke } });
+        const at = focused orelse return false;
+        try event_pass.run(core, at.view, .{ .key = .{ .target = core.focused.?.element, .keystroke = keystroke } });
+        return false;
     };
     switch (action) {
-        input.actions.focus_next => return move(core, .next),
-        input.actions.focus_prev => return move(core, .prev),
+        input.actions.focus_next => {
+            move(core, .next);
+            return true;
+        },
+        input.actions.focus_prev => {
+            move(core, .prev);
+            return true;
+        },
         input.actions.activate => if (focused) |at| {
             const target = core.views.items(.tape)[at.view].targets.items[at.target];
-            if (target.flags.clickable) return event_pass.run(core, at.view, .{ .click = core.focused.?.element });
+            if (target.flags.clickable) {
+                try event_pass.run(core, at.view, .{ .click = core.focused.?.element });
+                return true;
+            }
         },
         else => {},
     }
     try event_pass.run(core, if (focused) |at| at.view else Core.root, .{ .action = action });
+    return true;
 }
 
 /// Text that a key or an input method committed. It reaches the focused
@@ -366,6 +381,27 @@ test "activate on a focused clickable element is a click" {
     try bench.key("enter");
     try bench.key("space");
     try testing.expectEqual(2, bench.log.clicks['a']);
+}
+
+test "the text a key types reaches no element when a binding took the key" {
+    var bench: Bench = undefined;
+    try bench.init();
+    defer bench.window.deinit();
+    const window = &bench.window;
+
+    // Space activates the focused field, and the platform then reports the
+    // space it typed.
+    try bench.key("tab");
+    try bench.key("space");
+    try window.dispatch(.{ .text = .init(" ") });
+    try testing.expectEqual(1, bench.log.clicks['a']);
+    try testing.expectEqual(0, bench.log.text_len);
+
+    // Tab typed nothing here, so the text after the next key is that key's.
+    try bench.key("tab");
+    try bench.key("x");
+    try window.dispatch(.{ .text = .init("x") });
+    try testing.expectEqualStrings("x", bench.log.text[0..bench.log.text_len]);
 }
 
 test "a key no binding takes, and committed text, reach the focused element alone" {
