@@ -125,9 +125,60 @@ pub const Layout = struct {
     align_cross: style.AlignCross,
     width: style.Sizing,
     height: style.Sizing,
+    /// The border and the padding on each side, which is how far the
+    /// content box is inside the element's edge.
     padding: geometry.Edges,
     gap: f32,
     scroll: style.Scroll,
+};
+
+/// What an element declares of flexbox and of CSS's box sizing past the
+/// rows and columns that `Layout` holds. Few elements declare any of it,
+/// so it lives in `flexboxes`, and an element that lacks it pays nothing
+/// for it. One with every field at its default lays out as one without.
+pub const Flexbox = struct {
+    /// The element, as an index into `nodes`.
+    node: u32,
+    reverse: bool = false,
+    wrap: style.FlexWrap = .nowrap,
+    line_gap: f32 = 0,
+    align_content: style.AlignContent = .stretch,
+    align_self: style.AlignSelf = .auto,
+    flex: style.Flex = .{},
+    order: i32 = 0,
+    margin: style.Margin = .{},
+    min_width: style.Length = .auto,
+    max_width: style.Length = .auto,
+    min_height: style.Length = .auto,
+    max_height: style.Length = .auto,
+    aspect_ratio: f32 = 0,
+    box_sizing: style.BoxSizing = .border_box,
+
+    /// The `flexbox` of an element that declared none of it.
+    pub const none = std.math.maxInt(u32);
+
+    /// What `box` declares for the element at `node`. Inline, so that
+    /// `Ui.open` hands over these fields alone and the box can stay in
+    /// registers.
+    pub inline fn init(node: u32, box: style.Box) Flexbox {
+        return .{
+            .node = node,
+            .reverse = box.reverse,
+            .wrap = box.wrap,
+            .line_gap = box.line_gap,
+            .align_content = box.align_content,
+            .align_self = box.align_self,
+            .flex = box.flex,
+            .order = box.order,
+            .margin = box.margin,
+            .min_width = box.min_width,
+            .max_width = box.max_width,
+            .min_height = box.min_height,
+            .max_height = box.max_height,
+            .aspect_ratio = box.aspect_ratio,
+            .box_sizing = box.box_sizing,
+        };
+    }
 };
 
 /// The columns paint reads.
@@ -146,6 +197,10 @@ pub const Element = struct {
     end: u32,
     key: Key,
     layout: Layout,
+    /// Written by layout, before it reads it, on a tape that has
+    /// `flexboxes`: the element's index there, or `Flexbox.none`. Left
+    /// undefined otherwise, so that an element costs no store for it.
+    flexbox: u32 = undefined,
     paint: Paint,
     /// By kind: for a box, its `hit.Handle`. For a slot, the index of the
     /// mounted view. For a text, its index in `texts`, and for an icon, its
@@ -593,7 +648,7 @@ pub const List = struct {
     /// the one beyond them.
     overscan: u32,
     /// How far below the top of the clip, in its content, the first row
-    /// starts: the container's padding less its border.
+    /// starts: the container's padding, since the clip is inside its border.
     lead: f32,
     /// The rows the body declared.
     rows: Rows = .{},
@@ -675,6 +730,8 @@ values: std.ArrayList(u8) = .empty,
 /// of the render before, whose offsets a render takes over.
 clips: std.ArrayList(Clip) = .empty,
 last_clips: std.ArrayList(Clip) = .empty,
+/// What elements declared of flexbox.
+flexboxes: std.ArrayList(Flexbox) = .empty,
 /// The elements that paint a shadow, a gradient or an opacity, in
 /// declaration order.
 decors: std.ArrayList(Decor) = .empty,
@@ -705,6 +762,7 @@ pub fn deinit(tape: *Tape, gpa: Allocator) void {
     tape.values.deinit(gpa);
     tape.clips.deinit(gpa);
     tape.last_clips.deinit(gpa);
+    tape.flexboxes.deinit(gpa);
     tape.decors.deinit(gpa);
     if (tape.transforms) |transforms| {
         transforms.deinit(gpa);
@@ -730,6 +788,12 @@ pub fn clearRetainingCapacity(tape: *Tape) void {
     tape.decors.clearRetainingCapacity();
     if (tape.transforms) |transforms| transforms.clearRetainingCapacity();
     tape.accessibles.clearRetainingCapacity();
+    tape.flexboxes.clearRetainingCapacity();
+}
+
+/// Keeps what an element declared of flexbox.
+pub fn appendFlexbox(tape: *Tape, gpa: Allocator, flexbox: Flexbox) Allocator.Error!void {
+    try tape.flexboxes.append(gpa, flexbox);
 }
 
 /// Appends a text and returns its index. `run` names bytes that are in

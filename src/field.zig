@@ -907,7 +907,7 @@ const Log = struct {
 };
 
 /// A page with a field 200 wide at (10, 10), above a button and a child
-/// view that never changes. The field's text starts at x 18, past its
+/// view that never changes. The field's text starts at x 19, past its
 /// border and padding, and each character of the testing text stack is 7
 /// wide.
 const Form = struct {
@@ -944,7 +944,7 @@ const Form = struct {
 
 const name_field: Harness.Target = .{ .id = .named("name") };
 /// Where the field's text starts in the window.
-const text_x = 18;
+const text_x = 19;
 
 /// The quad drawn in `color`, which a test expects to be the only one.
 fn quadOf(driver: *const Harness.Driver, color: Color) !?Rect {
@@ -997,8 +997,9 @@ test "typing puts the text in at the caret, and runs only the field's view" {
     const drawn = (try quadOf(window, (Look{}).caret)).?;
     try testing.expectEqual(text_x + (5 * 7), drawn.x);
     try testing.expectEqual(1, drawn.w);
-    // It is as tall as the line, which is the field less its padding.
-    try testing.expectEqual((try window.find(name_field)).rect.h - 12, drawn.h);
+    // It is as tall as the line, which is the field less its border and
+    // padding.
+    try testing.expectEqual((try window.find(name_field)).rect.h - 14, drawn.h);
 
     // Text typed in the middle goes in at the caret.
     try window.key("left");
@@ -1598,8 +1599,9 @@ test "the text scrolls sideways to keep the caret in view" {
     defer harness.deinit();
     const window = try openForm(&harness, &log);
     const look: Look = .{};
-    // The text shows in 184 between the padding: 200 less 8 on each side.
-    const shown = 184;
+    // The text shows in 182 inside the border and padding: 200 less 9 on
+    // each side.
+    const shown = 182;
 
     try window.click(name_field);
     try window.typeText("abcdefghijklmnopqrstuvwxyz0123456789ABCD");

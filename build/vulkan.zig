@@ -9,26 +9,11 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
     const target = zui.resolved_target.?;
     const optimize = zui.optimize.?;
 
-    // Raw Vulkan, for `src/backend/vulkan/ffi/` only.
-    const translate = b.addTranslateC(.{
-        .root_source_file = b.path("src/backend/vulkan/ffi/vulkan.h"),
-        .target = target,
-        .optimize = optimize,
-    });
-    translate.linkSystemLibrary("vulkan", .{});
-
+    const renderer = module(b, zui);
     const imports = [_]std.Build.Module.Import{
         .{ .name = "zui", .module = zui },
-        .{ .name = "vulkan_c", .module = translate.createModule() },
+        .{ .name = "vulkan_c", .module = renderer.import_table.get("vulkan_c").? },
     };
-    const renderer = b.addModule("vulkan", .{
-        .root_source_file = b.path("src/backend/vulkan/Renderer.zig"),
-        .target = target,
-        .optimize = optimize,
-        .link_libc = true,
-        .imports = &imports,
-    });
-    addShaders(b, renderer);
 
     // The tests are the renderer again, as a module of their own, so that
     // the module a project imports carries nothing that only they need.
@@ -108,11 +93,41 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
     b.step("vulkan-bench", "Build the program that times the Vulkan renderer's draw into zig-out/bin").dependOn(&b.addInstallArtifact(bench_exe, .{}).step);
 }
 
-/// Gives `module` the SPIR-V of the record shader, under the names
+/// Returns the module whose root is `src/backend/vulkan/Renderer.zig`, the
+/// renderer of the native backend, with the SPIR-V of its shaders and raw
+/// Vulkan under the name `vulkan_c`, for `src/backend/vulkan/ffi/` only. A
+/// compilation that includes it links libc and Vulkan. Every call returns
+/// the same module, which a project that depends on zui finds under the
+/// name `vulkan`, as `build/wayland.zig` returns the platform's.
+pub fn module(b: *std.Build, zui: *std.Build.Module) *std.Build.Module {
+    if (b.modules.get("vulkan")) |renderer| return renderer;
+    const target = zui.resolved_target orelse b.graph.host;
+    const optimize = zui.optimize orelse .debug;
+    const translate = b.addTranslateC(.{
+        .root_source_file = b.path("src/backend/vulkan/ffi/vulkan.h"),
+        .target = target,
+        .optimize = optimize,
+    });
+    translate.linkSystemLibrary("vulkan", .{});
+    const renderer = b.addModule("vulkan", .{
+        .root_source_file = b.path("src/backend/vulkan/Renderer.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "zui", .module = zui },
+            .{ .name = "vulkan_c", .module = translate.createModule() },
+        },
+    });
+    addShaders(b, renderer);
+    return renderer;
+}
+
+/// Gives `renderer` the SPIR-V of the record shader, under the names
 /// `Renderer.zig` embeds.
-fn addShaders(b: *std.Build, module: *std.Build.Module) void {
+fn addShaders(b: *std.Build, renderer: *std.Build.Module) void {
     for ([_][]const u8{ "record.vert", "record.frag" }) |name| {
-        module.addAnonymousImport(b.fmt("{s}.spv", .{name}), .{
+        renderer.addAnonymousImport(b.fmt("{s}.spv", .{name}), .{
             .root_source_file = @import("shaders.zig").compileGlsl(b, name),
         });
     }

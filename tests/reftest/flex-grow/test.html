@@ -1,0 +1,39 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+@font-face { font-family: Inter; font-style: italic; font-weight: 100 900; src: url("InterVariable-Italic.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+span { white-space: nowrap; flex-shrink: 0; }
+.row { flex-direction: row; }
+</style>
+<div class="row" style="width: 380px; height: 40px; margin: 10px; gap: 10px; align-items: stretch; background: #e5e7eb">
+  <div style="flex: 1 1 0; background: #fca5a5"></div>
+  <div style="flex: 3 1 0; background: #93c5fd"></div>
+  <div style="flex: 1 1 0; max-width: 40px; background: #86efac"></div>
+</div>
+<div class="row" style="width: 300px; height: 30px; margin: 0 10px 10px; align-items: stretch; background: #e5e7eb">
+  <div style="flex: 0 1 200px; min-width: 0; background: #fde68a"></div>
+  <div style="flex: 0 1 100px; min-width: 0; background: #c4b5fd"></div>
+  <div style="flex: 0 1 100px; min-width: 0; background: #fdba74"></div>
+</div>
+<div class="row" style="width: 300px; height: 30px; margin: 0 10px 10px; align-items: stretch; background: #e5e7eb">
+  <div style="flex: 0 1 200px; min-width: 180px; background: #a5f3fc"></div>
+  <div style="flex: 0 1 200px; min-width: 0; background: #f9a8d4"></div>
+</div>
+<div class="row" style="width: 100px; height: 20px; margin: 0 10px 10px; background: #e5e7eb">
+  <div style="flex-shrink: 1; background: #d9f99d">
+    <div style="width: 120px; height: 20px; background: #4d7c0f"></div>
+  </div>
+</div>
+<div class="row" style="width: 100px; height: 20px; margin: 0 10px 10px; background: #e5e7eb">
+  <div style="flex-shrink: 1; min-width: 0; background: #d9f99d">
+    <div style="width: 120px; height: 10px; background: #4d7c0f"></div>
+  </div>
+</div>
+<div class="row" style="width: 380px; height: 30px; margin: 0 10px; align-items: stretch; background: #e5e7eb">
+  <div style="flex: 0.25 0 0; background: #fecaca"></div>
+  <div style="flex: 0.25 0 0; background: #bfdbfe"></div>
+</div>

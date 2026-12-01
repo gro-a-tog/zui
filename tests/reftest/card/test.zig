@@ -1,8 +1,7 @@
 //! A card as an app declares one: a title, a paragraph, a progress bar and
 //! two buttons, with a border, rounded corners and text in three weights.
-//! A border in zui takes no layout space, so where the page has a CSS
-//! border, the padding here is the page's padding plus the border. The
-//! labels are words whose widths round up to the pixel they round to, which
+//! A border takes layout space between the edge and the padding, as a CSS
+//! border does. The labels are words whose widths round up to the pixel they round to, which
 //! `text-width` says why.
 
 const zui = @import("zui");
@@ -14,7 +13,7 @@ pub fn declare(ui: *zui.Ui) void {
     defer ui.close(page);
     const card = ui.open(.{
         .width = .{ .fixed = 360 },
-        .padding = .all(16 + 1),
+        .padding = .all(16),
         .gap = 12,
         .background = .rgb(0xffffff),
         .border = .{ .widths = .all(1), .color = gray_300 },
@@ -38,7 +37,7 @@ pub fn declare(ui: *zui.Ui) void {
         const actions = ui.open(.{ .direction = .row, .width = .fill, .align_main = .end, .gap = 8 });
         defer ui.close(actions);
         {
-            const settings = ui.open(.{ .padding = .symmetric(14 + 1, 8 + 1), .border = .{ .widths = .all(1), .color = gray_300 }, .radius = .all(6) });
+            const settings = ui.open(.{ .padding = .symmetric(14, 8), .border = .{ .widths = .all(1), .color = gray_300 }, .radius = .all(6) });
             defer ui.close(settings);
             ui.write("Settings", .{ .color = .rgb(0x374151) });
         }

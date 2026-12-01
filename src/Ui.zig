@@ -246,7 +246,7 @@ fn listRows(ui: *Ui, node: Node, options: ListOptions, box: style.Box) Tape.List
                 .count = count,
                 .row_height = options.row_height,
                 .overscan = options.overscan,
-                .lead = box.padding.top - box.border.widths.top,
+                .lead = box.padding.top,
             };
             // A list that no frame has painted guesses that it is as tall as
             // the window. Paint measures it, and a list that is taller runs
@@ -1277,7 +1277,7 @@ inline fn append(ui: *Ui, kind: Tape.Kind, declared: style.Box) Allocator.Error!
             .align_cross = box.align_cross,
             .width = box.width,
             .height = box.height,
-            .padding = box.padding,
+            .padding = box.insets(),
             .gap = box.gap,
             .scroll = box.scroll,
         },
@@ -1299,8 +1299,17 @@ inline fn append(ui: *Ui, kind: Tape.Kind, declared: style.Box) Allocator.Error!
     if (box.isSelectable()) try ui.appendSelectable(index, box.tag, box.classes, box.attributes, box.states);
     if (box.isClip()) try ui.appendClip(index, key, box.scroll);
     if (box.hasDecor()) try ui.appendDecor(.init(index, box));
+    if (box.isFlexbox()) try ui.appendFlexbox(.init(index, box));
     if (box.hasTransform()) try ui.appendTransform(.init(index, box));
     return .{ .index = index, .key = key };
+}
+
+/// Keeps what an element declared of flexbox. Out of line for the reason
+/// `appendTarget` is.
+noinline fn appendFlexbox(ui: *Ui, flexbox: Tape.Flexbox) Allocator.Error!void {
+    // An event pass lays nothing out.
+    if (ui.mode == .event) return;
+    try ui.tape.appendFlexbox(ui.core.gpa, flexbox);
 }
 
 /// Keeps what an element declares of CSS's shared 3D space. Out of line for

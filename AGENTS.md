@@ -140,7 +140,7 @@ A directory that would need a list of its files keeps none: `docs/research/`, `.
 | Evidence lives in the repository, not in a scratch directory, and a probe under `.audit/probes/` runs anywhere. | `lint/checks/no-scratch-paths.sh`. |
 | A recipe of the verification map states a test count as a floor, "at least N passed and none failed". | `lint/checks/recipe-counts.sh`. |
 | Each step of a recipe gives its own commands, which run as written: no placeholder, no loop or copy in prose, no program another recipe must build first, and a test run and a restore for each edit of the source. | `lint/checks/recipe-steps.sh`. A break that edits more than one line is a patch in `.claude/skills/verify-zui/breaks/`. |
-| A proof command reaches no desktop display. | `capture.sh` of the `verify-zui` skill gives every command it runs outside a session of `compositor.sh` a Wayland display that no compositor serves, and no X display. |
+| A proof command reaches no desktop display and no desktop session bus. | `capture.sh` of the `verify-zui` skill gives every command it runs outside a session of `compositor.sh` a Wayland display that no compositor serves, no X display, and a session bus address that no bus serves. `compositor.sh` gives its clients a runtime directory of their own and no session bus address. |
 | No AI attribution line in a commit, and no private word in a commit, a branch or a tag. | `.githooks/commit-msg` and `.githooks/pre-push`. `.githooks/post-checkout` deletes a leftover branch by itself. |
 
 | Rule | Why nothing can check it |
@@ -148,6 +148,7 @@ A directory that would need a list of its files keeps none: `docs/research/`, `.
 | Study std before a write, and name the std file you followed. | Only a reader can tell a model from a guess. |
 | Take a library from the owner's forge before writing its job by hand. | No check knows that a library exists. |
 | Work follows what changed. | Tests read the frame counters for the cases someone thought of. A new path that runs app code needs a new test. |
+| A report of zui's speed, memory or idle cost puts gpui's number beside zui's, and beside Electron's and Tauri's where the measure has them, or says that gpui has none. | `bench/run-web.sh` measures start-up, memory and idle with no gpui side, so only the writer of a report can add gpui. The owner asked for gpui in every report on 2026-12-01. Lane gpui-windows gives the web benchmark a gpui side, and the rule moves up once it lands. |
 | A number in a report needs its evidence. | Instruction counts are checked, but a timing claim is run only when someone runs it, and a loaded machine makes a threshold on time lie. A lane reported its cost on one scene while it slowed another by 5.8%, which the speed guard found. |
 | A window proof runs inside the isolated compositor, never on the owner's desktop. | `capture.sh` keeps what it runs off the desktop, but nothing checks a program started without it. A runner that took a path in a recipe for a command opened four windows on the owner's desktop on 2026-12-01. |
 | A commit message says why, in whole sentences. | The owner's own commit hook checks style, outside this repository. |
