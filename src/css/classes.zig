@@ -1429,7 +1429,7 @@ test "box-shadow maps one outer shadow with its color, and lists what zui cannot
     // A shadow with no color takes the class's own, and waits for the
     // cascade in a class that sets none.
     const inked: style.Shadow = .{ .offset = .{ .y = 1 }, .blur = 2, .color = .rgb(0x654321) };
-    try std.testing.expectEqual(inked, app.class("inked").box.shadow.?.?);
+    try expectSome(?style.Shadow, inked, app.class("inked").box.shadow);
     try expectReasons(app, &.{ .value, .value, .context, .value });
 }
 
