@@ -349,7 +349,6 @@ pub fn update(core: *Self, system: anytype) @TypeOf(system.*).Error!bool {
     core.is_stale = true;
     core.frame +%= 1;
     if (core.views.items(.dirty)[root].render) try core.render();
-    if (core.styles) |styles| try styles.followInput(core);
     _ = try core.layoutView(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
     try core.paint(system);
     // A virtual list that paint found taller, or scrolled while it
@@ -364,7 +363,6 @@ pub fn update(core: *Self, system: anytype) @TypeOf(system.*).Error!bool {
     // every element at rest.
     try Pointer.refresh(core);
     focus.afterPaint(core);
-    if (core.styles) |styles| styles.noteInput(core, .other);
     // And so may the frame, which moved elements under the pointer.
     if (has_damage) {
         core.damageLooks(core.pending.records_patched - patched);
@@ -382,8 +380,7 @@ pub fn update(core: *Self, system: anytype) @TypeOf(system.*).Error!bool {
 /// whether `update` has more to do than report what looks rewrote.
 fn hasWork(core: *const Self) bool {
     const marks = core.views.items(.dirty)[root];
-    const follows = if (core.styles) |styles| styles.has_input_change else false;
-    return marks.render or marks.layout or core.repaint.items.len != 0 or core.is_stale or follows;
+    return marks.render or marks.layout or core.repaint.items.len != 0 or core.is_stale;
 }
 
 /// Whether the next `update` will change the scene, which is whether the
@@ -1184,13 +1181,6 @@ pub fn Window(comptime Backend: type) type {
                 .focus => |is_focused| accessibility.setWindowFocused(core, is_focused),
                 .frame_ready, .close_requested => {},
             }
-            // A sheet's rules may read what the event did to hover, press
-            // or focus.
-            if (core.styles) |styles| styles.noteInput(core, switch (event) {
-                .key => .keyboard,
-                .pointer_button => .pointer,
-                else => .other,
-            });
         }
 
         /// Runs the views that the wakes `drained` from the window's queue

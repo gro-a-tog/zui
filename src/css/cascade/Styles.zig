@@ -99,8 +99,8 @@ stats: Stats = .{},
 sets: Sets,
 /// What the pointer and the keyboard did when the sheet last followed them.
 seen: Seen = .{},
-/// Whether the pointer or the keyboard did something since that may
-/// restyle an element, which the next frame follows.
+/// Whether a change of what the pointer and the keyboard do waits for the
+/// next restyle, which a follow that ran out of memory leaves.
 has_input_change: bool = false,
 /// Whether some element's columns follow a user action state.
 has_followers: bool = false,
@@ -360,6 +360,7 @@ pub fn restyle(styles: *Styles, core: *Core) Allocator.Error!void {
     try styles.matched.refresh(core.gpa, core, &styles.rules.index);
     for (styles.matched.rematched.items) |row| try styles.restyleView(core, row);
     try styles.followBodies(core);
+    if (styles.has_input_change) try styles.followInput(core);
 }
 
 /// Sends the sets of what each body that ran changed in what its elements
@@ -503,7 +504,8 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
                 change = .layout;
             }
         }
-        if (looks != null or styles.isAnchor(core, element)) try styles.applyTarget(gpa, core, tape, view, element, looks);
+        const needed = styles.neededFlags(core, tape, element);
+        if (looks != null or @backingInt(needed) != 0) try applyTarget(gpa, tape, view, node, looks, needed);
         groups[node] = outer;
         sources[node] = outer_source;
         if (!std.meta.eql(own, style.Inherited{})) {
@@ -563,19 +565,28 @@ fn hasViewInside(core: *const Core, element: tree.Element) bool {
     return false;
 }
 
-/// Whether a rule reads the hover of `element`, which then needs a target
-/// for the pointer to find it.
-fn isAnchor(styles: *const Styles, core: *const Core, element: tree.Element) bool {
-    const anchors = styles.sets.anchors.get(.hover);
-    if (anchors.isEmpty()) return false;
-    return styles.sets.passes(core, anchors, element);
+/// The flags the target of `element` in `tape` needs so that the pointer
+/// finds it and `zui.looks` hears when the states the sheet's rules read
+/// change on it: `hover` for an element whose hover a rule reads, and
+/// `active` for one a press lands on while a rule reads `:active`. The
+/// focus tells `zui.looks` of every element it leaves or takes.
+fn neededFlags(styles: *const Styles, core: *const Core, tape: *const Tape, element: tree.Element) Tape.Target.Flags {
+    var flags: Tape.Target.Flags = .{};
+    const hover = styles.sets.anchors.get(.hover);
+    if (!hover.isEmpty() and styles.sets.passes(core, hover, element)) flags.hover = true;
+    if (!styles.sets.anchors.get(.active).isEmpty()) {
+        if (tape.targetOf(element.node)) |i| {
+            const own = tape.targets.items[i].flags;
+            if (own.clickable or own.handle) flags.active = true;
+        }
+    }
+    return flags;
 }
 
-/// Gives the target of `element`, or a new one, the looks `looks` where its
-/// body set none, and the flag `hover` when a rule reads its hover, and
-/// keeps what it held before.
-fn applyTarget(styles: *const Styles, gpa: Allocator, core: *const Core, tape: *Tape, view: *View, element: tree.Element, looks: ?state_looks.Looks) Allocator.Error!void {
-    const node = element.node;
+/// Gives the target of element `node`, or a new one, the looks `looks`
+/// where its body set none, and the flags `needed`, and keeps what it held
+/// before.
+fn applyTarget(gpa: Allocator, tape: *Tape, view: *View, node: u32, looks: ?state_looks.Looks, needed: Tape.Target.Flags) Allocator.Error!void {
     const found = tape.targetOf(node);
     const original: ?Tape.Target = if (found) |i| tape.targets.items[i] else null;
     var target: Tape.Target = original orelse .{ .node = node, .flags = .{}, .hover = .{}, .active = .{}, .focus = .{}, .key_context = .none };
@@ -588,7 +599,7 @@ fn applyTarget(styles: *const Styles, gpa: Allocator, core: *const Core, tape: *
         target.flags.focus = target.flags.focus or sheet.focus.isSet();
         target.flags.tints = target.flags.tints or sheet.tints();
     }
-    if (styles.isAnchor(core, element)) target.flags.hover = true;
+    target.flags = @fromBackingInt(@backingInt(target.flags) | @backingInt(needed));
     if (original) |was| {
         if (TargetLooks.of(was).eql(.of(target))) return;
     }
@@ -662,26 +673,29 @@ fn orderElement(_: void, a: tree.Element, b: tree.Element) bool {
     return a.node < b.node;
 }
 
-/// Hears that the pointer or the keyboard did something, which `cause`
-/// says, and marks a frame to follow it when that may restyle an element:
-/// when a rule reads a user action state outside its subject, or an
-/// element's columns follow one. Looks need no frame, since the pointer
-/// and the focus rewrote their records already.
-pub fn noteInput(styles: *Styles, core: *const Core, cause: Input.Cause) void {
-    styles.matched.input.noteFocus(core, cause);
-    if (styles.has_input_change) return;
-    if (!styles.has_followers and styles.sets.read_states.count() == 0) return;
-    if (styles.seen.isSame(core, &styles.matched.input)) return;
-    styles.has_input_change = true;
+/// Follows a change of hover, press or focus, which `zui.looks.refresh`
+/// hears of for each element with a look whose state it may have changed,
+/// and the sheet gives a look to each element whose state its rules read.
+/// So a frame that changes no state pays nothing here, and a window whose
+/// sheet reads no state does no work for one. Running out of memory leaves
+/// the change to a restyle after a run of the root.
+pub fn noteInput(styles: *Styles, core: *Core) void {
+    if (styles.sets.read_states.count() == 0 and !styles.has_followers) return;
+    styles.followInput(core) catch {
+        styles.has_input_change = true;
+        core.invalidate(Core.root);
+    };
 }
 
 /// Follows what the pointer and the keyboard did since it last did: matches
 /// again the elements that the sets of the user action states that changed
 /// reach, and restyles alone those whose rules changed and those whose
-/// columns follow a state that changed, with no body. A frame runs it
-/// after the bodies and before layout.
+/// columns follow a state that changed, with no body, and marks their views
+/// to lay out or paint. A focus that moved while a button is down moved
+/// by the pointer, and any other by the keyboard.
 pub fn followInput(styles: *Styles, core: *Core) Allocator.Error!void {
     const input = &styles.matched.input;
+    input.noteFocus(core, if (core.pointer.held != null) .pointer else .keyboard);
     if (!styles.has_input_change and styles.seen.isSame(core, input)) return;
     styles.has_input_change = false;
     const gpa = core.gpa;
@@ -803,7 +817,8 @@ fn retarget(styles: *Styles, gpa: Allocator, core: *const Core, tape: *Tape, vie
         try styles.targets_before.ensureUnusedCapacity(gpa, 1);
         restoreTarget(styles, tape, view.targets.orderedRemove(k));
     }
-    if (looks != null or styles.isAnchor(core, element)) try styles.applyTarget(gpa, core, tape, view, element, looks);
+    const needed = styles.neededFlags(core, tape, element);
+    if (looks != null or @backingInt(needed) != 0) try applyTarget(gpa, tape, view, node, looks, needed);
     const after: ?TargetLooks = if (tape.targetOf(node)) |i| .of(tape.targets.items[i]) else null;
     if (before == null or after == null) return before != null or after != null;
     return !before.?.eql(after.?);
