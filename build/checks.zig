@@ -16,6 +16,10 @@ pub fn add(b: *std.Build, lint_step: *std.Build.Step) void {
     const steps_in_map = script(b, "lint/checks/steps-in-map.sh");
     steps_in_map.addArgs(b.top_level_steps.keys());
     lint_step.dependOn(&steps_in_map.step);
+
+    // A scratch directory is emptied when its session ends, so nothing the
+    // repository keeps may cite one.
+    lint_step.dependOn(&script(b, "lint/checks/no-scratch-paths.sh").step);
 }
 
 /// Runs a shell script from the repository root.
