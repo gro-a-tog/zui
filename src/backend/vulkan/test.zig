@@ -379,7 +379,7 @@ test "an edge inside a pixel covers the share of the pixel that lies inside it" 
 }
 
 test "a clip cuts an antialiased edge at the nearest pixel boundary" {
-    var stage: Stage = try .init(.{ 64, 16 });
+    var stage: Stage = try .init(.{ 64, 24 });
     defer stage.deinit();
     // The quad covers half of the pixels 10 and 30, as the test above shows.
     const quad: scene.Record = .quad(.{ .rect = .{ .x = 10.5, .w = 20, .h = 4 }, .background = orange });
@@ -387,6 +387,8 @@ test "a clip cuts an antialiased edge at the nearest pixel boundary" {
     try stage.add(.{ .offset = .{ .y = 2 }, .clip = .{ .x = 11, .w = 19, .h = 16 } }, &.{quad});
     // A clip from 10.25 to 30.25 becomes one from 10 to 30.
     try stage.add(.{ .offset = .{ .y = 10 }, .clip = .{ .x = 10.25, .w = 20, .h = 16 } }, &.{quad});
+    // A clip from 10.75 to 29.75 becomes one from 11 to 30.
+    try stage.add(.{ .offset = .{ .y = 18 }, .clip = .{ .x = 10.75, .y = 18, .w = 19, .h = 6 } }, &.{quad});
     var picture = try stage.draw();
     defer picture.deinit();
 
@@ -399,6 +401,11 @@ test "a clip cuts an antialiased edge at the nearest pixel boundary" {
     try picture.expectShare(10, 11, orange, 0.5);
     try picture.expect(29, 11, orange);
     try picture.expect(30, 11, .transparent);
+
+    try picture.expect(10, 19, .transparent);
+    try picture.expect(11, 19, orange);
+    try picture.expect(29, 19, orange);
+    try picture.expect(30, 19, .transparent);
 }
 
 test "a quad has its rounded corners and its border at its placement's offset and the scene's scale" {
