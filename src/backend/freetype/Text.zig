@@ -1,0 +1,1267 @@
+//! The native text stack: Fontconfig finds the installed face closest to a
+//! request, HarfBuzz shapes a line with it, and FreeType rasterizes a glyph.
+//!
+//! A request is ranked once. Fontconfig sorts every installed font for it,
+//! and the stack keeps that order. The first font it can read is the face
+//! the request gets. The rest is where shaping looks, in order, for a face
+//! that has the characters the first one lacks. A font file is mapped into
+//! memory once, and both HarfBuzz and FreeType read it there.
+//!
+//! The stack reads fonts in an OpenType container and no others, as HarfBuzz
+//! does. A line is shaped in one direction, guessed from its text: nothing
+//! here reorders a line that mixes left-to-right and right-to-left text.
+
+const Text = @This();
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const zui = @import("zui");
+const text = zui.text;
+const FontId = text.FontId;
+const fontconfig = @import("ffi/fontconfig.zig");
+const freetype = @import("ffi/freetype.zig");
+const harfbuzz = @import("ffi/harfbuzz.zig");
+
+const log = std.log.scoped(.text);
+
+/// Allocates what the stack keeps. The allocator a call takes is only for
+/// the list that call appends to.
+gpa: Allocator,
+config: fontconfig.Config,
+library: freetype.Library,
+/// Shapes a line with the font asked for.
+buffer: harfbuzz.Buffer,
+/// Shapes a run with another face while `buffer` still holds the line.
+fallback_buffer: harfbuzz.Buffer,
+/// The name of each family that `text.Family.named` may ask for.
+families: std.AutoHashMapUnmanaged(text.Family, [:0]const u8),
+/// The face each request got, so that asking again touches no library.
+matches: std.AutoHashMapUnmanaged(text.Font, FontId),
+preferences: std.ArrayList(Preference),
+/// Indexed by `FontId`.
+faces: std.ArrayList(Face),
+
+pub const Options = struct {
+    /// The names that `text.Family.named` may ask for.
+    families: []const []const u8 = &.{},
+};
+
+comptime {
+    text.check(Text);
+}
+
+/// Every installed font, in the order Fontconfig prefers for one request.
+const Preference = struct {
+    set: fontconfig.FontSet,
+    /// What became of each font in `set`.
+    slots: []Slot,
+
+    const Slot = union(enum) {
+        untried,
+        /// The stack cannot read the font.
+        unusable,
+        loaded: FontId,
+    };
+
+    fn deinit(preference: *Preference, gpa: Allocator) void {
+        gpa.free(preference.slots);
+        preference.set.deinit();
+        preference.* = undefined;
+    }
+};
+
+const Face = struct {
+    /// The font file, and which face of it this is. Together they identify
+    /// the face. The path is Fontconfig's and lives as long as `config`.
+    path: [:0]const u8,
+    index: u32,
+    blob: harfbuzz.Blob,
+    font: harfbuzz.Font,
+    raster: freetype.Face,
+    /// The preference to search for a character this face lacks: the one
+    /// the face was first loaded for.
+    preference: u32,
+    /// The size `raster` was last set for, and the size of the bitmaps it
+    /// renders at that setting, both in sixty-fourths of a pixel.
+    raster_size: ?u32 = null,
+    rendered_size: u32 = 0,
+
+    fn deinit(face: *Face) void {
+        face.raster.close();
+        face.font.deinit();
+        face.blob.close();
+        face.* = undefined;
+    }
+
+    /// Sets the size FreeType renders at and returns the size its bitmaps
+    /// will have. The two differ for a face that has only bitmaps, which
+    /// come in the sizes the file carries.
+    fn setRasterSize(face: *Face, size: u32) error{ OutOfMemory, GlyphNotRendered }!u32 {
+        if (face.raster_size == size) return face.rendered_size;
+
+        const rendered_size = if (face.raster.isScalable()) scalable: {
+            face.raster.setSize(size) catch |err| return switch (err) {
+                error.OutOfMemory => error.OutOfMemory,
+                error.InvalidSize => error.GlyphNotRendered,
+            };
+            break :scalable size;
+        } else fixed: {
+            // The smallest strike that is large enough, so that resizing
+            // drops only detail the size has no room for. Failing that, the
+            // largest.
+            var best: ?u32 = null;
+            var best_size: u32 = 0;
+            for (0..face.raster.strikeCount()) |i| {
+                const strike: u32 = @intCast(i);
+                const strike_size = face.raster.strikeSize(strike);
+                const is_better = if (best_size >= size)
+                    strike_size >= size and strike_size < best_size
+                else
+                    strike_size > best_size;
+                if (is_better) {
+                    best = strike;
+                    best_size = strike_size;
+                }
+            }
+            face.raster.selectStrike(best orelse return error.GlyphNotRendered) catch |err| return switch (err) {
+                error.OutOfMemory => error.OutOfMemory,
+                error.InvalidSize => error.GlyphNotRendered,
+            };
+            break :fixed best_size;
+        };
+
+        face.raster_size = size;
+        face.rendered_size = rendered_size;
+        return rendered_size;
+    }
+};
+
+pub const InitError = Allocator.Error || fontconfig.Config.InitError || freetype.Library.InitError;
+
+/// Reads this machine's font configuration. `io` goes unused: the three
+/// libraries open and read font files themselves.
+pub fn init(gpa: Allocator, io: std.Io, options: Options) InitError!Text {
+    _ = io;
+
+    var families: std.AutoHashMapUnmanaged(text.Family, [:0]const u8) = .empty;
+    errdefer deinitFamilies(&families, gpa);
+    try families.ensureTotalCapacity(gpa, @intCast(options.families.len));
+    for (options.families) |name| {
+        const family: text.Family = .named(name);
+        if (families.contains(family)) continue;
+        families.putAssumeCapacityNoClobber(family, try gpa.dupeSentinel(u8, name, 0));
+    }
+
+    var config: fontconfig.Config = try .init();
+    errdefer config.deinit();
+    var library: freetype.Library = try .init();
+    errdefer library.deinit();
+    var buffer: harfbuzz.Buffer = try .init();
+    errdefer buffer.deinit();
+    const fallback_buffer: harfbuzz.Buffer = try .init();
+
+    return .{
+        .gpa = gpa,
+        .config = config,
+        .library = library,
+        .buffer = buffer,
+        .fallback_buffer = fallback_buffer,
+        .families = families,
+        .matches = .empty,
+        .preferences = .empty,
+        .faces = .empty,
+    };
+}
+
+pub fn deinit(stack: *Text) void {
+    const gpa = stack.gpa;
+    // Faces go first. FreeType reads the bytes a face's blob holds, and a
+    // face's path belongs to the configuration.
+    for (stack.faces.items) |*face| face.deinit();
+    stack.faces.deinit(gpa);
+    for (stack.preferences.items) |*preference| preference.deinit(gpa);
+    stack.preferences.deinit(gpa);
+    stack.matches.deinit(gpa);
+    deinitFamilies(&stack.families, gpa);
+    stack.fallback_buffer.deinit();
+    stack.buffer.deinit();
+    stack.library.deinit();
+    stack.config.deinit();
+    stack.* = undefined;
+}
+
+fn deinitFamilies(families: *std.AutoHashMapUnmanaged(text.Family, [:0]const u8), gpa: Allocator) void {
+    var names = families.valueIterator();
+    while (names.next()) |name| gpa.free(name.*);
+    families.deinit(gpa);
+}
+
+pub const MatchError = Allocator.Error || error{
+    /// The font names a family that the options did not list.
+    UnknownFamily,
+    /// No installed font is one the stack can read.
+    FontNotFound,
+};
+
+/// Returns the installed face that Fontconfig ranks closest to `font`. A
+/// family that is not installed gets the face Fontconfig substitutes for
+/// it. The same face always has the same id, whatever request finds it.
+pub fn matchFont(stack: *Text, font: text.Font) MatchError!FontId {
+    if (stack.matches.get(font)) |id| return id;
+
+    const family: [:0]const u8 = switch (font.family) {
+        .sans => "sans-serif",
+        .serif => "serif",
+        .mono => "monospace",
+        _ => stack.families.get(font.family) orelse return error.UnknownFamily,
+    };
+    try stack.matches.ensureUnusedCapacity(stack.gpa, 1);
+    try stack.preferences.ensureUnusedCapacity(stack.gpa, 1);
+
+    var set = try stack.config.sort(.{
+        .family = family,
+        .weight = switch (font.weight) {
+            .regular => .regular,
+            .medium => .medium,
+            .semibold => .semibold,
+            .bold => .bold,
+        },
+        .italic = font.italic,
+    });
+    errdefer set.deinit();
+    const slots = try stack.gpa.alloc(Preference.Slot, set.len());
+    errdefer stack.gpa.free(slots);
+    @memset(slots, .untried);
+
+    const preference: u32 = @intCast(stack.preferences.items.len);
+    stack.preferences.appendAssumeCapacity(.{ .set = set, .slots = slots });
+    // Nothing refers to a preference that gave no face, so it can go.
+    errdefer _ = stack.preferences.pop();
+
+    const id = for (0..slots.len) |index| {
+        if (try stack.candidate(preference, index)) |id| break id;
+    } else return error.FontNotFound;
+    stack.matches.putAssumeCapacityNoClobber(font, id);
+    return id;
+}
+
+/// Returns the face of one font of a preference, loading it on first use,
+/// or null when the stack cannot read that font.
+fn candidate(stack: *Text, preference: u32, index: usize) Allocator.Error!?FontId {
+    const entry = &stack.preferences.items[preference];
+    const slot = &entry.slots[index];
+    switch (slot.*) {
+        .untried => {},
+        .unusable => return null,
+        .loaded => |id| return id,
+    }
+    const id = stack.load(entry.set.pattern(index), preference) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.Unusable => {
+            slot.* = .unusable;
+            return null;
+        },
+    };
+    slot.* = .{ .loaded = id };
+    return id;
+}
+
+/// Returns the face for a font that Fontconfig lists. Loads the face unless
+/// an earlier font named the same file and index.
+fn load(stack: *Text, pattern: fontconfig.Pattern, preference: u32) (Allocator.Error || error{Unusable})!FontId {
+    // Such a pattern stands for every weight of a variable font at once.
+    // Its named instances are listed beside it and load as they are.
+    if (pattern.isVariable()) return error.Unusable;
+    const path = pattern.file() orelse return error.Unusable;
+    const index = pattern.index();
+    for (stack.faces.items, 0..) |face, id| {
+        if (face.index == index and std.mem.eql(u8, face.path, path)) return @fromBackingInt(@intCast(id));
+    }
+
+    const id = std.math.cast(@typeInfo(FontId).@"enum".tag_type, stack.faces.items.len) orelse return error.Unusable;
+    try stack.faces.ensureUnusedCapacity(stack.gpa, 1);
+
+    var blob = harfbuzz.Blob.openFile(path) catch {
+        log.debug("passing over {s}: the file cannot be read", .{path});
+        return error.Unusable;
+    };
+    errdefer blob.close();
+    // Fontconfig packs the face and a named instance into one number.
+    // HarfBuzz takes them apart and counts instances from zero.
+    const instance = index >> 16;
+    var font = harfbuzz.Font.init(blob, index & 0xffff, if (instance == 0) null else instance - 1) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.UnsupportedFont => {
+            log.debug("passing over {s}: HarfBuzz reads no OpenType font in it", .{path});
+            return error.Unusable;
+        },
+    };
+    errdefer font.deinit();
+    const raster = stack.library.openFace(blob.bytes(), index) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.UnsupportedFont => {
+            log.debug("passing over {s}: FreeType cannot open it", .{path});
+            return error.Unusable;
+        },
+    };
+
+    stack.faces.appendAssumeCapacity(.{
+        .path = path,
+        .index = index,
+        .blob = blob,
+        .font = font,
+        .raster = raster,
+        .preference = preference,
+    });
+    return @fromBackingInt(id);
+}
+
+/// Returns the line metrics of `font` at `px` device pixels.
+pub fn metrics(stack: *Text, font: FontId, px: f32) text.Metrics {
+    const face = stack.faces.items[@backingInt(font)].font;
+    face.setSize(text.GlyphKey.sizeFromPixels(px));
+    const extents = face.extents();
+    return .{
+        .ascent = @max(0, pixels(extents.ascender)),
+        .descent = @max(0, pixels(-@as(i64, extents.descender))),
+        .line_gap = @max(0, pixels(extents.line_gap)),
+    };
+}
+
+pub const ShapeError = Allocator.Error;
+
+/// Appends the glyphs of `line` to `out`, in visual order, shaped with
+/// `font` at `px` device pixels. HarfBuzz guesses the direction and the
+/// script from the text. Where `font` lacks a character, the run is shaped
+/// with the first face Fontconfig prefers that has it, and its glyphs name
+/// that face. A character no installed face has keeps glyph 0 of `font`.
+pub fn shape(stack: *Text, gpa: Allocator, line: []const u8, font: FontId, px: f32, out: *std.ArrayList(text.ShapedGlyph)) ShapeError!void {
+    const size = text.GlyphKey.sizeFromPixels(px);
+    const primary = stack.faces.items[@backingInt(font)].font;
+    primary.setSize(size);
+    try stack.buffer.shape(primary, line, 0, line.len, null);
+    const glyphs = stack.buffer.glyphs();
+    const positions = stack.buffer.positions();
+    const direction = stack.buffer.direction();
+
+    var pen: Pen = .{};
+    var first: usize = 0;
+    while (first < glyphs.len) {
+        const cluster: Cluster = .at(glyphs, first, line.len, direction);
+        const fallback = if (isMissing(glyphs[first..cluster.glyph_end]))
+            try stack.fallbackFor(font, line[cluster.start..cluster.end])
+        else
+            null;
+        const id = fallback orelse {
+            try pen.append(gpa, out, font, glyphs[first..cluster.glyph_end], positions[first..cluster.glyph_end]);
+            first = cluster.glyph_end;
+            continue;
+        };
+
+        // The run takes in each following cluster that the font lacks and
+        // the other face has, so that the face shapes them together.
+        const face = stack.faces.items[@backingInt(id)].font;
+        var start = cluster.start;
+        var end = cluster.end;
+        var glyph_end = cluster.glyph_end;
+        while (glyph_end < glyphs.len) {
+            const next: Cluster = .at(glyphs, glyph_end, line.len, direction);
+            if (!isMissing(glyphs[glyph_end..next.glyph_end])) break;
+            if (!hasEvery(face, line[next.start..next.end])) break;
+            start = @min(start, next.start);
+            end = @max(end, next.end);
+            glyph_end = next.glyph_end;
+        }
+
+        face.setSize(size);
+        try stack.fallback_buffer.shape(face, line, start, end, direction);
+        try pen.append(gpa, out, id, stack.fallback_buffer.glyphs(), stack.fallback_buffer.positions());
+        first = glyph_end;
+    }
+}
+
+/// Finds a face for a cluster that `font` cannot draw: the first that
+/// Fontconfig prefers, after `font`, among those that have every character
+/// of `cluster`.
+fn fallbackFor(stack: *Text, font: FontId, cluster: []const u8) Allocator.Error!?FontId {
+    var characters: Characters = .init(cluster);
+    if (characters.next() == null) return null;
+
+    const preference = stack.faces.items[@backingInt(font)].preference;
+    const set = stack.preferences.items[preference].set;
+    for (0..set.len()) |index| {
+        // Fontconfig's record of the file answers first, so that a font
+        // loads only when it is likely to serve.
+        if (!recordHasEvery(set.pattern(index), cluster)) continue;
+        const id = try stack.candidate(preference, index) orelse continue;
+        if (id == font) continue;
+        if (hasEvery(stack.faces.items[@backingInt(id)].font, cluster)) return id;
+    }
+    return null;
+}
+
+fn hasEvery(font: harfbuzz.Font, bytes: []const u8) bool {
+    var characters: Characters = .init(bytes);
+    while (characters.next()) |code_point| {
+        if (font.glyph(code_point) == null) return false;
+    }
+    return true;
+}
+
+fn recordHasEvery(pattern: fontconfig.Pattern, bytes: []const u8) bool {
+    var characters: Characters = .init(bytes);
+    while (characters.next()) |code_point| {
+        if (!pattern.hasChar(code_point)) return false;
+    }
+    return true;
+}
+
+/// Whether a font had no glyph for some character of a cluster.
+fn isMissing(glyphs: []const harfbuzz.Glyph) bool {
+    for (glyphs) |glyph| {
+        if (glyph.codepoint == 0) return true;
+    }
+    return false;
+}
+
+/// The glyphs of one cluster of a shaped line, and the bytes they came
+/// from.
+const Cluster = struct {
+    /// One past the cluster's last glyph.
+    glyph_end: usize,
+    start: usize,
+    end: usize,
+
+    /// The cluster whose first glyph is `glyphs[first]`.
+    fn at(glyphs: []const harfbuzz.Glyph, first: usize, line_len: usize, direction: harfbuzz.Direction) Cluster {
+        const start = glyphs[first].cluster;
+        var glyph_end = first + 1;
+        while (glyph_end < glyphs.len and glyphs[glyph_end].cluster == start) glyph_end += 1;
+        // The cluster's text ends where the text of the next one starts.
+        // Glyphs are in visual order, so in a line that runs right to left
+        // the next cluster of the text is the one drawn before.
+        const end = switch (direction) {
+            .left_to_right => if (glyph_end < glyphs.len) glyphs[glyph_end].cluster else line_len,
+            .right_to_left => if (first > 0) glyphs[first - 1].cluster else line_len,
+        };
+        return .{ .glyph_end = glyph_end, .start = start, .end = end };
+    }
+};
+
+/// The characters of some text that a face must have a glyph for.
+const Characters = struct {
+    code_points: std.unicode.Utf8Iterator,
+    /// HarfBuzz shapes bytes that are not UTF-8 as the replacement
+    /// character, so that is the one a face needs for them.
+    replaced: bool,
+
+    fn init(bytes: []const u8) Characters {
+        const view = std.unicode.Utf8View.init(bytes) catch return .{
+            .code_points = std.unicode.Utf8View.initUnchecked("").iterator(),
+            .replaced = true,
+        };
+        return .{ .code_points = view.iterator(), .replaced = false };
+    }
+
+    fn next(characters: *Characters) ?u21 {
+        if (characters.replaced) {
+            characters.replaced = false;
+            return std.unicode.replacement_character;
+        }
+        while (characters.code_points.nextCodepoint()) |code_point| {
+            if (!isDefaultIgnorable(code_point)) return code_point;
+        }
+        return null;
+    }
+
+    /// Whether Unicode gives the character the Default_Ignorable_Code_Point
+    /// property: joiners, variation selectors and the like. A font that has
+    /// no glyph for one draws nothing for it, so it never calls for
+    /// another face.
+    fn isDefaultIgnorable(code_point: u21) bool {
+        return switch (code_point) {
+            0x00AD,
+            0x034F,
+            0x061C,
+            0x115F...0x1160,
+            0x17B4...0x17B5,
+            0x180B...0x180F,
+            0x200B...0x200F,
+            0x202A...0x202E,
+            0x2060...0x206F,
+            0x3164,
+            0xFE00...0xFE0F,
+            0xFEFF,
+            0xFFA0,
+            0xFFF0...0xFFF8,
+            0x1BCA0...0x1BCA3,
+            0x1D173...0x1D17A,
+            0xE0000...0xE0FFF,
+            => true,
+            else => false,
+        };
+    }
+};
+
+/// Where the next glyph goes, in sixty-fourths of a pixel with y growing
+/// upward, as HarfBuzz reports advances.
+const Pen = struct {
+    x: i64 = 0,
+    y: i64 = 0,
+
+    fn append(
+        pen: *Pen,
+        gpa: Allocator,
+        out: *std.ArrayList(text.ShapedGlyph),
+        font: FontId,
+        glyphs: []const harfbuzz.Glyph,
+        positions: []const harfbuzz.Position,
+    ) Allocator.Error!void {
+        try out.ensureUnusedCapacity(gpa, glyphs.len);
+        for (glyphs, positions) |glyph, position| {
+            out.appendAssumeCapacity(.{
+                .glyph = glyph.codepoint,
+                .font = font,
+                .x = pixels(pen.x + position.x_offset),
+                .y = -pixels(pen.y + position.y_offset),
+                .advance = pixels(position.x_advance),
+                .cluster = glyph.cluster,
+            });
+            pen.x += position.x_advance;
+            pen.y += position.y_advance;
+        }
+    }
+};
+
+/// Device pixels from sixty-fourths of one.
+fn pixels(units: i64) f32 {
+    return @as(f32, @floatFromInt(units)) / 64;
+}
+
+pub const RasterizeError = Allocator.Error || error{
+    /// FreeType could not render the glyph at the size.
+    GlyphNotRendered,
+    /// The bitmap's size or bearing does not fit a `GlyphImage`.
+    GlyphTooLarge,
+};
+
+/// Appends the bitmap of one glyph to `out`, row by row, and returns its
+/// size and where it sits. An outline renders to coverage, as `a8`. A color
+/// bitmap comes out as `rgba8` with straight alpha, resized to the key's
+/// size when the face carries it at another. A glyph with no ink has an
+/// empty image.
+pub fn rasterize(stack: *Text, gpa: Allocator, key: text.GlyphKey, out: *std.ArrayList(u8)) RasterizeError!text.GlyphImage {
+    const face = &stack.faces.items[@backingInt(key.font)];
+    const rendered_size = try face.setRasterSize(key.size);
+    const bitmap = try face.raster.render(key.glyph, .{
+        .offset_x = @as(u8, key.subpixel_x) * (64 / 4),
+        // A face with outlines and no color draws from its outlines alone,
+        // so that every size of it looks alike.
+        .embedded_bitmaps = face.raster.hasColor() or !face.raster.isScalable(),
+    });
+    const format: zui.scene.AtlasFormat = if (bitmap.format == .bgra) .rgba8 else .a8;
+    if (bitmap.width == 0 or bitmap.height == 0) {
+        return .{ .width = 0, .height = 0, .bearing_x = 0, .bearing_y = 0, .format = format };
+    }
+
+    const scale = @as(f32, @floatFromInt(key.size)) / @as(f32, @floatFromInt(rendered_size));
+    const image: text.GlyphImage = .{
+        .width = try pixelCount(u16, @max(1, @as(f32, @floatFromInt(bitmap.width)) * scale)),
+        .height = try pixelCount(u16, @max(1, @as(f32, @floatFromInt(bitmap.height)) * scale)),
+        .bearing_x = try pixelCount(i16, @as(f32, @floatFromInt(bitmap.left)) * scale),
+        .bearing_y = try pixelCount(i16, -@as(f32, @floatFromInt(bitmap.top)) * scale),
+        .format = format,
+    };
+
+    const channels: usize = if (format == .rgba8) 4 else 1;
+    try out.ensureUnusedCapacity(gpa, @as(usize, image.width) * image.height * channels);
+    if (bitmap.format == .gray and rendered_size == key.size) {
+        for (0..bitmap.height) |y| out.appendSliceAssumeCapacity(bitmap.row(y)[0..bitmap.width]);
+    } else {
+        appendResized(out, bitmap, image.width, image.height);
+    }
+    return image;
+}
+
+/// Rounds a length in pixels to a field of a `GlyphImage`.
+fn pixelCount(comptime T: type, length: f32) error{GlyphTooLarge}!T {
+    const rounded = @round(length);
+    if (rounded >= std.math.minInt(T) and rounded <= std.math.maxInt(T)) return @trunc(rounded);
+    return error.GlyphTooLarge;
+}
+
+/// Appends `bitmap` at `width` by `height` texels, in the atlas's format.
+/// Each texel averages the part of the bitmap it covers. The caller has
+/// made room.
+fn appendResized(out: *std.ArrayList(u8), bitmap: freetype.Bitmap, width: u16, height: u16) void {
+    const Sum = @Vector(4, f32);
+    const step_x = @as(f32, @floatFromInt(bitmap.width)) / @as(f32, width);
+    const step_y = @as(f32, @floatFromInt(bitmap.height)) / @as(f32, height);
+    for (0..height) |y| {
+        const top = @as(f32, @floatFromInt(y)) * step_y;
+        const bottom = top + step_y;
+        for (0..width) |x| {
+            const left = @as(f32, @floatFromInt(x)) * step_x;
+            const right = left + step_x;
+
+            var sum: Sum = @splat(0);
+            var row: u32 = @floor(top);
+            while (row < bitmap.height and @as(f32, @floatFromInt(row)) < bottom) : (row += 1) {
+                const row_top: f32 = @floatFromInt(row);
+                const covered_y = @min(bottom, row_top + 1) - @max(top, row_top);
+                var column: u32 = @floor(left);
+                while (column < bitmap.width and @as(f32, @floatFromInt(column)) < right) : (column += 1) {
+                    const column_left: f32 = @floatFromInt(column);
+                    const covered = covered_y * (@min(right, column_left + 1) - @max(left, column_left));
+                    sum += texel(bitmap, column, row) * @as(Sum, @splat(covered));
+                }
+            }
+            appendTexel(out, bitmap.format, sum / @as(Sum, @splat(step_x * step_y)));
+        }
+    }
+}
+
+/// One texel of a bitmap as red, green, blue and alpha from 0 to 255, with
+/// the colors multiplied by alpha. Coverage fills all four.
+fn texel(bitmap: freetype.Bitmap, x: u32, y: u32) @Vector(4, f32) {
+    const row = bitmap.row(y);
+    switch (bitmap.format) {
+        .mono => {
+            const is_set = (row[x / 8] & (@as(u8, 0x80) >> @intCast(x % 8))) != 0;
+            return @splat(if (is_set) 255 else 0);
+        },
+        .gray => return @splat(@as(f32, row[x])),
+        .bgra => {
+            const bgra = row[x * 4 ..][0..4];
+            return .{ bgra[2], bgra[1], bgra[0], bgra[3] };
+        },
+    }
+}
+
+fn appendTexel(out: *std.ArrayList(u8), format: freetype.Bitmap.Format, premultiplied: @Vector(4, f32)) void {
+    const alpha = premultiplied[3];
+    switch (format) {
+        .mono, .gray => out.appendAssumeCapacity(byte(alpha)),
+        .bgra => {
+            // The atlas holds straight alpha, and FreeType's colors come
+            // multiplied by it.
+            const unit: f32 = if (alpha > 0) 255 / alpha else 0;
+            out.appendSliceAssumeCapacity(&.{
+                byte(premultiplied[0] * unit),
+                byte(premultiplied[1] * unit),
+                byte(premultiplied[2] * unit),
+                byte(alpha),
+            });
+        },
+    }
+}
+
+fn byte(value: f32) u8 {
+    return @round(std.math.clamp(value, 0, 255));
+}
+
+const testing = std.testing;
+
+const hello = "Hello";
+
+test "sans, serif and mono each match a face" {
+    var stack: Text = try .init(testing.allocator, testing.io, .{});
+    defer stack.deinit();
+
+    for ([_]text.Family{ .sans, .serif, .mono }) |family| {
+        _ = try stack.matchFont(.{ .family = family });
+    }
+}
+
+test "a second matchFont for the same font returns the same id" {
+    var stack: Text = try .init(testing.allocator, testing.io, .{});
+    defer stack.deinit();
+
+    const font: text.Font = .{ .family = .sans, .weight = .bold, .italic = true };
+    const first = try stack.matchFont(font);
+    try testing.expectEqual(first, try stack.matchFont(font));
+    try testing.expectEqual(try stack.matchFont(.{}), try stack.matchFont(.{}));
+}
+
+test "a named family reaches Fontconfig only when the options list it" {
+    var stack: Text = try .init(testing.allocator, testing.io, .{ .families = &.{"monospace"} });
+    defer stack.deinit();
+
+    // Fontconfig knows `monospace` on every machine, so the name must find
+    // the face that the generic family finds.
+    try testing.expectEqual(try stack.matchFont(.{ .family = .mono }), try stack.matchFont(.{ .family = .named("monospace") }));
+    try testing.expectError(error.UnknownFamily, stack.matchFont(.{ .family = .named("serif") }));
+}
+
+test "a family that is not installed gets a substitute" {
+    var stack: Text = try .init(testing.allocator, testing.io, .{ .families = &.{"No Such Family 7f3a"} });
+    defer stack.deinit();
+
+    _ = try stack.matchFont(.{ .family = .named("No Such Family 7f3a") });
+}
+
+test "metrics at 16 pixels are positive and plausible" {
+    var stack: Text = try .init(testing.allocator, testing.io, .{});
+    defer stack.deinit();
+    const font = try stack.matchFont(.{});
+
+    const at_16 = stack.metrics(font, 16);
+    try testing.expect(at_16.ascent > 8);
+    try testing.expect(at_16.ascent < 24);
+    try testing.expect(at_16.descent > 1);
+    try testing.expect(at_16.descent < 10);
+    try testing.expect(at_16.line_gap >= 0);
+    try testing.expect(at_16.line_gap < 8);
+
+    // Nothing is hinted to the pixel grid, so metrics grow with the size.
+    const at_32 = stack.metrics(font, 32);
+    try testing.expectApproxEqAbs(at_16.ascent * 2, at_32.ascent, 1.0 / 16.0);
+    try testing.expectApproxEqAbs(at_16.descent * 2, at_32.descent, 1.0 / 16.0);
+}
+
+test "shaping Hello gives five glyphs with positive advances and rising clusters" {
+    const gpa = testing.allocator;
+    var stack: Text = try .init(gpa, testing.io, .{});
+    defer stack.deinit();
+    const font = try stack.matchFont(.{});
+
+    var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+    try stack.shape(gpa, hello, font, 16, &glyphs);
+
+    try testing.expectEqual(hello.len, glyphs.items.len);
+    var pen: f32 = 0;
+    for (glyphs.items, 0..) |glyph, index| {
+        try testing.expect(glyph.glyph != 0);
+        try testing.expectEqual(font, glyph.font);
+        try testing.expectEqual(index, glyph.cluster);
+        try testing.expect(glyph.advance > 0);
+        try testing.expectApproxEqAbs(pen, glyph.x, 1.0 / 64.0);
+        try testing.expectEqual(0, glyph.y);
+        pen += glyph.advance;
+    }
+    // Five letters of a 16 pixel font are between two and five ems wide.
+    try testing.expect(pen > 32);
+    try testing.expect(pen < 80);
+
+    // Advances come unhinted, so the line is twice as wide at twice the
+    // size.
+    var doubled: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer doubled.deinit(gpa);
+    try stack.shape(gpa, hello, font, 32, &doubled);
+    try testing.expectApproxEqAbs(pen * 2, lineWidth(doubled.items), 1.0 / 8.0);
+}
+
+test "shape appends to what the list holds" {
+    const gpa = testing.allocator;
+    var stack: Text = try .init(gpa, testing.io, .{});
+    defer stack.deinit();
+    const font = try stack.matchFont(.{});
+
+    var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+    try stack.shape(gpa, "", font, 16, &glyphs);
+    try testing.expectEqual(0, glyphs.items.len);
+    try stack.shape(gpa, "ab", font, 16, &glyphs);
+    try stack.shape(gpa, "c", font, 16, &glyphs);
+    try testing.expectEqual(3, glyphs.items.len);
+    try testing.expectEqual(0, glyphs.items[2].cluster);
+    try testing.expectEqual(0, glyphs.items[2].x);
+}
+
+test "a line with a Latin letter, an accented letter and a CJK character has no missing glyph" {
+    const gpa = testing.allocator;
+    const line = "A\u{e9}\u{4e2d}";
+    try skipUnlessInstalled(line);
+
+    var stack: Text = try .init(gpa, testing.io, .{});
+    defer stack.deinit();
+    const font = try stack.matchFont(.{});
+
+    var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+    try stack.shape(gpa, line, font, 16, &glyphs);
+
+    var bitmap: std.ArrayList(u8) = .empty;
+    defer bitmap.deinit(gpa);
+    // The three characters start at bytes 0, 1 and 3.
+    var seen: [line.len]bool = @splat(false);
+    var pen: f32 = 0;
+    for (glyphs.items) |glyph| {
+        try testing.expect(glyph.glyph != 0);
+        try testing.expect(glyph.advance > 0);
+        try testing.expectApproxEqAbs(pen, glyph.x, 1.0);
+        pen += glyph.advance;
+        seen[glyph.cluster] = true;
+
+        // The glyph names a face that draws it, whichever face that is.
+        bitmap.clearRetainingCapacity();
+        const image = try stack.rasterize(gpa, .{
+            .font = glyph.font,
+            .glyph = glyph.glyph,
+            .size = text.GlyphKey.sizeFromPixels(16),
+            .subpixel_x = 0,
+        }, &bitmap);
+        try testing.expect(image.width > 0);
+        try testing.expect(image.height > 0);
+    }
+    try testing.expectEqualSlices(bool, &.{ true, true, false, true, false, false }, &seen);
+}
+
+test "a character no installed face has keeps the missing glyph of the font" {
+    const gpa = testing.allocator;
+    var stack: Text = try .init(gpa, testing.io, .{});
+    defer stack.deinit();
+    const font = try stack.matchFont(.{});
+
+    // U+10FFFF is a noncharacter, which no font maps.
+    var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+    try stack.shape(gpa, "a\u{10ffff}b", font, 16, &glyphs);
+
+    try testing.expectEqual(3, glyphs.items.len);
+    try testing.expectEqual(0, glyphs.items[1].glyph);
+    try testing.expectEqual(font, glyphs.items[1].font);
+    try testing.expectEqual(1, glyphs.items[1].cluster);
+    try testing.expect(glyphs.items[2].glyph != 0);
+    try testing.expectEqual(5, glyphs.items[2].cluster);
+}
+
+test "bytes that are not UTF-8 shape without a crash" {
+    const gpa = testing.allocator;
+    var stack: Text = try .init(gpa, testing.io, .{});
+    defer stack.deinit();
+    const font = try stack.matchFont(.{});
+
+    var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+    try stack.shape(gpa, "a\xff\xfeb\xc3", font, 16, &glyphs);
+
+    try testing.expect(glyphs.items.len >= 2);
+    try testing.expectEqual(0, glyphs.items[0].cluster);
+    for (glyphs.items) |glyph| try testing.expect(glyph.cluster < 5);
+}
+
+test "a right-to-left line comes in visual order with falling clusters" {
+    const gpa = testing.allocator;
+    const line = "\u{5e9}\u{5dc}\u{5d5}\u{5dd}";
+    try skipUnlessInstalled(line);
+
+    var stack: Text = try .init(gpa, testing.io, .{});
+    defer stack.deinit();
+    const font = try stack.matchFont(.{});
+
+    var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+    try stack.shape(gpa, line, font, 16, &glyphs);
+
+    try testing.expectEqual(4, glyphs.items.len);
+    var pen: f32 = 0;
+    for (glyphs.items, 0..) |glyph, index| {
+        try testing.expect(glyph.glyph != 0);
+        // Each letter is two bytes, and the last of the text is drawn
+        // first.
+        try testing.expectEqual((3 - index) * 2, glyph.cluster);
+        try testing.expectApproxEqAbs(pen, glyph.x, 1.0);
+        pen += glyph.advance;
+    }
+}
+
+test "a right-to-left run that the font lacks keeps its order" {
+    const gpa = testing.allocator;
+    const line = "\u{5e9}\u{5dc}\u{5d5}\u{5dd}";
+    try skipUnlessInstalled(line);
+
+    // An emoji face has no Hebrew, so another face shapes the whole line.
+    var stack: Text = try .init(gpa, testing.io, .{ .families = &.{"emoji"} });
+    defer stack.deinit();
+    const font = try stack.matchFont(.{ .family = .named("emoji") });
+
+    var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+    try stack.shape(gpa, line, font, 16, &glyphs);
+
+    try testing.expectEqual(4, glyphs.items.len);
+    var pen: f32 = 0;
+    for (glyphs.items, 0..) |glyph, index| {
+        try testing.expect(glyph.glyph != 0);
+        try testing.expectEqual(glyphs.items[0].font, glyph.font);
+        try testing.expectEqual((3 - index) * 2, glyph.cluster);
+        try testing.expectApproxEqAbs(pen, glyph.x, 1.0);
+        pen += glyph.advance;
+    }
+}
+
+test "a bold face shapes wider than a regular one" {
+    const gpa = testing.allocator;
+    var stack: Text = try .init(gpa, testing.io, .{});
+    defer stack.deinit();
+    const regular = try stack.matchFont(.{ .weight = .regular });
+    const bold = try stack.matchFont(.{ .weight = .bold });
+    if (regular == bold) {
+        std.debug.print("skipped: the sans family has no bold face installed\n", .{});
+        return error.SkipZigTest;
+    }
+
+    var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+    try stack.shape(gpa, hello, regular, 16, &glyphs);
+    const regular_width = lineWidth(glyphs.items);
+    glyphs.clearRetainingCapacity();
+    try stack.shape(gpa, hello, bold, 16, &glyphs);
+    try testing.expect(lineWidth(glyphs.items) > regular_width);
+}
+
+test "rasterizing A at 16 pixels gives a bitmap that is neither empty nor solid" {
+    const gpa = testing.allocator;
+    var stack: Text = try .init(gpa, testing.io, .{});
+    defer stack.deinit();
+    const font = try stack.matchFont(.{});
+
+    var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+    try stack.shape(gpa, "A", font, 16, &glyphs);
+    try testing.expectEqual(1, glyphs.items.len);
+    const key: text.GlyphKey = .{
+        .font = font,
+        .glyph = glyphs.items[0].glyph,
+        .size = text.GlyphKey.sizeFromPixels(16),
+        .subpixel_x = 0,
+    };
+
+    var bitmap: std.ArrayList(u8) = .empty;
+    defer bitmap.deinit(gpa);
+    const image = try stack.rasterize(gpa, key, &bitmap);
+
+    try testing.expectEqual(.a8, image.format);
+    // A capital at 16 pixels is about 11 pixels tall and as wide, and it
+    // stands on the baseline.
+    try testing.expect(image.width >= 6);
+    try testing.expect(image.width <= 16);
+    try testing.expect(image.height >= 8);
+    try testing.expect(image.height <= 16);
+    try testing.expectEqual(@as(usize, image.width) * image.height, bitmap.items.len);
+    try testing.expect(@abs(image.bearing_x) <= 2);
+    try testing.expectEqual(-@as(i32, image.height), image.bearing_y);
+    try testing.expect(std.mem.max(u8, bitmap.items) > 192);
+    try testing.expect(std.mem.min(u8, bitmap.items) < 64);
+
+    // Half a pixel to the right is another bitmap of the same glyph.
+    var shifted_key = key;
+    shifted_key.subpixel_x = 2;
+    var shifted: std.ArrayList(u8) = .empty;
+    defer shifted.deinit(gpa);
+    const shifted_image = try stack.rasterize(gpa, shifted_key, &shifted);
+    try testing.expectEqual(image.height, shifted_image.height);
+    try testing.expect(!std.mem.eql(u8, bitmap.items, shifted.items));
+
+    // The bitmap follows what the list held.
+    try testing.expectEqual(shifted_image, try stack.rasterize(gpa, shifted_key, &shifted));
+    try testing.expectEqual(@as(usize, shifted_image.width) * shifted_image.height * 2, shifted.items.len);
+}
+
+test "a glyph with no ink has an empty image" {
+    const gpa = testing.allocator;
+    var stack: Text = try .init(gpa, testing.io, .{});
+    defer stack.deinit();
+    const font = try stack.matchFont(.{});
+
+    var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+    try stack.shape(gpa, " ", font, 16, &glyphs);
+    try testing.expectEqual(1, glyphs.items.len);
+    try testing.expect(glyphs.items[0].advance > 0);
+
+    var bitmap: std.ArrayList(u8) = .empty;
+    defer bitmap.deinit(gpa);
+    const image = try stack.rasterize(gpa, .{
+        .font = font,
+        .glyph = glyphs.items[0].glyph,
+        .size = text.GlyphKey.sizeFromPixels(16),
+        .subpixel_x = 0,
+    }, &bitmap);
+    try testing.expectEqual(0, image.width);
+    try testing.expectEqual(0, image.height);
+    try testing.expectEqual(0, bitmap.items.len);
+}
+
+test "a color glyph rasterizes at the key's size with straight alpha" {
+    const gpa = testing.allocator;
+    const line = "\u{1f642}";
+    try skipUnlessInstalled(line);
+
+    // Fontconfig's `emoji` family is the color font of a machine that has
+    // one. A sans line may find the character in a face without color
+    // first.
+    var stack: Text = try .init(gpa, testing.io, .{ .families = &.{"emoji"} });
+    defer stack.deinit();
+    const font = try stack.matchFont(.{ .family = .named("emoji") });
+
+    var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+    try stack.shape(gpa, line, font, 16, &glyphs);
+    try testing.expectEqual(1, glyphs.items.len);
+    try testing.expect(glyphs.items[0].glyph != 0);
+
+    var bitmap: std.ArrayList(u8) = .empty;
+    defer bitmap.deinit(gpa);
+    const image = try stack.rasterize(gpa, .{
+        .font = glyphs.items[0].font,
+        .glyph = glyphs.items[0].glyph,
+        .size = text.GlyphKey.sizeFromPixels(16),
+        .subpixel_x = 0,
+    }, &bitmap);
+    if (image.format != .rgba8) {
+        std.debug.print("skipped: the face Fontconfig prefers for the emoji family has no color\n", .{});
+        return error.SkipZigTest;
+    }
+
+    // An emoji fills about an em, whatever size the font carries it at.
+    try testing.expect(image.width >= 12);
+    try testing.expect(image.width <= 24);
+    try testing.expect(image.height >= 12);
+    try testing.expect(image.height <= 24);
+    try testing.expectEqual(@as(usize, image.width) * image.height * 4, bitmap.items.len);
+
+    var has_opaque = false;
+    var has_clear = false;
+    var has_straight_edge = false;
+    var texels = std.mem.window(u8, bitmap.items, 4, 4);
+    while (texels.next()) |rgba| {
+        const alpha = rgba[3];
+        if (alpha == 255) has_opaque = true;
+        if (alpha == 0) has_clear = true;
+        // A color multiplied by its alpha can never exceed the alpha.
+        if (alpha > 0 and alpha < 255 and @max(rgba[0], rgba[1], rgba[2]) > alpha) has_straight_edge = true;
+    }
+    try testing.expect(has_opaque);
+    try testing.expect(has_clear);
+    try testing.expect(has_straight_edge);
+}
+
+test "warm requests allocate nothing" {
+    var counting: testing.FailingAllocator = .init(testing.allocator, .{});
+    const gpa = counting.allocator();
+    var stack: Text = try .init(gpa, testing.io, .{});
+    defer stack.deinit();
+
+    // The line needs a second face on any machine whose sans face has no
+    // CJK, which exercises the faces found while shaping too.
+    const line = "Hello, A\u{e9}\u{4e2d}";
+    var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+    var bitmap: std.ArrayList(u8) = .empty;
+    defer bitmap.deinit(gpa);
+
+    var allocations: [2]usize = undefined;
+    var bytes: [2]usize = undefined;
+    for (&allocations, &bytes) |*allocation_count, *byte_count| {
+        glyphs.clearRetainingCapacity();
+        const font = try stack.matchFont(.{ .weight = .medium });
+        _ = stack.metrics(font, 16);
+        try stack.shape(gpa, line, font, 16, &glyphs);
+        for (glyphs.items) |glyph| {
+            bitmap.clearRetainingCapacity();
+            _ = try stack.rasterize(gpa, .{
+                .font = glyph.font,
+                .glyph = glyph.glyph,
+                .size = text.GlyphKey.sizeFromPixels(16),
+                .subpixel_x = 1,
+            }, &bitmap);
+        }
+        allocation_count.* = counting.allocations;
+        byte_count.* = counting.allocated_bytes;
+    }
+    try testing.expect(allocations[0] > 0);
+    try testing.expectEqual(allocations[0], allocations[1]);
+    try testing.expectEqual(bytes[0], bytes[1]);
+}
+
+test "the ink of a drawn line sits on its baseline" {
+    const gpa = testing.allocator;
+    var stack: Text = try .init(gpa, testing.io, .{});
+    defer stack.deinit();
+    const font = try stack.matchFont(.{});
+
+    const px = 32;
+    const margin = 8;
+    const line_metrics = stack.metrics(font, px);
+    var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+    // A capital reaches up, and three of the letters hang below the line.
+    try stack.shape(gpa, "Hxgjy", font, px, &glyphs);
+
+    const baseline: usize = @ceil(margin + line_metrics.ascent);
+    const line_width: usize = @ceil(lineWidth(glyphs.items));
+    var canvas: Canvas = try .init(gpa, line_width + (2 * margin), baseline + @as(usize, @ceil(line_metrics.descent)) + margin);
+    defer canvas.deinit(gpa);
+    try canvas.draw(gpa, &stack, glyphs.items, px, margin, @floatFromInt(baseline));
+
+    const ink = canvas.ink() orelse return error.TestExpectedInk;
+    const origin: f32 = @floatFromInt(baseline);
+    // The capital stands at least half an em above the baseline and stays
+    // under the ascent.
+    try testing.expect(@as(f32, @floatFromInt(ink.top)) >= origin - line_metrics.ascent - 1);
+    try testing.expect(@as(f32, @floatFromInt(ink.top)) <= origin - (px / 2));
+    // The descenders hang at least a tenth of an em below it and stay
+    // above the descent.
+    try testing.expect(@as(f32, @floatFromInt(ink.bottom)) >= origin + (px / 10));
+    try testing.expect(@as(f32, @floatFromInt(ink.bottom)) <= origin + line_metrics.descent + 1);
+    try testing.expect(ink.left >= margin - 2);
+    try testing.expect(ink.right <= margin + line_width + 2);
+}
+
+test "a specimen of drawn lines, written when ZUI_TEXT_SPECIMEN names a file" {
+    const path = testing.environ.getPosix("ZUI_TEXT_SPECIMEN") orelse return;
+    const gpa = testing.allocator;
+    var stack: Text = try .init(gpa, testing.io, .{ .families = &.{"emoji"} });
+    defer stack.deinit();
+
+    const Line = struct { font: text.Font, px: f32, string: []const u8 };
+    const lines = [_]Line{
+        .{ .font = .{}, .px = 32, .string = "Hxgjy Hello, zui! 0123456789" },
+        .{ .font = .{}, .px = 13, .string = "The quick brown fox jumps over the lazy dog. office waffle AVATAR" },
+        .{ .font = .{ .weight = .bold }, .px = 20, .string = "Bold sans, " },
+        .{ .font = .{ .italic = true }, .px = 20, .string = "italic sans, " },
+        .{ .font = .{ .family = .serif }, .px = 20, .string = "serif, " },
+        .{ .font = .{ .family = .mono }, .px = 20, .string = "mono fn main() !void {}" },
+        .{ .font = .{}, .px = 24, .string = "A\u{e9}\u{4e2d}\u{6587} \u{304b}\u{306a} \u{d55c}\u{ad6d}\u{c5b4} \u{3a9}\u{43c}\u{435}\u{433}\u{430}" },
+        .{ .font = .{}, .px = 24, .string = "\u{1f642}\u{1f44d}\u{1f3fd}\u{1f469}\u{200d}\u{1f680} 1\u{fe0f}\u{20e3} \u{2764}\u{fe0f}" },
+        .{ .font = .{ .family = .named("emoji") }, .px = 24, .string = "\u{1f642}\u{1f44d}\u{1f3fd}\u{1f469}\u{200d}\u{1f680} 1\u{fe0f}\u{20e3} \u{2764}\u{fe0f}" },
+        .{ .font = .{ .family = .named("emoji") }, .px = 40, .string = "\u{1f642}\u{1f1ef}\u{1f1f5}" },
+        .{ .font = .{}, .px = 24, .string = "\u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{5e2}\u{5d5}\u{5dc}\u{5dd}" },
+        .{ .font = .{}, .px = 24, .string = "\u{645}\u{631}\u{62d}\u{628}\u{627}" },
+    };
+
+    const margin = 12;
+    const row_height = 48;
+    var canvas: Canvas = try .init(gpa, 900, (lines.len * row_height) + margin);
+    defer canvas.deinit(gpa);
+    var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+    for (lines, 0..) |line, row| {
+        const font = try stack.matchFont(line.font);
+        glyphs.clearRetainingCapacity();
+        try stack.shape(gpa, line.string, font, line.px, &glyphs);
+        const baseline: f32 = @floatFromInt(((row + 1) * row_height) - 8);
+        try canvas.draw(gpa, &stack, glyphs.items, line.px, margin, baseline);
+    }
+    try canvas.write(testing.io, path);
+}
+
+/// The sum of the advances of a shaped line.
+fn lineWidth(glyphs: []const text.ShapedGlyph) f32 {
+    var sum: f32 = 0;
+    for (glyphs) |glyph| sum += glyph.advance;
+    return sum;
+}
+
+/// Skips the test, and says why, unless some installed font has each
+/// character of `line`, by Fontconfig's own record.
+fn skipUnlessInstalled(line: []const u8) !void {
+    var config: fontconfig.Config = try .init();
+    defer config.deinit();
+    var set = try config.sort(.{ .family = "sans-serif" });
+    defer set.deinit();
+
+    var code_points = (try std.unicode.Utf8View.init(line)).iterator();
+    while (code_points.nextCodepoint()) |code_point| {
+        const is_installed = for (0..set.len()) |index| {
+            if (set.pattern(index).hasChar(code_point)) break true;
+        } else false;
+        if (!is_installed) {
+            std.debug.print("skipped: no installed font has U+{X:0>4}\n", .{code_point});
+            return error.SkipZigTest;
+        }
+    }
+}
+
+/// A picture that glyphs are drawn into the way a renderer draws them, so
+/// that a test can see where the ink falls.
+const Canvas = struct {
+    width: usize,
+    height: usize,
+    /// Three bytes a pixel: red, green and blue, on white.
+    rgb: []u8,
+
+    const Ink = struct { left: usize, top: usize, right: usize, bottom: usize };
+
+    fn init(gpa: Allocator, canvas_width: usize, canvas_height: usize) Allocator.Error!Canvas {
+        const rgb = try gpa.alloc(u8, canvas_width * canvas_height * 3);
+        @memset(rgb, 255);
+        return .{ .width = canvas_width, .height = canvas_height, .rgb = rgb };
+    }
+
+    fn deinit(canvas: *Canvas, gpa: Allocator) void {
+        gpa.free(canvas.rgb);
+        canvas.* = undefined;
+    }
+
+    /// Draws shaped glyphs with the line's origin at `x` on `baseline`.
+    fn draw(canvas: *Canvas, gpa: Allocator, stack: *Text, glyphs: []const text.ShapedGlyph, px: f32, x: f32, baseline: f32) !void {
+        var bitmap: std.ArrayList(u8) = .empty;
+        defer bitmap.deinit(gpa);
+        for (glyphs) |glyph| {
+            // A renderer snaps a glyph to a quarter of a pixel and asks for
+            // the bitmap of that offset.
+            const pen = x + glyph.x;
+            const whole = @floor(pen);
+            const quarter: u2 = @min(3, @as(u8, @floor((pen - whole) * 4)));
+            bitmap.clearRetainingCapacity();
+            const image = try stack.rasterize(gpa, .{
+                .font = glyph.font,
+                .glyph = glyph.glyph,
+                .size = text.GlyphKey.sizeFromPixels(px),
+                .subpixel_x = quarter,
+            }, &bitmap);
+
+            const left = @as(i32, @trunc(whole)) + image.bearing_x;
+            const top = @as(i32, @round(baseline + glyph.y)) + image.bearing_y;
+            for (0..image.height) |row| {
+                for (0..image.width) |column| {
+                    const index = (row * image.width) + column;
+                    const rgba: [4]u8 = switch (image.format) {
+                        .a8 => .{ 0, 0, 0, bitmap.items[index] },
+                        .rgba8 => bitmap.items[index * 4 ..][0..4].*,
+                    };
+                    canvas.blend(left + @as(i32, @intCast(column)), top + @as(i32, @intCast(row)), rgba);
+                }
+            }
+        }
+    }
+
+    /// Lays one straight-alpha texel over a pixel. A texel off the canvas
+    /// is dropped.
+    fn blend(canvas: *Canvas, x: i32, y: i32, rgba: [4]u8) void {
+        if (x < 0 or y < 0 or x >= canvas.width or y >= canvas.height) return;
+        const pixel = canvas.rgb[((@as(usize, @intCast(y)) * canvas.width) + @as(usize, @intCast(x))) * 3 ..][0..3];
+        const alpha: u32 = rgba[3];
+        for (pixel, rgba[0..3]) |*under, over| {
+            under.* = @intCast(((over * alpha) + (under.* * (255 - alpha)) + 127) / 255);
+        }
+    }
+
+    /// The smallest rectangle that holds every pixel that is not white, or
+    /// null when the canvas is blank.
+    fn ink(canvas: Canvas) ?Ink {
+        var bounds: ?Ink = null;
+        for (0..canvas.height) |y| {
+            for (0..canvas.width) |x| {
+                const pixel = canvas.rgb[((y * canvas.width) + x) * 3 ..][0..3];
+                if (std.mem.allEqual(u8, pixel, 255)) continue;
+                const b = bounds orelse Ink{ .left = x, .top = y, .right = x, .bottom = y };
+                bounds = .{ .left = @min(b.left, x), .top = @min(b.top, y), .right = @max(b.right, x), .bottom = @max(b.bottom, y) };
+            }
+        }
+        return bounds;
+    }
+
+    /// Writes the canvas as a binary PPM.
+    fn write(canvas: Canvas, io: std.Io, path: []const u8) !void {
+        var header: [64]u8 = undefined;
+        var file = try std.Io.Dir.cwd().createFile(io, path, .{});
+        defer file.close(io);
+        try file.writeStreamingAll(io, try std.mem.print(&header, "P6\n{d} {d}\n255\n", .{ canvas.width, canvas.height }));
+        try file.writeStreamingAll(io, canvas.rgb);
+    }
+};

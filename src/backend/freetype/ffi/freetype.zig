@@ -1,0 +1,186 @@
+//! FreeType behind typed handles: a library, a face read from memory, and
+//! the bitmap of one rendered glyph. Only this directory names the
+//! translated C, as std/dynamic_library.zig keeps `dlopen` behind `DlDynLib`.
+
+const std = @import("std");
+const c = @import("text_c");
+
+/// One FreeType instance. Close every face opened from it before it.
+pub const Library = struct {
+    handle: *c.struct_FT_LibraryRec_,
+
+    pub const InitError = error{ OutOfMemory, FreeTypeUnavailable };
+
+    pub fn init() InitError!Library {
+        var handle: c.FT_Library = null;
+        return switch (c.FT_Init_FreeType(&handle)) {
+            c.FT_Err_Ok => .{ .handle = handle orelse return error.FreeTypeUnavailable },
+            c.FT_Err_Out_Of_Memory => error.OutOfMemory,
+            else => error.FreeTypeUnavailable,
+        };
+    }
+
+    pub fn deinit(library: *Library) void {
+        _ = c.FT_Done_FreeType(library.handle);
+        library.* = undefined;
+    }
+
+    pub const OpenError = error{ OutOfMemory, UnsupportedFont };
+
+    /// Opens a face of the font file held in `bytes`, which must outlive
+    /// the face. `index` is Fontconfig's: the face in the file in the lower
+    /// sixteen bits, and above them a named instance of a variable font,
+    /// counted from one.
+    pub fn openFace(library: Library, bytes: []const u8, index: u32) OpenError!Face {
+        var handle: c.FT_Face = null;
+        const size = std.math.cast(c.FT_Long, bytes.len) orelse return error.UnsupportedFont;
+        return switch (c.FT_New_Memory_Face(library.handle, bytes.ptr, size, index, &handle)) {
+            c.FT_Err_Ok => .{ .handle = @as(?*c.struct_FT_FaceRec_, handle) orelse return error.UnsupportedFont },
+            c.FT_Err_Out_Of_Memory => error.OutOfMemory,
+            else => error.UnsupportedFont,
+        };
+    }
+};
+
+/// One face of a font file, which rasterizes its glyphs.
+pub const Face = struct {
+    handle: *c.struct_FT_FaceRec_,
+
+    pub fn close(face: *Face) void {
+        _ = c.FT_Done_Face(face.handle);
+        face.* = undefined;
+    }
+
+    /// Whether the face has outlines, which render at any size.
+    pub fn isScalable(face: Face) bool {
+        return (face.handle.face_flags & c.FT_FACE_FLAG_SCALABLE) != 0;
+    }
+
+    /// Whether the face has glyphs in color.
+    pub fn hasColor(face: Face) bool {
+        return (face.handle.face_flags & c.FT_FACE_FLAG_COLOR) != 0;
+    }
+
+    /// The number of sizes the face carries bitmaps for.
+    pub fn strikeCount(face: Face) u32 {
+        return @intCast(face.handle.num_fixed_sizes);
+    }
+
+    /// The size of one set of bitmaps, in sixty-fourths of a pixel.
+    pub fn strikeSize(face: Face, strike: u32) u32 {
+        std.debug.assert(strike < face.strikeCount());
+        return std.math.cast(u32, face.handle.available_sizes[strike].y_ppem) orelse 0;
+    }
+
+    pub const SizeError = error{ OutOfMemory, InvalidSize };
+
+    /// Sets the size outlines render at, in sixty-fourths of a pixel.
+    pub fn setSize(face: Face, size: u32) SizeError!void {
+        const height = std.math.cast(c.FT_F26Dot6, size) orelse return error.InvalidSize;
+        // At 72 dots an inch a point is a pixel.
+        return switch (c.FT_Set_Char_Size(face.handle, 0, height, 72, 72)) {
+            c.FT_Err_Ok => {},
+            c.FT_Err_Out_Of_Memory => error.OutOfMemory,
+            else => error.InvalidSize,
+        };
+    }
+
+    /// Chooses one of the sizes the face carries bitmaps for.
+    pub fn selectStrike(face: Face, strike: u32) SizeError!void {
+        std.debug.assert(strike < face.strikeCount());
+        return switch (c.FT_Select_Size(face.handle, @intCast(strike))) {
+            c.FT_Err_Ok => {},
+            c.FT_Err_Out_Of_Memory => error.OutOfMemory,
+            else => error.InvalidSize,
+        };
+    }
+
+    pub const RenderOptions = struct {
+        /// Shifts an outline right before it is rendered, in sixty-fourths
+        /// of a pixel.
+        offset_x: u8 = 0,
+        /// Whether a bitmap the face carries for the size replaces the
+        /// outline.
+        embedded_bitmaps: bool = false,
+    };
+
+    pub const RenderError = error{ OutOfMemory, GlyphNotRendered };
+
+    /// Renders `glyph` at the size set last. The bitmap is the face's, and
+    /// the next `render` replaces it.
+    pub fn render(face: Face, glyph: u32, options: RenderOptions) RenderError!Bitmap {
+        // The light target hints along y only. An outline then keeps its
+        // widths, so shifting it by a part of a pixel stays exact and it
+        // agrees with advances that HarfBuzz reports unhinted.
+        var flags: c.FT_Int32 = load_target_light | c.FT_LOAD_COLOR | c.FT_LOAD_NO_SVG;
+        if (!options.embedded_bitmaps) flags |= c.FT_LOAD_NO_BITMAP;
+        try check(c.FT_Load_Glyph(face.handle, glyph, flags));
+
+        const slot: *c.struct_FT_GlyphSlotRec_ = face.handle.glyph;
+        if (slot.format == c.FT_GLYPH_FORMAT_OUTLINE) c.FT_Outline_Translate(&slot.outline, options.offset_x, 0);
+        if (slot.format != c.FT_GLYPH_FORMAT_BITMAP) try check(c.FT_Render_Glyph(slot, c.FT_RENDER_MODE_NORMAL));
+
+        const bitmap = &slot.bitmap;
+        const format: Bitmap.Format = switch (bitmap.pixel_mode) {
+            c.FT_PIXEL_MODE_MONO => .mono,
+            c.FT_PIXEL_MODE_GRAY => .gray,
+            c.FT_PIXEL_MODE_BGRA => .bgra,
+            else => return error.GlyphNotRendered,
+        };
+        // FreeType renders rows from the top down, which a pitch above zero
+        // says.
+        const stride = std.math.cast(usize, bitmap.pitch) orelse return error.GlyphNotRendered;
+        const height: usize = bitmap.rows;
+        return .{
+            .width = bitmap.width,
+            .height = bitmap.rows,
+            .left = slot.bitmap_left,
+            .top = slot.bitmap_top,
+            .format = format,
+            .stride = stride,
+            .bytes = if (bitmap.buffer == null) &.{} else bitmap.buffer[0 .. stride * height],
+        };
+    }
+
+    fn check(code: c.FT_Error) RenderError!void {
+        return switch (code) {
+            c.FT_Err_Ok => {},
+            c.FT_Err_Out_Of_Memory => error.OutOfMemory,
+            else => error.GlyphNotRendered,
+        };
+    }
+
+    /// What `FT_LOAD_TARGET_LIGHT` expands to. The macro does not survive
+    /// translation.
+    const load_target_light: c.FT_Int32 = c.FT_RENDER_MODE_LIGHT << 16;
+};
+
+/// The pixels of one rendered glyph.
+pub const Bitmap = struct {
+    width: u32,
+    height: u32,
+    /// From the glyph's origin right to the bitmap's left edge, in pixels.
+    left: i32,
+    /// From the baseline up to the bitmap's top edge, in pixels.
+    top: i32,
+    format: Format,
+    /// The number of bytes from one row to the next.
+    stride: usize,
+    bytes: []const u8,
+
+    pub const Format = enum {
+        /// One bit a pixel, the leftmost in the high bit of a byte.
+        mono,
+        /// One byte of coverage a pixel.
+        gray,
+        /// Four bytes a pixel: blue, green, red, alpha. The colors are
+        /// already multiplied by alpha.
+        bgra,
+    };
+
+    /// The bytes of row `y`, counted from the top.
+    pub fn row(bitmap: Bitmap, y: usize) []const u8 {
+        std.debug.assert(y < bitmap.height);
+        return bitmap.bytes[y * bitmap.stride ..][0..bitmap.stride];
+    }
+};
