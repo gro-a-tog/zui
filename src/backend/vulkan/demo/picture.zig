@@ -115,6 +115,8 @@ pub fn build(gpa: Allocator, drawn: *scene.Scene, size: Size, scale: f32, progre
     });
 
     for (drawn.segments.items) |*segment| segment.generation = generation;
+    // The picture moves as a whole, and is drawn whole.
+    drawn.damageAll();
 }
 
 /// Adds a segment that holds `records` and an item that draws all of it with
