@@ -87,9 +87,11 @@ The immediate style is the same model with one view: mount nothing, and call `wi
 
 **The scene is retained.** A segment changes only when its view repaints or one of its elements is patched. Hover, pressed and focus looks, caret blink, and paint transitions rewrite the few records of one element. Scrolling and moving rewrite one placement. A frame composes the visible segments into placements, which costs time in proportion to the segments on screen and not to the records in them. Records are one 48-byte extern struct for rectangles, shadows and glyphs, drawn in paint order, so nothing is sorted.
 
-**Text.** A text stack sits behind a seam: font matching, shaping, break opportunities, and rasterizing one glyph. The core keeps a line cache in front of it and, for each cached line, the glyph records relative to the line's origin. Painting warm text copies records and adds an offset. No glyph is looked up.
+**Text.** A text stack sits behind a seam: font matching, shaping, and rasterizing one glyph. The core keeps a line cache in front of it and, for each cached line, the glyph records relative to the line's origin. Painting warm text copies records and adds an offset. No glyph is looked up. The core also finds where a line may break, by Unicode's line breaking algorithm, so that wrapping is the same on every platform and a stack has less to provide.
 
 **Seams.** `zui.App(Backend)` is generic over a struct with `Platform`, `Renderer` and `Text`, checked at compile time. `Ui` and app code never name a backend type. `zui.testing.Backend` runs the real pipeline over a fake platform, a renderer that keeps the scene, and a text stack with fixed advances.
+
+**Two modules.** The `zui` module is the core, in pure Zig, and links nothing. The native backend, which is Wayland, Vulkan and the text libraries on Linux, is a second module that imports the core. A test or a custom backend uses the core alone and needs no system library.
 
 **Errors.** Declarations return no error. The first allocation failure is kept in the `Ui`, later declarations do nothing, and the frame fails with `error.OutOfMemory`. `defer ui.close(node)` cannot `try`, and a warm render reuses capacity, so only a growing render can fail.
 
@@ -124,6 +126,8 @@ Changes made to the base:
 2. **One record kind in paint order.** The base kept four record kinds and ordered them with two bounds trees, as gpui does. zui starts with one record and no ordering work. The scene module hides the choice, so a measurement can reverse it.
 3. **A check for stale views in debug builds.** A view that reads through a pointer needs a revision beside it in its props. A debug build can run views it would have skipped and report any whose output differs.
 4. **`window.invalidate()`.** It marks the root to run. Unchanged props stop the walk at every child, so it is the cheap way to say that app state changed.
+5. **The native backend is a module of its own.** The base put a `Native` backend inside the core, which would make every user of the core link Wayland and Vulkan.
+6. **Break opportunities come from the core.** The base asked each text stack for them.
 
 No independent judge scored the candidates. The decision rests on their agreement and on a read of each against `.audit/arena-core/RUBRIC.md`.
 

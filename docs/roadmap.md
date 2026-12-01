@@ -19,10 +19,10 @@ phase is done when its check passes, not when its code exists.
 
 ## Decisions that wait for the owner
 
-Each of these is a dependency, and a phase cannot finish without an answer.
+Each of these is a dependency. The first build takes the choice that a probe had already proven on the development machine, so that zui runs, and keeps each one behind a directory that can be replaced. None of them is settled until the owner says so.
 
 | Phase | Decision | What is known |
 |---|---|---|
-| 2 | Link `libwayland-client`, `libvulkan`, and `libxkbcommon` from the system, with bindings from `b.addTranslateC` over their headers. | A probe did this on the development machine and created a presentable Vulkan surface. Vulkan's Wayland surface needs `libwayland-client`. `docs/research/platform-options.md` has the alternatives. |
-| 2 | Shaders written in GLSL and compiled with `glslc` at build time, or written in Zig for the SPIR-V backend. | Both rendered the same pixels in a probe. `glslc` adds a build tool. The Zig backend adds none and is younger. |
-| 3 | The text stack: HarfBuzz, FreeType and Fontconfig from the system, or something written in Zig. | The three C libraries work through translated headers. Nothing in Zig shapes text today. A line breaker is needed either way. |
+| 2 | Link `libwayland-client`, `libvulkan`, and `libxkbcommon` from the system, with bindings from `b.addTranslateC` over their headers. | Taken for the first build. A probe did this on the development machine and created a presentable Vulkan surface. Vulkan's Wayland surface needs `libwayland-client`. The alternatives are the owner's `zig-wayland` fork, which needs a two-word fix first, and hand-written Vulkan bindings. `docs/research/platform-options.md` has them all. |
+| 2 | Shaders written in GLSL and compiled with `glslc` at build time, or written in Zig for the SPIR-V backend. | GLSL is taken for the first build, and the same shader is being written in Zig beside it to compare. `glslc` adds a build tool. The Zig backend adds none, is younger, and needs inline SPIR-V to sample a texture. |
+| 3 | The text stack: HarfBuzz, FreeType and Fontconfig from the system, or something written in Zig. | The three C libraries are taken for the first build. Nothing in Zig shapes text today. Line breaking is written in Zig in the core. |
