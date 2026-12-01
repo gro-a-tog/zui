@@ -8,6 +8,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const scene = @import("../scene.zig");
 const text = @import("../text.zig");
 const Text = @This();
 
@@ -90,7 +91,7 @@ pub fn rasterize(
     out: *std.ArrayList(u8),
 ) Allocator.Error!text.GlyphImage {
     stack.rasterize_calls += 1;
-    const format: @FieldType(text.GlyphImage, "format") = if (key.glyph >= first_color_code_point) .rgba8 else .a8;
+    const format: scene.AtlasFormat = if (key.glyph >= first_color_code_point) .rgba8 else .a8;
     if (isSpace(key.glyph)) return .{ .width = 0, .height = 0, .bearing_x = 0, .bearing_y = 0, .format = format };
 
     const px = @as(f32, @floatFromInt(key.size)) / 64;

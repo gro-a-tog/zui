@@ -4,7 +4,8 @@
 //! no hash at all through the `text.LineRef` an earlier lookup returned. A
 //! slot keeps its index for as long as its line lives, and its generation
 //! changes when the line is evicted, so a reference to an evicted line reads
-//! as a miss.
+//! as a miss. A line keeps its bytes, and a lookup compares them, so two
+//! texts with one hash are never taken for each other.
 //!
 //! Lines are kept in the order they were last used. When the lines hold more
 //! bytes than the budget, the ones used longest ago go first.
@@ -53,7 +54,7 @@ const HashContext = struct {
     }
 };
 
-/// What a line is found by.
+/// What a line is found by, besides its bytes.
 pub const Key = struct {
     hash: u64,
     font: text.Font,
@@ -89,6 +90,8 @@ pub const Line = struct {
     /// What this line adds to `LineCache.bytes`.
     bytes: usize,
 
+    /// The bytes that were shaped.
+    text: []u8,
     /// Every glyph, in visual order, on one long line.
     glyphs: []text.ShapedGlyph,
     /// Where the line may be cut. The last one is the end of the text.
@@ -121,6 +124,11 @@ pub const Line = struct {
     records_scale: f32,
     /// The generation of the atlas the records point into.
     records_generation: u32,
+
+    /// Whether this is the line of these bytes in this font at this size.
+    pub fn isFor(line: *const Line, bytes: []const u8, font: text.Font, size: u32) bool {
+        return line.key.size == size and std.meta.eql(line.key.font, font) and std.mem.eql(u8, line.text, bytes);
+    }
 
     /// The rows for the last limit asked.
     pub fn rowSlice(line: *const Line) []const wrap.Row {
@@ -207,11 +215,11 @@ pub fn touch(cache: *LineCache, ref: text.LineRef) bool {
     return true;
 }
 
-/// Finds the line for a key and marks it as used now.
-pub fn find(cache: *LineCache, key: Key) ?text.LineRef {
+/// Finds the line of `bytes`, whose key is `key`, and marks it as used now.
+pub fn find(cache: *LineCache, key: Key, bytes: []const u8) ?text.LineRef {
     const slot = cache.index.get(key.hash) orelse return null;
     const line = &cache.slots.items[slot];
-    if (!line.key.eql(key)) return null;
+    if (!line.key.eql(key) or !std.mem.eql(u8, line.text, bytes)) return null;
     const ref: text.LineRef = .{ .index = slot, .generation = line.generation };
     const is_live = cache.touch(ref);
     assert(is_live);
@@ -227,19 +235,21 @@ pub fn at(cache: *LineCache, ref: text.LineRef) *Line {
     return line;
 }
 
-/// Keeps a copy of a shaped text as the line used last, then evicts the
-/// lines used longest ago while the cache is over its budget. The new line
-/// stays whatever its size.
+/// Keeps a copy of a text and what it shaped to as the line used last, then
+/// evicts the lines used longest ago while the cache is over its budget. The
+/// new line stays whatever its size.
 ///
 /// Asserts that `shaped` has the break that ends the text.
-pub fn insert(cache: *LineCache, gpa: Allocator, key: Key, shaped: Shaped) Allocator.Error!text.LineRef {
+pub fn insert(cache: *LineCache, gpa: Allocator, key: Key, bytes: []const u8, shaped: Shaped) Allocator.Error!text.LineRef {
     assert(shaped.breaks[shaped.breaks.len - 1].mandatory);
 
-    // Two keys with one hash share a slot, and the later one takes it.
+    // Two texts with one hash share a slot, and the later one takes it.
     if (cache.index.get(key.hash)) |slot| cache.evict(gpa, slot);
 
     try cache.index.ensureUnusedCapacity(gpa, 1);
     if (cache.free == none) try cache.slots.ensureUnusedCapacity(gpa, 1);
+    const kept_text = try gpa.dupe(u8, bytes);
+    errdefer gpa.free(kept_text);
     const glyphs = try gpa.dupe(text.ShapedGlyph, shaped.glyphs);
     errdefer gpa.free(glyphs);
     const breaks = try gpa.dupe(wrap.Break, shaped.breaks);
@@ -267,7 +277,8 @@ pub fn insert(cache: *LineCache, gpa: Allocator, key: Key, shaped: Shaped) Alloc
         .generation = line.generation,
         .newer = none,
         .older = none,
-        .bytes = @sizeOf(Line) + @sizeOf(text.ShapedGlyph) * glyphs.len + (@sizeOf(wrap.Break) + @sizeOf(wrap.Row)) * breaks.len,
+        .bytes = @sizeOf(Line) + kept_text.len + @sizeOf(text.ShapedGlyph) * glyphs.len + (@sizeOf(wrap.Break) + @sizeOf(wrap.Row)) * breaks.len,
+        .text = kept_text,
         .glyphs = glyphs,
         .breaks = breaks,
         .rows = rows,
@@ -337,6 +348,7 @@ fn evict(cache: *LineCache, gpa: Allocator, slot: u32) void {
 }
 
 fn release(gpa: Allocator, line: *Line) void {
+    gpa.free(line.text);
     gpa.free(line.glyphs);
     gpa.free(line.breaks);
     gpa.free(line.rows);
@@ -383,24 +395,37 @@ fn testShaped(comptime glyph_count: u32, comptime soft: []const u32) Shaped {
     return .{ .glyphs = &glyphs, .breaks = &breaks, .metrics = test_metrics };
 }
 
-/// The bytes one line of `testShaped(glyph_count, &.{})` holds.
-fn testLineBytes(glyph_count: usize) usize {
-    return @sizeOf(Line) + @sizeOf(text.ShapedGlyph) * glyph_count + @sizeOf(wrap.Break) + @sizeOf(wrap.Row);
+/// The bytes one line of `testShaped(glyph_count, &.{})` holds for a text
+/// of `text_len` bytes.
+fn testLineBytes(text_len: usize, glyph_count: usize) usize {
+    return @sizeOf(Line) + text_len + @sizeOf(text.ShapedGlyph) * glyph_count + @sizeOf(wrap.Break) + @sizeOf(wrap.Row);
 }
 
-test "a line is found by its key and by its reference" {
+/// Inserts `bytes` in the test font at 16 pixels.
+fn testInsert(cache: *LineCache, gpa: Allocator, bytes: []const u8, shaped: Shaped) !text.LineRef {
+    return cache.insert(gpa, .init(bytes, test_font, 1024), bytes, shaped);
+}
+
+fn testFind(cache: *LineCache, bytes: []const u8) ?text.LineRef {
+    return cache.find(.init(bytes, test_font, 1024), bytes);
+}
+
+test "a line is found by its bytes and by its reference" {
     const gpa = std.testing.allocator;
     var cache: LineCache = .init(1 << 20);
     defer cache.deinit(gpa);
 
-    const key: Key = .init("hello", test_font, 1024);
-    try std.testing.expectEqual(null, cache.find(key));
-    const ref = try cache.insert(gpa, key, testShaped(5, &.{}));
-    try std.testing.expectEqual(ref, cache.find(key).?);
+    try std.testing.expectEqual(null, testFind(&cache, "hello"));
+    const ref = try testInsert(&cache, gpa, "hello", testShaped(5, &.{}));
+    try std.testing.expectEqual(ref, testFind(&cache, "hello").?);
     try std.testing.expect(cache.touch(ref));
     try std.testing.expectEqual(5, cache.at(ref).glyphs.len);
+    try std.testing.expectEqualStrings("hello", cache.at(ref).text);
+    try std.testing.expect(cache.at(ref).isFor("hello", test_font, 1024));
+    try std.testing.expect(!cache.at(ref).isFor("hellp", test_font, 1024));
+    try std.testing.expect(!cache.at(ref).isFor("hello", test_font, 1025));
     try std.testing.expectEqual(1, cache.count());
-    try std.testing.expectEqual(testLineBytes(5), cache.bytes);
+    try std.testing.expectEqual(testLineBytes(5, 5), cache.bytes);
 
     try std.testing.expect(!cache.touch(.none));
     try std.testing.expect(!cache.touch(.{ .index = ref.index, .generation = ref.generation + 1 }));
@@ -411,50 +436,69 @@ test "the bytes, the font and the size each tell two lines apart" {
     var cache: LineCache = .init(1 << 20);
     defer cache.deinit(gpa);
 
-    const keys = [_]Key{
-        .init("hello", test_font, 1024),
-        .init("hellp", test_font, 1024),
-        .init("hello", test_font, 1025),
-        .init("hello", .{ .family = .mono }, 1024),
-        .init("hello", .{ .weight = .bold }, 1024),
-        .init("hello", .{ .italic = true }, 1024),
+    const Case = struct { bytes: []const u8, font: text.Font = test_font, size: u32 = 1024 };
+    const cases = [_]Case{
+        .{ .bytes = "hello" },
+        .{ .bytes = "hellp" },
+        .{ .bytes = "hello", .size = 1025 },
+        .{ .bytes = "hello", .font = .{ .family = .mono } },
+        .{ .bytes = "hello", .font = .{ .weight = .bold } },
+        .{ .bytes = "hello", .font = .{ .italic = true } },
     };
-    var refs: [keys.len]text.LineRef = undefined;
-    for (keys, &refs) |key, *ref| ref.* = try cache.insert(gpa, key, testShaped(5, &.{}));
-    try std.testing.expectEqual(keys.len, cache.count());
-    for (keys, refs, 0..) |key, ref, index| {
-        try std.testing.expectEqual(ref, cache.find(key).?);
+    var refs: [cases.len]text.LineRef = undefined;
+    for (cases, &refs) |case, *ref| {
+        ref.* = try cache.insert(gpa, .init(case.bytes, case.font, case.size), case.bytes, testShaped(5, &.{}));
+    }
+    try std.testing.expectEqual(cases.len, cache.count());
+    for (cases, refs, 0..) |case, ref, index| {
+        try std.testing.expectEqual(ref, cache.find(.init(case.bytes, case.font, case.size), case.bytes).?);
         for (refs[0..index]) |earlier| try std.testing.expect(earlier.index != ref.index);
     }
 }
 
-test "the line used longest ago goes first, and a reference to it goes stale" {
+test "two texts with one hash are never taken for each other" {
     const gpa = std.testing.allocator;
-    var cache: LineCache = .init(3 * testLineBytes(4));
+    var cache: LineCache = .init(1 << 20);
     defer cache.deinit(gpa);
 
-    const a_key: Key = .init("a", test_font, 1024);
-    const b_key: Key = .init("b", test_font, 1024);
-    const c_key: Key = .init("c", test_font, 1024);
-    const d_key: Key = .init("d", test_font, 1024);
-    const a = try cache.insert(gpa, a_key, testShaped(4, &.{}));
-    const b = try cache.insert(gpa, b_key, testShaped(4, &.{}));
-    const c = try cache.insert(gpa, c_key, testShaped(4, &.{}));
+    // No two such texts are at hand, so the test gives both one key.
+    const key: Key = .init("Count: 5", test_font, 1024);
+    const five = try cache.insert(gpa, key, "Count: 5", testShaped(8, &.{}));
+    try std.testing.expectEqual(five, cache.find(key, "Count: 5").?);
+    try std.testing.expectEqual(null, cache.find(key, "Count: 6"));
+
+    // They share a slot, and the later one takes it.
+    const six = try cache.insert(gpa, key, "Count: 6", testShaped(8, &.{}));
+    try std.testing.expect(!cache.touch(five));
+    try std.testing.expectEqual(six, cache.find(key, "Count: 6").?);
+    try std.testing.expectEqual(null, cache.find(key, "Count: 5"));
+    try std.testing.expectEqual(1, cache.count());
+    try std.testing.expectEqual(testLineBytes(8, 8), cache.bytes);
+}
+
+test "the line used longest ago goes first, and a reference to it goes stale" {
+    const gpa = std.testing.allocator;
+    var cache: LineCache = .init(3 * testLineBytes(1, 4));
+    defer cache.deinit(gpa);
+
+    const a = try testInsert(&cache, gpa, "a", testShaped(4, &.{}));
+    const b = try testInsert(&cache, gpa, "b", testShaped(4, &.{}));
+    const c = try testInsert(&cache, gpa, "c", testShaped(4, &.{}));
     try std.testing.expectEqual(3, cache.count());
 
     // `a` is used again, so `b` is the oldest when `d` needs room.
     try std.testing.expect(cache.touch(a));
-    const d = try cache.insert(gpa, d_key, testShaped(4, &.{}));
+    const d = try testInsert(&cache, gpa, "d", testShaped(4, &.{}));
     try std.testing.expectEqual(3, cache.count());
     try std.testing.expect(!cache.touch(b));
-    try std.testing.expectEqual(null, cache.find(b_key));
+    try std.testing.expectEqual(null, testFind(&cache, "b"));
     try std.testing.expect(cache.touch(a));
     try std.testing.expect(cache.touch(c));
     try std.testing.expect(cache.touch(d));
-    try std.testing.expectEqual(3 * testLineBytes(4), cache.bytes);
+    try std.testing.expectEqual(3 * testLineBytes(1, 4), cache.bytes);
 
     // The slot `b` left is used again, and the old reference still misses.
-    const b_again = try cache.insert(gpa, b_key, testShaped(4, &.{}));
+    const b_again = try testInsert(&cache, gpa, "b", testShaped(4, &.{}));
     try std.testing.expectEqual(b.index, b_again.index);
     try std.testing.expect(b.generation != b_again.generation);
     try std.testing.expect(!cache.touch(b));
@@ -463,36 +507,35 @@ test "the line used longest ago goes first, and a reference to it goes stale" {
 
 test "a line larger than the budget is kept alone" {
     const gpa = std.testing.allocator;
-    var cache: LineCache = .init(testLineBytes(4));
+    var cache: LineCache = .init(testLineBytes(5, 4));
     defer cache.deinit(gpa);
 
-    const small = try cache.insert(gpa, .init("small", test_font, 1024), testShaped(4, &.{}));
-    const large = try cache.insert(gpa, .init("large", test_font, 1024), testShaped(40, &.{}));
+    const small = try testInsert(&cache, gpa, "small", testShaped(4, &.{}));
+    const large = try testInsert(&cache, gpa, "large", testShaped(40, &.{}));
     try std.testing.expect(!cache.touch(small));
     try std.testing.expect(cache.touch(large));
     try std.testing.expectEqual(1, cache.count());
-    try std.testing.expectEqual(testLineBytes(40), cache.bytes);
+    try std.testing.expectEqual(testLineBytes(5, 40), cache.bytes);
 }
 
 test "many lines through a small cache leave it whole" {
     const gpa = std.testing.allocator;
-    var cache: LineCache = .init(16 * testLineBytes(4));
+    var cache: LineCache = .init(16 * testLineBytes(2, 4));
     defer cache.deinit(gpa);
     var prng: std.Random.DefaultPrng = .init(7);
     const random = prng.random();
 
     var refs: [64]text.LineRef = @splat(.none);
-    var name: [8]u8 = undefined;
+    var name: [2]u8 = undefined;
     for (0..20_000) |_| {
         const which = random.uintLessThan(u32, refs.len);
-        const bytes = try std.mem.print(&name, "{d}", .{which});
-        const key: Key = .init(bytes, test_font, 1024);
+        const bytes = try std.mem.print(&name, "{d:0>2}", .{which});
         if (cache.touch(refs[which])) {
-            try std.testing.expect(cache.at(refs[which]).key.eql(key));
+            try std.testing.expect(cache.at(refs[which]).isFor(bytes, test_font, 1024));
             continue;
         }
-        try std.testing.expectEqual(null, cache.find(key));
-        refs[which] = try cache.insert(gpa, key, testShaped(4, &.{}));
+        try std.testing.expectEqual(null, testFind(&cache, bytes));
+        refs[which] = try testInsert(&cache, gpa, bytes, testShaped(4, &.{}));
         try std.testing.expect(cache.bytes <= cache.budget);
     }
     try std.testing.expectEqual(16, cache.count());
@@ -518,7 +561,7 @@ test "a line measures whole, and wrapped to a width" {
     defer cache.deinit(gpa);
 
     // "aaa bbb ccc" with glyphs 8 wide, on lines 16 tall.
-    const ref = try cache.insert(gpa, .init("aaa bbb ccc", test_font, 1024), testShaped(11, &.{ 4, 8 }));
+    const ref = try testInsert(&cache, gpa, "aaa bbb ccc", testShaped(11, &.{ 4, 8 }));
     const line = cache.at(ref);
     try std.testing.expectEqual(geometry.Size{ .w = 88, .h = 16 }, line.measure(null));
     try std.testing.expectEqual(1, line.rowSlice().len);
@@ -542,11 +585,12 @@ test "records made for the rows go stale when the rows change, and only then" {
     var cache: LineCache = .init(1 << 20);
     defer cache.deinit(gpa);
 
-    const ref = try cache.insert(gpa, .init("aaa bbb ccc", test_font, 1024), testShaped(11, &.{ 4, 8 }));
+    const ref = try testInsert(&cache, gpa, "aaa bbb ccc", testShaped(11, &.{ 4, 8 }));
     const line = cache.at(ref);
     try cache.allocRecords(gpa, line);
     try std.testing.expectEqual(11, line.records.len);
-    try std.testing.expectEqual(testLineBytes(11) + 2 * (@sizeOf(wrap.Break) + @sizeOf(wrap.Row)) + 11 * @sizeOf(scene.Record), cache.bytes);
+    const with_two_more_breaks = testLineBytes(11, 11) + 2 * (@sizeOf(wrap.Break) + @sizeOf(wrap.Row));
+    try std.testing.expectEqual(with_two_more_breaks + 11 * @sizeOf(scene.Record), cache.bytes);
 
     line.cut(line.limitFor(null));
     line.records_scale = 1;
@@ -573,7 +617,7 @@ test "the size is in whole pixels and the line height comes from rounded metrics
         .{ .glyph = 'b', .font = @fromBackingInt(0), .x = 7.3, .y = 0, .advance = 7.3, .cluster = 1 },
     };
     const breaks = [_]wrap.Break{.{ .glyph = 2, .x = 14.6, .content_end = 14.6, .mandatory = true }};
-    const ref = try cache.insert(gpa, .init("ab", test_font, 1024), .{
+    const ref = try testInsert(&cache, gpa, "ab", .{
         .glyphs = &glyphs,
         .breaks = &breaks,
         .metrics = .{ .ascent = 11.6, .descent = 3.2, .line_gap = 2.9 },

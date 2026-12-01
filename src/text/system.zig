@@ -68,8 +68,9 @@ pub fn System(comptime Stack: type) type {
         ///
         /// `ref` is `.none`, or what an earlier call returned for the same
         /// bytes, font and size. While that line is still cached the lookup
-        /// hashes nothing. Otherwise one hash of the bytes finds the line,
-        /// and a miss shapes it and may evict the lines used longest ago.
+        /// reads nothing of the text. Otherwise one hash of the bytes and
+        /// one comparison find the line, and a miss shapes it and may evict
+        /// the lines used longest ago.
         ///
         /// The text may hold hard line breaks. Each stretch between them is
         /// shaped on its own and starts a row.
@@ -92,17 +93,17 @@ pub fn System(comptime Stack: type) type {
         ) !text.LineRef {
             const size = text.GlyphKey.sizeFromPixels(px);
             if (system.lines.touch(ref)) {
-                if (builtin.mode.runtimeSafety()) assert(system.lines.at(ref).key.eql(.init(bytes, font, size)));
+                if (builtin.mode.runtimeSafety()) assert(system.lines.at(ref).isFor(bytes, font, size));
                 return ref;
             }
             const key: LineCache.Key = .init(bytes, font, size);
-            if (system.lines.find(key)) |found| return found;
+            if (system.lines.find(key, bytes)) |found| return found;
 
             const face = try system.matchFont(gpa, font);
             // Two sizes that share a key must shape alike.
             const shaped_px = @as(f32, @floatFromInt(size)) / 64;
             try system.shape(gpa, bytes, face, shaped_px);
-            return system.lines.insert(gpa, key, .{
+            return system.lines.insert(gpa, key, bytes, .{
                 .glyphs = system.glyphs.items,
                 .breaks = system.breaks.items,
                 .metrics = system.stack.metrics(face, shaped_px),
