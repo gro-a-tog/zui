@@ -85,8 +85,11 @@ pub fn close(ui: *Ui, node: Node) void {
 pub fn mount(ui: *Ui, comptime V: type, props: V.Props, box: style.Box) Node {
     const slot = ui.append(.slot, box) catch |err| return ui.fail(err);
     const core = ui.core;
-    const child = core.mountView(V, slot.key, ui.current, slot.index) catch |err| return ui.fail(err);
+    const mounted = core.mountView(V, slot.key, ui.current, slot.index);
+    // The rows may have moved even where the mount then failed, and the
+    // body's end writes through this pointer.
     ui.tape = core.tapeOf(ui.current);
+    const child = mounted catch |err| return ui.fail(err);
     ui.nodes.items(.payload)[slot.index] = child;
 
     const hash = view.hashProps(props);
