@@ -1,0 +1,124 @@
+//! An element that draws a picture, between a tape and the scene: its
+//! records for paint.
+//!
+//! The picture fits the element's content box as `Tape.Image.fit` and
+//! `.position` say, and what of it reaches past the box is cut away, as CSS
+//! cuts a replaced element's content at its content box. Each tile of the
+//! picture is one image record. A tile cut by the box takes the texels under
+//! what is left of it, to the nearest whole texel, since a record names
+//! whole texels.
+//!
+//! It takes the atlas as `text/element.zig` takes its text system, as a
+//! pointer whose type is known, and the element's entry from its decor.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const geometry = @import("../geometry.zig");
+const Rect = geometry.Rect;
+const scene = @import("../scene.zig");
+const Atlas = @import("../text/Atlas.zig");
+const Tape = @import("../Tape.zig");
+const fit = @import("fit.zig");
+const Store = @import("Store.zig");
+
+/// Appends the records of `entry`, the picture that element `n` of `tape`
+/// draws, to `segment`, and returns a rectangle that holds them, or null
+/// when it draws nothing: its picture is not ready, nothing of it shows in
+/// its box, or the atlas has no room for it. The picture is in
+/// `target.images`, and its texels go to `target.uploads` the first time a
+/// frame draws it.
+pub fn paint(
+    target: *scene.Scene,
+    gpa: Allocator,
+    atlas: *Atlas,
+    entry: Tape.Image,
+    tape: *Tape,
+    segment: *scene.Segment,
+    n: usize,
+) Allocator.Error!?Rect {
+    const store = &target.images;
+    const picture = store.at(entry.picture);
+    if (picture.state != .ready) return null;
+
+    const nodes = tape.nodes.slice();
+    const rect = nodes.items(.rect)[n];
+    const insets = nodes.items(.layout)[n].padding;
+    const content: Rect = .{
+        .x = rect.x + insets.left,
+        .y = rect.y + insets.top,
+        .w = @max(rect.w - insets.left - insets.right, 0),
+        .h = @max(rect.h - insets.top - insets.bottom, 0),
+    };
+    const size: geometry.Size = .{ .w = @floatFromInt(picture.width), .h = @floatFromInt(picture.height) };
+    const placed = fit.place(entry.fit, entry.position, size, content);
+    const shown = scene.intersect(placed, content);
+    if (!(shown.w > 0 and shown.h > 0)) return null;
+    if (!try store.upload(gpa, atlas, entry.picture, target)) return null;
+
+    const columns, const rows = picture.tileCounts();
+    // Room for the records of every tile, and back for the elements after
+    // this one, as `paintText` gives it back. Through `ensureTotalCapacity`:
+    // one more call of `ensureUnusedCapacity` took it out of line, and text
+    // then cost 1.7% more on the benchmark's grid of labels.
+    try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + columns * rows + (nodes.len - n) + tape.decors.items.len);
+    const scale: geometry.Size = .{ .w = placed.w / size.w, .h = placed.h / size.h };
+    for (0..rows) |row| {
+        const down = span(placed.y, placed.h, scale.h, row, picture.height, content.y, content.h) orelse continue;
+        for (0..columns) |column| {
+            const across = span(placed.x, placed.w, scale.w, column, picture.width, content.x, content.w) orelse continue;
+            const cell = picture.tiles[row * columns + column];
+            segment.records.appendAssumeCapacity(.image(
+                .{ .x = across.start, .y = down.start, .w = across.length, .h = down.length },
+                .{ .x = cell.rect.x + across.first, .y = cell.rect.y + down.first, .w = across.texels, .h = down.texels },
+                cell.page,
+                entry.tint,
+            ));
+        }
+    }
+    return shown;
+}
+
+/// What one tile covers along one axis: where its record starts and how
+/// long it is, in logical pixels, and the texels of the tile under it.
+const Span = struct {
+    start: f32,
+    length: f32,
+    first: u16,
+    texels: u16,
+};
+
+/// What tile `index` of a picture `extent` texels long covers along one
+/// axis, when the picture starts at `start`, is `length` logical pixels
+/// long, `scale` of them to a texel, and is cut to the box from `low` that
+/// is `box` long. Null when none of the tile shows.
+fn span(start: f32, length: f32, scale: f32, index: usize, extent: u32, low: f32, box: f32) ?Span {
+    const first_texel: u32 = @intCast(index * Store.tile_size);
+    const last_texel = @min(first_texel + Store.tile_size, extent);
+    const tile_texels = last_texel - first_texel;
+    const from = start + @as(f32, @floatFromInt(first_texel)) * scale;
+    // The last tile ends where the picture does, to the bit.
+    const to = if (last_texel == extent) start + length else start + @as(f32, @floatFromInt(last_texel)) * scale;
+    const shown_from = @max(from, low);
+    const shown_to = @min(to, low + box);
+    if (!(shown_to > shown_from)) return null;
+    if (shown_from == from and shown_to == to) {
+        return .{ .start = from, .length = to - from, .first = 0, .texels = @intCast(tile_texels) };
+    }
+    const texels: f32 = @floatFromInt(tile_texels);
+    const first = std.math.clamp(@round((shown_from - from) / scale), 0, texels - 1);
+    const end = std.math.clamp(@round((shown_to - from) / scale), first + 1, texels);
+    return .{ .start = shown_from, .length = shown_to - shown_from, .first = @intFromFloat(first), .texels = @intFromFloat(end - first) };
+}
+
+test span {
+    // A tile shown whole names every texel.
+    try std.testing.expectEqual(Span{ .start = 10, .length = 40, .first = 0, .texels = 20 }, span(10, 40, 2, 0, 20, 0, 100).?);
+    // Cut on both sides, it names the texels under what shows.
+    try std.testing.expectEqual(Span{ .start = 14, .length = 30, .first = 2, .texels = 15 }, span(10, 40, 2, 0, 20, 14, 30).?);
+    // A tile outside the box shows nothing.
+    try std.testing.expectEqual(null, span(10, 40, 2, 0, 20, 60, 10));
+    // The second tile of a picture longer than one starts where the first
+    // ends, at one texel a pixel.
+    const second = span(0, 3000, 1, 1, 3000, 0, 3000).?;
+    try std.testing.expectEqual(Span{ .start = Store.tile_size, .length = 3000 - Store.tile_size, .first = 0, .texels = 3000 - Store.tile_size }, second);
+}

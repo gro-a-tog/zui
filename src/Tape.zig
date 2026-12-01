@@ -12,9 +12,9 @@
 //! a list beside `nodes`, as `extra_data` does in Ast.zig, so that an
 //! element which lacks it pays nothing for it: `targets` for input,
 //! `selectables` for what selectors read, `clips` for clipping and
-//! scrolling, `decors` for shadows, gradients and opacity, `transforms` for
-//! 3D transforms, `accessibles` for what a tool that reads the window sees,
-//! and `flexboxes` and `grids` for flexbox and CSS grid.
+//! scrolling, `decors` for shadows, gradients, opacity and pictures,
+//! `transforms` for 3D transforms, `accessibles` for what a tool that reads
+//! the window sees, and `flexboxes` and `grids` for flexbox and CSS grid.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -24,6 +24,7 @@ const icon = @import("icon.zig");
 const space = @import("space.zig");
 const style = @import("style.zig");
 const grid = @import("layout/grid.zig");
+const image_fit = @import("image/fit.zig");
 const text = @import("text.zig");
 const Tape = @This();
 
@@ -427,14 +428,18 @@ pub const Target = struct {
 };
 
 /// What an element paints past a background and a border: a shadow, a
-/// gradient, and an opacity under one. Most elements have none of it and no
-/// decor.
+/// gradient, an opacity under one, and a picture. Most elements have none
+/// of it and no decor.
 pub const Decor = struct {
     /// The element, as an index into `nodes`.
     node: u32,
     shadow: ?style.Shadow,
     gradient: ?style.Gradient,
     opacity: f32,
+    /// The picture the element draws over its background, which `Ui.image`
+    /// gives it. An element that draws one always has a decor, so that it
+    /// costs a tape that draws none nothing.
+    image: ?Image = null,
     /// Written by paint, for a decor whose opacity is under one: the
     /// product of its opacity and the opacity of every element around it.
     alpha: f32 = 1,
@@ -449,6 +454,17 @@ pub const Decor = struct {
     pub fn init(node: u32, box: style.Box) Decor {
         return .{ .node = node, .shadow = box.shadow, .gradient = box.gradient, .opacity = box.opacity };
     }
+};
+
+/// What an element that draws a picture draws, and how.
+pub const Image = struct {
+    /// The picture, as a slot of the window's `image.Store`, which keeps it
+    /// while a tape names it.
+    picture: u32,
+    fit: image_fit.Fit,
+    position: image_fit.Position,
+    /// Multiplies every texel.
+    tint: geometry.Color,
 };
 
 /// What an element declares of CSS's shared 3D space: a transform, a
@@ -997,6 +1013,14 @@ pub fn appendTransform(tape: *Tape, gpa: Allocator, transform: Transform) Alloca
         break :made made;
     };
     try transforms.append(gpa, transform);
+}
+
+/// Whether an element of the tape draws a picture.
+pub fn hasImages(tape: *const Tape) bool {
+    for (tape.decors.items) |decor| {
+        if (decor.image != null) return true;
+    }
+    return false;
 }
 
 /// The 3D record of the element at `node`, as an index into

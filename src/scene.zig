@@ -15,6 +15,8 @@ const Allocator = std.mem.Allocator;
 const animation = @import("animation.zig");
 const geometry = @import("geometry.zig");
 const icon = @import("icon.zig");
+const image_element = @import("image/element.zig");
+const ImageStore = @import("image/Store.zig");
 const space = @import("space.zig");
 const style = @import("style.zig");
 const Tape = @import("Tape.zig");
@@ -549,6 +551,10 @@ pub const Scene = struct {
     /// The transitions of the planes, which paint reads for the transform
     /// each plane shows. A renderer does not read it.
     animations: animation.Table = .empty,
+    /// The pictures the window holds, which paint reads for the texels of
+    /// each picture it draws. A renderer does not read it. The window frees
+    /// it, since a load under way needs an `Io` to stop.
+    images: ImageStore = .empty,
 
     pub const empty: Scene = .{};
 
@@ -754,7 +760,7 @@ noinline fn appendChildAssumeCapacity(nodes: *const std.MultiArrayList(Tape.Elem
 }
 
 /// Paints the element of a run of kind `decor`: its shadow, its quad or
-/// gradient, and what a slot or a text holds. Returns a rectangle that
+/// gradient, and what a slot or a text holds, or the picture of a box. Returns a rectangle that
 /// holds what it drew, or null when it drew nothing. Out of line, as
 /// `paintText` is, so that a tape with no decor does not pay for its code.
 noinline fn paintDecorated(
@@ -774,7 +780,11 @@ noinline fn paintDecorated(
     const rect = nodes.items(.rect)[n];
     var drawn = appendDecorated(&segment.records, rect, nodes.items(.paint)[n], decor.shadow, decor.gradient, run.has_look);
     switch (nodes.items(.kind)[n]) {
-        .box => {},
+        .box => if (decor.image) |picture| {
+            if (try image_element.paint(scene, gpa, &system.atlas, picture, tape, segment, n)) |image_rect| {
+                drawn = if (drawn) |inside| hull(inside, image_rect) else image_rect;
+            }
+        },
         .slot => try appendChild(gpa, &nodes, segment, segments, n, rect, alpha),
         .text => {
             const text_rect = try paintText(scene, gpa, system, frame, tape, segment, n);
