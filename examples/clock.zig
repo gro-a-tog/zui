@@ -2,9 +2,9 @@
 //! since it opened, and a dot under it that is lit in even seconds and dark
 //! in odd ones.
 //!
-//! Nothing but a timer moves it. The view asks to run every second, the
-//! loop sleeps until the second is due, and the view reads the window's
-//! clock to say how long it has been. Between seconds the app sleeps.
+//! Nothing but a timer moves it. The view reads the window's clock to say
+//! how long it has been, and asks to run again when the next whole second
+//! since the window opened comes. The loop sleeps until then.
 //!
 //! When the window closes it logs how often the app woke, how many frames it
 //! drew, and how many times a view's body ran.
@@ -44,8 +44,13 @@ const Clock = struct {
     const second: zui.Tape.Id = .named("second");
 
     pub fn render(_: *Clock, ui: *zui.Ui, props: Props) !void {
-        ui.runEvery(second, .fromSeconds(1));
-        const seconds = props.opened.durationTo(ui.now()).toSeconds();
+        const since = props.opened.durationTo(ui.now());
+        const seconds = since.toSeconds();
+        // A beat counted from the first frame would fall a fraction of a
+        // second away from the window's opening, and the label would skip
+        // a number whenever a wake came that fraction late.
+        const into_second = @mod(since.nanoseconds, std.time.ns_per_s);
+        ui.runAfter(second, .fromNanoseconds(std.time.ns_per_s - into_second));
 
         const root = ui.open(.{
             .width = .fill,
