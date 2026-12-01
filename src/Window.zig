@@ -764,7 +764,11 @@ test "a warm frame allocates nothing" {
     const data: Table.Data = .{ .cells = &.{ 4, 4, 4 }, .revisions = &revisions };
     var window: TestWindow = try .init(failing.allocator(), testing.io, Table, .{ .data = &data }, .{});
     defer window.deinit();
+    const cold = failing;
     try window.frame();
+    // The first frame has everything to allocate, which shows that the
+    // counts below would see an allocation.
+    try testing.expect(failing.allocations > cold.allocations);
 
     // One row changes, then every row, then nothing: each is a frame that
     // declares no more than a frame before it did.
@@ -778,7 +782,7 @@ test "a warm frame allocates nothing" {
         try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
         try testing.expectEqual(before.freed_bytes, failing.freed_bytes);
     }
-    try testing.expect(window.renderer.draws == 4);
+    try testing.expectEqual(4, window.renderer.draws);
 }
 
 test "a frame that runs out of memory fails, and the next one draws the whole scene" {
