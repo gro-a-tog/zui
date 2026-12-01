@@ -164,7 +164,15 @@ pub const Cursor = enum(u8) {
     sw_resize,
 };
 
-/// One element. Layout fields first, then paint, then input.
+/// An attribute an element declares for selectors to read, as
+/// `[type="submit"]` reads it. An empty value still matches `[open]`.
+pub const Attribute = struct {
+    name: Tape.Attribute.Name,
+    value: []const u8 = "",
+};
+
+/// One element. Layout fields first, then paint, then input, then what
+/// selectors read.
 pub const Box = struct {
     /// Tells this element from its siblings across frames. A stateful
     /// element, a mounted view, and an element declared in a loop need one.
@@ -242,6 +250,21 @@ pub const Box = struct {
     /// A slot does not scroll.
     scroll: Scroll = .none,
 
+    /// The element's type, as `button` names it in `button:hover`. This
+    /// field and the three after it are for selectors, and zui itself reads
+    /// none of them. An element that sets none of them costs nothing for
+    /// them.
+    tag: Tape.Tag = .none,
+    /// Its classes, as `.card` names one: `&.{ .named("card") }`. The body
+    /// may free what it declared them from as soon as it returns.
+    classes: []const Tape.Class = &.{},
+    /// Its attributes, as `[type="submit"]` reads them. The tape keeps a
+    /// copy of each value.
+    attributes: []const Attribute = &.{},
+    /// The states it declares, as `:disabled` and `:checked` read them:
+    /// `.init(.{ .checked = on })`.
+    states: Tape.Selectable.States = .empty,
+
     /// Whether the element asks for anything past layout and paint, which is
     /// whether the tape keeps a `Tape.Target` for it.
     pub inline fn isTarget(box: Box) bool {
@@ -259,6 +282,12 @@ pub const Box = struct {
     /// keeps a `Tape.Clip` for it.
     pub inline fn isClip(box: Box) bool {
         return box.clip or box.scroll != .none;
+    }
+
+    /// Whether the element declares anything that selectors read past its
+    /// id, which is whether the tape keeps a `Tape.Selectable` for it.
+    pub inline fn isSelectable(box: Box) bool {
+        return box.tag != .none or box.classes.len != 0 or box.attributes.len != 0 or !box.states.eql(.empty);
     }
 
     /// The box with every field that `partial` sets put over it, so that a
