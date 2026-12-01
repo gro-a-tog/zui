@@ -1,0 +1,573 @@
+//! The rules of a sheet that match each element of a window, kept between
+//! frames. A view's are found again only when its body ran since they were
+//! found, in lists that keep their capacity, so a steady frame allocates
+//! nothing here.
+//!
+//! The rules of an element are entries of the `Index`, each once, in no
+//! order: the cascade ranks them. A view whose body did not run keeps its
+//! rules even when an ancestor in a view above it changed what it declares,
+//! and even when a view it mounts changed what a `:has()` of its finds.
+//! Which views such a change reaches is what invalidation sets decide,
+//! which call `matchView` for them.
+//!
+//! The walk over a view goes in declaration order, so the record of each
+//! element and the siblings of each parent are counted once. It keeps the
+//! ancestor filter of `Filter.zig` only for an index whose entries carry
+//! keys of their ancestors. On entering a view below the root it fills the
+//! filter with the ancestors above the view, through its slot, as Stylo's
+//! `insert_parents_recovering` (`style/bloom.rs`) fills a thread's filter
+//! when it starts in the middle of the tree.
+//!
+//! The lists per view are runs of one list, as std/zig/Ast.zig keeps
+//! `extra_data`: the rules of element `n` are `rules[starts[n]..starts[n + 1]]`.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const Filter = @import("Filter.zig");
+const Index = @import("Index.zig");
+const check = @import("check.zig");
+const tree = @import("../tree.zig");
+const Tape = @import("../../Tape.zig");
+const Core = @import("../../Window.zig");
+const Matched = @This();
+
+/// By view, as an index into the window's views.
+views: std.ArrayList(View) = .empty,
+/// The ancestors open in the view being matched, outermost first.
+stack: std.ArrayList(Open) = .empty,
+filter: Filter = .{},
+/// For each element of the view being matched, its record.
+records: std.ArrayList(u32) = .empty,
+/// What matching did since `stats` was last set to zero.
+stats: Stats = .{},
+
+pub const View = struct {
+    /// The view's `renders` and key when its rules were found, or null for a
+    /// row never matched or whose view was destroyed since.
+    stamp: ?Stamp = null,
+    /// For each element of the view's tape, where its rules start in
+    /// `rules`, and one past the last element's.
+    starts: std.ArrayList(u32) = .empty,
+    /// Entries of the index.
+    rules: std.ArrayList(u32) = .empty,
+
+    pub const Stamp = struct { renders: u32, key: Tape.Key };
+
+    fn deinit(results: *View, gpa: Allocator) void {
+        results.starts.deinit(gpa);
+        results.rules.deinit(gpa);
+    }
+};
+
+/// What finding the rules of elements did.
+pub const Stats = struct {
+    /// Elements whose rules were found.
+    elements: u64 = 0,
+    /// Entries found in the buckets the elements reached.
+    candidates: u64 = 0,
+    /// Entries that the ancestor filter rejected.
+    rejected: u64 = 0,
+    /// Entries checked against an element, which neither the filter
+    /// rejected nor matched whole as full.
+    checks: u64 = 0,
+    /// Pairs of an element and an entry that matches it.
+    pairs: u64 = 0,
+};
+
+/// An ancestor open in the view being matched.
+const Open = struct {
+    node: u32,
+    /// Its children, counted when a selector first asks for a place.
+    children: check.Siblings = .{},
+};
+
+pub fn deinit(matched: *Matched, gpa: Allocator) void {
+    for (matched.views.items) |*results| results.deinit(gpa);
+    matched.views.deinit(gpa);
+    matched.stack.deinit(gpa);
+    matched.filter.deinit(gpa);
+    matched.records.deinit(gpa);
+    matched.* = undefined;
+}
+
+/// The rules that match `element`, as entries of the index, from the last
+/// time its view was matched. Good until its view is matched again.
+pub fn rulesOf(matched: *const Matched, element: tree.Element) []const u32 {
+    const results = &matched.views.items[element.view];
+    return results.rules.items[results.starts.items[element.node]..results.starts.items[element.node + 1]];
+}
+
+/// Finds the rules of every view whose body ran since its rules were last
+/// found, and forgets those of destroyed views. It is meant to run after
+/// each frame's bodies have run: a view destroyed and mounted again in the
+/// same row with the same key and as many runs of its body, between two
+/// calls, would keep the rules of the one before.
+pub fn refresh(matched: *Matched, gpa: Allocator, core: *const Core, index: *const Index) Allocator.Error!void {
+    for (core.free_views.items) |row| {
+        if (row < matched.views.items.len) matched.views.items[row].stamp = null;
+    }
+    try matched.refreshFrom(gpa, core, index, Core.root);
+}
+
+fn refreshFrom(matched: *Matched, gpa: Allocator, core: *const Core, index: *const Index, row: u32) Allocator.Error!void {
+    const views = core.views.slice();
+    const stamp: View.Stamp = .{ .renders = views.items(.renders)[row], .key = views.items(.key)[row] };
+    const kept = if (row < matched.views.items.len) matched.views.items[row].stamp else null;
+    if (kept == null or !std.meta.eql(kept.?, stamp)) try matched.matchView(gpa, core, index, row);
+    for (views.items(.children)[row].items) |child| try matched.refreshFrom(gpa, core, index, child);
+}
+
+/// Finds the rules of every element of view `row`.
+pub fn matchView(matched: *Matched, gpa: Allocator, core: *const Core, index: *const Index, row: u32) Allocator.Error!void {
+    if (matched.views.items.len <= row) try matched.views.appendNTimes(gpa, .{}, row + 1 - matched.views.items.len);
+    const results = &matched.views.items[row];
+    const tape = &core.views.items(.tape)[row];
+    const nodes = tape.nodes.slice();
+    const kinds = nodes.items(.kind);
+    const ends = nodes.items(.end);
+
+    results.stamp = null;
+    results.starts.clearRetainingCapacity();
+    results.rules.clearRetainingCapacity();
+    try results.starts.ensureTotalCapacity(gpa, nodes.len + 1);
+    try matched.records.resize(gpa, nodes.len);
+    @memset(matched.records.items, Index.none);
+    for (tape.selectables.items, 0..) |selectable, i| matched.records.items[selectable.node] = @intCast(i);
+
+    var context: check.Context = .init(core, index);
+    context.records = matched.records.items;
+    context.records_view = row;
+    const filtering = index.has_ancestor_keys;
+    matched.stack.clearRetainingCapacity();
+    if (filtering) {
+        matched.filter.clear();
+        var ancestors: tree.Ancestors = .init(core, .{ .view = row, .node = 0 });
+        while (ancestors.next()) |ancestor| try matched.filter.push(gpa, context.declaredOf(ancestor), context.idOf(ancestor));
+    }
+
+    for (0..nodes.len) |i| {
+        const node: u32 = @intCast(i);
+        while (matched.stack.items.len > 0 and ends[matched.stack.items[matched.stack.items.len - 1].node] <= node) {
+            matched.stack.items.len -= 1;
+            if (filtering) matched.filter.pop();
+        }
+        results.starts.appendAssumeCapacity(@intCast(results.rules.items.len));
+        if (kinds[node] == .text) continue;
+        const element: tree.Element = .{ .view = row, .node = node };
+        context.subject = element;
+        context.subject_siblings = if (matched.stack.items.len > 0) &matched.stack.items[matched.stack.items.len - 1].children else null;
+        const declared = context.declaredOf(element);
+        const id = if (index.ids.count() != 0 or filtering) context.idOf(element) else .none;
+        try matched.matchElement(gpa, &context, element, declared, id, &results.rules, if (filtering) &matched.filter else null);
+        if (ends[node] > node + 1) {
+            try matched.stack.append(gpa, .{ .node = node });
+            if (filtering) try matched.filter.push(gpa, declared, id);
+        }
+    }
+    results.starts.appendAssumeCapacity(@intCast(results.rules.items.len));
+    results.stamp = .{ .renders = core.views.items(.renders)[row], .key = core.views.items(.key)[row] };
+}
+
+/// Appends to `rules` the entries that match `element`, from the buckets of
+/// what it declares and the universal list.
+fn matchElement(
+    matched: *Matched,
+    gpa: Allocator,
+    context: *check.Context,
+    element: tree.Element,
+    declared: Tape.Declared,
+    id: Tape.Id,
+    rules: *std.ArrayList(u32),
+    filter: ?*const Filter,
+) Allocator.Error!void {
+    const index = context.index;
+    matched.stats.elements += 1;
+    if (id != .none) try matched.matchBucket(gpa, context, element, index.bucket(&index.ids, @backingInt(id)), rules, filter);
+    for (declared.classes, 0..) |class, i| {
+        // A class declared twice reaches its bucket once.
+        if (std.mem.findScalar(Tape.Class, declared.classes[0..i], class) != null) continue;
+        try matched.matchBucket(gpa, context, element, index.bucket(&index.classes, @backingInt(class)), rules, filter);
+    }
+    if (index.attributes.count() != 0) {
+        for (declared.attributes, 0..) |attribute, i| {
+            if (hasName(declared.attributes[0..i], attribute.name)) continue;
+            try matched.matchBucket(gpa, context, element, index.bucket(&index.attributes, @backingInt(attribute.name)), rules, filter);
+        }
+    }
+    if (declared.tag != .none) try matched.matchBucket(gpa, context, element, index.bucket(&index.tags, @backingInt(declared.tag)), rules, filter);
+    var states = declared.states.iterator();
+    while (states.next()) |state| try matched.matchBucket(gpa, context, element, index.stateBucket(state), rules, filter);
+    try matched.matchBucket(gpa, context, element, index.universalBucket(), rules, filter);
+}
+
+fn hasName(attributes: []const Tape.Attribute, name: Tape.Attribute.Name) bool {
+    for (attributes) |attribute| {
+        if (attribute.name == name) return true;
+    }
+    return false;
+}
+
+fn matchBucket(
+    matched: *Matched,
+    gpa: Allocator,
+    context: *check.Context,
+    element: tree.Element,
+    bucket: []const u32,
+    rules: *std.ArrayList(u32),
+    filter: ?*const Filter,
+) Allocator.Error!void {
+    const entries = context.index.entries;
+    matched.stats.candidates += bucket.len;
+    for (bucket) |entry| {
+        if (!entries[entry].is_full) {
+            if (filter) |ancestors| {
+                if (!ancestors.mayMatch(&entries[entry])) {
+                    matched.stats.rejected += 1;
+                    continue;
+                }
+            }
+            matched.stats.checks += 1;
+            if (!context.matchesEntry(entry, element)) continue;
+        }
+        matched.stats.pairs += 1;
+        try rules.append(gpa, entry);
+    }
+}
+
+const testing = std.testing;
+const Sheet = @import("../Sheet.zig");
+const random = @import("random.zig");
+const TestWindow = @import("../../testing.zig").Window;
+
+/// A window of the plan's views, matched against `source`.
+const Fixture = struct {
+    window: *TestWindow,
+    sheet: Sheet,
+    index: Index,
+    matched: Matched = .{},
+
+    fn init(gpa: Allocator, plan: *const random.Plan, source: [:0]const u8) !Fixture {
+        const window = try gpa.create(TestWindow);
+        errdefer gpa.destroy(window);
+        window.* = try .init(gpa, testing.io, random.View, .{ .plan = plan, .root = 0 }, .{});
+        errdefer window.deinit();
+        try window.frame();
+        var sheet = try Sheet.parse(gpa, source, null);
+        errdefer sheet.deinit(gpa);
+        var fixture: Fixture = .{ .window = window, .sheet = sheet, .index = undefined };
+        fixture.index = try .init(gpa, &fixture.sheet);
+        return fixture;
+    }
+
+    fn deinit(fixture: *Fixture, gpa: Allocator) void {
+        fixture.matched.deinit(gpa);
+        fixture.index.deinit(gpa);
+        fixture.sheet.deinit(gpa);
+        fixture.window.deinit();
+        gpa.destroy(fixture.window);
+    }
+
+    /// Matches every view, with the index pointing at the sheet where the
+    /// fixture now stands.
+    fn refresh(fixture: *Fixture, gpa: Allocator) !void {
+        fixture.index.sheet = &fixture.sheet;
+        try fixture.matched.refresh(gpa, &fixture.window.core, &fixture.index);
+    }
+
+    /// Fails unless each element's rules are the entries that checking each
+    /// against it finds, and returns how many pairs there are.
+    fn expectSamePairs(fixture: *Fixture, gpa: Allocator) !u64 {
+        var context: check.Context = .init(&fixture.window.core, &fixture.index);
+        var expected: std.ArrayList(u32) = .empty;
+        defer expected.deinit(gpa);
+        var found: std.ArrayList(u32) = .empty;
+        defer found.deinit(gpa);
+        var pairs: u64 = 0;
+        var walk: Walk = .{ .core = &fixture.window.core };
+        while (walk.next()) |element| {
+            expected.clearRetainingCapacity();
+            for (0..fixture.index.entries.len) |entry| {
+                if (context.matchesEntry(@intCast(entry), element)) try expected.append(gpa, @intCast(entry));
+            }
+            found.clearRetainingCapacity();
+            try found.appendSlice(gpa, fixture.matched.rulesOf(element));
+            std.mem.sort(u32, found.items, {}, std.sort.asc(u32));
+            testing.expectEqualSlices(u32, expected.items, found.items) catch |err| {
+                std.debug.print("element {d} of view {d}\n", .{ element.node, element.view });
+                return err;
+            };
+            pairs += found.items.len;
+        }
+        return pairs;
+    }
+
+    /// How many pairs the kept rules hold.
+    fn countPairs(fixture: *Fixture) u64 {
+        var pairs: u64 = 0;
+        var walk: Walk = .{ .core = &fixture.window.core };
+        while (walk.next()) |element| pairs += fixture.matched.rulesOf(element).len;
+        return pairs;
+    }
+};
+
+/// Every element of a window that is no text, view by view.
+const Walk = struct {
+    core: *const Core,
+    view: u32 = 0,
+    node: u32 = 0,
+
+    fn next(walk: *Walk) ?tree.Element {
+        const views = walk.core.views.slice();
+        while (walk.view < views.len) {
+            const is_live = std.mem.findScalar(u32, walk.core.free_views.items, walk.view) == null;
+            const nodes = views.items(.tape)[walk.view].nodes.slice();
+            while (is_live and walk.node < nodes.len) {
+                const node = walk.node;
+                walk.node += 1;
+                if (nodes.items(.kind)[node] != .text) return .{ .view = walk.view, .node = node };
+            }
+            walk.view += 1;
+            walk.node = 0;
+        }
+        return null;
+    }
+};
+
+test "matching the probe's tree finds the pairs the probe found" {
+    const gpa = testing.allocator;
+    var plan: random.Plan = try .init(gpa, .{});
+    defer plan.deinit(gpa);
+    try testing.expect(plan.viewCount() > 100);
+    // The pairs `.audit/probes/css-engine/match.zig` printed for its seed.
+    const mixed = try random.mixedSheet(gpa, &plan, 1000);
+    defer gpa.free(mixed);
+    var fixture: Fixture = try .init(gpa, &plan, mixed);
+    defer fixture.deinit(gpa);
+    try fixture.refresh(gpa);
+    try testing.expectEqual(55835, fixture.countPairs());
+    try testing.expect(fixture.matched.stats.rejected > fixture.matched.stats.checks);
+
+    const classes = try random.classSheet(gpa, 1000);
+    defer gpa.free(classes);
+    var class_fixture: Fixture = try .init(gpa, &plan, classes);
+    defer class_fixture.deinit(gpa);
+    try class_fixture.refresh(gpa);
+    try testing.expectEqual(44891, class_fixture.countPairs());
+    // Every rule is its whole key, and the filter is not kept.
+    try testing.expectEqual(0, class_fixture.matched.stats.checks);
+    try testing.expectEqual(0, class_fixture.matched.stats.rejected);
+}
+
+test "the index finds the pairs that checking every rule against every element finds" {
+    const gpa = testing.allocator;
+    var plan: random.Plan = try .init(gpa, .{ .elements = 1500, .seed = 7 });
+    defer plan.deinit(gpa);
+    const mixed = try random.mixedSheet(gpa, &plan, 300);
+    defer gpa.free(mixed);
+    const classes = try random.classSheet(gpa, 300);
+    defer gpa.free(classes);
+    const selectors = try random.selectorSheet(gpa, 11, 300, .full);
+    defer gpa.free(selectors);
+    for ([_][:0]const u8{ mixed, classes, selectors }) |source| {
+        var fixture: Fixture = try .init(gpa, &plan, source);
+        defer fixture.deinit(gpa);
+        try fixture.refresh(gpa);
+        try testing.expect(try fixture.expectSamePairs(gpa) > 1000);
+    }
+}
+
+test "each combinator alone finds the pairs that checking every rule finds" {
+    const gpa = testing.allocator;
+    var plan: random.Plan = try .init(gpa, .{ .elements = 1200, .seed = 3 });
+    defer plan.deinit(gpa);
+    var combinators = random.Combinators.full.iterator();
+    var seed: u64 = 20;
+    while (combinators.next()) |combinator| : (seed += 1) {
+        const source = try random.selectorSheet(gpa, seed, 200, .initOne(combinator));
+        defer gpa.free(source);
+        var fixture: Fixture = try .init(gpa, &plan, source);
+        defer fixture.deinit(gpa);
+        try fixture.refresh(gpa);
+        try testing.expect(try fixture.expectSamePairs(gpa) > 100);
+    }
+}
+
+test "each combinator finds what walking the probe's tree with no index finds" {
+    const gpa = testing.allocator;
+    var plan: random.Plan = try .init(gpa, .{ .elements = 2000, .seed = 13 });
+    defer plan.deinit(gpa);
+    // Each combinator alone, then all four together.
+    const sets = [_]random.Combinators{ .initOne(.descendant), .initOne(.child), .initOne(.next_sibling), .initOne(.subsequent_sibling), .full };
+    for (sets, 40..) |allowed, seed| {
+        const rules = try random.plainRules(gpa, seed, 300, allowed);
+        defer gpa.free(rules);
+        const source = try random.writeRules(gpa, rules);
+        defer gpa.free(source);
+        var fixture: Fixture = try .init(gpa, &plan, source);
+        defer fixture.deinit(gpa);
+        try fixture.refresh(gpa);
+        // The window declares the plan's elements in its order, texts aside.
+        var elements: std.ArrayList(tree.Element) = .empty;
+        defer elements.deinit(gpa);
+        try collect(gpa, &fixture.window.core, Core.root, &elements);
+        try testing.expectEqual(plan.elements.len, elements.items.len);
+        var pairs: u64 = 0;
+        for (elements.items, 0..) |element, e| {
+            var expected: [300]u32 = undefined;
+            var len: usize = 0;
+            for (rules, 0..) |*rule, r| {
+                if (plan.matches(rule, @intCast(e))) {
+                    expected[len] = @intCast(r);
+                    len += 1;
+                }
+            }
+            var found: [300]u32 = undefined;
+            const kept = fixture.matched.rulesOf(element);
+            @memcpy(found[0..kept.len], kept);
+            std.mem.sort(u32, found[0..kept.len], {}, std.sort.asc(u32));
+            try testing.expectEqualSlices(u32, expected[0..len], found[0..kept.len]);
+            pairs += len;
+        }
+        try testing.expect(pairs > 100);
+    }
+}
+
+/// The elements of view `index` that are no text, and those of each view it
+/// mounts after its slot, which is the order of the plan.
+fn collect(gpa: Allocator, core: *const Core, index: u32, out: *std.ArrayList(tree.Element)) !void {
+    const nodes = core.views.items(.tape)[index].nodes.slice();
+    for (0..nodes.len) |i| {
+        const node: u32 = @intCast(i);
+        switch (nodes.items(.kind)[node]) {
+            .text => continue,
+            .slot => {
+                try out.append(gpa, .{ .view = index, .node = node });
+                try collect(gpa, core, nodes.items(.payload)[node], out);
+            },
+            .box, .icon => try out.append(gpa, .{ .view = index, .node = node }),
+        }
+    }
+}
+
+test "the ancestor filter rejects rules whose ancestors are missing, across views" {
+    const gpa = testing.allocator;
+    var plan: random.Plan = try .init(gpa, .{ .elements = 1500, .seed = 5 });
+    defer plan.deinit(gpa);
+    const mixed = try random.mixedSheet(gpa, &plan, 300);
+    defer gpa.free(mixed);
+    var fixture: Fixture = try .init(gpa, &plan, mixed);
+    defer fixture.deinit(gpa);
+    try testing.expect(fixture.index.has_ancestor_keys);
+    try fixture.refresh(gpa);
+    const stats = fixture.matched.stats;
+    // A third of the rules have one compound and need no ancestor, so the
+    // filter sees the rest, and rejects most of them.
+    try testing.expect(stats.rejected > stats.checks);
+    _ = try fixture.expectSamePairs(gpa);
+
+    // Each view below the root starts with its ancestors in the filter.
+    fixture.matched.stats = .{};
+    for (1..fixture.window.core.views.len) |row| try fixture.matched.matchView(gpa, &fixture.window.core, &fixture.index, @intCast(row));
+    _ = try fixture.expectSamePairs(gpa);
+}
+
+/// A view whose body declares the class `state` names, around two views
+/// of its own, the second only while `state` shows it.
+const Toggle = struct {
+    pub const Props = struct { state: *const State };
+
+    const State = struct { class: []const u8, shows_second: bool };
+
+    pub fn render(_: *Toggle, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .classes = &.{Tape.Class.fromName(props.state.class)} });
+        defer ui.close(root);
+        _ = ui.mount(Leaf, .{ .class = "first" }, .{ .id = .named("first") });
+        if (props.state.shows_second) _ = ui.mount(Leaf, .{ .class = "second" }, .{ .id = .named("second") });
+    }
+};
+
+const Leaf = struct {
+    pub const Props = struct { class: []const u8 };
+
+    pub fn render(_: *Leaf, ui: *Ui, props: Props) !void {
+        ui.close(ui.open(.{ .classes = &.{Tape.Class.fromName(props.class)} }));
+    }
+};
+
+const Ui = @import("../../Ui.zig");
+
+test "a view's rules are found again only when its body ran" {
+    const gpa = testing.allocator;
+    var state: Toggle.State = .{ .class = "on", .shows_second = true };
+    var window: TestWindow = try .init(gpa, testing.io, Toggle, .{ .state = &state }, .{});
+    defer window.deinit();
+    try window.frame();
+    var sheet = try Sheet.parse(gpa, ".on { } .off { } .on .first { } .second { }", null);
+    defer sheet.deinit(gpa);
+    var index: Index = try .init(gpa, &sheet);
+    defer index.deinit(gpa);
+    var matched: Matched = .{};
+    defer matched.deinit(gpa);
+    const core = &window.core;
+    try matched.refresh(gpa, core, &index);
+    // The root's element and its two slots, and the element of each view.
+    try testing.expectEqual(5, matched.stats.elements);
+    const first: tree.Element = .{ .view = core.views.items(.tape)[0].nodes.items(.payload)[1], .node = 0 };
+    try testing.expectEqualSlices(u32, &.{0}, matched.rulesOf(.{ .view = 0, .node = 0 }));
+    try testing.expectEqualSlices(u32, &.{2}, matched.rulesOf(first));
+
+    // Nothing ran, so nothing is matched.
+    matched.stats = .{};
+    try matched.refresh(gpa, core, &index);
+    try testing.expectEqual(0, matched.stats.elements);
+
+    // The root runs and its children do not. The root's rules change, and
+    // the first view keeps its own, which invalidation will find again.
+    state.class = "off";
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(1, core.stats.views_rendered);
+    try matched.refresh(gpa, core, &index);
+    try testing.expectEqual(3, matched.stats.elements);
+    try testing.expectEqualSlices(u32, &.{1}, matched.rulesOf(.{ .view = 0, .node = 0 }));
+    try testing.expectEqualSlices(u32, &.{2}, matched.rulesOf(first));
+
+    // The second view goes, and a view mounted again in its row is matched.
+    state.shows_second = false;
+    window.invalidate();
+    try window.frame();
+    try matched.refresh(gpa, core, &index);
+    state.shows_second = true;
+    window.invalidate();
+    try window.frame();
+    matched.stats = .{};
+    try matched.refresh(gpa, core, &index);
+    try testing.expectEqual(4, matched.stats.elements);
+    const second: tree.Element = .{ .view = core.views.items(.tape)[0].nodes.items(.payload)[2], .node = 0 };
+    try testing.expectEqualSlices(u32, &.{3}, matched.rulesOf(second));
+}
+
+test "a warm frame allocates nothing while a sheet matches" {
+    var failing: std.testing.FailingAllocator = .init(testing.allocator, .{});
+    const gpa = failing.allocator();
+    var plan: random.Plan = try .init(testing.allocator, .{ .elements = 600, .seed = 9 });
+    defer plan.deinit(testing.allocator);
+    const source = try random.selectorSheet(testing.allocator, 4, 120, .full);
+    defer testing.allocator.free(source);
+    var fixture: Fixture = try .init(gpa, &plan, source);
+    defer fixture.deinit(gpa);
+    try fixture.refresh(gpa);
+    fixture.window.invalidate();
+    try fixture.window.frame();
+    try fixture.refresh(gpa);
+
+    const allocations = failing.allocations;
+    fixture.window.invalidate();
+    try fixture.window.frame();
+    fixture.matched.stats = .{};
+    try fixture.refresh(gpa);
+    try testing.expectEqual(allocations, failing.allocations);
+    // The root ran, so its elements were matched again.
+    try testing.expect(fixture.matched.stats.elements > 0);
+    try testing.expect(fixture.matched.stats.pairs > 0);
+}

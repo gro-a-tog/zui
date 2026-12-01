@@ -1,0 +1,775 @@
+//! The style rules of a sheet, filed for matching. Each complex selector of
+//! each style rule is an entry, filed under one key of its subject, the
+//! compound at its right: an id before a class before an attribute's name
+//! before a tag, then a declared state, then the universal list. An element
+//! looks only in the buckets of its own id, classes, attribute names, tag
+//! and states, and in the universal list, as Blink's `RuleSet`, WebKit's
+//! `RuleSet` and Stylo's `SelectorMap` file their rules.
+//!
+//! An entry whose whole selector is the key it is filed under matches every
+//! element that reaches its bucket, with no check, as WebKit's
+//! `computeMatchBasedOnRuleHash` and Stylo's `BucketMatches::Full` decide.
+//! An entry with compounds that its subject's ancestors must match carries
+//! the filter bits of up to four keys those ancestors have, which `Filter`
+//! tests before any check, as Blink's `RuleData` keeps them.
+//!
+//! Every style rule of the sheet is filed, at the top, nested in another
+//! style rule, or inside `@media`, `@supports`, `@layer`, `@container` and
+//! the other group rules, whose conditions the cascade decides. A rule
+//! inside `@scope` is not filed: its `:scope` and `&` name the scoping root
+//! and its limits leave elements out, which the cascade adds. A
+//! `nested_declarations` rule has no selector of its own and applies to
+//! what the style rule around it matches.
+//!
+//! Modelled on std/zig/Ast.zig, as `Sheet` is: lists that index each other,
+//! built by `init` and freed by `deinit`. The buckets are runs of one list,
+//! sorted into it by their key, as std/zig/Ast.zig keeps variable-sized data
+//! in `extra_data`, and a name finds its run through a
+//! `std.HashMapUnmanaged` whose context hashes the name's atom, as the
+//! contexts of std/hash_map.zig hash their keys.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const Sheet = @import("../Sheet.zig");
+const selector = @import("../selector.zig");
+const tokenizer = @import("../tokenizer.zig");
+const Tape = @import("../../Tape.zig");
+const Index = @This();
+
+sheet: *const Sheet,
+/// One for each complex selector of each style rule, in the order of the
+/// sheet, filed or not.
+entries: []const Entry,
+/// For each part of the sheet's `selectors`: for a `complex` part, its
+/// compounds. Other parts have `Complex.empty`.
+complexes: []const Complex,
+compounds: []const Compound,
+/// For each part of the sheet's `selectors`, what matching reads of it,
+/// worked out once.
+prepared: []const Prepared,
+/// The values of the attribute selectors, with their quotes taken off and
+/// their escapes decoded.
+values: []const u8,
+/// For each rule of the sheet, the style rule it is nested in, which its
+/// `&` stands for, or `none`.
+parents: []const u32,
+/// The entries of every bucket, each bucket's in one run.
+order: []const u32,
+ids: Buckets,
+classes: Buckets,
+attributes: Buckets,
+tags: Buckets,
+/// The run of each declared state.
+states: std.EnumArray(Tape.Selectable.State, Sheet.Range),
+universal: Sheet.Range,
+/// Whether some filed entry carries keys of its ancestors, which is when a
+/// filter of the ancestors can reject anything. On a sheet of single classes
+/// the filter rejects nothing and costs more than it saves, so matching
+/// keeps one only for a sheet with such entries.
+has_ancestor_keys: bool,
+
+pub const none = std.math.maxInt(u32);
+
+/// The most keys of its ancestors that an entry carries. Stylo keeps four
+/// (`selectors/parser.rs`), and so does the probe the design measured.
+pub const max_ancestor_keys = 4;
+
+/// The runs of `order` by the atom of a name.
+pub const Buckets = std.HashMapUnmanaged(u64, Sheet.Range, AtomContext, std.hash_map.default_max_load_percentage);
+
+/// Hashes a name by its atom, which is a hash already. An atom's lowest bit
+/// is always set, so a rotation moves that bit away from the bits that pick
+/// a slot.
+pub const AtomContext = struct {
+    pub fn hash(_: AtomContext, atom: u64) u64 {
+        return std.math.rotr(u64, atom, 1);
+    }
+
+    pub fn eql(_: AtomContext, a: u64, b: u64) bool {
+        return a == b;
+    }
+};
+
+pub const Entry = struct {
+    /// The style rule, as an index into the sheet's `rules`.
+    rule: u32,
+    /// Its `complex` part in the sheet's `selectors`.
+    selector: u32,
+    /// Whether every element that reaches its bucket matches it.
+    is_full: bool = false,
+    /// How many of `ancestors` hold a key.
+    ancestor_len: u8 = 0,
+    /// The filter bits of keys that the ancestors of its subject must have.
+    ancestors: [max_ancestor_keys]u16 = undefined,
+};
+
+/// The compounds of a complex selector, left to right, and what stands left
+/// of the first one.
+pub const Complex = struct {
+    compounds: Sheet.Range,
+    lead: Lead,
+    /// Whether some part outside an argument can never match, such as a
+    /// pseudo-element or `:hover`, so that the selector matches nothing.
+    is_never: bool,
+
+    pub const empty: Complex = .{ .compounds = .empty, .lead = .none, .is_never = true };
+};
+
+/// What the first compound of a complex selector relates to through its
+/// combinator.
+pub const Lead = enum(u8) {
+    /// Nothing: the first compound stands alone.
+    none,
+    /// An element that the style rule around a nested rule matches, which a
+    /// nested rule's selector without `&` relates to, as CSS Nesting reads
+    /// `> .child` as `& > .child` and `.child` as `& .child`.
+    parent,
+    /// The element whose `:has()` holds the selector.
+    anchor,
+};
+
+pub const Compound = struct {
+    /// Its parts in the sheet's `selectors`, the arguments of its
+    /// pseudo-classes among them.
+    start: u32,
+    end: u32,
+    /// How it relates to the compound on its left, or for the first, to
+    /// what its complex selector's `lead` names.
+    combinator: selector.Combinator,
+};
+
+pub const Prepared = struct {
+    /// For a type, the atom of its `Tape.Tag`, or 0 for `*`. For an id, the
+    /// `Tape.Id`. For a class, the `Tape.Class`. For an attribute, its
+    /// `Tape.Attribute.Name`.
+    atom: u64 = 0,
+    /// For an attribute, its value in `values`.
+    value: Sheet.Range = .empty,
+    /// Whether no element can match it.
+    is_never: bool = false,
+};
+
+/// Where an entry is filed.
+const Key = struct {
+    kind: Kind,
+    atom: u64,
+
+    const Kind = enum(u8) { id, class, attribute, tag, state, universal };
+};
+
+pub fn init(gpa: Allocator, sheet: *const Sheet) Allocator.Error!Index {
+    var builder: Builder = .{ .gpa = gpa, .sheet = sheet };
+    defer builder.deinitScratch();
+    errdefer builder.deinitOutput();
+    try builder.prepare();
+    try builder.findParents();
+    try builder.fileComplexes();
+    try builder.addEntries();
+    return builder.finish();
+}
+
+pub fn deinit(index: *Index, gpa: Allocator) void {
+    gpa.free(index.entries);
+    gpa.free(index.complexes);
+    gpa.free(index.compounds);
+    gpa.free(index.prepared);
+    gpa.free(index.values);
+    gpa.free(index.parents);
+    gpa.free(index.order);
+    index.ids.deinit(gpa);
+    index.classes.deinit(gpa);
+    index.attributes.deinit(gpa);
+    index.tags.deinit(gpa);
+    index.* = undefined;
+}
+
+/// The entries filed under `atom` in `buckets`, as indices into `entries`.
+pub fn bucket(index: *const Index, buckets: *const Buckets, atom: u64) []const u32 {
+    const range = buckets.get(atom) orelse return &.{};
+    return index.order[range.start..range.end];
+}
+
+/// The entries filed under a declared state.
+pub fn stateBucket(index: *const Index, state: Tape.Selectable.State) []const u32 {
+    const range = index.states.get(state);
+    return index.order[range.start..range.end];
+}
+
+/// The entries that every element checks.
+pub fn universalBucket(index: *const Index) []const u32 {
+    return index.order[index.universal.start..index.universal.end];
+}
+
+/// The atom of an id as a `#` selector names it, the value `Tape.Id.named`
+/// gives in the compiler. `Tape.Id` has no way to take one from bytes at run
+/// time, so this repeats its hash.
+pub fn idFromName(name: []const u8) Tape.Id {
+    return @fromBackingInt(std.hash.Wyhash.hash(0, name) | 1);
+}
+
+/// The filter bit of a name's atom. The lowest bit of an atom is always set,
+/// so the bits above it pick.
+pub fn filterBit(atom: u64) u16 {
+    return @as(u13, @truncate(atom >> 1));
+}
+
+/// The number of bits `filterBit` picks from.
+pub const filter_bits = 8192;
+
+/// The positive pseudo-class of a declared state, or null for another
+/// pseudo-class.
+pub fn stateOf(kind: selector.PseudoClass) ?Tape.Selectable.State {
+    return switch (kind) {
+        .disabled => .disabled,
+        .checked => .checked,
+        .open => .open,
+        .invalid => .invalid,
+        .read_only => .read_only,
+        .placeholder_shown => .placeholder_shown,
+        else => null,
+    };
+}
+
+/// Whether the element tree can answer a pseudo-class. The rest match
+/// nothing, as `match.zig` lists.
+pub fn isAnswered(kind: selector.PseudoClass) bool {
+    return switch (kind) {
+        .is, .not, .where, .has, .scope, .root, .empty => true,
+        .nth_child, .nth_last_child, .first_child, .last_child, .only_child => true,
+        .nth_of_type, .nth_last_of_type, .first_of_type, .last_of_type, .only_of_type => true,
+        .enabled, .disabled, .checked, .open, .closed, .invalid, .valid => true,
+        .read_only, .read_write, .placeholder_shown, .defined => true,
+        else => false,
+    };
+}
+
+const Builder = struct {
+    gpa: Allocator,
+    sheet: *const Sheet,
+    entries: std.ArrayList(Entry) = .empty,
+    complexes: []Complex = &.{},
+    compounds: std.ArrayList(Compound) = .empty,
+    prepared: []Prepared = &.{},
+    values: std.ArrayList(u8) = .empty,
+    parents: []u32 = &.{},
+    /// Rules inside `@scope`, which are not filed.
+    is_scoped: std.bit_set.Dynamic = .{},
+    /// Each filed entry with its key, sorted by the key into `order`.
+    filings: std.ArrayList(Filing) = .empty,
+    /// A name with its escapes decoded.
+    name: std.ArrayList(u8) = .empty,
+
+    const Filing = struct { key: Key, entry: u32 };
+
+    fn deinitScratch(b: *Builder) void {
+        b.is_scoped.deinit(b.gpa);
+        b.filings.deinit(b.gpa);
+        b.name.deinit(b.gpa);
+    }
+
+    fn deinitOutput(b: *Builder) void {
+        b.entries.deinit(b.gpa);
+        b.gpa.free(b.complexes);
+        b.compounds.deinit(b.gpa);
+        b.gpa.free(b.prepared);
+        b.values.deinit(b.gpa);
+        b.gpa.free(b.parents);
+    }
+
+    /// Works out the atoms and values of every part.
+    fn prepare(b: *Builder) Allocator.Error!void {
+        const parts = b.sheet.selectors;
+        b.prepared = try b.gpa.alloc(Prepared, parts.len);
+        const source = b.sheet.source;
+        for (parts, b.prepared) |part, *prepared| {
+            prepared.* = switch (part) {
+                .type => |t| if (t.name.start == t.name.end)
+                    .{ .is_never = t.namespace == .prefix }
+                else
+                    .{ .atom = @backingInt(Tape.Tag.fromName(try b.decode(t.name.slice(source)))), .is_never = t.namespace == .prefix },
+                .id => |loc| .{ .atom = @backingInt(idFromName(try b.decode(loc.slice(source)))) },
+                .class => |loc| .{ .atom = @backingInt(Tape.Class.fromName(try b.decode(loc.slice(source)))) },
+                .attribute => |attribute| try b.prepareAttribute(attribute),
+                .pseudo_class => |pseudo| .{ .is_never = !isAnswered(pseudo.kind) },
+                // A pseudo-element is no element, and the lane of
+                // pseudo-elements matches them.
+                .pseudo_element => .{ .is_never = true },
+                .combinator => |combinator| .{ .is_never = combinator == .column },
+                .complex, .nesting => .{},
+            };
+        }
+    }
+
+    fn prepareAttribute(b: *Builder, attribute: selector.Attribute) Allocator.Error!Prepared {
+        const source = b.sheet.source;
+        const atom = @backingInt(Tape.Attribute.Name.fromName(try b.decode(attribute.name.slice(source))));
+        const start: u32 = @intCast(b.values.items.len);
+        if (attribute.matcher != .exists) try decodeValue(b.gpa, &b.values, attribute.value.slice(source));
+        const value = b.values.items[start..];
+        const is_never = attribute.namespace == .prefix or switch (attribute.matcher) {
+            // Selectors Level 4, section 6.2: a list item holds no
+            // whitespace, and an empty substring represents nothing.
+            .includes => value.len == 0 or std.mem.findAny(u8, value, whitespace) != null,
+            .prefix, .suffix, .substring => value.len == 0,
+            .exists, .equal, .dash => false,
+        };
+        return .{ .atom = atom, .value = .{ .start = start, .end = @intCast(b.values.items.len) }, .is_never = is_never };
+    }
+
+    /// The name `raw` with its escapes decoded, good until the next call.
+    fn decode(b: *Builder, raw: []const u8) Allocator.Error![]const u8 {
+        if (std.mem.findAny(u8, raw, "\\\x00") == null) return raw;
+        b.name.clearRetainingCapacity();
+        var it: tokenizer.CodePoints = .{ .raw = raw };
+        while (it.next()) |c| {
+            var bytes: [4]u8 = undefined;
+            try b.name.appendSlice(b.gpa, bytes[0 .. std.unicode.utf8Encode(c, &bytes) catch unreachable]);
+        }
+        return b.name.items;
+    }
+
+    /// Finds the style rule each rule is nested in, and the rules inside
+    /// `@scope`.
+    fn findParents(b: *Builder) Allocator.Error!void {
+        const rules = b.sheet.rules;
+        b.parents = try b.gpa.alloc(u32, rules.len);
+        b.is_scoped = try .initEmpty(b.gpa, rules.len);
+        var open: std.ArrayList(u32) = .empty;
+        defer open.deinit(b.gpa);
+        for (rules, 0..) |rule, i| {
+            while (open.items.len > 0 and rules[open.items[open.items.len - 1]].end <= i) open.items.len -= 1;
+            b.parents[i] = none;
+            var depth = open.items.len;
+            while (depth > 0) {
+                depth -= 1;
+                const around = open.items[depth];
+                if (rules[around].kind == .style and b.parents[i] == none) b.parents[i] = around;
+                if (rules[around].kind == .at and rules[around].at == .scope) b.is_scoped.set(i);
+            }
+            if (rule.end > i + 1) try open.append(b.gpa, @intCast(i));
+        }
+    }
+
+    /// Splits every complex selector of the sheet into its compounds.
+    fn fileComplexes(b: *Builder) Allocator.Error!void {
+        b.complexes = try b.gpa.alloc(Complex, b.sheet.selectors.len);
+        @memset(b.complexes, .empty);
+        for (b.sheet.rules, 0..) |rule, i| {
+            if (rule.kind != .style) continue;
+            const lead: Lead = if (b.parents[i] != none) .parent else .none;
+            try b.fileList(rule.selectors, lead);
+        }
+    }
+
+    /// Splits each complex selector of the list in `range`. `lead` is
+    /// `parent` for the list of a nested rule, `anchor` for the argument of
+    /// `:has()`, and `none` otherwise.
+    fn fileList(b: *Builder, range: Sheet.Range, lead: Lead) Allocator.Error!void {
+        const parts = b.sheet.selectors;
+        var at = range.start;
+        while (at < range.end) : (at = parts[at].complex.end) try b.fileComplex(at, lead);
+    }
+
+    fn fileComplex(b: *Builder, at: u32, list_lead: Lead) Allocator.Error!void {
+        const parts = b.sheet.selectors;
+        const end = parts[at].complex.end;
+        const first: u32 = @intCast(b.compounds.items.len);
+        var lead_combinator: ?selector.Combinator = null;
+        var is_never = false;
+        var start = at + 1;
+        var combinator: selector.Combinator = .descendant;
+        var has_nesting = false;
+        var i = at + 1;
+        while (i < end) {
+            is_never = is_never or b.prepared[i].is_never;
+            switch (parts[i]) {
+                .combinator => |found| {
+                    if (i == start and b.compounds.items.len == first) {
+                        lead_combinator = found;
+                    } else {
+                        try b.compounds.append(b.gpa, .{ .start = start, .end = i, .combinator = combinator });
+                    }
+                    combinator = found;
+                    start = i + 1;
+                    i += 1;
+                },
+                inline .pseudo_class, .pseudo_element => |pseudo| {
+                    has_nesting = has_nesting or hasNesting(parts[i + 1 .. pseudo.end]);
+                    i = pseudo.end;
+                },
+                .nesting => {
+                    has_nesting = true;
+                    i += 1;
+                },
+                else => i += 1,
+            }
+        }
+        try b.compounds.append(b.gpa, .{ .start = start, .end = end, .combinator = combinator });
+        // CSS Nesting reads a nested selector that starts with a combinator,
+        // or holds no `&`, as relative to the rule around it.
+        const lead: Lead = switch (list_lead) {
+            .none => .none,
+            .anchor => .anchor,
+            .parent => if (lead_combinator != null or !has_nesting) .parent else .none,
+        };
+        if (lead != .none) b.compounds.items[first].combinator = lead_combinator orelse .descendant;
+        b.complexes[at] = .{
+            .compounds = .{ .start = first, .end = @intCast(b.compounds.items.len) },
+            .lead = lead,
+            .is_never = is_never,
+        };
+        // The lists in the arguments of its pseudo-classes, whose compounds
+        // follow its own, which must stay in one run.
+        i = at + 1;
+        while (i < end) : (i = partEnd(parts, i)) {
+            switch (parts[i]) {
+                .pseudo_class => |pseudo| try b.fileList(.{ .start = i + 1, .end = pseudo.end }, if (pseudo.kind == .has) .anchor else .none),
+                .pseudo_element => |pseudo| try b.fileList(.{ .start = i + 1, .end = pseudo.end }, .none),
+                else => {},
+            }
+        }
+    }
+
+    fn hasNesting(parts: []const selector.Part) bool {
+        for (parts) |part| {
+            if (part == .nesting) return true;
+        }
+        return false;
+    }
+
+    /// Adds an entry for each complex selector of each style rule, and
+    /// files those that can match.
+    fn addEntries(b: *Builder) Allocator.Error!void {
+        const parts = b.sheet.selectors;
+        for (b.sheet.rules, 0..) |rule, i| {
+            if (rule.kind != .style) continue;
+            var at = rule.selectors.start;
+            while (at < rule.selectors.end) : (at = parts[at].complex.end) {
+                const index: u32 = @intCast(b.entries.items.len);
+                var entry: Entry = .{ .rule = @intCast(i), .selector = at };
+                const complex = b.complexes[at];
+                if (b.is_scoped.isSet(i) or complex.is_never) {
+                    try b.entries.append(b.gpa, entry);
+                    continue;
+                }
+                const subject = b.compounds.items[complex.compounds.end - 1];
+                const key = b.keyOf(subject);
+                entry.is_full = complex.lead == .none and complex.compounds.len() == 1 and b.isOnlyKey(subject, key);
+                b.noteAncestors(&entry, complex);
+                try b.entries.append(b.gpa, entry);
+                try b.filings.append(b.gpa, .{ .key = key, .entry = index });
+            }
+        }
+    }
+
+    /// The key a compound is filed under: an id, a class, an attribute's
+    /// name, a tag, a declared state, or none of them.
+    fn keyOf(b: *const Builder, compound: Compound) Key {
+        var best: Key = .{ .kind = .universal, .atom = 0 };
+        var i = compound.start;
+        while (i < compound.end) {
+            const atom = b.prepared[i].atom;
+            const candidate: ?Key = switch (b.sheet.selectors[i]) {
+                .id => .{ .kind = .id, .atom = atom },
+                .class => .{ .kind = .class, .atom = atom },
+                .attribute => .{ .kind = .attribute, .atom = atom },
+                .type => if (atom != 0) .{ .kind = .tag, .atom = atom } else null,
+                .pseudo_class => |pseudo| if (stateOf(pseudo.kind)) |state| .{ .kind = .state, .atom = @backingInt(state) } else null,
+                else => null,
+            };
+            if (candidate) |key| {
+                if (@backingInt(key.kind) < @backingInt(best.kind)) best = key;
+            }
+            i = partEnd(b.sheet.selectors, i);
+        }
+        return best;
+    }
+
+    /// Whether a compound tests its key and nothing else, so that every
+    /// element in the key's bucket matches it. A `*` tests nothing.
+    fn isOnlyKey(b: *const Builder, compound: Compound, key: Key) bool {
+        var tests: u32 = 0;
+        var i = compound.start;
+        while (i < compound.end) : (i = partEnd(b.sheet.selectors, i)) {
+            switch (b.sheet.selectors[i]) {
+                .type => |t| if (t.name.start != t.name.end) {
+                    tests += 1;
+                },
+                // A value to compare is more than the name it is filed by.
+                .attribute => |attribute| tests += if (attribute.matcher == .exists) 1 else 2,
+                else => tests += 1,
+            }
+        }
+        return tests == @intFromBool(key.kind != .universal);
+    }
+
+    /// Keeps the filter bits of the keys that the ancestors of the subject
+    /// must have: those of each compound left of a descendant or a child
+    /// combinator, nearest first. Every compound matches the subject, an
+    /// ancestor of it, or a sibling of one of those, so a compound that
+    /// matches an ancestor of any of them matches an ancestor of the
+    /// subject. One left of a sibling combinator matches a sibling, which
+    /// is no ancestor.
+    fn noteAncestors(b: *const Builder, entry: *Entry, complex: Complex) void {
+        const compounds = b.compounds.items[complex.compounds.start..complex.compounds.end];
+        var k = compounds.len - 1;
+        while (k > 0) {
+            k -= 1;
+            switch (compounds[k + 1].combinator) {
+                .descendant, .child => {},
+                .next_sibling, .subsequent_sibling, .column => continue,
+            }
+            var i = compounds[k].start;
+            while (i < compounds[k].end) : (i = partEnd(b.sheet.selectors, i)) {
+                const atom = b.prepared[i].atom;
+                switch (b.sheet.selectors[i]) {
+                    .id, .class, .attribute => {},
+                    .type => if (atom == 0) continue,
+                    else => continue,
+                }
+                if (entry.ancestor_len == max_ancestor_keys) return;
+                entry.ancestors[entry.ancestor_len] = filterBit(atom);
+                entry.ancestor_len += 1;
+            }
+        }
+    }
+
+    fn finish(b: *Builder) Allocator.Error!Index {
+        const gpa = b.gpa;
+        std.mem.sort(Filing, b.filings.items, {}, orderFiling);
+        const order = try gpa.alloc(u32, b.filings.items.len);
+        errdefer gpa.free(order);
+        var index: Index = .{
+            .sheet = b.sheet,
+            .entries = &.{},
+            .complexes = b.complexes,
+            .compounds = &.{},
+            .prepared = b.prepared,
+            .values = &.{},
+            .parents = b.parents,
+            .order = order,
+            .ids = .empty,
+            .classes = .empty,
+            .attributes = .empty,
+            .tags = .empty,
+            .states = .initFill(.empty),
+            .universal = .empty,
+            .has_ancestor_keys = false,
+        };
+        errdefer {
+            index.ids.deinit(gpa);
+            index.classes.deinit(gpa);
+            index.attributes.deinit(gpa);
+            index.tags.deinit(gpa);
+        }
+        var start: u32 = 0;
+        for (b.filings.items, 0..) |filing, i| {
+            order[i] = filing.entry;
+            const entry = b.entries.items[filing.entry];
+            index.has_ancestor_keys = index.has_ancestor_keys or entry.ancestor_len > 0;
+            const end: u32 = @intCast(i + 1);
+            if (end < b.filings.items.len and std.meta.eql(b.filings.items[end].key, filing.key)) continue;
+            const range: Sheet.Range = .{ .start = start, .end = end };
+            start = end;
+            switch (filing.key.kind) {
+                .id => try index.ids.put(gpa, filing.key.atom, range),
+                .class => try index.classes.put(gpa, filing.key.atom, range),
+                .attribute => try index.attributes.put(gpa, filing.key.atom, range),
+                .tag => try index.tags.put(gpa, filing.key.atom, range),
+                .state => index.states.set(@fromBackingInt(@intCast(filing.key.atom)), range),
+                .universal => index.universal = range,
+            }
+        }
+        index.entries = try b.entries.toOwnedSlice(gpa);
+        errdefer gpa.free(index.entries);
+        index.compounds = try b.compounds.toOwnedSlice(gpa);
+        errdefer gpa.free(index.compounds);
+        index.values = try b.values.toOwnedSlice(gpa);
+        return index;
+    }
+
+    /// By key, and in the order of the sheet within one key.
+    fn orderFiling(_: void, x: Filing, y: Filing) bool {
+        if (x.key.kind != y.key.kind) return @backingInt(x.key.kind) < @backingInt(y.key.kind);
+        if (x.key.atom != y.key.atom) return x.key.atom < y.key.atom;
+        return x.entry < y.entry;
+    }
+};
+
+/// The index past a part and the arguments that follow it.
+pub fn partEnd(parts: []const selector.Part, i: u32) u32 {
+    return switch (parts[i]) {
+        inline .pseudo_class, .pseudo_element => |pseudo| pseudo.end,
+        else => i + 1,
+    };
+}
+
+/// The whitespace of CSS and of Selectors' `~=`.
+pub const whitespace = " \t\n\r\x0c";
+
+/// Appends the value of an attribute selector, an ident or a string token,
+/// with a string's quotes taken off and the escapes of either decoded, by
+/// sections 4.3.4 and 4.3.7 of CSS Syntax Level 3.
+fn decodeValue(gpa: Allocator, out: *std.ArrayList(u8), raw: []const u8) Allocator.Error!void {
+    var text = raw;
+    if (text.len > 0 and (text[0] == '"' or text[0] == '\'')) {
+        const quote = text[0];
+        text = text[1..];
+        if (text.len > 0 and text[text.len - 1] == quote) text = text[0 .. text.len - 1];
+    }
+    var i: usize = 0;
+    while (i < text.len) {
+        // An escaped newline in a string is a line continuation.
+        if (text[i] == '\\' and i + 1 < text.len and (text[i + 1] == '\n' or text[i + 1] == '\x0c')) {
+            i += 2;
+            continue;
+        }
+        if (text[i] == '\\' and i + 2 < text.len and text[i + 1] == '\r' and text[i + 2] == '\n') {
+            i += 3;
+            continue;
+        }
+        // A run starts at most one escape, and an escaped `\\` ends none.
+        const from = if (text[i] == '\\') i + 2 else i + 1;
+        const run_end = if (from >= text.len) text.len else std.mem.findScalarPos(u8, text, from, '\\') orelse text.len;
+        var it: tokenizer.CodePoints = .{ .raw = text[i..run_end] };
+        while (it.next()) |c| {
+            var bytes: [4]u8 = undefined;
+            try out.appendSlice(gpa, bytes[0 .. std.unicode.utf8Encode(c, &bytes) catch unreachable]);
+        }
+        i = run_end;
+    }
+}
+
+const testing = std.testing;
+
+test "a rule is filed under the most selective key of its subject" {
+    const source =
+        \\#save.button[type] { }
+        \\button.primary[type] { }
+        \\button[type="submit"] { }
+        \\.card .title > button { }
+        \\:disabled:hover { }
+        \\:root { }
+        \\a:hover { }
+        \\::before { }
+        \\:checked:first-child { }
+    ;
+    var sheet = try Sheet.parse(testing.allocator, source, null);
+    defer sheet.deinit(testing.allocator);
+    var index: Index = try .init(testing.allocator, &sheet);
+    defer index.deinit(testing.allocator);
+
+    try testing.expectEqual(9, index.entries.len);
+    try testing.expectEqualSlices(u32, &.{0}, index.bucket(&index.ids, @backingInt(Tape.Id.named("save"))));
+    try testing.expectEqualSlices(u32, &.{1}, index.bucket(&index.classes, @backingInt(Tape.Class.named("primary"))));
+    try testing.expectEqualSlices(u32, &.{2}, index.bucket(&index.attributes, @backingInt(Tape.Attribute.Name.named("type"))));
+    try testing.expectEqualSlices(u32, &.{3}, index.bucket(&index.tags, @backingInt(Tape.Tag.named("button"))));
+    try testing.expectEqualSlices(u32, &.{}, index.bucket(&index.classes, @backingInt(Tape.Class.named("button"))));
+    // `:hover` can never match, so the first rule with it goes nowhere,
+    // and neither does a pseudo-element.
+    try testing.expectEqualSlices(u32, &.{}, index.stateBucket(.disabled));
+    try testing.expectEqualSlices(u32, &.{8}, index.stateBucket(.checked));
+    try testing.expectEqualSlices(u32, &.{5}, index.universalBucket());
+    try testing.expectEqual(1, index.tags.count());
+}
+
+test "a rule that is its whole key matches with no check" {
+    const source =
+        \\.card { }
+        \\*.card { }
+        \\.card.raised { }
+        \\button { }
+        \\#save { }
+        \\[open] { }
+        \\[open=""] { }
+        \\* { }
+        \\:checked { }
+        \\.list .card { }
+        \\.x { & { } > .y { } }
+    ;
+    var sheet = try Sheet.parse(testing.allocator, source, null);
+    defer sheet.deinit(testing.allocator);
+    var index: Index = try .init(testing.allocator, &sheet);
+    defer index.deinit(testing.allocator);
+    var full: [13]bool = undefined;
+    for (index.entries, &full) |entry, *is_full| is_full.* = entry.is_full;
+    try testing.expectEqualSlices(bool, &.{ true, true, false, true, true, true, false, true, true, false, true, false, false }, &full);
+}
+
+test "an entry keeps the keys its ancestors must have, and none for its siblings" {
+    const source =
+        \\.a .b > c { }
+        \\.a + .b { }
+        \\#x ~ .s .b { }
+        \\#x .s ~ .b { }
+        \\.a .b .c .d .e .f { }
+        \\.a { }
+    ;
+    var sheet = try Sheet.parse(testing.allocator, source, null);
+    defer sheet.deinit(testing.allocator);
+    var index: Index = try .init(testing.allocator, &sheet);
+    defer index.deinit(testing.allocator);
+    const a = filterBit(@backingInt(Tape.Class.named("a")));
+    const b = filterBit(@backingInt(Tape.Class.named("b")));
+    const s = filterBit(@backingInt(Tape.Class.named("s")));
+    const x = filterBit(@backingInt(Tape.Id.named("x")));
+    try testing.expectEqualSlices(u16, &.{ b, a }, index.entries[0].ancestors[0..index.entries[0].ancestor_len]);
+    try testing.expectEqual(0, index.entries[1].ancestor_len);
+    // `#x` matches a sibling of the ancestor `.s`, and in the next an
+    // ancestor of the sibling `.s`.
+    try testing.expectEqualSlices(u16, &.{s}, index.entries[2].ancestors[0..index.entries[2].ancestor_len]);
+    try testing.expectEqualSlices(u16, &.{x}, index.entries[3].ancestors[0..index.entries[3].ancestor_len]);
+    try testing.expectEqual(max_ancestor_keys, index.entries[4].ancestor_len);
+    try testing.expect(index.has_ancestor_keys);
+
+    var classes = try Sheet.parse(testing.allocator, ".a { } .b.c { }", null);
+    defer classes.deinit(testing.allocator);
+    var only_classes: Index = try .init(testing.allocator, &classes);
+    defer only_classes.deinit(testing.allocator);
+    try testing.expect(!only_classes.has_ancestor_keys);
+}
+
+test "nested rules know the rule around them, and rules in @scope are not filed" {
+    const source =
+        \\.a { color: red; .b { } @media (width > 1px) { > .c { } & .d { } } }
+        \\@scope (.card) { .title { } }
+        \\@layer base { .e { } }
+    ;
+    var sheet = try Sheet.parse(testing.allocator, source, null);
+    defer sheet.deinit(testing.allocator);
+    var index: Index = try .init(testing.allocator, &sheet);
+    defer index.deinit(testing.allocator);
+    // `.a`, `.b`, `> .c`, `& .d`, `.title`, `.e`.
+    try testing.expectEqual(6, index.entries.len);
+    const rules = [_]u32{ index.entries[1].rule, index.entries[2].rule, index.entries[3].rule };
+    for (rules) |rule| try testing.expectEqual(index.entries[0].rule, index.parents[rule]);
+    try testing.expectEqual(Lead.parent, index.complexes[index.entries[1].selector].lead);
+    try testing.expectEqual(Lead.parent, index.complexes[index.entries[2].selector].lead);
+    try testing.expectEqual(selector.Combinator.child, index.compounds[index.complexes[index.entries[2].selector].compounds.start].combinator);
+    try testing.expectEqual(Lead.none, index.complexes[index.entries[3].selector].lead);
+    try testing.expectEqualSlices(u32, &.{}, index.bucket(&index.classes, @backingInt(Tape.Class.named("title"))));
+    try testing.expectEqualSlices(u32, &.{5}, index.bucket(&index.classes, @backingInt(Tape.Class.named("e"))));
+}
+
+test "names and values are read with their escapes decoded" {
+    const source =
+        \\.sm\:p-4 { }
+        \\[data-x="a\"b\
+        \\c"] { }
+        \\[data-y=\31 2] { }
+    ;
+    var sheet = try Sheet.parse(testing.allocator, source, null);
+    defer sheet.deinit(testing.allocator);
+    var index: Index = try .init(testing.allocator, &sheet);
+    defer index.deinit(testing.allocator);
+    try testing.expectEqual(1, index.bucket(&index.classes, @backingInt(Tape.Class.named("sm:p-4"))).len);
+    const values = [_][]const u8{ "a\"bc", "12" };
+    for (index.entries[1..], values) |entry, expected| {
+        const prepared = index.prepared[entry.selector + 1];
+        try testing.expectEqualStrings(expected, index.values[prepared.value.start..prepared.value.end]);
+    }
+}
+
+test idFromName {
+    try testing.expectEqual(Tape.Id.named("increment"), idFromName("increment"));
+}

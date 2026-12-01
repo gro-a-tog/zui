@@ -19,6 +19,7 @@ pub const Sheet = syntax.Sheet;
 pub const State = classes.State;
 pub const Unmapped = classes.Unmapped;
 
+pub const match = @import("match.zig");
 pub const parser = syntax.parser;
 pub const properties = syntax.properties;
 pub const selector = syntax.selector;
@@ -30,4 +31,5 @@ pub const sheet = classes.sheet;
 test {
     @import("std").testing.refAllDecls(syntax);
     _ = classes;
+    _ = match;
 }
