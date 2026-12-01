@@ -28,6 +28,10 @@ pub fn add(b: *std.Build, lint_step: *std.Build.Step) void {
     // A recipe step that points at another step gets skipped by whoever
     // runs it alone, so each step gives its own commands.
     lint_step.dependOn(&script(b, "lint/checks/recipe-steps.sh").step);
+
+    // A project that fetches zui gets only the files that `.paths` of
+    // build.zig.zon names, and every other test runs inside the repository.
+    lint_step.dependOn(&script(b, "lint/checks/package.sh").step);
 }
 
 /// Runs a shell script from the repository root.

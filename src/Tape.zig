@@ -58,7 +58,9 @@ pub fn hashKey(parent: Key, id: Id, ordinal: u32) Key {
 pub const Node = enum(u32) { root = 0, _ };
 
 pub const Kind = enum(u8) {
-    /// A container that arranges its children.
+    /// A container that arranges its children. `payload` is its
+    /// `hit.Handle`: the pointer shape it declares, and whether it can be
+    /// dragged.
     box,
     /// A mounted child view. It is a leaf here, and `payload` is the index
     /// of the view.
@@ -97,8 +99,9 @@ pub const Element = struct {
     key: Key,
     layout: Layout,
     paint: Paint,
-    /// By kind: for a slot, the index of the mounted view. For a text, its
-    /// index in `texts`.
+    /// By kind: for a box, its `hit.Handle`. For a slot, the index of the
+    /// mounted view. For a text, its index in `texts`. Read it only after
+    /// checking `kind`.
     payload: u32,
     /// Written by layout: the element's box in the view's coordinates, in
     /// logical pixels, with its edges on device pixels.

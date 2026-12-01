@@ -24,8 +24,12 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const assert = std.debug.assert;
+const edit = @import("edit.zig");
+const field = @import("field.zig");
 const geometry = @import("geometry.zig");
+const hit = @import("hit.zig");
 const input = @import("input.zig");
+const Pointer = @import("Pointer.zig");
 const style = @import("style.zig");
 const Tape = @import("Tape.zig");
 const view = @import("view.zig");
@@ -62,6 +66,25 @@ base: usize,
 /// How many bodies are running, one inside the other.
 depth: u32 = 0,
 err: ?Allocator.Error = null,
+/// The text style in effect where the body is declaring: what a text that
+/// sets nothing of its own shows with.
+text_style: style.Inherited.Resolved = .{},
+/// The elements that set a text style and are open, innermost last, of
+/// which the first `text_depth` hold. A fixed array, because a `Ui` lasts
+/// one pass and a list that it owned would allocate in every frame.
+text_scopes: [max_text_depth]TextScope = undefined,
+text_depth: u8 = 0,
+
+/// How many open elements, one inside another, can set a text style.
+pub const max_text_depth = 32;
+
+/// An open element that set a text style.
+const TextScope = struct {
+    /// The element's index in `core.open`.
+    owner: u32,
+    /// The style in effect outside it, which its `close` puts back.
+    outer: style.Inherited.Resolved,
+};
 
 pub const Mode = enum {
     /// The bodies rebuild their tapes for a frame.
@@ -198,6 +221,21 @@ fn listRows(ui: *Ui, node: Node, options: ListOptions, box: style.Box) Tape.List
     }
 }
 
+/// Declares a text field with `id` that shows and edits `options.text`, with
+/// its caret and selection in `model`. The author keeps both and hands the
+/// same two to every run of the body. Returns what happened to the field in
+/// the event this body runs for: typed text goes in at the caret, a click
+/// puts the caret at the boundary nearest the pointer, and the bindings of
+/// `zui.field.keymap` move it, select, delete and submit.
+///
+/// zui keeps how far the text is scrolled and where the caret was drawn, by
+/// the field's key, so a field whose place among its siblings changes needs
+/// a stable `id`. The body runs again when the field gains or loses the
+/// focus, which shows or hides its caret.
+pub fn textField(ui: *Ui, id: Tape.Id, model: *edit.Field, options: field.Options) field.Result {
+    return field.declare(ui, id, model, options);
+}
+
 /// Closes `node`, which must be the innermost open element.
 pub fn close(ui: *Ui, node: Node) void {
     if (ui.err != null) return;
@@ -206,6 +244,32 @@ pub fn close(ui: *Ui, node: Node) void {
     const innermost = core.open.pop().?;
     assert(innermost.node == @backingInt(node));
     ui.nodes.items(.end)[innermost.node] = @intCast(ui.nodes.len);
+    if (ui.text_depth != 0 and ui.text_scopes[ui.text_depth - 1].owner == core.open.items.len) {
+        ui.text_depth -= 1;
+        ui.text_style = ui.text_scopes[ui.text_depth].outer;
+    }
+}
+
+/// Sets the text style that the texts inside the innermost open element
+/// take, from here to its `close`, where they set none of their own. It
+/// goes over what the elements around it set, and a second call for the
+/// same element goes over the first. A view mounted inside the element
+/// inherits it, and runs again when it changes, as when its props do.
+///
+/// The element must belong to the body that is running. At most
+/// `max_text_depth` elements, one inside another, set a text style, and
+/// one more fails the frame with `error.OutOfMemory`.
+pub fn styleText(ui: *Ui, over: style.Inherited) void {
+    if (ui.err != null) return;
+    const open_len = ui.core.open.items.len;
+    assert(open_len > ui.base);
+    const owner: u32 = @intCast(open_len - 1);
+    if (ui.text_depth == 0 or ui.text_scopes[ui.text_depth - 1].owner != owner) {
+        if (ui.text_depth == max_text_depth) return ui.failText(error.OutOfMemory);
+        ui.text_scopes[ui.text_depth] = .{ .owner = owner, .outer = ui.text_style };
+        ui.text_depth += 1;
+    }
+    ui.text_style = ui.text_style.with(over);
 }
 
 /// Mounts a child view of type `V` in a slot that `box` sizes and paints,
@@ -234,7 +298,7 @@ pub fn mount(ui: *Ui, comptime V: type, props: V.Props, box: style.Box) Node {
     const child = mounted catch |err| return ui.fail(err);
     ui.nodes.items(.payload)[slot.index] = child;
 
-    const hash = view.hashProps(props);
+    const hash = ui.hashMount(props);
     const views = core.views.slice();
     if (views.items(.dirty)[child].render or views.items(.props_hash)[child] != hash) {
         views.items(.props_hash)[child] = hash;
@@ -244,9 +308,187 @@ pub fn mount(ui: *Ui, comptime V: type, props: V.Props, box: style.Box) Node {
     return @fromBackingInt(slot.index);
 }
 
+/// Texts at each depth of nested elements that set a text style, for the
+/// tests of `styleText`. The view it mounts sets nothing and inherits from
+/// its slot.
+const Inheriting = struct {
+    pub const Props = struct { color: *const geometry.Color };
+
+    pub fn render(_: *Inheriting, ui: *Ui, props: Props) !void {
+        const outer = ui.open(.{ .gap = 4 });
+        defer ui.close(outer);
+        ui.styleText(.{ .color = props.color.*, .size = 20 });
+        ui.write("a", .{});
+        {
+            const inner = ui.open(.{});
+            defer ui.close(inner);
+            ui.styleText(.{ .size = 10 });
+            ui.write("b", .{});
+            ui.write("c", .{ .color = .rgb(0xff0000), .size = 16 });
+        }
+        ui.write("d", .{});
+        _ = ui.mount(Plain, .{}, .{});
+    }
+};
+
+/// A view that sets no text style of its own.
+const Plain = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Plain, ui: *Ui, _: Props) !void {
+        const box = ui.open(.{});
+        defer ui.close(box);
+        ui.write("e", .{});
+    }
+};
+
+/// The color and the font size of each glyph that `window` painted, in
+/// order. The testing text stack makes a glyph half as wide as its size.
+fn paintedText(window: anytype, out: [][2]u32) ![]const [2]u32 {
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var len: usize = 0;
+    for (records) |record| {
+        if (record.kind != .glyph) continue;
+        const color = record.color;
+        out[len] = .{ (@as(u32, color.r) << 16) | (@as(u32, color.g) << 8) | color.b, @intFromFloat(record.rect.w * 2) };
+        len += 1;
+    }
+    return out[0..len];
+}
+
+test "a text takes the style of the innermost element that set one, and its own fields over it" {
+    var ink: geometry.Color = .rgb(0x102030);
+    var window: TestWindow = try .init(testing.allocator, testing.io, Inheriting, .{ .color = &ink }, .{});
+    defer window.deinit();
+    try window.frame();
+
+    var buffer: [8][2]u32 = undefined;
+    try testing.expectEqualSlices([2]u32, &.{
+        .{ 0x102030, 20 }, // a: the outer element's color and size
+        .{ 0x102030, 10 }, // b: the inner element's size over the outer color
+        .{ 0xff0000, 16 }, // c: its own color and size
+        .{ 0x102030, 20 }, // d: the outer style again, past the inner close
+        .{ 0x102030, 20 }, // e: the mounted view's, from its slot
+    }, try paintedText(&window, &buffer));
+}
+
+test "a mounted view runs again when the style its slot hands down changes, and not otherwise" {
+    var ink: geometry.Color = .rgb(0x102030);
+    var window: TestWindow = try .init(testing.allocator, testing.io, Inheriting, .{ .color = &ink }, .{});
+    defer window.deinit();
+    try window.frame();
+
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(1, window.core.stats.views_rendered);
+
+    ink = .rgb(0x405060);
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(2, window.core.stats.views_rendered);
+    var buffer: [8][2]u32 = undefined;
+    const painted = try paintedText(&window, &buffer);
+    try testing.expectEqual([2]u32{ 0x405060, 20 }, painted[4]);
+}
+
+test "a text with no element around it that sets a style keeps the defaults" {
+    const Bare = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const box = ui.open(.{});
+            defer ui.close(box);
+            ui.write("a", .{});
+        }
+    };
+    var window: TestWindow = try .init(testing.allocator, testing.io, Bare, .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    var buffer: [2][2]u32 = undefined;
+    try testing.expectEqualSlices([2]u32, &.{.{ 0x000000, 14 }}, try paintedText(&window, &buffer));
+}
+
+test "a second text style on the same element goes over the first, and both end at its close" {
+    const Twice = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const outer = ui.open(.{});
+            defer ui.close(outer);
+            ui.styleText(.{ .size = 20 });
+            {
+                const inner = ui.open(.{});
+                defer ui.close(inner);
+                ui.styleText(.{ .color = .rgb(0x102030) });
+                ui.styleText(.{ .size = 10 });
+                ui.write("a", .{});
+            }
+            ui.write("b", .{});
+        }
+    };
+    var window: TestWindow = try .init(testing.allocator, testing.io, Twice, .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    var buffer: [4][2]u32 = undefined;
+    try testing.expectEqualSlices([2]u32, &.{ .{ 0x102030, 10 }, .{ 0x000000, 20 } }, try paintedText(&window, &buffer));
+}
+
+test "one more element setting a text style than the stack holds fails the frame" {
+    const Deep = struct {
+        pub const Props = struct { depth: usize };
+
+        pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
+            var nodes: [max_text_depth + 1]Node = undefined;
+            for (nodes[0..props.depth]) |*node| {
+                node.* = ui.open(.{});
+                ui.styleText(.{ .size = 12 });
+            }
+            ui.write("a", .{});
+            var index = props.depth;
+            while (index > 0) {
+                index -= 1;
+                ui.close(nodes[index]);
+            }
+        }
+    };
+    var full: TestWindow = try .init(testing.allocator, testing.io, Deep, .{ .depth = max_text_depth }, .{});
+    defer full.deinit();
+    try full.frame();
+    var over: TestWindow = try .init(testing.allocator, testing.io, Deep, .{ .depth = max_text_depth + 1 }, .{});
+    defer over.deinit();
+    try testing.expectError(error.OutOfMemory, over.frame());
+}
+
+test "a warm frame with inherited text styles allocates nothing" {
+    var ink: geometry.Color = .rgb(0x102030);
+    var failing: std.testing.FailingAllocator = .init(testing.allocator, .{});
+    var window: TestWindow = try .init(failing.allocator(), testing.io, Inheriting, .{ .color = &ink }, .{});
+    defer window.deinit();
+    try window.frame();
+    window.invalidate();
+    try window.frame();
+
+    const allocations = failing.allocations;
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(allocations, failing.allocations);
+}
+
+/// The hash that decides whether a mounted view runs again: that of its
+/// props, and of the text style its slot hands down when an element sets
+/// one, since the view's tape holds texts resolved with it.
+fn hashMount(ui: *const Ui, props: anytype) u64 {
+    const hash = view.hashProps(props);
+    if (ui.text_depth == 0) return hash;
+    return view.hashProps(.{ hash, ui.text_style });
+}
+
 /// Declares a text element that shows `bytes`, which must be UTF-8. The
 /// tape keeps a copy until the view's body runs again, so `bytes` need not
-/// outlive the call. A hard line break in the text starts a row.
+/// outlive the call. A hard line break in the text starts a row. Each text
+/// property that `look` leaves null takes the one `styleText` set on the
+/// innermost element around it that set it.
 ///
 /// Named for `std.Io.Writer.writeAll`, as `print` is for the writer's.
 pub fn write(ui: *Ui, bytes: []const u8, look: style.Text) void {
@@ -270,13 +512,14 @@ fn appendText(ui: *Ui, start: usize, look: style.Text) Allocator.Error!void {
     const tape = ui.tape;
     try tape.texts.ensureUnusedCapacity(ui.core.gpa, 1);
     const element = try ui.append(.text, .{ .id = look.id, .width = look.width });
+    const resolved = ui.text_style.with(look.inherited());
     ui.nodes.items(.payload)[element.index] = tape.appendTextAssumeCapacity(.{
         .start = @intCast(start),
         .len = @intCast(tape.bytes.items.len - start),
-        .font = look.font,
-        .size = look.size,
-        .line_height = look.line_height orelse 0,
-        .color = look.color,
+        .font = resolved.font,
+        .size = resolved.size,
+        .line_height = resolved.line_height,
+        .color = resolved.color,
         .wrap = look.wrap,
         .overflow = look.overflow,
         .max_lines = look.max_lines,
@@ -360,13 +603,49 @@ fn tapeOfCurrent(ui: *const Ui) *Tape {
 
 /// Whether the event this body runs for is a click on `node`: a press and a
 /// release of the pointer's left button on the element, which declared
-/// `clickable`. A body reacts to the click here, and the next frame shows
+/// `clickable`, or `activate` while it has the focus. Each click of a double
+/// click is one. A body reacts to the click here, and the next frame shows
 /// what it changed. False whenever the body runs to render.
 pub fn wasClicked(ui: *const Ui, node: Node) bool {
     if (ui.mode != .event or ui.err != null) return false;
     return switch (ui.core.delivery.?) {
         .click => |key| key == ui.keyOf(node),
+        .pointer => |delivered| delivered.target == ui.keyOf(node) and switch (delivered.event) {
+            .click => |click| click.button == .left,
+            .drag => false,
+        },
         else => false,
+    };
+}
+
+/// The click of any pointer button on `node` that the event this body runs
+/// for is: which button, how many presses in a row, and where. Null for
+/// any other event, for `activate`, and whenever the body runs to render.
+pub fn clicked(ui: *const Ui, node: Node) ?Pointer.Click {
+    const delivered = ui.pointerEvent(node) orelse return null;
+    return switch (delivered) {
+        .click => |click| click,
+        .drag => null,
+    };
+}
+
+/// The step of a drag of `node` that the event this body runs for is: where
+/// it started, where the pointer is now and was at the step before, and
+/// whether it started, moved, ended or was cancelled. The element declared
+/// `draggable`. Null otherwise.
+pub fn dragged(ui: *const Ui, node: Node) ?Pointer.Drag {
+    const delivered = ui.pointerEvent(node) orelse return null;
+    return switch (delivered) {
+        .drag => |drag| drag,
+        .click => null,
+    };
+}
+
+fn pointerEvent(ui: *const Ui, node: Node) ?Pointer.Event {
+    if (ui.mode != .event or ui.err != null) return null;
+    return switch (ui.core.delivery.?) {
+        .pointer => |delivered| if (delivered.target == ui.keyOf(node)) delivered.event else null,
+        else => null,
     };
 }
 
@@ -525,6 +804,15 @@ pub fn isPressed(ui: *Ui, node: Node) bool {
     return ui.core.pointer.isPressing(ui.keyOf(node));
 }
 
+/// Whether a drag of `node` is under way: from the move that made a press
+/// on it a drag until the release. A body that asks this runs again when
+/// the answer changes, and not for each move of the drag.
+pub fn isDragging(ui: *Ui, node: Node) bool {
+    if (ui.err != null) return false;
+    ui.watch(.{ .press = true });
+    return ui.core.pointer.isDragging(ui.keyOf(node));
+}
+
 /// The key of `node`, which the running body declared.
 fn keyOf(ui: *const Ui, node: Node) Tape.Key {
     return ui.nodes.items(.key)[@backingInt(node)];
@@ -582,7 +870,7 @@ inline fn append(ui: *Ui, kind: Tape.Kind, box: style.Box) Allocator.Error!Appen
             .border_widths = box.border.widths,
             .radius = box.radius,
         },
-        .payload = 0,
+        .payload = if (kind == .box) @backingInt(hit.Handle.init(box)) else 0,
         .rect = undefined,
     });
     if (box.isTarget()) try ui.appendTarget(.init(index, box));
@@ -648,6 +936,7 @@ fn fail(ui: *Ui, err: Allocator.Error) Node {
 
 const testing = std.testing;
 const Harness = @import("testing.zig").Harness;
+const TestWindow = @import("testing.zig").Window;
 const Point = geometry.Point;
 const Rect = geometry.Rect;
 

@@ -1,15 +1,31 @@
-//! Where the pointer is and which elements it is on.
+//! Where the pointer is, which elements it is on, and what its buttons do.
 //!
 //! The pointer is over the element on top at its position and over every
 //! target around that element, out to the window. Each of them shows its
 //! hover look, so a row stays lit while the pointer is on a button inside
-//! it. A press of the left button lands on the innermost of them that is
-//! clickable, which shows its active look while the pointer stays on it. A
-//! release on that same element is a click, which runs an event pass.
+//! it. A look runs no body. A body that asked `Ui.isHovered`, `Ui.isPressed`
+//! or `Ui.isDragging` the last time it rendered runs again when an element of
+//! its view gains or loses that state.
 //!
-//! A look runs no body. A body that asked `Ui.isHovered` or `Ui.isPressed`
-//! the last time it rendered runs again when an element of its view gains
-//! or loses that state.
+//! A press of any button lands on the innermost element under the pointer
+//! that is clickable or draggable, and holds the pointer until the release
+//! of that button. A press of another button meanwhile does nothing. A
+//! press of the left button shows the element's active look while the
+//! pointer stays on it. A release on the element the press landed on, which
+//! is clickable, is a click, with a count: a press of the same button on the
+//! same element within `MultiClick.milliseconds` of the press before, and within
+//! `MultiClick.distance` of it, counts one more than that press did, so the
+//! second is a double click and the third a triple click.
+//!
+//! On a draggable element, a move of more than `drag_distance` from where
+//! the button went down makes the press a drag. Every move from then until
+//! the release goes to that element, wherever the pointer is, and the
+//! release ends the drag and is no click. A move with a button held over an
+//! element that is not draggable runs no body.
+//!
+//! The pointer's shape is the `cursor` of the innermost element it is over
+//! that declares one, or of the dragged element while a drag lasts. A new
+//! shape runs no body: the app hands `shape` to the platform.
 //!
 //! The elements are kept by key, because a key outlives a render and an
 //! index into a tape does not. Whatever changes them calls `refresh`: an
@@ -19,14 +35,19 @@
 //! The state is a struct of unmanaged lists with `empty` and `deinit(gpa)`,
 //! as std/zig/Ast.zig keeps its lists. The next list of hovered elements is
 //! built beside the current one and the two are swapped, so that running out
-//! of memory leaves the current one whole.
+//! of memory leaves the current one whole. The events a body hears are a
+//! tagged union with a payload for each case, as `Term` in
+//! std/process/Child.zig is.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const Io = std.Io;
 const event_pass = @import("event_pass.zig");
 const focus = @import("focus.zig");
 const geometry = @import("geometry.zig");
 const hit = @import("hit.zig");
+const input = @import("input.zig");
+const style = @import("style.zig");
 const view = @import("view.zig");
 const looks = @import("looks.zig");
 const Tape = @import("Tape.zig");
@@ -42,10 +63,34 @@ hovered: std.ArrayList(Over) = .empty,
 /// Where the next `hovered` is built. After a `refresh` it holds the
 /// elements the pointer was over before.
 spare: std.ArrayList(Over) = .empty,
-/// The element a press of the left button landed on, until the release.
-pressed: ?Over = null,
+/// The press that holds the pointer, until the release of its button.
+held: ?Held = null,
+/// The last press that landed on an element, which the next one counts on
+/// from. A drag forgets it.
+last: ?Last = null,
+/// When presses count as one click after another.
+multi_click: MultiClick = .{},
+/// The shape the pointer shows now.
+shape: style.Cursor = .default,
 
 pub const empty: Pointer = .{};
+
+pub const Button = input.Event.Button;
+
+/// How far from where a button went down on a draggable element, in logical
+/// pixels along either axis, the pointer may move before the press is a
+/// drag.
+pub const drag_distance: f32 = 4;
+
+/// When a press counts one more than the press before it.
+pub const MultiClick = struct {
+    /// The longest time from the press before. An `Io.Duration` would
+    /// make every struct that holds a window 16-byte aligned.
+    milliseconds: u32 = 500,
+    /// The farthest from the press before, in logical pixels along either
+    /// axis.
+    distance: f32 = 4,
+};
 
 /// An element by what outlives a render: its key, and the key of the view
 /// that declares it.
@@ -58,6 +103,94 @@ pub const Ref = struct {
 pub const Over = struct {
     ref: Ref,
     flags: Tape.Target.Flags,
+    handle: hit.Handle,
+
+    /// Whether a press lands on it.
+    fn isPressable(over: Over) bool {
+        return over.flags.clickable or over.handle.draggable;
+    }
+};
+
+/// A button that went down on an element and is still down.
+pub const Held = struct {
+    over: Over,
+    button: Button,
+    /// Where the button went down.
+    start: Point,
+    /// The press's count, which a click on release carries.
+    count: u32,
+    /// Where the last move of the drag put the pointer. Null until the press
+    /// is a drag.
+    dragged: ?Point = null,
+};
+
+const Last = struct {
+    ref: Ref,
+    button: Button,
+    position: Point,
+    /// When it went down, in nanoseconds of the awake clock. An
+    /// `Io.Timestamp` would make every struct that holds a window 16-byte
+    /// aligned.
+    at: i64,
+    count: u32,
+};
+
+/// A press and a release of a button on a clickable element.
+pub const Click = struct {
+    button: Button,
+    /// 1 for a single click, 2 for a double click, 3 for a triple click, and
+    /// on up while the presses keep coming.
+    count: u32,
+    /// Where the button went up, in the window's logical pixels.
+    position: Point,
+};
+
+/// One step of a drag. Every point is in the window's logical pixels, and
+/// may lie outside the window.
+pub const Drag = struct {
+    button: Button,
+    phase: Phase,
+    /// Where the button went down.
+    start: Point,
+    /// Where the pointer is now.
+    position: Point,
+    /// Where it was at the step before, or `start` at the first.
+    previous: Point,
+
+    pub const Phase = enum {
+        /// The pointer moved far enough from `start` to make the press a
+        /// drag.
+        start,
+        move,
+        /// The button went up.
+        end,
+        /// The pointer left the window, or the press was lost. The drag is
+        /// over and should come to nothing.
+        cancel,
+    };
+
+    /// How far the pointer is from where the drag started.
+    pub fn delta(drag: Drag) Point {
+        return .{ .x = drag.position.x - drag.start.x, .y = drag.position.y - drag.start.y };
+    }
+
+    /// How far the pointer moved since the step before.
+    pub fn step(drag: Drag) Point {
+        return .{ .x = drag.position.x - drag.previous.x, .y = drag.position.y - drag.previous.y };
+    }
+};
+
+/// What a body hears from the pointer about one element.
+pub const Event = union(enum) {
+    click: Click,
+    drag: Drag,
+};
+
+/// An event and the key of the element it is for, as an event pass brings
+/// it.
+pub const Delivered = struct {
+    target: Tape.Key,
+    event: Event,
 };
 
 pub fn deinit(pointer: *Pointer, gpa: Allocator) void {
@@ -78,8 +211,14 @@ pub fn isOver(pointer: *const Pointer, key: Tape.Key) bool {
 /// Whether the left button went down on the element with `key`, is still
 /// down, and the pointer is still on the element.
 pub fn isPressing(pointer: *const Pointer, key: Tape.Key) bool {
-    const pressed = pointer.pressed orelse return false;
-    return pressed.ref.element == key and pointer.isOver(key);
+    const held = pointer.held orelse return false;
+    return held.button == .left and held.over.ref.element == key and pointer.isOver(key);
+}
+
+/// Whether a drag of the element with `key` is under way.
+pub fn isDragging(pointer: *const Pointer, key: Tape.Key) bool {
+    const held = pointer.held orelse return false;
+    return held.dragged != null and held.over.ref.element == key;
 }
 
 /// Where the element `ref` names is now. Null when its view is gone or the
@@ -94,21 +233,32 @@ pub fn locate(core: *const Core, ref: Ref) ?hit.Hit {
     return null;
 }
 
-/// The pointer moved to `to`, or left the window when `to` is null.
+/// The pointer moved to `to`, or left the window when `to` is null. While a
+/// drag lasts, the dragged element's body hears the move.
 pub fn move(core: *Core, to: ?Point) Allocator.Error!void {
-    core.pointer.position = to;
-    try refresh(core);
+    try place(core, to);
+    if (to) |point| try follow(core, point);
 }
 
-/// The left button went down at `at`.
-pub fn press(core: *Core, at: Point) Allocator.Error!void {
-    try move(core, at);
+/// Button `button` went down at `at`.
+pub fn press(core: *Core, at: Point, button: Button) Allocator.Error!void {
+    try place(core, at);
     const pointer = &core.pointer;
-    const before = pointer.pressed;
-    pointer.pressed = pointer.innermostClickable();
-    if (before) |over| updateElement(core, over, .{ .press = true });
-    if (pointer.pressed) |over| updateElement(core, over, .{ .press = true });
-    focus.pointerPressed(core);
+    if (pointer.held) |held| {
+        if (held.button != button) return;
+        // The release of the press before never came.
+        try letGo(core, .cancel);
+    }
+    if (pointer.innermostPressable()) |over| {
+        const now: i64 = @intCast(Io.Timestamp.now(core.io, .awake).nanoseconds);
+        const count = pointer.countPress(over.ref, button, at, now);
+        pointer.held = .{ .over = over, .button = button, .start = at, .count = count };
+        pointer.last = .{ .ref = over.ref, .button = button, .position = at, .at = now, .count = count };
+        if (button == .left) updateElement(core, over, .{ .press = true });
+    } else {
+        pointer.last = null;
+    }
+    if (button == .left) focus.pointerPressed(core);
 }
 
 /// A wheel or a touchpad scrolled by `delta` with the pointer at `at`.
@@ -120,7 +270,7 @@ pub fn press(core: *Core, at: Point) Allocator.Error!void {
 /// they reach. An element that is `scrollable` takes whatever is left, in
 /// an event pass, and nothing past it takes anything.
 pub fn scroll(core: *Core, at: Point, delta: Point) Allocator.Error!void {
-    try move(core, at);
+    try place(core, at);
     const top = hit.find(core, at, .{ .scrollable = true, .scrolls = true }) orelse return;
     var rest = delta;
     var reader: ?hit.Hit = null;
@@ -154,43 +304,108 @@ pub fn scroll(core: *Core, at: Point, delta: Point) Allocator.Error!void {
     try event_pass.run(core, target.view, .{ .scroll = .{ .target = hit.keyOf(core, target), .delta = rest } });
 }
 
-/// The left button went up at `at`. When it went down on the element that
-/// is the innermost clickable one under the pointer now, that is a click,
-/// and the bodies on the way to the element's view run for it.
-pub fn release(core: *Core, at: Point) Allocator.Error!void {
-    try move(core, at);
+/// Button `button` went up at `at`. When it went down on a clickable element
+/// that is the innermost one a press lands on under the pointer now, and
+/// the press did not become a drag, that is a click, and the bodies on the
+/// way to the element's view run for it. The release of a drag ends it.
+pub fn release(core: *Core, at: Point, button: Button) Allocator.Error!void {
+    try place(core, at);
     const pointer = &core.pointer;
-    const pressed = pointer.pressed orelse return;
-    pointer.pressed = null;
-    updateElement(core, pressed, .{ .press = true });
+    const held = pointer.held orelse return;
+    if (held.button != button) return;
+    if (held.dragged != null) return letGo(core, .end);
+    try letGo(core, null);
 
-    const now = pointer.innermostClickable() orelse return;
-    if (!std.meta.eql(now.ref, pressed.ref)) return;
-    const target = locate(core, pressed.ref) orelse return;
-    try event_pass.run(core, target.view, .{ .click = pressed.ref.element });
+    if (!held.over.flags.clickable) return;
+    const now = pointer.innermostPressable() orelse return;
+    if (!std.meta.eql(now.ref, held.over.ref)) return;
+    const target = locate(core, held.over.ref) orelse return;
+    try event_pass.run(core, target.view, .{ .pointer = .{
+        .target = held.over.ref.element,
+        .event = .{ .click = .{ .button = button, .count = held.count, .position = at } },
+    } });
 }
 
-/// The pointer left the window. A press that was held is over: the release
-/// that would end it goes to whatever took the pointer away.
+/// The pointer left the window. A press that was held is over, and a drag
+/// is cancelled: the release that would end it goes to whatever took the
+/// pointer away.
 pub fn leave(core: *Core) Allocator.Error!void {
-    try move(core, null);
-    const pressed = core.pointer.pressed orelse return;
-    core.pointer.pressed = null;
-    updateElement(core, pressed, .{ .press = true });
+    try place(core, null);
+    if (core.pointer.held != null) try letGo(core, .cancel);
 }
 
-/// The innermost clickable element the pointer is over, which is the one a
-/// press lands on.
-fn innermostClickable(pointer: *const Pointer) ?Over {
+/// Ends the press that is held. A drag ends with a last step of `phase`,
+/// at where the pointer is, or where the drag left it when the pointer is
+/// outside the window.
+fn letGo(core: *Core, phase: ?Drag.Phase) Allocator.Error!void {
+    const pointer = &core.pointer;
+    const held = pointer.held.?;
+    pointer.held = null;
+    if (held.button == .left) updateElement(core, held.over, .{ .press = true });
+    const previous = held.dragged orelse return;
+    wake(core, held.over, .{ .press = true });
+    resolveShape(core);
+    var last = held;
+    last.dragged = pointer.position orelse previous;
+    try deliverDrag(core, last, phase.?, previous);
+}
+
+/// Follows the pointer to `point` with the press that is held: makes it a
+/// drag once it has moved far enough on a draggable element, and tells the
+/// dragged element's body of each move.
+fn follow(core: *Core, point: Point) Allocator.Error!void {
+    const pointer = &core.pointer;
+    const held = if (pointer.held) |*held| held else return;
+    if (held.dragged) |previous| {
+        if (std.meta.eql(previous, point)) return;
+        held.dragged = point;
+        return deliverDrag(core, held.*, .move, previous);
+    }
+    if (!held.over.handle.draggable) return;
+    if (@abs(point.x - held.start.x) <= drag_distance and @abs(point.y - held.start.y) <= drag_distance) return;
+    held.dragged = point;
+    pointer.last = null;
+    const started = held.*;
+    wake(core, started.over, .{ .press = true });
+    resolveShape(core);
+    try deliverDrag(core, started, .start, started.start);
+}
+
+fn deliverDrag(core: *Core, held: Held, phase: Drag.Phase, previous: Point) Allocator.Error!void {
+    const target = locate(core, held.over.ref) orelse return;
+    try event_pass.run(core, target.view, .{ .pointer = .{
+        .target = held.over.ref.element,
+        .event = .{ .drag = .{ .button = held.button, .phase = phase, .start = held.start, .position = held.dragged.?, .previous = previous } },
+    } });
+}
+
+/// The count of a press of `button` on `ref` at `at` and `now`.
+fn countPress(pointer: *const Pointer, ref: Ref, button: Button, at: Point, now: i64) u32 {
+    const last = pointer.last orelse return 1;
+    if (!std.meta.eql(last.ref, ref) or last.button != button) return 1;
+    if (now - last.at > @as(i64, pointer.multi_click.milliseconds) * std.time.ns_per_ms) return 1;
+    const distance = pointer.multi_click.distance;
+    if (@abs(at.x - last.position.x) > distance or @abs(at.y - last.position.y) > distance) return 1;
+    return last.count + 1;
+}
+
+/// The innermost element the pointer is over that a press lands on.
+fn innermostPressable(pointer: *const Pointer) ?Over {
     for (pointer.hovered.items) |over| {
-        if (over.flags.clickable) return over;
+        if (over.isPressable()) return over;
     }
     return null;
 }
 
-/// Finds again which elements the pointer is over, and rewrites the record
-/// of every element whose look that changes. When memory runs out, the
-/// pointer is over what it was over before.
+/// Puts the pointer at `to`, or outside the window when `to` is null.
+fn place(core: *Core, to: ?Point) Allocator.Error!void {
+    core.pointer.position = to;
+    try refresh(core);
+}
+
+/// Finds again which elements the pointer is over, rewrites the record of
+/// every element whose look that changes, and finds the pointer's shape.
+/// When memory runs out, the pointer is over what it was over before.
 pub fn refresh(core: *Core) Allocator.Error!void {
     const pointer = &core.pointer;
     if (pointer.position == null and pointer.hovered.items.len == 0) return;
@@ -201,9 +416,12 @@ pub fn refresh(core: *Core) Allocator.Error!void {
             const keys = core.views.items(.key);
             var ancestors: hit.Ancestors = .init(core, top);
             while (ancestors.next()) |at| {
+                const tape = &core.views.items(.tape)[at.view];
+                const target = tape.targets.items[at.target];
                 try pointer.spare.append(core.gpa, .{
                     .ref = .{ .view = keys[at.view], .element = hit.keyOf(core, at) },
-                    .flags = core.views.items(.tape)[at.view].targets.items[at.target].flags,
+                    .flags = target.flags,
+                    .handle = hit.handleOf(tape, target.node),
                 });
             }
         }
@@ -223,7 +441,44 @@ pub fn refresh(core: *Core) Allocator.Error!void {
         restyle(core, over);
         if (!contains(pointer.spare.items, over.ref.element)) wake(core, over, .{ .hover = true });
     }
-    if (pointer.pressed) |over| updateElement(core, over, .{ .press = true });
+    if (pointer.held) |held| {
+        restyle(core, held.over);
+        // A body that asks whether the element is pressed runs again only
+        // when the pointer went onto it or off it, or it would run for the
+        // frame it renders in, and for the next, without end.
+        const key = held.over.ref.element;
+        if (held.button == .left and contains(pointer.spare.items, key) != pointer.isOver(key)) wake(core, held.over, .{ .press = true });
+    }
+    resolveShape(core);
+}
+
+/// Sets `shape` from the dragged element while a drag lasts, and from the
+/// elements the pointer is over otherwise.
+fn resolveShape(core: *Core) void {
+    const pointer = &core.pointer;
+    pointer.shape = shape: {
+        if (pointer.held) |held| {
+            if (held.dragged != null) {
+                if (locate(core, held.over.ref)) |at| break :shape shapeAround(core, at);
+            }
+        }
+        for (pointer.hovered.items) |over| {
+            if (over.handle.cursor != .default) break :shape over.handle.cursor;
+        }
+        break :shape .default;
+    };
+}
+
+/// The shape of the innermost element from `at` out to the window that
+/// declares one.
+fn shapeAround(core: *const Core, at: hit.Hit) style.Cursor {
+    var ancestors: hit.Ancestors = .init(core, at);
+    while (ancestors.next()) |each| {
+        const tape = &core.views.items(.tape)[each.view];
+        const cursor = hit.handleOf(tape, tape.targets.items[each.target].node).cursor;
+        if (cursor != .default) return cursor;
+    }
+    return .default;
 }
 
 fn contains(list: []const Over, key: Tape.Key) bool {
@@ -498,7 +753,7 @@ test "a press on an element that is not clickable presses nothing" {
     const down = try bench.records();
     try expectChanged(&.{3}, rest, down);
     try testing.expectEqual(paint.hover, down[3].color);
-    try testing.expectEqual(null, window.core.pointer.pressed);
+    try testing.expectEqual(null, window.core.pointer.held);
 }
 
 test "the pointer leaving the window puts every look back, and ends a press" {
@@ -1096,4 +1351,326 @@ test "a view whose first element scrolls is as tall as its slot, and scrolls in 
     defer testing.allocator.free(placed);
     try testing.expectEqual(Rect{ .y = 20, .w = 100, .h = 100 }, placed[placed.len - 1].clip);
     try testing.expectEqual(Rect{ .y = 90, .w = 100, .h = 30 }, placed[placed.len - 1].record.rect);
+}
+
+/// What `Canvas` hears, element by element.
+const Heard = struct {
+    runs: u32 = 0,
+    /// Every click on the link, and how many of them `wasClicked` saw.
+    clicks: [8]Click = undefined,
+    clicks_len: usize = 0,
+    link_was_clicked: u32 = 0,
+    /// The clicks on the handle and on the plain box.
+    handle_clicks: u32 = 0,
+    plain_clicks: u32 = 0,
+    /// The count of the last click on the handle.
+    handle_last_count: u32 = 0,
+    /// Every step of a drag of the handle.
+    drags: [16]Drag = undefined,
+    drags_len: usize = 0,
+    /// What `isDragging` said the last time the body rendered, when it
+    /// asks.
+    was_dragging: bool = false,
+
+    fn heardClicks(heard: *const Heard) []const Click {
+        return heard.clicks[0..heard.clicks_len];
+    }
+
+    fn heardDrags(heard: *const Heard) []const Drag {
+        return heard.drags[0..heard.drags_len];
+    }
+};
+
+/// A row in a window 300 by 80 of four boxes 60 by 60, 10 apart from
+/// x = 10, at y = 10: a clickable link with a pointing hand and a clickable
+/// box 20 by 20 inside it at its corner, a label with an I-beam and nothing
+/// else, a handle that can be dragged and clicked, with an open hand at
+/// rest and a closed one while dragged, and a plain clickable box. Only the
+/// link paints, so its record is the first.
+const Canvas = struct {
+    dragging: bool = false,
+
+    pub const Props = struct {
+        heard: *Heard,
+        /// Whether the body asks `isDragging`.
+        asks: bool = false,
+    };
+
+    const rest: Color = .rgb(0x224466);
+    const pressed: Color = .rgb(0x113355);
+
+    pub fn render(canvas: *Canvas, ui: *Ui, props: Props) !void {
+        const heard = props.heard;
+        heard.runs += 1;
+        const row = ui.open(.{ .direction = .row, .width = .fill, .height = .fill, .padding = .all(10), .gap = 10 });
+        defer ui.close(row);
+
+        const link = ui.open(.{ .id = .named("link"), .width = .{ .fixed = 60 }, .height = .{ .fixed = 60 }, .background = rest, .active = .{ .background = pressed }, .clickable = true, .cursor = .pointer });
+        ui.close(ui.open(.{ .id = .named("inner"), .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 }, .clickable = true }));
+        ui.close(link);
+        if (ui.clicked(link)) |each| {
+            heard.clicks[heard.clicks_len] = each;
+            heard.clicks_len += 1;
+        }
+        if (ui.wasClicked(link)) heard.link_was_clicked += 1;
+
+        ui.close(ui.open(.{ .id = .named("label"), .width = .{ .fixed = 60 }, .height = .{ .fixed = 60 }, .cursor = .text }));
+
+        const handle = ui.open(.{
+            .id = .named("handle"),
+            .width = .{ .fixed = 60 },
+            .height = .{ .fixed = 60 },
+            .clickable = true,
+            .draggable = true,
+            .cursor = if (canvas.dragging) .grabbing else .grab,
+        });
+        ui.close(handle);
+        if (ui.wasClicked(handle)) heard.handle_clicks += 1;
+        if (ui.clicked(handle)) |each| heard.handle_last_count = each.count;
+        if (ui.dragged(handle)) |drag| {
+            heard.drags[heard.drags_len] = drag;
+            heard.drags_len += 1;
+            canvas.dragging = drag.phase == .start or drag.phase == .move;
+        }
+        if (props.asks) heard.was_dragging = ui.isDragging(handle);
+
+        const plain = ui.open(.{ .id = .named("plain"), .width = .{ .fixed = 60 }, .height = .{ .fixed = 60 }, .clickable = true });
+        ui.close(plain);
+        if (ui.wasClicked(plain)) heard.plain_clicks += 1;
+    }
+};
+
+fn openCanvas(harness: *Harness, heard: *Heard, asks: bool) !*Harness.Driver {
+    const driver = try harness.openWindow(Canvas, .{ .heard = heard, .asks = asks }, .{ .size = .{ .w = 300, .h = 80 } });
+    try driver.settle();
+    return driver;
+}
+
+test "the pointer takes the shape of the innermost element under it that declares one, and no body runs" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var heard: Heard = .{};
+    const driver = try openCanvas(&harness, &heard, false);
+    try testing.expectEqual(.default, driver.cursor());
+
+    try driver.hover(.{ .id = .named("link") });
+    try testing.expectEqual(.pointer, driver.cursor());
+    // The box inside the link declares none, so the link's shows.
+    try driver.hover(.{ .id = .named("inner") });
+    try testing.expectEqual(.pointer, driver.cursor());
+    // The label takes the pointer for its shape alone.
+    try driver.hover(.{ .id = .named("label") });
+    try testing.expectEqual(.text, driver.cursor());
+    try driver.moveTo(.{ .x = 145, .y = 40 });
+    try testing.expectEqual(.default, driver.cursor());
+    try driver.hover(.{ .id = .named("handle") });
+    try testing.expectEqual(.grab, driver.cursor());
+    try driver.hover(.{ .id = .named("plain") });
+    try testing.expectEqual(.default, driver.cursor());
+    try driver.leave();
+    try testing.expectEqual(.default, driver.cursor());
+    try testing.expectEqual(1, heard.runs);
+}
+
+test "presses on the same element soon after and close by count up to a triple click" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var heard: Heard = .{};
+    const driver = try openCanvas(&harness, &heard, false);
+    const link: Harness.Target = .{ .id = .named("link") };
+
+    try driver.clickWith(link, .left);
+    try driver.clickWith(link, .left);
+    try driver.clickWith(link, .left);
+    try testing.expectEqualSlices(Click, &.{
+        .{ .button = .left, .count = 1, .position = .{ .x = 40, .y = 40 } },
+        .{ .button = .left, .count = 2, .position = .{ .x = 40, .y = 40 } },
+        .{ .button = .left, .count = 3, .position = .{ .x = 40, .y = 40 } },
+    }, heard.heardClicks());
+    try testing.expectEqual(3, heard.link_was_clicked);
+
+    // A press on another element starts the count again.
+    try driver.clickWith(.{ .id = .named("plain") }, .left);
+    try driver.clickWith(link, .left);
+    try testing.expectEqual(1, heard.clicks[3].count);
+    // So does one farther than a few pixels from the press before.
+    try driver.act(&.{
+        .{ .pointer_button = .{ .position = .{ .x = 45, .y = 40 }, .button = .left, .pressed = true } },
+        .{ .pointer_button = .{ .position = .{ .x = 45, .y = 40 }, .button = .left, .pressed = false } },
+    });
+    try testing.expectEqual(1, heard.clicks[4].count);
+    // And one on another element, however close.
+    try driver.act(&.{
+        .{ .pointer_button = .{ .position = .{ .x = 28, .y = 20 }, .button = .left, .pressed = true } },
+        .{ .pointer_button = .{ .position = .{ .x = 28, .y = 20 }, .button = .left, .pressed = false } },
+        .{ .pointer_button = .{ .position = .{ .x = 32, .y = 20 }, .button = .left, .pressed = true } },
+        .{ .pointer_button = .{ .position = .{ .x = 32, .y = 20 }, .button = .left, .pressed = false } },
+    });
+    try testing.expectEqual(1, heard.clicks[5].count);
+    // And one that comes too late.
+    driver.window.core.pointer.multi_click.milliseconds = 1;
+    try testing.io.sleep(.fromMilliseconds(5), .awake);
+    try driver.clickWith(link, .left);
+    try testing.expectEqual(1, heard.clicks[6].count);
+}
+
+test "the middle and the right button click, and neither presses the element or counts as wasClicked" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var heard: Heard = .{};
+    const driver = try openCanvas(&harness, &heard, false);
+    const link: Harness.Target = .{ .id = .named("link") };
+
+    try driver.clickWith(link, .right);
+    try driver.clickWith(link, .middle);
+    try testing.expectEqualSlices(Click, &.{
+        .{ .button = .right, .count = 1, .position = .{ .x = 40, .y = 40 } },
+        .{ .button = .middle, .count = 1, .position = .{ .x = 40, .y = 40 } },
+    }, heard.heardClicks());
+    try testing.expectEqual(0, heard.link_was_clicked);
+
+    try driver.act(&.{.{ .pointer_button = .{ .position = .{ .x = 40, .y = 40 }, .button = .right, .pressed = true } }});
+    try expectLinkColor(driver, Canvas.rest);
+    // A move on the link finds again what it shows.
+    try driver.moveTo(.{ .x = 45, .y = 45 });
+    try expectLinkColor(driver, Canvas.rest);
+    try driver.act(&.{.{ .pointer_button = .{ .position = .{ .x = 40, .y = 40 }, .button = .right, .pressed = false } }});
+
+    // While the left button is down on the link, the right one does
+    // nothing, and the left one's release is the click.
+    try driver.press(link);
+    try expectLinkColor(driver, Canvas.pressed);
+    try driver.clickWith(.{ .id = .named("plain") }, .right);
+    try testing.expectEqual(0, heard.plain_clicks);
+    try driver.hover(link);
+    try driver.release();
+    try testing.expectEqual(4, heard.clicks_len);
+    try testing.expectEqual(Button.left, heard.clicks[3].button);
+}
+
+fn expectLinkColor(driver: *const Harness.Driver, expected: Color) !void {
+    const records = try driver.records(testing.allocator);
+    defer testing.allocator.free(records);
+    try testing.expectEqual(expected, records[0].color);
+}
+
+test "a press on a draggable element becomes a drag past a few pixels, and every move until the release goes to it" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var heard: Heard = .{};
+    const driver = try openCanvas(&harness, &heard, true);
+
+    // From the handle's middle, out of the window to the left and below.
+    try driver.drag(.{ .id = .named("handle") }, .{ .x = -200, .y = 60 }, 4);
+    const start: Point = .{ .x = 180, .y = 40 };
+    const drags = heard.heardDrags();
+    try testing.expectEqual(5, drags.len);
+    try testing.expectEqual(Drag{ .button = .left, .phase = .start, .start = start, .position = .{ .x = 130, .y = 55 }, .previous = start }, drags[0]);
+    try testing.expectEqual(Drag.Phase.move, drags[1].phase);
+    try testing.expectEqual(Point{ .x = -50, .y = 15 }, drags[1].step());
+    try testing.expectEqual(Drag.Phase.move, drags[3].phase);
+    try testing.expectEqual(Point{ .x = -20, .y = 100 }, drags[3].position);
+    try testing.expectEqual(Drag.Phase.end, drags[4].phase);
+    try testing.expectEqual(Point{ .x = -200, .y = 60 }, drags[4].delta());
+    // The release of a drag is no click.
+    try testing.expectEqual(0, heard.handle_clicks);
+    try testing.expect(!heard.was_dragging);
+
+    // A drag starts the count of clicks again.
+    try driver.clickWith(.{ .id = .named("handle") }, .left);
+    try driver.drag(.{ .id = .named("handle") }, .{ .x = 0, .y = 20 }, 1);
+    try driver.clickWith(.{ .id = .named("handle") }, .left);
+    try testing.expectEqual(2, heard.handle_clicks);
+    try testing.expectEqual(1, heard.handle_last_count);
+}
+
+test "while a drag lasts, the dragged element's body knows, and its shape holds wherever the pointer goes" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var heard: Heard = .{};
+    const driver = try openCanvas(&harness, &heard, true);
+    try driver.press(.{ .id = .named("handle") });
+    try testing.expect(!heard.was_dragging);
+    try testing.expectEqual(.grab, driver.cursor());
+
+    try driver.moveTo(.{ .x = 40, .y = 40 });
+    try testing.expect(heard.was_dragging);
+    try testing.expectEqual(.grabbing, driver.cursor());
+    // Over the link, whose own shape waits for the drag to end.
+    try driver.moveTo(.{ .x = 30, .y = 30 });
+    try testing.expectEqual(.grabbing, driver.cursor());
+    // The release ends the drag where the button went up.
+    try driver.act(&.{.{ .pointer_button = .{ .position = .{ .x = 35, .y = 25 }, .button = .left, .pressed = false } }});
+    try testing.expectEqual(Point{ .x = 35, .y = 25 }, heard.drags[heard.drags_len - 1].position);
+    try testing.expect(!heard.was_dragging);
+    try testing.expectEqual(.pointer, driver.cursor());
+    // A drag that ends on another element is no click there.
+    try testing.expectEqual(0, heard.clicks_len);
+    try testing.expectEqual(0, heard.handle_clicks);
+}
+
+test "a press that moves no more than a few pixels is a click, and its moves run no body" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var heard: Heard = .{};
+    const driver = try openCanvas(&harness, &heard, false);
+    try driver.press(.{ .id = .named("handle") });
+    const runs = heard.runs;
+    try driver.moveTo(.{ .x = 184, .y = 36 });
+    try driver.moveTo(.{ .x = 177, .y = 43 });
+    try testing.expectEqual(runs, heard.runs);
+    try testing.expectEqual(FrameStats{}, driver.lastFrame().stats);
+    try driver.release();
+    try testing.expectEqual(1, heard.handle_clicks);
+    try testing.expectEqual(0, heard.drags_len);
+}
+
+test "moves with a button held on an element that is not draggable run no body" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var heard: Heard = .{};
+    const driver = try openCanvas(&harness, &heard, false);
+    try driver.press(.{ .id = .named("plain") });
+    const runs = heard.runs;
+    try driver.moveTo(.{ .x = 100, .y = 40 });
+    try driver.moveTo(.{ .x = 200, .y = 20 });
+    try testing.expectEqual(runs, heard.runs);
+    try testing.expectEqual(0, driver.lastFrame().stats.event_views);
+    // Released on another element, the press is no click on either.
+    try driver.release();
+    try testing.expectEqual(0, heard.plain_clicks);
+    try testing.expectEqual(0, heard.handle_clicks);
+}
+
+test "the pointer leaving the window cancels a drag" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var heard: Heard = .{};
+    const driver = try openCanvas(&harness, &heard, true);
+    try driver.press(.{ .id = .named("handle") });
+    try driver.moveTo(.{ .x = 160, .y = 40 });
+    try driver.leave();
+    const drags = heard.heardDrags();
+    try testing.expectEqual(2, drags.len);
+    try testing.expectEqual(Drag.Phase.cancel, drags[1].phase);
+    try testing.expectEqual(Point{ .x = 160, .y = 40 }, drags[1].position);
+    try testing.expect(!heard.was_dragging);
+    // The release that comes later finds nothing held.
+    try driver.release();
+    try testing.expectEqual(0, heard.handle_clicks);
+}
+
+test "a warm drag allocates nothing" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var heard: Heard = .{};
+    const driver = try openCanvas(&harness, &heard, true);
+    try driver.drag(.{ .id = .named("handle") }, .{ .x = -100, .y = 0 }, 4);
+    try driver.press(.{ .id = .named("handle") });
+    try driver.moveTo(.{ .x = 100, .y = 40 });
+    try driver.moveTo(.{ .x = 90, .y = 40 });
+    try testing.expectEqual(0, driver.lastFrame().allocations);
+    try testing.expectEqual(1, driver.lastFrame().stats.event_views);
+    try driver.release();
+    try testing.expectEqual(0, driver.lastFrame().allocations);
 }

@@ -27,6 +27,7 @@ const FontId = text.FontId;
 const fontconfig = @import("ffi/fontconfig.zig");
 const freetype = @import("ffi/freetype.zig");
 const harfbuzz = @import("ffi/harfbuzz.zig");
+const Icons = @import("Icons.zig");
 
 const log = std.log.scoped(.text);
 
@@ -50,6 +51,8 @@ faces: std.ArrayList(Face),
 /// The face of the bundled typeface at each weight, upright and then
 /// italic, once a request loaded it.
 bundled: [2]std.EnumArray(text.Font.Weight, ?FontId),
+/// Rasterizes icons with the same FreeType.
+icons: Icons = .{},
 
 pub const Options = struct {
     /// The names that `text.Family.named` may ask for. `Inter` needs no
@@ -221,6 +224,7 @@ pub fn deinit(stack: *Text) void {
     deinitFamilies(&stack.families, gpa);
     stack.fallback_buffer.deinit();
     stack.buffer.deinit();
+    stack.icons.deinit(gpa);
     stack.library.deinit();
     if (stack.config) |*config| config.deinit();
     stack.* = undefined;
@@ -688,6 +692,14 @@ pub fn rasterize(stack: *Text, gpa: Allocator, key: text.GlyphKey, out: *std.Arr
     return image;
 }
 
+pub const RasterizeIconError = Icons.Error;
+
+/// Appends the coverage of `icon` drawn `width` by `height` pixels to
+/// `out`, row by row from the top, as `zui.icon.record` asks of a backend.
+pub fn rasterizeIcon(stack: *Text, gpa: Allocator, icon: zui.icon.Icon, width: u16, height: u16, out: *std.ArrayList(u8)) RasterizeIconError!void {
+    return stack.icons.rasterize(stack.library, stack.gpa, gpa, icon, width, height, out);
+}
+
 /// Rounds a length in pixels to a field of a `GlyphImage`.
 fn pixelCount(comptime T: type, length: f32) error{GlyphTooLarge}!T {
     const rounded = @round(length);
@@ -768,6 +780,10 @@ fn byte(value: f32) u8 {
 const testing = std.testing;
 
 const hello = "Hello";
+
+test {
+    _ = Icons;
+}
 
 test "sans, serif and mono each match a face" {
     var stack: Text = try .init(testing.allocator, testing.io, .{});

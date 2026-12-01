@@ -19,6 +19,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
+const backend = @import("../backend.zig");
 const geometry = @import("../geometry.zig");
 const hit = @import("../hit.zig");
 const input = @import("../input.zig");
@@ -153,6 +154,46 @@ pub const Driver = struct {
             .{ .pointer_button = .{ .position = at, .button = .left, .pressed = true } },
             .{ .pointer_button = .{ .position = at, .button = .left, .pressed = false } },
         });
+    }
+
+    /// Moves the pointer to the middle of the element, then presses and
+    /// releases button `which` there. Presses that follow soon enough on the same
+    /// element count up to a double and a triple click.
+    pub fn clickWith(driver: *Driver, target: Target, which: input.Event.Button) !void {
+        const at = (try driver.find(target)).center();
+        try driver.act(&.{
+            .{ .pointer_move = at },
+            .{ .pointer_button = .{ .position = at, .button = which, .pressed = true } },
+            .{ .pointer_button = .{ .position = at, .button = which, .pressed = false } },
+        });
+    }
+
+    /// Presses the left button in the middle of the element, moves the
+    /// pointer by `by` in `steps` equal moves, and releases it there. The
+    /// end may lie outside the window.
+    pub fn drag(driver: *Driver, target: Target, by: geometry.Point, steps: u32) !void {
+        const from = (try driver.find(target)).center();
+        try driver.act(&.{
+            .{ .pointer_move = from },
+            .{ .pointer_button = .{ .position = from, .button = .left, .pressed = true } },
+        });
+        var step: u32 = 1;
+        while (step <= steps) : (step += 1) {
+            const part = @as(f32, @floatFromInt(step)) / @as(f32, @floatFromInt(steps));
+            try driver.moveTo(.{ .x = from.x + (by.x * part), .y = from.y + (by.y * part) });
+        }
+        try driver.release();
+    }
+
+    /// Moves the pointer to `at`, in the window's logical pixels, which may
+    /// lie outside the window while a button is held.
+    pub fn moveTo(driver: *Driver, at: geometry.Point) !void {
+        try driver.act(&.{.{ .pointer_move = at }});
+    }
+
+    /// The shape the window has the platform give the pointer now.
+    pub fn cursor(driver: *const Driver) backend.Cursor {
+        return driver.window.core.pointer.shape;
     }
 
     /// Moves the pointer to the middle of the element.
