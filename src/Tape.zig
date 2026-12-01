@@ -89,6 +89,8 @@ pub const Layout = struct {
 /// so it lives in `flexboxes`, and an element that lacks it pays nothing
 /// for it. One with every field at its default lays out as one without.
 pub const Flexbox = struct {
+    /// The element, as an index into `nodes`.
+    node: u32,
     reverse: bool = false,
     wrap: style.FlexWrap = .nowrap,
     line_gap: f32 = 0,
@@ -107,9 +109,12 @@ pub const Flexbox = struct {
     /// The `flexbox` of an element that declared none of it.
     pub const none = std.math.maxInt(u32);
 
-    /// What `box` declares of it.
-    pub fn init(box: style.Box) Flexbox {
+    /// What `box` declares for the element at `node`. Inline, so that
+    /// `Ui.open` hands over these fields alone and the box can stay in
+    /// registers.
+    pub inline fn init(node: u32, box: style.Box) Flexbox {
         return .{
+            .node = node,
             .reverse = box.reverse,
             .wrap = box.wrap,
             .line_gap = box.line_gap,
@@ -144,8 +149,10 @@ pub const Element = struct {
     end: u32,
     key: Key,
     layout: Layout,
-    /// The element's index in `flexboxes`, or `Flexbox.none`.
-    flexbox: u32 = Flexbox.none,
+    /// Written by layout, before it reads it, on a tape that has
+    /// `flexboxes`: the element's index there, or `Flexbox.none`. Left
+    /// undefined otherwise, so that an element costs no store for it.
+    flexbox: u32 = undefined,
     paint: Paint,
     /// By kind: for a box, its `hit.Handle`. For a slot, the index of the
     /// mounted view. For a text, its index in `texts`. Read it only after
@@ -438,7 +445,7 @@ targets: std.ArrayList(Target) = .empty,
 /// of the render before, whose offsets a render takes over.
 clips: std.ArrayList(Clip) = .empty,
 last_clips: std.ArrayList(Clip) = .empty,
-/// What elements declared of flexbox, in declaration order.
+/// What elements declared of flexbox.
 flexboxes: std.ArrayList(Flexbox) = .empty,
 /// The elements that paint a shadow, a gradient or an opacity, in
 /// declaration order.
@@ -475,12 +482,9 @@ pub fn clearRetainingCapacity(tape: *Tape) void {
     tape.flexboxes.clearRetainingCapacity();
 }
 
-/// Appends what an element declared of flexbox and returns its index, for
-/// the element's `flexbox`.
-pub fn appendFlexbox(tape: *Tape, gpa: Allocator, flexbox: Flexbox) Allocator.Error!u32 {
-    const index: u32 = @intCast(tape.flexboxes.items.len);
+/// Keeps what an element declared of flexbox.
+pub fn appendFlexbox(tape: *Tape, gpa: Allocator, flexbox: Flexbox) Allocator.Error!void {
     try tape.flexboxes.append(gpa, flexbox);
-    return index;
 }
 
 /// Appends a text and returns its index. `run` names bytes that are in

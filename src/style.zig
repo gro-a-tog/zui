@@ -453,9 +453,10 @@ pub const Box = struct {
     }
 
     /// Whether the element declares anything past rows and columns, which
-    /// is whether the tape keeps a `Tape.Flexbox` for it.
+    /// is whether the tape keeps a `Tape.Flexbox` for it. Baselines are
+    /// part of flexbox, though `align_cross` is in every layout.
     pub inline fn isFlexbox(box: Box) bool {
-        return box.reverse or box.wrap != .nowrap or box.line_gap != 0 or box.align_content != .stretch or
+        return box.align_cross == .baseline or box.align_cross == .last_baseline or box.reverse or box.wrap != .nowrap or box.line_gap != 0 or box.align_content != .stretch or
             box.align_self != .auto or box.flex.grow != 0 or box.flex.shrink != 0 or box.flex.basis != .auto or
             box.order != 0 or !box.margin.isZero() or box.min_width != .auto or box.max_width != .auto or
             box.min_height != .auto or box.max_height != .auto or box.aspect_ratio != 0 or box.box_sizing != .border_box;

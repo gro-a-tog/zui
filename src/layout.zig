@@ -84,9 +84,29 @@ pub fn run(
     comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
 ) Error!geometry.Size {
     assert(space.scale > 0);
+    // A tape that declares no flexbox lays out by passes that never look
+    // for one, which cost what rows and columns cost before flexbox.
+    if (tape.flexboxes.items.len == 0) return runAs(false, Error, tape, space, context, leafSize);
+    return runAs(true, Error, tape, space, context, leafSize);
+}
+
+fn runAs(
+    comptime flexible: bool,
+    comptime Error: type,
+    tape: *Tape,
+    space: Space,
+    context: anytype,
+    comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
+) Error!geometry.Size {
     const nodes = tape.nodes.slice();
     if (nodes.len == 0) return .{};
-    const pass: Pass(Error, @TypeOf(context), leafSize) = .{
+    if (flexible) {
+        const index = nodes.items(.flexbox);
+        @memset(index, Tape.Flexbox.none);
+        for (tape.flexboxes.items, 0..) |flexbox, i| index[flexbox.node] = @intCast(i);
+    }
+    const P = Pass(flexible, Error, @TypeOf(context), leafSize);
+    const pass: P = .{
         .columns = .{
             .kind = nodes.items(.kind),
             .end = nodes.items(.end),
@@ -99,13 +119,13 @@ pub fn run(
         .scale = space.scale,
     };
 
-    var content = try pass.measure(.horizontal, 0, nodes.len);
+    var content = try @call(.always_inline, P.measure, .{ pass, .horizontal, 0, nodes.len });
     pass.placeRoot(.horizontal, space.width, content, space.width);
-    try pass.arrange(.horizontal, 0, nodes.len);
+    try @call(.always_inline, P.arrange, .{ pass, .horizontal, 0, nodes.len });
 
-    content = try pass.measure(.vertical, 0, nodes.len);
+    content = try @call(.always_inline, P.measure, .{ pass, .vertical, 0, nodes.len });
     pass.placeRoot(.vertical, space.height, content, space.width);
-    try pass.arrange(.vertical, 0, nodes.len);
+    try @call(.always_inline, P.arrange, .{ pass, .vertical, 0, nodes.len });
 
     return pass.rootSize(space.width);
 }
@@ -128,13 +148,11 @@ const Columns = struct {
 
     /// Whether element `n` lays out its children by the code that follows
     /// CSS Flexible Box Layout. The rest take the rows and columns that
-    /// came first, which give the same rectangles faster.
+    /// came first, which give the same rectangles faster. An element that
+    /// aligns its children to baselines has a flexbox, as `style.Box`
+    /// declares.
     fn isFlexbox(columns: Columns, n: usize) bool {
         if (columns.flexbox[n] != Tape.Flexbox.none) return true;
-        switch (columns.layout[n].align_cross) {
-            .baseline, .last_baseline => return true,
-            .start, .center, .end, .stretch => {},
-        }
         var c = n + 1;
         while (c < columns.end[n]) : (c = columns.end[c]) {
             if (columns.flexbox[c] != Tape.Flexbox.none) return true;
@@ -156,7 +174,7 @@ const Columns = struct {
     }
 };
 
-const default_flexbox: Tape.Flexbox = .{};
+const default_flexbox: Tape.Flexbox = .{ .node = undefined };
 
 /// The children of one element in the order CSS calls order-modified
 /// document order: ascending `order`, and declaration order within one.
@@ -419,11 +437,14 @@ fn spreadLines(alignment: style.AlignContent, free: f32, count: u32) Spread {
     };
 }
 
-/// The passes over one tape, with the leaf callback and its context.
+/// The passes over one tape, with the leaf callback and its context. With
+/// `flexible` false they never look for a flexbox, which a tape that
+/// declares none does not need.
 ///
 /// Modelled on std/sort.zig, which takes a context and a comptime function
 /// that receives it, as `run` takes `context` and `leafSize`.
 fn Pass(
+    comptime flexible: bool,
     comptime Error: type,
     comptime Context: type,
     comptime leafSize: fn (Context, node: Tape.Node, width: ?f32) Error!geometry.Size,
@@ -454,9 +475,9 @@ fn Pass(
                 assert(columns.end[i] <= columns.end.len);
                 const layout = &columns.layout[i];
                 const rect = &columns.rect[i];
-                const has_flexbox = columns.flexbox[i] != Tape.Flexbox.none;
+                const has_flexbox = flexible and columns.flexbox[i] != Tape.Flexbox.none;
                 const content = switch (columns.kind[i]) {
-                    .box => if (has_flexbox) pass.flexContent(axis, i) else contentExtent(axis, columns, i) orelse pass.flexContent(axis, i),
+                    .box => if (has_flexbox) pass.flexContent(axis, i) else contentExtent(flexible, axis, columns, i) orelse pass.flexContent(axis, i),
                     .slot, .text => try pass.leafContent(axis, i),
                 };
                 const padding = axis.leading(layout.padding) + axis.trailing(layout.padding);
@@ -737,7 +758,7 @@ fn Pass(
             const columns = pass.columns;
             const root = &columns.rect[0];
             const layout = &columns.layout[0];
-            if (columns.flexbox[0] == Tape.Flexbox.none) {
+            if (!flexible or columns.flexbox[0] == Tape.Flexbox.none) {
                 axis.position(root).* = 0;
                 axis.extent(root).* = rootExtent(axis.sizing(layout), available, axis.extent(root).*, content);
                 return;
@@ -760,7 +781,7 @@ fn Pass(
         /// The root's size with its margins.
         fn rootSize(pass: Self, width: f32) geometry.Size {
             const root = pass.columns.rect[0];
-            if (pass.columns.flexbox[0] == Tape.Flexbox.none) return .{ .w = root.w, .h = root.h };
+            if (!flexible or pass.columns.flexbox[0] == Tape.Flexbox.none) return .{ .w = root.w, .h = root.h };
             const basis: ?f32 = if (std.math.isFinite(width)) width else null;
             return .{
                 .w = root.w + pass.margins(.horizontal, 0, basis),
@@ -783,16 +804,17 @@ fn Pass(
                     const leading = axis.leading(layout.padding);
                     const inner = @max(axis.extent(rect).* - leading - axis.trailing(layout.padding), 0);
                     const start = axis.position(rect).* + leading;
-                    if (columns.isFlexbox(n)) {
+                    if (flexible and columns.isFlexbox(n)) {
                         if (layout.direction == axis.direction()) {
                             try pass.flexMain(axis, n, start, inner);
                         } else {
                             pass.flexCross(axis, n, start, inner);
                         }
                     } else if (layout.direction == axis.direction()) {
-                        arrangeAlong(axis, columns, n, start, inner);
+                        // Inlined, the loops keep the columns in registers.
+                        @call(.always_inline, arrangeAlong, .{ axis, columns, n, start, inner });
                     } else {
-                        arrangeAcross(axis, columns, n, start, inner);
+                        @call(.always_inline, arrangeAcross, .{ axis, columns, n, start, inner });
                     }
                 }
                 // The children were placed from the edges as computed, so two
@@ -929,7 +951,7 @@ fn Pass(
                 else if (columns.flexbox[c] != Tape.Flexbox.none)
                     pass.flexContent(axis, c)
                 else
-                    contentExtent(axis, columns, c) orelse pass.flexContent(axis, c),
+                    contentExtent(flexible, axis, columns, c) orelse pass.flexContent(axis, c),
                 .slot, .text => switch (axis) {
                     .horizontal => (try leafSize(pass.context, node, null)).w,
                     .vertical => (try leafSize(pass.context, node, @max(columns.rect[c].w - padding, 0))).h,
@@ -1059,18 +1081,18 @@ fn Pass(
                 var free = space;
                 var factors: f32 = 0;
                 var scaled: f32 = 0;
-                var flexible: u32 = 0;
+                var unfrozen: u32 = 0;
                 items = first;
                 for (0..count) |_| {
                     const c = items.next().?;
                     const rect = &columns.rect[c];
                     free -= axis.position(rect).* + pass.margins(axis, c, basis);
                     if (std.math.isNan(axis.extent(rect).*)) continue;
-                    flexible += 1;
+                    unfrozen += 1;
                     factors += pass.factor(axis, c, is_growing);
                     scaled += pass.factor(axis, c, false) * axis.position(rect).*;
                 }
-                if (flexible == 0) return;
+                if (unfrozen == 0) return;
                 if (factors < 1 and @abs(initial * factors) < @abs(free)) free = initial * factors;
 
                 var violation: f32 = 0;
@@ -1306,26 +1328,22 @@ fn Pass(
 }
 
 /// What the children of `n` need along `axis`: their sum and the gaps along
-/// the direction, and the largest of them across it. Null when a child, or
-/// `n` by aligning to baselines, needs the flexbox code instead.
-fn contentExtent(comptime axis: Axis, columns: Columns, n: usize) ?f32 {
+/// the direction, and the largest of them across it. Null when a child
+/// needs the flexbox code instead, which only a `flexible` pass looks for.
+fn contentExtent(comptime flexible: bool, comptime axis: Axis, columns: Columns, n: usize) ?f32 {
     const layout = &columns.layout[n];
     const end = columns.end[n];
-    switch (layout.align_cross) {
-        .baseline, .last_baseline => return null,
-        .start, .center, .end, .stretch => {},
-    }
     var result: f32 = 0;
     var c = n + 1;
     if (layout.direction == axis.direction()) {
         while (c < end) : (c = columns.end[c]) {
-            if (columns.flexbox[c] != Tape.Flexbox.none) return null;
+            if (flexible and columns.flexbox[c] != Tape.Flexbox.none) return null;
             if (c != n + 1) result += layout.gap;
             result += axis.extent(&columns.rect[c]).*;
         }
     } else {
         while (c < end) : (c = columns.end[c]) {
-            if (columns.flexbox[c] != Tape.Flexbox.none) return null;
+            if (flexible and columns.flexbox[c] != Tape.Flexbox.none) return null;
             result = @max(result, axis.extent(&columns.rect[c]).*);
         }
     }
@@ -1354,6 +1372,7 @@ fn arrangeAlong(comptime axis: Axis, columns: Columns, n: usize, start: f32, inn
     var taken: f32 = 0;
     var weight: f32 = 0;
     var largest_minimum: f32 = 0;
+    var smallest_weight: f32 = std.math.inf(f32);
     var c = n + 1;
     while (c < end) : (c = columns.end[c]) {
         const extent = axis.extent(&columns.rect[c]);
@@ -1368,6 +1387,7 @@ fn arrangeAlong(comptime axis: Axis, columns: Columns, n: usize, start: f32, inn
             .grow => |w| if (w > 0) {
                 weight += w;
                 largest_minimum = @max(largest_minimum, extent.*);
+                smallest_weight = @min(smallest_weight, w);
             } else {
                 taken += extent.*;
             },
@@ -1381,7 +1401,9 @@ fn arrangeAlong(comptime axis: Axis, columns: Columns, n: usize, start: f32, inn
     var between = layout.gap;
     if (weight > 0) {
         unit = free / weight;
-        if (largest_minimum > 0) unit = shareUnit(axis, columns, n, free, unit);
+        // No child keeps its content when the largest fits the smallest
+        // share, and then the sharing is plain.
+        if (largest_minimum > unit * smallest_weight) unit = shareUnit(axis, columns, n, free, unit);
     } else switch (layout.align_main) {
         .start => {},
         .center => offset = free / 2,
@@ -1508,7 +1530,7 @@ fn append(tape: *Tape, kind: Tape.Kind, parent: ?Tape.Node, box: style.Box) !Tap
         .payload = 0,
         .rect = stale,
     });
-    if (box.isFlexbox()) tape.nodes.items(.flexbox)[index] = try tape.appendFlexbox(std.testing.allocator, .init(box));
+    if (box.isFlexbox()) try tape.appendFlexbox(std.testing.allocator, .init(index, box));
     const ends = tape.nodes.items(.end);
     const parents = tape.nodes.items(.parent);
     var ancestor = parent_index;
@@ -1589,8 +1611,11 @@ fn runAsFlexbox(tape: *Tape, space: Space) !geometry.Size {
     var forced: Tape = .{ .nodes = try tape.nodes.clone(gpa), .flexboxes = try tape.flexboxes.clone(gpa) };
     defer forced.deinit(gpa);
     @memset(forced.nodes.items(.rect), stale);
-    for (forced.nodes.items(.flexbox)) |*flexbox| {
-        if (flexbox.* == Tape.Flexbox.none) flexbox.* = try forced.appendFlexbox(gpa, .{});
+    var declared: std.bit_set.Dynamic = try .initEmpty(gpa, forced.nodes.len);
+    defer declared.deinit(gpa);
+    for (forced.flexboxes.items) |flexbox| declared.set(flexbox.node);
+    for (0..forced.nodes.len) |i| {
+        if (!declared.isSet(i)) try forced.appendFlexbox(gpa, .{ .node = @intCast(i) });
     }
     const forced_size = try run(Allocator.Error, &forced, space, {}, noLeaf);
     try std.testing.expectEqual(size, forced_size);
