@@ -1132,9 +1132,9 @@ test "declarations after a nested rule belong to the class, and a state inside a
         \\.card:focus { border-color: blue; &:hover { background: green } }
     );
     const box = app.class("card").box;
-    try std.testing.expectEqual(2, box.gap.?);
-    try std.testing.expectEqual(geometry.Corners.all(3), box.radius.?);
-    try std.testing.expectEqual(Color.rgb(0xff0000), box.hover.background.?.?);
-    try std.testing.expectEqual(Color.rgb(0x0000ff), box.focus.border_color.?.?);
+    try std.testing.expectEqual(@as(?f32, 2), box.gap);
+    try std.testing.expectEqual(@as(?geometry.Corners, .all(3)), box.radius);
+    try std.testing.expectEqual(@as(??Color, .rgb(0xff0000)), box.hover.background);
+    try std.testing.expectEqual(@as(??Color, .rgb(0x0000ff)), box.focus.border_color);
     try std.testing.expectEqual(0, app.unmapped.len);
 }
