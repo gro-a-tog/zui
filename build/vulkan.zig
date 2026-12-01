@@ -17,24 +17,41 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
     });
     translate.linkSystemLibrary("vulkan", .{});
 
+    const imports = [_]std.Build.Module.Import{
+        .{ .name = "zui", .module = zui },
+        .{ .name = "vulkan_c", .module = translate.createModule() },
+    };
     const renderer = b.addModule("vulkan", .{
         .root_source_file = b.path("src/backend/vulkan/Renderer.zig"),
         .target = target,
         .optimize = optimize,
         .link_libc = true,
-        .imports = &.{
-            .{ .name = "zui", .module = zui },
-            .{ .name = "vulkan_c", .module = translate.createModule() },
-        },
+        .imports = &imports,
     });
-    for ([_][]const u8{ "record.vert", "record.frag" }) |name| {
-        renderer.addAnonymousImport(b.fmt("{s}.spv", .{name}), .{
-            .root_source_file = @import("shaders.zig").compileGlsl(b, name),
-        });
-    }
+    addShaders(b, renderer);
 
-    const tests = b.addTest(.{ .name = "vulkan", .root_module = renderer });
+    // The tests are the renderer again, as a module of their own, so that
+    // the module a project imports carries nothing that only they need.
+    const options = b.addOptions();
+    options.addOption([]const u8, "images_dir", b.option(
+        []const u8,
+        "vulkan-images",
+        "Where test-vulkan saves what it compared, from the build root (default: .verify/vulkan)",
+    ) orelse ".verify/vulkan");
+    const tests_module = b.createModule(.{
+        .root_source_file = b.path("src/backend/vulkan/Renderer.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &imports,
+    });
+    tests_module.addImport("build_options", options.createModule());
+    addShaders(b, tests_module);
+
+    const tests = b.addTest(.{ .name = "vulkan", .root_module = tests_module });
     const run_tests = b.addRunArtifact(tests);
+    // The tests save a report under a path that starts at the build root.
+    run_tests.setCwd(b.path("."));
     // The result depends on the driver, which no cache key covers.
     run_tests.has_side_effects = true;
     b.step("test-vulkan", "Run the Vulkan renderer's tests, which need a GPU").dependOn(&run_tests.step);
@@ -73,4 +90,14 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
     demo.addCSourceFile(.{ .file = scan_code.addOutputFileArg2("xdg-shell-protocol.c", .{}) });
     const demo_exe = b.addExecutable(.{ .name = "vulkan-demo", .root_module = demo });
     b.step("vulkan-demo", "Build the Vulkan renderer's demo into zig-out/bin").dependOn(&b.addInstallArtifact(demo_exe, .{}).step);
+}
+
+/// Gives `module` the SPIR-V of the record shader, under the names
+/// `Renderer.zig` embeds.
+fn addShaders(b: *std.Build, module: *std.Build.Module) void {
+    for ([_][]const u8{ "record.vert", "record.frag" }) |name| {
+        module.addAnonymousImport(b.fmt("{s}.spv", .{name}), .{
+            .root_source_file = @import("shaders.zig").compileGlsl(b, name),
+        });
+    }
 }

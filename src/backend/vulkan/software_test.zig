@@ -1,0 +1,451 @@
+//! One scene with every kind of record, drawn by this renderer and by
+//! `zui.software.Renderer`, and compared pixel by pixel.
+//!
+//! The two renderers share four rules. A corner's radius is limited to half
+//! the shorter side of its quad. The edges of a clip move to the nearest
+//! boundary between two device pixels. An atlas is sampled linearly. And a
+//! quad's antialiasing reaches half a device pixel outside its rectangle.
+//! Where both keep the rules, a channel differs by at most one step, which is
+//! the rounding of a float to a byte.
+//!
+//! The scene is a grid of cells, and each cell holds one part: a few records
+//! that try one thing. Most parts must agree to that one step. A part where
+//! the renderers differ by more holds one cause alone, says which renderer
+//! is wrong there, and states the most its cell may differ, so the test
+//! fails when either renderer drifts. The report lists what each part
+//! measured at each scale, and where its largest difference lies.
+//!
+//! A length that must fall on a pixel boundary at every scale is an even
+//! number of logical pixels.
+//!
+//! Modelled on the tests of `std/sort.zig`, which put one table of cases
+//! through every implementation.
+
+const std = @import("std");
+const testing = std.testing;
+const gpa = testing.allocator;
+const zui = @import("zui");
+const Color = zui.geometry.Color;
+const Rect = zui.geometry.Rect;
+const scene = zui.scene;
+const build_options = @import("build_options");
+const Renderer = @import("Renderer.zig");
+
+/// The size of one cell, in logical pixels.
+const cell_width = 64;
+const cell_height = 48;
+const columns = 4;
+
+/// The scales the scene is drawn at. One and a half puts most edges between
+/// two device pixels.
+const scales = [_]f32{ 1, 1.5, 2 };
+
+const Part = struct {
+    name: []const u8,
+    records: []const scene.Record,
+    /// What the part shows of its cell, in the cell's coordinates. Null shows
+    /// all of the cell.
+    clip: ?Rect = null,
+    opacity: f32 = 1,
+    /// The most the two pictures may differ in any channel of any pixel of
+    /// the cell.
+    bound: u8 = 1,
+    /// For a bound over one step: which renderer draws the part wrong, and
+    /// how.
+    cause: []const u8 = "",
+};
+
+const navy: Color = .rgb(0x102030);
+const blue: Color = .rgb(0x2040c0);
+const yellow: Color = .rgb(0xffcc00);
+const orange: Color = .rgb(0xff8000);
+const white: Color = .rgb(0xffffff);
+
+/// Where the parts take their texels from. Each source has a ring of one
+/// texel around it in its atlas page. Around the first glyph and the first
+/// image the ring repeats the source's own edge, which is what a lookup that
+/// stops at the source reads. Around the second of each it holds what the
+/// source does not, as a neighbor in a packed atlas does.
+const glyph_source: scene.AtlasRect = .{ .x = 40, .y = 80, .w = 12, .h = 12 };
+const glyph_beside_others: scene.AtlasRect = .{ .x = 80, .y = 80, .w = 12, .h = 12 };
+const glyph_page = 1;
+const image_source: scene.AtlasRect = .{ .x = 200, .y = 100, .w = 12, .h = 12 };
+const image_beside_others: scene.AtlasRect = .{ .x = 240, .y = 100, .w = 12, .h = 12 };
+const image_page = 2;
+
+const parts = parts: {
+    // Every quad turns its lengths into fixed point while the table is made.
+    @setEvalBranchQuota(20_000);
+    break :parts [_]Part{
+        .{
+            .name = "fill",
+            .records = &.{
+                .quad(.{ .rect = .{ .x = 4, .y = 4, .w = 24, .h = 16 }, .background = orange }),
+                // An edge between two pixels on one axis at a time.
+                .quad(.{ .rect = .{ .x = 34.5, .y = 4, .w = 20.25, .h = 16 }, .background = .rgba(0xff800080) }),
+                .quad(.{ .rect = .{ .x = 4, .y = 26.25, .w = 24, .h = 16.5 }, .background = .rgba(0xff800080) }),
+                .quad(.{ .rect = .{ .x = 36, .y = 26, .w = 20, .h = 16 }, .background = .rgba(0x2040c080) }),
+                .quad(.{ .rect = .{ .x = 44, .y = 30, .w = 16, .h = 14 }, .background = .rgba(0xffcc0080) }),
+            },
+        },
+        .{
+            .name = "square corner between pixels",
+            .records = &.{
+                .quad(.{ .rect = .{ .x = 4.75, .y = 4.75, .w = 20.5, .h = 14.5 }, .background = orange }),
+                .quad(.{ .rect = .{ .x = 34.3, .y = 6.6, .w = 21.4, .h = 13.8 }, .background = orange }),
+                // The inside of this border has such corners too.
+                .quad(.{ .rect = .{ .x = 4, .y = 26, .w = 24, .h = 18 }, .background = blue, .border_color = yellow, .border_widths = .all(2.5) }),
+            },
+            .bound = 26,
+            .cause = "The software renderer measures from a pixel diagonally outside a square corner to the nearer side and not to the corner itself, so it covers that pixel by up to 0.15 more than the distance to the edge gives.",
+        },
+        .{
+            .name = "radius",
+            .records = &.{
+                .quad(.{ .rect = .{ .x = 4, .y = 4, .w = 24, .h = 24 }, .background = blue, .corner_radii = .all(8) }),
+                // A radius past half the height makes a pill.
+                .quad(.{ .rect = .{ .x = 34, .y = 4, .w = 26, .h = 12 }, .background = blue, .corner_radii = .all(100) }),
+                .quad(.{ .rect = .{ .x = 34, .y = 22, .w = 24, .h = 22 }, .background = blue, .corner_radii = .{ .top_left = 2, .top_right = 6, .bottom_right = 10, .bottom_left = 14 } }),
+            },
+        },
+        .{ .name = "radius between pixels", .records = &.{
+            .quad(.{ .rect = .{ .x = 4.5, .y = 4.25, .w = 25.5, .h = 20.5 }, .background = blue, .corner_radii = .all(7.3) }),
+            .quad(.{ .rect = .{ .x = 36.5, .y = 8.5, .w = 21, .h = 21 }, .background = blue, .corner_radii = .all(10.5) }),
+        } },
+        .{
+            .name = "thinner than a pixel",
+            .records = &.{
+                .quad(.{ .rect = .{ .x = 10.25, .y = 4, .w = 0.5, .h = 30 }, .background = blue }),
+                .quad(.{ .rect = .{ .x = 20, .y = 4, .w = 1, .h = 30 }, .background = blue }),
+                .quad(.{ .rect = .{ .x = 30.5, .y = 4, .w = 1, .h = 30 }, .background = blue }),
+                .quad(.{ .rect = .{ .x = 40.3, .y = 4, .w = 0.3, .h = 30 }, .background = blue }),
+                .quad(.{ .rect = .{ .x = 4, .y = 40.25, .w = 50, .h = 0.5 }, .background = blue }),
+            },
+            .bound = 43,
+            .cause = "The software renderer covers a pixel by its distance to the nearest edge alone, so a quad narrower than a pixel covers more of the pixel than its area. The shader limits the coverage to the area.",
+        },
+        .{
+            .name = "border",
+            .records = &.{
+                .quad(.{ .rect = .{ .x = 4, .y = 4, .w = 24, .h = 24 }, .background = blue, .border_color = yellow, .border_widths = .all(4) }),
+                .quad(.{ .rect = .{ .x = 34, .y = 4, .w = 24, .h = 24 }, .background = blue, .border_color = .rgba(0xffcc0080), .border_widths = .all(4) }),
+                .quad(.{ .rect = .{ .x = 4, .y = 32, .w = 24, .h = 12 }, .border_color = yellow, .border_widths = .all(2) }),
+                // The inner edge is between two pixels on one axis.
+                .quad(.{ .rect = .{ .x = 34, .y = 32, .w = 24, .h = 12 }, .background = blue, .border_color = yellow, .border_widths = .{ .top = 2, .right = 2.5, .bottom = 2, .left = 2.5 } }),
+            },
+        },
+        .{ .name = "border on some sides", .records = &.{
+            .quad(.{ .rect = .{ .x = 4, .y = 4, .w = 24, .h = 40 }, .background = blue, .border_color = yellow, .border_widths = .{ .top = 2, .right = 4, .bottom = 6, .left = 8 } }),
+            .quad(.{ .rect = .{ .x = 34, .y = 4, .w = 24, .h = 18 }, .background = blue, .border_color = yellow, .border_widths = .{ .left = 4 } }),
+            .quad(.{ .rect = .{ .x = 34, .y = 26, .w = 24, .h = 18 }, .background = blue, .border_color = yellow, .border_widths = .{ .bottom = 4 } }),
+        } },
+        .{
+            .name = "side with no border between pixels",
+            // Each top edge lies between two pixels at one of the scales, a
+            // quarter of a pixel above a row of centers.
+            .records = &.{
+                .quad(.{ .rect = .{ .x = 4, .y = 4.75, .w = 16, .h = 15.25 }, .background = blue, .border_color = yellow, .border_widths = .{ .bottom = 4 } }),
+                .quad(.{ .rect = .{ .x = 24, .y = 4.5, .w = 16, .h = 15.5 }, .background = blue, .border_color = yellow, .border_widths = .{ .bottom = 4 } }),
+                .quad(.{ .rect = .{ .x = 44, .y = 4.375, .w = 16, .h = 15.625 }, .background = blue, .border_color = yellow, .border_widths = .{ .bottom = 4 } }),
+            },
+            .bound = 15,
+            .cause = "The software renderer paints the border's color along a side that has no border, in the pixels whose centers lie outside that side's edge. It puts the inner edge of such a side half a pixel outside the quad, and the antialiasing reaches that far.",
+        },
+        .{
+            .name = "border that ends at a side between pixels",
+            .records = &.{
+                .quad(.{ .rect = .{ .x = 4.25, .y = 4, .w = 39.5, .h = 20 }, .background = blue, .border_color = yellow, .border_widths = .{ .bottom = 2.5 } }),
+            },
+            .bound = 29,
+            .cause = "The record shader is wrong here, in the one pixel at each end of the border. It gives the background no more of a pixel than the quad covers, which is right where two edges run side by side and wrong where they cross: the border gets too little of that pixel.",
+        },
+        .{ .name = "border around a radius", .records = &.{
+            .quad(.{ .rect = .{ .x = 4, .y = 4, .w = 56, .h = 40 }, .background = blue, .border_color = yellow, .border_widths = .all(3), .corner_radii = .all(10) }),
+        } },
+        .{
+            .name = "border of four widths around four radii",
+            .records = &.{
+                .quad(.{
+                    .rect = .{ .x = 4, .y = 4, .w = 56, .h = 40 },
+                    .background = blue,
+                    .border_color = yellow,
+                    .border_widths = .{ .top = 2, .right = 4, .bottom = 6, .left = 8 },
+                    .corner_radii = .{ .top_left = 4, .top_right = 8, .bottom_right = 12, .bottom_left = 16 },
+                }),
+            },
+            .bound = 20,
+            .cause = "The inside of such a border turns in a quarter of an ellipse, which has no exact distance. The software renderer scales a circle's distance by the mean of the two radii, so its edge is antialiased over more or less than one pixel. The shader's estimate keeps one pixel all the way around.",
+        },
+        .{ .name = "clip", .clip = .{ .x = 8.4, .y = 6.6, .w = 40.2, .h = 30.9 }, .records = &.{
+            .quad(.{ .rect = .{ .x = -10, .y = -10, .w = 100, .h = 100 }, .background = orange }),
+            .quad(.{ .rect = .{ .x = 20.5, .y = 20.5, .w = 60, .h = 60 }, .background = blue, .corner_radii = .all(9) }),
+        } },
+        .{ .name = "glyph", .records = &.{
+            .glyph(.{ .x = 4, .y = 4, .w = 12, .h = 12 }, glyph_source, glyph_page, orange),
+            .glyph(.{ .x = 4, .y = 24, .w = 12, .h = 12 }, glyph_source, glyph_page, .rgba(0xffffff80)),
+            .glyph(.{ .x = 24.5, .y = 4.25, .w = 12, .h = 12 }, glyph_source, glyph_page, orange),
+        } },
+        .{ .name = "glyph of another size", .records = &.{
+            .glyph(.{ .x = 4, .y = 4, .w = 24, .h = 24 }, glyph_source, glyph_page, orange),
+            .glyph(.{ .x = 36, .y = 4, .w = 6, .h = 6 }, glyph_source, glyph_page, orange),
+            .glyph(.{ .x = 36, .y = 16, .w = 18, .h = 30 }, glyph_source, glyph_page, orange),
+        } },
+        .{ .name = "image", .records = &.{
+            .image(.{ .x = 4, .y = 4, .w = 12, .h = 12 }, image_source, image_page, white),
+            .image(.{ .x = 24, .y = 4, .w = 12, .h = 12 }, image_source, image_page, .rgba(0x80ffff80)),
+            .image(.{ .x = 4.5, .y = 24.25, .w = 12, .h = 12 }, image_source, image_page, white),
+        } },
+        .{ .name = "image of another size", .records = &.{
+            .image(.{ .x = 4, .y = 4, .w = 24, .h = 24 }, image_source, image_page, white),
+            .image(.{ .x = 36, .y = 4, .w = 6, .h = 6 }, image_source, image_page, white),
+            .image(.{ .x = 36, .y = 16, .w = 18, .h = 30 }, image_source, image_page, white),
+        } },
+        .{
+            .name = "glyph and image beside other texels",
+            .records = &.{
+                .glyph(.{ .x = 4.5, .y = 4.25, .w = 12, .h = 12 }, glyph_beside_others, glyph_page, orange),
+                .glyph(.{ .x = 24, .y = 4, .w = 18, .h = 18 }, glyph_beside_others, glyph_page, orange),
+                .image(.{ .x = 4.5, .y = 28.25, .w = 12, .h = 12 }, image_beside_others, image_page, white),
+                .image(.{ .x = 24, .y = 26, .w = 18, .h = 18 }, image_beside_others, image_page, white),
+            },
+            .bound = 150,
+            .cause = "The software renderer mixes in texels outside the source a record names, wherever a pixel's center is less than half a texel inside the source's edge. In a packed atlas those belong to another glyph or image. The shader stops at the centers of the source's outermost texels.",
+        },
+        .{ .name = "opacity", .opacity = 0.5, .records = &.{
+            .quad(.{ .rect = .{ .x = 4, .y = 4, .w = 24, .h = 24 }, .background = blue, .border_color = yellow, .border_widths = .all(4), .corner_radii = .all(6) }),
+            .glyph(.{ .x = 36, .y = 4, .w = 12, .h = 12 }, glyph_source, glyph_page, orange),
+            .image(.{ .x = 36, .y = 24, .w = 12, .h = 12 }, image_source, image_page, white),
+        } },
+        .{ .name = "layers", .records = &.{
+            .quad(.{ .rect = .{ .x = 4, .y = 4, .w = 40, .h = 30 }, .background = .rgba(0xff80004d) }),
+            .quad(.{ .rect = .{ .x = 8, .y = 8, .w = 40, .h = 30 }, .background = .rgba(0x2040c04d) }),
+            .quad(.{ .rect = .{ .x = 12, .y = 12, .w = 40, .h = 30 }, .background = .rgba(0xffcc004d) }),
+            .quad(.{ .rect = .{ .x = 16, .y = 16, .w = 40, .h = 30 }, .background = .rgba(0xffffff4d) }),
+            .glyph(.{ .x = 20, .y = 20, .w = 12, .h = 12 }, glyph_source, glyph_page, .rgba(0x00000080)),
+            .image(.{ .x = 36, .y = 20, .w = 12, .h = 12 }, image_source, image_page, .rgba(0xffffff80)),
+        } },
+    };
+};
+
+const rows = (parts.len + columns - 1) / columns;
+
+/// The side of a source and of the block that holds it with its ring.
+const source_side = 12;
+const block_side = source_side + 2;
+
+/// The coverage of the glyph at one texel of its source: a ramp from the
+/// top-left corner to the bottom-right one.
+fn glyphTexel(x: usize, y: usize) u8 {
+    return @intCast(@min((x + y) * 12, 255));
+}
+
+/// The color of the image at one texel of its source, with straight alpha:
+/// tiles of two colors, one of them translucent, and a transparent corner.
+fn imageTexel(x: usize, y: usize) Color {
+    if (x >= 8 and y >= 8) return .transparent;
+    return if ((x / 3 + y / 3) % 2 == 0) .rgba(0x61afefff) else .rgba(0xc678dd99);
+}
+
+/// The place in a source that a texel of its block shows: its own, or for
+/// the ring the nearest one.
+fn nearestInSource(block_x: usize, block_y: usize) [2]usize {
+    return .{
+        std.math.clamp(block_x, 1, source_side) - 1,
+        std.math.clamp(block_y, 1, source_side) - 1,
+    };
+}
+
+fn isRing(block_x: usize, block_y: usize) bool {
+    return block_x == 0 or block_y == 0 or block_x == block_side - 1 or block_y == block_side - 1;
+}
+
+/// The texels of a glyph's block, row by row. `beside_others` fills the
+/// ring with full coverage.
+fn glyphBlock(beside_others: bool) [block_side * block_side]u8 {
+    var texels: [block_side * block_side]u8 = undefined;
+    for (&texels, 0..) |*texel, index| {
+        const x = index % block_side;
+        const y = index / block_side;
+        const at = nearestInSource(x, y);
+        texel.* = if (beside_others and isRing(x, y)) 255 else glyphTexel(at[0], at[1]);
+    }
+    return texels;
+}
+
+/// The texels of an image's block, row by row. `beside_others` fills the
+/// ring with opaque white.
+fn imageBlock(beside_others: bool) [block_side * block_side * 4]u8 {
+    var texels: [block_side * block_side * 4]u8 = undefined;
+    for (0..block_side * block_side) |index| {
+        const x = index % block_side;
+        const y = index / block_side;
+        const at = nearestInSource(x, y);
+        const color: Color = if (beside_others and isRing(x, y)) white else imageTexel(at[0], at[1]);
+        texels[index * 4 ..][0..4].* = .{ color.r, color.g, color.b, color.a };
+    }
+    return texels;
+}
+
+/// The block around `source`: the source and its ring.
+fn blockOf(source: scene.AtlasRect) scene.AtlasRect {
+    return .{ .x = source.x - 1, .y = source.y - 1, .w = block_side, .h = block_side };
+}
+
+/// Fills `drawn` with every part, each in its cell, and the texels the
+/// parts read.
+fn build(drawn: *scene.Scene, scale: f32) !void {
+    drawn.viewport = .{ .w = columns * cell_width, .h = rows * cell_height };
+    drawn.scale = scale;
+    drawn.background = navy;
+
+    inline for (.{
+        .{ scene.AtlasFormat.a8, glyph_page, glyph_source, &glyphBlock(false) },
+        .{ scene.AtlasFormat.a8, glyph_page, glyph_beside_others, &glyphBlock(true) },
+        .{ scene.AtlasFormat.rgba8, image_page, image_source, &imageBlock(false) },
+        .{ scene.AtlasFormat.rgba8, image_page, image_beside_others, &imageBlock(true) },
+    }) |upload| {
+        try drawn.uploads.append(gpa, .{
+            .format = upload[0],
+            .page = upload[1],
+            .rect = blockOf(upload[2]),
+            .start = @intCast(drawn.upload_bytes.items.len),
+        });
+        try drawn.upload_bytes.appendSlice(gpa, upload[3]);
+    }
+
+    for (parts, 0..) |part, index| {
+        const origin = cellOrigin(index);
+        const clip: Rect = part.clip orelse .{ .w = cell_width, .h = cell_height };
+        var segment: scene.Segment = .{};
+        errdefer segment.records.deinit(gpa);
+        try segment.records.appendSlice(gpa, part.records);
+        try drawn.segments.append(gpa, segment);
+        try drawn.placements.append(gpa, .{
+            .offset = .{ .x = origin[0], .y = origin[1] },
+            .clip = .{ .x = origin[0] + clip.x, .y = origin[1] + clip.y, .w = clip.w, .h = clip.h },
+            .opacity = part.opacity,
+        });
+        try drawn.items.append(gpa, .{
+            .segment = @intCast(index),
+            .first = 0,
+            .len = @intCast(part.records.len),
+            .placement = @intCast(index),
+        });
+    }
+}
+
+/// The top-left corner of the cell of the part at `index`, in logical
+/// pixels.
+fn cellOrigin(index: usize) [2]f32 {
+    return .{ @floatFromInt((index % columns) * cell_width), @floatFromInt((index / columns) * cell_height) };
+}
+
+/// The largest difference in one cell, and the pixel that has it.
+const Difference = struct {
+    largest: u8 = 0,
+    x: usize = 0,
+    y: usize = 0,
+    vulkan: [4]u8 = @splat(0),
+    software: [4]u8 = @splat(0),
+};
+
+/// A pixel with straight alpha as the premultiplied pixel it was made from.
+/// `zui.software.Renderer` keeps premultiplied bytes while it draws and
+/// divides by the alpha at the end. Multiplying again gives back the byte
+/// it held, since the division moved it by less than half a step.
+fn premultiplied(straight: [4]u8) [4]u8 {
+    var pixel = straight;
+    for (pixel[0..3]) |*channel| {
+        channel.* = @round(@as(f32, channel.*) * @as(f32, straight[3]) / 255);
+    }
+    return pixel;
+}
+
+test "the software renderer draws every kind of record as this one does" {
+    const io = testing.io;
+    var report: std.Io.Writer.Allocating = .init(gpa);
+    defer report.deinit();
+    const out = &report.writer;
+
+    var failed = false;
+    var overall: Difference = .{};
+    var overall_part: []const u8 = "";
+    var overall_scale: f32 = 0;
+
+    for (scales) |scale| {
+        const size: [2]u32 = .{ @round(columns * cell_width * scale), @round(rows * cell_height * scale) };
+        var drawn: scene.Scene = .empty;
+        defer drawn.deinit(gpa);
+        try build(&drawn, scale);
+
+        var vulkan: Renderer = try .init(gpa, io, .headless, size);
+        defer vulkan.deinit();
+        try vulkan.draw(&drawn);
+        const vulkan_pixels = try vulkan.readPixels(gpa);
+        defer gpa.free(vulkan_pixels);
+
+        var software: zui.software.Renderer = try .init(gpa, io, .headless, size);
+        defer software.deinit();
+        try software.draw(&drawn);
+        const software_pixels = software.pixels();
+
+        try out.print("scale {d}, {d} by {d} device pixels\n", .{ scale, size[0], size[1] });
+        for (parts, 0..) |part, index| {
+            const origin = cellOrigin(index);
+            const left: usize = @round(origin[0] * scale);
+            const top: usize = @round(origin[1] * scale);
+            const right: usize = @round((origin[0] + cell_width) * scale);
+            const bottom: usize = @round((origin[1] + cell_height) * scale);
+
+            var difference: Difference = .{};
+            var differing: usize = 0;
+            for (top..bottom) |y| {
+                for (left..right) |x| {
+                    const at = (y * size[0] + x) * 4;
+                    const ours = vulkan_pixels[at..][0..4].*;
+                    const theirs = premultiplied(software_pixels[at..][0..4].*);
+                    var largest: u8 = 0;
+                    for (ours, theirs) |a, b| largest = @max(largest, @max(a, b) - @min(a, b));
+                    if (largest > 1) differing += 1;
+                    if (largest > difference.largest) {
+                        difference = .{ .largest = largest, .x = x, .y = y, .vulkan = ours, .software = theirs };
+                    }
+                }
+            }
+            try out.print("  {s}: {d}", .{ part.name, difference.largest });
+            if (difference.largest != 0) {
+                try out.print(" at {d}, {d}, where Vulkan has {any} and software {any}", .{
+                    difference.x, difference.y, difference.vulkan, difference.software,
+                });
+            }
+            if (differing != 0) try out.print(", and {d} pixels differ by more than 1", .{differing});
+            if (difference.largest > part.bound) {
+                try out.print(", which is over the part's bound of {d}", .{part.bound});
+                failed = true;
+            }
+            try out.writeByte('\n');
+            if (difference.largest > 1 and part.cause.len != 0) try out.print("    {s}\n", .{part.cause});
+            if (difference.largest > overall.largest) {
+                overall = difference;
+                overall_part = part.name;
+                overall_scale = scale;
+            }
+        }
+    }
+    try out.print("largest difference in any channel of any pixel, of 255: {d}", .{overall.largest});
+    if (overall.largest != 0) {
+        try out.print(", in \"{s}\" at scale {d}, at {d}, {d}", .{ overall_part, overall_scale, overall.x, overall.y });
+    }
+    try out.writeByte('\n');
+
+    const cwd = std.Io.Dir.cwd();
+    try cwd.createDirPath(io, build_options.images_dir);
+    var path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const path = try std.mem.print(&path_buffer, "{s}/software-vs-vulkan.txt", .{build_options.images_dir});
+    try cwd.writeFile(io, .{ .sub_path = path, .data = report.written() });
+
+    if (failed) {
+        std.debug.print("{s}", .{report.written()});
+        return error.TestExpectedEqual;
+    }
+}

@@ -614,4 +614,5 @@ pub fn readPixels(renderer: *Renderer, gpa: Allocator) ![]u8 {
 
 test {
     _ = @import("test.zig");
+    _ = @import("software_test.zig");
 }
