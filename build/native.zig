@@ -66,6 +66,18 @@ fn addScreenReader(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.
     const tests = @import("tests.zig");
     const bus = dbusModule(b, zui);
     test_step.dependOn(&tests.run(b, b.addTest(.{ .name = "dbus", .root_module = bus })).step);
+
+    const bus_tests = b.addTest(.{
+        .name = "dbus-bus",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/backend/linux/dbus/bus_test.zig"),
+            .target = bus.resolved_target,
+            .optimize = bus.optimize,
+            .imports = &.{.{ .name = "dbus", .module = bus }},
+        }),
+    });
+    const step = b.step("test-atspi", "Run the tests of the D-Bus client and the screen reader provider that start a bus with dbus-daemon");
+    step.dependOn(&tests.run(b, bus_tests).step);
 }
 
 /// Returns the D-Bus client, a module with no import and nothing linked.

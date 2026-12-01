@@ -19,6 +19,7 @@ pub const Encoder = @import("Encoder.zig");
 pub const Message = @import("Message.zig");
 pub const names = @import("names.zig");
 pub const signature = @import("signature.zig");
+pub const testing = @import("testing.zig");
 
 test {
     std.testing.refAllDecls(@This());
