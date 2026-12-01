@@ -78,15 +78,29 @@ pub const Box = struct {
     /// release, while the pointer stays on it. Only a `clickable` element
     /// is pressed. Where `hover` sets the same field, `active` wins.
     active: Look = .{},
+    /// What it paints while it has the keyboard's focus. Where `hover` or
+    /// `active` sets the same field, they win.
+    focus: Look = .{},
 
     /// A press and a release of the pointer's left button on it are a click,
     /// which `Ui.wasClicked` reports.
     clickable: bool = false,
+    /// It takes the keyboard's focus: from a press of the pointer's left
+    /// button on it, and from the actions `focus_next` and `focus_prev`,
+    /// which go through focusable elements in declaration order.
+    focusable: bool = false,
+    /// A wheel or a touchpad that scrolls over it reaches it, unless an
+    /// element over it asks for scrolling too. `Ui.scrollDelta` reports it.
+    scrollable: bool = false,
+    /// While the focused element is this one or is inside it, the bindings
+    /// of the keymap that name this context apply.
+    key_context: Tape.Id = .none,
 
     /// Whether the element asks for anything past layout and paint, which is
     /// whether the tape keeps a `Tape.Target` for it.
     pub inline fn isTarget(box: Box) bool {
-        return box.clickable or box.hover.isSet() or box.active.isSet();
+        return box.clickable or box.focusable or box.scrollable or box.key_context != .none or
+            box.hover.isSet() or box.active.isSet() or box.focus.isSet();
     }
 };
 

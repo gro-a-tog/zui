@@ -25,7 +25,9 @@ const Pointer = @import("Pointer.zig");
 const Scene = @import("scene.zig").Scene;
 const paintSegment = @import("scene.zig").paint;
 const composeScene = @import("scene.zig").compose;
-const Delivery = @import("event_pass.zig").Delivery;
+const event_pass = @import("event_pass.zig");
+const Delivery = event_pass.Delivery;
+const focus = @import("focus.zig");
 const Tape = @import("Tape.zig");
 const Ui = @import("Ui.zig");
 const view = @import("view.zig");
@@ -62,6 +64,15 @@ delivery: ?Delivery = null,
 /// view on the path, outermost first. They keep their memory between
 /// passes.
 scratch: std.ArrayList(Tape) = .empty,
+/// The element that has the keyboard's focus.
+focused: ?Pointer.Ref = null,
+/// The bindings that key presses go through.
+keymap: []const input.Binding,
+/// The key contexts on the way out from the focused element, kept for
+/// their memory.
+contexts: std.ArrayList(Tape.Id) = .empty,
+/// Where a worker posts the wake that `Ui.invalidator` hands it.
+wake: ?*input.Wake,
 
 /// The root view is always row 0.
 pub const root = 0;
@@ -98,12 +109,18 @@ pub const Options = struct {
     background: geometry.Color = .transparent,
     /// What a renderer draws on. The core itself draws nothing.
     surface: backend.Surface = .headless,
+    /// The bindings that key presses go through. The window keeps the
+    /// slice, so it lives as long as the window.
+    keymap: []const input.Binding = &input.default_keymap,
+    /// The queue that the owner of the window drains and hands to `wake`.
+    /// A body asks for an `Invalidator` only when the window has one.
+    wake: ?*input.Wake = null,
 };
 
 /// Creates a window whose root view is a `Root`. The first frame runs its
 /// body. The app keeps whatever `props` points at alive until `deinit`.
 pub fn init(gpa: Allocator, io: Io, comptime Root: type, props: Root.Props, options: Options) Allocator.Error!Self {
-    var core: Self = .{ .gpa = gpa, .io = io, .renderRootFn = view.Root(Root).render };
+    var core: Self = .{ .gpa = gpa, .io = io, .renderRootFn = view.Root(Root).render, .keymap = options.keymap, .wake = options.wake };
     errdefer core.deinit();
     core.scene.viewport = options.size;
     core.scene.scale = options.scale;
@@ -136,6 +153,7 @@ pub fn deinit(core: *Self) void {
     core.pointer.deinit(gpa);
     for (core.scratch.items) |*tape| tape.deinit(gpa);
     core.scratch.deinit(gpa);
+    core.contexts.deinit(gpa);
     core.* = undefined;
 }
 
@@ -152,6 +170,13 @@ pub fn invalidate(core: *Self, index: u32) void {
         dirty[at].render = true;
         at = parents[at];
     }
+}
+
+/// Marks the view whose key is `key` to run if its body asked about a state
+/// of `what` the last time it rendered. A view that is gone is left alone.
+pub fn wakeWatching(core: *Self, key: Tape.Key, what: view.Watches) void {
+    const index = core.by_key.get(key) orelse return;
+    if (core.views.items(.watches)[index].hasAny(what)) core.invalidate(index);
 }
 
 /// Gives the window a new size in logical pixels and a new scale. The next
@@ -191,6 +216,7 @@ pub fn update(core: *Self) Allocator.Error!bool {
     // An element may have moved out from under the pointer, and paint left
     // every element at rest.
     try Pointer.refresh(core);
+    focus.afterPaint(core);
     try composeScene(&core.scene, core.gpa, core.views.items(.segment)[root]);
     core.stats.placements = @intCast(core.scene.placements.items.len);
     core.takePending();
@@ -537,8 +563,25 @@ pub fn Window(comptime Backend: type) type {
                     // The other buttons reach no view yet.
                     .middle, .right => try Pointer.move(core, button.position),
                 },
-                // The keyboard reaches no view yet.
-                else => {},
+                .scroll => |scroll| try Pointer.scroll(core, scroll.position, scroll.delta),
+                .key => |key| if (key.pressed) try focus.keyDown(core, key.keystroke),
+                .text => |text| try focus.commitText(core, text),
+                .frame_ready, .close_requested => {},
+            }
+        }
+
+        /// Runs the views that the wakes `drained` from the window's queue
+        /// name, each in an event pass where `Ui.wasWoken` is true, and
+        /// marks them to render. A wake for a view that is gone does
+        /// nothing.
+        pub fn wake(window: *@This(), drained: input.Wake.Drained) !void {
+            const core = &window.core;
+            switch (drained) {
+                .tokens => |tokens| for (tokens) |token| {
+                    const index = core.by_key.get(@fromBackingInt(@backingInt(token))) orelse continue;
+                    try event_pass.run(core, index, .{ .wake = index });
+                },
+                .everything => try event_pass.runAll(core, .{ .wake = null }),
             }
         }
 

@@ -105,6 +105,8 @@ pub const Target = struct {
     flags: Flags,
     hover: style.Look,
     active: style.Look,
+    focus: style.Look,
+    key_context: Id,
     /// Written by paint: the element's record in its view's segment. An
     /// element with a look always has one, so that the look has a record to
     /// rewrite and never has to move another.
@@ -120,13 +122,17 @@ pub const Target = struct {
         hover: bool = false,
         /// The element has an active look.
         active: bool = false,
-        _: u5 = 0,
+        /// The element has a focus look.
+        focus: bool = false,
+        focusable: bool = false,
+        scrollable: bool = false,
+        _: u2 = 0,
 
         /// What makes an element take the pointer.
-        pub const pointer: Flags = .{ .clickable = true, .hover = true };
+        pub const pointer: Flags = .{ .clickable = true, .hover = true, .focusable = true };
 
         /// The looks an element may have.
-        pub const looks: Flags = .{ .hover = true, .active = true };
+        pub const looks: Flags = .{ .hover = true, .active = true, .focus = true };
 
         /// Whether any flag of `wanted` is set.
         pub fn hasAny(flags: Flags, wanted: Flags) bool {
@@ -138,9 +144,18 @@ pub const Target = struct {
     pub inline fn init(node: u32, box: style.Box) Target {
         return .{
             .node = node,
-            .flags = .{ .clickable = box.clickable, .hover = box.hover.isSet(), .active = box.active.isSet() },
+            .flags = .{
+                .clickable = box.clickable,
+                .hover = box.hover.isSet(),
+                .active = box.active.isSet(),
+                .focus = box.focus.isSet(),
+                .focusable = box.focusable,
+                .scrollable = box.scrollable,
+            },
             .hover = box.hover,
             .active = box.active,
+            .focus = box.focus,
+            .key_context = box.key_context,
         };
     }
 };

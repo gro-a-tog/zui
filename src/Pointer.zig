@@ -24,6 +24,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const event_pass = @import("event_pass.zig");
+const focus = @import("focus.zig");
 const geometry = @import("geometry.zig");
 const hit = @import("hit.zig");
 const view = @import("view.zig");
@@ -107,6 +108,15 @@ pub fn press(core: *Core, at: Point) Allocator.Error!void {
     pointer.pressed = pointer.innermostClickable();
     if (before) |over| updateElement(core, over, .{ .press = true });
     if (pointer.pressed) |over| updateElement(core, over, .{ .press = true });
+    focus.pointerPressed(core);
+}
+
+/// A wheel or a touchpad scrolled by `delta` with the pointer at `at`. The
+/// element on top there that is scrollable gets it in an event pass.
+pub fn scroll(core: *Core, at: Point, delta: Point) Allocator.Error!void {
+    try move(core, at);
+    const target = hit.find(core, at, .{ .scrollable = true }) orelse return;
+    try event_pass.run(core, target.view, .{ .scroll = .{ .target = hit.keyOf(core, target), .delta = delta } });
 }
 
 /// The left button went up at `at`. When it went down on the element that
@@ -195,22 +205,13 @@ fn updateElement(core: *Core, over: Over, what: view.Watches) void {
     wake(core, over, what);
 }
 
-/// Marks the view of `over`'s element to run if its body asked about a
-/// state of `what` the last time it rendered.
 fn wake(core: *Core, over: Over, what: view.Watches) void {
-    const index = core.by_key.get(over.ref.view) orelse return;
-    if (core.views.items(.watches)[index].hasAny(what)) core.invalidate(index);
+    core.wakeWatching(over.ref.view, what);
 }
 
 /// Rewrites the record of `over`'s element to what the element shows now.
 fn restyle(core: *Core, over: Over) void {
-    if (!over.flags.hasAny(.looks)) return;
-    const at = locate(core, over.ref) orelse return;
-    const pointer = &core.pointer;
-    const key = over.ref.element;
-    if (looks.apply(core, at, .{ .hovered = pointer.isOver(key), .pressed = pointer.isPressing(key) })) {
-        core.pending.records_patched += 1;
-    }
+    if (over.flags.hasAny(.looks)) looks.refresh(core, over.ref);
 }
 
 const testing = std.testing;

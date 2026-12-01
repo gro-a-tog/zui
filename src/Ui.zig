@@ -24,6 +24,8 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const assert = std.debug.assert;
+const geometry = @import("geometry.zig");
+const input = @import("input.zig");
 const style = @import("style.zig");
 const Tape = @import("Tape.zig");
 const view = @import("view.zig");
@@ -202,7 +204,78 @@ pub fn wasClicked(ui: *const Ui, node: Node) bool {
     if (ui.mode != .event or ui.err != null) return false;
     return switch (ui.core.delivery.?) {
         .click => |key| key == ui.keyOf(node),
+        else => false,
     };
+}
+
+/// Whether the event this body runs for is a key binding that matched
+/// `action`. Every body on the way to the focused element's view sees it,
+/// or the root's body alone when nothing is focused.
+pub fn wasAction(ui: *const Ui, action: input.Action) bool {
+    if (ui.mode != .event or ui.err != null) return false;
+    return switch (ui.core.delivery.?) {
+        .action => |matched| matched == action,
+        else => false,
+    };
+}
+
+/// The key that went down while `node` had the focus, when no binding of
+/// the keymap took it. Null otherwise.
+pub fn pressedKey(ui: *const Ui, node: Node) ?input.Keystroke {
+    if (ui.mode != .event or ui.err != null) return null;
+    return switch (ui.core.delivery.?) {
+        .key => |key| if (key.target == ui.keyOf(node)) key.keystroke else null,
+        else => null,
+    };
+}
+
+/// The UTF-8 text that a key or an input method committed while `node` had
+/// the focus. Null otherwise. The bytes are good while the body runs.
+pub fn typedText(ui: *const Ui, node: Node) ?[]const u8 {
+    if (ui.mode != .event or ui.err != null) return null;
+    return switch (ui.core.delivery.?) {
+        .text => |*text| if (text.target == ui.keyOf(node)) text.text.slice() else null,
+        else => null,
+    };
+}
+
+/// How far a wheel or a touchpad scrolled over `node`, in logical pixels,
+/// when it is the scrollable element on top under the pointer. Null
+/// otherwise.
+pub fn scrollDelta(ui: *const Ui, node: Node) ?geometry.Point {
+    if (ui.mode != .event or ui.err != null) return null;
+    return switch (ui.core.delivery.?) {
+        .scroll => |scroll| if (scroll.target == ui.keyOf(node)) scroll.delta else null,
+        else => null,
+    };
+}
+
+/// Whether the event this body runs for is a worker's post of this view's
+/// `Invalidator`. When the window's queue overflowed, every view is woken.
+/// The views above it run too, and are not woken.
+pub fn wasWoken(ui: *const Ui) bool {
+    if (ui.mode != .event or ui.err != null) return false;
+    return switch (ui.core.delivery.?) {
+        .wake => |woken| (woken orelse ui.current) == ui.current,
+        else => false,
+    };
+}
+
+/// A handle that a worker on any thread posts to run this view's body in an
+/// event pass, where `wasWoken` is true, and then to render it. The window
+/// must have a queue in `Options.wake`.
+pub fn invalidator(ui: *const Ui) input.Invalidator {
+    const key = ui.core.views.items(.key)[ui.current];
+    return .{ .wake = ui.core.wake.?, .token = @fromBackingInt(@backingInt(key)) };
+}
+
+/// Whether `node` has the keyboard's focus. A focus look needs no body. A
+/// body that asks this runs again when the answer may have changed.
+pub fn isFocused(ui: *Ui, node: Node) bool {
+    if (ui.err != null) return false;
+    ui.watch(.{ .focus = true });
+    const focused = ui.core.focused orelse return false;
+    return focused.element == ui.keyOf(node);
 }
 
 /// Whether the pointer is on `node` or on an element declared inside it.

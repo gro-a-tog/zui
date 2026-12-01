@@ -12,25 +12,44 @@
 
 const std = @import("std");
 const hit = @import("hit.zig");
+const Pointer = @import("Pointer.zig");
 const scene = @import("scene.zig");
 const style = @import("style.zig");
 const Tape = @import("Tape.zig");
 const Core = @import("Window.zig");
 
-/// What the pointer is doing to one element.
+/// What the pointer and the keyboard are doing to one element.
 pub const State = struct {
     hovered: bool = false,
     pressed: bool = false,
+    focused: bool = false,
 };
 
 /// What an element that declared `base` and the looks of `target` paints in
-/// `state`. A later look wins where two set the same field: hover, then
-/// active.
+/// `state`. A later look wins where two set the same field: focus, then
+/// hover, then active.
 pub fn resolve(base: Tape.Paint, target: Tape.Target, state: State) Tape.Paint {
     var paint = base;
+    if (state.focused) override(&paint, target.focus);
     if (state.hovered) override(&paint, target.hover);
     if (state.pressed) override(&paint, target.active);
     return paint;
+}
+
+/// Rewrites the record of the element `ref` names to what it paints now,
+/// and counts the rewrite. Nothing happens to an element that is gone or
+/// has no look.
+pub fn refresh(core: *Core, ref: Pointer.Ref) void {
+    const at = Pointer.locate(core, ref) orelse return;
+    const target = core.views.items(.tape)[at.view].targets.items[at.target];
+    if (!target.flags.hasAny(.looks)) return;
+    const pointer = &core.pointer;
+    const state: State = .{
+        .hovered = pointer.isOver(ref.element),
+        .pressed = pointer.isPressing(ref.element),
+        .focused = if (core.focused) |focused| focused.element == ref.element else false,
+    };
+    if (apply(core, at, state)) core.pending.records_patched += 1;
 }
 
 fn override(paint: *Tape.Paint, look: style.Look) void {
@@ -69,9 +88,11 @@ test resolve {
     const base: Tape.Paint = .{ .background = .rgb(0x111111), .border_color = .rgb(0x222222), .border_widths = .all(1), .radius = .all(2) };
     const target: Tape.Target = .{
         .node = 0,
-        .flags = .{ .hover = true, .active = true },
+        .flags = .{ .hover = true, .active = true, .focus = true },
         .hover = .{ .background = .rgb(0x333333), .border_color = .rgb(0x444444) },
         .active = .{ .background = .rgb(0x555555) },
+        .focus = .{ .background = .rgb(0x666666), .border_color = .rgb(0x777777) },
+        .key_context = .none,
     };
 
     try testing.expectEqual(base, resolve(base, target, .{}));
@@ -87,4 +108,11 @@ test resolve {
     const pressed = resolve(base, target, .{ .hovered = true, .pressed = true });
     try testing.expectEqual(Color.rgb(0x555555), pressed.background);
     try testing.expectEqual(Color.rgb(0x444444), pressed.border_color);
+
+    // Focus is under the pointer's looks.
+    const focused = resolve(base, target, .{ .focused = true });
+    try testing.expectEqual(Color.rgb(0x666666), focused.background);
+    try testing.expectEqual(Color.rgb(0x777777), focused.border_color);
+    const both = resolve(base, target, .{ .focused = true, .hovered = true });
+    try testing.expectEqual(Color.rgb(0x333333), both.background);
 }
