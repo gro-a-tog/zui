@@ -1,0 +1,489 @@
+//! Tests of pictures through the whole frame: a body that names a picture,
+//! layout, paint, the atlas, the store, and the software renderer's image,
+//! read pixel by pixel.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const Io = std.Io;
+const testing = std.testing;
+const geometry = @import("../geometry.zig");
+const Rect = geometry.Rect;
+const image = @import("../image.zig");
+const input = @import("../input.zig");
+const scene = @import("../scene.zig");
+const software = @import("../software/root.zig");
+const style = @import("../style.zig");
+const TestBackend = @import("../testing.zig").Backend;
+const TestWindow = @import("../testing.zig").Window;
+const Ui = @import("../Ui.zig");
+const WindowOf = @import("../Window.zig").Window;
+const Atlas = @import("../text/Atlas.zig");
+
+/// A picture `width` by `height` texels whose texel at `x`, `y` is
+/// `texel(x, y)`, with pixels from `gpa` for a window to take.
+fn makePicture(gpa: Allocator, width: u32, height: u32, comptime texel: fn (u32, u32) [4]u8) Allocator.Error!image.Image {
+    const pixels = try gpa.alloc(u8, @as(usize, width) * height * 4);
+    for (0..height) |y| for (0..width) |x| {
+        pixels[(y * width + x) * 4 ..][0..4].* = texel(@intCast(x), @intCast(y));
+    };
+    return .{ .width = width, .height = height, .pixels = pixels };
+}
+
+fn gray(_: u32, _: u32) [4]u8 {
+    return .{ 0x80, 0x80, 0x80, 0xff };
+}
+
+/// Red grows to the right and green grows down, one step in 255 across
+/// 3,000 texels, so that a seam would show as a jump.
+fn ramp(x: u32, y: u32) [4]u8 {
+    return .{ @intCast(x * 255 / 2999), @intCast(y * 255 / 2999), 0x40, 0xff };
+}
+
+/// A body that shows each of `sources` in a column, as `boxes` and `looks`
+/// say, writes "loading" or "failed" in the place of one it cannot show,
+/// and counts its runs.
+const Gallery = struct {
+    pub const Props = struct {
+        sources: *const []const image.Source,
+        boxes: []const style.Box = &.{},
+        looks: []const image.Look = &.{},
+        runs: *u32,
+        shown: ?*image.Shown = null,
+    };
+
+    pub fn render(_: *Gallery, ui: *Ui, props: Props) !void {
+        props.runs.* += 1;
+        const column = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(column);
+        for (props.sources.*, 0..) |source, i| {
+            const box: style.Box = if (i < props.boxes.len) props.boxes[i] else .{};
+            const look: image.Look = if (i < props.looks.len) props.looks[i] else .{};
+            const shown = ui.image(source, box, look);
+            if (props.shown) |out| out.* = shown;
+            switch (shown) {
+                .shown => {},
+                .loading => ui.write("loading", .{}),
+                .failed => ui.write("failed", .{}),
+            }
+        }
+    }
+};
+
+/// The image records the window's scene draws, in window coordinates, in
+/// the order a renderer draws them.
+fn imageRecords(gpa: Allocator, window: anytype) ![]scene.Record {
+    const drawn = &window.core.scene;
+    var records: std.ArrayList(scene.Record) = .empty;
+    errdefer records.deinit(gpa);
+    for (drawn.items.items) |item| {
+        const offset = drawn.placements.items[item.placement].offset;
+        for (drawn.segments.items[item.segment].records.items[item.first..][0..item.len]) |record| {
+            if (record.kind != .image) continue;
+            var placed = record;
+            placed.rect.x += offset.x;
+            placed.rect.y += offset.y;
+            try records.append(gpa, placed);
+        }
+    }
+    return records.toOwnedSlice(gpa);
+}
+
+fn expectRecord(record: scene.Record, rect: Rect, source: [4]u16) !void {
+    try testing.expectEqual(rect, record.rect);
+    try testing.expectEqual(source, record.a);
+}
+
+test "a picture is a leaf of its own size, in its own proportions" {
+    const gpa = testing.allocator;
+    var runs: u32 = 0;
+    var sources: []const image.Source = &.{};
+    const boxes = [_]style.Box{
+        .{},
+        .{ .width = .{ .fixed = 120 } },
+        .{ .height = .{ .fixed = 30 } },
+        .{ .width = .{ .fixed = 70 }, .padding = .all(5) },
+        .{ .width = .fill },
+    };
+    var window: TestWindow = try .init(gpa, testing.io, Gallery, .{ .sources = &sources, .boxes = &boxes, .runs = &runs }, .{ .size = .{ .w = 300, .h = 600 } });
+    defer window.deinit();
+    const handle = try window.addImage(try makePicture(gpa, 60, 40, gray));
+    const shown: [boxes.len]image.Source = @splat(.{ .handle = handle });
+    sources = &shown;
+    try window.frame();
+
+    const records = try imageRecords(gpa, &window);
+    defer gpa.free(records);
+    try testing.expectEqual(boxes.len, records.len);
+    // Its own size; a width with the height in proportion, and the reverse;
+    // the proportions of the content box inside padding; and a height in
+    // proportion to the width its parent gives it.
+    try expectRecord(records[0], .{ .x = 0, .y = 0, .w = 60, .h = 40 }, .{ 1, 1, 60, 40 });
+    try expectRecord(records[1], .{ .x = 0, .y = 40, .w = 120, .h = 80 }, .{ 1, 1, 60, 40 });
+    try expectRecord(records[2], .{ .x = 0, .y = 120, .w = 45, .h = 30 }, .{ 1, 1, 60, 40 });
+    try expectRecord(records[3], .{ .x = 5, .y = 155, .w = 60, .h = 40 }, .{ 1, 1, 60, 40 });
+    try expectRecord(records[4], .{ .x = 0, .y = 200, .w = 300, .h = 200 }, .{ 1, 1, 60, 40 });
+}
+
+test "a picture fits its box as object-fit and object-position say, cut to the content box" {
+    const gpa = testing.allocator;
+    var runs: u32 = 0;
+    var sources: []const image.Source = &.{};
+    // Boxes of 100 by 50 with a padding of 5, so content boxes of 90 by 40,
+    // one under the other.
+    const box: style.Box = .{ .width = .{ .fixed = 100 }, .height = .{ .fixed = 50 }, .padding = .all(5) };
+    const looks = [_]image.Look{
+        .{ .fit = .fill },
+        .{ .fit = .contain },
+        .{ .fit = .cover },
+        .{ .fit = .none },
+        .{ .fit = .scale_down },
+        .{ .fit = .cover, .position = .top_left },
+        .{ .fit = .none, .position = .{ .x = .{ .fixed = -10 }, .y = .{ .percent = 1 } } },
+    };
+    const boxes: [looks.len]style.Box = @splat(box);
+    var window: TestWindow = try .init(gpa, testing.io, Gallery, .{ .sources = &sources, .boxes = &boxes, .looks = &looks, .runs = &runs }, .{ .size = .{ .w = 300, .h = 400 } });
+    defer window.deinit();
+    const handle = try window.addImage(try makePicture(gpa, 60, 60, gray));
+    const shown: [looks.len]image.Source = @splat(.{ .handle = handle });
+    sources = &shown;
+    try window.frame();
+
+    const records = try imageRecords(gpa, &window);
+    defer gpa.free(records);
+    try testing.expectEqual(looks.len, records.len);
+    // fill: the content box, every texel.
+    try expectRecord(records[0], .{ .x = 5, .y = 5, .w = 90, .h = 40 }, .{ 1, 1, 60, 60 });
+    // contain: 40 by 40, centered across.
+    try expectRecord(records[1], .{ .x = 30, .y = 55, .w = 40, .h = 40 }, .{ 1, 1, 60, 60 });
+    // cover: 90 by 90 from 25 above the box to 25 below it, so the rows
+    // from 16.7 to 43.3 show.
+    try expectRecord(records[2], .{ .x = 5, .y = 105, .w = 90, .h = 40 }, .{ 1, 18, 60, 26 });
+    // none: 60 by 60, centered, so the rows from 10 to 50 show.
+    try expectRecord(records[3], .{ .x = 20, .y = 155, .w = 60, .h = 40 }, .{ 1, 11, 60, 40 });
+    // scale-down: larger than the box, so as contain.
+    try expectRecord(records[4], .{ .x = 30, .y = 205, .w = 40, .h = 40 }, .{ 1, 1, 60, 60 });
+    // cover at the top left: the rows from 0 to 26.7 show.
+    try expectRecord(records[5], .{ .x = 5, .y = 255, .w = 90, .h = 40 }, .{ 1, 1, 60, 27 });
+    // none at `-10px 100%`: ten columns hang past the left, and the
+    // picture's bottom is on the box's.
+    try expectRecord(records[6], .{ .x = 5, .y = 305, .w = 50, .h = 40 }, .{ 11, 21, 50, 40 });
+}
+
+test "a picture's texels are uploaded once, however many frames draw it" {
+    const gpa = testing.allocator;
+    var runs: u32 = 0;
+    var sources: []const image.Source = &.{};
+    var window: TestWindow = try .init(gpa, testing.io, Gallery, .{ .sources = &sources, .runs = &runs }, .{});
+    defer window.deinit();
+    const handle = try window.addImage(try makePicture(gpa, 30, 20, gray));
+    const twice = [_]image.Source{ .{ .handle = handle }, .{ .handle = handle } };
+    sources = &twice;
+    try window.frame();
+    try testing.expectEqual(1, window.text.atlas.images_uploaded);
+
+    for (0..5) |_| {
+        window.invalidate();
+        try testing.expect(try window.core.update(&window.text));
+        try testing.expectEqual(0, window.core.scene.uploads.items.len);
+        try window.renderer.draw(&window.core.scene);
+    }
+    try testing.expectEqual(6, runs);
+    try testing.expectEqual(1, window.text.atlas.images_uploaded);
+    try testing.expectEqual(1, window.core.scene.images.pictures.items.len);
+}
+
+test "a warm frame that draws pictures allocates nothing" {
+    var failing: testing.FailingAllocator = .init(testing.allocator, .{});
+    const gpa = failing.allocator();
+    var runs: u32 = 0;
+    var sources: []const image.Source = &.{};
+    var window: TestWindow = try .init(gpa, testing.io, Gallery, .{ .sources = &sources, .runs = &runs }, .{});
+    defer window.deinit();
+    const small = try window.addImage(try makePicture(gpa, 30, 20, gray));
+    const large = try window.addImage(try makePicture(gpa, 2100, 10, gray));
+    const both = [_]image.Source{ .{ .handle = small }, .{ .handle = large } };
+    sources = &both;
+    const cold = failing;
+    try window.frame();
+    try testing.expect(failing.allocations > cold.allocations);
+
+    for (0..3) |_| {
+        const before = failing;
+        window.invalidate();
+        try window.frame();
+        try testing.expectEqual(before.allocations, failing.allocations);
+        try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
+    }
+    try testing.expectEqual(3, window.text.atlas.images_uploaded);
+}
+
+test "the room of the pictures no view draws comes back, and the next picture takes it" {
+    const gpa = testing.allocator;
+    var runs: u32 = 0;
+    var sources: []const image.Source = &.{};
+    var window: TestWindow = try .init(gpa, testing.io, Gallery, .{ .sources = &sources, .runs = &runs }, .{ .size = .{ .w = 100, .h = 100 } });
+    defer window.deinit();
+    // Each takes a page of its own: two of its cells are wider than a page.
+    var handles: [6]image.Handle = undefined;
+    for (handles[0..5]) |*handle| handle.* = try window.addImage(try makePicture(gpa, 1100, 1100, gray));
+    var shown: [5]image.Source = undefined;
+    for (&shown, handles[0..5]) |*source, handle| source.* = .{ .handle = handle };
+    sources = shown[0..4];
+    try window.frame();
+    try testing.expectEqual(4, window.text.atlas.images_uploaded);
+    const first_page = window.core.scene.images.at(0).tiles[0];
+
+    // A fifth finds no room while the four are drawn, which the window
+    // warns of once.
+    {
+        testing.log_level = .err;
+        defer testing.log_level = .warn;
+        sources = shown[0..5];
+        window.invalidate();
+        try window.frame();
+    }
+    try testing.expectEqual(4, window.text.atlas.images_uploaded);
+    {
+        const records = try imageRecords(gpa, &window);
+        defer gpa.free(records);
+        try testing.expectEqual(4, records.len);
+    }
+
+    // Drawn alone, it finds the room the others gave back, in the same
+    // frame.
+    sources = shown[4..5];
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(5, window.text.atlas.images_uploaded);
+    {
+        const records = try imageRecords(gpa, &window);
+        defer gpa.free(records);
+        try testing.expectEqual(1, records.len);
+        try testing.expectEqual(first_page.page, records[0].page);
+        try testing.expectEqual([4]u16{ first_page.rect.x, first_page.rect.y, 1100, 1100 }, records[0].a);
+    }
+    for (0..4) |i| try testing.expect(!window.core.scene.images.at(@intCast(i)).is_resident);
+
+    // Two come back, and stay in the atlas once no view draws them while
+    // nothing needs their room.
+    const three = [_]image.Source{ shown[4], shown[2], shown[3] };
+    sources = &three;
+    window.invalidate();
+    try window.frame();
+    sources = shown[4..5];
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(7, window.text.atlas.images_uploaded);
+    const third_cell = window.core.scene.images.at(2).tiles[0];
+    try testing.expect(window.core.scene.images.at(2).is_resident);
+    try testing.expect(window.core.scene.images.at(3).is_resident);
+
+    // A picture the app removes while no view draws it gives its room back
+    // at once, and a new one takes it while the other stays.
+    window.removeImage(handles[2]);
+    handles[5] = try window.addImage(try makePicture(gpa, 1100, 1100, gray));
+    const replaced = [_]image.Source{ shown[4], .{ .handle = handles[5] } };
+    sources = &replaced;
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(8, window.text.atlas.images_uploaded);
+    try testing.expect(window.core.scene.images.at(3).is_resident);
+    const records = try imageRecords(gpa, &window);
+    defer gpa.free(records);
+    try testing.expectEqual(2, records.len);
+    try testing.expectEqual(third_cell.page, records[1].page);
+    try testing.expectEqual(third_cell.rect.x, records[1].a[0]);
+}
+
+/// A window that the software renderer draws.
+const DrawnWindow = WindowOf(struct {
+    pub const Platform = TestBackend.Platform;
+    pub const Renderer = software.Renderer;
+    pub const Text = TestBackend.Text;
+});
+
+fn pixelAt(renderer: *const software.Renderer, x: usize, y: usize) [4]u8 {
+    return renderer.pixels()[(y * renderer.size[0] + x) * 4 ..][0..4].*;
+}
+
+test "a picture of 3000 by 3000 texels draws as tiles, with no seam" {
+    const gpa = testing.allocator;
+    var runs: u32 = 0;
+    var sources: []const image.Source = &.{};
+    // The first shows the picture at one texel a pixel, moved so that the
+    // corner where four tiles meet is at 100, 100. The second shrinks the
+    // whole picture into 300 by 300.
+    const boxes = [_]style.Box{
+        .{ .width = .{ .fixed = 200 }, .height = .{ .fixed = 200 } },
+        .{ .width = .{ .fixed = 300 }, .height = .{ .fixed = 300 } },
+    };
+    const offset: f32 = -@as(f32, Atlas.max_glyph_size - 100);
+    const looks = [_]image.Look{
+        .{ .fit = .none, .position = .{ .x = .{ .fixed = offset }, .y = .{ .fixed = offset } } },
+        .{ .fit = .fill },
+    };
+    var window: DrawnWindow = try .init(gpa, testing.io, Gallery, .{ .sources = &sources, .boxes = &boxes, .looks = &looks, .runs = &runs }, .{
+        .size = .{ .w = 300, .h = 500 },
+        .background = .rgb(0xffffff),
+    });
+    defer window.deinit();
+    const handle = try window.addImage(try makePicture(gpa, 3000, 3000, ramp));
+    const twice = [_]image.Source{ .{ .handle = handle }, .{ .handle = handle } };
+    sources = &twice;
+    try window.frame();
+    try testing.expectEqual(4, window.text.atlas.images_uploaded);
+    const records = try imageRecords(gpa, &window);
+    defer gpa.free(records);
+    try testing.expectEqual(4 + 4, records.len);
+
+    // At one texel a pixel, every pixel is its texel, on both sides of each
+    // seam.
+    const renderer = &window.renderer;
+    const shift: u32 = Atlas.max_glyph_size - 100;
+    for (0..200) |y| for (0..200) |x| {
+        try testing.expectEqual(ramp(@intCast(x + shift), @intCast(y + shift)), pixelAt(renderer, x, y));
+    };
+
+    // Shrunk, the ramps climb a step at a time across the seams at 204.6.
+    for ([_]usize{ 50, 204, 205, 290 }) |line| {
+        var last_red: u8 = 0;
+        var last_green: u8 = 0;
+        for (0..300) |i| {
+            const red = pixelAt(renderer, i, 200 + line)[0];
+            const green = pixelAt(renderer, line, 200 + i)[1];
+            try testing.expect(red >= last_red and red - last_red <= 2);
+            try testing.expect(green >= last_green and green - last_green <= 2);
+            last_red = red;
+            last_green = green;
+        }
+    }
+}
+
+/// A window's wake queue whose loop is an event that a test waits on.
+const Inbox = struct {
+    wake: input.Wake = .init(notify),
+    woken: Io.Event = .unset,
+
+    fn notify(wake: *input.Wake, io: Io) void {
+        const inbox: *Inbox = @fieldParentPtr("wake", wake);
+        inbox.woken.set(io);
+    }
+
+    /// Waits for a post, and hands what was posted to `window`.
+    fn deliver(inbox: *Inbox, window: anytype) !void {
+        try inbox.woken.wait(testing.io);
+        inbox.woken.reset();
+        var buffer: [input.Wake.capacity]input.Wake.Token = undefined;
+        try window.wake(inbox.wake.drain(testing.io, &buffer));
+    }
+};
+
+test "a body shows what it declares while its picture loads, then the picture, and then what it declares for a failure" {
+    const gpa = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const pattern = [_]u8{ 0xff, 0, 0, 0xff, 0, 0xff, 0, 0xff, 0, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
+    const encoded = try image.encodePng(gpa, 2, 2, &pattern);
+    defer gpa.free(encoded);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "photo.png", .data = encoded });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "broken.png", .data = encoded[0 .. encoded.len / 2] });
+
+    var inbox: Inbox = .{};
+    var runs: u32 = 0;
+    var shown: image.Shown = .failed;
+    var sources: []const image.Source = &.{};
+    var window: TestWindow = try .init(gpa, testing.io, Gallery, .{ .sources = &sources, .runs = &runs, .shown = &shown }, .{ .wake = &inbox.wake });
+    defer window.deinit();
+
+    var photo = [_]image.Source{.{ .handle = try window.loadImage(tmp.dir, "photo.png") }};
+    sources = &photo;
+    try window.frame();
+    try testing.expectEqual(image.Shown.loading, shown);
+    try testing.expectEqual(1, runs);
+
+    // The load ends off the frame, and the window takes it from its queue.
+    try inbox.deliver(&window);
+    try testing.expect(window.needsFrame());
+    try window.frame();
+    try testing.expectEqual(image.Shown.shown, shown);
+    try testing.expectEqual(2, runs);
+    {
+        const records = try imageRecords(gpa, &window);
+        defer gpa.free(records);
+        try testing.expectEqual(1, records.len);
+        try expectRecord(records[0], .{ .x = 0, .y = 0, .w = 2, .h = 2 }, .{ 1, 1, 2, 2 });
+    }
+    // Once is enough.
+    try window.frame();
+    try testing.expectEqual(2, runs);
+
+    photo[0] = .{ .handle = try window.loadImage(tmp.dir, "broken.png") };
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(image.Shown.loading, shown);
+    try inbox.deliver(&window);
+    try window.frame();
+    try testing.expectEqual(image.Shown.failed, shown);
+    try testing.expectEqual(4, runs);
+
+    // A file that is not there fails too, and so does a removed picture.
+    const missing = try window.loadImage(tmp.dir, "missing.png");
+    try inbox.deliver(&window);
+    try testing.expectEqual(image.Store.State.failed, window.core.scene.images.state(missing).?);
+    try testing.expectEqual(error.FileNotFound, window.core.scene.images.at(@truncate(@backingInt(missing))).err.?);
+    photo[0] = .{ .handle = try window.addImage(try makePicture(gpa, 3, 3, gray)) };
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(image.Shown.shown, shown);
+    window.removeImage(photo[0].handle);
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(image.Shown.failed, shown);
+}
+
+test "a body names a picture by its file's bytes, which a window with no wake queue decodes on the frame, once" {
+    const gpa = testing.allocator;
+    const pattern: [6][4]u8 = @splat(.{ 0x10, 0x20, 0x30, 0xff });
+    const encoded = try image.encodePng(gpa, 3, 2, std.mem.sliceAsBytes(&pattern));
+    defer gpa.free(encoded);
+    var runs: u32 = 0;
+    var shown: image.Shown = .failed;
+    const twice = [_]image.Source{ .{ .bytes = encoded }, .{ .bytes = encoded } };
+    var sources: []const image.Source = &twice;
+    var window: TestWindow = try .init(gpa, testing.io, Gallery, .{ .sources = &sources, .runs = &runs, .shown = &shown }, .{});
+    defer window.deinit();
+    try window.frame();
+    try testing.expectEqual(image.Shown.shown, shown);
+    try testing.expectEqual(1, window.core.scene.images.pictures.items.len);
+    const records = try imageRecords(gpa, &window);
+    defer gpa.free(records);
+    try testing.expectEqual(2, records.len);
+    try expectRecord(records[1], .{ .x = 0, .y = 2, .w = 3, .h = 2 }, .{ 1, 1, 3, 2 });
+
+    // Bytes in no format fail.
+    const garbage = [_]image.Source{.{ .bytes = "not a picture\n" }};
+    sources = &garbage;
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(image.Shown.failed, shown);
+}
+
+test "with a wake queue, a picture named by its bytes decodes off the frame" {
+    const gpa = testing.allocator;
+    const pattern: [4][4]u8 = @splat(.{ 0x10, 0x20, 0x30, 0xff });
+    const encoded = try image.encodePng(gpa, 2, 2, std.mem.sliceAsBytes(&pattern));
+    defer gpa.free(encoded);
+    var inbox: Inbox = .{};
+    var runs: u32 = 0;
+    var shown: image.Shown = .failed;
+    const once = [_]image.Source{.{ .bytes = encoded }};
+    var sources: []const image.Source = &once;
+    var window: TestWindow = try .init(gpa, testing.io, Gallery, .{ .sources = &sources, .runs = &runs, .shown = &shown }, .{ .wake = &inbox.wake });
+    defer window.deinit();
+    try window.frame();
+    try testing.expectEqual(image.Shown.loading, shown);
+    try inbox.deliver(&window);
+    try window.frame();
+    try testing.expectEqual(image.Shown.shown, shown);
+    try testing.expectEqual(2, runs);
+}

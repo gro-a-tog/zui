@@ -31,6 +31,7 @@ const field = @import("field.zig");
 const geometry = @import("geometry.zig");
 const hit = @import("hit.zig");
 const Icon = @import("icon.zig").Icon;
+const images = @import("image.zig");
 const inherit = @import("inherit.zig");
 const input = @import("input.zig");
 const looks = @import("looks.zig");
@@ -907,6 +908,97 @@ fn appendIcon(ui: *Ui, drawn: Icon, look: style.Icon) Allocator.Error!void {
         .color_source = if (look.color != null) Tape.own_color else ui.color_source,
         .own = .{ .size = look.size != null, .color = look.color != null },
     });
+}
+
+/// Declares an element that draws a picture in a box that `box` sizes and
+/// paints, fitted and placed as `look` says, and returns `.shown`. Its
+/// content size is the picture's own size, in logical pixels, as CSS sizes
+/// a replaced element: a side that `box` leaves to fit its content takes
+/// the picture's proportions from the other side, when that side is fixed
+/// or, for the height, when the width comes from the parent. Each `fit`
+/// side's minimum and maximum hold on their own.
+///
+/// While the picture loads, or when it failed or the app removed it, it
+/// declares nothing and returns `.loading` or `.failed`, and the body
+/// declares what shows in its place. A view that was told `.loading` runs
+/// again once, when the picture arrives.
+///
+/// The picture's texels go to the atlas the first time a frame draws it,
+/// and a frame after that uploads nothing. A picture larger than an atlas
+/// page draws as tiles. The element always has a decor, which holds the
+/// picture, and the picture draws over the element's background and
+/// border, cut to its content box. Its corners are not rounded.
+pub fn image(ui: *Ui, source: images.Source, box: style.Box, look: images.Look) images.Shown {
+    if (ui.err != null) return .loading;
+    return ui.appendImage(source, box, look) catch |err| {
+        if (ui.err == null) ui.err = err;
+        return .loading;
+    };
+}
+
+fn appendImage(ui: *Ui, source: images.Source, box: style.Box, look: images.Look) Allocator.Error!images.Shown {
+    const core = ui.core;
+    const store = &core.scene.images;
+    const index = switch (source) {
+        .handle => |handle| store.find(handle) orelse return .failed,
+        // An event pass starts nothing, since a render follows it.
+        .bytes => |bytes| if (ui.mode == .render)
+            try store.decodeBytes(core.gpa, core.io, core.wake, bytes)
+        else
+            store.findBytes(bytes) orelse return .loading,
+    };
+    const picture = store.at(index);
+    switch (picture.state) {
+        .loading => {
+            if (ui.mode == .render) try store.wait(core.gpa, index, core.views.items(.key)[ui.current]);
+            return .loading;
+        },
+        .failed, .removed => return .failed,
+        .ready => {},
+    }
+    const sized = imageBox(box, picture.width, picture.height);
+    const element = try ui.append(.box, sized);
+    // An event pass paints nothing and keeps no decor.
+    if (ui.mode == .render) {
+        if (!sized.hasDecor()) try ui.appendDecor(.init(element.index, sized));
+        const decors = ui.tape.decors.items;
+        decors[decors.len - 1].image = .{ .picture = index, .fit = look.fit, .position = look.position, .tint = look.tint };
+    }
+    return .shown;
+}
+
+/// `box` with the sides it leaves to its content sized by a picture of
+/// `width` by `height` texels, as `image` says.
+fn imageBox(box: style.Box, width: u32, height: u32) style.Box {
+    var sized = box;
+    const w: f32 = @floatFromInt(width);
+    const h: f32 = @floatFromInt(height);
+    const insets = box.insets();
+    const is_content_box = box.box_sizing == .content_box;
+    // What a fixed length holds past the content, by the box sizing.
+    const extra_w = if (is_content_box) 0 else insets.left + insets.right;
+    const extra_h = if (is_content_box) 0 else insets.top + insets.bottom;
+    switch (box.width) {
+        .fit => |limits| sized.width = .{ .fixed = std.math.clamp(switch (box.height) {
+            .fixed => |length| @max(length - extra_h, 0) * w / h,
+            .fit, .grow, .percent => w,
+        } + extra_w, limits.min, limits.max) },
+        .fixed => |length| if (box.height == .fit) {
+            const limits = box.height.fit;
+            sized.height = .{ .fixed = std.math.clamp(@max(length - extra_w, 0) * h / w + extra_h, limits.min, limits.max) };
+        },
+        .grow, .percent => if (box.height == .fit and box.aspect_ratio == 0) {
+            // Layout gives a `fit` height from the width by the ratio, of
+            // the content box under `content_box`.
+            sized.aspect_ratio = w / h;
+            sized.box_sizing = .content_box;
+        },
+    }
+    if (box.width == .fit and box.height == .fit) {
+        const limits = box.height.fit;
+        sized.height = .{ .fixed = std.math.clamp(h + extra_h, limits.min, limits.max) };
+    }
+    return sized;
 }
 
 /// Says what `node` is to a tool that reads the window, such as a screen

@@ -17,6 +17,15 @@
 //! document and its size in a map of its own, so a lookup of a glyph never
 //! hashes an icon's key, nor the reverse.
 //!
+//! Pictures share the `rgba8` pages with color glyphs, in bands of their own.
+//! A glyph keeps its room until `clear`, but a picture comes and goes, so a
+//! band is a row of cells that `removeImage` gives back: each band keeps the
+//! runs of its columns that are free, a band whose every column is free
+//! merges with the free bands beside it, and a free band at the bottom of
+//! its page gives its rows back to the page. A free band is cut to the
+//! height of the picture that takes it next. The atlas does not know which
+//! picture a cell holds: `image.Store` does, and says which to remove.
+//!
 //! The container follows std/hash_map.zig: `empty`, and the allocator on each
 //! call that needs one.
 
@@ -39,6 +48,8 @@ bitmap: std.ArrayList(u8) = .empty,
 generation: u32 = 0,
 /// How many times `get` and `getIcon` ran.
 lookups: u64 = 0,
+/// How many cells of pictures `addImage` uploaded.
+images_uploaded: u64 = 0,
 
 pub const empty: Atlas = .{};
 
@@ -72,9 +83,30 @@ const Shelf = struct {
     right: u16,
 };
 
+/// A row of the cells of pictures, which gives each back.
+const Band = struct {
+    y: u16,
+    height: u16,
+};
+
+/// Columns of a band that hold no picture: from `x`, `w` of them.
+const Span = struct {
+    /// The band's `y`, which names it in its page.
+    y: u16,
+    x: u16,
+    w: u16,
+};
+
 const Page = struct {
     shelves: std.ArrayList(Shelf) = .empty,
-    /// The first row below the last shelf.
+    /// The bands of pictures, by `y`.
+    bands: std.ArrayList(Band) = .empty,
+    /// The columns of the bands that hold no picture, by `y` and then by
+    /// `x`. Two spans of one band never touch: they merge.
+    spans: std.ArrayList(Span) = .empty,
+    /// How many pictures' cells the bands hold.
+    cells: u32 = 0,
+    /// The first row below the last shelf or band.
     bottom: u16 = 0,
 
     const Corner = struct { x: u16, y: u16 };
@@ -100,6 +132,151 @@ const Page = struct {
         defer page.bottom += height;
         return .{ .x = 0, .y = page.bottom };
     }
+
+    /// Finds room for a picture's cell in a band. It takes the band that
+    /// wastes the least height, under a quarter of the cell's, among those
+    /// with free columns enough. A free band that is taller is cut to the
+    /// cell's height, and past that a band is opened below the last shelf.
+    fn placeImage(page: *Page, gpa: Allocator, width: u16, height: u16) Allocator.Error!?Corner {
+        // Free spans and cells take turns along a band, so a band has at
+        // most one span more than it has cells. This cell may add a band,
+        // and `removeImage` adds a span before it merges, so with room for
+        // that many it never needs more.
+        try page.bands.ensureUnusedCapacity(gpa, 1);
+        try page.spans.ensureTotalCapacity(gpa, page.cells + page.bands.items.len + 3);
+        page.cells += 1;
+        var best: ?usize = null;
+        var best_height: u16 = std.math.maxInt(u16);
+        for (page.spans.items, 0..) |span, index| {
+            if (span.w < width) continue;
+            const band = page.bandAt(span.y);
+            if (band.height < height or band.height - height > height / 4 or band.height >= best_height) continue;
+            best = index;
+            best_height = band.height;
+        }
+        if (best) |index| return page.takeSpan(index, width);
+
+        var free: ?usize = null;
+        for (page.bands.items, 0..) |band, index| {
+            if (band.height < height or !page.isFree(band)) continue;
+            if (free == null or band.height < page.bands.items[free.?].height) free = index;
+        }
+        if (free) |index| {
+            const band = &page.bands.items[index];
+            if (band.height > height) {
+                const rest: Band = .{ .y = band.y + height, .height = band.height - height };
+                band.height = height;
+                page.bands.insertAssumeCapacity(index + 1, rest);
+                page.spans.insertAssumeCapacity(page.spanIndex(rest.y, 0), .{ .y = rest.y, .x = 0, .w = scene.atlas_page_size });
+            }
+            return page.takeSpan(page.spanIndex(band.y, 0), width);
+        }
+
+        if (scene.atlas_page_size - page.bottom < height) {
+            page.cells -= 1;
+            return null;
+        }
+        const y = page.bottom;
+        page.bands.appendAssumeCapacity(.{ .y = y, .height = height });
+        page.spans.appendAssumeCapacity(.{ .y = y, .x = 0, .w = scene.atlas_page_size });
+        page.bottom += height;
+        return page.takeSpan(page.spans.items.len - 1, width);
+    }
+
+    /// Gives back the `width` columns from `x` of the band at `y`. A band
+    /// left free merges with the free bands beside it, and gives its rows
+    /// back when it is the last thing in its page.
+    fn removeImage(page: *Page, x: u16, y: u16, width: u16) void {
+        page.cells -= 1;
+        const index = page.spanIndex(y, x);
+        page.spans.insertAssumeCapacity(index, .{ .y = y, .x = x, .w = width });
+        var at = index;
+        if (at + 1 < page.spans.items.len) {
+            const next = page.spans.items[at + 1];
+            if (next.y == y and x + width == next.x) {
+                page.spans.items[at].w += next.w;
+                _ = page.spans.orderedRemove(at + 1);
+            }
+        }
+        if (at > 0) {
+            const previous = &page.spans.items[at - 1];
+            if (previous.y == y and previous.x + previous.w == x) {
+                previous.w += page.spans.items[at].w;
+                _ = page.spans.orderedRemove(at);
+                at -= 1;
+            }
+        }
+        if (page.spans.items[at].w != scene.atlas_page_size) return;
+
+        var band_index = page.bandIndex(y);
+        if (band_index + 1 < page.bands.items.len) {
+            const below = page.bands.items[band_index + 1];
+            const band = &page.bands.items[band_index];
+            if (band.y + band.height == below.y and page.isFree(below)) {
+                band.height += below.height;
+                _ = page.bands.orderedRemove(band_index + 1);
+                _ = page.spans.orderedRemove(page.spanIndex(below.y, 0));
+            }
+        }
+        if (band_index > 0) {
+            const above = &page.bands.items[band_index - 1];
+            const band = page.bands.items[band_index];
+            if (above.y + above.height == band.y and page.isFree(above.*)) {
+                above.height += band.height;
+                _ = page.bands.orderedRemove(band_index);
+                _ = page.spans.orderedRemove(page.spanIndex(band.y, 0));
+                band_index -= 1;
+            }
+        }
+        const band = page.bands.items[band_index];
+        if (band.y + band.height == page.bottom) {
+            _ = page.bands.orderedRemove(band_index);
+            _ = page.spans.orderedRemove(page.spanIndex(band.y, 0));
+            page.bottom = band.y;
+        }
+    }
+
+    /// Cuts `width` columns from the start of span `index`, and returns
+    /// where they are.
+    fn takeSpan(page: *Page, index: usize, width: u16) Corner {
+        const span = &page.spans.items[index];
+        const corner: Corner = .{ .x = span.x, .y = span.y };
+        if (span.w == width) {
+            _ = page.spans.orderedRemove(index);
+        } else {
+            span.x += width;
+            span.w -= width;
+        }
+        return corner;
+    }
+
+    /// Whether no column of `band` holds a picture.
+    fn isFree(page: *const Page, band: Band) bool {
+        const index = page.spanIndex(band.y, 0);
+        if (index == page.spans.items.len) return false;
+        const span = page.spans.items[index];
+        return span.y == band.y and span.w == scene.atlas_page_size;
+    }
+
+    fn bandAt(page: *const Page, y: u16) Band {
+        return page.bands.items[page.bandIndex(y)];
+    }
+
+    fn bandIndex(page: *const Page, y: u16) usize {
+        for (page.bands.items, 0..) |band, index| {
+            if (band.y == y) return index;
+        }
+        unreachable; // Every span and every cell is in a band.
+    }
+
+    /// Where a span at `y` and `x` goes among the spans: the index of the
+    /// first one past it.
+    fn spanIndex(page: *const Page, y: u16, x: u16) usize {
+        for (page.spans.items, 0..) |span, index| {
+            if (span.y > y or (span.y == y and span.x >= x)) return index;
+        }
+        return page.spans.items.len;
+    }
 };
 
 /// The pages of one format.
@@ -121,9 +298,23 @@ const Sheet = struct {
         return .{ .page = index, .x = corner.x, .y = corner.y };
     }
 
+    fn placeImage(sheet: *Sheet, gpa: Allocator, width: u16, height: u16) Allocator.Error!?Cell {
+        for (sheet.pages[0..sheet.page_count], 0..) |*page, index| {
+            if (try page.placeImage(gpa, width, height)) |corner| return .{ .page = @intCast(index), .x = corner.x, .y = corner.y };
+        }
+        if (sheet.page_count == sheet.pages.len) return null;
+        const index = sheet.page_count;
+        const corner = (try sheet.pages[index].placeImage(gpa, width, height)).?;
+        sheet.page_count += 1;
+        return .{ .page = index, .x = corner.x, .y = corner.y };
+    }
+
     fn clear(sheet: *Sheet) void {
         for (&sheet.pages) |*page| {
             page.shelves.clearRetainingCapacity();
+            page.bands.clearRetainingCapacity();
+            page.spans.clearRetainingCapacity();
+            page.cells = 0;
             page.bottom = 0;
         }
         sheet.page_count = 0;
@@ -134,7 +325,11 @@ pub fn deinit(atlas: *Atlas, gpa: Allocator) void {
     atlas.glyphs.deinit(gpa);
     atlas.icons.deinit(gpa);
     for (&atlas.sheets.values) |*sheet| {
-        for (&sheet.pages) |*page| page.shelves.deinit(gpa);
+        for (&sheet.pages) |*page| {
+            page.shelves.deinit(gpa);
+            page.bands.deinit(gpa);
+            page.spans.deinit(gpa);
+        }
     }
     atlas.bitmap.deinit(gpa);
     atlas.* = undefined;
@@ -236,6 +431,72 @@ fn add(atlas: *Atlas, gpa: Allocator, image: text.GlyphImage, bitmap: []const u8
         .bearing_x = image.bearing_x,
         .bearing_y = image.bearing_y,
     };
+}
+
+/// Where the texels of one cell of a picture sit in the `rgba8` atlas.
+pub const ImageCell = struct {
+    page: u16,
+    /// The texels, without the border.
+    rect: scene.AtlasRect,
+};
+
+/// A rectangle of a picture's texels: `height` rows of `width` texels, four
+/// bytes each, RGBA8 with straight alpha. Each row starts `stride` bytes
+/// after the one above.
+pub const Texels = struct {
+    width: u16,
+    height: u16,
+    stride: usize,
+    bytes: []const u8,
+
+    /// The texels of a whole picture whose rows follow one another.
+    pub fn of(width: u16, height: u16, bytes: []const u8) Texels {
+        return .{ .width = width, .height = height, .stride = @as(usize, width) * 4, .bytes = bytes };
+    }
+};
+
+/// Finds room for `texels` in a band of the `rgba8` pages, and appends them
+/// to `target` as an upload, inside a clear border as a glyph's are. Returns
+/// null when no page has room. It never calls `clear`, since the pictures
+/// already in the atlas are on screen until their owner removes them, and it
+/// never gives a glyph's room to a picture, nor the reverse.
+///
+/// Asserts that neither side is zero or past `max_glyph_size`.
+pub fn addImage(atlas: *Atlas, gpa: Allocator, texels: Texels, target: *scene.Scene) Allocator.Error!?ImageCell {
+    assert(texels.width > 0);
+    assert(texels.width <= max_glyph_size);
+    assert(texels.height > 0);
+    assert(texels.height <= max_glyph_size);
+    const width = texels.width + 2 * border;
+    const height = texels.height + 2 * border;
+    const row_bytes = @as(usize, width) * 4;
+    try target.uploads.ensureUnusedCapacity(gpa, 1);
+    try target.upload_bytes.ensureUnusedCapacity(gpa, row_bytes * height);
+    const cell = try atlas.sheets.getPtr(.rgba8).placeImage(gpa, width, height) orelse return null;
+
+    const start = target.upload_bytes.items.len;
+    const bytes = target.upload_bytes.addManyAsSliceAssumeCapacity(row_bytes * height);
+    @memset(bytes, 0);
+    const texel_row_bytes = @as(usize, texels.width) * 4;
+    for (0..texels.height) |row| {
+        const from = texels.bytes[row * texels.stride ..][0..texel_row_bytes];
+        @memcpy(bytes[(row + border) * row_bytes + border * 4 ..][0..texel_row_bytes], from);
+    }
+    target.uploads.appendAssumeCapacity(.{
+        .format = .rgba8,
+        .page = cell.page,
+        .rect = .{ .x = cell.x, .y = cell.y, .w = width, .h = height },
+        .start = @intCast(start),
+    });
+    atlas.images_uploaded += 1;
+    return .{ .page = cell.page, .rect = .{ .x = cell.x + border, .y = cell.y + border, .w = texels.width, .h = texels.height } };
+}
+
+/// Gives back the room of a cell that `addImage` returned under the current
+/// `generation`. A cell from before the last `clear` has no room to give.
+pub fn removeImage(atlas: *Atlas, cell: ImageCell) void {
+    const page = &atlas.sheets.getPtr(.rgba8).pages[cell.page];
+    page.removeImage(cell.rect.x - border, cell.rect.y - border, cell.rect.w + 2 * border);
 }
 
 /// A stand-in stack whose glyph is a box of the size its key asks for.
@@ -461,4 +722,168 @@ test "an icon's raster shares the pages with glyphs, under a key of its own" {
     atlas.clear();
     _ = try atlas.getIcon(gpa, &covers, drawn, 16, 16, &target);
     try std.testing.expectEqual(4, covers.calls);
+}
+
+/// `count` texels of one color, for a stand-in picture.
+fn solid(comptime count: usize, value: u8) [count * 4]u8 {
+    return @splat(value);
+}
+
+test "a picture's cell is uploaded inside a clear border, in a band apart from color glyphs" {
+    const gpa = std.testing.allocator;
+    var atlas: Atlas = .empty;
+    defer atlas.deinit(gpa);
+    var target: scene.Scene = .empty;
+    defer target.deinit(gpa);
+    var boxes: Boxes = .{};
+
+    const emoji = try atlas.get(gpa, &boxes, Boxes.key(6, 6, 0, .rgba8), &target);
+    const texels = solid(2 * 2, 0xab);
+    const cell = (try atlas.addImage(gpa, .of(2, 2, &texels), &target)).?;
+    try std.testing.expectEqual(0, cell.page);
+    try std.testing.expectEqual(2, cell.rect.w);
+    try std.testing.expect(!overlaps(emoji.rect, cell.rect));
+    // The glyph's shelf is 8 rows tall and has room beside the glyph, but
+    // the picture opened a band below it.
+    try std.testing.expectEqual(8 + border, cell.rect.y);
+    try std.testing.expectEqual(1, atlas.images_uploaded);
+
+    const upload = target.uploads.items[1];
+    try std.testing.expectEqual(scene.AtlasFormat.rgba8, upload.format);
+    try std.testing.expectEqual(scene.AtlasRect{ .x = 0, .y = 8, .w = 4, .h = 4 }, upload.rect);
+    const bytes = target.upload_bytes.items[upload.start..];
+    try std.testing.expectEqual(4 * 4 * 4, bytes.len);
+    try std.testing.expectEqualSlices(u8, &solid(4, 0), bytes[0..16]);
+    try std.testing.expectEqualSlices(u8, &(solid(1, 0) ++ solid(2, 0xab) ++ solid(1, 0)), bytes[16..32]);
+
+    // A glyph that comes after goes beside the first, and takes no room in
+    // the band.
+    const later = try atlas.get(gpa, &boxes, Boxes.key(6, 6, 1, .rgba8), &target);
+    try std.testing.expect(!overlaps(later.rect, cell.rect));
+    try std.testing.expectEqual(scene.AtlasRect{ .x = 9, .y = 1, .w = 6, .h = 6 }, later.rect);
+}
+
+test "a picture's room comes back and the next picture takes it" {
+    const gpa = std.testing.allocator;
+    var atlas: Atlas = .empty;
+    defer atlas.deinit(gpa);
+    var target: scene.Scene = .empty;
+    defer target.deinit(gpa);
+
+    const texels = solid(30 * 20, 1);
+    const first = (try atlas.addImage(gpa, .of(30, 20, &texels), &target)).?;
+    const second = (try atlas.addImage(gpa, .of(30, 20, &texels), &target)).?;
+    try std.testing.expectEqual(first.rect.y, second.rect.y);
+    try std.testing.expectEqual(first.rect.x + 32, second.rect.x);
+
+    atlas.removeImage(first);
+    const third = (try atlas.addImage(gpa, .of(28, 19, &texels), &target)).?;
+    try std.testing.expectEqual(first.rect.x, third.rect.x);
+    try std.testing.expectEqual(first.rect.y, third.rect.y);
+
+    // A picture that leaves the band free gives its rows back, so a picture
+    // of a whole page fits, where it would not beside the others.
+    atlas.removeImage(second);
+    atlas.removeImage(third);
+    const page = &atlas.sheets.getPtr(.rgba8).pages[0];
+    try std.testing.expectEqual(0, page.bottom);
+    try std.testing.expectEqual(0, page.bands.items.len);
+    try std.testing.expectEqual(0, page.spans.items.len);
+    const whole = try gpa.alloc(u8, @as(usize, max_glyph_size) * max_glyph_size * 4);
+    defer gpa.free(whole);
+    const large = (try atlas.addImage(gpa, .of(max_glyph_size, max_glyph_size, whole), &target)).?;
+    try std.testing.expectEqual(0, large.page);
+    try std.testing.expectEqual(scene.AtlasRect{ .x = 1, .y = 1, .w = max_glyph_size, .h = max_glyph_size }, large.rect);
+}
+
+test "a free band between glyph shelves merges, is cut to the next picture, and holds no glyph" {
+    const gpa = std.testing.allocator;
+    var atlas: Atlas = .empty;
+    defer atlas.deinit(gpa);
+    var target: scene.Scene = .empty;
+    defer target.deinit(gpa);
+    var boxes: Boxes = .{};
+
+    const texels = solid(10 * 30, 1);
+    const top = (try atlas.addImage(gpa, .of(10, 30, &texels), &target)).?;
+    const middle = (try atlas.addImage(gpa, .of(10, 10, &texels), &target)).?;
+    // A glyph's shelf below the two bands keeps them from the page's bottom.
+    const glyph = try atlas.get(gpa, &boxes, Boxes.key(4, 4, 0, .rgba8), &target);
+    try std.testing.expectEqual(32 + 12 + border, glyph.rect.y);
+
+    atlas.removeImage(top);
+    atlas.removeImage(middle);
+    const page = &atlas.sheets.getPtr(.rgba8).pages[0];
+    try std.testing.expectEqual(1, page.bands.items.len);
+    try std.testing.expectEqual(Band{ .y = 0, .height = 44 }, page.bands.items[0]);
+
+    // A picture shorter than the free band takes its top, and the rest stays
+    // free for the next.
+    const short = (try atlas.addImage(gpa, .of(50, 5, &texels), &target)).?;
+    try std.testing.expectEqual(scene.AtlasRect{ .x = 1, .y = 1, .w = 50, .h = 5 }, short.rect);
+    const tall = (try atlas.addImage(gpa, .of(5, 35, &texels), &target)).?;
+    try std.testing.expectEqual(scene.AtlasRect{ .x = 1, .y = 8, .w = 5, .h = 35 }, tall.rect);
+    // The band's room is no glyph's.
+    const next_glyph = try atlas.get(gpa, &boxes, Boxes.key(4, 4, 1, .rgba8), &target);
+    try std.testing.expectEqual(glyph.rect.y, next_glyph.rect.y);
+}
+
+test "pictures that come and go in any order never overlap, and leave every page empty" {
+    const gpa = std.testing.allocator;
+    var atlas: Atlas = .empty;
+    defer atlas.deinit(gpa);
+    var target: scene.Scene = .empty;
+    defer target.deinit(gpa);
+    var prng: std.Random.DefaultPrng = .init(0x1ac0);
+    const random = prng.random();
+    const texels = try gpa.alloc(u8, 400 * 400 * 4);
+    defer gpa.free(texels);
+
+    var live: std.ArrayList(ImageCell) = .empty;
+    defer live.deinit(gpa);
+    for (0..4000) |_| {
+        if (live.items.len != 0 and random.uintLessThan(u32, 3) == 0) {
+            atlas.removeImage(live.swapRemove(random.uintLessThan(usize, live.items.len)));
+        } else {
+            const width = random.intRangeAtMost(u16, 1, 400);
+            const height = random.intRangeAtMost(u16, 1, 400);
+            const cell = try atlas.addImage(gpa, .of(width, height, texels[0 .. @as(usize, width) * height * 4]), &target) orelse {
+                // Full: give back half, as an owner that removes pictures
+                // no frame shows would.
+                for (0..live.items.len / 2) |_| atlas.removeImage(live.pop().?);
+                continue;
+            };
+            try std.testing.expect(cell.rect.x + cell.rect.w + border <= scene.atlas_page_size);
+            try std.testing.expect(cell.rect.y + cell.rect.h + border <= scene.atlas_page_size);
+            for (live.items) |other| {
+                if (other.page != cell.page) continue;
+                const grown: scene.AtlasRect = .{ .x = cell.rect.x - border, .y = cell.rect.y - border, .w = cell.rect.w + 2 * border, .h = cell.rect.h + 2 * border };
+                try std.testing.expect(!overlaps(grown, other.rect));
+            }
+            try live.append(gpa, cell);
+        }
+        target.uploads.clearRetainingCapacity();
+        target.upload_bytes.clearRetainingCapacity();
+    }
+    while (live.pop()) |cell| atlas.removeImage(cell);
+    for (atlas.sheets.getPtr(.rgba8).pages) |page| {
+        try std.testing.expectEqual(0, page.bottom);
+        try std.testing.expectEqual(0, page.bands.items.len);
+        try std.testing.expectEqual(0, page.cells);
+    }
+}
+
+test "clear forgets every picture's cell with the glyphs" {
+    const gpa = std.testing.allocator;
+    var atlas: Atlas = .empty;
+    defer atlas.deinit(gpa);
+    var target: scene.Scene = .empty;
+    defer target.deinit(gpa);
+
+    const texels = solid(8 * 8, 1);
+    _ = (try atlas.addImage(gpa, .of(8, 8, &texels), &target)).?;
+    atlas.clear();
+    const again = (try atlas.addImage(gpa, .of(8, 8, &texels), &target)).?;
+    try std.testing.expectEqual(scene.AtlasRect{ .x = 1, .y = 1, .w = 8, .h = 8 }, again.rect);
+    try std.testing.expectEqual(1, atlas.generation);
 }
