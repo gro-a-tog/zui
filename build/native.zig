@@ -11,6 +11,7 @@ const examples = [_][]const u8{
     "icons",
     "paragraph",
     "scroll",
+    "styled",
     "table",
     "todo",
 };
@@ -55,7 +56,7 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
             },
         }),
     });
-    b.step("test-todo", "Run the test of examples/todo.zig, which opens no window").dependOn(&b.addRunArtifact(todo_test).step);
+    b.step("test-todo", "Run the test of examples/todo.zig, which opens no window").dependOn(&@import("tests.zig").run(b, todo_test).step);
 }
 
 /// Returns the module whose root is `src/backend/native/root.zig`, the backend an app hands

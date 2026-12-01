@@ -9,7 +9,7 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
     _ = test_step;
 
     const tests = b.addTest(.{ .name = "xkb", .root_module = module(b, zui) });
-    const run = b.addRunArtifact(tests);
+    const run = @import("tests.zig").run(b, tests);
     // xkbcommon reads the default names, the user's keymaps and the user's
     // compose file from these, and the tests must not depend on whose
     // machine they run on.
