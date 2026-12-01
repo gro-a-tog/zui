@@ -49,11 +49,9 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
     addShaders(b, tests_module);
 
     const tests = b.addTest(.{ .name = "vulkan", .root_module = tests_module });
-    const run_tests = b.addRunArtifact(tests);
+    const run_tests = @import("tests.zig").run(b, tests);
     // The tests save a report under a path that starts at the build root.
     run_tests.setCwd(b.path("."));
-    // The result depends on the driver, which no cache key covers.
-    run_tests.has_side_effects = true;
     const gpu_step = b.step("test-vulkan", "Run the Vulkan renderer's tests, which need a GPU");
     gpu_step.dependOn(&run_tests.step);
 
@@ -70,8 +68,7 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
             .{ .name = "vulkan", .module = renderer },
         },
     }) });
-    const run_context_tests = b.addRunArtifact(context_tests);
-    run_context_tests.has_side_effects = true;
+    const run_context_tests = @import("tests.zig").run(b, context_tests);
     gpu_step.dependOn(&run_context_tests.step);
 
     // The demo draws into a file, or into a window of the Wayland platform.

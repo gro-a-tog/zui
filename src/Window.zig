@@ -28,10 +28,13 @@ const moveClip = @import("scene.zig").moveClip;
 const composeScene = @import("scene.zig").compose;
 const event_pass = @import("event_pass.zig");
 const Delivery = event_pass.Delivery;
+const field = @import("field.zig");
 const focus = @import("focus.zig");
 const Tape = @import("Tape.zig");
 const text = @import("text.zig");
 const text_element = @import("text/element.zig");
+const TextInput = @import("TextInput.zig");
+const timer = @import("timer.zig");
 const Ui = @import("Ui.zig");
 const view = @import("view.zig");
 const Self = @This();
@@ -93,6 +96,18 @@ key_took_action: bool = false,
 contexts: std.ArrayList(Tape.Id) = .empty,
 /// Where a worker posts the wake that `Ui.invalidator` hands it.
 wake: ?*input.Wake,
+/// What zui keeps for each text field, by its element's key.
+text_fields: field.Store = .empty,
+/// The timers the views declared.
+timers: timer.Queue = .empty,
+/// The window's clock, as whoever drives the window last set it. Its
+/// natural alignment of 16 would raise the window's, and an app finds its
+/// window from the field of the wake queue, which has less.
+now: Io.Timestamp align(8) = .zero,
+/// The timer whose event pass is under way.
+firing: ?timer.Fired = null,
+/// The clipboard both ways, and what an input method composes.
+text_input: TextInput = .empty,
 
 /// The root view is always row 0.
 pub const root = 0;
@@ -175,6 +190,9 @@ pub fn deinit(core: *Self) void {
     for (core.scratch.items) |*tape| tape.deinit(gpa);
     core.scratch.deinit(gpa);
     core.contexts.deinit(gpa);
+    core.text_fields.deinit(gpa);
+    core.timers.deinit(gpa);
+    core.text_input.deinit(gpa);
     core.* = undefined;
 }
 
@@ -398,6 +416,7 @@ pub fn endRender(core: *Self, index: u32) void {
             _ = children.swapRemove(i);
         }
     }
+    if (core.timers.count() != 0) timer.sweep(core, index);
     if (core.removed_keys > core.by_key.capacity() / 2) {
         core.by_key.rehash(std.hash_map.AutoContext(Tape.Key){});
         core.removed_keys = 0;
@@ -436,7 +455,7 @@ fn Leaf(comptime System: type) type {
             const core = leaf.core;
             const payload = leaf.payloads[@backingInt(node)];
             return switch (leaf.kinds[@backingInt(node)]) {
-                .box => unreachable,
+                .box, .icon => unreachable,
                 .slot => core.viewSize(leaf.system, leaf.views, payload, width),
                 .text => text_element.measure(leaf.system, core.gpa, leaf.tape, payload, core.scene.scale, core.frame, width),
             };
@@ -524,6 +543,7 @@ fn layoutView(core: *Self, system: anytype, views: Rows.Slice, index: u32, width
 
 /// Paints the segment of every view that was laid out since the last paint.
 fn paint(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
+    try field.place(core, system);
     const views = core.views.slice();
     const segments = views.items(.segment);
     for (core.repaint.items) |index| {
@@ -549,9 +569,9 @@ fn checkLists(core: *Self, index: u32) void {
     }
 }
 
-/// Paints again every view that shows text, after the glyph atlas started
-/// over: the glyph records painted before point at pages that were cleared,
-/// in views that have no other reason to paint.
+/// Paints again every view that shows text or icons, after the glyph atlas
+/// started over: the glyph records painted before point at pages that were
+/// cleared, in views that have no other reason to paint.
 ///
 /// A pass in which the atlas does not start over leaves every record good.
 /// The first pass may meet glyphs that nothing shows any more, left by a
@@ -566,7 +586,7 @@ fn repaintText(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
         const generation = system.atlas.generation;
         // A row with no view has an empty tape.
         for (views.items(.tape), 0..) |*tape, index| {
-            if (tape.texts.items.len == 0) continue;
+            if (tape.texts.items.len == 0 and tape.icons.items.len == 0) continue;
             try paintSegment(&core.scene, core.gpa, system, core.frame, tape, segments[index], segments);
             core.stats.segments_painted += 1;
         }
@@ -636,6 +656,7 @@ fn destroyView(core: *Self, index: u32) void {
     for (children.items) |child| core.destroyView(child);
     children.clearRetainingCapacity();
 
+    if (core.timers.count() != 0) timer.drop(core, index);
     // The memory waits in the row for the next view of the same type.
     views.items(.header)[index].retire(core.io);
     views.items(.retired)[index] = views.items(.header)[index];
@@ -735,16 +756,19 @@ pub fn Window(comptime Backend: type) type {
                 .resize => |to| try window.resize(to.size, to.scale),
                 .pointer_move => |to| try Pointer.move(core, to),
                 .pointer_leave => try Pointer.leave(core),
-                .pointer_button => |button| switch (button.button) {
-                    .left => if (button.pressed) try Pointer.press(core, button.position) else try Pointer.release(core, button.position),
-                    // The other buttons reach no view yet.
-                    .middle, .right => try Pointer.move(core, button.position),
+                .pointer_button => |button| if (button.pressed) {
+                    try Pointer.press(core, button.position, button.button);
+                } else {
+                    try Pointer.release(core, button.position, button.button);
                 },
                 .scroll => |scroll| try Pointer.scroll(core, scroll.position, scroll.delta),
                 .key => |key| if (key.pressed) {
                     core.key_took_action = try focus.keyDown(core, key.keystroke);
                 },
                 .text => |committed| if (!after_action) try focus.commitText(core, committed),
+                .commit => |committed| try TextInput.commit(core, committed),
+                .preedit => |preedit| try TextInput.setPreedit(core, preedit),
+                .paste => |pasted| try TextInput.paste(core, pasted),
                 .frame_ready, .close_requested => {},
             }
         }
@@ -762,6 +786,29 @@ pub fn Window(comptime Backend: type) type {
                 },
                 .everything => try event_pass.runAll(core, .{ .wake = null }),
             }
+        }
+
+        /// Sets the window's clock to `now`, a reading of the awake clock,
+        /// and runs the views whose timers are due by then.
+        pub fn runTimers(window: *@This(), now: Io.Timestamp) !void {
+            try timer.runDue(&window.core, now);
+        }
+
+        /// Runs the views that asked to run at the next frame. An app
+        /// calls this when the platform takes a frame, before `frame`.
+        pub fn runFrameTimers(window: *@This()) !void {
+            try timer.runFrame(&window.core);
+        }
+
+        /// When the first timer that has a time comes due, on the clock
+        /// `runTimers` reads. An app sleeps no longer than this.
+        pub fn nextDeadline(window: *const @This()) ?Io.Timestamp {
+            return timer.nextDeadline(&window.core);
+        }
+
+        /// Whether a view waits for the next frame.
+        pub fn hasFrameTimers(window: *@This()) bool {
+            return timer.hasFrame(&window.core);
         }
 
         /// Whether the next `frame` has anything to draw. An app asks the
@@ -1367,4 +1414,62 @@ test "a view below the window's edge is not placed" {
     // the fifth at 72, past the edge at 60.
     try testing.expectEqual(4, window.core.stats.placements);
     try testing.expectEqual(8, window.renderer.count());
+}
+
+const icon = @import("icon.zig");
+
+/// Two views side by side, each a row of icons so large that four fill the
+/// atlas: a raster 1,100 pixels square takes a page of 2,048 to itself.
+const Posters = struct {
+    pub const Props = struct { second: *const []const icon.Icon, first_runs: *u32 };
+
+    const first: []const icon.Icon = &.{icon.set.check};
+
+    pub fn render(_: *Posters, ui: *Ui, props: Props) !void {
+        const row = ui.open(.{ .direction = .row });
+        defer ui.close(row);
+        _ = ui.mount(Poster, .{ .icons = first, .runs = props.first_runs }, .{ .id = .named("first") });
+        _ = ui.mount(Poster, .{ .icons = props.second.* }, .{ .id = .named("second") });
+    }
+
+    const Poster = struct {
+        pub const Props = struct { icons: []const icon.Icon, runs: ?*u32 = null };
+
+        pub fn render(_: *Poster, ui: *Ui, props: Poster.Props) !void {
+            if (props.runs) |runs| runs.* += 1;
+            const row = ui.open(.{ .direction = .row });
+            defer ui.close(row);
+            for (props.icons) |drawn| ui.icon(drawn, .{ .size = 1100 });
+        }
+    };
+};
+
+test "an atlas that fills and starts over paints again a view that shows only icons" {
+    var second: []const icon.Icon = &.{ icon.set.plus, icon.set.minus, icon.set.close };
+    var first_runs: u32 = 0;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Posters, .{ .second = &second, .first_runs = &first_runs }, .{ .size = .{ .w = 100, .h = 100 } });
+    defer window.deinit();
+    try window.frame();
+    try testing.expectEqual(0, window.text.atlas.generation);
+    try testing.expectEqual(4, window.text.stack.rasterize_icon_calls);
+
+    // A fifth icon finds no room, so the atlas starts over. The first view
+    // did not change, and its record points at a page that was cleared, so
+    // its segment is painted again and its icon rasterized again.
+    const segments = window.core.scene.segments.items;
+    const first_segment = window.core.views.items(.segment)[1];
+    const generation = segments[first_segment].generation;
+    second = &.{icon.set.search};
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(1, window.text.atlas.generation);
+    try testing.expectEqual(1, window.core.atlas_generation);
+    try testing.expectEqual(1, first_runs);
+    try testing.expect(segments[first_segment].generation != generation);
+    try testing.expectEqual(6, window.text.stack.rasterize_icon_calls);
+
+    const record = segments[first_segment].records.items[0];
+    const held = window.text.atlas.icons.get(.{ .id = icon.set.check.id, .width = 1100, .height = 1100 }).?;
+    try testing.expectEqual([4]u16{ held.rect.x, held.rect.y, held.rect.w, held.rect.h }, record.a);
+    try testing.expectEqual(held.page, record.page);
 }

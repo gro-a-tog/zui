@@ -12,13 +12,9 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
     const tests = b.addTest(.{ .name = "text-stack", .root_module = module(b, zui) });
     const step = b.step("test-text-stack", "Run the text stack's tests, which need Fontconfig, FreeType, HarfBuzz and installed fonts");
 
-    const run = b.addRunArtifact(tests);
     // One test writes a picture of drawn text to the file that
-    // `ZUI_TEXT_SPECIMEN` names, and a cached run would write nothing. The
-    // build keeps its configuration from one invocation to the next, so
-    // asking here whether the variable is set would answer for the
-    // invocation that configured. The run is never cached instead.
-    run.has_side_effects = true;
+    // `ZUI_TEXT_SPECIMEN` names, which a run from the cache would not write.
+    const run = @import("tests.zig").run(b, tests);
     step.dependOn(&run.step);
 
     // The same tests as a machine with no font installed runs them, where
@@ -34,7 +30,7 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
         \\</fontconfig>
         \\
     );
-    const bare = b.addRunArtifact(tests);
+    const bare = @import("tests.zig").run(b, tests);
     bare.setName("run test text-stack with no font installed");
     bare.setCwd(no_fonts.getDirectory());
     bare.setEnvironmentVariable("FONTCONFIG_PATH", ".");
