@@ -19,8 +19,8 @@ const examples = [_][]const u8{
 pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) void {
     // The backend's own code runs only against a compositor and a GPU. The
     // loop it plugs into is tested in the core, on the testing backend.
-    _ = test_step;
     const native = module(b, zui);
+    addScreenReader(b, zui, test_step);
 
     for (examples) |name| {
         const exe = b.addExecutable(.{
@@ -57,6 +57,26 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
         }),
     });
     b.step("test-todo", "Run the test of examples/todo.zig, which opens no window").dependOn(&@import("tests.zig").run(b, todo_test).step);
+}
+
+/// The screen reader provider and the D-Bus client under it. Their own
+/// tests need nothing from the system and run in the shared step. The tests
+/// that start a bus need `dbus-daemon`, and have a step of their own.
+fn addScreenReader(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) void {
+    const tests = @import("tests.zig");
+    const bus = dbusModule(b, zui);
+    test_step.dependOn(&tests.run(b, b.addTest(.{ .name = "dbus", .root_module = bus })).step);
+}
+
+/// Returns the D-Bus client, a module with no import and nothing linked.
+/// Every call returns the same module.
+fn dbusModule(b: *std.Build, zui: *std.Build.Module) *std.Build.Module {
+    if (b.modules.get("dbus")) |bus| return bus;
+    return b.addModule("dbus", .{
+        .root_source_file = b.path("src/backend/linux/dbus/root.zig"),
+        .target = zui.resolved_target orelse b.graph.host,
+        .optimize = zui.optimize orelse .debug,
+    });
 }
 
 /// Returns the module whose root is `src/backend/native/root.zig`, the backend an app hands
