@@ -43,17 +43,29 @@ pub const WindowOptions = struct {
 ///         surface(window: *Window) Surface
 ///         requestFrame(window: *Window) void
 ///         wake(window: *Window) void
+///         copy(window: *Window, selection: input.Selection, text: []const u8) Allocator.Error!void
+///         requestPaste(window: *Window, selection: input.Selection) void
+///         setTextInput(window: *Window, text_input: ?input.TextInput) void
 ///
 /// `wait` blocks until an event arrives, a window is woken, or the timeout
 /// passes. It fills `out` and returns how many events it wrote. `size` is in
 /// logical pixels. `requestFrame` asks the system to say when it will take
 /// another frame, and a `frame_ready` event follows. `wake` may be called
 /// from any thread and makes `wait` return.
+///
+/// `copy` puts a copy of `text` on a selection. `requestPaste` asks for the
+/// text on one, and a `paste` event for the window follows once the text
+/// has arrived, which may take many calls to `wait` and must block none of
+/// them. `setTextInput` turns the input method on for the window, or off
+/// with null.
 pub fn checkPlatform(comptime Platform: type) void {
     inline for (.{ "Options", "init", "deinit", "openWindow", "closeWindow", "wait", "Window" }) |name| {
         if (!@hasDecl(Platform, name)) @compileError(@typeName(Platform) ++ " is not a platform: it has no `" ++ name ++ "`");
     }
     inline for (.{ "id", "size", "scale", "surface", "requestFrame", "wake" }) |name| {
+        if (!@hasDecl(Platform.Window, name)) @compileError(@typeName(Platform.Window) ++ " is not a platform window: it has no `" ++ name ++ "`");
+    }
+    inline for (.{ "copy", "requestPaste", "setTextInput" }) |name| {
         if (!@hasDecl(Platform.Window, name)) @compileError(@typeName(Platform.Window) ++ " is not a platform window: it has no `" ++ name ++ "`");
     }
 }

@@ -70,6 +70,11 @@ pub const Keystroke = struct {
 /// A window of one platform, as the platform numbers it.
 pub const WindowId = enum(u32) { _ };
 
+/// An event owns no memory. The bytes that `commit`, `preedit` and `paste`
+/// point to belong to the platform and are invalidated with its next call to
+/// `wait`, as `Entry.name` of a `std.Io.Dir.Reader` is with the next `read`.
+/// A window handles such an event in `dispatch` and copies what it keeps
+/// longer.
 pub const Event = union(enum) {
     /// The pointer moved to this position in the window.
     pointer_move: geometry.Point,
@@ -81,6 +86,14 @@ pub const Event = union(enum) {
     key: struct { keystroke: Keystroke, pressed: bool, repeat: bool },
     /// Text that a key or an input method committed.
     text: Text,
+    /// UTF-8 that an input method committed, of any length. It goes where
+    /// `text` goes.
+    commit: []const u8,
+    /// What an input method composes at the caret changed.
+    preedit: Preedit,
+    /// The text of a selection, which `requestPaste` asked the platform
+    /// for. A selection that holds no text gives an empty `text`.
+    paste: Paste,
     /// The window's size in logical pixels or its scale changed.
     resize: struct { size: geometry.Size, scale: f32 },
     /// The compositor is ready to take another frame.
@@ -104,6 +117,42 @@ pub const Event = union(enum) {
             return text.bytes[0..text.len];
         }
     };
+
+    pub const Paste = struct {
+        selection: Selection,
+        text: []const u8,
+    };
+};
+
+/// One of the two places that keep text copied from one window for another.
+pub const Selection = enum {
+    /// What copy and paste use.
+    clipboard,
+    /// What selecting text sets and a middle click pastes, on a platform
+    /// that has it.
+    primary,
+};
+
+/// Text that an input method composes before it commits it, which shows at
+/// the caret in place of nothing. Empty text means that nothing is being
+/// composed.
+pub const Preedit = struct {
+    /// UTF-8.
+    text: []const u8 = "",
+    /// The input method's cursor in `text`: a line where both ends are the
+    /// same, a highlight between them otherwise. Null hides it.
+    cursor: ?Span = null,
+
+    /// Bytes of `text` from `begin` up to `end`.
+    pub const Span = struct { begin: u32, end: u32 };
+};
+
+/// What a platform's input method needs to know while an element that takes
+/// text has the focus.
+pub const TextInput = struct {
+    /// The caret, in logical pixels of the window. The input method puts
+    /// what it offers beside it.
+    caret: geometry.Rect,
 };
 
 /// An event and the window it happened in.

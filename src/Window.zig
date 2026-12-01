@@ -32,6 +32,7 @@ const focus = @import("focus.zig");
 const Tape = @import("Tape.zig");
 const text = @import("text.zig");
 const text_element = @import("text/element.zig");
+const TextInput = @import("TextInput.zig");
 const Ui = @import("Ui.zig");
 const view = @import("view.zig");
 const Self = @This();
@@ -93,6 +94,8 @@ key_took_action: bool = false,
 contexts: std.ArrayList(Tape.Id) = .empty,
 /// Where a worker posts the wake that `Ui.invalidator` hands it.
 wake: ?*input.Wake,
+/// The clipboard both ways, and what an input method composes.
+text_input: TextInput = .empty,
 
 /// The root view is always row 0.
 pub const root = 0;
@@ -175,6 +178,7 @@ pub fn deinit(core: *Self) void {
     for (core.scratch.items) |*tape| tape.deinit(gpa);
     core.scratch.deinit(gpa);
     core.contexts.deinit(gpa);
+    core.text_input.deinit(gpa);
     core.* = undefined;
 }
 
@@ -745,6 +749,9 @@ pub fn Window(comptime Backend: type) type {
                     core.key_took_action = try focus.keyDown(core, key.keystroke);
                 },
                 .text => |committed| if (!after_action) try focus.commitText(core, committed),
+                .commit => |committed| try TextInput.commit(core, committed),
+                .preedit => |preedit| try TextInput.setPreedit(core, preedit),
+                .paste => |pasted| try TextInput.paste(core, pasted),
                 .frame_ready, .close_requested => {},
             }
         }
