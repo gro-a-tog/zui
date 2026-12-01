@@ -562,11 +562,15 @@ test "a warm frame with icons allocates nothing" {
     try window.frame();
 
     const before = failing;
-    window.invalidate();
-    try window.frame();
-    try testing.expectEqual(1, window.core.stats.views_rendered);
+    for (0..16) |_| {
+        window.invalidate();
+        try window.frame();
+        try testing.expectEqual(1, window.core.stats.views_rendered);
+    }
     try testing.expectEqual(before.allocations, failing.allocations);
     try testing.expectEqual(before.deallocations, failing.deallocations);
+    // Each render declares the icons anew, and keeps none of the last.
+    try testing.expectEqual(3, window.core.tapeOf(Core.root).icons.items.len);
 }
 
 /// The hash that decides whether a mounted view runs again: that of its
