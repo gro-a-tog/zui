@@ -896,7 +896,10 @@ pub fn path(ui: *Ui, drawn: paths.Path, box: style.Box, look: paths.Look) void {
 }
 
 fn appendPath(ui: *Ui, drawn: paths.Path, box: style.Box, look: paths.Look) Allocator.Error!void {
-    const content = paths.contentSize(drawn, look);
+    // Only a side that fits its content reads the content's size, which
+    // walks every point of the path.
+    const fits = box.width == .fit or box.height == .fit;
+    const content = if (fits) paths.contentSize(drawn, look) else geometry.Size{};
     const sized = if (content.w > 0 and content.h > 0) imageBox(box, content.w, content.h) else box;
     const element = try ui.append(.box, sized);
     // An event pass paints nothing and keeps no path.
