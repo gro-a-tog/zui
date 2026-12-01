@@ -1,0 +1,613 @@
+//! Pixel tests for the shaders that draw a `scene.Record`.
+//!
+//! Each test draws one scene of a few records into a small image on a GPU
+//! and checks single pixels against what the geometry says they hold. A
+//! pixel's center is half a pixel past its coordinates, so the pixel at 10
+//! lies between 10 and 11. Every image is also saved as a PNG, eight times
+//! its size, for a person to look at.
+//!
+//! Modelled on the tests in `std/compress/flate/Compress.zig`, which push
+//! bytes through the real compressor and check what comes out.
+
+const std = @import("std");
+const zui = @import("zui");
+const Color = zui.geometry.Color;
+const Record = zui.scene.Record;
+const build_options = @import("build_options");
+const Host = @import("harness/Host.zig");
+const png = @import("harness/png.zig");
+
+test {
+    _ = png;
+}
+
+/// The side of the image every scene is drawn into, in device pixels.
+const size = 64;
+
+/// How far a channel may be from its expected value. One step covers the
+/// rounding of a float to a byte, in the shader's output and in the blend.
+const tolerance = 1;
+
+const Program = struct {
+    name: []const u8,
+    shaders: Host.Shaders,
+};
+
+/// The same shader twice: the GLSL pair, and `record.zig` with both stages
+/// in one module. Every expectation below holds for each.
+const programs = [_]Program{
+    .{ .name = "glsl", .shaders = .{
+        .vertex = @embedFile("record.vert.spv"),
+        .fragment = @embedFile("record.frag.spv"),
+    } },
+    .{ .name = "zig", .shaders = .{
+        .vertex = @embedFile("record.zig.spv"),
+        .vertex_entry = "vertex",
+        .fragment = @embedFile("record.zig.spv"),
+        .fragment_entry = "fragment",
+    } },
+};
+
+const Scene = struct {
+    name: []const u8,
+    frame: Host.Frame = .{},
+    uploads: []const Upload = &.{},
+    records: []const Record,
+
+    const Upload = struct {
+        format: zui.scene.AtlasFormat,
+        page: u16,
+        rect: zui.scene.AtlasRect,
+        texels: []const u8,
+    };
+};
+
+/// A pixel a test expects: x, y, then red, green, blue and alpha as the
+/// target holds them, premultiplied.
+const Pixel = struct { u32, u32, [4]u8 };
+
+/// What every program drew for one scene.
+const Drawing = struct {
+    pixels: [programs.len][size * size * 4]u8,
+
+    fn init(scene: Scene) !Drawing {
+        const gpa = std.testing.allocator;
+        var host: Host = try .init(gpa, .{ .width = size, .height = size });
+        defer host.deinit();
+        for (scene.uploads) |upload| try host.upload(upload.format, upload.page, upload.rect, upload.texels);
+
+        var drawing: Drawing = undefined;
+        for (programs, &drawing.pixels) |program, *pixels| {
+            var compiled: Host.Program = try .init(&host, program.shaders);
+            defer compiled.deinit(&host);
+            try host.draw(compiled, scene.frame, scene.records, pixels);
+            try save(scene.name, program.name, pixels);
+        }
+        return drawing;
+    }
+
+    fn expectPixels(drawing: *const Drawing, expected: []const Pixel) !void {
+        var failed = false;
+        for (programs, &drawing.pixels) |program, *pixels| {
+            for (expected) |pixel| {
+                const x, const y, const color = pixel;
+                const actual = pixels[(y * size + x) * 4 ..][0..4].*;
+                for (color, actual) |want, got| {
+                    if (@abs(@as(i16, want) - got) <= tolerance) continue;
+                    std.debug.print("{s}: the pixel at {d}, {d} is {any}, expected {any}\n", .{ program.name, x, y, actual, color });
+                    failed = true;
+                    break;
+                }
+            }
+        }
+        if (failed) return error.TestExpectedEqual;
+    }
+
+    /// The largest difference in any channel of any pixel between what the
+    /// GLSL shader drew and what the Zig shader drew.
+    fn largestDifference(drawing: *const Drawing) u8 {
+        var largest: u8 = 0;
+        for (drawing.pixels[0], drawing.pixels[1]) |glsl, zig| {
+            largest = @max(largest, @max(glsl, zig) - @min(glsl, zig));
+        }
+        return largest;
+    }
+};
+
+fn save(scene: []const u8, program: []const u8, pixels: []const u8) !void {
+    const io = std.testing.io;
+    const cwd = std.Io.Dir.cwd();
+    try cwd.createDirPath(io, build_options.images_dir);
+
+    var path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const path = try std.mem.print(&path_buffer, "{s}/{s}.{s}.png", .{ build_options.images_dir, scene, program });
+    const file = try cwd.createFile(io, path, .{});
+    defer file.close(io);
+    var buffer: [4096]u8 = undefined;
+    var writer = file.writer(io, &buffer);
+    try png.write(std.testing.allocator, &writer.interface, .{ .width = size, .height = size, .pixels = pixels }, .{ .magnify = 8 });
+    try writer.interface.flush();
+}
+
+const nothing: [4]u8 = .{ 0, 0, 0, 0 };
+
+const blue: Color = .rgb(0x2040c0);
+const blue_pixel: [4]u8 = .{ 32, 64, 192, 255 };
+/// Blue that covers half a pixel.
+const half_blue: [4]u8 = .{ 16, 32, 96, 128 };
+const yellow: Color = .rgb(0xffcc00);
+const yellow_pixel: [4]u8 = .{ 255, 204, 0, 255 };
+const orange: Color = .rgb(0xff8000);
+const orange_pixel: [4]u8 = .{ 255, 128, 0, 255 };
+
+/// Four by four texels of coverage inside a ring of full coverage. A lookup
+/// that strays outside the four by four picks up the ring.
+const glyph_texels = [6 * 6]u8{
+    255, 255, 255, 255, 255, 255,
+    255, 0,   64,  128, 255, 255,
+    255, 255, 128, 64,  0,   255,
+    255, 32,  32,  32,  32,  255,
+    255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255,
+};
+const glyph_block: zui.scene.AtlasRect = .{ .x = 7, .y = 15, .w = 6, .h = 6 };
+const glyph_source: zui.scene.AtlasRect = .{ .x = 8, .y = 16, .w = 4, .h = 4 };
+/// Page 0 holds full coverage where page 1 holds the glyph, so a shader
+/// that ignored the page would show a solid square.
+const glyph_uploads = [_]Scene.Upload{
+    .{ .format = .a8, .page = 0, .rect = glyph_block, .texels = &@as([6 * 6]u8, @splat(255)) },
+    .{ .format = .a8, .page = 1, .rect = glyph_block, .texels = &glyph_texels },
+};
+
+/// Two by two texels with straight alpha inside a ring of opaque white:
+/// red and half-transparent green over blue and transparent white.
+const image_texels = ring ++ ring ++ ring ++ ring ++
+    ring ++ [4]u8{ 255, 0, 0, 255 } ++ [4]u8{ 0, 255, 0, 128 } ++ ring ++
+    ring ++ [4]u8{ 0, 0, 255, 255 } ++ [4]u8{ 255, 255, 255, 0 } ++ ring ++
+    ring ++ ring ++ ring ++ ring;
+const ring = [4]u8{ 255, 255, 255, 255 };
+const image_block: zui.scene.AtlasRect = .{ .x = 3, .y = 3, .w = 4, .h = 4 };
+const image_source: zui.scene.AtlasRect = .{ .x = 4, .y = 4, .w = 2, .h = 2 };
+const image_uploads = [_]Scene.Upload{
+    .{ .format = .rgba8, .page = 0, .rect = image_block, .texels = &@as([4 * 4 * 4]u8, @splat(255)) },
+    .{ .format = .rgba8, .page = 1, .rect = image_block, .texels = &image_texels },
+};
+
+const scenes = struct {
+    pub const fill: Scene = .{
+        .name = "fill",
+        .frame = .{ .background = .rgb(0x202020) },
+        .records = &.{
+            .quad(.{ .rect = .{ .x = 4, .y = 8, .w = 24, .h = 40 }, .background = orange }),
+            .quad(.{ .rect = .{ .x = 36, .y = 8, .w = 24, .h = 40 }, .background = .rgba(0xff800080) }),
+        },
+    };
+
+    pub const corner: Scene = .{
+        .name = "corner",
+        .records = &.{
+            .quad(.{ .rect = .{ .x = 4, .y = 4, .w = 32, .h = 32 }, .background = blue, .corner_radii = .all(12) }),
+            // A radius past half the height makes a pill.
+            .quad(.{ .rect = .{ .x = 4, .y = 44, .w = 40, .h = 12 }, .background = blue, .corner_radii = .all(100) }),
+        },
+    };
+
+    pub const half: Scene = .{
+        .name = "half",
+        .records = &.{
+            .quad(.{ .rect = .{ .x = 10.5, .y = 4, .w = 30, .h = 12 }, .background = blue }),
+            .quad(.{ .rect = .{ .x = 10.25, .y = 20, .w = 30, .h = 12 }, .background = blue }),
+            // A circle of radius 13 around 21.5, 49.5. The centers of the
+            // pixels 5 and 12 away from that point lie on it.
+            .quad(.{ .rect = .{ .x = 8.5, .y = 36.5, .w = 26, .h = 26 }, .background = blue, .corner_radii = .all(13) }),
+        },
+    };
+
+    pub const thin: Scene = .{
+        .name = "thin",
+        .records = &.{
+            .quad(.{ .rect = .{ .x = 20.25, .y = 4, .w = 0.5, .h = 20 }, .background = blue }),
+            .quad(.{ .rect = .{ .x = 30.5, .y = 4, .w = 0, .h = 20 }, .background = blue }),
+            .quad(.{ .rect = .{ .x = 40, .y = 4, .w = 1, .h = 20 }, .background = blue }),
+            .quad(.{ .rect = .{ .x = 50.5, .y = 4, .w = 1, .h = 20 }, .background = blue }),
+            .quad(.{ .rect = .{ .x = 4, .y = 40.25, .w = 56, .h = 0.5 }, .background = blue }),
+            .quad(.{ .rect = .{ .x = 4, .y = 50.5, .w = 56, .h = 0 }, .background = blue }),
+        },
+    };
+
+    pub const border: Scene = .{
+        .name = "border",
+        .records = &.{
+            .quad(.{ .rect = .{ .x = 4, .y = 4, .w = 24, .h = 24 }, .background = blue, .border_color = yellow, .border_widths = .all(4) }),
+            .quad(.{ .rect = .{ .x = 34, .y = 4, .w = 24, .h = 24 }, .background = blue, .border_color = .rgba(0xffcc0080), .border_widths = .all(4) }),
+            .quad(.{ .rect = .{ .x = 4, .y = 34, .w = 24, .h = 24 }, .border_color = yellow, .border_widths = .all(2) }),
+            .quad(.{ .rect = .{ .x = 34, .y = 34, .w = 24, .h = 24 }, .background = blue, .border_color = yellow, .border_widths = .all(4.5) }),
+        },
+    };
+
+    pub const wide: Scene = .{
+        .name = "wide",
+        .records = &.{
+            // A border wider than the quad leaves no room for a background.
+            .quad(.{ .rect = .{ .x = 4, .y = 4, .w = 16, .h = 16 }, .background = blue, .border_color = yellow, .border_widths = .all(100) }),
+            // A left border that reaches past the middle of the quad.
+            .quad(.{ .rect = .{ .x = 28, .y = 4, .w = 16, .h = 16 }, .background = blue, .border_color = yellow, .border_widths = .{ .left = 12 } }),
+        },
+    };
+
+    /// One quad from 4 to 60 on both axes, with a radius and a border width
+    /// of its own at every corner and side.
+    pub const corners: Scene = .{
+        .name = "corners",
+        .records = &.{.quad(.{
+            .rect = .{ .x = 4, .y = 4, .w = 56, .h = 56 },
+            .background = blue,
+            .border_color = yellow,
+            .border_widths = .{ .top = 2, .right = 4, .bottom = 6, .left = 8 },
+            .corner_radii = .{ .top_left = 4, .top_right = 8, .bottom_right = 12, .bottom_left = 16 },
+        })},
+    };
+
+    pub const glyph: Scene = .{
+        .name = "glyph",
+        .uploads = &glyph_uploads,
+        .records = &.{
+            .glyph(.{ .x = 20, .y = 24, .w = 4, .h = 4 }, glyph_source, 1, orange),
+            // Twice the size, so that the filter reads between texels.
+            .glyph(.{ .x = 36, .y = 24, .w = 8, .h = 8 }, glyph_source, 1, orange),
+        },
+    };
+
+    pub const image: Scene = .{
+        .name = "image",
+        .uploads = &image_uploads,
+        .records = &.{
+            .image(.{ .x = 10, .y = 10, .w = 2, .h = 2 }, image_source, 1, .rgb(0xffffff)),
+            .image(.{ .x = 20, .y = 10, .w = 2, .h = 2 }, image_source, 1, .rgba(0x80ffff80)),
+            .image(.{ .x = 30, .y = 10, .w = 8, .h = 8 }, image_source, 1, .rgb(0xffffff)),
+        },
+    };
+
+    pub const opacity: Scene = .{
+        .name = "opacity",
+        .frame = .{ .opacity = 0.5 },
+        .uploads = &(glyph_uploads ++ image_uploads),
+        .records = &.{
+            .quad(.{ .rect = .{ .x = 4, .y = 4, .w = 12, .h = 12 }, .background = blue }),
+            .quad(.{ .rect = .{ .x = 20, .y = 4, .w = 16, .h = 16 }, .background = blue, .border_color = yellow, .border_widths = .all(4) }),
+            .glyph(.{ .x = 4, .y = 24, .w = 4, .h = 4 }, glyph_source, 1, orange),
+            .image(.{ .x = 20, .y = 24, .w = 2, .h = 2 }, image_source, 1, .rgb(0xffffff)),
+        },
+    };
+
+    /// Two device pixels for each logical pixel, and everything moved by
+    /// 3, 5 logical pixels.
+    pub const placement: Scene = .{
+        .name = "placement",
+        .frame = .{ .scale = 2, .offset = .{ .x = 3, .y = 5 } },
+        .uploads = &glyph_uploads,
+        .records = &.{
+            .quad(.{ .rect = .{ .x = 1, .y = 1, .w = 10, .h = 8 }, .background = blue, .border_color = yellow, .border_widths = .all(1) }),
+            .quad(.{ .rect = .{ .x = 14, .y = 14, .w = 12, .h = 12 }, .background = blue, .corner_radii = .all(3) }),
+            .glyph(.{ .x = 1, .y = 12, .w = 2, .h = 2 }, glyph_source, 1, orange),
+        },
+    };
+
+    /// One and a half device pixels for each logical pixel, which puts the
+    /// edges of a whole-numbered rectangle on pixel centers.
+    pub const fractional: Scene = .{
+        .name = "fractional",
+        .frame = .{ .scale = 1.5 },
+        .records = &.{
+            .quad(.{ .rect = .{ .x = 7, .y = 7, .w = 20, .h = 20 }, .background = blue, .border_color = yellow, .border_widths = .all(1) }),
+        },
+    };
+};
+
+test "a quad shows its background inside its rectangle and nothing outside" {
+    const drawing: Drawing = try .init(scenes.fill);
+    const background: [4]u8 = .{ 32, 32, 32, 255 };
+    try drawing.expectPixels(&.{
+        .{ 16, 28, orange_pixel },
+        .{ 4, 8, orange_pixel },
+        .{ 27, 47, orange_pixel },
+        .{ 3, 28, background },
+        .{ 28, 28, background },
+        .{ 16, 7, background },
+        .{ 16, 48, background },
+        // Half-transparent orange, premultiplied, over the gray.
+        .{ 48, 28, .{ 144, 80, 16, 255 } },
+    });
+}
+
+test "a rounded corner leaves the pixels outside its arc uncovered" {
+    const drawing: Drawing = try .init(scenes.corner);
+    try drawing.expectPixels(&.{
+        // The top-left arc has its center at 16, 16.
+        .{ 4, 4, nothing },
+        .{ 6, 7, nothing },
+        .{ 8, 8, blue_pixel },
+        // 0.02 of a pixel outside the arc.
+        .{ 7, 7, .{ 15, 31, 92, 122 } },
+        .{ 35, 4, nothing },
+        .{ 4, 35, nothing },
+        .{ 35, 35, nothing },
+        .{ 4, 20, blue_pixel },
+        .{ 20, 4, blue_pixel },
+        .{ 20, 20, blue_pixel },
+        // The pill's left cap has its center at 10, 50.
+        .{ 4, 44, nothing },
+        .{ 4, 55, nothing },
+        .{ 5, 49, blue_pixel },
+        .{ 24, 50, blue_pixel },
+        .{ 43, 44, nothing },
+    });
+}
+
+test "an edge through the center of a pixel covers half of it" {
+    const drawing: Drawing = try .init(scenes.half);
+    try drawing.expectPixels(&.{
+        // Edges at 10.5 and 40.5.
+        .{ 9, 10, nothing },
+        .{ 10, 10, half_blue },
+        .{ 11, 10, blue_pixel },
+        .{ 39, 10, blue_pixel },
+        .{ 40, 10, half_blue },
+        .{ 41, 10, nothing },
+        // Edges at 10.25 and 40.25.
+        .{ 9, 26, nothing },
+        .{ 10, 26, .{ 24, 48, 144, 191 } },
+        .{ 40, 26, .{ 8, 16, 48, 64 } },
+        .{ 41, 26, nothing },
+        // The circle.
+        .{ 16, 37, half_blue },
+        .{ 9, 44, half_blue },
+        .{ 26, 61, half_blue },
+        .{ 21, 49, blue_pixel },
+        .{ 9, 37, nothing },
+    });
+}
+
+test "a quad thinner than a pixel covers no more than its area" {
+    const drawing: Drawing = try .init(scenes.thin);
+    try drawing.expectPixels(&.{
+        // Half a pixel wide, inside one pixel.
+        .{ 19, 10, nothing },
+        .{ 20, 10, half_blue },
+        .{ 21, 10, nothing },
+        // No width at all, through the centers of a column.
+        .{ 30, 10, nothing },
+        // One pixel wide, on one column.
+        .{ 39, 10, nothing },
+        .{ 40, 10, blue_pixel },
+        .{ 41, 10, nothing },
+        // One pixel wide, half on each of two columns.
+        .{ 50, 10, half_blue },
+        .{ 51, 10, half_blue },
+        .{ 30, 40, half_blue },
+        .{ 30, 50, nothing },
+    });
+}
+
+test "a border is drawn over the background, inside the shape" {
+    const drawing: Drawing = try .init(scenes.border);
+    try drawing.expectPixels(&.{
+        // Four wide: 4 to 8 on the left, 24 to 28 on the right.
+        .{ 3, 16, nothing },
+        .{ 4, 16, yellow_pixel },
+        .{ 7, 16, yellow_pixel },
+        .{ 8, 16, blue_pixel },
+        .{ 16, 16, blue_pixel },
+        .{ 23, 16, blue_pixel },
+        .{ 24, 16, yellow_pixel },
+        .{ 28, 16, nothing },
+        .{ 16, 5, yellow_pixel },
+        .{ 16, 26, yellow_pixel },
+        // Half-transparent yellow over the blue.
+        .{ 36, 16, .{ 144, 134, 96, 255 } },
+        .{ 46, 16, blue_pixel },
+        // A border around no background.
+        .{ 5, 46, yellow_pixel },
+        .{ 6, 46, nothing },
+        .{ 16, 46, nothing },
+        // Four and a half wide: its inner edge passes through the center
+        // of the pixel at 38, which shows half of each color.
+        .{ 37, 46, yellow_pixel },
+        .{ 38, 46, .{ 144, 134, 96, 255 } },
+        .{ 39, 46, blue_pixel },
+    });
+}
+
+test "a border wider than half the quad ends where its width says" {
+    const drawing: Drawing = try .init(scenes.wide);
+    try drawing.expectPixels(&.{
+        .{ 4, 4, yellow_pixel },
+        .{ 12, 12, yellow_pixel },
+        .{ 19, 19, yellow_pixel },
+        .{ 20, 12, nothing },
+        // The quad covers 28 to 44, and its left border ends at 40, which
+        // is right of its middle.
+        .{ 28, 12, yellow_pixel },
+        .{ 36, 4, yellow_pixel },
+        .{ 39, 12, yellow_pixel },
+        .{ 40, 12, blue_pixel },
+        .{ 41, 4, blue_pixel },
+        .{ 43, 19, blue_pixel },
+        .{ 44, 12, nothing },
+    });
+}
+
+test "each corner has its own radius and each side its own border width" {
+    const drawing: Drawing = try .init(scenes.corners);
+    try drawing.expectPixels(&.{
+        .{ 32, 32, blue_pixel },
+        // The top border is 2 wide.
+        .{ 32, 3, nothing },
+        .{ 32, 4, yellow_pixel },
+        .{ 32, 5, yellow_pixel },
+        .{ 32, 6, blue_pixel },
+        // The right border is 4 wide.
+        .{ 60, 32, nothing },
+        .{ 59, 32, yellow_pixel },
+        .{ 56, 32, yellow_pixel },
+        .{ 55, 32, blue_pixel },
+        // The bottom border is 6 wide.
+        .{ 32, 60, nothing },
+        .{ 32, 59, yellow_pixel },
+        .{ 32, 54, yellow_pixel },
+        .{ 32, 53, blue_pixel },
+        // The left border is 8 wide.
+        .{ 3, 32, nothing },
+        .{ 4, 32, yellow_pixel },
+        .{ 11, 32, yellow_pixel },
+        .{ 12, 32, blue_pixel },
+        // For each corner, a pixel its radius leaves out and the next
+        // smaller radius would cover, then one its radius covers and the
+        // next larger would leave out.
+        .{ 4, 4, nothing },
+        .{ 5, 6, yellow_pixel },
+        .{ 58, 5, nothing },
+        .{ 56, 6, yellow_pixel },
+        .{ 57, 56, nothing },
+        .{ 56, 55, yellow_pixel },
+        .{ 7, 55, nothing },
+        .{ 9, 54, yellow_pixel },
+        // The inside of the border. Top-left: the left border is wider
+        // than the radius, so the corner is square. The others: an ellipse
+        // whose radii are the corner's radius less each of the two widths.
+        // For each, a pixel between the ellipse and the square corner, then
+        // one inside the ellipse.
+        .{ 12, 6, blue_pixel },
+        .{ 55, 6, yellow_pixel },
+        .{ 53, 9, blue_pixel },
+        .{ 55, 53, yellow_pixel },
+        .{ 52, 51, blue_pixel },
+        .{ 13, 52, yellow_pixel },
+        .{ 16, 50, blue_pixel },
+    });
+}
+
+test "a glyph takes its coverage from the page of the a8 atlas it names" {
+    const drawing: Drawing = try .init(scenes.glyph);
+    try drawing.expectPixels(&.{
+        .{ 19, 24, nothing },
+        .{ 20, 24, nothing },
+        .{ 21, 24, .{ 64, 32, 0, 64 } },
+        .{ 22, 24, .{ 128, 64, 0, 128 } },
+        .{ 23, 24, orange_pixel },
+        .{ 24, 24, nothing },
+        .{ 20, 25, orange_pixel },
+        .{ 22, 25, .{ 64, 32, 0, 64 } },
+        .{ 23, 25, nothing },
+        .{ 21, 26, .{ 32, 16, 0, 32 } },
+        .{ 20, 27, orange_pixel },
+        .{ 20, 28, nothing },
+        // At twice the size the outermost pixels hold the outermost texels
+        // and none of the ring around them.
+        .{ 36, 24, nothing },
+        .{ 43, 24, orange_pixel },
+        .{ 36, 31, orange_pixel },
+        // A quarter of the way from a texel of 255 to a texel of 0.
+        .{ 43, 26, .{ 64, 32, 0, 64 } },
+    });
+}
+
+test "an image takes its texels from the rgba8 atlas and multiplies them by its tint" {
+    const drawing: Drawing = try .init(scenes.image);
+    try drawing.expectPixels(&.{
+        .{ 10, 10, .{ 255, 0, 0, 255 } },
+        .{ 11, 10, .{ 0, 128, 0, 128 } },
+        .{ 10, 11, .{ 0, 0, 255, 255 } },
+        .{ 11, 11, nothing },
+        .{ 12, 10, nothing },
+        // The tint halves red and alpha.
+        .{ 20, 10, .{ 64, 0, 0, 128 } },
+        .{ 21, 10, .{ 0, 64, 0, 64 } },
+        .{ 20, 11, .{ 0, 0, 128, 128 } },
+        // Four times the size.
+        .{ 30, 10, .{ 255, 0, 0, 255 } },
+        .{ 37, 10, .{ 0, 128, 0, 128 } },
+        .{ 30, 17, .{ 0, 0, 255, 255 } },
+        .{ 37, 17, nothing },
+    });
+}
+
+test "opacity scales every kind of record" {
+    const drawing: Drawing = try .init(scenes.opacity);
+    try drawing.expectPixels(&.{
+        .{ 10, 10, half_blue },
+        .{ 22, 12, .{ 128, 102, 0, 128 } },
+        .{ 28, 12, .{ 16, 32, 96, 128 } },
+        .{ 7, 24, .{ 128, 64, 0, 128 } },
+        .{ 20, 24, .{ 128, 0, 0, 128 } },
+        .{ 21, 24, .{ 0, 64, 0, 64 } },
+    });
+}
+
+test "scale and offset place a record in device pixels" {
+    const drawing: Drawing = try .init(scenes.placement);
+    try drawing.expectPixels(&.{
+        // The first quad covers 8 to 28 across and 12 to 28 down, with a
+        // border two device pixels wide.
+        .{ 7, 20, nothing },
+        .{ 8, 20, yellow_pixel },
+        .{ 9, 20, yellow_pixel },
+        .{ 10, 20, blue_pixel },
+        .{ 25, 20, blue_pixel },
+        .{ 26, 20, yellow_pixel },
+        .{ 28, 20, nothing },
+        .{ 20, 11, nothing },
+        .{ 20, 13, yellow_pixel },
+        .{ 20, 14, blue_pixel },
+        // The second covers 34 to 58 and 38 to 62, with a radius of six
+        // device pixels.
+        .{ 35, 38, nothing },
+        .{ 36, 40, blue_pixel },
+        .{ 46, 50, blue_pixel },
+        // The glyph covers 8 to 12 and 34 to 38, a device pixel a texel.
+        .{ 8, 34, nothing },
+        .{ 9, 34, .{ 64, 32, 0, 64 } },
+        .{ 11, 34, orange_pixel },
+        .{ 12, 34, nothing },
+    });
+}
+
+test "a fractional scale antialiases the edges it puts between pixels" {
+    const drawing: Drawing = try .init(scenes.fractional);
+    try drawing.expectPixels(&.{
+        // The quad covers 10.5 to 40.5, and its border ends at 12 and 39.
+        .{ 9, 20, nothing },
+        .{ 10, 20, .{ 128, 102, 0, 128 } },
+        .{ 11, 20, yellow_pixel },
+        .{ 12, 20, blue_pixel },
+        .{ 38, 20, blue_pixel },
+        .{ 39, 20, yellow_pixel },
+        .{ 40, 20, .{ 128, 102, 0, 128 } },
+        .{ 41, 20, nothing },
+    });
+}
+
+test "the Zig shader draws every scene as the GLSL shader does" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var report: std.Io.Writer.Allocating = .init(gpa);
+    defer report.deinit();
+
+    var largest: u8 = 0;
+    inline for (@typeInfo(scenes).@"struct".decl_names) |name| {
+        const drawing: Drawing = try .init(@field(scenes, name));
+        const difference = drawing.largestDifference();
+        largest = @max(largest, difference);
+        try report.writer.print("{s}: {d}\n", .{ name, difference });
+    }
+    try report.writer.print(
+        "largest difference in any channel of any pixel, of 255: {d}\n",
+        .{largest},
+    );
+
+    var path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const path = try std.mem.print(&path_buffer, "{s}/zig-vs-glsl.txt", .{build_options.images_dir});
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = report.written() });
+
+    try std.testing.expect(largest <= tolerance);
+}
