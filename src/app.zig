@@ -393,6 +393,7 @@ pub fn App(comptime Backend: type) type {
 }
 
 const testing = std.testing;
+const accessibility = @import("accessibility.zig");
 const Scene = @import("scene.zig").Scene;
 const Tape = @import("Tape.zig");
 const Ui = @import("Ui.zig");
@@ -605,6 +606,17 @@ const Presenting = struct {
 
 const PresentingApp = App(Presenting);
 
+/// The scripted platform, with the provider through which a test reads its
+/// windows as a screen reader does.
+const Read = struct {
+    pub const Platform = Script;
+    pub const Renderer = TestBackend.Renderer;
+    pub const Text = Scripted.Text;
+    pub const Accessibility = @import("testing/Accessibility.zig");
+};
+
+const ReadApp = App(Read);
+
 /// A view that counts its runs and its end in a place its props point at.
 const Probe = struct {
     log: ?*Log = null,
@@ -711,6 +723,10 @@ fn closeRequested(window: u32) input.Envelope {
 
 fn pointerMoved(window: u32, x: f32, y: f32) input.Envelope {
     return .{ .window = windowId(window), .event = .{ .pointer_move = .{ .x = x, .y = y } } };
+}
+
+fn focused(window: u32, is_focused: bool) input.Envelope {
+    return .{ .window = windowId(window), .event = .{ .focus = is_focused } };
 }
 
 fn keyDown(window: u32, comptime spec: []const u8) input.Envelope {
@@ -943,6 +959,48 @@ test "a look that changes draws a frame and runs no body" {
     try testing.expectEqual(1, log.clicks);
     try testing.expectEqual(5, renderer.draws);
     try testing.expectEqual(Stats{ .wakeups = 9, .events = 10, .frames = 5, .views_rendered = 2, .event_views = 1, .frame_requests = 5 }, app.stats);
+}
+
+test "a window that loses the keyboard's focus reads as inactive to a screen reader, and no body runs for it" {
+    var log: Clicker.Log = .{};
+    var app: ReadApp = try .init(testing.allocator, testing.io, .{});
+    defer app.deinit();
+    const window = try app.openWindow(Clicker, .{ .log = &log }, .{ .title = "Clicker" });
+    const provider = &window.content.accessibility;
+    const renderer = &window.content.renderer;
+    try wake(&app, &.{resized(0, 400, 300)});
+    try wake(&app, &.{frameReady(0)});
+
+    // With no tool listening, the focus comes and goes for nothing.
+    try wake(&app, &.{focused(0, false)});
+    try wake(&app, &.{focused(0, true)});
+    try testing.expectEqual(1, renderer.draws);
+    try testing.expectEqual(1, app.stats.frames);
+    try testing.expectEqual(1, log.runs);
+
+    // A tool that starts listening renders every view once.
+    provider.listen(true);
+    try wake(&app, &.{});
+    try wake(&app, &.{frameReady(0)});
+    try testing.expect(provider.tree.get(accessibility.window_id).?.states.contains(.active));
+    const runs = log.runs;
+    const draws = renderer.draws;
+    const updates = provider.updates;
+    const nodes = provider.nodes;
+
+    // The window turns inactive in an update that holds its own node alone.
+    try wake(&app, &.{focused(0, false)});
+    try testing.expect(!provider.tree.get(accessibility.window_id).?.states.contains(.active));
+    try testing.expectEqual(updates + 1, provider.updates);
+    try testing.expectEqual(nodes + 1, provider.nodes);
+    try wake(&app, &.{frameReady(0)});
+    try wake(&app, &.{focused(0, true)});
+    try testing.expect(provider.tree.get(accessibility.window_id).?.states.contains(.active));
+    try testing.expectEqual(updates + 2, provider.updates);
+
+    try testing.expectEqual(runs, log.runs);
+    try testing.expectEqual(draws, renderer.draws);
+    try testing.expectEqual(0, app.stats.event_views);
 }
 
 test "the platform hears of each new pointer shape once, and no body runs for it" {

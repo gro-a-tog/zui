@@ -165,8 +165,18 @@ fn dropKeyboard(seat: *Seat) void {
     const keyboard = seat.keyboard orelse return;
     if (keyboard.getVersion() >= since.keyboard_release) keyboard.release() else keyboard.destroy();
     seat.keyboard = null;
-    seat.keyboard_focus = null;
     seat.repeating = null;
+    seat.setKeyboardFocus(null);
+}
+
+/// Sends the keys to `window`, or to no window with null, and has the window
+/// the keyboard leaves and the one it reaches report their focus.
+fn setKeyboardFocus(seat: *Seat, window: ?*Window) void {
+    const left = seat.keyboard_focus;
+    if (left == window) return;
+    seat.keyboard_focus = window;
+    if (left) |old| old.reportFocus();
+    if (window) |new| new.reportFocus();
 }
 
 fn onSeat(seat: *Seat, event: wl.Seat.Event) void {
@@ -300,11 +310,11 @@ fn onKeyboard(seat: *Seat, event: wl.Keyboard.Event) void {
         .keymap => |keymap| seat.setKeymap(keymap.format, keymap.fd, keymap.size),
         .enter => |enter| {
             seat.serial = enter.serial;
-            seat.keyboard_focus = seat.connection.windowOf(enter.surface);
+            seat.setKeyboardFocus(seat.connection.windowOf(enter.surface));
         },
         .leave => {
-            seat.keyboard_focus = null;
             seat.repeating = null;
+            seat.setKeyboardFocus(null);
         },
         .key => |key| {
             seat.serial = key.serial;
@@ -527,6 +537,32 @@ test "a modifier does not repeat, and a rate of zero turns repeating off" {
     onKeyboard(seat, keyEvent(key_a, .pressed));
     try std.testing.expect(!(try display_test.expectEvent(&platform, window, .key)).repeat);
     try display_test.expectNoEvent(&platform, window, .key);
+}
+
+test "the keyboard's enter and leave report the focus of a window that no configure activates" {
+    var platform = try display_test.connect();
+    defer platform.deinit();
+    const window = try platform.openWindow(.{ .title = "keyboard focus" });
+    defer platform.closeWindow(window);
+    _ = try display_test.expectEvent(&platform, window, .resize);
+    try std.testing.expect(!try display_test.expectEvent(&platform, window, .focus));
+
+    // This hands the window what a compositor that activates no window
+    // still sends: the keyboard.
+    const seat = &platform.connection.seat;
+    var held: wl.Array = .{ .size = 0, .alloc = 0, .data = null };
+    onKeyboard(seat, .{ .enter = .{ .serial = 0, .surface = window.wl_surface, .keys = &held } });
+    try std.testing.expect(try display_test.expectEvent(&platform, window, .focus));
+    onKeyboard(seat, .{ .leave = .{ .serial = 0, .surface = window.wl_surface } });
+    try std.testing.expect(!try display_test.expectEvent(&platform, window, .focus));
+
+    // A keyboard that goes away takes the focus with it.
+    onKeyboard(seat, .{ .enter = .{ .serial = 0, .surface = window.wl_surface, .keys = &held } });
+    try std.testing.expect(try display_test.expectEvent(&platform, window, .focus));
+    if (seat.keyboard == null) return;
+    onSeat(seat, .{ .capabilities = .{ .capabilities = .{ .pointer = seat.pointer != null } } });
+    try std.testing.expect(!try display_test.expectEvent(&platform, window, .focus));
+    try std.testing.expectEqual(null, seat.keyboard);
 }
 
 test "a key stops repeating when the keyboard leaves the window" {
