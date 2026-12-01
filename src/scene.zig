@@ -14,6 +14,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const geometry = @import("geometry.zig");
 const Tape = @import("Tape.zig");
+const text_element = @import("text/element.zig");
 const Color = geometry.Color;
 const Point = geometry.Point;
 const Rect = geometry.Rect;
@@ -205,12 +206,23 @@ pub const Scene = struct {
 };
 
 /// Paints a laid-out tape into the segment of its view: one quad for each
-/// element that has a background or a border, in declaration order, and one
-/// child for each slot. `segments` gives the segment of each view, by the
-/// index a slot holds.
-pub fn paint(scene: *Scene, gpa: Allocator, tape: *const Tape, index: u32, segments: []const u32) Allocator.Error!void {
+/// element that has a background or a border, in declaration order, the
+/// glyphs of each text, and one child for each slot. `segments` gives the
+/// segment of each view, by the index a slot holds. `system` is a pointer to
+/// the `text.System` that laid the texts out, and what it rasterizes on the
+/// way goes to `scene.uploads`.
+pub fn paint(
+    scene: *Scene,
+    gpa: Allocator,
+    system: anytype,
+    tape: *Tape,
+    index: u32,
+    segments: []const u32,
+) @TypeOf(system.*).Error!void {
     const segment = &scene.segments.items[index];
     const nodes = tape.nodes.slice();
+    // Room for a quad for each element. A text takes more and gives the
+    // elements after it their room back.
     try segment.records.ensureTotalCapacity(gpa, nodes.len);
     segment.records.clearRetainingCapacity();
     segment.children.clearRetainingCapacity();
@@ -230,13 +242,22 @@ pub fn paint(scene: *Scene, gpa: Allocator, tape: *const Tape, index: u32, segme
             low = @min(low, @Vector(2, f32){ rect.x, rect.y });
             high = @max(high, @Vector(2, f32){ rect.x + rect.w, rect.y + rect.h });
         }
-        if (kind == .slot) {
-            const padding = nodes.items(.layout)[n].padding;
-            try segment.children.append(gpa, .{
-                .segment = segments[nodes.items(.payload)[n]],
-                .before = @intCast(segment.records.items.len),
-                .origin = .{ .x = rect.x + padding.left, .y = rect.y + padding.top },
-            });
+        switch (kind) {
+            .box => {},
+            .slot => {
+                const padding = nodes.items(.layout)[n].padding;
+                try segment.children.append(gpa, .{
+                    .segment = segments[nodes.items(.payload)[n]],
+                    .before = @intCast(segment.records.items.len),
+                    .origin = .{ .x = rect.x + padding.left, .y = rect.y + padding.top },
+                });
+            },
+            .text => {
+                const size = try text_element.paint(system, gpa, tape, nodes.items(.payload)[n], rect, scene, &segment.records);
+                try segment.records.ensureUnusedCapacity(gpa, nodes.len - n);
+                low = @min(low, @Vector(2, f32){ rect.x, rect.y });
+                high = @max(high, @Vector(2, f32){ rect.x + @max(rect.w, size.w), rect.y + @max(rect.h, size.h) });
+            },
         }
     }
     segment.bounds = if (segment.records.items.len == 0) .{} else .{ .x = low[0], .y = low[1], .w = high[0] - low[0], .h = high[1] - low[1] };

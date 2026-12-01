@@ -39,6 +39,13 @@ pub fn System(comptime Stack: type) type {
 
         const Self = @This();
 
+        /// What `line` and `emit` fail with: the allocator, an atlas too
+        /// small for one line, and whatever the stack fails with. It is
+        /// named so that a caller which recurses, as layout does, can state
+        /// its own errors.
+        pub const Error = Allocator.Error || error{AtlasFull} ||
+            ErrorSet(Stack.matchFont) || ErrorSet(Stack.shape) || ErrorSet(Stack.rasterize);
+
         pub const Options = struct {
             stack: Stack.Options = .{},
             /// The bytes of shaped lines to keep. Past it, the lines used
@@ -90,7 +97,7 @@ pub fn System(comptime Stack: type) type {
             bytes: []const u8,
             font: text.Font,
             px: f32,
-        ) !text.LineRef {
+        ) Error!text.LineRef {
             const size = text.GlyphKey.sizeFromPixels(px);
             if (system.lines.touch(ref)) {
                 if (builtin.mode.runtimeSafety()) assert(system.lines.at(ref).isFor(bytes, font, size));
@@ -143,7 +150,7 @@ pub fn System(comptime Stack: type) type {
             options: text.EmitOptions,
             target: *scene.Scene,
             out: *std.ArrayList(scene.Record),
-        ) !void {
+        ) Error!void {
             assert(options.scale > 0);
             const cached = system.lines.at(ref);
             cached.cut(cached.limitFor(options.width));
@@ -239,6 +246,12 @@ pub fn System(comptime Stack: type) type {
             return error.AtlasFull;
         }
     };
+}
+
+/// The errors a function of a text stack returns, as std/Io.zig reads the
+/// result type of the function it is handed.
+fn ErrorSet(comptime function: anytype) type {
+    return @typeInfo(@typeInfo(@TypeOf(function)).@"fn".return_type.?).error_union.error_set;
 }
 
 const TestStack = @import("../testing/Text.zig");

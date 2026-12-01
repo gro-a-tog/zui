@@ -6,12 +6,15 @@
 //! rectangle into the same rows.
 //!
 //! Modelled on std/zig/Ast.zig: `nodes` is a `MultiArrayList`, and a node
-//! refers to anything of variable size by index.
+//! refers to anything of variable size by index. A text element names its
+//! text as a node of std/zig/Zir.zig names a string: by where it starts in
+//! one list of bytes.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const geometry = @import("geometry.zig");
 const style = @import("style.zig");
+const text = @import("text.zig");
 const Tape = @This();
 
 /// A name the app gives an element or a mounted view. It is stable across
@@ -57,6 +60,8 @@ pub const Kind = enum(u8) {
     /// A mounted child view. It is a leaf here, and `payload` is the index
     /// of the view.
     slot,
+    /// A text. It is a leaf, and `payload` is its index in `texts`.
+    text,
 };
 
 /// The columns layout reads, kept together so that its passes touch nothing
@@ -88,20 +93,62 @@ pub const Element = struct {
     key: Key,
     layout: Layout,
     paint: Paint,
-    /// By kind: for a slot, the index of the mounted view.
+    /// By kind: for a slot, the index of the mounted view. For a text, its
+    /// index in `texts`.
     payload: u32,
     /// Written by layout: the element's box in the view's coordinates, in
     /// logical pixels, with its edges on device pixels.
     rect: geometry.Rect,
 };
 
+/// What an element of kind `text` shows, and how.
+pub const Text = struct {
+    /// Where the text starts in `bytes`, and how many bytes it has.
+    start: u32,
+    len: u32,
+    font: text.Font,
+    /// The font size in logical pixels.
+    size: f32,
+    color: geometry.Color,
+    wrap: style.Wrap,
+    /// The shaped line of this text, as the last layout or paint found it.
+    /// The next one hands it back and so finds the line without reading the
+    /// bytes. It is for one scale, and `forgetLines` drops it.
+    line: text.LineRef = .none,
+};
+
 nodes: std.MultiArrayList(Element) = .empty,
+/// One for each element of kind `text`, in declaration order.
+texts: std.ArrayList(Text) = .empty,
+/// The text of every text element, end to end. The view's body may free or
+/// change what it declared a text from as soon as it returns.
+bytes: std.ArrayList(u8) = .empty,
 
 pub const empty: Tape = .{};
 
 pub fn deinit(tape: *Tape, gpa: Allocator) void {
     tape.nodes.deinit(gpa);
+    tape.texts.deinit(gpa);
+    tape.bytes.deinit(gpa);
     tape.* = undefined;
+}
+
+/// Empties the tape for the next run of its view's body.
+pub fn clearRetainingCapacity(tape: *Tape) void {
+    tape.nodes.clearRetainingCapacity();
+    tape.texts.clearRetainingCapacity();
+    tape.bytes.clearRetainingCapacity();
+}
+
+/// The bytes of a text of this tape.
+pub fn textBytes(tape: *const Tape, run: Text) []const u8 {
+    return tape.bytes.items[run.start..][0..run.len];
+}
+
+/// Drops the shaped line every text holds on to. A line is shaped for one
+/// size in device pixels, so a new scale needs this.
+pub fn forgetLines(tape: *Tape) void {
+    for (tape.texts.items) |*run| run.line = .none;
 }
 
 test hashKey {

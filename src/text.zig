@@ -149,7 +149,9 @@ test GlyphKey {
 test {
     _ = Atlas;
     _ = LineCache;
+    _ = @import("text/element.zig");
     _ = @import("text/system.zig");
+    _ = @import("text/test.zig");
     _ = wrap;
     _ = @import("testing/Text.zig");
 }
