@@ -1,5 +1,7 @@
-//! Pictures to and from the bytes of a file. `decode` turns an image file
-//! into pixels, and `encodePng` and `writePngFile` turn pixels into a PNG.
+//! Pictures to and from the bytes of a file, and how a view shows one.
+//! `decode` turns an image file into pixels, and `encodePng` and
+//! `writePngFile` turn pixels into a PNG. A window keeps its pictures in a
+//! `Store`, and `Ui.image` draws one in a box.
 //!
 //! The codecs are zigimg's. This is the one file of zui that imports it, so
 //! the rest of zui sees pixels and never a codec.
@@ -9,6 +11,46 @@ const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const assert = std.debug.assert;
 const zigimg = @import("zigimg");
+const geometry = @import("geometry.zig");
+const fit = @import("image/fit.zig");
+
+pub const Store = @import("image/Store.zig");
+pub const Handle = Store.Handle;
+pub const Fit = fit.Fit;
+pub const Offset = fit.Offset;
+pub const Position = fit.Position;
+pub const place = fit.place;
+
+/// What `Ui.image` shows.
+pub const Source = union(enum) {
+    /// A picture the window holds.
+    handle: Handle,
+    /// An image file's bytes, which outlive the window, as those an
+    /// `@embedFile` returns do. The window decodes them the first time a
+    /// body names them, off the frame when it has a wake queue and on it
+    /// when it has none, and keeps the picture for as long as it lives.
+    bytes: []const u8,
+};
+
+/// How `Ui.image` draws a picture in its box.
+pub const Look = struct {
+    fit: Fit = .fill,
+    position: Position = .center,
+    /// Multiplies every texel, so that white leaves the picture as it is.
+    tint: geometry.Color = .rgb(0xffffff),
+};
+
+/// What `Ui.image` did.
+pub const Shown = enum {
+    /// It declared the element that draws the picture.
+    shown,
+    /// The picture is loading. It declared nothing, and the view's body
+    /// runs again when the picture arrives.
+    loading,
+    /// The picture could not be read or decoded, or the app removed it. It
+    /// declared nothing.
+    failed,
+};
 
 /// The pixels of a decoded picture.
 pub const Image = struct {
@@ -372,3 +414,8 @@ const fixtures = struct {
         "\x80\xa0\xe8\xba\xe5\x02\xb3\xa5\x6c\x14\x14\xa4\x6d\xc0\xe2\xee\x29\x59\x44\xff" ++
         "\xe3\xea\x00\x00";
 };
+
+test {
+    _ = @import("image/element.zig");
+    _ = @import("image/test.zig");
+}
