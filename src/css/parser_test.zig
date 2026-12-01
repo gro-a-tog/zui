@@ -311,7 +311,7 @@ test "@import comes before every rule but @charset and @layer statements, and @n
 
 test "the preludes of the at-rules whose grammar is short" {
     try expectValid(
-        \\@layer reset, base.colors, a./**/b;
+        \\@layer reset, base.colors, a./**/b, c/**/.d;
         \\@import url(a.css);
         \\@import "b.css" layer(base) supports(display: grid) screen and (min-width: 600px);
         \\@namespace svg url(http://www.w3.org/2000/svg);
