@@ -8,6 +8,10 @@
             .url = "git+https://github.com/gro-a-tog/glslang_zig#7b34bef0061459bdae5ad1f62bd618ba21c40de5",
             .hash = "glslang-1.0.1+1.4.309-bXcqxn7aKwBba4vxlh7jsj9apCpiMsag-OdZcz9BdpHy",
         },
+        .wayland = .{
+            .url = "git+https://github.com/gro-a-tog/zig-wayland#0487dec1c149a4a46967b474ccf46db9d2cd7914",
+            .hash = "wayland-0.5.0-dev-lQa1kgTQAQBz1XpFMDCmQS4--ue-umvNWqreT9tqdAbN",
+        },
         .xkbcommon = .{
             .url = "git+https://github.com/gro-a-tog/zig-xkbcommon#87e0910e12af79cbb74a37143c881abea32c96b7",
             .hash = "xkbcommon-0.4.0-dev-VDqIe3a9AQDQa1H4Vh7__mVphznD-7tyNWdnjFgf-9fC",

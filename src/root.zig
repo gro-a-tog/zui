@@ -15,6 +15,7 @@ pub const Ui = @import("Ui.zig");
 pub const Window = @import("Window.zig").Window;
 
 pub const backend = @import("backend.zig");
+pub const color = @import("color.zig");
 pub const edit = @import("edit.zig");
 pub const geometry = @import("geometry.zig");
 pub const image = @import("image.zig");
@@ -25,6 +26,7 @@ pub const software = @import("software/root.zig");
 pub const style = @import("style.zig");
 pub const testing = @import("testing.zig");
 pub const text = @import("text.zig");
+pub const theme = @import("theme.zig");
 pub const view = @import("view.zig");
 
 test {

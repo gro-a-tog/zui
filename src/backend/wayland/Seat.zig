@@ -14,12 +14,14 @@ const posix = std.posix;
 const log = std.log.scoped(.wayland);
 
 const Keyboard: type = @import("keyboard");
+const protocols = @import("wayland_protocols");
+const wl = protocols.client.wl;
 const zui = @import("zui");
 const geometry = zui.geometry;
 const input = zui.input;
 
 const Connection = @import("Connection.zig");
-const wl = @import("ffi/wl.zig");
+const listen = @import("listen.zig").listen;
 const Window = @import("Window.zig");
 
 connection: *Connection,
@@ -65,14 +67,15 @@ pub fn deinit(seat: *Seat) void {
     seat.* = undefined;
 }
 
-/// Follows the seat that `global` offers, unless the platform follows one
-/// already: it has one seat, the first the compositor names.
-pub fn bind(seat: *Seat, registry: *wl.Registry, global: wl.Registry.Global) Allocator.Error!void {
+/// Follows the seat that the registry numbers `name` and offers at
+/// `version`, unless the platform follows one already: it has one seat, the
+/// first the compositor names.
+pub fn bind(seat: *Seat, registry: *wl.Registry, name: u32, version: u32) Allocator.Error!void {
     if (seat.proxy != null) return;
-    const proxy = try registry.bind(global, wl.Seat);
-    proxy.setListener(Seat, onSeat, seat);
+    const proxy = try registry.bind(name, wl.Seat, version);
+    listen(proxy, seat, onSeat);
     seat.proxy = proxy;
-    seat.name = global.name;
+    seat.name = name;
 }
 
 /// Lets go of the seat if it is the global the registry numbers `name`.
@@ -111,17 +114,33 @@ pub fn repeat(seat: *Seat, now: Io.Timestamp) void {
     repeating.next = if (next.nanoseconds > now.nanoseconds) next else now.addDuration(interval);
 }
 
+/// The version of `wl_seat` in which each of these joined the protocol.
+/// The seat's objects take the version the seat was bound at, and a request
+/// newer than that is a protocol error.
+const since = struct {
+    const seat_release = 5;
+    const pointer_release = 3;
+    const pointer_frame = 5;
+    const keyboard_release = 3;
+};
+
+comptime {
+    // From version 10 the compositor repeats a held key, and reports each
+    // repeat with a key state this seat would read as a release.
+    std.debug.assert(wl.Seat.generated_version <= 9);
+}
+
 fn unbind(seat: *Seat) void {
     const proxy = seat.proxy orelse return;
     seat.dropPointer();
     seat.dropKeyboard();
-    proxy.destroy();
+    if (proxy.getVersion() >= since.seat_release) proxy.release() else proxy.destroy();
     seat.proxy = null;
 }
 
 fn dropPointer(seat: *Seat) void {
     const pointer = seat.pointer orelse return;
-    pointer.destroy();
+    if (pointer.getVersion() >= since.pointer_release) pointer.release() else pointer.destroy();
     seat.pointer = null;
     seat.scroll = .{};
     if (seat.pointer_focus) |window| {
@@ -132,7 +151,7 @@ fn dropPointer(seat: *Seat) void {
 
 fn dropKeyboard(seat: *Seat) void {
     const keyboard = seat.keyboard orelse return;
-    keyboard.destroy();
+    if (keyboard.getVersion() >= since.keyboard_release) keyboard.release() else keyboard.destroy();
     seat.keyboard = null;
     seat.keyboard_focus = null;
     seat.repeating = null;
@@ -140,33 +159,36 @@ fn dropKeyboard(seat: *Seat) void {
 
 fn onSeat(seat: *Seat, event: wl.Seat.Event) void {
     switch (event) {
-        .capabilities => |capabilities| {
-            if (!capabilities.pointer) {
+        .capabilities => |has| {
+            if (!has.capabilities.pointer) {
                 seat.dropPointer();
             } else if (seat.pointer == null) {
                 const pointer = seat.proxy.?.getPointer() catch |err| return seat.connection.fail(err);
-                pointer.setListener(Seat, onPointer, seat);
+                listen(pointer, seat, onPointer);
                 seat.pointer = pointer;
             }
-            if (!capabilities.keyboard) {
+            if (!has.capabilities.keyboard) {
                 seat.dropKeyboard();
             } else if (seat.keyboard == null) {
                 if (seat.keys == null) seat.keys = Keyboard.init(.{}) catch |err| return seat.connection.fail(err);
                 const keyboard = seat.proxy.?.getKeyboard() catch |err| return seat.connection.fail(err);
-                keyboard.setListener(Seat, onKeyboard, seat);
+                listen(keyboard, seat, onKeyboard);
                 seat.keyboard = keyboard;
             }
         },
+        .name => {},
     }
 }
 
+/// Positions are in the logical pixels of the surface under the pointer.
+/// A surface is null when it was destroyed while the event was on its way.
 fn onPointer(seat: *Seat, event: wl.Pointer.Event) void {
     const connection = seat.connection;
     switch (event) {
         .enter => |enter| {
             const window = connection.windowOf(enter.surface) orelse return;
             seat.pointer_focus = window;
-            seat.pointer_position = .{ .x = enter.x, .y = enter.y };
+            seat.pointer_position = .{ .x = pixels(enter.surface_x), .y = pixels(enter.surface_y) };
             connection.push(window, .{ .pointer_move = seat.pointer_position });
         },
         .leave => {
@@ -177,7 +199,7 @@ fn onPointer(seat: *Seat, event: wl.Pointer.Event) void {
         },
         .motion => |motion| {
             const window = seat.pointer_focus orelse return;
-            seat.pointer_position = .{ .x = motion.x, .y = motion.y };
+            seat.pointer_position = .{ .x = pixels(motion.surface_x), .y = pixels(motion.surface_y) };
             connection.push(window, .{ .pointer_move = seat.pointer_position });
         },
         .button => |button| {
@@ -185,20 +207,34 @@ fn onPointer(seat: *Seat, event: wl.Pointer.Event) void {
             connection.push(window, .{ .pointer_button = .{
                 .position = seat.pointer_position,
                 .button = buttonOf(button.button) orelse return,
-                .pressed = button.pressed,
+                .pressed = button.state == .pressed,
             } });
         },
+        // A scroll by so many logical pixels, positive toward the bottom
+        // or the right.
         .axis => |axis| {
-            switch (axis.axis) {
-                .vertical => seat.scroll.y += axis.value,
-                .horizontal => seat.scroll.x += axis.value,
+            if (axis.axis == .horizontal_scroll) {
+                seat.scroll.x += pixels(axis.value);
+            } else {
+                seat.scroll.y += pixels(axis.value);
             }
             // A compositor that sends no frames sends each axis alone.
-            const has_frames = if (seat.pointer) |pointer| pointer.hasFrames() else false;
+            const has_frames = if (seat.pointer) |pointer| hasFrames(pointer) else false;
             if (!has_frames) seat.pushScroll();
         },
         .frame => seat.pushScroll(),
+        .axis_source, .axis_stop, .axis_discrete, .axis_value120, .axis_relative_direction => {},
     }
+}
+
+/// Whether the compositor groups this pointer's events with `frame`.
+fn hasFrames(pointer: *wl.Pointer) bool {
+    return pointer.getVersion() >= since.pointer_frame;
+}
+
+/// A length the protocol counts in 256ths of a logical pixel, as a float.
+fn pixels(fixed: wl.Fixed) f32 {
+    return @floatCast(fixed.toDouble());
 }
 
 /// Reports what the pointer scrolled on both axes as one event.
@@ -210,9 +246,11 @@ fn pushScroll(seat: *Seat) void {
     seat.connection.push(window, .{ .scroll = .{ .position = seat.pointer_position, .delta = delta } });
 }
 
+/// A key is a Linux input event code, such as `KEY_A`. A surface is null
+/// when it was destroyed while the event was on its way.
 fn onKeyboard(seat: *Seat, event: wl.Keyboard.Event) void {
     switch (event) {
-        .keymap => |keymap| seat.setKeymap(keymap.format, keymap.file, keymap.size),
+        .keymap => |keymap| seat.setKeymap(keymap.format, keymap.fd, keymap.size),
         .enter => |enter| seat.keyboard_focus = seat.connection.windowOf(enter.surface),
         .leave => {
             seat.keyboard_focus = null;
@@ -220,9 +258,10 @@ fn onKeyboard(seat: *Seat, event: wl.Keyboard.Event) void {
         },
         .key => |key| {
             const keys = if (seat.keys) |*keys| keys else return;
-            const press = keys.key(key.key, key.pressed);
-            seat.pushPress(press, key.pressed, false);
-            if (!key.pressed) {
+            const pressed = key.state == .pressed;
+            const press = keys.key(key.key, pressed);
+            seat.pushPress(press, pressed, false);
+            if (!pressed) {
                 if (seat.repeating) |repeating| {
                     if (repeating.keycode == key.key) seat.repeating = null;
                 }
@@ -236,8 +275,10 @@ fn onKeyboard(seat: *Seat, event: wl.Keyboard.Event) void {
         },
         .modifiers => |modifiers| {
             const keys = if (seat.keys) |*keys| keys else return;
-            keys.updateModifiers(modifiers.depressed, modifiers.latched, modifiers.locked, modifiers.group);
+            keys.updateModifiers(modifiers.mods_depressed, modifiers.mods_latched, modifiers.mods_locked, modifiers.group);
         },
+        // A held key repeats `rate` times a second, after `delay`
+        // milliseconds. A rate of zero turns repeating off.
         .repeat_info => |info| {
             seat.repeat_delay = .fromMilliseconds(@max(0, info.delay));
             seat.repeat_interval = if (info.rate > 0) .fromNanoseconds(@divTrunc(std.time.ns_per_s, info.rate)) else null;
@@ -254,7 +295,7 @@ fn pushPress(seat: *Seat, press: Keyboard.Press, pressed: bool, is_repeat: bool)
 }
 
 /// Reads the keymap the compositor shares as `size` bytes of `fd`, which
-/// this function closes.
+/// this function owns and closes.
 fn setKeymap(seat: *Seat, format: wl.Keyboard.KeymapFormat, fd: posix.fd_t, size: u32) void {
     const file: Io.File = .{ .handle = fd, .flags = .{ .nonblocking = false } };
     defer file.close(seat.connection.io);
@@ -290,6 +331,12 @@ fn buttonOf(code: u32) ?input.Event.Button {
     };
 }
 
+test pixels {
+    try std.testing.expectEqual(1.5, pixels(@fromBackingInt(384)));
+    try std.testing.expectEqual(-0.25, pixels(@fromBackingInt(-64)));
+    try std.testing.expectEqual(10, pixels(.fromInt(10)));
+}
+
 test buttonOf {
     try std.testing.expectEqual(.left, buttonOf(0x110));
     try std.testing.expectEqual(.right, buttonOf(0x111));
@@ -312,14 +359,14 @@ test "a scroll on both axes in one frame is one event" {
     const seat = &platform.connection.seat;
     // Only a pointer that groups its events with frames joins the axes.
     const pointer = seat.pointer orelse return error.SkipZigTest;
-    if (!pointer.hasFrames()) return error.SkipZigTest;
+    if (!hasFrames(pointer)) return error.SkipZigTest;
 
-    onPointer(seat, .{ .enter = .{ .surface = window.wl_surface, .x = 10, .y = 20 } });
-    onPointer(seat, .{ .axis = .{ .axis = .vertical, .value = 15 } });
-    onPointer(seat, .{ .axis = .{ .axis = .horizontal, .value = -3 } });
+    onPointer(seat, .{ .enter = .{ .serial = 0, .surface = window.wl_surface, .surface_x = .fromInt(10), .surface_y = .fromInt(20) } });
+    onPointer(seat, .{ .axis = .{ .time = 0, .axis = .vertical_scroll, .value = .fromInt(15) } });
+    onPointer(seat, .{ .axis = .{ .time = 0, .axis = .horizontal_scroll, .value = .fromInt(-3) } });
     onPointer(seat, .frame);
     onPointer(seat, .frame);
-    onPointer(seat, .leave);
+    onPointer(seat, .{ .leave = .{ .serial = 0, .surface = window.wl_surface } });
 
     const position: geometry.Point = .{ .x = 10, .y = 20 };
     try std.testing.expectEqual(position, try display_test.expectEvent(&platform, window, .pointer_move));
@@ -337,8 +384,15 @@ fn seatWithKeys(platform: *@import("Platform.zig"), window: *Window) !*Seat {
     const seat = &platform.connection.seat;
     if (seat.keys == null) seat.keys = try Keyboard.init(.{});
     try seat.keys.?.setKeymapFromNames("us", "");
-    onKeyboard(seat, .{ .enter = .{ .surface = window.wl_surface } });
+    var held: wl.Array = .{ .size = 0, .alloc = 0, .data = null };
+    onKeyboard(seat, .{ .enter = .{ .serial = 0, .surface = window.wl_surface, .keys = &held } });
     return seat;
+}
+
+/// What a keyboard reports when the key with the Linux input event code
+/// `code` goes down or up.
+fn keyEvent(code: u32, state: wl.Keyboard.KeyState) wl.Keyboard.Event {
+    return .{ .key = .{ .serial = 0, .time = 0, .key = code, .state = state } };
 }
 
 const key_a = 30;
@@ -355,7 +409,7 @@ test "a held key repeats after the delay, until it is released" {
 
     onKeyboard(seat, .{ .repeat_info = .{ .rate = 50, .delay = 60 } });
     const pressed_at = Io.Clock.awake.now(io);
-    onKeyboard(seat, .{ .key = .{ .key = key_a, .pressed = true } });
+    onKeyboard(seat, keyEvent(key_a, .pressed));
 
     const press = try display_test.expectEvent(&platform, window, .key);
     try std.testing.expectEqual(input.Key.char('a'), press.keystroke.key);
@@ -373,7 +427,7 @@ test "a held key repeats after the delay, until it is released" {
     try std.testing.expect(second.repeat);
     try std.testing.expect(pressed_at.untilNow(io, .awake).toMilliseconds() >= 80);
 
-    onKeyboard(seat, .{ .key = .{ .key = key_a, .pressed = false } });
+    onKeyboard(seat, keyEvent(key_a, .released));
     // Repeats that were due before the release may still be queued.
     while (true) {
         const key = try display_test.expectEvent(&platform, window, .key);
@@ -391,14 +445,14 @@ test "a modifier does not repeat, and a rate of zero turns repeating off" {
     const seat = try seatWithKeys(&platform, window);
 
     onKeyboard(seat, .{ .repeat_info = .{ .rate = 50, .delay = 20 } });
-    onKeyboard(seat, .{ .key = .{ .key = key_left_shift, .pressed = true } });
+    onKeyboard(seat, keyEvent(key_left_shift, .pressed));
     try std.testing.expect((try display_test.expectEvent(&platform, window, .key)).pressed);
     try display_test.expectNoEvent(&platform, window, .key);
-    onKeyboard(seat, .{ .key = .{ .key = key_left_shift, .pressed = false } });
+    onKeyboard(seat, keyEvent(key_left_shift, .released));
     try std.testing.expect(!(try display_test.expectEvent(&platform, window, .key)).pressed);
 
     onKeyboard(seat, .{ .repeat_info = .{ .rate = 0, .delay = 20 } });
-    onKeyboard(seat, .{ .key = .{ .key = key_a, .pressed = true } });
+    onKeyboard(seat, keyEvent(key_a, .pressed));
     try std.testing.expect(!(try display_test.expectEvent(&platform, window, .key)).repeat);
     try display_test.expectNoEvent(&platform, window, .key);
 }
@@ -412,9 +466,9 @@ test "a key stops repeating when the keyboard leaves the window" {
     const seat = try seatWithKeys(&platform, window);
 
     onKeyboard(seat, .{ .repeat_info = .{ .rate = 50, .delay = 20 } });
-    onKeyboard(seat, .{ .key = .{ .key = key_a, .pressed = true } });
+    onKeyboard(seat, keyEvent(key_a, .pressed));
     _ = try display_test.expectEvent(&platform, window, .key);
-    onKeyboard(seat, .leave);
+    onKeyboard(seat, .{ .leave = .{ .serial = 0, .surface = window.wl_surface } });
     // A repeat may have been due before the leave. None comes after.
     try display_test.drain(&platform);
     try display_test.expectNoEvent(&platform, window, .key);

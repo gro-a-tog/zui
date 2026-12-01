@@ -14,7 +14,7 @@ map=.claude/skills/verify-zui/features
 # Steps that had no entry when this check was written. A lane is writing
 # each. Take a step off this list in the change that gives it an entry, and
 # delete the list with its last step. Add nothing to it.
-known_gaps="bench wayland-demo test-wayland test-text-stack"
+known_gaps="bench test-text-stack"
 
 is_known_gap() {
     case " $known_gaps " in
