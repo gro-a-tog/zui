@@ -1,0 +1,658 @@
+//! The top layer of a window: the anchored elements its views declare, in
+//! the order they opened, which draw above every view and which the pointer
+//! reaches first.
+//!
+//! An element opens when a body first declares it anchored, and closes when
+//! its view's tape no longer has it. `sync` takes in what the bodies
+//! declared once layout has placed every view: it moves each open element
+//! to the side of its anchor that keeps it inside the window, gives the
+//! focus to the first focusable element of one that asks for it, and gives
+//! the focus back to where it was when one closes. `compose` then hands the
+//! runs that paint left for them to `scene.composeTop`, in the order they
+//! opened, with where each view's origin is.
+//!
+//! zui keeps no state of the app's: whether an element is open is whatever
+//! its body declares. A press outside an element that asks for it, and the
+//! action `dismiss`, run an event pass in which `Ui.wasDismissed` names the
+//! element, and the body closes it by no longer declaring it.
+//!
+//! The lists keep their capacity, so a steady frame allocates nothing. The
+//! struct starts `empty` and frees with `deinit(gpa)`, as the unmanaged
+//! list of std/array_list.zig does.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const event_pass = @import("../event_pass.zig");
+const focus = @import("../focus.zig");
+const geometry = @import("../geometry.zig");
+const hit = @import("../hit.zig");
+const input = @import("../input.zig");
+const position = @import("../layout/position.zig");
+const Pointer = @import("../Pointer.zig");
+const scene = @import("../scene.zig");
+const style = @import("../style.zig");
+const Tape = @import("../Tape.zig");
+const Core = @import("../Window.zig");
+const anchor = @import("anchor.zig");
+const Point = geometry.Point;
+const Rect = geometry.Rect;
+const Layer = @This();
+
+/// The anchored elements that are open, in the order they opened.
+open: std.ArrayList(Open) = .empty,
+/// The anchored elements that bodies declared since the last `sync`.
+declared: std.ArrayList(Declared) = .empty,
+/// The element that the event pass under way dismisses, which
+/// `Ui.wasDismissed` names, or null.
+dismissing: ?Tape.Key = null,
+/// Whether `sync` has anything to do: a body declared an anchored element
+/// since, or one is open.
+is_active: bool = false,
+
+pub const empty: Layer = .{};
+
+pub fn deinit(layer: *Layer, gpa: Allocator) void {
+    layer.open.deinit(gpa);
+    layer.declared.deinit(gpa);
+    layer.* = undefined;
+}
+
+/// An open anchored element.
+pub const Open = struct {
+    /// The view that declares it, and its own key, which find it again in
+    /// each frame.
+    view_key: Tape.Key,
+    key: Tape.Key,
+    /// Found again by each `sync`: the view's row, the element's node in
+    /// its tape, and what it is anchored to.
+    view: u32,
+    node: u32,
+    anchored: style.Anchor,
+    dismiss: style.Dismiss,
+    /// Whether the next `sync` gives its first focusable element the focus.
+    wants_focus: bool,
+    /// The element that had the focus when it opened, which takes it back
+    /// once it closes.
+    focus_before: ?Pointer.Ref,
+    /// Where its view's origin is in the window, by the last `sync`.
+    origin: Point = .{},
+    /// Its top run in `scene.top_layer` at the last `compose`, or null.
+    top: ?u32 = null,
+    /// What of the window it covered when it was last composed, and its
+    /// segment's generation then, which tell what to add to the damage.
+    covered: Rect = .{},
+    generation: u32 = 0,
+
+    /// Whether it names an element that the last layout placed: its view
+    /// is mounted in the row it names, is laid out, and has the element
+    /// there.
+    pub fn isPlaced(entry: Open, core: *const Core) bool {
+        const views = core.views.slice();
+        if (entry.view >= views.len or views.items(.key)[entry.view] != entry.view_key) return false;
+        if (views.items(.dirty)[entry.view].layout) return false;
+        const keys = views.items(.tape)[entry.view].nodes.items(.key);
+        return entry.node < keys.len and keys[entry.node] == entry.key;
+    }
+};
+
+/// An anchored element that a body declared: its view's row, its node, and
+/// what it asked for.
+pub const Declared = struct {
+    view: u32,
+    node: u32,
+    dismiss: style.Dismiss,
+    autofocus: bool,
+};
+
+/// Notes that the body of view `view`, rendering, declared node `node`
+/// anchored, with `dismiss` and `autofocus`. `Ui` calls this.
+pub fn declare(core: *Core, view: u32, node: u32, dismiss: style.Dismiss, autofocus: bool) Allocator.Error!void {
+    const layer = &core.overlays;
+    try layer.declared.append(core.gpa, .{ .view = view, .node = node, .dismiss = dismiss, .autofocus = autofocus });
+    layer.is_active = true;
+}
+
+/// Brings the open elements up to date with what the bodies declared and
+/// layout placed. `Window` calls this before it paints, while `is_active`
+/// holds.
+///
+/// It opens each element declared for the first time, after those open,
+/// and closes each one whose view no longer declares it, from the last
+/// opened back. It moves each open element to where `anchor.place` puts it
+/// against its anchor in the window, and marks the view to paint when that
+/// moves it. Last, it gives the focus to the first focusable element of
+/// each element that opened with `autofocus`.
+pub fn sync(core: *Core) Allocator.Error!void {
+    const layer = &core.overlays;
+    const views = core.views.slice();
+    for (layer.declared.items) |declared| {
+        // A row that a later render of the frame let go has another view.
+        const view_key = views.items(.key)[declared.view];
+        if (core.by_key.get(view_key) != declared.view) continue;
+        const tape = &views.items(.tape)[declared.view];
+        if (declared.node >= tape.nodes.len) continue;
+        const key = tape.nodes.items(.key)[declared.node];
+        if (layer.find(view_key, key)) |found| {
+            layer.open.items[found].dismiss = declared.dismiss;
+            continue;
+        }
+        try layer.open.append(core.gpa, .{
+            .view_key = view_key,
+            .key = key,
+            .view = declared.view,
+            .node = declared.node,
+            .anchored = undefined,
+            .dismiss = declared.dismiss,
+            .wants_focus = declared.autofocus,
+            .focus_before = core.focused,
+        });
+    }
+    layer.declared.clearRetainingCapacity();
+
+    var i = layer.open.items.len;
+    while (i != 0) {
+        i -= 1;
+        if (!refind(core, &layer.open.items[i])) close(core, i);
+    }
+    for (layer.open.items) |*entry| try place(core, entry);
+    for (layer.open.items) |*entry| {
+        if (!entry.wants_focus) continue;
+        entry.wants_focus = false;
+        if (focus.firstInside(core, entry.view, entry.node)) |first| focus.set(core, first);
+    }
+    layer.is_active = layer.open.items.len != 0;
+    if (!layer.is_active) core.scene.top_layer.clearRetainingCapacity();
+}
+
+/// The open element with `key` in the view with `view_key`, as an index
+/// into `open`.
+fn find(layer: *const Layer, view_key: Tape.Key, key: Tape.Key) ?usize {
+    for (layer.open.items, 0..) |entry, i| {
+        if (entry.view_key == view_key and entry.key == key) return i;
+    }
+    return null;
+}
+
+/// Finds `entry` in its view's tape as the last render left it, and
+/// returns whether it is still declared anchored there.
+fn refind(core: *const Core, entry: *Open) bool {
+    const view = core.by_key.get(entry.view_key) orelse return false;
+    const tape = &core.views.items(.tape)[view];
+    const keys = tape.nodes.items(.key);
+    for (tape.declaredPositions()) |record| {
+        switch (record.position) {
+            .anchored => |anchored| if (keys[record.node] == entry.key) {
+                entry.view = view;
+                entry.node = record.node;
+                entry.anchored = anchored;
+                return true;
+            },
+            else => {},
+        }
+    }
+    return false;
+}
+
+/// Closes open element `index`: what it covered is damaged, and when the
+/// focus was inside it, it goes back to where it was when the element
+/// opened, if that element is still there.
+fn close(core: *Core, index: usize) void {
+    const entry = core.overlays.open.orderedRemove(index);
+    if (core.scene.has_damage) core.scene.damageRect(entry.covered);
+    const before = entry.focus_before orelse return;
+    // The element that had the focus is gone, as everything inside the
+    // closed element is.
+    if (core.focused) |ref| if (Pointer.locate(core, ref) != null) return;
+    if (Pointer.locate(core, before) == null) return;
+    focus.set(core, before);
+}
+
+/// Moves `entry` to where `anchor.place` puts it against its anchor inside
+/// the window, on device pixels, and marks its view to paint when that
+/// moves it.
+fn place(core: *Core, entry: *Open) Allocator.Error!void {
+    const views = core.views.slice();
+    if (views.items(.dirty)[entry.view].layout) return;
+    const tape = &views.items(.tape)[entry.view];
+    const nodes = tape.nodes.slice();
+    const rects = nodes.items(.rect);
+    const scale = core.scene.scale;
+    entry.origin = viewOrigin(core, entry.view);
+    const anchor_node = position.anchorOf(tape, entry.node, entry.anchored);
+    // A scroll moves the anchor, and no clip moves the anchored element.
+    const moved = hit.shift(tape, anchor_node, scale);
+    const target = rects[anchor_node];
+    const at = anchor.place(
+        .{ .x = entry.origin.x + target.x - moved.x, .y = entry.origin.y + target.y - moved.y, .w = target.w, .h = target.h },
+        .{ .w = rects[entry.node].w, .h = rects[entry.node].h },
+        entry.anchored,
+        .{ .w = core.scene.viewport.w, .h = core.scene.viewport.h },
+    );
+    const by: Point = .{
+        .x = @round((at.x - entry.origin.x - rects[entry.node].x) * scale) / scale,
+        .y = @round((at.y - entry.origin.y - rects[entry.node].y) * scale) / scale,
+    };
+    if (by.x == 0 and by.y == 0) return;
+    for (rects[entry.node..nodes.items(.end)[entry.node]]) |*rect| {
+        rect.x += by.x;
+        rect.y += by.y;
+    }
+    const marks = &views.items(.dirty)[entry.view];
+    if (!marks.paint) {
+        try core.repaint.append(core.gpa, entry.view);
+        marks.paint = true;
+    }
+}
+
+/// Where view `index` has its origin in the window, through the slots it
+/// and the views above it are mounted in, as `viewOrigin` in src/field.zig
+/// finds it.
+pub fn viewOrigin(core: *const Core, index: u32) Point {
+    const views = core.views.slice();
+    var origin: Point = .{};
+    var at = index;
+    while (at != Core.root) {
+        const parent = views.items(.parent)[at];
+        const slot = views.items(.slot)[at];
+        const tape = &views.items(.tape)[parent];
+        const rect = tape.nodes.items(.rect)[slot];
+        const padding = tape.nodes.items(.layout)[slot].padding;
+        const moved = hit.shift(tape, slot, core.scene.scale);
+        origin.x += (rect.x + padding.left) - moved.x;
+        origin.y += (rect.y + padding.top) - moved.y;
+        at = parent;
+    }
+    return origin;
+}
+
+/// Hands the run of each open element to `scene.composeTop`, in the order
+/// they opened, with where its view's origin is, and adds what each covers
+/// to the damage when it moved or its segment changed. `Window` calls this
+/// after `scene.compose`, while an element is open.
+pub fn compose(core: *Core) Allocator.Error!void {
+    const views = core.views.slice();
+    const tops = &core.scene.top_layer;
+    tops.clearRetainingCapacity();
+    for (core.overlays.open.items) |*entry| {
+        entry.top = null;
+        const scratch = views.items(.tape)[entry.view].positionScratch() orelse continue;
+        for (scratch.tops.items) |top| {
+            if (top.node != entry.node) continue;
+            entry.top = @intCast(tops.items.len);
+            try tops.append(core.gpa, .{ .segment = views.items(.segment)[entry.view], .run = top.run, .offset = entry.origin });
+            break;
+        }
+    }
+    if (!core.scene.has_damage) return scene.composeTop(&core.scene, core.gpa, false);
+    try scene.composeTop(&core.scene, core.gpa, true);
+    for (core.overlays.open.items) |*entry| {
+        const top = tops.items[entry.top orelse continue];
+        const covered = scene.topCovered(&core.scene, top);
+        const generation = core.scene.segments.items[top.segment].generation;
+        if (std.meta.eql(covered, entry.covered) and generation == entry.generation) continue;
+        core.scene.damageRect(entry.covered);
+        core.scene.damageRect(covered);
+        entry.covered = covered;
+        entry.generation = generation;
+    }
+}
+
+/// A press of a pointer button at `at`: dismisses each open element that
+/// asks for it and that `at` is outside, from the last opened back to the
+/// first that holds `at`, each in an event pass of its own. Returns whether
+/// it dismissed one, and then the press reaches nothing.
+pub fn pressOutside(core: *Core, at: Point) Allocator.Error!bool {
+    var dismissed = false;
+    var i = core.overlays.open.items.len;
+    while (i != 0) {
+        i -= 1;
+        const entry = core.overlays.open.items[i];
+        if (!entry.isPlaced(core)) continue;
+        const rect = core.views.items(.tape)[entry.view].nodes.items(.rect)[entry.node];
+        const local: Point = .{ .x = at.x - entry.origin.x, .y = at.y - entry.origin.y };
+        if (local.x >= rect.x and local.x < rect.x + rect.w and local.y >= rect.y and local.y < rect.y + rect.h) break;
+        if (entry.dismiss != .outside_press) continue;
+        try dismissEntry(core, entry, entry.view);
+        dismissed = true;
+    }
+    return dismissed;
+}
+
+/// The action `dismiss` that a key binding matched, while the element at
+/// `focused` has the focus, or nothing does. Dismisses the innermost open
+/// element that holds the focus, or the last opened when none does, in an
+/// event pass on the way to the focused element's view, or to the
+/// element's own view when the focus is outside it. Returns whether an
+/// element was open.
+pub fn dismissFocused(core: *Core, focused: ?hit.Hit) Allocator.Error!bool {
+    const open = core.overlays.open.items;
+    if (open.len == 0) return false;
+    if (focused) |at| {
+        var ancestors: hit.Ancestors = .init(core, at);
+        while (ancestors.next()) |around| {
+            const key = hit.keyOf(core, around);
+            for (open) |entry| {
+                if (entry.view != around.view or entry.key != key) continue;
+                try dismissEntry(core, entry, at.view);
+                return true;
+            }
+        }
+    }
+    const last = open[open.len - 1];
+    try dismissEntry(core, last, last.view);
+    return true;
+}
+
+/// Runs the event pass that dismisses `entry`, on the way to view `view`,
+/// with the action `dismiss`, in which `Ui.wasDismissed` names the element.
+fn dismissEntry(core: *Core, entry: Open, view: u32) Allocator.Error!void {
+    core.overlays.dismissing = entry.key;
+    defer core.overlays.dismissing = null;
+    try event_pass.run(core, view, .{ .action = input.actions.dismiss });
+}
+
+/// The innermost open element that holds the element at `at`, as its view
+/// and node, or null when none does.
+pub fn holding(core: *const Core, at: hit.Hit) ?Holder {
+    const open = core.overlays.open.items;
+    if (open.len == 0) return null;
+    var ancestors: hit.Ancestors = .init(core, at);
+    while (ancestors.next()) |around| {
+        const key = hit.keyOf(core, around);
+        for (open) |entry| {
+            if (entry.view == around.view and entry.key == key) return .{ .view = entry.view, .node = entry.node };
+        }
+    }
+    return null;
+}
+
+/// An open element, by its view's row and its node.
+pub const Holder = struct { view: u32, node: u32 };
+
+/// Whether action `action` is one that a binding of the key context of the
+/// element with `key` in view `view` names, while the focus is on that
+/// element or inside it.
+pub fn isBound(core: *const Core, view: u32, key: Tape.Key, action: input.Action) bool {
+    const focused = core.focused orelse return false;
+    const at = Pointer.locate(core, focused) orelse return false;
+    var ancestors: hit.Ancestors = .init(core, at);
+    while (ancestors.next()) |around| {
+        if (around.view != view or hit.keyOf(core, around) != key) continue;
+        const context = core.views.items(.tape)[view].targets.items[around.target].key_context;
+        if (context == .none) return false;
+        for (core.keymap) |binding| {
+            if (binding.action == action and binding.context == context) return true;
+        }
+        return false;
+    }
+    return false;
+}
+
+const testing = std.testing;
+const Harness = @import("../testing/Harness.zig");
+const Ui = @import("../Ui.zig");
+const Color = geometry.Color;
+
+const gray: Color = .rgb(0x808080);
+const surface: Color = .rgb(0x202020);
+const row: Color = .rgb(0x404040);
+const lit: Color = .rgb(0x6060ff);
+const page_color: Color = .rgb(0xf0f0f0);
+
+const rename: input.Action = .named("test.rename");
+const keymap = input.default_keymap ++ input.keymap(.{
+    .{ "escape", input.actions.dismiss, "menu" },
+    .{ "down", input.actions.focus_next, "menu" },
+    .{ "up", input.actions.focus_prev, "menu" },
+    .{ "f2", rename, "menu" },
+});
+
+/// What the views of these tests report.
+const Log = struct {
+    page_clicks: u32 = 0,
+    dismissals: u32 = 0,
+    picked: ?input.Action = null,
+    /// Whether the menu's row sits near the bottom of the window.
+    is_low: bool = false,
+};
+
+/// A window 200 wide and 200 high: a shell view 30 high whose menu view
+/// holds a trigger and the menu it opens, over a page view that fills the
+/// rest with a clickable box. The menu opens under the trigger, over the
+/// page, which its parent's tape declares after the shell.
+const Root = struct {
+    pub const Props = struct { log: *Log };
+
+    pub fn render(_: *Root, ui: *Ui, props: Props) !void {
+        const column = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(column);
+        if (props.log.is_low) ui.close(ui.open(.{ .height = .{ .fixed = 160 } }));
+        _ = ui.mount(Shell, .{ .log = props.log }, .{ .id = .named("shell"), .width = .fill, .height = .{ .fixed = 30 } });
+        _ = ui.mount(Page, .{ .log = props.log }, .{ .id = .named("page"), .width = .fill, .height = .fill });
+    }
+};
+
+const Shell = struct {
+    pub const Props = struct { log: *Log };
+
+    pub fn render(_: *Shell, ui: *Ui, props: Props) !void {
+        const bar = ui.open(.{ .direction = .row, .width = .fill, .height = .fill, .padding = .all(5) });
+        defer ui.close(bar);
+        _ = ui.mount(Menu, .{ .log = props.log }, .{ .id = .named("menu-view") });
+    }
+};
+
+const Page = struct {
+    pub const Props = struct { log: *Log };
+
+    pub fn render(_: *Page, ui: *Ui, props: Props) !void {
+        const box = ui.open(.{ .id = .named("page-box"), .width = .fill, .height = .fill, .background = page_color, .clickable = true, .focusable = true });
+        ui.close(box);
+        if (ui.wasClicked(box)) props.log.page_clicks += 1;
+    }
+};
+
+/// The trigger at 5,5, 40 by 20, toggles a menu 60 wide anchored 4 under
+/// it, with two items 20 high inside a padding of 5: in the window, the
+/// menu runs from 5,29 to 65,79, `rename` from 10,34 and `duplicate` from
+/// 10,54, each 50 by 20.
+const Menu = struct {
+    is_open: bool = false,
+
+    pub const Props = struct { log: *Log };
+
+    pub fn render(self: *Menu, ui: *Ui, props: Props) !void {
+        const column = ui.open(.{});
+        defer ui.close(column);
+        const trigger = ui.open(.{ .id = .named("trigger"), .width = .{ .fixed = 40 }, .height = .{ .fixed = 20 }, .background = gray, .clickable = true, .focusable = true });
+        ui.close(trigger);
+        if (ui.wasClicked(trigger)) self.is_open = !self.is_open;
+        if (!self.is_open) return;
+        const menu = ui.open(.{
+            .id = .named("menu"),
+            .position = .{ .anchored = .{ .to = trigger, .side = .bottom, .alignment = .start, .gap = 4 } },
+            .dismiss = .outside_press,
+            .key_context = .named("menu"),
+            .autofocus = true,
+            .width = .{ .fixed = 60 },
+            .padding = .all(5),
+            .background = surface,
+        });
+        defer ui.close(menu);
+        var chosen = ui.takeAction(menu);
+        if (ui.wasDismissed(menu)) {
+            props.log.dismissals += 1;
+            chosen = input.actions.dismiss;
+        }
+        if (item(ui, .named("rename"))) chosen = rename;
+        if (item(ui, .named("duplicate"))) chosen = .named("test.duplicate");
+        const action = chosen orelse return;
+        self.is_open = false;
+        props.log.picked = action;
+    }
+
+    fn item(ui: *Ui, id: Tape.Id) bool {
+        const node = ui.open(.{ .id = id, .width = .fill, .height = .{ .fixed = 20 }, .background = row, .hover = .{ .background = lit }, .focus = .{ .background = lit }, .clickable = true, .focusable = true });
+        ui.close(node);
+        return ui.wasClicked(node);
+    }
+};
+
+const window_options: Core.Options = .{ .size = .{ .w = 200, .h = 200 }, .keymap = &keymap };
+
+fn press(driver: *Harness.Driver, x: f32, y: f32) !void {
+    const at: Point = .{ .x = x, .y = y };
+    try driver.act(&.{
+        .{ .pointer_move = at },
+        .{ .pointer_button = .{ .position = at, .button = .left, .pressed = true } },
+        .{ .pointer_button = .{ .position = at, .button = .left, .pressed = false } },
+    });
+}
+
+test "a menu from a nested view draws above a later sibling of its parent and every other view, and takes the pointer first" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var log: Log = .{};
+    const driver = try harness.openWindow(Root, .{ .log = &log }, window_options);
+    try driver.click(.{ .id = .named("trigger") });
+
+    // The menu and its two items draw last, over the page, at 5,29 though
+    // their view is 40 by 20 at 5,5. Paint left the focused item lit.
+    const records = try driver.records(testing.allocator);
+    defer testing.allocator.free(records);
+    try testing.expect(records.len >= 4);
+    const last = records[records.len - 3 ..];
+    try testing.expectEqual(surface, last[0].color);
+    try testing.expectEqual(Rect{ .x = 5, .y = 29, .w = 60, .h = 50 }, last[0].rect);
+    try testing.expectEqual(Rect{ .x = 10, .y = 34, .w = 50, .h = 20 }, last[1].rect);
+    try testing.expectEqual(Rect{ .x = 10, .y = 54, .w = 50, .h = 20 }, last[2].rect);
+
+    // Over the page, the item takes the click, and the page never hears it.
+    try press(driver, 30, 64);
+    try testing.expectEqual(@as(?input.Action, .named("test.duplicate")), log.picked);
+    try testing.expectEqual(0, log.page_clicks);
+    try driver.expectNoText("never");
+}
+
+test "a press on an open menu where no element takes it reaches nothing under it" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var log: Log = .{};
+    const driver = try harness.openWindow(Root, .{ .log = &log }, window_options);
+    try driver.click(.{ .id = .named("trigger") });
+    // The menu's padding, over the page.
+    try press(driver, 7, 76);
+    try testing.expectEqual(0, log.page_clicks);
+    try testing.expectEqual(0, log.dismissals);
+    _ = try driver.find(.{ .id = .named("menu") });
+}
+
+test "a press outside an open menu dismisses it, and reaches nothing under it" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var log: Log = .{};
+    const driver = try harness.openWindow(Root, .{ .log = &log }, window_options);
+    try driver.click(.{ .id = .named("trigger") });
+    _ = try driver.find(.{ .id = .named("menu") });
+
+    try press(driver, 150, 150);
+    try testing.expectEqual(1, log.dismissals);
+    try testing.expectEqual(@as(?input.Action, input.actions.dismiss), log.picked);
+    try testing.expectEqual(0, log.page_clicks);
+    try testing.expectError(error.TargetNotFound, driver.find(.{ .id = .named("menu") }));
+    // With the menu gone, the page takes a press again.
+    try press(driver, 150, 150);
+    try testing.expectEqual(1, log.page_clicks);
+
+    // A press on the trigger while the menu is open closes it and does not
+    // open it again: the trigger never hears the press.
+    try driver.click(.{ .id = .named("trigger") });
+    _ = try driver.find(.{ .id = .named("menu") });
+    try driver.click(.{ .id = .named("trigger") });
+    try testing.expectEqual(2, log.dismissals);
+    try testing.expectError(error.TargetNotFound, driver.find(.{ .id = .named("menu") }));
+}
+
+test "Escape, through the menu's key context, dismisses it" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var log: Log = .{};
+    const driver = try harness.openWindow(Root, .{ .log = &log }, window_options);
+    try driver.click(.{ .id = .named("trigger") });
+    try driver.key("escape");
+    try testing.expectEqual(1, log.dismissals);
+    try testing.expectError(error.TargetNotFound, driver.find(.{ .id = .named("menu") }));
+    // With the menu closed, no binding of its context applies.
+    try driver.key("escape");
+    try testing.expectEqual(1, log.dismissals);
+}
+
+test "an action the menu's key context binds reaches it through takeAction" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var log: Log = .{};
+    const driver = try harness.openWindow(Root, .{ .log = &log }, window_options);
+    try driver.click(.{ .id = .named("trigger") });
+    try driver.key("f2");
+    try testing.expectEqual(@as(?input.Action, rename), log.picked);
+    try testing.expectEqual(0, log.dismissals);
+    try testing.expectError(error.TargetNotFound, driver.find(.{ .id = .named("menu") }));
+}
+
+test "autofocus gives the menu's first item the focus, the arrows stay inside it, and the focus returns to the trigger when it closes" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var log: Log = .{};
+    const driver = try harness.openWindow(Root, .{ .log = &log }, window_options);
+    try driver.click(.{ .id = .named("trigger") });
+    try testing.expect(try driver.isFocused(.{ .id = .named("rename") }));
+    try driver.key("down");
+    try testing.expect(try driver.isFocused(.{ .id = .named("duplicate") }));
+    // Past the last item, the focus wraps to the first, and never reaches
+    // the page after the menu.
+    try driver.key("down");
+    try testing.expect(try driver.isFocused(.{ .id = .named("rename") }));
+    try driver.key("up");
+    try testing.expect(try driver.isFocused(.{ .id = .named("duplicate") }));
+
+    try driver.key("escape");
+    try testing.expect(try driver.isFocused(.{ .id = .named("trigger") }));
+    // A menu closed by a click on an item gives it back too.
+    try driver.click(.{ .id = .named("trigger") });
+    try driver.click(.{ .id = .named("rename") });
+    try testing.expectEqual(@as(?input.Action, rename), log.picked);
+    try testing.expect(try driver.isFocused(.{ .id = .named("trigger") }));
+}
+
+test "a menu that would leave the window at its bottom opens above its trigger" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var log: Log = .{ .is_low = true };
+    const driver = try harness.openWindow(Root, .{ .log = &log }, window_options);
+    // The trigger is at 5,165. Under it, the menu would end at 239.
+    try driver.click(.{ .id = .named("trigger") });
+    const menu = try driver.find(.{ .id = .named("menu") });
+    try testing.expectEqual(Rect{ .x = 5, .y = 111, .w = 60, .h = 50 }, menu.rect);
+    try testing.expectEqual(Rect{ .x = 10, .y = 116, .w = 50, .h = 20 }, (try driver.find(.{ .id = .named("rename") })).rect);
+    // It takes the pointer where it is drawn.
+    try press(driver, 30, 146);
+    try testing.expectEqual(@as(?input.Action, .named("test.duplicate")), log.picked);
+}
+
+test "a warm frame with an open menu allocates nothing" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var log: Log = .{};
+    const driver = try harness.openWindow(Root, .{ .log = &log }, window_options);
+    try driver.click(.{ .id = .named("trigger") });
+    driver.window.invalidate();
+    try driver.settle();
+    driver.window.invalidate();
+    try driver.settle();
+    try testing.expectEqual(1, driver.lastFrame().frames);
+    try testing.expectEqual(0, driver.lastFrame().allocations);
+    // Hovering the items rewrites their records and allocates nothing.
+    try driver.moveTo(.{ .x = 30, .y = 44 });
+    try driver.moveTo(.{ .x = 30, .y = 64 });
+    try testing.expectEqual(0, driver.lastFrame().allocations);
+}
