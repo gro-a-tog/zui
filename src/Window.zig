@@ -535,6 +535,9 @@ fn notePainted(core: *Self, index: u32) Allocator.Error!void {
 /// A window that met more groups than `Groups.limit` forgets them all as
 /// the frame starts, and restyles every view after the first bodies, which
 /// runs no body.
+///
+/// After the last pass, it takes in the transitions and animations that the
+/// bodies and the sheet declared.
 pub fn render(core: *Self) Allocator.Error!void {
     var is_forgetting = core.groups.count() > core.groups.limit;
     if (is_forgetting) inherit.forget(core);
@@ -552,8 +555,10 @@ pub fn render(core: *Self) Allocator.Error!void {
             try inherit.restyleQueued(core);
         }
         is_forgetting = false;
-        if (!core.views.items(.dirty)[root].render) return;
+        if (!core.views.items(.dirty)[root].render) break;
     }
+    const animations = &core.scene.animations;
+    if (animations.declared.items.len != 0 or animations.entries.count() != 0) try animation.takeDeclared(core, false);
 }
 
 /// The tape of view `index`. A mount that adds a row moves it.

@@ -21,6 +21,7 @@ pub const Unmapped = classes.Unmapped;
 
 pub const cascade = @import("cascade.zig");
 pub const match = @import("match.zig");
+pub const Motions = @import("Motions.zig");
 pub const parser = syntax.parser;
 pub const properties = syntax.properties;
 pub const selector = syntax.selector;
@@ -34,4 +35,5 @@ test {
     _ = classes;
     _ = cascade;
     _ = match;
+    _ = Motions;
 }

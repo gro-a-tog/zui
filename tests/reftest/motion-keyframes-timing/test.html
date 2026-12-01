@@ -1,0 +1,38 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Keyframes at 0%, 40%, 60% and 100% of 10 seconds, the first easing by
+   steps(4, end) and the others by the animation's linear, paused at 1.5,
+   2.5, 3.5, 5, 7 and 9 seconds: widths 80, 120, 160, 200, 175 and 125. The
+   samples of the steps stand between two jumps, where a rounding of the
+   time cannot move them across one. */
+@keyframes walk {
+  0% { width: 40px; animation-timing-function: steps(4, end); }
+  40% { width: 200px; }
+  60% { width: 200px; }
+  100% { width: 100px; }
+}
+.page { padding: 20px; gap: 8px; }
+.bar { height: 20px; width: 10px; background-color: #3b82f6; animation: walk 10s linear paused; }
+.bar.a { animation-delay: -1500ms; }
+.bar.b { animation-delay: -2500ms; }
+.bar.c { animation-delay: -3500ms; }
+.bar.d { animation-delay: -5s; }
+.bar.e { animation-delay: -7s; }
+.bar.f { animation-delay: -9s; }
+</style>
+<div class="page">
+  <div class="bar a"></div>
+  <div class="bar b"></div>
+  <div class="bar c"></div>
+  <div class="bar d"></div>
+  <div class="bar e"></div>
+  <div class="bar f"></div>
+</div>

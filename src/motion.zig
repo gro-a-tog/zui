@@ -7,6 +7,7 @@
 const std = @import("std");
 
 pub const Bezier = @import("motion/Bezier.zig");
+pub const css = @import("motion/css.zig");
 pub const Easing = @import("motion/easing.zig").Easing;
 pub const Spring = @import("motion/Spring.zig");
 pub const Steps = @import("motion/Steps.zig");
