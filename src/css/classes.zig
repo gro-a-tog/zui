@@ -15,7 +15,7 @@
 //! against the tree and so would cost work every frame.
 //!
 //! A declaration whose property or value zui does not map yet, such as
-//! `display: grid` or `width: max-content`, is kept in the sheet and listed
+//! `float: left` or `width: max-content`, is kept in the sheet and listed
 //! in `Compiled.unmapped`, so a test can see what a sheet asks for that zui
 //! does not draw. Later declarations win over earlier ones, as they do in
 //! the cascade for rules of one specificity.
@@ -41,6 +41,17 @@
 //! then leaves the property's fields to what lies under it, having no
 //! initial values of its own.
 //!
+//! A class reads each property that `style.Box` holds a field for, and
+//! the longhands of the properties whose fields depend on each other into
+//! `Longhands` first: `display`, the gaps, `flex`, the margins, the grid,
+//! `overflow` and the insets. `finish` then composes them into the box, as the
+//! cascade composes them at run time from the same values, so that a rule
+//! means one thing in either. A longhand whose field depends on what the
+//! class does not say, such as `row-gap` with no `flex-direction` or a
+//! template with no `display: grid`, waits with the reason `context`, and
+//! the run-time cascade, which knows, takes it. A class sets a field whole,
+//! so a longhand such as `margin-top` gives the other sides zui's defaults.
+//!
 //! `compile` does at run time what `sheet` does in the compiler, for a
 //! sheet that `Sheet.parse` read, so that a tool can count what real
 //! sheets ask for. Both size their room by a first walk over the sheet, as
@@ -56,6 +67,8 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const geometry = @import("../geometry.zig");
+const grid = @import("../layout/grid.zig");
+const space = @import("../space.zig");
 const style = @import("../style.zig");
 const text = @import("../text.zig");
 const colors = @import("color.zig");
@@ -83,6 +96,161 @@ pub const Class = struct {
         return result;
     }
 };
+
+/// What box a rule asks for, as CSS's `display` names it: the values of
+/// `style.Display`, and `grid`, which zui makes as a box of its default
+/// display with a grid template (css-display-3 §the-display-properties).
+pub const Display = enum(u3) {
+    flex,
+    block,
+    flow_root,
+    contents,
+    none,
+    grid,
+
+    /// The `display` of a box of this display.
+    pub fn box(display: Display) style.Display {
+        return switch (display) {
+            .grid => .flex,
+            inline else => |tag| @field(style.Display, @tagName(tag)),
+        };
+    }
+};
+
+/// The value of `grid-template-columns` or `grid-template-rows`: its parts,
+/// and whether it is `subgrid`, whose parts are then the names of its lines
+/// alone (css-grid-2 §subgrid-listing).
+pub const Tracks = struct {
+    parts: []const grid.TrackPart = &.{},
+    is_subgrid: bool = false,
+};
+
+/// The value of `grid-auto-flow`.
+pub const AutoFlow = struct {
+    flow: grid.Flow = .row,
+    is_dense: bool = false,
+};
+
+/// What `overflow-x` or `overflow-y` does along its axis (css-overflow-3
+/// §overflow-control).
+pub const Overflow = enum(u3) { visible, hidden, clip, scroll, auto };
+
+/// The longhands of the properties whose fields of `style.Box` depend on
+/// each other, as a rule declares them, null where it declares none. A
+/// class composes them into its box once every rule is read, and the
+/// run-time cascade takes each as its own property.
+///
+/// Modelled on `std.Target.Query`, a struct of what a query sets with the
+/// rest null, which `resolveTargetQuery` in std/zig/system.zig puts over a
+/// default.
+pub const Longhands = struct {
+    display: ?Display = null,
+    /// `row-gap` and `column-gap`, which are a flex container's `gap` and
+    /// `line_gap` by its direction, and a grid's gutters.
+    row_gap: ?f32 = null,
+    column_gap: ?f32 = null,
+    flex_grow: ?f32 = null,
+    flex_shrink: ?f32 = null,
+    flex_basis: ?style.Basis = null,
+    margin_top: ?style.Length = null,
+    margin_right: ?style.Length = null,
+    margin_bottom: ?style.Length = null,
+    margin_left: ?style.Length = null,
+    grid_template_columns: ?Tracks = null,
+    grid_template_rows: ?Tracks = null,
+    grid_template_areas: ?[]const []const u8 = null,
+    grid_auto_columns: ?[]const grid.TrackSize = null,
+    grid_auto_rows: ?[]const grid.TrackSize = null,
+    grid_auto_flow: ?AutoFlow = null,
+    justify_items: ?grid.SelfAlignment = null,
+    /// What `align-items`, `justify-content` and `align-content` give a
+    /// grid container, beside what they give a flex container.
+    grid_align_items: ?grid.SelfAlignment = null,
+    grid_justify_content: ?grid.ContentAlignment = null,
+    grid_align_content: ?grid.ContentAlignment = null,
+    grid_column_start: ?grid.Line = null,
+    grid_column_end: ?grid.Line = null,
+    grid_row_start: ?grid.Line = null,
+    grid_row_end: ?grid.Line = null,
+    overflow_x: ?Overflow = null,
+    overflow_y: ?Overflow = null,
+    /// `top`, `right`, `bottom` and `left`, which a positioned element's
+    /// edges stand at inside its containing block's.
+    inset_top: ?style.Length = null,
+    inset_right: ?style.Length = null,
+    inset_bottom: ?style.Length = null,
+    inset_left: ?style.Length = null,
+
+    pub const Name = std.meta.FieldEnum(Longhands);
+
+    /// The longhands that only a grid container reads.
+    pub const of_grid = [_]Name{ .grid_template_columns, .grid_template_rows, .grid_template_areas, .grid_auto_columns, .grid_auto_rows, .grid_auto_flow, .justify_items };
+
+    /// The grid template these longhands give a grid container, each one
+    /// not set at its initial value.
+    pub fn template(l: Longhands) grid.Template {
+        const flow = l.grid_auto_flow orelse AutoFlow{};
+        return .{
+            .columns = if (l.grid_template_columns) |tracks| tracks.parts else &.{},
+            .rows = if (l.grid_template_rows) |tracks| tracks.parts else &.{},
+            .areas = l.grid_template_areas orelse &.{},
+            .auto_columns = l.grid_auto_columns orelse &.{grid.TrackSize.auto},
+            .auto_rows = l.grid_auto_rows orelse &.{grid.TrackSize.auto},
+            .flow = flow.flow,
+            .is_dense = flow.is_dense,
+            .column_gap = .{ .fixed = l.column_gap orelse 0 },
+            .row_gap = .{ .fixed = l.row_gap orelse 0 },
+            .justify_items = l.justify_items orelse .normal,
+            .align_items = l.grid_align_items orelse .normal,
+            .justify_content = l.grid_justify_content orelse .normal,
+            .align_content = l.grid_align_content orelse .normal,
+        };
+    }
+
+    /// The axes a grid container of these templates takes from its parent.
+    pub fn subgrid(l: Longhands) grid.Axes {
+        return .{
+            .columns = if (l.grid_template_columns) |tracks| tracks.is_subgrid else false,
+            .rows = if (l.grid_template_rows) |tracks| tracks.is_subgrid else false,
+        };
+    }
+};
+
+/// A flex container's `gap` and `line_gap` from CSS's `row-gap` and
+/// `column-gap`: along a row, the gap between two children is the column
+/// gap, and the gap between two lines is the row gap.
+pub fn gapsOf(direction: style.Direction, row_gap: f32, column_gap: f32) struct { gap: f32, line_gap: f32 } {
+    return switch (direction) {
+        .row => .{ .gap = column_gap, .line_gap = row_gap },
+        .column => .{ .gap = row_gap, .line_gap = column_gap },
+    };
+}
+
+/// How a box clips and scrolls for `overflow-x` and `overflow-y`. One that
+/// clips or scrolls on one axis makes `visible` on the other `auto` and
+/// `clip` there `hidden`, as css-overflow-3 computes them. zui clips both
+/// axes or none, so `clip` beside `visible` clips both.
+pub fn overflowOf(x: Overflow, y: Overflow) struct { clip: bool, scroll: style.Scroll } {
+    const scrolls = isScrollContainer(x) or isScrollContainer(y);
+    const used_x = if (scrolls) computedOverflow(x) else x;
+    const used_y = if (scrolls) computedOverflow(y) else y;
+    const horizontal = used_x == .scroll or used_x == .auto;
+    const vertical = used_y == .scroll or used_y == .auto;
+    const scroll: style.Scroll = if (horizontal and vertical) .both else if (horizontal) .horizontal else if (vertical) .vertical else .none;
+    return .{ .clip = used_x != .visible or used_y != .visible, .scroll = scroll };
+}
+
+fn isScrollContainer(overflow: Overflow) bool {
+    return overflow == .hidden or overflow == .scroll or overflow == .auto;
+}
+
+fn computedOverflow(overflow: Overflow) Overflow {
+    return switch (overflow) {
+        .visible => .auto,
+        .clip => .hidden,
+        else => overflow,
+    };
+}
 
 /// The states a rule may style, each the field of `style.Box` that holds
 /// its look.
@@ -123,10 +291,16 @@ pub const Compiled = struct {
     /// could. Their nodes are in `calc_nodes`.
     calcs: []const Calc,
     calc_nodes: []const css_values.Node,
+    /// What `compile` allocated for the grid's lists and templates, which
+    /// the classes point into. Nothing in the compiler.
+    data: std.heap.ArenaAllocator.State = .init,
 
     pub const Named = struct {
         name: []const u8,
         class: Class,
+        /// The longhands it declares of the properties that `class`
+        /// composes, for the run-time cascade.
+        longhands: Longhands = .{},
     };
 
     /// A math function of a class's declaration.
@@ -152,6 +326,7 @@ pub const Compiled = struct {
         gpa.free(compiled.names);
         gpa.free(compiled.calcs);
         gpa.free(compiled.calc_nodes);
+        compiled.data.promote(gpa).deinit();
         compiled.* = undefined;
     }
 };
@@ -196,7 +371,7 @@ pub fn sheet(comptime source: [:0]const u8) Compiled {
             const final_names = names[0..builder.names_len].*;
             var classes: [builder.len]Compiled.Named = undefined;
             for (&classes, entries[0..builder.len]) |*named, entry| {
-                named.* = .{ .name = final_names[entry.name_start..][0..entry.name_len], .class = entry.class };
+                named.* = .{ .name = final_names[entry.name_start..][0..entry.name_len], .class = entry.class, .longhands = entry.longhands };
             }
             const final_classes = classes;
             const final_unmapped = unmapped[0..builder.unmapped_len].*;
@@ -223,13 +398,19 @@ pub fn compile(gpa: Allocator, parsed: *const Sheet) Allocator.Error!Compiled {
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
+    var data: std.heap.ArenaAllocator = .init(gpa);
+    errdefer data.deinit();
     const bounds: Bounds = .of(parsed);
     var builder: Builder = try .init(arena, parsed, bounds, bounds.calc_nodes);
+    builder.data = data.allocator();
     builder.run();
     if (builder.calc_nodes_len > builder.calc_nodes.len) {
+        _ = data.reset(.retain_capacity);
         builder = try .init(arena, parsed, bounds, builder.calc_nodes_len);
+        builder.data = data.allocator();
         builder.run();
     }
+    if (builder.is_out_of_memory) return error.OutOfMemory;
 
     const final_names = try gpa.dupe(u8, builder.names[0..builder.names_len]);
     errdefer gpa.free(final_names);
@@ -241,7 +422,7 @@ pub fn compile(gpa: Allocator, parsed: *const Sheet) Allocator.Error!Compiled {
     errdefer gpa.free(final_nodes);
     const classes = try gpa.alloc(Compiled.Named, builder.len);
     for (classes, builder.entries[0..builder.len]) |*named, entry| {
-        named.* = .{ .name = final_names[entry.name_start..][0..entry.name_len], .class = entry.class };
+        named.* = .{ .name = final_names[entry.name_start..][0..entry.name_len], .class = entry.class, .longhands = entry.longhands };
     }
     return .{
         .sheet = parsed.*,
@@ -250,6 +431,7 @@ pub fn compile(gpa: Allocator, parsed: *const Sheet) Allocator.Error!Compiled {
         .names = final_names,
         .calcs = final_calcs,
         .calc_nodes = final_nodes,
+        .data = data.state,
     };
 }
 
@@ -385,11 +567,13 @@ const Entry = struct {
     /// Where its name is in `Builder.names`.
     name_start: u32,
     name_len: u32,
-    /// The weight of `flex-grow`, and whether the class sets its width and
-    /// its height itself, which `flex-grow` leaves alone.
-    grow: ?f32 = null,
-    sizes_set: [2]bool = .{ false, false },
+    longhands: Longhands = .{},
+    /// The declaration that set each longhand last, which is listed when
+    /// the class cannot compose it.
+    sources: [longhand_count]u32 = @splat(0),
 };
+
+const longhand_count = @typeInfo(Longhands).@"struct".field_names.len;
 
 /// A declaration of a class's rule, which `Builder.finish` applies once
 /// every rule is read.
@@ -441,6 +625,10 @@ const Builder = struct {
     calcs_len: usize = 0,
     calc_nodes: []css_values.Node,
     calc_nodes_len: usize = 0,
+    /// Where `keep` copies the grid's lists and templates at run time. In
+    /// the compiler it makes them constants instead.
+    data: Allocator = undefined,
+    is_out_of_memory: bool = false,
 
     /// A builder whose room `bounds` sized, with room for `calc_room` nodes
     /// in the side table, allocated from `arena`, which frees it.
@@ -583,10 +771,10 @@ const Builder = struct {
             }
             return;
         }
-        if (eql(u8, mapping.property, "flex-grow")) {
-            entry.grow = null;
-            return;
-        }
+        // A composed field takes its value from the longhands in `finish`.
+        for (longhandsOf(mapping.property)) |name| switch (name) {
+            inline else => |tag| @field(entry.longhands, @tagName(tag)) = null,
+        };
         // A border's longhand leaves the other half of the border alone.
         if (eql(u8, mapping.property, "border-width")) {
             box.border.widths = null;
@@ -611,8 +799,6 @@ const Builder = struct {
                 if (eql(u8, name, field)) @field(entry.class.text, field) = null;
             },
         };
-        if (eql(u8, mapping.property, "width")) entry.sizes_set[0] = false;
-        if (eql(u8, mapping.property, "height")) entry.sizes_set[1] = false;
     }
 
     fn skip(b: *Builder, index: u32, reason: Unmapped.Reason) void {
@@ -666,7 +852,7 @@ const Builder = struct {
             }
         }
         // A percentage of these is of a size that only layout knows.
-        for ([_][]const u8{ "padding", "gap", "border-radius", "font-size" }) |name| {
+        for ([_][]const u8{ "padding", "gap", "row-gap", "column-gap", "border-radius", "font-size" }) |name| {
             if (eql(u8, property, name)) values.percentages = true;
         }
     }
@@ -725,29 +911,12 @@ const Builder = struct {
         const box = &entry.class.box;
         const inherited = &entry.class.text;
         const eql = std.mem.eql;
+        if (std.meta.stringToEnum(Layout, property)) |layout| return applyLayout(entry, layout, values);
         if (eql(u8, property, "padding")) {
             box.padding = values.edges() orelse return false;
-        } else if (eql(u8, property, "gap")) {
-            box.gap = values.length() orelse return false;
         } else if (eql(u8, property, "width") or eql(u8, property, "height")) {
             const sizing = values.sizing() orelse return false;
-            const axis: usize = if (eql(u8, property, "width")) 0 else 1;
-            if (axis == 0) box.width = sizing else box.height = sizing;
-            entry.sizes_set[axis] = true;
-        } else if (eql(u8, property, "flex-grow")) {
-            entry.grow = values.number() orelse return false;
-        } else if (eql(u8, property, "flex-direction")) {
-            box.direction = values.keyword(style.Direction, &.{ .{ "row", .row }, .{ "column", .column } }) orelse return false;
-        } else if (eql(u8, property, "align-items")) {
-            box.align_cross = values.keyword(style.AlignCross, &.{
-                .{ "flex-start", .start }, .{ "start", .start }, .{ "center", .center },
-                .{ "flex-end", .end },     .{ "end", .end },     .{ "stretch", .stretch },
-            }) orelse return false;
-        } else if (eql(u8, property, "justify-content")) {
-            box.align_main = values.keyword(style.AlignMain, &.{
-                .{ "flex-start", .start }, .{ "start", .start }, .{ "center", .center },
-                .{ "flex-end", .end },     .{ "end", .end },     .{ "space-between", .space_between },
-            }) orelse return false;
+            if (eql(u8, property, "width")) box.width = sizing else box.height = sizing;
         } else if (eql(u8, property, "background-color")) {
             box.background = values.color() orelse return false;
         } else if (eql(u8, property, "background")) {
@@ -809,11 +978,347 @@ const Builder = struct {
         return true;
     }
 
-    /// Applies the declarations of the classes, then gives `flex-grow` to
-    /// each class that asked for it: a share of the free space along its
-    /// parent's direction is zui's `grow`, and across it `grow` fills the
-    /// parent as CSS's default `align-items: stretch` does. A width or a
-    /// height the class sets itself wins.
+    /// Reads a property of layout, 3D or overflow, and sets the fields or
+    /// the longhands it maps to. Returns false when zui cannot read the
+    /// value, having set nothing.
+    fn applyLayout(entry: *Entry, property: Layout, values: *Values) bool {
+        const box = &entry.class.box;
+        const at = values.declaration;
+        switch (property) {
+            .display => setLonghand(entry, .display, values.display() orelse return false, at),
+            .@"flex-direction" => {
+                const flow = values.flexDirection() orelse return false;
+                box.direction = flow.direction;
+                box.reverse = flow.reverse;
+            },
+            .@"flex-wrap" => box.wrap = values.flexWrap() orelse return false,
+            .@"flex-flow" => {
+                // A shorthand gives what it leaves out its initial value.
+                var flow: FlexDirection = .{ .direction = .row, .reverse = false };
+                var wrap: style.FlexWrap = .nowrap;
+                var parts: u2 = 0;
+                while (!values.isEnd()) : (parts += 1) {
+                    if (parts == 2) return false;
+                    const start = values.index;
+                    if (values.flexDirection()) |read| {
+                        flow = read;
+                        continue;
+                    }
+                    values.index = start;
+                    wrap = values.flexWrap() orelse return false;
+                }
+                if (parts == 0) return false;
+                box.direction = flow.direction;
+                box.reverse = flow.reverse;
+                box.wrap = wrap;
+            },
+            .order => box.order = values.integer() orelse return false,
+            .@"flex-grow", .@"flex-shrink" => {
+                const weight = values.number() orelse return false;
+                if (property == .@"flex-grow") setLonghand(entry, .flex_grow, weight, at) else setLonghand(entry, .flex_shrink, weight, at);
+            },
+            .@"flex-basis" => setLonghand(entry, .flex_basis, values.flexBasis() orelse return false, at),
+            .flex => {
+                const flex = values.flex() orelse return false;
+                setLonghand(entry, .flex_grow, flex.grow, at);
+                setLonghand(entry, .flex_shrink, flex.shrink, at);
+                setLonghand(entry, .flex_basis, flex.basis, at);
+            },
+            .gap => {
+                const row = values.gapLength() orelse return false;
+                const column = if (values.isEnd()) row else values.gapLength() orelse return false;
+                setLonghand(entry, .row_gap, row, at);
+                setLonghand(entry, .column_gap, column, at);
+            },
+            .@"row-gap" => setLonghand(entry, .row_gap, values.gapLength() orelse return false, at),
+            .@"column-gap" => setLonghand(entry, .column_gap, values.gapLength() orelse return false, at),
+            .@"align-items" => {
+                const items = itemsAlignment(values.alignment() orelse return false) orelse return false;
+                box.align_cross = items.flex;
+                setLonghand(entry, .grid_align_items, items.grid, at);
+            },
+            .@"justify-items" => setLonghand(entry, .justify_items, justifyItems(values.alignment() orelse return false) orelse return false, at),
+            .@"place-items" => {
+                const first = values.alignment() orelse return false;
+                const second = if (values.isEnd()) first else values.alignment() orelse return false;
+                const items = itemsAlignment(first) orelse return false;
+                const justify = justifyItems(second) orelse return false;
+                box.align_cross = items.flex;
+                setLonghand(entry, .grid_align_items, items.grid, at);
+                setLonghand(entry, .justify_items, justify, at);
+            },
+            .@"align-self" => box.align_self = alignSelf(values.alignment() orelse return false) orelse return false,
+            .@"justify-self" => box.justify_self = justifySelf(values.alignment() orelse return false) orelse return false,
+            .@"place-self" => {
+                const first = values.alignment() orelse return false;
+                const second = if (values.isEnd()) first else values.alignment() orelse return false;
+                const self = alignSelf(first) orelse return false;
+                box.justify_self = justifySelf(second) orelse return false;
+                box.align_self = self;
+            },
+            .@"justify-content" => {
+                const content = justifyContent(values.alignment() orelse return false) orelse return false;
+                box.align_main = content.flex;
+                setLonghand(entry, .grid_justify_content, content.grid, at);
+            },
+            .@"align-content" => {
+                const content = alignContent(values.alignment() orelse return false) orelse return false;
+                box.align_content = content.flex;
+                setLonghand(entry, .grid_align_content, content.grid, at);
+            },
+            .@"place-content" => {
+                const first = values.alignment() orelse return false;
+                const second = if (values.isEnd()) first else values.alignment() orelse return false;
+                const block = alignContent(first) orelse return false;
+                const inline_axis = justifyContent(second) orelse return false;
+                box.align_content = block.flex;
+                setLonghand(entry, .grid_align_content, block.grid, at);
+                box.align_main = inline_axis.flex;
+                setLonghand(entry, .grid_justify_content, inline_axis.grid, at);
+            },
+            .margin => {
+                const sides = values.margins() orelse return false;
+                setLonghand(entry, .margin_top, sides[0], at);
+                setLonghand(entry, .margin_right, sides[1], at);
+                setLonghand(entry, .margin_bottom, sides[2], at);
+                setLonghand(entry, .margin_left, sides[3], at);
+            },
+            // zui writes left to right and top to bottom, so a logical side
+            // is one physical side (css-logical-1 §box).
+            .@"margin-top", .@"margin-block-start" => setLonghand(entry, .margin_top, values.margin() orelse return false, at),
+            .@"margin-right", .@"margin-inline-end" => setLonghand(entry, .margin_right, values.margin() orelse return false, at),
+            .@"margin-bottom", .@"margin-block-end" => setLonghand(entry, .margin_bottom, values.margin() orelse return false, at),
+            .@"margin-left", .@"margin-inline-start" => setLonghand(entry, .margin_left, values.margin() orelse return false, at),
+            .@"margin-block", .@"margin-inline" => {
+                const start = values.margin() orelse return false;
+                const end = if (values.isEnd()) start else values.margin() orelse return false;
+                if (property == .@"margin-block") {
+                    setLonghand(entry, .margin_top, start, at);
+                    setLonghand(entry, .margin_bottom, end, at);
+                } else {
+                    setLonghand(entry, .margin_left, start, at);
+                    setLonghand(entry, .margin_right, end, at);
+                }
+            },
+            .@"min-width" => box.min_width = values.sizeLength(.minimum) orelse return false,
+            .@"min-height" => box.min_height = values.sizeLength(.minimum) orelse return false,
+            .@"max-width" => box.max_width = values.sizeLength(.maximum) orelse return false,
+            .@"max-height" => box.max_height = values.sizeLength(.maximum) orelse return false,
+            .@"aspect-ratio" => box.aspect_ratio = values.aspectRatio() orelse return false,
+            .@"box-sizing" => box.box_sizing = values.keyword(style.BoxSizing, &.{ .{ "border-box", .border_box }, .{ "content-box", .content_box } }) orelse return false,
+            .@"grid-template-columns" => setLonghand(entry, .grid_template_columns, values.tracks(.{ .subgrid = true }) orelse return false, at),
+            .@"grid-template-rows" => setLonghand(entry, .grid_template_rows, values.tracks(.{ .subgrid = true }) orelse return false, at),
+            .@"grid-template-areas" => setLonghand(entry, .grid_template_areas, values.areas() orelse return false, at),
+            .@"grid-template" => {
+                const template = values.gridTemplate() orelse return false;
+                setLonghand(entry, .grid_template_rows, template.rows, at);
+                setLonghand(entry, .grid_template_columns, template.columns, at);
+                setLonghand(entry, .grid_template_areas, template.areas, at);
+            },
+            .grid => {
+                const whole = values.gridShorthand() orelse return false;
+                setLonghand(entry, .grid_template_rows, whole.template.rows, at);
+                setLonghand(entry, .grid_template_columns, whole.template.columns, at);
+                setLonghand(entry, .grid_template_areas, whole.template.areas, at);
+                setLonghand(entry, .grid_auto_flow, whole.flow, at);
+                setLonghand(entry, .grid_auto_rows, whole.auto_rows, at);
+                setLonghand(entry, .grid_auto_columns, whole.auto_columns, at);
+            },
+            .@"grid-auto-columns" => setLonghand(entry, .grid_auto_columns, values.trackSizes() orelse return false, at),
+            .@"grid-auto-rows" => setLonghand(entry, .grid_auto_rows, values.trackSizes() orelse return false, at),
+            .@"grid-auto-flow" => setLonghand(entry, .grid_auto_flow, values.autoFlow() orelse return false, at),
+            .@"grid-column-start" => setLonghand(entry, .grid_column_start, values.line() orelse return false, at),
+            .@"grid-column-end" => setLonghand(entry, .grid_column_end, values.line() orelse return false, at),
+            .@"grid-row-start" => setLonghand(entry, .grid_row_start, values.line() orelse return false, at),
+            .@"grid-row-end" => setLonghand(entry, .grid_row_end, values.line() orelse return false, at),
+            .@"grid-column", .@"grid-row" => {
+                const lines = values.lines(2) orelse return false;
+                const end = if (lines.len > 1) lines.items[1] else otherEdge(lines.items[0]);
+                if (property == .@"grid-column") {
+                    setLonghand(entry, .grid_column_start, lines.items[0], at);
+                    setLonghand(entry, .grid_column_end, end, at);
+                } else {
+                    setLonghand(entry, .grid_row_start, lines.items[0], at);
+                    setLonghand(entry, .grid_row_end, end, at);
+                }
+            },
+            .@"grid-area" => {
+                // Each edge left out takes the name of the edge across from
+                // it when that is a name, and `auto` otherwise (css-grid-2
+                // §placement-shorthands).
+                const lines = values.lines(4) orelse return false;
+                const row_start = lines.items[0];
+                const column_start = if (lines.len > 1) lines.items[1] else otherEdge(row_start);
+                const row_end = if (lines.len > 2) lines.items[2] else otherEdge(row_start);
+                const column_end = if (lines.len > 3) lines.items[3] else otherEdge(column_start);
+                setLonghand(entry, .grid_row_start, row_start, at);
+                setLonghand(entry, .grid_column_start, column_start, at);
+                setLonghand(entry, .grid_row_end, row_end, at);
+                setLonghand(entry, .grid_column_end, column_end, at);
+            },
+            .overflow => {
+                const x = values.overflow() orelse return false;
+                const y = if (values.isEnd()) x else values.overflow() orelse return false;
+                setLonghand(entry, .overflow_x, x, at);
+                setLonghand(entry, .overflow_y, y, at);
+            },
+            .@"overflow-x" => setLonghand(entry, .overflow_x, values.overflow() orelse return false, at),
+            .@"overflow-y" => setLonghand(entry, .overflow_y, values.overflow() orelse return false, at),
+            .transform => box.transform = switch (values.transform() orelse return false) {
+                .none => @as(?space.Mat4, null),
+                .matrix => |matrix| matrix,
+            },
+            .@"transform-origin" => box.transform_origin = values.origin(true) orelse return false,
+            .@"perspective-origin" => box.perspective_origin = values.origin(false) orelse return false,
+            .@"transform-style" => box.transform_style = values.keyword(style.TransformStyle, &.{ .{ "flat", .flat }, .{ "preserve-3d", .preserve_3d } }) orelse return false,
+            .@"backface-visibility" => box.backface_visibility = values.keyword(style.BackfaceVisibility, &.{ .{ "visible", .visible }, .{ "hidden", .hidden } }) orelse return false,
+            .perspective => box.perspective = values.perspective() orelse return false,
+            .position => box.position = values.keyword(style.Position, &.{
+                .{ "static", .static }, .{ "relative", .relative }, .{ "absolute", .absolute },
+                .{ "fixed", .fixed },   .{ "sticky", .sticky },
+            }) orelse return false,
+            .@"z-index" => box.z_index = if (values.isKeyword("auto")) @as(?i32, null) else values.integer() orelse return false,
+            .top, .@"inset-block-start" => setLonghand(entry, .inset_top, values.insetLength() orelse return false, at),
+            .right, .@"inset-inline-end" => setLonghand(entry, .inset_right, values.insetLength() orelse return false, at),
+            .bottom, .@"inset-block-end" => setLonghand(entry, .inset_bottom, values.insetLength() orelse return false, at),
+            .left, .@"inset-inline-start" => setLonghand(entry, .inset_left, values.insetLength() orelse return false, at),
+            .inset => {
+                var sides: [4]style.Length = undefined;
+                var len: usize = 0;
+                while (len < 4 and !values.isEnd()) : (len += 1) sides[len] = values.insetLength() orelse return false;
+                const spread: [4]style.Length = switch (len) {
+                    0 => return false,
+                    1 => @splat(sides[0]),
+                    2 => .{ sides[0], sides[1], sides[0], sides[1] },
+                    3 => .{ sides[0], sides[1], sides[2], sides[1] },
+                    else => sides,
+                };
+                setLonghand(entry, .inset_top, spread[0], at);
+                setLonghand(entry, .inset_right, spread[1], at);
+                setLonghand(entry, .inset_bottom, spread[2], at);
+                setLonghand(entry, .inset_left, spread[3], at);
+            },
+            .@"inset-block", .@"inset-inline" => {
+                const start = values.insetLength() orelse return false;
+                const end = if (values.isEnd()) start else values.insetLength() orelse return false;
+                if (property == .@"inset-block") {
+                    setLonghand(entry, .inset_top, start, at);
+                    setLonghand(entry, .inset_bottom, end, at);
+                } else {
+                    setLonghand(entry, .inset_left, start, at);
+                    setLonghand(entry, .inset_right, end, at);
+                }
+            },
+        }
+        return true;
+    }
+
+    /// Composes the longhands of each class into its box: `display` and
+    /// the grid's template, the gaps by the class's direction, `flex`, the
+    /// margins, the grid placements and `overflow`. Lists a longhand whose
+    /// field depends on what the class does not set with the reason
+    /// `context`.
+    fn compose(b: *Builder, entry: *Entry) void {
+        const box = &entry.class.box;
+        const l = entry.longhands;
+        if (l.flex_grow != null or l.flex_shrink != null or l.flex_basis != null) {
+            box.flex = .{ .grow = l.flex_grow orelse 0, .shrink = l.flex_shrink orelse 0, .basis = l.flex_basis orelse .auto };
+        }
+        if (l.margin_top != null or l.margin_right != null or l.margin_bottom != null or l.margin_left != null) {
+            box.margin = .{ .top = l.margin_top orelse .zero, .right = l.margin_right orelse .zero, .bottom = l.margin_bottom orelse .zero, .left = l.margin_left orelse .zero };
+        }
+        if (l.grid_column_start != null or l.grid_column_end != null) {
+            box.grid_column = .{ .start = l.grid_column_start orelse .auto, .end = l.grid_column_end orelse .auto };
+        }
+        if (l.grid_row_start != null or l.grid_row_end != null) {
+            box.grid_row = .{ .start = l.grid_row_start orelse .auto, .end = l.grid_row_end orelse .auto };
+        }
+        if (l.inset_top != null or l.inset_right != null or l.inset_bottom != null or l.inset_left != null) {
+            box.inset = .{ .top = l.inset_top orelse .auto, .right = l.inset_right orelse .auto, .bottom = l.inset_bottom orelse .auto, .left = l.inset_left orelse .auto };
+        }
+        if (l.overflow_x != null or l.overflow_y != null) {
+            const used = overflowOf(l.overflow_x orelse .visible, l.overflow_y orelse .visible);
+            box.clip = used.clip;
+            box.scroll = used.scroll;
+        }
+        // A grid container's gaps are its template's gutters alone.
+        const is_grid = l.display == .grid;
+        if (!is_grid and (l.row_gap != null or l.column_gap != null)) {
+            if (box.direction) |direction| {
+                const gaps = gapsOf(direction, l.row_gap orelse 0, l.column_gap orelse 0);
+                const along = if (direction == .row) l.column_gap else l.row_gap;
+                const across = if (direction == .row) l.row_gap else l.column_gap;
+                if (along != null) box.gap = gaps.gap;
+                if (across != null) box.line_gap = gaps.line_gap;
+            } else if (l.row_gap != null and l.row_gap == l.column_gap) {
+                box.gap = l.row_gap.?;
+                box.line_gap = l.row_gap.?;
+            } else {
+                // Which of the two is along the direction is the cascade's
+                // to know.
+                if (l.row_gap != null) b.skipLonghand(entry, .row_gap);
+                if (l.column_gap != null) b.skipLonghand(entry, .column_gap);
+            }
+        }
+        if (l.display) |display| {
+            box.display = display.box();
+            if (is_grid) {
+                box.grid = b.keepOne(grid.Template, l.template()) orelse return;
+                box.subgrid = l.subgrid();
+            } else box.grid = @as(?*const grid.Template, null);
+        }
+        if (!is_grid) for (Longhands.of_grid) |name| switch (name) {
+            // Whether the element is a grid container is the cascade's to
+            // know. `place-items` aligns a flex container's items as well,
+            // and is not listed for its part that only a grid reads.
+            inline else => |tag| if (@field(l, @tagName(tag)) != null and !b.isPlaceItems(entry.sources[@backingInt(tag)])) b.skipLonghand(entry, tag),
+        };
+    }
+
+    fn isPlaceItems(b: *const Builder, declaration_index: u32) bool {
+        const name = b.sheet.declarations[declaration_index].property.text() orelse return false;
+        return std.mem.eql(u8, name, "place-items");
+    }
+
+    /// Lists the declaration that set longhand `name` of `entry` last as
+    /// waiting for context, once.
+    fn skipLonghand(b: *Builder, entry: *const Entry, name: Longhands.Name) void {
+        const source = entry.sources[@backingInt(name)];
+        for (b.unmapped[0..b.unmapped_len]) |listed| {
+            if (listed.declaration == source) return;
+        }
+        b.skip(source, .context);
+    }
+
+    /// `items` as a list that outlives the build: a constant in the
+    /// compiler, and a copy in `data` at run time.
+    fn keep(b: *Builder, comptime T: type, items: []const T) ?[]const T {
+        if (@inComptime()) {
+            const frozen = items[0..items.len].*;
+            return &frozen;
+        }
+        return b.data.dupe(T, items) catch {
+            b.is_out_of_memory = true;
+            return null;
+        };
+    }
+
+    /// `value` as one that outlives the build, as `keep` keeps a list.
+    fn keepOne(b: *Builder, comptime T: type, value: T) ?*const T {
+        if (@inComptime()) {
+            const frozen = value;
+            return &frozen;
+        }
+        const made = b.data.create(T) catch {
+            b.is_out_of_memory = true;
+            return null;
+        };
+        made.* = value;
+        return made;
+    }
+
+    /// Applies the declarations of the classes, then composes the longhands
+    /// of each.
     fn finish(b: *Builder) void {
         // A class's font size first, then its line height, then its color,
         // then the rest, each in the sheet's order, as the cascade computes
@@ -827,11 +1332,7 @@ const Builder = struct {
                 if (in_phase) b.declaration(p.class, p.state, p.declaration);
             }
         }
-        for (b.entries[0..b.len]) |*entry| {
-            const weight = entry.grow orelse continue;
-            if (!entry.sizes_set[0]) entry.class.box.width = .{ .grow = weight };
-            if (!entry.sizes_set[1]) entry.class.box.height = .{ .grow = weight };
-        }
+        for (b.entries[0..b.len]) |*entry| b.compose(entry);
         std.mem.sort(Unmapped, b.unmapped[0..b.unmapped_len], {}, unmappedBefore);
     }
 
@@ -839,6 +1340,312 @@ const Builder = struct {
         return a.declaration < c.declaration;
     }
 };
+
+/// The properties of layout, 3D and overflow, which `Builder.applyLayout`
+/// reads, by their names.
+const Layout = enum {
+    display,
+    @"flex-direction",
+    @"flex-wrap",
+    @"flex-flow",
+    order,
+    @"flex-grow",
+    @"flex-shrink",
+    @"flex-basis",
+    flex,
+    gap,
+    @"row-gap",
+    @"column-gap",
+    @"align-items",
+    @"justify-items",
+    @"place-items",
+    @"align-self",
+    @"justify-self",
+    @"place-self",
+    @"justify-content",
+    @"align-content",
+    @"place-content",
+    margin,
+    @"margin-top",
+    @"margin-right",
+    @"margin-bottom",
+    @"margin-left",
+    @"margin-block",
+    @"margin-block-start",
+    @"margin-block-end",
+    @"margin-inline",
+    @"margin-inline-start",
+    @"margin-inline-end",
+    @"min-width",
+    @"min-height",
+    @"max-width",
+    @"max-height",
+    @"aspect-ratio",
+    @"box-sizing",
+    @"grid-template-columns",
+    @"grid-template-rows",
+    @"grid-template-areas",
+    @"grid-template",
+    grid,
+    @"grid-auto-columns",
+    @"grid-auto-rows",
+    @"grid-auto-flow",
+    @"grid-column-start",
+    @"grid-column-end",
+    @"grid-row-start",
+    @"grid-row-end",
+    @"grid-column",
+    @"grid-row",
+    @"grid-area",
+    overflow,
+    @"overflow-x",
+    @"overflow-y",
+    transform,
+    @"transform-origin",
+    @"perspective-origin",
+    @"transform-style",
+    @"backface-visibility",
+    perspective,
+    position,
+    top,
+    right,
+    bottom,
+    left,
+    inset,
+    @"inset-block",
+    @"inset-block-start",
+    @"inset-block-end",
+    @"inset-inline",
+    @"inset-inline-start",
+    @"inset-inline-end",
+    @"z-index",
+};
+
+/// The longhands each property sets, by its name as
+/// `properties.mapped` has it, or none for a property that sets fields of
+/// the box alone.
+pub fn longhandsOf(property: []const u8) []const Longhands.Name {
+    const layout = std.meta.stringToEnum(Layout, property) orelse return &.{};
+    return switch (layout) {
+        .display => &.{.display},
+        .@"flex-grow" => &.{.flex_grow},
+        .@"flex-shrink" => &.{.flex_shrink},
+        .@"flex-basis" => &.{.flex_basis},
+        .flex => &.{ .flex_grow, .flex_shrink, .flex_basis },
+        .gap => &.{ .row_gap, .column_gap },
+        .@"row-gap" => &.{.row_gap},
+        .@"column-gap" => &.{.column_gap},
+        .@"align-items" => &.{.grid_align_items},
+        .@"justify-items" => &.{.justify_items},
+        .@"place-items" => &.{ .grid_align_items, .justify_items },
+        .@"justify-content" => &.{.grid_justify_content},
+        .@"align-content" => &.{.grid_align_content},
+        .@"place-content" => &.{ .grid_align_content, .grid_justify_content },
+        .margin => &.{ .margin_top, .margin_right, .margin_bottom, .margin_left },
+        .@"margin-top", .@"margin-block-start" => &.{.margin_top},
+        .@"margin-right", .@"margin-inline-end" => &.{.margin_right},
+        .@"margin-bottom", .@"margin-block-end" => &.{.margin_bottom},
+        .@"margin-left", .@"margin-inline-start" => &.{.margin_left},
+        .@"margin-block" => &.{ .margin_top, .margin_bottom },
+        .@"margin-inline" => &.{ .margin_left, .margin_right },
+        .@"grid-template-columns" => &.{.grid_template_columns},
+        .@"grid-template-rows" => &.{.grid_template_rows},
+        .@"grid-template-areas" => &.{.grid_template_areas},
+        .@"grid-template" => &.{ .grid_template_rows, .grid_template_columns, .grid_template_areas },
+        .grid => &.{ .grid_template_rows, .grid_template_columns, .grid_template_areas, .grid_auto_flow, .grid_auto_rows, .grid_auto_columns },
+        .@"grid-auto-columns" => &.{.grid_auto_columns},
+        .@"grid-auto-rows" => &.{.grid_auto_rows},
+        .@"grid-auto-flow" => &.{.grid_auto_flow},
+        .@"grid-column-start" => &.{.grid_column_start},
+        .@"grid-column-end" => &.{.grid_column_end},
+        .@"grid-row-start" => &.{.grid_row_start},
+        .@"grid-row-end" => &.{.grid_row_end},
+        .@"grid-column" => &.{ .grid_column_start, .grid_column_end },
+        .@"grid-row" => &.{ .grid_row_start, .grid_row_end },
+        .@"grid-area" => &.{ .grid_row_start, .grid_column_start, .grid_row_end, .grid_column_end },
+        .overflow => &.{ .overflow_x, .overflow_y },
+        .@"overflow-x" => &.{.overflow_x},
+        .@"overflow-y" => &.{.overflow_y},
+        .top, .@"inset-block-start" => &.{.inset_top},
+        .right, .@"inset-inline-end" => &.{.inset_right},
+        .bottom, .@"inset-block-end" => &.{.inset_bottom},
+        .left, .@"inset-inline-start" => &.{.inset_left},
+        .inset => &.{ .inset_top, .inset_right, .inset_bottom, .inset_left },
+        .@"inset-block" => &.{ .inset_top, .inset_bottom },
+        .@"inset-inline" => &.{ .inset_left, .inset_right },
+        else => &.{},
+    };
+}
+
+/// Sets longhand `name` of `entry` from the declaration at `declaration`.
+fn setLonghand(entry: *Entry, comptime name: Longhands.Name, value: @typeInfo(@FieldType(Longhands, @tagName(name))).optional.child, declaration: u32) void {
+    @field(entry.longhands, @tagName(name)) = value;
+    entry.sources[@backingInt(name)] = declaration;
+}
+
+/// The edge of a grid area that a placement shorthand leaves out: the name
+/// of the edge it gives, or `auto`.
+fn otherEdge(line: grid.Line) grid.Line {
+    return if (line == .ident) line else .auto;
+}
+
+/// The value of `flex-direction`.
+const FlexDirection = struct { direction: style.Direction, reverse: bool };
+
+/// A keyword of CSS Box Alignment, as the alignment properties take them
+/// (css-align-3 §typedef-self-position and its kin). zui writes left to
+/// right, so `left` is `start`.
+const Alignment = enum { auto, normal, stretch, start, end, center, flex_start, flex_end, self_start, self_end, left, right, baseline, last_baseline, space_between, space_around, space_evenly };
+
+/// What `align-items` gives a flex container and a grid container. A grid
+/// aligns no baselines yet, and takes the fallback alignment of one.
+fn itemsAlignment(alignment: Alignment) ?struct { flex: style.AlignCross, grid: grid.SelfAlignment } {
+    return switch (alignment) {
+        .normal => .{ .flex = .stretch, .grid = .normal },
+        .stretch => .{ .flex = .stretch, .grid = .stretch },
+        .start, .flex_start, .self_start => .{ .flex = .start, .grid = .start },
+        .end, .flex_end, .self_end => .{ .flex = .end, .grid = .end },
+        .center => .{ .flex = .center, .grid = .center },
+        .baseline => .{ .flex = .baseline, .grid = .start },
+        .last_baseline => .{ .flex = .last_baseline, .grid = .end },
+        else => null,
+    };
+}
+
+/// What `justify-items` gives a grid container.
+fn justifyItems(alignment: Alignment) ?grid.SelfAlignment {
+    return switch (alignment) {
+        .normal => .normal,
+        .stretch => .stretch,
+        .start, .flex_start, .self_start, .left, .baseline => .start,
+        .end, .flex_end, .self_end, .right, .last_baseline => .end,
+        .center => .center,
+        else => null,
+    };
+}
+
+/// What `align-self` gives an item. `normal` stretches, as it does in a
+/// flex and a grid container.
+fn alignSelf(alignment: Alignment) ?style.AlignSelf {
+    return switch (alignment) {
+        .auto => .auto,
+        .normal, .stretch => .stretch,
+        .start, .flex_start, .self_start => .start,
+        .end, .flex_end, .self_end => .end,
+        .center => .center,
+        .baseline => .baseline,
+        .last_baseline => .last_baseline,
+        else => null,
+    };
+}
+
+/// What `justify-self` gives a grid item.
+fn justifySelf(alignment: Alignment) ?grid.SelfAlignment {
+    return switch (alignment) {
+        .auto => .auto,
+        else => justifyItems(alignment),
+    };
+}
+
+/// What `justify-content` gives a flex container and a grid container. A
+/// flex container's `normal` and `stretch` are `flex-start`.
+fn justifyContent(alignment: Alignment) ?struct { flex: style.AlignMain, grid: grid.ContentAlignment } {
+    return switch (alignment) {
+        .normal => .{ .flex = .start, .grid = .normal },
+        .stretch => .{ .flex = .start, .grid = .stretch },
+        .start, .flex_start, .left => .{ .flex = .start, .grid = .start },
+        .end, .flex_end, .right => .{ .flex = .end, .grid = .end },
+        .center => .{ .flex = .center, .grid = .center },
+        .space_between => .{ .flex = .space_between, .grid = .space_between },
+        .space_around => .{ .flex = .space_around, .grid = .space_around },
+        .space_evenly => .{ .flex = .space_evenly, .grid = .space_evenly },
+        else => null,
+    };
+}
+
+/// What `align-content` gives a flex container and a grid container. A
+/// flex container's `normal` is `stretch`, and a baseline takes its
+/// fallback, `start`.
+fn alignContent(alignment: Alignment) ?struct { flex: style.AlignContent, grid: grid.ContentAlignment } {
+    return switch (alignment) {
+        .normal => .{ .flex = .stretch, .grid = .normal },
+        .stretch => .{ .flex = .stretch, .grid = .stretch },
+        .start, .flex_start, .baseline => .{ .flex = .start, .grid = .start },
+        .end, .flex_end, .last_baseline => .{ .flex = .end, .grid = .end },
+        .center => .{ .flex = .center, .grid = .center },
+        .space_between => .{ .flex = .space_between, .grid = .space_between },
+        .space_around => .{ .flex = .space_around, .grid = .space_around },
+        .space_evenly => .{ .flex = .space_evenly, .grid = .space_evenly },
+        else => null,
+    };
+}
+
+/// The enum field that a CSS keyword names, with `_` for `-`, compared as
+/// CSS compares keywords.
+fn keywordEnum(comptime T: type, raw: []const u8) ?T {
+    var buffer: [32]u8 = undefined;
+    if (raw.len > buffer.len) return null;
+    for (raw, buffer[0..raw.len]) |c, *slot| slot.* = if (c == '-') '_' else std.ascii.toLower(c);
+    return std.meta.stringToEnum(T, buffer[0..raw.len]);
+}
+
+/// A grid's template as `grid-template` sets it.
+const Template = struct {
+    rows: Tracks = .{},
+    columns: Tracks = .{},
+    areas: []const []const u8 = &.{},
+};
+
+/// What the `grid` shorthand sets.
+const GridShorthand = struct {
+    template: Template = .{},
+    flow: AutoFlow = .{},
+    auto_rows: []const grid.TrackSize = &.{grid.TrackSize.auto},
+    auto_columns: []const grid.TrackSize = &.{grid.TrackSize.auto},
+};
+
+/// The value of `transform`.
+const Transformed = union(enum) {
+    none,
+    matrix: space.Mat4,
+};
+
+/// Up to four grid lines of a placement shorthand, split by `/`.
+const Lines = struct {
+    items: [4]grid.Line = undefined,
+    len: usize = 0,
+};
+
+/// The most parts a track list, names in a line or rows of a template may
+/// hold. A longer one reads as a value zui does not map.
+const max_parts = 64;
+
+/// CSS's `rotate3d(x, y, z, angle)`, with the angle in radians, by the
+/// matrix of css-transforms-2 §Rotate3dDefined. An axis of no length turns
+/// nothing.
+fn rotation(axis: space.Vec3, angle: f32) space.Mat4 {
+    const length = axis.mag();
+    if (length == 0) return .identity;
+    const x = axis.x / length;
+    const y = axis.y / length;
+    const z = axis.z / length;
+    const sc = @sin(angle / 2) * @cos(angle / 2);
+    const sq = @sin(angle / 2) * @sin(angle / 2);
+    return .{
+        .r0 = .{ .x = 1 - 2 * (y * y + z * z) * sq, .y = 2 * (x * y * sq - z * sc), .z = 2 * (x * z * sq + y * sc), .w = 0 },
+        .r1 = .{ .x = 2 * (x * y * sq + z * sc), .y = 1 - 2 * (x * x + z * z) * sq, .z = 2 * (y * z * sq - x * sc), .w = 0 },
+        .r2 = .{ .x = 2 * (x * z * sq - y * sc), .y = 2 * (y * z * sq + x * sc), .z = 1 - 2 * (x * x + y * y) * sq, .w = 0 },
+        .r3 = .{ .x = 0, .y = 0, .z = 0, .w = 1 },
+    };
+}
+
+/// CSS's `skew(ax, ay)`, with the angles in radians.
+fn skewing(ax: f32, ay: f32) space.Mat4 {
+    var m: space.Mat4 = .identity;
+    m.r0.y = @tan(ax);
+    m.r1.x = @tan(ay);
+    return m;
+}
 
 /// The look of `box` for `state`.
 fn lookOf(box: *style.Partial(style.Box), state: State) *style.Partial(style.Look) {
@@ -1211,6 +2018,731 @@ const Values = struct {
         } };
     }
 
+    /// A value of `display` zui lays out: one keyword, or the two of
+    /// css-display-3 §the-display-properties whose outer display is
+    /// `block`. An inline display, a table and a list item read as null.
+    fn display(v: *Values) ?Display {
+        const outer = v.next() orelse return null;
+        if (outer.tag != .ident) return null;
+        const first = keywordEnum(DisplayKeyword, v.textOf(outer)) orelse return null;
+        if (v.isEnd()) return switch (first) {
+            .flex => .flex,
+            .block => .block,
+            .flow_root => .flow_root,
+            .grid => .grid,
+            .contents => .contents,
+            .none => .none,
+            .flow => .block,
+        };
+        const inner = v.next() orelse return null;
+        if (inner.tag != .ident) return null;
+        const second = keywordEnum(DisplayKeyword, v.textOf(inner)) orelse return null;
+        const inside = if (first == .block) second else if (second == .block) first else return null;
+        return switch (inside) {
+            .flex => .flex,
+            .flow, .block => .block,
+            .flow_root => .flow_root,
+            .grid => .grid,
+            .contents, .none => null,
+        };
+    }
+
+    const DisplayKeyword = enum { flex, block, flow, flow_root, grid, contents, none };
+
+    fn flexDirection(v: *Values) ?FlexDirection {
+        return v.keyword(FlexDirection, &.{
+            .{ "row", .{ .direction = .row, .reverse = false } },
+            .{ "row-reverse", .{ .direction = .row, .reverse = true } },
+            .{ "column", .{ .direction = .column, .reverse = false } },
+            .{ "column-reverse", .{ .direction = .column, .reverse = true } },
+        });
+    }
+
+    fn flexWrap(v: *Values) ?style.FlexWrap {
+        return v.keyword(style.FlexWrap, &.{ .{ "nowrap", .nowrap }, .{ "wrap", .wrap }, .{ "wrap-reverse", .wrap_reverse } });
+    }
+
+    /// An integer, or a math function that rounds to one.
+    fn integer(v: *Values) ?i32 {
+        _ = v.next() orelse return null;
+        const numeric = v.numericOf(.{ .numbers = true, .integer = true }, null) orelse return null;
+        if (@abs(numeric.value) > std.math.maxInt(i32)) return null;
+        return @intFromFloat(numeric.value);
+    }
+
+    /// A value of `flex-basis`: `auto`, `content`, or a length or a
+    /// percentage that is not negative.
+    fn flexBasis(v: *Values) ?style.Basis {
+        if (v.isKeyword("auto")) return .auto;
+        if (v.isKeyword("content")) return .content;
+        _ = v.next() orelse return null;
+        const numeric = v.numericOf(css_values.Accepts.length_percentage.nonNegative(), null) orelse return null;
+        if (numeric.unit == .percent) return .{ .percent = @floatCast(numeric.value / 100) };
+        return .{ .fixed = @floatCast(numeric.value) };
+    }
+
+    /// A value of the `flex` shorthand, with what it leaves out as
+    /// css-flexbox-1 §flex-common gives it: a factor left out is 1 and a
+    /// basis left out is 0. A bare zero after the factors is the basis.
+    fn flex(v: *Values) ?style.Flex {
+        if (v.isKeyword("none")) return if (v.isEnd()) .{} else null;
+        if (v.isKeyword("auto")) return if (v.isEnd()) style.Flex.auto else null;
+        var grow: ?f32 = null;
+        var shrink: ?f32 = null;
+        var found_basis: ?style.Basis = null;
+        // Whether the token before was the grow factor, which a shrink
+        // factor must follow.
+        var after_grow = false;
+        while (v.peek()) |token| {
+            if (token.tag == .number and !(grow != null and shrink != null)) {
+                if (grow == null) {
+                    grow = v.number() orelse return null;
+                    after_grow = true;
+                    continue;
+                }
+                if (after_grow) {
+                    shrink = v.number() orelse return null;
+                    after_grow = false;
+                    continue;
+                }
+            }
+            if (found_basis != null) return null;
+            found_basis = v.flexBasis() orelse return null;
+            after_grow = false;
+        }
+        if (grow == null and found_basis == null) return null;
+        return .{ .grow = grow orelse 1, .shrink = shrink orelse 1, .basis = found_basis orelse .{ .fixed = 0 } };
+    }
+
+    /// A value of `row-gap` or `column-gap`: `normal`, which is 0 outside
+    /// a multi-column container, or a length.
+    fn gapLength(v: *Values) ?f32 {
+        if (v.isKeyword("normal")) return 0;
+        return v.length();
+    }
+
+    /// One keyword of CSS Box Alignment, `first baseline` and `last
+    /// baseline` included.
+    fn alignment(v: *Values) ?Alignment {
+        if (v.isKeyword("first")) return if (v.isKeyword("baseline")) .baseline else null;
+        if (v.isKeyword("last")) return if (v.isKeyword("baseline")) .last_baseline else null;
+        const token = v.next() orelse return null;
+        if (token.tag != .ident) return null;
+        return keywordEnum(Alignment, v.textOf(token));
+    }
+
+    /// A margin: `auto`, or a length or a percentage of either sign.
+    fn margin(v: *Values) ?style.Length {
+        if (v.isKeyword("auto")) return .auto;
+        _ = v.next() orelse return null;
+        const numeric = v.numericOf(.length_percentage, null) orelse return null;
+        if (numeric.unit == .percent) return .{ .percent = @floatCast(numeric.value / 100) };
+        return .{ .fixed = @floatCast(numeric.value) };
+    }
+
+    /// An inset: `auto`, or a length or a percentage of either sign.
+    fn insetLength(v: *Values) ?style.Length {
+        return v.margin();
+    }
+
+    /// 1 to 4 margins, spread over the four sides as `lengths` spreads them.
+    fn margins(v: *Values) ?[4]style.Length {
+        var found: [4]style.Length = undefined;
+        var len: usize = 0;
+        while (len < 4 and !v.isEnd()) : (len += 1) found[len] = v.margin() orelse return null;
+        return switch (len) {
+            0 => null,
+            1 => @splat(found[0]),
+            2 => .{ found[0], found[1], found[0], found[1] },
+            3 => .{ found[0], found[1], found[2], found[1] },
+            else => found,
+        };
+    }
+
+    /// A minimum, whose `auto` is the automatic minimum, or a maximum,
+    /// whose `none` is no maximum, as a length or a percentage that is not
+    /// negative. The sizes of content read as null.
+    fn sizeLength(v: *Values, bound: enum { minimum, maximum }) ?style.Length {
+        if (v.isKeyword(if (bound == .minimum) "auto" else "none")) return .auto;
+        _ = v.next() orelse return null;
+        const numeric = v.numericOf(css_values.Accepts.length_percentage.nonNegative(), null) orelse return null;
+        if (numeric.unit == .percent) return .{ .percent = @floatCast(numeric.value / 100) };
+        return .{ .fixed = @floatCast(numeric.value) };
+    }
+
+    /// A value of `aspect-ratio` as width over height, 0 for `auto`. A
+    /// ratio beside `auto` is the ratio, and a ratio of a zero or an
+    /// infinity is `auto` (css-sizing-4 §aspect-ratio).
+    fn aspectRatio(v: *Values) ?f32 {
+        var ratio: f32 = 0;
+        var parts: u2 = 0;
+        var has_ratio = false;
+        while (!v.isEnd()) : (parts += 1) {
+            if (parts == 2) return null;
+            if (v.isKeyword("auto")) continue;
+            if (has_ratio) return null;
+            const width = v.number() orelse return null;
+            const height: f32 = if (v.isDelim('/')) v.number() orelse return null else 1;
+            ratio = if (width == 0 or height == 0 or std.math.isInf(width) or std.math.isInf(height)) 0 else width / height;
+            has_ratio = true;
+        }
+        return if (parts == 0) null else ratio;
+    }
+
+    fn overflow(v: *Values) ?Overflow {
+        return v.keyword(Overflow, &.{
+            .{ "visible", .visible }, .{ "hidden", .hidden }, .{ "clip", .clip },
+            .{ "scroll", .scroll },   .{ "auto", .auto },     .{ "overlay", .auto },
+        });
+    }
+
+    fn isAt(v: *Values, tag: Token.Tag) bool {
+        const token = v.peek() orelse return false;
+        return token.tag == tag;
+    }
+
+    /// A `<custom-ident>` as a grid line names one: an identifier that is
+    /// not `span` nor `auto`, nor a CSS-wide keyword. One written with an
+    /// escape reads as null.
+    fn customIdent(v: *Values) ?[]const u8 {
+        const token = v.peek() orelse return null;
+        if (token.tag != .ident) return null;
+        const raw = v.textOf(token);
+        if (std.mem.findScalar(u8, raw, '\\') != null) return null;
+        for ([_][]const u8{ "span", "auto", "initial", "inherit", "unset", "revert", "revert-layer", "default" }) |reserved| {
+            if (tokenizer.eqlKeyword(raw, reserved)) return null;
+        }
+        v.index += 1;
+        return raw;
+    }
+
+    /// The names of one line, `[a b]`, kept.
+    fn lineNames(v: *Values) ?[]const []const u8 {
+        const open = v.next() orelse return null;
+        if (open.tag != .l_bracket) return null;
+        var names: [max_parts][]const u8 = undefined;
+        var len: usize = 0;
+        while (!v.isAt(.r_bracket)) : (len += 1) {
+            if (len == max_parts) return null;
+            names[len] = v.customIdent() orelse return null;
+        }
+        v.index += 1;
+        return v.builder.keep([]const u8, names[0..len]);
+    }
+
+    /// One bound of a track's size. A `fr` only where `flexible`.
+    fn breadth(v: *Values, flexible: bool) ?grid.Breadth {
+        if (v.isKeyword("auto")) return .auto;
+        if (v.isKeyword("min-content")) return .min_content;
+        if (v.isKeyword("max-content")) return .max_content;
+        _ = v.next() orelse return null;
+        if (flexible) {
+            if (v.numericOf(css_values.Accepts.flex.nonNegative(), null)) |factor| return .{ .fr = @floatCast(factor.value) };
+        }
+        const numeric = v.numericOf(css_values.Accepts.length_percentage.nonNegative(), null) orelse return null;
+        if (numeric.unit == .percent) return .{ .percent = @floatCast(numeric.value / 100) };
+        return .{ .fixed = @floatCast(numeric.value) };
+    }
+
+    /// A `<track-size>` (css-grid-2 §track-sizing).
+    fn trackSize(v: *Values) ?grid.TrackSize {
+        const token = v.peek() orelse return null;
+        if (token.tag == .function) {
+            const name = v.textOf(token);
+            if (tokenizer.eqlKeyword(name, "minmax(")) {
+                v.index += 1;
+                const min = v.breadth(false) orelse return null;
+                if (!v.isDelim(',')) return null;
+                const max = v.breadth(true) orelse return null;
+                if (!v.isClose()) return null;
+                return .minmax(min, max);
+            }
+            if (tokenizer.eqlKeyword(name, "fit-content(")) {
+                v.index += 1;
+                const limit = v.breadth(false) orelse return null;
+                if (!v.isClose()) return null;
+                return switch (limit) {
+                    .fixed => |pixels| .fitContent(.{ .fixed = pixels }),
+                    .percent => |part| .fitContent(.{ .percent = part }),
+                    else => null,
+                };
+            }
+        }
+        return .{ .breadth = v.breadth(true) orelse return null };
+    }
+
+    fn isClose(v: *Values) bool {
+        const token = v.peek() orelse return false;
+        if (token.tag != .r_paren) return false;
+        v.index += 1;
+        return true;
+    }
+
+    /// One part of a track list: the names of a line, a track, or
+    /// `repeat()`, which holds names and tracks.
+    fn trackPart(v: *Values, takes_repeat: bool) ?grid.TrackPart {
+        if (v.isAt(.l_bracket)) return .{ .names = v.lineNames() orelse return null };
+        const token = v.peek() orelse return null;
+        if (takes_repeat and token.tag == .function and tokenizer.eqlKeyword(v.textOf(token), "repeat(")) {
+            v.index += 1;
+            const count: grid.Repeat.Count = if (v.isKeyword("auto-fill")) .auto_fill else if (v.isKeyword("auto-fit")) .auto_fit else count: {
+                const times = v.integer() orelse return null;
+                if (times < 1) return null;
+                break :count .{ .times = @intCast(times) };
+            };
+            if (!v.isDelim(',')) return null;
+            var parts: [max_parts]grid.TrackPart = undefined;
+            var len: usize = 0;
+            while (!v.isClose()) : (len += 1) {
+                if (len == max_parts or v.isEnd()) return null;
+                parts[len] = v.trackPart(false) orelse return null;
+            }
+            if (len == 0) return null;
+            return .{ .repeat = .{ .count = count, .parts = v.builder.keep(grid.TrackPart, parts[0..len]) orelse return null } };
+        }
+        return .{ .track = v.trackSize() orelse return null };
+    }
+
+    /// A value of `grid-template-columns` or `grid-template-rows`, up to a
+    /// `/` or the end: `none`, a track list, or, where it takes one,
+    /// `subgrid` with the names of its lines.
+    fn tracks(v: *Values, options: struct { subgrid: bool }) ?Tracks {
+        if (v.isKeyword("none")) return .{};
+        const is_subgrid = options.subgrid and v.isKeyword("subgrid");
+        var parts: [max_parts]grid.TrackPart = undefined;
+        var len: usize = 0;
+        while (!v.isEnd() and !v.isAtSlash()) : (len += 1) {
+            if (len == max_parts) return null;
+            if (is_subgrid) {
+                parts[len] = .{ .names = v.lineNames() orelse return null };
+                continue;
+            }
+            parts[len] = v.trackPart(true) orelse return null;
+            // Two lists of names in a row name one line, which CSS writes
+            // as one list.
+            if (len > 0 and parts[len] == .names and parts[len - 1] == .names) return null;
+        }
+        if (len == 0 and !is_subgrid) return null;
+        return .{ .parts = v.builder.keep(grid.TrackPart, parts[0..len]) orelse return null, .is_subgrid = is_subgrid };
+    }
+
+    fn isAtSlash(v: *Values) bool {
+        const token = v.peek() orelse return false;
+        return token.tag == .delim and v.textOf(token)[0] == '/';
+    }
+
+    /// One row of `grid-template-areas`: a string written with no escape.
+    fn areaRow(v: *Values) ?[]const u8 {
+        const token = v.peek() orelse return null;
+        if (token.tag != .string) return null;
+        const raw = v.textOf(token);
+        if (raw.len < 2 or raw[raw.len - 1] != raw[0] or std.mem.findScalar(u8, raw, '\\') != null) return null;
+        v.index += 1;
+        return raw[1 .. raw.len - 1];
+    }
+
+    /// A value of `grid-template-areas`: `none`, or one string for each row.
+    fn areas(v: *Values) ?[]const []const u8 {
+        if (v.isKeyword("none")) return &.{};
+        var rows: [max_parts][]const u8 = undefined;
+        var len: usize = 0;
+        while (!v.isEnd()) : (len += 1) {
+            if (len == max_parts) return null;
+            rows[len] = v.areaRow() orelse return null;
+        }
+        if (len == 0) return null;
+        return v.builder.keep([]const u8, rows[0..len]);
+    }
+
+    /// A value of `grid-template` (css-grid-2 §explicit-grid-shorthand):
+    /// `none`, rows and columns split by `/`, or rows of areas, each with
+    /// its size and the names of its lines, and the columns after a `/`.
+    fn gridTemplate(v: *Values) ?Template {
+        if (v.isKeyword("none")) return .{};
+        const start = v.index;
+        if (!v.isAt(.string) and !v.isAtAreaNames()) {
+            const rows = v.tracks(.{ .subgrid = true }) orelse return null;
+            if (!v.isDelim('/')) return null;
+            const columns = v.tracks(.{ .subgrid = true }) orelse return null;
+            return .{ .rows = rows, .columns = columns };
+        }
+        v.index = start;
+        var parts: [max_parts]grid.TrackPart = undefined;
+        var len: usize = 0;
+        var rows: [max_parts][]const u8 = undefined;
+        var rows_len: usize = 0;
+        while (!v.isEnd() and !v.isAtSlash()) {
+            if (len + 3 > max_parts or rows_len == max_parts) return null;
+            // The names after one row and those before the next name one
+            // line.
+            if (v.isAt(.l_bracket)) {
+                const names = v.lineNames() orelse return null;
+                if (len > 0 and parts[len - 1] == .names) {
+                    const before = parts[len - 1].names;
+                    var joined: [max_parts][]const u8 = undefined;
+                    if (before.len + names.len > max_parts) return null;
+                    @memcpy(joined[0..before.len], before);
+                    @memcpy(joined[before.len..][0..names.len], names);
+                    parts[len - 1] = .{ .names = v.builder.keep([]const u8, joined[0 .. before.len + names.len]) orelse return null };
+                } else {
+                    parts[len] = .{ .names = names };
+                    len += 1;
+                }
+                continue;
+            }
+            rows[rows_len] = v.areaRow() orelse return null;
+            rows_len += 1;
+            const size: grid.TrackSize = if (v.isEnd() or v.isAt(.l_bracket) or v.isAt(.string) or v.isAtSlash()) .auto else v.trackSize() orelse return null;
+            parts[len] = .{ .track = size };
+            len += 1;
+        }
+        if (rows_len == 0) return null;
+        var columns: Tracks = .{};
+        if (v.isDelim('/')) {
+            columns = v.tracks(.{ .subgrid = false }) orelse return null;
+            for (columns.parts) |part| if (part == .repeat and part.repeat.count != .times) return null;
+        }
+        return .{
+            .rows = .{ .parts = v.builder.keep(grid.TrackPart, parts[0..len]) orelse return null },
+            .columns = columns,
+            .areas = v.builder.keep([]const u8, rows[0..rows_len]) orelse return null,
+        };
+    }
+
+    /// Whether the value starts with names and then a string, as a row of
+    /// areas in `grid-template` does.
+    fn isAtAreaNames(v: *Values) bool {
+        if (!v.isAt(.l_bracket)) return false;
+        const start = v.index;
+        defer v.index = start;
+        _ = v.lineNames() orelse return false;
+        return v.isAt(.string);
+    }
+
+    /// One or more track sizes, as `grid-auto-columns` takes them.
+    fn trackSizes(v: *Values) ?[]const grid.TrackSize {
+        var sizes: [max_parts]grid.TrackSize = undefined;
+        var len: usize = 0;
+        while (!v.isEnd() and !v.isAtSlash()) : (len += 1) {
+            if (len == max_parts) return null;
+            sizes[len] = v.trackSize() orelse return null;
+        }
+        if (len == 0) return null;
+        return v.builder.keep(grid.TrackSize, sizes[0..len]);
+    }
+
+    /// A value of `grid-auto-flow`: `row` or `column`, and `dense`, in
+    /// either order.
+    fn autoFlow(v: *Values) ?AutoFlow {
+        var flow: AutoFlow = .{};
+        var has_axis = false;
+        var parts: u2 = 0;
+        while (!v.isEnd() and !v.isAtSlash()) : (parts += 1) {
+            if (parts == 2) return null;
+            if (!flow.is_dense and v.isKeyword("dense")) {
+                flow.is_dense = true;
+            } else if (!has_axis and v.isKeyword("row")) {
+                has_axis = true;
+            } else if (!has_axis and v.isKeyword("column")) {
+                flow.flow = .column;
+                has_axis = true;
+            } else return null;
+        }
+        return if (parts == 0) null else flow;
+    }
+
+    /// The `auto-flow` of the `grid` shorthand and `dense`, in either
+    /// order, along `axis`.
+    fn shorthandFlow(v: *Values, axis: grid.Flow) ?AutoFlow {
+        var flow: AutoFlow = .{ .flow = axis };
+        var has_auto_flow = false;
+        for (0..2) |_| {
+            if (!has_auto_flow and v.isKeyword("auto-flow")) {
+                has_auto_flow = true;
+            } else if (!flow.is_dense and v.isKeyword("dense")) {
+                flow.is_dense = true;
+            }
+        }
+        return if (has_auto_flow) flow else null;
+    }
+
+    /// A value of the `grid` shorthand (css-grid-2 §grid-shorthand): a
+    /// template, or one axis's templates and the other's auto-flow and
+    /// auto tracks.
+    fn gridShorthand(v: *Values) ?GridShorthand {
+        const start = v.index;
+        if (v.isAt(.ident) and (v.isKeyword("auto-flow") or v.isKeyword("dense"))) {
+            v.index = start;
+            const flow = v.shorthandFlow(.row) orelse return null;
+            const auto_rows = if (v.isAtSlash()) &.{grid.TrackSize.auto} else v.trackSizes() orelse return null;
+            if (!v.isDelim('/')) return null;
+            const columns = v.tracks(.{ .subgrid = false }) orelse return null;
+            if (!v.isEnd()) return null;
+            return .{ .template = .{ .columns = columns }, .flow = flow, .auto_rows = auto_rows };
+        }
+        v.index = start;
+        if (v.gridTemplate()) |template| if (v.isEnd()) return .{ .template = template };
+        v.index = start;
+        const rows = v.tracks(.{ .subgrid = false }) orelse return null;
+        if (!v.isDelim('/')) return null;
+        const flow = v.shorthandFlow(.column) orelse return null;
+        const auto_columns = if (v.isEnd()) &.{grid.TrackSize.auto} else v.trackSizes() orelse return null;
+        if (!v.isEnd()) return null;
+        return .{ .template = .{ .rows = rows }, .flow = flow, .auto_columns = auto_columns };
+    }
+
+    /// A `<grid-line>` (css-grid-2 §line-placement), up to a `/` or the end.
+    fn line(v: *Values) ?grid.Line {
+        if (v.isKeyword("auto")) return .auto;
+        var is_span = false;
+        var count: ?i32 = null;
+        var name: ?[]const u8 = null;
+        var parts: u2 = 0;
+        while (!v.isEnd() and !v.isAtSlash()) : (parts += 1) {
+            if (parts == 3) return null;
+            if (!is_span and v.isKeyword("span")) {
+                is_span = true;
+                continue;
+            }
+            const token = v.peek().?;
+            if (count == null and token.tag != .ident) {
+                count = v.integer() orelse return null;
+                continue;
+            }
+            if (name != null) return null;
+            name = v.customIdent() orelse return null;
+        }
+        if (is_span) {
+            const n = count orelse 1;
+            if (n < 1 or (count == null and name == null)) return null;
+            return .{ .span = .{ .count = @intCast(n), .name = name } };
+        }
+        if (count) |index| {
+            if (index == 0) return null;
+            return .{ .nth = .{ .index = std.math.clamp(index, -grid.line_limit, grid.line_limit), .name = name } };
+        }
+        return .{ .ident = name orelse return null };
+    }
+
+    /// Up to `most` grid lines split by `/`.
+    fn lines(v: *Values, most: usize) ?Lines {
+        var found: Lines = .{};
+        while (true) {
+            if (found.len == most) return null;
+            found.items[found.len] = v.line() orelse return null;
+            found.len += 1;
+            if (v.isEnd()) return found;
+            if (!v.isDelim('/')) return null;
+        }
+    }
+
+    /// A value of `perspective`: `none`, or a length that is not negative,
+    /// held at 1px at least, as css-transforms-2 draws one.
+    fn perspective(v: *Values) ??f32 {
+        if (v.isKeyword("none")) return @as(?f32, null);
+        const distance = v.length() orelse return null;
+        return @max(distance, 1);
+    }
+
+    /// A value of `transform-origin`, or of `perspective-origin` when not
+    /// `takes_z`: one or two of the keywords and percentages of a position,
+    /// and a length toward the viewer. A length across the box needs the
+    /// box's size, which only layout knows, and waits for context.
+    fn origin(v: *Values, takes_z: bool) ?style.Origin {
+        const Part = union(enum) { x: f32, y: f32, center, fraction: f32 };
+        var parts: [2]Part = undefined;
+        var len: usize = 0;
+        while (len < 2 and !v.isEnd()) {
+            const token = v.peek().?;
+            if (token.tag == .ident) {
+                parts[len] = if (v.isKeyword("left")) .{ .x = 0 } else if (v.isKeyword("right")) .{ .x = 1 } else if (v.isKeyword("top")) .{ .y = 0 } else if (v.isKeyword("bottom")) .{ .y = 1 } else if (v.isKeyword("center")) .center else return null;
+                len += 1;
+                continue;
+            }
+            if (token.tag == .number or token.tag == .percentage or token.tag == .dimension or token.tag == .function) {
+                const start = v.index;
+                v.index += 1;
+                const numeric = v.numericOf(.length_percentage, null) orelse return null;
+                if (numeric.unit != .percent) {
+                    // A length here may be the depth, after two parts.
+                    if (len < 2 and numeric.value != 0) {
+                        if (len == 0 or !takes_z) {
+                            v.context = true;
+                            return null;
+                        }
+                        v.index = start;
+                        break;
+                    }
+                    parts[len] = .{ .fraction = 0 };
+                } else parts[len] = .{ .fraction = @floatCast(numeric.value / 100) };
+                len += 1;
+                continue;
+            }
+            return null;
+        }
+        if (len == 0) return null;
+        var result: style.Origin = .{};
+        switch (len) {
+            1 => switch (parts[0]) {
+                .x, .fraction => |x| result.x = x,
+                .y => |y| result.y = y,
+                .center => {},
+            },
+            else => {
+                // Two keywords may come in either order, and a percentage
+                // takes its axis from where it stands.
+                const swap = parts[0] == .y or parts[1] == .x;
+                const first = if (swap) parts[1] else parts[0];
+                const second = if (swap) parts[0] else parts[1];
+                switch (first) {
+                    .x => |x| result.x = x,
+                    .fraction => |x| if (swap) return null else {
+                        result.x = x;
+                    },
+                    .center => {},
+                    .y => return null,
+                }
+                switch (second) {
+                    .y => |y| result.y = y,
+                    .fraction => |y| if (swap) return null else {
+                        result.y = y;
+                    },
+                    .center => {},
+                    .x => return null,
+                }
+            },
+        }
+        if (takes_z and !v.isEnd()) {
+            if (len < 2) return null;
+            result.z = v.signedLength() orelse return null;
+        }
+        return result;
+    }
+
+    fn signedLength(v: *Values) ?f32 {
+        const token = v.next() orelse return null;
+        return v.signedLengthOf(token);
+    }
+
+    /// A value of `transform`: `none`, or a list of transform functions,
+    /// composed into one matrix, the first applied last, as
+    /// css-transforms-2 §transform-rendering multiplies them from the left.
+    fn transform(v: *Values) ?Transformed {
+        if (v.isKeyword("none")) return if (v.isEnd()) .none else null;
+        var matrix: space.Mat4 = .identity;
+        var count: usize = 0;
+        while (v.next()) |token| : (count += 1) {
+            if (token.tag != .function) return null;
+            const raw = v.textOf(token);
+            const function = keywordEnum(TransformFunction, raw[0 .. raw.len - 1]) orelse return null;
+            matrix = matrix.times(v.transformFunction(function) orelse return null);
+        }
+        return if (count == 0) null else .{ .matrix = matrix };
+    }
+
+    const TransformFunction = enum { matrix, matrix3d, translate, translatex, translatey, translatez, translate3d, scale, scalex, scaley, scalez, scale3d, rotate, rotatex, rotatey, rotatez, rotate3d, skew, skewx, skewy, perspective };
+
+    /// The matrix of one transform function whose name was just read, with
+    /// its arguments and its `)`.
+    fn transformFunction(v: *Values, function: TransformFunction) ?space.Mat4 {
+        const radians = std.math.pi / 180.0;
+        const Mat4 = space.Mat4;
+        const result: Mat4 = switch (function) {
+            .matrix => matrix: {
+                var a: [6]f32 = undefined;
+                for (&a, 0..) |*slot, i| slot.* = v.argument(i, .number) orelse return null;
+                var m: Mat4 = .identity;
+                m.r0 = .{ .x = a[0], .y = a[2], .z = 0, .w = a[4] };
+                m.r1 = .{ .x = a[1], .y = a[3], .z = 0, .w = a[5] };
+                break :matrix m;
+            },
+            .matrix3d => matrix: {
+                // The arguments go down each column in turn.
+                var a: [16]f32 = undefined;
+                for (&a, 0..) |*slot, i| slot.* = v.argument(i, .number) orelse return null;
+                break :matrix .{
+                    .r0 = .{ .x = a[0], .y = a[4], .z = a[8], .w = a[12] },
+                    .r1 = .{ .x = a[1], .y = a[5], .z = a[9], .w = a[13] },
+                    .r2 = .{ .x = a[2], .y = a[6], .z = a[10], .w = a[14] },
+                    .r3 = .{ .x = a[3], .y = a[7], .z = a[11], .w = a[15] },
+                };
+            },
+            .translate => translate: {
+                const x = v.argument(0, .length_percentage) orelse return null;
+                const y = if (v.isAt(.comma)) v.argument(1, .length_percentage) orelse return null else 0;
+                break :translate .translation(.{ .x = x, .y = y, .z = 0 });
+            },
+            .translatex => .translation(.{ .x = v.argument(0, .length_percentage) orelse return null, .y = 0, .z = 0 }),
+            .translatey => .translation(.{ .x = 0, .y = v.argument(0, .length_percentage) orelse return null, .z = 0 }),
+            .translatez => .translation(.{ .x = 0, .y = 0, .z = v.argument(0, .length) orelse return null }),
+            .translate3d => .translation(.{
+                .x = v.argument(0, .length_percentage) orelse return null,
+                .y = v.argument(1, .length_percentage) orelse return null,
+                .z = v.argument(2, .length) orelse return null,
+            }),
+            .scale => scale: {
+                const x = v.argument(0, .number_percentage) orelse return null;
+                const y = if (v.isAt(.comma)) v.argument(1, .number_percentage) orelse return null else x;
+                break :scale .scaling(.{ .x = x, .y = y, .z = 1 });
+            },
+            .scalex => .scaling(.{ .x = v.argument(0, .number_percentage) orelse return null, .y = 1, .z = 1 }),
+            .scaley => .scaling(.{ .x = 1, .y = v.argument(0, .number_percentage) orelse return null, .z = 1 }),
+            .scalez => .scaling(.{ .x = 1, .y = 1, .z = v.argument(0, .number_percentage) orelse return null }),
+            .scale3d => .scaling(.{
+                .x = v.argument(0, .number_percentage) orelse return null,
+                .y = v.argument(1, .number_percentage) orelse return null,
+                .z = v.argument(2, .number_percentage) orelse return null,
+            }),
+            .rotate, .rotatez => .rotationZ((v.angle() orelse return null) * radians),
+            .rotatex => .rotationX((v.angle() orelse return null) * radians),
+            .rotatey => .rotationY((v.angle() orelse return null) * radians),
+            .rotate3d => rotate: {
+                const x = v.argument(0, .number) orelse return null;
+                const y = v.argument(1, .number) orelse return null;
+                const z = v.argument(2, .number) orelse return null;
+                if (!v.isDelim(',')) return null;
+                const a = (v.angle() orelse return null) * radians;
+                break :rotate rotation(.{ .x = x, .y = y, .z = z }, a);
+            },
+            .skew => skew: {
+                const ax = v.angle() orelse return null;
+                const ay = if (v.isDelim(',')) v.angle() orelse return null else 0;
+                break :skew skewing(ax * radians, ay * radians);
+            },
+            .skewx => skewing((v.angle() orelse return null) * radians, 0),
+            .skewy => skewing(0, (v.angle() orelse return null) * radians),
+            .perspective => perspective: {
+                if (v.isKeyword("none")) break :perspective .identity;
+                const distance = v.length() orelse return null;
+                break :perspective .perspective(@max(distance, 1));
+            },
+        };
+        if (!v.isClose()) return null;
+        return result;
+    }
+
+    /// The argument at `index` of a transform function, after its comma,
+    /// as a number, a scale whose percentage is a hundredth, or a length.
+    /// A percentage of a length is of the box's size, which only layout
+    /// knows, and waits for context.
+    fn argument(v: *Values, index: usize, kind: enum { number, number_percentage, length, length_percentage }) ?f32 {
+        if (index > 0 and !v.isDelim(',')) return null;
+        _ = v.next() orelse return null;
+        const accepts: css_values.Accepts = switch (kind) {
+            .number => .number,
+            .number_percentage => .number_percentage,
+            .length => .length,
+            .length_percentage => .length_percentage,
+        };
+        const numeric = v.numericOf(accepts, null) orelse return null;
+        if (numeric.unit == .percent) {
+            if (kind == .number_percentage) return @floatCast(numeric.value / 100);
+            v.context = true;
+            return null;
+        }
+        return @floatCast(numeric.value);
+    }
+
     /// A number or a percentage, or a math function of one, clamped to 0
     /// to 1 as CSS clamps an opacity.
     fn fraction(v: *Values) ?f32 {
@@ -1260,7 +2792,9 @@ test "a sheet compiled in the compiler equals the same styles written in Zig" {
         .box = .{
             .padding = .symmetric(12, 8),
             .gap = 4,
+            .line_gap = 4,
             .direction = .row,
+            .reverse = false,
             .align_cross = .center,
             .align_main = .space_between,
             .background = .rgb(0x1e2a3b),
@@ -1294,24 +2828,52 @@ test "a box built from a class equals the box written out" {
     try std.testing.expectEqualDeep(written, from_css);
 }
 
-test "flex-grow grows the axes a class leaves unsized" {
-    const app = comptime sheet(".fill { flex-grow: 1 } .row-item { flex-grow: 2; height: 30px }");
-    try std.testing.expectEqual(style.Sizing{ .grow = 1 }, app.class("fill").box.width.?);
-    try std.testing.expectEqual(style.Sizing{ .grow = 1 }, app.class("fill").box.height.?);
-    try std.testing.expectEqual(style.Sizing{ .grow = 2 }, app.class("row-item").box.width.?);
-    try std.testing.expectEqual(style.Sizing{ .fixed = 30 }, app.class("row-item").box.height.?);
+test "flex and its longhands set how an item grows and shrinks" {
+    const app = comptime sheet(
+        \\.grow { flex-grow: 2 }
+        \\.parts { flex-grow: 1; flex-shrink: 3; flex-basis: 40px }
+        \\.one { flex: 1 }
+        \\.two { flex: 2 0 }
+        \\.sized { flex: 3 2 25% }
+        \\.basis { flex: 10px }
+        \\.zero { flex: 1 1 0 }
+        \\.auto { flex: auto }
+        \\.none { flex: none }
+        \\.content { flex-basis: content }
+        \\.late { flex: 1; flex-grow: 4 }
+        \\.bad { flex: 1 2 3 }
+    );
+    // A longhand alone leaves the other parts at zui's defaults, which
+    // shrink nothing.
+    try expectSome(style.Flex, .{ .grow = 2 }, app.class("grow").box.flex);
+    try expectSome(style.Flex, .{ .grow = 1, .shrink = 3, .basis = .{ .fixed = 40 } }, app.class("parts").box.flex);
+    // The shorthand gives what it leaves out 1 and a basis of 0.
+    try expectSome(style.Flex, .weight(1), app.class("one").box.flex);
+    try expectSome(style.Flex, .{ .grow = 2, .basis = .{ .fixed = 0 } }, app.class("two").box.flex);
+    try expectSome(style.Flex, .{ .grow = 3, .shrink = 2, .basis = .{ .percent = 0.25 } }, app.class("sized").box.flex);
+    try expectSome(style.Flex, .{ .grow = 1, .shrink = 1, .basis = .{ .fixed = 10 } }, app.class("basis").box.flex);
+    try expectSome(style.Flex, .weight(1), app.class("zero").box.flex);
+    try expectSome(style.Flex, .auto, app.class("auto").box.flex);
+    try expectSome(style.Flex, .{}, app.class("none").box.flex);
+    try expectSome(style.Flex, .{ .basis = .content }, app.class("content").box.flex);
+    try expectSome(style.Flex, .{ .grow = 4, .shrink = 1, .basis = .{ .fixed = 0 } }, app.class("late").box.flex);
+    // A size stays the item's own.
+    try std.testing.expectEqual(null, app.class("one").box.width);
+    try expectReasons(app, &.{.value});
+    try std.testing.expectEqualStrings("one", app.classes[2].name);
+    try std.testing.expectEqual(1, app.classes[2].longhands.flex_grow);
 }
 
 test "what zui does not map stays in the sheet and is listed" {
     const app = comptime sheet(
-        \\.a { display: grid; padding: 1em; width: max-content; gap: 4px; }
+        \\.a { float: left; padding: 1em; width: max-content; gap: 4px; }
         \\.a:hover { padding: 2px }
         \\.list > .item { color: red }
         \\@media (width > 600px) { .a { gap: 8px } }
     );
     // `1em` waits for the font size, which the class does not set.
     try expectReasons(app, &.{ .property, .context, .value, .look });
-    try std.testing.expectEqualStrings("display", app.sheet.propertyName(app.sheet.declarations[app.unmapped[0].declaration]));
+    try std.testing.expectEqualStrings("float", app.sheet.propertyName(app.sheet.declarations[app.unmapped[0].declaration]));
     try std.testing.expectEqual(4, app.class("a").box.gap.?);
     try std.testing.expectEqual(1, app.classes.len);
     try std.testing.expectEqual(5, app.sheet.rules.len);
@@ -1361,7 +2923,10 @@ test "a sheet compiled at run time equals the same sheet compiled in the compile
     }
     try std.testing.expectEqualStrings("sm:p-4", at_run_time.classes[1].name);
     try std.testing.expectEqualSlices(Unmapped, at_compile_time.unmapped, at_run_time.unmapped);
-    try std.testing.expectEqual(4, at_run_time.unmapped.len);
+    try std.testing.expectEqual(3, at_run_time.unmapped.len);
+    // `display: grid` gives the class a template, which the compiler keeps
+    // as a constant and `compile` in its own memory.
+    try std.testing.expect(at_run_time.classes[0].class.box.grid.? != at_compile_time.classes[0].class.box.grid.?);
     try std.testing.expectEqualDeep(at_compile_time.calcs, at_run_time.calcs);
     try std.testing.expectEqualDeep(at_compile_time.calc_nodes, at_run_time.calc_nodes);
     try std.testing.expectEqual(1, at_run_time.calcs.len);
@@ -1556,6 +3121,11 @@ fn expectReasons(compiled: Compiled, expected: []const Unmapped.Reason) !void {
     for (compiled.unmapped, expected) |entry, reason| try std.testing.expectEqual(reason, entry.reason);
 }
 
+/// Expects a value whose slices hold what `expected`'s hold.
+fn expectSomeDeep(comptime T: type, expected: T, actual: ?T) !void {
+    try std.testing.expectEqualDeep(@as(?T, expected), actual);
+}
+
 fn expectSome(comptime T: type, expected: T, actual: ?T) !void {
     try std.testing.expectEqual(@as(?T, expected), actual);
 }
@@ -1700,4 +3270,367 @@ test "a percentage waits for layout where zui's field holds pixels" {
     const app = comptime sheet(".p { padding: 5%; gap: 10%; border-radius: 50%; font-size: 120%; border-width: 5%; width: 25% }");
     try expectReasons(app, &.{ .context, .context, .context, .context, .value });
     try expectSome(style.Sizing, .{ .percent = 0.25 }, app.class("p").box.width);
+}
+
+test "display maps each box zui lays out, and lists an inline one" {
+    const app = comptime sheet(
+        \\.a { display: flex } .b { display: block } .c { display: flow-root } .d { display: contents }
+        \\.e { display: none } .f { display: block flex } .g { display: flow-root block } .h { display: block flow }
+        \\.i { display: inline } .j { display: inline-block } .k { display: table } .l { display: list-item }
+        \\.m { display: block; display: grid } .n { display: grid; display: block }
+    );
+    const expected = [_]style.Display{ .flex, .block, .flow_root, .contents, .none, .flex, .flow_root, .block };
+    inline for (expected, "abcdefgh") |display, name| try expectSome(style.Display, display, app.class(&.{name}).box.display);
+    try expectReasons(app, &.{ .value, .value, .value, .value });
+    // `grid` is a flex box with a template, and a later display takes the
+    // template away from a class under it.
+    try expectSome(style.Display, .flex, app.class("m").box.display);
+    try std.testing.expectEqualDeep(grid.Template{}, app.class("m").box.grid.?.?.*);
+    try std.testing.expectEqual(@as(?*const grid.Template, null), app.class("n").box.grid.?);
+}
+
+test "flex-direction, flex-wrap and flex-flow set the direction, its reverse and the wrap" {
+    const app = comptime sheet(
+        \\.a { flex-direction: row-reverse } .b { flex-direction: column } .c { flex-wrap: wrap-reverse }
+        \\.d { flex-flow: column wrap } .e { flex-flow: wrap } .f { flex-flow: row-reverse nowrap } .g { flex-flow: wrap row wrap }
+    );
+    try expectSome(style.Direction, .row, app.class("a").box.direction);
+    try expectSome(bool, true, app.class("a").box.reverse);
+    try expectSome(bool, false, app.class("b").box.reverse);
+    try expectSome(style.FlexWrap, .wrap_reverse, app.class("c").box.wrap);
+    try expectSome(style.Direction, .column, app.class("d").box.direction);
+    try expectSome(style.FlexWrap, .wrap, app.class("d").box.wrap);
+    // The shorthand gives the part it leaves out its initial value.
+    try expectSome(style.Direction, .row, app.class("e").box.direction);
+    try expectSome(style.FlexWrap, .nowrap, app.class("f").box.wrap);
+    try expectSome(bool, true, app.class("f").box.reverse);
+    try expectReasons(app, &.{.value});
+}
+
+test "order and the alignment of one item, of the lines and of the content" {
+    const app = comptime sheet(
+        \\.a { order: -2; align-self: flex-end; justify-self: center; align-content: space-around; justify-content: space-evenly; align-items: last baseline }
+        \\.b { order: 1.5; align-self: normal; justify-self: left; align-content: normal; justify-content: normal; align-items: normal }
+        \\.c { place-self: start end; place-items: center; place-content: end space-between }
+        \\.d { align-self: space-between }
+    );
+    const a = app.class("a").box;
+    try expectSome(i32, -2, a.order);
+    try expectSome(style.AlignSelf, .end, a.align_self);
+    try expectSome(grid.SelfAlignment, .center, a.justify_self);
+    try expectSome(style.AlignContent, .space_around, a.align_content);
+    try expectSome(style.AlignMain, .space_evenly, a.align_main);
+    try expectSome(style.AlignCross, .last_baseline, a.align_cross);
+    // `normal` is what each container makes of it: a flex container
+    // stretches its items and lines and starts its content.
+    const b = app.class("b").box;
+    try expectSome(style.AlignSelf, .stretch, b.align_self);
+    try expectSome(grid.SelfAlignment, .start, b.justify_self);
+    try expectSome(style.AlignContent, .stretch, b.align_content);
+    try expectSome(style.AlignMain, .start, b.align_main);
+    try expectSome(style.AlignCross, .stretch, b.align_cross);
+    try std.testing.expectEqual(grid.SelfAlignment.normal, app.classes[1].longhands.grid_align_items.?);
+    try std.testing.expectEqual(grid.ContentAlignment.normal, app.classes[1].longhands.grid_justify_content.?);
+    const c = app.class("c").box;
+    try expectSome(style.AlignSelf, .start, c.align_self);
+    try expectSome(grid.SelfAlignment, .end, c.justify_self);
+    try expectSome(style.AlignCross, .center, c.align_cross);
+    try std.testing.expectEqual(grid.SelfAlignment.center, app.classes[2].longhands.justify_items.?);
+    try expectSome(style.AlignContent, .end, c.align_content);
+    try expectSome(style.AlignMain, .space_between, c.align_main);
+    // An order that is not an integer, and a distribution of one item.
+    try expectReasons(app, &.{ .value, .value });
+}
+
+test "gap and its longhands follow the class's direction" {
+    const app = comptime sheet(
+        \\.row { flex-direction: row; row-gap: 4px; column-gap: 8px }
+        \\.column { flex-direction: column; gap: 4px 8px }
+        \\.both { gap: 6px }
+        \\.unsure { row-gap: 4px }
+        \\.split { gap: 4px 8px }
+        \\.normal { flex-direction: row; gap: normal }
+        \\.grid { display: grid; gap: 4px 8px }
+    );
+    try expectSome(f32, 8, app.class("row").box.gap);
+    try expectSome(f32, 4, app.class("row").box.line_gap);
+    try expectSome(f32, 4, app.class("column").box.gap);
+    try expectSome(f32, 8, app.class("column").box.line_gap);
+    try expectSome(f32, 6, app.class("both").box.gap);
+    try expectSome(f32, 6, app.class("both").box.line_gap);
+    try expectSome(f32, 0, app.class("normal").box.gap);
+    // A grid takes both as its gutters.
+    const template = app.class("grid").box.grid.?.?;
+    try std.testing.expectEqual(grid.Length{ .fixed = 4 }, template.row_gap);
+    try std.testing.expectEqual(grid.Length{ .fixed = 8 }, template.column_gap);
+    // Which gap is along the direction waits for the cascade where the
+    // class sets no direction.
+    try std.testing.expectEqual(null, app.class("unsure").box.gap);
+    try expectReasons(app, &.{ .context, .context });
+}
+
+test "margin and its longhands, physical and logical" {
+    const app = comptime sheet(
+        \\.one { margin: 4px } .two { margin: 1px auto } .three { margin: 1px 2px -3px } .four { margin: 1px 2px 3px 10% }
+        \\.top { margin-top: 5px } .late { margin: 1px; margin-left: auto }
+        \\.block { margin-block: 2px 3px } .inline { margin-inline: auto } .start { margin-inline-start: 7px; margin-block-end: 8px }
+    );
+    try expectSome(style.Margin, .all(4), app.class("one").box.margin);
+    try expectSome(style.Margin, .{ .top = .{ .fixed = 1 }, .right = .auto, .bottom = .{ .fixed = 1 }, .left = .auto }, app.class("two").box.margin);
+    try expectSome(style.Margin, .{ .top = .{ .fixed = 1 }, .right = .{ .fixed = 2 }, .bottom = .{ .fixed = -3 }, .left = .{ .fixed = 2 } }, app.class("three").box.margin);
+    try expectSome(style.Margin, .{ .top = .{ .fixed = 1 }, .right = .{ .fixed = 2 }, .bottom = .{ .fixed = 3 }, .left = .{ .percent = 0.1 } }, app.class("four").box.margin);
+    // A longhand alone gives the other sides zui's defaults.
+    try expectSome(style.Margin, .{ .top = .{ .fixed = 5 } }, app.class("top").box.margin);
+    try expectSome(style.Margin, .{ .top = .{ .fixed = 1 }, .right = .{ .fixed = 1 }, .bottom = .{ .fixed = 1 }, .left = .auto }, app.class("late").box.margin);
+    try expectSome(style.Margin, .{ .top = .{ .fixed = 2 }, .bottom = .{ .fixed = 3 } }, app.class("block").box.margin);
+    try expectSome(style.Margin, .{ .left = .auto, .right = .auto }, app.class("inline").box.margin);
+    try expectSome(style.Margin, .{ .left = .{ .fixed = 7 }, .bottom = .{ .fixed = 8 } }, app.class("start").box.margin);
+    try expectReasons(app, &.{});
+}
+
+test "minimums, maximums, aspect-ratio and box-sizing" {
+    const app = comptime sheet(
+        \\.a { min-width: 10px; max-width: 50%; min-height: auto; max-height: none; aspect-ratio: 16 / 9; box-sizing: content-box }
+        \\.b { aspect-ratio: auto 2; box-sizing: border-box; min-width: 0 }
+        \\.c { aspect-ratio: auto } .d { aspect-ratio: 0 / 1 }
+        \\.e { min-width: -1px; max-width: auto; min-height: min-content; aspect-ratio: 1 / 2 / 3 }
+    );
+    const a = app.class("a").box;
+    try expectSome(style.Length, .{ .fixed = 10 }, a.min_width);
+    try expectSome(style.Length, .{ .percent = 0.5 }, a.max_width);
+    try expectSome(style.Length, .auto, a.min_height);
+    try expectSome(style.Length, .auto, a.max_height);
+    try std.testing.expectApproxEqAbs(16.0 / 9.0, a.aspect_ratio.?, 1e-6);
+    try expectSome(style.BoxSizing, .content_box, a.box_sizing);
+    try expectSome(f32, 2, app.class("b").box.aspect_ratio);
+    try expectSome(style.BoxSizing, .border_box, app.class("b").box.box_sizing);
+    try expectSome(style.Length, .{ .fixed = 0 }, app.class("b").box.min_width);
+    try expectSome(f32, 0, app.class("c").box.aspect_ratio);
+    try expectSome(f32, 0, app.class("d").box.aspect_ratio);
+    try expectReasons(app, &.{ .value, .value, .value, .value });
+}
+
+test "a grid's templates, auto tracks and gutters compose into its template" {
+    const app = comptime sheet(
+        \\.g {
+        \\  display: grid;
+        \\  grid-template-columns: [full-start] 80px repeat(2, [col] minmax(10px, 1fr)) fit-content(30%) [full-end];
+        \\  grid-template-rows: auto 20% min-content;
+        \\  grid-template-areas: "head head" "nav main";
+        \\  grid-auto-columns: 10px max-content;
+        \\  grid-auto-rows: 1fr;
+        \\  grid-auto-flow: dense column;
+        \\  gap: 4px 6px;
+        \\  justify-items: end;
+        \\  align-items: center;
+        \\  justify-content: space-between;
+        \\  align-content: stretch;
+        \\}
+        \\.fill { display: grid; grid-template-columns: repeat(auto-fill, 50px) }
+        \\.sub { display: grid; grid-template-columns: subgrid [a] [b c] }
+    );
+    const written: grid.Template = .{
+        .columns = &.{
+            .{ .names = &.{"full-start"} },
+            .{ .track = .fixed(80) },
+            .{ .repeat = .{ .count = .{ .times = 2 }, .parts = &.{ .{ .names = &.{"col"} }, .{ .track = .minmax(.{ .fixed = 10 }, .{ .fr = 1 }) } } } },
+            .{ .track = .fitContent(.{ .percent = 0.3 }) },
+            .{ .names = &.{"full-end"} },
+        },
+        .rows = &.{ .{ .track = .auto }, .{ .track = .percent(0.2) }, .{ .track = .min_content } },
+        .areas = &.{ "head head", "nav main" },
+        .auto_columns = &.{ .fixed(10), .max_content },
+        .auto_rows = &.{.fr(1)},
+        .flow = .column,
+        .is_dense = true,
+        .row_gap = .{ .fixed = 4 },
+        .column_gap = .{ .fixed = 6 },
+        .justify_items = .end,
+        .align_items = .center,
+        .justify_content = .space_between,
+        .align_content = .stretch,
+    };
+    try std.testing.expectEqualDeep(written, app.class("g").box.grid.?.?.*);
+    try expectSome(style.Display, .flex, app.class("g").box.display);
+    const fill = app.class("fill").box.grid.?.?.columns;
+    try std.testing.expectEqual(grid.Repeat.Count.auto_fill, fill[0].repeat.count);
+    const sub = app.class("sub").box;
+    try expectSome(grid.Axes, .{ .columns = true }, sub.subgrid);
+    try std.testing.expectEqualDeep(&[_]grid.TrackPart{ .{ .names = &.{"a"} }, .{ .names = &.{ "b", "c" } } }, sub.grid.?.?.columns);
+    try expectReasons(app, &.{});
+}
+
+test "grid-template and grid set what their longhands set" {
+    const app = comptime sheet(
+        \\.long { display: grid; grid-template-rows: [top] 30px [mid] auto [bottom]; grid-template-columns: 1fr 2fr; grid-template-areas: "a b" "c d" }
+        \\.short { display: grid; grid-template: [top] "a b" 30px [mid] "c d" [bottom] / 1fr 2fr }
+        \\.split { display: grid; grid-template: 10px 20px / 1fr }
+        \\.none { display: grid; grid-template: none }
+        \\.whole { display: grid; grid: 10px / auto-flow dense 40px }
+        \\.columns { display: grid; grid: auto-flow / 1fr 1fr }
+        \\.areas { display: grid; grid: "x" 5px / 7px }
+    );
+    try std.testing.expectEqualDeep(app.class("long").box.grid.?.?.*, app.class("short").box.grid.?.?.*);
+    const split = app.class("split").box.grid.?.?;
+    try std.testing.expectEqualDeep(&[_]grid.TrackPart{ .{ .track = .fixed(10) }, .{ .track = .fixed(20) } }, split.rows);
+    try std.testing.expectEqualDeep(&[_]grid.TrackPart{.{ .track = .fr(1) }}, split.columns);
+    try std.testing.expectEqualDeep(grid.Template{}, app.class("none").box.grid.?.?.*);
+    const whole = app.class("whole").box.grid.?.?;
+    try std.testing.expectEqual(grid.Flow.column, whole.flow);
+    try std.testing.expect(whole.is_dense);
+    try std.testing.expectEqualDeep(&[_]grid.TrackSize{.fixed(40)}, whole.auto_columns);
+    const columns = app.class("columns").box.grid.?.?;
+    try std.testing.expectEqual(grid.Flow.row, columns.flow);
+    try std.testing.expectEqual(2, columns.columns.len);
+    try std.testing.expectEqualDeep(&[_][]const u8{"x"}, app.class("areas").box.grid.?.?.areas);
+    try expectReasons(app, &.{});
+}
+
+test "a grid item's placement and its shorthands" {
+    const app = comptime sheet(
+        \\.a { grid-column: 1 / 3; grid-row: span 2 / -1 }
+        \\.b { grid-area: main } .c { grid-area: 2 / side / auto / span 3 }
+        \\.d { grid-column-start: 2 col; grid-column-end: span col; grid-row-start: head }
+        \\.e { grid-column: 0 } .f { grid-row: span 0 } .g { grid-column: auto / auto / auto }
+    );
+    try expectSomeDeep(grid.Placement, .lines(1, 3), app.class("a").box.grid_column);
+    try expectSomeDeep(grid.Placement, .{ .start = .{ .span = .{ .count = 2 } }, .end = .{ .nth = .{ .index = -1 } } }, app.class("a").box.grid_row);
+    // A name left out of `grid-area` repeats the name across from it.
+    try expectSomeDeep(grid.Placement, .named("main"), app.class("b").box.grid_row);
+    try expectSomeDeep(grid.Placement, .named("main"), app.class("b").box.grid_column);
+    try expectSomeDeep(grid.Placement, .{ .start = .{ .nth = .{ .index = 2 } } }, app.class("c").box.grid_row);
+    try expectSomeDeep(grid.Placement, .{ .start = .{ .ident = "side" }, .end = .{ .span = .{ .count = 3 } } }, app.class("c").box.grid_column);
+    try std.testing.expectEqualDeep(grid.Placement{ .start = .{ .nth = .{ .index = 2, .name = "col" } }, .end = .{ .span = .{ .name = "col" } } }, app.class("d").box.grid_column.?);
+    try std.testing.expectEqualDeep(grid.Placement{ .start = .{ .ident = "head" } }, app.class("d").box.grid_row.?);
+    try expectReasons(app, &.{ .value, .value, .value });
+}
+
+test "a grid's longhands wait for a class that makes a grid" {
+    const app = comptime sheet(
+        \\.cols { grid-template-columns: 1fr 1fr; justify-items: center }
+        \\.flat { display: block; grid-auto-flow: column }
+        \\.items { align-items: center; justify-content: center }
+    );
+    try std.testing.expectEqual(null, app.class("cols").box.grid);
+    try expectReasons(app, &.{ .context, .context, .context });
+    // What a flex container reads of the alignment applies, and the grid's
+    // part waits in the longhands.
+    try expectSome(style.AlignCross, .center, app.class("items").box.align_cross);
+    try std.testing.expectEqual(grid.SelfAlignment.center, app.classes[2].longhands.grid_align_items.?);
+}
+
+test "transform composes its functions into the box's matrix" {
+    const app = comptime sheet(
+        \\.list { transform: translate(10px, 20px) rotate(90deg) scale(2) }
+        \\.three { transform: perspective(400px) rotateY(45deg) translateZ(1in) }
+        \\.matrix { transform: matrix(1, 2, 3, 4, 5, 6) }
+        \\.cube { transform: matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 7, 8, 9, 1) }
+        \\.axis { transform: rotate3d(0, 0, 2, 0.25turn) skewX(45deg) scaleY(50%) }
+        \\.none { transform: none }
+        \\.percent { transform: translateX(50%) }
+        \\.bad { transform: rotate(10px) }
+    );
+    const Mat4 = space.Mat4;
+    const radians = std.math.pi / 180.0;
+    const list = Mat4.translation(.{ .x = 10, .y = 20, .z = 0 }).times(.rotationZ(90 * radians)).times(.scaling(.{ .x = 2, .y = 2, .z = 1 }));
+    try expectMatrix(list, app.class("list").box.transform.?.?);
+    const three = Mat4.perspective(400).times(.rotationY(45 * radians)).times(.translation(.{ .x = 0, .y = 0, .z = 96 }));
+    try expectMatrix(three, app.class("three").box.transform.?.?);
+    var matrix: Mat4 = .identity;
+    matrix.r0 = .{ .x = 1, .y = 3, .z = 0, .w = 5 };
+    matrix.r1 = .{ .x = 2, .y = 4, .z = 0, .w = 6 };
+    try expectMatrix(matrix, app.class("matrix").box.transform.?.?);
+    try expectMatrix(Mat4.translation(.{ .x = 7, .y = 8, .z = 9 }), app.class("cube").box.transform.?.?);
+    var skew: Mat4 = .identity;
+    skew.r0.y = 1;
+    const axis = Mat4.rotationZ(90 * radians).times(skew).times(.scaling(.{ .x = 1, .y = 0.5, .z = 1 }));
+    try expectMatrix(axis, app.class("axis").box.transform.?.?);
+    try std.testing.expectEqual(@as(?Mat4, null), app.class("none").box.transform.?);
+    // A percentage of a translation is of the box's size.
+    try expectReasons(app, &.{ .context, .value });
+}
+
+test "the origins, the perspective, the transform style and the back face" {
+    const app = comptime sheet(
+        \\.a { transform-origin: left top; perspective-origin: 25% 75%; perspective: 500px; transform-style: preserve-3d; backface-visibility: hidden }
+        \\.b { transform-origin: bottom right 10px; perspective-origin: top; perspective: none }
+        \\.c { transform-origin: 30% center 2px; perspective: 0 }
+        \\.d { transform-origin: 10px 20px }
+    );
+    const a = app.class("a").box;
+    try expectSome(style.Origin, .{ .x = 0, .y = 0 }, a.transform_origin);
+    try expectSome(style.Origin, .{ .x = 0.25, .y = 0.75 }, a.perspective_origin);
+    try expectSome(?f32, 500, a.perspective);
+    try expectSome(style.TransformStyle, .preserve_3d, a.transform_style);
+    try expectSome(style.BackfaceVisibility, .hidden, a.backface_visibility);
+    const b = app.class("b").box;
+    try expectSome(style.Origin, .{ .x = 1, .y = 1, .z = 10 }, b.transform_origin);
+    try expectSome(style.Origin, .{ .x = 0.5, .y = 0 }, b.perspective_origin);
+    try expectSome(?f32, null, b.perspective);
+    try expectSome(style.Origin, .{ .x = 0.3, .y = 0.5, .z = 2 }, app.class("c").box.transform_origin);
+    // A perspective is 1px at least.
+    try expectSome(?f32, 1, app.class("c").box.perspective);
+    // An origin in pixels across the box needs the box's size.
+    try expectReasons(app, &.{.context});
+}
+
+test "overflow maps onto clip and scroll" {
+    const app = comptime sheet(
+        \\.hidden { overflow: hidden } .auto { overflow: auto } .x { overflow-x: scroll } .y { overflow: clip scroll }
+        \\.visible { overflow: visible } .clip { overflow: clip } .half { overflow-x: clip }
+    );
+    const Expected = struct { []const u8, bool, style.Scroll };
+    inline for ([_]Expected{
+        .{ "hidden", true, .none },   .{ "auto", true, .both }, .{ "x", true, .both },    .{ "y", true, .vertical },
+        .{ "visible", false, .none }, .{ "clip", true, .none }, .{ "half", true, .none },
+    }) |expected| {
+        try expectSome(bool, expected[1], app.class(expected[0]).box.clip);
+        try expectSome(style.Scroll, expected[2], app.class(expected[0]).box.scroll);
+    }
+    // `visible` beside a scroll container scrolls as `auto`.
+    try expectReasons(app, &.{});
+}
+
+test "a sheet of layout compiled at run time equals the same sheet compiled in the compiler" {
+    const source =
+        \\.g { display: grid; grid-template: "a b" 20px / 1fr repeat(2, [x] 10px); gap: 3px; grid-auto-flow: dense }
+        \\.i { grid-area: a; margin: 1px auto; flex: 2; transform: rotate(30deg) translate(1em, 2px); font-size: 10px; overflow: hidden auto }
+    ;
+    const at_compile_time = comptime sheet(source);
+    var parsed = try Sheet.parse(std.testing.allocator, source, null);
+    defer parsed.deinit(std.testing.allocator);
+    var at_run_time = try compile(std.testing.allocator, &parsed);
+    defer at_run_time.deinit(std.testing.allocator);
+    for (at_compile_time.classes, at_run_time.classes) |expected, actual| {
+        try std.testing.expectEqualDeep(expected.class, actual.class);
+        try std.testing.expectEqualDeep(expected.longhands, actual.longhands);
+    }
+    try std.testing.expectEqual(0, at_run_time.unmapped.len);
+}
+
+fn expectMatrix(expected: space.Mat4, actual: space.Mat4) !void {
+    const rows = [_][2]space.Vec4{ .{ expected.r0, actual.r0 }, .{ expected.r1, actual.r1 }, .{ expected.r2, actual.r2 }, .{ expected.r3, actual.r3 } };
+    for (rows) |row| {
+        inline for (.{ "x", "y", "z", "w" }) |name| try std.testing.expectApproxEqAbs(@field(row[0], name), @field(row[1], name), 1e-5);
+    }
+}
+
+test "position, the insets and their shorthands, and z-index" {
+    const app = comptime sheet(
+        \\.a { position: relative; top: 4px; left: -10% } .b { position: absolute; inset: 0 } .c { position: sticky; inset: 1px 2px }
+        \\.d { position: fixed; inset-block: 5px auto; inset-inline-start: 3px; z-index: -2 } .e { z-index: auto; inset: 1px 2px 3px }
+        \\.f { position: float; z-index: 1.5; top: none }
+    );
+    try expectSome(style.Position, .relative, app.class("a").box.position);
+    try expectSome(style.Inset, .{ .top = .{ .fixed = 4 }, .left = .{ .percent = -0.1 } }, app.class("a").box.inset);
+    try expectSome(style.Position, .absolute, app.class("b").box.position);
+    try expectSome(style.Inset, .zero, app.class("b").box.inset);
+    try expectSome(style.Position, .sticky, app.class("c").box.position);
+    try expectSome(style.Inset, .{ .top = .{ .fixed = 1 }, .right = .{ .fixed = 2 }, .bottom = .{ .fixed = 1 }, .left = .{ .fixed = 2 } }, app.class("c").box.inset);
+    try expectSome(style.Position, .fixed, app.class("d").box.position);
+    try expectSome(style.Inset, .{ .top = .{ .fixed = 5 }, .left = .{ .fixed = 3 } }, app.class("d").box.inset);
+    try expectSome(?i32, -2, app.class("d").box.z_index);
+    try expectSome(?i32, null, app.class("e").box.z_index);
+    try expectSome(style.Inset, .{ .top = .{ .fixed = 1 }, .right = .{ .fixed = 2 }, .bottom = .{ .fixed = 3 }, .left = .{ .fixed = 2 } }, app.class("e").box.inset);
+    try expectReasons(app, &.{ .value, .value, .value });
 }
