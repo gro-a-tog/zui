@@ -8,7 +8,6 @@ const Keyboard = @This();
 const std = @import("std");
 const input = @import("zui").input;
 const xkb = @import("xkbcommon");
-const xkb_compose = @import("ffi/compose.zig");
 
 const log = std.log.scoped(.xkb);
 
@@ -114,15 +113,15 @@ const Layout = struct {
 
 /// Each field holds one reference to its xkbcommon object.
 const Compose = struct {
-    table: *xkb_compose.Table,
-    state: *xkb_compose.State,
+    table: *xkb.compose.Table,
+    state: *xkb.compose.State,
 
     fn init(context: *xkb.Context, locale: [:0]const u8) error{ NoComposeTable, OutOfMemory }!Compose {
-        const table = xkb_compose.Table.newFromLocale(context, locale, .no_flags) orelse return error.NoComposeTable;
+        const table = xkb.compose.Table.newFromLocale(context, locale, .no_flags) orelse return error.NoComposeTable;
         errdefer table.unref();
         return .{
             .table = table,
-            .state = xkb_compose.State.new(table, .no_flags) orelse return error.OutOfMemory,
+            .state = xkb.compose.State.new(table, .no_flags) orelse return error.OutOfMemory,
         };
     }
 
@@ -502,6 +501,18 @@ test "a dead key and a letter compose into one character" {
     _ = tap(&keyboard, evdev.apostrophe);
     try expectPress(.char('e'), .{}, "é", tap(&keyboard, evdev.e));
     try expectPress(unidentified, .{}, null, tap(&keyboard, evdev.left_shift));
+}
+
+test "a key that continues no sequence ends it and types nothing" {
+    var keyboard = try initTest("us", "intl");
+    defer keyboard.deinit();
+
+    // No sequence of `en_US.UTF-8` takes a dead acute and then `q`.
+    _ = tap(&keyboard, evdev.apostrophe);
+    try expectPress(.char('q'), .{}, null, tap(&keyboard, evdev.q));
+    try expectPress(.char('q'), .{}, "q", tap(&keyboard, evdev.q));
+    _ = tap(&keyboard, evdev.apostrophe);
+    try expectPress(.char('e'), .{}, "é", tap(&keyboard, evdev.e));
 }
 
 test "a modifier key does not repeat and a letter does" {

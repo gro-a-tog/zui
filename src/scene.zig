@@ -333,6 +333,26 @@ pub fn paint(
     index: u32,
     segments: []const u32,
 ) @TypeOf(system.*).Error!void {
+    // A tape with no decor walks as it did before decors existed: no group
+    // of elements under an opacity to track, and no alpha to apply. Each
+    // has a copy of the walk, as `std/crypto/tls/Client.zig` has one of its
+    // decryption for each cipher.
+    if (tape.decors.items.len == 0) return paintTape(false, scene, gpa, system, frame, tape, index, segments);
+    return paintTape(true, scene, gpa, system, frame, tape, index, segments);
+}
+
+/// `paint` for a tape that has a decor when `decorated` is true, and has
+/// none otherwise.
+fn paintTape(
+    comptime decorated: bool,
+    scene: *Scene,
+    gpa: Allocator,
+    system: anytype,
+    frame: u32,
+    tape: *Tape,
+    index: u32,
+    segments: []const u32,
+) @TypeOf(system.*).Error!void {
     const segment = &scene.segments.items[index];
     const nodes = tape.nodes.slice();
     // Room for a quad for each element and a shadow for each decor. A text
@@ -356,7 +376,7 @@ pub fn paint(
         .ends = nodes.items(.end),
         .len = nodes.len,
     };
-    while (runs.next(segment.records.items.len)) |run| {
+    while (runs.next(segment.records.items.len, decorated)) |run| {
         const first = segment.records.items.len;
         switch (run.kind) {
             // Each case is a loop of its own, so that the loop over elements
@@ -375,7 +395,7 @@ pub fn paint(
                 }
                 switch (element) {
                     .box => {},
-                    .slot => try appendChild(gpa, tape, segment, segments, n, runs.alpha),
+                    .slot => try appendChild(gpa, &nodes, segment, segments, n, rect, if (decorated) runs.alpha else 1),
                     .text => {
                         const drawn = try paintText(scene, gpa, system, frame, tape, segment, n);
                         low = @min(low, @Vector(2, f32){ drawn.x, drawn.y });
@@ -387,13 +407,13 @@ pub fn paint(
                     },
                 }
             },
-            .decor => {
+            .decor => if (decorated) {
                 const drawn = try paintDecorated(scene, gpa, system, frame, tape, segment, segments, run, runs.alpha);
                 if (drawn) |rect| {
                     low = @min(low, @Vector(2, f32){ rect.x, rect.y });
                     high = @max(high, @Vector(2, f32){ rect.x + rect.w, rect.y + rect.h });
                 }
-            },
+            } else unreachable,
             .open => {
                 const rect = openClip(scene.scale, tape, segment, @intCast(run.start));
                 low = @min(low, @Vector(2, f32){ rect.x, rect.y });
@@ -409,7 +429,7 @@ pub fn paint(
         }
         // A run paints inside one set of elements with an opacity, so every
         // record it painted takes the same alpha, once.
-        if (runs.alpha != 1) {
+        if (decorated and runs.alpha != 1) {
             for (segment.records.items[first..]) |*record| record.* = record.faded(runs.alpha);
         }
     }
@@ -423,13 +443,26 @@ pub fn paint(
     segment.bounds = if (is_empty) .{} else .{ .x = low[0], .y = low[1], .w = high[0] - low[0], .h = high[1] - low[1] };
 }
 
-/// Adds the view that slot `n` of `tape` mounts to a segment's children,
-/// faded by `alpha`.
-fn appendChild(gpa: Allocator, tape: *Tape, segment: *Segment, segments: []const u32, n: usize, alpha: f32) Allocator.Error!void {
-    const nodes = tape.nodes.slice();
-    const rect = nodes.items(.rect)[n];
+/// Adds the view that slot `n` of `nodes` mounts, whose rectangle is
+/// `rect`, to a segment's children, faded by `alpha`, and makes room first.
+inline fn appendChild(gpa: Allocator, nodes: *const std.MultiArrayList(Tape.Element).Slice, segment: *Segment, segments: []const u32, n: usize, rect: Rect, alpha: f32) Allocator.Error!void {
+    if (segment.children.items.len == segment.children.capacity) try growChildren(gpa, segment);
+    appendChildAssumeCapacity(nodes, segment, segments, n, rect, alpha);
+}
+
+noinline fn growChildren(gpa: Allocator, segment: *Segment) Allocator.Error!void {
+    @branchHint(.cold);
+    try segment.children.ensureUnusedCapacity(gpa, 1);
+}
+
+/// `appendChild` once there is room. Out of line, as `paintText` is, and it
+/// calls nothing, so that it saves no register. The columns come by
+/// pointer, so that each costs one load: inline, the slot's code made the
+/// loop over elements spill, and with the columns found again from the
+/// tape, or the growth in here, a slot cost about 50 instructions.
+noinline fn appendChildAssumeCapacity(nodes: *const std.MultiArrayList(Tape.Element).Slice, segment: *Segment, segments: []const u32, n: usize, rect: Rect, alpha: f32) void {
     const padding = nodes.items(.layout)[n].padding;
-    try segment.children.append(gpa, .{
+    segment.children.appendAssumeCapacity(.{
         .segment = segments[nodes.items(.payload)[n]],
         .before = @intCast(segment.records.items.len),
         .origin = .{ .x = rect.x + padding.left, .y = rect.y + padding.top },
@@ -459,7 +492,7 @@ noinline fn paintDecorated(
     var drawn = appendDecorated(&segment.records, rect, nodes.items(.paint)[n], decor.shadow, decor.gradient, run.has_look);
     switch (nodes.items(.kind)[n]) {
         .box => {},
-        .slot => try appendChild(gpa, tape, segment, segments, n, alpha),
+        .slot => try appendChild(gpa, &nodes, segment, segments, n, rect, alpha),
         .text => {
             const text_rect = try paintText(scene, gpa, system, frame, tape, segment, n);
             drawn = if (drawn) |inside| hull(inside, text_rect) else text_rect;
@@ -763,8 +796,11 @@ const Runs = struct {
     };
 
     /// Returns the next run. `record` is where the first record that the
-    /// run paints will be, which an element with a look is told.
-    fn next(runs: *Runs, record: usize) ?Run {
+    /// run paints will be, which an element with a look is told. With
+    /// `decorated` false, the tape has no decor, and the walk passes over
+    /// groups and decors: every alpha is 1, as declaring the targets left
+    /// them, since nothing but a decor changes one.
+    fn next(runs: *Runs, record: usize, comptime decorated: bool) ?Run {
         const start = runs.start;
         // Where the innermost clip closes, or where the next one opens if
         // its element comes first, or where the innermost group ends if
@@ -775,7 +811,7 @@ const Runs = struct {
             stop = runs.clips[runs.next_clip].node + 1;
             opens = true;
         }
-        if (runs.group != Tape.Decor.none and runs.ends[runs.decors[runs.group].node] < stop) {
+        if (decorated and runs.group != Tape.Decor.none and runs.ends[runs.decors[runs.group].node] < stop) {
             stop = runs.ends[runs.decors[runs.group].node];
             opens = false;
         }
@@ -788,7 +824,7 @@ const Runs = struct {
             }
             // A group and a clip that end together paint nothing between
             // them, so either may end first.
-            if (runs.group != Tape.Decor.none and runs.ends[runs.decors[runs.group].node] == start) {
+            if (decorated and runs.group != Tape.Decor.none and runs.ends[runs.decors[runs.group].node] == start) {
                 const group = runs.group;
                 runs.group = runs.decors[group].parent;
                 runs.alpha = if (runs.group == Tape.Decor.none) 1 else runs.decors[runs.group].alpha;
@@ -798,6 +834,22 @@ const Runs = struct {
             const clip = runs.innermost;
             runs.innermost = runs.clips[clip].parent;
             return .{ .kind = .close, .start = clip, .end = clip };
+        }
+        if (!decorated) {
+            while (runs.targets.len != 0) {
+                const target = &runs.targets[0];
+                if (target.node > start) {
+                    runs.start = @min(target.node, stop);
+                    return .{ .kind = .elements, .start = start, .end = runs.start };
+                }
+                runs.targets = runs.targets[1..];
+                if (!target.flags.hasAny(.looks)) continue;
+                target.record = @intCast(record);
+                runs.start = start + 1;
+                return .{ .kind = .look, .start = start, .end = start + 1 };
+            }
+            runs.start = stop;
+            return .{ .kind = .elements, .start = start, .end = stop };
         }
         while (true) {
             const target_node: usize = if (runs.targets.len != 0) runs.targets[0].node else runs.len;
