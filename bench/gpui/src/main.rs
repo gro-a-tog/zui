@@ -6,12 +6,12 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{
-    AnyWindowHandle, App, Bounds, Entity, Window, WindowBounds, WindowOptions, font, point,
-    prelude::*, px, size,
+    AnyWindowHandle, App, Bounds, Entity, PlatformInput, ScrollDelta, ScrollEvent, Window,
+    WindowBounds, WindowOptions, font, point, prelude::*, px, size,
 };
-use grid::{Counters, FONT_FAMILY, Grid, GridView, Style, Variant};
+use grid::{Counters, FONT_FAMILY, Grid, GridView, SCROLL_POINT, Scroller, Style, Variant};
 
-const USAGE: &str = "usage: gpui-bench <small|large> <rebuild|one-cell|text> <frames> <warmup> [styled|plain]\n\
+const USAGE: &str = "usage: gpui-bench <small|large> <rebuild|one-cell|text|scroll> <frames> <warmup> [styled|plain]\n\
                      text is defined for small only";
 
 struct Args {
@@ -37,6 +37,7 @@ impl Args {
             "rebuild" => Variant::Rebuild,
             "one-cell" => Variant::OneCell,
             "text" if size == "small" => Variant::Text,
+            "scroll" => Variant::Scroll,
             _ => return None,
         };
         let frames = args.next()?.parse().ok().filter(|&frames| frames > 0)?;
@@ -124,6 +125,16 @@ fn json<T: Display>(value: Option<T>) -> String {
     value.map_or("null".into(), |value| value.to_string())
 }
 
+// gpui's offset grows negative as the content moves up, so a turn that
+// scrolls down carries a negative delta.
+fn wheel(down: f32) -> PlatformInput {
+    PlatformInput::Scroll(ScrollEvent {
+        position: SCROLL_POINT,
+        delta: ScrollDelta::Pixels(point(px(0.), px(-down))),
+        ..Default::default()
+    })
+}
+
 fn fail(message: impl Display) -> ! {
     eprintln!("gpui-bench: {message}");
     exit(1)
@@ -176,12 +187,17 @@ fn run(args: Args, cx: &mut App) {
     let mut per_frame: Option<[usize; 3]> = None;
     let mut stats = SceneStats::default();
     let mut font_family = None;
+    let mut scroller = Scroller::new(args.grid);
 
     for frame in 0..args.warmup + args.frames {
+        let turn = (args.variant == Variant::Scroll).then(|| wheel(scroller.next()));
         cx.update_window(window, |_, window, cx| {
             view.update(cx, |view, cx| view.advance(frame, cx));
 
             let start = Instant::now();
+            if let Some(turn) = turn {
+                window.dispatch_event(turn, cx);
+            }
             let arena = window.draw(cx);
             let drawn = Instant::now();
             arena.clear(cx);
@@ -199,7 +215,17 @@ fn run(args: Args, cx: &mut App) {
                 ));
             }
             if frame + 1 == args.warmup + args.frames {
-                stats = scene_stats(window, &view.read(cx).cell_colors(cx));
+                let (rows, cell_colors) = view.read(cx).painted(cx);
+                stats = scene_stats(window, &cell_colors);
+                if let Some(quads) = stats.quads
+                    && args.grid.is_plain()
+                    && quads != rows + cell_colors.len()
+                {
+                    fail(format!(
+                        "the scene holds {quads} quads, not {rows} rows and {} cells",
+                        cell_colors.len()
+                    ));
+                }
                 if args.variant == Variant::Text {
                     let text_system = window.text_system();
                     let font_id = text_system.resolve_font(&font(FONT_FAMILY));
@@ -210,6 +236,18 @@ fn run(args: Args, cx: &mut App) {
             }
         })
         .unwrap_or_else(|error| fail(format!("update_window: {error:#}")));
+    }
+
+    if let Some(handle) = view.read(cx).scroll_handle() {
+        // The rows moved up by as much as the wheel scrolled them.
+        let (offset, limit) = (handle.offset().y, handle.max_offset().y);
+        if offset != px(-scroller.offset()) || limit != px(scroller.limit()) {
+            fail(format!(
+                "the grid is scrolled to {offset:?} of {limit:?}, not {} of {}",
+                scroller.offset(),
+                scroller.limit()
+            ));
+        }
     }
 
     draw_ns.sort_unstable();
@@ -231,7 +269,7 @@ fn run(args: Args, cx: &mut App) {
         percentile(&draw_ns, 90),
         draw_ns[0],
         draw_ns[draw_ns.len() - 1],
-        args.grid.elements(),
+        args.grid.elements() + usize::from(args.variant == Variant::Scroll),
         json(stats.quads),
         json(stats.colors_match),
         json(stats.glyph_sprites),
