@@ -11,7 +11,7 @@
 //! one list of bytes. What few elements have past layout and paint lives in
 //! a list beside `nodes`, as `extra_data` does in Ast.zig, so that an
 //! element which lacks it pays nothing for it: `targets` for input, `clips`
-//! for clipping and scrolling.
+//! for clipping and scrolling, `decors` for shadows, gradients and opacity.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -58,7 +58,9 @@ pub fn hashKey(parent: Key, id: Id, ordinal: u32) Key {
 pub const Node = enum(u32) { root = 0, _ };
 
 pub const Kind = enum(u8) {
-    /// A container that arranges its children.
+    /// A container that arranges its children. `payload` is its
+    /// `hit.Handle`: the pointer shape it declares, and whether it can be
+    /// dragged.
     box,
     /// A mounted child view. It is a leaf here, and `payload` is the index
     /// of the view.
@@ -97,8 +99,9 @@ pub const Element = struct {
     key: Key,
     layout: Layout,
     paint: Paint,
-    /// By kind: for a slot, the index of the mounted view. For a text, its
-    /// index in `texts`.
+    /// By kind: for a box, its `hit.Handle`. For a slot, the index of the
+    /// mounted view. For a text, its index in `texts`. Read it only after
+    /// checking `kind`.
     payload: u32,
     /// Written by layout: the element's box in the view's coordinates, in
     /// logical pixels, with its edges on device pixels.
@@ -149,6 +152,10 @@ pub const Target = struct {
     /// element with a look always has one, so that the look has a record to
     /// rewrite and never has to move another.
     record: u32 = no_record,
+    /// Written by paint, with `record`: what multiplies the alpha of the
+    /// element's records, from its own opacity and the opacity of every
+    /// element around it.
+    alpha: f32 = 1,
 
     /// The `record` of an element that paint has not reached or that has no
     /// look. It is past the end of every segment.
@@ -198,6 +205,31 @@ pub const Target = struct {
             .focus = box.focus,
             .key_context = box.key_context,
         };
+    }
+};
+
+/// What an element paints past a background and a border: a shadow, a
+/// gradient, and an opacity under one. Most elements have none of it and no
+/// decor.
+pub const Decor = struct {
+    /// The element, as an index into `nodes`.
+    node: u32,
+    shadow: ?style.Shadow,
+    gradient: ?style.Gradient,
+    opacity: f32,
+    /// Written by paint, for a decor whose opacity is under one: the
+    /// product of its opacity and the opacity of every element around it.
+    alpha: f32 = 1,
+    /// Written by paint, for a decor whose opacity is under one: the
+    /// innermost element around this one whose opacity is under one too, as
+    /// an index into `decors`, or `none`.
+    parent: u32 = none,
+
+    pub const none = std.math.maxInt(u32);
+
+    /// What `box` declares for the element at `node`.
+    pub fn init(node: u32, box: style.Box) Decor {
+        return .{ .node = node, .shadow = box.shadow, .gradient = box.gradient, .opacity = box.opacity };
     }
 };
 
@@ -358,6 +390,9 @@ targets: std.ArrayList(Target) = .empty,
 /// of the render before, whose offsets a render takes over.
 clips: std.ArrayList(Clip) = .empty,
 last_clips: std.ArrayList(Clip) = .empty,
+/// The elements that paint a shadow, a gradient or an opacity, in
+/// declaration order.
+decors: std.ArrayList(Decor) = .empty,
 
 pub const empty: Tape = .{};
 
@@ -370,6 +405,7 @@ pub fn deinit(tape: *Tape, gpa: Allocator) void {
     tape.targets.deinit(gpa);
     tape.clips.deinit(gpa);
     tape.last_clips.deinit(gpa);
+    tape.decors.deinit(gpa);
     tape.* = undefined;
 }
 
@@ -384,6 +420,7 @@ pub fn clearRetainingCapacity(tape: *Tape) void {
     tape.texts.clearRetainingCapacity();
     tape.bytes.clearRetainingCapacity();
     tape.targets.clearRetainingCapacity();
+    tape.decors.clearRetainingCapacity();
 }
 
 /// Appends a text and returns its index. `run` names bytes that are in
@@ -448,6 +485,17 @@ pub fn appendClipAssumeCapacity(tape: *Tape, node: u32, key: Key, parent: u32, s
 pub fn clipOf(tape: *const Tape, node: u32) ?u32 {
     const index = std.sort.binarySearch(Clip, tape.clips.items, node, orderClip) orelse return null;
     return @intCast(index);
+}
+
+/// The decor of the element at `node`, as an index into `decors`, or null
+/// when the element has none.
+pub fn decorOf(tape: *const Tape, node: u32) ?u32 {
+    const index = std.sort.binarySearch(Decor, tape.decors.items, node, orderDecor) orelse return null;
+    return @intCast(index);
+}
+
+fn orderDecor(node: u32, decor: Decor) std.math.Order {
+    return std.math.order(node, decor.node);
 }
 
 /// The clip of the element with `key`, as an index into `clips`, or null

@@ -1,0 +1,17 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+@font-face { font-family: Inter; font-style: italic; font-weight: 100 900; src: url("InterVariable-Italic.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+span { white-space: nowrap; flex-shrink: 0; }
+.row { flex-direction: row; }
+.lane { width: 400px; height: 40px; padding: 4px 10px; background: #f1f5f9; }
+.chip { width: 60px; height: 32px; background: #0f766e; }
+</style>
+<div class="row lane" style="justify-content: center; gap: 8px"><div class="chip"></div><div class="chip"></div></div>
+<div class="row lane" style="justify-content: flex-end; gap: 8px; background: #e2e8f0"><div class="chip"></div><div class="chip"></div></div>
+<div class="row lane" style="justify-content: space-between"><div class="chip"></div><div class="chip"></div><div class="chip"></div></div>
+<div class="lane" style="width: 100px; height: 150px; justify-content: center; gap: 10px; background: #cbd5e1"><div class="chip"></div><div class="chip"></div></div>

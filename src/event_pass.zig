@@ -15,6 +15,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const geometry = @import("geometry.zig");
 const input = @import("input.zig");
+const Pointer = @import("Pointer.zig");
 const Tape = @import("Tape.zig");
 const Ui = @import("Ui.zig");
 const Core = @import("Window.zig");
@@ -33,6 +34,8 @@ pub const Delivery = union(enum) {
     /// A wheel or a touchpad scrolled over the element, by `delta` logical
     /// pixels.
     scroll: struct { target: Tape.Key, delta: geometry.Point },
+    /// A click or a step of a drag of the pointer on an element.
+    pointer: Pointer.Delivered,
     /// A worker posted the `Invalidator` of the view with this index, or,
     /// when null, the window's queue overflowed and every view is woken.
     wake: ?u32,

@@ -9,7 +9,14 @@
 //!
 //! `wait` blocks in `std.posix.ppoll` and not through `std.Io`. An `Io`
 //! operation would read the socket itself, and libwayland has to do that
-//! read under its own lock.
+//! read under its own lock. The poll also waits on the pipes that carry
+//! pastes and copies, which are then read and written through `std.Io`.
+//!
+//! An event that carries text points into `texts`, which keeps the bytes
+//! from the listener that queued the event until the next `wait`, as
+//! `Entry.name` of a `std.Io.Dir.Reader` keeps its bytes until the next
+//! `read`. A queued event holds where its bytes are, and gets the slice
+//! when `wait` hands it out, so that `texts` may grow meanwhile.
 
 const Connection = @This();
 
@@ -23,13 +30,17 @@ const protocols = @import("wayland_protocols");
 const wl = protocols.client.wl;
 const wp = protocols.client.wp;
 const xdg = protocols.client.xdg;
+const zwp = protocols.client.zwp;
 const zxdg = protocols.client.zxdg;
 const zui = @import("zui");
 const input = zui.input;
 
 const libwayland = @import("ffi/libwayland.zig");
+const InputMethod = @import("InputMethod.zig");
 const listen = @import("listen.zig").listen;
 const Seat = @import("Seat.zig");
+const Selections = @import("Selections.zig");
+const Transfers = @import("Transfers.zig");
 const Wake = @import("Wake.zig");
 const Window = @import("Window.zig");
 
@@ -49,16 +60,37 @@ shm: ?*wl.Shm = null,
 decoration_manager: ?*zxdg.DecorationManagerV1 = null,
 fractional_scale_manager: ?*wp.FractionalScaleManagerV1 = null,
 viewporter: ?*wp.Viewporter = null,
+/// Gives the pointer a shape by name. Without it the pointer over a window
+/// keeps whatever image the compositor gave it.
+cursor_shape_manager: ?*wp.CursorShapeManagerV1 = null,
 
 seat: Seat,
+/// The clipboard and the primary selection of the seat.
+selections: Selections,
+/// The pipes that carry the text of pastes and copies.
+transfers: Transfers,
+input_method: InputMethod,
 
 windows: std.ArrayList(*Window) = .empty,
 next_window_id: u32 = 0,
 /// What the listeners reported and `wait` has not handed out yet.
-events: std.Deque(input.Envelope) = .empty,
+events: std.Deque(Queued) = .empty,
+/// The bytes of the queued events that carry text, and of the events the
+/// last `wait` handed out.
+texts: std.ArrayList(u8) = .empty,
+/// How many queued events carry text.
+queued_texts: usize = 0,
+/// What `pump` polls: the display, the wake, and each pipe in flight.
+poll_fds: std.ArrayList(posix.pollfd) = .empty,
 /// A listener cannot return an error. The first one that fails leaves the
 /// error here, and the next `wait` returns it.
 failure: ?Allocator.Error = null,
+
+/// An event that waits for `wait`, and where its text is in `texts`.
+const Queued = struct {
+    envelope: input.Envelope,
+    text: ?struct { start: usize, len: usize } = null,
+};
 
 pub const Options = struct {
     /// Names the application to the compositor, which groups windows and
@@ -115,6 +147,9 @@ pub fn create(gpa: Allocator, io: Io, options: Options) CreateError!*Connection 
         .registry = registry,
         .wake = wake,
         .seat = .init(connection),
+        .selections = .init(connection),
+        .transfers = .init(gpa, io),
+        .input_method = .{ .connection = connection },
     };
     errdefer connection.destroyGlobals();
     listen(registry, connection, onRegistry);
@@ -138,6 +173,9 @@ pub fn destroy(connection: *Connection) void {
     }
     connection.windows.deinit(gpa);
     connection.events.deinit(gpa);
+    connection.texts.deinit(gpa);
+    connection.poll_fds.deinit(gpa);
+    connection.transfers.deinit();
     connection.destroyGlobals();
     connection.wake.deinit();
     connection.display.disconnect();
@@ -146,7 +184,10 @@ pub fn destroy(connection: *Connection) void {
 }
 
 fn destroyGlobals(connection: *Connection) void {
+    connection.selections.deinit(connection.gpa);
+    connection.input_method.deinit(connection.gpa);
     connection.seat.deinit();
+    if (connection.cursor_shape_manager) |manager| manager.destroy();
     if (connection.viewporter) |viewporter| viewporter.destroy();
     if (connection.fractional_scale_manager) |manager| manager.destroy();
     if (connection.decoration_manager) |manager| manager.destroy();
@@ -160,6 +201,8 @@ fn destroyGlobals(connection: *Connection) void {
 /// Writes the events to `out`, oldest first, and returns how many. Events
 /// that do not fit stay for the next call.
 pub fn wait(connection: *Connection, timeout: Io.Timeout, out: []input.Envelope) WaitError!usize {
+    // The text of the events the last call handed out is done with.
+    if (connection.queued_texts == 0) connection.texts.clearRetainingCapacity();
     const deadline = timeout.toTimestamp(connection.io);
     while (true) {
         const round = try connection.pump(deadline);
@@ -167,14 +210,56 @@ pub fn wait(connection: *Connection, timeout: Io.Timeout, out: []input.Envelope)
     }
     var count: usize = 0;
     while (count < out.len) : (count += 1) {
-        out[count] = connection.events.popFront() orelse break;
+        const queued = connection.events.popFront() orelse break;
+        out[count] = queued.envelope;
+        const text = queued.text orelse continue;
+        connection.queued_texts -= 1;
+        setText(&out[count].event, connection.texts.items[text.start..][0..text.len]);
     }
     return count;
 }
 
 /// Queues `event` for `wait` to hand out.
 pub fn push(connection: *Connection, window: *const Window, event: input.Event) void {
-    connection.events.pushBack(connection.gpa, .{ .window = window.id(), .event = event }) catch |err| connection.fail(err);
+    connection.events.pushBack(connection.gpa, .{ .envelope = .{ .window = window.id(), .event = event } }) catch |err| connection.fail(err);
+}
+
+/// Queues `event`, which carries text, for `wait` to hand out with a copy
+/// of `text` in place of what it carries.
+pub fn pushText(connection: *Connection, window: input.WindowId, event: input.Event, text: []const u8) void {
+    const gpa = connection.gpa;
+    connection.events.ensureUnusedCapacity(gpa, 1) catch |err| return connection.fail(err);
+    const start = connection.texts.items.len;
+    connection.texts.appendSlice(gpa, text) catch |err| return connection.fail(err);
+    connection.events.pushBackAssumeCapacity(.{
+        .envelope = .{ .window = window, .event = event },
+        .text = .{ .start = start, .len = text.len },
+    });
+    connection.queued_texts += 1;
+}
+
+/// Points the text that `event` carries at `text`.
+fn setText(event: *input.Event, text: []const u8) void {
+    switch (event.*) {
+        .commit => |*committed| committed.* = text,
+        .preedit => |*preedit| preedit.text = text,
+        .paste => |*pasted| pasted.text = text,
+        else => unreachable,
+    }
+}
+
+/// Queues the paste that a pipe brought, or empty text when it failed.
+pub fn arrive(connection: *Connection, arrival: Transfers.Arrival) void {
+    // Text that another client sends need not be UTF-8, and what is not
+    // reaches the window as UTF-8 with each bad sequence replaced.
+    const text = arrival.text orelse "";
+    if (std.unicode.utf8ValidateSlice(text)) {
+        return connection.pushText(arrival.window, .{ .paste = .{ .selection = arrival.selection, .text = "" } }, text);
+    }
+    var repaired: std.Io.Writer.Allocating = .init(connection.gpa);
+    defer repaired.deinit();
+    repaired.writer.print("{f}", .{std.unicode.fmtUtf8(text)}) catch return connection.fail(error.OutOfMemory);
+    connection.pushText(arrival.window, .{ .paste = .{ .selection = arrival.selection, .text = "" } }, repaired.written());
 }
 
 /// Keeps an error that a listener or a request ran into, for the next
@@ -188,12 +273,18 @@ pub fn forget(connection: *Connection, window: *Window) void {
     const index = std.mem.findScalar(*Window, connection.windows.items, window).?;
     _ = connection.windows.swapRemove(index);
     connection.seat.forget(window);
+    connection.transfers.forget(window.id());
+    connection.input_method.forget(window);
 
     // No event may name a window after it closed.
     var remaining = connection.events.len;
     while (remaining != 0) : (remaining -= 1) {
-        const envelope = connection.events.popFront().?;
-        if (envelope.window != window.id()) connection.events.pushBackAssumeCapacity(envelope);
+        const queued = connection.events.popFront().?;
+        if (queued.envelope.window != window.id()) {
+            connection.events.pushBackAssumeCapacity(queued);
+        } else if (queued.text != null) {
+            connection.queued_texts -= 1;
+        }
     }
 }
 
@@ -216,10 +307,13 @@ fn pump(connection: *Connection, deadline: ?Io.Clock.Timestamp) WaitError!Round 
     var owes_read = true;
     defer if (owes_read) display.cancelRead();
 
-    var fds = [_]posix.pollfd{
-        .{ .fd = display.getFd(), .events = posix.POLL.IN, .revents = 0 },
-        .{ .fd = connection.wake.fd, .events = posix.POLL.IN, .revents = 0 },
-    };
+    const poll_fds = &connection.poll_fds;
+    poll_fds.clearRetainingCapacity();
+    try poll_fds.ensureTotalCapacity(connection.gpa, 2 + connection.transfers.pipes.items.len);
+    poll_fds.appendAssumeCapacity(.{ .fd = display.getFd(), .events = posix.POLL.IN, .revents = 0 });
+    poll_fds.appendAssumeCapacity(.{ .fd = connection.wake.fd, .events = posix.POLL.IN, .revents = 0 });
+    connection.transfers.appendPollFds(poll_fds);
+    const fds = poll_fds.items;
     switch (display.flush()) {
         .SUCCESS => {},
         // The socket is full. Sleep until it has room as well, and the
@@ -244,11 +338,13 @@ fn pump(connection: *Connection, deadline: ?Io.Clock.Timestamp) WaitError!Round 
             .nsec = @intCast(@mod(nanoseconds, std.time.ns_per_s)),
         };
     };
-    _ = posix.ppoll(&fds, if (sleep) |*timespec| timespec else null, null) catch |err| switch (err) {
+    _ = posix.ppoll(fds, if (sleep) |*timespec| timespec else null, null) catch |err| switch (err) {
         // A signal ended the sleep. The caller's loop starts another.
         error.SignalInterrupt => return .dispatched,
         else => |e| return e,
     };
+    // Before the listeners run, which may start more pipes.
+    connection.transfers.service(fds[2..], connection, arrive);
 
     if (fds[0].revents & (posix.POLL.IN | posix.POLL.ERR | posix.POLL.HUP) != 0) {
         owes_read = false;
@@ -296,7 +392,13 @@ fn displayError(connection: *Connection) DisplayError {
 fn onRegistry(connection: *Connection, event: wl.Registry.Event) void {
     switch (event) {
         .global => |global| connection.bind(global) catch |err| connection.fail(err),
-        .global_remove => |removed| connection.seat.remove(removed.name),
+        .global_remove => |removed| {
+            if (connection.seat.proxy != null and connection.seat.name == removed.name) {
+                connection.selections.detach(connection.gpa);
+                connection.input_method.detach();
+            }
+            connection.seat.remove(removed.name);
+        },
     }
 }
 
@@ -324,9 +426,29 @@ fn bind(connection: *Connection, global: Global) Allocator.Error!void {
         if (connection.fractional_scale_manager == null) connection.fractional_scale_manager = try registry.bind(global.name, wp.FractionalScaleManagerV1, global.version);
     } else if (offers(global, wp.Viewporter)) {
         if (connection.viewporter == null) connection.viewporter = try registry.bind(global.name, wp.Viewporter, global.version);
+    } else if (offers(global, wp.CursorShapeManagerV1)) {
+        if (connection.cursor_shape_manager == null) connection.cursor_shape_manager = try registry.bind(global.name, wp.CursorShapeManagerV1, global.version);
     } else if (offers(global, wl.Seat)) {
         try connection.seat.bind(registry, global.name, global.version);
+        try connection.attachSeat();
+    } else if (offers(global, wl.DataDeviceManager)) {
+        try connection.selections.clipboard.bind(registry, global.name, global.version);
+        try connection.attachSeat();
+    } else if (offers(global, zwp.PrimarySelectionDeviceManagerV1)) {
+        try connection.selections.primary.bind(registry, global.name, global.version);
+        try connection.attachSeat();
+    } else if (offers(global, zwp.TextInputManagerV3)) {
+        try connection.input_method.bind(registry, global.name, global.version);
+        try connection.attachSeat();
     }
+}
+
+/// Makes what follows the seat, once the seat and the global it comes from
+/// are both bound, in whichever order the registry named them.
+fn attachSeat(connection: *Connection) Allocator.Error!void {
+    const seat = connection.seat.proxy orelse return;
+    try connection.selections.attach(seat);
+    try connection.input_method.attach(seat);
 }
 
 /// Whether `global` is of the interface that the object type `T` speaks.
@@ -361,4 +483,5 @@ test offers {
     try std.testing.expect(offers(.{ .name = 2, .interface = "xdg_wm_base", .version = 6 }, xdg.WmBase));
     try std.testing.expect(offers(.{ .name = 3, .interface = "wp_fractional_scale_manager_v1", .version = 1 }, wp.FractionalScaleManagerV1));
     try std.testing.expect(offers(.{ .name = 4, .interface = "wp_viewporter", .version = 1 }, wp.Viewporter));
+    try std.testing.expect(offers(.{ .name = 5, .interface = "wp_cursor_shape_manager_v1", .version = 1 }, wp.CursorShapeManagerV1));
 }

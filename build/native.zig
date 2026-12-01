@@ -6,10 +6,12 @@ const std = @import("std");
 /// step `example-<name>` builds it into `zig-out/bin/example-<name>`.
 const examples = [_][]const u8{
     "boxes",
+    "clock",
     "counter",
     "paragraph",
     "scroll",
     "table",
+    "todo",
 };
 
 pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) void {
@@ -36,6 +38,23 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
             b.fmt("Build examples/{s}.zig, which opens a window, into zig-out/bin", .{name}),
         ).dependOn(&b.addInstallArtifact(exe, .{}).step);
     }
+
+    // The todo example's test drives its views on the testing backend, with
+    // no display. The file imports the native backend for `main`, so the
+    // test links the backend's libraries and has a step of its own.
+    const todo_test = b.addTest(.{
+        .name = "example-todo-test",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("examples/todo.zig"),
+            .target = native.resolved_target,
+            .optimize = native.optimize,
+            .imports = &.{
+                .{ .name = "zui", .module = zui },
+                .{ .name = "native", .module = native },
+            },
+        }),
+    });
+    b.step("test-todo", "Run the test of examples/todo.zig, which opens no window").dependOn(&b.addRunArtifact(todo_test).step);
 }
 
 /// Returns the module whose root is `src/backend/native/root.zig`, the backend an app hands

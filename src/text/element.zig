@@ -15,6 +15,7 @@ const Allocator = std.mem.Allocator;
 const geometry = @import("../geometry.zig");
 const scene = @import("../scene.zig");
 const Tape = @import("../Tape.zig");
+const caret = @import("caret.zig");
 const wrap = @import("wrap.zig");
 
 /// The size of text `index` of `tape` in logical pixels, as the leaf
@@ -83,6 +84,27 @@ pub fn paint(
     return cutSize(system, run.*, rect.w, scale);
 }
 
+/// Fills `out` with where a caret can stand in text `index` of `tape`, as
+/// `caret.edges` finds it, in logical pixels from the text's origin. The
+/// text is on one row: a caret follows the shaped line, which a hard line
+/// break does not cut. `clusters` is room for `caret.edges` to work in.
+pub fn caretEdges(
+    system: anytype,
+    gpa: Allocator,
+    tape: *Tape,
+    index: u32,
+    scale: f32,
+    frame: u32,
+    clusters: *std.ArrayList(caret.Cluster),
+    out: *std.ArrayList(caret.Edge),
+) @TypeOf(system.*).Error!void {
+    const run = &tape.texts.items[index];
+    try find(system, gpa, tape, run, scale, frame);
+    const line = system.lines.at(run.line);
+    try caret.edges(gpa, line.glyphs, line.text, clusters, out);
+    for (out.items) |*edge| edge.x /= scale;
+}
+
 /// Leaves in `run.line` the shaped line of a text, good until the next call
 /// for another text. The first call in a frame marks the line as used, and
 /// a later one in that frame only checks that the line is still cached.
@@ -127,4 +149,8 @@ fn cutOf(run: Tape.Text) wrap.Cut {
 fn cutWidth(cut: wrap.Cut, width: ?f32, scale: f32) ?f32 {
     if (!cut.isWidthBound()) return null;
     return if (width) |logical| logical * scale else null;
+}
+
+test {
+    _ = caret;
 }

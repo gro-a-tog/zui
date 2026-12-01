@@ -14,7 +14,8 @@
 //! element is a click. Any other action runs an event pass on the way to the
 //! focused element's view, or to the root when nothing is focused, where
 //! `Ui.wasAction` reports it. A key that no binding takes, and committed
-//! text, run an event pass for the focused element alone.
+//! text, run an event pass for the focused element alone. Pastes and what
+//! an input method sends take the same way, through TextInput.zig.
 //!
 //! Finding the next element walks every tape in declaration order and keeps
 //! what it has seen, as std/mem.zig's `TokenIterator` walks its buffer.
@@ -27,6 +28,7 @@ const input = @import("input.zig");
 const looks = @import("looks.zig");
 const Pointer = @import("Pointer.zig");
 const Tape = @import("Tape.zig");
+const TextInput = @import("TextInput.zig");
 const Core = @import("Window.zig");
 const Ref = Pointer.Ref;
 
@@ -39,6 +41,7 @@ pub fn set(core: *Core, to: ?Ref) void {
     const before = core.focused;
     if (std.meta.eql(before, to)) return;
     core.focused = to;
+    TextInput.focusChanged(core);
     for ([_]?Ref{ before, to }) |changed| {
         const ref = changed orelse continue;
         looks.refresh(core, ref);
@@ -146,6 +149,7 @@ const Walk = struct {
 /// no longer declared, and gives the focused one its look again, since paint
 /// left every element at rest.
 pub fn afterPaint(core: *Core) void {
+    defer TextInput.afterPaint(core);
     const ref = core.focused orelse return;
     if (Pointer.locate(core, ref) == null) return set(core, null);
     looks.refresh(core, ref);

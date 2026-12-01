@@ -18,6 +18,13 @@
 //!   ellipse is the estimate that has a slope of one at the edge.
 //! - The background of a quad takes the coverage of what its border
 //!   surrounds, and the border takes the rest of the quad's.
+//! - A gradient's background at a pixel mixes its two colors premultiplied,
+//!   by how far along its line the pixel's center is, and its border is
+//!   drawn over that.
+//! - A shadow with a blur takes its alpha from the closed form of a blurred
+//!   rounded rectangle that gpui uses, and draws out to three standard
+//!   deviations and half a device pixel past its rectangle. With no blur it
+//!   is a quad with no border.
 //!
 //! Where both keep the rules, a channel differs by at most one step, which is
 //! the rounding of a float to a byte. The scene is a grid of cells, and each
@@ -240,6 +247,50 @@ const parts = parts: {
             .quad(.{ .rect = .{ .x = 4, .y = 4, .w = 24, .h = 24 }, .background = blue, .border_color = yellow, .border_widths = .all(4), .corner_radii = .all(6) }),
             .glyph(.{ .x = 36, .y = 4, .w = 12, .h = 12 }, glyph_source, glyph_page, orange),
             .image(.{ .x = 36, .y = 24, .w = 12, .h = 12 }, image_source, image_page, white),
+        } },
+        // A record antialiased over a pixel where the two renderers already
+        // differ by a step can make it two, so no shadow here shares a
+        // pixel with another record's edge.
+        .{ .name = "shadow", .records = &.{
+            .shadow(.{ .rect = .{ .x = 6, .y = 6, .w = 14, .h = 10 }, .blur = 4, .color = .rgba(0xffcc00c0) }),
+            .shadow(.{ .rect = .{ .x = 38, .y = 8, .w = 16, .h = 28 }, .corner_radii = .all(6), .blur = 4, .color = yellow }),
+            .shadow(.{ .rect = .{ .x = 8, .y = 32, .w = 14, .h = 8 }, .corner_radii = .all(3), .blur = 1.5, .color = white }),
+        } },
+        .{
+            .name = "shadow under a quad",
+            .records = &.{
+                .shadow(.{ .rect = .{ .x = 9, .y = 12, .w = 44, .h = 26 }, .corner_radii = .all(8), .blur = 8, .color = .rgba(0x000000e0) }),
+                .quad(.{ .rect = .{ .x = 8, .y = 8, .w = 44, .h = 26 }, .background = white }),
+            },
+            // The shadow is under the quad, which hides it.
+            .solids = &.{.{ .rect = .{ .x = 8, .y = 8, .w = 44, .h = 26 }, .color = white }},
+        },
+        .{ .name = "shadow of four radii", .records = &.{
+            .shadow(.{ .rect = .{ .x = 6.5, .y = 6.25, .w = 50.5, .h = 34.5 }, .corner_radii = .{ .top_left = 0, .top_right = 4, .bottom_right = 12, .bottom_left = 17 }, .blur = 5, .color = orange }),
+        } },
+        .{
+            .name = "shadow with little or no blur",
+            .records = &.{
+                .shadow(.{ .rect = .{ .x = 4.5, .y = 4.5, .w = 24, .h = 18 }, .corner_radii = .all(5), .color = yellow }),
+                .shadow(.{ .rect = .{ .x = 36.3, .y = 4.7, .w = 22, .h = 18 }, .corner_radii = .all(5), .blur = 0.25, .color = yellow }),
+                // A long, thin shadow pulls its longer side in.
+                .shadow(.{ .rect = .{ .x = 6, .y = 32, .w = 52, .h = 4 }, .blur = 3, .color = white }),
+                .shadow(.{ .rect = .{ .x = 30, .y = 44, .w = 20, .h = 0 }, .blur = 3, .color = white }),
+            },
+        },
+        .{ .name = "gradient", .records = &.{
+            .gradient(.{ .rect = .{ .x = 4, .y = 4, .w = 26, .h = 18 } }, .{ .angle = 90, .from = orange, .to = blue }),
+            .gradient(.{ .rect = .{ .x = 34, .y = 4, .w = 26, .h = 18 } }, .{ .angle = 0, .from = orange, .to = blue }),
+            .gradient(.{ .rect = .{ .x = 4.5, .y = 26.25, .w = 25.5, .h = 18 }, .corner_radii = .all(6) }, .{ .angle = 45, .from = yellow, .to = .rgba(0x2040c040) }),
+            .gradient(.{ .rect = .{ .x = 34, .y = 26, .w = 26, .h = 18 } }, .{ .angle = 211.5, .from = .rgba(0xffffff00), .to = white }),
+        } },
+        .{ .name = "gradient with a border", .records = &.{
+            .gradient(.{ .rect = .{ .x = 4, .y = 4, .w = 52, .h = 18 }, .border_color = white, .border_widths = .all(2), .corner_radii = .all(9) }, .{ .from = yellow, .to = orange }),
+            .gradient(.{ .rect = .{ .x = 4.25, .y = 26.5, .w = 52, .h = 18 }, .border_color = .rgba(0xffffff80), .border_widths = .{ .top = 1.5, .right = 4, .bottom = 2.5, .left = 0.5 } }, .{ .angle = 300, .from = blue, .to = yellow }),
+        } },
+        .{ .name = "opacity over shadows and gradients", .opacity = 0.5, .records = &.{
+            .shadow(.{ .rect = .{ .x = 8, .y = 8, .w = 20, .h = 20 }, .corner_radii = .all(4), .blur = 6, .color = white }),
+            .gradient(.{ .rect = .{ .x = 38, .y = 8, .w = 22, .h = 30 }, .border_color = white, .border_widths = .all(2) }, .{ .angle = 135, .from = orange, .to = blue }),
         } },
         .{ .name = "layers", .records = &.{
             .quad(.{ .rect = .{ .x = 4, .y = 4, .w = 40, .h = 30 }, .background = .rgba(0xff80004d) }),
