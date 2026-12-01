@@ -261,6 +261,16 @@ pub const PixelRect = struct {
         return .{ .x = x, .y = y, .w = @max(a.x + a.w, b.x + b.w) - x, .h = @max(a.y + a.h, b.y + b.h) - y };
     }
 
+    /// The pixels both hold, which is empty when they share none.
+    pub fn intersect(a: PixelRect, b: PixelRect) PixelRect {
+        const x = @max(a.x, b.x);
+        const y = @max(a.y, b.y);
+        const right = @min(a.x + a.w, b.x + b.w);
+        const bottom = @min(a.y + a.h, b.y + b.h);
+        if (right <= x or bottom <= y) return .{};
+        return .{ .x = x, .y = y, .w = right - x, .h = bottom - y };
+    }
+
     /// Whether some pixel is in both.
     pub fn overlaps(a: PixelRect, b: PixelRect) bool {
         return a.x < b.x + b.w and b.x < a.x + a.w and a.y < b.y + b.h and b.y < a.y + a.h;

@@ -612,7 +612,7 @@ fn areasToDraw(renderer: *const Renderer, drawn: *const scene.Scene) scene.Damag
     }
     // The scene's size and the target's differ by a pixel when a window's
     // size is not a whole number of device pixels.
-    for (drawn.damage.rects()) |rect| areas.add(meet(rect, whole));
+    for (drawn.damage.rects()) |rect| areas.add(rect.intersect(whole));
     return areas;
 }
 
@@ -650,16 +650,6 @@ pub fn gpuNanoseconds(renderer: *Renderer) !?u64 {
     const frame = &renderer.frames[renderer.submitted orelse return null];
     try renderer.device.waitForFence(frame.finished);
     return frame.timestamps.elapsed(renderer.device);
-}
-
-/// The pixels both rectangles hold.
-fn meet(a: scene.PixelRect, b: scene.PixelRect) scene.PixelRect {
-    const x = @max(a.x, b.x);
-    const y = @max(a.y, b.y);
-    const right = @min(a.x + a.w, b.x + b.w);
-    const bottom = @min(a.y + a.h, b.y + b.h);
-    if (right <= x or bottom <= y) return .{};
-    return .{ .x = x, .y = y, .w = right - x, .h = bottom - y };
 }
 
 fn areaOf(rect: scene.PixelRect) vk.Area {
@@ -835,7 +825,7 @@ fn recordItems(renderer: *const Renderer, commands: vk.CommandBuffer, frame: *Fr
 
 /// The pixels both areas hold, or null when they share none.
 fn meetArea(a: vk.Area, b: vk.Area) ?vk.Area {
-    const rect = meet(.{ .x = a.x, .y = a.y, .w = a.w, .h = a.h }, .{ .x = b.x, .y = b.y, .w = b.w, .h = b.h });
+    const rect = scene.PixelRect.intersect(.{ .x = a.x, .y = a.y, .w = a.w, .h = a.h }, .{ .x = b.x, .y = b.y, .w = b.w, .h = b.h });
     if (rect.isEmpty()) return null;
     return areaOf(rect);
 }

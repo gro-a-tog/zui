@@ -809,7 +809,8 @@ const Panel = struct {
     pub const Props = struct { cells: *const [4]u8, clicks: *u32 };
 
     pub fn render(_: *Panel, ui: *Ui, props: Props) !void {
-        const page = ui.open(.{ .width = .fill, .height = .fill, .gap = 6, .padding = .all(5), .background = .rgb(0x14161a) });
+        // A translucent page, so that drawing a pixel twice shows.
+        const page = ui.open(.{ .width = .fill, .height = .fill, .gap = 6, .padding = .all(5), .background = .rgba(0x14161ac0) });
         defer ui.close(page);
         ui.print("Clicked {d} times", .{props.clicks.*}, .{ .size = 12, .color = .rgb(0xe6e9ef) });
         const button = ui.open(.{

@@ -24,6 +24,10 @@
 //!
 //! The quad's math is gpui's, from "Shader techniques" in
 //! `docs/research/gpui-rendering-text-platform.md`.
+//!
+//! The image keeps the last frame, so a draw clears and draws only the
+//! scene's damage, each rectangle of it as a clip on every placement. A draw
+//! after the image was made, or made again at a new size, draws all of it.
 
 const Renderer = @This();
 
@@ -36,11 +40,14 @@ const Color = geometry.Color;
 const Point = geometry.Point;
 const Rect = geometry.Rect;
 const AtlasFormat = @import("../scene.zig").AtlasFormat;
+const Damage = @import("../scene.zig").Damage;
+const PixelRect = @import("../scene.zig").PixelRect;
 const Placement = @import("../scene.zig").Placement;
 const Record = @import("../scene.zig").Record;
 const Scene = @import("../scene.zig").Scene;
 const atlas_max_pages = @import("../scene.zig").atlas_max_pages;
 const atlas_page_size = @import("../scene.zig").atlas_page_size;
+const intersect = @import("../scene.zig").intersect;
 
 gpa: Allocator,
 /// The width and the height of the image, in device pixels.
@@ -50,6 +57,11 @@ image: []u8,
 /// The texels of each atlas, a page at a time. A page that no upload has
 /// reached is empty and reads as zero.
 pages: std.EnumArray(AtlasFormat, [atlas_max_pages][]u8),
+/// Whether the image holds the last frame, so that a draw needs to draw
+/// only the damage.
+is_kept: bool = false,
+/// The device pixels the last draw drew.
+pixels_drawn: u64 = 0,
 
 comptime {
     backend.checkRenderer(Renderer);
@@ -92,34 +104,65 @@ pub fn resize(renderer: *Renderer, size: [2]u32) Allocator.Error!void {
     renderer.image = try renderer.gpa.realloc(renderer.image, imageLength(size));
     renderer.size = size;
     @memset(renderer.image, 0);
+    renderer.is_kept = false;
 }
 
-/// Copies the scene's atlas uploads, clears the image to the scene's
-/// background, and draws every item in order.
+/// Copies the scene's atlas uploads, and for each rectangle of the scene's
+/// damage clears it to the scene's background and draws every item in
+/// order inside it. An image that holds nothing to keep is drawn whole, and
+/// a scene with no damage draws nothing.
 ///
 /// Asserts that every upload lies inside an atlas page, and that every glyph
 /// and image names a page that an atlas can hold.
 pub fn draw(renderer: *Renderer, scene: *const Scene) Allocator.Error!void {
     try renderer.copyUploads(scene);
 
+    const whole: PixelRect = .{ .w = renderer.size[0], .h = renderer.size[1] };
+    var areas: Damage = .{};
+    if (renderer.is_kept) {
+        for (scene.damage.rects()) |rect| areas.add(rect.intersect(whole));
+    } else {
+        areas.add(whole);
+    }
+    renderer.pixels_drawn = 0;
     const background = toBytes(premultiply(scene.background));
-    var pixel_index: usize = 0;
-    while (pixel_index < renderer.image.len) : (pixel_index += 4) {
-        renderer.image[pixel_index..][0..4].* = background;
+    for (areas.rects()) |area| {
+        renderer.pixels_drawn += area.pixels();
+        renderer.fill(area, background);
+        // The area as a clip in logical pixels, whose edges land on the
+        // area's pixel boundaries again.
+        const cut: Rect = .{
+            .x = @as(f32, @floatFromInt(area.x)) / scene.scale,
+            .y = @as(f32, @floatFromInt(area.y)) / scene.scale,
+            .w = @as(f32, @floatFromInt(area.w)) / scene.scale,
+            .h = @as(f32, @floatFromInt(area.h)) / scene.scale,
+        };
+        for (scene.items.items) |item| {
+            var placement = scene.placements.items[item.placement];
+            placement.clip = intersect(placement.clip, cut);
+            const records = scene.segments.items[item.segment].records.items[item.first..][0..item.len];
+            for (records) |record| renderer.drawRecord(record, placement, scene.scale);
+        }
+        // The records blended into premultiplied colors. The image leaves
+        // here with straight alpha.
+        renderer.unpremultiplyArea(area);
     }
+    renderer.is_kept = true;
+}
 
-    for (scene.items.items) |item| {
-        const placement = scene.placements.items[item.placement];
-        const records = scene.segments.items[item.segment].records.items[item.first..][0..item.len];
-        for (records) |record| renderer.drawRecord(record, placement, scene.scale);
+/// Sets every pixel of `area` to `bytes`.
+fn fill(renderer: *Renderer, area: PixelRect, bytes: [4]u8) void {
+    for (area.y..area.y + area.h) |y| {
+        const row = renderer.image[(y * renderer.size[0] + area.x) * 4 ..][0 .. area.w * 4];
+        @memset(std.mem.bytesAsSlice([4]u8, row), bytes);
     }
+}
 
-    // The records blended into premultiplied colors. The image leaves here
-    // with straight alpha.
-    pixel_index = 0;
-    while (pixel_index < renderer.image.len) : (pixel_index += 4) {
-        const pixel = renderer.image[pixel_index..][0..4];
-        pixel.* = unpremultiply(pixel.*);
+/// Turns the premultiplied pixels of `area` into pixels with straight alpha.
+fn unpremultiplyArea(renderer: *Renderer, area: PixelRect) void {
+    for (area.y..area.y + area.h) |y| {
+        const row = renderer.image[(y * renderer.size[0] + area.x) * 4 ..][0 .. area.w * 4];
+        for (std.mem.bytesAsSlice([4]u8, row)) |*pixel| pixel.* = unpremultiply(pixel.*);
     }
 }
 
@@ -588,6 +631,14 @@ fn drawRecords(size: [2]u32, records: []const Record) !Renderer {
     scene.background = black;
     try place(&scene, everywhere, records);
     return drawScene(size, &scene);
+}
+
+/// Draws all of a scene that a test changed by hand, as the core damages a
+/// window whose every pixel changed.
+fn drawAll(renderer: *Renderer, scene: *Scene) !void {
+    scene.damage.clear();
+    scene.damage.add(.{ .w = renderer.size[0], .h = renderer.size[1] });
+    try renderer.draw(scene);
 }
 
 fn drawScene(size: [2]u32, scene: *const Scene) !Renderer {
@@ -1203,7 +1254,7 @@ test "uploaded texels stay for the frames that follow" {
     scene.uploads.clearRetainingCapacity();
     scene.upload_bytes.clearRetainingCapacity();
     try addTexels(&scene, .a8, 0, .{ .x = 1, .y = 0, .w = 1, .h = 1 }, &.{255});
-    try renderer.draw(&scene);
+    try drawAll(&renderer, &scene);
     try expectPixel(&renderer, 0, 0, amber);
     try expectPixel(&renderer, 1, 0, amber);
 }
@@ -1233,11 +1284,11 @@ test "the image has straight alpha where the background is translucent" {
     try expectPixel(&renderer, 1, 0, .rgba(0xc8643233));
 
     scene.background = .transparent;
-    try renderer.draw(&scene);
+    try drawAll(&renderer, &scene);
     try expectPixel(&renderer, 1, 0, .transparent);
 }
 
-test "every draw starts from the background" {
+test "a draw of all of the scene starts from the background" {
     var scene: Scene = .empty;
     defer scene.deinit(testing.allocator);
     scene.background = black;
@@ -1250,7 +1301,7 @@ test "every draw starts from the background" {
 
     scene.items.clearRetainingCapacity();
     scene.background = teal;
-    try renderer.draw(&scene);
+    try drawAll(&renderer, &scene);
     try expectPixel(&renderer, 1, 1, teal);
 }
 
@@ -1309,4 +1360,157 @@ test "a failed allocation leaves nothing behind" {
         }
     }.drawOnce;
     try testing.checkAllAllocationFailures(testing.allocator, drawOnce, .{});
+}
+
+const Ui = @import("../Ui.zig");
+const TestWindow = @import("../testing.zig").Window;
+
+/// A label, a button with looks, four cells that are views, and a list that
+/// scrolls, whose rows have a hover look and every other one is a view.
+const Panel = struct {
+    pub const Props = struct { cells: *const [4]u8, clicks: *u32 };
+
+    pub fn render(_: *Panel, ui: *Ui, props: Props) !void {
+        // A translucent page, so that drawing a pixel twice shows.
+        const page = ui.open(.{ .width = .fill, .height = .fill, .gap = 6, .padding = .all(5), .background = .rgba(0x14161ac0) });
+        defer ui.close(page);
+        ui.print("Clicked {d} times", .{props.clicks.*}, .{ .size = 12, .color = .rgb(0xe6e9ef) });
+        const button = ui.open(.{
+            .id = .named("increment"),
+            .padding = .symmetric(8, 4),
+            .background = .rgb(0x3e63dd),
+            .border = .{ .widths = .all(2), .color = .rgb(0x3e63dd) },
+            .radius = .all(4),
+            .hover = .{ .background = .rgb(0x30a46c) },
+            .active = .{ .background = .rgb(0xe5484d) },
+            .clickable = true,
+        });
+        ui.write("Add", .{ .size = 12, .color = .rgb(0xffffff) });
+        if (ui.wasClicked(button)) props.clicks.* += 1;
+        ui.close(button);
+        const strip = ui.open(.{ .direction = .row, .gap = 2 });
+        for (props.cells, 0..) |color, i| _ = ui.mount(Cell, .{ .color = color }, .{ .id = .index(i) });
+        ui.close(strip);
+        const list = ui.scroll(.{ .id = .named("list"), .width = .fill, .height = .fill, .padding = .all(2), .border = .{ .widths = .all(1), .color = .rgb(0x303030) }, .radius = .all(3) });
+        defer ui.close(list);
+        for (0..12) |i| {
+            if (i % 2 == 0) {
+                ui.close(ui.open(.{ .id = .index(i), .width = .fill, .height = .{ .fixed = 13.5 }, .radius = .all(2), .background = .rgb(0x202830), .hover = .{ .background = .rgb(0x405060) }, .clickable = true }));
+            } else {
+                _ = ui.mount(Row, .{}, .{ .id = .index(i), .width = .fill, .height = .{ .fixed = 13.5 } });
+            }
+        }
+    }
+
+    const Cell = struct {
+        pub const Props = struct { color: u8 };
+
+        pub fn render(_: *Cell, ui: *Ui, props: Cell.Props) !void {
+            ui.close(ui.open(.{ .width = .{ .fixed = 11 }, .height = .{ .fixed = 7 }, .radius = .all(1.5), .background = .rgb(@as(u24, props.color) * 0x010101) }));
+        }
+    };
+
+    const Row = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Row, ui: *Ui, _: Row.Props) !void {
+            ui.close(ui.open(.{ .width = .fill, .height = .fill, .background = .rgb(0x504030), .border = .{ .widths = .all(1), .color = .rgb(0x806040) }, .hover = .{ .background = .rgb(0x605040) }, .clickable = true }));
+        }
+    };
+};
+
+/// A window of the core on the testing backend, whose scene two software
+/// renderers draw: `partial` draws only the damage, and `whole` draws all
+/// of every frame.
+const Pair = struct {
+    window: TestWindow,
+    partial: Renderer,
+    whole: Renderer,
+
+    fn init(pair: *Pair, props: Panel.Props, options: TestWindow.Options) !void {
+        pair.window = try .init(testing.allocator, testing.io, Panel, props, options);
+        errdefer pair.window.deinit();
+        const size = pair.window.core.scene.pixelSize();
+        pair.partial = try .init(testing.allocator, testing.io, .headless, size);
+        errdefer pair.partial.deinit();
+        pair.whole = try .init(testing.allocator, testing.io, .headless, size);
+        try pair.frame();
+    }
+
+    fn deinit(pair: *Pair) void {
+        pair.whole.deinit();
+        pair.partial.deinit();
+        pair.window.deinit();
+    }
+
+    fn act(pair: *Pair, event: @import("../input.zig").Event) !void {
+        try pair.window.dispatch(event);
+        while (pair.window.needsFrame()) try pair.frame();
+    }
+
+    fn settle(pair: *Pair) !void {
+        while (pair.window.needsFrame()) try pair.frame();
+    }
+
+    /// Draws one frame as `Window.frame` does, with both renderers, and
+    /// fails unless the two pictures are the same.
+    fn frame(pair: *Pair) !void {
+        const core = &pair.window.core;
+        if (!try core.update(&pair.window.text)) return;
+        try pair.partial.draw(&core.scene);
+        pair.whole.is_kept = false;
+        try pair.whole.draw(&core.scene);
+        core.scene.uploads.clearRetainingCapacity();
+        core.scene.upload_bytes.clearRetainingCapacity();
+        core.scene.damage.clear();
+        try testing.expectEqualSlices(u8, pair.whole.pixels(), pair.partial.pixels());
+    }
+};
+
+test "partial frames draw the picture a whole redraw draws, at scale 1 and 2" {
+    for ([_]f32{ 1, 2 }) |scale| {
+        var cells: [4]u8 = .{ 0x40, 0x60, 0x80, 0xa0 };
+        var clicks: u32 = 0;
+        var pair: Pair = undefined;
+        try pair.init(.{ .cells = &cells, .clicks = &clicks }, .{ .size = .{ .w = 120, .h = 110 }, .scale = scale });
+        defer pair.deinit();
+        const all = @as(u64, pair.partial.size[0]) * pair.partial.size[1];
+        try testing.expectEqual(all, pair.partial.pixels_drawn);
+
+        const button: Point = .{ .x = 14, .y = 26 };
+        try pair.act(.{ .pointer_move = button });
+        try testing.expect(pair.partial.pixels_drawn > 0 and pair.partial.pixels_drawn < all / 8);
+        try pair.act(.{ .pointer_button = .{ .position = button, .button = .left, .pressed = true } });
+        try pair.act(.{ .pointer_move = .{ .x = 100, .y = 5 } });
+        try pair.act(.{ .pointer_move = button });
+        try pair.act(.{ .pointer_button = .{ .position = button, .button = .left, .pressed = false } });
+        try testing.expectEqual(1, clicks);
+
+        cells[1] = 0xf0;
+        pair.window.invalidate();
+        try pair.settle();
+        cells[3] = 0x10;
+        pair.window.invalidate();
+        try pair.settle();
+
+        const in_list: Point = .{ .x = 60, .y = 80 };
+        try pair.act(.{ .pointer_move = in_list });
+        for ([_]f32{ 7.25, 13, 3.5, -9 }) |dy| {
+            try pair.act(.{ .scroll = .{ .position = in_list, .delta = .{ .y = dy } } });
+        }
+        try pair.act(.pointer_leave);
+    }
+}
+
+test "a scene with no damage draws nothing" {
+    var cells: [4]u8 = @splat(0x40);
+    var clicks: u32 = 0;
+    var pair: Pair = undefined;
+    try pair.init(.{ .cells = &cells, .clicks = &clicks }, .{ .size = .{ .w = 60, .h = 50 } });
+    defer pair.deinit();
+    const before = try testing.allocator.dupe(u8, pair.partial.pixels());
+    defer testing.allocator.free(before);
+    try pair.partial.draw(&pair.window.core.scene);
+    try testing.expectEqual(0, pair.partial.pixels_drawn);
+    try testing.expectEqualSlices(u8, before, pair.partial.pixels());
 }
