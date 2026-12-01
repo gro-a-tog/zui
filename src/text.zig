@@ -102,7 +102,18 @@ pub fn check(comptime Stack: type) void {
     }
 }
 
+/// A line that `System.line` found or shaped. A reference to a line that was
+/// evicted since reads as a miss.
+pub const LineRef = struct {
+    index: u32,
+    generation: u32,
+
+    /// A reference to no line.
+    pub const none: LineRef = .{ .index = std.math.maxInt(u32), .generation = 0 };
+};
+
 pub const Atlas = @import("text/Atlas.zig");
+pub const LineCache = @import("text/LineCache.zig");
 pub const line_break = @import("text/line_break.zig");
 pub const wrap = @import("text/wrap.zig");
 
@@ -119,6 +130,7 @@ test GlyphKey {
 
 test {
     _ = Atlas;
+    _ = LineCache;
     _ = wrap;
     _ = @import("testing/Text.zig");
 }

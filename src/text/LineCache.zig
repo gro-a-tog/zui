@@ -1,0 +1,585 @@
+//! Shaped lines, kept between frames.
+//!
+//! A line is found by one hash of its bytes, its font and its size, or with
+//! no hash at all through the `text.LineRef` an earlier lookup returned. A
+//! slot keeps its index for as long as its line lives, and its generation
+//! changes when the line is evicted, so a reference to an evicted line reads
+//! as a miss.
+//!
+//! Lines are kept in the order they were last used. When the lines hold more
+//! bytes than the budget, the ones used longest ago go first.
+//!
+//! The container follows std/hash_map.zig: the allocator on each call that
+//! needs one. The order of use is std/DoublyLinkedList.zig with slot indexes
+//! in place of node pointers, because the slots move when their list grows.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const assert = std.debug.assert;
+const geometry = @import("../geometry.zig");
+const scene = @import("../scene.zig");
+const text = @import("../text.zig");
+const wrap = @import("wrap.zig");
+const LineCache = @This();
+
+slots: std.ArrayList(Line) = .empty,
+/// From a key's hash to the slot of its line.
+index: Index = .empty,
+/// The line used last, and the line used longest ago.
+newest: u32 = none,
+oldest: u32 = none,
+/// The first slot with no line. The rest follow through `older`.
+free: u32 = none,
+/// The bytes the lines hold.
+bytes: usize = 0,
+/// The bytes the lines may hold before the ones used longest ago go.
+budget: usize,
+/// How many entries `index` lost since it was last rehashed.
+removed: u32 = 0,
+
+const none: u32 = std.math.maxInt(u32);
+
+const Index = std.HashMapUnmanaged(u64, u32, HashContext, std.hash_map.default_max_load_percentage);
+
+/// The keys are hashes already.
+// zlinter-disable-next-line declaration_naming - a context type the map makes values of, named as std.hash_map.StringContext is
+const HashContext = struct {
+    pub fn hash(_: HashContext, key: u64) u64 {
+        return key;
+    }
+
+    pub fn eql(_: HashContext, a: u64, b: u64) bool {
+        return a == b;
+    }
+};
+
+/// What a line is found by.
+pub const Key = struct {
+    hash: u64,
+    font: text.Font,
+    /// The font size, as `text.GlyphKey.sizeFromPixels` gives it.
+    size: u32,
+    /// The length of the text in bytes.
+    len: u32,
+
+    /// One pass over the bytes. The font and the size seed it.
+    pub fn init(bytes: []const u8, font: text.Font, size: u32) Key {
+        const face = (@as(u64, @backingInt(font.family)) << 32) | size;
+        const look = (@as(u64, @backingInt(font.weight)) << 1) | @intFromBool(font.italic);
+        return .{
+            .hash = std.hash.Wyhash.hash(face ^ (look *% 0x9e3779b97f4a7c15), bytes),
+            .font = font,
+            .size = size,
+            .len = @intCast(bytes.len),
+        };
+    }
+
+    pub fn eql(a: Key, b: Key) bool {
+        return a.hash == b.hash and a.len == b.len and a.size == b.size and std.meta.eql(a.font, b.font);
+    }
+};
+
+/// One shaped text. Lengths are in device pixels.
+pub const Line = struct {
+    key: Key,
+    generation: u32,
+    /// The lines used just after and just before this one.
+    newer: u32,
+    older: u32,
+    /// What this line adds to `LineCache.bytes`.
+    bytes: usize,
+
+    /// Every glyph, in visual order, on one long line.
+    glyphs: []text.ShapedGlyph,
+    /// Where the line may be cut. The last one is the end of the text.
+    breaks: []wrap.Break,
+    /// Room for the most rows the line can have. The first `row_count` are
+    /// the rows for `limit`.
+    rows: []wrap.Row,
+    row_count: u32,
+    /// The width the rows were cut for. Infinity leaves each line whole.
+    limit: f32,
+    /// The size of the rows for `limit`.
+    wrapped: geometry.Size,
+    /// The size with no row cut by wrapping.
+    whole: geometry.Size,
+    /// The least limit that cuts no row.
+    content_width: f32,
+
+    /// The distance from one baseline to the next.
+    line_height: f32,
+    /// The distance from the top of a row to its baseline.
+    baseline: f32,
+
+    /// The glyph records for the rows, relative to the top-left corner of
+    /// the first row, in logical pixels. Empty until the line is first
+    /// painted, then room for one record for each glyph. The first
+    /// `record_count` are in use.
+    records: []scene.Record,
+    record_count: u32,
+    /// The scale the records were made for, or 0 when the rows changed since.
+    records_scale: f32,
+    /// The generation of the atlas the records point into.
+    records_generation: u32,
+
+    /// The rows for the last limit asked.
+    pub fn rowSlice(line: *const Line) []const wrap.Row {
+        return line.rows[0..line.row_count];
+    }
+
+    /// The limit to cut the rows at for a width to wrap to. Every width that
+    /// holds the whole content gives the same limit, so the rows and the
+    /// records made from them outlive a change of width that moves nothing.
+    pub fn limitFor(line: *const Line, width: ?f32) f32 {
+        const limit = width orelse return std.math.inf(f32);
+        return if (limit + wrap.tolerance >= line.content_width) std.math.inf(f32) else limit;
+    }
+
+    /// Cuts the rows for `limit`, unless they are cut for it already.
+    pub fn cut(line: *Line, limit: f32) void {
+        if (limit == line.limit) return;
+        const cut_rows = wrap.rows(line.breaks, limit, line.rows);
+        line.row_count = @intCast(cut_rows.len);
+        line.limit = limit;
+        line.wrapped = line.sizeOf(cut_rows);
+        line.records_scale = 0;
+    }
+
+    /// The size of the text: unwrapped when `width` is null, else wrapped to
+    /// `width`. The width is a whole number of pixels, so that a box snapped
+    /// to the pixel grid still holds the rows it was measured for.
+    pub fn measure(line: *Line, width: ?f32) geometry.Size {
+        const limit = line.limitFor(width);
+        if (std.math.isInf(limit)) return line.whole;
+        line.cut(limit);
+        return line.wrapped;
+    }
+
+    fn sizeOf(line: *const Line, of: []const wrap.Row) geometry.Size {
+        var width: f32 = 0;
+        for (of) |row| width = @max(width, row.width);
+        return .{
+            .w = @ceil(width - wrap.tolerance),
+            .h = line.line_height * @as(f32, @floatFromInt(of.len)),
+        };
+    }
+};
+
+/// What a text stack made of one text.
+pub const Shaped = struct {
+    glyphs: []const text.ShapedGlyph,
+    /// From `wrap.place`, one call for each segment.
+    breaks: []const wrap.Break,
+    /// Of the font the text asked for, at its size.
+    metrics: text.Metrics,
+};
+
+pub fn init(budget: usize) LineCache {
+    return .{ .budget = budget };
+}
+
+pub fn deinit(cache: *LineCache, gpa: Allocator) void {
+    var slot = cache.newest;
+    while (slot != none) {
+        const line = &cache.slots.items[slot];
+        slot = line.older;
+        release(gpa, line);
+    }
+    cache.slots.deinit(gpa);
+    cache.index.deinit(gpa);
+    cache.* = undefined;
+}
+
+/// How many lines the cache holds.
+pub fn count(cache: *const LineCache) usize {
+    return cache.index.count();
+}
+
+/// Marks a line as used now. Returns false when `ref` is to no line or to an
+/// evicted one.
+pub fn touch(cache: *LineCache, ref: text.LineRef) bool {
+    if (ref.index >= cache.slots.items.len) return false;
+    if (cache.slots.items[ref.index].generation != ref.generation) return false;
+    if (cache.newest != ref.index) {
+        cache.unlink(ref.index);
+        cache.linkNewest(ref.index);
+    }
+    return true;
+}
+
+/// Finds the line for a key and marks it as used now.
+pub fn find(cache: *LineCache, key: Key) ?text.LineRef {
+    const slot = cache.index.get(key.hash) orelse return null;
+    const line = &cache.slots.items[slot];
+    if (!line.key.eql(key)) return null;
+    const ref: text.LineRef = .{ .index = slot, .generation = line.generation };
+    assert(cache.touch(ref));
+    return ref;
+}
+
+/// The line `ref` is to. Asserts that the line was not evicted: a reference
+/// is good from the `touch`, `find` or `insert` that proved it until the next
+/// `insert`.
+pub fn at(cache: *LineCache, ref: text.LineRef) *Line {
+    const line = &cache.slots.items[ref.index];
+    assert(line.generation == ref.generation);
+    return line;
+}
+
+/// Keeps a copy of a shaped text as the line used last, then evicts the
+/// lines used longest ago while the cache is over its budget. The new line
+/// stays whatever its size.
+///
+/// Asserts that `shaped` has the break that ends the text.
+pub fn insert(cache: *LineCache, gpa: Allocator, key: Key, shaped: Shaped) Allocator.Error!text.LineRef {
+    assert(shaped.breaks[shaped.breaks.len - 1].mandatory);
+
+    // Two keys with one hash share a slot, and the later one takes it.
+    if (cache.index.get(key.hash)) |slot| cache.evict(gpa, slot);
+
+    try cache.index.ensureUnusedCapacity(gpa, 1);
+    if (cache.free == none) try cache.slots.ensureUnusedCapacity(gpa, 1);
+    const glyphs = try gpa.dupe(text.ShapedGlyph, shaped.glyphs);
+    errdefer gpa.free(glyphs);
+    const breaks = try gpa.dupe(wrap.Break, shaped.breaks);
+    errdefer gpa.free(breaks);
+    const rows = try gpa.alloc(wrap.Row, breaks.len);
+    errdefer comptime unreachable;
+
+    const slot = cache.free;
+    const line = if (slot != none) reused: {
+        const line = &cache.slots.items[slot];
+        cache.free = line.older;
+        break :reused line;
+    } else added: {
+        const line = cache.slots.addOneAssumeCapacity();
+        line.generation = 1;
+        break :added line;
+    };
+    const index: u32 = if (slot != none) slot else @intCast(cache.slots.items.len - 1);
+
+    const ascent = @round(shaped.metrics.ascent);
+    const descent = @round(shaped.metrics.descent);
+    const line_gap = @round(shaped.metrics.line_gap);
+    line.* = .{
+        .key = key,
+        .generation = line.generation,
+        .newer = none,
+        .older = none,
+        .bytes = @sizeOf(Line) + @sizeOf(text.ShapedGlyph) * glyphs.len + (@sizeOf(wrap.Break) + @sizeOf(wrap.Row)) * breaks.len,
+        .glyphs = glyphs,
+        .breaks = breaks,
+        .rows = rows,
+        .row_count = 0,
+        .limit = std.math.nan(f32),
+        .wrapped = .{},
+        .whole = .{},
+        .content_width = contentWidth(breaks),
+        .line_height = ascent + descent + line_gap,
+        // Half the gap goes above the text, as it does in a line box.
+        .baseline = @floor(line_gap / 2) + ascent,
+        .records = &.{},
+        .record_count = 0,
+        .records_scale = 0,
+        .records_generation = 0,
+    };
+    line.cut(std.math.inf(f32));
+    line.whole = line.wrapped;
+
+    cache.index.putAssumeCapacityNoClobber(key.hash, index);
+    cache.linkNewest(index);
+    cache.bytes += line.bytes;
+    while (cache.bytes > cache.budget and cache.oldest != index) cache.evict(gpa, cache.oldest);
+    return .{ .index = index, .generation = line.generation };
+}
+
+/// Gives a line the room for its records, one for each glyph. The bytes
+/// count against the budget from the next `insert`.
+pub fn allocRecords(cache: *LineCache, gpa: Allocator, line: *Line) Allocator.Error!void {
+    assert(line.records.len == 0);
+    line.records = try gpa.alloc(scene.Record, line.glyphs.len);
+    const bytes = @sizeOf(scene.Record) * line.records.len;
+    line.bytes += bytes;
+    cache.bytes += bytes;
+}
+
+/// The widest stretch between two mandatory breaks, without the white space
+/// that would hang at its end.
+fn contentWidth(breaks: []const wrap.Break) f32 {
+    var widest: f32 = 0;
+    var x: f32 = 0;
+    for (breaks) |b| {
+        if (!b.mandatory) continue;
+        widest = @max(widest, b.content_end - x);
+        x = b.x;
+    }
+    return widest;
+}
+
+fn evict(cache: *LineCache, gpa: Allocator, slot: u32) void {
+    const line = &cache.slots.items[slot];
+    cache.unlink(slot);
+    assert(cache.index.remove(line.key.hash));
+    cache.removed += 1;
+    // std's map leaves a tombstone for each removal, and lookups walk over
+    // them until a rehash clears them.
+    if (cache.removed > cache.index.capacity() / 2) {
+        cache.index.rehash(HashContext{});
+        cache.removed = 0;
+    }
+    cache.bytes -= line.bytes;
+    release(gpa, line);
+    line.generation +%= 1;
+    line.older = cache.free;
+    cache.free = slot;
+}
+
+fn release(gpa: Allocator, line: *Line) void {
+    gpa.free(line.glyphs);
+    gpa.free(line.breaks);
+    gpa.free(line.rows);
+    gpa.free(line.records);
+}
+
+fn unlink(cache: *LineCache, slot: u32) void {
+    const line = &cache.slots.items[slot];
+    if (line.newer != none) cache.slots.items[line.newer].older = line.older else cache.newest = line.older;
+    if (line.older != none) cache.slots.items[line.older].newer = line.newer else cache.oldest = line.newer;
+}
+
+fn linkNewest(cache: *LineCache, slot: u32) void {
+    const line = &cache.slots.items[slot];
+    line.newer = none;
+    line.older = cache.newest;
+    if (cache.newest != none) cache.slots.items[cache.newest].newer = slot else cache.oldest = slot;
+    cache.newest = slot;
+}
+
+const test_font: text.Font = .{};
+const test_metrics: text.Metrics = .{ .ascent = 12, .descent = 4, .line_gap = 0 };
+
+/// A text of `glyph_count` glyphs, 8 wide each, that may be cut before each
+/// glyph in `soft` with one blank hanging.
+fn testShaped(comptime glyph_count: u32, comptime soft: []const u32) Shaped {
+    const glyphs = comptime glyphs: {
+        var glyphs: [glyph_count]text.ShapedGlyph = undefined;
+        for (&glyphs, 0..) |*glyph, index| {
+            glyph.* = .{ .glyph = 'a', .font = @fromBackingInt(0), .x = 8 * index, .y = 0, .advance = 8, .cluster = index };
+        }
+        const made = glyphs;
+        break :glyphs made;
+    };
+    const breaks = comptime breaks: {
+        var breaks: [soft.len + 1]wrap.Break = undefined;
+        for (soft, breaks[0..soft.len]) |glyph, *b| {
+            b.* = .{ .glyph = glyph, .x = 8 * glyph, .content_end = 8 * (glyph - 1), .mandatory = false };
+        }
+        breaks[soft.len] = .{ .glyph = glyph_count, .x = 8 * glyph_count, .content_end = 8 * glyph_count, .mandatory = true };
+        const made = breaks;
+        break :breaks made;
+    };
+    return .{ .glyphs = &glyphs, .breaks = &breaks, .metrics = test_metrics };
+}
+
+/// The bytes one line of `testShaped(glyph_count, &.{})` holds.
+fn testLineBytes(glyph_count: usize) usize {
+    return @sizeOf(Line) + @sizeOf(text.ShapedGlyph) * glyph_count + @sizeOf(wrap.Break) + @sizeOf(wrap.Row);
+}
+
+test "a line is found by its key and by its reference" {
+    const gpa = std.testing.allocator;
+    var cache: LineCache = .init(1 << 20);
+    defer cache.deinit(gpa);
+
+    const key: Key = .init("hello", test_font, 1024);
+    try std.testing.expectEqual(null, cache.find(key));
+    const ref = try cache.insert(gpa, key, testShaped(5, &.{}));
+    try std.testing.expectEqual(ref, cache.find(key).?);
+    try std.testing.expect(cache.touch(ref));
+    try std.testing.expectEqual(5, cache.at(ref).glyphs.len);
+    try std.testing.expectEqual(1, cache.count());
+    try std.testing.expectEqual(testLineBytes(5), cache.bytes);
+
+    try std.testing.expect(!cache.touch(.none));
+    try std.testing.expect(!cache.touch(.{ .index = ref.index, .generation = ref.generation + 1 }));
+}
+
+test "the bytes, the font and the size each tell two lines apart" {
+    const gpa = std.testing.allocator;
+    var cache: LineCache = .init(1 << 20);
+    defer cache.deinit(gpa);
+
+    const keys = [_]Key{
+        .init("hello", test_font, 1024),
+        .init("hellp", test_font, 1024),
+        .init("hello", test_font, 1025),
+        .init("hello", .{ .family = .mono }, 1024),
+        .init("hello", .{ .weight = .bold }, 1024),
+        .init("hello", .{ .italic = true }, 1024),
+    };
+    var refs: [keys.len]text.LineRef = undefined;
+    for (keys, &refs) |key, *ref| ref.* = try cache.insert(gpa, key, testShaped(5, &.{}));
+    try std.testing.expectEqual(keys.len, cache.count());
+    for (keys, refs, 0..) |key, ref, index| {
+        try std.testing.expectEqual(ref, cache.find(key).?);
+        for (refs[0..index]) |earlier| try std.testing.expect(earlier.index != ref.index);
+    }
+}
+
+test "the line used longest ago goes first, and a reference to it goes stale" {
+    const gpa = std.testing.allocator;
+    var cache: LineCache = .init(3 * testLineBytes(4));
+    defer cache.deinit(gpa);
+
+    const a_key: Key = .init("a", test_font, 1024);
+    const b_key: Key = .init("b", test_font, 1024);
+    const c_key: Key = .init("c", test_font, 1024);
+    const d_key: Key = .init("d", test_font, 1024);
+    const a = try cache.insert(gpa, a_key, testShaped(4, &.{}));
+    const b = try cache.insert(gpa, b_key, testShaped(4, &.{}));
+    const c = try cache.insert(gpa, c_key, testShaped(4, &.{}));
+    try std.testing.expectEqual(3, cache.count());
+
+    // `a` is used again, so `b` is the oldest when `d` needs room.
+    try std.testing.expect(cache.touch(a));
+    const d = try cache.insert(gpa, d_key, testShaped(4, &.{}));
+    try std.testing.expectEqual(3, cache.count());
+    try std.testing.expect(!cache.touch(b));
+    try std.testing.expectEqual(null, cache.find(b_key));
+    try std.testing.expect(cache.touch(a));
+    try std.testing.expect(cache.touch(c));
+    try std.testing.expect(cache.touch(d));
+    try std.testing.expectEqual(3 * testLineBytes(4), cache.bytes);
+
+    // The slot `b` left is used again, and the old reference still misses.
+    const b_again = try cache.insert(gpa, b_key, testShaped(4, &.{}));
+    try std.testing.expectEqual(b.index, b_again.index);
+    try std.testing.expect(b.generation != b_again.generation);
+    try std.testing.expect(!cache.touch(b));
+    try std.testing.expect(cache.touch(b_again));
+}
+
+test "a line larger than the budget is kept alone" {
+    const gpa = std.testing.allocator;
+    var cache: LineCache = .init(testLineBytes(4));
+    defer cache.deinit(gpa);
+
+    const small = try cache.insert(gpa, .init("small", test_font, 1024), testShaped(4, &.{}));
+    const large = try cache.insert(gpa, .init("large", test_font, 1024), testShaped(40, &.{}));
+    try std.testing.expect(!cache.touch(small));
+    try std.testing.expect(cache.touch(large));
+    try std.testing.expectEqual(1, cache.count());
+    try std.testing.expectEqual(testLineBytes(40), cache.bytes);
+}
+
+test "many lines through a small cache leave it whole" {
+    const gpa = std.testing.allocator;
+    var cache: LineCache = .init(16 * testLineBytes(4));
+    defer cache.deinit(gpa);
+    var prng: std.Random.DefaultPrng = .init(7);
+    const random = prng.random();
+
+    var refs: [64]text.LineRef = @splat(.none);
+    var name: [8]u8 = undefined;
+    for (0..20_000) |_| {
+        const which = random.uintLessThan(u32, refs.len);
+        const bytes = try std.mem.print(&name, "{d}", .{which});
+        const key: Key = .init(bytes, test_font, 1024);
+        if (cache.touch(refs[which])) {
+            try std.testing.expect(cache.at(refs[which]).key.eql(key));
+            continue;
+        }
+        try std.testing.expectEqual(null, cache.find(key));
+        refs[which] = try cache.insert(gpa, key, testShaped(4, &.{}));
+        try std.testing.expect(cache.bytes <= cache.budget);
+    }
+    try std.testing.expectEqual(16, cache.count());
+    // A line comes in before the oldest goes, so one more slot than lines.
+    try std.testing.expectEqual(17, cache.slots.items.len);
+
+    // The order of use holds each line once, from both ends.
+    var forward: usize = 0;
+    var slot = cache.newest;
+    var last = none;
+    while (slot != none) : (slot = cache.slots.items[slot].older) {
+        try std.testing.expectEqual(last, cache.slots.items[slot].newer);
+        last = slot;
+        forward += 1;
+    }
+    try std.testing.expectEqual(16, forward);
+    try std.testing.expectEqual(cache.oldest, last);
+}
+
+test "a line measures whole, and wrapped to a width" {
+    const gpa = std.testing.allocator;
+    var cache: LineCache = .init(1 << 20);
+    defer cache.deinit(gpa);
+
+    // "aaa bbb ccc" with glyphs 8 wide, on lines 16 tall.
+    const ref = try cache.insert(gpa, .init("aaa bbb ccc", test_font, 1024), testShaped(11, &.{ 4, 8 }));
+    const line = cache.at(ref);
+    try std.testing.expectEqual(geometry.Size{ .w = 88, .h = 16 }, line.measure(null));
+    try std.testing.expectEqual(1, line.rowSlice().len);
+
+    try std.testing.expectEqual(geometry.Size{ .w = 56, .h = 32 }, line.measure(56));
+    try std.testing.expectEqualSlices(wrap.Row, &.{
+        .{ .first = 0, .end = 8, .x = 0, .width = 56 },
+        .{ .first = 8, .end = 11, .x = 64, .width = 24 },
+    }, line.rowSlice());
+
+    // The whole size is at hand without cutting the rows again.
+    try std.testing.expectEqual(geometry.Size{ .w = 88, .h = 16 }, line.measure(null));
+    try std.testing.expectEqual(2, line.rowSlice().len);
+    try std.testing.expectEqual(geometry.Size{ .w = 24, .h = 48 }, line.measure(30));
+    try std.testing.expectEqual(geometry.Size{ .w = 88, .h = 16 }, line.measure(88));
+    try std.testing.expectEqual(geometry.Size{ .w = 88, .h = 16 }, line.measure(500));
+}
+
+test "records made for the rows go stale when the rows change, and only then" {
+    const gpa = std.testing.allocator;
+    var cache: LineCache = .init(1 << 20);
+    defer cache.deinit(gpa);
+
+    const ref = try cache.insert(gpa, .init("aaa bbb ccc", test_font, 1024), testShaped(11, &.{ 4, 8 }));
+    const line = cache.at(ref);
+    try cache.allocRecords(gpa, line);
+    try std.testing.expectEqual(11, line.records.len);
+    try std.testing.expectEqual(testLineBytes(11) + 2 * (@sizeOf(wrap.Break) + @sizeOf(wrap.Row)) + 11 * @sizeOf(scene.Record), cache.bytes);
+
+    line.cut(line.limitFor(null));
+    line.records_scale = 1;
+    // Any width that holds the whole line leaves the rows alone.
+    line.cut(line.limitFor(88));
+    line.cut(line.limitFor(1000));
+    _ = line.measure(null);
+    try std.testing.expectEqual(1, line.records_scale);
+
+    line.cut(line.limitFor(56));
+    try std.testing.expectEqual(0, line.records_scale);
+    line.records_scale = 1;
+    line.cut(line.limitFor(56));
+    try std.testing.expectEqual(1, line.records_scale);
+}
+
+test "the size is in whole pixels and the line height comes from rounded metrics" {
+    const gpa = std.testing.allocator;
+    var cache: LineCache = .init(1 << 20);
+    defer cache.deinit(gpa);
+
+    const glyphs = [_]text.ShapedGlyph{
+        .{ .glyph = 'a', .font = @fromBackingInt(0), .x = 0, .y = 0, .advance = 7.3, .cluster = 0 },
+        .{ .glyph = 'b', .font = @fromBackingInt(0), .x = 7.3, .y = 0, .advance = 7.3, .cluster = 1 },
+    };
+    const breaks = [_]wrap.Break{.{ .glyph = 2, .x = 14.6, .content_end = 14.6, .mandatory = true }};
+    const ref = try cache.insert(gpa, .init("ab", test_font, 1024), .{
+        .glyphs = &glyphs,
+        .breaks = &breaks,
+        .metrics = .{ .ascent = 11.6, .descent = 3.2, .line_gap = 2.9 },
+    });
+    const line = cache.at(ref);
+    try std.testing.expectEqual(geometry.Size{ .w = 15, .h = 18 }, line.measure(null));
+    try std.testing.expectEqual(18, line.line_height);
+    try std.testing.expectEqual(13, line.baseline);
+    // The box the size asks for holds the line it was measured for.
+    try std.testing.expectEqual(geometry.Size{ .w = 15, .h = 18 }, line.measure(15));
+}
