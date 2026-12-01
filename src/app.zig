@@ -6,14 +6,15 @@
 //! in front of its connections (std/http/Client.zig). A window's address
 //! must hold because its renderer and the caller both point at it.
 //!
-//! The loop draws a window when two things are true: something in it is
-//! marked, and the platform takes a frame. The platform takes one once it
-//! has said the window's size, and again each time it says so after a frame.
-//! So a window that is marked while nothing is on its way draws at once, a
-//! window that changes all the time draws once for each frame the platform
-//! shows, and a window the platform does not show draws nothing. After the
-//! last frame the platform says once more that it is ready, and from then on
-//! the loop sleeps until the next event.
+//! The loop draws a window when two things are true: it needs a frame,
+//! because a view is marked or a look rewrote a record, and the platform
+//! takes a frame. The platform takes one once it has said the window's size,
+//! and again each time it says so after a frame. So a window that changes
+//! while nothing is on its way draws at once, a window that changes all the
+//! time draws once for each frame the platform shows, and a window the
+//! platform does not show draws nothing. After the last frame the platform
+//! says once more that it is ready, and from then on the loop sleeps until
+//! the next event.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -30,6 +31,11 @@ pub const Stats = struct {
     events: u64 = 0,
     /// How many frames were drawn.
     frames: u64 = 0,
+    /// How many times a view's body ran to render, as the frames drawn
+    /// report it.
+    views_rendered: u64 = 0,
+    /// How many bodies event passes ran, as the frames drawn report it.
+    event_views: u64 = 0,
 };
 
 /// An app whose windows open on `Backend.Platform` and draw with
@@ -73,13 +79,6 @@ pub fn App(comptime Backend: type) type {
             /// the thread that runs the loop.
             pub fn invalidate(window: *Window) void {
                 window.content.invalidate();
-            }
-
-            /// Whether `content.frame` has anything to draw.
-            fn isMarked(window: *const Window) bool {
-                const core = &window.content.core;
-                const marks = core.views.items(.dirty)[Core.root];
-                return marks.render or marks.layout or core.repaint.items.len != 0 or core.is_stale;
             }
         };
 
@@ -149,17 +148,16 @@ pub fn App(comptime Backend: type) type {
         /// One turn of the loop, for a caller that has a loop of its own:
         /// sleeps in the platform until an event arrives, a window is woken
         /// or `timeout` passes, hands each event to the window it names, and
-        /// draws the windows that are marked when the platform takes a frame
-        /// of them.
+        /// draws the windows that need a frame when the platform takes one.
         pub fn poll(app: *Self, timeout: Io.Timeout) !void {
             // What the caller marked since the last turn must not wait for
             // an event.
-            try app.drawMarked();
+            try app.drawChanged();
             var envelopes: [64]input.Envelope = undefined;
             const count = try app.platform.wait(timeout, &envelopes);
             app.stats.wakeups += 1;
             for (envelopes[0..count]) |envelope| try app.deliver(envelope);
-            try app.drawMarked();
+            try app.drawChanged();
         }
 
         /// Hands `envelope` to the window it names.
@@ -179,13 +177,17 @@ pub fn App(comptime Backend: type) type {
             }
         }
 
-        /// Draws every window that is marked and that the platform takes a
-        /// frame of, and asks the platform to say when it takes the next.
-        fn drawMarked(app: *Self) !void {
+        /// Draws every window that needs a frame and that the platform
+        /// takes a frame of, and asks the platform to say when it takes the
+        /// next.
+        fn drawChanged(app: *Self) !void {
             for (app.windows.items) |window| {
-                if (window.pace != .ready or !window.isMarked()) continue;
+                if (window.pace != .ready or !window.content.needsFrame()) continue;
                 try window.content.frame();
+                const drawn = window.content.core.stats;
                 app.stats.frames += 1;
+                app.stats.views_rendered += drawn.views_rendered;
+                app.stats.event_views += drawn.event_views;
                 window.platform.requestFrame();
                 window.pace = .waiting;
             }
@@ -325,6 +327,45 @@ const Probe = struct {
     }
 };
 
+/// A view with one button, which it counts the clicks of. The button has a
+/// hover look and a pressed look, and is the second record of the scene.
+const Clicker = struct {
+    pub const Props = struct { log: *Log };
+
+    const Log = struct {
+        runs: u32 = 0,
+        clicks: u32 = 0,
+    };
+
+    const rest: geometry.Color = .rgb(0x224466);
+    const hover: geometry.Color = .rgb(0x3377aa);
+    const pressed: geometry.Color = .rgb(0x113355);
+
+    pub fn render(_: *Clicker, ui: *Ui, props: Props) !void {
+        props.log.runs += 1;
+        const page = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(20), .background = .rgb(0x101010) });
+        defer ui.close(page);
+        const button = ui.open(.{
+            .id = .named("button"),
+            .width = .{ .fixed = 100 },
+            .height = .{ .fixed = 40 },
+            .background = rest,
+            .hover = .{ .background = hover },
+            .active = .{ .background = pressed },
+            .clickable = true,
+            .focusable = true,
+        });
+        ui.close(button);
+        if (ui.wasClicked(button)) props.log.clicks += 1;
+    }
+
+    fn buttonColor(window: *const TestApp.Window) !geometry.Color {
+        const records = try window.content.renderer.records(testing.allocator);
+        defer testing.allocator.free(records);
+        return records[1].color;
+    }
+};
+
 fn windowId(number: u32) input.WindowId {
     return @fromBackingInt(number);
 }
@@ -335,6 +376,10 @@ fn resized(window: u32, w: f32, h: f32) input.Envelope {
 
 fn frameReady(window: u32) input.Envelope {
     return .{ .window = windowId(window), .event = .frame_ready };
+}
+
+fn leftButton(window: u32, x: f32, y: f32, pressed: bool) input.Envelope {
+    return .{ .window = windowId(window), .event = .{ .pointer_button = .{ .position = .{ .x = x, .y = y }, .button = .left, .pressed = pressed } } };
 }
 
 fn closeRequested(window: u32) input.Envelope {
@@ -369,7 +414,7 @@ test "nothing is drawn until the platform says the window's size" {
     try testing.expectEqual([2]u32{ 1280, 720 }, window.content.renderer.size);
     try testing.expectEqual(1, log.runs);
     try testing.expectEqual(1, window.platform.frame_requests);
-    try testing.expectEqual(Stats{ .wakeups = 3, .events = 2, .frames = 1 }, app.stats);
+    try testing.expectEqual(Stats{ .wakeups = 3, .events = 2, .frames = 1, .views_rendered = 1 }, app.stats);
 
     const records = try window.content.renderer.records(testing.allocator);
     defer testing.allocator.free(records);
@@ -471,7 +516,43 @@ test "an idle app draws nothing, however often it wakes" {
     try testing.expectEqual(1, window.content.renderer.draws);
     try testing.expectEqual(1, window.platform.frame_requests);
     try testing.expectEqual(1, log.runs);
-    try testing.expectEqual(Stats{ .wakeups = 202, .events = 202, .frames = 1 }, app.stats);
+    try testing.expectEqual(Stats{ .wakeups = 202, .events = 202, .frames = 1, .views_rendered = 1 }, app.stats);
+}
+
+test "a look that changes draws a frame and runs no body" {
+    var log: Clicker.Log = .{};
+    var app: TestApp = try .init(testing.allocator, testing.io, .{});
+    defer app.deinit();
+    const window = try app.openWindow(Clicker, .{ .log = &log }, .{});
+    const renderer = &window.content.renderer;
+    try wake(&app, &.{resized(0, 400, 300)});
+    try wake(&app, &.{frameReady(0)});
+    try testing.expectEqual(Clicker.rest, try Clicker.buttonColor(window));
+
+    try wake(&app, &.{pointerMoved(0, 50, 30)});
+    try testing.expectEqual(2, renderer.draws);
+    try testing.expectEqual(Clicker.hover, try Clicker.buttonColor(window));
+
+    // The look that changes back waits for the frame on its way.
+    try wake(&app, &.{pointerMoved(0, 300, 200)});
+    try testing.expectEqual(2, renderer.draws);
+    try wake(&app, &.{frameReady(0)});
+    try testing.expectEqual(3, renderer.draws);
+    try testing.expectEqual(Clicker.rest, try Clicker.buttonColor(window));
+
+    try wake(&app, &.{frameReady(0)});
+    try wake(&app, &.{ pointerMoved(0, 50, 30), leftButton(0, 50, 30, true) });
+    try testing.expectEqual(4, renderer.draws);
+    try testing.expectEqual(Clicker.pressed, try Clicker.buttonColor(window));
+    try testing.expectEqual(1, log.runs);
+    try testing.expectEqual(0, app.stats.event_views);
+    try testing.expectEqual(4, window.platform.frame_requests);
+
+    try wake(&app, &.{frameReady(0)});
+    try wake(&app, &.{leftButton(0, 50, 30, false)});
+    try testing.expectEqual(1, log.clicks);
+    try testing.expectEqual(5, renderer.draws);
+    try testing.expectEqual(Stats{ .wakeups = 9, .events = 10, .frames = 5, .views_rendered = 2, .event_views = 1 }, app.stats);
 }
 
 test "a request to close a window closes it, destroys its views, and leaves the others" {
@@ -517,7 +598,7 @@ test "run returns when the last window closes" {
     try testing.expectEqual(1, app.platform.wakes.len);
     try testing.expectEqualSlices(input.WindowId, &.{ windowId(1), windowId(0) }, app.platform.closed[0..app.platform.closed_len]);
     try testing.expectEqual(.{ 1, 1 }, .{ logs[0].ended, logs[1].ended });
-    try testing.expectEqual(Stats{ .wakeups = 5, .events = 7, .frames = 2 }, app.stats);
+    try testing.expectEqual(Stats{ .wakeups = 5, .events = 7, .frames = 2, .views_rendered = 2 }, app.stats);
 }
 
 test "run with no window open returns at once" {
