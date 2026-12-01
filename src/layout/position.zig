@@ -1273,7 +1273,7 @@ const Relative = struct {
         declare(ui, sized(50, 20, red, .{}));
         declare(ui, sized(50, 20, green, .{ .position = .relative, .inset = .{ .top = fixed(5), .left = fixed(7) } }));
         declare(ui, sized(50, 20, blue, .{ .position = .relative, .inset = .{ .bottom = .{ .percent = 0.1 }, .right = fixed(3) } }));
-        declare(ui, sized(30, 20, yellow, .{}));
+        declare(ui, sized(30, 20, yellow, .{ .position = .relative, .inset = .{ .left = fixed(4), .right = fixed(50) } }));
     }
 };
 
@@ -1281,15 +1281,15 @@ test "a relative element moves by its insets, and its siblings stay where flow p
     var window: TestWindow = try .init(testing.allocator, testing.io, Relative, .{}, small);
     defer window.deinit();
     try window.frame();
-    // The two in flow paint first, and the positioned ones after them in
+    // The one in flow paints first, and the positioned ones after it in
     // declaration order (CSS 2.2 Appendix E, steps 3 to 8). A percent is of
-    // the parent's content box, 80 high, and `bottom` and `right` move up
-    // and to the left.
+    // the parent's content box, 80 high, `bottom` and `right` move up and
+    // to the left, and `left` wins over `right`.
     try expectDrawn(&window, &.{
         .{ red, .{ .x = 10, .y = 10, .w = 50, .h = 20 } },
-        .{ yellow, .{ .x = 160, .y = 10, .w = 30, .h = 20 } },
         .{ green, .{ .x = 67, .y = 15, .w = 50, .h = 20 } },
         .{ blue, .{ .x = 107, .y = 2, .w = 50, .h = 20 } },
+        .{ yellow, .{ .x = 164, .y = 10, .w = 30, .h = 20 } },
     });
 }
 
