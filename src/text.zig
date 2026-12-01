@@ -102,6 +102,8 @@ pub fn check(comptime Stack: type) void {
     }
 }
 
+pub const Atlas = @import("text/Atlas.zig");
+
 test Family {
     try std.testing.expect(Family.named("Inter") != Family.named("Iosevka"));
     try std.testing.expect(Family.named("Inter") != .sans);
@@ -114,5 +116,6 @@ test GlyphKey {
 }
 
 test {
+    _ = Atlas;
     _ = @import("testing/Text.zig");
 }
