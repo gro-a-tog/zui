@@ -7,7 +7,6 @@
 //! `@compileError`, as std/start.zig does for the root file.
 
 const geometry = @import("geometry.zig");
-const input = @import("input.zig");
 const style = @import("style.zig");
 const text = @import("text.zig");
 
@@ -31,10 +30,6 @@ pub const WindowOptions = struct {
     title: []const u8 = "zui",
     /// The size to ask for, in logical pixels.
     size: geometry.Size = .{ .w = 800, .h = 600 },
-    /// The bindings that key presses in the window go through. The window
-    /// keeps the slice, so it lives as long as the window. A platform does
-    /// not read it.
-    keymap: []const input.Binding = &input.default_keymap,
 };
 
 /// Fails to compile unless `Platform` is a platform. A platform declares:

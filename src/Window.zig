@@ -705,15 +705,26 @@ pub fn Window(comptime Backend: type) type {
         pub fn init(gpa: Allocator, io: Io, comptime Root: type, props: Root.Props, options: Self.Options) !@This() {
             if (RendererContext != void) @compileError(@typeName(Backend.Renderer) ++ " takes a context: create the window with `initShared`");
             var none: void = {};
-            return initShared(gpa, io, &none, Root, props, options);
+            return initShared(gpa, io, &none, Root, props, options, .{});
         }
 
-        /// Creates a window as `init` does, whose renderer takes `context`.
-        /// The context outlives the window and keeps its address.
-        pub fn initShared(gpa: Allocator, io: Io, context: *RendererContext, comptime Root: type, props: Root.Props, options: Self.Options) !@This() {
+        /// Creates a window as `init` does, whose renderer takes `context`
+        /// and whose text system takes `text_options`, which hold the
+        /// options of its text stack. The context outlives the window and
+        /// keeps its address. A renderer with no `Context` takes a pointer to
+        /// `{}`, as `init` hands it.
+        pub fn initShared(
+            gpa: Allocator,
+            io: Io,
+            context: *RendererContext,
+            comptime Root: type,
+            props: Root.Props,
+            options: Self.Options,
+            text_options: text.System(Backend.Text).Options,
+        ) !@This() {
             var core: Self = try .init(gpa, io, Root, props, options);
             errdefer core.deinit();
-            var system: text.System(Backend.Text) = try .init(gpa, io, .{});
+            var system: text.System(Backend.Text) = try .init(gpa, io, text_options);
             errdefer system.deinit(gpa);
             const size = deviceSize(options.size, options.scale);
             const renderer: Backend.Renderer = if (RendererContext == void)

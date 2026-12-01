@@ -33,7 +33,9 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const backend = @import("backend.zig");
+const geometry = @import("geometry.zig");
 const input = @import("input.zig");
+const TextSystem = @import("text.zig").System;
 const Core = @import("Window.zig");
 
 /// What `App.run` has done since `init`.
@@ -69,6 +71,20 @@ pub fn App(comptime Backend: type) type {
 
         pub const Options = Backend.Platform.Options;
         const RendererContext = Core.Window(Backend).RendererContext;
+
+        /// What `openWindow` takes: what the platform opens the window
+        /// with, the bindings that its key presses go through, and the
+        /// options of the text system that shapes and draws its text, whose
+        /// type depends on the backend's text stack.
+        pub const WindowOptions = struct {
+            title: []const u8 = "zui",
+            /// The size to ask for, in logical pixels.
+            size: geometry.Size = .{ .w = 800, .h = 600 },
+            /// The window keeps the slice, so it lives as long as the
+            /// window.
+            keymap: []const input.Binding = &input.default_keymap,
+            text: TextSystem(Backend.Text).Options = .{},
+        };
 
         /// One open window.
         pub const Window = struct {
@@ -171,19 +187,17 @@ pub fn App(comptime Backend: type) type {
         /// Opens a window whose root view is a `Root`. The app keeps
         /// whatever `props` points at alive until the window closes. The
         /// window is the app's: it stays valid until `closeWindow`, until
-        /// the user closes it during `run`, or until `deinit`. Its key
-        /// presses go through `options.keymap`, which the app keeps alive as
-        /// long as the window.
+        /// the user closes it during `run`, or until `deinit`.
         ///
         /// Nothing is drawn here. `run` draws the first frame when the
         /// platform says the size it gave the window, which may differ from
         /// the size asked for.
-        pub fn openWindow(app: *Self, comptime Root: type, props: Root.Props, options: backend.WindowOptions) !*Window {
+        pub fn openWindow(app: *Self, comptime Root: type, props: Root.Props, options: WindowOptions) !*Window {
             const gpa = app.gpa;
             try app.windows.ensureUnusedCapacity(gpa, 1);
             const window = try gpa.create(Window);
             errdefer gpa.destroy(window);
-            const platform_window = try app.platform.openWindow(options);
+            const platform_window = try app.platform.openWindow(.{ .title = options.title, .size = options.size });
             errdefer app.platform.closeWindow(platform_window);
             window.* = .{ .platform = platform_window, .content = undefined };
             window.content = try .initShared(gpa, app.io, &app.renderers, Root, props, .{
@@ -192,7 +206,7 @@ pub fn App(comptime Backend: type) type {
                 .surface = platform_window.surface(),
                 .keymap = options.keymap,
                 .wake = &window.queue,
-            });
+            }, options.text);
             app.windows.appendAssumeCapacity(window);
             return window;
         }
@@ -306,7 +320,6 @@ pub fn App(comptime Backend: type) type {
 }
 
 const testing = std.testing;
-const geometry = @import("geometry.zig");
 const Tape = @import("Tape.zig");
 const Ui = @import("Ui.zig");
 
@@ -979,6 +992,16 @@ test "a window's key presses go through the keymap that openWindow gives it, and
     try wake(&app, &.{ resized(0, 100, 100), resized(1, 100, 100) });
     try wake(&app, &.{ ctrlS(0), ctrlS(1) });
     try testing.expectEqual(.{ 1, 0 }, .{ saves[0], saves[1] });
+}
+
+test "a window's text system takes the options that openWindow gives it, and the defaults otherwise" {
+    var log: Probe.Log = .{};
+    var app: TestApp = try .init(testing.allocator, testing.io, .{});
+    defer app.deinit();
+    const small = try app.openWindow(Probe, .{ .log = &log }, .{ .text = .{ .line_budget = 4096 } });
+    const plain = try app.openWindow(Probe, .{ .log = &log }, .{});
+    try testing.expectEqual(4096, small.content.text.lines.budget);
+    try testing.expectEqual((TestApp.WindowOptions{}).text.line_budget, plain.content.text.lines.budget);
 }
 
 /// A view that asks once to run after the delay its props give, and one
