@@ -151,10 +151,14 @@ pub fn System(comptime Stack: type) type {
             }
             const records = cached.records[0..cached.record_count];
             const image_tint: geometry.Color = .{ .r = 255, .g = 255, .b = 255, .a = options.color.a };
-            for (try out.addManyAsSlice(gpa, records.len), records) |*to, from| {
-                to.* = from;
-                to.rect.x += options.origin.x;
-                to.rect.y += options.origin.y;
+            const placed = try out.addManyAsSlice(gpa, records.len);
+            // One copy of them all, then a pass that reads the kept records
+            // and writes only what differs. Changing each record as it is
+            // copied compiles to stores that stall the loads after them.
+            @memcpy(placed, records);
+            for (placed, records) |*to, from| {
+                to.rect.x = from.rect.x + options.origin.x;
+                to.rect.y = from.rect.y + options.origin.y;
                 to.color = if (from.kind == .glyph) options.color else image_tint;
             }
         }

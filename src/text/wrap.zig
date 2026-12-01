@@ -181,7 +181,8 @@ pub fn place(
             breaks.appendAssumeCapacity(.{ .glyph = @intCast(index), .x = x, .content_end = content_end, .mandatory = false });
         }
         x += glyph.advance;
-        if (!isBlank(bytes[glyph.cluster])) content_end = x;
+        const is_blank = glyph.cluster < bytes.len and isBlank(bytes[glyph.cluster]);
+        if (!is_blank) content_end = x;
     }
     if (!is_in_text_order) breaks.shrinkRetainingCapacity(breaks_before);
     breaks.appendAssumeCapacity(.{

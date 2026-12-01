@@ -213,7 +213,8 @@ pub fn find(cache: *LineCache, key: Key) ?text.LineRef {
     const line = &cache.slots.items[slot];
     if (!line.key.eql(key)) return null;
     const ref: text.LineRef = .{ .index = slot, .generation = line.generation };
-    assert(cache.touch(ref));
+    const is_live = cache.touch(ref);
+    assert(is_live);
     return ref;
 }
 
@@ -319,7 +320,8 @@ fn contentWidth(breaks: []const wrap.Break) f32 {
 fn evict(cache: *LineCache, gpa: Allocator, slot: u32) void {
     const line = &cache.slots.items[slot];
     cache.unlink(slot);
-    assert(cache.index.remove(line.key.hash));
+    const was_indexed = cache.index.remove(line.key.hash);
+    assert(was_indexed);
     cache.removed += 1;
     // std's map leaves a tombstone for each removal, and lookups walk over
     // them until a rehash clears them.
