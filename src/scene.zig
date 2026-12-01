@@ -253,10 +253,16 @@ fn hasBorder(widths: geometry.Edges) bool {
 pub fn compose(scene: *Scene, gpa: Allocator, root: u32) Allocator.Error!void {
     scene.placements.clearRetainingCapacity();
     scene.items.clearRetainingCapacity();
-    try composeSegment(scene, gpa, root, .{}, .{ .w = scene.viewport.w, .h = scene.viewport.h });
+    // A segment is reached once. It has one run more than it has children,
+    // and every segment but the root is one child, so twice the segments
+    // bounds the items.
+    const count = scene.segments.items.len;
+    try scene.placements.ensureTotalCapacity(gpa, count);
+    try scene.items.ensureTotalCapacity(gpa, 2 * count);
+    composeSegment(scene, root, .{}, .{ .w = scene.viewport.w, .h = scene.viewport.h });
 }
 
-fn composeSegment(scene: *Scene, gpa: Allocator, index: u32, offset: Point, clip: Rect) Allocator.Error!void {
+fn composeSegment(scene: *Scene, index: u32, offset: Point, clip: Rect) void {
     const segment = &scene.segments.items[index];
     const len: u32 = @intCast(segment.records.items.len);
     const bounds = segment.bounds;
@@ -264,18 +270,18 @@ fn composeSegment(scene: *Scene, gpa: Allocator, index: u32, offset: Point, clip
         offset.x + bounds.x < clip.x + clip.w and offset.x + bounds.x + bounds.w > clip.x and
         offset.y + bounds.y < clip.y + clip.h and offset.y + bounds.y + bounds.h > clip.y;
     const placement: u32 = @intCast(scene.placements.items.len);
-    if (is_visible) try scene.placements.append(gpa, .{ .offset = offset, .clip = clip });
+    if (is_visible) scene.placements.appendAssumeCapacity(.{ .offset = offset, .clip = clip });
 
     var first: u32 = 0;
     for (segment.children.items) |child| {
         if (is_visible and child.before > first) {
-            try scene.items.append(gpa, .{ .segment = index, .first = first, .len = child.before - first, .placement = placement });
+            scene.items.appendAssumeCapacity(.{ .segment = index, .first = first, .len = child.before - first, .placement = placement });
             first = child.before;
         }
-        try composeSegment(scene, gpa, child.segment, .{ .x = offset.x + child.origin.x, .y = offset.y + child.origin.y }, clip);
+        composeSegment(scene, child.segment, .{ .x = offset.x + child.origin.x, .y = offset.y + child.origin.y }, clip);
     }
     if (is_visible and len > first) {
-        try scene.items.append(gpa, .{ .segment = index, .first = first, .len = len - first, .placement = placement });
+        scene.items.appendAssumeCapacity(.{ .segment = index, .first = first, .len = len - first, .placement = placement });
     }
 }
 

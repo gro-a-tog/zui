@@ -40,6 +40,10 @@ key: Tape.Key,
 /// That view's tape. It points into the window's rows, which move when a
 /// mount adds a row.
 tape: *Tape,
+/// The columns of that tape, and its length while the body runs. Finding
+/// the columns again for every element costs more than writing one, so the
+/// tape learns its new length only when the body ends.
+nodes: std.MultiArrayList(Tape.Element).Slice = .empty,
 /// Where that view's open elements start in `core.open`.
 base: usize,
 err: ?Allocator.Error = null,
@@ -47,9 +51,15 @@ err: ?Allocator.Error = null,
 /// Opens an element that arranges the elements declared before its `close`.
 /// A body declares one element, or one mounted view, at its top, and
 /// everything else inside it.
-pub fn open(ui: *Ui, box: style.Box) Node {
+///
+/// Inline, so that the fields of `box` go from the call straight into the
+/// tape's columns. Handed over as one value in memory, a box costs about as
+/// much again to read back as the element costs to write.
+pub inline fn open(ui: *Ui, box: style.Box) Node {
+    const core = ui.core;
+    if (core.open.items.len == core.open.capacity) ui.reserveOpen() catch |err| return ui.fail(err);
     const element = ui.append(.box, box) catch |err| return ui.fail(err);
-    ui.core.open.appendAssumeCapacity(.{ .node = element.index, .key = element.key, .children = 0 });
+    core.open.appendAssumeCapacity(.{ .node = element.index, .key = element.key, .children = 0 });
     return @fromBackingInt(element.index);
 }
 
@@ -60,7 +70,7 @@ pub fn close(ui: *Ui, node: Node) void {
     assert(core.open.items.len > ui.base);
     const innermost = core.open.pop().?;
     assert(innermost.node == @backingInt(node));
-    ui.tape.nodes.items(.end)[innermost.node] = @intCast(ui.tape.nodes.len);
+    ui.nodes.items(.end)[innermost.node] = @intCast(ui.nodes.len);
 }
 
 /// Mounts a child view of type `V` in a slot that `box` sizes and paints,
@@ -77,7 +87,7 @@ pub fn mount(ui: *Ui, comptime V: type, props: V.Props, box: style.Box) Node {
     const core = ui.core;
     const child = core.mountView(V, slot.key, ui.current, slot.index) catch |err| return ui.fail(err);
     ui.tape = core.tapeOf(ui.current);
-    ui.tape.nodes.items(.payload)[slot.index] = child;
+    ui.nodes.items(.payload)[slot.index] = child;
 
     const hash = view.hashProps(props);
     const views = core.views.slice();
@@ -97,15 +107,18 @@ pub fn run(ui: *Ui, comptime V: type, state: *V, index: u32, props: V.Props) All
     const outer_view = ui.current;
     const outer_key = ui.key;
     const outer_base = ui.base;
+    const outer_nodes = ui.nodes;
 
     ui.current = index;
     ui.key = core.views.items(.key)[index];
     ui.base = core.open.items.len;
     ui.tape = core.beginRender(index);
+    ui.nodes = ui.tape.nodes.slice();
     const result: Allocator.Error!void = state.render(ui, props);
     result catch |err| {
         if (ui.err == null) ui.err = err;
     };
+    ui.tape.nodes.len = ui.nodes.len;
     // A failed body leaves its view and every view above it marked to run,
     // and sweeps nothing: it may have stopped before a mount it would make.
     if (ui.err) |err| return err;
@@ -116,18 +129,17 @@ pub fn run(ui: *Ui, comptime V: type, state: *V, index: u32, props: V.Props) All
     ui.key = outer_key;
     ui.base = outer_base;
     ui.tape = core.tapeOf(outer_view);
+    ui.nodes = outer_nodes;
 }
 
 const Appended = struct { index: u32, key: Tape.Key };
 
-fn append(ui: *Ui, kind: Tape.Kind, box: style.Box) Allocator.Error!Appended {
+inline fn append(ui: *Ui, kind: Tape.Kind, box: style.Box) Allocator.Error!Appended {
     if (ui.err) |err| return err;
     const core = ui.core;
-    const nodes = &ui.tape.nodes;
-    try nodes.ensureUnusedCapacity(core.gpa, 1);
-    try core.open.ensureUnusedCapacity(core.gpa, 1);
+    if (ui.nodes.len == ui.nodes.capacity) try ui.reserveNode();
 
-    const index: u32 = @intCast(nodes.len);
+    const index: u32 = @intCast(ui.nodes.len);
     var parent = index;
     var parent_key = ui.key;
     var ordinal: u32 = 0;
@@ -142,7 +154,8 @@ fn append(ui: *Ui, kind: Tape.Kind, box: style.Box) Allocator.Error!Appended {
     }
 
     const key = Tape.hashKey(parent_key, box.id, ordinal);
-    nodes.appendAssumeCapacity(.{
+    ui.nodes.len += 1;
+    ui.nodes.set(index, .{
         .kind = kind,
         .parent = parent,
         .end = index + 1,
@@ -166,6 +179,22 @@ fn append(ui: *Ui, kind: Tape.Kind, box: style.Box) Allocator.Error!Appended {
         .rect = undefined,
     });
     return .{ .index = index, .key = key };
+}
+
+/// Makes room in the tape for one more element.
+fn reserveNode(ui: *Ui) Allocator.Error!void {
+    @branchHint(.cold);
+    const nodes = &ui.tape.nodes;
+    nodes.len = ui.nodes.len;
+    try nodes.ensureUnusedCapacity(ui.core.gpa, 1);
+    ui.nodes = nodes.slice();
+}
+
+/// Makes room for one more open element.
+fn reserveOpen(ui: *Ui) Allocator.Error!void {
+    @branchHint(.cold);
+    if (ui.err) |err| return err;
+    try ui.core.open.ensureUnusedCapacity(ui.core.gpa, 1);
 }
 
 /// Keeps the first failure and returns a node for the caller to hand back.

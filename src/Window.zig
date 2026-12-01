@@ -27,10 +27,11 @@ const Tape = @import("Tape.zig");
 const Ui = @import("Ui.zig");
 const view = @import("view.zig");
 const Self = @This();
+const Rows = std.MultiArrayList(view.Record);
 
 gpa: Allocator,
 io: Io,
-views: std.MultiArrayList(view.Record) = .empty,
+views: Rows = .empty,
 /// Rows whose view was destroyed. It always has room for every row, so that
 /// destroying a view cannot fail.
 free_views: std.ArrayList(u32) = .empty,
@@ -138,7 +139,7 @@ pub fn update(core: *Self) Allocator.Error!bool {
     if (!marks.render and !marks.layout and core.repaint.items.len == 0 and !core.is_stale) return false;
     core.is_stale = true;
     if (marks.render) try core.render();
-    _ = try core.layoutView(root, core.scene.viewport.w, core.scene.viewport.h);
+    _ = try core.layoutView(core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
     try core.paint();
     try composeScene(&core.scene, core.gpa, core.views.items(.segment)[root]);
     core.stats.placements = @intCast(core.scene.placements.items.len);
@@ -226,67 +227,81 @@ pub fn endRender(core: *Self, index: u32) void {
     }
 }
 
-/// The context `layout.run` hands back with each slot it sizes.
-const Leaf = struct { core: *Self, parent: u32 };
+/// The context `layout.run` hands back with each slot it sizes: the rows,
+/// which do not move during layout, and which view each slot mounts.
+const Leaf = struct {
+    core: *Self,
+    views: Rows.Slice,
+    payloads: []const u32,
+};
 
 /// Sizes the view a slot mounts. With no width it answers the size of the
 /// view's content, and with one, the height the view needs at that width.
 /// A view that is clean answers from what its last layout left.
 fn leafSize(leaf: Leaf, node: Tape.Node, width: ?f32) Allocator.Error!geometry.Size {
-    const core = leaf.core;
-    const views = core.views.slice();
-    const index = views.items(.tape)[leaf.parent].nodes.items(.payload)[@backingInt(node)];
+    const views = leaf.views;
+    const index = leaf.payloads[@backingInt(node)];
     const marks = &views.items(.dirty)[index];
     const unbounded = std.math.inf(f32);
     if (width) |given| {
         if (marks.has_measured and (!marks.takes_width or views.items(.measured_width)[index] == given)) {
             return views.items(.measured)[index];
         }
-        const size = try core.layoutView(index, given, unbounded);
+        const size = try leaf.core.layoutView(views, index, given, unbounded);
         views.items(.measured)[index] = size;
         views.items(.measured_width)[index] = given;
         marks.has_measured = true;
         return size;
     }
     if (marks.has_content) return views.items(.content)[index];
-    const size = try core.layoutView(index, unbounded, unbounded);
+    const size = try leaf.core.layoutView(views, index, unbounded, unbounded);
     views.items(.content)[index] = size;
     marks.has_content = true;
     return size;
 }
 
+/// Whether the rectangles of view `index` are those of its tape as it is
+/// now, laid out in `width` by `height`. A space differs only along an axis
+/// the view takes its size from.
+fn isLaidOut(views: Rows.Slice, index: u32, width: f32, height: f32) bool {
+    const marks = views.items(.dirty)[index];
+    const space = views.items(.space)[index];
+    return !marks.layout and
+        (!marks.takes_width or space.width == width) and
+        (!marks.takes_height or space.height == height);
+}
+
 /// Lays out the tape of view `index` in `width` by `height`, and then the
 /// views it mounts in the content boxes of their slots. Returns the size of
-/// the view. Nothing runs when the tape is as it was laid out and the space
-/// is the same along every axis the view takes its size from.
-fn layoutView(core: *Self, index: u32, width: f32, height: f32) Allocator.Error!geometry.Size {
-    const views = core.views.slice();
+/// the view. Nothing runs for a view that `isLaidOut`.
+fn layoutView(core: *Self, views: Rows.Slice, index: u32, width: f32, height: f32) Allocator.Error!geometry.Size {
+    if (isLaidOut(views, index, width, height)) return views.items(.size)[index];
     const marks = &views.items(.dirty)[index];
-    const space = &views.items(.space)[index];
-    if (!marks.layout and
-        (!marks.takes_width or space.width == width) and
-        (!marks.takes_height or space.height == height))
-    {
-        return views.items(.size)[index];
-    }
     if (!marks.paint) {
         try core.repaint.append(core.gpa, index);
         marks.paint = true;
     }
     const tape = &views.items(.tape)[index];
-    const size = try layout.run(tape, .{ .width = width, .height = height, .scale = core.scene.scale }, Leaf{ .core = core, .parent = index }, leafSize);
+    const nodes = tape.nodes.slice();
+    const leaf: Leaf = .{ .core = core, .views = views, .payloads = nodes.items(.payload) };
+    const size = try layout.run(tape, .{ .width = width, .height = height, .scale = core.scene.scale }, leaf, leafSize);
     marks.layout = false;
-    space.* = .{ .width = width, .height = height };
+    views.items(.space)[index] = .{ .width = width, .height = height };
     views.items(.size)[index] = size;
     core.stats.layouts += 1;
 
     // A slot's height is final only now, and `leafSize` never hears it.
-    const nodes = tape.nodes.slice();
+    const rects = nodes.items(.rect);
+    const layouts = nodes.items(.layout);
+    const slots = views.items(.slot);
     for (views.items(.children)[index].items) |child| {
-        const slot = views.items(.slot)[child];
-        const rect = nodes.items(.rect)[slot];
-        const padding = nodes.items(.layout)[slot].padding;
-        _ = try core.layoutView(child, @max(rect.w - padding.left - padding.right, 0), @max(rect.h - padding.top - padding.bottom, 0));
+        const slot = slots[child];
+        const rect = rects[slot];
+        const padding = layouts[slot].padding;
+        const child_width = @max(rect.w - padding.left - padding.right, 0);
+        const child_height = @max(rect.h - padding.top - padding.bottom, 0);
+        if (isLaidOut(views, child, child_width, child_height)) continue;
+        _ = try core.layoutView(views, child, child_width, child_height);
     }
     return size;
 }
@@ -382,10 +397,13 @@ pub fn Window(comptime Backend: type) type {
         core: Self,
         renderer: Backend.Renderer,
 
+        pub const Options = Self.Options;
+        pub const FrameStats = Self.FrameStats;
+
         /// Creates a window whose root view is a `Root`. The app keeps
         /// whatever `props` points at alive until `deinit`. Nothing is drawn
         /// until the first `frame`.
-        pub fn init(gpa: Allocator, io: Io, comptime Root: type, props: Root.Props, options: Options) !@This() {
+        pub fn init(gpa: Allocator, io: Io, comptime Root: type, props: Root.Props, options: Self.Options) !@This() {
             var core: Self = try .init(gpa, io, Root, props, options);
             errdefer core.deinit();
             const device_size: [2]u32 = .{ @round(options.size.w * options.scale), @round(options.size.h * options.scale) };
