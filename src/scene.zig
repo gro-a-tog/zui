@@ -949,8 +949,10 @@ fn openClip(scale: f32, tape: *Tape, segment: *Segment, index: u32) Rect {
         var bottom = clip.rect.y + clip.rect.h;
         var child = n + 1;
         while (child < ends[n]) : (child = ends[child]) {
-            right = @max(right, rects[child].x + rects[child].w + padding.right);
-            bottom = @max(bottom, rects[child].y + rects[child].h + padding.bottom);
+            // The layout's padding holds the border, which is outside the
+            // clip.
+            right = @max(right, rects[child].x + rects[child].w + padding.right - widths.right);
+            bottom = @max(bottom, rects[child].y + rects[child].h + padding.bottom - widths.bottom);
         }
         // A virtual list holds every row, declared or not.
         if (clip.list) |list| {

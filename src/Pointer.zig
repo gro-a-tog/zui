@@ -952,9 +952,9 @@ const Harness = @import("testing.zig").Harness;
 const Rect = geometry.Rect;
 
 /// A bar 20 high over a list that takes the rest of a window 100 by 120:
-/// ten clickable rows 30 high in a scroll container whose border and
-/// padding are 2. The list's clip is 96 by 96 from (2, 22), and its content
-/// is 302 high, so it scrolls by at most 206.
+/// ten clickable rows 30 high in a scroll container whose border is 2. The
+/// list's clip is 96 by 96 from (2, 22), and its content is 300 high, so it
+/// scrolls by at most 204.
 const Feed = struct {
     pub const Props = struct { state: *State };
 
@@ -978,7 +978,7 @@ const Feed = struct {
         const top = ui.wasClicked(bar);
         ui.close(bar);
         if (!state.shows_list) return;
-        const list = ui.scroll(.{ .id = .named("list"), .width = .fill, .height = .fill, .padding = .all(2), .border = .{ .widths = .all(2), .color = paint.rest_edge } });
+        const list = ui.scroll(.{ .id = .named("list"), .width = .fill, .height = .fill, .border = .{ .widths = .all(2), .color = paint.rest_edge } });
         defer ui.close(list);
         if (state.reads) state.read = ui.scrollOffset(list);
         if (state.jump) |y| ui.scrollTo(list, .{ .y = y });
@@ -1067,8 +1067,8 @@ test "a scroll stops where the content ends, and one past it does nothing" {
     const list: Harness.Target = .{ .id = .named("list") };
 
     try feed.scroll(list, .{ .y = 1000 });
-    try testing.expectEqual(Point{ .y = 206 }, try feed.scrollOffset(list));
-    try expectRowsAt(feed, 22 - 206);
+    try testing.expectEqual(Point{ .y = 204 }, try feed.scrollOffset(list));
+    try expectRowsAt(feed, 22 - 204);
     try feed.scroll(list, .{ .y = 10 });
     try testing.expectEqual(0, feed.lastFrame().frames);
     // A list that scrolls up and down ignores a scroll to the side.
@@ -1183,7 +1183,7 @@ test "code scrolls a container while it renders and when it reacts to a click" {
     state.jump = 1000;
     feed.window.invalidate();
     try feed.settle();
-    try testing.expectEqual(Point{ .y = 206 }, try feed.scrollOffset(list));
+    try testing.expectEqual(Point{ .y = 204 }, try feed.scrollOffset(list));
 
     state.jump = null;
     try feed.click(.{ .id = .named("bar") });
