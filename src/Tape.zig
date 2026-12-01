@@ -6,7 +6,9 @@
 //! rectangle into the same rows.
 //!
 //! Modelled on std/zig/Ast.zig: `nodes` is a `MultiArrayList`, and a node
-//! refers to anything of variable size by index.
+//! refers to anything of variable size by index. What few elements have
+//! lives in a list beside `nodes`, as `extra_data` does there, so that an
+//! element which lacks it pays nothing for it.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -95,13 +97,67 @@ pub const Element = struct {
     rect: geometry.Rect,
 };
 
+/// An element that input can reach: what it declared past layout and paint.
+/// Most elements declare none of it and have no target.
+pub const Target = struct {
+    /// The element, as an index into `nodes`.
+    node: u32,
+    flags: Flags,
+    hover: style.Look,
+
+    pub const Flags = bitpack struct(u8) {
+        clickable: bool = false,
+        /// The element has a hover look.
+        hover: bool = false,
+        _: u6 = 0,
+
+        /// What makes an element take the pointer.
+        pub const pointer: Flags = .{ .clickable = true, .hover = true };
+
+        /// Whether any flag of `wanted` is set.
+        pub fn hasAny(flags: Flags, wanted: Flags) bool {
+            return (@backingInt(flags) & @backingInt(wanted)) != 0;
+        }
+    };
+
+    /// What `box` declares for the element at `node`.
+    pub inline fn init(node: u32, box: style.Box) Target {
+        return .{
+            .node = node,
+            .flags = .{ .clickable = box.clickable, .hover = box.hover.isSet() },
+            .hover = box.hover,
+        };
+    }
+};
+
 nodes: std.MultiArrayList(Element) = .empty,
+/// The elements that input can reach, in declaration order.
+targets: std.ArrayList(Target) = .empty,
 
 pub const empty: Tape = .{};
 
 pub fn deinit(tape: *Tape, gpa: Allocator) void {
     tape.nodes.deinit(gpa);
+    tape.targets.deinit(gpa);
     tape.* = undefined;
+}
+
+/// Forgets every element and keeps the memory, for the next run of the
+/// view's body.
+pub fn clear(tape: *Tape) void {
+    tape.nodes.clearRetainingCapacity();
+    tape.targets.clearRetainingCapacity();
+}
+
+/// The target of the element at `node`, as an index into `targets`, or null
+/// when the element has none.
+pub fn targetOf(tape: *const Tape, node: u32) ?u32 {
+    const index = std.sort.binarySearch(Target, tape.targets.items, node, orderNode) orelse return null;
+    return @intCast(index);
+}
+
+fn orderNode(node: u32, target: Target) std.math.Order {
+    return std.math.order(node, target.node);
 }
 
 test hashKey {

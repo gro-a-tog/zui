@@ -53,7 +53,8 @@ stats: FrameStats = .{},
 /// The root view is always row 0.
 pub const root = 0;
 
-const root_key: Tape.Key = @fromBackingInt(1);
+/// The key of the root view, which no slot mounts.
+pub const root_key: Tape.Key = @fromBackingInt(1);
 
 /// What one frame did.
 pub const FrameStats = struct {
@@ -210,8 +211,11 @@ pub fn mountView(core: *Self, comptime V: type, key: Tape.Key, parent: u32, slot
 pub fn beginRender(core: *Self, index: u32) *Tape {
     core.views.items(.renders)[index] +%= 1;
     core.stats.views_rendered += 1;
+    // The rectangles are those of the elements that are about to go, which
+    // is so even when the body fails halfway.
+    core.views.items(.dirty)[index].layout = true;
     const tape = core.tapeOf(index);
-    tape.nodes.clearRetainingCapacity();
+    tape.clear();
     return tape;
 }
 
@@ -401,7 +405,7 @@ fn destroyView(core: *Self, index: u32) void {
     views.items(.header)[index] = undefined;
     const was_mounted = core.by_key.remove(views.items(.key)[index]);
     assert(was_mounted);
-    views.items(.tape)[index].nodes.clearRetainingCapacity();
+    views.items(.tape)[index].clear();
     views.items(.dirty)[index] = .{};
     const segment = &core.scene.segments.items[views.items(.segment)[index]];
     segment.records.clearRetainingCapacity();

@@ -118,7 +118,10 @@ pub fn run(ui: *Ui, comptime V: type, state: *V, index: u32, props: V.Props) All
     result catch |err| {
         if (ui.err == null) ui.err = err;
     };
-    ui.tape.nodes.len = ui.nodes.len;
+    // A mount that failed may have moved the rows and left `ui.tape` behind,
+    // and a body that failed further in left its own view in `ui.current`.
+    // The view and the columns are always of one body, so find the tape again.
+    core.tapeOf(ui.current).nodes.len = ui.nodes.len;
     // A failed body leaves its view and every view above it marked to run,
     // and sweeps nothing: it may have stopped before a mount it would make.
     if (ui.err) |err| return err;
@@ -178,7 +181,14 @@ inline fn append(ui: *Ui, kind: Tape.Kind, box: style.Box) Allocator.Error!Appen
         .payload = 0,
         .rect = undefined,
     });
+    if (box.isTarget()) try ui.appendTarget(.init(index, box));
     return .{ .index = index, .key = key };
+}
+
+/// Keeps what an element declared past layout and paint. Out of line, so
+/// that `open` stays small where it is inlined: few elements come here.
+noinline fn appendTarget(ui: *Ui, target: Tape.Target) Allocator.Error!void {
+    try ui.tape.targets.append(ui.core.gpa, target);
 }
 
 /// Makes room in the tape for one more element.

@@ -39,7 +39,21 @@ pub const Border = struct {
     color: Color = .transparent,
 };
 
-/// One element. Layout fields first, then paint.
+/// What an element paints differently while the pointer or the keyboard is
+/// on it. A null field keeps what the element declared. zui applies a look
+/// by rewriting the element's record, so a look runs no body and no layout,
+/// and so it has no field that layout reads.
+pub const Look = struct {
+    background: ?Color = null,
+    border_color: ?Color = null,
+
+    /// Whether the look changes anything.
+    pub inline fn isSet(look: Look) bool {
+        return look.background != null or look.border_color != null;
+    }
+};
+
+/// One element. Layout fields first, then paint, then input.
 pub const Box = struct {
     /// Tells this element from its siblings across frames. A stateful
     /// element, a mounted view, and an element declared in a loop need one.
@@ -57,6 +71,18 @@ pub const Box = struct {
     background: Color = .transparent,
     border: Border = .{},
     radius: geometry.Corners = .{},
+    /// What it paints while the pointer is over it or over an element
+    /// inside it.
+    hover: Look = .{},
+
+    /// It takes presses of the pointer's left button.
+    clickable: bool = false,
+
+    /// Whether the element asks for anything past layout and paint, which is
+    /// whether the tape keeps a `Tape.Target` for it.
+    pub inline fn isTarget(box: Box) bool {
+        return box.clickable or box.hover.isSet();
+    }
 };
 
 test Sizing {
