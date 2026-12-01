@@ -622,21 +622,30 @@ fn Leaf(comptime System: type) type {
 /// Sizes view `index` for the slot that mounts it. With no width it answers
 /// the size of the view's content, and with one, the height the view needs
 /// at that width. A view that is clean answers from what its last layout
-/// left.
+/// left. Layout asks this of every slot of a view it lays out, so the answer
+/// from what the view keeps is small enough for layout to inline.
 fn viewSize(core: *Self, system: anytype, views: Rows.Slice, index: u32, width: ?f32) @TypeOf(system.*).Error!geometry.Size {
-    const marks = &views.items(.dirty)[index];
-    const unbounded = std.math.inf(f32);
+    const marks = views.items(.dirty)[index];
     if (width) |given| {
         if (marks.has_measured and (!marks.takes_width or views.items(.measured_width)[index] == given)) {
             return views.items(.measured)[index];
         }
+    } else if (marks.has_content) return views.items(.content)[index];
+    return core.measureView(system, views, index, width);
+}
+
+/// Lays out view `index` for `viewSize`, and keeps the size it answers. Out
+/// of line, so that `viewSize` stays small wherever it is inlined.
+noinline fn measureView(core: *Self, system: anytype, views: Rows.Slice, index: u32, width: ?f32) @TypeOf(system.*).Error!geometry.Size {
+    const marks = &views.items(.dirty)[index];
+    const unbounded = std.math.inf(f32);
+    if (width) |given| {
         const size = try core.layoutView(system, views, index, given, unbounded);
         views.items(.measured)[index] = size;
         views.items(.measured_width)[index] = given;
         marks.has_measured = true;
         return size;
     }
-    if (marks.has_content) return views.items(.content)[index];
     const size = try core.layoutView(system, views, index, unbounded, unbounded);
     views.items(.content)[index] = size;
     marks.has_content = true;

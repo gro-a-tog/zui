@@ -151,8 +151,12 @@ pub fn run(
     // A tape that declares no flexbox lays out by passes that never look
     // for one, which cost what rows and columns cost before flexbox.
     // A tape with a grid lays its grids out by `grid`, which reads the
-    // flexbox fields of the items too.
-    if (tape.grids.items.len != 0) return runAs(true, true, Error, tape, space, context, leafSize);
+    // flexbox fields of the items too. Few tapes have one, and saying so
+    // keeps the code of the other passes as cheap as it was before grids.
+    if (tape.grids.items.len != 0) {
+        @branchHint(.unlikely);
+        return runAs(true, true, Error, tape, space, context, leafSize);
+    }
     if (tape.flexboxes.items.len == 0) return runAs(false, false, Error, tape, space, context, leafSize);
     return runAs(true, false, Error, tape, space, context, leafSize);
 }
