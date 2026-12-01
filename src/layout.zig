@@ -525,7 +525,7 @@ fn Pass(
                 const rect = &columns.rect[i];
                 const has_flexbox = flexible and columns.flexbox[i] != Tape.Flexbox.none;
                 const content = switch (columns.kind[i]) {
-                    .box => if (has_flexbox) pass.flexContent(axis, i) else contentExtent(flexible, axis, columns, i) orelse pass.flexContent(axis, i),
+                    .box, .icon => if (has_flexbox) pass.flexContent(axis, i) else contentExtent(flexible, axis, columns, i) orelse pass.flexContent(axis, i),
                     .slot, .text => try pass.leafContent(axis, i),
                 };
                 const padding = axis.leading(layout.padding) + axis.trailing(layout.padding);
@@ -994,7 +994,7 @@ fn Pass(
             const padding = axis.leading(layout.padding) + axis.trailing(layout.padding);
             const node: Tape.Node = @fromBackingInt(@intCast(c));
             const inside: f32 = switch (columns.kind[c]) {
-                .box => if (columns.end[c] == c + 1)
+                .box, .icon => if (columns.end[c] == c + 1)
                     0
                 else if (columns.flexbox[c] != Tape.Flexbox.none)
                     pass.flexContent(axis, c)
@@ -1024,7 +1024,7 @@ fn Pass(
                 const flexbox = columns.flexboxOf(i);
                 const padding = layout.padding.left + layout.padding.right;
                 const inside: f32 = switch (columns.kind[i]) {
-                    .box => blk: {
+                    .box, .icon => blk: {
                         var sum: f32 = 0;
                         var most: f32 = 0;
                         var k = i + 1;

@@ -24,6 +24,8 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
     const bench_step = b.step("bench", "Build the benchmark program in release mode");
     bench_step.dependOn(&b.addInstallArtifact(exe, .{}).step);
 
+    addCheck(b, exe);
+
     const tests = b.addTest(.{
         .name = "zui-bench",
         .root_module = b.createModule(.{
@@ -33,9 +35,37 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
             .imports = &.{.{ .name = "zui", .module = zui }},
         }),
     });
-    test_step.dependOn(&b.addRunArtifact(tests).step);
+    test_step.dependOn(&@import("tests.zig").run(b, tests).step);
 
     addTextExample(b, zui);
+}
+
+/// The step that fails when a scene of the benchmark costs more
+/// instructions per frame than `bench/baseline.zon` allows, and with
+/// `-Dupdate` writes the counts there instead. The program measures every
+/// scene each time, so its run never comes from the cache, and it holds
+/// the build's lock while it runs.
+///
+/// A project that fetches zui runs this function too, and its copy of zui
+/// holds nothing under `bench/`. So the baseline is a file argument, which
+/// only the program reads, when the step runs.
+fn addCheck(b: *std.Build, exe: *std.Build.Step.Compile) void {
+    const update = b.option(bool, "update", "Make bench-check write the instructions per frame it measured to bench/baseline.zon") orelse false;
+    const run = b.addRunArtifact(exe);
+    run.addArg("check");
+    run.addFileArg(b.path("bench/baseline.zon"));
+    run.stdio = .inherit;
+    const step = b.step("bench-check", "Fail when a scene of the benchmark costs more instructions per frame than bench/baseline.zon allows");
+    if (update) {
+        // The way std's build writes a generated file back into the source
+        // tree, as `std/Build/Step/UpdateSourceFiles.zig` describes.
+        const measured = run.addOutputFileArg("baseline.zon");
+        const write = b.addUpdateSourceFiles();
+        write.addCopyFileToSource(measured, "bench/baseline.zon");
+        step.dependOn(&write.step);
+    } else {
+        step.dependOn(&run.step);
+    }
 }
 
 /// The program that draws a frame of text on the CPU and saves it as a PNG.

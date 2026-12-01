@@ -60,10 +60,17 @@ zui exists to build a frame faster than gpui. Three rules keep it so.
 - **A steady frame allocates nothing.** Per-frame lists keep their capacity.
   The guard is a test that wraps the allocator in
   `std.testing.FailingAllocator` and compares its counts across a warm frame.
+- **No landing makes a frame cost more by accident.** `zig build
+  bench-check` counts the instructions of every scene of the benchmark and
+  fails when one costs more than 0.1% over `bench/baseline.zon`. `land.sh`
+  runs it. A cost you mean goes into the baseline with `zig build
+  bench-check -Dupdate`, in the commit that causes it, with the reason.
 - **A number needs its evidence.** A change on the frame path, which is
   declare, lay out, paint and compose, runs the benchmark in `bench/` before
   and after. Report the median, the range, the number of runs, and what
-  limits the result. One run is a ballpark, and say so.
+  limits the result. One run is a ballpark, and say so. A claim about
+  instructions covers every scene, since a change can leave one scene alone
+  and slow another.
 
 ## Interfaces, C, and libraries
 
@@ -127,9 +134,12 @@ A directory that would need a list of its files keeps none: `docs/research/`, `.
 | A steady frame allocates nothing. | The test "a warm frame allocates nothing" in `src/Window.zig`. |
 | A build step has an entry in the verification map. | `lint/checks/steps-in-map.sh`. |
 | A project that fetches zui can build it, so the build reads only files that `.paths` of `build.zig.zon` names. | `lint/checks/package.sh`. |
+| No landing makes a scene of the benchmark cost more instructions per frame than `bench/baseline.zon` allows, unless its commit raises the baseline and says why. | `zig build bench-check`, which `land.sh` runs after the tests and the linters. |
+| A test binary runs each time it is asked and prints its count. | `lint/checks/test-runs.sh`, which refuses a test run that does not go through `build/tests.zig`. |
+| A lane's build output does not outlive its landing. | `.audit/swarm/clean.sh`, which `land.sh` runs before each landing: it deletes the caches and build folders of every worktree whose lane has landed, and the main checkout's cache entries no build has touched for two days. `doctor.sh` of the `verify-zui` skill fails under 5 GB free. |
 | Evidence lives in the repository, not in a scratch directory, and a probe under `.audit/probes/` runs anywhere. | `lint/checks/no-scratch-paths.sh`. |
 | A recipe of the verification map states a test count as a floor, "at least N passed and none failed". | `lint/checks/recipe-counts.sh`. |
-| Each step of a recipe gives its own commands. | `lint/checks/recipe-steps.sh`. A break that edits more than one line is a patch in `.claude/skills/verify-zui/breaks/`. |
+| Each step of a recipe gives its own commands, which run as written: no placeholder, no loop or copy in prose, no program another recipe must build first, and a test run and a restore for each edit of the source. | `lint/checks/recipe-steps.sh`. A break that edits more than one line is a patch in `.claude/skills/verify-zui/breaks/`. |
 | A proof command reaches no desktop display. | `capture.sh` of the `verify-zui` skill gives every command it runs outside a session of `compositor.sh` a Wayland display that no compositor serves, and no X display. |
 | No AI attribution line in a commit, and no private word in a commit, a branch or a tag. | `.githooks/commit-msg` and `.githooks/pre-push`. `.githooks/post-checkout` deletes a leftover branch by itself. |
 
@@ -138,9 +148,10 @@ A directory that would need a list of its files keeps none: `docs/research/`, `.
 | Study std before a write, and name the std file you followed. | Only a reader can tell a model from a guess. |
 | Take a library from the owner's forge before writing its job by hand. | No check knows that a library exists. |
 | Work follows what changed. | Tests read the frame counters for the cases someone thought of. A new path that runs app code needs a new test. |
-| A number needs its evidence. | The benchmark runs only when someone runs it, and a loaded machine makes a threshold lie. |
+| A number in a report needs its evidence. | Instruction counts are checked, but a timing claim is run only when someone runs it, and a loaded machine makes a threshold on time lie. A lane reported its cost on one scene while it slowed another by 5.8%, which the speed guard found. |
 | A window proof runs inside the isolated compositor, never on the owner's desktop. | `capture.sh` keeps what it runs off the desktop, but nothing checks a program started without it. A runner that took a path in a recipe for a command opened four windows on the owner's desktop on 2026-12-01. |
 | A commit message says why, in whole sentences. | The owner's own commit hook checks style, outside this repository. |
+| Before a lane is launched, `python3 -I .audit/swarm/overlap.py` on its brief lists the lanes that have not landed and share its files, and their briefs are read first. | Launching happens in the parent's session, outside git, so nothing can refuse it. Lane clipboard was launched on 2026-12-01 while lane platform-text, which had the clipboard in its brief, was still running, and duplicated it. |
 | A lane of a swarm lands through `.audit/swarm/land.sh`: a merge, never a cherry-pick. | Nothing can tell a cherry-picked commit from another. The script is the supported way, and it will not start while a merge or a cherry-pick is half done. |
 | A lane whose change alters what a recipe prints updates that recipe, whichever lane wrote it. | Only running every recipe would show it, and the recipes that need a GPU or a window do not run in `zig build lint`. |
 | A finding a later reader needs, such as a fault report or a probe of a bug, goes under `.audit/probes/<lane>/` and is committed. | Nothing can tell a finding from a run's transcript under `.verify/`. |

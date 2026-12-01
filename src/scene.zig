@@ -13,6 +13,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const geometry = @import("geometry.zig");
+const icon = @import("icon.zig");
 const style = @import("style.zig");
 const Tape = @import("Tape.zig");
 const text_element = @import("text/element.zig");
@@ -279,6 +280,214 @@ pub const Segment = struct {
     };
 };
 
+/// What damage keeps of one segment: where the last `compose` placed it,
+/// what of the window it covered then, and what it was drawn with.
+/// `Scene.drawn` holds one for each segment, beside `segments` and not in
+/// them, so that `compose` reads no more of a segment than it did without
+/// damage.
+pub const Drawn = struct {
+    /// Where `compose` placed the segment: what it added to every record,
+    /// what it cut the segment by, and what it faded it by.
+    placement: Placement = .{ .clip = .{} },
+    /// What of the window the segment covered when damage last looked at
+    /// it, and the segment's `generation` then. A paint moves the
+    /// generation on, so a segment whose generation is still this one was
+    /// not painted since.
+    covered: Rect = .{},
+    generation: u32 = 0,
+    /// How many paints of the segment ended since `compose` last placed it.
+    /// Each moved its generation on by one, as each rewrite of a look does.
+    paints: u32 = 0,
+    /// Whether the segment was painted since `compose` last placed it.
+    is_painted: bool = false,
+    /// The records and clips the segment was drawn with, which a paint
+    /// leaves here for `compose` to compare with what it wrote. Swapped with
+    /// the segment's own lists and never copied, so each keeps its capacity.
+    records: std.ArrayList(Record) = .empty,
+    clips: std.ArrayList(Segment.Clip) = .empty,
+    /// Where each run of the segment was moved to when `compose` last
+    /// placed it, by the run's index, so that it finds a run that a scroll
+    /// moved since. A paint gives it the room.
+    origins: std.ArrayList(Point) = .empty,
+};
+
+/// A rectangle of whole device pixels, from the window's top-left corner.
+pub const PixelRect = struct {
+    x: u32 = 0,
+    y: u32 = 0,
+    w: u32 = 0,
+    h: u32 = 0,
+
+    /// The device pixels that `rect` reaches into, in logical pixels at
+    /// `scale`, inside a window `size` device pixels large. An edge between
+    /// two pixels moves out to the next boundary, so the result holds every
+    /// pixel the rectangle covers in part.
+    pub fn of(rect: Rect, scale: f32, size: [2]u32) PixelRect {
+        const width: f32 = @floatFromInt(size[0]);
+        const height: f32 = @floatFromInt(size[1]);
+        const left = std.math.clamp(@floor(rect.x * scale), 0, width);
+        const top = std.math.clamp(@floor(rect.y * scale), 0, height);
+        const right = std.math.clamp(@ceil((rect.x + rect.w) * scale), 0, width);
+        const bottom = std.math.clamp(@ceil((rect.y + rect.h) * scale), 0, height);
+        // Written so that a NaN, which compares false, reaches no pixel.
+        if (!(right > left and bottom > top)) return .{};
+        return .{ .x = @trunc(left), .y = @trunc(top), .w = @trunc(right - left), .h = @trunc(bottom - top) };
+    }
+
+    pub fn isEmpty(rect: PixelRect) bool {
+        return rect.w == 0 or rect.h == 0;
+    }
+
+    /// The smallest rectangle that holds both.
+    pub fn join(a: PixelRect, b: PixelRect) PixelRect {
+        const x = @min(a.x, b.x);
+        const y = @min(a.y, b.y);
+        return .{ .x = x, .y = y, .w = @max(a.x + a.w, b.x + b.w) - x, .h = @max(a.y + a.h, b.y + b.h) - y };
+    }
+
+    /// The pixels both hold, which is empty when they share none.
+    pub fn intersect(a: PixelRect, b: PixelRect) PixelRect {
+        const x = @max(a.x, b.x);
+        const y = @max(a.y, b.y);
+        const right = @min(a.x + a.w, b.x + b.w);
+        const bottom = @min(a.y + a.h, b.y + b.h);
+        if (right <= x or bottom <= y) return .{};
+        return .{ .x = x, .y = y, .w = right - x, .h = bottom - y };
+    }
+
+    /// Whether some pixel is in both.
+    pub fn overlaps(a: PixelRect, b: PixelRect) bool {
+        return a.x < b.x + b.w and b.x < a.x + a.w and a.y < b.y + b.h and b.y < a.y + a.h;
+    }
+
+    /// Whether every pixel of `b` is in `a`.
+    pub fn contains(a: PixelRect, b: PixelRect) bool {
+        return b.x >= a.x and b.y >= a.y and b.x + b.w <= a.x + a.w and b.y + b.h <= a.y + a.h;
+    }
+
+    /// How many pixels it holds.
+    pub fn pixels(rect: PixelRect) u64 {
+        return @as(u64, rect.w) * rect.h;
+    }
+};
+
+/// The device pixels that changed, as at most `capacity` rectangles that
+/// share no pixel. A buffer and a length with an `add` and a getter, as
+/// `prefixes_buffer` in std/Build/Cache.zig, so that it never allocates.
+pub const Damage = struct {
+    rects_buffer: [capacity]PixelRect = undefined,
+    rects_len: u8 = 0,
+
+    /// The most rectangles it keeps. A renderer draws the scene once for
+    /// each, and a compositor composites each.
+    pub const capacity = 8;
+
+    pub fn rects(damage: *const Damage) []const PixelRect {
+        return damage.rects_buffer[0..damage.rects_len];
+    }
+
+    pub fn isEmpty(damage: *const Damage) bool {
+        return damage.rects_len == 0;
+    }
+
+    pub fn clear(damage: *Damage) void {
+        damage.rects_len = 0;
+    }
+
+    /// Whether one rectangle of the damage holds every pixel of `rect`.
+    pub fn holds(damage: *const Damage, rect: PixelRect) bool {
+        if (rect.isEmpty()) return true;
+        for (damage.rects()) |held| {
+            if (held.contains(rect)) return true;
+        }
+        return false;
+    }
+
+    /// The smallest rectangle that holds every changed pixel.
+    pub fn bounds(damage: *const Damage) PixelRect {
+        var result: PixelRect = .{};
+        for (damage.rects()) |rect| result = if (result.isEmpty()) rect else result.join(rect);
+        return result;
+    }
+
+    /// Adds the pixels of `rect`. A rectangle merges into the smallest one
+    /// that holds both with every rectangle it shares a pixel with, and
+    /// with one that it fills a rectangle with exactly. When that leaves
+    /// more than `capacity`, the nearest two merge, which are the two whose
+    /// merged rectangle holds the fewest pixels that neither held.
+    pub fn add(damage: *Damage, rect: PixelRect) void {
+        if (damage.holds(rect)) return;
+        var next = rect;
+        while (true) {
+            next = damage.absorb(next);
+            if (damage.rects_len < capacity) break;
+            // Full. Merge `next` into its nearest, or else the nearest two
+            // of the rest, and look again for what the merge now touches.
+            var best: usize = damage.rects_len;
+            var best_other: usize = damage.rects_len;
+            var best_waste: u64 = std.math.maxInt(u64);
+            for (damage.rects(), 0..) |a, i| {
+                const waste = a.join(next).pixels() - a.pixels() - next.pixels();
+                if (waste < best_waste) {
+                    best = i;
+                    best_other = damage.rects_len;
+                    best_waste = waste;
+                }
+                for (damage.rects()[i + 1 ..], i + 1..) |b, j| {
+                    const pair_waste = a.join(b).pixels() - a.pixels() - b.pixels();
+                    if (pair_waste < best_waste) {
+                        best = i;
+                        best_other = j;
+                        best_waste = pair_waste;
+                    }
+                }
+            }
+            if (best_other == damage.rects_len) {
+                next = next.join(damage.rects_buffer[best]);
+                damage.remove(best);
+            } else {
+                const merged = damage.rects_buffer[best].join(damage.rects_buffer[best_other]);
+                damage.remove(best_other);
+                damage.remove(best);
+                // Two fewer, so this adds with room to spare.
+                damage.add(merged);
+            }
+        }
+        damage.rects_buffer[damage.rects_len] = next;
+        damage.rects_len += 1;
+    }
+
+    /// Adds every rectangle of `other`.
+    pub fn addAll(damage: *Damage, other: *const Damage) void {
+        for (other.rects()) |rect| damage.add(rect);
+    }
+
+    /// Takes every rectangle that `rect` should merge with out of the list,
+    /// and returns `rect` merged with them.
+    fn absorb(damage: *Damage, rect: PixelRect) PixelRect {
+        var merged = rect;
+        var i: usize = 0;
+        while (i < damage.rects_len) {
+            const other = damage.rects_buffer[i];
+            const joined = merged.join(other);
+            if (merged.overlaps(other) or joined.pixels() == merged.pixels() + other.pixels()) {
+                merged = joined;
+                damage.remove(i);
+                // The larger rectangle may now reach one passed over.
+                i = 0;
+            } else {
+                i += 1;
+            }
+        }
+        return merged;
+    }
+
+    fn remove(damage: *Damage, index: usize) void {
+        damage.rects_len -= 1;
+        damage.rects_buffer[index] = damage.rects_buffer[damage.rects_len];
+    }
+};
+
 pub const Scene = struct {
     /// The window's size in logical pixels.
     viewport: Size = .{},
@@ -294,8 +503,37 @@ pub const Scene = struct {
     /// lists after the renderer's `draw` returns.
     uploads: std.ArrayList(AtlasUpload) = .empty,
     upload_bytes: std.ArrayList(u8) = .empty,
+    /// The device pixels that changed since the frame a renderer last drew.
+    /// The core empties it after the renderer's `draw` returns.
+    damage: Damage = .{},
+    /// What damage keeps of each segment, by the segment's index. A
+    /// renderer does not read it.
+    drawn: std.ArrayList(Drawn) = .empty,
+    /// Whether the core works out `damage`, which it does for a renderer
+    /// that draws only the damage. Without, `damage` stays empty and no
+    /// frame does any work for it.
+    has_damage: bool = false,
 
     pub const empty: Scene = .{};
+
+    /// The window's size in device pixels, which is the size a renderer
+    /// draws.
+    pub fn pixelSize(scene: *const Scene) [2]u32 {
+        return .{ @round(scene.viewport.w * scene.scale), @round(scene.viewport.h * scene.scale) };
+    }
+
+    /// Adds to the damage every device pixel that `rect` reaches into, in
+    /// window coordinates and logical pixels.
+    pub fn damageRect(scene: *Scene, rect: Rect) void {
+        scene.damage.add(.of(rect, scene.scale, scene.pixelSize()));
+    }
+
+    /// Says that every pixel of the window changed.
+    pub fn damageAll(scene: *Scene) void {
+        const size = scene.pixelSize();
+        scene.damage.clear();
+        scene.damage.add(.{ .w = size[0], .h = size[1] });
+    }
 
     pub fn deinit(scene: *Scene, gpa: Allocator) void {
         for (scene.segments.items) |*segment| {
@@ -303,6 +541,12 @@ pub const Scene = struct {
             segment.children.deinit(gpa);
             segment.clips.deinit(gpa);
         }
+        for (scene.drawn.items) |*drawn| {
+            drawn.records.deinit(gpa);
+            drawn.clips.deinit(gpa);
+            drawn.origins.deinit(gpa);
+        }
+        scene.drawn.deinit(gpa);
         scene.segments.deinit(gpa);
         scene.placements.deinit(gpa);
         scene.items.deinit(gpa);
@@ -324,6 +568,26 @@ pub const Scene = struct {
 /// what it rasterizes on the way goes to `scene.uploads`. `frame` is the
 /// number of the frame, which `text/element.zig` explains.
 pub fn paint(
+    scene: *Scene,
+    gpa: Allocator,
+    system: anytype,
+    frame: u32,
+    tape: *Tape,
+    index: u32,
+    segments: []const u32,
+) @TypeOf(system.*).Error!void {
+    // A tape with no decor walks as it did before decors existed: no group
+    // of elements under an opacity to track, and no alpha to apply. Each
+    // has a copy of the walk, as `std/crypto/tls/Client.zig` has one of its
+    // decryption for each cipher.
+    if (tape.decors.items.len == 0) return paintTape(false, scene, gpa, system, frame, tape, index, segments);
+    return paintTape(true, scene, gpa, system, frame, tape, index, segments);
+}
+
+/// `paint` for a tape that has a decor when `decorated` is true, and has
+/// none otherwise.
+fn paintTape(
+    comptime decorated: bool,
     scene: *Scene,
     gpa: Allocator,
     system: anytype,
@@ -355,7 +619,7 @@ pub fn paint(
         .ends = nodes.items(.end),
         .len = nodes.len,
     };
-    while (runs.next(segment.records.items.len)) |run| {
+    while (runs.next(segment.records.items.len, decorated)) |run| {
         const first = segment.records.items.len;
         switch (run.kind) {
             // Each case is a loop of its own, so that the loop over elements
@@ -374,21 +638,25 @@ pub fn paint(
                 }
                 switch (element) {
                     .box => {},
-                    .slot => try appendChild(gpa, tape, segment, segments, n, runs.alpha),
+                    .slot => try appendChild(gpa, &nodes, segment, segments, n, rect, if (decorated) runs.alpha else 1),
                     .text => {
                         const drawn = try paintText(scene, gpa, system, frame, tape, segment, n);
                         low = @min(low, @Vector(2, f32){ drawn.x, drawn.y });
                         high = @max(high, @Vector(2, f32){ drawn.x + drawn.w, drawn.y + drawn.h });
                     },
+                    .icon => if (try paintIcon(scene, gpa, system, tape, segment, n)) |drawn| {
+                        low = @min(low, @Vector(2, f32){ drawn.x, drawn.y });
+                        high = @max(high, @Vector(2, f32){ drawn.x + drawn.w, drawn.y + drawn.h });
+                    },
                 }
             },
-            .decor => {
+            .decor => if (decorated) {
                 const drawn = try paintDecorated(scene, gpa, system, frame, tape, segment, segments, run, runs.alpha);
                 if (drawn) |rect| {
                     low = @min(low, @Vector(2, f32){ rect.x, rect.y });
                     high = @max(high, @Vector(2, f32){ rect.x + rect.w, rect.y + rect.h });
                 }
-            },
+            } else unreachable,
             .open => {
                 const rect = openClip(scene.scale, tape, segment, @intCast(run.start));
                 low = @min(low, @Vector(2, f32){ rect.x, rect.y });
@@ -404,7 +672,7 @@ pub fn paint(
         }
         // A run paints inside one set of elements with an opacity, so every
         // record it painted takes the same alpha, once.
-        if (runs.alpha != 1) {
+        if (decorated and runs.alpha != 1) {
             for (segment.records.items[first..]) |*record| record.* = record.faded(runs.alpha);
         }
     }
@@ -418,13 +686,26 @@ pub fn paint(
     segment.bounds = if (is_empty) .{} else .{ .x = low[0], .y = low[1], .w = high[0] - low[0], .h = high[1] - low[1] };
 }
 
-/// Adds the view that slot `n` of `tape` mounts to a segment's children,
-/// faded by `alpha`.
-fn appendChild(gpa: Allocator, tape: *Tape, segment: *Segment, segments: []const u32, n: usize, alpha: f32) Allocator.Error!void {
-    const nodes = tape.nodes.slice();
-    const rect = nodes.items(.rect)[n];
+/// Adds the view that slot `n` of `nodes` mounts, whose rectangle is
+/// `rect`, to a segment's children, faded by `alpha`, and makes room first.
+inline fn appendChild(gpa: Allocator, nodes: *const std.MultiArrayList(Tape.Element).Slice, segment: *Segment, segments: []const u32, n: usize, rect: Rect, alpha: f32) Allocator.Error!void {
+    if (segment.children.items.len == segment.children.capacity) try growChildren(gpa, segment);
+    appendChildAssumeCapacity(nodes, segment, segments, n, rect, alpha);
+}
+
+noinline fn growChildren(gpa: Allocator, segment: *Segment) Allocator.Error!void {
+    @branchHint(.cold);
+    try segment.children.ensureUnusedCapacity(gpa, 1);
+}
+
+/// `appendChild` once there is room. Out of line, as `paintText` is, and it
+/// calls nothing, so that it saves no register. The columns come by
+/// pointer, so that each costs one load: inline, the slot's code made the
+/// loop over elements spill, and with the columns found again from the
+/// tape, or the growth in here, a slot cost about 50 instructions.
+noinline fn appendChildAssumeCapacity(nodes: *const std.MultiArrayList(Tape.Element).Slice, segment: *Segment, segments: []const u32, n: usize, rect: Rect, alpha: f32) void {
     const padding = nodes.items(.layout)[n].padding;
-    try segment.children.append(gpa, .{
+    segment.children.appendAssumeCapacity(.{
         .segment = segments[nodes.items(.payload)[n]],
         .before = @intCast(segment.records.items.len),
         .origin = .{ .x = rect.x + padding.left, .y = rect.y + padding.top },
@@ -454,10 +735,13 @@ noinline fn paintDecorated(
     var drawn = appendDecorated(&segment.records, rect, nodes.items(.paint)[n], decor.shadow, decor.gradient, run.has_look);
     switch (nodes.items(.kind)[n]) {
         .box => {},
-        .slot => try appendChild(gpa, tape, segment, segments, n, alpha),
+        .slot => try appendChild(gpa, &nodes, segment, segments, n, rect, alpha),
         .text => {
             const text_rect = try paintText(scene, gpa, system, frame, tape, segment, n);
             drawn = if (drawn) |inside| hull(inside, text_rect) else text_rect;
+        },
+        .icon => if (try paintIcon(scene, gpa, system, tape, segment, n)) |icon_rect| {
+            drawn = if (drawn) |inside| hull(inside, icon_rect) else icon_rect;
         },
     }
     return drawn;
@@ -563,7 +847,8 @@ pub fn repaint(
 
 /// Appends the glyphs of text element `n` of `tape` to a segment, leaves
 /// room for a quad for each element after it, and returns a rectangle that
-/// holds the element and its text.
+/// holds the element and its text. The text learns where its glyphs are,
+/// which a look that colors it rewrites.
 ///
 /// Never inline, and it reads the element itself: with the code of a text
 /// in the loop of `paint`, or the loop handing it the element's columns, a
@@ -581,9 +866,64 @@ noinline fn paintText(
 ) @TypeOf(system.*).Error!Rect {
     const nodes = tape.nodes.slice();
     const rect = nodes.items(.rect)[n];
-    const size = try text_element.paint(system, gpa, tape, nodes.items(.payload)[n], rect, frame, scene, &segment.records);
+    const index = nodes.items(.payload)[n];
+    const first = segment.records.items.len;
+    const size = try text_element.paint(system, gpa, tape, index, rect, frame, scene, &segment.records);
+    const run = &tape.texts.items[index];
+    run.first_record = @intCast(first);
+    run.end_record = @intCast(segment.records.items.len);
     try segment.records.ensureUnusedCapacity(gpa, nodes.len - n + tape.decors.items.len);
     return .{ .x = rect.x, .y = rect.y, .w = @max(rect.w, size.w), .h = @max(rect.h, size.h) };
+}
+
+/// Appends the glyph record of icon element `n` of `tape` to a segment, and
+/// returns its rectangle, or null when it draws nothing. The icon learns
+/// where its record is. An icon at a size the atlas lacks is rasterized by
+/// the text stack of `system`, and its texels go to `scene.uploads`. A stack that declares no
+/// `rasterizeIcon`, which `text.check` does not ask for, draws no icon.
+/// Never inline, as `paintText` is not, so that a tape with no icon does
+/// not pay for its code.
+noinline fn paintIcon(
+    scene: *Scene,
+    gpa: Allocator,
+    system: anytype,
+    tape: *Tape,
+    segment: *Segment,
+    n: usize,
+) Allocator.Error!?Rect {
+    const nodes = tape.nodes.slice();
+    const entry = &tape.icons.items[nodes.items(.payload)[n]];
+    entry.record = Tape.Target.no_record;
+    if (comptime !@hasDecl(@TypeOf(system.stack), "rasterizeIcon")) return null;
+    const rasterizer: IconRasterizer(@TypeOf(system.stack)) = .{ .stack = &system.stack };
+    const record = try icon.record(&system.atlas, gpa, rasterizer, entry.drawn, nodes.items(.rect)[n], entry.color, scene) orelse return null;
+    entry.record = @intCast(segment.records.items.len);
+    try segment.records.append(gpa, record);
+    return record.rect;
+}
+
+const log = std.log.scoped(.icon);
+
+/// Hands an icon to a text stack to rasterize, as `icon.record` asks of a
+/// backend. An icon that the stack fails to draw, for any reason but
+/// memory, draws nothing: its raster in the atlas is empty, so the failure
+/// is logged once for each size. A broken document then costs its own
+/// pixels and not every frame, and a `text.System.Error` names the errors
+/// of glyphs and not of icons.
+fn IconRasterizer(comptime Stack: type) type {
+    return struct {
+        stack: *Stack,
+
+        pub fn rasterizeIcon(rasterizer: @This(), gpa: Allocator, drawn: icon.Icon, width: u16, height: u16, out: *std.ArrayList(u8)) Allocator.Error!void {
+            const start = out.items.len;
+            rasterizer.stack.rasterizeIcon(gpa, drawn, width, height, out) catch |err| {
+                if (err == error.OutOfMemory) return error.OutOfMemory;
+                log.warn("an icon {d} by {d} pixels drew nothing: {t}", .{ width, height, err });
+                out.shrinkRetainingCapacity(start);
+                try out.appendNTimes(gpa, 0, @as(usize, width) * height);
+            };
+        }
+    };
 }
 
 /// Opens the run of clip `index` of `tape` in `segment`, right after paint
@@ -701,8 +1041,11 @@ const Runs = struct {
     };
 
     /// Returns the next run. `record` is where the first record that the
-    /// run paints will be, which an element with a look is told.
-    fn next(runs: *Runs, record: usize) ?Run {
+    /// run paints will be, which an element with a look is told. With
+    /// `decorated` false, the tape has no decor, and the walk passes over
+    /// groups and decors: every alpha is 1, as declaring the targets left
+    /// them, since nothing but a decor changes one.
+    fn next(runs: *Runs, record: usize, comptime decorated: bool) ?Run {
         const start = runs.start;
         // Where the innermost clip closes, or where the next one opens if
         // its element comes first, or where the innermost group ends if
@@ -713,7 +1056,7 @@ const Runs = struct {
             stop = runs.clips[runs.next_clip].node + 1;
             opens = true;
         }
-        if (runs.group != Tape.Decor.none and runs.ends[runs.decors[runs.group].node] < stop) {
+        if (decorated and runs.group != Tape.Decor.none and runs.ends[runs.decors[runs.group].node] < stop) {
             stop = runs.ends[runs.decors[runs.group].node];
             opens = false;
         }
@@ -726,7 +1069,7 @@ const Runs = struct {
             }
             // A group and a clip that end together paint nothing between
             // them, so either may end first.
-            if (runs.group != Tape.Decor.none and runs.ends[runs.decors[runs.group].node] == start) {
+            if (decorated and runs.group != Tape.Decor.none and runs.ends[runs.decors[runs.group].node] == start) {
                 const group = runs.group;
                 runs.group = runs.decors[group].parent;
                 runs.alpha = if (runs.group == Tape.Decor.none) 1 else runs.decors[runs.group].alpha;
@@ -736,6 +1079,22 @@ const Runs = struct {
             const clip = runs.innermost;
             runs.innermost = runs.clips[clip].parent;
             return .{ .kind = .close, .start = clip, .end = clip };
+        }
+        if (!decorated) {
+            while (runs.targets.len != 0) {
+                const target = &runs.targets[0];
+                if (target.node > start) {
+                    runs.start = @min(target.node, stop);
+                    return .{ .kind = .elements, .start = start, .end = runs.start };
+                }
+                runs.targets = runs.targets[1..];
+                if (!target.flags.hasAny(.looks)) continue;
+                target.record = @intCast(record);
+                runs.start = start + 1;
+                return .{ .kind = .look, .start = start, .end = start + 1 };
+            }
+            runs.start = stop;
+            return .{ .kind = .elements, .start = start, .end = stop };
         }
         while (true) {
             const target_node: usize = if (runs.targets.len != 0) runs.targets[0].node else runs.len;
@@ -780,7 +1139,10 @@ const Runs = struct {
 /// placement, and each run that clips one more, and one item for each run
 /// of records between two children or clips, so the cost follows the
 /// segments and their clips and not the records in them.
-pub fn compose(scene: *Scene, gpa: Allocator, root: u32) Allocator.Error!void {
+///
+/// With `has_damage`, which the core passes as `scene.has_damage`, each
+/// segment adds what changed of it to the damage.
+pub fn compose(scene: *Scene, gpa: Allocator, root: u32, comptime has_damage: bool) Allocator.Error!void {
     scene.placements.clearRetainingCapacity();
     scene.items.clearRetainingCapacity();
     // A segment or a clip is reached once and has one placement. Its items
@@ -791,7 +1153,19 @@ pub fn compose(scene: *Scene, gpa: Allocator, root: u32) Allocator.Error!void {
     for (scene.segments.items) |*segment| count += segment.clips.items.len;
     try scene.placements.ensureTotalCapacity(gpa, count);
     try scene.items.ensureTotalCapacity(gpa, 2 * count);
-    composeSegment(scene, root, .{}, .{ .w = scene.viewport.w, .h = scene.viewport.h }, 1);
+    const whole: Rect = .{ .w = scene.viewport.w, .h = scene.viewport.h };
+    if (!has_damage) return composeSegment(false, scene, root, .{}, whole, 1, {});
+    // A scene made by hand may lack them.
+    if (scene.drawn.items.len < scene.segments.items.len) {
+        try scene.drawn.appendNTimes(gpa, .{}, scene.segments.items.len - scene.drawn.items.len);
+    }
+    composeSegment(true, scene, root, .{}, whole, 1, scene.damage.holds(.of(whole, scene.scale, scene.pixelSize())));
+}
+
+/// What `compose` hands down about the damage: whether it holds all of a
+/// segment's clip, and nothing when it works out no damage.
+fn Damaged(comptime has_damage: bool) type {
+    return if (has_damage) bool else void;
 }
 
 /// What one placement of a segment draws: a range of its records, and the
@@ -807,21 +1181,37 @@ const Span = struct {
 
 /// `opacity` multiplies the alpha of everything the segment draws, and is
 /// what the opacity of the elements around it in the views above comes to.
-fn composeSegment(scene: *Scene, index: u32, offset: Point, clip: Rect, opacity: f32) void {
+/// With `has_damage`, the segment adds what it changed to the damage, and
+/// `is_damaged` says that the damage holds all of `clip`, and all that the
+/// segment covered before, so that it adds nothing. Without, compose does
+/// no damage work at all.
+fn composeSegment(comptime has_damage: bool, scene: *Scene, index: u32, offset: Point, clip: Rect, opacity: f32, is_damaged: Damaged(has_damage)) void {
     const segment = &scene.segments.items[index];
     const len: u32 = @intCast(segment.records.items.len);
     const bounds = segment.bounds;
     const is_visible = len > 0 and clip.w > 0 and clip.h > 0 and
         offset.x + bounds.x < clip.x + clip.w and offset.x + bounds.x + bounds.w > clip.x and
         offset.y + bounds.y < clip.y + clip.h and offset.y + bounds.y + bounds.h > clip.y;
-    if (segment.clips.items.len != 0) return composeSpan(scene, index, .{
+    // Most segments did nothing, and the frame that changes one cell of the
+    // benchmark's large grid passes a hundred of them. Bounds change only
+    // when a segment is painted, which moves its generation on.
+    if (has_damage) {
+        const placed: Placement = .{ .offset = offset, .clip = clip, .opacity = opacity };
+        const drawn = &scene.drawn.items[index];
+        if (segment.generation != drawn.generation or !std.mem.eql(u8, std.mem.asBytes(&placed), std.mem.asBytes(&drawn.placement))) {
+            damageSegment(scene, index, placed, is_visible, is_damaged);
+        } else if (segment.clips.items.len != 0) {
+            damageScrolls(scene, index, is_damaged);
+        }
+    }
+    if (segment.clips.items.len != 0) return composeSpan(has_damage, scene, index, .{
         .first = 0,
         .end = len,
         .first_child = 0,
         .end_child = @intCast(segment.children.items.len),
         .first_clip = 0,
         .end_clip = @intCast(segment.clips.items.len),
-    }, offset, clip, opacity, is_visible);
+    }, offset, clip, opacity, is_visible, is_damaged);
 
     // Most segments clip nothing, and the frame that changes one cell of
     // the benchmark's large grid spends a tenth of its time here.
@@ -833,14 +1223,14 @@ fn composeSegment(scene: *Scene, index: u32, offset: Point, clip: Rect, opacity:
             scene.items.appendAssumeCapacity(.{ .segment = index, .first = first, .len = child.before - first, .placement = placement });
             first = child.before;
         }
-        composeSegment(scene, child.segment, .{ .x = offset.x + child.origin.x, .y = offset.y + child.origin.y }, clip, opacity * child.opacity);
+        composeSegment(has_damage, scene, child.segment, .{ .x = offset.x + child.origin.x, .y = offset.y + child.origin.y }, clip, opacity * child.opacity, is_damaged);
     }
     if (is_visible and len > first) {
         scene.items.appendAssumeCapacity(.{ .segment = index, .first = first, .len = len - first, .placement = placement });
     }
 }
 
-fn composeSpan(scene: *Scene, index: u32, span: Span, offset: Point, clip: Rect, opacity: f32, is_visible: bool) void {
+fn composeSpan(comptime has_damage: bool, scene: *Scene, index: u32, span: Span, offset: Point, clip: Rect, opacity: f32, is_visible: bool, is_damaged: Damaged(has_damage)) void {
     const segment = &scene.segments.items[index];
     const placement: u32 = @intCast(scene.placements.items.len);
     if (is_visible) scene.placements.appendAssumeCapacity(.{ .offset = offset, .clip = clip, .opacity = opacity });
@@ -856,7 +1246,7 @@ fn composeSpan(scene: *Scene, index: u32, span: Span, offset: Point, clip: Rect,
                 scene.items.appendAssumeCapacity(.{ .segment = index, .first = first, .len = inner.before - first, .placement = placement });
                 first = inner.before;
             }
-            composeSegment(scene, inner.segment, .{ .x = offset.x + inner.origin.x, .y = offset.y + inner.origin.y }, clip, opacity * inner.opacity);
+            composeSegment(has_damage, scene, inner.segment, .{ .x = offset.x + inner.origin.x, .y = offset.y + inner.origin.y }, clip, opacity * inner.opacity, is_damaged);
         }
         if (next_clip == span.end_clip) break;
         const run = segment.clips.items[next_clip];
@@ -864,14 +1254,21 @@ fn composeSpan(scene: *Scene, index: u32, span: Span, offset: Point, clip: Rect,
             scene.items.appendAssumeCapacity(.{ .segment = index, .first = first, .len = run.first - first, .placement = placement });
         }
         const cut = intersect(clip, .{ .x = offset.x + run.rect.x, .y = offset.y + run.rect.y, .w = run.rect.w, .h = run.rect.h });
-        composeSpan(scene, index, .{
+        // A run's cut stays where it was unless its segment was damaged
+        // whole, which damages where it was. So when the damage holds the
+        // cut, as a scroll's does, it holds all that the run's children
+        // covered and cover.
+        // Asked only of a run that holds children, which are what it spares.
+        const has_children = run.end_child > run.first_child or run.end_clip > next_clip + 1;
+        const is_cut_damaged = if (has_damage) is_damaged or (has_children and scene.damage.holds(.of(cut, scene.scale, scene.pixelSize()))) else {};
+        composeSpan(has_damage, scene, index, .{
             .first = run.first,
             .end = run.end,
             .first_child = run.first_child,
             .end_child = run.end_child,
             .first_clip = next_clip + 1,
             .end_clip = run.end_clip,
-        }, .{ .x = offset.x + run.origin.x, .y = offset.y + run.origin.y }, cut, opacity, run.end > run.first and cut.w > 0 and cut.h > 0);
+        }, .{ .x = offset.x + run.origin.x, .y = offset.y + run.origin.y }, cut, opacity, run.end > run.first and cut.w > 0 and cut.h > 0, is_cut_damaged);
         first = run.end;
         child = run.end_child;
         next_clip = run.end_clip;
@@ -879,6 +1276,193 @@ fn composeSpan(scene: *Scene, index: u32, span: Span, offset: Point, clip: Rect,
     if (is_visible and span.end > first) {
         scene.items.appendAssumeCapacity(.{ .segment = index, .first = first, .len = span.end - first, .placement = placement });
     }
+}
+
+/// The most records of a painted segment that damage names one by one.
+/// When more of them differ from what was drawn, the whole segment is
+/// damaged.
+const max_damaged_records = 16;
+
+/// Adds to the damage what segment `index` changed since `compose` last
+/// placed it, and keeps where it is placed now. A segment that moved, whose
+/// clip shows another part of it, whose opacity changed, or whose records
+/// something other than paint rewrote, damages all it covered and all it
+/// covers. A painted one
+/// damages the records that differ from those it was drawn with, or all of
+/// it when its clips differ or too many records do. Everything a segment
+/// draws is inside its bounds, so one that did none of these draws the
+/// same pixels.
+inline fn damageSegment(scene: *Scene, index: u32, placement: Placement, is_visible: bool, is_damaged: bool) void {
+    const segment = &scene.segments.items[index];
+    const drawn = &scene.drawn.items[index];
+    const offset = placement.offset;
+    const clip = placement.clip;
+    const opacity = placement.opacity;
+    const covered: Rect = if (is_visible) intersect(.{
+        .x = offset.x + segment.bounds.x,
+        .y = offset.y + segment.bounds.y,
+        .w = segment.bounds.w,
+        .h = segment.bounds.h,
+    }, clip) else .{};
+    const is_moved = !std.meta.eql(offset, drawn.placement.offset) or !std.meta.eql(covered, drawn.covered) or opacity != drawn.placement.opacity;
+    // A painted segment's records are compared with those it was drawn
+    // with, which finds a rewrite of a look as well.
+    const is_whole = !is_damaged and (is_moved or if (drawn.is_painted)
+        !damageRecords(scene, index, covered)
+    else
+        segment.generation != drawn.generation);
+    if (is_whole) {
+        scene.damageRect(drawn.covered);
+        scene.damageRect(covered);
+    }
+    drawn.placement = placement;
+    drawn.covered = covered;
+    drawn.generation = segment.generation;
+    drawn.paints = 0;
+    drawn.is_painted = false;
+    // A scroll moves a run without a paint, and with one, when the
+    // segment's records were set aside after the scroll had moved them.
+    damageScrolls(scene, index, is_damaged or is_whole);
+}
+
+/// Adds to the damage the part of the window that each run of segment
+/// `index` shows when a scroll moved the run since `compose` last placed
+/// it. The segment itself stands where it was, so its runs' cuts do too,
+/// and a run's records and children move inside its cut. Runs are walked
+/// outer before inner, so the cut of a run that a scroll of the run around
+/// it moved is added where it is now, inside the cut of the outer one.
+fn damageScrolls(scene: *Scene, index: u32, is_damaged: bool) void {
+    if (scene.segments.items[index].clips.items.len == 0 and scene.drawn.items[index].origins.items.len == 0) return;
+    const segment = &scene.segments.items[index];
+    const drawn = &scene.drawn.items[index];
+    // A paint that failed for want of memory may have left less room than
+    // runs, and the runs it could not keep are found by damaging it whole.
+    if (drawn.origins.items.len != segment.clips.items.len) {
+        if (!is_damaged) scene.damageRect(drawn.covered);
+        return keepOrigins(segment, drawn);
+    }
+    for (segment.clips.items, drawn.origins.items, 0..) |run, *origin, run_index| {
+        if (run.origin.x == origin.x and run.origin.y == origin.y) continue;
+        if (!is_damaged) scene.damageRect(shownClip(scene, index, @intCast(run_index)));
+        origin.* = run.origin;
+    }
+}
+
+/// Keeps where each run of a segment is moved to now, as far as the room
+/// that its last paint gave reaches.
+fn keepOrigins(segment: *const Segment, drawn: *Drawn) void {
+    const len = @min(segment.clips.items.len, drawn.origins.capacity);
+    drawn.origins.items.len = len;
+    for (drawn.origins.items, segment.clips.items[0..len]) |*origin, run| origin.* = run.origin;
+}
+
+/// Adds to the damage each record of painted segment `index` that differs
+/// from the record it was drawn with, where it was and where it is, and
+/// returns true. Returns false and adds nothing when the two cannot be
+/// compared one by one, or when too many differ. The segment shows the part
+/// `covered` of the window, as it did before.
+fn damageRecords(scene: *Scene, index: u32, covered: Rect) bool {
+    const segment = &scene.segments.items[index];
+    const drawn = &scene.drawn.items[index];
+    const records = segment.records.items;
+    const before = drawn.records.items;
+    if (records.len != before.len or segment.clips.items.len != drawn.clips.items.len) return false;
+    for (segment.clips.items, drawn.clips.items) |a, b| {
+        if (!std.meta.eql(a, b)) return false;
+    }
+    // A repaint that changed nothing is the common case, a body that ran
+    // because its parent did, and finds no record.
+    var changed: [max_damaged_records]u32 = undefined;
+    var count: usize = 0;
+    var next: usize = 0;
+    while (findChanged(records, before, next)) |record| {
+        if (count == changed.len) return false;
+        changed[count] = @intCast(record);
+        count += 1;
+        next = record + 1;
+    }
+    for (changed[0..count]) |record| {
+        scene.damageRect(intersect(covered, placeRecord(scene, index, record, drawnRect(records[record]))));
+        scene.damageRect(intersect(covered, placeRecord(scene, index, record, drawnRect(before[record]))));
+    }
+    return true;
+}
+
+/// The first record from `start` on where `a` and `b` differ, or null when
+/// none does. Compares runs of records as bytes, as `std.mem.eql` does, and
+/// looks record by record only inside a run that differs.
+fn findChanged(a: []const Record, b: []const Record, start: usize) ?usize {
+    const run = 16;
+    var at = start;
+    while (at < a.len) : (at += run) {
+        const end = @min(at + run, a.len);
+        if (std.mem.eql(u8, std.mem.sliceAsBytes(a[at..end]), std.mem.sliceAsBytes(b[at..end]))) continue;
+        for (a[at..end], b[at..end], at..) |x, y, record| {
+            if (!std.mem.eql(u8, std.mem.asBytes(&x), std.mem.asBytes(&y))) return record;
+        }
+    }
+    return null;
+}
+
+/// Where record `record` of segment `index` showed when `compose` last
+/// placed the segment, in window coordinates: its rectangle moved by the
+/// segment's offset and by the runs around it, and cut by their clips.
+pub fn shownRecord(scene: *const Scene, index: u32, record: u32) Rect {
+    return placeRecord(scene, index, record, drawnRect(scene.segments.items[index].records.items[record]));
+}
+
+/// A rectangle that holds every pixel `record` draws, in its segment's
+/// coordinates. A shadow draws three standard deviations of its blur past
+/// its rectangle, as `appendDecorated` measures it.
+pub fn drawnRect(record: Record) Rect {
+    if (record.kind != .shadow) return record.rect;
+    const blur = @as(f32, @floatFromInt(record.b[0])) / Record.fixed_steps;
+    const reach = 1.5 * blur;
+    return .{ .x = record.rect.x - reach, .y = record.rect.y - reach, .w = record.rect.w + 2 * reach, .h = record.rect.h + 2 * reach };
+}
+
+/// Where `rect` shows when it is the rectangle of record `record` of
+/// segment `index`, placed as `compose` last placed the segment.
+fn placeRecord(scene: *const Scene, index: u32, record: u32, rect: Rect) Rect {
+    const drawn = scene.drawn.items[index];
+    var offset = drawn.placement.offset;
+    var clip = drawn.placement.clip;
+    var at: u32 = 0;
+    const clips = scene.segments.items[index].clips.items;
+    while (at < clips.len) {
+        const run = clips[at];
+        if (record < run.first or record >= run.end) {
+            at = run.end_clip;
+            continue;
+        }
+        clip = intersect(clip, .{ .x = offset.x + run.rect.x, .y = offset.y + run.rect.y, .w = run.rect.w, .h = run.rect.h });
+        offset = .{ .x = offset.x + run.origin.x, .y = offset.y + run.origin.y };
+        at += 1;
+    }
+    return intersect(clip, .{ .x = offset.x + rect.x, .y = offset.y + rect.y, .w = rect.w, .h = rect.h });
+}
+
+/// Where the run of clip `run_index` of segment `index` showed when
+/// `compose` last placed the segment, in window coordinates: the part of
+/// the window its records and children could draw in.
+pub fn shownClip(scene: *const Scene, index: u32, run_index: u32) Rect {
+    const drawn = scene.drawn.items[index];
+    var offset = drawn.placement.offset;
+    var clip = drawn.placement.clip;
+    var outer: u32 = 0;
+    const clips = scene.segments.items[index].clips.items;
+    while (outer < run_index) {
+        const run = clips[outer];
+        if (run_index >= run.end_clip) {
+            outer = run.end_clip;
+            continue;
+        }
+        clip = intersect(clip, .{ .x = offset.x + run.rect.x, .y = offset.y + run.rect.y, .w = run.rect.w, .h = run.rect.h });
+        offset = .{ .x = offset.x + run.origin.x, .y = offset.y + run.origin.y };
+        outer += 1;
+    }
+    const rect = clips[run_index].rect;
+    return intersect(clip, .{ .x = offset.x + rect.x, .y = offset.y + rect.y, .w = rect.w, .h = rect.h });
 }
 
 /// The part of `a` that is inside `b`, which is empty where they do not
@@ -919,6 +1503,68 @@ test "a glyph carries its source texels and page" {
     try std.testing.expectEqual(.glyph, record.kind);
     try std.testing.expectEqual([4]u16{ 100, 200, 7, 9 }, record.a);
     try std.testing.expectEqual(2, record.page);
+}
+
+test "a rectangle reaches every device pixel it covers in part" {
+    const rect: Rect = .{ .x = 10.25, .y = 3, .w = 20.5, .h = 4.5 };
+    try std.testing.expectEqual(PixelRect{ .x = 10, .y = 3, .w = 21, .h = 5 }, PixelRect.of(rect, 1, .{ 100, 100 }));
+    try std.testing.expectEqual(PixelRect{ .x = 20, .y = 6, .w = 42, .h = 9 }, PixelRect.of(rect, 2, .{ 100, 100 }));
+    // The window's edge cuts it, and what is outside reaches nothing.
+    try std.testing.expectEqual(PixelRect{ .x = 10, .y = 3, .w = 15, .h = 5 }, PixelRect.of(rect, 1, .{ 25, 100 }));
+    try std.testing.expect(PixelRect.of(.{ .x = -5, .y = 0, .w = 4, .h = 4 }, 1, .{ 25, 25 }).isEmpty());
+    try std.testing.expect(PixelRect.of(.{ .x = std.math.nan(f32), .w = 4, .h = 4 }, 1, .{ 25, 25 }).isEmpty());
+}
+
+/// Fails unless `damage` holds the rectangles `expected`, in any order.
+fn expectRects(expected: []const PixelRect, damage: *const Damage) !void {
+    try std.testing.expectEqual(expected.len, damage.rects().len);
+    outer: for (expected) |rect| {
+        for (damage.rects()) |held| {
+            if (std.meta.eql(held, rect)) continue :outer;
+        }
+        return error.TestExpectedEqual;
+    }
+}
+
+test "damage merges rectangles that share a pixel or fill one exactly" {
+    var damage: Damage = .{};
+    damage.add(.{ .x = 0, .y = 0, .w = 10, .h = 10 });
+    damage.add(.{ .x = 50, .y = 50, .w = 10, .h = 10 });
+    try std.testing.expectEqual(2, damage.rects().len);
+    // Inside one: nothing new.
+    damage.add(.{ .x = 2, .y = 2, .w = 3, .h = 3 });
+    try std.testing.expectEqual(2, damage.rects().len);
+    // Beside the first, the same height: one rectangle 20 wide.
+    damage.add(.{ .x = 10, .y = 0, .w = 10, .h = 10 });
+    try expectRects(&.{ .{ .x = 0, .y = 0, .w = 20, .h = 10 }, .{ .x = 50, .y = 50, .w = 10, .h = 10 } }, &damage);
+    // Across both: one rectangle that holds them.
+    damage.add(.{ .x = 15, .y = 5, .w = 40, .h = 50 });
+    try std.testing.expectEqualSlices(PixelRect, &.{.{ .x = 0, .y = 0, .w = 60, .h = 60 }}, damage.rects());
+    damage.add(.{});
+    try std.testing.expectEqual(1, damage.rects().len);
+}
+
+test "damage keeps at most its capacity, merging the nearest two" {
+    var damage: Damage = .{};
+    // A row of squares 10 apart, and one far away.
+    for (0..Damage.capacity) |i| damage.add(.{ .x = @intCast(i * 20), .y = 0, .w = 10, .h = 10 });
+    try std.testing.expectEqual(Damage.capacity, damage.rects().len);
+    damage.add(.{ .x = 0, .y = 500, .w = 10, .h = 10 });
+    try std.testing.expectEqual(Damage.capacity, damage.rects().len);
+    // The far square stays apart. Two neighbors of the row merged.
+    var pixels: u64 = 0;
+    for (damage.rects(), 0..) |a, i| {
+        pixels += a.pixels();
+        for (damage.rects()[i + 1 ..]) |b| try std.testing.expect(!a.overlaps(b));
+    }
+    try std.testing.expectEqual((Damage.capacity + 1) * 100 + 100, pixels);
+    try std.testing.expect(damage.bounds().contains(.{ .x = 0, .y = 500, .w = 10, .h = 10 }));
+    for (0..Damage.capacity) |i| {
+        const square: PixelRect = .{ .x = @intCast(i * 20), .y = 0, .w = 10, .h = 10 };
+        var held = false;
+        for (damage.rects()) |rect| held = held or rect.contains(square);
+        try std.testing.expect(held);
+    }
 }
 
 test "a gradient's angle turns into steps of a turn, from 0 up to a turn" {

@@ -59,45 +59,16 @@ const tests = .{
 /// that renders the references uses the same size.
 pub const size: zui.geometry.Size = .{ .w = 400, .h = 300 };
 
-/// The software renderer, and the native text stack with only the Inter it
-/// carries, under the frame pipeline a real window runs.
+/// The software renderer and the native text stack, under the frame
+/// pipeline a real window runs.
 const Backend = struct {
     pub const Renderer = zui.software.Renderer;
-    pub const Text = InterOnly;
+    pub const Text = NativeText;
 };
 
-/// The native text stack with the machine's fonts turned off, so that every
-/// family is the Inter that the pages load with `@font-face`. A window makes
-/// its stack with default options, so this type is where the choice goes.
-const InterOnly = struct {
-    stack: NativeText,
-
-    pub const Options = struct {};
-
-    pub fn init(gpa: Allocator, io: Io, _: Options) NativeText.InitError!InterOnly {
-        return .{ .stack = try .init(gpa, io, .{ .system_fonts = false }) };
-    }
-
-    pub fn deinit(text: *InterOnly) void {
-        text.stack.deinit();
-    }
-
-    pub fn matchFont(text: *InterOnly, font: zui.text.Font) NativeText.MatchError!zui.text.FontId {
-        return text.stack.matchFont(font);
-    }
-
-    pub fn metrics(text: *InterOnly, font: zui.text.FontId, px: f32) zui.text.Metrics {
-        return text.stack.metrics(font, px);
-    }
-
-    pub fn shape(text: *InterOnly, gpa: Allocator, line: []const u8, font: zui.text.FontId, px: f32, out: *std.ArrayList(zui.text.ShapedGlyph)) NativeText.ShapeError!void {
-        return text.stack.shape(gpa, line, font, px, out);
-    }
-
-    pub fn rasterize(text: *InterOnly, gpa: Allocator, key: zui.text.GlyphKey, out: *std.ArrayList(u8)) NativeText.RasterizeError!zui.text.GlyphImage {
-        return text.stack.rasterize(gpa, key, out);
-    }
-};
+/// The window's text stack has the machine's fonts turned off, so that every
+/// family is the Inter that the pages load with `@font-face`.
+const text_options: zui.text.System(Backend.Text).Options = .{ .stack = .{ .system_fonts = false } };
 
 /// The root view of a test's window: the page's body, a column as large as
 /// the window whose children start at its top left and fit their content,
@@ -190,7 +161,8 @@ pub fn main(init: std.process.Init) !void {
 /// Draws one test with zui, compares it with its reference, and writes the
 /// three pictures.
 fn run(gpa: Allocator, io: Io, references: Io.Dir, out: Io.Dir, comptime name: []const u8, comptime Test: type) !compare.Result {
-    var window: zui.Window(Backend) = try .init(gpa, io, Page(Test), .{}, .{ .size = size, .background = white });
+    var none: void = {};
+    var window: zui.Window(Backend) = try .initShared(gpa, io, &none, Page(Test), .{}, .{ .size = size, .background = white }, text_options);
     defer window.deinit();
     try window.frame();
     const actual: compare.Picture = .{

@@ -1,0 +1,16 @@
+[package]
+name = "web-bench-tauri"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "The Tauri side of zui's benchmark. Loads each page of ../pages in one WebView."
+
+[build-dependencies]
+tauri-build = { version = "=2.8.0", features = [] }
+
+[dependencies]
+tauri = { version = "=2.13.0", default-features = false, features = ["wry", "compression"] }
+
+[profile.release]
+codegen-units = 1
+lto = true

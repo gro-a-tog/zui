@@ -71,13 +71,10 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
 
     const wayland_test_step = b.step("test-wayland", "Run the Wayland platform's tests, which open windows on the display ZUI_TEST_WAYLAND_DISPLAY names");
     const platform_tests = b.addTest(.{ .name = "wayland", .root_module = platform });
-    const run_platform_tests = b.addRunArtifact(platform_tests);
-    // What these tests see depends on the compositor they talk to, so a
-    // result from an earlier run says nothing about this one.
-    run_platform_tests.has_side_effects = true;
+    const run_platform_tests = @import("tests.zig").run(b, platform_tests);
     wayland_test_step.dependOn(&run_platform_tests.step);
     const demo_tests = b.addTest(.{ .name = "wayland-demo", .root_module = demo });
-    wayland_test_step.dependOn(&b.addRunArtifact(demo_tests).step);
+    wayland_test_step.dependOn(&@import("tests.zig").run(b, demo_tests).step);
 }
 
 /// Returns the module whose root is `Platform.zig`, for a build file that

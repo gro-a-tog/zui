@@ -2,12 +2,14 @@
 //!
 //! Each code point is one glyph whose advance is half the font size, so a
 //! test can work out every position by hand. A rasterized glyph is a solid
-//! box, and white space has no bitmap. The stack counts the calls made to it,
+//! box, and white space has no bitmap. An icon covers its whole raster, as
+//! `zui.icon.record` asks of a backend. The stack counts the calls made to it,
 //! as `std.testing.FailingAllocator` counts allocations, so that a test can
 //! tell cached work from repeated work.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const Icon = @import("../icon.zig").Icon;
 const scene = @import("../scene.zig");
 const text = @import("../text.zig");
 const Text = @This();
@@ -18,6 +20,8 @@ match_calls: usize = 0,
 shape_calls: usize = 0,
 /// How many times `rasterize` ran.
 rasterize_calls: usize = 0,
+/// How many times `rasterizeIcon` ran.
+rasterize_icon_calls: usize = 0,
 
 pub const Options = struct {};
 
@@ -110,6 +114,21 @@ pub fn rasterize(
     };
 }
 
+/// Appends `width` times `height` bytes of full coverage, a square as solid
+/// as a glyph's box, whatever `icon` draws.
+pub fn rasterizeIcon(
+    stack: *Text,
+    gpa: Allocator,
+    icon: Icon,
+    width: u16,
+    height: u16,
+    out: *std.ArrayList(u8),
+) Allocator.Error!void {
+    _ = icon;
+    stack.rasterize_icon_calls += 1;
+    try out.appendNTimes(gpa, 0xff, @as(usize, width) * height);
+}
+
 fn isSpace(code_point: u32) bool {
     return switch (code_point) {
         ' ', '\t', '\n', '\r' => true,
@@ -194,6 +213,20 @@ test "a glyph rasterizes as a solid box on the baseline" {
     try std.testing.expectEqual(.rgba8, color.format);
     try std.testing.expectEqual(8 * 12 * 4, bytes.items.len);
     try std.testing.expectEqual(3, stack.rasterize_calls);
+}
+
+test "an icon rasterizes as solid coverage of the size asked" {
+    const gpa = std.testing.allocator;
+    var stack: Text = try .init(gpa, std.testing.io, .{});
+    defer stack.deinit();
+    var bytes: std.ArrayList(u8) = .empty;
+    defer bytes.deinit(gpa);
+
+    try stack.rasterizeIcon(gpa, @import("../icon.zig").set.check, 32, 16, &bytes);
+    try std.testing.expectEqual(32 * 16, bytes.items.len);
+    try std.testing.expect(std.mem.allEqual(u8, bytes.items, 0xff));
+    try std.testing.expectEqual(1, stack.rasterize_icon_calls);
+    try std.testing.expectEqual(0, stack.rasterize_calls);
 }
 
 test "requests that differ match different faces" {
