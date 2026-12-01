@@ -18,6 +18,7 @@
 const std = @import("std");
 const geometry = @import("../geometry.zig");
 const Color = geometry.Color;
+const Linear = @import("../color.zig").Linear;
 
 /// How many numbers a value of `T` is made of.
 pub fn length(comptime T: type) comptime_int {
@@ -66,12 +67,12 @@ fn write(comptime T: type, value: T, numbers: *[length(T)]f32) void {
     if (T == f32) {
         numbers[0] = value;
     } else if (T == Color) {
-        const alpha = @as(f32, value.a) / 255;
+        const light: Linear = .fromColor(value);
         numbers.* = .{
-            decoded[value.r] * alpha,
-            decoded[value.g] * alpha,
-            decoded[value.b] * alpha,
-            alpha,
+            light.r * light.alpha,
+            light.g * light.alpha,
+            light.b * light.alpha,
+            light.alpha,
         };
     } else {
         const info = @typeInfo(T).@"struct";
@@ -106,15 +107,8 @@ fn read(comptime T: type, numbers: *const [length(T)]f32) T {
     return value;
 }
 
-/// The light each 8-bit sRGB level stands for, from 0 to 1.
-const decoded: [256]f32 = table: {
-    @setEvalBranchQuota(100_000);
-    var levels: [256]f32 = undefined;
-    for (&levels, 0..) |*level, i| level.* = @floatCast(decode(@floatFromInt(i)));
-    break :table levels;
-};
-
-/// The light at which the nearest level stops being `i` and becomes `i + 1`.
+/// The light at which the nearest sRGB level stops being `i` and becomes
+/// `i + 1`.
 const boundaries: [255]f32 = table: {
     @setEvalBranchQuota(100_000);
     var lights: [255]f32 = undefined;
@@ -135,9 +129,10 @@ fn decode(level: f64) f64 {
 /// The 8-bit sRGB level nearest to an amount of light. Light outside 0 to 1
 /// gives the nearest end.
 ///
-/// Searching the boundaries between levels takes eight comparisons, where
-/// the inverse of the transfer function takes a `pow`. It also returns
-/// exactly the level a color was decoded from.
+/// `Linear.toColor` does this with a `pow` for each channel. A transition
+/// does it on every sample, and searching the boundaries between levels
+/// takes eight comparisons. The search also returns exactly the level a
+/// color was decoded from.
 fn encode(light: f32) u8 {
     var level: u8 = 0;
     comptime var step = 128;
