@@ -485,3 +485,28 @@ test "a timer's warm turn allocates nothing" {
     }
     try testing.expectEqual(6, log.count(0, tick));
 }
+
+/// A view that asks for the next frame twice, under two ids.
+const Twins = struct {
+    pub const Props = struct { log: *Log };
+
+    pub fn render(_: *Twins, ui: *Ui, props: Props) !void {
+        props.log.hear(ui, 0, &.{ blink, tick });
+        ui.runNextFrame(blink);
+        ui.runNextFrame(tick);
+        ui.close(ui.open(.{ .width = .fill, .height = .fill, .background = .rgb(0x101010) }));
+    }
+};
+
+test "every timer that asked for the next frame is heard at it" {
+    var log: Log = .{};
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Twins, .{ .log = &log }, .{});
+    for (1..3) |frame| {
+        try harness.advance(.zero);
+        try testing.expectEqual(frame, log.count(0, blink));
+        try testing.expectEqual(frame, log.count(0, tick));
+        try testing.expectEqual(1, driver.lastFrame().frames);
+    }
+}
