@@ -11,6 +11,18 @@
 //
 // Only this stage reads the push constants, and only the fragment stage
 // reads the atlases, so a pipeline layout may give each to that stage alone.
+// Both stages read `planes`.
+//
+// The records of a plane of a 3D rendering context go through the plane's
+// map to the screen, with its w, and the fragment stage takes the center of
+// each pixel back into the plane by the inverse map and measures each
+// distance there, as `docs/research/css-3d.md` says. The flat path and the
+// projective path are one shader, and `is_projective` picks one when a
+// pipeline is made, so the flat pipeline holds nothing of the other.
+
+// Whether the records are a piece of a plane, drawn through the map that
+// `frame.plane` names and cut by its half-planes, or are drawn flat.
+layout(constant_id = 0) const bool is_projective = false;
 
 layout(location = 0) in vec4 rect;
 layout(location = 1) in uvec4 a;
@@ -29,7 +41,25 @@ layout(push_constant) uniform Frame {
     // Device pixels for each logical pixel.
     float scale;
     float opacity;
+    // A piece of a plane: where its maps start in `planes`, and how many
+    // half-planes follow them. Zero when the records are drawn flat.
+    uint plane;
+    uint half_planes;
 } frame;
+
+// The maps and the half-planes of the pieces a frame draws through planes,
+// each a vector of three numbers and a fourth that is not read. A piece's
+// map is three rows, which take a point of its records, in logical pixels,
+// to the x, the y and the w of a point on screen in device pixels, once x
+// and y are divided by w. Three rows of the inverse map follow, which take
+// a point on screen to the plane, in the plane's device pixels: its logical
+// pixels times the scale. Each half-plane after them keeps the points of
+// the plane where `a * x + b * y + c` is not negative, for a point in the
+// plane's device pixels: `a` and `b` as the records' logical pixels have
+// them, and `c` times the scale.
+layout(std430, set = 0, binding = 2) readonly buffer Planes {
+    vec4 planes[];
+};
 
 // Quads and gradients are both quads here. A shadow with a blur keeps its
 // values in the outputs of a quad, as each says, because a stage has few
@@ -71,6 +101,9 @@ layout(location = 11) out float along;
 // Gradients: `fill` and `band` where the line ends.
 layout(location = 12) flat out vec4 fill_end;
 layout(location = 13) flat out vec4 band_end;
+// A piece of a plane: where its inverse map starts in `planes`, and how
+// many half-planes follow it.
+layout(location = 14) flat out uvec2 cuts;
 
 const uint kind_quad = 0;
 const uint kind_shadow = 3;
@@ -124,6 +157,7 @@ void main() {
     along = 0.0;
     fill_end = vec4(0.0);
     band_end = vec4(0.0);
+    cuts = uvec2(0);
 
     if (record_kind == kind_quad || record_kind == kind_gradient) {
         vec2 half_size = size * (frame.scale * 0.5);
@@ -191,5 +225,49 @@ void main() {
         texel_bounds = vec4(source + inset, source + extent - inset);
     }
 
-    gl_Position = vec4(corner / frame.viewport * 2.0 - 1.0, 0.0, 1.0);
+    if (!is_projective) {
+        gl_Position = vec4(corner / frame.viewport * 2.0 - 1.0, 0.0, 1.0);
+        return;
+    }
+
+    // Above, a corner grew in logical pixels, which a plane does not keep.
+    // Here it grows in the plane by what half a device pixel is on screen
+    // there, square to each edge, as far as the flat path grew it. A step
+    // of one along the plane's x moves the point on screen by `along_x`,
+    // and one along its y by `along_y`. A step along x moves the point away
+    // from an edge along y by the area the two span over the length of
+    // `along_y`. On a plane seen nearly edge on the two are far from
+    // square, and growing along each axis alone cuts the smoothing short.
+    vec3 map_x = planes[frame.plane].xyz;
+    vec3 map_y = planes[frame.plane + 1u].xyz;
+    vec3 map_w = planes[frame.plane + 2u].xyz;
+    vec2 exact = origin + unit * size;
+    vec2 grown = exact;
+    vec3 at = vec3(dot(map_x, vec3(exact, 1.0)), dot(map_y, vec3(exact, 1.0)), dot(map_w, vec3(exact, 1.0)));
+    bool is_grown = record_kind == kind_quad || record_kind == kind_gradient || is_blurred;
+    // A corner behind the viewer has no screen to measure on, and the
+    // rasterizer cuts the quad where w is zero.
+    if (is_grown && at.z > 0.0) {
+        vec2 along_x = (vec2(map_x.x, map_y.x) * at.z - at.xy * map_w.x) / (at.z * at.z);
+        vec2 along_y = (vec2(map_x.y, map_y.y) * at.z - at.xy * map_w.y) / (at.z * at.z);
+        float area = max(abs(along_x.x * along_y.y - along_x.y * along_y.x), 1e-6);
+        vec2 reach = vec2(length(along_y), length(along_x)) / area;
+        // A blur is measured in the plane, and reaches three standard
+        // deviations there.
+        float blur = is_blurred ? 3.0 * float(b.x) / fixed_steps * 0.5 : 0.0;
+        grown = exact + (unit * 2.0 - 1.0) * (blur + 0.5 * reach);
+    }
+    if (record_kind == kind_gradient) {
+        // How far along its line the grown corner is, as for a flat quad.
+        // It is affine in the plane, so the rasterizer's interpolation with
+        // perspective gives it exactly at each pixel.
+        float angle = float(page) * (6.28318530717959 / angle_steps);
+        vec2 direction = vec2(sin(angle), -cos(angle));
+        float line = max(abs(2.0 * outer.z * direction.x) + abs(2.0 * outer.w * direction.y), 1e-6);
+        along = dot(grown * frame.scale - outer.xy, direction / line) + 0.5;
+    }
+    cuts = uvec2(frame.plane + 3u, frame.half_planes);
+    vec3 placed = vec3(dot(map_x, vec3(grown, 1.0)), dot(map_y, vec3(grown, 1.0)), dot(map_w, vec3(grown, 1.0)));
+    vec2 target = frame.viewport * frame.scale;
+    gl_Position = vec4(placed.x / target.x * 2.0 - placed.z, placed.y / target.y * 2.0 - placed.z, 0.0, placed.z);
 }

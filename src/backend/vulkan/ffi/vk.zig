@@ -236,6 +236,7 @@ pub const Instance = struct {
             var features: c.VkPhysicalDeviceFeatures2 = .{ .sType = c.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &features13 };
             c.vkGetPhysicalDeviceFeatures2(handle, &features);
             if (features13.dynamicRendering == c.VK_FALSE) continue;
+            if (features13.shaderTerminateInvocation == c.VK_FALSE) continue;
 
             const queue_family = try findQueueFamily(handle, surface) orelse continue;
             const rank: u8 = switch (properties.deviceType) {
@@ -375,9 +376,12 @@ pub const Device = struct {
     };
 
     pub fn init(physical: PhysicalDevice, options: Options) Error!Device {
+        // The record shader ends the invocation of a pixel that a half-plane
+        // of a 3D context cuts away.
         var features13: c.VkPhysicalDeviceVulkan13Features = .{
             .sType = c.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
             .dynamicRendering = c.VK_TRUE,
+            .shaderTerminateInvocation = c.VK_TRUE,
         };
         const priority: f32 = 1;
         const queue_info: c.VkDeviceQueueCreateInfo = .{
@@ -542,6 +546,8 @@ pub const Buffer = struct {
         transfer_source,
         /// The destination of a copy from an image.
         transfer_destination,
+        /// A storage buffer that shaders read.
+        storage,
     };
 
     pub fn init(device: Device, size: usize, usage: Usage) Error!Buffer {
@@ -553,6 +559,7 @@ pub const Buffer = struct {
                 .vertex => c.VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
                 .transfer_source => c.VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                 .transfer_destination => c.VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                .storage => c.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
             },
         };
         var handle: c.VkBuffer = null;
@@ -658,13 +665,29 @@ fn createView(device: Device, image: c.VkImage, format: Format, layers: ?u32) Er
 
 /// A pipeline that draws instanced triangle strips with premultiplied
 /// blending, together with the one descriptor set its shaders read.
+/// Two graphics pipelines made from one pair of shaders, which differ in
+/// their specialization constant 0, a boolean: `handle` draws with it
+/// false, and `projective` with it true. They share a layout, so a draw
+/// switches between them with `CommandBuffer.bindVariant` and keeps its
+/// descriptor set and push constants.
 pub const Pipeline = struct {
     handle: c.VkPipeline,
+    projective: c.VkPipeline,
     layout: c.VkPipelineLayout,
     set_layout: c.VkDescriptorSetLayout,
     pool: c.VkDescriptorPool,
-    set: c.VkDescriptorSet,
+    /// The descriptor sets, which differ only in their storage buffer.
+    sets: [max_sets]c.VkDescriptorSet,
+    /// The storage buffer each set holds, or null for a set that holds none
+    /// yet.
+    set_buffers: [max_sets]c.VkBuffer,
+    set_count: u32,
+    /// The binding of the storage buffer, the one after the textures.
+    buffer_binding: u32,
     push_constant_size: u32,
+
+    /// Which of the two pipelines a draw uses.
+    pub const Variant = enum { flat, projective };
 
     pub const Attribute = struct {
         location: u32,
@@ -680,6 +703,7 @@ pub const Pipeline = struct {
 
     pub const max_attributes = 16;
     pub const max_textures = 4;
+    pub const max_sets = 4;
 
     pub const Options = struct {
         /// SPIR-V. Both entry points are named `main`.
@@ -694,6 +718,10 @@ pub const Pipeline = struct {
         /// at bindings 0, 1 and so on, and expected in the layout
         /// `shader_read` when a draw runs.
         textures: []const Texture,
+        /// How many descriptor sets to make. Each holds the textures, and at
+        /// the binding after them a storage buffer for both stages, which
+        /// `useBuffer` sets.
+        sets: u32,
         /// The format of the one color attachment.
         target_format: Format,
     };
@@ -701,18 +729,26 @@ pub const Pipeline = struct {
     pub fn init(device: Device, options: Options) Error!Pipeline {
         assert(options.attributes.len <= max_attributes);
         assert(options.textures.len <= max_textures);
+        assert(options.sets >= 1);
+        assert(options.sets <= max_sets);
         const texture_count: u32 = @intCast(options.textures.len);
 
-        var bindings: [max_textures]c.VkDescriptorSetLayoutBinding = undefined;
+        var bindings: [max_textures + 1]c.VkDescriptorSetLayoutBinding = undefined;
         for (bindings[0..texture_count], 0..) |*binding, index| binding.* = .{
             .binding = @intCast(index),
             .descriptorType = c.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
             .descriptorCount = 1,
             .stageFlags = c.VK_SHADER_STAGE_FRAGMENT_BIT,
         };
+        bindings[texture_count] = .{
+            .binding = texture_count,
+            .descriptorType = c.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+            .descriptorCount = 1,
+            .stageFlags = c.VK_SHADER_STAGE_VERTEX_BIT | c.VK_SHADER_STAGE_FRAGMENT_BIT,
+        };
         const set_layout_info: c.VkDescriptorSetLayoutCreateInfo = .{
             .sType = c.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-            .bindingCount = texture_count,
+            .bindingCount = texture_count + 1,
             .pBindings = &bindings,
         };
         var set_layout: c.VkDescriptorSetLayout = null;
@@ -731,58 +767,70 @@ pub const Pipeline = struct {
         try check(c.vkCreatePipelineLayout(device.handle, &layout_info, null, &layout));
         errdefer c.vkDestroyPipelineLayout(device.handle, layout, null);
 
-        const pool_size: c.VkDescriptorPoolSize = .{
-            .type = c.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-            .descriptorCount = texture_count,
+        const pool_sizes = [_]c.VkDescriptorPoolSize{
+            .{ .type = c.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .descriptorCount = texture_count * options.sets },
+            .{ .type = c.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = options.sets },
         };
         const pool_info: c.VkDescriptorPoolCreateInfo = .{
             .sType = c.VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-            .maxSets = 1,
-            .poolSizeCount = 1,
-            .pPoolSizes = &pool_size,
+            .maxSets = options.sets,
+            .poolSizeCount = pool_sizes.len,
+            .pPoolSizes = &pool_sizes,
         };
         var pool: c.VkDescriptorPool = null;
         try check(c.vkCreateDescriptorPool(device.handle, &pool_info, null, &pool));
-        // Destroying the pool frees the set.
+        // Destroying the pool frees the sets.
         errdefer c.vkDestroyDescriptorPool(device.handle, pool, null);
 
+        var set_layouts: [max_sets]c.VkDescriptorSetLayout = undefined;
+        @memset(&set_layouts, set_layout);
         const set_info: c.VkDescriptorSetAllocateInfo = .{
             .sType = c.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
             .descriptorPool = pool,
-            .descriptorSetCount = 1,
-            .pSetLayouts = &set_layout,
+            .descriptorSetCount = options.sets,
+            .pSetLayouts = &set_layouts,
         };
-        var set: c.VkDescriptorSet = null;
-        try check(c.vkAllocateDescriptorSets(device.handle, &set_info, &set));
+        var sets: [max_sets]c.VkDescriptorSet = @splat(null);
+        try check(c.vkAllocateDescriptorSets(device.handle, &set_info, &sets));
 
-        var image_infos: [max_textures]c.VkDescriptorImageInfo = undefined;
-        var writes: [max_textures]c.VkWriteDescriptorSet = undefined;
-        for (options.textures, image_infos[0..texture_count], writes[0..texture_count], 0..) |texture, *image_info, *write, index| {
-            image_info.* = .{
-                .sampler = texture.sampler.handle,
-                .imageView = texture.view.handle,
-                .imageLayout = c.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-            };
-            write.* = .{
-                .sType = c.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-                .dstSet = set,
-                .dstBinding = @intCast(index),
-                .descriptorCount = 1,
-                .descriptorType = c.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                .pImageInfo = image_info,
-            };
+        for (sets[0..options.sets]) |set| {
+            var image_infos: [max_textures]c.VkDescriptorImageInfo = undefined;
+            var writes: [max_textures]c.VkWriteDescriptorSet = undefined;
+            for (options.textures, image_infos[0..texture_count], writes[0..texture_count], 0..) |texture, *image_info, *write, index| {
+                image_info.* = .{
+                    .sampler = texture.sampler.handle,
+                    .imageView = texture.view.handle,
+                    .imageLayout = c.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                };
+                write.* = .{
+                    .sType = c.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                    .dstSet = set,
+                    .dstBinding = @intCast(index),
+                    .descriptorCount = 1,
+                    .descriptorType = c.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                    .pImageInfo = image_info,
+                };
+            }
+            c.vkUpdateDescriptorSets(device.handle, texture_count, &writes, 0, null);
         }
-        c.vkUpdateDescriptorSets(device.handle, texture_count, &writes, 0, null);
 
         const vertex = try createShaderModule(device, options.vertex);
         defer c.vkDestroyShaderModule(device.handle, vertex, null);
         const fragment = try createShaderModule(device, options.fragment);
         defer c.vkDestroyShaderModule(device.handle, fragment, null);
 
-        const shader_stages = [_]c.VkPipelineShaderStageCreateInfo{
-            .{ .sType = c.VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = c.VK_SHADER_STAGE_VERTEX_BIT, .module = vertex, .pName = "main" },
-            .{ .sType = c.VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = c.VK_SHADER_STAGE_FRAGMENT_BIT, .module = fragment, .pName = "main" },
-        };
+        // A boolean specialization constant takes four bytes.
+        const constants = [_]c.VkBool32{ c.VK_FALSE, c.VK_TRUE };
+        const entry: c.VkSpecializationMapEntry = .{ .constantID = 0, .offset = 0, .size = @sizeOf(c.VkBool32) };
+        var specializations: [constants.len]c.VkSpecializationInfo = undefined;
+        var stages: [constants.len][2]c.VkPipelineShaderStageCreateInfo = undefined;
+        for (&specializations, &stages, &constants) |*specialization, *pair, *constant| {
+            specialization.* = .{ .mapEntryCount = 1, .pMapEntries = &entry, .dataSize = @sizeOf(c.VkBool32), .pData = constant };
+            pair.* = .{
+                .{ .sType = c.VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = c.VK_SHADER_STAGE_VERTEX_BIT, .module = vertex, .pName = "main", .pSpecializationInfo = specialization },
+                .{ .sType = c.VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = c.VK_SHADER_STAGE_FRAGMENT_BIT, .module = fragment, .pName = "main", .pSpecializationInfo = specialization },
+            };
+        }
         const vertex_binding: c.VkVertexInputBindingDescription = .{
             .binding = 0,
             .stride = options.stride,
@@ -850,11 +898,12 @@ pub const Pipeline = struct {
             .colorAttachmentCount = 1,
             .pColorAttachmentFormats = &target_format,
         };
-        const info: c.VkGraphicsPipelineCreateInfo = .{
+        var infos: [constants.len]c.VkGraphicsPipelineCreateInfo = undefined;
+        for (&infos, &stages) |*info, *pair| info.* = .{
             .sType = c.VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
             .pNext = &rendering,
-            .stageCount = shader_stages.len,
-            .pStages = &shader_stages,
+            .stageCount = pair.len,
+            .pStages = pair,
             .pVertexInputState = &vertex_input,
             .pInputAssemblyState = &assembly,
             .pViewportState = &viewport,
@@ -864,19 +913,43 @@ pub const Pipeline = struct {
             .pDynamicState = &dynamic,
             .layout = layout,
         };
-        var handle: c.VkPipeline = null;
-        try check(c.vkCreateGraphicsPipelines(device.handle, null, 1, &info, null, &handle));
+        var handles: [constants.len]c.VkPipeline = @splat(null);
+        try check(c.vkCreateGraphicsPipelines(device.handle, null, infos.len, &infos, null, &handles));
         return .{
-            .handle = handle,
+            .handle = handles[0],
+            .projective = handles[1],
             .layout = layout,
             .set_layout = set_layout,
             .pool = pool,
-            .set = set,
+            .sets = sets,
+            .set_buffers = @splat(null),
+            .set_count = options.sets,
+            .buffer_binding = texture_count,
             .push_constant_size = options.push_constant_size,
         };
     }
 
+    /// Makes descriptor set `set` hold `buffer` as its storage buffer, if it
+    /// holds another. The GPU must have finished every draw that bound the
+    /// set, and no command buffer that is recording may have bound it.
+    pub fn useBuffer(pipeline: *Pipeline, device: Device, set: u32, buffer: Buffer) void {
+        assert(set < pipeline.set_count);
+        if (pipeline.set_buffers[set] == buffer.handle) return;
+        const info: c.VkDescriptorBufferInfo = .{ .buffer = buffer.handle, .range = c.VK_WHOLE_SIZE };
+        const write: c.VkWriteDescriptorSet = .{
+            .sType = c.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            .dstSet = pipeline.sets[set],
+            .dstBinding = pipeline.buffer_binding,
+            .descriptorCount = 1,
+            .descriptorType = c.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+            .pBufferInfo = &info,
+        };
+        c.vkUpdateDescriptorSets(device.handle, 1, &write, 0, null);
+        pipeline.set_buffers[set] = buffer.handle;
+    }
+
     pub fn deinit(pipeline: *Pipeline, device: Device) void {
+        c.vkDestroyPipeline(device.handle, pipeline.projective, null);
         c.vkDestroyPipeline(device.handle, pipeline.handle, null);
         c.vkDestroyDescriptorPool(device.handle, pipeline.pool, null);
         c.vkDestroyPipelineLayout(device.handle, pipeline.layout, null);
@@ -1155,13 +1228,24 @@ pub const CommandBuffer = struct {
         c.vkCmdWriteTimestamp(commands.handle, stage, timestamps.handle, @backingInt(which));
     }
 
-    /// Binds the pipeline, its descriptor set, and `instances` as the vertex
-    /// buffer.
-    pub fn bindPipeline(commands: CommandBuffer, pipeline: Pipeline, instances: Buffer) void {
+    /// Binds the pipeline's flat variant, its descriptor set `set`, and
+    /// `instances` as the vertex buffer.
+    pub fn bindPipeline(commands: CommandBuffer, pipeline: Pipeline, set: u32, instances: Buffer) void {
+        assert(set < pipeline.set_count);
         c.vkCmdBindPipeline(commands.handle, c.VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.handle);
-        c.vkCmdBindDescriptorSets(commands.handle, c.VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.layout, 0, 1, &pipeline.set, 0, null);
+        c.vkCmdBindDescriptorSets(commands.handle, c.VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.layout, 0, 1, &pipeline.sets[set], 0, null);
         const offset: c.VkDeviceSize = 0;
         c.vkCmdBindVertexBuffers(commands.handle, 0, 1, &instances.handle, &offset);
+    }
+
+    /// Binds one variant of a pipeline that `bindPipeline` bound. The
+    /// descriptor set, the vertex buffer and the push constants stay.
+    pub fn bindVariant(commands: CommandBuffer, pipeline: Pipeline, variant: Pipeline.Variant) void {
+        const handle = switch (variant) {
+            .flat => pipeline.handle,
+            .projective => pipeline.projective,
+        };
+        c.vkCmdBindPipeline(commands.handle, c.VK_PIPELINE_BIND_POINT_GRAPHICS, handle);
     }
 
     /// Nothing is drawn outside `area`.

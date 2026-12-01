@@ -11,8 +11,19 @@
 //! the variables that pass between the stages end in `_out` and `_in`.
 //!
 //! Modelled on the compiler's own test of this backend,
-//! `test/compiler/image_sampling_spirv` in the Zig repository. std has no
-//! shader.
+//! `test/compiler/image_sampling_spirv` in the Zig repository, and its
+//! storage buffer on `test/compiler/storage_buffer_opengl`. std has no
+//! shader, and gives the specialization constant, `std.spirv.specConst`.
+//!
+//! One step of the projective path differs in form from the GLSL shader
+//! and not in what it draws. The backend has no way to end an invocation,
+//! so a pixel outside a half-plane ends with `OpKill` from inline assembly
+//! where GLSL writes `terminateInvocation`. Both end the invocation. The
+//! `OpKill` comes after the loop over the half-planes, as in GLSL: inside
+//! the loop, NVIDIA's compiler in driver 595.104.02 crashed while it made
+//! the pipeline.
+
+const std = @import("std");
 
 const Vec2 = @Vector(2, f32);
 const Vec3 = @Vector(3, f32);
@@ -40,9 +51,30 @@ const Frame = extern struct {
     /// Device pixels for each logical pixel.
     scale: f32,
     opacity: f32,
+    /// A piece of a plane: where its maps start in `planes`, and how many
+    /// half-planes follow them.
+    plane: u32,
+    half_planes: u32,
 };
 
 const frame = @extern(*addrspace(.push_constant) const Frame, .{ .name = "frame" });
+
+/// The maps and the half-planes of the pieces of planes, as `record.vert`
+/// says.
+const Planes = extern struct {
+    data: @SpirvType(.{ .runtime_array = Vec4 }),
+};
+
+const planes = @extern(*addrspace(.storage_buffer) const Planes, .{
+    .name = "planes",
+    .decoration = .{ .descriptor = .{ .set = 0, .binding = 2 } },
+});
+
+/// Whether the records are a piece of a plane, which a pipeline sets as
+/// specialization constant 0.
+fn isProjective() bool {
+    return std.spirv.specConst(bool, false, 0);
+}
 
 const Atlas = @SpirvType(.{ .image = .{
     .usage = .{ .sampled = f32 },
@@ -98,6 +130,7 @@ const out = struct {
     const along = @extern(*addrspace(.output) f32, .{ .name = "along_out", .decoration = .{ .location = 11 } });
     const fill_end = @extern(*addrspace(.output) Vec4, .{ .name = "fill_end_out", .decoration = .{ .flat = 12 } });
     const band_end = @extern(*addrspace(.output) Vec4, .{ .name = "band_end_out", .decoration = .{ .flat = 13 } });
+    const cuts = @extern(*addrspace(.output) @Vector(2, u32), .{ .name = "cuts_out", .decoration = .{ .flat = 14 } });
 };
 
 const in = struct {
@@ -115,6 +148,7 @@ const in = struct {
     const along = @extern(*addrspace(.input) const f32, .{ .name = "along_in", .decoration = .{ .location = 11 } });
     const fill_end = @extern(*addrspace(.input) const Vec4, .{ .name = "fill_end_in", .decoration = .{ .flat = 12 } });
     const band_end = @extern(*addrspace(.input) const Vec4, .{ .name = "band_end_in", .decoration = .{ .flat = 13 } });
+    const cuts = @extern(*addrspace(.input) const @Vector(2, u32), .{ .name = "cuts_in", .decoration = .{ .flat = 14 } });
 };
 
 export fn vertex() callconv(.spirv_vertex) void {
@@ -225,16 +259,70 @@ export fn vertex() callconv(.spirv_vertex) void {
     out.along.* = along;
     out.fill_end.* = fill_end;
     out.band_end.* = band_end;
+    out.cuts.* = .{ 0, 0 };
 
-    const clip = corner / frame.viewport * vec2(2.0) - vec2(1.0);
-    position.* = .{ clip[0], clip[1], 0.0, 1.0 };
+    if (!isProjective()) {
+        const clip = corner / frame.viewport * vec2(2.0) - vec2(1.0);
+        position.* = .{ clip[0], clip[1], 0.0, 1.0 };
+        return;
+    }
+
+    const map_x = row(frame.plane);
+    const map_y = row(frame.plane + 1);
+    const map_w = row(frame.plane + 2);
+    const exact = origin + unit * size;
+    var grown = exact;
+    const at = mapPoint(map_x, map_y, map_w, exact);
+    const is_grown = drawn_kind == kind_quad or drawn_kind == kind_gradient or is_blurred;
+    if (is_grown and at[2] > 0.0) {
+        const at_xy: Vec2 = .{ at[0], at[1] };
+        const along_x = (Vec2{ map_x[0], map_y[0] } * vec2(at[2]) - at_xy * vec2(map_w[0])) / vec2(at[2] * at[2]);
+        const along_y = (Vec2{ map_x[1], map_y[1] } * vec2(at[2]) - at_xy * vec2(map_w[1])) / vec2(at[2] * at[2]);
+        const area = @max(@abs(along_x[0] * along_y[1] - along_x[1] * along_y[0]), 1e-6);
+        const reach = Vec2{ length(along_y), length(along_x) } / vec2(area);
+        const blur: f32 = if (is_blurred) 3.0 * b[0] / fixed_steps * 0.5 else 0.0;
+        grown = exact + (unit * vec2(2.0) - vec2(1.0)) * (vec2(blur) + vec2(0.5) * reach);
+    }
+    if (drawn_kind == kind_gradient) {
+        const angle = @as(f32, @floatFromInt(record.page.*)) * (6.28318530717959 / angle_steps);
+        const direction: Vec2 = .{ @sin(angle), -@cos(angle) };
+        const line = @max(@abs(2.0 * outer[2] * direction[0]) + @abs(2.0 * outer[3] * direction[1]), 1e-6);
+        const from_center = grown * vec2(frame.scale) - Vec2{ outer[0], outer[1] };
+        const step = direction / vec2(line);
+        out.along.* = from_center[0] * step[0] + from_center[1] * step[1] + 0.5;
+    }
+    out.cuts.* = .{ frame.plane + 3, frame.half_planes };
+    const placed = mapPoint(map_x, map_y, map_w, grown);
+    const target = frame.viewport * vec2(frame.scale);
+    position.* = .{ placed[0] / target[0] * 2.0 - placed[2], placed[1] / target[1] * 2.0 - placed[2], 0.0, placed[2] };
 }
 
 export fn fragment() callconv(.{ .spirv_fragment = .{} }) void {
     const fill = in.fill.*;
     const kind = in.kind.*;
+    const is_projective = isProjective();
+    var at: Vec2 = .{ frag_coord.*[0], frag_coord.*[1] };
+    var dx = vec2(0);
+    var dy = vec2(0);
+    if (is_projective) {
+        const cuts = in.cuts.*;
+        const back_x = row(cuts[0]);
+        const back_y = row(cuts[0] + 1);
+        const back_w = row(cuts[0] + 2);
+        const q = mapPoint(back_x, back_y, back_w, at);
+        const point = Vec2{ q[0], q[1] } / vec2(q[2]);
+        dx = (Vec2{ back_x[0], back_y[0] } - point * vec2(back_w[0])) / vec2(q[2]);
+        dy = (Vec2{ back_x[1], back_y[1] } - point * vec2(back_w[1])) / vec2(q[2]);
+        var is_outside = !(q[2] > 0.0);
+        var index: u32 = 0;
+        while (index < cuts[1]) : (index += 1) {
+            const half = row(cuts[0] + 3 + index);
+            if (half[0] * point[0] + half[1] * point[1] + half[2] < 0.0) is_outside = true;
+        }
+        if (is_outside) asm volatile ("OpKill");
+        at = point;
+    }
     if (kind == kind_quad or kind == kind_gradient) {
-        const at: Vec2 = .{ frag_coord.*[0], frag_coord.*[1] };
         const radii = in.radii.*;
         const widths = in.widths.*;
         const limits = in.limits.*;
@@ -242,12 +330,15 @@ export fn fragment() callconv(.{ .spirv_fragment = .{} }) void {
         const outer = in.outer.*;
         const from_outer = at - Vec2{ outer[0], outer[1] };
         const outer_half_size: Vec2 = .{ outer[2], outer[3] };
-        const outer_coverage = coverage(
-            @abs(from_outer) - outer_half_size,
-            vec2(cornerRadius(from_outer, radii)),
-            outer_half_size,
-            limits[0],
-        );
+        const outer_coverage = if (is_projective)
+            coverageInPlane(from_outer, outer_half_size, cornerRadius(from_outer, radii), dx, dy)
+        else
+            coverage(
+                @abs(from_outer) - outer_half_size,
+                vec2(cornerRadius(from_outer, radii)),
+                outer_half_size,
+                limits[0],
+            );
 
         const inner = in.inner.*;
         const from_inner = at - Vec2{ inner[0], inner[1] };
@@ -256,12 +347,15 @@ export fn fragment() callconv(.{ .spirv_fragment = .{} }) void {
             if (from_inner[1] < 0.0) widths[0] else widths[2],
         };
         const inner_half_size: Vec2 = .{ inner[2], inner[3] };
-        const inner_coverage = @min(outer_coverage, coverage(
-            @abs(from_inner) - inner_half_size,
-            @max(vec2(cornerRadius(from_inner, radii)) - width, vec2(0)),
-            inner_half_size,
-            limits[1],
-        ));
+        const inner_coverage = @min(outer_coverage, if (is_projective)
+            coverageInPlane(from_inner, inner_half_size, @max(cornerRadius(from_inner, radii) - @max(width[0], width[1]), 0.0), dx, dy)
+        else
+            coverage(
+                @abs(from_inner) - inner_half_size,
+                @max(vec2(cornerRadius(from_inner, radii)) - width, vec2(0)),
+                inner_half_size,
+                limits[1],
+            ));
 
         var background = fill;
         var border = in.band.*;
@@ -272,7 +366,6 @@ export fn fragment() callconv(.{ .spirv_fragment = .{} }) void {
         }
         pixel.* = background * vec4(inner_coverage) + border * vec4(outer_coverage - inner_coverage);
     } else if (kind == kind_shadow) {
-        const at: Vec2 = .{ frag_coord.*[0], frag_coord.*[1] };
         const outer = in.outer.*;
         const limits = in.limits.*;
         const from_center = at - Vec2{ outer[0], outer[1] };
@@ -290,12 +383,12 @@ export fn fragment() callconv(.{ .spirv_fragment = .{} }) void {
         pixel.* = fill * vec4(alpha);
     } else {
         const bounds = in.texel_bounds.*;
-        const at = @min(@max(in.texel.*, Vec2{ bounds[0], bounds[1] }), Vec2{ bounds[2], bounds[3] });
+        const texel = @min(@max(in.texel.*, Vec2{ bounds[0], bounds[1] }), Vec2{ bounds[2], bounds[3] });
         if (in.kind.* == kind_glyph) {
-            const covered = sample(a8, at, in.layer.*)[0];
+            const covered = sample(a8, texel, in.layer.*)[0];
             pixel.* = fill * vec4(covered);
         } else {
-            const straight = sample(rgba8, at, in.layer.*);
+            const straight = sample(rgba8, texel, in.layer.*);
             pixel.* = fill * Vec4{ straight[0] * straight[3], straight[1] * straight[3], straight[2] * straight[3], straight[3] };
         }
     }
@@ -366,6 +459,55 @@ fn coverage(from_corner: Vec2, corner_radii: Vec2, half_size: Vec2, limit: f32) 
     }
     const along = @min(@max(vec2(0.5) - from_corner, vec2(0.0)), span);
     return along[0] * along[1];
+}
+
+/// The share of a pixel that a rectangle with rounded corners covers in a
+/// plane, as `coverageInPlane` in `record.frag` measures it: `point` from
+/// the rectangle's center in the plane's device pixels, and `dx` and `dy`
+/// how far it moves for a step of one device pixel across and down, the
+/// Jacobian of the inverse map.
+fn coverageInPlane(point: Vec2, half_size: Vec2, radius: f32, dx: Vec2, dy: Vec2) f32 {
+    if (@min(half_size[0], half_size[1]) <= 0.0) return 0.0;
+    const sign: Vec2 = .{ if (point[0] < 0.0) -1.0 else 1.0, if (point[1] < 0.0) -1.0 else 1.0 };
+    const q = @abs(point) - half_size + vec2(radius);
+    var distance: f32 = undefined;
+    var direction: Vec2 = undefined;
+    if (q[0] > 0.0 and q[1] > 0.0) {
+        const len = length(q);
+        distance = len - radius;
+        direction = sign * q / vec2(len);
+    } else if (q[0] > q[1]) {
+        distance = q[0] - radius;
+        direction = .{ sign[0], 0.0 };
+    } else {
+        distance = q[1] - radius;
+        direction = .{ 0.0, sign[1] };
+    }
+    const per_pixel = @max(length(.{ dot(direction, dx), dot(direction, dy) }), 1e-6);
+    const limit_x = clamp(2.0 * half_size[0] / @max(length(.{ dx[0], dy[0] }), 1e-6), 0.0, 1.0);
+    const limit_y = clamp(2.0 * half_size[1] / @max(length(.{ dx[1], dy[1] }), 1e-6), 0.0, 1.0);
+    return @min(clamp(0.5 - distance / per_pixel, 0.0, 1.0), limit_x * limit_y);
+}
+
+fn dot(a: Vec2, b: Vec2) f32 {
+    return a[0] * b[0] + a[1] * b[1];
+}
+
+/// Vector `index` of `planes`, as the three numbers of a row of a map or
+/// of a half-plane.
+fn row(index: u32) Vec3 {
+    const value = planes.data[index];
+    return .{ value[0], value[1], value[2] };
+}
+
+/// Where the point `p` lands through the map of rows `x`, `y` and `w`,
+/// before x and y are divided by w.
+fn mapPoint(x: Vec3, y: Vec3, w: Vec3, p: Vec2) Vec3 {
+    return .{
+        x[0] * p[0] + x[1] * p[1] + x[2],
+        y[0] * p[0] + y[1] * p[1] + y[2],
+        w[0] * p[0] + w[1] * p[1] + w[2],
+    };
 }
 
 /// The texel of `atlas` at `at`, which is in texels, on the page `layer`.
