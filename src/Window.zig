@@ -740,10 +740,10 @@ pub fn Window(comptime Backend: type) type {
                 .resize => |to| try window.resize(to.size, to.scale),
                 .pointer_move => |to| try Pointer.move(core, to),
                 .pointer_leave => try Pointer.leave(core),
-                .pointer_button => |button| switch (button.button) {
-                    .left => if (button.pressed) try Pointer.press(core, button.position) else try Pointer.release(core, button.position),
-                    // The other buttons reach no view yet.
-                    .middle, .right => try Pointer.move(core, button.position),
+                .pointer_button => |button| if (button.pressed) {
+                    try Pointer.press(core, button.position, button.button);
+                } else {
+                    try Pointer.release(core, button.position, button.button);
                 },
                 .scroll => |scroll| try Pointer.scroll(core, scroll.position, scroll.delta),
                 .key => |key| if (key.pressed) {

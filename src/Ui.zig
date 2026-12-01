@@ -27,7 +27,9 @@ const assert = std.debug.assert;
 const edit = @import("edit.zig");
 const field = @import("field.zig");
 const geometry = @import("geometry.zig");
+const hit = @import("hit.zig");
 const input = @import("input.zig");
+const Pointer = @import("Pointer.zig");
 const style = @import("style.zig");
 const Tape = @import("Tape.zig");
 const view = @import("view.zig");
@@ -601,13 +603,49 @@ fn tapeOfCurrent(ui: *const Ui) *Tape {
 
 /// Whether the event this body runs for is a click on `node`: a press and a
 /// release of the pointer's left button on the element, which declared
-/// `clickable`. A body reacts to the click here, and the next frame shows
+/// `clickable`, or `activate` while it has the focus. Each click of a double
+/// click is one. A body reacts to the click here, and the next frame shows
 /// what it changed. False whenever the body runs to render.
 pub fn wasClicked(ui: *const Ui, node: Node) bool {
     if (ui.mode != .event or ui.err != null) return false;
     return switch (ui.core.delivery.?) {
         .click => |key| key == ui.keyOf(node),
+        .pointer => |delivered| delivered.target == ui.keyOf(node) and switch (delivered.event) {
+            .click => |click| click.button == .left,
+            .drag => false,
+        },
         else => false,
+    };
+}
+
+/// The click of any pointer button on `node` that the event this body runs
+/// for is: which button, how many presses in a row, and where. Null for
+/// any other event, for `activate`, and whenever the body runs to render.
+pub fn clicked(ui: *const Ui, node: Node) ?Pointer.Click {
+    const delivered = ui.pointerEvent(node) orelse return null;
+    return switch (delivered) {
+        .click => |click| click,
+        .drag => null,
+    };
+}
+
+/// The step of a drag of `node` that the event this body runs for is: where
+/// it started, where the pointer is now and was at the step before, and
+/// whether it started, moved, ended or was cancelled. The element declared
+/// `draggable`. Null otherwise.
+pub fn dragged(ui: *const Ui, node: Node) ?Pointer.Drag {
+    const delivered = ui.pointerEvent(node) orelse return null;
+    return switch (delivered) {
+        .drag => |drag| drag,
+        .click => null,
+    };
+}
+
+fn pointerEvent(ui: *const Ui, node: Node) ?Pointer.Event {
+    if (ui.mode != .event or ui.err != null) return null;
+    return switch (ui.core.delivery.?) {
+        .pointer => |delivered| if (delivered.target == ui.keyOf(node)) delivered.event else null,
+        else => null,
     };
 }
 
@@ -766,6 +804,15 @@ pub fn isPressed(ui: *Ui, node: Node) bool {
     return ui.core.pointer.isPressing(ui.keyOf(node));
 }
 
+/// Whether a drag of `node` is under way: from the move that made a press
+/// on it a drag until the release. A body that asks this runs again when
+/// the answer changes, and not for each move of the drag.
+pub fn isDragging(ui: *Ui, node: Node) bool {
+    if (ui.err != null) return false;
+    ui.watch(.{ .press = true });
+    return ui.core.pointer.isDragging(ui.keyOf(node));
+}
+
 /// The key of `node`, which the running body declared.
 fn keyOf(ui: *const Ui, node: Node) Tape.Key {
     return ui.nodes.items(.key)[@backingInt(node)];
@@ -823,7 +870,7 @@ inline fn append(ui: *Ui, kind: Tape.Kind, box: style.Box) Allocator.Error!Appen
             .border_widths = box.border.widths,
             .radius = box.radius,
         },
-        .payload = 0,
+        .payload = if (kind == .box) @backingInt(hit.Handle.init(box)) else 0,
         .rect = undefined,
     });
     if (box.isTarget()) try ui.appendTarget(.init(index, box));
