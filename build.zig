@@ -20,7 +20,7 @@ pub fn build(b: *std.Build) void {
         // `-Dtest-filter`, which may be given more than once.
         .filters = b.option([]const []const u8, "test-filter", "Skip tests that do not match any filter") orelse &.{},
     });
-    test_step.dependOn(&b.addRunArtifact(tests).step);
+    test_step.dependOn(&@import("build/tests.zig").run(b, tests).step);
 
     // The linters are a package of their own, in lint/, and run as a child
     // build. This build never compiles their build scripts, so a linter that

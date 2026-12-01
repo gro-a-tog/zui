@@ -1,12 +1,21 @@
 #!/bin/sh
 # usage: recipe-steps.sh [file...]
 #
-# Fails when a step of a recipe in the verification map points at another
-# step instead of giving its own commands, as in "the same way" or "the
-# three commands of the step above". A reader who runs one step alone, or a
-# script that runs each step's commands, then skips the work: the keys of
-# the counter recipe and the break of the Wayland recipe were each skipped
-# that way.
+# Fails when a step of a recipe in the verification map gives a command that
+# cannot run as written. A reader who runs one step alone, or a script that
+# runs each step's commands, then skips the work or runs the wrong thing.
+# Three shapes have done it:
+#
+# - A step that points at another step, as in "the same way" or "the three
+#   commands of the step above". The keys of the counter recipe and the
+#   break of the Wayland recipe were each skipped that way.
+# - A command with a placeholder, as in `type '<line>'` or
+#   `bench-<variant>`, whose value only the prose gives. A run of every
+#   recipe typed the text `<line>` into the todo field.
+# - A loop or a copy in prose, as in "for each of `explicit` and
+#   `inherited`, run" or "copy `a` to `b`", which a script cannot see. The
+#   paragraph comparison of the classes recipe and the corpus of the CSS
+#   recipe could not be run that way.
 #
 # With no file named, it reads every recipe under the map. Run from the
 # repository root.
@@ -23,11 +32,19 @@ hits=$(awk '
     driving && /^- \*\*/ {
         line = tolower($0)
         if (line ~ /the same way|of the step above|the commands above|the step before|as above|as before|likewise/)
-            printf "%s:%d: %s\n", FILENAME, FNR, substr($0, 1, 120)
+            printf "%s:%d: points at another step: %s\n", FILENAME, FNR, substr($0, 1, 100)
+        if (line ~ /for each of (`[^`]*`(, | and |, and )?)+(run `|`\$v\/)|for each line of|copy `[^`]*` to `/)
+            printf "%s:%d: a loop or a copy in prose: %s\n", FILENAME, FNR, substr($0, 1, 100)
+        # A placeholder counts only in a span that starts a command, since
+        # a usage message that a program prints may show one.
+        n = split($0, parts, "`")
+        for (i = 2; i <= n; i += 2)
+            if (parts[i] ~ /^(\$V\/|zig |sh |env |bench\/|git |sed |magick |python3 |for |cd |\.\/)/ && parts[i] ~ /<[a-z][a-z0-9|-]*>/)
+                printf "%s:%d: a placeholder in a command: %s\n", FILENAME, FNR, substr(parts[i], 1, 100)
     }' "$@")
 if [ -n "$hits" ]; then
-    echo "These steps point at another step instead of giving their own commands:" >&2
+    echo "These steps give a command that cannot run as written:" >&2
     printf '%s\n' "$hits" | sed 's/^/  /' >&2
-    echo "Write each command out in the step, so that it runs alone. .claude/skills/verify-zui/features/README.md has the rule." >&2
+    echo "Write each command out in the step with its values, as a shell loop where it repeats, so that it runs alone. A list of inputs goes in a script under .audit/probes/. .claude/skills/verify-zui/features/README.md has the rule." >&2
     exit 1
 fi
