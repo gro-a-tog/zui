@@ -171,4 +171,4 @@ any limit can be tuned until std passes.
 | `lint/checks/steps-in-map.sh` | A build step that no file under `.claude/skills/verify-zui/features/` names. | Nine lanes added a build step or a program and each reported that the verification map had no entry for it. |
 | `lint/checks/no-scratch-paths.sh` | A tracked file outside `.audit/` that names a path in an agent session's scratch directory. | Two research documents cited probes in a scratch directory as their evidence, and a restart would have emptied it. The probes are in `.audit/probes/` now. |
 
-A check that fails names the file to change. `known_gaps` in `steps-in-map.sh` lists the steps that had no entry when the check was written. It only shrinks.
+A check that fails names the file to change. `steps-in-map.sh` started with a list of seven steps that had no entry. The lanes that built them wrote the entries, and the list went with its last step.
