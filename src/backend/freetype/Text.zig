@@ -28,6 +28,7 @@ const fontconfig = @import("ffi/fontconfig.zig");
 const freetype = @import("ffi/freetype.zig");
 const harfbuzz = @import("ffi/harfbuzz.zig");
 const Icons = @import("Icons.zig");
+const Paths = @import("Paths.zig");
 
 const log = std.log.scoped(.text);
 
@@ -53,6 +54,8 @@ faces: std.ArrayList(Face),
 bundled: [2]std.EnumArray(text.Font.Weight, ?FontId),
 /// Rasterizes icons with the same FreeType.
 icons: Icons = .{},
+/// Rasterizes the paths a view's code builds with the same FreeType.
+paths: Paths = .{},
 
 pub const Options = struct {
     /// The names that `text.Family.named` may ask for. `Inter` needs no
@@ -225,6 +228,7 @@ pub fn deinit(stack: *Text) void {
     stack.fallback_buffer.deinit();
     stack.buffer.deinit();
     stack.icons.deinit(gpa);
+    stack.paths.deinit(gpa);
     stack.library.deinit();
     if (stack.config) |*config| config.deinit();
     stack.* = undefined;
@@ -700,6 +704,15 @@ pub fn rasterizeIcon(stack: *Text, gpa: Allocator, icon: zui.icon.Icon, width: u
     return stack.icons.rasterize(stack.library, stack.gpa, gpa, icon, width, height, out);
 }
 
+pub const RasterizePathError = Paths.Error;
+
+/// Appends the coverage of `drawn`, filled or stroked as `paint` says, in a
+/// raster `width` by `height` pixels, to `out`, row by row from the top, as
+/// `zui.path.element` asks of a stack.
+pub fn rasterizePath(stack: *Text, gpa: Allocator, drawn: zui.path.Path, paint: zui.path.Paint, width: u16, height: u16, out: *std.ArrayList(u8)) RasterizePathError!void {
+    return stack.paths.rasterize(stack.library, stack.gpa, gpa, drawn, paint, width, height, out);
+}
+
 /// Rounds a length in pixels to a field of a `GlyphImage`.
 fn pixelCount(comptime T: type, length: f32) error{GlyphTooLarge}!T {
     const rounded = @round(length);
@@ -783,6 +796,7 @@ const hello = "Hello";
 
 test {
     _ = Icons;
+    _ = Paths;
 }
 
 test "sans, serif and mono each match a face" {

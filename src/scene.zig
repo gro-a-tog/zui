@@ -17,6 +17,7 @@ const geometry = @import("geometry.zig");
 const icon = @import("icon.zig");
 const image_element = @import("image/element.zig");
 const ImageStore = @import("image/Store.zig");
+const path = @import("path.zig");
 const position = @import("layout/position.zig");
 const space = @import("space.zig");
 const style = @import("style.zig");
@@ -604,6 +605,9 @@ pub const Scene = struct {
     /// each picture it draws. A renderer does not read it. The window frees
     /// it, since a load under way needs an `Io` to stop.
     images: ImageStore = .empty,
+    /// The rasters of the paths the window draws, which paint keeps. A
+    /// renderer does not read it.
+    paths: path.Cache = .empty,
 
     pub const empty: Scene = .{};
 
@@ -647,6 +651,7 @@ pub const Scene = struct {
         scene.items.deinit(gpa);
         scene.uploads.deinit(gpa);
         scene.upload_bytes.deinit(gpa);
+        scene.paths.deinit(gpa);
         scene.* = undefined;
     }
 };
@@ -1059,7 +1064,7 @@ noinline fn appendChildAssumeCapacity(nodes: *const std.MultiArrayList(Tape.Elem
 }
 
 /// Paints the element of a run of kind `decor`: its shadow, its quad or
-/// gradient, and what a slot or a text holds, or the picture of a box. Returns a rectangle that
+/// gradient, and what a slot or a text holds, or the picture or the path of a box. Returns a rectangle that
 /// holds what it drew, or null when it drew nothing. Out of line, as
 /// `paintText` is, so that a tape with no decor does not pay for its code.
 noinline fn paintDecorated(
@@ -1082,6 +1087,10 @@ noinline fn paintDecorated(
         .box => if (decor.image) |picture| {
             if (try image_element.paint(scene, gpa, &system.atlas, picture, tape, segment, n)) |image_rect| {
                 drawn = if (drawn) |inside| hull(inside, image_rect) else image_rect;
+            }
+        } else if (decor.path != Tape.Decor.none) {
+            if (try path.element.paint(scene, gpa, system, tape, decor.path, segment, n)) |path_rect| {
+                drawn = if (drawn) |inside| hull(inside, path_rect) else path_rect;
             }
         },
         .slot => try appendChild(gpa, &nodes, segment, segments, n, rect, alpha),

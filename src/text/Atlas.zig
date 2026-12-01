@@ -26,6 +26,10 @@
 //! height of the picture that takes it next. The atlas does not know which
 //! picture a cell holds: `image.Store` does, and says which to remove.
 //!
+//! Paths come and go the same way, so their rasters take bands of the `a8`
+//! pages, beside the glyphs' shelves, with `addCoverage`, and give them back
+//! with `removeCoverage`. `path.Cache` says which.
+//!
 //! The container follows std/hash_map.zig: `empty`, and the allocator on each
 //! call that needs one.
 
@@ -463,39 +467,79 @@ pub const Texels = struct {
 ///
 /// Asserts that neither side is zero or past `max_glyph_size`.
 pub fn addImage(atlas: *Atlas, gpa: Allocator, texels: Texels, target: *scene.Scene) Allocator.Error!?ImageCell {
-    assert(texels.width > 0);
-    assert(texels.width <= max_glyph_size);
-    assert(texels.height > 0);
-    assert(texels.height <= max_glyph_size);
-    const width = texels.width + 2 * border;
-    const height = texels.height + 2 * border;
-    const row_bytes = @as(usize, width) * 4;
-    try target.uploads.ensureUnusedCapacity(gpa, 1);
-    try target.upload_bytes.ensureUnusedCapacity(gpa, row_bytes * height);
-    const cell = try atlas.sheets.getPtr(.rgba8).placeImage(gpa, width, height) orelse return null;
-
-    const start = target.upload_bytes.items.len;
-    const bytes = target.upload_bytes.addManyAsSliceAssumeCapacity(row_bytes * height);
-    @memset(bytes, 0);
-    const texel_row_bytes = @as(usize, texels.width) * 4;
-    for (0..texels.height) |row| {
-        const from = texels.bytes[row * texels.stride ..][0..texel_row_bytes];
-        @memcpy(bytes[(row + border) * row_bytes + border * 4 ..][0..texel_row_bytes], from);
-    }
-    target.uploads.appendAssumeCapacity(.{
-        .format = .rgba8,
-        .page = cell.page,
-        .rect = .{ .x = cell.x, .y = cell.y, .w = width, .h = height },
-        .start = @intCast(start),
-    });
+    const cell = try atlas.addCell(gpa, .rgba8, texels.width, texels.height, texels.stride, texels.bytes, target) orelse return null;
     atlas.images_uploaded += 1;
-    return .{ .page = cell.page, .rect = .{ .x = cell.x + border, .y = cell.y + border, .w = texels.width, .h = texels.height } };
+    return cell;
 }
 
 /// Gives back the room of a cell that `addImage` returned under the current
 /// `generation`. A cell from before the last `clear` has no room to give.
 pub fn removeImage(atlas: *Atlas, cell: ImageCell) void {
-    const page = &atlas.sheets.getPtr(.rgba8).pages[cell.page];
+    atlas.removeCell(.rgba8, cell);
+}
+
+/// Finds room for the raster of a path, `width` by `height` bytes of
+/// coverage row by row, in a band of the `a8` pages, and appends it to
+/// `target` as an upload inside a clear border, as `addImage` does for a
+/// picture. Returns null when no page has room, and never calls `clear`.
+///
+/// Asserts that neither side is zero or past `max_glyph_size`.
+pub fn addCoverage(atlas: *Atlas, gpa: Allocator, width: u16, height: u16, coverage: []const u8, target: *scene.Scene) Allocator.Error!?ImageCell {
+    return atlas.addCell(gpa, .a8, width, height, width, coverage, target);
+}
+
+/// Gives back the room of a cell that `addCoverage` returned under the
+/// current `generation`.
+pub fn removeCoverage(atlas: *Atlas, cell: ImageCell) void {
+    atlas.removeCell(.a8, cell);
+}
+
+/// Places a cell of `height` rows of `width` texels, each row `stride` bytes
+/// after the one above in `bytes`, in a band of `format`, and uploads it.
+fn addCell(
+    atlas: *Atlas,
+    gpa: Allocator,
+    format: scene.AtlasFormat,
+    texel_width: u16,
+    texel_height: u16,
+    stride: usize,
+    bytes: []const u8,
+    target: *scene.Scene,
+) Allocator.Error!?ImageCell {
+    assert(texel_width > 0);
+    assert(texel_width <= max_glyph_size);
+    assert(texel_height > 0);
+    assert(texel_height <= max_glyph_size);
+    const texel_bytes: usize = switch (format) {
+        .a8 => 1,
+        .rgba8 => 4,
+    };
+    const width = texel_width + 2 * border;
+    const height = texel_height + 2 * border;
+    const row_bytes = @as(usize, width) * texel_bytes;
+    try target.uploads.ensureUnusedCapacity(gpa, 1);
+    try target.upload_bytes.ensureUnusedCapacity(gpa, row_bytes * height);
+    const cell = try atlas.sheets.getPtr(format).placeImage(gpa, width, height) orelse return null;
+
+    const start = target.upload_bytes.items.len;
+    const uploaded = target.upload_bytes.addManyAsSliceAssumeCapacity(row_bytes * height);
+    @memset(uploaded, 0);
+    const texel_row_bytes = @as(usize, texel_width) * texel_bytes;
+    for (0..texel_height) |row| {
+        const from = bytes[row * stride ..][0..texel_row_bytes];
+        @memcpy(uploaded[(row + border) * row_bytes + border * texel_bytes ..][0..texel_row_bytes], from);
+    }
+    target.uploads.appendAssumeCapacity(.{
+        .format = format,
+        .page = cell.page,
+        .rect = .{ .x = cell.x, .y = cell.y, .w = width, .h = height },
+        .start = @intCast(start),
+    });
+    return .{ .page = cell.page, .rect = .{ .x = cell.x + border, .y = cell.y + border, .w = texel_width, .h = texel_height } };
+}
+
+fn removeCell(atlas: *Atlas, format: scene.AtlasFormat, cell: ImageCell) void {
+    const page = &atlas.sheets.getPtr(format).pages[cell.page];
     page.removeImage(cell.rect.x - border, cell.rect.y - border, cell.rect.w + 2 * border);
 }
 
@@ -886,4 +930,44 @@ test "clear forgets every picture's cell with the glyphs" {
     const again = (try atlas.addImage(gpa, .of(8, 8, &texels), &target)).?;
     try std.testing.expectEqual(scene.AtlasRect{ .x = 1, .y = 1, .w = 8, .h = 8 }, again.rect);
     try std.testing.expectEqual(1, atlas.generation);
+}
+
+test "a path's raster takes a band of the a8 pages beside glyphs, and its room comes back" {
+    const gpa = std.testing.allocator;
+    var atlas: Atlas = .empty;
+    defer atlas.deinit(gpa);
+    var target: scene.Scene = .empty;
+    defer target.deinit(gpa);
+    var boxes: Boxes = .{};
+
+    const glyph = try atlas.get(gpa, &boxes, Boxes.key(6, 6, 0, .a8), &target);
+    const coverage: [3 * 2]u8 = .{ 1, 2, 3, 4, 5, 6 };
+    const first = (try atlas.addCoverage(gpa, 3, 2, &coverage, &target)).?;
+    try std.testing.expect(!overlaps(glyph.rect, first.rect));
+    // The glyph's shelf is 8 rows tall and has room beside the glyph, but
+    // the raster opened a band below it.
+    try std.testing.expectEqual(8 + border, first.rect.y);
+    try std.testing.expectEqual(0, atlas.images_uploaded);
+
+    const upload = target.uploads.items[1];
+    try std.testing.expectEqual(scene.AtlasFormat.a8, upload.format);
+    try std.testing.expectEqual(scene.AtlasRect{ .x = 0, .y = 8, .w = 5, .h = 4 }, upload.rect);
+    try std.testing.expectEqualSlices(u8, &.{
+        0, 0, 0, 0, 0,
+        0, 1, 2, 3, 0,
+        0, 4, 5, 6, 0,
+        0, 0, 0, 0, 0,
+    }, target.upload_bytes.items[upload.start..]);
+
+    // A second raster goes beside the first, and takes the first's room
+    // once it is given back.
+    const second = (try atlas.addCoverage(gpa, 3, 2, &coverage, &target)).?;
+    try std.testing.expectEqual(first.rect.y, second.rect.y);
+    try std.testing.expectEqual(first.rect.x + 5, second.rect.x);
+    atlas.removeCoverage(first);
+    const third = (try atlas.addCoverage(gpa, 3, 2, &coverage, &target)).?;
+    try std.testing.expectEqual(first, third);
+    // The bands of the a8 pages are not the rgba8 pages' bands.
+    const picture = (try atlas.addImage(gpa, .of(1, 1, &solid(1, 9)), &target)).?;
+    try std.testing.expectEqual(scene.AtlasRect{ .x = 1, .y = 1, .w = 1, .h = 1 }, picture.rect);
 }
