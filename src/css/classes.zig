@@ -1309,10 +1309,8 @@ test "what zui does not map stays in the sheet and is listed" {
         \\.list > .item { color: red }
         \\@media (width > 600px) { .a { gap: 8px } }
     );
-    try std.testing.expectEqual(4, app.unmapped.len);
     // `1em` waits for the font size, which the class does not set.
-    const reasons = [_]Unmapped.Reason{ .property, .context, .value, .look };
-    for (app.unmapped, reasons) |entry, reason| try std.testing.expectEqual(reason, entry.reason);
+    try expectReasons(app, &.{ .property, .context, .value, .look });
     try std.testing.expectEqualStrings("display", app.sheet.propertyName(app.sheet.declarations[app.unmapped[0].declaration]));
     try std.testing.expectEqual(4, app.class("a").box.gap.?);
     try std.testing.expectEqual(1, app.classes.len);
@@ -1432,9 +1430,7 @@ test "box-shadow maps one outer shadow with its color, and lists what zui cannot
     // cascade in a class that sets none.
     const inked: style.Shadow = .{ .offset = .{ .y = 1 }, .blur = 2, .color = .rgb(0x654321) };
     try std.testing.expectEqual(inked, app.class("inked").box.shadow.?.?);
-    const reasons = [_]Unmapped.Reason{ .value, .value, .context, .value };
-    try std.testing.expectEqual(reasons.len, app.unmapped.len);
-    for (app.unmapped, reasons) |entry, reason| try std.testing.expectEqual(reason, entry.reason);
+    try expectReasons(app, &.{ .value, .value, .context, .value });
 }
 
 test "linear-gradient maps two stops at any angle or side as a background, and lists the rest" {
