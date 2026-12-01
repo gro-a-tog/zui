@@ -63,6 +63,8 @@ const tests = .{
     .{ "grid-subgrid-padding", @import("grid-subgrid-padding/test.zig") },
     .{ "grid-tracks", @import("grid-tracks/test.zig") },
     .{ "grow", @import("grow/test.zig") },
+    .{ "image-fit", @import("image-fit/test.zig") },
+    .{ "image-position", @import("image-position/test.zig") },
     .{ "percent", @import("percent/test.zig") },
     .{ "radii", @import("radii/test.zig") },
     .{ "row", @import("row/test.zig") },
