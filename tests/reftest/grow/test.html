@@ -1,0 +1,23 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+@font-face { font-family: Inter; font-style: italic; font-weight: 100 900; src: url("InterVariable-Italic.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+span { white-space: nowrap; flex-shrink: 0; }
+.row { flex-direction: row; }
+.grow1 { flex: 1 0 0px; min-width: 0; }
+.grow2 { flex: 2 0 0px; min-width: 0; }
+</style>
+<div class="row" style="width: 400px; height: 60px; padding: 10px; gap: 10px; background: #e0e7ff">
+  <div style="width: 50px; align-self: stretch; background: #4338ca"></div>
+  <div class="grow1" style="align-self: stretch; background: #6366f1"></div>
+  <div class="grow2" style="align-self: stretch; background: #a5b4fc"></div>
+</div>
+<div style="width: 200px; height: 200px; padding: 8px; gap: 8px; background: #fce7f3">
+  <div style="height: 30px; align-self: stretch; background: #be185d"></div>
+  <div class="grow1" style="align-self: stretch; background: #ec4899"></div>
+  <div class="grow1" style="width: 50px; background: #f9a8d4"></div>
+</div>
