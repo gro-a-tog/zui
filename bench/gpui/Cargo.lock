@@ -1952,8 +1952,11 @@ dependencies = [
 name = "gpui-bench"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "futures",
  "gpui",
  "gpui_platform",
+ "raw-window-handle",
 ]
 
 [[package]]

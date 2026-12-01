@@ -1,5 +1,7 @@
+mod fit;
 mod grid;
 mod table;
+mod window;
 
 use std::fmt::Display;
 use std::process::exit;
@@ -14,6 +16,7 @@ use grid::{Counters, FONT_FAMILY, Grid, GridView, SCROLL_POINT, Scroller, Style,
 
 const USAGE: &str = "usage: gpui-bench <small|large> <rebuild|one-cell|text|scroll> <frames> <warmup> [styled|plain]\n\
                      \x20      gpui-bench table <frames> <warmup>\n\
+                     \x20      gpui-bench window <grid-small|grid-large|table>\n\
                      text is defined for small only";
 
 struct Args {
@@ -414,6 +417,13 @@ fn parse_table(mut args: impl Iterator<Item = String>) -> Option<(usize, usize)>
 
 fn main() {
     let mut args = std::env::args().skip(1).peekable();
+    if args.peek().map(String::as_str) == Some("window") {
+        let Some(scene) = window::Scene::parse(args.skip(1)) else {
+            fail(USAGE)
+        };
+        window::run(scene);
+        return;
+    }
     if args.peek().map(String::as_str) == Some("table") {
         let Some((frames, warmup)) = parse_table(args.skip(1)) else {
             fail(USAGE)
