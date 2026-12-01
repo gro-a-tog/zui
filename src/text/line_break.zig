@@ -1,0 +1,648 @@
+//! Where a line of text may break, by the Unicode Line Breaking Algorithm of
+//! Unicode Standard Annex #14, with its default rules and no tailoring.
+//!
+//! The rules read the properties of each code point from
+//! `line_break/table.zig`, which `tools/unicode/generate_line_break.zig`
+//! writes from the Unicode Character Database.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const assert = std.debug.assert;
+const table = @import("line_break/table.zig");
+
+/// The version of Unicode whose rules and data this follows.
+pub const unicode_version = table.unicode_version;
+
+/// A place in a text where a new line may start.
+pub const Break = struct {
+    /// The byte offset of the first code point of the new line.
+    offset: u32,
+    /// Whether a new line must start here, as it must after a line feed.
+    mandatory: bool,
+};
+
+/// Appends, in rising order, each byte offset in `text` where a new line may
+/// start.
+///
+/// The start of the text is never one of them. Its end is one only when the
+/// text ends in a hard line break, which leaves an empty last line: the
+/// offset is then `text.len` and the break is mandatory.
+///
+/// `text` is UTF-8 and may be invalid. A byte that starts no valid sequence
+/// counts as one code point that allows no break before or after it, as a
+/// word joiner does.
+///
+/// Asserts that `text` is no longer than a `u32` can count.
+pub fn opportunities(gpa: Allocator, text: []const u8, out: *std.ArrayList(Break)) Allocator.Error!void {
+    assert(text.len <= std.math.maxInt(u32));
+    var units: Units = .{ .text = text };
+    var state: State = .start_of_text;
+    // LB2: never break at the start of text.
+    state.advance(units.next() orelse return);
+    while (units.next()) |unit| {
+        switch (state.decide(unit, &units)) {
+            .prohibited => {},
+            .allowed => try out.append(gpa, .{ .offset = unit.offset, .mandatory = false }),
+            .mandatory => try out.append(gpa, .{ .offset = unit.offset, .mandatory = true }),
+        }
+        state.advance(unit);
+    }
+    // LB3 breaks at the end of every text. A caller knows where the text
+    // ends, so only the line that a hard break opens there is news.
+    if (hard_breaks.contains(state.before.properties.class)) {
+        try out.append(gpa, .{ .offset = @intCast(text.len), .mandatory = true });
+    }
+}
+
+const Class = table.Class;
+const Properties = table.Properties;
+const Set = std.EnumSet(Class);
+
+const hard_breaks: Set = .initMany(&.{ .bk, .cr, .lf, .nl });
+const quotes: Set = .initMany(&.{ .qu, .qu_pi, .qu_pf });
+const hyphens: Set = .initMany(&.{ .hy, .hh });
+/// What the rules write as (AL | HL).
+const letters: Set = .initMany(&.{ .al, .al_dotted_circle, .hl });
+/// What the rules write as (PR | PO).
+const affixes: Set = .initMany(&.{ .pr, .po });
+/// What the rules write as (ID | EB | EM).
+const ideographs: Set = .initMany(&.{ .id, .eb, .em });
+/// What the rules write as (JL | JV | JT | H2 | H3).
+const hangul: Set = .initMany(&.{ .jl, .jv, .jt, .h2, .h3 });
+/// What rule LB28a writes as (AK | ◌ | AS).
+const aksaras: Set = .initMany(&.{ .ak, .al_dotted_circle, .as });
+/// What may stand before the initial quotation mark of rule LB15a, besides
+/// the start of text.
+const before_initial_quote: Set = .initMany(&.{ .bk, .cr, .lf, .nl, .op, .qu, .qu_pi, .qu_pf, .gl, .sp, .zw });
+/// What may stand after the final quotation mark of rule LB15b, besides the
+/// end of text.
+const after_final_quote: Set = .initMany(&.{ .sp, .gl, .wj, .cl, .qu, .qu_pi, .qu_pf, .cp, .ex, .is, .sy, .bk, .cr, .lf, .nl, .zw });
+/// What may stand before the word-initial hyphen of rule LB20a, besides the
+/// start of text.
+const before_initial_hyphen: Set = .initMany(&.{ .bk, .cr, .lf, .nl, .sp, .zw, .cb, .gl });
+
+/// What rule LB10 makes of a combining mark or a joiner with no base: the
+/// properties of U+0041.
+const baseless_mark: Properties = .{ .class = .al, .is_east_asian = false, .is_unassigned_pictographic = false };
+
+/// What a byte that starts no valid sequence counts as.
+const invalid_byte: Properties = .{ .class = .wj, .is_east_asian = false, .is_unassigned_pictographic = false };
+
+fn lookup(code_point: u21) Properties {
+    const block: usize = table.stage1[code_point >> table.block_bits];
+    const offset = code_point & ((1 << table.block_bits) - 1);
+    return @bitCast(table.stage2[(block << table.block_bits) | offset]);
+}
+
+/// A code point together with the combining marks and joiners that rule LB9
+/// folds into it. The rules from LB9 on see it as one code point.
+const Unit = struct {
+    /// The byte offset of its first code point.
+    offset: u32,
+    properties: Properties,
+    /// Whether its last code point is a zero width joiner, which rule LB8a
+    /// reads before LB9 folds the joiner away.
+    ends_with_joiner: bool,
+};
+
+/// Iterates over the units of a text, with a look ahead of two.
+const Units = struct {
+    text: []const u8,
+    /// The offset of the first byte that no unit holds yet.
+    index: usize = 0,
+    /// The units that `peek` took before `next` asked for them.
+    ahead: [2]Unit = undefined,
+    ahead_len: u2 = 0,
+
+    fn next(units: *Units) ?Unit {
+        if (units.ahead_len == 0) return units.take();
+        const unit = units.ahead[0];
+        units.ahead[0] = units.ahead[1];
+        units.ahead_len -= 1;
+        return unit;
+    }
+
+    /// Looks ahead at the unit that the call after `n` calls of `next` would
+    /// return, without advancing the iterator. Null stands for the end of
+    /// the text.
+    fn peek(units: *Units, n: u1) ?Unit {
+        while (units.ahead_len <= n) {
+            units.ahead[units.ahead_len] = units.take() orelse return null;
+            units.ahead_len += 1;
+        }
+        return units.ahead[n];
+    }
+
+    fn take(units: *Units) ?Unit {
+        if (units.index == units.text.len) return null;
+        const offset: u32 = @intCast(units.index);
+        const base = units.takeCodePoint();
+        var unit: Unit = .{
+            .offset = offset,
+            .properties = base,
+            .ends_with_joiner = base.class == .zwj,
+        };
+        switch (base.class) {
+            // LB9 folds nothing into these.
+            .bk, .cr, .lf, .nl, .sp, .zw => return unit,
+            // LB10: no base came before this one.
+            .cm, .zwj => unit.properties = baseless_mark,
+            else => {},
+        }
+        while (units.index < units.text.len) {
+            const before_mark = units.index;
+            switch (units.takeCodePoint().class) {
+                .cm => unit.ends_with_joiner = false,
+                .zwj => unit.ends_with_joiner = true,
+                else => {
+                    units.index = before_mark;
+                    break;
+                },
+            }
+        }
+        return unit;
+    }
+
+    /// Asserts that the text has a byte left.
+    fn takeCodePoint(units: *Units) Properties {
+        const bytes = units.text[units.index..];
+        const len = std.unicode.utf8ByteSequenceLength(bytes[0]) catch 1;
+        const code_point: ?u21 = if (len > bytes.len) null else switch (len) {
+            1 => if (bytes[0] < 0x80) bytes[0] else null,
+            2 => std.unicode.utf8Decode2(bytes[0..2].*) catch null,
+            3 => std.unicode.utf8Decode3(bytes[0..3].*) catch null,
+            4 => std.unicode.utf8Decode4(bytes[0..4].*) catch null,
+            else => unreachable,
+        };
+        if (code_point) |valid| {
+            units.index += len;
+            return lookup(valid);
+        }
+        units.index += 1;
+        return invalid_byte;
+    }
+};
+
+/// What the rules decide about the position between two units.
+const Verdict = enum { prohibited, allowed, mandatory };
+
+/// What the rules remember of the units before a position.
+const State = struct {
+    /// The unit right before the position.
+    before: Unit,
+    /// The class that an `X SP*` in a rule matches: of the unit before the
+    /// position, or of the unit before the spaces that end there. It is SP
+    /// itself when the text starts with spaces.
+    before_spaces: Class,
+    /// Whether the unit before `before` is East Asian, for LB19a.
+    is_east_asian_two_before: bool,
+    /// Whether `before_spaces` is an initial quotation mark that follows
+    /// what LB15a asks for.
+    is_after_initial_quote: bool,
+    /// Whether `before` is a hyphen that begins a word, for LB20a.
+    is_after_initial_hyphen: bool,
+    /// Whether `before` is a hyphen that follows a Hebrew letter, for LB21a.
+    is_after_hebrew_hyphen: bool,
+    /// Whether `before` is a virama that follows an aksara, for LB28a.
+    is_after_aksara_virama: bool,
+    /// Whether the regional indicators that end at `before` are odd in
+    /// number, for LB30a.
+    is_after_odd_indicators: bool,
+    /// How much of a number ends at `before`, for LB25.
+    number: enum {
+        none,
+        /// NU ( SY | IS )*
+        digits,
+        /// NU ( SY | IS )* ( CL | CP )
+        closed,
+    },
+
+    /// Where a rule names the start of text, it treats it as it treats BK:
+    /// it stands in the sets of LB15a and LB20a beside BK, and it is neither
+    /// East Asian nor a regional indicator.
+    const start_of_text: State = .{
+        .before = .{
+            .offset = 0,
+            .properties = .{ .class = .bk, .is_east_asian = false, .is_unassigned_pictographic = false },
+            .ends_with_joiner = false,
+        },
+        .before_spaces = .bk,
+        .is_east_asian_two_before = false,
+        .is_after_initial_quote = false,
+        .is_after_initial_hyphen = false,
+        .is_after_hebrew_hyphen = false,
+        .is_after_aksara_virama = false,
+        .is_after_odd_indicators = false,
+        .number = .none,
+    };
+
+    /// Moves the position to the other side of `unit`.
+    fn advance(state: *State, unit: Unit) void {
+        const a = state.before.properties.class;
+        const b = unit.properties.class;
+        if (b != .sp) {
+            state.before_spaces = b;
+            state.is_after_initial_quote = b == .qu_pi and before_initial_quote.contains(a);
+        }
+        state.is_east_asian_two_before = state.before.properties.is_east_asian;
+        state.is_after_initial_hyphen = hyphens.contains(b) and before_initial_hyphen.contains(a);
+        state.is_after_hebrew_hyphen = hyphens.contains(b) and a == .hl;
+        state.is_after_aksara_virama = b == .vi and aksaras.contains(a);
+        state.is_after_odd_indicators = b == .ri and !state.is_after_odd_indicators;
+        state.number = switch (b) {
+            .nu => .digits,
+            .sy, .is => if (state.number == .digits) .digits else .none,
+            .cl, .cp => if (state.number == .digits) .closed else .none,
+            else => .none,
+        };
+        state.before = unit;
+    }
+
+    /// Decides the position between the units before and `unit`, by the
+    /// first rule that matches. `units` has just returned `unit`.
+    fn decide(state: *const State, unit: Unit, units: *Units) Verdict {
+        const before = state.before.properties;
+        const after = unit.properties;
+        const a = before.class;
+        const b = after.class;
+
+        // LB4, LB5: break after hard line breaks, and keep CR LF together.
+        switch (a) {
+            .bk, .lf, .nl => return .mandatory,
+            .cr => return if (b == .lf) .prohibited else .mandatory,
+            else => {},
+        }
+        switch (b) {
+            // LB6: do not break before hard line breaks.
+            .bk, .cr, .lf, .nl => return .prohibited,
+            // LB7: do not break before spaces or zero width space.
+            .sp, .zw => return .prohibited,
+            else => {},
+        }
+        // LB8: ZW SP* ÷
+        if (state.before_spaces == .zw) return .allowed;
+        // LB8a: ZWJ ×
+        if (state.before.ends_with_joiner) return .prohibited;
+        // LB11: × WJ, WJ ×
+        if (a == .wj or b == .wj) return .prohibited;
+        // LB12: GL ×
+        if (a == .gl) return .prohibited;
+        // LB12a: [^SP HY HH] × GL
+        if (b == .gl and a != .sp and !hyphens.contains(a)) return .prohibited;
+        // LB13: × CL, × CP, × EX, × SY
+        switch (b) {
+            .cl, .cp, .ex, .sy => return .prohibited,
+            else => {},
+        }
+        // LB14: OP SP* ×
+        if (state.before_spaces == .op) return .prohibited;
+        // LB15a: (sot | BK | CR | LF | NL | OP | QU | GL | SP | ZW) [\p{Pi}&QU] SP* ×
+        if (state.is_after_initial_quote) return .prohibited;
+        // LB15b: × [\p{Pf}&QU] (SP | GL | WJ | CL | QU | CP | EX | IS | SY | BK | CR | LF | NL | ZW | eot)
+        if (b == .qu_pf) {
+            const next = units.peek(0) orelse return .prohibited;
+            if (after_final_quote.contains(next.properties.class)) return .prohibited;
+        }
+        if (b == .is) {
+            // LB15c: SP ÷ IS NU
+            if (a == .sp) {
+                if (units.peek(0)) |next| {
+                    if (next.properties.class == .nu) return .allowed;
+                }
+            }
+            // LB15d: × IS
+            return .prohibited;
+        }
+        // LB16: (CL | CP) SP* × NS
+        if (b == .ns and (state.before_spaces == .cl or state.before_spaces == .cp)) return .prohibited;
+        // LB17: B2 SP* × B2
+        if (b == .b2 and state.before_spaces == .b2) return .prohibited;
+        // LB18: SP ÷
+        if (a == .sp) return .allowed;
+        // LB19: × [QU - \p{Pi}], [QU - \p{Pf}] ×
+        if (b == .qu or b == .qu_pf) return .prohibited;
+        if (a == .qu or a == .qu_pi) return .prohibited;
+        // LB19a: [^$EastAsian] × QU, × QU ([^$EastAsian] | eot)
+        if (quotes.contains(b)) {
+            if (!before.is_east_asian) return .prohibited;
+            const next = units.peek(0) orelse return .prohibited;
+            if (!next.properties.is_east_asian) return .prohibited;
+        }
+        // LB19a: QU × [^$EastAsian], (sot | [^$EastAsian]) QU ×
+        if (quotes.contains(a)) {
+            if (!after.is_east_asian) return .prohibited;
+            if (!state.is_east_asian_two_before) return .prohibited;
+        }
+        // LB20: ÷ CB, CB ÷
+        if (a == .cb or b == .cb) return .allowed;
+        // LB20a: (sot | BK | CR | LF | NL | SP | ZW | CB | GL) (HY | HH) × (AL | HL)
+        if (state.is_after_initial_hyphen and letters.contains(b)) return .prohibited;
+        // LB21: × BA, × HH, × HY, × NS, BB ×
+        switch (b) {
+            .ba, .hh, .hy, .ns => return .prohibited,
+            else => {},
+        }
+        if (a == .bb) return .prohibited;
+        // LB21a: HL (HY | HH) × [^HL]
+        if (state.is_after_hebrew_hyphen and b != .hl) return .prohibited;
+        // LB21b: SY × HL
+        if (a == .sy and b == .hl) return .prohibited;
+        // LB22: × IN
+        if (b == .in) return .prohibited;
+        // LB23: (AL | HL) × NU, NU × (AL | HL)
+        if (letters.contains(a) and b == .nu) return .prohibited;
+        if (a == .nu and letters.contains(b)) return .prohibited;
+        // LB23a: PR × (ID | EB | EM), (ID | EB | EM) × PO
+        if (a == .pr and ideographs.contains(b)) return .prohibited;
+        if (ideographs.contains(a) and b == .po) return .prohibited;
+        // LB24: (PR | PO) × (AL | HL), (AL | HL) × (PR | PO)
+        if (affixes.contains(a) and letters.contains(b)) return .prohibited;
+        if (letters.contains(a) and affixes.contains(b)) return .prohibited;
+        // LB25: NU (SY | IS)* (CL | CP)? × (PO | PR)
+        if (state.number != .none and affixes.contains(b)) return .prohibited;
+        if (affixes.contains(a)) {
+            // LB25: (PO | PR) × NU
+            if (b == .nu) return .prohibited;
+            // LB25: (PO | PR) × OP NU, (PO | PR) × OP IS NU
+            if (b == .op) {
+                if (units.peek(0)) |next| switch (next.properties.class) {
+                    .nu => return .prohibited,
+                    .is => if (units.peek(1)) |second| {
+                        if (second.properties.class == .nu) return .prohibited;
+                    },
+                    else => {},
+                };
+            }
+        }
+        if (b == .nu) {
+            // LB25: HY × NU, IS × NU
+            if (a == .hy or a == .is) return .prohibited;
+            // LB25: NU (SY | IS)* × NU
+            if (state.number == .digits) return .prohibited;
+        }
+        // LB26: JL × (JL | JV | H2 | H3), (JV | H2) × (JV | JT), (JT | H3) × JT
+        switch (a) {
+            .jl => switch (b) {
+                .jl, .jv, .h2, .h3 => return .prohibited,
+                else => {},
+            },
+            .jv, .h2 => switch (b) {
+                .jv, .jt => return .prohibited,
+                else => {},
+            },
+            .jt, .h3 => if (b == .jt) return .prohibited,
+            else => {},
+        }
+        // LB27: (JL | JV | JT | H2 | H3) × PO, PR × (JL | JV | JT | H2 | H3)
+        if (hangul.contains(a) and b == .po) return .prohibited;
+        if (a == .pr and hangul.contains(b)) return .prohibited;
+        // LB28: (AL | HL) × (AL | HL)
+        if (letters.contains(a) and letters.contains(b)) return .prohibited;
+        // LB28a: AP × (AK | ◌ | AS)
+        if (a == .ap and aksaras.contains(b)) return .prohibited;
+        if (aksaras.contains(a)) {
+            // LB28a: (AK | ◌ | AS) × (VF | VI)
+            if (b == .vf or b == .vi) return .prohibited;
+            // LB28a: (AK | ◌ | AS) × (AK | ◌ | AS) VF
+            if (aksaras.contains(b)) {
+                if (units.peek(0)) |next| {
+                    if (next.properties.class == .vf) return .prohibited;
+                }
+            }
+        }
+        // LB28a: (AK | ◌ | AS) VI × (AK | ◌)
+        if (state.is_after_aksara_virama and (b == .ak or b == .al_dotted_circle)) return .prohibited;
+        // LB29: IS × (AL | HL)
+        if (a == .is and letters.contains(b)) return .prohibited;
+        // LB30: (AL | HL | NU) × [OP-$EastAsian], [CP-$EastAsian] × (AL | HL | NU)
+        if (b == .op and !after.is_east_asian and (a == .nu or letters.contains(a))) return .prohibited;
+        if (a == .cp and !before.is_east_asian and (b == .nu or letters.contains(b))) return .prohibited;
+        // LB30a: (sot | [^RI]) (RI RI)* RI × RI
+        if (b == .ri and state.is_after_odd_indicators) return .prohibited;
+        // LB30b: EB × EM, [\p{Extended_Pictographic}&\p{Cn}] × EM
+        if (b == .em and (a == .eb or before.is_unassigned_pictographic)) return .prohibited;
+        // LB31: break everywhere else.
+        return .allowed;
+    }
+};
+
+fn expectBreaks(text: []const u8, expected: []const Break) !void {
+    const gpa = std.testing.allocator;
+    var breaks: std.ArrayList(Break) = .empty;
+    defer breaks.deinit(gpa);
+    try opportunities(gpa, text, &breaks);
+    try std.testing.expectEqualSlices(Break, expected, breaks.items);
+}
+
+test opportunities {
+    // A space allows a break after it.
+    try expectBreaks("aaa bbb", &.{.{ .offset = 4, .mandatory = false }});
+    // A no-break space allows none.
+    try expectBreaks("aaa\u{A0}bbb", &.{});
+    // A hyphen allows one after it.
+    try expectBreaks("aaa-bbb", &.{.{ .offset = 4, .mandatory = false }});
+    // A line feed forces one.
+    try expectBreaks("aaa\nbbb", &.{.{ .offset = 4, .mandatory = true }});
+}
+
+test "opportunities appends to what the list holds" {
+    const gpa = std.testing.allocator;
+    var breaks: std.ArrayList(Break) = .empty;
+    defer breaks.deinit(gpa);
+    try opportunities(gpa, "a b", &breaks);
+    try opportunities(gpa, "c\nd e", &breaks);
+    try std.testing.expectEqualSlices(Break, &.{
+        .{ .offset = 2, .mandatory = false },
+        .{ .offset = 2, .mandatory = true },
+        .{ .offset = 4, .mandatory = false },
+    }, breaks.items);
+}
+
+test "hard line breaks" {
+    try expectBreaks("", &.{});
+    try expectBreaks("a", &.{});
+    // CR LF is one hard break.
+    try expectBreaks("a\r\nb", &.{.{ .offset = 3, .mandatory = true }});
+    try expectBreaks("a\rb", &.{.{ .offset = 2, .mandatory = true }});
+    try expectBreaks("a\n\nb", &.{
+        .{ .offset = 2, .mandatory = true },
+        .{ .offset = 3, .mandatory = true },
+    });
+    // NEXT LINE and LINE SEPARATOR.
+    try expectBreaks("a\u{85}b", &.{.{ .offset = 3, .mandatory = true }});
+    try expectBreaks("a\u{2028}b", &.{.{ .offset = 4, .mandatory = true }});
+    // A hard break at the end opens an empty last line.
+    try expectBreaks("a\n", &.{.{ .offset = 2, .mandatory = true }});
+    try expectBreaks("\n", &.{.{ .offset = 1, .mandatory = true }});
+    // Spaces at the end of the text open none.
+    try expectBreaks("a ", &.{});
+}
+
+test "spaces, punctuation and numbers" {
+    // The break comes after a run of spaces, never inside it.
+    try expectBreaks("a   b", &.{.{ .offset = 4, .mandatory = false }});
+    try expectBreaks("Hello, world. (Yes!)", &.{
+        .{ .offset = 7, .mandatory = false },
+        .{ .offset = 14, .mandatory = false },
+    });
+    // A number keeps its sign, its separators and its currency.
+    try expectBreaks("costs $1,234.50 or -3", &.{
+        .{ .offset = 6, .mandatory = false },
+        .{ .offset = 16, .mandatory = false },
+        .{ .offset = 19, .mandatory = false },
+    });
+    // A hyphen before a digit does not break, and a path breaks after a slash.
+    try expectBreaks("a-1", &.{});
+    try expectBreaks("usr/lib", &.{.{ .offset = 4, .mandatory = false }});
+}
+
+test "ideographs, marks and emoji" {
+    // Ideographs break between each other, and not before closing punctuation.
+    try expectBreaks("日本語。", &.{
+        .{ .offset = 3, .mandatory = false },
+        .{ .offset = 6, .mandatory = false },
+    });
+    // A combining mark stays with its base.
+    try expectBreaks("e\u{301} e\u{301}", &.{.{ .offset = 4, .mandatory = false }});
+    // A zero width space breaks, and a word joiner does not.
+    try expectBreaks("a\u{200B}b", &.{.{ .offset = 4, .mandatory = false }});
+    try expectBreaks("日\u{2060}本", &.{});
+    // A joined emoji sequence, an emoji with a modifier, and a flag stay whole.
+    try expectBreaks("👩\u{200D}👧👍🏽", &.{.{ .offset = 11, .mandatory = false }});
+    try expectBreaks("🇩🇪🇫🇷", &.{.{ .offset = 8, .mandatory = false }});
+}
+
+test "invalid UTF-8 allows no break around the bad byte" {
+    // Ideographs break on both sides of a letter, and on neither side of a
+    // byte that starts no sequence.
+    try expectBreaks("日a日", &.{
+        .{ .offset = 3, .mandatory = false },
+        .{ .offset = 4, .mandatory = false },
+    });
+    try expectBreaks("日\xff日", &.{});
+    // Not even after a space, as with a word joiner.
+    try expectBreaks("a \xff b", &.{.{ .offset = 4, .mandatory = false }});
+    // A hard break still breaks.
+    try expectBreaks("\xff\n\xff", &.{.{ .offset = 2, .mandatory = true }});
+    // A sequence cut short, a stray continuation byte, an overlong form and a
+    // surrogate are each bad bytes.
+    try expectBreaks("日\xe6\x97", &.{});
+    try expectBreaks("日\x80日", &.{});
+    try expectBreaks("日\xc0\x80日", &.{});
+    try expectBreaks("日\xed\xa0\x80日", &.{});
+    // What follows a bad byte decodes as usual.
+    try expectBreaks("\xe6a b", &.{.{ .offset = 3, .mandatory = false }});
+}
+
+test "any bytes give rising offsets inside the text" {
+    const gpa = std.testing.allocator;
+    var breaks: std.ArrayList(Break) = .empty;
+    defer breaks.deinit(gpa);
+    var prng: std.Random.DefaultPrng = .init(0x14);
+    const random = prng.random();
+    var buffer: [64]u8 = undefined;
+    for (0..20_000) |_| {
+        const text = buffer[0..random.uintLessThan(usize, buffer.len + 1)];
+        random.bytes(text);
+        // Half of the texts are mostly ASCII, so that valid runs occur.
+        if (random.boolean()) {
+            for (text) |*byte| {
+                if (random.uintLessThan(u8, 4) != 0) byte.* &= 0x7f;
+            }
+        }
+        breaks.clearRetainingCapacity();
+        try opportunities(gpa, text, &breaks);
+        var last: u32 = 0;
+        for (breaks.items) |found| {
+            try std.testing.expect(found.offset > last);
+            try std.testing.expect(found.offset <= text.len);
+            last = found.offset;
+        }
+    }
+}
+
+test "allocation failure" {
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, struct {
+        fn run(gpa: Allocator) !void {
+            var breaks: std.ArrayList(Break) = .empty;
+            defer breaks.deinit(gpa);
+            try opportunities(gpa, "one two\nthree four five six seven eight nine ten", &breaks);
+        }
+    }.run, .{});
+}
+
+test lookup {
+    try std.testing.expectEqual(.sp, lookup(' ').class);
+    try std.testing.expectEqual(.al, lookup('a').class);
+    try std.testing.expectEqual(.al_dotted_circle, lookup(0x25CC).class);
+    try std.testing.expectEqual(.qu_pi, lookup(0x201C).class);
+    try std.testing.expectEqual(.qu_pf, lookup(0x201D).class);
+    try std.testing.expect(lookup(0x65E5).is_east_asian);
+    try std.testing.expect(!lookup('a').is_east_asian);
+    // The last code point, which is unassigned.
+    try std.testing.expectEqual(.al, lookup(0x10FFFF).class);
+}
+
+// Unicode's own test, `LineBreakTest.txt`, for the version of the table. Each
+// test is a line of code points with `÷` where a break is allowed and `×`
+// where it is not.
+test "LineBreakTest.txt" {
+    const gpa = std.testing.allocator;
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(gpa);
+    var expected: std.ArrayList(u32) = .empty;
+    defer expected.deinit(gpa);
+    var breaks: std.ArrayList(Break) = .empty;
+    defer breaks.deinit(gpa);
+
+    var tests: usize = 0;
+    var failures: usize = 0;
+    var declared: ?usize = null;
+    var lines = std.mem.splitScalar(u8, @embedFile("line_break/LineBreakTest.txt"), '\n');
+    var line_number: usize = 0;
+    while (lines.next()) |line| {
+        line_number += 1;
+        if (std.mem.cutPrefix(u8, line, "# Lines: ")) |count| declared = try std.fmt.parseInt(usize, count, 10);
+        if (line.len == 0 or line[0] == '#') continue;
+        tests += 1;
+
+        text.clearRetainingCapacity();
+        expected.clearRetainingCapacity();
+        var is_break = false;
+        var tokens = std.mem.tokenizeAny(u8, line, " \t");
+        while (tokens.next()) |token| {
+            if (std.mem.eql(u8, token, "÷")) {
+                is_break = true;
+            } else if (std.mem.eql(u8, token, "×")) {
+                is_break = false;
+            } else {
+                if (is_break) try expected.append(gpa, @intCast(text.items.len));
+                var encoded: [4]u8 = undefined;
+                const len = try std.unicode.utf8Encode(try std.fmt.parseInt(u21, token, 16), &encoded);
+                try text.appendSlice(gpa, encoded[0..len]);
+            }
+        }
+        // Every test ends in `÷`, for the end of text, and none starts with it.
+        try std.testing.expect(is_break);
+
+        breaks.clearRetainingCapacity();
+        try opportunities(gpa, text.items, &breaks);
+        // `opportunities` reports the end of the text only after a hard break.
+        if (breaks.getLastOrNull()) |last| {
+            if (last.offset == text.items.len) breaks.items.len -= 1;
+        }
+        const is_equal = breaks.items.len == expected.items.len and for (breaks.items, expected.items) |found, offset| {
+            if (found.offset != offset) break false;
+        } else true;
+        if (!is_equal) {
+            failures += 1;
+            if (failures <= 20) std.debug.print("LineBreakTest.txt:{d}: {s}\n", .{ line_number, line });
+        }
+    }
+    if (failures != 0) {
+        std.debug.print("LineBreakTest.txt: {d} of {d} tests fail\n", .{ failures, tests });
+        return error.TestUnexpectedResult;
+    }
+    // The file counts its own tests, so a truncated copy cannot pass.
+    try std.testing.expectEqual(declared, tests);
+}

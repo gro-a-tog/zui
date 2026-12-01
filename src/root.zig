@@ -17,4 +17,5 @@ pub const backend = @import("backend.zig");
 
 test {
     std.testing.refAllDecls(@This());
+    _ = @import("text/line_break.zig");
 }
