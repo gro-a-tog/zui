@@ -44,8 +44,8 @@ layout(push_constant) uniform Frame {
     // Device pixels for each logical pixel.
     float scale;
     float opacity;
-    // A piece of a plane: where its maps start in `planes`, and how many
-    // half-planes follow them. Zero when the records are drawn flat.
+    // A piece of a plane: where its map starts in `planes`, and how many
+    // half-planes follow it. Zero when the records are drawn flat.
     uint plane;
     uint half_planes;
 } frame;
@@ -54,14 +54,12 @@ layout(push_constant) uniform Frame {
 // each a vector of three numbers and a fourth that is not read. A piece's
 // map is three rows, which take a point of its records, in logical pixels,
 // to the x, the y and the w of a point on screen in device pixels, once x
-// and y are divided by w. Three rows of the inverse map follow, which take
-// a point on screen to the plane, in the plane's device pixels: its logical
-// pixels times the scale. The shaders read none of them, since the
-// rasterizer hands the fragment stage the point of the plane. Each
-// half-plane after them keeps the points of the plane where
-// `a * x + b * y + c` is not negative, for a point in the plane's device
-// pixels: `a` and `b` as the records' logical pixels have them, and `c`
-// times the scale.
+// and y are divided by w. Each half-plane after them keeps the points of
+// the plane where `a * x + b * y + c` is not negative, for a point in the
+// plane's device pixels, its logical pixels times the scale: `a` and `b` as
+// the records' logical pixels have them, and `c` times the scale. No
+// inverse map is uploaded, since the rasterizer hands the fragment stage
+// the point of the plane.
 layout(std430, set = 0, binding = 2) readonly buffer Planes {
     vec4 planes[];
 };
@@ -274,7 +272,7 @@ void main() {
         float line = max(abs(2.0 * outer.z * direction.x) + abs(2.0 * outer.w * direction.y), 1e-6);
         along = dot(grown * frame.scale - outer.xy, direction / line) + 0.5;
     }
-    cuts = uvec2(frame.plane + 6u, frame.half_planes);
+    cuts = uvec2(frame.plane + 3u, frame.half_planes);
     plane = grown * frame.scale;
     vec3 placed = vec3(dot(map_x, vec3(grown, 1.0)), dot(map_y, vec3(grown, 1.0)), dot(map_w, vec3(grown, 1.0)));
     vec2 target = frame.viewport * frame.scale;

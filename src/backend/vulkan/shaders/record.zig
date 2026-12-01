@@ -52,8 +52,8 @@ const Frame = extern struct {
     /// Device pixels for each logical pixel.
     scale: f32,
     opacity: f32,
-    /// A piece of a plane: where its maps start in `planes`, and how many
-    /// half-planes follow them.
+    /// A piece of a plane: where its map starts in `planes`, and how many
+    /// half-planes follow it.
     plane: u32,
     half_planes: u32,
 };
@@ -295,7 +295,7 @@ export fn vertex() callconv(.spirv_vertex) void {
         const step = direction / vec2(line);
         out.along.* = from_center[0] * step[0] + from_center[1] * step[1] + 0.5;
     }
-    out.cuts.* = .{ frame.plane + 6, frame.half_planes };
+    out.cuts.* = .{ frame.plane + 3, frame.half_planes };
     out.plane.* = grown * vec2(frame.scale);
     const placed = mapPoint(map_x, map_y, map_w, grown);
     const target = frame.viewport * vec2(frame.scale);
