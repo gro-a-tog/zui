@@ -1,0 +1,114 @@
+//! The seam to a text stack.
+//!
+//! A text stack finds fonts, measures them, shapes a line of text into
+//! positioned glyphs, and rasterizes one glyph. The core does the rest. A
+//! stack is a type that `check` accepts, chosen at compile time.
+
+const std = @import("std");
+const scene = @import("scene.zig");
+
+/// A face that a stack loaded. A stack hands these out from `matchFont` and
+/// from shaping, when a glyph comes from a fallback face.
+pub const FontId = enum(u16) { _ };
+
+/// A font family: one of three generic families, or a family named when the
+/// stack was set up.
+pub const Family = enum(u32) {
+    sans,
+    serif,
+    mono,
+    _,
+
+    /// A family by name. The stack must have been given the same name in its
+    /// options.
+    pub fn named(name: []const u8) Family {
+        return @fromBackingInt(@as(u32, @truncate(std.hash.Wyhash.hash(0, name))) | (1 << 31));
+    }
+};
+
+/// A request for a font. It is a small value, so declaring text never calls
+/// the stack.
+pub const Font = struct {
+    family: Family = .sans,
+    weight: Weight = .regular,
+    italic: bool = false,
+
+    pub const Weight = enum(u8) { regular, medium, semibold, bold };
+};
+
+/// Vertical metrics of a face at one size, in device pixels. `ascent` and
+/// `descent` are distances from the baseline, both positive.
+pub const Metrics = struct {
+    ascent: f32,
+    descent: f32,
+    line_gap: f32,
+};
+
+/// One glyph of a shaped line, in visual order. Positions are in device
+/// pixels from the line's origin on the baseline, with y growing downward.
+pub const ShapedGlyph = struct {
+    glyph: u32,
+    /// The face the glyph comes from, which differs from the requested one
+    /// when the stack fell back.
+    font: FontId,
+    x: f32,
+    y: f32,
+    advance: f32,
+    /// The byte offset in the line of the text this glyph came from.
+    cluster: u32,
+};
+
+/// One rasterized glyph: a face, a glyph, a size in sixty-fourths of a device
+/// pixel, and a horizontal offset in quarters of a pixel.
+pub const GlyphKey = struct {
+    font: FontId,
+    glyph: u32,
+    size: u32,
+    subpixel_x: u2,
+
+    /// The key's size for a font size in device pixels.
+    pub fn sizeFromPixels(px: f32) u32 {
+        return @round(px * 64);
+    }
+};
+
+/// The bitmap of one glyph. `bearing_x` and `bearing_y` are the offsets from
+/// the glyph's origin on the baseline to the bitmap's top-left corner, with y
+/// growing downward.
+pub const GlyphImage = struct {
+    width: u16,
+    height: u16,
+    bearing_x: i16,
+    bearing_y: i16,
+    format: scene.AtlasFormat,
+};
+
+/// Fails to compile unless `Stack` is a text stack. A stack declares:
+///
+///     Options, a struct whose fields all have defaults
+///     init(gpa: Allocator, io: std.Io, options: Options) !Stack
+///     deinit(stack: *Stack) void
+///     matchFont(stack: *Stack, font: Font) !FontId
+///     metrics(stack: *Stack, font: FontId, px: f32) Metrics
+///     shape(stack: *Stack, gpa: Allocator, line: []const u8, font: FontId, px: f32, out: *std.ArrayList(ShapedGlyph)) !void
+///     rasterize(stack: *Stack, gpa: Allocator, key: GlyphKey, out: *std.ArrayList(u8)) !GlyphImage
+///
+/// `px` is the font size in device pixels. `shape` appends the glyphs of one
+/// line of UTF-8 with no line break in it. `rasterize` appends the bitmap row
+/// by row: one byte a texel for `a8`, four for `rgba8`.
+pub fn check(comptime Stack: type) void {
+    inline for (.{ "Options", "init", "deinit", "matchFont", "metrics", "shape", "rasterize" }) |name| {
+        if (!@hasDecl(Stack, name)) @compileError(@typeName(Stack) ++ " is not a text stack: it has no `" ++ name ++ "`");
+    }
+}
+
+test Family {
+    try std.testing.expect(Family.named("Inter") != Family.named("Iosevka"));
+    try std.testing.expect(Family.named("Inter") != .sans);
+    try std.testing.expectEqual(Family.named("Inter"), Family.named("Inter"));
+}
+
+test GlyphKey {
+    try std.testing.expectEqual(832, GlyphKey.sizeFromPixels(13));
+    try std.testing.expectEqual(1296, GlyphKey.sizeFromPixels(20.25));
+}

@@ -66,12 +66,17 @@ pub fn build(b: *std.Build) void {
     builder.addRule(.{ .custom = .{ .name = "no_name_prefix", .path = "rules/no_name_prefix.zig" } }, .{
         .prefixes = &[_][]const u8{ "zig", "zui" },
     });
-    builder.addRule(.{ .custom = .{ .name = "no_c_outside_ffi", .path = "rules/no_c_outside_ffi.zig" } }, .{});
+    builder.addRule(.{ .custom = .{ .name = "no_c_outside_ffi", .path = "rules/no_c_outside_ffi.zig" } }, .{
+        // The modules that hold translated C headers. Only a directory whose
+        // `zlinter.zon` turns this rule off may import one.
+        .c_modules = &[_][]const u8{ "c", "vulkan_c", "wayland_c", "xkb_c", "text_c" },
+    });
     builder.addRule(.{ .custom = .{ .name = "no_unapproved_vtable", .path = "rules/no_unapproved_vtable.zig" } }, .{});
 
     builder.addPaths(.{
         .include_dirs = &.{
             b.path("../src"),
+            b.path("../build"),
             b.path("rules"),
         },
         .include_files = &.{

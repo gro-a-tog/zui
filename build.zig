@@ -29,4 +29,11 @@ pub fn build(b: *std.Build) void {
     lint.addPassthruArgs();
     lint.has_side_effects = true;
     b.step("lint", "Check the code against the conventions std follows").dependOn(&lint.step);
+
+    // Each part of zui that has build steps of its own keeps them in a file
+    // under build/, so that work on one part does not touch another's.
+    @import("build/bench.zig").add(b, zui, test_step);
+    @import("build/vulkan.zig").add(b, zui, test_step);
+    @import("build/wayland.zig").add(b, zui, test_step);
+    @import("build/text.zig").add(b, zui, test_step);
 }

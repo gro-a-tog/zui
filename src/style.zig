@@ -1,0 +1,66 @@
+//! What one element declares: how it sizes and arranges its children, and
+//! what it paints. An options struct with its defaults in place, as
+//! `std.json.ParseOptions` is.
+
+const std = @import("std");
+const geometry = @import("geometry.zig");
+const Tape = @import("Tape.zig");
+const Color = geometry.Color;
+
+/// How an element sizes along one axis.
+pub const Sizing = union(enum) {
+    /// As large as its content and padding, between `min` and `max`.
+    fit: struct { min: f32 = 0, max: f32 = std.math.inf(f32) },
+    /// Along its parent's direction, a share of the parent's free space by
+    /// weight. Across it, the whole of the parent's content box.
+    grow: f32,
+    /// A length in logical pixels.
+    fixed: f32,
+    /// A fraction of the parent's content box, from 0 to 1.
+    percent: f32,
+
+    pub const auto: Sizing = .{ .fit = .{} };
+    pub const fill: Sizing = .{ .grow = 1 };
+};
+
+/// The axis an element's children follow.
+pub const Direction = enum(u1) { column, row };
+
+/// Where children go along the direction when free space is left over.
+pub const AlignMain = enum(u2) { start, center, end, space_between };
+
+/// Where a child goes across the direction. `stretch` gives a child that
+/// fits its content the whole of the parent's content box.
+pub const AlignCross = enum(u2) { start, center, end, stretch };
+
+/// A border is painted inside the element's edge and takes no layout space.
+pub const Border = struct {
+    widths: geometry.Edges = .{},
+    color: Color = .transparent,
+};
+
+/// One element. Layout fields first, then paint.
+pub const Box = struct {
+    /// Tells this element from its siblings across frames. A stateful
+    /// element, a mounted view, and an element declared in a loop need one.
+    id: Tape.Id = .none,
+
+    direction: Direction = .column,
+    width: Sizing = .auto,
+    height: Sizing = .auto,
+    padding: geometry.Edges = .{},
+    /// The space between two children, along the direction.
+    gap: f32 = 0,
+    align_main: AlignMain = .start,
+    align_cross: AlignCross = .start,
+
+    background: Color = .transparent,
+    border: Border = .{},
+    radius: geometry.Corners = .{},
+};
+
+test Sizing {
+    const box: Box = .{ .width = .fill };
+    try std.testing.expectEqual(Sizing{ .grow = 1 }, box.width);
+    try std.testing.expectEqual(Sizing{ .fit = .{} }, box.height);
+}

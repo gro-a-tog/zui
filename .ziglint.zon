@@ -3,7 +3,7 @@
 // unused declarations and deprecated names, so ziglint's Z001, Z006, Z011
 // and Z013 are off as well.
 .{
-    .paths = .{ "src", "lint/rules", "build.zig", "lint/build.zig" },
+    .paths = .{ "src", "build", "lint/rules", "build.zig", "lint/build.zig" },
     .rules = .{
         .Z001 = .{ .enabled = false },
         .Z002 = .{ .enabled = false },

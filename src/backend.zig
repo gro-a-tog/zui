@@ -1,0 +1,85 @@
+//! The compile-time seams. A backend is a struct with three declarations:
+//! `Platform` for windows and input, `Renderer` to draw a scene, and `Text`,
+//! a text stack. zui is generic over it, so every call into a backend is
+//! direct and zui has no runtime interface of its own.
+//!
+//! The checks test declarations with `@hasDecl` and fail with
+//! `@compileError`, as std/start.zig does for the root file.
+
+const geometry = @import("geometry.zig");
+const text = @import("text.zig");
+
+/// A Wayland display connection, as a platform hands it to a renderer.
+pub const WaylandDisplay = opaque {};
+
+/// A Wayland surface, as a platform hands it to a renderer.
+pub const WaylandSurface = opaque {};
+
+/// What a renderer draws on.
+pub const Surface = union(enum) {
+    /// Nothing on screen. The renderer draws into an image of its own.
+    headless,
+    wayland: struct { display: *WaylandDisplay, surface: *WaylandSurface },
+};
+
+pub const WindowOptions = struct {
+    title: []const u8 = "zui",
+    /// The size to ask for, in logical pixels.
+    size: geometry.Size = .{ .w = 800, .h = 600 },
+};
+
+/// Fails to compile unless `Platform` is a platform. A platform declares:
+///
+///     Options, a struct whose fields all have defaults
+///     init(gpa: Allocator, io: std.Io, options: Options) !Platform
+///     deinit(platform: *Platform) void
+///     openWindow(platform: *Platform, options: WindowOptions) !*Window
+///     closeWindow(platform: *Platform, window: *Window) void
+///     wait(platform: *Platform, timeout: std.Io.Timeout, out: []input.Envelope) !usize
+///     Window, with:
+///         id(window: *const Window) input.WindowId
+///         size(window: *const Window) geometry.Size
+///         scale(window: *const Window) f32
+///         surface(window: *Window) Surface
+///         requestFrame(window: *Window) void
+///         wake(window: *Window) void
+///
+/// `wait` blocks until an event arrives, a window is woken, or the timeout
+/// passes. It fills `out` and returns how many events it wrote. `size` is in
+/// logical pixels. `requestFrame` asks the system to say when it will take
+/// another frame, and a `frame_ready` event follows. `wake` may be called
+/// from any thread and makes `wait` return.
+pub fn checkPlatform(comptime Platform: type) void {
+    inline for (.{ "Options", "init", "deinit", "openWindow", "closeWindow", "wait", "Window" }) |name| {
+        if (!@hasDecl(Platform, name)) @compileError(@typeName(Platform) ++ " is not a platform: it has no `" ++ name ++ "`");
+    }
+    inline for (.{ "id", "size", "scale", "surface", "requestFrame", "wake" }) |name| {
+        if (!@hasDecl(Platform.Window, name)) @compileError(@typeName(Platform.Window) ++ " is not a platform window: it has no `" ++ name ++ "`");
+    }
+}
+
+/// Fails to compile unless `Renderer` is a renderer. A renderer declares:
+///
+///     init(gpa: Allocator, io: std.Io, surface: Surface, size: [2]u32) !Renderer
+///     deinit(renderer: *Renderer) void
+///     resize(renderer: *Renderer, size: [2]u32) !void
+///     draw(renderer: *Renderer, scene: *const scene.Scene) !void
+///
+/// `size` is in device pixels. `draw` copies the scene's atlas uploads into
+/// its textures, draws every item in order, and presents.
+pub fn checkRenderer(comptime Renderer: type) void {
+    inline for (.{ "init", "deinit", "resize", "draw" }) |name| {
+        if (!@hasDecl(Renderer, name)) @compileError(@typeName(Renderer) ++ " is not a renderer: it has no `" ++ name ++ "`");
+    }
+}
+
+/// Fails to compile unless `Backend` has a platform, a renderer and a text
+/// stack.
+pub fn check(comptime Backend: type) void {
+    inline for (.{ "Platform", "Renderer", "Text" }) |name| {
+        if (!@hasDecl(Backend, name)) @compileError(@typeName(Backend) ++ " is not a backend: it has no `" ++ name ++ "`");
+    }
+    checkPlatform(Backend.Platform);
+    checkRenderer(Backend.Renderer);
+    text.check(Backend.Text);
+}
