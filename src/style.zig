@@ -79,7 +79,8 @@ pub const Box = struct {
     /// is pressed. Where `hover` sets the same field, `active` wins.
     active: Look = .{},
 
-    /// It takes presses of the pointer's left button.
+    /// A press and a release of the pointer's left button on it are a click,
+    /// which `Ui.wasClicked` reports.
     clickable: bool = false,
 
     /// Whether the element asks for anything past layout and paint, which is

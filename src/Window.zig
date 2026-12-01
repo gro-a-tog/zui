@@ -25,6 +25,7 @@ const Pointer = @import("Pointer.zig");
 const Scene = @import("scene.zig").Scene;
 const paintSegment = @import("scene.zig").paint;
 const composeScene = @import("scene.zig").compose;
+const Delivery = @import("event_pass.zig").Delivery;
 const Tape = @import("Tape.zig");
 const Ui = @import("Ui.zig");
 const view = @import("view.zig");
@@ -54,6 +55,13 @@ stats: FrameStats = .{},
 pointer: Pointer = .empty,
 /// What events did since the last `update`, which the next one reports.
 pending: FrameStats = .{},
+/// What the event pass under way brings to the bodies it runs. Null
+/// outside an event pass.
+delivery: ?Delivery = null,
+/// The tapes that bodies declare into during an event pass, one for each
+/// view on the path, outermost first. They keep their memory between
+/// passes.
+scratch: std.ArrayList(Tape) = .empty,
 
 /// The root view is always row 0.
 pub const root = 0;
@@ -75,6 +83,10 @@ pub const FrameStats = struct {
     /// How many times a look rewrote a record, in this frame and in the
     /// events before it.
     records_patched: u32 = 0,
+    /// Event passes run since the frame before.
+    event_passes: u32 = 0,
+    /// Bodies those passes ran.
+    event_views: u32 = 0,
 };
 
 pub const Options = struct {
@@ -122,6 +134,8 @@ pub fn deinit(core: *Self) void {
     core.open.deinit(gpa);
     core.repaint.deinit(gpa);
     core.pointer.deinit(gpa);
+    for (core.scratch.items) |*tape| tape.deinit(gpa);
+    core.scratch.deinit(gpa);
     core.* = undefined;
 }
 
@@ -200,6 +214,8 @@ pub fn needsFrame(core: *const Self) bool {
 /// Moves what events did since the last `update` into `stats`.
 fn takePending(core: *Self) void {
     core.stats.records_patched = core.pending.records_patched;
+    core.stats.event_passes = core.pending.event_passes;
+    core.stats.event_views = core.pending.event_views;
     core.pending = .{};
 }
 
@@ -249,7 +265,18 @@ pub fn beginRender(core: *Self, index: u32) *Tape {
     // The rectangles are those of the elements that are about to go, which
     // is so even when the body fails halfway.
     core.views.items(.dirty)[index].layout = true;
+    core.views.items(.watches)[index] = .{};
     const tape = core.tapeOf(index);
+    tape.clear();
+    return tape;
+}
+
+/// Starts a run of a body in an event pass and returns the scratch tape it
+/// declares into, emptied. `depth` is how many bodies are running around it.
+pub fn beginEvent(core: *Self, depth: u32) Allocator.Error!*Tape {
+    if (depth == core.scratch.items.len) try core.scratch.append(core.gpa, .empty);
+    core.pending.event_views += 1;
+    const tape = &core.scratch.items[depth];
     tape.clear();
     return tape;
 }
@@ -411,6 +438,7 @@ fn commitView(core: *Self, index: u32, header: *align(view.max_align) view.Heade
     views.items(.seen)[index] = views.items(.renders)[parent];
     // A new view runs at once: the body that mounts it is running.
     views.items(.dirty)[index] = .{ .render = true };
+    views.items(.watches)[index] = .{};
     views.items(.space)[index] = .{};
     views.items(.size)[index] = .{};
     views.items(.content)[index] = .{};

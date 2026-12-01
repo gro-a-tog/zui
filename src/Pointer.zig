@@ -4,7 +4,12 @@
 //! target around that element, out to the window. Each of them shows its
 //! hover look, so a row stays lit while the pointer is on a button inside
 //! it. A press of the left button lands on the innermost of them that is
-//! clickable, which shows its active look while the pointer stays on it.
+//! clickable, which shows its active look while the pointer stays on it. A
+//! release on that same element is a click, which runs an event pass.
+//!
+//! A look runs no body. A body that asked `Ui.isHovered` or `Ui.isPressed`
+//! the last time it rendered runs again when an element of its view gains
+//! or loses that state.
 //!
 //! The elements are kept by key, because a key outlives a render and an
 //! index into a tape does not. Whatever changes them calls `refresh`: an
@@ -18,8 +23,10 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const event_pass = @import("event_pass.zig");
 const geometry = @import("geometry.zig");
 const hit = @import("hit.zig");
+const view = @import("view.zig");
 const looks = @import("looks.zig");
 const Tape = @import("Tape.zig");
 const Core = @import("Window.zig");
@@ -97,19 +104,25 @@ pub fn press(core: *Core, at: Point) Allocator.Error!void {
     try move(core, at);
     const pointer = &core.pointer;
     const before = pointer.pressed;
-    pointer.pressed = for (pointer.hovered.items) |over| {
-        if (over.flags.clickable) break over;
-    } else null;
-    if (before) |over| restyle(core, over);
-    if (pointer.pressed) |over| restyle(core, over);
+    pointer.pressed = pointer.innermostClickable();
+    if (before) |over| updateElement(core, over, .{ .press = true });
+    if (pointer.pressed) |over| updateElement(core, over, .{ .press = true });
 }
 
-/// The left button went up at `at`.
+/// The left button went up at `at`. When it went down on the element that
+/// is the innermost clickable one under the pointer now, that is a click,
+/// and the bodies on the way to the element's view run for it.
 pub fn release(core: *Core, at: Point) Allocator.Error!void {
     try move(core, at);
-    const pressed = core.pointer.pressed orelse return;
-    core.pointer.pressed = null;
-    restyle(core, pressed);
+    const pointer = &core.pointer;
+    const pressed = pointer.pressed orelse return;
+    pointer.pressed = null;
+    updateElement(core, pressed, .{ .press = true });
+
+    const now = pointer.innermostClickable() orelse return;
+    if (!std.meta.eql(now.ref, pressed.ref)) return;
+    const target = locate(core, pressed.ref) orelse return;
+    try event_pass.run(core, target.view, .{ .click = pressed.ref.element });
 }
 
 /// The pointer left the window. A press that was held is over: the release
@@ -118,7 +131,16 @@ pub fn leave(core: *Core) Allocator.Error!void {
     try move(core, null);
     const pressed = core.pointer.pressed orelse return;
     core.pointer.pressed = null;
-    restyle(core, pressed);
+    updateElement(core, pressed, .{ .press = true });
+}
+
+/// The innermost clickable element the pointer is over, which is the one a
+/// press lands on.
+fn innermostClickable(pointer: *const Pointer) ?Over {
+    for (pointer.hovered.items) |over| {
+        if (over.flags.clickable) return over;
+    }
+    return null;
 }
 
 /// Finds again which elements the pointer is over, and rewrites the record
@@ -148,9 +170,36 @@ pub fn refresh(core: *Core) Allocator.Error!void {
 
     // An element the pointer left goes back to rest, and one it is on shows
     // its look, which a paint since the last refresh may have undone.
-    for (pointer.spare.items) |over| restyle(core, over);
-    for (pointer.hovered.items) |over| restyle(core, over);
-    if (pointer.pressed) |over| restyle(core, over);
+    for (pointer.spare.items) |over| {
+        restyle(core, over);
+        if (!pointer.isOver(over.ref.element)) wake(core, over, .{ .hover = true });
+    }
+    for (pointer.hovered.items) |over| {
+        restyle(core, over);
+        if (!contains(pointer.spare.items, over.ref.element)) wake(core, over, .{ .hover = true });
+    }
+    if (pointer.pressed) |over| updateElement(core, over, .{ .press = true });
+}
+
+fn contains(list: []const Over, key: Tape.Key) bool {
+    for (list) |over| {
+        if (over.ref.element == key) return true;
+    }
+    return false;
+}
+
+/// The state `what` of `over`'s element may have changed: rewrites its
+/// record, and runs its view's body if the body asked about that state.
+fn updateElement(core: *Core, over: Over, what: view.Watches) void {
+    restyle(core, over);
+    wake(core, over, what);
+}
+
+/// Marks the view of `over`'s element to run if its body asked about a
+/// state of `what` the last time it rendered.
+fn wake(core: *Core, over: Over, what: view.Watches) void {
+    const index = core.by_key.get(over.ref.view) orelse return;
+    if (core.views.items(.watches)[index].hasAny(what)) core.invalidate(index);
 }
 
 /// Rewrites the record of `over`'s element to what the element shows now.
@@ -388,13 +437,14 @@ test "a press shows the active look while the pointer stays on the element" {
     try window.frame();
     try testing.expectEqual(pressed, try bench.records());
 
-    // Released on the button: the pointer is still on it.
+    // Released on the button: the pointer is still on it. The release is a
+    // click, which runs the body once to react and once to render.
     try bench.button(20, 20, false);
     try window.frame();
     const released = try bench.records();
     try expectChanged(&.{1}, rest, released);
     try testing.expectEqual(paint.hover, released[1].color);
-    try testing.expectEqual(1, bench.runs);
+    try testing.expectEqual(3, bench.runs);
 }
 
 test "a press on an element that is not clickable presses nothing" {
@@ -570,6 +620,10 @@ test "a warm frame after a hover allocates nothing" {
     // The first hover has a list to allocate, which shows that the counts
     // below would see an allocation.
     try testing.expect(failing.allocations > cold.allocations);
+    // So has the first click, which needs a scratch tape.
+    try bench.button(20, 20, true);
+    try bench.button(20, 20, false);
+    try window.frame();
 
     const before = failing;
     for ([_][2]f32{ .{ 60, 20 }, .{ 20, 20 }, .{ 5, 5 }, .{ 20, 20 } }) |to| {
