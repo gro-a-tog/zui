@@ -122,7 +122,7 @@ impossible, or add a check to `zig build lint` whose message names the file
 to change. When the owner corrects you, fix the mistake and add the rule
 here, with what enforces it. Drop a rule once its mistake cannot happen.
 
-A directory that would need a list of its files keeps none: `docs/research/`, `.audit/patches/` and the verification map say in one sentence that each file there is one entry. A lane adds its file and edits no index, so no rule is needed for it.
+A directory that would need a list of its files keeps none: `docs/research/`, `.audit/patches/` and the verification map say in one sentence that each file there is one entry, and the build lists the pages of `tests/reftest/` from their directories. A lane adds its file or directory and edits no index, so no rule is needed for it.
 
 | Rule | What fails when it is broken |
 |---|---|
