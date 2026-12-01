@@ -46,13 +46,23 @@ A finished grid scene holds one rectangle per row and one per cell, unless a
 library splits a rectangle into several for its own reasons. The printed
 count says which.
 
+## Styles
+
+The table above is the `styled` grid. The `plain` grid is the same layout
+with nothing but flat color: a cell has no border and square corners, and a
+row has square corners.
+
+The two exist because a library may do extra work for a border or a rounded
+corner. gpui splits each such rectangle into several. Comparing both styles
+shows how much of a result comes from that.
+
 ## Variants
 
 | Variant | What changes between frames | What it shows |
 |---|---|---|
 | `rebuild` | Every cell's version is the frame number. | The cost of building a whole frame from nothing. |
 | `one-cell` | One cell's version increases. The cell is number `f mod (rows * cells)`, counting row by row. | How much of the frame the library rebuilds when one small thing changes. |
-| `text` | As `rebuild`, and each cell also shows the text `r<row>c<index>`, such as `r12c7`, in a 10 pixel sans-serif font, clipped to the cell. | The cost of text in a rebuilt frame. |
+| `text` | As `rebuild`, and each cell also shows the text `r<row>c<index>`, such as `r12c7`, in a 10 pixel sans-serif font with a line height of 12 pixels, on one line, clipped to the cell. Defined for the `small` size only, whose cells are as tall as the line. | The cost of text in a rebuilt frame. |
 
 Each side implements a variant the way a competent user of that library would
 write it for speed. For `one-cell`, that means each row is a unit the library
