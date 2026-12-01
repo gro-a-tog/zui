@@ -13,7 +13,6 @@ gpa: Allocator,
 /// How many windows it has opened, which numbers the next one.
 opened: u32 = 0,
 
-// zlinter-disable-next-line declaration_naming - the platform contract names this type, and this platform has nothing to set
 pub const Options = struct {};
 
 pub const Window = struct {

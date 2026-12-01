@@ -125,7 +125,6 @@ pub const State = struct {
 
 /// The whole grid in one view, for `rebuild`: when every cell changes in
 /// every frame, a view for each row would only add the cost of mounting it.
-// zlinter-disable-next-line declaration_naming - a view is a type zui makes instances of, though this one keeps no state
 pub const Whole = struct {
     pub const Props = struct { state: *const State };
 
@@ -143,7 +142,6 @@ pub const Whole = struct {
 
 /// The grid with a view for each row, for `one_cell`: zui keeps every row
 /// whose revision did not change.
-// zlinter-disable-next-line declaration_naming - a view is a type zui makes instances of, though this one keeps no state
 pub const ByRow = struct {
     pub const Props = struct { state: *const State };
 
@@ -157,7 +155,6 @@ pub const ByRow = struct {
     }
 };
 
-// zlinter-disable-next-line declaration_naming - a view is a type zui makes instances of, though this one keeps no state
 pub const Row = struct {
     pub const Props = struct { state: *const State, row: u32, revision: u32 };
 

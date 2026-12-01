@@ -5,7 +5,6 @@
 const std = @import("std");
 const backend = @import("backend.zig");
 
-// zlinter-disable-next-line declaration_naming - a backend is handed to `Window` as a type, and backend.zig names it so
 pub const Backend = struct {
     pub const Platform = @import("testing/Platform.zig");
     pub const Renderer = @import("testing/Renderer.zig");

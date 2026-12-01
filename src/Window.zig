@@ -441,8 +441,6 @@ pub fn Window(comptime Backend: type) type {
 
 const testing = std.testing;
 
-// zlinter-disable declaration_naming - a view is a type zui makes instances of, and the rule takes a view with no state, or props with no fields, for a namespace
-
 /// A view that counts its runs in a place its props point at, and mounts
 /// what the props list.
 const Probe = struct {

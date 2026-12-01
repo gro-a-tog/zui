@@ -19,7 +19,6 @@ shape_calls: usize = 0,
 /// How many times `rasterize` ran.
 rasterize_calls: usize = 0,
 
-// zlinter-disable-next-line declaration_naming - the options struct the seam asks for, with no options yet
 pub const Options = struct {};
 
 /// The first code point that rasterizes in color, as an emoji does.

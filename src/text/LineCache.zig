@@ -43,7 +43,6 @@ const none: u32 = std.math.maxInt(u32);
 const Index = std.HashMapUnmanaged(u64, u32, HashContext, std.hash_map.default_max_load_percentage);
 
 /// The keys are hashes already.
-// zlinter-disable-next-line declaration_naming - a context type the map makes values of, named as std.hash_map.StringContext is
 const HashContext = struct {
     pub fn hash(_: HashContext, key: u64) u64 {
         return key;

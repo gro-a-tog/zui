@@ -45,6 +45,12 @@ pub fn build(b: *std.Build) void {
 
     // Names. std has no limit on the length of a name, so those checks are off.
     builder.addRule(.{ .builtin = .declaration_naming }, .{
+        // The rule takes every struct with no fields for a namespace. In zui
+        // such a struct is as often a type: a view that keeps no state, props
+        // or options with nothing to set, a hash context. std names those in
+        // TitleCase, as `std.hash_map.StringContext`, so the rule does not
+        // judge the name of a struct with no fields.
+        .decl_that_is_namespace = .off,
         .decl_name_min_len = .off,
         .decl_name_max_len = .off,
     });

@@ -125,7 +125,7 @@ any limit can be tuned until std passes.
 
 | Rule | What std does |
 |---|---|
-| `declaration_naming` | 902 of 46,600 declarations break the style (1.9%). The length limits are off: 5,555 names are shorter than three characters. |
+| `declaration_naming` | 902 of 46,600 declarations break the style (1.9%). The length limits are off: 5,555 names are shorter than three characters. The check on a namespace's name is off too. The rule takes every struct with no fields for a namespace, and in zui such a struct is as often a type: a view with no state, empty props or options, a hash context. std names those in TitleCase, as `std.hash_map.StringContext`. With the check on, the first five lanes of the swarm wrote ten disable comments for 21 such types in one evening. |
 | `field_naming` | 594 of 16,069 fields break the style (3.7%), 505 of them enum fields in 19 files. A field that holds a type is snake_case, as in `child: type`: std has 22 of those and 4 in TitleCase. The length limits are off. |
 | `function_naming` | 154 of 9,956 functions (1.5%) and 86 of 21,844 parameters (0.4%). |
 | `file_naming` | 1 of 393 files. |
