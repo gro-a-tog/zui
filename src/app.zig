@@ -79,6 +79,13 @@ pub const Stats = struct {
     views_rendered: u64 = 0,
     /// How many bodies event passes ran, as the frames drawn report it.
     event_views: u64 = 0,
+    /// How many tapes were laid out, as the frames drawn report it.
+    layouts: u64 = 0,
+    /// How many segments were painted, as the frames drawn report it.
+    segments_painted: u64 = 0,
+    /// How many records the renderers copied to memory the GPU reads, as
+    /// the frames drawn report it, for a renderer that counts them.
+    records_uploaded: u64 = 0,
     /// How many frames asked the platform to say when it takes the next,
     /// which every frame does.
     frame_requests: u64 = 0,
@@ -346,6 +353,9 @@ pub fn App(comptime Backend: type) type {
                 app.stats.frames += 1;
                 app.stats.views_rendered += drawn.views_rendered;
                 app.stats.event_views += drawn.event_views;
+                app.stats.layouts += drawn.layouts;
+                app.stats.segments_painted += drawn.segments_painted;
+                app.stats.records_uploaded += window.content.records_uploaded;
                 app.stats.frame_requests += 1;
                 if (is_on_present and backend.takePresent(&window.content.renderer)) {
                     window.pace = .presenting;
@@ -820,7 +830,7 @@ test "nothing is drawn until the platform says the window's size" {
     try testing.expectEqual([2]u32{ 1280, 720 }, window.content.renderer.size);
     try testing.expectEqual(1, log.runs);
     try testing.expectEqual(1, window.platform.frame_requests);
-    try testing.expectEqual(Stats{ .wakeups = 3, .events = 2, .frames = 1, .views_rendered = 1, .frame_requests = 1 }, app.stats);
+    try testing.expectEqual(Stats{ .wakeups = 3, .events = 2, .frames = 1, .views_rendered = 1, .layouts = 1, .segments_painted = 1, .frame_requests = 1 }, app.stats);
 
     const records = try window.content.renderer.records(testing.allocator);
     defer testing.allocator.free(records);
@@ -922,7 +932,7 @@ test "an idle app draws nothing, however often it wakes" {
     try testing.expectEqual(1, window.content.renderer.draws);
     try testing.expectEqual(1, window.platform.frame_requests);
     try testing.expectEqual(1, log.runs);
-    try testing.expectEqual(Stats{ .wakeups = 202, .events = 202, .frames = 1, .views_rendered = 1, .frame_requests = 1 }, app.stats);
+    try testing.expectEqual(Stats{ .wakeups = 202, .events = 202, .frames = 1, .views_rendered = 1, .layouts = 1, .segments_painted = 1, .frame_requests = 1 }, app.stats);
 }
 
 test "a look that changes draws a frame and runs no body" {
@@ -958,7 +968,7 @@ test "a look that changes draws a frame and runs no body" {
     try wake(&app, &.{leftButton(0, 50, 30, false)});
     try testing.expectEqual(1, log.clicks);
     try testing.expectEqual(5, renderer.draws);
-    try testing.expectEqual(Stats{ .wakeups = 9, .events = 10, .frames = 5, .views_rendered = 2, .event_views = 1, .frame_requests = 5 }, app.stats);
+    try testing.expectEqual(Stats{ .wakeups = 9, .events = 10, .frames = 5, .views_rendered = 2, .layouts = 2, .segments_painted = 2, .event_views = 1, .frame_requests = 5 }, app.stats);
 }
 
 test "a window that loses the keyboard's focus reads as inactive to a screen reader, and no body runs for it" {
@@ -1047,7 +1057,7 @@ test "a worker's post wakes the platform, and the loop runs the view it names an
     try wake(&app, &.{});
     try testing.expectEqual(1, log.woken);
     try testing.expectEqual(2, window.content.renderer.draws);
-    try testing.expectEqual(Stats{ .wakeups = 3, .events = 2, .frames = 2, .views_rendered = 2, .event_views = 1, .frame_requests = 2 }, app.stats);
+    try testing.expectEqual(Stats{ .wakeups = 3, .events = 2, .frames = 2, .views_rendered = 2, .layouts = 2, .segments_painted = 2, .event_views = 1, .frame_requests = 2 }, app.stats);
 
     try wake(&app, &.{frameReady(0)});
     try wake(&app, &.{});
@@ -1099,7 +1109,100 @@ test "run returns when the last window closes" {
     try testing.expectEqual(1, app.platform.wakes.len);
     try testing.expectEqualSlices(input.WindowId, &.{ windowId(1), windowId(0) }, app.platform.closed[0..app.platform.closed_len]);
     try testing.expectEqual(.{ 1, 1 }, .{ logs[0].ended, logs[1].ended });
-    try testing.expectEqual(Stats{ .wakeups = 5, .events = 7, .frames = 2, .views_rendered = 2, .frame_requests = 2 }, app.stats);
+    try testing.expectEqual(Stats{ .wakeups = 5, .events = 7, .frames = 2, .views_rendered = 2, .layouts = 2, .segments_painted = 2, .frame_requests = 2 }, app.stats);
+}
+
+/// The testing backend's renderer, counting as uploaded every record of
+/// each scene it draws, as a renderer that keeps a count in
+/// `stats.records_uploaded` does. A wrapper over `internal_renderer`, as
+/// `PresentingRenderer` is.
+const UploadingRenderer = struct {
+    internal_renderer: TestBackend.Renderer,
+    stats: struct { records_uploaded: usize = 0 } = .{},
+
+    pub fn init(gpa: Allocator, io: Io, surface: backend.Surface, size: [2]u32) !UploadingRenderer {
+        return .{ .internal_renderer = try .init(gpa, io, surface, size) };
+    }
+
+    pub fn deinit(renderer: *UploadingRenderer) void {
+        renderer.internal_renderer.deinit();
+    }
+
+    pub fn resize(renderer: *UploadingRenderer, size: [2]u32) !void {
+        try renderer.internal_renderer.resize(size);
+    }
+
+    pub fn draw(renderer: *UploadingRenderer, drawn: *const Scene) !void {
+        try renderer.internal_renderer.draw(drawn);
+        renderer.stats.records_uploaded = 0;
+        for (drawn.items.items) |item| renderer.stats.records_uploaded += item.len;
+    }
+};
+
+test "the records a renderer uploads add up over the frames it draws, and a frame it does not draw adds none" {
+    const Uploading = struct {
+        pub const Platform = Script;
+        pub const Renderer = UploadingRenderer;
+        pub const Text = Scripted.Text;
+    };
+    var log: Probe.Log = .{};
+    var app: App(Uploading) = try .init(testing.allocator, testing.io, .{});
+    defer app.deinit();
+    const window = try app.openWindow(Probe, .{ .log = &log }, .{});
+    try wake(&app, &.{resized(0, 400, 300)});
+    // The probe paints one record.
+    try testing.expectEqual(1, app.stats.records_uploaded);
+    try wake(&app, &.{frameReady(0)});
+    try testing.expectEqual(1, app.stats.records_uploaded);
+    window.invalidate();
+    try wake(&app, &.{frameReady(0)});
+    try testing.expectEqual(2, app.stats.records_uploaded);
+    try testing.expectEqual(2, app.stats.layouts);
+    try testing.expectEqual(2, app.stats.segments_painted);
+}
+
+/// A box that turns in 400 ms when `flipped` says, and counts its runs.
+const Turning = struct {
+    pub const Props = struct { flipped: *const bool, runs: *u32 };
+
+    const turn: @import("style.zig").Transition = .{ .timing = .{ .eased = .{ .duration = .fromMilliseconds(400), .easing = .linear } } };
+
+    pub fn render(_: *Turning, ui: *Ui, props: Props) !void {
+        props.runs.* += 1;
+        const page = ui.open(.{ .width = .fill, .height = .fill, .perspective = 500 });
+        defer ui.close(page);
+        ui.close(ui.open(.{ .width = .{ .fixed = 100 }, .height = .{ .fixed = 60 }, .background = .rgb(0x3060c0), .transform = if (props.flipped.*) .rotationY(2) else null, .transition = &turn }));
+    }
+};
+
+test "a transition draws a frame each time the platform takes one until it ends, and runs no body" {
+    var flipped = false;
+    var runs: u32 = 0;
+    var app: TestApp = try .init(testing.allocator, testing.io, .{});
+    defer app.deinit();
+    app.now = .zero;
+    const window = try app.openWindow(Turning, .{ .flipped = &flipped, .runs = &runs }, .{});
+    try wake(&app, &.{resized(0, 400, 300)});
+    flipped = true;
+    window.invalidate();
+    try wake(&app, &.{frameReady(0)});
+    const frames = app.stats.frames;
+    const before = app.stats;
+    for (1..5) |step| {
+        app.now = .{ .nanoseconds = @as(i96, @intCast(step)) * 100 * std.time.ns_per_ms };
+        try wake(&app, &.{frameReady(0)});
+        try testing.expectEqual(frames + step, app.stats.frames);
+        try testing.expectEqual(before.views_rendered, app.stats.views_rendered);
+        try testing.expectEqual(before.layouts, app.stats.layouts);
+        try testing.expectEqual(before.segments_painted, app.stats.segments_painted);
+    }
+    // At 400 ms it came to rest, and the platform's next frame draws
+    // nothing.
+    try testing.expect(!window.content.hasFrameTimers());
+    app.now = .{ .nanoseconds = 500 * std.time.ns_per_ms };
+    try wake(&app, &.{frameReady(0)});
+    try testing.expectEqual(frames + 4, app.stats.frames);
+    try testing.expectEqual(2, runs);
 }
 
 test "run with no window open returns at once" {

@@ -5,7 +5,6 @@
 const std = @import("std");
 const testing = std.testing;
 const geometry = @import("../geometry.zig");
-const scene = @import("../scene.zig");
 const software = @import("../software/root.zig");
 const space = @import("../space.zig");
 const TestBackend = @import("../testing.zig").Backend;
@@ -206,8 +205,7 @@ test "a plane that moves runs no body, lays nothing out and paints nothing, and 
     const generation = core.scene.segments.items[index].generation;
 
     // What an animation of the cube's transform does each frame.
-    try scene.movePlane(&core.scene, index, root, Mat4.rotationX(0.2).times(.rotationY(1.4)));
-    core.is_stale = true;
+    try core.movePlane(0, root, Mat4.rotationX(0.2).times(.rotationY(1.4)));
     try window.frame();
     try testing.expectEqual(0, core.stats.views_rendered);
     try testing.expectEqual(0, core.stats.layouts);
@@ -231,15 +229,13 @@ test "a warm frame with a turning cube allocates nothing" {
         window.invalidate();
         try window.frame();
     }
-    const index = window.core.views.items(.segment)[0];
     for (0..steps) |step| {
         const before = failing;
         turn = std.math.tau * @as(f32, @floatFromInt(step)) / steps;
         window.invalidate();
         try window.frame();
         // And a move of the cube with no body, as an animation makes.
-        try scene.movePlane(&window.core.scene, index, 0, Mat4.rotationX(turn).times(.rotationY(2 * turn)));
-        window.core.is_stale = true;
+        try window.core.movePlane(0, 0, Mat4.rotationX(turn).times(.rotationY(2 * turn)));
         try window.frame();
         try testing.expectEqual(before.allocations, failing.allocations);
         try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
@@ -315,4 +311,58 @@ test "a frame with no 3D context keeps nothing for one" {
     try testing.expectEqual(1, records.len);
     try testing.expectEqual(null, records[0].contextIndex());
     try testing.expectEqual(0, window.core.scene.spatial.items[window.core.views.items(.segment)[0]].contexts.items.len);
+}
+
+/// A card that faces the viewer or is turned over, with a face of its own
+/// color on each side, each hiding its back. The back face is declared
+/// before the front, so that paint order alone would draw the front over
+/// it on either side.
+const TwoFaced = struct {
+    pub const Props = struct { flipped: *const bool };
+
+    pub fn render(_: *TwoFaced, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill, .align_main = .center, .align_cross = .center, .perspective = 500 });
+        defer ui.close(page);
+        const card = ui.open(.{
+            .width = .{ .fixed = 160 },
+            .height = .{ .fixed = 100 },
+            .transform_style = .preserve_3d,
+            .transform = if (props.flipped.*) Mat4.rotationX(0.2).times(.rotationY(std.math.pi - 0.3)) else .rotationY(0.3),
+        });
+        defer ui.close(card);
+        ui.close(ui.open(.{ .width = .fill, .height = .{ .fixed = 100 }, .background = faces[2], .backface_visibility = .hidden, .transform = .rotationY(std.math.pi) }));
+        // Laid out under the back face, and moved up onto it, with no turn.
+        ui.close(ui.open(.{ .width = .fill, .height = .{ .fixed = 100 }, .background = faces[0], .backface_visibility = .hidden, .transform = .translation(.{ .x = 0, .y = -100, .z = 0 }) }));
+    }
+};
+
+/// How many pixels of the renderer's image have each of `colors`.
+fn countColors(renderer: *const software.Renderer, comptime n: usize, colors: [n]Color) [n]u32 {
+    var counts: [n]u32 = @splat(0);
+    for (0..renderer.size[1]) |y| {
+        for (0..renderer.size[0]) |x| {
+            const pixel = pixelAt(renderer, x, y);
+            for (colors, &counts) |color, *count| {
+                if (std.meta.eql(pixel, color)) count.* += 1;
+            }
+        }
+    }
+    return counts;
+}
+
+test "a card turned over shows its back face and no pixel of its front" {
+    var flipped = true;
+    var window: DrawnWindow = try .init(testing.allocator, testing.io, TwoFaced, .{ .flipped = &flipped }, .{ .size = .{ .w = 320, .h = 240 }, .background = paper });
+    defer window.deinit();
+    try window.frame();
+    const turned = countColors(&window.renderer, 2, .{ faces[0], faces[2] });
+    try testing.expectEqual(0, turned[0]);
+    try testing.expect(turned[1] > 8000);
+    // Facing the viewer, the front shows and the back does not.
+    flipped = false;
+    window.invalidate();
+    try window.frame();
+    const facing = countColors(&window.renderer, 2, .{ faces[0], faces[2] });
+    try testing.expect(facing[0] > 8000);
+    try testing.expectEqual(0, facing[1]);
 }

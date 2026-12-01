@@ -19,17 +19,29 @@
 //! clips reaches nothing inside it. The offsets and clips are those of the
 //! last paint, as the scene shows them.
 //!
+//! An element inside a plane of CSS's 3D space is hit where its plane draws
+//! it: the point goes into the plane through the inverse of the plane's
+//! matrix on screen, and the element's rectangle is tested there. A 3D
+//! rendering context stands in its view's paint order where its root
+//! element does. Inside it, the pieces that the sort ordered are tried from
+//! the front, each where its half-planes hold the point, and the first that
+//! holds an element there wins, so the element hit is the one drawn in
+//! front at that point. A plane that hides its back while it shows it is
+//! neither drawn nor hit. A transformed element outside a 3D context is a
+//! context of its own, hit the same way.
+//!
 //! `find` walks each list back from its end and stops at the first match, as
 //! `findScalarLast` does in std/mem.zig. `Ancestors` is an iterator with a
 //! `next`, as `TokenIterator` is there.
 
 const std = @import("std");
 const geometry = @import("geometry.zig");
+const scene = @import("scene.zig");
+const space = @import("space.zig");
 const style = @import("style.zig");
 const Tape = @import("Tape.zig");
 const view = @import("view.zig");
 const Core = @import("Window.zig");
-const Segment = @import("scene.zig").Segment;
 const Point = geometry.Point;
 const Rect = geometry.Rect;
 const Rows = std.MultiArrayList(view.Record);
@@ -70,15 +82,51 @@ pub fn handleOf(tape: *const Tape, node: u32) Handle {
 /// The element on top at `point`, in window coordinates, among those that
 /// have a flag of `wanted`. Null when no such element is there.
 pub fn find(core: *const Core, point: Point, wanted: Tape.Target.Flags) ?Hit {
-    return findIn(core.views.slice(), core.scene.segments.items, Core.root, point, wanted, core.scene.scale);
+    const views: Views = .of(core);
+    return findIn(false, &views, &core.scene, Core.root, point, wanted, core.scene.scale);
 }
 
+/// The columns of the views that a hit test reads, taken once for each
+/// test. A slice of every column of the rows, handed down whole, cost each
+/// test the address of all eighteen.
+const Views = struct {
+    dirty: []const view.Dirty,
+    tape: []const Tape,
+    children: []const std.ArrayList(u32),
+    slot: []const u32,
+    segment: []const u32,
+
+    fn of(core: *const Core) Views {
+        const rows = &core.views;
+        return .{
+            .dirty = rows.items(.dirty),
+            .tape = rows.items(.tape),
+            .children = rows.items(.children),
+            .slot = rows.items(.slot),
+            .segment = rows.items(.segment),
+        };
+    }
+};
+
 /// The element on top at `point` in view `index` and the views under it.
-/// `point` is in the view's own coordinates.
-fn findIn(views: Rows.Slice, segments: []const Segment, index: u32, point: Point, wanted: Tape.Target.Flags, scale: f32) ?Hit {
+/// `point` is in the view's own coordinates. With `is_flat`, the view is
+/// mounted inside a plane, which draws it and the views under it flat and
+/// none of their 3D contexts.
+///
+/// The columns come by pointer, and `noalias` says that nothing writes them
+/// while the test runs, as `Window.layoutView` takes its rows, so that the
+/// walk over a view's slots keeps them in registers across the calls into
+/// the views it mounts.
+fn findIn(comptime is_flat: bool, noalias views: *const Views, noalias drawn: *const scene.Scene, index: u32, point: Point, wanted: Tape.Target.Flags, scale: f32) ?Hit {
     // A tape that changed since its layout has no rectangles yet.
-    if (views.items(.dirty)[index].layout) return null;
-    const tape = &views.items(.tape)[index];
+    if (views.dirty[index].layout) return null;
+    const tape = &views.tape[index];
+    if (!is_flat and tape.transforms != null) {
+        const segment = views.segment[index];
+        if (segment < drawn.spatial.items.len and drawn.spatial.items[segment].planes.items.len != 0) {
+            return findSpatial(views, drawn, index, point, wanted, scale);
+        }
+    }
     const nodes = tape.nodes.slice();
     const rects = nodes.items(.rect);
     const targets = tape.targets.items;
@@ -101,9 +149,12 @@ fn findIn(views: Rows.Slice, segments: []const Segment, index: u32, point: Point
     // covered by the best. The views a body mounted are in no order.
     var lowest_slot = if (own) |target| targets[target].node else 0;
     var under: ?Hit = null;
-    const slots = views.items(.slot);
+    const slots = views.slot;
+    const children = views.children;
+    const segment_of = views.segment;
+    const segments = drawn.segments.items;
     const layouts = nodes.items(.layout);
-    for (views.items(.children)[index].items) |child| {
+    for (children[index].items) |child| {
         const slot = slots[child];
         if (slot < lowest_slot) continue;
         const at = reacher.reach(slot) orelse continue;
@@ -117,14 +168,293 @@ fn findIn(views: Rows.Slice, segments: []const Segment, index: u32, point: Point
         };
         // A view that mounts none has every element it can be hit on inside
         // the bounds of what it painted.
-        if (views.items(.children)[child].items.len == 0 and !contains(segments[views.items(.segment)[child]].bounds, inside)) continue;
-        if (findIn(views, segments, child, inside, wanted, scale)) |hit| {
+        if (children[child].items.len == 0 and !contains(segments[segment_of[child]].bounds, inside)) continue;
+        if (findIn(is_flat, views, drawn, child, inside, wanted, scale)) |hit| {
             under = hit;
             lowest_slot = slot;
         }
     }
     if (under) |hit| return hit;
     return if (own) |target| .{ .view = index, .target = target } else null;
+}
+
+/// `findIn` for a view whose last paint gave it planes. Its elements that
+/// no plane holds are hit as `findIn` hits them, and each of its 3D
+/// contexts stands where its root element does. Out of line, as
+/// `scene.paintSpatial` is, so that a view with no plane pays for none of
+/// it.
+noinline fn findSpatial(views: *const Views, drawn: *const scene.Scene, index: u32, point: Point, wanted: Tape.Target.Flags, scale: f32) ?Hit {
+    const tape = &views.tape[index];
+    const spatial = &drawn.spatial.items[views.segment[index]];
+    const declared = tape.declaredTransforms();
+    const nodes = tape.nodes.slice();
+    const rects = nodes.items(.rect);
+    const ends = nodes.items(.end);
+    const targets = tape.targets.items;
+    var reacher: Reacher = .{ .tape = tape, .point = point, .scale = scale };
+
+    // The element on top that no plane holds.
+    var best: ?Hit = null;
+    var best_node: u32 = 0;
+    var i = targets.len;
+    while (i != 0) {
+        i -= 1;
+        const node = targets[i].node;
+        if (!targets[i].flags.hasAny(wanted) or planeAround(declared, ends, node) != Tape.Transform.none) continue;
+        const at = reacher.reach(node) orelse continue;
+        if (contains(rects[node], at)) {
+            best = .{ .view = index, .target = @intCast(i) };
+            best_node = node;
+            break;
+        }
+    }
+
+    // A context that draws above it, the last first. The contexts are in
+    // the order of their roots.
+    var context = spatial.contexts.items.len;
+    while (context != 0) {
+        context -= 1;
+        const root = nodeOfPlane(declared, spatial.contexts.items[context].root) orelse continue;
+        if (best != null and root < best_node) break;
+        // The scroll containers around the root move what the context
+        // draws, and their clips cut it.
+        const moved = reach(tape, root, point, scale) orelse continue;
+        if (findInContext(views, drawn, index, spatial, @intCast(context), moved, wanted, scale)) |hit| {
+            best = hit;
+            best_node = root;
+            break;
+        }
+    }
+
+    // A view mounted where no plane holds it, above both.
+    var lowest_slot = best_node;
+    var under: ?Hit = null;
+    for (views.children[index].items) |child| {
+        const slot = views.slot[child];
+        if (slot < lowest_slot or planeAround(declared, ends, slot) != Tape.Transform.none) continue;
+        const inside = slotPoint(tape, slot, reach(tape, slot, point, scale) orelse continue) orelse continue;
+        if (findIn(false, views, drawn, child, inside, wanted, scale)) |hit| {
+            under = hit;
+            lowest_slot = slot;
+        }
+    }
+    return under orelse best;
+}
+
+/// The element of view `index` drawn in front at `point` in 3D context
+/// `context` of its view, which `spatial` holds, where `point` is moved by
+/// the scroll containers around the context's root. The pieces of the context
+/// are tried from the front, each where its half-planes hold the point, and
+/// the first that holds an element there wins. A plane that draws nothing of
+/// its own has no piece, and its elements take the point where they are
+/// nearer the viewer than what a piece holds there.
+fn findInContext(views: *const Views, drawn: *const scene.Scene, index: u32, spatial: *const scene.Spatial, context: u32, point: Point, wanted: Tape.Target.Flags, scale: f32) ?Hit {
+    const which = spatial.contexts.items[context];
+    const planes = spatial.planes.items;
+    const device: Point = .{ .x = point.x * scale, .y = point.y * scale };
+    var front: ?Hit = null;
+    var front_depth = -std.math.inf(f32);
+    var at = which.end_piece;
+    while (at > which.first_piece) {
+        at -= 1;
+        const piece = spatial.pieces.items[at];
+        const plane = planes[piece.plane];
+        const local = into(plane.placed, device) orelse continue;
+        const halves = spatial.half_planes.items[piece.first_half_plane..][0..piece.half_plane_len];
+        const is_inside = for (halves) |half| {
+            if (!half.holds(local.x, local.y)) break false;
+        } else true;
+        if (!is_inside) continue;
+        if (findInPlane(views, drawn, index, spatial, piece.plane, device, local, wanted, scale)) |hit| {
+            front = hit;
+            front_depth = depthAt(plane.placed, local);
+            break;
+        }
+    }
+    var p = planes.len;
+    while (p != 0) {
+        p -= 1;
+        const plane = planes[p];
+        if (plane.context != context or (plane.outline.w > 0 and plane.outline.h > 0) or plane.isHidden()) continue;
+        const local = into(plane.placed, device) orelse continue;
+        const hit = findInPlane(views, drawn, index, spatial, @intCast(p), device, local, wanted, scale) orelse continue;
+        const depth = depthAt(plane.placed, local);
+        if (front == null or depth > front_depth) {
+            front = hit;
+            front_depth = depth;
+        }
+    }
+    return front;
+}
+
+/// The element on top among those that plane `plane` of view `index`
+/// draws, at the point `device` of the screen, which is `local` in the
+/// plane: its own elements, those of the planes drawn flat into it, and the
+/// views mounted in it.
+fn findInPlane(views: *const Views, drawn: *const scene.Scene, index: u32, spatial: *const scene.Spatial, plane: u32, device: Point, local: Point, wanted: Tape.Target.Flags, scale: f32) ?Hit {
+    const tape = &views.tape[index];
+    const declared = tape.declaredTransforms();
+    const nodes = tape.nodes.slice();
+    const rects = nodes.items(.rect);
+    const ends = nodes.items(.end);
+    const element = nodeOfPlane(declared, plane) orelse return null;
+    const targets = tape.targets.items;
+    var own: ?u32 = null;
+    var lowest_slot = element;
+    var i = targets.len;
+    while (i != 0) {
+        i -= 1;
+        const node = targets[i].node;
+        if (node >= ends[element]) continue;
+        if (node < element) break;
+        if (!targets[i].flags.hasAny(wanted)) continue;
+        const at = pointIn(spatial.planes.items, declared, ends, plane, node, device, local) orelse continue;
+        const reached = reachWithin(tape, node, at.point, scale, at.element) orelse continue;
+        if (contains(rects[node], reached)) {
+            own = @intCast(i);
+            lowest_slot = node;
+            break;
+        }
+    }
+    var under: ?Hit = null;
+    for (views.children[index].items) |child| {
+        const slot = views.slot[child];
+        if (slot < lowest_slot or slot >= ends[element]) continue;
+        const at = pointIn(spatial.planes.items, declared, ends, plane, slot, device, local) orelse continue;
+        const inside = slotPoint(tape, slot, reachWithin(tape, slot, at.point, scale, at.element) orelse continue) orelse continue;
+        if (findIn(true, views, drawn, child, inside, wanted, scale)) |hit| {
+            under = hit;
+            lowest_slot = slot;
+        }
+    }
+    if (under) |hit| return hit;
+    return if (own) |target| .{ .view = index, .target = target } else null;
+}
+
+/// A point in the plane that draws an element, and that plane's element.
+const InPlane = struct {
+    point: Point,
+    /// The element of the plane, from which the clips inward cut what the
+    /// plane draws in its own coordinates.
+    element: u32,
+};
+
+/// Where the point `device` of the screen falls in the plane of the
+/// element at `node`, when sorted plane `plane` draws that element: in
+/// `plane` itself, whose point it is `local`, or in a plane drawn flat into
+/// it that shows. Null when the element is drawn in a piece of its own, or
+/// in a plane that hides its back while it shows it.
+fn pointIn(planes: []const scene.Plane, declared: []const Tape.Transform, ends: []const u32, plane: u32, node: u32, device: Point, local: Point) ?InPlane {
+    const inner = planeAround(declared, ends, node);
+    if (inner == Tape.Transform.none) return null;
+    var record = inner;
+    while (declared[record].plane != plane) {
+        const held = declared[record].plane;
+        // A plane its context sorts draws in pieces of its own.
+        if (planes[held].context != scene.Plane.none or showsHiddenBack(planes, held)) return null;
+        record = declared[record].outer;
+        if (record == Tape.Transform.none) return null;
+    }
+    const element = declared[inner].node;
+    if (inner == record) return .{ .point = local, .element = element };
+    return .{ .point = into(planes[declared[inner].plane].placed, device) orelse return null, .element = element };
+}
+
+/// `reach` for an element inside the plane whose element is at `outermost`:
+/// the offsets and clips of the scroll containers and boxes that clip from
+/// `outermost` inward, which the plane draws in its own coordinates. Those
+/// around it moved and cut the point before it came into the plane.
+fn reachWithin(tape: *const Tape, node: u32, point: Point, scale: f32, outermost: u32) ?Point {
+    const clips = tape.clips.items;
+    if (clips.len == 0) return point;
+    const innermost = tape.clipAround(node);
+    var total: Point = .{};
+    var around = innermost;
+    while (around != Tape.Clip.none and clips[around].node >= outermost) : (around = clips[around].parent) {
+        const placed = clips[around].placed(scale);
+        total = .{ .x = total.x + placed.x, .y = total.y + placed.y };
+    }
+    var inside: Point = .{};
+    var at = innermost;
+    while (at != Tape.Clip.none and clips[at].node >= outermost) : (at = clips[at].parent) {
+        const placed = clips[at].placed(scale);
+        inside = .{ .x = inside.x + placed.x, .y = inside.y + placed.y };
+        const seen: Point = .{ .x = point.x + total.x - inside.x, .y = point.y + total.y - inside.y };
+        if (!contains(clips[at].rect, seen)) return null;
+    }
+    return .{ .x = point.x + total.x, .y = point.y + total.y };
+}
+
+/// Whether plane `plane`, which a plane around it draws in paint order,
+/// hides because its back faces the viewer, as `scene.emitContext` judges
+/// it: by its own matrix when no context of its parent's holds it, and by
+/// its matrix accumulated from the root of its flattened context
+/// otherwise.
+fn showsHiddenBack(planes: []const scene.Plane, plane: u32) bool {
+    if (planes[plane].backface != .hidden) return false;
+    var accumulated = planes[plane].matrix();
+    var at = plane;
+    while (planes[at].role == .participant) {
+        at = planes[at].outer;
+        accumulated = planes[at].matrix().times(accumulated);
+    }
+    return accumulated.showsBack();
+}
+
+/// The 3D record of the innermost element with a plane whose element holds
+/// the element at `node`, the element itself included, or `none`.
+fn planeAround(declared: []const Tape.Transform, ends: []const u32, node: u32) u32 {
+    const after = std.sort.upperBound(Tape.Transform, declared, node, orderTransform);
+    if (after == 0) return Tape.Transform.none;
+    var record: u32 = @intCast(after - 1);
+    while (record != Tape.Transform.none) {
+        const around = declared[record];
+        if (around.role != .none and node < ends[around.node]) return record;
+        record = around.outer;
+    }
+    return Tape.Transform.none;
+}
+
+fn orderTransform(node: u32, transform: Tape.Transform) std.math.Order {
+    return std.math.order(node, transform.node);
+}
+
+/// The element whose plane is `plane`, as its view's last paint numbered
+/// the planes.
+fn nodeOfPlane(declared: []const Tape.Transform, plane: u32) ?u32 {
+    for (declared) |record| {
+        if (record.role != .none and record.plane == plane) return record.node;
+    }
+    return null;
+}
+
+/// Where the point `device`, in device pixels from the view's origin,
+/// falls in the plane that `placed` takes to the screen, or null when it
+/// would be behind the viewer.
+fn into(placed: space.Mat4, device: Point) ?Point {
+    const local = space.Homography.of(placed).inverse().apply(device.x, device.y);
+    if (!(local[2] > 0)) return null;
+    return .{ .x = local[0] / local[2], .y = local[1] / local[2] };
+}
+
+/// How near the viewer the point `local` of the plane that `placed` takes
+/// to the screen is: larger nearer, as the sort measures it.
+fn depthAt(placed: space.Mat4, local: Point) f32 {
+    const at = placed.timesVec4(.{ .x = local.x, .y = local.y, .z = 0, .w = 1 });
+    return at.z / at.w;
+}
+
+/// Where `at`, in the coordinates of a view as the scroll containers
+/// around the slot at `slot` move it, falls in the view that the slot
+/// mounts, or null when the slot's own clip leaves it out.
+fn slotPoint(tape: *const Tape, slot: u32, at: Point) ?Point {
+    if (tape.clipOf(slot)) |clip| {
+        if (!contains(tape.clips.items[clip].rect, at)) return null;
+    }
+    const nodes = tape.nodes.slice();
+    const rect = nodes.items(.rect)[slot];
+    const padding = nodes.items(.layout)[slot].padding;
+    return .{ .x = at.x - rect.x - padding.left, .y = at.y - rect.y - padding.top };
 }
 
 /// Where `point`, in the coordinates of a view, falls among the rectangles
@@ -537,4 +867,133 @@ test "the ancestors of a hit are its own target and those around it, through the
     ancestors = .init(core, find(core, .{ .x = 12, .y = 12 }, pointer).?);
     try testing.expectEqual(named(top, "before"), keyOf(core, ancestors.next().?));
     try testing.expectEqual(null, ancestors.next());
+}
+
+const Harness = @import("testing.zig").Harness;
+const Mat4 = space.Mat4;
+
+/// Two clickable panels that pass through each other inside a stage seen
+/// through a perspective, as the crossing panels of `space/test.zig` do,
+/// each counting its clicks.
+const Crossing = struct {
+    pub const Props = struct { clicks: *[2]u32 };
+
+    pub fn render(_: *Crossing, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill, .align_main = .center, .align_cross = .center, .perspective = 600 });
+        defer ui.close(page);
+        const stage = ui.open(.{ .width = .{ .fixed = 200 }, .height = .{ .fixed = 140 }, .transform_style = .preserve_3d, .transform = Mat4.rotationX(-0.3).times(.rotationY(0.25)) });
+        defer ui.close(stage);
+        // The second panel is laid out under the first, and its transform
+        // moves it up onto the first.
+        const turns = [2]Mat4{ .rotationY(0.75), Mat4.translation(.{ .x = 0, .y = -140, .z = 0 }).times(.rotationY(-0.75)) };
+        for (turns, 0..) |turn, i| {
+            const panel = ui.open(.{ .id = .index(i), .width = .{ .fixed = 200 }, .height = .{ .fixed = 140 }, .background = .rgb(0x3060c0), .transform = turn, .clickable = true });
+            defer ui.close(panel);
+            if (ui.wasClicked(panel)) props.clicks[i] += 1;
+        }
+    }
+};
+
+/// A point of the window where both panels of the root view's context lie
+/// under it, at least 6 units inside each, and the panel `front` lies
+/// nearer the viewer than the other by more than 2 pixels of depth.
+fn whereInFront(core: *const Core, front: usize) ?Point {
+    const spatial = &core.scene.spatial.items[core.views.items(.segment)[Core.root]];
+    var panels: [2]scene.Plane = undefined;
+    var count: usize = 0;
+    for (spatial.planes.items) |plane| {
+        if (plane.role != .participant) continue;
+        panels[count] = plane;
+        count += 1;
+    }
+    var y: f32 = 0;
+    while (y < core.scene.viewport.h) : (y += 3) {
+        var x: f32 = 0;
+        while (x < core.scene.viewport.w) : (x += 3) {
+            var depths: [2]f32 = undefined;
+            // Measured here, apart from the hit test's own maps.
+            const is_inside = for (panels, &depths) |plane, *depth| {
+                const mapped = space.Homography.of(plane.placed).inverse().apply(x, y);
+                if (!(mapped[2] > 0)) break false;
+                const local: Point = .{ .x = mapped[0] / mapped[2], .y = mapped[1] / mapped[2] };
+                const r = plane.outline;
+                if (local.x < r.x + 6 or local.y < r.y + 6 or local.x > r.x + r.w - 6 or local.y > r.y + r.h - 6) break false;
+                const at = plane.placed.timesVec4(.{ .x = local.x, .y = local.y, .z = 0, .w = 1 });
+                depth.* = at.z / at.w;
+            } else true;
+            if (is_inside and depths[front] > depths[1 - front] + 2) return .{ .x = x, .y = y };
+        }
+    }
+    return null;
+}
+
+fn clickAt(driver: *Harness.Driver, at: Point) !void {
+    try driver.act(&.{
+        .{ .pointer_move = at },
+        .{ .pointer_button = .{ .position = at, .button = .left, .pressed = true } },
+        .{ .pointer_button = .{ .position = at, .button = .left, .pressed = false } },
+    });
+}
+
+test "a click where one crossing panel shows in front of the other hits that panel" {
+    var clicks: [2]u32 = @splat(0);
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Crossing, .{ .clicks = &clicks }, .{ .size = .{ .w = 320, .h = 240 } });
+    const core = &driver.window.core;
+    // The sort splits one panel where the other passes through it, so each
+    // shows in front of the other on one side of the line where they meet.
+    try testing.expectEqual(3, core.scene.spatial.items[core.views.items(.segment)[Core.root]].pieces.items.len);
+    // The first panel, though the second is declared after it.
+    try clickAt(driver, whereInFront(core, 0).?);
+    try testing.expectEqual([2]u32{ 1, 0 }, clicks);
+    try clickAt(driver, whereInFront(core, 1).?);
+    try testing.expectEqual([2]u32{ 1, 1 }, clicks);
+}
+
+/// A card that turns over in a second when `flipped` says. Its back face
+/// is declared before its front, so that paint order alone would put the
+/// front on top on either side.
+const Flip = struct {
+    pub const Props = struct { flipped: *const bool, clicks: *[2]u32 };
+
+    const turn: style.Transition = .{ .timing = .{ .eased = .{ .duration = .fromSeconds(1), .easing = .linear } } };
+
+    pub fn render(_: *Flip, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill, .align_main = .center, .align_cross = .center, .perspective = 600 });
+        defer ui.close(page);
+        const card = ui.open(.{
+            .id = .named("card"),
+            .width = .{ .fixed = 120 },
+            .height = .{ .fixed = 80 },
+            .transform_style = .preserve_3d,
+            .transform = if (props.flipped.*) .rotationY(std.math.pi) else null,
+            .transition = &turn,
+        });
+        defer ui.close(card);
+        const faces = [2]Mat4{ .rotationY(std.math.pi), .translation(.{ .x = 0, .y = -80, .z = 0 }) };
+        for (faces, [2]usize{ 1, 0 }) |face_turn, side| {
+            const face = ui.open(.{ .width = .fill, .height = .{ .fixed = 80 }, .background = .rgb(0x808080), .backface_visibility = .hidden, .transform = face_turn, .clickable = true });
+            defer ui.close(face);
+            if (ui.wasClicked(face)) props.clicks[side] += 1;
+        }
+    }
+};
+
+test "a click on a card turned past half way hits its back face, not its front" {
+    var flipped = false;
+    var clicks: [2]u32 = @splat(0);
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Flip, .{ .flipped = &flipped, .clicks = &clicks }, .{ .size = .{ .w = 320, .h = 240 } });
+    const middle = (try driver.find(.{ .id = .named("card") })).center();
+    try clickAt(driver, middle);
+    try testing.expectEqual([2]u32{ 1, 0 }, clicks);
+
+    flipped = true;
+    driver.window.invalidate();
+    try harness.advance(.zero);
+    try harness.advance(.fromMilliseconds(600));
+    try clickAt(driver, middle);
+    try testing.expectEqual([2]u32{ 1, 1 }, clicks);
 }

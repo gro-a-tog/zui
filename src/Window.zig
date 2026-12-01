@@ -18,6 +18,7 @@ const Allocator = std.mem.Allocator;
 const assert = std.debug.assert;
 const Io = std.Io;
 const accessibility = @import("accessibility.zig");
+const animation = @import("animation.zig");
 const backend = @import("backend.zig");
 const geometry = @import("geometry.zig");
 const input = @import("input.zig");
@@ -26,6 +27,7 @@ const Pointer = @import("Pointer.zig");
 const Scene = @import("scene.zig").Scene;
 const paintSegment = @import("scene.zig").paint;
 const moveClip = @import("scene.zig").moveClip;
+const moveScenePlane = @import("scene.zig").movePlane;
 const shownRecord = @import("scene.zig").shownRecord;
 const composeScene = @import("scene.zig").compose;
 const event_pass = @import("event_pass.zig");
@@ -39,6 +41,7 @@ const TextInput = @import("TextInput.zig");
 const timer = @import("timer.zig");
 const Ui = @import("Ui.zig");
 const view = @import("view.zig");
+const Mat4 = @import("space.zig").Mat4;
 const Self = @This();
 const Rows = std.MultiArrayList(view.Record);
 
@@ -262,6 +265,17 @@ pub fn scrollTo(core: *Self, index: u32, clip: u32, offset: geometry.Point) bool
         if (!list.covers(next.y, entry.rect.h)) core.invalidate(index);
     }
     return true;
+}
+
+/// Gives plane `plane` of view `index` the transform `transform`, about the
+/// origin its element declared, and marks the scene to compose again, as a
+/// transition of `transform` does each frame. No body runs, nothing is laid
+/// out or painted, and no record changes, so a renderer uploads nothing. A
+/// plane is named as its element's `Tape.Transform.plane` names it after a
+/// paint. A paint of the view puts back the transform its body declared.
+pub fn movePlane(core: *Self, index: u32, plane: u32, transform: Mat4) Allocator.Error!void {
+    try moveScenePlane(&core.scene, core.views.items(.segment)[index], plane, transform);
+    core.is_stale = true;
 }
 
 /// Gives the window a new size in logical pixels and a new scale. The next
@@ -841,6 +855,7 @@ fn destroyView(core: *Self, index: u32) void {
     children.clearRetainingCapacity();
 
     if (core.timers.count() != 0) timer.drop(core, index);
+    if (core.scene.animations.entries.count() != 0) animation.drop(&core.scene.animations, views.items(.segment)[index]);
     // The memory waits in the row for the next view of the same type.
     views.items(.header)[index].retire(core.io);
     views.items(.retired)[index] = views.items(.header)[index];
@@ -871,6 +886,15 @@ fn destroyView(core: *Self, index: u32) void {
     core.free_views.appendAssumeCapacity(index);
 }
 
+/// Whether a `Renderer` counts the records it copies to memory the GPU
+/// reads in `stats.records_uploaded`, as the Vulkan one does. Asked at
+/// compile time, as `backend.drawsDamage` asks a renderer for a
+/// declaration, so that a frame on a renderer that keeps no count does no
+/// work for it.
+fn countsUploads(comptime Renderer: type) bool {
+    return @hasField(Renderer, "stats") and @hasField(@FieldType(Renderer, "stats"), "records_uploaded");
+}
+
 /// The size in device pixels of `size` logical pixels at `scale`.
 fn deviceSize(size: geometry.Size, scale: f32) [2]u32 {
     return .{ @round(size.w * scale), @round(size.h * scale) };
@@ -888,6 +912,12 @@ pub fn Window(comptime Backend: type) type {
         text: text.System(Backend.Text),
         renderer: Backend.Renderer,
         accessibility: Provider,
+        /// The records the renderer copied to memory the GPU reads when it
+        /// drew the last frame, and zero when that frame drew nothing, for
+        /// a renderer that counts them in `stats.records_uploaded`, as the
+        /// Vulkan one does. A renderer that keeps no count leaves it zero,
+        /// and its frames do no work for it.
+        records_uploaded: u32 = 0,
 
         const Provider = backend.AccessibilityProvider(Backend);
 
@@ -1047,13 +1077,17 @@ pub fn Window(comptime Backend: type) type {
         /// the focused field's caret as its blink says, which runs no body.
         pub fn runTimers(window: *@This(), now: Io.Timestamp) !void {
             try timer.runDue(&window.core, now);
+            window.core.scene.animations.now = now;
             field.blinkCaret(&window.core);
         }
 
-        /// Runs the views that asked to run at the next frame. An app
-        /// calls this when the platform takes a frame, before `frame`.
+        /// Runs the views that asked to run at the next frame, and moves
+        /// the plane of each transition under way to where it is on the
+        /// clock `runTimers` reads, which runs no body. An app calls this
+        /// when the platform takes a frame, before `frame`.
         pub fn runFrameTimers(window: *@This()) !void {
             try timer.runFrame(&window.core);
+            try animation.step(&window.core);
         }
 
         /// When the first timer that has a time comes due, or the focused
@@ -1066,9 +1100,10 @@ pub fn Window(comptime Backend: type) type {
             return if (first.nanoseconds <= blink.nanoseconds) first else blink;
         }
 
-        /// Whether a view waits for the next frame.
+        /// Whether a view waits for the next frame, or a transition is
+        /// under way and moves at it.
         pub fn hasFrameTimers(window: *@This()) bool {
-            return timer.hasFrame(&window.core);
+            return timer.hasFrame(&window.core) or animation.isRunning(&window.core.scene.animations);
         }
 
         /// Whether the next `frame` has anything to draw, or anything to
@@ -1085,6 +1120,7 @@ pub fn Window(comptime Backend: type) type {
         /// by telling it what changed.
         pub fn frame(window: *@This()) !void {
             const core = &window.core;
+            if (comptime countsUploads(Backend.Renderer)) window.records_uploaded = 0;
             if (speaks) try window.readProvider();
             if (!try core.update(&window.text)) {
                 if (speaks) try window.updateProvider();
@@ -1094,6 +1130,7 @@ pub fn Window(comptime Backend: type) type {
                 core.is_stale = true;
                 return err;
             };
+            if (comptime countsUploads(Backend.Renderer)) window.records_uploaded = @intCast(window.renderer.stats.records_uploaded);
             core.scene.uploads.clearRetainingCapacity();
             core.scene.upload_bytes.clearRetainingCapacity();
             // A renderer that draws all of every frame never reads the
@@ -1526,6 +1563,56 @@ test "a warm frame allocates nothing" {
         try testing.expectEqual(before.freed_bytes, failing.freed_bytes);
     }
     try testing.expectEqual(4, window.renderer.draws);
+}
+
+/// A card that turns over in a second when `flipped` says.
+const Flipper = struct {
+    pub const Props = struct { flipped: *const bool };
+
+    const turn: @import("style.zig").Transition = .{ .timing = .{ .eased = .{ .duration = .fromSeconds(1) } } };
+
+    pub fn render(_: *Flipper, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill, .perspective = 500 });
+        defer ui.close(page);
+        const card = ui.open(.{
+            .width = .{ .fixed = 100 },
+            .height = .{ .fixed = 60 },
+            .transform_style = .preserve_3d,
+            .transform = if (props.flipped.*) .rotationY(std.math.pi) else null,
+            .transition = &turn,
+        });
+        defer ui.close(card);
+        ui.close(ui.open(.{ .width = .fill, .height = .fill, .background = .rgb(0x3060c0), .backface_visibility = .hidden }));
+    }
+};
+
+test "a warm frame in the middle of a transition allocates nothing" {
+    var failing: testing.FailingAllocator = .init(testing.allocator, .{});
+    var flipped = false;
+    var window: TestWindow = try .init(failing.allocator(), testing.io, Flipper, .{ .flipped = &flipped }, .{});
+    defer window.deinit();
+    try window.frame();
+    var now: Io.Timestamp = .zero;
+    // Over and back once to warm up, which meets every shape that a turn
+    // meets, and then over once more.
+    for (0..3) |turn| {
+        flipped = !flipped;
+        window.invalidate();
+        for (0..12) |step| {
+            const before = failing;
+            try window.runTimers(now);
+            try window.runFrameTimers();
+            try window.frame();
+            if (turn == 2 and step != 0) {
+                // The second it takes ends at the tenth step.
+                try testing.expectEqual(step < 10, window.hasFrameTimers());
+                try testing.expectEqual(before.allocations, failing.allocations);
+                try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
+            }
+            now = now.addDuration(.fromMilliseconds(100));
+        }
+    }
+    try testing.expect(!window.hasFrameTimers());
 }
 
 test "a frame that runs out of memory fails, and the next one draws the whole scene" {

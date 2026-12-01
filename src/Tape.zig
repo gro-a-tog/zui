@@ -466,6 +466,10 @@ pub const Transform = struct {
     style: style.TransformStyle,
     perspective: ?f32,
     perspective_origin: style.Origin,
+    backface: style.BackfaceVisibility,
+    /// How the element moves to a new transform, which `animation` reads
+    /// when the body that declares it ends.
+    transition: ?*const style.Transition,
     /// Written by paint: how the element's plane meets the planes around
     /// it, or `none` when the element draws in the plane around it.
     role: Role = .none,
@@ -506,6 +510,8 @@ pub const Transform = struct {
             .style = if (groups) .flat else box.transform_style,
             .perspective = box.perspective,
             .perspective_origin = box.perspective_origin,
+            .backface = box.backface_visibility,
+            .transition = box.transition,
         };
     }
 };

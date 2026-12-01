@@ -12,6 +12,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const animation = @import("animation.zig");
 const geometry = @import("geometry.zig");
 const icon = @import("icon.zig");
 const space = @import("space.zig");
@@ -545,6 +546,9 @@ pub const Scene = struct {
     /// What each segment holds of CSS's shared 3D space, by the segment's
     /// index. A segment past the end has no plane.
     spatial: std.ArrayList(Spatial) = .empty,
+    /// The transitions of the planes, which paint reads for the transform
+    /// each plane shows. A renderer does not read it.
+    animations: animation.Table = .empty,
 
     pub const empty: Scene = .{};
 
@@ -581,6 +585,7 @@ pub const Scene = struct {
         scene.drawn.deinit(gpa);
         for (scene.spatial.items) |*spatial| spatial.deinit(gpa);
         scene.spatial.deinit(gpa);
+        scene.animations.deinit(gpa);
         scene.segments.deinit(gpa);
         scene.placements.deinit(gpa);
         scene.items.deinit(gpa);
@@ -1544,6 +1549,8 @@ pub const Plane = struct {
     /// The context that sorts it, as an index into `Spatial.contexts`, or
     /// `none` for a plane drawn in paint order inside the plane around it.
     context: u32,
+    /// Whether the plane is drawn and hit while its back faces the viewer.
+    backface: style.BackfaceVisibility = .visible,
     /// Written by the sort: takes a point of the plane, with z = 0, to
     /// device pixels from the view's origin, once divided by its w.
     placed: space.Mat4 = .identity,
@@ -1564,6 +1571,15 @@ pub const Plane = struct {
     fn step(plane: Plane) space.Mat4 {
         const own = plane.matrix();
         return if (plane.role == .flattened) own.flattened() else own;
+    }
+
+    /// Whether a plane its context sorts hides because its back faces the
+    /// viewer, by the test of css-transforms-2 on its accumulated 3D
+    /// transformation matrix. The sort has placed it: `placed` is that
+    /// matrix, from the root of the plane's context down, times the window's
+    /// scale, which keeps the test's answer.
+    pub fn isHidden(plane: Plane) bool {
+        return plane.backface == .hidden and plane.placed.showsBack();
     }
 };
 
@@ -1706,6 +1722,7 @@ noinline fn paintSpatial(
     spatial.contexts.clearRetainingCapacity();
     @memset(spatial.clip_runs.items, Plane.none);
     try paintPlanes(scene, gpa, system, frame, tape, index, segments);
+    try animation.takeIn(scene, gpa, tape, index);
     try sortContexts(scene, index);
 }
 
@@ -1731,11 +1748,14 @@ fn placePlanes(tape: *Tape) void {
             transforms[found].style == .preserve_3d
         else
             false;
+        // An element that declares a transition has a plane at rest too, so
+        // that its transition moves a plane and paints nothing.
+        const is_transformed = declared.matrix != null or declared.transition != null;
         declared.outer = innermost;
         declared.plane = none;
         declared.role = if (is_participant)
-            (if (declared.matrix != null) .participant else .none)
-        else if (declared.style == .preserve_3d or declared.matrix != null)
+            (if (is_transformed or declared.backface == .hidden) .participant else .none)
+        else if (declared.style == .preserve_3d or is_transformed)
             (if (innermost == none) .root else .flattened)
         else
             .none;
@@ -1865,7 +1885,7 @@ fn paintPlanes(
                 }
             },
             .ungroup => {},
-            .open_plane => try openPlane(gpa, tape, view, held, spatial, @intCast(run.start)),
+            .open_plane => try openPlane(gpa, tape, view, held, spatial, &scene.animations, @intCast(run.start)),
             .close_plane => closePlane(tape, held, spatial, @intCast(run.start)),
         }
         if (runs.alpha != 1) {
@@ -1964,8 +1984,9 @@ fn forgetPlanes(tape: *Tape) void {
 /// root adds the context too, and its `context` record to the view's
 /// segment, which the sort fills in. The plane's origin and perspective are
 /// in the view's coordinates, from the rectangles layout gave the element
-/// and the elements around it.
-fn openPlane(gpa: Allocator, tape: *Tape, view: *Segment, held: *Segment, spatial: *Spatial, index: u32) Allocator.Error!void {
+/// and the elements around it, and its transform is the one `animations`
+/// says the element shows.
+fn openPlane(gpa: Allocator, tape: *Tape, view: *Segment, held: *Segment, spatial: *Spatial, animations: *const animation.Table, index: u32) Allocator.Error!void {
     const declared = &tape.declaredTransforms()[index];
     const rect = tape.nodes.items(.rect)[declared.node];
     const plane: u32 = @intCast(spatial.planes.items.len);
@@ -1985,7 +2006,7 @@ fn openPlane(gpa: Allocator, tape: *Tape, view: *Segment, held: *Segment, spatia
         .run = @intCast(spatial.runs.items.len),
         .outer = outer,
         .role = declared.role,
-        .transform = declared.matrix orelse .identity,
+        .transform = animation.shownOf(animations, tape, declared.*),
         .origin = .{
             .x = rect.x + (declared.origin.x * rect.w),
             .y = rect.y + (declared.origin.y * rect.h),
@@ -1994,6 +2015,7 @@ fn openPlane(gpa: Allocator, tape: *Tape, view: *Segment, held: *Segment, spatia
         .perspective = perspectiveOf(tape, index),
         .outline = .{},
         .context = context,
+        .backface = declared.backface,
     });
     try spatial.runs.append(gpa, .{
         .first = @intCast(held.records.items.len),
@@ -2137,6 +2159,9 @@ fn sortContexts(scene: *Scene, index: u32) Allocator.Error!void {
         order.clearRetainingCapacity();
         for (planes, 0..) |plane, p| {
             if (plane.context != which or !(plane.outline.w > 0 and plane.outline.h > 0)) continue;
+            // A plane that hides its back is not drawn while it shows it,
+            // and splits nothing.
+            if (plane.isHidden()) continue;
             _ = try order.addPlane(gpa, plane.placed, plane.outline, @intCast(p));
         }
         try order.sort(gpa);
@@ -2178,11 +2203,27 @@ fn sortContexts(scene: *Scene, index: u32) Allocator.Error!void {
 /// renderer uploads nothing. With damage, the part of the window that each
 /// context of the view covered before and covers now is damaged.
 pub fn movePlane(scene: *Scene, index: u32, plane: u32, transform: space.Mat4) Allocator.Error!void {
-    if (index >= scene.spatial.items.len) return;
+    if (setPlane(scene, index, plane, transform)) try sortPlanes(scene, index);
+}
+
+/// Gives plane `plane` of the view whose segment is `index` the transform
+/// `transform`, as `movePlane` does, and sorts nothing, so that a caller
+/// that moves several planes of one view sorts it once, with `sortPlanes`.
+/// Returns false when the view has no such plane, which a paint that failed
+/// may have left out.
+pub fn setPlane(scene: *Scene, index: u32, plane: u32, transform: space.Mat4) bool {
+    if (index >= scene.spatial.items.len) return false;
     const spatial = &scene.spatial.items[index];
-    // A paint that failed may have left the plane out.
-    if (plane >= spatial.planes.items.len) return;
+    if (plane >= spatial.planes.items.len) return false;
     spatial.planes.items[plane].transform = transform;
+    return true;
+}
+
+/// Sorts the contexts of the view whose segment is `index` again, after
+/// `setPlane` moved its planes. With damage, the part of the window that
+/// each context covered before and covers now is damaged.
+pub fn sortPlanes(scene: *Scene, index: u32) Allocator.Error!void {
+    if (index >= scene.spatial.items.len or scene.spatial.items[index].gpa == null) return;
     if (scene.has_damage) damageContexts(scene, index);
     try sortContexts(scene, index);
     if (scene.has_damage) damageContexts(scene, index);
@@ -2434,27 +2475,37 @@ fn Emitter(comptime Visitor: type) type {
                         switch (held_plane.role) {
                             .participant => if (mode == .paint_order) if (frame.projection) |projection| {
                                 const map = projection.map.times(held_plane.matrix());
-                                var onto: Frame = .{
-                                    .matrix = projection.matrix.times(map.flattened()),
-                                    .first_half = 0,
-                                    .end_half = 0,
-                                    .opacity = frame.opacity,
-                                    .projection = .{ .matrix = projection.matrix, .first_half = projection.first_half, .end_half = projection.end_half, .map = map },
-                                };
-                                onto.first_half, onto.end_half = try self.through(projection.first_half, projection.end_half, .of(map));
-                                try self.plane(&onto, next, .paint_order);
+                                // `map` is its accumulated matrix, from the
+                                // root of its flattened context down, and a
+                                // plane that hides its back is not drawn
+                                // while it shows it.
+                                if (held_plane.backface != .hidden or !map.showsBack()) {
+                                    var onto: Frame = .{
+                                        .matrix = projection.matrix.times(map.flattened()),
+                                        .first_half = 0,
+                                        .end_half = 0,
+                                        .opacity = frame.opacity,
+                                        .projection = .{ .matrix = projection.matrix, .first_half = projection.first_half, .end_half = projection.end_half, .map = map },
+                                    };
+                                    onto.first_half, onto.end_half = try self.through(projection.first_half, projection.end_half, .of(map));
+                                    try self.plane(&onto, next, .paint_order);
+                                }
                             },
                             .root, .flattened => {
                                 const own = held_plane.matrix();
-                                var onto: Frame = .{
-                                    .matrix = frame.matrix.times(own.flattened()),
-                                    .first_half = 0,
-                                    .end_half = 0,
-                                    .opacity = frame.opacity,
-                                    .projection = .{ .matrix = frame.matrix, .first_half = frame.first_half, .end_half = frame.end_half, .map = own },
-                                };
-                                onto.first_half, onto.end_half = try self.through(frame.first_half, frame.end_half, .of(own));
-                                try self.plane(&onto, next, .paint_order);
+                                // A plane in no context of its parent's is
+                                // judged by its own matrix.
+                                if (held_plane.backface != .hidden or !own.showsBack()) {
+                                    var onto: Frame = .{
+                                        .matrix = frame.matrix.times(own.flattened()),
+                                        .first_half = 0,
+                                        .end_half = 0,
+                                        .opacity = frame.opacity,
+                                        .projection = .{ .matrix = frame.matrix, .first_half = frame.first_half, .end_half = frame.end_half, .map = own },
+                                    };
+                                    onto.first_half, onto.end_half = try self.through(frame.first_half, frame.end_half, .of(own));
+                                    try self.plane(&onto, next, .paint_order);
+                                }
                             },
                             .none => {},
                         }
