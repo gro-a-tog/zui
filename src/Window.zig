@@ -25,7 +25,6 @@ const Pointer = @import("Pointer.zig");
 const Scene = @import("scene.zig").Scene;
 const paintSegment = @import("scene.zig").paint;
 const moveClip = @import("scene.zig").moveClip;
-const shownClip = @import("scene.zig").shownClip;
 const shownRecord = @import("scene.zig").shownRecord;
 const composeScene = @import("scene.zig").compose;
 const event_pass = @import("event_pass.zig");
@@ -243,9 +242,7 @@ pub fn scrollTo(core: *Self, index: u32, clip: u32, offset: geometry.Point) bool
     entry.offset = next;
     const placed = entry.placed(core.scene.scale);
     if (!std.meta.eql(placed, before)) {
-        const segment = views.items(.segment)[index];
-        if (core.scene.has_damage) core.damageClip(segment, clip);
-        moveClip(&core.scene.segments.items[segment], clip, placed);
+        moveClip(&core.scene.segments.items[views.items(.segment)[index]], clip, placed);
         core.is_stale = true;
     }
     core.wakeWatching(views.items(.key)[index], .{ .scroll = true });
@@ -448,15 +445,6 @@ fn damageLooks(core: *Self, patched: u32) void {
     for (touched[0..touched_len]) |index| drawn[index].generation = segments[index].generation -% drawn[index].paints;
 }
 
-/// Adds to the damage the part of the window that the run of clip `clip`
-/// of segment `index` shows, which a scroll moves the run's records and
-/// children inside.
-noinline fn damageClip(core: *Self, index: u32, clip: u32) void {
-    // A paint that failed may have left the run out.
-    if (clip >= core.scene.segments.items[index].clips.items.len) return;
-    core.scene.damageRect(shownClip(&core.scene, index, clip));
-}
-
 /// Sets aside the records and clips that segment `index` was drawn with,
 /// before a paint writes new ones, for `compose` to compare them. A segment
 /// painted again before a compose, or after a paint that failed, keeps what
@@ -479,6 +467,7 @@ fn notePainted(core: *Self, index: u32) Allocator.Error!void {
     drawn.paints += 1;
     try drawn.records.ensureTotalCapacityPrecise(core.gpa, segment.records.capacity);
     try drawn.clips.ensureTotalCapacityPrecise(core.gpa, segment.clips.capacity);
+    try drawn.origins.ensureTotalCapacity(core.gpa, segment.clips.items.len);
 }
 
 /// Runs the bodies of the marked views, from the root down.
@@ -614,7 +603,7 @@ fn Leaf(comptime System: type) type {
             const core = leaf.core;
             const payload = leaf.payloads[@backingInt(node)];
             return switch (leaf.kinds[@backingInt(node)]) {
-                .box => unreachable,
+                .box, .icon => unreachable,
                 .slot => core.viewSize(leaf.system, leaf.views, payload, width),
                 .text => text_element.measure(leaf.system, core.gpa, leaf.tape, payload, core.scene.scale, core.frame, width),
             };
@@ -730,9 +719,9 @@ fn checkLists(core: *Self, index: u32) void {
     }
 }
 
-/// Paints again every view that shows text, after the glyph atlas started
-/// over: the glyph records painted before point at pages that were cleared,
-/// in views that have no other reason to paint.
+/// Paints again every view that shows text or icons, after the glyph atlas
+/// started over: the glyph records painted before point at pages that were
+/// cleared, in views that have no other reason to paint.
 ///
 /// A pass in which the atlas does not start over leaves every record good.
 /// The first pass may meet glyphs that nothing shows any more, left by a
@@ -747,7 +736,7 @@ fn repaintText(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
         const generation = system.atlas.generation;
         // A row with no view has an empty tape.
         for (views.items(.tape), 0..) |*tape, index| {
-            if (tape.texts.items.len == 0) continue;
+            if (tape.texts.items.len == 0 and tape.icons.items.len == 0) continue;
             if (core.scene.has_damage) core.keepDrawn(segments[index]);
             try paintSegment(&core.scene, core.gpa, system, core.frame, tape, segments[index], segments);
             if (core.scene.has_damage) try core.notePainted(segments[index]);
@@ -846,7 +835,8 @@ fn destroyView(core: *Self, index: u32) void {
         core.scene.damageRect(drawn.covered);
         drawn.records.clearRetainingCapacity();
         drawn.clips.clearRetainingCapacity();
-        drawn.* = .{ .generation = segment.generation, .records = drawn.records, .clips = drawn.clips };
+        drawn.origins.clearRetainingCapacity();
+        drawn.* = .{ .generation = segment.generation, .records = drawn.records, .clips = drawn.clips, .origins = drawn.origins };
     }
     core.free_views.appendAssumeCapacity(index);
 }
@@ -880,17 +870,28 @@ pub fn Window(comptime Backend: type) type {
         pub fn init(gpa: Allocator, io: Io, comptime Root: type, props: Root.Props, options: Self.Options) !@This() {
             if (RendererContext != void) @compileError(@typeName(Backend.Renderer) ++ " takes a context: create the window with `initShared`");
             var none: void = {};
-            return initShared(gpa, io, &none, Root, props, options);
+            return initShared(gpa, io, &none, Root, props, options, .{});
         }
 
-        /// Creates a window as `init` does, whose renderer takes `context`.
-        /// The context outlives the window and keeps its address.
-        pub fn initShared(gpa: Allocator, io: Io, context: *RendererContext, comptime Root: type, props: Root.Props, options: Self.Options) !@This() {
+        /// Creates a window as `init` does, whose renderer takes `context`
+        /// and whose text system takes `text_options`, which hold the
+        /// options of its text stack. The context outlives the window and
+        /// keeps its address. A renderer with no `Context` takes a pointer to
+        /// `{}`, as `init` hands it.
+        pub fn initShared(
+            gpa: Allocator,
+            io: Io,
+            context: *RendererContext,
+            comptime Root: type,
+            props: Root.Props,
+            options: Self.Options,
+            text_options: text.System(Backend.Text).Options,
+        ) !@This() {
             var core_options = options;
             core_options.has_damage = options.has_damage or draws_damage;
             var core: Self = try .init(gpa, io, Root, props, core_options);
             errdefer core.deinit();
-            var system: text.System(Backend.Text) = try .init(gpa, io, .{});
+            var system: text.System(Backend.Text) = try .init(gpa, io, text_options);
             errdefer system.deinit(gpa);
             const size = deviceSize(options.size, options.scale);
             const renderer: Backend.Renderer = if (RendererContext == void)
@@ -966,9 +967,11 @@ pub fn Window(comptime Backend: type) type {
         }
 
         /// Sets the window's clock to `now`, a reading of the awake clock,
-        /// and runs the views whose timers are due by then.
+        /// runs the views whose timers are due by then, and shows or hides
+        /// the focused field's caret as its blink says, which runs no body.
         pub fn runTimers(window: *@This(), now: Io.Timestamp) !void {
             try timer.runDue(&window.core, now);
+            field.blinkCaret(&window.core);
         }
 
         /// Runs the views that asked to run at the next frame. An app
@@ -977,10 +980,14 @@ pub fn Window(comptime Backend: type) type {
             try timer.runFrame(&window.core);
         }
 
-        /// When the first timer that has a time comes due, on the clock
-        /// `runTimers` reads. An app sleeps no longer than this.
+        /// When the first timer that has a time comes due, or the focused
+        /// field's caret next shows or hides, on the clock `runTimers`
+        /// reads. An app sleeps no longer than this.
         pub fn nextDeadline(window: *const @This()) ?Io.Timestamp {
-            return timer.nextDeadline(&window.core);
+            const due = timer.nextDeadline(&window.core);
+            const blink = field.nextBlink(&window.core) orelse return due;
+            const first = due orelse return blink;
+            return if (first.nanoseconds <= blink.nanoseconds) first else blink;
         }
 
         /// Whether a view waits for the next frame.
@@ -1747,6 +1754,34 @@ const Strip = struct {
     };
 };
 
+const icon = @import("icon.zig");
+
+/// Two views side by side, each a row of icons so large that four fill the
+/// atlas: a raster 1,100 pixels square takes a page of 2,048 to itself.
+const Posters = struct {
+    pub const Props = struct { second: *const []const icon.Icon, first_runs: *u32 };
+
+    const first: []const icon.Icon = &.{icon.set.check};
+
+    pub fn render(_: *Posters, ui: *Ui, props: Props) !void {
+        const row = ui.open(.{ .direction = .row });
+        defer ui.close(row);
+        _ = ui.mount(Poster, .{ .icons = first, .runs = props.first_runs }, .{ .id = .named("first") });
+        _ = ui.mount(Poster, .{ .icons = props.second.* }, .{ .id = .named("second") });
+    }
+
+    const Poster = struct {
+        pub const Props = struct { icons: []const icon.Icon, runs: ?*u32 = null };
+
+        pub fn render(_: *Poster, ui: *Ui, props: Poster.Props) !void {
+            if (props.runs) |runs| runs.* += 1;
+            const row = ui.open(.{ .direction = .row });
+            defer ui.close(row);
+            for (props.icons) |drawn| ui.icon(drawn, .{ .size = 1100 });
+        }
+    };
+};
+
 test "a view whose props change damages what it covers and nothing else" {
     for ([_]f32{ 1, 2 }) |scale| {
         var colors: [4]u8 = .{ 1, 2, 3, 4 };
@@ -1879,4 +1914,60 @@ test "a view inside a scroll container damages what it covers and nothing else" 
     try window.frame();
     // The second cell is 2 under the first, which is 10 high from 4.
     try testing.expectEqualSlices(PixelRect, &.{.{ .x = 4, .y = 16, .w = 20, .h = 10 }}, window.core.scene.damage.rects());
+}
+
+test "an atlas that fills and starts over paints again a view that shows only icons" {
+    var second: []const icon.Icon = &.{ icon.set.plus, icon.set.minus, icon.set.close };
+    var first_runs: u32 = 0;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Posters, .{ .second = &second, .first_runs = &first_runs }, .{ .size = .{ .w = 100, .h = 100 } });
+    defer window.deinit();
+    try window.frame();
+    try testing.expectEqual(0, window.text.atlas.generation);
+    try testing.expectEqual(4, window.text.stack.rasterize_icon_calls);
+
+    // A fifth icon finds no room, so the atlas starts over. The first view
+    // did not change, and its record points at a page that was cleared, so
+    // its segment is painted again and its icon rasterized again.
+    const segments = window.core.scene.segments.items;
+    const first_segment = window.core.views.items(.segment)[1];
+    const generation = segments[first_segment].generation;
+    second = &.{icon.set.search};
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(1, window.text.atlas.generation);
+    try testing.expectEqual(1, window.core.atlas_generation);
+    try testing.expectEqual(1, first_runs);
+    try testing.expect(segments[first_segment].generation != generation);
+    try testing.expectEqual(6, window.text.stack.rasterize_icon_calls);
+
+    const record = segments[first_segment].records.items[0];
+    const held = window.text.atlas.icons.get(.{ .id = icon.set.check.id, .width = 1100, .height = 1100 }).?;
+    try testing.expectEqual([4]u16{ held.rect.x, held.rect.y, held.rect.w, held.rect.h }, record.a);
+    try testing.expectEqual(held.page, record.page);
+}
+
+test "a scroll that a frame paints the scrolled view in damages the container too" {
+    const Feed = struct {
+        pub const Props = struct { tint: *const u8 };
+
+        pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
+            const page = ui.open(.{ .width = .fill, .height = .fill, .background = .rgb(props.tint.*) });
+            defer ui.close(page);
+            const list = ui.scroll(.{ .id = .named("list"), .width = .fill, .height = .{ .fixed = 60 }, .gap = 2 });
+            defer ui.close(list);
+            for (0..10) |i| ui.close(ui.open(.{ .id = .index(i), .width = .fill, .height = .{ .fixed = 20 }, .background = .rgb(@intCast(0x20 + i)) }));
+        }
+    };
+
+    var tint: u8 = 1;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Feed, .{ .tint = &tint }, .{ .has_damage = true, .size = .{ .w = 50, .h = 100 } });
+    defer window.deinit();
+    try window.frame();
+    window.core.scene.damage.clear();
+    // The body runs in the frame of the scroll and paints the same page.
+    try window.dispatch(.{ .scroll = .{ .position = .{ .x = 25, .y = 30 }, .delta = .{ .y = 15 } } });
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(1, window.core.stats.segments_painted);
+    try testing.expectEqualSlices(PixelRect, &.{.{ .x = 0, .y = 0, .w = 50, .h = 60 }}, window.core.scene.damage.rects());
 }

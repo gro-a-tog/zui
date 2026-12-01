@@ -13,6 +13,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const geometry = @import("geometry.zig");
+const icon = @import("icon.zig");
 const style = @import("style.zig");
 const Tape = @import("Tape.zig");
 const text_element = @import("text/element.zig");
@@ -304,6 +305,10 @@ pub const Drawn = struct {
     /// the segment's own lists and never copied, so each keeps its capacity.
     records: std.ArrayList(Record) = .empty,
     clips: std.ArrayList(Segment.Clip) = .empty,
+    /// Where each run of the segment was moved to when `compose` last
+    /// placed it, by the run's index, so that it finds a run that a scroll
+    /// moved since. A paint gives it the room.
+    origins: std.ArrayList(Point) = .empty,
 };
 
 /// A rectangle of whole device pixels, from the window's top-left corner.
@@ -539,6 +544,7 @@ pub const Scene = struct {
         for (scene.drawn.items) |*drawn| {
             drawn.records.deinit(gpa);
             drawn.clips.deinit(gpa);
+            drawn.origins.deinit(gpa);
         }
         scene.drawn.deinit(gpa);
         scene.segments.deinit(gpa);
@@ -615,6 +621,10 @@ pub fn paint(
                     .slot => try appendChild(gpa, tape, segment, segments, n, runs.alpha),
                     .text => {
                         const drawn = try paintText(scene, gpa, system, frame, tape, segment, n);
+                        low = @min(low, @Vector(2, f32){ drawn.x, drawn.y });
+                        high = @max(high, @Vector(2, f32){ drawn.x + drawn.w, drawn.y + drawn.h });
+                    },
+                    .icon => if (try paintIcon(scene, gpa, system, tape, segment, n)) |drawn| {
                         low = @min(low, @Vector(2, f32){ drawn.x, drawn.y });
                         high = @max(high, @Vector(2, f32){ drawn.x + drawn.w, drawn.y + drawn.h });
                     },
@@ -696,6 +706,9 @@ noinline fn paintDecorated(
         .text => {
             const text_rect = try paintText(scene, gpa, system, frame, tape, segment, n);
             drawn = if (drawn) |inside| hull(inside, text_rect) else text_rect;
+        },
+        .icon => if (try paintIcon(scene, gpa, system, tape, segment, n)) |icon_rect| {
+            drawn = if (drawn) |inside| hull(inside, icon_rect) else icon_rect;
         },
     }
     return drawn;
@@ -801,7 +814,8 @@ pub fn repaint(
 
 /// Appends the glyphs of text element `n` of `tape` to a segment, leaves
 /// room for a quad for each element after it, and returns a rectangle that
-/// holds the element and its text.
+/// holds the element and its text. The text learns where its glyphs are,
+/// which a look that colors it rewrites.
 ///
 /// Never inline, and it reads the element itself: with the code of a text
 /// in the loop of `paint`, or the loop handing it the element's columns, a
@@ -819,9 +833,64 @@ noinline fn paintText(
 ) @TypeOf(system.*).Error!Rect {
     const nodes = tape.nodes.slice();
     const rect = nodes.items(.rect)[n];
-    const size = try text_element.paint(system, gpa, tape, nodes.items(.payload)[n], rect, frame, scene, &segment.records);
+    const index = nodes.items(.payload)[n];
+    const first = segment.records.items.len;
+    const size = try text_element.paint(system, gpa, tape, index, rect, frame, scene, &segment.records);
+    const run = &tape.texts.items[index];
+    run.first_record = @intCast(first);
+    run.end_record = @intCast(segment.records.items.len);
     try segment.records.ensureUnusedCapacity(gpa, nodes.len - n + tape.decors.items.len);
     return .{ .x = rect.x, .y = rect.y, .w = @max(rect.w, size.w), .h = @max(rect.h, size.h) };
+}
+
+/// Appends the glyph record of icon element `n` of `tape` to a segment, and
+/// returns its rectangle, or null when it draws nothing. The icon learns
+/// where its record is. An icon at a size the atlas lacks is rasterized by
+/// the text stack of `system`, and its texels go to `scene.uploads`. A stack that declares no
+/// `rasterizeIcon`, which `text.check` does not ask for, draws no icon.
+/// Never inline, as `paintText` is not, so that a tape with no icon does
+/// not pay for its code.
+noinline fn paintIcon(
+    scene: *Scene,
+    gpa: Allocator,
+    system: anytype,
+    tape: *Tape,
+    segment: *Segment,
+    n: usize,
+) Allocator.Error!?Rect {
+    const nodes = tape.nodes.slice();
+    const entry = &tape.icons.items[nodes.items(.payload)[n]];
+    entry.record = Tape.Target.no_record;
+    if (comptime !@hasDecl(@TypeOf(system.stack), "rasterizeIcon")) return null;
+    const rasterizer: IconRasterizer(@TypeOf(system.stack)) = .{ .stack = &system.stack };
+    const record = try icon.record(&system.atlas, gpa, rasterizer, entry.drawn, nodes.items(.rect)[n], entry.color, scene) orelse return null;
+    entry.record = @intCast(segment.records.items.len);
+    try segment.records.append(gpa, record);
+    return record.rect;
+}
+
+const log = std.log.scoped(.icon);
+
+/// Hands an icon to a text stack to rasterize, as `icon.record` asks of a
+/// backend. An icon that the stack fails to draw, for any reason but
+/// memory, draws nothing: its raster in the atlas is empty, so the failure
+/// is logged once for each size. A broken document then costs its own
+/// pixels and not every frame, and a `text.System.Error` names the errors
+/// of glyphs and not of icons.
+fn IconRasterizer(comptime Stack: type) type {
+    return struct {
+        stack: *Stack,
+
+        pub fn rasterizeIcon(rasterizer: @This(), gpa: Allocator, drawn: icon.Icon, width: u16, height: u16, out: *std.ArrayList(u8)) Allocator.Error!void {
+            const start = out.items.len;
+            rasterizer.stack.rasterizeIcon(gpa, drawn, width, height, out) catch |err| {
+                if (err == error.OutOfMemory) return error.OutOfMemory;
+                log.warn("an icon {d} by {d} pixels drew nothing: {t}", .{ width, height, err });
+                out.shrinkRetainingCapacity(start);
+                try out.appendNTimes(gpa, 0, @as(usize, width) * height);
+            };
+        }
+    };
 }
 
 /// Opens the run of clip `index` of `tape` in `segment`, right after paint
@@ -1077,6 +1146,8 @@ fn composeSegment(comptime has_damage: bool, scene: *Scene, index: u32, offset: 
         const drawn = &scene.drawn.items[index];
         if (segment.generation != drawn.generation or !std.mem.eql(u8, std.mem.asBytes(&placed), std.mem.asBytes(&drawn.placement))) {
             damageSegment(scene, index, placed, is_visible, is_damaged);
+        } else if (segment.clips.items.len != 0) {
+            damageScrolls(scene, index, is_damaged);
         }
     }
     if (segment.clips.items.len != 0) return composeSpan(has_damage, scene, index, .{
@@ -1190,13 +1261,45 @@ inline fn damageSegment(scene: *Scene, index: u32, placement: Placement, is_visi
         scene.damageRect(drawn.covered);
         scene.damageRect(covered);
     }
-    drawn.* = .{
-        .placement = placement,
-        .covered = covered,
-        .generation = segment.generation,
-        .records = drawn.records,
-        .clips = drawn.clips,
-    };
+    drawn.placement = placement;
+    drawn.covered = covered;
+    drawn.generation = segment.generation;
+    drawn.paints = 0;
+    drawn.is_painted = false;
+    // A scroll moves a run without a paint, and with one, when the
+    // segment's records were set aside after the scroll had moved them.
+    damageScrolls(scene, index, is_damaged or is_whole);
+}
+
+/// Adds to the damage the part of the window that each run of segment
+/// `index` shows when a scroll moved the run since `compose` last placed
+/// it. The segment itself stands where it was, so its runs' cuts do too,
+/// and a run's records and children move inside its cut. Runs are walked
+/// outer before inner, so the cut of a run that a scroll of the run around
+/// it moved is added where it is now, inside the cut of the outer one.
+fn damageScrolls(scene: *Scene, index: u32, is_damaged: bool) void {
+    if (scene.segments.items[index].clips.items.len == 0 and scene.drawn.items[index].origins.items.len == 0) return;
+    const segment = &scene.segments.items[index];
+    const drawn = &scene.drawn.items[index];
+    // A paint that failed for want of memory may have left less room than
+    // runs, and the runs it could not keep are found by damaging it whole.
+    if (drawn.origins.items.len != segment.clips.items.len) {
+        if (!is_damaged) scene.damageRect(drawn.covered);
+        return keepOrigins(segment, drawn);
+    }
+    for (segment.clips.items, drawn.origins.items, 0..) |run, *origin, run_index| {
+        if (run.origin.x == origin.x and run.origin.y == origin.y) continue;
+        if (!is_damaged) scene.damageRect(shownClip(scene, index, @intCast(run_index)));
+        origin.* = run.origin;
+    }
+}
+
+/// Keeps where each run of a segment is moved to now, as far as the room
+/// that its last paint gave reaches.
+fn keepOrigins(segment: *const Segment, drawn: *Drawn) void {
+    const len = @min(segment.clips.items.len, drawn.origins.capacity);
+    drawn.origins.items.len = len;
+    for (drawn.origins.items, segment.clips.items[0..len]) |*origin, run| origin.* = run.origin;
 }
 
 /// Adds to the damage each record of painted segment `index` that differs

@@ -52,7 +52,7 @@ pub fn read(counter: Counter) ReadError!u64 {
     return count;
 }
 
-test "a counter counts more instructions for more work, and the same for the same work" {
+test "a counter counts more instructions for more work, and the same within two for the same work" {
     var counter = init() catch |err| switch (err) {
         // A paranoid level of 3, a virtual machine without a counter, or a
         // CPU without one.
@@ -73,8 +73,11 @@ test "a counter counts more instructions for more work, and the same for the sam
     }
     try std.testing.expect(counts[0] >= 1000);
     try std.testing.expect(counts[2] > counts[1]);
-    // Debug code takes the same path through the same loop each time, so
-    // the two counts can differ only by what the kernel did between them,
-    // which the counter leaves out.
-    try std.testing.expectEqual(counts[0], counts[1]);
+    // Debug code takes the same path through the same loop each time, and
+    // the counter leaves out what the kernel does. On a loaded machine the
+    // two counts were still one instruction apart in 2 of 33 runs, an
+    // instruction counted on the far side of a context switch, so they may
+    // differ by two. A change to the loop's own work moves them by hundreds.
+    const apart = @max(counts[0], counts[1]) - @min(counts[0], counts[1]);
+    try std.testing.expect(apart <= 2);
 }

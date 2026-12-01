@@ -1,0 +1,9 @@
+{
+  "name": "web-bench-electron",
+  "private": true,
+  "description": "The Electron side of zui's benchmark. Loads each page of ../pages in one window.",
+  "main": "main.js",
+  "devDependencies": {
+    "electron": "45.5.0"
+  }
+}
