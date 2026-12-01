@@ -597,16 +597,31 @@ pub fn Window(comptime Backend: type) type {
 
         pub const Options = Self.Options;
         pub const FrameStats = Self.FrameStats;
+        /// What the renderers of an app's windows share, or `void`.
+        pub const RendererContext = backend.RendererContext(Backend.Renderer);
 
         /// Creates a window whose root view is a `Root`. The app keeps
         /// whatever `props` points at alive until `deinit`. Nothing is drawn
-        /// until the first `frame`.
+        /// until the first `frame`. A renderer with a `Context` needs
+        /// `initShared`.
         pub fn init(gpa: Allocator, io: Io, comptime Root: type, props: Root.Props, options: Self.Options) !@This() {
+            if (RendererContext != void) @compileError(@typeName(Backend.Renderer) ++ " takes a context: create the window with `initShared`");
+            var none: void = {};
+            return initShared(gpa, io, &none, Root, props, options);
+        }
+
+        /// Creates a window as `init` does, whose renderer takes `context`.
+        /// The context outlives the window and keeps its address.
+        pub fn initShared(gpa: Allocator, io: Io, context: *RendererContext, comptime Root: type, props: Root.Props, options: Self.Options) !@This() {
             var core: Self = try .init(gpa, io, Root, props, options);
             errdefer core.deinit();
             var system: text.System(Backend.Text) = try .init(gpa, io, .{});
             errdefer system.deinit(gpa);
-            const renderer: Backend.Renderer = try .init(gpa, io, options.surface, deviceSize(options.size, options.scale));
+            const size = deviceSize(options.size, options.scale);
+            const renderer: Backend.Renderer = if (RendererContext == void)
+                try .init(gpa, io, options.surface, size)
+            else
+                try .init(gpa, io, context, options.surface, size);
             return .{ .core = core, .text = system, .renderer = renderer };
         }
 

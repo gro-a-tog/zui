@@ -4,7 +4,9 @@
 //! An app is a value its caller owns, in front of windows that each keep one
 //! address from `openWindow` until they close, as `std.http.Client` stands
 //! in front of its connections (std/http/Client.zig). A window's address
-//! must hold because its renderer and the caller both point at it.
+//! must hold because its renderer and the caller both point at it. The app
+//! holds what the renderers of its windows share, when the renderer declares
+//! a `Context`, so the app keeps its own address while a window is open.
 //!
 //! The loop draws a window when two things are true: it needs a frame,
 //! because a view is marked or a look rewrote a record, and the platform
@@ -53,11 +55,14 @@ pub fn App(comptime Backend: type) type {
         gpa: Allocator,
         io: Io,
         platform: Backend.Platform,
+        /// What the renderer of every window shares, made once in `init`.
+        renderers: RendererContext,
         /// The open windows, oldest first.
         windows: std.ArrayList(*Window) = .empty,
         stats: Stats = .{},
 
         pub const Options = Backend.Platform.Options;
+        const RendererContext = Core.Window(Backend).RendererContext;
 
         /// One open window.
         pub const Window = struct {
@@ -104,17 +109,26 @@ pub fn App(comptime Backend: type) type {
             }
         };
 
-        /// Connects to the platform. No window is open yet.
+        /// Connects to the platform, and makes what the renderers share. No
+        /// window is open yet.
         pub fn init(gpa: Allocator, io: Io, options: Options) !Self {
-            return .{ .gpa = gpa, .io = io, .platform = try .init(gpa, io, options) };
+            var platform: Backend.Platform = try .init(gpa, io, options);
+            errdefer platform.deinit();
+            // The other way round, the NVIDIA driver reports a lost surface
+            // from a present while the compositor goes away, before the
+            // platform can say that the connection ended.
+            const renderers: RendererContext = if (RendererContext == void) {} else try .init(gpa, io);
+            return .{ .gpa = gpa, .io = io, .platform = platform, .renderers = renderers };
         }
 
-        /// Closes every window that is still open, and the platform.
+        /// Closes every window that is still open, then what the renderers
+        /// share, and the platform.
         pub fn deinit(app: *Self) void {
             while (app.windows.items.len != 0) {
                 app.closeWindow(app.windows.items[app.windows.items.len - 1]);
             }
             app.windows.deinit(app.gpa);
+            if (RendererContext != void) app.renderers.deinit();
             app.platform.deinit();
             app.* = undefined;
         }
@@ -135,7 +149,7 @@ pub fn App(comptime Backend: type) type {
             const platform_window = try app.platform.openWindow(options);
             errdefer app.platform.closeWindow(platform_window);
             window.* = .{ .platform = platform_window, .content = undefined };
-            window.content = try .init(gpa, app.io, Root, props, .{
+            window.content = try .initShared(gpa, app.io, &app.renderers, Root, props, .{
                 .size = platform_window.size(),
                 .scale = platform_window.scale(),
                 .surface = platform_window.surface(),

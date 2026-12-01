@@ -27,6 +27,10 @@
 //! that frame. Everything keeps its capacity, so a steady frame allocates
 //! nothing.
 //!
+//! The instance and the device are not the renderer's. A `Context` holds
+//! them for every renderer of an app, and `Context.zig` says why one per
+//! renderer fails.
+//!
 //! Raw Vulkan stays in `ffi/`. This file is the policy over it. Its shape,
 //! a file that is a struct with `init` and `deinit`, follows
 //! std/heap/ArenaAllocator.zig, and its buffers grow as std/array_list.zig
@@ -35,20 +39,22 @@
 const Renderer = @This();
 
 const std = @import("std");
-const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const assert = std.debug.assert;
 const zui = @import("zui");
 const geometry = zui.geometry;
 const scene = zui.scene;
 const vk = @import("ffi/vk.zig");
+pub const Context = @import("Context.zig");
 
 const log = std.log.scoped(.vulkan);
 
 gpa: Allocator,
-instance: vk.Instance,
+/// Where the instance and the device come from.
+context: *Context,
 /// The window's surface, or null when headless.
 surface: ?vk.Surface,
+/// The context's device.
 device: vk.Device,
 pool: vk.CommandPool,
 setup: Setup,
@@ -298,28 +304,29 @@ const Target = union(enum) {
     }
 };
 
-/// Creates a renderer that draws on `surface`, `size` device pixels large.
+/// Creates a renderer that draws on `surface`, `size` device pixels large,
+/// with the instance and the device of `context`. The context outlives the
+/// renderer and keeps its address. The renderers of one context use its
+/// queue, so they draw from one thread.
 ///
-/// A debug build loads the Khronos validation layer when it is installed and
-/// logs what it reports under the scope `vulkan`.
-pub fn init(gpa: Allocator, io: std.Io, surface: zui.backend.Surface, size: [2]u32) !Renderer {
+/// A surface the context's device cannot present to fails with
+/// `error.NoSuitableDevice`.
+pub fn init(gpa: Allocator, io: std.Io, context: *Context, surface: zui.backend.Surface, size: [2]u32) !Renderer {
     // Vulkan does its own waiting, so nothing here reads a clock or a file.
     _ = io;
-
-    var instance: vk.Instance = try .init(.{
-        .wayland = surface == .wayland,
-        .validate = builtin.mode == .debug,
-    });
-    errdefer instance.deinit();
+    const device = context.device;
 
     const window_surface: ?vk.Surface = switch (surface) {
         .headless => null,
-        .wayland => |wayland| try instance.createWaylandSurface(wayland.display, wayland.surface),
+        .wayland => |wayland| created: {
+            if (!context.can_present) return error.NoSuitableDevice;
+            const created = try context.instance.createWaylandSurface(wayland.display, wayland.surface);
+            errdefer context.instance.destroySurface(created);
+            if (!try device.canPresent(created)) return error.NoSuitableDevice;
+            break :created created;
+        },
     };
-    errdefer if (window_surface) |created| instance.destroySurface(created);
-
-    var device: vk.Device = try .init(try instance.selectDevice(window_surface), .{ .swapchain = surface == .wayland });
-    errdefer device.deinit();
+    errdefer if (window_surface) |created| context.instance.destroySurface(created);
 
     var pool: vk.CommandPool = try .init(device);
     errdefer pool.deinit(device);
@@ -370,7 +377,7 @@ pub fn init(gpa: Allocator, io: std.Io, surface: zui.backend.Surface, size: [2]u
 
     return .{
         .gpa = gpa,
-        .instance = instance,
+        .context = context,
         .surface = window_surface,
         .device = device,
         .pool = pool,
@@ -394,9 +401,7 @@ pub fn deinit(renderer: *Renderer) void {
     renderer.target.deinit(renderer.gpa, device);
     renderer.setup.deinit(device);
     renderer.pool.deinit(device);
-    renderer.device.deinit();
-    if (renderer.surface) |surface| renderer.instance.destroySurface(surface);
-    renderer.instance.deinit();
+    if (renderer.surface) |surface| renderer.context.instance.destroySurface(surface);
     renderer.* = undefined;
 }
 
