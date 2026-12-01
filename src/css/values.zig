@@ -583,6 +583,8 @@ pub const Value = union(enum) {
                 const simple = simplify(&pool, root, &info) orelse return null;
                 const node = pool.at(simple);
                 if (node.tag != .value) return null;
+                const known = node.value.unit.stage() == .parse or (node.value.unit == .percent and calc.accepts.percentages != .dimension);
+                if (!known) return null;
                 return finish(node.value, calc.accepts);
             },
         }
@@ -1740,7 +1742,7 @@ pub const Substitution = struct {
         const name_range = try s.expand(first);
         const name = customName(s.buffer[name_range.start..][0..name_range.len], s.source) orelse return error.Invalid;
         return s.property(name) catch |err| switch (err) {
-            error.Invalid => if (comma) |c| s.expand(arguments[c + 1 ..]) else err,
+            error.Invalid => if (comma) |c| s.expand(trimmed(arguments[c + 1 ..])) else err,
             error.Context => err,
         };
     }
@@ -2016,7 +2018,10 @@ test "+ and - need whitespace around them" {
     try expectInvalid("calc(1px+2px)", .length);
     try expectInvalid("calc(1px -2px)", .length);
     try expectInvalid("calc(1px- 2px)", .length);
+    try expectInvalid("calc((1px)- 2px)", .length);
+    try expectInvalid("calc(1px -(2px))", .length);
     try expectNumeric(3, .px, "calc( 1px + 2px )", .length);
+    try expectNumeric(-1, .px, "calc((1px) - (2px))", .length);
 }
 
 test "type checking follows §calc-type-checking" {
@@ -2176,6 +2181,10 @@ test "a calculation that needs context keeps its tree, simplified" {
     try expectNumeric(100.0 / 35.0, .vw, "calc(100vw / 35)", .length);
     // A negative one keeps its tree, so that its range clamps it once known.
     try expectResolved(0, .px, "calc(-1em)", Accepts.length.nonNegative(), context);
+    var more: [8]Node = undefined;
+    var more_table: Table = .{ .nodes = &more };
+    const negative = testParse("calc(-1em)", Accepts.length.nonNegative(), &more_table).?;
+    try std.testing.expectEqual(null, negative.resolve(more_table.nodes[0..more_table.len], .{}, Accepts.length.nonNegative()));
     try expectResolved(12, .px, "calc(0.5em + 0.25em)", Accepts.length.nonNegative(), context);
 }
 
@@ -2199,4 +2208,135 @@ test "a calculation parses alike at run time and in the compiler" {
         try std.testing.expectEqual(expected, testParse(source, accepts, &table).?.numeric);
     }
     try std.testing.expectEqual(Numeric.init(94, .px), at_compile_time[0]);
+}
+
+/// The declarations of `source`, `--name: value;` each, as custom
+/// properties, with the value of the last, which is not custom.
+const TestProperties = struct {
+    tokens: [128]Token = undefined,
+    properties: [16]Custom = undefined,
+    len: usize = 0,
+    value: []const Token = &.{},
+
+    fn init(t: *TestProperties, source: [:0]const u8) void {
+        const all = tokenize(source, &t.tokens);
+        var i: usize = 0;
+        while (i < all.len) {
+            while (i < all.len and all[i].tag == .whitespace) i += 1;
+            if (i == all.len) break;
+            const name = all[i].loc.slice(source);
+            i += 2;
+            const start = i;
+            while (i < all.len and all[i].tag != .semicolon) i += 1;
+            const value = trimmed(all[start..i]);
+            i += 1;
+            if (std.mem.startsWith(u8, name, "--")) {
+                t.properties[t.len] = .{ .name = name, .value = value };
+                t.len += 1;
+            } else t.value = value;
+        }
+    }
+};
+
+/// The text of substituted tokens, with whitespace as one space.
+fn joined(tokens: []const Token, source: []const u8, buffer: []u8) []const u8 {
+    var len: usize = 0;
+    for (tokens) |token| {
+        const text = if (token.tag == .whitespace) " " else token.loc.slice(source);
+        @memcpy(buffer[len..][0..text.len], text);
+        len += text.len;
+    }
+    return buffer[0..len];
+}
+
+fn expectSubstituted(expected: []const u8, source: [:0]const u8) !void {
+    var t: TestProperties = .{};
+    t.init(source);
+    var memo: [16]Substitution.Memo = @splat(.{});
+    var buffer: [256]Token = undefined;
+    var s: Substitution = .{ .source = source, .properties = t.properties[0..t.len], .memo = memo[0..t.len], .buffer = &buffer };
+    const result = s.substitute(t.value);
+    if (result != .tokens) {
+        std.debug.print("'{s}' gave {t}\n", .{ source, result });
+        return error.TestUnexpectedResult;
+    }
+    var text: [256]u8 = undefined;
+    try std.testing.expectEqualStrings(expected, joined(result.tokens, source, &text));
+}
+
+fn expectSubstitution(expected: std.meta.Tag(Substitution.Result), source: [:0]const u8) !void {
+    var t: TestProperties = .{};
+    t.init(source);
+    var memo: [16]Substitution.Memo = @splat(.{});
+    var buffer: [256]Token = undefined;
+    var s: Substitution = .{ .source = source, .properties = t.properties[0..t.len], .memo = memo[0..t.len], .buffer = &buffer };
+    try std.testing.expectEqual(expected, std.meta.activeTag(s.substitute(t.value)));
+}
+
+test "var() substitutes as css-variables-1 §using-variables says" {
+    try expectSubstituted("#06c", "--main-color: #06c; --accent-color: #006; color: var(--main-color);");
+    try expectSubstituted("blue", "color: var(--header-color, blue);");
+    try expectSubstituted("#080", "--text-color: #080; color: var(--text-color, black);");
+    try expectSubstituted("", "color: var(--a,);");
+    try expectSubstituted("red, blue", "color: var(--foo, red, blue);");
+    try expectSubstituted("calc(10px * 2)", "--w: 10px; width: calc(var(--w) * 2);");
+    // An empty custom property is a value, not the guaranteed-invalid one.
+    try expectSubstituted("a  b", "--empty:; content: a var(--empty) b;");
+    // Names are compared exactly, and the later of two wins.
+    try expectSubstituted("2", "--foo: 1; --FOO: 2; --foo: 3; width: var(--FOO);");
+    try expectSubstituted("3", "--foo: 1; --FOO: 2; --foo: 3; width: var(--foo);");
+    try expectSubstitution(.invalid, "width: var(--missing);");
+    try expectSubstitution(.invalid, "width: var(foo);");
+    try expectSubstitution(.invalid, "width: var(--);");
+    // css-values-5 §substitution: tokens join as tokens, not as text.
+    var t: TestProperties = .{};
+    const source = "--gap: 20; margin-top: var(--gap)px;";
+    t.init(source);
+    var memo: [16]Substitution.Memo = @splat(.{});
+    var buffer: [64]Token = undefined;
+    var s: Substitution = .{ .source = source, .properties = t.properties[0..t.len], .memo = memo[0..t.len], .buffer = &buffer };
+    const tokens = s.substitute(t.value).tokens;
+    try std.testing.expectEqual(2, tokens.len);
+    try std.testing.expectEqual(Token.Tag.number, tokens[0].tag);
+    try std.testing.expectEqual(Token.Tag.ident, tokens[1].tag);
+}
+
+test "a name may come from var() itself" {
+    try expectSubstituted("10px", "--other: 10px; --myvar: --other; --result: var(var(--myvar)); width: var(--result);");
+}
+
+test "custom properties in a cycle are guaranteed-invalid" {
+    // The examples of css-variables-1 §using-variables and css-values-5
+    // §substitution: every participant is invalid, with a fallback or not.
+    const cycles = [_][:0]const u8{
+        "--one: calc(var(--two) + 20px); --two: calc(var(--one) - 20px); width: var(--one);",
+        "--one: calc(var(--two) + 20px); --two: calc(var(--one) - 20px); width: var(--two);",
+        "--one: var(--two); --two: var(--three, baz); --three: var(--one); width: var(--one);",
+        "--one: var(--two); --two: var(--three, baz); --three: var(--one); width: var(--two);",
+        "--one: var(--two); --two: var(--three, baz); --three: var(--one); width: var(--three);",
+        "--self: var(--self); width: var(--self);",
+    };
+    for (cycles) |source| try expectSubstitution(.invalid, source);
+    // A fallback replaces a property that is invalid, so a reference
+    // outside the cycle may still have a value.
+    try expectSubstituted("ok", "--one: var(--two); --two: var(--one); width: var(--one, ok);");
+}
+
+test "a value too long for the buffer is invalid (css-values-5 §long-substitution)" {
+    try expectSubstituted("lol lol lol lol lol lol lol lol", "--prop1: lol; --prop2: var(--prop1) var(--prop1); --prop3: var(--prop2) var(--prop2); --prop4: var(--prop3) var(--prop3); x: var(--prop4);");
+    try expectSubstitution(.invalid, "--p1: lol; --p2: var(--p1) var(--p1); --p3: var(--p2) var(--p2); --p4: var(--p3) var(--p3); --p5: var(--p4) var(--p4); --p6: var(--p5) var(--p5); --p7: var(--p6) var(--p6); --p8: var(--p7) var(--p7); x: var(--p8);");
+}
+
+test "a custom property the caller does not know makes the value wait" {
+    var t: TestProperties = .{};
+    const source = "--known: 1px; --theme: var(--unknown); x: var(--known) var(--theme);";
+    t.init(source);
+    t.properties[t.len] = .{ .name = "--unknown", .value = null };
+    t.len += 1;
+    var memo: [16]Substitution.Memo = @splat(.{});
+    var buffer: [64]Token = undefined;
+    var s: Substitution = .{ .source = source, .properties = t.properties[0..t.len], .memo = memo[0..t.len], .buffer = &buffer };
+    try std.testing.expectEqual(Substitution.Result.context, s.substitute(t.value));
+    // The guaranteed-invalid value wins over a value unknown here.
+    try expectSubstitution(.invalid, "--a: var(--nope); y: var(--a);");
 }

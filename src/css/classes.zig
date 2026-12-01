@@ -643,17 +643,20 @@ const Values = struct {
         const builder = v.builder;
         var spare: css_values.Table = .{ .nodes = &.{} };
         const table = if (builder) |b| &b.table else &spare;
+        const before = table.len;
         const value = css_values.parse(&reader, accepts, table) orelse return null;
+        if (table.len > table.nodes.len) @compileError("a sheet keeps at most 4096 nodes of math functions that wait for context");
         if (value == .numeric and value.numeric.unit == .percent and basis == null) {
             v.index = @intCast(reader.index);
             return value.numeric;
         }
-        const nodes = table.nodes[0..@min(table.len, table.nodes.len)];
-        const resolved = value.resolve(nodes, .{ .font = v.font, .percent_basis = basis }, accepts) orelse {
+        const resolved = value.resolve(table.nodes[0..table.len], .{ .font = v.font, .percent_basis = basis }, accepts) orelse {
             v.context = true;
             if (value == .calc) if (builder) |b| b.addCalc(v.declaration, value.calc);
             return null;
         };
+        // A math function the class resolved needs no place in the side table.
+        table.len = before;
         v.index = @intCast(reader.index);
         return resolved;
     }
