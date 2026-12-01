@@ -25,6 +25,7 @@ pub const software = @import("software/root.zig");
 pub const style = @import("style.zig");
 pub const testing = @import("testing.zig");
 pub const text = @import("text.zig");
+pub const theme = @import("theme.zig");
 pub const view = @import("view.zig");
 
 test {
