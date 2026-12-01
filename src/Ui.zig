@@ -587,7 +587,16 @@ inline fn append(ui: *Ui, kind: Tape.Kind, box: style.Box) Allocator.Error!Appen
     });
     if (box.isTarget()) try ui.appendTarget(.init(index, box));
     if (box.isClip()) try ui.appendClip(index, key, box.scroll);
+    if (box.isFlexbox()) try ui.appendFlexbox(index, box);
     return .{ .index = index, .key = key };
+}
+
+/// Keeps what the element at `index` declared of flexbox. Out of line for
+/// the reason `appendTarget` is.
+noinline fn appendFlexbox(ui: *Ui, index: u32, box: style.Box) Allocator.Error!void {
+    // An event pass lays nothing out.
+    if (ui.mode == .event) return;
+    ui.nodes.items(.flexbox)[index] = try ui.tape.appendFlexbox(ui.core.gpa, .init(box));
 }
 
 /// Keeps what an element declared past layout and paint. Out of line, so

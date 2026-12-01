@@ -80,6 +80,50 @@ pub const Layout = struct {
     scroll: style.Scroll,
 };
 
+/// What an element declares of flexbox and of CSS's box sizing past the
+/// rows and columns that `Layout` holds. Few elements declare any of it,
+/// so it lives in `flexboxes`, and an element that lacks it pays nothing
+/// for it. One with every field at its default lays out as one without.
+pub const Flexbox = struct {
+    reverse: bool = false,
+    wrap: style.FlexWrap = .nowrap,
+    line_gap: f32 = 0,
+    align_content: style.AlignContent = .stretch,
+    align_self: style.AlignSelf = .auto,
+    flex: style.Flex = .{},
+    order: i32 = 0,
+    margin: style.Margin = .{},
+    min_width: style.Length = .auto,
+    max_width: style.Length = .auto,
+    min_height: style.Length = .auto,
+    max_height: style.Length = .auto,
+    aspect_ratio: f32 = 0,
+    box_sizing: style.BoxSizing = .border_box,
+
+    /// The `flexbox` of an element that declared none of it.
+    pub const none = std.math.maxInt(u32);
+
+    /// What `box` declares of it.
+    pub fn init(box: style.Box) Flexbox {
+        return .{
+            .reverse = box.reverse,
+            .wrap = box.wrap,
+            .line_gap = box.line_gap,
+            .align_content = box.align_content,
+            .align_self = box.align_self,
+            .flex = box.flex,
+            .order = box.order,
+            .margin = box.margin,
+            .min_width = box.min_width,
+            .max_width = box.max_width,
+            .min_height = box.min_height,
+            .max_height = box.max_height,
+            .aspect_ratio = box.aspect_ratio,
+            .box_sizing = box.box_sizing,
+        };
+    }
+};
+
 /// The columns paint reads.
 pub const Paint = struct {
     background: geometry.Color,
@@ -96,6 +140,8 @@ pub const Element = struct {
     end: u32,
     key: Key,
     layout: Layout,
+    /// The element's index in `flexboxes`, or `Flexbox.none`.
+    flexbox: u32 = Flexbox.none,
     paint: Paint,
     /// By kind: for a slot, the index of the mounted view. For a text, its
     /// index in `texts`.
@@ -358,6 +404,8 @@ targets: std.ArrayList(Target) = .empty,
 /// of the render before, whose offsets a render takes over.
 clips: std.ArrayList(Clip) = .empty,
 last_clips: std.ArrayList(Clip) = .empty,
+/// What elements declared of flexbox, in declaration order.
+flexboxes: std.ArrayList(Flexbox) = .empty,
 
 pub const empty: Tape = .{};
 
@@ -370,6 +418,7 @@ pub fn deinit(tape: *Tape, gpa: Allocator) void {
     tape.targets.deinit(gpa);
     tape.clips.deinit(gpa);
     tape.last_clips.deinit(gpa);
+    tape.flexboxes.deinit(gpa);
     tape.* = undefined;
 }
 
@@ -384,6 +433,15 @@ pub fn clearRetainingCapacity(tape: *Tape) void {
     tape.texts.clearRetainingCapacity();
     tape.bytes.clearRetainingCapacity();
     tape.targets.clearRetainingCapacity();
+    tape.flexboxes.clearRetainingCapacity();
+}
+
+/// Appends what an element declared of flexbox and returns its index, for
+/// the element's `flexbox`.
+pub fn appendFlexbox(tape: *Tape, gpa: Allocator, flexbox: Flexbox) Allocator.Error!u32 {
+    const index: u32 = @intCast(tape.flexboxes.items.len);
+    try tape.flexboxes.append(gpa, flexbox);
+    return index;
 }
 
 /// Appends a text and returns its index. `run` names bytes that are in
