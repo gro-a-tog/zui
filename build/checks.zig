@@ -1,0 +1,22 @@
+//! Checks on the repository that no linter makes. `zig build lint` runs
+//! them with the linters, so that one command says whether a change may
+//! land. Each check is a script that names the file to change when it fails.
+
+const std = @import("std");
+
+/// Adds the checks to `lint_step`. `build.zig` calls this last, so that
+/// every step the other files under build/ add is already known.
+pub fn add(b: *std.Build, lint_step: *std.Build.Step) void {
+    // The git hooks keep private names and attribution lines out of what
+    // the repository publishes. Their test makes a repository of its own.
+    lint_step.dependOn(&script(b, ".githooks/test.sh").step);
+}
+
+/// Runs a shell script from the repository root.
+fn script(b: *std.Build, path: []const u8) *std.Build.Step.Run {
+    const run = b.addSystemCommand(&.{"sh"});
+    run.addFileArg(b.path(path));
+    run.setCwd(b.path("."));
+    run.has_side_effects = true;
+    return run;
+}
