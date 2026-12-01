@@ -25,7 +25,9 @@ zig build bench
 That writes `zig-out/bin/zui-bench`, built in release mode.
 
 Both binaries take `<size> <variant> <frames> <warmup> [style]` and print one
-JSON object for the run. A binary exits with code 3 for a configuration it
+JSON object for the run. gpui's side scrolls `scroll` with a `ScrollHandle` on
+a div with `overflow_y_scroll`, and hands it each turn of the wheel with
+`Window::dispatch_event`. A binary exits with code 3 for a configuration it
 does not implement.
 
 ## Run
@@ -65,7 +67,7 @@ columns:
 |---|---|
 | `runs` | How many runs of this configuration the input holds. It is 0 where the library skipped the configuration. |
 | `median ms (range)` | The median of the run medians, then the lowest and the highest run median. Each run median is the median frame time of that run. |
-| `rects` | The rectangles in the finished scene. It shows that the work happened. gpui splits a bordered or rounded rectangle into several, so its `styled` count is higher than the element count. |
+| `rects` | The rectangles in the finished scene. It shows that the work happened. gpui splits a bordered or rounded rectangle into several, so its `styled` count is higher than the element count. In `scroll`, gpui's scene holds only what the container shows, because gpui leaves out a primitive that its clip hides, while zui keeps every rectangle and clips it. gpui's side then checks its count and colors against the rows and cells the container shows. |
 | `rows` | The rows whose view code ran per frame, for `one-cell` only. It shows whether the library kept the rows that did not change. |
 
 When both libraries ran a configuration, the last column is gpui's median

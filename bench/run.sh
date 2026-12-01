@@ -41,18 +41,6 @@ skipped=
 run_one() {
     lib=$1
     key="$lib/$size/$variant/$style"
-    # gpui's side has no scroll scene yet, and it answers a variant it does
-    # not know with a usage error. Take this out when it gains one.
-    if [ "$lib $variant" = "gpui scroll" ]; then
-        case " $skipped " in
-            *" $key "*) ;;
-            *)
-                skipped="$skipped $key"
-                echo "run.sh: gpui has no scroll scene yet, skipping $size scroll $style" >&2
-                ;;
-        esac
-        return 0
-    fi
     case " $skipped " in
         *" $key "*) return 0 ;;
     esac
