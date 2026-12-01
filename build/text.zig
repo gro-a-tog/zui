@@ -30,12 +30,13 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
         \\</fontconfig>
         \\
     );
-    const bare = @import("tests.zig").run(b, tests);
+    const test_runs = @import("tests.zig");
+    const bare = test_runs.run(b, tests);
     bare.setName("run test text-stack with no font installed");
     bare.setCwd(no_fonts.getDirectory());
-    bare.setEnvironmentVariable("FONTCONFIG_PATH", ".");
+    test_runs.setVariable(bare, "FONTCONFIG_PATH", ".");
     for ([_][]const u8{ "FONTCONFIG_FILE", "FONTCONFIG_SYSROOT", "ZUI_TEXT_SPECIMEN" }) |name| {
-        bare.removeEnvironmentVariable(name);
+        test_runs.removeVariable(bare, name);
     }
     step.dependOn(&bare.step);
 }

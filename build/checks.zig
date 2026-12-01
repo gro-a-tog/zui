@@ -40,6 +40,11 @@ pub fn add(b: *std.Build, lint_step: *std.Build.Step) void {
     // A test run from the cache prints no count, so every test binary runs
     // through build/tests.zig, which runs it each time.
     lint_step.dependOn(&script(b, "lint/checks/test-runs.sh").step);
+
+    // A run that sets a variable takes the environment Zig cached when the
+    // build was configured, which may be the desktop's, so every such run
+    // goes through build/tests.zig, which points it at dead ones first.
+    lint_step.dependOn(&script(b, "lint/checks/run-env.sh").step);
 }
 
 /// Runs a shell script from the repository root.
