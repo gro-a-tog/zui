@@ -146,6 +146,22 @@ styles: ?*cascade.Styles = null,
 /// read.
 preferences: query.Preferences = .{},
 
+/// By view, as an index into `views`: the spare tape that keeps what the
+/// view's tape held while its body runs again, which only a view that an
+/// event pass reached has, and whether the next render may keep it.
+spares: std.ArrayList(Spare) = .empty,
+/// The views whose bodies an event pass asked to run and which ran since
+/// `render` began, in the order they began, each before the views under
+/// it. `reserveView` gives it room for each pass of `render` for every
+/// row, so that the start of a body cannot fail.
+kept: std.ArrayList(Kept) = .empty,
+/// How many views of `spares` may keep their tape at their next render,
+/// which every render reads, so that a frame no event pass asked for pays
+/// one test of it.
+keep_marks: u32 = 0,
+/// Whether the last `render` gave a view back the tape it kept.
+has_kept: bool = false,
+
 /// The root view is always row 0.
 pub const root = 0;
 
@@ -247,6 +263,13 @@ pub fn deinit(core: *Self) void {
     core.handed.deinit(gpa);
     core.restyles.deinit(gpa);
     core.repaint.deinit(gpa);
+    for (core.spares.items) |spare| {
+        const tape = spare.tape orelse continue;
+        tape.deinit(gpa);
+        gpa.destroy(tape);
+    }
+    core.spares.deinit(gpa);
+    core.kept.deinit(gpa);
     core.pointer.deinit(gpa);
     for (core.scratch.items) |*tape| tape.deinit(gpa);
     core.scratch.deinit(gpa);
@@ -366,9 +389,14 @@ pub fn update(core: *Self, system: anytype) @TypeOf(system.*).Error!bool {
         core.takePending();
         return core.stats.records_patched != 0;
     }
-    core.is_stale = true;
     core.frame +%= 1;
-    if (core.views.items(.dirty)[root].render) try core.render();
+    if (core.views.items(.dirty)[root].render) {
+        try core.render();
+        if (core.has_kept) {
+            if (core.keepScene(patched)) |is_changed| return is_changed;
+        }
+    }
+    core.is_stale = true;
     try core.layoutRoot(system);
     if (core.overlays.is_active) {
         @branchHint(.unlikely);
@@ -436,10 +464,25 @@ fn hasWork(core: *const Self) bool {
     return marks.render or marks.layout or core.repaint.items.len != 0 or core.is_stale;
 }
 
-/// Whether the next `update` will change the scene, which is whether the
-/// window needs a frame.
+/// Whether the next `update` may change the scene, which is whether the
+/// window needs a frame. A view that an event pass ran may declare what it
+/// declared before, and then the frame changes nothing.
 pub fn needsFrame(core: *const Self) bool {
     return core.hasWork() or core.pending.records_patched != 0;
+}
+
+/// Ends an `update` whose bodies all declared what they declared before
+/// and in which nothing else changed, and returns whether looks rewrote
+/// records, or returns null when the frame has more to do. Looks that
+/// rewrote records of a window that works out its damage, `patched` of
+/// them, leave the damage to compose. Out of line, so that a frame that
+/// kept no tape pays one test for it.
+noinline fn keepScene(core: *Self, patched: u32) ?bool {
+    core.has_kept = false;
+    // `is_stale` is still as the events and the last frame left it.
+    if (patched != 0 or core.hasWork()) return null;
+    core.takePending();
+    return core.stats.records_patched != 0;
 }
 
 /// Moves what events did since the last `update` into `stats`.
@@ -592,9 +635,11 @@ fn notePainted(core: *Self, index: u32) Allocator.Error!void {
 /// After the last pass, it takes in the transitions and animations that the
 /// bodies and the sheet declared.
 pub fn render(core: *Self) Allocator.Error!void {
+    // A frame that failed may have left the entries of the bodies it ran.
+    core.kept.clearRetainingCapacity();
     var is_forgetting = core.groups.count() > core.groups.limit;
     if (is_forgetting) inherit.forget(core);
-    for (0..3) |_| {
+    for (0..render_passes) |_| {
         // A `Ui` starts with no scope, whatever `scopes` still holds.
         core.open.clearRetainingCapacity();
         var ui: Ui = .{ .core = core, .current = root, .key = root_key, .tape = core.tapeOf(root), .base = 0 };
@@ -612,6 +657,124 @@ pub fn render(core: *Self) Allocator.Error!void {
     }
     const animations = &core.scene.animations;
     if (animations.declared.items.len != 0 or animations.entries.count() != 0) try animation.takeDeclared(core, false);
+    if (core.kept.items.len != 0 or core.keep_marks != 0) core.keepUnchanged();
+}
+
+/// How many times `render` runs the bodies at most.
+const render_passes = 3;
+
+/// What a view keeps to tell whether its body declared what it declared
+/// before.
+const Spare = struct {
+    /// What the view's tape held while its body runs, which `allowKeep`
+    /// makes once an event pass reaches the view.
+    tape: ?*Tape = null,
+    /// Whether the next render of the view keeps what its tape holds.
+    is_marked: bool = false,
+};
+
+/// A view whose tape `Tape.keepInto` kept as its body began to run.
+const Kept = struct {
+    view: u32,
+    /// The view's `renders` then. A view whose body ran again in the same
+    /// frame no longer keeps what it held.
+    renders: u32,
+    /// Its marks before its body ran.
+    marks: view.Dirty,
+};
+
+/// Lets the next render of view `index` keep what its tape holds, so that
+/// a render that declares the same draws nothing: makes the view's spare
+/// tape, and gives it room for what the tape holds. An event pass calls it
+/// for the views it runs, whose next render often declares the same. A
+/// render for any other reason, which new props mostly start, declares as
+/// it did. With no memory for the spare, the view keeps nothing, as
+/// `shrinkAndFree` of std/array_list.zig keeps its capacity when it has
+/// none to shrink into.
+pub fn allowKeep(core: *Self, index: u32) void {
+    const spare = &core.spares.items[index];
+    if (spare.is_marked) return;
+    const tape = core.tapeOf(index);
+    if (tape.nodes.len == 0) return;
+    const kept = spare.tape orelse made: {
+        const made = core.gpa.create(Tape) catch return;
+        made.* = .empty;
+        spare.tape = made;
+        break :made made;
+    };
+    tape.reserveSpare(kept, core.gpa) catch return;
+    spare.is_marked = true;
+    core.keep_marks += 1;
+}
+
+/// Readies the tape of view `index` for its body, which `allowKeep` may
+/// have let keep what the tape holds: so when the tape is laid out as the
+/// window shows it. Out of line, so that a render no event pass asked for
+/// pays the test of `keep_marks` alone.
+noinline fn turnKeeping(core: *Self, index: u32, tape: *Tape) void {
+    const spare = &core.spares.items[index];
+    if (!spare.is_marked) return tape.clearRetainingCapacity();
+    spare.is_marked = false;
+    core.keep_marks -= 1;
+    const marks = core.views.items(.dirty)[index];
+    if (marks.layout or tape.nodes.len == 0) return tape.clearRetainingCapacity();
+    if (!tape.keepInto(spare.tape.?)) return;
+    core.kept.appendAssumeCapacity(.{ .view = index, .renders = core.views.items(.renders)[index], .marks = marks });
+}
+
+/// Gives each view whose tape `turnKeeping` kept, and whose body declared
+/// what it declared before, the tape it had, with its layout and its
+/// records, so that the frame lays out, paints and draws nothing for it.
+/// A view under which another lays out again lays out too, since its size
+/// may follow. It runs after the sheet and the transitions wrote into the
+/// tapes, and from the last entry, so that each view comes after the views
+/// under it.
+fn keepUnchanged(core: *Self) void {
+    defer core.kept.clearRetainingCapacity();
+    const dirty = core.views.items(.dirty);
+    const renders = core.views.items(.renders);
+    var i = core.kept.items.len;
+    while (i > 0) {
+        i -= 1;
+        const entry = core.kept.items[i];
+        if (renders[entry.view] != entry.renders or !core.isUnchanged(entry.view)) continue;
+        core.tapeOf(entry.view).restore(core.spares.items[entry.view].tape.?);
+        const marks = &dirty[entry.view];
+        marks.layout = false;
+        marks.has_content = entry.marks.has_content;
+        marks.has_measured = entry.marks.has_measured;
+        core.has_kept = true;
+    }
+    // A view that an event pass reached and that no render reached, such
+    // as one that went, keeps nothing.
+    if (core.keep_marks != 0) {
+        for (core.spares.items) |*spare| spare.is_marked = false;
+        core.keep_marks = 0;
+    }
+}
+
+/// Whether view `index`, whose tape `turnKeeping` kept, shows what it
+/// showed before: the render declared the same, no view it mounts lays out
+/// again, and it has no text field and reports no caret.
+fn isUnchanged(core: *const Self, index: u32) bool {
+    const tape = &core.views.items(.tape)[index];
+    if (!tape.eqlKept(core.spares.items[index].tape.?)) return false;
+    // A view that did not run may lay out again: a sheet, or the elements
+    // around its slot, restyled it.
+    const dirty = core.views.items(.dirty);
+    for (core.views.items(.children)[index].items) |child| {
+        if (dirty[child].layout) return false;
+    }
+    // A field keeps its caret and its selection outside the tape, and only
+    // a paint puts them where they are now. A caret that a body reported
+    // takes its place in the window after a paint, too.
+    for (core.text_fields.states.values()) |state| {
+        if (state.view == index) return false;
+    }
+    if (core.text_input.caret) |caret| {
+        if (caret.ref.view == core.views.items(.key)[index]) return false;
+    }
+    return true;
 }
 
 /// The tape of view `index`. A mount that adds a row moves it.
@@ -672,15 +835,19 @@ fn reuseRetired(core: *Self, comptime V: type, index: u32) ?*align(view.max_alig
 }
 
 /// Starts a run of the body of view `index` and returns its tape, emptied.
-pub fn beginRender(core: *Self, index: u32) *Tape {
+/// Inline, as LLVM inlines it into `Ui.run` while it holds no call: with
+/// the call to `turnKeeping`, it stayed out of line, which cost a frame of
+/// the benchmark's table past 199 instructions and one of its one-cell grid
+/// 38, as `zig build bench-check` counted them.
+pub inline fn beginRender(core: *Self, index: u32) *Tape {
     core.views.items(.renders)[index] +%= 1;
     core.stats.views_rendered += 1;
+    const tape = core.tapeOf(index);
+    if (core.keep_marks != 0) core.turnKeeping(index, tape) else tape.clearRetainingCapacity();
     // The rectangles are those of the elements that are about to go, which
     // is so even when the body fails halfway.
     core.views.items(.dirty)[index].layout = true;
     core.views.items(.watches)[index] = .{};
-    const tape = core.tapeOf(index);
-    tape.clearRetainingCapacity();
     return tape;
 }
 
@@ -973,10 +1140,13 @@ fn reserveView(core: *Self) Allocator.Error!u32 {
     try core.views.ensureUnusedCapacity(gpa, 1);
     try core.handed.ensureUnusedCapacity(gpa, 1);
     try core.free_views.ensureTotalCapacity(gpa, core.views.len + 1);
+    try core.spares.ensureUnusedCapacity(gpa, 1);
+    try core.kept.ensureTotalCapacity(gpa, render_passes * (core.views.len + 1));
     try core.scene.segments.ensureUnusedCapacity(gpa, 1);
     try core.scene.drawn.ensureUnusedCapacity(gpa, 1);
     const index: u32 = @intCast(core.views.addOneAssumeCapacity());
     core.handed.appendAssumeCapacity(.{});
+    core.spares.appendAssumeCapacity(.{});
     const views = core.views.slice();
     views.items(.tape)[index] = .empty;
     views.items(.children)[index] = .empty;
@@ -1090,6 +1260,13 @@ pub fn Window(comptime Backend: type) type {
         /// Vulkan one does. A renderer that keeps no count leaves it zero,
         /// and its frames do no work for it.
         records_uploaded: u32 = 0,
+        /// How many calls of `frame` drew nothing, because every view that
+        /// ran declared what it declared before and no look changed. A
+        /// window that `needsFrame` may still draw nothing, and an app that
+        /// counts the frames it drew counts a call that leaves this as it
+        /// was. Counted where a frame draws nothing, so that a frame that
+        /// draws pays nothing for it.
+        undrawn_frames: u64 = 0,
 
         const Provider = backend.AccessibilityProvider(Backend);
 
@@ -1325,9 +1502,11 @@ pub fn Window(comptime Backend: type) type {
             return timer.hasFrame(&window.core) or animation.isRunning(&window.core.scene.animations);
         }
 
-        /// Whether the next `frame` has anything to draw, or anything to
-        /// tell a tool that reads the window or to hear from it. An app asks
-        /// the platform for a frame only while this holds.
+        /// Whether the next `frame` may have anything to draw, or anything
+        /// to tell a tool that reads the window or to hear from it. An app
+        /// asks the platform for a frame only while this holds. A view that
+        /// an event pass ran may declare what it declared before, and then
+        /// the frame draws nothing, which `undrawn_frames` counts.
         pub fn needsFrame(window: *const @This()) bool {
             if (speaks and window.providerWaits()) return true;
             return window.core.needsFrame();
@@ -1342,6 +1521,7 @@ pub fn Window(comptime Backend: type) type {
             if (comptime countsUploads(Backend.Renderer)) window.records_uploaded = 0;
             if (speaks) try window.readProvider();
             if (!try core.update(&window.text)) {
+                window.undrawn_frames += 1;
                 if (speaks) try window.updateProvider();
                 return;
             }

@@ -347,10 +347,13 @@ pub fn App(comptime Backend: type) type {
                 try window.content.runFrameTimers();
                 if (!window.content.needsFrame()) continue;
                 const is_on_present = backend.requestFrameOnPresent(window.platform);
+                const undrawn = window.content.undrawn_frames;
                 try window.content.frame();
                 window.showCursor();
                 const drawn = window.content.core.stats;
-                app.stats.frames += 1;
+                // A frame whose views all declared what they declared
+                // before draws nothing.
+                if (window.content.undrawn_frames == undrawn) app.stats.frames += 1;
                 app.stats.views_rendered += drawn.views_rendered;
                 app.stats.event_views += drawn.event_views;
                 app.stats.layouts += drawn.layouts;
@@ -650,9 +653,11 @@ const Probe = struct {
 };
 
 /// A view that keeps its handle for workers where its props point, and
-/// counts its runs and the runs a worker's post asked for.
+/// counts its runs and the runs a worker's post asked for. It shows the
+/// count of the posts when `shows_woken` says, and otherwise nothing that
+/// changes.
 const Sleeper = struct {
-    pub const Props = struct { log: *Log };
+    pub const Props = struct { log: *Log, shows_woken: bool = false };
 
     const Log = struct {
         invalidator: ?input.Invalidator = null,
@@ -664,7 +669,8 @@ const Sleeper = struct {
         props.log.runs += 1;
         if (ui.wasWoken()) props.log.woken += 1;
         props.log.invalidator = ui.invalidator();
-        ui.close(ui.open(.{ .width = .fill, .height = .fill, .background = .rgb(0x336699) }));
+        const color: geometry.Color = if (props.shows_woken) .rgb(@truncate(0x336600 + props.log.woken)) else .rgb(0x336699);
+        ui.close(ui.open(.{ .width = .fill, .height = .fill, .background = color }));
     }
 };
 
@@ -968,7 +974,9 @@ test "a look that changes draws a frame and runs no body" {
     try wake(&app, &.{leftButton(0, 50, 30, false)});
     try testing.expectEqual(1, log.clicks);
     try testing.expectEqual(5, renderer.draws);
-    try testing.expectEqual(Stats{ .wakeups = 9, .events = 10, .frames = 5, .views_rendered = 2, .layouts = 2, .segments_painted = 2, .event_views = 1, .frame_requests = 5 }, app.stats);
+    // The click changes nothing that shows, so the frame keeps the tape and
+    // the records and draws the look that changed back.
+    try testing.expectEqual(Stats{ .wakeups = 9, .events = 10, .frames = 5, .views_rendered = 2, .layouts = 1, .segments_painted = 1, .event_views = 1, .frame_requests = 5 }, app.stats);
 }
 
 test "a window that loses the keyboard's focus reads as inactive to a screen reader, and no body runs for it" {
@@ -1039,7 +1047,7 @@ test "the platform hears of each new pointer shape once, and no body runs for it
     try testing.expectEqual(0, app.stats.event_views);
 }
 
-test "a worker's post wakes the platform, and the loop runs the view it names and draws it" {
+test "a worker's post wakes the platform, and the loop runs the view it names, which draws nothing when it shows what it showed" {
     var log: Sleeper.Log = .{};
     var app: TestApp = try .init(testing.allocator, testing.io, .{});
     defer app.deinit();
@@ -1053,17 +1061,19 @@ test "a worker's post wakes the platform, and the loop runs the view it names an
     log.invalidator.?.post(testing.io);
     log.invalidator.?.post(testing.io);
     try testing.expectEqual(1, window.platform.wake_requests);
-    // A platform that was woken returns from `wait` with no event.
+    // A platform that was woken returns from `wait` with no event. The body
+    // runs in an event pass and to render, and declares what it declared,
+    // so the frame lays out, paints and draws nothing.
     try wake(&app, &.{});
     try testing.expectEqual(1, log.woken);
-    try testing.expectEqual(2, window.content.renderer.draws);
-    try testing.expectEqual(Stats{ .wakeups = 3, .events = 2, .frames = 2, .views_rendered = 2, .layouts = 2, .segments_painted = 2, .event_views = 1, .frame_requests = 2 }, app.stats);
+    try testing.expectEqual(1, window.content.renderer.draws);
+    try testing.expectEqual(Stats{ .wakeups = 3, .events = 2, .frames = 1, .views_rendered = 2, .layouts = 1, .segments_painted = 1, .event_views = 1, .frame_requests = 2 }, app.stats);
 
     try wake(&app, &.{frameReady(0)});
     try wake(&app, &.{});
     try testing.expectEqual(1, log.woken);
     try testing.expectEqual(3, log.runs);
-    try testing.expectEqual(2, window.content.renderer.draws);
+    try testing.expectEqual(1, window.content.renderer.draws);
 }
 
 test "a request to close a window closes it, destroys its views, and leaves the others" {
@@ -1341,7 +1351,7 @@ const Timed = struct {
             if (!self.done) ui.runAfter(due, delay);
         }
         if (props.animate and self.frames < 3) ui.runNextFrame(due);
-        ui.close(ui.open(.{ .width = .fill, .height = .fill, .background = .rgb(0x336699) }));
+        ui.close(ui.open(.{ .width = .fill, .height = .fill, .background = .rgb(@truncate(0x336600 + props.log.runs)) }));
     }
 };
 
@@ -1444,7 +1454,7 @@ const Ticker = struct {
         props.log.runs += 1;
         if (ui.isDue(tick_id)) props.log.ticks += 1;
         ui.runEvery(tick_id, props.period);
-        ui.close(ui.open(.{ .width = .fill, .height = .fill, .background = .rgb(0x336699) }));
+        ui.close(ui.open(.{ .width = .fill, .height = .fill, .background = .rgb(@truncate(0x336600 + props.log.runs)) }));
     }
 };
 
@@ -1816,7 +1826,7 @@ test "a worker's post runs the view of a suspended window, which draws it once i
     var log: Sleeper.Log = .{};
     var app: TestApp = try .init(testing.allocator, testing.io, .{});
     defer app.deinit();
-    const window = try app.openWindow(Sleeper, .{ .log = &log }, .{});
+    const window = try app.openWindow(Sleeper, .{ .log = &log, .shows_woken = true }, .{});
     try wake(&app, &.{resized(0, 400, 300)});
     try wake(&app, &.{frameReady(0)});
 

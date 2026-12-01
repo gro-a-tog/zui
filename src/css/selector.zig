@@ -1,4 +1,4 @@
-//! Selectors by the grammar of Selectors Level 4, section 18, parsed into
+//! Selectors by the grammar of Selectors Level 4, section 16, parsed into
 //! a flat list of parts that a later stage matches against zui's element
 //! tree and orders by specificity.
 //!
@@ -11,12 +11,21 @@
 //! them. Parts are written once, in order, so the parser works the same at
 //! compile time and at run time, and allocates nothing of its own.
 //!
-//! The parser checks the grammar and the names. It does not check what
-//! only matching can tell, such as a pseudo-class after a pseudo-element
-//! that the pseudo-element does not allow, and it keeps the arguments of
-//! `:lang()`, `:dir()`, `:state()`, `::part()` and their kin as the bytes
-//! they were written with. A vendor's pseudo-class or pseudo-element, such
-//! as `:-moz-focusring`, is kept by name.
+//! The parser checks the grammar and the names, and the rules of section
+//! 3.9 that make a selector invalid: a namespace prefix that no
+//! `@namespace` rule declares, a pseudo-element anywhere but at the end of
+//! a complex selector or inside `:is()`, `:not()` and their kin, and
+//! `:has()` inside `:has()`. It does not check what only matching can
+//! tell, such as a pseudo-class after a pseudo-element that the
+//! pseudo-element does not allow, and it keeps the arguments of `:lang()`,
+//! `:dir()`, `:state()`, `::part()` and their kin as the bytes they were
+//! written with, once their grammar is checked. A vendor's pseudo-class or
+//! pseudo-element, such as `:-moz-focusring`, is kept by name, and
+//! `:-webkit-autofill` is `:autofill`, as Appendix B says. It takes too
+//! what Selectors Level 5 adds and the lanes after it read: the column
+//! combinator `||`, `:nth-col()`, `:nth-last-col()`, `:local-link`,
+//! `:target-within`, `:current`, `:past`, `:future`, `:blank` and
+//! `:closed`.
 
 const std = @import("std");
 const Diagnostics = @import("Diagnostics.zig");
@@ -26,8 +35,10 @@ const Tokenizer = tokenizer.Tokenizer;
 
 pub const Error = error{ParseCss};
 
-/// The specificity of a selector, section 17: ids, then classes,
-/// attributes and pseudo-classes, then types and pseudo-elements.
+/// The specificity of a selector, section 15: ids, then classes,
+/// attributes and pseudo-classes, then types and pseudo-elements. Each
+/// count stops at its largest value rather than wrap, as the section
+/// allows.
 pub const Specificity = struct {
     a: u16 = 0,
     b: u16 = 0,
@@ -57,7 +68,7 @@ pub const Combinator = enum(u8) {
     next_sibling,
     /// `~`
     subsequent_sibling,
-    /// `||`
+    /// `||`, of Selectors Level 5.
     column,
 };
 
@@ -127,7 +138,8 @@ pub const PseudoClass = enum(u8) {
     // Linguistic, section 7.
     dir,
     lang,
-    // Location, section 8.
+    // Location, section 8, with `:local-link` and `:target-within` of
+    // Selectors Level 5.
     any_link,
     link,
     visited,
@@ -141,11 +153,11 @@ pub const PseudoClass = enum(u8) {
     focus,
     focus_visible,
     focus_within,
-    // Time-dimensional, section 10.
+    // Time-dimensional, of Selectors Level 5.
     current,
     past,
     future,
-    // Resource state, section 11.
+    // Resource state, section 10.
     playing,
     paused,
     seeking,
@@ -153,14 +165,15 @@ pub const PseudoClass = enum(u8) {
     stalled,
     muted,
     volume_locked,
-    // Element display state, section 12.
+    // Element display state, section 11. Selectors Level 4 leaves
+    // `:closed` for the future.
     open,
     closed,
     modal,
     fullscreen,
     picture_in_picture,
     popover_open,
-    // Input, section 13.
+    // Input, section 12, with `:blank` of Selectors Level 5.
     enabled,
     disabled,
     read_only,
@@ -169,6 +182,7 @@ pub const PseudoClass = enum(u8) {
     autofill,
     default,
     checked,
+    unchecked,
     indeterminate,
     blank,
     valid,
@@ -179,7 +193,7 @@ pub const PseudoClass = enum(u8) {
     optional,
     user_valid,
     user_invalid,
-    // Tree-structural, section 14.
+    // Tree-structural, section 13.
     root,
     empty,
     nth_child,
@@ -192,7 +206,7 @@ pub const PseudoClass = enum(u8) {
     first_of_type,
     last_of_type,
     only_of_type,
-    // Grid-structural, section 15.
+    // Grid-structural, of Selectors Level 5.
     nth_col,
     nth_last_col,
     // CSS Scoping and Custom States.
@@ -203,7 +217,8 @@ pub const PseudoClass = enum(u8) {
     /// A vendor's, such as `:-moz-focusring`, kept by name.
     vendor,
 
-    /// What the pseudo-class takes in parentheses.
+    /// What the pseudo-class takes in parentheses. No selector in an
+    /// argument may hold a pseudo-element.
     pub const Argument = enum {
         none,
         /// `:is()` and `:where()`, which drop an item they cannot read.
@@ -432,6 +447,21 @@ const Parser = struct {
     stream: Stream,
     parts: *Buffer(Part),
     diagnostics: ?*Diagnostics,
+    /// Whether the selectors being read are an argument, where a
+    /// pseudo-element is not valid: a `<complex-real-selector-list>` or a
+    /// compound selector.
+    is_in_argument: bool = false,
+    /// Whether the selectors being read are inside `:has()`, where `:has()`
+    /// is not valid.
+    is_in_has: bool = false,
+
+    /// What `compound` read.
+    const Compound = struct {
+        specificity: Specificity,
+        /// Whether it ends with a pseudo-element, after which no combinator
+        /// may come.
+        has_element: bool,
+    };
 
     fn fail(p: *Parser, tag: Diagnostics.Tag, loc: Token.Loc) Error {
         if (p.diagnostics) |d| d.set(tag, loc);
@@ -467,8 +497,8 @@ const Parser = struct {
             _ = p.stream.skipWhitespace();
             if (p.stream.peek().tag == .r_paren) return specificity;
             const parts_len = p.parts.len;
-            const quiet: Parser = .{ .stream = p.stream, .parts = p.parts, .diagnostics = null };
-            var attempt = quiet;
+            var attempt = p.*;
+            attempt.diagnostics = null;
             if (attempt.complex(kind, true)) |item| {
                 _ = attempt.stream.skipWhitespace();
                 const after = attempt.stream.peek();
@@ -521,11 +551,14 @@ const Parser = struct {
             }
         }
         while (true) {
-            specificity = specificity.add(try p.compound());
+            const unit = try p.compound();
+            specificity = specificity.add(unit.specificity);
             if (kind == .compound) break;
             const had_whitespace = p.stream.skipWhitespace();
             const token = p.stream.peek();
             if (token.tag == .comma or isListEnd(token, nested)) break;
+            // A pseudo-element ends its complex selector (section 16).
+            if (unit.has_element) return p.fail(.after_pseudo_element, token.loc);
             if (p.combinator()) |found| {
                 _ = p.parts.append(.{ .combinator = found });
                 _ = p.stream.skipWhitespace();
@@ -562,12 +595,12 @@ const Parser = struct {
 
     /// A compound selector: a type, then subclasses, then pseudo-elements
     /// each followed by pseudo-classes.
-    fn compound(p: *Parser) Error!Specificity {
+    fn compound(p: *Parser) Error!Compound {
         var specificity: Specificity = .{};
         const start = p.parts.len;
         const first = p.stream.peek();
         if (try p.typeSelector()) |is_universal| {
-            if (!is_universal) specificity.c += 1;
+            if (!is_universal) specificity.c +|= 1;
         }
         var after_element = false;
         while (true) {
@@ -578,18 +611,19 @@ const Parser = struct {
                     if (!token.flags.is_id) return p.fail(.invalid_id, token.loc);
                     _ = p.stream.next();
                     _ = p.parts.append(.{ .id = .{ .start = token.loc.start + 1, .end = token.loc.end } });
-                    specificity.a += 1;
+                    specificity.a +|= 1;
                 },
                 .l_bracket => {
                     if (after_element) return p.fail(.after_pseudo_element, token.loc);
                     _ = p.stream.next();
                     _ = p.parts.append(.{ .attribute = try p.attribute() });
-                    specificity.b += 1;
+                    specificity.b +|= 1;
                 },
                 .colon => {
                     _ = p.stream.next();
                     if (p.stream.peek().tag == .colon) {
                         _ = p.stream.next();
+                        if (p.is_in_argument) return p.fail(.unexpected_token, p.stream.peek().loc);
                         specificity = specificity.add(try p.pseudoElement(false));
                         after_element = true;
                     } else {
@@ -602,12 +636,14 @@ const Parser = struct {
                     '.' => {
                         if (after_element) return p.fail(.after_pseudo_element, token.loc);
                         _ = p.stream.next();
+                        // A comment may come between, but no whitespace.
                         const name = p.stream.next();
-                        if (name.tag != .ident or name.loc.start != token.loc.end) return p.fail(.unexpected_token, name.loc);
+                        if (name.tag != .ident) return p.fail(.unexpected_token, name.loc);
                         _ = p.parts.append(.{ .class = name.loc });
-                        specificity.b += 1;
+                        specificity.b +|= 1;
                     },
                     '&' => {
+                        if (after_element) return p.fail(.after_pseudo_element, token.loc);
                         _ = p.stream.next();
                         _ = p.parts.append(.nesting);
                     },
@@ -617,7 +653,7 @@ const Parser = struct {
             }
         }
         if (p.parts.len == start) return p.fail(.expected_selector, first.loc);
-        return specificity;
+        return .{ .specificity = specificity, .has_element = after_element };
     }
 
     /// A type selector or `*`, with its namespace, if one is next. Returns
@@ -639,6 +675,7 @@ const Parser = struct {
             // `ns|name`, `ns|*`, but not `a||b`, nor `[a|=b]` in an attribute.
             if (after.tag == .ident or copy.isDelim(after, '*')) {
                 namespace = if (is_star) .any else .{ .prefix = token.loc };
+                if (!is_star) try p.checkPrefix(token);
                 p.stream = copy;
             }
         }
@@ -654,6 +691,12 @@ const Parser = struct {
         return p.fail(.expected_selector, name.loc);
     }
 
+    /// Fails unless a `@namespace` rule declares the prefix `token`
+    /// names, which section 3.9 asks of every prefix.
+    fn checkPrefix(p: *Parser, token: Token) Error!void {
+        if (!isDeclaredPrefix(p.stream.tokenizer.buffer, token.loc)) return p.fail(.unexpected_token, token.loc);
+    }
+
     /// The inside of `[...]`, after the `[`.
     fn attribute(p: *Parser) Error!Attribute {
         _ = p.stream.skipWhitespace();
@@ -666,6 +709,7 @@ const Parser = struct {
             token = p.stream.next();
         } else if ((token.tag == .ident or p.stream.isDelim(token, '*')) and bar_then_name) {
             namespace = if (token.tag == .ident) .{ .prefix = token.loc } else .any;
+            if (token.tag == .ident) try p.checkPrefix(token);
             _ = p.stream.next();
             token = p.stream.next();
         }
@@ -685,8 +729,9 @@ const Parser = struct {
             else => return p.fail(.invalid_attribute, token.loc),
         };
         if (result.matcher != .equal) {
+            // A comment may come between, but no whitespace.
             const equals = p.stream.next();
-            if (!p.stream.isDelim(equals, '=') or equals.loc.start != token.loc.end) return p.fail(.invalid_attribute, equals.loc);
+            if (!p.stream.isDelim(equals, '=')) return p.fail(.invalid_attribute, equals.loc);
         }
         _ = p.stream.skipWhitespace();
         token = p.stream.next();
@@ -712,18 +757,21 @@ const Parser = struct {
         const name = nameOf(p.stream.text(token), token.tag == .function);
         inline for (.{ "before", "after", "first-line", "first-letter" }) |legacy| {
             if (token.tag == .ident and tokenizer.eqlKeyword(name, legacy)) {
+                if (p.is_in_argument) return p.fail(.unexpected_token, token.loc);
                 return .{ .specificity = try p.pseudoElement(true), .is_element = true };
             }
         }
-        const kind = lookup(PseudoClass, name) orelse return p.fail(.unknown_pseudo_class, token.loc);
+        var kind = lookup(PseudoClass, name) orelse return p.fail(.unknown_pseudo_class, token.loc);
+        if (kind == .vendor and tokenizer.eqlKeyword(name, "-webkit-autofill")) kind = .autofill;
+        if (kind == .has and p.is_in_has) return p.fail(.unexpected_token, token.loc);
         const pseudo = try p.pseudoRest(PseudoClass, kind, token);
         var specificity = pseudo.specificity;
         // `:where()` adds nothing, and the others that take a list add only
-        // their argument's most specific selector, section 17.
+        // their argument's most specific selector, section 15.
         switch (kind) {
             .where => specificity = .{},
             .is, .not, .has => {},
-            else => specificity.b += 1,
+            else => specificity.b +|= 1,
         }
         return .{ .specificity = specificity, .is_element = false };
     }
@@ -734,8 +782,12 @@ const Parser = struct {
         const name = nameOf(p.stream.text(token), token.tag == .function);
         const kind = lookup(PseudoElement, name) orelse return p.fail(.unknown_pseudo_element, token.loc);
         if (legacy) std.debug.assert(token.tag == .ident);
+        // Appendix B keeps every `::-webkit-` name that is not a function.
+        if (kind == .vendor and token.tag == .function and std.ascii.startsWithIgnoreCase(name, "-webkit-")) {
+            return p.fail(.pseudo_class_form, token.loc);
+        }
         var specificity = (try p.pseudoRest(PseudoElement, kind, token)).specificity;
-        specificity.c += 1;
+        specificity.c +|= 1;
         return specificity;
     }
 
@@ -757,6 +809,10 @@ const Parser = struct {
             if (!kind.isBare()) return p.fail(.pseudo_class_form, token.loc);
         } else {
             const form = kind.argument() orelse return p.fail(.pseudo_class_form, token.loc);
+            const outer = .{ p.is_in_argument, p.is_in_has };
+            defer p.is_in_argument, p.is_in_has = outer;
+            p.is_in_argument = true;
+            if (Kind == PseudoClass and kind == .has) p.is_in_has = true;
             switch (form) {
                 .none => unreachable,
                 .forgiving_list => specificity = try p.forgivingList(.complex),
@@ -775,7 +831,12 @@ const Parser = struct {
                         specificity = try p.list(.complex, true);
                     }
                 },
-                .raw => p.skipItemsToParen(),
+                .raw => try p.rawArgument(if (Kind == PseudoClass) switch (kind) {
+                    .dir => .ident,
+                    .lang => .languages,
+                    .vendor => .any,
+                    else => .some,
+                } else if (kind == .vendor) .any else .some),
             }
             const close = p.stream.next();
             if (close.tag != .r_paren) return p.fail(if (close.tag == .eof) .eof_in_block else .unexpected_token, close.loc);
@@ -794,6 +855,39 @@ const Parser = struct {
         return .{ .specificity = specificity };
     }
 
+    /// What a raw argument must hold.
+    const Raw = enum {
+        /// Anything, as a vendor's argument.
+        any,
+        /// Something.
+        some,
+        /// One ident, as `:dir()` takes.
+        ident,
+        /// Idents and strings with commas between, as `:lang()` takes.
+        languages,
+    };
+
+    /// Checks a raw argument against `form`, and skips it up to its `)`.
+    fn rawArgument(p: *Parser, form: Raw) Error!void {
+        _ = p.stream.skipWhitespace();
+        switch (form) {
+            .any => p.skipItemsToParen(),
+            .some => {
+                const token = p.stream.peek();
+                if (token.tag == .r_paren) return p.fail(.unexpected_token, token.loc);
+                p.skipItemsToParen();
+            },
+            .ident, .languages => while (true) {
+                const token = p.stream.next();
+                if (token.tag != .ident and (form == .ident or token.tag != .string)) return p.fail(.unexpected_token, token.loc);
+                _ = p.stream.skipWhitespace();
+                if (form == .ident or p.stream.peek().tag != .comma) return;
+                _ = p.stream.next();
+                _ = p.stream.skipWhitespace();
+            },
+        }
+    }
+
     /// Skips the bytes of a raw argument, up to its `)`.
     fn skipItemsToParen(p: *Parser) void {
         while (true) {
@@ -803,47 +897,47 @@ const Parser = struct {
         }
     }
 
-    /// `An+B`, by section 6.2 of CSS Syntax Level 3.
+    /// `An+B`, by section 6.2 of CSS Syntax Level 3. An ident and a unit
+    /// are compared with their escapes decoded and in any case.
     fn anPlusB(p: *Parser) Error!Nth {
         _ = p.stream.skipWhitespace();
         var token = p.stream.next();
-        var a_sign: i32 = 1;
-        if (p.stream.isDelim(token, '+')) {
-            // `+n`, with nothing between the sign and the n.
-            const after = p.stream.next();
-            if (after.tag != .ident or after.loc.start != token.loc.end) return p.fail(.invalid_nth, after.loc);
-            token = after;
+        const has_plus = p.stream.isDelim(token, '+');
+        if (has_plus) {
+            // `+n`, with no whitespace between the sign and the n.
+            token = p.stream.next();
+            if (token.tag != .ident) return p.fail(.invalid_nth, token.loc);
         }
         const text = p.stream.text(token);
+        var buffer: [16]u8 = undefined;
         switch (token.tag) {
             .number => {
                 if (!token.flags.is_integer) return p.fail(.invalid_nth, token.loc);
                 return .{ .a = 0, .b = try p.integer(token, text) };
             },
             .ident => {
-                if (tokenizer.eqlKeyword(text, "odd")) return .{ .a = 2, .b = 1 };
-                if (tokenizer.eqlKeyword(text, "even")) return .{ .a = 2, .b = 0 };
-                var rest = text;
-                if (rest[0] == '-') {
-                    a_sign = -1;
-                    rest = rest[1..];
-                }
-                return p.nPart(a_sign, rest, token);
+                const name = lowerAscii(text, &buffer) orelse return p.fail(.invalid_nth, token.loc);
+                if (!has_plus and std.mem.eql(u8, name, "odd")) return .{ .a = 2, .b = 1 };
+                if (!has_plus and std.mem.eql(u8, name, "even")) return .{ .a = 2, .b = 0 };
+                // `+` comes only before an ident that starts with `n`.
+                if (name[0] == '-' and !has_plus) return p.nPart(-1, name[1..], token);
+                return p.nPart(1, name, token);
             },
             .dimension => {
                 if (!token.flags.is_integer) return p.fail(.invalid_nth, token.loc);
                 const number_len = tokenizer.numberLength(text);
                 const a = try p.integer(token, text[0..number_len]);
-                return p.nPart(a, text[number_len..], token);
+                const unit = lowerAscii(text[number_len..], &buffer) orelse return p.fail(.invalid_nth, token.loc);
+                return p.nPart(a, unit, token);
             },
             else => return p.fail(.invalid_nth, token.loc),
         }
     }
 
-    /// The part of `An+B` from the `n` on, where `rest` starts at the `n`
-    /// of `token`.
+    /// The part of `An+B` from the `n` on, where `rest` is the lowercase
+    /// text of `token` from its `n`.
     fn nPart(p: *Parser, a: i32, rest: []const u8, token: Token) Error!Nth {
-        if (rest.len == 0 or (rest[0] != 'n' and rest[0] != 'N')) return p.fail(.invalid_nth, token.loc);
+        if (rest.len == 0 or rest[0] != 'n') return p.fail(.invalid_nth, token.loc);
         const after_n = rest[1..];
         if (after_n.len == 0) {
             // `An`, `An+B`, `An + B`, `An -B`.
@@ -892,15 +986,80 @@ fn nameOf(text: []const u8, is_function: bool) []const u8 {
 fn lookup(comptime Kind: type, name: []const u8) ?Kind {
     if (name.len > 1 and name[0] == '-' and name[1] != '-') return .vendor;
     var buffer: [32]u8 = undefined;
+    const lower = lowerAscii(name, &buffer) orelse return null;
+    for (lower) |*c| if (c.* == '-') {
+        c.* = '_';
+    };
+    const kind = std.meta.stringToEnum(Kind, lower) orelse return null;
+    return if (kind == .vendor) null else kind;
+}
+
+/// The name `raw` with its escapes decoded and in lowercase, written to
+/// `buffer`, or null when it holds a code point past ASCII or does not
+/// fit.
+fn lowerAscii(raw: []const u8, buffer: []u8) ?[]u8 {
     var len: usize = 0;
-    var it: tokenizer.CodePoints = .{ .raw = name };
+    var it: tokenizer.CodePoints = .{ .raw = raw };
     while (it.next()) |c| {
         if (len == buffer.len or c > 0x7f) return null;
-        buffer[len] = if (c == '-') '_' else std.ascii.toLower(@intCast(c));
+        buffer[len] = std.ascii.toLower(@intCast(c));
         len += 1;
     }
-    const kind = std.meta.stringToEnum(Kind, buffer[0..len]) orelse return null;
-    return if (kind == .vendor) null else kind;
+    return buffer[0..len];
+}
+
+/// Whether a `@namespace` rule at the top of `source` declares the prefix
+/// at `prefix`. Such rules come before every style rule, so the scan stops
+/// at the first rule that is not `@charset`, `@import`, `@namespace` or a
+/// `@layer` statement. A source that is not a sheet declares no prefix, as
+/// section 3.8 says of a language with no way to declare one.
+fn isDeclaredPrefix(source: [:0]const u8, prefix: Token.Loc) bool {
+    var t: Tokenizer = .init(source);
+    while (true) {
+        const token = t.next();
+        switch (token.tag) {
+            .whitespace, .cdo, .cdc => continue,
+            .at_keyword => {},
+            else => return false,
+        }
+        const name = token.loc.slice(source)[1..];
+        if (tokenizer.eqlKeyword(name, "namespace")) {
+            var first = t.next();
+            while (first.tag == .whitespace) first = t.next();
+            if (first.tag == .ident and eqlNames(first.loc.slice(source), prefix.slice(source))) return true;
+        } else if (!tokenizer.eqlKeyword(name, "charset") and !tokenizer.eqlKeyword(name, "import") and !tokenizer.eqlKeyword(name, "layer")) {
+            return false;
+        }
+        // Skip to the `;` that ends the statement. A block ends the rules
+        // that may come before a `@namespace`.
+        var depth: u32 = 0;
+        while (true) {
+            const inner = t.next();
+            switch (inner.tag) {
+                .eof, .l_brace => return false,
+                .function, .l_paren, .l_bracket => depth += 1,
+                .r_paren, .r_bracket => depth -|= 1,
+                .semicolon => if (depth == 0) break,
+                else => {},
+            }
+        }
+    }
+}
+
+/// Whether two names are the same once their escapes are decoded, as a
+/// namespace prefix is compared.
+fn eqlNames(a: []const u8, b: []const u8) bool {
+    var left: tokenizer.CodePoints = .{ .raw = a };
+    var right: tokenizer.CodePoints = .{ .raw = b };
+    while (true) {
+        const x = left.next();
+        if (x != right.next()) return false;
+        if (x == null) return true;
+    }
+}
+
+test {
+    _ = @import("selector_test.zig");
 }
 
 /// Parses `source` as a selector list into a fixed buffer, for the tests.
@@ -955,8 +1114,10 @@ test "a complex selector" {
 
 test "lists, namespaces and combinators" {
     var storage: [32]Part = undefined;
-    const source = "a, svg|rect, *|*, |b, *, a ~ b + c || d, &.x";
-    const parts, _ = try testParse(source, .complex, &storage);
+    const source = "@namespace svg url(x); a, svg|rect, *|*, |b, *, a ~ b + c || d, &.x";
+    var buffer: Buffer(Part) = .{ .items = &storage };
+    _ = try parseList(source, .{ .start = 23, .end = source.len }, .complex, &buffer, null);
+    const parts = storage[0..buffer.len];
     try std.testing.expectEqualStrings("svg", parts[3].type.namespace.prefix.slice(source));
     try std.testing.expectEqual(Namespace.any, parts[5].type.namespace);
     try std.testing.expectEqualStrings("", parts[5].type.name.slice(source));
