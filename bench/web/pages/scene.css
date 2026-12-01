@@ -1,0 +1,110 @@
+/* The boxes of bench/scenes.md. A size of a box includes its padding and
+   border, as it does in zui and gpui. */
+* {
+    box-sizing: border-box;
+    margin: 0;
+}
+
+html,
+body {
+    background: #000;
+    overflow: hidden;
+}
+
+#scene {
+    position: fixed;
+    left: 0;
+    top: 0;
+    display: flex;
+    flex-direction: column;
+}
+
+/* The grid. A row is contained, so that a change inside it restyles, lays
+   out and repaints that row alone, as a row that is a view does in zui and
+   a cached view in gpui. It cut Chromium's large one-cell frame from 8.1 to
+   2.5 milliseconds in one ballpark run and left WebKit's as it was. */
+.row {
+    contain: layout paint style;
+    display: flex;
+    flex-direction: row;
+    flex: none;
+    background: #202020;
+}
+
+.row.styled {
+    border-radius: 4px;
+}
+
+.cell {
+    flex: none;
+}
+
+.cell.share {
+    flex: 1 1 0;
+    min-width: 0;
+}
+
+.cell.styled {
+    border: 1px solid #fff;
+    border-radius: 3px;
+}
+
+.label {
+    font: 10px/12px sans-serif;
+    color: #fff;
+    white-space: nowrap;
+    overflow: hidden;
+}
+
+/* The scroll container of the grid's `scroll` variant and the table's list.
+   Neither shows a scroll bar, so the rows keep the width the scene gives. */
+.scroller {
+    display: flex;
+    flex-direction: column;
+    flex: none;
+    height: 540px;
+    overflow-x: hidden;
+    overflow-y: scroll;
+    scrollbar-width: none;
+}
+
+.scroller::-webkit-scrollbar {
+    display: none;
+}
+
+/* The table. */
+.list {
+    position: relative;
+    flex: 1 1 0;
+    min-height: 0;
+    overflow-x: hidden;
+    overflow-y: scroll;
+    scrollbar-width: none;
+}
+
+.list::-webkit-scrollbar {
+    display: none;
+}
+
+.list .content {
+    position: relative;
+}
+
+.list .row {
+    position: absolute;
+    left: 0;
+    right: 0;
+    height: 24px;
+    padding: 2px;
+    gap: 2px;
+}
+
+.list .row.odd {
+    background: #262626;
+}
+
+.list .cell {
+    flex: 1 1 0;
+    min-width: 0;
+    height: 20px;
+}
