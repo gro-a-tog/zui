@@ -43,8 +43,8 @@
 //!
 //! A class reads each property that `style.Box` holds a field for, and
 //! the longhands of the properties whose fields depend on each other into
-//! `Longhands` first: `display`, the gaps, `flex`, the margins, the grid
-//! and `overflow`. `finish` then composes them into the box, as the
+//! `Longhands` first: `display`, the gaps, `flex`, the margins, the grid,
+//! `overflow` and the insets. `finish` then composes them into the box, as the
 //! cascade composes them at run time from the same values, so that a rule
 //! means one thing in either. A longhand whose field depends on what the
 //! class does not say, such as `row-gap` with no `flex-direction` or a
@@ -174,6 +174,12 @@ pub const Longhands = struct {
     grid_row_end: ?grid.Line = null,
     overflow_x: ?Overflow = null,
     overflow_y: ?Overflow = null,
+    /// `top`, `right`, `bottom` and `left`, which a positioned element's
+    /// edges stand at inside its containing block's.
+    inset_top: ?style.Length = null,
+    inset_right: ?style.Length = null,
+    inset_bottom: ?style.Length = null,
+    inset_left: ?style.Length = null,
 
     pub const Name = std.meta.FieldEnum(Longhands);
 
@@ -1167,6 +1173,42 @@ const Builder = struct {
             .@"transform-style" => box.transform_style = values.keyword(style.TransformStyle, &.{ .{ "flat", .flat }, .{ "preserve-3d", .preserve_3d } }) orelse return false,
             .@"backface-visibility" => box.backface_visibility = values.keyword(style.BackfaceVisibility, &.{ .{ "visible", .visible }, .{ "hidden", .hidden } }) orelse return false,
             .perspective => box.perspective = values.perspective() orelse return false,
+            .position => box.position = values.keyword(style.Position, &.{
+                .{ "static", .static }, .{ "relative", .relative }, .{ "absolute", .absolute },
+                .{ "fixed", .fixed },   .{ "sticky", .sticky },
+            }) orelse return false,
+            .@"z-index" => box.z_index = if (values.isKeyword("auto")) @as(?i32, null) else values.integer() orelse return false,
+            .top, .@"inset-block-start" => setLonghand(entry, .inset_top, values.insetLength() orelse return false, at),
+            .right, .@"inset-inline-end" => setLonghand(entry, .inset_right, values.insetLength() orelse return false, at),
+            .bottom, .@"inset-block-end" => setLonghand(entry, .inset_bottom, values.insetLength() orelse return false, at),
+            .left, .@"inset-inline-start" => setLonghand(entry, .inset_left, values.insetLength() orelse return false, at),
+            .inset => {
+                var sides: [4]style.Length = undefined;
+                var len: usize = 0;
+                while (len < 4 and !values.isEnd()) : (len += 1) sides[len] = values.insetLength() orelse return false;
+                const spread: [4]style.Length = switch (len) {
+                    0 => return false,
+                    1 => @splat(sides[0]),
+                    2 => .{ sides[0], sides[1], sides[0], sides[1] },
+                    3 => .{ sides[0], sides[1], sides[2], sides[1] },
+                    else => sides,
+                };
+                setLonghand(entry, .inset_top, spread[0], at);
+                setLonghand(entry, .inset_right, spread[1], at);
+                setLonghand(entry, .inset_bottom, spread[2], at);
+                setLonghand(entry, .inset_left, spread[3], at);
+            },
+            .@"inset-block", .@"inset-inline" => {
+                const start = values.insetLength() orelse return false;
+                const end = if (values.isEnd()) start else values.insetLength() orelse return false;
+                if (property == .@"inset-block") {
+                    setLonghand(entry, .inset_top, start, at);
+                    setLonghand(entry, .inset_bottom, end, at);
+                } else {
+                    setLonghand(entry, .inset_left, start, at);
+                    setLonghand(entry, .inset_right, end, at);
+                }
+            },
         }
         return true;
     }
@@ -1190,6 +1232,9 @@ const Builder = struct {
         }
         if (l.grid_row_start != null or l.grid_row_end != null) {
             box.grid_row = .{ .start = l.grid_row_start orelse .auto, .end = l.grid_row_end orelse .auto };
+        }
+        if (l.inset_top != null or l.inset_right != null or l.inset_bottom != null or l.inset_left != null) {
+            box.inset = .{ .top = l.inset_top orelse .auto, .right = l.inset_right orelse .auto, .bottom = l.inset_bottom orelse .auto, .left = l.inset_left orelse .auto };
         }
         if (l.overflow_x != null or l.overflow_y != null) {
             const used = overflowOf(l.overflow_x orelse .visible, l.overflow_y orelse .visible);
@@ -1361,6 +1406,19 @@ const Layout = enum {
     @"transform-style",
     @"backface-visibility",
     perspective,
+    position,
+    top,
+    right,
+    bottom,
+    left,
+    inset,
+    @"inset-block",
+    @"inset-block-start",
+    @"inset-block-end",
+    @"inset-inline",
+    @"inset-inline-start",
+    @"inset-inline-end",
+    @"z-index",
 };
 
 /// The longhands each property sets, by its name as
@@ -1408,6 +1466,13 @@ pub fn longhandsOf(property: []const u8) []const Longhands.Name {
         .overflow => &.{ .overflow_x, .overflow_y },
         .@"overflow-x" => &.{.overflow_x},
         .@"overflow-y" => &.{.overflow_y},
+        .top, .@"inset-block-start" => &.{.inset_top},
+        .right, .@"inset-inline-end" => &.{.inset_right},
+        .bottom, .@"inset-block-end" => &.{.inset_bottom},
+        .left, .@"inset-inline-start" => &.{.inset_left},
+        .inset => &.{ .inset_top, .inset_right, .inset_bottom, .inset_left },
+        .@"inset-block" => &.{ .inset_top, .inset_bottom },
+        .@"inset-inline" => &.{ .inset_left, .inset_right },
         else => &.{},
     };
 }
@@ -2073,6 +2138,11 @@ const Values = struct {
         const numeric = v.numericOf(.length_percentage, null) orelse return null;
         if (numeric.unit == .percent) return .{ .percent = @floatCast(numeric.value / 100) };
         return .{ .fixed = @floatCast(numeric.value) };
+    }
+
+    /// An inset: `auto`, or a length or a percentage of either sign.
+    fn insetLength(v: *Values) ?style.Length {
+        return v.margin();
     }
 
     /// 1 to 4 margins, spread over the four sides as `lengths` spreads them.
@@ -3543,4 +3613,24 @@ fn expectMatrix(expected: space.Mat4, actual: space.Mat4) !void {
     for (rows) |row| {
         inline for (.{ "x", "y", "z", "w" }) |name| try std.testing.expectApproxEqAbs(@field(row[0], name), @field(row[1], name), 1e-5);
     }
+}
+
+test "position, the insets and their shorthands, and z-index" {
+    const app = comptime sheet(
+        \\.a { position: relative; top: 4px; left: -10% } .b { position: absolute; inset: 0 } .c { position: sticky; inset: 1px 2px }
+        \\.d { position: fixed; inset-block: 5px auto; inset-inline-start: 3px; z-index: -2 } .e { z-index: auto; inset: 1px 2px 3px }
+        \\.f { position: float; z-index: 1.5; top: none }
+    );
+    try expectSome(style.Position, .relative, app.class("a").box.position);
+    try expectSome(style.Inset, .{ .top = .{ .fixed = 4 }, .left = .{ .percent = -0.1 } }, app.class("a").box.inset);
+    try expectSome(style.Position, .absolute, app.class("b").box.position);
+    try expectSome(style.Inset, .zero, app.class("b").box.inset);
+    try expectSome(style.Position, .sticky, app.class("c").box.position);
+    try expectSome(style.Inset, .{ .top = .{ .fixed = 1 }, .right = .{ .fixed = 2 }, .bottom = .{ .fixed = 1 }, .left = .{ .fixed = 2 } }, app.class("c").box.inset);
+    try expectSome(style.Position, .fixed, app.class("d").box.position);
+    try expectSome(style.Inset, .{ .top = .{ .fixed = 5 }, .left = .{ .fixed = 3 } }, app.class("d").box.inset);
+    try expectSome(?i32, -2, app.class("d").box.z_index);
+    try expectSome(?i32, null, app.class("e").box.z_index);
+    try expectSome(style.Inset, .{ .top = .{ .fixed = 1 }, .right = .{ .fixed = 2 }, .bottom = .{ .fixed = 3 }, .left = .{ .fixed = 2 } }, app.class("e").box.inset);
+    try expectReasons(app, &.{ .value, .value, .value });
 }

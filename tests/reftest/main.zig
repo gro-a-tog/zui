@@ -100,6 +100,7 @@ const tests = .{
     .{ "map-margins", @import("map-margins/test.zig") },
     .{ "map-overflow", @import("map-overflow/test.zig") },
     .{ "map-perspective", @import("map-perspective/test.zig") },
+    .{ "map-position", @import("map-position/test.zig") },
     .{ "map-transforms", @import("map-transforms/test.zig") },
     .{ "motion-keyframes-box", @import("motion-keyframes-box/test.zig") },
     .{ "motion-keyframes-colors", @import("motion-keyframes-colors/test.zig") },

@@ -27,6 +27,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const classes = @import("../classes.zig");
+const properties = @import("../properties.zig");
 const geometry = @import("../../geometry.zig");
 const grid = @import("../../layout/grid.zig");
 const space = @import("../../space.zig");
@@ -103,6 +104,12 @@ perspective_origin: style.Origin = .{},
 backface_visibility: style.BackfaceVisibility = .visible,
 overflow_x: classes.Overflow = .visible,
 overflow_y: classes.Overflow = .visible,
+position: style.Position = .static,
+inset_top: style.Length = .auto,
+inset_right: style.Length = .auto,
+inset_bottom: style.Length = .auto,
+inset_left: style.Length = .auto,
+z_index: ?i32 = null,
 
 /// A property the cascade sets, one for each field.
 pub const Property = enum(u8) {
@@ -167,6 +174,12 @@ pub const Property = enum(u8) {
     backface_visibility,
     overflow_x,
     overflow_y,
+    position,
+    inset_top,
+    inset_right,
+    inset_bottom,
+    inset_left,
+    z_index,
 
     pub const count = @typeInfo(Property).@"enum".field_names.len;
 
@@ -194,6 +207,10 @@ pub const Property = enum(u8) {
             .radius => "border-radius",
             .shadow => "box-shadow",
             .wrap => "flex-wrap",
+            .inset_top => "top",
+            .inset_right => "right",
+            .inset_bottom => "bottom",
+            .inset_left => "left",
             inline else => |tag| comptime name: {
                 var name: [@tagName(tag).len]u8 = @tagName(tag).*;
                 std.mem.replaceScalar(u8, &name, '_', '-');
@@ -248,6 +265,7 @@ pub fn propertiesOf(name: []const u8) []const Property {
         .{ "padding", &.{.padding} },
         .{ "perspective", &.{.perspective} },
         .{ "perspective-origin", &.{.perspective_origin} },
+        .{ "position", &.{.position} },
         .{ "place-content", &.{ .align_content, .grid_align_content, .align_main, .grid_justify_content } },
         .{ "place-items", &.{ .align_cross, .grid_align_items, .justify_items } },
         .{ "place-self", &.{ .align_self, .justify_self } },
@@ -255,6 +273,7 @@ pub fn propertiesOf(name: []const u8) []const Property {
         .{ "transform-origin", &.{.transform_origin} },
         .{ "transform-style", &.{.transform_style} },
         .{ "width", &.{.width} },
+        .{ "z-index", &.{.z_index} },
     };
     for (table) |entry| {
         if (std.mem.eql(u8, entry[0], name)) return entry[1];
@@ -262,27 +281,26 @@ pub fn propertiesOf(name: []const u8) []const Property {
     return longhands.get(name) orelse &.{};
 }
 
-/// The properties of the CSS properties that set longhands alone, from
-/// `css.longhandsOf`, whose names are those of the properties here.
+/// The properties of each CSS property that sets longhands, as
+/// `css.longhandsOf` names them, whose names are those of the properties
+/// here. `propertiesOf` reads it for a property its own table does not
+/// list.
 const longhands = std.StaticStringMap([]const Property).initComptime(list: {
-    @setEvalBranchQuota(100_000);
-    const names = [_][]const u8{
-        "column-gap",            "display",            "flex",           "flex-basis",      "flex-grow",
-        "flex-shrink",           "gap",                "grid",           "grid-area",       "grid-auto-columns",
-        "grid-auto-flow",        "grid-auto-rows",     "grid-column",    "grid-column-end", "grid-column-start",
-        "grid-row",              "grid-row-end",       "grid-row-start", "grid-template",   "grid-template-areas",
-        "grid-template-columns", "grid-template-rows", "justify-items",  "margin",          "margin-block",
-        "margin-block-end",      "margin-block-start", "margin-bottom",  "margin-inline",   "margin-inline-end",
-        "margin-inline-start",   "margin-left",        "margin-right",   "margin-top",      "overflow",
-        "overflow-x",            "overflow-y",         "row-gap",
-    };
-    var entries: [names.len]struct { []const u8, []const Property } = undefined;
-    for (names, &entries) |name, *entry| {
-        const of = classes.longhandsOf(name);
-        var properties: [of.len]Property = undefined;
-        for (of, &properties) |longhand, *property| property.* = @field(Property, @tagName(longhand));
-        const final = properties;
-        entry.* = .{ name, &final };
+    @setEvalBranchQuota(2_000_000);
+    var count: usize = 0;
+    for (properties.mapped) |entry| {
+        if (classes.longhandsOf(entry.property).len != 0) count += 1;
+    }
+    var entries: [count]struct { []const u8, []const Property } = undefined;
+    var at: usize = 0;
+    for (properties.mapped) |entry| {
+        const of = classes.longhandsOf(entry.property);
+        if (of.len == 0) continue;
+        var found: [of.len]Property = undefined;
+        for (of, &found) |longhand, *property| property.* = @field(Property, @tagName(longhand));
+        const final = found;
+        entries[at] = .{ entry.property, &final };
+        at += 1;
     }
     break :list entries;
 });
@@ -332,6 +350,8 @@ pub const Value = union(enum) {
     distance: ?f32,
     backface: style.BackfaceVisibility,
     overflow: classes.Overflow,
+    position: style.Position,
+    level: ?i32,
 
     /// The CSS-wide keyword `name` is, compared as CSS compares keywords,
     /// or null for any other value.
@@ -388,6 +408,7 @@ pub const Value = union(enum) {
             .{ ?space.Mat4, .matrix },                      .{ style.Origin, .origin },
             .{ style.TransformStyle, .transform_style },    .{ ?f32, .distance },
             .{ style.BackfaceVisibility, .backface },       .{ classes.Overflow, .overflow },
+            .{ style.Position, .position },                 .{ ?i32, .level },
         };
         inline for (kinds) |kind| {
             if (kind[0] == T) return kind[1];
@@ -496,6 +517,7 @@ pub const Records = struct {
     grid: ?Tape.Grid = null,
     transform: ?Tape.Transform = null,
     clip: ?Tape.Clip = null,
+    position: ?Tape.Position = null,
 
     /// The records of the element at `node`.
     pub fn of(tape: *const Tape, node: u32) Records {
@@ -504,6 +526,7 @@ pub const Records = struct {
             .grid = if (find(Tape.Grid, tape.grids.items, node)) |i| tape.grids.items[i] else null,
             .transform = if (tape.transformOf(node)) |i| tape.declaredTransforms()[i] else null,
             .clip = if (tape.clipOf(node)) |i| tape.clips.items[i] else null,
+            .position = if (find(Tape.Position, tape.declaredPositions(), node)) |i| tape.declaredPositions()[i] else null,
         };
     }
 
@@ -511,7 +534,7 @@ pub const Records = struct {
     /// paint wrote in them since.
     pub fn eql(a: Records, b: Records) bool {
         return std.meta.eql(a.flexbox, b.flexbox) and eqlGrid(a.grid, b.grid) and
-            eqlTransform(a.transform, b.transform) and eqlClip(a.clip, b.clip);
+            eqlTransform(a.transform, b.transform) and eqlClip(a.clip, b.clip) and std.meta.eql(a.position, b.position);
     }
 
     fn eqlGrid(a: ?Tape.Grid, b: ?Tape.Grid) bool {
@@ -605,6 +628,14 @@ pub fn withRecords(s: Style, records: Records) Style {
         result.perspective = transform.perspective;
         result.perspective_origin = transform.perspective_origin;
         result.backface_visibility = transform.backface;
+    }
+    if (records.position) |record| {
+        result.position = record.position;
+        result.inset_top = record.inset.top;
+        result.inset_right = record.inset.right;
+        result.inset_bottom = record.inset.bottom;
+        result.inset_left = record.inset.left;
+        result.z_index = record.z_index;
     }
     // The clip of an element whose `display` is `none` keeps the pointer
     // out, and clips nothing that shows.
@@ -862,6 +893,14 @@ pub fn nextRecords(
         }
         result.clip = clip;
     }
+
+    const placed: Tape.Position = .{
+        .node = node,
+        .position = s.position,
+        .inset = .{ .top = s.inset_top, .right = s.inset_right, .bottom = s.inset_bottom, .left = s.inset_left },
+        .z_index = s.z_index,
+    };
+    if (declared_records.position != null or s.position != .static or s.z_index != null) result.position = placed;
     return result;
 }
 
@@ -890,6 +929,16 @@ pub fn writeRecords(tape: *Tape, gpa: Allocator, node: u32, next: Records, curre
             moveIntoPlace(Tape.Transform, tape.declaredTransforms());
         }
     } else if (current.transform != null) _ = tape.transforms.?.orderedRemove(tape.transformOf(node).?);
+
+    if (next.position) |record| {
+        if (find(Tape.Position, tape.declaredPositions(), node)) |i| tape.positionScratch().?.records.items[i] = record else {
+            try tape.appendPosition(gpa, record);
+            moveIntoPlace(Tape.Position, tape.positionScratch().?.records.items);
+        }
+    } else if (current.position != null) {
+        const placed = &tape.positionScratch().?.records;
+        _ = placed.orderedRemove(find(Tape.Position, placed.items, node).?);
+    }
 
     if (next.clip) |record| {
         if (tape.clipOf(node)) |i| {
@@ -985,6 +1034,8 @@ const mapped_sheet =
     \\.box { overflow: hidden; width: 30px; height: 30px; display: flow-root }
     \\.gone { display: none }
     \\.leaf { width: 12px; height: 8px }
+    \\.moved { position: relative; top: 4px; left: -3px; z-index: 2 }
+    \\.pinned { position: absolute; inset: auto 5px 6px auto }
 ;
 
 const mapped_classes = classes.sheet(mapped_sheet);
@@ -1037,6 +1088,11 @@ fn MappedPage(comptime compiled: bool) type {
                 defer ui.close(gone);
                 ui.close(open(ui, &.{"leaf"}));
             }
+            {
+                const moved = open(ui, &.{ "box", "moved" });
+                defer ui.close(moved);
+                ui.close(open(ui, &.{ "leaf", "pinned" }));
+            }
         }
     };
 }
@@ -1078,6 +1134,12 @@ test "a run-time sheet sets the fields and lays out as the classes compiled from
     try testing.expect(Records.of(actual, 8).transform.?.matrix != null);
     try testing.expectEqual(style.Scroll.none, Records.of(actual, 9).clip.?.scroll);
     try testing.expect(Records.of(actual, 11).clip != null);
+    // The relative box moved by its insets, and the absolute leaf stands
+    // inside its bottom right corner.
+    try testing.expectEqual(rects[9].x - 3, rects[13].x);
+    try testing.expectEqual(rects[13].x + 30 - 5 - 12, rects[14].x);
+    try testing.expectEqual(rects[13].y + 30 - 6 - 8, rects[14].y);
+    try testing.expectEqual(2, Records.of(actual, 13).position.?.z_index);
 }
 
 /// Expects records that declare the same, with the names and lists of a
@@ -1142,6 +1204,7 @@ test "a sheet's records go when the sheet goes, and a sheet that styles the same
     try testing.expectEqual(0, tape.grids.items.len);
     try testing.expectEqual(0, tape.declaredTransforms().len);
     try testing.expectEqual(0, tape.clips.items.len);
+    try testing.expectEqual(0, tape.declaredPositions().len);
     try testing.expectEqual(0, tape.nodes.items(.rect)[12].w);
 }
 
