@@ -111,9 +111,10 @@ const Cube = struct {
 };
 
 /// The crossing panels on a page with a background, each holding a box
-/// that clips a strip wider than itself, and after them a bar laid over
-/// the panels. Where a panel is split, the strip's records are cut by the
-/// piece's half-plane and the four of the clip.
+/// that clips a strip wider than itself and, under it, a gradient on a
+/// shadow, and after them a bar laid over the panels. Where a panel is
+/// split, the strip's records are cut by the piece's half-plane and the
+/// four of the clip.
 const Clipped = struct {
     pub const Props = struct { turn: *const f32 };
 
@@ -129,11 +130,20 @@ const Clipped = struct {
             });
             defer ui.close(stage);
             for ([_]Mat4{ .rotationY(0.75), Mat4.translation(.{ .x = 0, .y = -140, .z = 0 }).times(.rotationY(-0.75)) }, [_]Color{ faces[0], faces[2] }, 0..) |transform, face, i| {
-                const panel = ui.open(.{ .id = .index(i), .width = .{ .fixed = 200 }, .height = .{ .fixed = 140 }, .background = face, .padding = .all(20), .transform = transform });
+                const panel = ui.open(.{ .id = .index(i), .width = .{ .fixed = 200 }, .height = .{ .fixed = 140 }, .background = face, .padding = .all(20), .gap = 12, .transform = transform });
                 defer ui.close(panel);
-                const window = ui.open(.{ .width = .{ .fixed = 120 }, .height = .{ .fixed = 60 }, .clip = true, .background = .rgb(0x2b2b2b) });
-                defer ui.close(window);
-                ui.close(ui.open(.{ .width = .{ .fixed = 200 }, .height = .{ .fixed = 24 }, .margin = .{ .top = .{ .fixed = 18 }, .left = .{ .fixed = -30 } }, .background = faces[3], .radius = .all(6) }));
+                {
+                    const window = ui.open(.{ .width = .{ .fixed = 120 }, .height = .{ .fixed = 60 }, .clip = true, .background = .rgb(0x2b2b2b) });
+                    defer ui.close(window);
+                    ui.close(ui.open(.{ .width = .{ .fixed = 200 }, .height = .{ .fixed = 24 }, .margin = .{ .top = .{ .fixed = 18 }, .left = .{ .fixed = -30 } }, .background = faces[3], .radius = .all(6) }));
+                }
+                ui.close(ui.open(.{
+                    .width = .{ .fixed = 140 },
+                    .height = .{ .fixed = 22 },
+                    .radius = .all(11),
+                    .gradient = .{ .angle = 90, .from = .rgb(0xffffff), .to = faces[4] },
+                    .shadow = .{ .offset = .{ .y = 3 }, .blur = 6, .color = .rgba(0x000000a0) },
+                }));
             }
         }
         // Over the lower part of the panels.
