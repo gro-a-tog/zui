@@ -572,6 +572,18 @@ test "a first child's top margin and a last child's bottom margin collapse throu
     try testing.expectEqual(85, size.h);
 }
 
+test "a parent with a height of its own keeps its last child's bottom margin inside (CSS 2.2 8.3.1)" {
+    var built: Built = .{};
+    defer built.deinit();
+    const root = try built.box(null, .{ .display = .block, .width = .{ .fixed = 100 } });
+    const sized = try built.box(root, .{ .display = .block, .height = .{ .fixed = 40 }, .margin = Built.margins(0, 6) });
+    _ = try built.box(sized, Built.high(10, .{ .margin = Built.margins(0, 50) }));
+    const after = try built.box(root, Built.high(10, .{}));
+    _ = try built.layOut(1000);
+    try built.expectRect(sized, 0, 0, 100, 40);
+    try built.expectRect(after, 0, 46, 100, 10);
+}
+
 test "padding keeps a child's margins inside its parent, as in the list of CSS 2.2 section 8.1" {
     // The example's list has a margin of 12 and padding of 3, and its items
     // a margin of 12 and padding of 12 on every side but the right. Each
