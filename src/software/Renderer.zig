@@ -32,6 +32,15 @@
 //! The math of a quad and of a shadow is gpui's, from "Shader techniques"
 //! in `docs/research/gpui-rendering-text-platform.md`.
 //!
+//! - A record of a 3D context goes through its plane's matrix, as the
+//!   probe's `.audit/probes/css-3d/raster.zig` drew one: each pixel's
+//!   center goes back into the plane, where a quad's distance and border
+//!   are measured as above, and the distance turns into device pixels by
+//!   the Jacobian of the map, so an edge is smoothed over one device pixel
+//!   at any angle. A pixel whose point is outside one of the piece's
+//!   half-planes is left alone with no smoothing, so the two pieces of a
+//!   split plane meet with no seam.
+//!
 //! The image keeps the last frame, so a draw clears and draws only the
 //! scene's damage, each rectangle of it as a clip on every placement. A draw
 //! after the image was made, or made again at a new size, draws all of it.
@@ -50,8 +59,12 @@ const AtlasFormat = @import("../scene.zig").AtlasFormat;
 const Damage = @import("../scene.zig").Damage;
 const PixelRect = @import("../scene.zig").PixelRect;
 const Placement = @import("../scene.zig").Placement;
+const PlaneItem = @import("../scene.zig").PlaneItem;
 const Record = @import("../scene.zig").Record;
 const Scene = @import("../scene.zig").Scene;
+const drawnRect = @import("../scene.zig").drawnRect;
+const emitContext = @import("../scene.zig").emitContext;
+const space = @import("../space.zig");
 const atlas_max_pages = @import("../scene.zig").atlas_max_pages;
 const atlas_page_size = @import("../scene.zig").atlas_page_size;
 const intersect = @import("../scene.zig").intersect;
@@ -69,6 +82,9 @@ pages: std.EnumArray(AtlasFormat, [atlas_max_pages][]u8),
 is_kept: bool = false,
 /// The device pixels the last draw drew.
 pixels_drawn: u64 = 0,
+/// The half-planes of the pieces of a 3D context while it draws, kept for
+/// their capacity.
+half_planes: std.ArrayList(space.HalfPlane) = .empty,
 
 /// The renderer draws only the scene's damage, so the core works it out.
 pub const draws_damage = true;
@@ -104,6 +120,7 @@ pub fn deinit(renderer: *Renderer) void {
     for (&renderer.pages.values) |*format_pages| {
         for (format_pages) |page| renderer.gpa.free(page);
     }
+    renderer.half_planes.deinit(renderer.gpa);
     renderer.gpa.free(renderer.image);
     renderer.* = undefined;
 }
@@ -151,7 +168,13 @@ pub fn draw(renderer: *Renderer, scene: *const Scene) Allocator.Error!void {
             var placement = scene.placements.items[item.placement];
             placement.clip = intersect(placement.clip, cut);
             const records = scene.segments.items[item.segment].records.items[item.first..][0..item.len];
-            for (records) |record| renderer.drawRecord(record, placement, scene.scale);
+            for (records) |record| {
+                if (record.contextIndex()) |context| {
+                    try renderer.drawContext(scene, item.segment, context, placement);
+                    continue;
+                }
+                renderer.drawRecord(record, placement, scene.scale);
+            }
         }
         // The records blended into premultiplied colors. The image leaves
         // here with straight alpha.
@@ -310,6 +333,256 @@ fn drawRecord(renderer: *Renderer, record: Record, placement: Placement, scale: 
         },
     }
 }
+
+/// Draws 3D context `context` of segment `segment`, whose record the
+/// placement `placement` placed.
+fn drawContext(renderer: *Renderer, scene: *const Scene, segment: u32, context: u32, placement: Placement) Allocator.Error!void {
+    const drawer: ContextDrawer = .{ .renderer = renderer, .scene = scene, .placement = placement };
+    try emitContext(scene, renderer.gpa, &renderer.half_planes, segment, context, placement.offset, &drawer);
+}
+
+/// What `emitContext` hands the runs of a context to.
+const ContextDrawer = struct {
+    renderer: *Renderer,
+    scene: *const Scene,
+    placement: Placement,
+
+    pub fn drawItem(drawer: *const ContextDrawer, item: PlaneItem) void {
+        drawer.renderer.drawPlaneItem(drawer.scene, item, drawer.placement);
+    }
+};
+
+/// Draws the records of `item` through its matrix, inside its half-planes
+/// and the placement's clip.
+fn drawPlaneItem(renderer: *Renderer, scene: *const Scene, item: PlaneItem, placement: Placement) void {
+    const map: space.Homography = .of(item.matrix);
+    const back = map.inverse();
+    const clip: Box = .init(placement.clip, .{}, scene.scale);
+    const opacity = splat4(placement.opacity * item.opacity);
+    for (scene.segments.items[item.segment].records.items[item.first..][0..item.len]) |record| {
+        if (record.contextIndex() != null) continue;
+        const drawn = drawnRect(record);
+        const reach = reachOf(map, drawn) orelse continue;
+        const box: Box = .{ .min = .{ record.rect.x, record.rect.y }, .max = .{ record.rect.x + record.rect.w, record.rect.y + record.rect.h } };
+        var it = renderer.pixelsInside(reach, clip);
+        switch (record.kind) {
+            .quad => {
+                const quad: Projected = .init(record);
+                while (it.next()) |pixel| {
+                    const local = planeAt(back, pixel.center) orelse continue;
+                    if (!holds(item.half_planes, local.point)) continue;
+                    const color = quad.colorAt(local, quad.background);
+                    if (color[3] > 0) renderer.blend(pixel, color * opacity);
+                }
+            },
+            .gradient => {
+                const quad: Projected = .init(record);
+                const gradient: Gradient = .init(record, box);
+                while (it.next()) |pixel| {
+                    const local = planeAt(back, pixel.center) orelse continue;
+                    if (!holds(item.half_planes, local.point)) continue;
+                    const color = quad.colorAt(local, gradient.colorAt(local.point));
+                    if (color[3] > 0) renderer.blend(pixel, color * opacity);
+                }
+            },
+            .shadow => {
+                // A blur measured in the plane is smooth already, and goes
+                // through the matrix with the plane.
+                const shadow = Shadow.init(record, box, 1) orelse {
+                    const quad: Projected = .init(record);
+                    while (it.next()) |pixel| {
+                        const local = planeAt(back, pixel.center) orelse continue;
+                        if (!holds(item.half_planes, local.point)) continue;
+                        const color = quad.colorAt(local, quad.background);
+                        if (color[3] > 0) renderer.blend(pixel, color * opacity);
+                    }
+                    continue;
+                };
+                while (it.next()) |pixel| {
+                    const local = planeAt(back, pixel.center) orelse continue;
+                    if (!holds(item.half_planes, local.point)) continue;
+                    renderer.blend(pixel, shadow.colorAt(local.point) * opacity);
+                }
+            },
+            .glyph, .image => {
+                const source = Source.init(record, box) orelse continue;
+                const tint = unit(.{ record.color.r, record.color.g, record.color.b, record.color.a });
+                const color = premultiply(record.color);
+                while (it.next()) |pixel| {
+                    const local = planeAt(back, pixel.center) orelse continue;
+                    const p = local.point;
+                    if (p[0] < box.min[0] or p[1] < box.min[1] or p[0] >= box.max[0] or p[1] >= box.max[1]) continue;
+                    if (!holds(item.half_planes, p)) continue;
+                    const under = source.positionUnder(p);
+                    const shade = if (record.kind == .glyph)
+                        color * splat4(renderer.sample(.a8, record.page, under)[0])
+                    else
+                        premultiplyUnit(renderer.sample(.rgba8, record.page, under) * tint);
+                    renderer.blend(pixel, shade * opacity);
+                }
+            },
+        }
+    }
+}
+
+/// The device pixels, as a box, that the rectangle `rect` of a plane can
+/// reach through `map`, grown by one for the smoothing, or null when it is
+/// wholly behind the viewer. A corner behind the viewer would wrap through
+/// infinity, so the rectangle is cut where w is small first, as
+/// `space.Bsp.addPlane` cuts a plane.
+fn reachOf(map: space.Homography, rect: Rect) ?Box {
+    const corners = [4][3]f32{
+        map.apply(rect.x, rect.y),
+        map.apply(rect.x + rect.w, rect.y),
+        map.apply(rect.x + rect.w, rect.y + rect.h),
+        map.apply(rect.x, rect.y + rect.h),
+    };
+    const near = space.Bsp.near_w;
+    var low: Vec2 = @splat(std.math.inf(f32));
+    var high: Vec2 = @splat(-std.math.inf(f32));
+    for (corners, 0..) |a, i| {
+        const b = corners[(i + 1) % corners.len];
+        if (a[2] > near) {
+            const point: Vec2 = .{ a[0] / a[2], a[1] / a[2] };
+            low = @min(low, point);
+            high = @max(high, point);
+        }
+        if ((a[2] > near) != (b[2] > near)) {
+            const t = (near - a[2]) / (b[2] - a[2]);
+            const point: Vec2 = .{ (a[0] + (b[0] - a[0]) * t) / near, (a[1] + (b[1] - a[1]) * t) / near };
+            low = @min(low, point);
+            high = @max(high, point);
+        }
+    }
+    if (!(high[0] >= low[0] and high[1] >= low[1])) return null;
+    const box: Box = .{ .min = low, .max = high };
+    return box.grown(1);
+}
+
+/// A point of a plane, and the Jacobian of the map from the screen to the
+/// plane there: `jacobian[r][c]` is how far coordinate `r` of the plane
+/// moves for a step of one device pixel along screen axis `c`.
+const Local = struct {
+    point: Vec2,
+    jacobian: [2][2]f32,
+
+    /// The length on screen, in device pixels, of a step of one along the
+    /// plane's direction `direction`, inverted: a distance in the plane
+    /// along it divided by this is a distance in device pixels.
+    fn perPixel(local: Local, direction: Vec2) f32 {
+        const j = local.jacobian;
+        const x = j[0][0] * direction[0] + j[1][0] * direction[1];
+        const y = j[0][1] * direction[0] + j[1][1] * direction[1];
+        return @max(@sqrt(x * x + y * y), 1e-9);
+    }
+};
+
+/// The point of a plane under the pixel center `center`, by `back`, the map
+/// from the screen to the plane, or null where the plane runs behind the
+/// viewer.
+fn planeAt(back: space.Homography, center: Vec2) ?Local {
+    const q = back.apply(center[0], center[1]);
+    if (!(q[2] > 0)) return null;
+    const i = back.h;
+    const x = q[0] / q[2];
+    const y = q[1] / q[2];
+    return .{ .point = .{ x, y }, .jacobian = .{
+        .{ (i[0][0] - x * i[2][0]) / q[2], (i[0][1] - x * i[2][1]) / q[2] },
+        .{ (i[1][0] - y * i[2][0]) / q[2], (i[1][1] - y * i[2][1]) / q[2] },
+    } };
+}
+
+/// Whether `point` is inside every half-plane.
+fn holds(half_planes: []const space.HalfPlane, point: Vec2) bool {
+    for (half_planes) |half| {
+        if (!half.holds(point[0], point[1])) return false;
+    }
+    return true;
+}
+
+/// A quad in the coordinates of its plane, which `colorAt` measures in the
+/// plane and smooths over one device pixel on screen. The probe's
+/// `raster.zig` `Quad`, which follows `coverage` in `record.frag`.
+const Projected = struct {
+    center: Vec2,
+    half: Vec2,
+    /// Top-left, top-right, bottom-right, bottom-left.
+    radii: [4]f32,
+    inner_center: Vec2,
+    inner_half: Vec2,
+    /// The radius of each corner of what the border surrounds.
+    inner_radii: [4]f32,
+    background: Premultiplied,
+    /// The border's color.
+    edge: Premultiplied,
+
+    fn init(record: Record) Projected {
+        const r = record.rect;
+        const half: Vec2 = .{ r.w / 2, r.h / 2 };
+        const largest = @min(half[0], half[1]);
+        var radii: [4]f32 = undefined;
+        var widths: [4]f32 = undefined;
+        for (&radii, &widths, record.a, record.b) |*radius, *width, a, b| {
+            radius.* = @min(@as(f32, @floatFromInt(a)) / Record.fixed_steps, largest);
+            width.* = if (record.kind == .shadow) 0 else @as(f32, @floatFromInt(b)) / Record.fixed_steps;
+        }
+        const top, const right, const bottom, const left = widths;
+        const center: Vec2 = .{ r.x + half[0], r.y + half[1] };
+        var inner_radii: [4]f32 = undefined;
+        // Each corner of what the border surrounds is rounded less by the
+        // wider of the two borders that meet there.
+        const meeting = [4][2]f32{ .{ left, top }, .{ right, top }, .{ right, bottom }, .{ left, bottom } };
+        for (&inner_radii, radii, meeting) |*inner, radius, pair| inner.* = @max(radius - @max(pair[0], pair[1]), 0);
+        return .{
+            .center = center,
+            .half = half,
+            .radii = radii,
+            .inner_center = .{ center[0] + (left - right) / 2, center[1] + (top - bottom) / 2 },
+            .inner_half = .{ @max(half[0] - (left + right) / 2, 0), @max(half[1] - (top + bottom) / 2, 0) },
+            .inner_radii = inner_radii,
+            .background = premultiply(record.color),
+            .edge = premultiply(record.border_color),
+        };
+    }
+
+    /// The color the quad gives a pixel whose center is at `local`, with
+    /// `background` in place of its own, the border over it, and the share
+    /// of the pixel it covers in its alpha.
+    fn colorAt(quad: Projected, local: Local, background: Premultiplied) Premultiplied {
+        const outer = coverage(local, quad.center, quad.half, quad.radii);
+        const inner = @min(outer, coverage(local, quad.inner_center, quad.inner_half, quad.inner_radii));
+        return background * splat4(inner) + over(quad.edge, background) * splat4(outer - inner);
+    }
+
+    /// The share of a pixel that a rectangle with rounded corners covers:
+    /// the distance in device pixels over a band one pixel wide, and no more
+    /// than a rectangle that thin on screen can cover, as `coverageLimit`
+    /// in `record.vert` caps it.
+    fn coverage(local: Local, center: Vec2, half: Vec2, radii: [4]f32) f32 {
+        if (half[0] <= 0 or half[1] <= 0) return 0;
+        const from = local.point - center;
+        const sign: Vec2 = .{ if (from[0] < 0) -1 else 1, if (from[1] < 0) -1 else 1 };
+        const radius = radii[if (from[1] < 0) (if (from[0] < 0) @as(usize, 0) else 1) else (if (from[0] < 0) @as(usize, 3) else 2)];
+        const q = @abs(from) - half + @as(Vec2, @splat(radius));
+        var distance: f32 = undefined;
+        var direction: Vec2 = undefined;
+        if (q[0] > 0 and q[1] > 0) {
+            const len = length(q);
+            distance = len - radius;
+            direction = sign * q / @as(Vec2, @splat(len));
+        } else if (q[0] > q[1]) {
+            distance = q[0] - radius;
+            direction = .{ sign[0], 0 };
+        } else {
+            distance = q[1] - radius;
+            direction = .{ 0, sign[1] };
+        }
+        const on_screen = distance / local.perPixel(direction);
+        const limit_x = std.math.clamp(2 * half[0] / local.perPixel(.{ 1, 0 }), 0, 1);
+        const limit_y = std.math.clamp(2 * half[1] / local.perPixel(.{ 0, 1 }), 0, 1);
+        return @min(std.math.clamp(0.5 - on_screen, 0, 1), limit_x * limit_y);
+    }
+};
 
 /// Blends a color over one pixel of the image, source over destination.
 fn blend(renderer: *Renderer, pixel: PixelIterator.Pixel, color: Premultiplied) void {
