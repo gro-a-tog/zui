@@ -1666,10 +1666,16 @@ test "a cycle or a missing custom property unsets the property" {
         \\  background: red; background: var(--empty, blue);
         \\  --empty:;
         \\}
+        \\.b { border: 2px solid red; border-color: var(--nowhere); &:hover { background: blue; background: var(--nowhere) } }
     );
     const a = app.class("a");
     try std.testing.expectEqual(null, a.box.padding);
     try std.testing.expectEqual(null, a.box.gap);
+    // A border's color goes back to what lies under the class and leaves
+    // its widths, and a look's background goes back to the element's own.
+    const b = app.class("b").box;
+    try std.testing.expectEqual(style.Partial(style.Border){ .widths = .all(2) }, b.border);
+    try std.testing.expectEqualDeep(style.Partial(style.Look){}, b.hover);
     // An empty custom property is a value: an empty one, which `background` does not take.
     try expectReasons(app, &.{.value});
 }
