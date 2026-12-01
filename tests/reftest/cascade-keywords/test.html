@@ -1,0 +1,44 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* The CSS-wide keywords. `initial` gives each property the value its
+   specification starts it at, `inherit` the parent's, `unset` either of
+   the two, `revert` what the page would show with no rule of the sheet,
+   and `revert-layer` what the layers before the declaration's own say. */
+@layer low, high;
+.page { padding: 16px; gap: 12px; flex-direction: row; }
+.panel { width: 110px; height: 120px; padding: 8px; gap: 6px; background-color: #e5e7eb; border: 4px solid #6b7280; flex-direction: column; align-items: center; }
+@layer low { .bit { width: 30px; height: 20px; background-color: #3b82f6; } }
+.initial { flex-direction: initial; align-items: initial; }
+.initial > .bit { height: auto; }
+.inherit > .bit { background-color: inherit; border: 2px solid #111827; border-width: inherit; }
+.inherit { background-color: #f59e0b; }
+.reset { background-color: #ef4444; padding: 20px; }
+.reset > .unset { background-color: unset; border: 3px solid #111827; }
+.reset > .revert { background-color: revert; width: revert; border: 3px solid #10b981; }
+@layer low { .layered { background-color: #22c55e; border-width: 1px; } }
+@layer high { .layered { background-color: #000000; border-width: 6px; } .layered.back { background-color: revert-layer; border-width: revert-layer !important; } }
+.layered { border-width: 2px; border-color: #111827; border-style: solid; }
+</style>
+<div class="page">
+  <div class="panel initial">
+    <div class="bit"></div>
+    <div class="bit"></div>
+  </div>
+  <div class="panel inherit">
+    <div class="bit"></div>
+    <div class="bit"></div>
+  </div>
+  <div class="panel reset">
+    <div class="bit unset"></div>
+    <div class="bit revert"></div>
+    <div class="bit layered back"></div>
+  </div>
+</div>

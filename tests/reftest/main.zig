@@ -16,6 +16,13 @@
 //! `tests` below, as std.zig lists the files of std, and a page with no
 //! entry there fails the run.
 //!
+//! A page whose `<style id="sheet">` holds rules for zui to read at run
+//! time styles zui's window with the same text, through `Options.sheet`,
+//! as `pageSheet` finds it. The other `<style>` of such a page puts its
+//! resets in a layer before the sheet's, `@layer zui`, which stands for
+//! zui's defaults, so that the sheet's layers and keywords roll back to the
+//! same values on both sides.
+//!
 //! A test whose two sides differ for a reason zui has yet to fix declares
 //! `pub const known_difference`, a sentence that says the reason. The run
 //! reports it as known and does not fail for it. Once it passes, the run
@@ -38,6 +45,12 @@ const tests = .{
     .{ "align-main", @import("align-main/test.zig") },
     .{ "borders", @import("borders/test.zig") },
     .{ "card", @import("card/test.zig") },
+    .{ "cascade-attached", @import("cascade-attached/test.zig") },
+    .{ "cascade-important", @import("cascade-important/test.zig") },
+    .{ "cascade-keywords", @import("cascade-keywords/test.zig") },
+    .{ "cascade-layers", @import("cascade-layers/test.zig") },
+    .{ "cascade-nesting", @import("cascade-nesting/test.zig") },
+    .{ "cascade-specificity", @import("cascade-specificity/test.zig") },
     .{ "column", @import("column/test.zig") },
     .{ "fit", @import("fit/test.zig") },
     .{ "flex-align", @import("flex-align/test.zig") },
@@ -178,7 +191,7 @@ pub fn main(init: std.process.Init) !void {
 /// three pictures.
 fn run(gpa: Allocator, io: Io, references: Io.Dir, out: Io.Dir, comptime name: []const u8, comptime Test: type) !compare.Result {
     var none: void = {};
-    var window: zui.Window(Backend) = try .initShared(gpa, io, &none, Page(Test), .{}, .{ .size = size, .background = white }, text_options);
+    var window: zui.Window(Backend) = try .initShared(gpa, io, &none, Page(Test), .{}, .{ .size = size, .background = white, .sheet = comptime pageSheet(name) }, text_options);
     defer window.deinit();
     try window.frame();
     const actual: compare.Picture = .{
@@ -227,6 +240,19 @@ fn paintDifference(diff: []u8, expected: compare.Picture, marks: []const compare
             .excused => .{ 0xff, 0xa5, 0x00, 0xff },
             .differing => .{ 0xff, 0x00, 0x00, 0xff },
         };
+    }
+}
+
+/// The text of the `<style id="sheet">` of test `name`'s page, or null for a
+/// page with none.
+fn pageSheet(comptime name: []const u8) ?[]const u8 {
+    comptime {
+        const page = @embedFile(name ++ "/test.html");
+        @setEvalBranchQuota(10 * page.len);
+        const open_tag = "<style id=\"sheet\">";
+        const start = (std.mem.find(u8, page, open_tag) orelse return null) + open_tag.len;
+        const end = std.mem.findPos(u8, page, start, "</style>") orelse @compileError(name ++ "/test.html: the sheet has no </style>");
+        return page[start..end];
     }
 }
 
