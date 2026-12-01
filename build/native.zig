@@ -152,8 +152,7 @@ pub fn module(b: *std.Build, zui: *std.Build.Module) *std.Build.Module {
         .imports = &.{
             .{ .name = "zui", .module = zui },
             .{ .name = "wayland", .module = @import("wayland.zig").module(b, zui) },
-            // `build/vulkan.zig` adds the renderer before this file runs.
-            .{ .name = "vulkan", .module = b.modules.get("vulkan").? },
+            .{ .name = "vulkan", .module = @import("vulkan.zig").module(b, zui) },
             .{ .name = "text", .module = @import("text.zig").module(b, zui) },
             .{ .name = "atspi", .module = atspiModule(b, zui) },
         },
