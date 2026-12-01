@@ -6,6 +6,10 @@
 //! on the window's size. The first column fills what the other two leave,
 //! so a narrower window wraps its paragraph again, and that runs no body.
 //!
+//! The boxes are classes, constants that a box puts fields over with
+//! `with`, and the texts take their size and color from the element around
+//! them, which sets them with `styleText`, unless they set their own.
+//!
 //! When the window closes it logs how often the app woke, how many frames it
 //! drew, and how many times a view's body ran.
 
@@ -33,6 +37,19 @@ const label_box: Color = .rgb(0x303646);
 const edge: Color = .rgb(0x3e63dd);
 const ink: Color = .rgb(0xe6e9ef);
 const muted: Color = .rgb(0x8b93a5);
+
+/// A column of the window, but for its width.
+const column_class: zui.style.Box = .{ .padding = .all(16), .gap = 12, .background = card, .radius = .all(8) };
+/// A box around one label, with an edge on its left.
+const label_class: zui.style.Box = .{
+    .width = .fill,
+    .padding = .symmetric(10, 6),
+    .background = label_box,
+    .border = .{ .widths = .{ .left = 3 }, .color = edge },
+};
+/// The heading over a column, which sets its own size and color over those
+/// the window hands down.
+const heading_look: zui.style.Text = .{ .size = 14, .color = muted, .weight = .semibold };
 
 const wrapped = "A paragraph wraps to the width of its column at the places where " ++
     "Unicode allows a line to break, which in English is between words. The " ++
@@ -65,38 +82,33 @@ const Paragraphs = struct {
             .background = page,
         });
         defer ui.close(root);
+        ui.styleText(.{ .size = 18, .color = ink });
 
         {
             const column = open(ui, .fill, "Wrapped");
             defer ui.close(column);
-            ui.write(wrapped, .{ .size = 18, .color = ink, .width = .fill, .wrap = .words });
+            ui.write(wrapped, .{ .width = .fill, .wrap = .words });
         }
         {
             const column = open(ui, .{ .fixed = 240 }, "Cut labels");
             defer ui.close(column);
             for (labels, 0..) |label, index| {
-                const box = ui.open(.{
-                    .id = .index(index),
-                    .width = .fill,
-                    .padding = .symmetric(10, 6),
-                    .background = label_box,
-                    .border = .{ .widths = .{ .left = 3 }, .color = edge },
-                });
+                const box = ui.open(label_class.with(.{ .id = .index(index) }));
                 defer ui.close(box);
-                ui.write(label, .{ .size = 16, .color = ink, .width = .fill, .overflow = .ellipsis });
+                ui.write(label, .{ .size = 16, .width = .fill, .overflow = .ellipsis });
             }
         }
         {
             const column = open(ui, .{ .fixed = 320 }, "Three lines");
             defer ui.close(column);
-            ui.write(cut, .{ .size = 18, .color = ink, .width = .fill, .wrap = .words, .overflow = .ellipsis, .max_lines = 3 });
+            ui.write(cut, .{ .width = .fill, .wrap = .words, .overflow = .ellipsis, .max_lines = 3 });
         }
     }
 
     /// Opens a column `width` wide under a heading, and returns it to close.
     fn open(ui: *zui.Ui, width: zui.style.Sizing, heading: []const u8) zui.Ui.Node {
-        const column = ui.open(.{ .width = width, .padding = .all(16), .gap = 12, .background = card, .radius = .all(8) });
-        ui.write(heading, .{ .size = 14, .color = muted, .font = .{ .weight = .semibold } });
+        const column = ui.open(column_class.with(.{ .width = width }));
+        ui.write(heading, heading_look);
         return column;
     }
 };

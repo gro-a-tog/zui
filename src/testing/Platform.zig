@@ -43,6 +43,8 @@ pub const Clipboard = struct {
 pub const Window = struct {
     number: input.WindowId,
     logical_size: geometry.Size,
+    /// The shape the last `setCursor` gave the pointer.
+    cursor: backend.Cursor = .default,
     gpa: Allocator,
     clipboard: *Clipboard,
     /// What the last `setTextInput` asked for. Null while the input method
@@ -73,6 +75,10 @@ pub const Window = struct {
 
     pub fn wake(window: *Window) void {
         _ = window;
+    }
+
+    pub fn setCursor(window: *Window, shape: backend.Cursor) void {
+        window.cursor = shape;
     }
 
     /// Puts a copy of `text` on `selection`.

@@ -28,6 +28,7 @@ const moveClip = @import("scene.zig").moveClip;
 const composeScene = @import("scene.zig").compose;
 const event_pass = @import("event_pass.zig");
 const Delivery = event_pass.Delivery;
+const field = @import("field.zig");
 const focus = @import("focus.zig");
 const Tape = @import("Tape.zig");
 const text = @import("text.zig");
@@ -94,6 +95,8 @@ key_took_action: bool = false,
 contexts: std.ArrayList(Tape.Id) = .empty,
 /// Where a worker posts the wake that `Ui.invalidator` hands it.
 wake: ?*input.Wake,
+/// What zui keeps for each text field, by its element's key.
+text_fields: field.Store = .empty,
 /// The clipboard both ways, and what an input method composes.
 text_input: TextInput = .empty,
 
@@ -178,6 +181,7 @@ pub fn deinit(core: *Self) void {
     for (core.scratch.items) |*tape| tape.deinit(gpa);
     core.scratch.deinit(gpa);
     core.contexts.deinit(gpa);
+    core.text_fields.deinit(gpa);
     core.text_input.deinit(gpa);
     core.* = undefined;
 }
@@ -528,6 +532,7 @@ fn layoutView(core: *Self, system: anytype, views: Rows.Slice, index: u32, width
 
 /// Paints the segment of every view that was laid out since the last paint.
 fn paint(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
+    try field.place(core, system);
     const views = core.views.slice();
     const segments = views.items(.segment);
     for (core.repaint.items) |index| {
@@ -739,10 +744,10 @@ pub fn Window(comptime Backend: type) type {
                 .resize => |to| try window.resize(to.size, to.scale),
                 .pointer_move => |to| try Pointer.move(core, to),
                 .pointer_leave => try Pointer.leave(core),
-                .pointer_button => |button| switch (button.button) {
-                    .left => if (button.pressed) try Pointer.press(core, button.position) else try Pointer.release(core, button.position),
-                    // The other buttons reach no view yet.
-                    .middle, .right => try Pointer.move(core, button.position),
+                .pointer_button => |button| if (button.pressed) {
+                    try Pointer.press(core, button.position, button.button);
+                } else {
+                    try Pointer.release(core, button.position, button.button);
                 },
                 .scroll => |scroll| try Pointer.scroll(core, scroll.position, scroll.delta),
                 .key => |key| if (key.pressed) {

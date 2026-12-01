@@ -16,6 +16,7 @@ const log = std.log.scoped(.wayland);
 const Keyboard: type = @import("keyboard");
 const protocols = @import("wayland_protocols");
 const wl = protocols.client.wl;
+const wp = protocols.client.wp;
 const zui = @import("zui");
 const geometry = zui.geometry;
 const input = zui.input;
@@ -37,6 +38,12 @@ pointer: ?*wl.Pointer = null,
 /// The window under the pointer.
 pointer_focus: ?*Window = null,
 pointer_position: geometry.Point = .{},
+/// The serial of the event in which the pointer last entered a window,
+/// which a request for its shape names.
+pointer_serial: u32 = 0,
+/// Gives the pointer its shape by name. Made the first time a window wants
+/// one, from the connection's manager, when the compositor offers it.
+cursor_shape: ?*wp.CursorShapeDeviceV1 = null,
 /// What the pointer scrolled since its last frame.
 scroll: geometry.Point = .{},
 
@@ -143,6 +150,8 @@ fn unbind(seat: *Seat) void {
 
 fn dropPointer(seat: *Seat) void {
     const pointer = seat.pointer orelse return;
+    if (seat.cursor_shape) |device| device.destroy();
+    seat.cursor_shape = null;
     if (pointer.getVersion() >= since.pointer_release) pointer.release() else pointer.destroy();
     seat.pointer = null;
     seat.scroll = .{};
@@ -192,7 +201,10 @@ fn onPointer(seat: *Seat, event: wl.Pointer.Event) void {
             seat.serial = enter.serial;
             const window = connection.windowOf(enter.surface) orelse return;
             seat.pointer_focus = window;
+            seat.pointer_serial = enter.serial;
             seat.pointer_position = .{ .x = pixels(enter.surface_x), .y = pixels(enter.surface_y) };
+            // The compositor forgets the shape when the pointer leaves.
+            seat.showCursor(window);
             connection.push(window, .{ .pointer_move = seat.pointer_position });
         },
         .leave => {
@@ -230,6 +242,36 @@ fn onPointer(seat: *Seat, event: wl.Pointer.Event) void {
         .frame => seat.pushScroll(),
         .axis_source, .axis_stop, .axis_discrete, .axis_value120, .axis_relative_direction => {},
     }
+}
+
+/// Gives the pointer the shape `window` wants, if the pointer is over it.
+/// Where the compositor offers no cursor shape manager this does nothing,
+/// and the pointer keeps the image the compositor gave it.
+pub fn showCursor(seat: *Seat, window: *const Window) void {
+    if (seat.pointer_focus != window) return;
+    const device = seat.cursorShape() orelse return;
+    device.setShape(seat.pointer_serial, shapeOf(window.cursor));
+}
+
+/// The pointer's cursor shape device, made on first use. Null when the seat
+/// has no pointer or the compositor no manager.
+fn cursorShape(seat: *Seat) ?*wp.CursorShapeDeviceV1 {
+    if (seat.cursor_shape) |device| return device;
+    const pointer = seat.pointer orelse return null;
+    const manager = seat.connection.cursor_shape_manager orelse return null;
+    seat.cursor_shape = manager.getPointer(pointer) catch |err| {
+        seat.connection.fail(err);
+        return null;
+    };
+    return seat.cursor_shape;
+}
+
+/// The protocol's name for `cursor`. zui names its shapes as the protocol
+/// does, so a shape it lacks fails to compile here.
+fn shapeOf(cursor: zui.backend.Cursor) wp.CursorShapeDeviceV1.Shape {
+    return switch (cursor) {
+        inline else => |each| @field(wp.CursorShapeDeviceV1.Shape, @tagName(each)),
+    };
 }
 
 /// Whether the compositor groups this pointer's events with `frame`.
@@ -386,6 +428,27 @@ test "a scroll on both axes in one frame is one event" {
     var envelopes: [1]input.Envelope = undefined;
     try std.testing.expectEqual(1, try platform.wait(display_test.milliseconds(1000), &envelopes));
     try std.testing.expectEqual(.pointer_leave, std.meta.activeTag(envelopes[0].event));
+}
+
+test "a shape reaches the compositor when the pointer enters, and at once while it is there" {
+    var platform = try display_test.connect();
+    defer platform.deinit();
+    const window = try platform.openWindow(.{ .title = "shape" });
+    defer platform.closeWindow(window);
+    _ = try display_test.expectEvent(&platform, window, .resize);
+
+    const seat = &platform.connection.seat;
+    if (seat.pointer == null or platform.connection.cursor_shape_manager == null) return error.SkipZigTest;
+    // Away from the window, a shape waits for the pointer.
+    onPointer(seat, .{ .leave = .{ .serial = 0, .surface = window.wl_surface } });
+    window.setCursor(.text);
+    try std.testing.expectEqual(null, seat.cursor_shape);
+    onPointer(seat, .{ .enter = .{ .serial = 0, .surface = window.wl_surface, .surface_x = .fromInt(10), .surface_y = .fromInt(20) } });
+    try std.testing.expect(seat.cursor_shape != null);
+    window.setCursor(.grab);
+    // The compositor takes both requests without a protocol error.
+    try display_test.drain(&platform);
+    try std.testing.expectEqual(.grab, window.cursor);
 }
 
 /// A seat whose keyboard has the US layout and sends its keys to `window`.

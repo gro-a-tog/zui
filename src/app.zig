@@ -74,6 +74,8 @@ pub fn App(comptime Backend: type) type {
             /// Where a worker posts a wake for one of the window's views.
             queue: input.Wake = .init(notify),
             pace: Pace = .unsized,
+            /// The shape the platform was last told to give the pointer.
+            cursor: backend.Cursor = .default,
             /// What the platform's input method was last told.
             text_input: ?input.TextInput = null,
 
@@ -102,6 +104,16 @@ pub fn App(comptime Backend: type) type {
                 _ = io;
                 const window: *Window = @fieldParentPtr("queue", queue);
                 window.platform.wake();
+            }
+
+            /// Tells the platform the pointer's shape when the window's
+            /// pointer has another one than the platform was last told. A
+            /// move or a frame may change it, and neither runs a body for it.
+            fn showCursor(window: *Window) void {
+                const shape = window.content.core.pointer.shape;
+                if (shape == window.cursor) return;
+                window.cursor = shape;
+                window.platform.setCursor(shape);
             }
 
             /// Runs the views that workers woke since the last drain.
@@ -223,6 +235,7 @@ pub fn App(comptime Backend: type) type {
             const window = app.find(envelope.window) orelse return;
             app.stats.events += 1;
             try window.content.dispatch(envelope.event);
+            window.showCursor();
             switch (envelope.event) {
                 .resize => if (window.pace == .unsized) {
                     window.pace = .ready;
@@ -240,6 +253,7 @@ pub fn App(comptime Backend: type) type {
             for (app.windows.items) |window| {
                 if (window.pace != .ready or !window.content.needsFrame()) continue;
                 try window.content.frame();
+                window.showCursor();
                 const drawn = window.content.core.stats;
                 app.stats.frames += 1;
                 app.stats.views_rendered += drawn.views_rendered;
@@ -288,6 +302,9 @@ const Script = struct {
         frame_requests: u32 = 0,
         /// How many times something asked `wait` to return.
         wake_requests: u32 = 0,
+        /// The shapes `setCursor` gave the pointer, oldest first.
+        cursors: [8]backend.Cursor = undefined,
+        cursors_len: usize = 0,
         /// What the app last put on each selection. It points into the
         /// window's own copy, which holds until the next copy.
         copied: std.EnumArray(input.Selection, ?[]const u8) = .initFill(null),
@@ -321,6 +338,11 @@ const Script = struct {
 
         pub fn wake(window: *Window) void {
             window.wake_requests += 1;
+        }
+
+        pub fn setCursor(window: *Window, shape: backend.Cursor) void {
+            window.cursors[window.cursors_len] = shape;
+            window.cursors_len += 1;
         }
 
         pub fn copy(window: *Window, selection: input.Selection, text: []const u8) Allocator.Error!void {
@@ -426,7 +448,9 @@ const Sleeper = struct {
 };
 
 /// A view with one button, which it counts the clicks of. The button has a
-/// hover look and a pressed look, and is the second record of the scene.
+/// hover look, a pressed look and a pointing hand, and is the second record
+/// of the scene. Under it is a label of the same size with an I-beam, which
+/// paints nothing.
 const Clicker = struct {
     pub const Props = struct { log: *Log };
 
@@ -452,9 +476,11 @@ const Clicker = struct {
             .active = .{ .background = pressed },
             .clickable = true,
             .focusable = true,
+            .cursor = .pointer,
         });
         ui.close(button);
         if (ui.wasClicked(button)) props.log.clicks += 1;
+        ui.close(ui.open(.{ .width = .{ .fixed = 100 }, .height = .{ .fixed = 40 }, .cursor = .text }));
     }
 
     fn buttonColor(window: *const TestApp.Window) !geometry.Color {
@@ -718,6 +744,32 @@ test "a look that changes draws a frame and runs no body" {
     try testing.expectEqual(1, log.clicks);
     try testing.expectEqual(5, renderer.draws);
     try testing.expectEqual(Stats{ .wakeups = 9, .events = 10, .frames = 5, .views_rendered = 2, .event_views = 1 }, app.stats);
+}
+
+test "the platform hears of each new pointer shape once, and no body runs for it" {
+    var log: Clicker.Log = .{};
+    var app: TestApp = try .init(testing.allocator, testing.io, .{});
+    defer app.deinit();
+    const window = try app.openWindow(Clicker, .{ .log = &log }, .{});
+    try wake(&app, &.{resized(0, 400, 300)});
+    try wake(&app, &.{frameReady(0)});
+    try testing.expectEqual(0, window.platform.cursors_len);
+
+    try wake(&app, &.{frameReady(0)});
+    // Onto the button, about inside it, and off it to the page.
+    try wake(&app, &.{ pointerMoved(0, 50, 30), pointerMoved(0, 60, 35) });
+    try testing.expectEqualSlices(backend.Cursor, &.{.pointer}, window.platform.cursors[0..window.platform.cursors_len]);
+    try wake(&app, &.{frameReady(0)});
+    try wake(&app, &.{pointerMoved(0, 300, 200)});
+    try testing.expectEqualSlices(backend.Cursor, &.{ .pointer, .default }, window.platform.cursors[0..window.platform.cursors_len]);
+    // Onto the label, which has no look, so no frame is drawn.
+    try wake(&app, &.{frameReady(0)});
+    const draws = window.content.renderer.draws;
+    try wake(&app, &.{pointerMoved(0, 50, 80)});
+    try testing.expectEqualSlices(backend.Cursor, &.{ .pointer, .default, .text }, window.platform.cursors[0..window.platform.cursors_len]);
+    try testing.expectEqual(draws, window.content.renderer.draws);
+    try testing.expectEqual(1, log.runs);
+    try testing.expectEqual(0, app.stats.event_views);
 }
 
 test "a worker's post wakes the platform, and the loop runs the view it names and draws it" {

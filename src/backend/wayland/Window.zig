@@ -51,6 +51,8 @@ buffer_scale: u31 = 1,
 /// Whether the compositor has configured the window. Before that the
 /// window may show nothing and its size is only the one asked for.
 is_configured: bool = false,
+/// The shape the pointer takes over the window.
+cursor: zui.backend.Cursor = .default,
 /// What the window asks of the input method. Null keeps it off.
 text_input: ?input.TextInput = null,
 
@@ -215,6 +217,14 @@ pub fn setTextInput(window: *Window, text_input: ?input.TextInput) void {
 
 pub fn wake(window: *Window) void {
     window.connection.wake.set();
+}
+
+/// Gives the pointer `shape` while it is over the window, at once when it
+/// is there now and each time it enters, through `wp_cursor_shape_v1`. A
+/// compositor without that protocol keeps its own image.
+pub fn setCursor(window: *Window, shape: zui.backend.Cursor) void {
+    window.cursor = shape;
+    window.connection.seat.showCursor(window);
 }
 
 /// Shows `color` over the whole window, from memory shared with the

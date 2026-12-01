@@ -14,6 +14,8 @@ fetches it on the first build.
 cd bench/gpui && cargo build --release
 ```
 
+`run.sh` builds zui's side itself before the rounds, so it never times an old binary. It refuses gpui's binary when a file of `bench/gpui/` is newer than it, and names the command above to build it again.
+
 That writes `bench/gpui/target/release/gpui-bench`.
 
 zui needs the Zig that the repository follows.

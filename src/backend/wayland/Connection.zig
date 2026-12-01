@@ -60,6 +60,9 @@ shm: ?*wl.Shm = null,
 decoration_manager: ?*zxdg.DecorationManagerV1 = null,
 fractional_scale_manager: ?*wp.FractionalScaleManagerV1 = null,
 viewporter: ?*wp.Viewporter = null,
+/// Gives the pointer a shape by name. Without it the pointer over a window
+/// keeps whatever image the compositor gave it.
+cursor_shape_manager: ?*wp.CursorShapeManagerV1 = null,
 
 seat: Seat,
 /// The clipboard and the primary selection of the seat.
@@ -184,6 +187,7 @@ fn destroyGlobals(connection: *Connection) void {
     connection.selections.deinit(connection.gpa);
     connection.input_method.deinit(connection.gpa);
     connection.seat.deinit();
+    if (connection.cursor_shape_manager) |manager| manager.destroy();
     if (connection.viewporter) |viewporter| viewporter.destroy();
     if (connection.fractional_scale_manager) |manager| manager.destroy();
     if (connection.decoration_manager) |manager| manager.destroy();
@@ -422,6 +426,8 @@ fn bind(connection: *Connection, global: Global) Allocator.Error!void {
         if (connection.fractional_scale_manager == null) connection.fractional_scale_manager = try registry.bind(global.name, wp.FractionalScaleManagerV1, global.version);
     } else if (offers(global, wp.Viewporter)) {
         if (connection.viewporter == null) connection.viewporter = try registry.bind(global.name, wp.Viewporter, global.version);
+    } else if (offers(global, wp.CursorShapeManagerV1)) {
+        if (connection.cursor_shape_manager == null) connection.cursor_shape_manager = try registry.bind(global.name, wp.CursorShapeManagerV1, global.version);
     } else if (offers(global, wl.Seat)) {
         try connection.seat.bind(registry, global.name, global.version);
         try connection.attachSeat();
@@ -477,4 +483,5 @@ test offers {
     try std.testing.expect(offers(.{ .name = 2, .interface = "xdg_wm_base", .version = 6 }, xdg.WmBase));
     try std.testing.expect(offers(.{ .name = 3, .interface = "wp_fractional_scale_manager_v1", .version = 1 }, wp.FractionalScaleManagerV1));
     try std.testing.expect(offers(.{ .name = 4, .interface = "wp_viewporter", .version = 1 }, wp.Viewporter));
+    try std.testing.expect(offers(.{ .name = 5, .interface = "wp_cursor_shape_manager_v1", .version = 1 }, wp.CursorShapeManagerV1));
 }
