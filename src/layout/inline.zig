@@ -128,12 +128,12 @@ pub const Box = struct {
     end_x: f32,
 
     /// The top and the bottom of its layout bounds, from its baseline,
-    /// with y growing downward. Half the leading goes above, rounded down
-    /// as the line cache rounds it.
+    /// with y growing downward. Half the leading goes above and half below,
+    /// unrounded, as WebKit's inline layout keeps them, so that an odd
+    /// leading puts the baseline on a half pixel, which paint rounds.
     fn bounds(box: Box) [2]f32 {
-        const leading = box.line_height - box.ascent - box.descent;
-        const above = @floor(leading / 2);
-        return .{ -(box.ascent + above), box.descent + (leading - above) };
+        const half = (box.line_height - box.ascent - box.descent) / 2;
+        return .{ -(box.ascent + half), box.descent + half };
     }
 };
 
