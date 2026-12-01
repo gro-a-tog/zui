@@ -65,18 +65,14 @@ pub const Timer = struct {
 /// A window's timers, the one that comes due first at the front.
 pub const Queue = std.PriorityQueue(Timer, void, Timer.order);
 
-/// The timer whose event pass is under way.
+/// A timer that came due: the view that declared it, and the id it gave
+/// it. `event_pass.Delivery.timer` carries it to the bodies on the path.
 pub const Fired = struct {
     view: u32,
     id: Tape.Id,
 };
 
 const frame_deadline: Io.Timestamp = .{ .nanoseconds = std.math.maxInt(i96) };
-
-/// `event_pass.Delivery` has no case for a timer yet. A wake for a view
-/// that no row holds reaches every body and answers no query, and
-/// `Core.firing` says which timer came due.
-const no_view_woken: event_pass.Delivery = .{ .wake = std.math.maxInt(u32) };
 
 /// Declares timer `id` of view `index`, whose body is rendering. A timer the
 /// view has already keeps its deadline. A new one comes due `delay` after
@@ -169,9 +165,7 @@ pub fn hasFrame(core: *Core) bool {
 }
 
 fn fire(core: *Core, due: Timer) Allocator.Error!void {
-    core.firing = .{ .view = due.view, .id = due.id };
-    defer core.firing = null;
-    try event_pass.run(core, due.view, no_view_woken);
+    try event_pass.run(core, due.view, .{ .timer = .{ .view = due.view, .id = due.id } });
 }
 
 /// The first deadline of a repeating timer after `now`, a whole number of
