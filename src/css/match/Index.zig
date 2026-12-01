@@ -33,6 +33,7 @@ const Allocator = std.mem.Allocator;
 const Sheet = @import("../Sheet.zig");
 const selector = @import("../selector.zig");
 const tokenizer = @import("../tokenizer.zig");
+const Input = @import("Input.zig");
 const Tape = @import("../../Tape.zig");
 const Index = @This();
 
@@ -101,6 +102,12 @@ pub const Entry = struct {
     ancestor_len: u8 = 0,
     /// The filter bits of keys that the ancestors of its subject must have.
     ancestors: [max_ancestor_keys]u16 = undefined,
+    /// The user action pseudo-classes its subject compound holds outside
+    /// any argument, such as `:hover` in `.button:hover`. Matching leaves
+    /// them to the cascade, which applies the entry to an element only
+    /// while the element matches them all, so that a change of them
+    /// matches nothing again.
+    requires: Input.States = .empty,
 };
 
 /// The compounds of a complex selector, left to right, and what stands left
@@ -109,7 +116,7 @@ pub const Complex = struct {
     compounds: Sheet.Range,
     lead: Lead,
     /// Whether some part outside an argument can never match, such as a
-    /// pseudo-element or `:hover`, so that the selector matches nothing.
+    /// pseudo-element or `:target`, so that the selector matches nothing.
     is_never: bool,
 
     pub const empty: Complex = .{ .compounds = .empty, .lead = .none, .is_never = true };
@@ -152,13 +159,15 @@ pub const Prepared = struct {
     kind: Kind,
     /// For `state` and `not_state`, the state.
     state: Tape.Selectable.State = .disabled,
+    /// For `user_state`, the user action pseudo-class.
+    user_state: Input.State = .hover,
 
     /// What it tests of an element.
     pub const Kind = enum(u8) {
         /// Nothing: `*` with no namespace prefix, or a part that is no
         /// simple selector.
         any,
-        /// What no element is, such as a pseudo-element or `:hover`.
+        /// What no element is, such as a pseudo-element or `:target`.
         never,
         tag,
         id,
@@ -167,6 +176,9 @@ pub const Prepared = struct {
         /// A declared state, or the negative of one, such as `:enabled`.
         state,
         not_state,
+        /// A user action pseudo-class, such as `:hover`, which reads what
+        /// the pointer and the keyboard are doing.
+        user_state,
         /// Another pseudo-class, which reads its part of the sheet.
         pseudo,
         nesting,
@@ -279,6 +291,7 @@ pub fn isAnswered(kind: selector.PseudoClass) bool {
         .nth_of_type, .nth_last_of_type, .first_of_type, .last_of_type, .only_of_type => true,
         .enabled, .disabled, .checked, .open, .closed, .invalid, .valid => true,
         .read_only, .read_write, .placeholder_shown, .defined => true,
+        .hover, .active, .focus, .focus_visible, .focus_within => true,
         else => false,
     };
 }
@@ -339,6 +352,8 @@ const Builder = struct {
                     .{ .next = next, .kind = .state, .state = state }
                 else if (negativeStateOf(pseudo.kind)) |state|
                     .{ .next = next, .kind = .not_state, .state = state }
+                else if (Input.stateOf(pseudo.kind)) |state|
+                    .{ .next = next, .kind = .user_state, .user_state = state }
                 else
                     .{ .next = next, .kind = .pseudo },
                 // A pseudo-element is no element, and the lane of
@@ -506,6 +521,7 @@ const Builder = struct {
                 const subject = b.compounds.items[complex.compounds.end - 1];
                 const key = b.keyOf(subject);
                 entry.is_full = complex.lead == .none and complex.compounds.len() == 1 and b.isOnlyKey(subject, key);
+                entry.requires = b.userStatesOf(subject);
                 b.noteAncestors(&entry, complex);
                 try b.entries.append(b.gpa, entry);
                 try b.filings.append(b.gpa, .{ .key = key, .entry = index });
@@ -534,6 +550,16 @@ const Builder = struct {
             i = partEnd(b.sheet.selectors, i);
         }
         return best;
+    }
+
+    /// The user action pseudo-classes a compound holds outside any argument.
+    fn userStatesOf(b: *const Builder, compound: Compound) Input.States {
+        var states: Input.States = .empty;
+        var i = compound.start;
+        while (i < compound.end) : (i = b.prepared[i].next) {
+            if (b.prepared[i].kind == .user_state) states.insert(b.prepared[i].user_state);
+        }
+        return states;
     }
 
     /// Whether a compound tests its key and nothing else, so that every
@@ -716,12 +742,15 @@ test "a rule is filed under the most selective key of its subject" {
     try testing.expectEqualSlices(u32, &.{2}, index.bucket(&index.attributes, @backingInt(Tape.Attribute.Name.named("type"))));
     try testing.expectEqualSlices(u32, &.{3}, index.bucket(&index.tags, @backingInt(Tape.Tag.named("button"))));
     try testing.expectEqualSlices(u32, &.{}, index.bucket(&index.classes, @backingInt(Tape.Class.named("button"))));
-    // `:hover` can never match, so the first rule with it goes nowhere,
-    // and neither does a pseudo-element.
-    try testing.expectEqualSlices(u32, &.{}, index.stateBucket(.disabled));
+    // `:hover` is no key, so its rules go where the rest of their subject
+    // puts them, and a pseudo-element goes nowhere.
+    try testing.expectEqualSlices(u32, &.{4}, index.stateBucket(.disabled));
     try testing.expectEqualSlices(u32, &.{8}, index.stateBucket(.checked));
     try testing.expectEqualSlices(u32, &.{5}, index.universalBucket());
-    try testing.expectEqual(1, index.tags.count());
+    try testing.expectEqualSlices(u32, &.{6}, index.bucket(&index.tags, @backingInt(Tape.Tag.named("a"))));
+    try testing.expectEqual(2, index.tags.count());
+    try testing.expectEqual(Input.States.initOne(.hover), index.entries[4].requires);
+    try testing.expectEqual(Input.States.empty, index.entries[3].requires);
 }
 
 test "a rule that is its whole key matches with no check" {

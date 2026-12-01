@@ -1,0 +1,171 @@
+//! What a frame restyles when a body that runs changes what its elements
+//! declare for selectors: the views it mounts whose bodies do not run keep
+//! their rules, and the invalidation sets of what changed reach the
+//! elements there that a rule can restyle.
+//!
+//! The tests change classes on the random window of `match.random` and
+//! hold every element's columns to those of a window styled from nothing.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const testing = std.testing;
+const random = @import("../match/random.zig");
+const tree = @import("../tree.zig");
+const Tape = @import("../../Tape.zig");
+const Ui = @import("../../Ui.zig");
+const Core = @import("../../Window.zig");
+const TestWindow = @import("../../testing.zig").Window;
+
+/// A root that declares the class `state` names, around two views of its
+/// own, which declare theirs.
+const Toggle = struct {
+    pub const Props = struct { class: *const []const u8, runs: *u32 };
+
+    pub fn render(_: *Toggle, ui: *Ui, props: Props) !void {
+        props.runs.* += 1;
+        const root = ui.open(.{ .classes = &.{Tape.Class.fromName(props.class.*)} });
+        defer ui.close(root);
+        _ = ui.mount(Leaf, .{ .class = "first", .runs = props.runs }, .{ .id = .named("first") });
+        _ = ui.mount(Leaf, .{ .class = "second", .runs = props.runs }, .{ .id = .named("second") });
+    }
+
+    const Leaf = struct {
+        pub const Props = struct { class: []const u8, runs: *u32 };
+
+        pub fn render(_: *Leaf, ui: *Ui, props: Leaf.Props) !void {
+            props.runs.* += 1;
+            ui.close(ui.open(.{ .classes = &.{Tape.Class.fromName(props.class)} }));
+        }
+    };
+};
+
+test "a class a body changes restyles what its sets reach in the views it mounts, which do not run" {
+    var class: []const u8 = "on";
+    var runs: u32 = 0;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Toggle, .{ .class = &class, .runs = &runs }, .{
+        .sheet = ".on .first { padding: 3px } .off > * > .second { padding: 5px }",
+    });
+    defer window.deinit();
+    try window.frame();
+    try testing.expectEqual(3, runs);
+    const core = &window.core;
+    const first = core.views.items(.tape)[0].nodes.items(.payload)[1];
+    const second = core.views.items(.tape)[0].nodes.items(.payload)[2];
+    try testing.expectEqual(3, core.views.items(.tape)[first].nodes.items(.layout)[0].padding.top);
+
+    class = "off";
+    window.invalidate();
+    const styles = core.styles.?;
+    styles.stats = .{};
+    try window.frame();
+    // The root ran, and its views did not.
+    try testing.expectEqual(4, runs);
+    try testing.expectEqual(0, core.views.items(.tape)[first].nodes.items(.layout)[0].padding.top);
+    try testing.expectEqual(5, core.views.items(.tape)[second].nodes.items(.layout)[0].padding.top);
+    // `.on` reaches `.first`, and `.off` reaches `.second`, each once.
+    try testing.expectEqual(2, styles.stats.rematched);
+    try testing.expectEqual(2, styles.stats.alone);
+}
+
+/// `source` with a declaration in each rule's braces, which differs from
+/// rule to rule, so that a rule that matches changes what it styles.
+fn withDeclarations(gpa: Allocator, source: []const u8) ![:0]u8 {
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    var rule: u32 = 0;
+    var rest = source;
+    while (std.mem.find(u8, rest, "{}")) |at| {
+        try out.writer.writeAll(rest[0..at]);
+        try out.writer.print("{{ padding: {d}px; background-color: #{x:0>6} }}", .{ rule % 9, (rule *% 0x9e3779) & 0xffffff });
+        rest = rest[at + 2 ..];
+        rule += 1;
+    }
+    try out.writer.writeAll(rest);
+    return out.toOwnedSliceSentinel(0);
+}
+
+/// The elements of the window in the order of the plan, texts aside.
+fn collectPlan(gpa: Allocator, core: *const Core, index: u32, out: *std.ArrayList(tree.Element)) !void {
+    const nodes = core.views.items(.tape)[index].nodes.slice();
+    for (0..nodes.len) |i| {
+        const node: u32 = @intCast(i);
+        switch (nodes.items(.kind)[node]) {
+            .text => continue,
+            .slot => {
+                try out.append(gpa, .{ .view = index, .node = node });
+                try collectPlan(gpa, core, nodes.items(.payload)[node], out);
+            },
+            .box, .icon => try out.append(gpa, .{ .view = index, .node = node }),
+        }
+    }
+}
+
+/// Fails unless each element of `window` has the columns and the decor of
+/// the element in its place in `fresh`.
+fn expectSameColumns(gpa: Allocator, window: *const TestWindow, fresh: *const TestWindow) !void {
+    var mine: std.ArrayList(tree.Element) = .empty;
+    defer mine.deinit(gpa);
+    var theirs: std.ArrayList(tree.Element) = .empty;
+    defer theirs.deinit(gpa);
+    try collectPlan(gpa, &window.core, Core.root, &mine);
+    try collectPlan(gpa, &fresh.core, Core.root, &theirs);
+    try testing.expectEqual(theirs.items.len, mine.items.len);
+    for (mine.items, theirs.items, 0..) |a, b, e| {
+        const tape_a = &window.core.views.items(.tape)[a.view];
+        const tape_b = &fresh.core.views.items(.tape)[b.view];
+        const same = std.meta.eql(tape_a.nodes.items(.layout)[a.node], tape_b.nodes.items(.layout)[b.node]) and
+            std.meta.eql(tape_a.nodes.items(.paint)[a.node], tape_b.nodes.items(.paint)[b.node]);
+        if (!same) {
+            std.debug.print("plan element {d} differs from a window styled from nothing\n", .{e});
+            return error.TestUnexpectedResult;
+        }
+    }
+}
+
+test "class changes on a random window restyle it as a window styled from nothing" {
+    const gpa = testing.allocator;
+    var plan: random.Plan = try .init(gpa, .{ .elements = 1200, .seed = 31 });
+    defer plan.deinit(gpa);
+    const mixed = try random.mixedSheet(gpa, &plan, 300);
+    defer gpa.free(mixed);
+    const rules = try random.plainRules(gpa, 37, 200, .full);
+    defer gpa.free(rules);
+    const plain = try random.writeRules(gpa, rules);
+    defer gpa.free(plain);
+    const selectors = try random.selectorSheet(gpa, 41, 200, .full);
+    defer gpa.free(selectors);
+    for ([_][:0]const u8{ mixed, plain, selectors }, 0..) |bare, round| {
+        const source = try withDeclarations(gpa, bare);
+        defer gpa.free(source);
+        var window: TestWindow = try .init(gpa, testing.io, random.View, .{ .plan = &plan, .root = 0 }, .{ .sheet = source });
+        defer window.deinit();
+        try window.frame();
+        var elements: std.ArrayList(tree.Element) = .empty;
+        defer elements.deinit(gpa);
+        var prng: std.Random.DefaultPrng = .init(43 + round);
+        const pick = prng.random();
+        var changes: u32 = 0;
+        while (changes < 12) {
+            const e = pick.uintLessThan(u32, @intCast(plan.elements.len));
+            const element = &plan.elements[e];
+            if (element.end - e < 10 or element.is_slot) continue;
+            changes += 1;
+            elements.clearRetainingCapacity();
+            try collectPlan(gpa, &window.core, Core.root, &elements);
+            const class: u16 = @intFromFloat(@as(f32, random.class_count) * pick.float(f32) * pick.float(f32));
+            if (element.class_len == 0) element.class_len = 1;
+            element.classes[0] = class;
+            plan.element_classes[e * 3] = plan.classes[class];
+            window.core.invalidate(elements.items[e].view);
+            try window.frame();
+
+            var fresh: TestWindow = try .init(gpa, testing.io, random.View, .{ .plan = &plan, .root = 0 }, .{ .sheet = source });
+            defer fresh.deinit();
+            try fresh.frame();
+            expectSameColumns(gpa, &window, &fresh) catch |err| {
+                std.debug.print("sheet {d}, change {d}, on plan element {d}\n", .{ round, changes, e });
+                return err;
+            };
+        }
+    }
+}

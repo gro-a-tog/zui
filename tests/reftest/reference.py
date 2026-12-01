@@ -8,6 +8,13 @@ Each page is loaded in a WebKit view of 400 by 300 pixels at scale 1, with
 have loaded, the view's visible region goes to `<out-dir>/<name>.png`, where
 `<name>` is the directory that holds the page.
 
+A page whose `<meta name="input" content="...">` holds steps, split by
+`;`, has them done before the snapshot: `move <x> <y>` sends the view a
+pointer motion, `press <x> <y>` a motion and a press of the left button,
+and `tab` a press of Tab, after an event that gives the window the focus,
+which an offscreen window never gets otherwise. `tests/reftest/main.zig`
+does the same steps to zui's window.
+
 The view sits in an offscreen window, but GTK still needs a display. The
 script runs only as a client of the isolated compositor of the `verify-zui`
 skill, and refuses any other display, so that it never reaches the owner's
@@ -15,10 +22,12 @@ desktop.
 """
 
 import os
+import re
 import sys
 
 WIDTH = 400
 HEIGHT = 300
+INPUT = re.compile(r'<meta name="input" content="([^"]*)">')
 
 
 def refuse_foreign_display():
@@ -47,8 +56,9 @@ def main():
     import gi
 
     gi.require_version("Gtk", "3.0")
+    gi.require_version("Gdk", "3.0")
     gi.require_version("WebKit2", "4.1")
-    from gi.repository import GLib, Gtk, WebKit2
+    from gi.repository import GLib, Gdk, Gtk, WebKit2
 
     out_dir, font_dir = sys.argv[1], os.path.abspath(sys.argv[2])
     pages = sys.argv[3:]
@@ -65,7 +75,65 @@ def main():
     window.show_all()
 
     failures = []
-    state = {"index": -1}
+    state = {"index": -1, "steps": []}
+
+    def devices():
+        seat = Gdk.Display.get_default().get_default_seat()
+        return seat.get_pointer(), seat.get_keyboard()
+
+    def send(kind, device, fill):
+        event = Gdk.Event.new(kind)
+        fill(event)
+        event.set_device(device)
+        view.event(event)
+
+    def move(x, y):
+        def fill(event):
+            event.motion.window = view.get_window()
+            event.motion.x, event.motion.y = x, y
+            event.motion.x_root, event.motion.y_root = x, y
+            event.motion.time = Gdk.CURRENT_TIME
+        send(Gdk.EventType.MOTION_NOTIFY, devices()[0], fill)
+
+    def press(x, y):
+        move(x, y)
+
+        def fill(event):
+            event.button.window = view.get_window()
+            event.button.x, event.button.y = x, y
+            event.button.button = 1
+            event.button.time = Gdk.CURRENT_TIME
+        send(Gdk.EventType.BUTTON_PRESS, devices()[0], fill)
+
+    def tab():
+        keyboard = devices()[1]
+        focus = Gdk.Event.new(Gdk.EventType.FOCUS_CHANGE)
+        focus.focus_change.window = window.get_window()
+        focus.focus_change.in_ = 1
+        focus.set_device(keyboard)
+        window.set_focus(view)
+        window.event(focus)
+        found, keys = Gdk.Keymap.get_for_display(Gdk.Display.get_default()).get_entries_for_keyval(Gdk.KEY_Tab)
+        for kind in (Gdk.EventType.KEY_PRESS, Gdk.EventType.KEY_RELEASE):
+            def fill(event):
+                event.key.window = view.get_window()
+                event.key.keyval = Gdk.KEY_Tab
+                event.key.time = Gdk.CURRENT_TIME
+                if found and keys:
+                    event.key.hardware_keycode = keys[0].keycode
+            send(kind, keyboard, fill)
+
+    def act(steps):
+        for step in steps:
+            words = step.split()
+            if words[0] == "tab":
+                tab()
+            elif words[0] == "move":
+                move(float(words[1]), float(words[2]))
+            elif words[0] == "press":
+                press(float(words[1]), float(words[2]))
+            else:
+                failures.append(f"{pages[state['index']]}: no input step is named {words[0]}")
 
     def next_page():
         state["index"] += 1
@@ -74,7 +142,10 @@ def main():
             return
         path = pages[state["index"]]
         with open(path, encoding="utf-8") as page:
-            view.load_html(page.read(), base_uri)
+            text = page.read()
+        found = INPUT.search(text)
+        state["steps"] = [step.strip() for step in found.group(1).split(";") if step.strip()] if found else []
+        view.load_html(text, base_uri)
 
     def on_load_changed(_view, event):
         if event != WebKit2.LoadEvent.FINISHED:
@@ -98,6 +169,20 @@ def main():
             print(f"reference.py: {path}: {err.message}", file=sys.stderr)
         if not has_inter:
             failures.append(f"{path}: Inter did not load")
+        if not state["steps"]:
+            view.get_snapshot(WebKit2.SnapshotRegion.VISIBLE, WebKit2.SnapshotOptions(0), None, on_snapshot, None)
+            return
+        # The page's input, then two frames for its styles to show.
+        act(state["steps"])
+        view.call_async_javascript_function(
+            "await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));",
+            -1, None, None, None, None, on_input_done, None)
+
+    def on_input_done(_view, result, _data):
+        try:
+            view.call_async_javascript_function_finish(result)
+        except GLib.Error as err:
+            failures.append(f"{pages[state['index']]}: {err.message}")
         view.get_snapshot(WebKit2.SnapshotRegion.VISIBLE, WebKit2.SnapshotOptions(0), None, on_snapshot, None)
 
     def on_snapshot(_view, result, _data):

@@ -387,13 +387,15 @@ test "declared states match as the input pseudo-classes of Selectors Level 4 say
     try outline.expect("input:defined {}", &.{ "checked", "read-only" });
 }
 
-test "pseudo-classes the tree cannot answer, pseudo-elements, namespaces and columns match nothing" {
+test "pseudo-classes the tree cannot answer, pseudo-elements, namespaces and columns match nothing, and user actions with no input" {
     var outline: Outline = try .init(testing.allocator, &.{
         .{ .depth = 0, .tag = "table", .attributes = &.{.{ "lang", "en" }} },
         .{ .depth = 1, .tag = "col", .name = "col" },
         .{ .depth = 1, .tag = "td", .name = "td" },
     });
     defer outline.deinit(testing.allocator);
+    // No pointer and no key reached the window, so no element is hovered,
+    // active or focused.
     const never = [_][:0]const u8{
         ":hover {}",    ":active {}",    ":focus {}",    ":focus-visible {}",   ":focus-within {}",
         ":lang(en) {}", ":dir(ltr) {}",  ":link {}",     ":visited {}",         ":any-link {}",
@@ -453,4 +455,41 @@ test "combinators and :has() reach across views through their slots" {
     try outline.expect(".dark:has(slot label) {}", &.{"panel"});
     try outline.expect(":root {}", &.{"app"});
     try outline.expect("label:only-of-type {}", &.{ "label", "inner-label", "after-slot" });
+}
+
+const Input = @import("Input.zig");
+
+test "the user action pseudo-classes match what the pointer and the keyboard do" {
+    const gpa = testing.allocator;
+    var outline: Outline = try .init(gpa, &.{
+        .{ .depth = 0, .tag = "form", .name = "form" },
+        .{ .depth = 1, .classes = &.{"row"}, .name = "row" },
+        .{ .depth = 2, .tag = "button", .name = "button" },
+        .{ .depth = 2, .tag = "label", .name = "label" },
+        .{ .depth = 1, .tag = "input", .name = "input" },
+    });
+    defer outline.deinit(gpa);
+    const form = outline.find("form");
+    const row = outline.find("row");
+    const button = outline.find("button");
+    // §useraction-pseudos, Overview.bs:2949: the pointer is on the button,
+    // which the left button holds down, so it and every element around it
+    // are hovered and active. The input has the focus, which Tab gave it.
+    var input: Input = .{};
+    defer input.deinit(gpa);
+    try input.hovered.appendSlice(gpa, &.{ button, row, form });
+    try input.active.appendSlice(gpa, &.{ button, row, form });
+    try input.focused.appendSlice(gpa, &.{ outline.find("input"), form });
+    input.is_focus_visible = true;
+    try outline.expectInput(":hover {}", &input, &.{ "form", "row", "button" });
+    try outline.expectInput("button:active {}", &input, &.{"button"});
+    try outline.expectInput(".row:hover > label {}", &input, &.{"label"});
+    try outline.expectInput(":focus {}", &input, &.{"input"});
+    try outline.expectInput(":focus-visible {}", &input, &.{"input"});
+    try outline.expectInput(":focus-within {}", &input, &.{ "form", "input" });
+    try outline.expectInput(":not(:hover) {}", &input, &.{ "label", "input" });
+    try outline.expectInput("form:focus-within :hover:not(:focus) {}", &input, &.{ "row", "button" });
+    // A focus that a click gave an element that is no field shows no ring.
+    input.is_focus_visible = false;
+    try outline.expectInput(":focus-visible {}", &input, &.{});
 }
