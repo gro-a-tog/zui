@@ -13,6 +13,19 @@
 const std = @import("std");
 const zlinter = @import("zlinter");
 
+/// The directories no linter reads, from zui's root. This is the only list:
+/// everything else that holds Zig is linted.
+const unlinted: []const []const u8 = &.{
+    // The decision trail: design candidates and prototypes kept as evidence,
+    // which were never meant to compile.
+    ".audit",
+    // Packages fetched for zui and for this lint package.
+    "zig-pkg",
+    "lint/zig-pkg",
+    // The gpui side of the benchmark, which is Rust with a large build tree.
+    "bench/gpui",
+};
+
 pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Test the project's own rules");
     const zlinter_module = b.dependency("zlinter", .{}).module("zlinter");
@@ -73,17 +86,13 @@ pub fn build(b: *std.Build) void {
     });
     builder.addRule(.{ .custom = .{ .name = "no_unapproved_vtable", .path = "rules/no_unapproved_vtable.zig" } }, .{});
 
-    builder.addPaths(.{
-        .include_dirs = &.{
-            b.path("../src"),
-            b.path("../build"),
-            b.path("rules"),
-        },
-        .include_files = &.{
-            b.path("../build.zig"),
-            b.path("build.zig"),
-        },
-    });
+    // Both linters read every Zig file in the repository, so that a new
+    // directory is linted without anyone adding it to a list. zlinter leaves
+    // out `.zig-cache` and `zig-out` by itself.
+    builder.addPaths(.{ .include_dirs = &.{b.path("..")} });
+    for (unlinted) |directory| {
+        builder.addPaths(.{ .exclude_dirs = &.{b.path(b.fmt("../{s}", .{directory}))} });
+    }
 
     // Run from zui's root, so the linter reports paths relative to it.
     const run_linter = builder.build();
@@ -91,10 +100,14 @@ pub fn build(b: *std.Build) void {
     // A rule that fails its own tests has no business judging the code.
     run_linter.dependOn(test_step);
 
-    // ziglint reads `.ziglint.zon` in zui's root, which lists the paths
-    // and turns off the rules std does not follow.
+    // ziglint reads `.ziglint.zon` in zui's root, which turns off the rules
+    // std does not follow. It cannot exclude a path, so `ziglint.sh` hands
+    // it the files.
     const ziglint = b.dependency("ziglint", .{ .optimize = .ReleaseFast }).artifact("ziglint");
-    const run_ziglint = b.addRunArtifact(ziglint);
+    const run_ziglint = b.addSystemCommand(&.{"sh"});
+    run_ziglint.addFileArg(b.path("ziglint.sh"));
+    run_ziglint.addArtifactArg(ziglint);
+    run_ziglint.addArgs(unlinted);
     run_ziglint.setCwd(b.path(".."));
     run_ziglint.has_side_effects = true;
     run_ziglint.expectExitCode(0);

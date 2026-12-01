@@ -2,8 +2,10 @@
 // lint/README.md describes; the others are off here. zlinter owns naming,
 // unused declarations and deprecated names, so ziglint's Z001, Z006, Z011
 // and Z013 are off as well.
+//
+// This file lists no paths. lint/build.zig hands ziglint every Zig file in
+// the repository, except the directories its `unlinted` list names.
 .{
-    .paths = .{ "src", "build", "lint/rules", "build.zig", "lint/build.zig" },
     .rules = .{
         .Z001 = .{ .enabled = false },
         .Z002 = .{ .enabled = false },
