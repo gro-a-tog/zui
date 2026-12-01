@@ -15,11 +15,6 @@ const Color = zui.geometry.Color;
 const Record = zui.scene.Record;
 const build_options = @import("build_options");
 const Host = @import("harness/Host.zig");
-const png = @import("harness/png.zig");
-
-test {
-    _ = png;
-}
 
 /// The side of the image every scene is drawn into, in device pixels.
 const size = 64;
@@ -114,19 +109,49 @@ const Drawing = struct {
     }
 };
 
-fn save(scene: []const u8, program: []const u8, pixels: []const u8) !void {
+/// Each pixel of a saved image is a square with this many pixels on a side,
+/// so that a small image shows its pixels when opened.
+const magnify = 8;
+
+/// Saves what one program drew for one scene as a PNG.
+fn save(scene: []const u8, program: []const u8, pixels: *const [size * size * 4]u8) !void {
+    const gpa = std.testing.allocator;
     const io = std.testing.io;
     const cwd = std.Io.Dir.cwd();
     try cwd.createDirPath(io, build_options.images_dir);
 
+    const side = size * magnify;
+    const enlarged = try gpa.alloc(u8, side * side * 4);
+    defer gpa.free(enlarged);
+    for (0..side) |y| {
+        for (0..side) |x| {
+            const pixel = pixels[((y / magnify) * size + x / magnify) * 4 ..][0..4].*;
+            enlarged[(y * side + x) * 4 ..][0..4].* = straight(pixel);
+        }
+    }
+
     var path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const path = try std.mem.print(&path_buffer, "{s}/{s}.{s}.png", .{ build_options.images_dir, scene, program });
-    const file = try cwd.createFile(io, path, .{});
-    defer file.close(io);
-    var buffer: [4096]u8 = undefined;
-    var writer = file.writer(io, &buffer);
-    try png.write(std.testing.allocator, &writer.interface, .{ .width = size, .height = size, .pixels = pixels }, .{ .magnify = 8 });
-    try writer.interface.flush();
+    try zui.image.writePngFile(gpa, io, cwd, path, side, side, enlarged);
+}
+
+/// A pixel as a PNG holds it, with straight alpha, from one as a target
+/// holds it, premultiplied.
+fn straight(premultiplied: [4]u8) [4]u8 {
+    const alpha: u32 = premultiplied[3];
+    if (alpha == 0) return @splat(0);
+    var result = premultiplied;
+    for (result[0..3]) |*channel| {
+        channel.* = @intCast(@min(255, (@as(u32, channel.*) * 255 + alpha / 2) / alpha));
+    }
+    return result;
+}
+
+test straight {
+    try std.testing.expectEqual([4]u8{ 255, 0, 0, 255 }, straight(.{ 255, 0, 0, 255 }));
+    // Green that covers half a pixel.
+    try std.testing.expectEqual([4]u8{ 0, 255, 0, 128 }, straight(.{ 0, 128, 0, 128 }));
+    try std.testing.expectEqual([4]u8{ 0, 0, 0, 0 }, straight(.{ 0, 0, 0, 0 }));
 }
 
 const nothing: [4]u8 = .{ 0, 0, 0, 0 };

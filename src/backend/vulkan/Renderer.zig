@@ -612,6 +612,24 @@ pub fn readPixels(renderer: *Renderer, gpa: Allocator) ![]u8 {
     return pixels;
 }
 
+/// Turns pixels that `readPixels` returned into pixels with straight alpha,
+/// in place. A picture file holds straight alpha, and so does what
+/// `zui.image` writes.
+pub fn unpremultiply(pixels: []u8) void {
+    assert(pixels.len % 4 == 0);
+    var index: usize = 0;
+    while (index < pixels.len) : (index += 4) {
+        const pixel = pixels[index..][0..4];
+        const alpha: u32 = pixel[3];
+        // Nothing shows through a pixel with no alpha, and an opaque one is
+        // already its own color.
+        if (alpha == 0 or alpha == 255) continue;
+        for (pixel[0..3]) |*channel| {
+            channel.* = @intCast(@min(255, (@as(u32, channel.*) * 255 + alpha / 2) / alpha));
+        }
+    }
+}
+
 test {
     _ = @import("test.zig");
     _ = @import("software_test.zig");

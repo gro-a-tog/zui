@@ -627,6 +627,27 @@ test "a headless renderer never asks its allocator for memory" {
     try renderer.draw(&drawn);
 }
 
+test "unpremultiply gives the picture straight alpha" {
+    var stage: Stage = try .init(.{ 4, 1 });
+    defer stage.deinit();
+    try stage.add(.{ .clip = everything }, &.{
+        .quad(.{ .rect = .{ .w = 1, .h = 1 }, .background = orange }),
+        .quad(.{ .rect = .{ .x = 1, .w = 1, .h = 1 }, .background = .rgba(0xff800080) }),
+        .quad(.{ .rect = .{ .x = 2, .w = 1, .h = 1 }, .background = .rgba(0xff800040) }),
+    });
+    var picture = try stage.draw();
+    defer picture.deinit();
+    // Half of orange is stored as half of each channel.
+    try picture.expectNear(1, 0, .{ .r = 128, .g = 64, .b = 0, .a = 128 }, 1);
+
+    Renderer.unpremultiply(picture.pixels);
+    try picture.expect(0, 0, orange);
+    // A channel stored in few steps comes back to within one of them.
+    try picture.expectNear(1, 0, .rgba(0xff800080), 2);
+    try picture.expectNear(2, 0, .rgba(0xff800040), 4);
+    try picture.expect(3, 0, .transparent);
+}
+
 test "resize changes the size of the picture" {
     var stage: Stage = try .init(.{ 16, 16 });
     defer stage.deinit();

@@ -13,7 +13,9 @@
 //! the renderers differ by more holds one cause alone, says which renderer
 //! is wrong there, and states the most its cell may differ, so the test
 //! fails when either renderer drifts. The report lists what each part
-//! measured at each scale, and where its largest difference lies.
+//! measured at each scale, and where its largest difference lies. Beside it
+//! go three pictures for each scale: what each renderer drew, and where the
+//! two differ by more than one step, brighter the more they differ.
 //!
 //! A length that must fall on a pixel boundary at every scale is an even
 //! number of logical pixels.
@@ -363,6 +365,8 @@ fn premultiplied(straight: [4]u8) [4]u8 {
 
 test "the software renderer draws every kind of record as this one does" {
     const io = testing.io;
+    const cwd = std.Io.Dir.cwd();
+    try cwd.createDirPath(io, build_options.images_dir);
     var report: std.Io.Writer.Allocating = .init(gpa);
     defer report.deinit();
     const out = &report.writer;
@@ -389,6 +393,11 @@ test "the software renderer draws every kind of record as this one does" {
         try software.draw(&drawn);
         const software_pixels = software.pixels();
 
+        // Opaque black wherever the two agree.
+        const difference_pixels = try gpa.alloc(u8, vulkan_pixels.len);
+        defer gpa.free(difference_pixels);
+        @memset(std.mem.bytesAsSlice([4]u8, difference_pixels), .{ 0, 0, 0, 255 });
+
         try out.print("scale {d}, {d} by {d} device pixels\n", .{ scale, size[0], size[1] });
         for (parts, 0..) |part, index| {
             const origin = cellOrigin(index);
@@ -406,7 +415,11 @@ test "the software renderer draws every kind of record as this one does" {
                     const theirs = premultiplied(software_pixels[at..][0..4].*);
                     var largest: u8 = 0;
                     for (ours, theirs) |a, b| largest = @max(largest, @max(a, b) - @min(a, b));
-                    if (largest > 1) differing += 1;
+                    if (largest > 1) {
+                        differing += 1;
+                        const brightness: u8 = @intCast(@min(255, 63 + @as(u32, largest) * 4));
+                        difference_pixels[at..][0..3].* = @splat(brightness);
+                    }
                     if (largest > difference.largest) {
                         difference = .{ .largest = largest, .x = x, .y = y, .vulkan = ours, .software = theirs };
                     }
@@ -431,6 +444,13 @@ test "the software renderer draws every kind of record as this one does" {
                 overall_scale = scale;
             }
         }
+
+        Renderer.unpremultiply(vulkan_pixels);
+        inline for (.{ "vulkan", "software", "difference" }, .{ vulkan_pixels, software_pixels, difference_pixels }) |name, pixels| {
+            var path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+            const path = try std.mem.print(&path_buffer, "{s}/software-vs-vulkan.{d}.{s}.png", .{ build_options.images_dir, scale, name });
+            try zui.image.writePngFile(gpa, io, cwd, path, size[0], size[1], pixels);
+        }
     }
     try out.print("largest difference in any channel of any pixel, of 255: {d}", .{overall.largest});
     if (overall.largest != 0) {
@@ -438,8 +458,6 @@ test "the software renderer draws every kind of record as this one does" {
     }
     try out.writeByte('\n');
 
-    const cwd = std.Io.Dir.cwd();
-    try cwd.createDirPath(io, build_options.images_dir);
     var path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const path = try std.mem.print(&path_buffer, "{s}/software-vs-vulkan.txt", .{build_options.images_dir});
     try cwd.writeFile(io, .{ .sub_path = path, .data = report.written() });

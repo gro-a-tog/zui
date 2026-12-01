@@ -1,7 +1,7 @@
 //! A program that draws one picture with the Vulkan renderer, for proof by
 //! eye: into a file, or into a window of zui's Wayland platform.
 //!
-//!     vulkan-demo headless <out.pam>
+//!     vulkan-demo headless <out.png>
 //!     vulkan-demo window
 //!
 //! `window` connects to the compositor that `WAYLAND_DISPLAY` names. Run it
@@ -28,7 +28,7 @@ pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     if (args.len == 3 and std.mem.eql(u8, args[1], "headless")) return drawToFile(init, args[2]);
     if (args.len == 2 and std.mem.eql(u8, args[1], "window")) return drawToWindow(init);
-    std.debug.print("usage: vulkan-demo headless <out.pam>\n       vulkan-demo window\n", .{});
+    std.debug.print("usage: vulkan-demo headless <out.png>\n       vulkan-demo window\n", .{});
     std.process.exit(2);
 }
 
@@ -36,8 +36,7 @@ fn logicalSize(size: [2]u32) zui.geometry.Size {
     return .{ .w = @floatFromInt(size[0]), .h = @floatFromInt(size[1]) };
 }
 
-/// Draws the picture as it stands at the end and writes it as a PAM image,
-/// which is a short text header and then the RGBA bytes.
+/// Draws the picture as it stands at the end and saves it as a PNG.
 fn drawToFile(init: std.process.Init, path: []const u8) !void {
     const gpa = init.gpa;
     const io = init.io;
@@ -49,13 +48,8 @@ fn drawToFile(init: std.process.Init, path: []const u8) !void {
     try renderer.draw(&drawn);
     const pixels = try renderer.readPixels(gpa);
     defer gpa.free(pixels);
-
-    var header_buffer: [128]u8 = undefined;
-    const header = try std.mem.print(&header_buffer, "P7\nWIDTH {d}\nHEIGHT {d}\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n", .{ default_size[0], default_size[1] });
-    var file = try std.Io.Dir.cwd().createFile(io, path, .{});
-    defer file.close(io);
-    try file.writeStreamingAll(io, header);
-    try file.writeStreamingAll(io, pixels);
+    Renderer.unpremultiply(pixels);
+    try zui.image.writePngFile(gpa, io, .cwd(), path, default_size[0], default_size[1], pixels);
 }
 
 /// Draws the picture in a window: first with its pill crossing, a frame
