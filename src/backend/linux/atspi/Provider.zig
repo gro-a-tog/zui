@@ -768,3 +768,20 @@ test "an update is copied whole, whatever the window does with its own afterward
     try testing.expectEqualStrings("Clicked 0 times", copied.nodes[1].name);
     try testing.expectEqual(@as(accessibility.Id, @fromBackingInt(2)), copied.nodes[0].children[0]);
 }
+
+test "an update no larger than one before it allocates nothing" {
+    var failing: std.testing.FailingAllocator = .init(testing.allocator, .{});
+    const gpa = failing.allocator();
+    var pending: Pending = .{};
+    defer pending.deinit(gpa);
+    const changes: accessibility.Update = .{ .nodes = &.{
+        .{ .id = accessibility.window_id, .role = .window, .origin = .{}, .children = &.{@fromBackingInt(2)} },
+        .{ .id = @fromBackingInt(2), .role = .label, .name = "Clicked 9 times" },
+    }, .focus = null };
+    try pending.append(gpa, &changes);
+    // The task hands the lists back empty, with their capacity.
+    pending.clear();
+    const before = failing.allocations;
+    try pending.append(gpa, &changes);
+    try testing.expectEqual(before, failing.allocations);
+}
