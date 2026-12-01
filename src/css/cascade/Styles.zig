@@ -68,6 +68,7 @@ const animation = @import("../../animation.zig");
 const Diagnostics = @import("../Diagnostics.zig");
 const Input = @import("../match/Input.zig");
 const Matched = @import("../match/Matched.zig");
+const Declared = @import("../invalidate/Declared.zig");
 const Seen = @import("../invalidate/Seen.zig");
 const Sets = @import("../invalidate/Sets.zig");
 const state_looks = @import("../invalidate/looks.zig");
@@ -108,8 +109,11 @@ has_followers: bool = false,
 pending: std.ArrayList(tree.Element) = .empty,
 stated: std.ArrayList(tree.Element) = .empty,
 /// The elements whose user action states changed, which `followInput`
-/// finds.
+/// finds, and the features that the bodies that ran changed, which
+/// `followBodies` finds, with room to find them by key.
 changes: std.ArrayList(Seen.Change) = .empty,
+declared_changes: std.ArrayList(Declared.Change) = .empty,
+keys: std.AutoHashMapUnmanaged(Tape.Key, u32) = .empty,
 /// The entries of the element being restyled that apply in its states, and
 /// the room `invalidate.looks` cascades each state's entries in.
 applicable: std.ArrayList(u32) = .empty,
@@ -141,6 +145,8 @@ pub const View = struct {
     /// The elements whose columns follow user action states, in
     /// declaration order.
     followers: std.ArrayList(Follower) = .empty,
+    /// What the elements declared for selectors when its body last ran.
+    declared: Declared = .{},
 
     fn deinit(view: *View, gpa: Allocator) void {
         view.motions.deinit(gpa);
@@ -149,6 +155,7 @@ pub const View = struct {
         view.groups.deinit(gpa);
         view.targets.deinit(gpa);
         view.followers.deinit(gpa);
+        view.declared.deinit(gpa);
     }
 
     /// Makes the list of this restyle that of the restyle before, and
@@ -254,6 +261,8 @@ pub fn destroy(styles: *Styles, gpa: Allocator) void {
     styles.pending.deinit(gpa);
     styles.stated.deinit(gpa);
     styles.changes.deinit(gpa);
+    styles.declared_changes.deinit(gpa);
+    styles.keys.deinit(gpa);
     styles.applicable.deinit(gpa);
     styles.scratch.deinit(gpa);
     styles.targets_before.deinit(gpa);
@@ -337,6 +346,7 @@ pub fn forget(styles: *Styles, row: u32) void {
     view.groups.clearRetainingCapacity();
     view.targets.clearRetainingCapacity();
     view.followers.clearRetainingCapacity();
+    view.declared.forget();
 }
 
 /// Finds the rules of the views whose bodies ran, or of every view after a
@@ -349,7 +359,20 @@ pub fn restyle(styles: *Styles, core: *Core) Allocator.Error!void {
     try styles.matched.input.refresh(core.gpa, core);
     try styles.matched.refresh(core.gpa, core, &styles.rules.index);
     for (styles.matched.rematched.items) |row| try styles.restyleView(core, row);
-    try styles.restyleQueued(core);
+    try styles.followBodies(core);
+}
+
+/// Sends the sets of what each body that ran changed in what its elements
+/// declare into the views below it whose bodies did not run, and restyles
+/// alone the elements there whose rules changed.
+fn followBodies(styles: *Styles, core: *Core) Allocator.Error!void {
+    const gpa = core.gpa;
+    styles.declared_changes.clearRetainingCapacity();
+    for (styles.matched.rematched.items) |row| {
+        try styles.views.items[row].declared.take(gpa, core, row, &styles.sets, &styles.keys, &styles.declared_changes);
+    }
+    for (styles.declared_changes.items) |change| try styles.sets.collect(gpa, core, change.feature, change.element, &styles.pending);
+    try styles.settle(core);
 }
 
 /// Restyles each view on the window's queue that this pass has not, and

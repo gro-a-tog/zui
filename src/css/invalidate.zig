@@ -9,13 +9,16 @@
 //! elements it declares, which reaches the views it mounts whose bodies did
 //! not run.
 
+pub const Declared = @import("invalidate/Declared.zig");
 pub const looks = @import("invalidate/looks.zig");
 pub const Seen = @import("invalidate/Seen.zig");
 pub const Sets = @import("invalidate/Sets.zig");
 
 test {
+    _ = Declared;
     _ = looks;
     _ = Seen;
     _ = Sets;
+    _ = @import("invalidate/bodies.zig");
     _ = @import("invalidate/frames.zig");
 }
