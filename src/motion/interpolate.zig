@@ -110,24 +110,41 @@ fn read(comptime T: type, numbers: *const [length(T)]f32) T {
 const decoded: [256]f32 = table: {
     @setEvalBranchQuota(100_000);
     var levels: [256]f32 = undefined;
-    for (&levels, 0..) |*level, i| {
-        const encoded = @as(f64, @floatFromInt(i)) / 255;
-        level.* = @floatCast(if (encoded <= 0.04045)
-            encoded / 12.92
-        else
-            std.math.pow(f64, (encoded + 0.055) / 1.055, 2.4));
-    }
+    for (&levels, 0..) |*level, i| level.* = @floatCast(decode(@floatFromInt(i)));
     break :table levels;
 };
 
-/// The 8-bit sRGB level nearest to an amount of light.
-fn encode(light: f32) u8 {
-    const linear = std.math.clamp(light, 0, 1);
-    const encoded = if (linear <= 0.0031308)
-        linear * 12.92
+/// The light at which the nearest level stops being `i` and becomes `i + 1`.
+const boundaries: [255]f32 = table: {
+    @setEvalBranchQuota(100_000);
+    var lights: [255]f32 = undefined;
+    for (&lights, 0..) |*light, i| light.* = @floatCast(decode(@as(f64, @floatFromInt(i)) + 0.5));
+    break :table lights;
+};
+
+/// The transfer function of sRGB, for a level from 0 to 255 that need not be
+/// whole.
+fn decode(level: f64) f64 {
+    const encoded = level / 255;
+    return if (encoded <= 0.04045)
+        encoded / 12.92
     else
-        1.055 * std.math.pow(f32, linear, 1.0 / 2.4) - 0.055;
-    return @round(encoded * 255);
+        std.math.pow(f64, (encoded + 0.055) / 1.055, 2.4);
+}
+
+/// The 8-bit sRGB level nearest to an amount of light. Light outside 0 to 1
+/// gives the nearest end.
+///
+/// Searching the boundaries between levels takes eight comparisons, where
+/// the inverse of the transfer function takes a `pow`. It also returns
+/// exactly the level a color was decoded from.
+fn encode(light: f32) u8 {
+    var level: u8 = 0;
+    comptime var step = 128;
+    inline while (step > 0) : (step /= 2) {
+        if (light >= boundaries[level + step - 1]) level += step;
+    }
+    return level;
 }
 
 test lerp {
