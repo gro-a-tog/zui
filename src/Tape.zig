@@ -109,6 +109,9 @@ pub const Text = struct {
     font: text.Font,
     /// The font size in logical pixels.
     size: f32,
+    /// The distance from one baseline to the next in logical pixels, or 0
+    /// for what the font's metrics give.
+    line_height: f32,
     color: geometry.Color,
     wrap: style.Wrap,
     /// The shaped line of this text, as the last layout or paint found it.

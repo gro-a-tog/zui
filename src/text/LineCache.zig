@@ -1,7 +1,8 @@
 //! Shaped lines, kept between frames.
 //!
-//! A line is found by one hash of its bytes, its font and its size, or with
-//! no hash at all through the `text.LineRef` an earlier lookup returned. A
+//! A line is found by one hash of its bytes, its font, its size and its line
+//! height, or with no hash at all through the `text.LineRef` an earlier
+//! lookup returned. A
 //! slot keeps its index for as long as its line lives, and its generation
 //! changes when the line is evicted, so a reference to an evicted line reads
 //! as a miss. A line keeps its bytes, and a lookup compares them, so two
@@ -59,25 +60,35 @@ pub const Key = struct {
     font: text.Font,
     /// The font size, as `text.GlyphKey.sizeFromPixels` gives it.
     size: u32,
+    /// The distance from one baseline to the next, in the units of `size`,
+    /// or `font_line_height` for the font's own.
+    line_height: u32,
     /// The length of the text in bytes.
     len: u32,
 
-    /// One pass over the bytes. The font and the size seed it.
-    pub fn init(bytes: []const u8, font: text.Font, size: u32) Key {
+    /// One pass over the bytes. The font, the size and the line height seed
+    /// it.
+    pub fn init(bytes: []const u8, font: text.Font, size: u32, line_height: u32) Key {
         const face = (@as(u64, @backingInt(font.family)) << 32) | size;
-        const look = (@as(u64, @backingInt(font.weight)) << 1) | @intFromBool(font.italic);
+        const look = (@as(u64, line_height) << 9) | (@as(u64, @backingInt(font.weight)) << 1) | @intFromBool(font.italic);
         return .{
             .hash = std.hash.Wyhash.hash(face ^ (look *% 0x9e3779b97f4a7c15), bytes),
             .font = font,
             .size = size,
+            .line_height = line_height,
             .len = @intCast(bytes.len),
         };
     }
 
     pub fn eql(a: Key, b: Key) bool {
-        return a.hash == b.hash and a.len == b.len and a.size == b.size and std.meta.eql(a.font, b.font);
+        return a.hash == b.hash and a.len == b.len and a.size == b.size and a.line_height == b.line_height and
+            std.meta.eql(a.font, b.font);
     }
 };
+
+/// The line height of a `Key` whose rows are as far apart as the font's
+/// metrics put them.
+pub const font_line_height = 0;
 
 /// One shaped text. Lengths are in device pixels.
 pub const Line = struct {
@@ -124,9 +135,11 @@ pub const Line = struct {
     /// The generation of the atlas the records point into.
     records_generation: u32,
 
-    /// Whether this is the line of these bytes in this font at this size.
-    pub fn isFor(line: *const Line, bytes: []const u8, font: text.Font, size: u32) bool {
-        return line.key.size == size and std.meta.eql(line.key.font, font) and std.mem.eql(u8, line.text, bytes);
+    /// Whether this is the line of these bytes in this font at this size,
+    /// with rows this far apart.
+    pub fn isFor(line: *const Line, bytes: []const u8, font: text.Font, size: u32, line_height: u32) bool {
+        return line.key.size == size and line.key.line_height == line_height and
+            std.meta.eql(line.key.font, font) and std.mem.eql(u8, line.text, bytes);
     }
 
     /// The rows for the last limit asked.
@@ -270,7 +283,12 @@ pub fn insert(cache: *LineCache, gpa: Allocator, key: Key, bytes: []const u8, sh
 
     const ascent = @round(shaped.metrics.ascent);
     const descent = @round(shaped.metrics.descent);
-    const line_gap = @round(shaped.metrics.line_gap);
+    // A line height the key states lands on whole pixels as the font's own
+    // does, so that every row starts on one.
+    const line_height = if (key.line_height == font_line_height)
+        ascent + descent + @round(shaped.metrics.line_gap)
+    else
+        @round(@as(f32, @floatFromInt(key.line_height)) / 64);
     line.* = .{
         .key = key,
         .generation = line.generation,
@@ -286,9 +304,10 @@ pub fn insert(cache: *LineCache, gpa: Allocator, key: Key, bytes: []const u8, sh
         .wrapped = .{},
         .whole = .{},
         .content_width = contentWidth(breaks),
-        .line_height = ascent + descent + line_gap,
-        // Half the gap goes above the text, as it does in a line box.
-        .baseline = @floor(line_gap / 2) + ascent,
+        .line_height = line_height,
+        // Half of what the line has beyond the ascent and the descent goes
+        // above the text, as it does in a line box.
+        .baseline = @floor((line_height - ascent - descent) / 2) + ascent,
         .records = &.{},
         .record_count = 0,
         .records_scale = 0,
@@ -402,11 +421,11 @@ fn testLineBytes(text_len: usize, glyph_count: usize) usize {
 
 /// Inserts `bytes` in the test font at 16 pixels.
 fn testInsert(cache: *LineCache, gpa: Allocator, bytes: []const u8, shaped: Shaped) !text.LineRef {
-    return cache.insert(gpa, .init(bytes, test_font, 1024), bytes, shaped);
+    return cache.insert(gpa, .init(bytes, test_font, 1024, font_line_height), bytes, shaped);
 }
 
 fn testFind(cache: *LineCache, bytes: []const u8) ?text.LineRef {
-    return cache.find(.init(bytes, test_font, 1024), bytes);
+    return cache.find(.init(bytes, test_font, 1024, font_line_height), bytes);
 }
 
 test "a line is found by its bytes and by its reference" {
@@ -420,9 +439,10 @@ test "a line is found by its bytes and by its reference" {
     try std.testing.expect(cache.touch(ref));
     try std.testing.expectEqual(5, cache.at(ref).glyphs.len);
     try std.testing.expectEqualStrings("hello", cache.at(ref).text);
-    try std.testing.expect(cache.at(ref).isFor("hello", test_font, 1024));
-    try std.testing.expect(!cache.at(ref).isFor("hellp", test_font, 1024));
-    try std.testing.expect(!cache.at(ref).isFor("hello", test_font, 1025));
+    try std.testing.expect(cache.at(ref).isFor("hello", test_font, 1024, font_line_height));
+    try std.testing.expect(!cache.at(ref).isFor("hellp", test_font, 1024, font_line_height));
+    try std.testing.expect(!cache.at(ref).isFor("hello", test_font, 1025, font_line_height));
+    try std.testing.expect(!cache.at(ref).isFor("hello", test_font, 1024, 1280));
     try std.testing.expectEqual(1, cache.count());
     try std.testing.expectEqual(testLineBytes(5, 5), cache.bytes);
 
@@ -435,22 +455,23 @@ test "the bytes, the font and the size each tell two lines apart" {
     var cache: LineCache = .init(1 << 20);
     defer cache.deinit(gpa);
 
-    const Case = struct { bytes: []const u8, font: text.Font = test_font, size: u32 = 1024 };
+    const Case = struct { bytes: []const u8, font: text.Font = test_font, size: u32 = 1024, line_height: u32 = font_line_height };
     const cases = [_]Case{
         .{ .bytes = "hello" },
         .{ .bytes = "hellp" },
         .{ .bytes = "hello", .size = 1025 },
+        .{ .bytes = "hello", .line_height = 1280 },
         .{ .bytes = "hello", .font = .{ .family = .mono } },
         .{ .bytes = "hello", .font = .{ .weight = .bold } },
         .{ .bytes = "hello", .font = .{ .italic = true } },
     };
     var refs: [cases.len]text.LineRef = undefined;
     for (cases, &refs) |case, *ref| {
-        ref.* = try cache.insert(gpa, .init(case.bytes, case.font, case.size), case.bytes, testShaped(5, &.{}));
+        ref.* = try cache.insert(gpa, .init(case.bytes, case.font, case.size, case.line_height), case.bytes, testShaped(5, &.{}));
     }
     try std.testing.expectEqual(cases.len, cache.count());
     for (cases, refs, 0..) |case, ref, index| {
-        try std.testing.expectEqual(ref, cache.find(.init(case.bytes, case.font, case.size), case.bytes).?);
+        try std.testing.expectEqual(ref, cache.find(.init(case.bytes, case.font, case.size, case.line_height), case.bytes).?);
         for (refs[0..index]) |earlier| try std.testing.expect(earlier.index != ref.index);
     }
 }
@@ -461,7 +482,7 @@ test "two texts with one hash are never taken for each other" {
     defer cache.deinit(gpa);
 
     // No two such texts are at hand, so the test gives both one key.
-    const key: Key = .init("Count: 5", test_font, 1024);
+    const key: Key = .init("Count: 5", test_font, 1024, font_line_height);
     const five = try cache.insert(gpa, key, "Count: 5", testShaped(8, &.{}));
     try std.testing.expectEqual(five, cache.find(key, "Count: 5").?);
     try std.testing.expectEqual(null, cache.find(key, "Count: 6"));
@@ -530,7 +551,7 @@ test "many lines through a small cache leave it whole" {
         const which = random.uintLessThan(u32, refs.len);
         const bytes = try std.mem.print(&name, "{d:0>2}", .{which});
         if (cache.touch(refs[which])) {
-            try std.testing.expect(cache.at(refs[which]).isFor(bytes, test_font, 1024));
+            try std.testing.expect(cache.at(refs[which]).isFor(bytes, test_font, 1024, font_line_height));
             continue;
         }
         try std.testing.expectEqual(null, testFind(&cache, bytes));

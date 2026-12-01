@@ -103,7 +103,8 @@ pub fn check(comptime Stack: type) void {
     }
 }
 
-/// A line that `System.line` found or shaped. A reference to a line that was
+/// A line that `System.line` found or shaped: a text in one font, at one
+/// size, with one distance between its rows. A reference to a line that was
 /// evicted since reads as a miss.
 pub const LineRef = struct {
     index: u32,

@@ -71,10 +71,12 @@ pub fn System(comptime Stack: type) type {
             system.* = undefined;
         }
 
-        /// Finds or shapes a text in a font at a size of `px` device pixels.
+        /// Finds or shapes a text in a font at a size of `px` device pixels,
+        /// with its rows `line_height` device pixels apart, or as far apart
+        /// as the font's metrics put them when that is null.
         ///
         /// `ref` is `.none`, or what an earlier call returned for the same
-        /// bytes, font and size. While that line is still cached the lookup
+        /// bytes, font, size and line height. While that line is still cached the lookup
         /// reads nothing of the text. Otherwise one hash of the bytes and
         /// one comparison find the line, and a miss shapes it and may evict
         /// the lines used longest ago.
@@ -87,9 +89,10 @@ pub fn System(comptime Stack: type) type {
         /// passes it here first, which costs a compare for a line that is
         /// still there.
         ///
-        /// The size is kept to a sixty-fourth of a pixel. Asserts that
-        /// `bytes` is no longer than a `u32` can count, and in safe builds
-        /// that `ref` is to a line of these bytes, font and size.
+        /// The size is kept to a sixty-fourth of a pixel, and a line height
+        /// to the nearest whole pixel. Asserts that `bytes` is no longer
+        /// than a `u32` can count, and in safe builds that `ref` is to a
+        /// line of these bytes, font, size and line height.
         pub fn line(
             system: *Self,
             gpa: Allocator,
@@ -97,13 +100,15 @@ pub fn System(comptime Stack: type) type {
             bytes: []const u8,
             font: text.Font,
             px: f32,
+            line_height: ?f32,
         ) Error!text.LineRef {
             const size = text.GlyphKey.sizeFromPixels(px);
+            const row_distance = if (line_height) |distance| text.GlyphKey.sizeFromPixels(distance) else LineCache.font_line_height;
             if (system.lines.touch(ref)) {
-                if (builtin.mode.runtimeSafety()) assert(system.lines.at(ref).isFor(bytes, font, size));
+                if (builtin.mode.runtimeSafety()) assert(system.lines.at(ref).isFor(bytes, font, size, row_distance));
                 return ref;
             }
-            const key: LineCache.Key = .init(bytes, font, size);
+            const key: LineCache.Key = .init(bytes, font, size, row_distance);
             if (system.lines.find(key, bytes)) |found| return found;
 
             const face = try system.matchFont(gpa, font);
@@ -269,26 +274,26 @@ test "a line shapes once, and a second lookup hits" {
     var system: TestSystem = try .init(gpa, std.testing.io, .{});
     defer system.deinit(gpa);
 
-    const first = try system.line(gpa, .none, "hello", .{}, 16);
+    const first = try system.line(gpa, .none, "hello", .{}, 16, null);
     try std.testing.expectEqual(1, system.stack.shape_calls);
     try std.testing.expectEqual(1, system.stack.match_calls);
 
     // Found by its hash, then by its reference.
-    try std.testing.expectEqual(first, try system.line(gpa, .none, "hello", .{}, 16));
-    try std.testing.expectEqual(first, try system.line(gpa, first, "hello", .{}, 16));
+    try std.testing.expectEqual(first, try system.line(gpa, .none, "hello", .{}, 16, null));
+    try std.testing.expectEqual(first, try system.line(gpa, first, "hello", .{}, 16, null));
     try std.testing.expectEqual(1, system.stack.shape_calls);
     try std.testing.expectEqual(1, system.stack.match_calls);
 
     // Other bytes, another size and another font are other lines.
-    const other_bytes = try system.line(gpa, .none, "hellp", .{}, 16);
-    const other_size = try system.line(gpa, .none, "hello", .{}, 18);
-    const other_font = try system.line(gpa, .none, "hello", .{ .weight = .bold }, 16);
+    const other_bytes = try system.line(gpa, .none, "hellp", .{}, 16, null);
+    const other_size = try system.line(gpa, .none, "hello", .{}, 18, null);
+    const other_font = try system.line(gpa, .none, "hello", .{ .weight = .bold }, 16, null);
     try std.testing.expectEqual(4, system.stack.shape_calls);
     try std.testing.expectEqual(2, system.stack.match_calls);
     for ([_]text.LineRef{ other_bytes, other_size, other_font }) |other| {
         try std.testing.expect(other.index != first.index);
     }
-    try std.testing.expectEqual(first, try system.line(gpa, .none, "hello", .{}, 16));
+    try std.testing.expectEqual(first, try system.line(gpa, .none, "hello", .{}, 16, null));
     try std.testing.expectEqual(4, system.stack.shape_calls);
 }
 
@@ -298,15 +303,15 @@ test "a stale reference misses and the line is shaped again" {
     var system: TestSystem = try .init(gpa, std.testing.io, .{ .line_budget = 1 });
     defer system.deinit(gpa);
 
-    const first = try system.line(gpa, .none, "first", .{}, 16);
-    try std.testing.expectEqual(first, try system.line(gpa, first, "first", .{}, 16));
+    const first = try system.line(gpa, .none, "first", .{}, 16, null);
+    try std.testing.expectEqual(first, try system.line(gpa, first, "first", .{}, 16, null));
     try std.testing.expectEqual(1, system.stack.shape_calls);
 
-    _ = try system.line(gpa, .none, "second", .{}, 16);
+    _ = try system.line(gpa, .none, "second", .{}, 16, null);
     try std.testing.expectEqual(2, system.stack.shape_calls);
     try std.testing.expectEqual(1, system.lines.count());
 
-    const again = try system.line(gpa, first, "first", .{}, 16);
+    const again = try system.line(gpa, first, "first", .{}, 16, null);
     try std.testing.expectEqual(3, system.stack.shape_calls);
     try std.testing.expect(!std.meta.eql(first, again));
     try std.testing.expectEqual(geometry.Size{ .w = 40, .h = 16 }, system.measure(again, null));
@@ -318,7 +323,7 @@ test "wrapping to the width of seven glyphs gives two rows and shapes nothing" {
     defer system.deinit(gpa);
 
     // At 16 pixels a glyph advances by 8 and a line is 16 tall.
-    const ref = try system.line(gpa, .none, "aaa bbb ccc", .{}, 16);
+    const ref = try system.line(gpa, .none, "aaa bbb ccc", .{}, 16, null);
     try std.testing.expectEqual(geometry.Size{ .w = 11 * 8, .h = 16 }, system.measure(ref, null));
 
     // "aaa bbb" is seven glyphs, the space after it hangs, and "ccc" is three.
@@ -343,7 +348,7 @@ test "hard line breaks start rows, and the last one opens an empty row" {
     var out: std.ArrayList(scene.Record) = .empty;
     defer out.deinit(gpa);
 
-    const ref = try system.line(gpa, .none, "ab\r\ncde\n", .{}, 16);
+    const ref = try system.line(gpa, .none, "ab\r\ncde\n", .{}, 16, null);
     // One call for "ab" and one for "cde": a terminator is never shaped.
     try std.testing.expectEqual(2, system.stack.shape_calls);
     try std.testing.expectEqual(5, system.lines.at(ref).glyphs.len);
@@ -358,9 +363,41 @@ test "hard line breaks start rows, and the last one opens an empty row" {
         .{ .x = 16, .y = 16, .w = 8, .h = 12 },
     }, out.items);
 
-    const empty = try system.line(gpa, .none, "", .{}, 16);
+    const empty = try system.line(gpa, .none, "", .{}, 16, null);
     try std.testing.expectEqual(2, system.stack.shape_calls);
     try std.testing.expectEqual(geometry.Size{ .w = 0, .h = 16 }, system.measure(empty, null));
+}
+
+test "a stated line height sets the rows apart and puts the text in the middle of its row" {
+    const gpa = std.testing.allocator;
+    var system: TestSystem = try .init(gpa, std.testing.io, .{});
+    defer system.deinit(gpa);
+    var target: scene.Scene = .empty;
+    defer target.deinit(gpa);
+    var out: std.ArrayList(scene.Record) = .empty;
+    defer out.deinit(gpa);
+
+    // At 16 pixels the ascent is 12 and the descent 4. A line of 24 has 8
+    // more, of which 4 go above the text.
+    const spaced = try system.line(gpa, .none, "a\nb", .{}, 16, 24);
+    try std.testing.expectEqual(geometry.Size{ .w = 8, .h = 2 * 24 }, system.measure(spaced, null));
+    try system.emit(gpa, spaced, .{ .color = red }, &target, &out);
+    try expectRects(&.{ .{ .x = 0, .y = 4, .w = 8, .h = 12 }, .{ .x = 0, .y = 28, .w = 8, .h = 12 } }, out.items);
+
+    // The same text with the font's own line height is another line.
+    const natural = try system.line(gpa, .none, "a\nb", .{}, 16, null);
+    try std.testing.expect(natural.index != spaced.index);
+    try std.testing.expectEqual(geometry.Size{ .w = 8, .h = 2 * 16 }, system.measure(natural, null));
+    try std.testing.expectEqual(spaced, try system.line(gpa, .none, "a\nb", .{}, 16, 24));
+    try std.testing.expectEqual(spaced, try system.line(gpa, spaced, "a\nb", .{}, 16, 24));
+
+    // A line height lands on a whole pixel, and one smaller than the font
+    // lets the rows overlap: 10 is 6 less, of which 3 come off the top.
+    out.clearRetainingCapacity();
+    const tight = try system.line(gpa, .none, "a\nb", .{}, 16, 10.4);
+    try std.testing.expectEqual(geometry.Size{ .w = 8, .h = 2 * 10 }, system.measure(tight, null));
+    try system.emit(gpa, tight, .{ .color = red }, &target, &out);
+    try expectRects(&.{ .{ .x = 0, .y = -3, .w = 8, .h = 12 }, .{ .x = 0, .y = 7, .w = 8, .h = 12 } }, out.items);
 }
 
 test "a second emit copies the records to its origin and asks the stack and the atlas nothing" {
@@ -372,7 +409,7 @@ test "a second emit copies the records to its origin and asks the stack and the 
     var out: std.ArrayList(scene.Record) = .empty;
     defer out.deinit(gpa);
 
-    const ref = try system.line(gpa, .none, "ab a", .{}, 16);
+    const ref = try system.line(gpa, .none, "ab a", .{}, 16, null);
     try system.emit(gpa, ref, .{ .origin = .{ .x = 10, .y = 20 }, .color = red }, &target, &out);
 
     // A box is 8 by 12 and stands on the baseline, 12 below the top. The
@@ -422,8 +459,8 @@ test "a warm line, measure and emit allocate nothing" {
         out.clearRetainingCapacity();
         const before = failing;
 
-        ref = try system.line(gpa, ref, bytes, .{}, 16);
-        try std.testing.expectEqual(ref, try system.line(gpa, .none, bytes, .{}, 16));
+        ref = try system.line(gpa, ref, bytes, .{}, 16, null);
+        try std.testing.expectEqual(ref, try system.line(gpa, .none, bytes, .{}, 16, null));
         frame.* = .{ system.measure(ref, null), system.measure(ref, width) };
         try system.emit(gpa, ref, .{ .color = red, .width = width }, &target, &out);
 
@@ -452,7 +489,7 @@ test "wrapped rows are emitted one line height apart, each from the left" {
     var out: std.ArrayList(scene.Record) = .empty;
     defer out.deinit(gpa);
 
-    const ref = try system.line(gpa, .none, "aa bb", .{}, 16);
+    const ref = try system.line(gpa, .none, "aa bb", .{}, 16, null);
     try system.emit(gpa, ref, .{ .color = red, .width = 3 * 8 }, &target, &out);
     try expectRects(&.{
         .{ .x = 0, .y = 0, .w = 8, .h = 12 },
@@ -488,7 +525,7 @@ test "records are in logical pixels at any scale" {
     defer out.deinit(gpa);
 
     // A 16 pixel font on a display of scale 2 is shaped at 32 device pixels.
-    const ref = try system.line(gpa, .none, "ab", .{}, 32);
+    const ref = try system.line(gpa, .none, "ab", .{}, 32, null);
     try std.testing.expectEqual(geometry.Size{ .w = 32, .h = 32 }, system.measure(ref, null));
     try system.emit(gpa, ref, .{ .origin = .{ .x = 5, .y = 7 }, .color = red, .scale = 2 }, &target, &out);
     try std.testing.expectEqualSlices(scene.Record, &.{
@@ -512,7 +549,7 @@ test "a color glyph is an image record that takes only the alpha of the text col
     var out: std.ArrayList(scene.Record) = .empty;
     defer out.deinit(gpa);
 
-    const ref = try system.line(gpa, .none, "a\u{1F600}", .{}, 16);
+    const ref = try system.line(gpa, .none, "a\u{1F600}", .{}, 16, null);
     try system.emit(gpa, ref, .{ .color = .rgba(0xff000080) }, &target, &out);
     try std.testing.expectEqualSlices(scene.Record, &.{
         .glyph(.{ .x = 0, .y = 0, .w = 8, .h = 12 }, .{ .x = 1, .y = 1, .w = 8, .h = 12 }, 0, .rgba(0xff000080)),
@@ -571,7 +608,7 @@ test "a pen between pixels picks the bitmap for its quarter" {
     var out: std.ArrayList(scene.Record) = .empty;
     defer out.deinit(gpa);
 
-    const ref = try system.line(gpa, .none, "aaaaa", .{}, 16);
+    const ref = try system.line(gpa, .none, "aaaaa", .{}, 16, null);
     try std.testing.expectEqual(geometry.Size{ .w = 7, .h = 16 }, system.measure(ref, null));
     try system.emit(gpa, ref, .{ .color = red }, &target, &out);
 
@@ -598,13 +635,13 @@ test "a line is painted again after the atlas starts over" {
     // At 2,000 pixels a box is 1,000 by 1,500, so a page holds two and the
     // atlas holds eight.
     const px = 2000;
-    const eight = try system.line(gpa, .none, "abcdefgh", .{}, px);
+    const eight = try system.line(gpa, .none, "abcdefgh", .{}, px, null);
     try system.emit(gpa, eight, .{ .color = red }, &target, &out);
     try std.testing.expectEqual(0, system.atlas.generation);
     try std.testing.expectEqual(scene.atlas_max_pages - 1, out.items[7].page);
 
     out.clearRetainingCapacity();
-    const two = try system.line(gpa, .none, "ab", .{}, px);
+    const two = try system.line(gpa, .none, "ab", .{}, px, null);
     try system.emit(gpa, two, .{ .color = red }, &target, &out);
     try std.testing.expectEqual(0, system.atlas.generation);
     try std.testing.expectEqual([2]u16{ 0, 1 }, .{ out.items[0].page, out.items[0].a[0] });
@@ -614,7 +651,7 @@ test "a line is painted again after the atlas starts over" {
     // and the line is made again from its first glyph, so no record points
     // at a cleared page.
     out.clearRetainingCapacity();
-    const four = try system.line(gpa, .none, "abxy", .{}, px);
+    const four = try system.line(gpa, .none, "abxy", .{}, px, null);
     try system.emit(gpa, four, .{ .color = red }, &target, &out);
     try std.testing.expectEqual(1, system.atlas.generation);
     try std.testing.expectEqual(4, out.items.len);
@@ -639,6 +676,6 @@ test "a line is painted again after the atlas starts over" {
 
     target.uploads.clearRetainingCapacity();
     target.upload_bytes.clearRetainingCapacity();
-    const nine = try system.line(gpa, .none, "abcdefghi", .{}, px);
+    const nine = try system.line(gpa, .none, "abcdefghi", .{}, px, null);
     try std.testing.expectError(error.AtlasFull, system.emit(gpa, nine, .{ .color = red }, &target, &out));
 }

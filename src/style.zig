@@ -77,6 +77,10 @@ pub const Text = struct {
     font: text.Font = .{},
     /// The font size in logical pixels.
     size: f32 = 14,
+    /// The distance from one baseline to the next in logical pixels, or null
+    /// for what the font's metrics give. Whatever it has beyond the font's
+    /// ascent and descent goes half above the text and half below.
+    line_height: ?f32 = null,
     color: Color = .rgb(0x000000),
     wrap: Wrap = .none,
     /// The element is as high as its rows. A text that wraps does so at the

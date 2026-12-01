@@ -29,7 +29,7 @@ pub fn measure(
     width: ?f32,
 ) @TypeOf(system.*).Error!geometry.Size {
     const run = &tape.texts.items[index];
-    run.line = try system.line(gpa, run.line, tape.textBytes(run.*), run.font, run.size * scale);
+    run.line = try system.line(gpa, run.line, tape.textBytes(run.*), run.font, run.size * scale, lineHeight(run.*, scale));
     const size = system.measure(run.line, limit(run.wrap, width, scale));
     return .{ .w = size.w / scale, .h = size.h / scale };
 }
@@ -50,7 +50,7 @@ pub fn paint(
 ) @TypeOf(system.*).Error!geometry.Size {
     const scale = target.scale;
     const run = &tape.texts.items[index];
-    run.line = try system.line(gpa, run.line, tape.textBytes(run.*), run.font, run.size * scale);
+    run.line = try system.line(gpa, run.line, tape.textBytes(run.*), run.font, run.size * scale, lineHeight(run.*, scale));
     const width = limit(run.wrap, rect.w, scale);
     try system.emit(gpa, run.line, .{
         .origin = .{ .x = rect.x, .y = rect.y },
@@ -60,6 +60,11 @@ pub fn paint(
     }, target, out);
     const size = system.measure(run.line, width);
     return .{ .w = size.w / scale, .h = size.h / scale };
+}
+
+/// The line height of a text in device pixels, or null for the font's own.
+fn lineHeight(run: Tape.Text, scale: f32) ?f32 {
+    return if (run.line_height > 0) run.line_height * scale else null;
 }
 
 /// The width in device pixels that a text in a box `width` logical pixels

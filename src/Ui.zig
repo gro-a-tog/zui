@@ -134,6 +134,7 @@ fn appendText(ui: *Ui, start: usize, look: style.Text) Allocator.Error!void {
         .len = @intCast(tape.bytes.items.len - start),
         .font = look.font,
         .size = look.size,
+        .line_height = look.line_height orelse 0,
         .color = look.color,
         .wrap = look.wrap,
     });

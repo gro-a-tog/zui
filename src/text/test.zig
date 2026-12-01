@@ -60,7 +60,7 @@ test "a label's rectangle is the measured size of its text, and its glyphs are p
     // Five glyphs of 8 by a line of 16, inside a padding of 10.
     try testing.expectEqual(Rect{ .x = 10, .y = 10, .w = 40, .h = 16 }, rectOf(&window, 1));
     try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 60, .h = 36 }, rectOf(&window, 0));
-    try testing.expectEqual(geometry.Size{ .w = 40, .h = 16 }, window.text.measure(try window.text.line(gpa, .none, "hello", .{}, 16), null));
+    try testing.expectEqual(geometry.Size{ .w = 40, .h = 16 }, window.text.measure(try window.text.line(gpa, .none, "hello", .{}, 16, null), null));
 
     // The box, then a glyph for each letter: a box of 8 by 12 that stands on
     // the baseline, 12 below the top of the line. The two "l" share texels.
@@ -100,6 +100,24 @@ test "a view that declares only text is placed and drawn" {
     // The default color is opaque black.
     try testing.expectEqual(Color.rgb(0x000000), records[0].color);
     try testing.expectEqual(Rect{ .x = 10, .y = 0, .w = 10, .h = 15 }, records[1].rect);
+}
+
+test "a line height sets how high each row is, and the text sits in the middle of its row" {
+    const gpa = testing.allocator;
+    var window: Window = try .init(gpa, testing.io, Label, .{
+        .text = "ab\ncd",
+        .look = .{ .size = 16, .line_height = 24, .color = ink },
+    }, .{ .scale = 2 });
+    defer window.deinit();
+    try window.frame();
+
+    // Two rows of 24 where the font alone gives 16, with 4 above the glyphs
+    // of each.
+    try testing.expectEqual(Rect{ .x = 10, .y = 10, .w = 16, .h = 48 }, rectOf(&window, 1));
+    const records = try window.renderer.records(gpa);
+    defer gpa.free(records);
+    try testing.expectEqual(Rect{ .x = 10, .y = 14, .w = 8, .h = 12 }, records[1].rect);
+    try testing.expectEqual(Rect{ .x = 10, .y = 38, .w = 8, .h = 12 }, records[3].rect);
 }
 
 /// A counter, as the design's first example declares it: a formatted text
