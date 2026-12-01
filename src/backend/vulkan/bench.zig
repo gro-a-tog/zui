@@ -1,14 +1,17 @@
-//! Times the Vulkan renderer's `draw` over the benchmark's large grid, and
-//! prints one JSON object with the median, the spread, and the fewest and the
-//! most records a measured draw copied to the GPU.
+//! Times the Vulkan renderer over the benchmark's large grid, and prints one
+//! JSON object with the median and the spread of a turn and of its `draw`,
+//! and the fewest and the most records a measured draw copied to the GPU.
 //!
 //!     vulkan-bench <rebuild|one-cell|still> <frames> <warmup>
 //!
-//! The core builds each frame on the testing backend, as `zui-bench` does,
-//! and the renderer draws the core's scene into an image of its own. Only
-//! `draw` is timed, and the GPU finishes each draw before the next one
-//! starts, outside the time. So a sample is the CPU's part of a draw: the
-//! copies to the GPU, recording the commands, and submitting them.
+//! A turn is what an app's thread spends on a frame: the change to the
+//! state, the frame the core builds on the testing backend, as `zui-bench`
+//! does, and the renderer's `draw` of the core's scene into an image of its
+//! own. `draw` copies to the GPU what changed and hands the frame to the
+//! renderer's worker, which records the commands and submits them. The worker
+//! and the GPU finish each frame before the next turn starts, outside the
+//! time. So `median_ns` is the CPU's part of a draw on the app's thread, and
+//! `turn_median_ns` the whole turn.
 //!
 //! `rebuild` changes every cell each frame, `one-cell` one cell, and `still`
 //! nothing at all.
@@ -60,9 +63,12 @@ pub fn main(init: std.process.Init) !void {
 
     const samples = try gpa.alloc(u64, frames);
     defer gpa.free(samples);
+    const turns = try gpa.alloc(u64, frames);
+    defer gpa.free(turns);
     var fewest_uploaded: usize = std.math.maxInt(usize);
     var most_uploaded: usize = 0;
     for (0..warmup + frames) |frame| {
+        const start = Io.Clock.awake.now(io);
         switch (variant) {
             .rebuild => state.advance(.rebuild, frame),
             .one_cell => state.advance(.one_cell, frame),
@@ -71,13 +77,14 @@ pub fn main(init: std.process.Init) !void {
         window.invalidate();
         try window.frame();
 
-        const start = Io.Clock.awake.now(io);
+        const built = Io.Clock.awake.now(io);
         try renderer.draw(&window.core.scene);
-        const elapsed = start.durationTo(Io.Clock.awake.now(io));
-        renderer.device.waitIdle();
+        const end = Io.Clock.awake.now(io);
+        try renderer.waitIdle();
 
         if (frame < warmup) continue;
-        samples[frame - warmup] = @intCast(elapsed.toNanoseconds());
+        samples[frame - warmup] = @intCast(built.durationTo(end).toNanoseconds());
+        turns[frame - warmup] = @intCast(start.durationTo(end).toNanoseconds());
         fewest_uploaded = @min(fewest_uploaded, renderer.stats.records_uploaded);
         most_uploaded = @max(most_uploaded, renderer.stats.records_uploaded);
     }
@@ -86,15 +93,19 @@ pub fn main(init: std.process.Init) !void {
     for (window.core.scene.items.items) |item| records_drawn += item.len;
 
     std.mem.sort(u64, samples, {}, std.sort.asc(u64));
-    var buffer: [512]u8 = undefined;
+    std.mem.sort(u64, turns, {}, std.sort.asc(u64));
+    var buffer: [1024]u8 = undefined;
     var stdout = Io.File.stdout().writer(io, &buffer);
     try stdout.interface.print(
         "{{\"renderer\":\"vulkan\",\"scene\":\"grid\",\"size\":\"large\",\"variant\":\"{s}\",\"frames\":{d},\"warmup\":{d}," ++
-            "\"median_ns\":{d},\"p10_ns\":{d},\"p90_ns\":{d},\"min_ns\":{d},\"max_ns\":{d},\"records\":{d},\"records_uploaded_min\":{d},\"records_uploaded_max\":{d}}}\n",
+            "\"median_ns\":{d},\"p10_ns\":{d},\"p90_ns\":{d},\"min_ns\":{d},\"max_ns\":{d}," ++
+            "\"turn_median_ns\":{d},\"turn_p10_ns\":{d},\"turn_p90_ns\":{d}," ++
+            "\"records\":{d},\"records_uploaded_min\":{d},\"records_uploaded_max\":{d}}}\n",
         .{
             argv[1],                 frames,                   warmup,
             percentile(samples, 50), percentile(samples, 10),  percentile(samples, 90),
-            samples[0],              samples[samples.len - 1], records_drawn,
+            samples[0],              samples[samples.len - 1], percentile(turns, 50),
+            percentile(turns, 10),   percentile(turns, 90),    records_drawn,
             fewest_uploaded,         most_uploaded,
         },
     );
