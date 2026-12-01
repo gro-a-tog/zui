@@ -220,11 +220,11 @@ pub fn scrollTo(core: *Self, index: u32, clip: u32, offset: geometry.Point) bool
     entry.offset = next;
     const placed = entry.placed(core.scene.scale);
     if (!std.meta.eql(placed, before)) {
-        const segment = &core.scene.segments.items[views.items(.segment)[index]];
-        moveClip(segment, clip, placed);
+        const segment = views.items(.segment)[index];
+        moveClip(&core.scene.segments.items[segment], clip, placed);
         // The run's records and children move inside the part of the
         // window that it shows.
-        if (clip < segment.clips.items.len) core.scene.damageRect(shownClip(segment, clip));
+        if (clip < core.scene.segments.items[segment].clips.items.len) core.scene.damageRect(shownClip(&core.scene, segment, clip));
         core.is_stale = true;
     }
     core.wakeWatching(views.items(.key)[index], .{ .scroll = true });
@@ -376,6 +376,7 @@ fn damageLooks(core: *Self, patched: u32) void {
     defer core.lit = now;
     if (patched == 0) return;
     const segments = core.scene.segments.items;
+    const drawn = core.scene.drawn.items;
     const views = core.views.slice();
     const sets: [2]?[]const Pointer.Ref = .{ core.lit.refs(), now.refs() };
     var touched: [2 * Lit.capacity]u32 = undefined;
@@ -387,26 +388,26 @@ fn damageLooks(core: *Self, patched: u32) void {
         if (std.mem.findScalar(u32, touched[0..touched_len], index) != null) continue;
         touched[touched_len] = index;
         touched_len += 1;
-        changes +%= segments[index].generation -% segments[index].drawn_generation;
+        changes +%= segments[index].generation -% drawn[index].generation;
     };
     if (sets[0] == null or sets[1] == null or changes != patched) {
         if (core.hasWork()) return;
-        for (segments) |*segment| {
-            if (segment.generation == segment.drawn_generation) continue;
-            core.scene.damageRect(segment.drawn);
-            segment.drawn_generation = segment.generation;
+        for (segments, drawn) |segment, *was| {
+            if (segment.generation == was.generation) continue;
+            core.scene.damageRect(was.covered);
+            was.generation = segment.generation;
         }
         return;
     }
     for (sets) |set| for (set.?) |ref| {
         const at = Pointer.locate(core, ref) orelse continue;
         const target = views.items(.tape)[at.view].targets.items[at.target];
-        const segment = &segments[views.items(.segment)[at.view]];
+        const index = views.items(.segment)[at.view];
         // `compose` compares a painted segment with what was drawn.
-        if (segment.is_painted or !target.flags.hasAny(.looks) or target.record >= segment.records.items.len) continue;
-        core.scene.damageRect(shownRecord(segment, target.record));
+        if (drawn[index].is_painted or !target.flags.hasAny(.looks) or target.record >= segments[index].records.items.len) continue;
+        core.scene.damageRect(shownRecord(&core.scene, index, target.record));
     };
-    for (touched[0..touched_len]) |index| segments[index].drawn_generation = segments[index].generation;
+    for (touched[0..touched_len]) |index| drawn[index].generation = segments[index].generation;
 }
 
 /// Sets aside the records and clips that segment `index` was drawn with,
@@ -415,10 +416,11 @@ fn damageLooks(core: *Self, patched: u32) void {
 /// it set aside the first time, which is what was drawn.
 fn keepDrawn(core: *Self, index: u32) void {
     const segment = &core.scene.segments.items[index];
-    if (segment.is_painted) return;
-    std.mem.swap(@TypeOf(segment.records), &segment.records, &segment.drawn_records);
-    std.mem.swap(@TypeOf(segment.clips), &segment.clips, &segment.drawn_clips);
-    segment.is_painted = true;
+    const drawn = &core.scene.drawn.items[index];
+    if (drawn.is_painted) return;
+    std.mem.swap(@TypeOf(segment.records), &segment.records, &drawn.records);
+    std.mem.swap(@TypeOf(segment.clips), &segment.clips, &drawn.clips);
+    drawn.is_painted = true;
 }
 
 /// Says that a paint of segment `index` ended. Its generation counts the
@@ -426,9 +428,10 @@ fn keepDrawn(core: *Self, index: u32) void {
 /// the capacity this one needed, so that a steady frame allocates nothing.
 fn notePainted(core: *Self, index: u32) Allocator.Error!void {
     const segment = &core.scene.segments.items[index];
-    segment.drawn_generation = segment.generation;
-    try segment.drawn_records.ensureTotalCapacityPrecise(core.gpa, segment.records.capacity);
-    try segment.drawn_clips.ensureTotalCapacityPrecise(core.gpa, segment.clips.capacity);
+    const drawn = &core.scene.drawn.items[index];
+    drawn.generation = segment.generation;
+    try drawn.records.ensureTotalCapacityPrecise(core.gpa, segment.records.capacity);
+    try drawn.clips.ensureTotalCapacityPrecise(core.gpa, segment.clips.capacity);
 }
 
 /// Runs the bodies of the marked views, from the root down.
@@ -719,6 +722,7 @@ fn reserveView(core: *Self) Allocator.Error!u32 {
     try core.views.ensureUnusedCapacity(gpa, 1);
     try core.free_views.ensureTotalCapacity(gpa, core.views.len + 1);
     try core.scene.segments.ensureUnusedCapacity(gpa, 1);
+    try core.scene.drawn.ensureUnusedCapacity(gpa, 1);
     const index: u32 = @intCast(core.views.addOneAssumeCapacity());
     const views = core.views.slice();
     views.items(.tape)[index] = .empty;
@@ -727,6 +731,7 @@ fn reserveView(core: *Self) Allocator.Error!u32 {
     views.items(.segment)[index] = @intCast(core.scene.segments.items.len);
     views.items(.dirty)[index] = .{};
     core.scene.segments.appendAssumeCapacity(.{});
+    core.scene.drawn.appendAssumeCapacity(.{});
     return index;
 }
 
@@ -780,18 +785,17 @@ fn destroyView(core: *Self, index: u32) void {
     tape.last_clips.clearRetainingCapacity();
     views.items(.dirty)[index] = .{};
     const segment = &core.scene.segments.items[views.items(.segment)[index]];
-    // No compose reaches the segment again to say that what it showed went.
-    core.scene.damageRect(segment.drawn);
-    segment.drawn = .{};
     segment.records.clearRetainingCapacity();
     segment.children.clearRetainingCapacity();
     segment.clips.clearRetainingCapacity();
     segment.generation +%= 1;
-    segment.drawn_generation = segment.generation;
-    // The next view in this row compares its first paint with nothing.
-    segment.drawn_records.clearRetainingCapacity();
-    segment.drawn_clips.clearRetainingCapacity();
-    segment.is_painted = false;
+    // No compose reaches the segment again to say that what it showed went,
+    // and the next view in this row compares its first paint with nothing.
+    const drawn = &core.scene.drawn.items[views.items(.segment)[index]];
+    core.scene.damageRect(drawn.covered);
+    drawn.records.clearRetainingCapacity();
+    drawn.clips.clearRetainingCapacity();
+    drawn.* = .{ .generation = segment.generation, .records = drawn.records, .clips = drawn.clips };
     core.free_views.appendAssumeCapacity(index);
 }
 

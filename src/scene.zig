@@ -171,23 +171,6 @@ pub const Segment = struct {
     /// element of its view that input can reach, in the segment's
     /// coordinates.
     bounds: Rect = .{},
-    /// Where the last `compose` put the segment: what it added to every
-    /// record and what it cut the segment by, in window coordinates.
-    placed_offset: Point = .{},
-    placed_clip: Rect = .{},
-    /// What of the window the segment covered when damage last looked at
-    /// it, and its `generation` then. Damage reads them and nothing else
-    /// writes them.
-    drawn: Rect = .{},
-    drawn_generation: u32 = 0,
-    /// Whether the segment was painted since `compose` last placed it.
-    is_painted: bool = false,
-    /// The records and clips the segment was drawn with, which a paint
-    /// leaves here for `compose` to compare with what it wrote. Swapped
-    /// with `records` and `clips` and never copied, so each keeps its
-    /// capacity.
-    drawn_records: std.ArrayList(Record) = .empty,
-    drawn_clips: std.ArrayList(Clip) = .empty,
 
     /// A segment that draws inside another one.
     pub const Child = struct {
@@ -219,6 +202,29 @@ pub const Segment = struct {
         /// coordinates as they are before `origin` moves anything.
         rect: Rect,
     };
+};
+
+/// What damage keeps of one segment: where the last `compose` placed it,
+/// what of the window it covered then, and what it was drawn with.
+/// `Scene.drawn` holds one for each segment, beside `segments` and not in
+/// them, so that `compose` reads no more of a segment than it did without
+/// damage.
+pub const Drawn = struct {
+    /// What `compose` added to every record and what it cut the segment by,
+    /// in window coordinates.
+    offset: Point = .{},
+    clip: Rect = .{},
+    /// What of the window the segment covered when damage last looked at
+    /// it, and the segment's `generation` then.
+    covered: Rect = .{},
+    generation: u32 = 0,
+    /// Whether the segment was painted since `compose` last placed it.
+    is_painted: bool = false,
+    /// The records and clips the segment was drawn with, which a paint
+    /// leaves here for `compose` to compare with what it wrote. Swapped with
+    /// the segment's own lists and never copied, so each keeps its capacity.
+    records: std.ArrayList(Record) = .empty,
+    clips: std.ArrayList(Segment.Clip) = .empty,
 };
 
 /// A rectangle of whole device pixels, from the window's top-left corner.
@@ -397,6 +403,9 @@ pub const Scene = struct {
     /// The device pixels that changed since the frame a renderer last drew.
     /// The core empties it after the renderer's `draw` returns.
     damage: Damage = .{},
+    /// What damage keeps of each segment, by the segment's index. A
+    /// renderer does not read it.
+    drawn: std.ArrayList(Drawn) = .empty,
 
     pub const empty: Scene = .{};
 
@@ -424,9 +433,12 @@ pub const Scene = struct {
             segment.records.deinit(gpa);
             segment.children.deinit(gpa);
             segment.clips.deinit(gpa);
-            segment.drawn_records.deinit(gpa);
-            segment.drawn_clips.deinit(gpa);
         }
+        for (scene.drawn.items) |*drawn| {
+            drawn.records.deinit(gpa);
+            drawn.clips.deinit(gpa);
+        }
+        scene.drawn.deinit(gpa);
         scene.segments.deinit(gpa);
         scene.placements.deinit(gpa);
         scene.items.deinit(gpa);
@@ -710,6 +722,10 @@ pub fn compose(scene: *Scene, gpa: Allocator, root: u32) Allocator.Error!void {
     for (scene.segments.items) |*segment| count += segment.clips.items.len;
     try scene.placements.ensureTotalCapacity(gpa, count);
     try scene.items.ensureTotalCapacity(gpa, 2 * count);
+    // A scene made by hand may lack them.
+    if (scene.drawn.items.len < scene.segments.items.len) {
+        try scene.drawn.appendNTimes(gpa, .{}, scene.segments.items.len - scene.drawn.items.len);
+    }
     composeSegment(scene, root, .{}, .{ .w = scene.viewport.w, .h = scene.viewport.h });
 }
 
@@ -731,7 +747,7 @@ fn composeSegment(scene: *Scene, index: u32, offset: Point, clip: Rect) void {
     const is_visible = len > 0 and clip.w > 0 and clip.h > 0 and
         offset.x + bounds.x < clip.x + clip.w and offset.x + bounds.x + bounds.w > clip.x and
         offset.y + bounds.y < clip.y + clip.h and offset.y + bounds.y + bounds.h > clip.y;
-    damageSegment(scene, segment, offset, clip, is_visible);
+    damageSegment(scene, index, offset, clip, is_visible);
     if (segment.clips.items.len != 0) return composeSpan(scene, index, .{
         .first = 0,
         .end = len,
@@ -804,100 +820,133 @@ fn composeSpan(scene: *Scene, index: u32, span: Span, offset: Point, clip: Rect,
 /// damaged.
 const max_damaged_records = 16;
 
-/// Adds to the damage what a segment changed since `compose` last placed
-/// it, and keeps where it is placed now. A segment that moved, whose clip
-/// shows another part of it, or whose records something other than paint
-/// rewrote, damages all it covered and all it covers. A painted one damages
-/// the records that differ from those it was drawn with, or all of it when
-/// its clips differ or too many records do. Everything a segment draws is
-/// inside its bounds, so one that did none of these draws the same pixels.
-fn damageSegment(scene: *Scene, segment: *Segment, offset: Point, clip: Rect, is_visible: bool) void {
+/// Adds to the damage what segment `index` changed since `compose` last
+/// placed it, and keeps where it is placed now. A segment that moved, whose
+/// clip shows another part of it, or whose records something other than
+/// paint rewrote, damages all it covered and all it covers. A painted one
+/// damages the records that differ from those it was drawn with, or all of
+/// it when its clips differ or too many records do. Everything a segment
+/// draws is inside its bounds, so one that did none of these draws the
+/// same pixels.
+inline fn damageSegment(scene: *Scene, index: u32, offset: Point, clip: Rect, is_visible: bool) void {
+    const segment = &scene.segments.items[index];
+    const drawn = &scene.drawn.items[index];
+    // Most segments did nothing, and the frame that changes one cell of the
+    // benchmark's large grid passes a hundred of them. Bounds change only
+    // when a segment is painted.
+    if (!drawn.is_painted and segment.generation == drawn.generation and
+        offset.x == drawn.offset.x and offset.y == drawn.offset.y and std.meta.eql(clip, drawn.clip)) return;
     const covered: Rect = if (is_visible) intersect(.{
         .x = offset.x + segment.bounds.x,
         .y = offset.y + segment.bounds.y,
         .w = segment.bounds.w,
         .h = segment.bounds.h,
     }, clip) else .{};
-    const is_whole = segment.generation != segment.drawn_generation or
-        !std.meta.eql(offset, segment.placed_offset) or !std.meta.eql(covered, segment.drawn) or
-        (segment.is_painted and !damageRecords(scene, segment, covered));
+    const is_moved = !std.meta.eql(offset, drawn.offset) or !std.meta.eql(covered, drawn.covered);
+    const is_whole = is_moved or segment.generation != drawn.generation or
+        (drawn.is_painted and !damageRecords(scene, index, covered));
     if (is_whole) {
-        scene.damageRect(segment.drawn);
+        scene.damageRect(drawn.covered);
         scene.damageRect(covered);
     }
-    segment.is_painted = false;
-    segment.placed_offset = offset;
-    segment.placed_clip = clip;
-    segment.drawn = covered;
-    segment.drawn_generation = segment.generation;
+    drawn.* = .{
+        .offset = offset,
+        .clip = clip,
+        .covered = covered,
+        .generation = segment.generation,
+        .records = drawn.records,
+        .clips = drawn.clips,
+    };
 }
 
-/// Adds to the damage each record of a painted segment that differs from
-/// the record it was drawn with, where it was and where it is, and returns
-/// true. Returns false and adds nothing when the two cannot be compared one
-/// by one, or when too many differ. The segment shows the part `covered` of
-/// the window, as it did before.
-fn damageRecords(scene: *Scene, segment: *const Segment, covered: Rect) bool {
+/// Adds to the damage each record of painted segment `index` that differs
+/// from the record it was drawn with, where it was and where it is, and
+/// returns true. Returns false and adds nothing when the two cannot be
+/// compared one by one, or when too many differ. The segment shows the part
+/// `covered` of the window, as it did before.
+fn damageRecords(scene: *Scene, index: u32, covered: Rect) bool {
+    const segment = &scene.segments.items[index];
+    const drawn = &scene.drawn.items[index];
     const records = segment.records.items;
-    const drawn = segment.drawn_records.items;
-    if (records.len != drawn.len or segment.clips.items.len != segment.drawn_clips.items.len) return false;
-    for (segment.clips.items, segment.drawn_clips.items) |a, b| {
+    const before = drawn.records.items;
+    if (records.len != before.len or segment.clips.items.len != drawn.clips.items.len) return false;
+    for (segment.clips.items, drawn.clips.items) |a, b| {
         if (!std.meta.eql(a, b)) return false;
     }
-    // A repaint that changed nothing is the common case: a body that ran
-    // because its parent did.
-    if (std.mem.eql(u8, std.mem.sliceAsBytes(records), std.mem.sliceAsBytes(drawn))) return true;
+    // A repaint that changed nothing is the common case, a body that ran
+    // because its parent did, and finds no record.
+    var changed: [max_damaged_records]u32 = undefined;
     var count: usize = 0;
-    for (records, drawn) |a, b| {
-        if (!std.meta.eql(a, b)) count += 1;
+    var next: usize = 0;
+    while (findChanged(records, before, next)) |record| {
+        if (count == changed.len) return false;
+        changed[count] = @intCast(record);
+        count += 1;
+        next = record + 1;
     }
-    if (count > max_damaged_records) return false;
-    for (records, drawn, 0..) |a, b, index| {
-        if (std.meta.eql(a, b)) continue;
-        scene.damageRect(intersect(covered, placeRecord(segment, @intCast(index), a.rect)));
-        scene.damageRect(intersect(covered, placeRecord(segment, @intCast(index), b.rect)));
+    for (changed[0..count]) |record| {
+        scene.damageRect(intersect(covered, placeRecord(scene, index, record, records[record].rect)));
+        scene.damageRect(intersect(covered, placeRecord(scene, index, record, before[record].rect)));
     }
     return true;
 }
 
-/// Where record `record` of a segment showed when `compose` last placed the
-/// segment, in window coordinates: its rectangle moved by the segment's
-/// offset and by the runs around it, and cut by their clips.
-pub fn shownRecord(segment: *const Segment, record: u32) Rect {
-    return placeRecord(segment, record, segment.records.items[record].rect);
+/// The first record from `start` on where `a` and `b` differ, or null when
+/// none does. Compares runs of records as bytes, as `std.mem.eql` does, and
+/// looks record by record only inside a run that differs.
+fn findChanged(a: []const Record, b: []const Record, start: usize) ?usize {
+    const run = 16;
+    var at = start;
+    while (at < a.len) : (at += run) {
+        const end = @min(at + run, a.len);
+        if (std.mem.eql(u8, std.mem.sliceAsBytes(a[at..end]), std.mem.sliceAsBytes(b[at..end]))) continue;
+        for (a[at..end], b[at..end], at..) |x, y, record| {
+            if (!std.mem.eql(u8, std.mem.asBytes(&x), std.mem.asBytes(&y))) return record;
+        }
+    }
+    return null;
 }
 
-/// Where `rect` shows when it is the rectangle of record `record` of a
-/// segment, placed as `compose` last placed the segment.
-fn placeRecord(segment: *const Segment, record: u32, rect: Rect) Rect {
-    var offset = segment.placed_offset;
-    var clip = segment.placed_clip;
-    var index: u32 = 0;
-    const clips = segment.clips.items;
-    while (index < clips.len) {
-        const run = clips[index];
+/// Where record `record` of segment `index` showed when `compose` last
+/// placed the segment, in window coordinates: its rectangle moved by the
+/// segment's offset and by the runs around it, and cut by their clips.
+pub fn shownRecord(scene: *const Scene, index: u32, record: u32) Rect {
+    return placeRecord(scene, index, record, scene.segments.items[index].records.items[record].rect);
+}
+
+/// Where `rect` shows when it is the rectangle of record `record` of
+/// segment `index`, placed as `compose` last placed the segment.
+fn placeRecord(scene: *const Scene, index: u32, record: u32, rect: Rect) Rect {
+    const drawn = scene.drawn.items[index];
+    var offset = drawn.offset;
+    var clip = drawn.clip;
+    var at: u32 = 0;
+    const clips = scene.segments.items[index].clips.items;
+    while (at < clips.len) {
+        const run = clips[at];
         if (record < run.first or record >= run.end) {
-            index = run.end_clip;
+            at = run.end_clip;
             continue;
         }
         clip = intersect(clip, .{ .x = offset.x + run.rect.x, .y = offset.y + run.rect.y, .w = run.rect.w, .h = run.rect.h });
         offset = .{ .x = offset.x + run.origin.x, .y = offset.y + run.origin.y };
-        index += 1;
+        at += 1;
     }
     return intersect(clip, .{ .x = offset.x + rect.x, .y = offset.y + rect.y, .w = rect.w, .h = rect.h });
 }
 
-/// Where the run of clip `index` of a segment showed when `compose` last
-/// placed the segment, in window coordinates: the part of the window its
-/// records and children could draw in.
-pub fn shownClip(segment: *const Segment, index: u32) Rect {
-    var offset = segment.placed_offset;
-    var clip = segment.placed_clip;
+/// Where the run of clip `run_index` of segment `index` showed when
+/// `compose` last placed the segment, in window coordinates: the part of
+/// the window its records and children could draw in.
+pub fn shownClip(scene: *const Scene, index: u32, run_index: u32) Rect {
+    const drawn = scene.drawn.items[index];
+    var offset = drawn.offset;
+    var clip = drawn.clip;
     var outer: u32 = 0;
-    const clips = segment.clips.items;
-    while (outer < index) {
+    const clips = scene.segments.items[index].clips.items;
+    while (outer < run_index) {
         const run = clips[outer];
-        if (index >= run.end_clip) {
+        if (run_index >= run.end_clip) {
             outer = run.end_clip;
             continue;
         }
@@ -905,7 +954,7 @@ pub fn shownClip(segment: *const Segment, index: u32) Rect {
         offset = .{ .x = offset.x + run.origin.x, .y = offset.y + run.origin.y };
         outer += 1;
     }
-    const rect = clips[index].rect;
+    const rect = clips[run_index].rect;
     return intersect(clip, .{ .x = offset.x + rect.x, .y = offset.y + rect.y, .w = rect.w, .h = rect.h });
 }
 
