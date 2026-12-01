@@ -11,6 +11,7 @@ pub const geometry = @import("geometry.zig");
 pub const style = @import("style.zig");
 pub const Tape = @import("Tape.zig");
 pub const scene = @import("scene.zig");
+pub const software = @import("software/root.zig");
 pub const text = @import("text.zig");
 pub const input = @import("input.zig");
 pub const layout = @import("layout.zig");
