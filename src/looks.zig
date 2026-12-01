@@ -21,7 +21,6 @@ const Color = @import("geometry.zig").Color;
 const hit = @import("hit.zig");
 const Pointer = @import("Pointer.zig");
 const scene = @import("scene.zig");
-const style = @import("style.zig");
 const Tape = @import("Tape.zig");
 const Core = @import("Window.zig");
 
@@ -63,9 +62,9 @@ fn stateOf(core: *const Core, key: Tape.Key) State {
     };
 }
 
-fn override(paint: *Tape.Paint, look: style.Look) void {
-    paint.background = look.background orelse paint.background;
-    paint.border_color = look.border_color orelse paint.border_color;
+fn override(paint: *Tape.Paint, look: Tape.Target.Look) void {
+    paint.background = look.get("background") orelse paint.background;
+    paint.border_color = look.get("border_color") orelse paint.border_color;
 }
 
 /// The shadow and the gradient of an element that declared `base` and the
@@ -81,9 +80,9 @@ pub fn resolveDecor(base: Tape.Decor, target: Tape.Target, state: State) Tape.De
     return decor;
 }
 
-fn overrideDecor(decor: *Tape.Decor, look: style.Look) void {
-    if (decor.shadow) |*shadow| shadow.color = look.shadow_color orelse shadow.color;
-    decor.gradient = look.gradient orelse decor.gradient;
+fn overrideDecor(decor: *Tape.Decor, look: Tape.Target.Look) void {
+    if (decor.shadow) |*shadow| shadow.color = look.get("shadow_color") orelse shadow.color;
+    decor.gradient = look.get("gradient") orelse decor.gradient;
 }
 
 /// The color that the looks of `target` give the texts and icons inside its
@@ -91,9 +90,9 @@ fn overrideDecor(decor: *Tape.Decor, look: style.Look) void {
 /// look wins, as in `resolve`.
 pub fn colorOf(target: Tape.Target, state: State) ?Color {
     var color: ?Color = null;
-    if (state.focused) color = target.focus.color orelse color;
-    if (state.hovered) color = target.hover.color orelse color;
-    if (state.pressed) color = target.active.color orelse color;
+    if (state.focused) color = target.focus.get("color") orelse color;
+    if (state.hovered) color = target.hover.get("color") orelse color;
+    if (state.pressed) color = target.active.get("color") orelse color;
     return color;
 }
 
@@ -111,8 +110,7 @@ pub fn apply(core: *Core, at: hit.Hit, state: State) bool {
     // again.
     if (target.record >= segment.records.items.len) return false;
 
-    const tinted = (target.hover.color != null or target.active.color != null or target.focus.color != null) and
-        tintInside(core, at.view, target.node, state);
+    const tinted = target.flags.tints and tintInside(core, at.view, target.node, state);
     const nodes = tape.nodes.slice();
     const paint = resolve(nodes.items(.paint)[target.node], target, state);
     const none: Tape.Decor = .{ .node = target.node, .shadow = null, .gradient = null, .opacity = 1 };
@@ -140,13 +138,13 @@ fn tintInside(core: *Core, index: u32, node: u32, state: State) bool {
                 const run = tape.texts.items[payload];
                 if (run.color_source > node) continue;
                 const color = lookColor(core, tape, n, run.color_source, node, state) orelse run.color;
-                changed = tint(segment.records.items, run.first_record, run.end_record, color, run.alpha) or changed;
+                changed = recolor(segment.records.items, run.first_record, run.end_record, color, alphaOf(tape, n)) or changed;
             },
             .icon => {
                 const drawn = tape.icons.items[payload];
                 if (drawn.color_source > node or drawn.record == Tape.Target.no_record) continue;
                 const color = lookColor(core, tape, n, drawn.color_source, node, state) orelse drawn.color;
-                changed = tint(segment.records.items, drawn.record, drawn.record + 1, color, drawn.alpha) or changed;
+                changed = recolor(segment.records.items, drawn.record, drawn.record + 1, color, alphaOf(tape, n)) or changed;
             },
         }
     }
@@ -165,8 +163,11 @@ fn lookColor(core: *const Core, tape: *const Tape, n: usize, source: u32, looked
     var at = parents[n];
     while (at >= source) : (at = parents[at]) {
         if (tape.targetOf(at)) |found| {
-            const around = if (at == looked) state else stateOf(core, nodes.items(.key)[at]);
-            if (colorOf(tape.targets.items[found], around)) |color| return color;
+            const target = &tape.targets.items[found];
+            if (target.flags.tints) {
+                const around = if (at == looked) state else stateOf(core, nodes.items(.key)[at]);
+                if (colorOf(target.*, around)) |color| return color;
+            }
         }
         // The root is its own parent.
         if (parents[at] == at) break;
@@ -174,12 +175,27 @@ fn lookColor(core: *const Core, tape: *const Tape, n: usize, source: u32, looked
     return null;
 }
 
+/// What multiplies the alpha of the records of element `n` of `tape`: the
+/// alpha that paint gave the innermost element around it whose opacity is
+/// not one, which holds the opacity of those around it too, or one.
+fn alphaOf(tape: *const Tape, n: usize) f32 {
+    const parents = tape.nodes.items(.parent);
+    var at = parents[n];
+    while (true) : (at = parents[at]) {
+        if (tape.decorOf(at)) |found| {
+            const decor = tape.decors.items[found];
+            if (decor.opacity != 1) return decor.alpha;
+        }
+        if (parents[at] == at) return 1;
+    }
+}
+
 /// Gives the glyph records from `first` up to `end` the color `color`, as
 /// `text.System.emit` colors them, faded by `alpha` as `scene.Record.faded`
 /// fades them: a glyph of coverage takes the color whole, and a glyph in
 /// color takes its alpha. Returns whether a record changed. A range that a
 /// failed paint left behind may pass the records, and changes nothing.
-fn tint(records: []scene.Record, first: u32, end: u32, color: Color, alpha: f32) bool {
+fn recolor(records: []scene.Record, first: u32, end: u32, color: Color, alpha: f32) bool {
     if (first > end or end > records.len) return false;
     const a: u8 = @round(@as(f32, @floatFromInt(color.a)) * alpha);
     var changed = false;
@@ -200,14 +216,11 @@ const testing = std.testing;
 
 test resolve {
     const base: Tape.Paint = .{ .background = .rgb(0x111111), .border_color = .rgb(0x222222), .border_widths = .all(1), .radius = .all(2) };
-    const target: Tape.Target = .{
-        .node = 0,
-        .flags = .{ .hover = true, .active = true, .focus = true },
+    const target: Tape.Target = .init(0, .{
         .hover = .{ .background = .rgb(0x333333), .border_color = .rgb(0x444444) },
         .active = .{ .background = .rgb(0x555555) },
         .focus = .{ .background = .rgb(0x666666), .border_color = .rgb(0x777777) },
-        .key_context = .none,
-    };
+    });
 
     try testing.expectEqual(base, resolve(base, target, .{}));
 
@@ -232,14 +245,12 @@ test resolve {
 }
 
 test colorOf {
-    const target: Tape.Target = .{
-        .node = 0,
-        .flags = .{ .hover = true, .active = true, .focus = true },
+    const target: Tape.Target = .init(0, .{
         .hover = .{ .color = .rgb(0x333333) },
         .active = .{ .background = .rgb(0x555555) },
         .focus = .{ .color = .rgb(0x666666) },
-        .key_context = .none,
-    };
+    });
+    try testing.expect(target.flags.tints);
     try testing.expectEqual(null, colorOf(target, .{}));
     try testing.expectEqual(Color.rgb(0x333333), colorOf(target, .{ .hovered = true }));
     // A look that sets no color leaves the one under it.

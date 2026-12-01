@@ -377,11 +377,11 @@ pub fn paint(
                     .box => {},
                     .slot => try appendChild(gpa, tape, segment, segments, n, runs.alpha),
                     .text => {
-                        const drawn = try paintText(scene, gpa, system, frame, tape, segment, n, runs.alpha);
+                        const drawn = try paintText(scene, gpa, system, frame, tape, segment, n);
                         low = @min(low, @Vector(2, f32){ drawn.x, drawn.y });
                         high = @max(high, @Vector(2, f32){ drawn.x + drawn.w, drawn.y + drawn.h });
                     },
-                    .icon => if (try paintIcon(scene, gpa, system, tape, segment, n, runs.alpha)) |drawn| {
+                    .icon => if (try paintIcon(scene, gpa, system, tape, segment, n)) |drawn| {
                         low = @min(low, @Vector(2, f32){ drawn.x, drawn.y });
                         high = @max(high, @Vector(2, f32){ drawn.x + drawn.w, drawn.y + drawn.h });
                     },
@@ -461,10 +461,10 @@ noinline fn paintDecorated(
         .box => {},
         .slot => try appendChild(gpa, tape, segment, segments, n, alpha),
         .text => {
-            const text_rect = try paintText(scene, gpa, system, frame, tape, segment, n, alpha);
+            const text_rect = try paintText(scene, gpa, system, frame, tape, segment, n);
             drawn = if (drawn) |inside| hull(inside, text_rect) else text_rect;
         },
-        .icon => if (try paintIcon(scene, gpa, system, tape, segment, n, alpha)) |icon_rect| {
+        .icon => if (try paintIcon(scene, gpa, system, tape, segment, n)) |icon_rect| {
             drawn = if (drawn) |inside| hull(inside, icon_rect) else icon_rect;
         },
     }
@@ -572,7 +572,7 @@ pub fn repaint(
 /// Appends the glyphs of text element `n` of `tape` to a segment, leaves
 /// room for a quad for each element after it, and returns a rectangle that
 /// holds the element and its text. The text learns where its glyphs are,
-/// and `alpha`, which the run fades them by.
+/// which a look that colors it rewrites.
 ///
 /// Never inline, and it reads the element itself: with the code of a text
 /// in the loop of `paint`, or the loop handing it the element's columns, a
@@ -587,7 +587,6 @@ noinline fn paintText(
     tape: *Tape,
     segment: *Segment,
     n: usize,
-    alpha: f32,
 ) @TypeOf(system.*).Error!Rect {
     const nodes = tape.nodes.slice();
     const rect = nodes.items(.rect)[n];
@@ -597,16 +596,14 @@ noinline fn paintText(
     const run = &tape.texts.items[index];
     run.first_record = @intCast(first);
     run.end_record = @intCast(segment.records.items.len);
-    run.alpha = alpha;
     try segment.records.ensureUnusedCapacity(gpa, nodes.len - n + tape.decors.items.len);
     return .{ .x = rect.x, .y = rect.y, .w = @max(rect.w, size.w), .h = @max(rect.h, size.h) };
 }
 
 /// Appends the glyph record of icon element `n` of `tape` to a segment, and
 /// returns its rectangle, or null when it draws nothing. The icon learns
-/// where its record is, and `alpha`, which the run fades it by. An icon at
-/// a size the atlas lacks is rasterized by the text stack of `system`, and
-/// its texels go to `scene.uploads`. A stack that declares no
+/// where its record is. An icon at a size the atlas lacks is rasterized by
+/// the text stack of `system`, and its texels go to `scene.uploads`. A stack that declares no
 /// `rasterizeIcon`, which `text.check` does not ask for, draws no icon.
 /// Never inline, as `paintText` is not, so that a tape with no icon does
 /// not pay for its code.
@@ -617,12 +614,10 @@ noinline fn paintIcon(
     tape: *Tape,
     segment: *Segment,
     n: usize,
-    alpha: f32,
 ) Allocator.Error!?Rect {
     const nodes = tape.nodes.slice();
     const entry = &tape.icons.items[nodes.items(.payload)[n]];
     entry.record = Tape.Target.no_record;
-    entry.alpha = alpha;
     if (comptime !@hasDecl(@TypeOf(system.stack), "rasterizeIcon")) return null;
     const rasterizer: IconRasterizer(@TypeOf(system.stack)) = .{ .stack = &system.stack };
     const record = try icon.record(&system.atlas, gpa, rasterizer, entry.drawn, nodes.items(.rect)[n], entry.color, scene) orelse return null;

@@ -67,14 +67,15 @@ pub const Kind = enum(u8) {
     /// `hit.Handle`: the pointer shape it declares, and whether it can be
     /// dragged.
     box,
+    /// An icon. It is a leaf as large as it declared, and `payload` is its
+    /// index in `icons`. It follows `box`, so that layout, which sizes both
+    /// by their own rules, tells them from the other kinds in one compare.
+    icon,
     /// A mounted child view. It is a leaf here, and `payload` is the index
     /// of the view.
     slot,
     /// A text. It is a leaf, and `payload` is its index in `texts`.
     text,
-    /// An icon. It is a leaf as large as it declared, and `payload` is its
-    /// index in `icons`.
-    icon,
 };
 
 /// The columns layout reads, kept together so that its passes touch nothing
@@ -156,10 +157,6 @@ pub const Text = struct {
     /// text rewrites.
     first_record: u32 = 0,
     end_record: u32 = 0,
-    /// Written by paint, with the records: what multiplies their alpha,
-    /// from the opacity of every element around the text, as
-    /// `Target.alpha` does an element's.
-    alpha: f32 = 1,
 };
 
 /// What an element of kind `icon` draws, and in what color.
@@ -172,9 +169,6 @@ pub const Icon = struct {
     /// Written by paint: the icon's record in its view's segment, or
     /// `Target.no_record` when it draws nothing.
     record: u32 = Target.no_record,
-    /// Written by paint, with `record`: what multiplies its alpha, as for a
-    /// `Text`.
-    alpha: f32 = 1,
 };
 
 /// An element that input can reach: what it declared past layout and paint.
@@ -183,9 +177,9 @@ pub const Target = struct {
     /// The element, as an index into `nodes`.
     node: u32,
     flags: Flags,
-    hover: style.Look,
-    active: style.Look,
-    focus: style.Look,
+    hover: Look,
+    active: Look,
+    focus: Look,
     key_context: Id,
     /// Written by paint: the element's record in its view's segment. An
     /// element with a look always has one, so that the look has a record to
@@ -200,6 +194,49 @@ pub const Target = struct {
     /// look. It is past the end of every segment.
     pub const no_record = std.math.maxInt(u32);
 
+    /// What a target keeps of a `style.Look`: the value of each field the
+    /// look sets, and in `set` which those are. Kept so, the three looks of
+    /// a target take the room they took before a look could set a color,
+    /// which every walk over the targets pays for in a frame. `init` fails
+    /// to compile when `style.Look` gains a field that this lacks.
+    pub const Look = struct {
+        background: geometry.Color = undefined,
+        border_color: geometry.Color = undefined,
+        shadow_color: geometry.Color = undefined,
+        color: geometry.Color = undefined,
+        gradient: style.Gradient = undefined,
+        set: Set = .{},
+
+        /// One flag for each field of `style.Look`, which says whether the
+        /// look sets it.
+        pub const Set = bitpack struct(u8) {
+            background: bool = false,
+            border_color: bool = false,
+            shadow_color: bool = false,
+            color: bool = false,
+            gradient: bool = false,
+            _: u3 = 0,
+        };
+
+        /// What a target keeps of `look`.
+        pub inline fn init(look: style.Look) Look {
+            var kept: Look = .{};
+            inline for (@typeInfo(style.Look).@"struct".field_names) |name| {
+                if (@field(look, name)) |value| {
+                    @field(kept, name) = value;
+                    @field(kept.set, name) = true;
+                }
+            }
+            return kept;
+        }
+
+        /// The field `name` of the look this keeps, or null when the look
+        /// does not set it.
+        pub inline fn get(look: Look, comptime name: []const u8) @FieldType(style.Look, name) {
+            return if (@field(look.set, name)) @field(look, name) else null;
+        }
+    };
+
     pub const Flags = bitpack struct(u8) {
         clickable: bool = false,
         /// The element has a hover look.
@@ -212,7 +249,8 @@ pub const Target = struct {
         scrollable: bool = false,
         /// The element is a scroll container, which zui moves.
         scrolls: bool = false,
-        _: u1 = 0,
+        /// A look of the element sets a color.
+        tints: bool = false,
 
         /// What makes an element take the pointer.
         pub const pointer: Flags = .{ .clickable = true, .hover = true, .focusable = true };
@@ -238,10 +276,11 @@ pub const Target = struct {
                 .focusable = box.focusable,
                 .scrollable = box.scrollable,
                 .scrolls = box.scroll != .none,
+                .tints = box.hover.color != null or box.active.color != null or box.focus.color != null,
             },
-            .hover = box.hover,
-            .active = box.active,
-            .focus = box.focus,
+            .hover = .init(box.hover),
+            .active = .init(box.active),
+            .focus = .init(box.focus),
             .key_context = box.key_context,
         };
     }
