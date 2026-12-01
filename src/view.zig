@@ -10,10 +10,16 @@
 //!
 //! Rendering is typed, because it happens at a `mount` call that names the
 //! view type. Destroying a view its parent stopped mounting is not, so each
-//! instance starts with a `Header` that holds one function pointer made for
-//! its type. The function recovers the typed instance with `@fieldParentPtr`,
-//! as `Allocating` does in std/Io/Writer.zig. The header's alignment is part
-//! of the pointer type that names it, so no cast is needed.
+//! instance starts with a `Header` that holds two function pointers made for
+//! its type. Each recovers the typed instance with `@fieldParentPtr`, as
+//! `Allocating` does in std/Io/Writer.zig. The header's alignment is part of
+//! the pointer type that names it, so no cast is needed.
+//!
+//! A destroyed view is retired before it is freed: its `deinit` runs, and its
+//! memory waits for the next view of the same type, which takes it over with
+//! `Instance.reuse` and starts from the defaults. This is how
+//! std/heap/memory_pool.zig keeps a destroyed item for the next `create`, and
+//! it is why the rows that scroll into a virtual list allocate nothing.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -28,11 +34,24 @@ pub const max_align = 16;
 /// The start of every instance: all that zui knows of a view whose type it
 /// cannot name.
 pub const Header = struct {
-    destroyFn: *const fn (header: *align(max_align) Header, gpa: Allocator, io: Io) void,
+    retireFn: *const fn (header: *align(max_align) Header, io: Io) void,
+    freeFn: *const fn (header: *align(max_align) Header, gpa: Allocator) void,
 
     /// Runs the view's `deinit`, if it has one, and frees the instance.
     pub fn destroy(header: *align(max_align) Header, gpa: Allocator, io: Io) void {
-        header.destroyFn(header, gpa, io);
+        header.retire(io);
+        header.free(gpa);
+    }
+
+    /// Runs the view's `deinit`, if it has one, and keeps the memory, which
+    /// `Instance.reuse` hands to the next view of the same type.
+    pub fn retire(header: *align(max_align) Header, io: Io) void {
+        header.retireFn(header, io);
+    }
+
+    /// Frees an instance that was retired.
+    pub fn free(header: *align(max_align) Header, gpa: Allocator) void {
+        header.freeFn(header, gpa);
     }
 };
 
@@ -50,14 +69,20 @@ pub fn Instance(comptime V: type) type {
 
         pub fn create(gpa: Allocator) Allocator.Error!*align(max_align) Header {
             const self = try gpa.create(Self);
-            self.* = .{ .header = .{ .destroyFn = destroy }, .state = .{} };
+            self.* = .{ .header = .{ .retireFn = retire, .freeFn = free }, .state = .{} };
             return &self.header;
         }
 
+        /// Takes over `retired`, an instance of this type that was retired,
+        /// for a new view, whose state starts from the defaults.
+        pub fn reuse(retired: *align(max_align) Header) void {
+            stateOf(retired).* = .{};
+        }
+
         /// Whether `header` starts an instance of this view type. Each type
-        /// has its own `destroy`, so the function pointer names the type.
+        /// has its own `free`, so the function pointer names the type.
         pub fn owns(header: *align(max_align) const Header) bool {
-            return header.destroyFn == &destroy;
+            return header.freeFn == &free;
         }
 
         /// The view's state. `header` must start an instance of this type.
@@ -67,9 +92,13 @@ pub fn Instance(comptime V: type) type {
             return &self.state;
         }
 
-        fn destroy(header: *align(max_align) Header, gpa: Allocator, io: Io) void {
+        fn retire(header: *align(max_align) Header, io: Io) void {
             const self: *Self = @fieldParentPtr("header", header);
             deinitState(V, &self.state, io);
+        }
+
+        fn free(header: *align(max_align) Header, gpa: Allocator) void {
+            const self: *Self = @fieldParentPtr("header", header);
             gpa.destroy(self);
         }
     };
@@ -92,7 +121,7 @@ pub fn Root(comptime V: type) type {
 
         pub fn create(gpa: Allocator, props: V.Props) Allocator.Error!*align(max_align) Header {
             const self = try gpa.create(Self);
-            self.* = .{ .header = .{ .destroyFn = destroy }, .state = .{}, .props = props };
+            self.* = .{ .header = .{ .retireFn = retire, .freeFn = free }, .state = .{}, .props = props };
             return &self.header;
         }
 
@@ -103,9 +132,13 @@ pub fn Root(comptime V: type) type {
             try ui.run(V, &self.state, 0, self.props);
         }
 
-        fn destroy(header: *align(max_align) Header, gpa: Allocator, io: Io) void {
+        fn retire(header: *align(max_align) Header, io: Io) void {
             const self: *Self = @fieldParentPtr("header", header);
             deinitState(V, &self.state, io);
+        }
+
+        fn free(header: *align(max_align) Header, gpa: Allocator) void {
+            const self: *Self = @fieldParentPtr("header", header);
             gpa.destroy(self);
         }
     };
@@ -169,6 +202,10 @@ pub const Space = struct { width: f32 = 0, height: f32 = 0 };
 /// What a window keeps for each mounted view, one row for each.
 pub const Record = struct {
     header: *align(max_align) Header,
+    /// What the last view destroyed in this row left of its instance, which
+    /// the next view of the same type to take the row reuses. Only a row on
+    /// the free list holds one.
+    retired: ?*align(max_align) Header,
     /// The key of the slot that mounts this view.
     key: Tape.Key,
     /// The hash of the props the body last ran with.
@@ -381,5 +418,29 @@ test "a view is destroyed through its header, which runs its deinit" {
 
     counted.destroy(gpa, std.testing.io);
     plain.destroy(gpa, std.testing.io);
+    try std.testing.expectEqual(1, dropped);
+}
+
+test "a retired view's memory serves the next view of its type, which starts from the defaults" {
+    const Counter = struct {
+        count: u32 = 0,
+        dropped: ?*u32 = null,
+
+        pub fn deinit(self: *@This(), _: Io) void {
+            if (self.dropped) |dropped| dropped.* += 1;
+        }
+    };
+
+    const gpa = std.testing.allocator;
+    var dropped: u32 = 0;
+    const header = try Instance(Counter).create(gpa);
+    Instance(Counter).stateOf(header).* = .{ .count = 5, .dropped = &dropped };
+    header.retire(std.testing.io);
+    try std.testing.expectEqual(1, dropped);
+
+    Instance(Counter).reuse(header);
+    try std.testing.expectEqual(Counter{}, Instance(Counter).stateOf(header).*);
+    header.retire(std.testing.io);
+    header.free(gpa);
     try std.testing.expectEqual(1, dropped);
 }

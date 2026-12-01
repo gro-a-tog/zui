@@ -167,8 +167,9 @@ pub const Segment = struct {
     /// The runs that clip, in paint order, an outer one before the runs
     /// inside it. A renderer does not read them either.
     clips: std.ArrayList(Clip) = .empty,
-    /// A rectangle that holds everything the segment draws, in the
-    /// segment's coordinates.
+    /// A rectangle that holds everything the segment draws and every
+    /// element of its view that input can reach, in the segment's
+    /// coordinates.
     bounds: Rect = .{},
 
     /// A segment that draws inside another one.
@@ -314,7 +315,14 @@ pub fn paint(
             clip.end_clip = @intCast(segment.clips.items.len);
         },
     };
-    segment.bounds = if (segment.records.items.len == 0) .{} else .{ .x = low[0], .y = low[1], .w = high[0] - low[0], .h = high[1] - low[1] };
+    // The hit test passes over a view whose bounds leave a point out.
+    for (tape.targets.items) |target| {
+        const rect = rects[target.node];
+        low = @min(low, @Vector(2, f32){ rect.x, rect.y });
+        high = @max(high, @Vector(2, f32){ rect.x + rect.w, rect.y + rect.h });
+    }
+    const is_empty = segment.records.items.len == 0 and tape.targets.items.len == 0;
+    segment.bounds = if (is_empty) .{} else .{ .x = low[0], .y = low[1], .w = high[0] - low[0], .h = high[1] - low[1] };
 }
 
 /// Appends the glyphs of text element `n` of `tape` to a segment, leaves
@@ -367,6 +375,11 @@ fn openClip(scale: f32, tape: *Tape, segment: *Segment, index: u32) Rect {
         while (child < ends[n]) : (child = ends[child]) {
             right = @max(right, rects[child].x + rects[child].w + padding.right);
             bottom = @max(bottom, rects[child].y + rects[child].h + padding.bottom);
+        }
+        // A virtual list holds every row, declared or not.
+        if (clip.list) |list| {
+            const rows = @as(f32, @floatFromInt(list.count)) * list.row_height;
+            bottom = @max(bottom, rect.y + padding.top + rows + padding.bottom);
         }
         clip.content = .{ .w = right - clip.rect.x, .h = bottom - clip.rect.y };
     }

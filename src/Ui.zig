@@ -105,6 +105,99 @@ pub inline fn scroll(ui: *Ui, box: style.Box) Node {
     return ui.open(container);
 }
 
+/// What `scrollList` takes.
+pub const ListOptions = struct {
+    /// How many rows the list has.
+    count: usize,
+    /// The height of every row, in logical pixels. Each row declares this
+    /// height, and the list places row `i` at `i` times it.
+    row_height: f32,
+    /// How many rows the body declares past each edge of what shows, beyond
+    /// the one row on each side that the keyboard's focus moves to. A scroll
+    /// of up to this many rows runs no body.
+    overscan: u32 = 8,
+    /// The container: how it sizes, its padding, and what it paints. The
+    /// list lays its rows out in a column with no gap between them, and
+    /// scrolls them up and down, or also to the side when this scrolls
+    /// along both axes or to the side.
+    box: style.Box = .{ .width = .fill, .height = .fill },
+};
+
+/// A virtual list that `scrollList` opened.
+pub const List = struct {
+    /// The scroll container, which `close` closes.
+    node: Node,
+    /// The first row the body declares, and one past the last.
+    first: usize,
+    end: usize,
+    row_height: f32,
+};
+
+/// Opens a virtual list: a scroll container of `options.count` rows of
+/// `options.row_height` each, of which the body declares only the rows from
+/// `first` up to `end` of the result, in order, inside it, before it closes
+/// `node` with `close`. Those are the rows that show, one more on each side,
+/// and `options.overscan` more. The rows declared stand where the whole list
+/// would put them, and the container's content is as tall as every row, so
+/// a scroll moves through the whole list.
+///
+/// A scroll that leaves fewer than one row declared past either edge of
+/// what shows runs the body of the list's view once, to declare the rows
+/// around where it stopped. Any other scroll runs no body. A row is best a
+/// mounted view, with its index as its `id`, so that a row which stays
+/// declared and whose props did not change keeps its tape and its records.
+///
+/// zui keeps the list's offset under `id` as it keeps a scroll container's.
+pub fn scrollList(ui: *Ui, id: Tape.Id, options: ListOptions) List {
+    assert(options.row_height > 0);
+    var box = options.box;
+    box.id = id;
+    box.direction = .column;
+    box.gap = 0;
+    box.scroll = if (box.scroll.isHorizontal()) .both else .vertical;
+    const node = ui.open(box);
+    const rows = ui.listRows(node, options, box);
+    // Stands for the rows before the first one declared.
+    ui.close(ui.open(.{ .height = .{ .fixed = @as(f32, @floatFromInt(rows.first)) * options.row_height } }));
+    return .{ .node = node, .first = rows.first, .end = rows.end, .row_height = options.row_height };
+}
+
+/// The rows a body declares in list `node`. To render, they are those
+/// around what showed in the last frame, and the list's clip keeps them. In
+/// an event pass, they are those the last render declared, which the event
+/// found the list showing, and of them those that still exist.
+fn listRows(ui: *Ui, node: Node, options: ListOptions, box: style.Box) Tape.List.Rows {
+    if (ui.err != null) return .{};
+    const count: u32 = @intCast(options.count);
+    switch (ui.mode) {
+        .event => {
+            const tape = ui.core.tapeOf(ui.current);
+            const clip = tape.clipByKey(ui.keyOf(node)) orelse return .{};
+            const list = tape.clips.items[clip].list orelse return .{};
+            const end = @min(list.rows.end, count);
+            return .{ .first = @min(list.rows.first, end), .end = end };
+        },
+        .render => {
+            const clips = ui.tape.clips.items;
+            const clip = &clips[clips.len - 1];
+            assert(clip.node == @backingInt(node));
+            var list: Tape.List = .{
+                .count = count,
+                .row_height = options.row_height,
+                .overscan = options.overscan,
+                .lead = box.padding.top - box.border.widths.top,
+            };
+            // A list that no frame has painted guesses that it is as tall as
+            // the window. Paint measures it, and a list that is taller runs
+            // again in the same frame.
+            const extent = if (clip.rect.h > 0) clip.rect.h else ui.core.scene.viewport.h;
+            list.rows = list.window(clip.offset.y, extent);
+            clip.list = list;
+            return list.rows;
+        },
+    }
+}
+
 /// Closes `node`, which must be the innermost open element.
 pub fn close(ui: *Ui, node: Node) void {
     if (ui.err != null) return;
@@ -347,6 +440,23 @@ pub fn scrollTo(ui: *Ui, node: Node, offset: geometry.Point) void {
     }
 }
 
+/// Scrolls `list` the least distance that shows row `row` whole. The next
+/// frame shows it, and when the row was not declared, the list's view runs
+/// to declare the rows around it. Before a frame has measured the list, the
+/// row goes to its top.
+pub fn scrollToRow(ui: *Ui, list: List, row: usize) void {
+    if (ui.err != null) return;
+    const located = ui.locateClip(list.node) orelse return;
+    const clip = located.tape.clips.items[located.clip];
+    const rows = clip.list orelse return;
+    var top = clip.rect.y + rows.lead + (@as(f32, @floatFromInt(row)) * rows.row_height);
+    var bottom = top + rows.row_height;
+    // The padding before the first row and after the last shows with it.
+    if (row == 0) top = clip.rect.y;
+    if (row + 1 >= rows.count and clip.content.h > 0) bottom = clip.rect.y + clip.content.h;
+    ui.scrollTo(list.node, clip.reveal(.{ .x = clip.rect.x + clip.offset.x, .y = top, .h = bottom - top }));
+}
+
 const Located = struct { tape: *Tape, clip: u32 };
 
 /// The clip of `node`: in the tape the body declares into when it renders,
@@ -534,4 +644,329 @@ fn reserveOpen(ui: *Ui) Allocator.Error!void {
 fn fail(ui: *Ui, err: Allocator.Error) Node {
     if (ui.err == null) ui.err = err;
     return .root;
+}
+
+const testing = std.testing;
+const Harness = @import("testing.zig").Harness;
+const Point = geometry.Point;
+const Rect = geometry.Rect;
+
+/// A bar 20 high over a virtual list that takes the rest of a window 200 by
+/// 120: rows 20 high, each a view of five focusable cells, so five rows show
+/// at a time.
+const Sheet = struct {
+    pub const Props = struct { state: *State };
+
+    const State = struct {
+        count: usize = 100_000,
+        overscan: u32 = 4,
+        /// Times the sheet's body ran, to render and for events.
+        runs: u32 = 0,
+        /// Times the first rows' bodies ran.
+        row_runs: [32]u32 = @splat(0),
+        selected: ?usize = null,
+        /// The row the body brings into view while it renders.
+        jump: ?usize = null,
+        /// The row a click on the bar brings into view.
+        bar_row: usize = 0,
+        /// The list's padding on every side.
+        padding: f32 = 0,
+    };
+
+    pub fn render(_: *Sheet, ui: *Ui, props: Props) !void {
+        const state = props.state;
+        state.runs += 1;
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const bar = ui.open(.{ .id = .named("bar"), .width = .fill, .height = .{ .fixed = 20 }, .clickable = true });
+        const top = ui.wasClicked(bar);
+        ui.close(bar);
+        const list = ui.scrollList(.named("rows"), .{
+            .count = state.count,
+            .row_height = 20,
+            .overscan = state.overscan,
+            .box = .{ .width = .fill, .height = .fill, .padding = .all(state.padding) },
+        });
+        defer ui.close(list.node);
+        if (state.jump) |row| ui.scrollToRow(list, row);
+        if (top) ui.scrollToRow(list, state.bar_row);
+        for (list.first..list.end) |i| {
+            const slot = ui.mount(Line, .{ .state = state, .row = @intCast(i), .selected = state.selected == i }, .{ .id = .index(i), .width = .fill, .height = .{ .fixed = list.row_height }, .clickable = true });
+            if (ui.wasClicked(slot)) state.selected = i;
+        }
+    }
+
+    const Line = struct {
+        pub const Props = struct { state: *State, row: u32, selected: bool };
+
+        pub fn render(_: *Line, ui: *Ui, props: Line.Props) !void {
+            if (props.row < props.state.row_runs.len) props.state.row_runs[props.row] += 1;
+            const row = ui.open(.{ .direction = .row, .width = .fill, .height = .fill, .gap = 2 });
+            defer ui.close(row);
+            for (0..5) |cell| {
+                const color: geometry.Color = .rgb(@intCast(((props.row * 5) + cell) & 0xffffff));
+                ui.close(ui.open(.{ .id = cellId(cell), .width = .fill, .height = .fill, .background = color, .focusable = true, .focus = .{ .border_color = .rgb(0xffffff) } }));
+            }
+        }
+    };
+
+    fn cellId(cell: usize) Tape.Id {
+        return .index((1 << 32) | cell);
+    }
+};
+
+const rows_target: Harness.Target = .{ .id = .named("rows") };
+
+fn openSheet(harness: *Harness, state: *Sheet.State) !*Harness.Driver {
+    return harness.openWindow(Sheet, .{ .state = state }, .{ .size = .{ .w = 200, .h = 120 } });
+}
+
+/// The rows the sheet's list declared, from the root view's tape: the
+/// slots after the root, the bar, the list and the element that stands for
+/// the rows before the first.
+fn declaredRows(driver: *const Harness.Driver) !Tape.List.Rows {
+    const core = &driver.window.core;
+    const tape = &core.views.items(.tape)[Core.root];
+    const list = tape.clips.items[0].list.?;
+    try testing.expectEqual(4 + list.rows.end - list.rows.first, tape.nodes.len);
+    try testing.expectEqual(1 + list.rows.end - list.rows.first, core.by_key.count());
+    return list.rows;
+}
+
+/// How many times the segment of the sheet's row `row` was painted.
+fn rowGeneration(sheet: *Harness.Driver, row: usize) u32 {
+    const core = &sheet.window.core;
+    const index = core.by_key.get(Tape.hashKey(core.tapeOf(Core.root).nodes.items(.key)[2], .index(row), 0)).?;
+    return core.scene.segments.items[core.views.items(.segment)[index]].generation;
+}
+
+test "a list of 100,000 rows declares the rows that show and its margin, and its content holds every row" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var state: Sheet.State = .{};
+    const sheet = try openSheet(&harness, &state);
+    // The first frame guesses that the list is as tall as the window, 120,
+    // so six rows show, and five more go below them: one for the focus to
+    // move to and the overscan of four.
+    try testing.expectEqual(Tape.List.Rows{ .first = 0, .end = 11 }, try declaredRows(sheet));
+    try testing.expectEqual(Rect{ .y = 20, .w = 200, .h = 100 }, (try sheet.find(rows_target)).rect);
+    try testing.expectEqual(Rect{ .y = 40, .w = 200, .h = 20 }, (try sheet.find(.{ .id = .index(1) })).rect);
+    const clip = sheet.window.core.tapeOf(Core.root).clips.items[0];
+    try testing.expectEqual(2_000_000, clip.content.h);
+
+    try sheet.scroll(rows_target, .{ .y = 1e9 });
+    try testing.expectEqual(Point{ .y = 2_000_000 - 100 }, try sheet.scrollOffset(rows_target));
+    try testing.expectEqual(Tape.List.Rows{ .first = 99_990, .end = 100_000 }, try declaredRows(sheet));
+    try testing.expectEqual(Rect{ .y = 100, .w = 200, .h = 20 }, (try sheet.find(.{ .id = .index(99_999) })).rect);
+}
+
+test "a scroll inside the margin runs no body, and one past it runs the list's view once" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var state: Sheet.State = .{};
+    const sheet = try openSheet(&harness, &state);
+    try testing.expectEqual(1, state.runs);
+
+    // Two rows down, rows 2 to 6 show and row 7 is past the edge, all
+    // declared.
+    try sheet.scroll(rows_target, .{ .y = 40 });
+    try testing.expectEqual(0, sheet.lastFrame().stats.views_rendered);
+    try testing.expectEqual(0, sheet.lastFrame().stats.layouts);
+    try testing.expectEqual(1, state.runs);
+    try testing.expectEqual(Tape.List.Rows{ .first = 0, .end = 11 }, try declaredRows(sheet));
+    try testing.expectEqual(Rect{ .y = 20, .w = 200, .h = 20 }, (try sheet.find(.{ .id = .index(2) })).rect);
+
+    var generations: [11]u32 = undefined;
+    for (&generations, 0..) |*generation, row| generation.* = rowGeneration(sheet, row);
+
+    // At 140, rows 7 to 11 show, and the list declares 2 to 16 around them.
+    try sheet.scroll(rows_target, .{ .y = 100 });
+    try testing.expectEqual(2, state.runs);
+    try testing.expectEqual(Tape.List.Rows{ .first = 2, .end = 17 }, try declaredRows(sheet));
+    // The sheet ran, and so did the six rows that came in. The rows that
+    // stayed ran no body and kept what they painted.
+    try testing.expectEqual(7, sheet.lastFrame().stats.views_rendered);
+    for (state.row_runs[2..11]) |runs| try testing.expectEqual(1, runs);
+    for (state.row_runs[11..17]) |runs| try testing.expectEqual(1, runs);
+    for (2..11) |row| try testing.expectEqual(generations[row], rowGeneration(sheet, row));
+    try testing.expectEqual(Rect{ .y = 20, .w = 200, .h = 20 }, (try sheet.find(.{ .id = .index(7) })).rect);
+    try testing.expectError(error.TargetNotFound, sheet.find(.{ .id = .index(1) }));
+}
+
+test "a warm frame allocates nothing, whether the scroll stays inside the margin or leaves it" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var state: Sheet.State = .{};
+    const sheet = try openSheet(&harness, &state);
+    // Scrolls of two rows stay inside the margin twice, and the third
+    // leaves it and moves six rows in and six out. The first six scrolls
+    // grow what the window keeps for that.
+    for (0..6) |_| try sheet.scroll(rows_target, .{ .y = 40 });
+    var inside: u32 = 0;
+    var past: u32 = 0;
+    for (0..30) |_| {
+        const runs = state.runs;
+        try sheet.scroll(rows_target, .{ .y = 40 });
+        try testing.expectEqual(1, sheet.lastFrame().frames);
+        try testing.expectEqual(0, sheet.lastFrame().allocations);
+        if (state.runs == runs) inside += 1 else past += 1;
+    }
+    try testing.expectEqual(20, inside);
+    try testing.expectEqual(10, past);
+}
+
+test "a click on a row far down the list reaches the body that declared it" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var state: Sheet.State = .{};
+    const sheet = try openSheet(&harness, &state);
+    try sheet.scroll(rows_target, .{ .y = 1_000_010 });
+    try sheet.click(.{ .id = .index(50_003) });
+    try testing.expectEqual(50_003, state.selected);
+    // The click ran the sheet, which declared the rows it showed, and only
+    // the two rows whose props changed ran.
+    try testing.expectEqual(1, sheet.lastFrame().stats.event_views);
+    try testing.expectEqual(2, sheet.lastFrame().stats.views_rendered);
+}
+
+test "a list that grows taller declares the rows it now shows in the same frame" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var state: Sheet.State = .{};
+    const sheet = try openSheet(&harness, &state);
+    try sheet.act(&.{.{ .resize = .{ .size = .{ .w = 200, .h = 400 }, .scale = 1 } }});
+    try testing.expectEqual(1, sheet.lastFrame().frames);
+    // Rows 0 to 18 show in 380.
+    try testing.expectEqual(Tape.List.Rows{ .first = 0, .end = 24 }, try declaredRows(sheet));
+    try testing.expectEqual(2, state.runs);
+}
+
+test "a list that loses rows declares only the rows that remain" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var state: Sheet.State = .{};
+    const sheet = try openSheet(&harness, &state);
+    try sheet.scroll(rows_target, .{ .y = 1e9 });
+    state.count = 3;
+    sheet.window.invalidate();
+    try sheet.settle();
+    try testing.expectEqual(Tape.List.Rows{ .first = 0, .end = 3 }, try declaredRows(sheet));
+    try testing.expectEqual(Point{}, try sheet.scrollOffset(rows_target));
+    try testing.expectEqual(Rect{ .y = 60, .w = 200, .h = 20 }, (try sheet.find(.{ .id = .index(2) })).rect);
+}
+
+/// The cell of the sheet that has the focus after `presses` presses of Tab
+/// from none: rows of five cells, in order.
+fn expectFocusAfter(sheet: *Harness.Driver, presses: usize) !void {
+    const target: Harness.Target = .{ .id = Sheet.cellId((presses - 1) % 5), .in = .index((presses - 1) / 5) };
+    try testing.expect(try sheet.isFocused(target));
+    const rect = (try sheet.find(target)).rect;
+    try testing.expect(rect.y >= 20 and rect.y + rect.h <= 120);
+}
+
+test "tabbing through the cells past the bottom edge scrolls the list to keep the focus in view" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var state: Sheet.State = .{};
+    const sheet = try openSheet(&harness, &state);
+    var presses: usize = 0;
+    while (presses < 200) {
+        try sheet.key("tab");
+        presses += 1;
+        try expectFocusAfter(sheet, presses);
+    }
+    // The fortieth row is the last that shows.
+    try testing.expectEqual(Point{ .y = (40 * 20) - 100 }, try sheet.scrollOffset(rows_target));
+    // Each time the focus reached the last row but one declared, the list
+    // declared five rows more: at rows 10, 15 and so on to 35.
+    try testing.expectEqual(Tape.List.Rows{ .first = 26, .end = 41 }, try declaredRows(sheet));
+
+    while (presses > 1) {
+        try sheet.key("shift+tab");
+        presses -= 1;
+        try expectFocusAfter(sheet, presses);
+    }
+    try testing.expectEqual(Point{}, try sheet.scrollOffset(rows_target));
+}
+
+test "a body brings a row into view by its index, while it renders and when it reacts to a click" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var state: Sheet.State = .{ .jump = 70_000 };
+    const sheet = try openSheet(&harness, &state);
+    // No frame had measured the list, so the row went to the top.
+    try testing.expectEqual(Point{ .y = 70_000 * 20 }, try sheet.scrollOffset(rows_target));
+    try testing.expectEqual(Rect{ .y = 20, .w = 200, .h = 20 }, (try sheet.find(.{ .id = .index(70_000) })).rect);
+
+    // This row comes up from below, so it shows at the bottom.
+    state.jump = 70_010;
+    sheet.window.invalidate();
+    try sheet.settle();
+    try testing.expectEqual(Point{ .y = (70_011 * 20) - 100 }, try sheet.scrollOffset(rows_target));
+    try testing.expectEqual(Rect{ .y = 100, .w = 200, .h = 20 }, (try sheet.find(.{ .id = .index(70_010) })).rect);
+    try testing.expectEqual(1, sheet.lastFrame().frames);
+
+    state.jump = null;
+    state.bar_row = 30;
+    try sheet.click(.{ .id = .named("bar") });
+    // The row comes down from above, so it shows at the top.
+    try testing.expectEqual(Point{ .y = 30 * 20 }, try sheet.scrollOffset(rows_target));
+    try testing.expectEqual(Rect{ .y = 20, .w = 200, .h = 20 }, (try sheet.find(.{ .id = .index(30) })).rect);
+    try testing.expectEqual(Tape.List.Rows{ .first = 25, .end = 40 }, try declaredRows(sheet));
+}
+
+test "bringing the first or the last row into view shows the list's padding with it" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var state: Sheet.State = .{ .padding = 6 };
+    const sheet = try openSheet(&harness, &state);
+    state.bar_row = 100_000 - 1;
+    try sheet.click(.{ .id = .named("bar") });
+    // Every row and the padding above and below them, less the list.
+    try testing.expectEqual(Point{ .y = 2_000_012 - 100 }, try sheet.scrollOffset(rows_target));
+    try testing.expectEqual(Rect{ .x = 6, .y = 94, .w = 188, .h = 20 }, (try sheet.find(.{ .id = .index(99_999) })).rect);
+
+    state.bar_row = 0;
+    try sheet.click(.{ .id = .named("bar") });
+    try testing.expectEqual(Point{}, try sheet.scrollOffset(rows_target));
+    try testing.expectEqual(Rect{ .x = 6, .y = 26, .w = 188, .h = 20 }, (try sheet.find(.{ .id = .index(0) })).rect);
+
+    // A row in the middle comes up to the bottom edge, past the padding.
+    state.bar_row = 10;
+    try sheet.click(.{ .id = .named("bar") });
+    try testing.expectEqual(Point{ .y = 6 + 220 - 100 }, try sheet.scrollOffset(rows_target));
+}
+
+/// Ten focusable boxes 30 high in a scroll container 100 high, under a
+/// focusable bar.
+const Column = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Column, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        ui.close(ui.open(.{ .id = .named("bar"), .width = .fill, .height = .{ .fixed = 20 }, .focusable = true }));
+        const list = ui.scroll(.{ .id = .named("column"), .width = .fill, .height = .{ .fixed = 100 } });
+        defer ui.close(list);
+        for (0..10) |i| ui.close(ui.open(.{ .id = .index(i), .width = .fill, .height = .{ .fixed = 30 }, .focusable = true }));
+    }
+};
+
+test "moving the focus into a scroll container scrolls the focused element into view" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const column = try harness.openWindow(Column, .{}, .{ .size = .{ .w = 100, .h = 200 } });
+    const target: Harness.Target = .{ .id = .named("column") };
+    // The bar, then boxes 0 to 3, the last of which shows to 120 of 100.
+    for (0..5) |_| try column.key("tab");
+    try testing.expect(try column.isFocused(.{ .id = .index(3) }));
+    try testing.expectEqual(Point{ .y = 20 }, try column.scrollOffset(target));
+    try testing.expectEqual(0, column.lastFrame().stats.views_rendered);
+    // Back to the bar, which is outside the container, and then the last
+    // box, which wraps around.
+    for (0..4) |_| try column.key("shift+tab");
+    try testing.expectEqual(Point{}, try column.scrollOffset(target));
+    try column.key("shift+tab");
+    try testing.expect(try column.isFocused(.{ .id = .index(9) }));
+    try testing.expectEqual(Point{ .y = 200 }, try column.scrollOffset(target));
 }
