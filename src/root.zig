@@ -19,6 +19,7 @@ pub const Window = @import("Window.zig").Window;
 
 pub const backend = @import("backend.zig");
 pub const color = @import("color.zig");
+pub const css = @import("css/root.zig");
 pub const edit = @import("edit.zig");
 pub const event_pass = @import("event_pass.zig");
 pub const field = @import("field.zig");

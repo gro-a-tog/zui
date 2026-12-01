@@ -20,33 +20,46 @@ const std = @import("std");
 const own_directory = "assets/icons";
 
 pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) void {
+    // `build/core.zig` gives every copy of the core its icons with `import`.
+    _ = zui;
     // The tests of `zui.icon` read every header back with svg2tvg's parser.
     // They are tests of the core, which the shared step already runs.
     _ = test_step;
-    const converter = converterExe(b);
-
-    import(b, zui);
-    zui.addImport("icon_set", b.createModule(.{
-        .root_source_file = generate(b, converter, own_directory),
-        .target = zui.resolved_target,
-        .optimize = zui.optimize,
-        .imports = &.{.{ .name = "zui", .module = zui }},
-    }));
 
     const directory = b.option(
         []const u8,
         "icons-dir",
         "The directory of SVG files that the step `icons` converts, from the build root (default: " ++ own_directory ++ ")",
     ) orelse own_directory;
+    const generated = if (std.mem.eql(u8, directory, own_directory)) ownSet(b) else generate(b, converterExe(b), directory);
     const icons_step = b.step("icons", "Convert a directory of SVG icons to TinyVG and write the Zig file of them to zig-out/icons, failing on any converter warning");
-    icons_step.dependOn(&b.addInstallFileWithDir(generate(b, converter, directory), .prefix, "icons/icons.zig").step);
+    icons_step.dependOn(&b.addInstallFileWithDir(generated, .prefix, "icons/icons.zig").step);
 }
 
-/// Gives `zui`, a copy of the core module, its `svg2tvg` import, which
-/// reads an icon's TinyVG.
+/// Gives `zui`, a copy of the core module, what `zui.icon` imports: the
+/// forge's `svg2tvg`, which reads an icon's TinyVG, and `icon_set`, zui's
+/// own icons. Each copy gets an `icon_set` that imports that copy, so that
+/// its icons are of the copy's own `Icon` type.
 pub fn import(b: *std.Build, zui: *std.Build.Module) void {
     const svg2tvg = b.dependency("svg2tvg", .{ .target = zui.resolved_target.?, .optimize = zui.optimize.? });
     zui.addImport("svg2tvg", svg2tvg.module("svg2tvg"));
+    zui.addImport("icon_set", b.createModule(.{
+        .root_source_file = ownSet(b),
+        .target = zui.resolved_target,
+        .optimize = zui.optimize,
+        .imports = &.{.{ .name = "zui", .module = zui }},
+    }));
+}
+
+/// The Zig file of the icons in `assets/icons/`. It is made once for the
+/// whole build, however many copies of the core import it, and kept under
+/// a name as std/Build.zig keeps a path that a package hands to others.
+fn ownSet(b: *std.Build) std.Build.LazyPath {
+    const name = "icon_set";
+    if (b.named_lazy_paths.get(name)) |path| return path;
+    const path = generate(b, converterExe(b), own_directory);
+    b.addNamedLazyPath(name, path);
+    return path;
 }
 
 /// Converts each SVG file of `directory`, a path from the build root, to
