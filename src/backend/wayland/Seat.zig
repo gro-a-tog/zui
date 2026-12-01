@@ -226,7 +226,7 @@ fn onKeyboard(seat: *Seat, event: wl.Keyboard.Event) void {
                 if (seat.repeating) |repeating| {
                     if (repeating.keycode == key.key) seat.repeating = null;
                 }
-            } else if (press.repeats and seat.repeat_interval != null) {
+            } else if (press.repeats and seat.repeat_interval != null and seat.keyboard_focus != null) {
                 // The newest held key is the one that repeats.
                 seat.repeating = .{
                     .keycode = key.key,

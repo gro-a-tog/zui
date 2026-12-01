@@ -3,9 +3,9 @@
 //! descriptor that wakes it.
 //!
 //! Listeners hold a pointer to the connection, so it keeps one address from
-//! `create` to `destroy`, as a `std.Build.Step` does. The loop in `wait`
-//! follows `batchAwaitConcurrent` in std/Io/Threaded.zig: a deadline, a poll,
-//! and another round when the poll ended early.
+//! `create` to `destroy`, as a connection of `std.http.Client` does. The loop
+//! in `wait` follows `batchAwaitConcurrent` in std/Io/Threaded.zig: a
+//! deadline, a poll, and another round when the poll ended early.
 //!
 //! `wait` blocks in `std.posix.ppoll` and not through `std.Io`. An `Io`
 //! operation would read the socket itself, and libwayland has to do that

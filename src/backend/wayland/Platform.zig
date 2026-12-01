@@ -1,6 +1,6 @@
-//! The Wayland platform: windows, a surface for a renderer, frames, and
-//! pointer input, over libwayland-client. `zui.backend.checkPlatform`
-//! accepts it.
+//! The Wayland platform: windows, a surface for a renderer, frames, the
+//! pointer and the keyboard, over libwayland-client and libxkbcommon.
+//! `zui.backend.checkPlatform` accepts it.
 //!
 //! A platform is a handle and may be moved. What the compositor's listeners
 //! point at lives in a `Connection` and in each `Window`, on the heap. The
