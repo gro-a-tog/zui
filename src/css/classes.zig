@@ -12,10 +12,30 @@
 //! against the tree and so would cost work every frame.
 //!
 //! A declaration whose property or value zui does not map yet, such as
-//! `display: grid` or `padding: 1em`, is kept in the sheet and listed in
-//! `Compiled.unmapped`, so a test can see what a sheet asks for that zui
-//! does not draw. Later declarations win over earlier ones, as they do in
-//! the cascade for rules of one specificity.
+//! `display: grid`, is kept in the sheet and listed in `Compiled.unmapped`,
+//! so a test can see what a sheet asks for that zui does not draw. Later
+//! declarations win over earlier ones, as they do in the cascade for rules
+//! of one specificity.
+//!
+//! Values are read by `values.zig` and `color.zig`: every unit, the math
+//! functions and every color. A value that needs no context folds to a
+//! constant, such as `calc(1in - 2px)` or `oklch(60% 0.15 250)`. A value
+//! that needs what only the cascade knows waits, listed with the reason
+//! `context`: `rem` and the viewport units, `currentcolor` and `em` when the
+//! class sets no `color` or `font-size` of its own, and a percentage where
+//! zui's field has no room for one. A math function among them keeps its
+//! simplified tree in `Compiled.calcs`. A class computes its font size,
+//! line height and color before its other properties, as the cascade
+//! computes values, so that `em` and `currentcolor` see its own.
+//!
+//! A class's `var()` takes the custom properties its own rules declare,
+//! then those of the sheet's `:root` rules, as if the element sat right
+//! under the root: a sheet compiles alone, so nothing else can set one. A
+//! custom property that another rule declares depends on where the element
+//! sits, so its `var()` waits for the cascade. A `var()` whose value is the
+//! guaranteed-invalid value makes its property invalid at computed-value
+//! time, which CSS treats as `unset`: the class then leaves the property's
+//! fields to what lies under it, having no initial values of its own.
 //!
 //! The merge over the partial follows `style.merge`, and the comptime
 //! entry point follows how `std.fmt.comptimePrint` turns a value known in
@@ -26,6 +46,8 @@ const geometry = @import("../geometry.zig");
 const style = @import("../style.zig");
 const text = @import("../text.zig");
 const properties = @import("properties.zig");
+const colors = @import("color.zig");
+const css_values = @import("values.zig");
 const selector = @import("selector.zig");
 const Sheet = @import("Sheet.zig");
 const tokenizer = @import("tokenizer.zig");
@@ -71,6 +93,10 @@ pub const Unmapped = struct {
         /// zui has no look for the state, such as `:disabled` before `Box`
         /// has a field for it.
         state,
+        /// zui reads the value, but it needs what only the cascade knows,
+        /// such as the root's font size for `rem`, the window for `vw`, or
+        /// a custom property another rule sets.
+        context,
     };
 };
 
@@ -78,10 +104,22 @@ pub const Compiled = struct {
     sheet: Sheet,
     classes: []const Named,
     unmapped: []const Unmapped,
+    /// The side table of math functions that wait for context, each listed
+    /// with the reason `context` too, simplified as far as the compiler
+    /// could. Their nodes are in `calc_nodes`.
+    calcs: []const Calc = &.{},
+    calc_nodes: []const css_values.Node = &.{},
 
     pub const Named = struct {
         name: []const u8,
         class: Class,
+    };
+
+    /// A math function of a class's declaration.
+    pub const Calc = struct {
+        /// Its declaration's index in `Sheet.declarations`.
+        declaration: u32,
+        value: css_values.Calc,
     };
 
     /// The class `name`. A name the sheet does not define is a compile
@@ -99,14 +137,17 @@ pub const Compiled = struct {
 pub fn sheet(comptime source: [:0]const u8) Compiled {
     comptime {
         const parsed = Sheet.parseComptime(source);
-        @setEvalBranchQuota(200_000 + 5_000 * parsed.declarations.len);
+        @setEvalBranchQuota(200_000 + 100_000 * parsed.declarations.len);
         var builder: Builder = .{ .sheet = &parsed };
+        builder.collectCustom();
         var top = parsed.topLevel();
         while (top.next()) |index| builder.rule(index);
         builder.finish();
         const classes = builder.classes[0..builder.len].*;
         const unmapped = builder.unmapped[0..builder.unmapped_len].*;
-        return .{ .sheet = parsed, .classes = &classes, .unmapped = &unmapped };
+        const calcs = builder.calcs[0..builder.calcs_len].*;
+        const calc_nodes = builder.calc_nodes[0..builder.table.len].*;
+        return .{ .sheet = parsed, .classes = &classes, .unmapped = &unmapped, .calcs = &calcs, .calc_nodes = &calc_nodes };
     }
 }
 
@@ -120,9 +161,40 @@ const Builder = struct {
     len: usize = 0,
     unmapped: [max_unmapped]Unmapped = undefined,
     unmapped_len: usize = 0,
+    /// The declarations of the classes' rules in the sheet's order, which
+    /// `finish` applies once every rule is read.
+    entries: [max_entries]Entry = undefined,
+    entries_len: usize = 0,
+    /// Every custom property the sheet declares, and whose it is.
+    customs: [max_customs]Custom = undefined,
+    customs_len: usize = 0,
+    /// The side table of math functions that wait for context.
+    calc_nodes: [max_calc_nodes]css_values.Node = undefined,
+    table: css_values.Table = .{ .nodes = &.{} },
+    calcs: [max_calcs]Compiled.Calc = undefined,
+    calcs_len: usize = 0,
+    /// Where `var()` writes a value it substitutes.
+    substituted: [max_tokens]Token = undefined,
 
     const max_classes = 512;
     const max_unmapped = 1024;
+    const max_entries = 4096;
+    const max_customs = 4096;
+    const max_calc_nodes = 4096;
+    const max_calcs = 1024;
+    const max_tokens = 4096;
+
+    const Entry = struct { class: u16, state: ?State, declaration: u32 };
+
+    const Custom = struct { owner: Owner, declaration: u32 };
+
+    /// Whose a custom property is: the root's, a class's in a state, or
+    /// another rule's, which depends on where an element sits.
+    const Owner = union(enum) {
+        root,
+        other,
+        class: struct { index: u16, state: ?State },
+    };
 
     /// Compiles the style rule at `index` if it makes classes, and the
     /// rules nested in it that style a state.
@@ -162,13 +234,18 @@ const Builder = struct {
     /// if they are a class alone or a class and a state.
     fn classSelector(b: *Builder, start: u32, end: u32) ?Target {
         const parts = b.sheet.selectors[start..end];
-        if (parts.len == 0 or parts.len > 2 or parts[0] != .class) return null;
-        var state: ?State = null;
-        if (parts.len == 2) {
-            if (parts[1] != .pseudo_class) return null;
-            state = stateOf(parts[1].pseudo_class.kind) orelse return null;
-        }
+        const state = b.classSelectorParts(parts) orelse return null;
         return .{ .class = b.find(parts[0].class), .state = state };
+    }
+
+    /// The state of a selector that is a class alone, null inside, or a
+    /// class and a state, or null when it is neither.
+    fn classSelectorParts(b: *Builder, parts: []const selector.Part) ??State {
+        _ = b;
+        if (parts.len == 0 or parts.len > 2 or parts[0] != .class) return null;
+        if (parts.len == 1) return @as(?State, null);
+        if (parts[1] != .pseudo_class) return null;
+        return stateOf(parts[1].pseudo_class.kind) orelse return null;
     }
 
     /// The index of the class named at `loc`, added if it is new.
@@ -183,8 +260,165 @@ const Builder = struct {
         return b.len - 1;
     }
 
+    /// Records the declarations of a class's rule: its custom properties
+    /// for `var()`, and the rest for `finish` to apply.
     fn declarations(b: *Builder, class: usize, state: ?State, range: Sheet.Range) void {
-        for (range.start..range.end) |i| b.declaration(class, state, @intCast(i));
+        for (range.start..range.end) |i| {
+            if (b.sheet.declarations[i].property == .custom) {
+                b.addCustom(.{ .class = .{ .index = @intCast(class), .state = state } }, @intCast(i));
+                continue;
+            }
+            if (b.entries_len == max_entries) @compileError("a sheet's classes hold at most 4096 declarations");
+            b.entries[b.entries_len] = .{ .class = @intCast(class), .state = state, .declaration = @intCast(i) };
+            b.entries_len += 1;
+        }
+    }
+
+    fn addCustom(b: *Builder, owner: Owner, declaration_index: u32) void {
+        if (b.customs_len == max_customs) @compileError("a sheet declares at most 4096 custom properties");
+        b.customs[b.customs_len] = .{ .owner = owner, .declaration = declaration_index };
+        b.customs_len += 1;
+    }
+
+    fn addCalc(b: *Builder, declaration_index: u32, calc: css_values.Calc) void {
+        if (b.calcs_len == max_calcs) @compileError("a sheet keeps at most 1024 math functions that wait for context");
+        b.calcs[b.calcs_len] = .{ .declaration = declaration_index, .value = calc };
+        b.calcs_len += 1;
+    }
+
+    /// Records the custom properties of the rules that make no class: those
+    /// of a rule at the top whose selectors name `:root` alone, and those of
+    /// every other rule, which a class cannot know.
+    fn collectCustom(b: *Builder) void {
+        b.table = .{ .nodes = &b.calc_nodes };
+        var top = b.sheet.topLevel();
+        var next_top = top.next();
+        for (b.sheet.rules, 0..) |r, i| {
+            const index: u32 = @intCast(i);
+            const at_top = next_top == index;
+            if (at_top) next_top = top.next();
+            if (r.kind != .style and r.kind != .nested_declarations) continue;
+            var owner: Owner = .other;
+            if (at_top and r.kind == .style) {
+                if (b.selectorsMatch(r, .class)) continue;
+                if (b.selectorsMatch(r, .root)) owner = .root;
+            } else if (b.isStateRuleOfClass(index)) continue;
+            for (r.declarations.start..r.declarations.end) |d| {
+                if (b.sheet.declarations[d].property == .custom) b.addCustom(owner, @intCast(d));
+            }
+        }
+    }
+
+    /// Whether every selector of a rule's list makes a class, or whether
+    /// one of them is `:root` alone.
+    fn selectorsMatch(b: *Builder, r: Sheet.Rule, which: enum { class, root }) bool {
+        var parts = r.selectors.start;
+        while (parts < r.selectors.end) {
+            const complex = b.sheet.selectors[parts].complex;
+            defer parts = complex.end;
+            const body = b.sheet.selectors[parts + 1 .. complex.end];
+            switch (which) {
+                .class => if (b.classSelectorParts(body) == null) return false,
+                .root => if (body.len == 1 and body[0] == .pseudo_class and body[0].pseudo_class.kind == .root) return true,
+            }
+        }
+        return which == .class;
+    }
+
+    /// Whether the rule at `index` is a state's rule, as `&:hover`, right
+    /// inside a rule at the top that makes a class.
+    fn isStateRuleOfClass(b: *Builder, index: u32) bool {
+        const r = b.sheet.rules[index];
+        if (r.kind != .style) return false;
+        var top = b.sheet.topLevel();
+        while (top.next()) |parent| {
+            if (parent >= index) return false;
+            if (b.sheet.rules[parent].end <= index) continue;
+            const p = b.sheet.rules[parent];
+            if (p.kind != .style or !b.makesClass(p)) return false;
+            var inside = b.sheet.children(parent);
+            while (inside.next()) |child| {
+                if (child != index) continue;
+                var parts = r.selectors.start;
+                while (parts < r.selectors.end) {
+                    const complex = b.sheet.selectors[parts].complex;
+                    defer parts = complex.end;
+                    const body = b.sheet.selectors[parts + 1 .. complex.end];
+                    if (body.len == 2 and body[0] == .nesting and body[1] == .pseudo_class and stateOf(body[1].pseudo_class.kind) != null) return true;
+                }
+                return false;
+            }
+            return false;
+        }
+        return false;
+    }
+
+    fn makesClass(b: *Builder, r: Sheet.Rule) bool {
+        var parts = r.selectors.start;
+        while (parts < r.selectors.end) {
+            const complex = b.sheet.selectors[parts].complex;
+            defer parts = complex.end;
+            if (b.classSelectorParts(b.sheet.selectors[parts + 1 .. complex.end]) != null) return true;
+        }
+        return false;
+    }
+
+    /// Substitutes each `var()` in a value of the class: with the custom
+    /// properties of the sheet's `:root`, those other rules declare, which
+    /// make the value wait, and the class's own, of its state last, so that
+    /// the later of a name wins.
+    fn substitute(b: *Builder, class: usize, state: ?State, range: Sheet.Range) css_values.Substitution.Result {
+        var list: [max_customs]css_values.Custom = undefined;
+        var len: usize = 0;
+        for (0..4) |pass| {
+            for (b.customs[0..b.customs_len]) |custom| {
+                const included = switch (custom.owner) {
+                    .root => pass == 0,
+                    .other => pass == 1,
+                    .class => |own| if (own.index != class) pass == 1 else if (own.state == null) pass == 2 else own.state == state and pass == 3,
+                };
+                if (!included) continue;
+                const d = b.sheet.declarations[custom.declaration];
+                const elsewhere = custom.owner == .other or (custom.owner == .class and custom.owner.class.index != class);
+                list[len] = .{ .name = b.sheet.tokenText(d.name), .value = if (elsewhere) null else b.sheet.tokens[d.value.start..d.value.end] };
+                len += 1;
+            }
+        }
+        var memo: [max_customs]css_values.Substitution.Memo = @splat(.{});
+        var substitution: css_values.Substitution = .{ .source = b.sheet.source, .properties = list[0..len], .memo = memo[0..len], .buffer = &b.substituted };
+        return substitution.substitute(b.sheet.tokens[range.start..range.end]);
+    }
+
+    /// What a declaration that is invalid at computed-value time does. CSS
+    /// makes it `unset`, and a class leaves the fields it maps to what lies
+    /// under the class.
+    fn unset(b: *Builder, class: usize, state: ?State, mapping: *const properties.Mapping) void {
+        const eql = std.mem.eql;
+        const target = &b.classes[class].class;
+        if (state) |s| {
+            const field = @tagName(s);
+            if (!@hasField(style.Box, field)) return;
+            if (@field(target.box, field)) |set| {
+                var look = set;
+                if (eql(u8, mapping.fields[0], "background")) look.background = null else look.border_color = null;
+                @field(target.box, field) = look;
+            }
+            return;
+        }
+        if (eql(u8, mapping.property, "flex-grow")) {
+            b.grow[class] = null;
+            return;
+        }
+        for (mapping.fields) |name| switch (mapping.target) {
+            .box => inline for (@typeInfo(style.Box).@"struct".field_names) |field| {
+                if (eql(u8, name, field)) @field(target.box, field) = null;
+            },
+            .inherited => inline for (@typeInfo(style.Inherited).@"struct".field_names) |field| {
+                if (eql(u8, name, field)) @field(target.text, field) = null;
+            },
+        };
+        if (eql(u8, mapping.property, "width")) b.sizes_set[class][0] = false;
+        if (eql(u8, mapping.property, "height")) b.sizes_set[class][1] = false;
     }
 
     fn skip(b: *Builder, index: u32, reason: Unmapped.Reason) void {
@@ -197,19 +431,49 @@ const Builder = struct {
         const d = b.sheet.declarations[index];
         const mapping = properties.mapping(d.property) orelse return b.skip(index, .property);
         var values: Values = .{ .sheet = b.sheet, .index = d.value.start, .end = d.value.end };
+        b.prepare(&values, class, mapping.property, index);
         const target = &b.classes[class].class;
         if (state) |s| {
             if (!mapping.in_look) return b.skip(index, .look);
+            if (!@hasField(style.Box, @tagName(s))) return b.skip(index, .state);
+        }
+        if (css_values.hasVar(b.sheet.tokens[d.value.start..d.value.end], b.sheet.source)) {
+            switch (b.substitute(class, state, d.value)) {
+                .tokens => |tokens| {
+                    values.tokens = tokens;
+                    values.index = 0;
+                    values.end = @intCast(tokens.len);
+                },
+                .invalid => return b.unset(class, state, mapping),
+                .context => return b.skip(index, .context),
+            }
+        }
+        if (state) |s| {
             const field = @tagName(s);
-            if (!@hasField(style.Box, field)) return b.skip(index, .state);
-            const color = values.color() orelse return b.skip(index, .value);
+            const color = values.color() orelse return b.skip(index, values.reason());
             if (!values.isEnd()) return b.skip(index, .value);
             var look: style.Look = @field(target.box, field) orelse .{};
             if (std.mem.eql(u8, mapping.fields[0], "background")) look.background = color else look.border_color = color;
             @field(target.box, field) = look;
             return;
         }
-        if (!b.apply(class, mapping.property, &values) or !values.isEnd()) b.skip(index, .value);
+        if (!b.apply(class, mapping.property, &values) or !values.isEnd()) b.skip(index, values.reason());
+    }
+
+    /// Gives a value's reader what the class knows: its own font size and
+    /// line height for `em` and `lh`, and its color for `currentcolor`, as
+    /// far as the property's value may take them (§font-relative-lengths,
+    /// css-color-4 §resolving-other-colors).
+    fn prepare(b: *Builder, values: *Values, class: usize, property: []const u8, index: u32) void {
+        const eql = std.mem.eql;
+        const own = b.classes[class].class.text;
+        values.builder = b;
+        values.declaration = index;
+        if (!eql(u8, property, "font-size")) if (own.size) |size| {
+            const line_height: ?f64 = if (own.line_height) |lh| (if (lh > 0) lh else null) else null;
+            values.font = .{ .size = size, .line_height = if (eql(u8, property, "line-height")) null else line_height };
+        };
+        if (!eql(u8, property, "color")) values.current = own.color;
     }
 
     /// Reads the value of `property` and sets what it maps to. Returns
@@ -263,7 +527,8 @@ const Builder = struct {
         } else if (eql(u8, property, "cursor")) {
             box.cursor = values.cursor() orelse return false;
         } else if (eql(u8, property, "color")) {
-            inherited.color = values.color() orelse return false;
+            // `currentcolor` in `color` is the inherited color.
+            inherited.color = if (values.isKeyword("currentcolor")) null else values.color() orelse return false;
         } else if (eql(u8, property, "font-size")) {
             inherited.size = values.length() orelse return false;
         } else if (eql(u8, property, "font-weight")) {
@@ -272,7 +537,7 @@ const Builder = struct {
                 .{ "600", .semibold },   .{ "bold", .bold },   .{ "700", .bold },
             }) orelse return false;
         } else if (eql(u8, property, "line-height")) {
-            inherited.line_height = if (values.isKeyword("normal")) 0 else values.length() orelse return false;
+            inherited.line_height = if (values.isKeyword("normal")) 0 else values.lineHeight() orelse return false;
         } else unreachable;
         return true;
     }
@@ -282,11 +547,28 @@ const Builder = struct {
     /// it `grow` fills the parent as CSS's default `align-items: stretch`
     /// does. A width or a height the class sets itself wins.
     fn finish(b: *Builder) void {
+        // A class's font size first, then its line height, then its color,
+        // then the rest, each in the sheet's order, as the cascade computes
+        // values, so that `em`, `lh` and `currentcolor` see its own.
+        for ([_]?[]const u8{ "font-size", "line-height", "color", null }) |phase| {
+            for (b.entries[0..b.entries_len]) |entry| {
+                const name = b.sheet.declarations[entry.declaration].property.text() orelse "";
+                const in_phase = if (phase) |p| std.mem.eql(u8, name, p) else for ([_][]const u8{ "font-size", "line-height", "color" }) |early| {
+                    if (std.mem.eql(u8, name, early)) break false;
+                } else true;
+                if (in_phase) b.declaration(entry.class, entry.state, entry.declaration);
+            }
+        }
         for (b.classes[0..b.len], b.grow[0..b.len], b.sizes_set[0..b.len]) |*named, grow, set| {
             const weight = grow orelse continue;
             if (!set[0]) named.class.box.width = .{ .grow = weight };
             if (!set[1]) named.class.box.height = .{ .grow = weight };
         }
+        std.mem.sort(Unmapped, b.unmapped[0..b.unmapped_len], {}, unmappedBefore);
+    }
+
+    fn unmappedBefore(_: void, a: Unmapped, c: Unmapped) bool {
+        return a.declaration < c.declaration;
     }
 };
 
@@ -317,10 +599,63 @@ const Values = struct {
     sheet: *const Sheet,
     index: u32,
     end: u32,
+    /// The tokens it reads: the sheet's, or a value whose `var()` were
+    /// substituted, whose tokens still point into the sheet's source.
+    tokens: ?[]const Token = null,
+    /// Set when a value read needed context that the class does not have.
+    context: bool = false,
+    /// What the class knows that a value may need: its font size and line
+    /// height, and its color.
+    font: ?css_values.Font = null,
+    current: ?Color = null,
+    /// The builder whose side table keeps a math function that waits, and
+    /// the declaration the value is of.
+    builder: ?*Builder = null,
+    declaration: u32 = 0,
+
+    fn all(v: *const Values) []const Token {
+        return v.tokens orelse v.sheet.tokens;
+    }
 
     fn peek(v: *Values) ?Token {
-        while (v.index < v.end and v.sheet.tokens[v.index].tag == .whitespace) v.index += 1;
-        return if (v.index < v.end) v.sheet.tokens[v.index] else null;
+        const tokens = v.all();
+        while (v.index < v.end and tokens[v.index].tag == .whitespace) v.index += 1;
+        return if (v.index < v.end) tokens[v.index] else null;
+    }
+
+    /// Why a value that did not read is unmapped.
+    fn reason(v: *const Values) Unmapped.Reason {
+        return if (v.context) .context else .value;
+    }
+
+    /// A reader of `values.zig` from the token at `index`.
+    fn readerAt(v: *const Values, index: u32) css_values.Reader {
+        return .{ .tokens = v.all()[0..v.end], .source = v.sheet.source, .index = index };
+    }
+
+    /// The numeric value that `accepts` takes from the token just read,
+    /// resolved with what the class knows: in its canonical unit, or a
+    /// percentage. Null when it is not one, or when it waits for context,
+    /// which sets `context` and keeps a math function in the side table.
+    /// A percentage resolves against `basis` when there is one.
+    fn numericOf(v: *Values, accepts: css_values.Accepts, basis: ?f64) ?css_values.Numeric {
+        var reader = v.readerAt(v.index - 1);
+        const builder = v.builder;
+        var spare: css_values.Table = .{ .nodes = &.{} };
+        const table = if (builder) |b| &b.table else &spare;
+        const value = css_values.parse(&reader, accepts, table) orelse return null;
+        if (value == .numeric and value.numeric.unit == .percent and basis == null) {
+            v.index = @intCast(reader.index);
+            return value.numeric;
+        }
+        const nodes = table.nodes[0..@min(table.len, table.nodes.len)];
+        const resolved = value.resolve(nodes, .{ .font = v.font, .percent_basis = basis }, accepts) orelse {
+            v.context = true;
+            if (value == .calc) if (builder) |b| b.addCalc(v.declaration, value.calc);
+            return null;
+        };
+        v.index = @intCast(reader.index);
+        return resolved;
     }
 
     fn next(v: *Values) ?Token {
@@ -344,15 +679,12 @@ const Values = struct {
         return true;
     }
 
-    /// A length in px, or a bare 0, that is not negative.
+    /// A length that is not negative, in pixels: in any unit, a bare 0, or
+    /// a math function. `token` is the one just read.
     fn lengthOf(v: *Values, token: Token) ?f32 {
-        const source = v.textOf(token);
-        const value: f32 = switch (token.tag) {
-            .dimension => if (tokenizer.eqlKeyword(tokenizer.unit(source), "px")) @floatCast(tokenizer.numberValue(source)) else return null,
-            .number => if (tokenizer.numberValue(source) == 0) 0 else return null,
-            else => return null,
-        };
-        return if (value < 0) null else value;
+        _ = token;
+        const numeric = v.numericOf(css_values.Accepts.length.nonNegative(), null) orelse return null;
+        return @floatCast(numeric.value);
     }
 
     fn length(v: *Values) ?f32 {
@@ -361,10 +693,22 @@ const Values = struct {
     }
 
     fn number(v: *Values) ?f32 {
-        const token = v.next() orelse return null;
-        if (token.tag != .number) return null;
-        const value: f32 = @floatCast(tokenizer.numberValue(v.textOf(token)));
-        return if (value < 0) null else value;
+        _ = v.next() orelse return null;
+        const numeric = v.numericOf(css_values.Accepts.number.nonNegative(), null) orelse return null;
+        return @floatCast(numeric.value);
+    }
+
+    /// A `line-height` that is a length or a percentage of the class's own
+    /// font size, in pixels.
+    fn lineHeight(v: *Values) ?f32 {
+        _ = v.next() orelse return null;
+        const basis: ?f64 = if (v.font) |font| font.size else null;
+        const numeric = v.numericOf(css_values.Accepts.length_percentage.nonNegative(), basis) orelse return null;
+        if (numeric.unit == .percent) {
+            v.context = true;
+            return null;
+        }
+        return @floatCast(numeric.value);
     }
 
     /// 1 to 4 lengths, spread over the four sides in CSS's order: top,
@@ -389,12 +733,10 @@ const Values = struct {
 
     fn sizing(v: *Values) ?style.Sizing {
         if (v.isKeyword("auto") or v.isKeyword("fit-content")) return .auto;
-        const token = v.next() orelse return null;
-        if (token.tag == .percentage) {
-            const value: f32 = @floatCast(tokenizer.numberValue(v.textOf(token)));
-            return if (value < 0) null else .{ .percent = value / 100 };
-        }
-        return .{ .fixed = v.lengthOf(token) orelse return null };
+        _ = v.next() orelse return null;
+        const numeric = v.numericOf(css_values.Accepts.length_percentage.nonNegative(), null) orelse return null;
+        if (numeric.unit == .percent) return .{ .percent = @floatCast(numeric.value / 100) };
+        return .{ .fixed = @floatCast(numeric.value) };
     }
 
     fn keyword(v: *Values, T: type, comptime names: []const struct { []const u8, T }) ?T {
@@ -423,62 +765,24 @@ const Values = struct {
         return v.colorOf(token);
     }
 
+    /// Any color css-color-4 writes, and `color-mix()`, from `token`, the
+    /// one just read, converted to sRGB. `currentcolor` takes the class's
+    /// own color; a system color, or `currentcolor` when the class sets no
+    /// color, waits for context.
     fn colorOf(v: *Values, token: Token) ?Color {
-        const source = v.textOf(token);
-        return switch (token.tag) {
-            .hash => parseHex(source[1..]),
-            .ident => namedColor(source),
-            .function => if (tokenizer.eqlKeyword(source, "rgb(") or tokenizer.eqlKeyword(source, "rgba(")) v.rgbArguments() else null,
-            else => null,
-        };
-    }
-
-    /// The arguments of `rgb()` or `rgba()`: three channels and an optional
-    /// alpha, separated by commas, or by spaces with a `/` before the alpha.
-    fn rgbArguments(v: *Values) ?Color {
-        var channels: [3]u8 = undefined;
-        var commas = false;
-        for (&channels, 0..) |*slot, i| {
-            if (i == 1) commas = v.isDelim(',');
-            if (i == 2 and commas and !v.isDelim(',')) return null;
-            slot.* = v.channel() orelse return null;
+        _ = token;
+        var reader = v.readerAt(v.index - 1);
+        const current: ?colors.Absolute = if (v.current) |c| .fromColor(c) else null;
+        switch (colors.parse(&reader, .{ .current = current }) orelse return null) {
+            .absolute => |parsed| {
+                v.index = @intCast(reader.index);
+                return parsed.toColor();
+            },
+            .current, .context => {
+                v.context = true;
+                return null;
+            },
         }
-        var opacity: u8 = 255;
-        if (if (commas) v.isDelim(',') else v.isDelim('/')) opacity = v.alpha() orelse return null;
-        const close = v.next() orelse return null;
-        if (close.tag != .r_paren) return null;
-        return .{ .r = channels[0], .g = channels[1], .b = channels[2], .a = opacity };
-    }
-
-    fn isDelim(v: *Values, c: u8) bool {
-        const token = v.peek() orelse return false;
-        const matches = switch (token.tag) {
-            .comma => c == ',',
-            .delim => v.textOf(token)[0] == c,
-            else => false,
-        };
-        if (matches) v.index += 1;
-        return matches;
-    }
-
-    fn channel(v: *Values) ?u8 {
-        const token = v.next() orelse return null;
-        const value: f64 = switch (token.tag) {
-            .number => tokenizer.numberValue(v.textOf(token)),
-            .percentage => tokenizer.numberValue(v.textOf(token)) * 2.55,
-            else => return null,
-        };
-        return @intFromFloat(@round(std.math.clamp(value, 0, 255)));
-    }
-
-    fn alpha(v: *Values) ?u8 {
-        const token = v.next() orelse return null;
-        const value: f64 = switch (token.tag) {
-            .number => tokenizer.numberValue(v.textOf(token)),
-            .percentage => tokenizer.numberValue(v.textOf(token)) / 100,
-            else => return null,
-        };
-        return @intFromFloat(@round(std.math.clamp(value, 0, 1) * 255));
     }
 
     /// The parts of `border` in any order: a width, a style, and a color.
@@ -504,47 +808,6 @@ const Values = struct {
         return .{ .width = width, .color = found_color };
     }
 };
-
-/// A color from 3, 4, 6 or 8 hexadecimal digits, as `#rgb`, `#rgba`,
-/// `#rrggbb` and `#rrggbbaa` write it.
-fn parseHex(digits: []const u8) ?Color {
-    const value = std.fmt.parseInt(u32, digits, 16) catch return null;
-    return switch (digits.len) {
-        3, 4 => {
-            const long: u32 = if (digits.len == 3) (value << 4) | 0xf else value;
-            var expanded: u32 = 0;
-            for (0..4) |i| {
-                const nibble = (long >> @intCast(12 - 4 * i)) & 0xf;
-                expanded = (expanded << 8) | (nibble * 0x11);
-            }
-            return .rgba(expanded);
-        },
-        6 => .rgb(@intCast(value)),
-        8 => .rgba(value),
-        else => null,
-    };
-}
-
-/// The basic colors of CSS 2.1, `orange`, and `transparent`. A sheet that
-/// names another of CSS's named colors keeps it unmapped for now.
-fn namedColor(name: []const u8) ?Color {
-    const colors = .{
-        .{ "transparent", Color.transparent }, .{ "black", Color.rgb(0x000000) },
-        .{ "silver", Color.rgb(0xc0c0c0) },    .{ "gray", Color.rgb(0x808080) },
-        .{ "grey", Color.rgb(0x808080) },      .{ "white", Color.rgb(0xffffff) },
-        .{ "maroon", Color.rgb(0x800000) },    .{ "red", Color.rgb(0xff0000) },
-        .{ "purple", Color.rgb(0x800080) },    .{ "fuchsia", Color.rgb(0xff00ff) },
-        .{ "green", Color.rgb(0x008000) },     .{ "lime", Color.rgb(0x00ff00) },
-        .{ "olive", Color.rgb(0x808000) },     .{ "yellow", Color.rgb(0xffff00) },
-        .{ "navy", Color.rgb(0x000080) },      .{ "blue", Color.rgb(0x0000ff) },
-        .{ "teal", Color.rgb(0x008080) },      .{ "aqua", Color.rgb(0x00ffff) },
-        .{ "orange", Color.rgb(0xffa500) },
-    };
-    inline for (colors) |entry| {
-        if (tokenizer.eqlKeyword(name, entry[0])) return entry[1];
-    }
-    return null;
-}
 
 test "a sheet compiled in the compiler equals the same styles written in Zig" {
     const app = comptime sheet(
@@ -616,13 +879,14 @@ test "flex-grow grows the axes a class leaves unsized" {
 
 test "what zui does not map stays in the sheet and is listed" {
     const app = comptime sheet(
-        \\.a { display: grid; padding: 1em; color: rebeccapurple; gap: 4px; }
+        \\.a { display: grid; padding: 1em; width: max-content; gap: 4px; }
         \\.a:hover { padding: 2px }
         \\.list > .item { color: red }
         \\@media (width > 600px) { .a { gap: 8px } }
     );
     try std.testing.expectEqual(4, app.unmapped.len);
-    const reasons = [_]Unmapped.Reason{ .property, .value, .value, .look };
+    // `1em` waits for the font size, which the class does not set.
+    const reasons = [_]Unmapped.Reason{ .property, .context, .value, .look };
     for (app.unmapped, reasons) |entry, reason| try std.testing.expectEqual(reason, entry.reason);
     try std.testing.expectEqualStrings("display", app.sheet.propertyName(app.sheet.declarations[app.unmapped[0].declaration]));
     try std.testing.expectEqual(4, app.class("a").box.gap.?);
@@ -649,4 +913,137 @@ test "classes compose" {
 test "an escaped class name" {
     const app = comptime sheet(".sm\\:p-4 { padding: 16px }");
     try std.testing.expectEqual(geometry.Edges.all(16), app.class("sm:p-4").box.padding.?);
+}
+
+test {
+    _ = colors;
+    _ = css_values;
+}
+
+test "units and math functions fold to constants" {
+    const app = comptime sheet(
+        \\.a {
+        \\  padding: 0.25in 2.54cm 5mm 3pt;
+        \\  gap: calc(2px * 3);
+        \\  border-radius: max(2px, 1mm) 0 0 0;
+        \\  width: calc(50%);
+        \\  height: clamp(10px, 1in, 20px);
+        \\  font-size: 12pt;
+        \\  flex-grow: calc(1 / 2);
+        \\}
+    );
+    try std.testing.expectEqual(0, app.unmapped.len);
+    const box = app.class("a").box;
+    try std.testing.expectEqual(geometry.Edges{ .top = 24, .right = 96, .bottom = 96.0 / 25.4 * 5.0, .left = 4 }, box.padding.?);
+    try std.testing.expectEqual(6, box.gap.?);
+    try std.testing.expectEqual(96.0 / 25.4, box.radius.?.top_left);
+    try std.testing.expectEqual(style.Sizing{ .percent = 0.5 }, box.width.?);
+    try std.testing.expectEqual(style.Sizing{ .fixed = 20 }, box.height.?);
+    try std.testing.expectEqual(16, app.class("a").text.size.?);
+    // A negative math function clamps to the range, where a literal is invalid.
+    const clamped = comptime sheet(".b { padding: calc(2px - 5px) } .c { padding: -3px }");
+    try std.testing.expectEqual(geometry.Edges.all(0), clamped.class("b").box.padding.?);
+    try std.testing.expectEqual(Unmapped.Reason.value, clamped.unmapped[0].reason);
+}
+
+test "em, lh and currentcolor see the class's own font size, line height and color" {
+    const app = comptime sheet(
+        \\.a { padding: 1em 0.5em; border: 0.1em solid currentcolor; color: red; font-size: 20px; line-height: 150%; gap: 1lh }
+        \\.b { padding: 1em; background: currentColor; color: currentcolor; font-size: 2em; width: 50vw }
+    );
+    const a = app.class("a");
+    try std.testing.expectEqual(geometry.Edges.symmetric(10, 20), a.box.padding.?);
+    try std.testing.expectEqual(style.Border{ .widths = .all(2), .color = .rgb(0xff0000) }, a.box.border.?);
+    try std.testing.expectEqual(30, a.text.line_height.?);
+    try std.testing.expectEqual(30, a.box.gap.?);
+    // `.b` sets no font size or color of its own, so these wait: `currentcolor`
+    // in `color` is the inherited color, which the class leaves alone.
+    try std.testing.expectEqual(null, app.class("b").text.color);
+    const reasons = [_]Unmapped.Reason{ .context, .context, .context, .context };
+    try std.testing.expectEqual(reasons.len, app.unmapped.len);
+    for (app.unmapped, reasons) |entry, reason| try std.testing.expectEqual(reason, entry.reason);
+}
+
+test "every color of css-color-4 folds, in looks too" {
+    const app = comptime sheet(
+        \\.a {
+        \\  background: oklch(62.8% 0.2577 29.23);
+        \\  color: hsl(120 100% 25%);
+        \\  border-color: color-mix(in srgb, red, blue);
+        \\  &:hover { background: lab(29.2345% 39.3825 20.0664) }
+        \\}
+        \\.a:focus { border-color: color(display-p3 1 1 1) }
+        \\.b { background: Canvas }
+    );
+    const a = app.class("a");
+    try std.testing.expectEqual(Color.rgb(0xff0000), a.box.background.?);
+    try std.testing.expectEqual(Color.rgb(0x008000), a.text.color.?);
+    try std.testing.expectEqual(Color.rgb(0x800080), a.box.border.?.color);
+    try std.testing.expectEqual(Color.rgb(0x7d2329), a.box.hover.?.background.?);
+    try std.testing.expectEqual(Color.rgb(0xffffff), a.box.focus.?.border_color.?);
+    // A system color depends on the color scheme.
+    try std.testing.expectEqual(1, app.unmapped.len);
+    try std.testing.expectEqual(Unmapped.Reason.context, app.unmapped[0].reason);
+}
+
+test "var() reads the class's custom properties, then :root's" {
+    const app = comptime sheet(
+        \\:root { --gap: 4px; --accent: #2563eb; --shared: 1px }
+        \\.dark .card { --shared: 9px }
+        \\.card {
+        \\  --pad: calc(var(--gap) * 2);
+        \\  padding: var(--pad);
+        \\  background: var(--accent);
+        \\  gap: var(--missing, 3px);
+        \\  border-width: var(--shared);
+        \\  &:hover { --accent: red; background: var(--accent) }
+        \\}
+        \\.card { color: var(--ink) }
+        \\.card { --ink: rgb(var(--channels)); --channels: 1 2 3 }
+    );
+    const card = app.class("card");
+    try std.testing.expectEqual(geometry.Edges.all(8), card.box.padding.?);
+    try std.testing.expectEqual(Color.rgb(0x2563eb), card.box.background.?);
+    try std.testing.expectEqual(3, card.box.gap.?);
+    try std.testing.expectEqual(Color.rgb(0xff0000), card.box.hover.?.background.?);
+    // A custom property is the computed value of the class's last one,
+    // whichever rule declares it.
+    try std.testing.expectEqual(Color.rgb(0x010203), card.text.color.?);
+    // `.dark .card` may set `--shared` above any card.
+    try std.testing.expectEqual(1, app.unmapped.len);
+    try std.testing.expectEqual(Unmapped.Reason.context, app.unmapped[0].reason);
+    try std.testing.expectEqualStrings("border-width", app.sheet.propertyName(app.sheet.declarations[app.unmapped[0].declaration]));
+}
+
+test "a cycle or a missing custom property unsets the property" {
+    // css-variables-1 §using-variables and css-values-5 §substitution: every
+    // custom property in a cycle is guaranteed-invalid, a fallback or not.
+    const app = comptime sheet(
+        \\.a {
+        \\  padding: 2px; padding: var(--one);
+        \\  --one: var(--two); --two: var(--three, baz); --three: var(--one);
+        \\  gap: 4px; gap: var(--nowhere);
+        \\  background: red; background: var(--empty, blue);
+        \\  --empty:;
+        \\}
+    );
+    const a = app.class("a");
+    try std.testing.expectEqual(null, a.box.padding);
+    try std.testing.expectEqual(null, a.box.gap);
+    // An empty custom property is a value: an empty one, which `background` does not take.
+    try std.testing.expectEqual(1, app.unmapped.len);
+    try std.testing.expectEqual(Unmapped.Reason.value, app.unmapped[0].reason);
+}
+
+test "a math function that waits keeps its tree in the side table" {
+    const app = comptime sheet(".a { width: calc(100% - 2em); height: calc(10vh + 4px) }");
+    try std.testing.expectEqual(2, app.calcs.len);
+    try std.testing.expectEqual(Unmapped.Reason.context, app.unmapped[0].reason);
+    const width = app.calcs[0].value;
+    const accepts = css_values.Accepts.length_percentage.nonNegative();
+    const at_layout: css_values.Context = .{ .font = .{ .size = 16 }, .percent_basis = 200 };
+    try std.testing.expectEqual(css_values.Numeric.init(168, .px), css_values.Value.resolve(.{ .calc = width }, app.calc_nodes, at_layout, accepts).?);
+    try std.testing.expectEqual(null, css_values.Value.resolve(.{ .calc = width }, app.calc_nodes, .{ .font = .{ .size = 16 } }, accepts));
+    const height = app.calcs[1].value;
+    try std.testing.expectEqual(css_values.Numeric.init(64, .px), css_values.Value.resolve(.{ .calc = height }, app.calc_nodes, .{ .viewport = .init(.{ .width = 800, .height = 600 }) }, accepts).?);
 }
