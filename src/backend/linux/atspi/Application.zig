@@ -29,7 +29,7 @@ const zui = @import("zui");
 const word = zui.edit.word;
 const grapheme = zui.edit.grapheme;
 
-const accessibility = @import("stand_in.zig");
+const accessibility = zui.accessibility;
 const constants = @import("constants.zig");
 
 gpa: Allocator,

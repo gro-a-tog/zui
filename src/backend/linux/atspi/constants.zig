@@ -11,7 +11,8 @@
 
 const std = @import("std");
 
-const accessibility = @import("stand_in.zig");
+const zui = @import("zui");
+const accessibility = zui.accessibility;
 
 /// A role as AT-SPI numbers it. Only the roles a zui node maps to are here.
 pub const Role = enum(u32) {

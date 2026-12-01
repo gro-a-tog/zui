@@ -7,7 +7,6 @@
 
 const std = @import("std");
 
-pub const accessibility = @import("stand_in.zig");
 pub const Application = @import("Application.zig");
 pub const constants = @import("constants.zig");
 pub const events = @import("events.zig");

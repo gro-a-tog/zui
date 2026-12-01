@@ -22,7 +22,8 @@ const Allocator = std.mem.Allocator;
 const dbus = @import("dbus");
 const Connection = dbus.Connection;
 
-const accessibility = @import("stand_in.zig");
+const zui = @import("zui");
+const accessibility = zui.accessibility;
 const Application = @import("Application.zig");
 const constants = @import("constants.zig");
 
@@ -100,7 +101,9 @@ pub fn diff(gpa: Allocator, tree: *const accessibility.Tree, update: *const acce
 
 /// The events that tools registered for, by their names, as the registry
 /// keeps them. A name such as `object:state-changed` takes every event
-/// whose name starts with it and a colon.
+/// whose name starts with it and a colon. The registry of at-spi2-core 2.58
+/// spells a name as `Object:StateChanged:Focused` where a tool writes
+/// `object:state-changed:focused`, so names compare in `canonical` form.
 pub const Listeners = struct {
     names: std.ArrayList([]u8) = .empty,
     /// Whether the registry could not say, so that every event goes out.
@@ -119,15 +122,18 @@ pub const Listeners = struct {
     }
 
     pub fn add(listeners: *Listeners, gpa: Allocator, name: []const u8) Allocator.Error!void {
+        var buffer: [max_name_len]u8 = undefined;
         try listeners.names.ensureUnusedCapacity(gpa, 1);
-        listeners.names.appendAssumeCapacity(try gpa.dupe(u8, name));
+        listeners.names.appendAssumeCapacity(try gpa.dupe(u8, canonical(&buffer, name)));
     }
 
     /// Takes out one registration of `name`, as a tool that stops
     /// listening for it takes it out of the registry.
     pub fn remove(listeners: *Listeners, gpa: Allocator, name: []const u8) void {
+        var buffer: [max_name_len]u8 = undefined;
+        const form = canonical(&buffer, name);
         for (listeners.names.items, 0..) |known, index| {
-            if (!std.mem.eql(u8, known, name)) continue;
+            if (!std.mem.eql(u8, known, form)) continue;
             gpa.free(listeners.names.swapRemove(index));
             return;
         }
@@ -136,12 +142,33 @@ pub const Listeners = struct {
     /// Whether a tool listens for the event named `type_name`.
     pub fn wants(listeners: *const Listeners, type_name: []const u8) bool {
         if (listeners.is_unknown) return true;
+        var buffer: [max_name_len]u8 = undefined;
+        const form = canonical(&buffer, type_name);
         for (listeners.names.items) |name| {
             const prefix = std.mem.trimEnd(u8, name, ":");
-            if (!std.mem.startsWith(u8, type_name, prefix)) continue;
-            if (type_name.len == prefix.len or type_name[prefix.len] == ':') return true;
+            if (!std.mem.startsWith(u8, form, prefix)) continue;
+            if (form.len == prefix.len or form[prefix.len] == ':') return true;
         }
         return false;
+    }
+
+    /// The longest event name compared. The longest that AT-SPI defines,
+    /// `object:property-change:accessible-table-column-description`, is 58.
+    const max_name_len = 128;
+
+    /// The spelling in which two names of one event compare equal: lower
+    /// case, with no hyphens. `object:property-change:accessible-name` and
+    /// `Object:PropertyChange:AccessibleName` are both
+    /// `object:propertychange:accessiblename`.
+    fn canonical(buffer: *[max_name_len]u8, name: []const u8) []const u8 {
+        var len: usize = 0;
+        for (name) |byte| {
+            if (byte == '-') continue;
+            if (len == buffer.len) break;
+            buffer[len] = std.ascii.toLower(byte);
+            len += 1;
+        }
+        return buffer[0..len];
     }
 };
 
@@ -262,4 +289,16 @@ test "a listener takes the events whose names start with what it registered" {
 
     listeners.remove(testing.allocator, "object:state-changed:");
     try testing.expect(!listeners.wants(focus_event.typeName(&buffer)));
+}
+
+test "the registry's spelling of an event takes the events a tool spells another way" {
+    var listeners: Listeners = .{};
+    defer listeners.deinit(testing.allocator);
+    var buffer: [64]u8 = undefined;
+    try listeners.add(testing.allocator, "Object:PropertyChange:AccessibleName");
+    try testing.expect(listeners.wants((Event{ .name = testId(2) }).typeName(&buffer)));
+    try listeners.add(testing.allocator, "Object:ChildrenChanged");
+    try testing.expect(listeners.wants("object:children-changed:remove"));
+    listeners.remove(testing.allocator, "Object:PropertyChange:AccessibleName");
+    try testing.expect(!listeners.wants((Event{ .name = testId(2) }).typeName(&buffer)));
 }

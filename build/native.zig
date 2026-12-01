@@ -94,6 +94,22 @@ fn addScreenReader(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.
     const step = b.step("test-atspi", "Run the tests of the D-Bus client and the screen reader provider that start a bus with dbus-daemon");
     step.dependOn(&tests.run(b, bus_tests).step);
     step.dependOn(&tests.run(b, provider_tests).step);
+
+    const native = module(b, zui);
+    const demo = b.addExecutable(.{
+        .name = "atspi-counter",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/backend/linux/atspi/demo.zig"),
+            .target = native.resolved_target,
+            .optimize = native.optimize,
+            .imports = &.{
+                .{ .name = "zui", .module = zui },
+                .{ .name = "native", .module = native },
+                .{ .name = "atspi", .module = provider },
+            },
+        }),
+    });
+    b.step("atspi-counter", "Build a counter that a screen reader can read and press, which opens a window").dependOn(&b.addInstallArtifact(demo, .{}).step);
 }
 
 /// Returns the D-Bus client, a module with no import and nothing linked.
@@ -139,6 +155,7 @@ pub fn module(b: *std.Build, zui: *std.Build.Module) *std.Build.Module {
             // `build/vulkan.zig` adds the renderer before this file runs.
             .{ .name = "vulkan", .module = b.modules.get("vulkan").? },
             .{ .name = "text", .module = @import("text.zig").module(b, zui) },
+            .{ .name = "atspi", .module = atspiModule(b, zui) },
         },
     });
 }

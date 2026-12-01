@@ -11,7 +11,7 @@ const io = testing.io;
 const gpa = testing.allocator;
 
 const atspi = @import("atspi");
-const accessibility = atspi.accessibility;
+const accessibility = zui.accessibility;
 const Application = atspi.Application;
 const dbus = @import("dbus");
 const Connection = dbus.Connection;
@@ -166,6 +166,12 @@ test "a reader finds the window, the label and the button, clicks, and hears the
         try launcher.out.writeString(a11y.address());
         try launcher.send();
     }
+    // The provider tells the window that a tool listens before it embeds,
+    // and the window sends its whole tree.
+    try waitUntil(&provider, isActive);
+    try testing.expect(window.posts.load(.monotonic) >= 1);
+    try provider.update(&.{ .nodes = &counter_nodes, .focus = id(3) });
+
     var provider_name_buffer: [64]u8 = undefined;
     const provider_name = embed: {
         const embed = try receiveCall(&registry);
@@ -199,27 +205,14 @@ test "a reader finds the window, the label and the button, clicks, and hears the
         try testing.expect(asked.isCall("org.a11y.atspi.Registry", "GetRegisteredEvents"));
         try registry.beginReply(&asked, "a(ss)");
         const list = try registry.out.beginArray(.struct_begin);
-        for ([_][]const u8{ "object:children-changed:add", "object:property-change:accessible-name" }) |event| {
+        // The registry spells the events as at-spi2-registryd 2.58 does.
+        for ([_][]const u8{"Object:ChildrenChanged:Add"}) |event| {
             try registry.out.beginStruct();
             try registry.out.writeString(reader.uniqueName());
             try registry.out.writeString(event);
         }
         registry.out.endArray(list);
         try registry.send();
-    }
-    try waitUntil(&provider, isActive);
-    try testing.expect(window.posts.load(.monotonic) >= 1);
-
-    // The window sends its whole tree, and the reader hears of it.
-    try provider.update(&.{ .nodes = &counter_nodes, .focus = id(3) });
-    while (true) {
-        const message = try reader.receive();
-        if (!message.isSignal("org.a11y.atspi.Event.Object", "ChildrenChanged")) continue;
-        try testing.expectEqualStrings(provider_name, message.sender.?);
-        try testing.expectEqualStrings(Application.root_path, message.path.?);
-        var body = message.decoder();
-        try testing.expectEqualStrings("add", try body.readString());
-        break;
     }
 
     // The application's child is the window, with the label and the button.
@@ -265,6 +258,19 @@ test "a reader finds the window, the label and the button, clicks, and hears the
     try testing.expectEqual(accessibility.Request{ .target = id(3), .action = .click }, provider.takeRequest().?);
     try testing.expectEqual(null, provider.takeRequest());
 
+    // The reader starts listening for names. The registry tells everyone,
+    // and once the reader hears it, so has the provider, which reads its
+    // socket in order: the ping returns after the provider took the signal.
+    try reader.addMatch("type='signal',interface='org.a11y.atspi.Registry'");
+    try registry.beginSignal("/org/a11y/atspi/registry", "org.a11y.atspi.Registry", "EventListenerRegistered", "ssas");
+    try registry.out.writeString(reader.uniqueName());
+    try registry.out.writeString("Object:PropertyChange:AccessibleName");
+    registry.out.endArray(try registry.out.beginArray(.string));
+    try registry.send();
+    while (!(try reader.receive()).isSignal("org.a11y.atspi.Registry", "EventListenerRegistered")) {}
+    serial = try reader.beginCall(provider_name, Application.root_path, "org.freedesktop.DBus.Peer", "Ping", "");
+    _ = try call(&reader, serial);
+
     // The window renders the new count, and the reader hears the new name.
     try provider.update(&.{ .nodes = &.{.{ .id = id(2), .role = .label, .name = "Clicked 1 times", .bounds = .{ .x = 16, .y = 16, .w = 288, .h = 24 } }}, .focus = id(3) });
     while (true) {
@@ -277,6 +283,27 @@ test "a reader finds the window, the label and the button, clicks, and hears the
         _ = try body.readInt(i32);
         try testing.expectEqualStrings("s", try body.readVariant());
         try testing.expectEqualStrings("Clicked 1 times", try body.readString());
+        break;
+    }
+
+    // A third node joins the window, and the reader hears where.
+    try provider.update(&.{ .nodes = &.{
+        .{ .id = accessibility.window_id, .role = .window, .bounds = .{ .w = 320, .h = 120 }, .origin = .{}, .children = &.{ id(2), id(3), id(4) } },
+        .{ .id = id(4), .role = .label, .name = "New", .bounds = .{ .x = 16, .y = 100, .w = 40, .h = 16 } },
+    }, .focus = id(3) });
+    while (true) {
+        const message = try reader.receive();
+        if (!message.isSignal("org.a11y.atspi.Event.Object", "ChildrenChanged")) continue;
+        try testing.expectEqualStrings(provider_name, message.sender.?);
+        try testing.expectEqualStrings(Application.nodePath(&path_buffer, accessibility.window_id), message.path.?);
+        body = message.decoder();
+        try testing.expectEqualStrings("add", try body.readString());
+        try testing.expectEqual(2, try body.readInt(i32));
+        _ = try body.readInt(i32);
+        try testing.expectEqualStrings("(so)", try body.readVariant());
+        try body.beginStruct();
+        try testing.expectEqualStrings(provider_name, try body.readString());
+        try testing.expectEqualStrings(Application.nodePath(&path_buffer, id(4)), try body.readObjectPath());
         break;
     }
 

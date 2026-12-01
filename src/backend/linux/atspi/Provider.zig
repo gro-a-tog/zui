@@ -45,7 +45,7 @@ const Message = dbus.Message;
 const zui = @import("zui");
 const input = zui.input;
 
-const accessibility = @import("stand_in.zig");
+const accessibility = zui.accessibility;
 const Application = @import("Application.zig");
 const events = @import("events.zig");
 
@@ -505,7 +505,9 @@ const Serving = struct {
             .signal => {
                 const registered = message.isSignal(registry_interface, "EventListenerRegistered");
                 if (!registered and !message.isSignal(registry_interface, "EventListenerDeregistered")) return;
-                if (!std.mem.eql(u8, message.signature, "ss")) return;
+                // The registry of at-spi2-core 2.58 sends the properties a
+                // tool asked for after the event's name.
+                if (!std.mem.eql(u8, message.signature, "ssas") and !std.mem.eql(u8, message.signature, "ss")) return;
                 var body = message.decoder();
                 _ = body.readString() catch return;
                 const event = body.readString() catch return;
@@ -538,6 +540,16 @@ const Serving = struct {
         try bus.hello();
         serving.app.tree.clear();
         try serving.app.register(bus.uniqueName(), "", "");
+
+        // The window sends its whole tree once it hears that a tool listens.
+        // Waiting a second at most for it before `Embed` gives the first
+        // tool that looks, which the registry tells of the application at
+        // once, a tree to read.
+        serving.shared.setActive(true);
+        serving.awaitUpdate(.fromSeconds(1)) catch |err| switch (err) {
+            error.Timeout => {},
+            else => |e| return e,
+        };
 
         // The registry sets the application's id before it answers.
         const embed = try bus.beginCall(registry_name, socket_path, socket_interface, "Embed", "(so)");
@@ -580,7 +592,19 @@ const Serving = struct {
             serving.listeners.is_unknown = true;
         }
         log.info("registered on the accessibility bus as {s}", .{bus.uniqueName()});
-        serving.shared.setActive(true);
+    }
+
+    /// Waits at most `limit` for the window to hand over an update, and
+    /// applies it.
+    fn awaitUpdate(serving: *Serving, limit: Io.Duration) !void {
+        var bytes: [8]u8 = undefined;
+        var buffers: [1][]u8 = .{&bytes};
+        const result = try serving.shared.io.operateTimeout(
+            .{ .file_read_streaming = .{ .file = serving.shared.signal.file(), .data = &buffers } },
+            .{ .duration = .{ .raw = limit, .clock = .awake } },
+        );
+        _ = try result.file_read_streaming;
+        try serving.applyUpdates();
     }
 
     /// Leaves the accessibility bus, which tells the registry that the
