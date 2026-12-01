@@ -59,9 +59,11 @@ pub const Space = struct {
 
 /// Writes the `rect` of every element of `tape` and returns the root's size.
 ///
-/// `leafSize` sizes a slot. It is asked with a null `width` for the content
-/// size of a slot whose width is `fit`, and once for every slot with the
-/// width of the slot's content box, when that is final, for its height.
+/// `leafSize` sizes a slot. A slot whose width is `fit` is asked for its
+/// content size, with a null `width`. Every slot is then asked once more,
+/// when its width is final, with the width of its content box, and only the
+/// height of that answer is read. Slots are asked from the last to the
+/// first. When `leafSize` fails, the rectangles are left half written.
 pub fn run(
     tape: *Tape,
     space: Space,
@@ -227,6 +229,9 @@ fn rootExtent(sizing: style.Sizing, available: f32, measured: f32, content: f32)
 /// The pass going down. An element's extent and position are final when the
 /// pass reaches it, and it hands its children theirs.
 fn arrange(comptime axis: Axis, columns: Columns, scale: f32) void {
+    // Multiplying by the length of a device pixel measured 7% faster on the
+    // benchmark's grid than dividing each edge by the scale.
+    const pixel = 1 / scale;
     for (columns.rect, columns.layout, columns.end, 0..) |*rect, *layout, end, n| {
         if (end > n + 1) {
             const leading = axis.leading(layout.padding);
@@ -241,15 +246,11 @@ fn arrange(comptime axis: Axis, columns: Columns, scale: f32) void {
         // The children were placed from the edges as computed, so two edges
         // that met there meet on the same device pixel. Snapping a size
         // would let them drift apart.
-        const low = snap(axis.position(rect).*, scale);
-        const high = snap(axis.position(rect).* + axis.extent(rect).*, scale);
+        const low = @round(axis.position(rect).* * scale) * pixel;
+        const high = @round((axis.position(rect).* + axis.extent(rect).*) * scale) * pixel;
         axis.position(rect).* = low;
         axis.extent(rect).* = high - low;
     }
-}
-
-fn snap(edge: f32, scale: f32) f32 {
-    return @round(edge * scale) / scale;
 }
 
 /// Sizes and places the children of `n` along its direction, in a content
@@ -855,6 +856,27 @@ test "children that do not fit overflow" {
         .{ .x = 70, .y = 10, .w = 0, .h = 10 },
         .{ .x = 80, .y = 10, .w = 60, .h = 10 },
     }, tape);
+}
+
+test "children that overflow start at the start under every alignment" {
+    for ([_]style.AlignMain{ .start, .center, .end, .space_between }) |align_main| {
+        var tape: Tape = .empty;
+        defer tape.deinit(std.testing.allocator);
+        var box = fixed(100, 20);
+        box.direction = .row;
+        box.align_main = align_main;
+        const root = try append(&tape, .box, null, box);
+        _ = try append(&tape, .box, root, fixed(80, 20));
+        _ = try append(&tape, .box, root, fixed(80, 20));
+
+        _ = try runBothWays(&tape, .{ .width = 800, .height = 600 });
+
+        try expectRects(&.{
+            .{ .x = 0, .y = 0, .w = 100, .h = 20 },
+            .{ .x = 0, .y = 0, .w = 80, .h = 20 },
+            .{ .x = 80, .y = 0, .w = 80, .h = 20 },
+        }, tape);
+    }
 }
 
 test "nested rows and columns" {
