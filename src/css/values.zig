@@ -661,8 +661,9 @@ pub const Index = enum(u8) {
 pub const Rounding = enum(u3) { nearest, up, down, to_zero, line_width };
 
 /// The nodes a calculation may have: more than the 32 terms and 32 levels
-/// that §calc-syntax asks a parse to support. A longer one is invalid.
-const max_nodes = std.math.maxInt(u8);
+/// that §calc-syntax asks a parse to support. A longer one is invalid, so a
+/// `Table` with room for this many holds what one `parse` keeps.
+pub const max_nodes = std.math.maxInt(u8);
 /// The deepest nesting of parentheses and functions a calculation may have.
 const max_depth = 32;
 

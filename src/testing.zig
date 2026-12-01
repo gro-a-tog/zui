@@ -24,6 +24,9 @@ test Backend {
     std.testing.refAllDecls(Backend.Renderer);
 }
 
-test Harness {
-    _ = Harness;
+test {
+    // The harness's own tests run only when its file is imported from a
+    // test, as std's files import theirs. A test that names the type alone
+    // leaves them out.
+    _ = @import("testing/Harness.zig");
 }
