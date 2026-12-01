@@ -288,11 +288,17 @@ const Script = struct {
     }
 };
 
+const TestBackend = @import("testing.zig").Backend;
+
 /// The frame pipeline of the testing backend behind a platform that has
 /// events.
 const Scripted = struct {
     pub const Platform = Script;
-    pub const Renderer = @import("testing.zig").Backend.Renderer;
+    pub const Renderer = TestBackend.Renderer;
+    // A window asks its backend for a text stack once windows draw text,
+    // and the testing backend has one from the same change on. This holds
+    // on either side of it.
+    pub const Text: type = if (@hasDecl(TestBackend, "Text")) TestBackend.Text else void;
 };
 
 const TestApp = App(Scripted);
