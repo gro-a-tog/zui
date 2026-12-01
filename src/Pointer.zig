@@ -41,7 +41,6 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const Io = std.Io;
 const event_pass = @import("event_pass.zig");
 const focus = @import("focus.zig");
 const geometry = @import("geometry.zig");
@@ -128,9 +127,10 @@ const Last = struct {
     ref: Ref,
     button: Button,
     position: Point,
-    /// When it went down, in nanoseconds of the awake clock. An
-    /// `Io.Timestamp` would make every struct that holds a window 16-byte
-    /// aligned.
+    /// When it went down, in nanoseconds of the window's clock, which the
+    /// app sets from the awake clock each time it wakes and a test's harness
+    /// moves by hand. An `Io.Timestamp` would make every struct that holds a
+    /// window 16-byte aligned.
     at: i64,
     count: u32,
 };
@@ -250,7 +250,7 @@ pub fn press(core: *Core, at: Point, button: Button) Allocator.Error!void {
         try letGo(core, .cancel);
     }
     if (pointer.innermostPressable()) |over| {
-        const now: i64 = @intCast(Io.Timestamp.now(core.io, .awake).nanoseconds);
+        const now: i64 = @intCast(core.now.nanoseconds);
         const count = pointer.countPress(over.ref, button, at, now);
         pointer.held = .{ .over = over, .button = button, .start = at, .count = count };
         pointer.last = .{ .ref = over.ref, .button = button, .position = at, .at = now, .count = count };
@@ -421,7 +421,7 @@ pub fn refresh(core: *Core) Allocator.Error!void {
                 try pointer.spare.append(core.gpa, .{
                     .ref = .{ .view = keys[at.view], .element = hit.keyOf(core, at) },
                     .flags = target.flags,
-                    .handle = hit.handleOf(tape, target.node),
+                    .handle = if (target.flags.handle) hit.handleOf(tape, target.node) else .{},
                 });
             }
         }
@@ -449,7 +449,21 @@ pub fn refresh(core: *Core) Allocator.Error!void {
         const key = held.over.ref.element;
         if (held.button == .left and contains(pointer.spare.items, key) != pointer.isOver(key)) wake(core, held.over, .{ .press = true });
     }
-    resolveShape(core);
+    // The shape follows the elements the pointer is over, and what they
+    // declared, unless a drag lasts, whose element may declare another
+    // shape at any render.
+    const is_dragging = if (pointer.held) |held| held.dragged != null else false;
+    if (is_dragging or !isSame(pointer.hovered.items, pointer.spare.items)) resolveShape(core);
+}
+
+/// Whether `a` and `b` hold the same elements in the same order, each with
+/// what it declared.
+fn isSame(a: []const Over, b: []const Over) bool {
+    if (a.len != b.len) return false;
+    for (a, b) |left, right| {
+        if (!std.meta.eql(left, right)) return false;
+    }
+    return true;
 }
 
 /// Sets `shape` from the dragged element while a drag lasts, and from the
@@ -475,7 +489,9 @@ fn shapeAround(core: *const Core, at: hit.Hit) style.Cursor {
     var ancestors: hit.Ancestors = .init(core, at);
     while (ancestors.next()) |each| {
         const tape = &core.views.items(.tape)[each.view];
-        const cursor = hit.handleOf(tape, tape.targets.items[each.target].node).cursor;
+        const target = tape.targets.items[each.target];
+        if (!target.flags.handle) continue;
+        const cursor = hit.handleOf(tape, target.node).cursor;
         if (cursor != .default) return cursor;
     }
     return .default;
@@ -1472,6 +1488,47 @@ test "the pointer takes the shape of the innermost element under it that declare
     try testing.expectEqual(1, heard.runs);
 }
 
+/// A box that fills its window and declares the shape its props point at,
+/// and a clickable box beside it that declares none.
+const Sign = struct {
+    pub const Props = struct { shape: *const style.Cursor };
+
+    pub fn render(_: *Sign, ui: *Ui, props: Props) !void {
+        const row = ui.open(.{ .direction = .row, .width = .fill, .height = .fill });
+        defer ui.close(row);
+        ui.close(ui.open(.{ .id = .named("sign"), .width = .{ .fixed = 20 }, .height = .fill, .cursor = props.shape.* }));
+        ui.close(ui.open(.{ .id = .named("plain"), .width = .fill, .height = .fill, .clickable = true }));
+    }
+};
+
+test "a shape that a render changes shows at that frame while the pointer stands still" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var shape: style.Cursor = .text;
+    const driver = try harness.openWindow(Sign, .{ .shape = &shape }, .{ .size = .{ .w = 40, .h = 20 } });
+    try driver.hover(.{ .id = .named("sign") });
+    try testing.expectEqual(.text, driver.cursor());
+
+    shape = .pointer;
+    driver.window.invalidate();
+    try driver.settle();
+    try testing.expectEqual(.pointer, driver.cursor());
+    // A frame that changes nothing under the pointer keeps the shape.
+    driver.window.invalidate();
+    try driver.settle();
+    try testing.expectEqual(.pointer, driver.cursor());
+
+    // The box beside it declares no shape, and its own render clears none.
+    try driver.hover(.{ .id = .named("plain") });
+    try testing.expectEqual(.default, driver.cursor());
+    shape = .text;
+    driver.window.invalidate();
+    try driver.settle();
+    try testing.expectEqual(.default, driver.cursor());
+    try driver.hover(.{ .id = .named("sign") });
+    try testing.expectEqual(.text, driver.cursor());
+}
+
 test "presses on the same element soon after and close by count up to a triple click" {
     var harness: Harness = .init(testing.allocator, testing.io, .{});
     defer harness.deinit();
@@ -1508,8 +1565,7 @@ test "presses on the same element soon after and close by count up to a triple c
     });
     try testing.expectEqual(1, heard.clicks[5].count);
     // And one that comes too late.
-    driver.window.core.pointer.multi_click.milliseconds = 1;
-    try testing.io.sleep(.fromMilliseconds(5), .awake);
+    try harness.advance(.fromMilliseconds(driver.window.core.pointer.multi_click.milliseconds + 1));
     try driver.clickWith(link, .left);
     try testing.expectEqual(1, heard.clicks[6].count);
 }
