@@ -465,6 +465,17 @@ pub const Insets = struct {
     }
 };
 
+/// The axes of a grid that a subgrid takes from its parent.
+pub const Axes = struct {
+    columns: bool = false,
+    rows: bool = false,
+
+    /// Whether it takes either.
+    pub fn isAny(axes: Axes) bool {
+        return axes.columns or axes.rows;
+    }
+};
+
 /// What an item that is itself a grid declares when it takes its tracks
 /// along one axis or both from the grid it is in: CSS's `subgrid` in
 /// `grid-template-columns` or `grid-template-rows` (§subgrids). Its own
@@ -891,7 +902,7 @@ pub const Layout = struct {
         spaces: [2]Space,
         context: anytype,
     ) !struct { w: f32, h: f32 } {
-        try layout.place(gpa, template, items, spaces);
+        _ = try layout.place(gpa, template, items, spaces);
 
         try layout.measure(gpa, .horizontal, items, context);
         const width = try layout.containerSize(gpa, .horizontal, template, items, spaces[0]);
@@ -943,7 +954,7 @@ pub const Layout = struct {
     /// open, as the grid item placement algorithm does. `spaces` decide how
     /// often an `auto-fill` or `auto-fit` repeat repeats. Placement keeps its
     /// result while the template, the items and that count are unchanged.
-    pub fn place(layout: *Layout, gpa: Allocator, template: *const Template, items: []const Item, spaces: [2]Space) Allocator.Error!void {
+    pub fn place(layout: *Layout, gpa: Allocator, template: *const Template, items: []const Item, spaces: [2]Space) Allocator.Error!bool {
         const repeats: [2]u32 = .{
             autoRepeatCount(template.columns, spaces[0], template.column_gap),
             autoRepeatCount(template.rows, spaces[1], template.row_gap),
@@ -959,7 +970,7 @@ pub const Layout = struct {
                 layout.gapSubgrids(items);
                 layout.lift(items);
             }
-            return;
+            return false;
         }
         layout.is_placed = false;
 
@@ -992,6 +1003,7 @@ pub const Layout = struct {
         layout.lift(items);
         layout.placement_key = key;
         layout.is_placed = true;
+        return true;
     }
 
     /// Finds which subgrid each item is an item of, how deep it is, and
@@ -3051,7 +3063,7 @@ test "§line-placement: the nine named lines of the specification's example" {
     for (cases) |case| {
         var layout: Layout = .empty;
         defer layout.deinit(testing.allocator);
-        try layout.place(testing.allocator, &template, &.{.{ .column = case.placement }}, fitting);
+        _ = try layout.place(testing.allocator, &template, &.{.{ .column = case.placement }}, fitting);
         try expectRun(&layout, .horizontal, 0, case.start, case.end);
         try testing.expectEqual(8, layout.trackCount(.horizontal));
     }
@@ -3079,7 +3091,7 @@ test "§grid-placement-errors: lines that cross, meet, or are only spans" {
     };
     var layout: Layout = .empty;
     defer layout.deinit(testing.allocator);
-    try layout.place(testing.allocator, &template, &items, fitting);
+    _ = try layout.place(testing.allocator, &template, &items, fitting);
     try expectRun(&layout, .horizontal, 0, 0, 2);
     try expectRun(&layout, .horizontal, 1, 1, 2);
     // The end's span goes, and the start's places two columns.
@@ -3098,7 +3110,7 @@ test "§grid-template-areas-property: the specification's page of four areas" {
     };
     var layout: Layout = .empty;
     defer layout.deinit(testing.allocator);
-    try layout.place(testing.allocator, &template, &items, fitting);
+    _ = try layout.place(testing.allocator, &template, &items, fitting);
     try testing.expectEqual(2, layout.trackCount(.horizontal));
     try testing.expectEqual(3, layout.trackCount(.vertical));
     const expected = [_][4]u32{ .{ 0, 2, 0, 1 }, .{ 0, 1, 1, 2 }, .{ 1, 2, 1, 2 }, .{ 0, 1, 2, 3 } };
@@ -3123,7 +3135,7 @@ test "§grid-template-areas-property: templates that are not valid are none" {
         const template: Template = .{ .areas = areas };
         var layout: Layout = .empty;
         defer layout.deinit(testing.allocator);
-        try layout.place(testing.allocator, &template, &.{.{ .column = .named("a"), .row = .named("a") }}, fitting);
+        _ = try layout.place(testing.allocator, &template, &.{.{ .column = .named("a"), .row = .named("a") }}, fitting);
         // With no area and no line named `a`, both edges are the first line
         // past the explicit grid, which is empty.
         try expectRun(&layout, .horizontal, 0, 1, 2);
@@ -3147,7 +3159,7 @@ test "§implicit-named-lines and §implicit-named-areas: names from areas and fr
     };
     var layout: Layout = .empty;
     defer layout.deinit(testing.allocator);
-    try layout.place(testing.allocator, &template, &items, fitting);
+    _ = try layout.place(testing.allocator, &template, &items, fitting);
     try expectRun(&layout, .horizontal, 0, 1, 2);
     try expectRun(&layout, .horizontal, 1, 1, 2);
     try expectRun(&layout, .horizontal, 2, 0, 1);
@@ -3204,7 +3216,7 @@ test "§auto-placement-algo: an item past the explicit columns adds columns" {
     const template: Template = .{ .columns = &parts };
     var layout: Layout = .empty;
     defer layout.deinit(testing.allocator);
-    try layout.place(testing.allocator, &template, &.{.{ .column = .from(4, 3) }}, fitting);
+    _ = try layout.place(testing.allocator, &template, &.{.{ .column = .from(4, 3) }}, fitting);
     try testing.expectEqual(6, layout.trackCount(.horizontal));
     try expectRun(&layout, .horizontal, 0, 3, 6);
 }
@@ -3233,7 +3245,7 @@ test "§grid-auto-flow-property: the specification's form, packed densely" {
     const items = formItems();
     var layout: Layout = .empty;
     defer layout.deinit(testing.allocator);
-    try layout.place(testing.allocator, &template, &items, fitting);
+    _ = try layout.place(testing.allocator, &template, &items, fitting);
     for (0..14) |index| {
         try expectRun(&layout, .horizontal, index, @intCast(index % 2), @intCast(index % 2 + 1));
         try expectRun(&layout, .vertical, index, @intCast(index / 2), @intCast(index / 2 + 1));
@@ -3250,7 +3262,7 @@ test "§auto-placement-algo: sparse packing never goes back" {
     const items = formItems();
     var layout: Layout = .empty;
     defer layout.deinit(testing.allocator);
-    try layout.place(testing.allocator, &template, &items, fitting);
+    _ = try layout.place(testing.allocator, &template, &items, fitting);
     try expectRun(&layout, .vertical, 13, 6, 7);
     // The block starts at the row of the control before it, and the buttons
     // after the block.
@@ -3264,7 +3276,7 @@ test "§auto-placement-algo: dense packing fills the hole that sparse packing le
         const template: Template = .{ .columns = trackList(&.{ .auto, .auto, .auto }), .is_dense = is_dense };
         var layout: Layout = .empty;
         defer layout.deinit(testing.allocator);
-        try layout.place(testing.allocator, &template, &items, fitting);
+        _ = try layout.place(testing.allocator, &template, &items, fitting);
         try expectRun(&layout, .vertical, 0, 0, 1);
         try expectRun(&layout, .vertical, 1, 1, 2);
         try expectRun(&layout, .horizontal, 2, 2, 3);
@@ -3283,7 +3295,7 @@ test "§auto-placement-algo: items locked to a row go past the ones placed befor
     };
     var layout: Layout = .empty;
     defer layout.deinit(testing.allocator);
-    try layout.place(testing.allocator, &template, &items, fitting);
+    _ = try layout.place(testing.allocator, &template, &items, fitting);
     // Step 2 puts the first free item of row 1 at column 1, and the next
     // past it, at column 3.
     try expectRun(&layout, .horizontal, 1, 0, 1);
@@ -3303,7 +3315,7 @@ test "§auto-placement-algo: sparse packing moves to the next row for an earlier
         const template: Template = .{ .columns = trackList(&.{ .auto, .auto }), .is_dense = is_dense };
         var layout: Layout = .empty;
         defer layout.deinit(testing.allocator);
-        try layout.place(testing.allocator, &template, &items, fitting);
+        _ = try layout.place(testing.allocator, &template, &items, fitting);
         try expectRun(&layout, .vertical, 0, 0, 1);
         try expectRun(&layout, .vertical, 1, if (is_dense) 0 else 1, if (is_dense) 1 else 2);
     }
@@ -3313,7 +3325,7 @@ test "§grid-auto-flow-property: column flow fills each column in turn" {
     const template: Template = .{ .rows = trackList(&.{ .fixed(50), .fixed(50) }), .flow = .column };
     var layout: Layout = .empty;
     defer layout.deinit(testing.allocator);
-    try layout.place(testing.allocator, &template, &(.{Item{}} ++ .{Item{}} ++ .{Item{}} ++ .{Item{}} ++ .{Item{}}), fitting);
+    _ = try layout.place(testing.allocator, &template, &(.{Item{}} ++ .{Item{}} ++ .{Item{}} ++ .{Item{}} ++ .{Item{}}), fitting);
     try testing.expectEqual(3, layout.trackCount(.horizontal));
     const expected = [_][2]u32{ .{ 0, 0 }, .{ 0, 1 }, .{ 1, 0 }, .{ 1, 1 }, .{ 2, 0 } };
     for (expected, 0..) |cell, index| {
@@ -3322,7 +3334,7 @@ test "§grid-auto-flow-property: column flow fills each column in turn" {
     }
 
     // An item two rows high takes a column of its own.
-    try layout.place(testing.allocator, &template, &.{ .{}, .{ .row = .span(2) }, .{} }, fitting);
+    _ = try layout.place(testing.allocator, &template, &.{ .{}, .{ .row = .span(2) }, .{} }, fitting);
     try expectRun(&layout, .horizontal, 1, 1, 2);
     try expectRun(&layout, .vertical, 1, 0, 2);
     try expectRun(&layout, .horizontal, 2, 2, 3);
@@ -3332,7 +3344,7 @@ test "§order-property: auto-placement takes items by order, then by index" {
     const template: Template = .{ .columns = trackList(&.{ .auto, .auto, .auto }) };
     var layout: Layout = .empty;
     defer layout.deinit(testing.allocator);
-    try layout.place(testing.allocator, &template, &.{ .{ .order = 1 }, .{}, .{ .order = -1 }, .{} }, fitting);
+    _ = try layout.place(testing.allocator, &template, &.{ .{ .order = 1 }, .{}, .{ .order = -1 }, .{} }, fitting);
     try expectRun(&layout, .horizontal, 2, 0, 1);
     try expectRun(&layout, .horizontal, 1, 1, 2);
     try expectRun(&layout, .horizontal, 3, 2, 3);
@@ -3354,7 +3366,7 @@ test "§auto-tracks: implicit tracks before the explicit grid take the sizes bac
 test "§overlarge-grids: lines past the limit are clamped" {
     var layout: Layout = .empty;
     defer layout.deinit(testing.allocator);
-    try layout.place(testing.allocator, &.{}, &.{ .{ .column = .lines(1, 30000) }, .{ .column = .at(20000) } }, fitting);
+    _ = try layout.place(testing.allocator, &.{}, &.{ .{ .column = .lines(1, 30000) }, .{ .column = .at(20000) } }, fitting);
     try expectRun(&layout, .horizontal, 0, 0, line_limit);
     try expectRun(&layout, .horizontal, 1, line_limit - 1, line_limit);
 }
@@ -3478,17 +3490,17 @@ test "§auto-repeat: auto-fill repeats as often as fits, and auto-fit collapses 
     var layout: Layout = .empty;
     defer layout.deinit(testing.allocator);
     const fill = [_]TrackPart{.{ .repeat = .{ .count = .auto_fill, .parts = trackList(&.{.fixed(100)}) } }};
-    try layout.place(testing.allocator, &.{ .columns = &fill }, &.{}, .{ .definite(350), .max_content });
+    _ = try layout.place(testing.allocator, &.{ .columns = &fill }, &.{}, .{ .definite(350), .max_content });
     try testing.expectEqual(3, layout.trackCount(.horizontal));
-    try layout.place(testing.allocator, &.{ .columns = &fill, .column_gap = .{ .fixed = 10 } }, &.{}, .{ .definite(350), .max_content });
+    _ = try layout.place(testing.allocator, &.{ .columns = &fill, .column_gap = .{ .fixed = 10 } }, &.{}, .{ .definite(350), .max_content });
     try testing.expectEqual(3, layout.trackCount(.horizontal));
-    try layout.place(testing.allocator, &.{ .columns = &fill, .column_gap = .{ .fixed = 30 } }, &.{}, .{ .definite(350), .max_content });
+    _ = try layout.place(testing.allocator, &.{ .columns = &fill, .column_gap = .{ .fixed = 30 } }, &.{}, .{ .definite(350), .max_content });
     try testing.expectEqual(2, layout.trackCount(.horizontal));
     // With no size or maximum, a minimum is filled, and with neither the
     // tracks repeat once.
-    try layout.place(testing.allocator, &.{ .columns = &fill }, &.{}, .{ .{ .available = .max_content, .min = 250 }, .max_content });
+    _ = try layout.place(testing.allocator, &.{ .columns = &fill }, &.{}, .{ .{ .available = .max_content, .min = 250 }, .max_content });
     try testing.expectEqual(3, layout.trackCount(.horizontal));
-    try layout.place(testing.allocator, &.{ .columns = &fill }, &.{}, fitting);
+    _ = try layout.place(testing.allocator, &.{ .columns = &fill }, &.{}, fitting);
     try testing.expectEqual(1, layout.trackCount(.horizontal));
 
     // minmax(100px, 1fr) counts as 100 and then shares the space.
@@ -3655,7 +3667,7 @@ test "§intrinsic-sizes: the min-content and max-content widths of a grid" {
     var layout: Layout = .empty;
     defer layout.deinit(testing.allocator);
     const items = [_]Item{ .{}, .{} };
-    try layout.place(testing.allocator, &template, &items, fitting);
+    _ = try layout.place(testing.allocator, &template, &items, fitting);
     try layout.measure(testing.allocator, .horizontal, &items, words);
     try testing.expectApproxEqAbs(25, try layout.sizeTracks(testing.allocator, .horizontal, &template, &items, .min_content), 1e-3);
     try testing.expectApproxEqAbs(85, try layout.sizeTracks(testing.allocator, .horizontal, &template, &items, .max_content), 1e-3);
@@ -3741,7 +3753,7 @@ test "§algo-single-span-items: under a min-content constraint an auto minimum i
     var layout: Layout = .empty;
     defer layout.deinit(testing.allocator);
     const items = [_]Item{.{}};
-    try layout.place(testing.allocator, &template, &items, fitting);
+    _ = try layout.place(testing.allocator, &template, &items, fitting);
     try layout.measure(testing.allocator, .horizontal, &items, Boxes{ .contents = &.{.{ .min = 100, .max = 120 }} });
     try testing.expectApproxEqAbs(30, try layout.sizeTracks(testing.allocator, .horizontal, &template, &items, .min_content), 1e-3);
 }
@@ -3779,12 +3791,12 @@ test "placement keeps its result until what it reads changes" {
     var items = [_]Item{ .{ .column = .at(2) }, .{} };
     var layout: Layout = .empty;
     defer layout.deinit(testing.allocator);
-    try layout.place(testing.allocator, &template, &items, fitting);
+    _ = try layout.place(testing.allocator, &template, &items, fitting);
     try expectRun(&layout, .horizontal, 1, 0, 1);
-    try layout.place(testing.allocator, &template, &items, fitting);
+    _ = try layout.place(testing.allocator, &template, &items, fitting);
     try expectRun(&layout, .horizontal, 1, 0, 1);
     items[0].column = .at(1);
-    try layout.place(testing.allocator, &template, &items, fitting);
+    _ = try layout.place(testing.allocator, &template, &items, fitting);
     try expectRun(&layout, .horizontal, 1, 1, 2);
 }
 
@@ -3845,7 +3857,7 @@ test "§subgrid-line-name-inheritance: the specification's three grids of named 
     };
     var layout: Layout = .empty;
     defer layout.deinit(testing.allocator);
-    try layout.place(testing.allocator, &outer, &items, fitting);
+    _ = try layout.place(testing.allocator, &outer, &items, fitting);
     try expectRun(&layout, .horizontal, 0, 1, 4);
     // .middle = [info-start main-start] [center] [info-end photos-start] [main-end photos-end]
     try expectRun(&layout, .horizontal, 1, 0, 2);
