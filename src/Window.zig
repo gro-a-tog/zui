@@ -21,6 +21,7 @@ const backend = @import("backend.zig");
 const geometry = @import("geometry.zig");
 const input = @import("input.zig");
 const layout = @import("layout.zig");
+const Pointer = @import("Pointer.zig");
 const Scene = @import("scene.zig").Scene;
 const paintSegment = @import("scene.zig").paint;
 const composeScene = @import("scene.zig").compose;
@@ -49,6 +50,10 @@ renderRootFn: *const fn (header: *align(view.max_align) view.Header, ui: *Ui) Al
 is_stale: bool = false,
 /// What the last `update` did.
 stats: FrameStats = .{},
+/// Where the pointer is and which elements it is on.
+pointer: Pointer = .empty,
+/// What events did since the last `update`, which the next one reports.
+pending: FrameStats = .{},
 
 /// The root view is always row 0.
 pub const root = 0;
@@ -67,6 +72,9 @@ pub const FrameStats = struct {
     segments_painted: u32 = 0,
     /// Segments placed, which is what composing cost.
     placements: u32 = 0,
+    /// How many times a look rewrote a record, in this frame and in the
+    /// events before it.
+    records_patched: u32 = 0,
 };
 
 pub const Options = struct {
@@ -113,6 +121,7 @@ pub fn deinit(core: *Self) void {
     core.scene.deinit(gpa);
     core.open.deinit(gpa);
     core.repaint.deinit(gpa);
+    core.pointer.deinit(gpa);
     core.* = undefined;
 }
 
@@ -156,16 +165,42 @@ pub fn setViewport(core: *Self, size: geometry.Size, scale: f32) void {
 /// to draw.
 pub fn update(core: *Self) Allocator.Error!bool {
     core.stats = .{};
-    const marks = core.views.items(.dirty)[root];
-    if (!marks.render and !marks.layout and core.repaint.items.len == 0 and !core.is_stale) return false;
+    if (!core.hasWork()) {
+        // Looks alone changed some records. Every placement stands.
+        core.takePending();
+        return core.stats.records_patched != 0;
+    }
     core.is_stale = true;
-    if (marks.render) try core.render();
+    if (core.views.items(.dirty)[root].render) try core.render();
     _ = try core.layoutView(core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
     try core.paint();
+    // An element may have moved out from under the pointer, and paint left
+    // every element at rest.
+    try Pointer.refresh(core);
     try composeScene(&core.scene, core.gpa, core.views.items(.segment)[root]);
     core.stats.placements = @intCast(core.scene.placements.items.len);
+    core.takePending();
     core.is_stale = false;
     return true;
+}
+
+/// Whether a view has work to do or the scene is behind the views, which is
+/// whether `update` has more to do than report what looks rewrote.
+fn hasWork(core: *const Self) bool {
+    const marks = core.views.items(.dirty)[root];
+    return marks.render or marks.layout or core.repaint.items.len != 0 or core.is_stale;
+}
+
+/// Whether the next `update` will change the scene, which is whether the
+/// window needs a frame.
+pub fn needsFrame(core: *const Self) bool {
+    return core.hasWork() or core.pending.records_patched != 0;
+}
+
+/// Moves what events did since the last `update` into `stats`.
+fn takePending(core: *Self) void {
+    core.stats.records_patched = core.pending.records_patched;
+    core.pending = .{};
 }
 
 /// Runs the bodies of the marked views, from the root down.
@@ -464,11 +499,25 @@ pub fn Window(comptime Backend: type) type {
         /// hands over every event, and calls `frame` when the platform says
         /// it is ready for one.
         pub fn dispatch(window: *@This(), event: input.Event) !void {
+            const core = &window.core;
             switch (event) {
                 .resize => |to| try window.resize(to.size, to.scale),
-                // The pointer and the keyboard reach no view yet.
+                .pointer_move => |to| try Pointer.move(core, to),
+                .pointer_leave => try Pointer.leave(core),
+                .pointer_button => |button| switch (button.button) {
+                    .left => if (button.pressed) try Pointer.press(core, button.position) else try Pointer.release(core, button.position),
+                    // The other buttons reach no view yet.
+                    .middle, .right => try Pointer.move(core, button.position),
+                },
+                // The keyboard reaches no view yet.
                 else => {},
             }
+        }
+
+        /// Whether the next `frame` has anything to draw. An app asks the
+        /// platform for a frame only while this holds.
+        pub fn needsFrame(window: *const @This()) bool {
+            return window.core.needsFrame();
         }
 
         /// Brings the scene up to date and draws it. A frame with nothing

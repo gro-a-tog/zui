@@ -104,15 +104,29 @@ pub const Target = struct {
     node: u32,
     flags: Flags,
     hover: style.Look,
+    active: style.Look,
+    /// Written by paint: the element's record in its view's segment. An
+    /// element with a look always has one, so that the look has a record to
+    /// rewrite and never has to move another.
+    record: u32 = no_record,
+
+    /// The `record` of an element that paint has not reached or that has no
+    /// look. It is past the end of every segment.
+    pub const no_record = std.math.maxInt(u32);
 
     pub const Flags = bitpack struct(u8) {
         clickable: bool = false,
         /// The element has a hover look.
         hover: bool = false,
-        _: u6 = 0,
+        /// The element has an active look.
+        active: bool = false,
+        _: u5 = 0,
 
         /// What makes an element take the pointer.
         pub const pointer: Flags = .{ .clickable = true, .hover = true };
+
+        /// The looks an element may have.
+        pub const looks: Flags = .{ .hover = true, .active = true };
 
         /// Whether any flag of `wanted` is set.
         pub fn hasAny(flags: Flags, wanted: Flags) bool {
@@ -124,8 +138,9 @@ pub const Target = struct {
     pub inline fn init(node: u32, box: style.Box) Target {
         return .{
             .node = node,
-            .flags = .{ .clickable = box.clickable, .hover = box.hover.isSet() },
+            .flags = .{ .clickable = box.clickable, .hover = box.hover.isSet(), .active = box.active.isSet() },
             .hover = box.hover,
+            .active = box.active,
         };
     }
 };

@@ -74,6 +74,10 @@ pub const Box = struct {
     /// What it paints while the pointer is over it or over an element
     /// inside it.
     hover: Look = .{},
+    /// What it paints from a press of the left button on it until the
+    /// release, while the pointer stays on it. Only a `clickable` element
+    /// is pressed. Where `hover` sets the same field, `active` wins.
+    active: Look = .{},
 
     /// It takes presses of the pointer's left button.
     clickable: bool = false,
@@ -81,7 +85,7 @@ pub const Box = struct {
     /// Whether the element asks for anything past layout and paint, which is
     /// whether the tape keeps a `Tape.Target` for it.
     pub inline fn isTarget(box: Box) bool {
-        return box.clickable or box.hover.isSet();
+        return box.clickable or box.hover.isSet() or box.active.isSet();
     }
 };
 
