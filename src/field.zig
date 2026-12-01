@@ -20,9 +20,15 @@
 //! character. A window takes the bindings in its keymap, through
 //! `App.openWindow`: `zui.input.default_keymap ++ zui.field.keymap`.
 //!
-//! A field declares four elements: a box that takes the focus and clicks, a
-//! box inside its padding that clips the text, and in that a selection, the
-//! text and a caret. The selection and the caret take no room in layout.
+//! A click puts the caret at the boundary nearest the pointer, a double
+//! click selects the word under it and a triple click its line, by the
+//! count of `Ui.clicked`. A drag selects from where the button went down to
+//! where the pointer is, by `Ui.dragged`, and the text scrolls to keep the
+//! end that moves in view. The pointer shows an I-beam over the field.
+//!
+//! A field declares four elements: a box that takes the focus, clicks and
+//! drags, a box inside its padding that clips the text, and in that a
+//! selection, the text and a caret. The selection and the caret take no room in layout.
 //! Before a view paints, `place` puts them where the shaped text says, and
 //! moves the text sideways to keep the caret in view.
 //!
@@ -34,10 +40,13 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Model = @import("edit/Field.zig");
+const grapheme = @import("edit/grapheme.zig");
 const utf8 = @import("edit/utf8.zig");
+const word = @import("edit/word.zig");
 const geometry = @import("geometry.zig");
 const hit = @import("hit.zig");
 const input = @import("input.zig");
+const Pointer = @import("Pointer.zig");
 const style = @import("style.zig");
 const Tape = @import("Tape.zig");
 const text = @import("text.zig");
@@ -214,6 +223,8 @@ pub fn declare(ui: *Ui, id: Tape.Id, model: *Model, options: Options) Result {
         .radius = .all(look.radius),
         .focus = .{ .border_color = look.focus_border },
         .clickable = true,
+        .draggable = true,
+        .cursor = .text,
         .focusable = true,
         .key_context = context,
     });
@@ -298,8 +309,10 @@ fn react(ui: *Ui, box: Ui.Node, model: *Model, options: Options) Result {
             var buffer: [@typeInfo(@FieldType(input.Event.Text, "bytes")).array.len]u8 = undefined;
             return .{ .changed = insert(ui, model, options, keepPrintable(typed, &buffer)) };
         },
-        .pointer => if (ui.clicked(box)) |click| {
-            if (click.button == .left) placeAt(core, key, model, options.text.items, click.position);
+        .pointer => {
+            const state = core.text_fields.states.getPtr(key) orelse return .{};
+            if (ui.clicked(box)) |click| clickAt(core, key, state, model, options.text.items, click);
+            if (ui.dragged(box)) |drag| dragAt(core, key, state, model, options.text.items, drag);
         },
         .action => |action| {
             const focused = core.focused orelse return .{};
@@ -361,19 +374,78 @@ fn keepPrintable(typed: []const u8, buffer: []u8) []const u8 {
     return buffer[0..len];
 }
 
-/// Puts the caret of the field with `key` at the boundary nearest to
-/// `pointer`, in the window's logical pixels, as the field was last laid
-/// out and scrolled.
-fn placeAt(core: *Core, key: Tape.Key, model: *Model, bytes: []const u8, pointer: Point) void {
-    const state = core.text_fields.states.getPtr(key) orelse return;
+/// What a click of the left button on the field with `key` does: one puts
+/// the caret at the boundary nearest the pointer, a double click selects
+/// the word under it, and a triple click or more selects its line, with
+/// the caret at the end.
+fn clickAt(core: *const Core, key: Tape.Key, state: *const State, model: *Model, bytes: []const u8, click: Pointer.Click) void {
+    if (click.button != .left) return;
+    const x = textX(core, key, state, click.position) orelse return;
+    const edges = state.edges.items;
+    switch (click.count) {
+        0, 1 => model.moveTo(bytes, caret.nearest(edges, x), .collapse),
+        2 => {
+            const range = wordAround(bytes, caret.clusterAt(edges, x));
+            model.moveTo(bytes, range.start, .collapse);
+            model.moveTo(bytes, range.end, .extend);
+        },
+        else => {
+            model.moveTo(bytes, caret.clusterAt(edges, x), .collapse);
+            model.move(bytes, .line_start, .collapse);
+            model.move(bytes, .line_end, .extend);
+        },
+    }
+}
+
+/// What a step of a drag of the left button on the field with `key` does:
+/// the selection reaches from the boundary nearest where the button went
+/// down to the one nearest the pointer. A drag that is cancelled keeps what
+/// it selected.
+fn dragAt(core: *const Core, key: Tape.Key, state: *const State, model: *Model, bytes: []const u8, drag: Pointer.Drag) void {
+    if (drag.button != .left or drag.phase == .cancel) return;
+    const edges = state.edges.items;
+    if (drag.phase == .start) {
+        const from = textX(core, key, state, drag.start) orelse return;
+        model.moveTo(bytes, caret.nearest(edges, from), .collapse);
+    }
+    const to = textX(core, key, state, drag.position) orelse return;
+    model.moveTo(bytes, caret.nearest(edges, to), .extend);
+}
+
+/// The run of grapheme clusters of one kind, as `edit.word` tells them
+/// apart, that holds the cluster starting at `offset`: a word, a run of
+/// white space, or a run of punctuation.
+fn wordAround(bytes: []const u8, offset: usize) Model.Range {
+    if (bytes.len == 0) return .{ .start = 0, .end = 0 };
+    const at = @min(grapheme.alignBackward(bytes, offset), grapheme.previousBoundary(bytes, bytes.len));
+    var end = grapheme.nextBoundary(bytes, at);
+    const kind = word.kindOf(bytes[at..end]);
+    var start = at;
+    while (start > 0) {
+        const before = grapheme.previousBoundary(bytes, start);
+        if (word.kindOf(bytes[before..start]) != kind) break;
+        start = before;
+    }
+    while (end < bytes.len) {
+        const after = grapheme.nextBoundary(bytes, end);
+        if (word.kindOf(bytes[end..after]) != kind) break;
+        end = after;
+    }
+    return .{ .start = start, .end = end };
+}
+
+/// How far along the text of the field with `key` the window's point
+/// `pointer` is, from the text's origin, as the field was last laid out and
+/// scrolled. Null when the field's view has not laid it out since the field
+/// was declared.
+fn textX(core: *const Core, key: Tape.Key, state: *const State, pointer: Point) ?f32 {
     const views = core.views.slice();
-    if (!isDeclared(core, views, key, state) or views.items(.dirty)[state.view].layout) return;
+    if (!isDeclared(core, views, key, state) or views.items(.dirty)[state.view].layout) return null;
     const tape = &views.items(.tape)[state.view];
     const origin = viewOrigin(core, state.view);
     const moved = hit.shift(tape, state.area, core.scene.scale);
     const area = tape.nodes.items(.rect)[state.area];
-    const x = (pointer.x - origin.x) + moved.x - area.x + state.scroll;
-    model.moveTo(bytes, caret.nearest(state.edges.items, x), .collapse);
+    return (pointer.x - origin.x) + moved.x - area.x + state.scroll;
 }
 
 /// Where view `index` has its origin in the window, through the slots it
@@ -756,6 +828,12 @@ test "Enter submits the field, and Space types its space, where on a button both
     try testing.expectEqual(1, log.submits);
 }
 
+/// The point `x` past the start of the field's text, halfway down it, from
+/// the field's top-left corner.
+fn alongText(x: f32) Point {
+    return .{ .x = (text_x - 10) + x, .y = 13 };
+}
+
 test "a click puts the caret at the boundary nearest the pointer" {
     var log: Log = .{ .gpa = testing.allocator };
     defer log.deinit();
@@ -765,18 +843,88 @@ test "a click puts the caret at the boundary nearest the pointer" {
 
     try window.click(name_field);
     try window.typeText("hello");
-    const y = (try window.find(name_field)).center().y;
     // 16 past the text's start is nearer the edge at 14 than the one at 21.
     for ([_]struct { f32, usize }{ .{ 16, 2 }, .{ 19, 3 }, .{ 1, 0 }, .{ 150, 5 } }) |click| {
-        const at: Point = .{ .x = text_x + click[0], .y = y };
-        try window.act(&.{
-            .{ .pointer_move = at },
-            .{ .pointer_button = .{ .position = at, .button = .left, .pressed = true } },
-            .{ .pointer_button = .{ .position = at, .button = .left, .pressed = false } },
-        });
+        // Clicks this close together and this soon after would count up.
+        try harness.advance(.fromSeconds(1));
+        try window.clickAt(name_field, alongText(click[0]));
         try testing.expectEqual(click[1], log.model.caret);
         try testing.expectEqual(click[1], log.model.anchor);
     }
+}
+
+test "a double click selects the word under the pointer, and a triple click the whole line" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const window = try openForm(&harness, &log);
+
+    try window.click(name_field);
+    try window.typeText("one two, three");
+    try harness.advance(.fromSeconds(1));
+    // On the right half of the "o" of "two", whose nearest boundary is
+    // after it, the double click still selects the word it is on.
+    const on_two = alongText((6 * 7) + 5);
+    try window.clickAt(name_field, on_two);
+    try testing.expectEqual(7, log.model.caret);
+    try window.clickAt(name_field, on_two);
+    try testing.expectEqualStrings("two", log.model.selected(log.text.items));
+    try testing.expectEqual(7, log.model.caret);
+    try window.clickAt(name_field, on_two);
+    try testing.expectEqualStrings("one two, three", log.model.selected(log.text.items));
+    try testing.expectEqual(14, log.model.caret);
+
+    // A run of punctuation and a run of white space are words of their own,
+    // and past either end of the text, inside the field, is the word there.
+    const pairs = [_]struct { f32, []const u8 }{ .{ (7 * 7) + 2, "," }, .{ (8 * 7) + 2, " " }, .{ 150, "three" }, .{ -5, "one" } };
+    for (pairs) |pair| {
+        try harness.advance(.fromSeconds(1));
+        try window.clickAt(name_field, alongText(pair[0]));
+        try window.clickAt(name_field, alongText(pair[0]));
+        try testing.expectEqualStrings(pair[1], log.model.selected(log.text.items));
+    }
+    // The selection shows behind the word, while the field has the focus.
+    const shown = (try quadOf(window, (Look{}).selection)).?;
+    try testing.expectEqual(text_x, shown.x);
+    try testing.expectEqual(3 * 7, shown.w);
+}
+
+test "a drag selects from where the button went down to the pointer, either way" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const window = try openForm(&harness, &log);
+
+    try window.click(name_field);
+    try window.typeText("one two three");
+    try window.dragAt(name_field, alongText(4 * 7), .{ .x = 5 * 7, .y = 0 }, 3);
+    try testing.expectEqualStrings("two t", log.model.selected(log.text.items));
+    try testing.expectEqual(9, log.model.caret);
+    try testing.expectEqual(4, log.model.anchor);
+    try window.dragAt(name_field, alongText(9 * 7), .{ .x = -7 * 7, .y = 4 }, 4);
+    try testing.expectEqualStrings("e two t", log.model.selected(log.text.items));
+    try testing.expectEqual(2, log.model.caret);
+    // Past the end of the field, outside the window, the selection reaches
+    // the end of the text.
+    try window.dragAt(name_field, alongText(0), .{ .x = 900, .y = 400 }, 2);
+    try testing.expectEqualStrings("one two three", log.model.selected(log.text.items));
+    // A drag selects and changes no text.
+    try testing.expectEqual(1, log.changes);
+}
+
+test "the pointer shows an I-beam over a field" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const window = try openForm(&harness, &log);
+
+    try window.hover(name_field);
+    try testing.expectEqual(.text, window.cursor());
+    try window.hover(.{ .id = .named("ok") });
+    try testing.expectEqual(.default, window.cursor());
 }
 
 test "the text scrolls sideways to keep the caret in view" {
