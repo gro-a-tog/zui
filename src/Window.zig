@@ -19,6 +19,7 @@ const assert = std.debug.assert;
 const Io = std.Io;
 const backend = @import("backend.zig");
 const geometry = @import("geometry.zig");
+const input = @import("input.zig");
 const layout = @import("layout.zig");
 const Scene = @import("scene.zig").Scene;
 const paintSegment = @import("scene.zig").paint;
@@ -127,6 +128,25 @@ pub fn invalidate(core: *Self, index: u32) void {
         dirty[at].render = true;
         at = parents[at];
     }
+}
+
+/// Gives the window a new size in logical pixels and a new scale. The next
+/// `update` lays out again every view that takes its size from the window.
+/// A new scale lays out every view, because rectangles snap to device
+/// pixels.
+pub fn setViewport(core: *Self, size: geometry.Size, scale: f32) void {
+    const scene = &core.scene;
+    if (scene.viewport.w == size.w and scene.viewport.h == size.h and scene.scale == scale) return;
+    if (scene.scale != scale) {
+        for (core.views.items(.dirty)) |*marks| {
+            marks.layout = true;
+            marks.has_content = false;
+            marks.has_measured = false;
+        }
+    }
+    scene.viewport = size;
+    scene.scale = scale;
+    core.is_stale = true;
 }
 
 /// Brings the scene up to date with the views: runs the bodies of the
@@ -390,6 +410,11 @@ fn destroyView(core: *Self, index: u32) void {
     core.free_views.appendAssumeCapacity(index);
 }
 
+/// The size in device pixels of `size` logical pixels at `scale`.
+fn deviceSize(size: geometry.Size, scale: f32) [2]u32 {
+    return .{ @round(size.w * scale), @round(size.h * scale) };
+}
+
 /// A window whose scene a `Backend.Renderer` draws.
 pub fn Window(comptime Backend: type) type {
     comptime backend.checkRenderer(Backend.Renderer);
@@ -406,8 +431,7 @@ pub fn Window(comptime Backend: type) type {
         pub fn init(gpa: Allocator, io: Io, comptime Root: type, props: Root.Props, options: Self.Options) !@This() {
             var core: Self = try .init(gpa, io, Root, props, options);
             errdefer core.deinit();
-            const device_size: [2]u32 = .{ @round(options.size.w * options.scale), @round(options.size.h * options.scale) };
-            const renderer: Backend.Renderer = try .init(gpa, io, options.surface, device_size);
+            const renderer: Backend.Renderer = try .init(gpa, io, options.surface, deviceSize(options.size, options.scale));
             return .{ .core = core, .renderer = renderer };
         }
 
@@ -422,6 +446,25 @@ pub fn Window(comptime Backend: type) type {
         /// last time it ran.
         pub fn invalidate(window: *@This()) void {
             window.core.invalidate(root);
+        }
+
+        /// Gives the window a new size in logical pixels and a new scale,
+        /// and the renderer the same size in device pixels. The next frame
+        /// draws at that size.
+        pub fn resize(window: *@This(), size: geometry.Size, scale: f32) !void {
+            try window.renderer.resize(deviceSize(size, scale));
+            window.core.setViewport(size, scale);
+        }
+
+        /// Takes one event that a platform reported for this window. An app
+        /// hands over every event, and calls `frame` when the platform says
+        /// it is ready for one.
+        pub fn dispatch(window: *@This(), event: input.Event) !void {
+            switch (event) {
+                .resize => |to| try window.resize(to.size, to.scale),
+                // The pointer and the keyboard reach no view yet.
+                else => {},
+            }
         }
 
         /// Brings the scene up to date and draws it. A frame with nothing
@@ -875,6 +918,58 @@ test "a view whose first element fills takes the height its slot ends up with" {
     window.invalidate();
     try window.frame();
     try testing.expectEqual(FrameStats{ .views_rendered = 1, .layouts = 1, .segments_painted = 1, .placements = 2 }, window.core.stats);
+}
+
+test "a resize lays out what takes its size from the window, and the renderer hears the size in device pixels" {
+    const gpa = testing.allocator;
+    var window: TestWindow = try .init(gpa, testing.io, Framed, .{ .fill_height = true }, .{ .size = .{ .w = 100, .h = 80 } });
+    defer window.deinit();
+    try window.frame();
+    try testing.expectEqual([2]u32{ 100, 80 }, window.renderer.size);
+
+    try window.dispatch(.{ .resize = .{ .size = .{ .w = 200, .h = 100 }, .scale = 1 } });
+    try testing.expectEqual([2]u32{ 200, 100 }, window.renderer.size);
+    try window.frame();
+    try testing.expectEqual(2, window.renderer.draws);
+    // No body ran: the size of the window is not an input of any view.
+    try testing.expectEqual(0, window.core.stats.views_rendered);
+    try testing.expectEqual(2, window.core.stats.segments_painted);
+    {
+        const records = try window.renderer.records(gpa);
+        defer gpa.free(records);
+        try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 200, .h = 10 }, records[0].rect);
+        try testing.expectEqual(Rect{ .x = 0, .y = 10, .w = 200, .h = 80 }, records[1].rect);
+        try testing.expectEqual(Rect{ .x = 4, .y = 14, .w = 192, .h = 72 }, records[2].rect);
+        try testing.expectEqual(Rect{ .x = 0, .y = 90, .w = 200, .h = 10 }, records[3].rect);
+    }
+
+    // The same size again is no work at all.
+    try window.dispatch(.{ .resize = .{ .size = .{ .w = 200, .h = 100 }, .scale = 1 } });
+    try window.frame();
+    try testing.expectEqual(2, window.renderer.draws);
+}
+
+test "a new scale lays out every view again, because rectangles snap to device pixels" {
+    const gpa = testing.allocator;
+    var window: TestWindow = try .init(gpa, testing.io, Framed, .{}, .{ .size = .{ .w = 101, .h = 80 } });
+    defer window.deinit();
+    try window.frame();
+
+    // The slot's content is 93 wide: a whole number at scale 1, and half a
+    // device pixel short of one at scale 1.5.
+    try window.dispatch(.{ .resize = .{ .size = .{ .w = 101, .h = 80 }, .scale = 1.5 } });
+    try testing.expectEqual([2]u32{ 152, 120 }, window.renderer.size);
+    try window.frame();
+    try testing.expectEqual(2, window.renderer.draws);
+    try testing.expectEqual(0, window.core.stats.views_rendered);
+    try testing.expectEqual(2, window.core.stats.segments_painted);
+
+    const records = try window.renderer.records(gpa);
+    defer gpa.free(records);
+    for (records) |record| {
+        const right = (record.rect.x + record.rect.w) * 1.5;
+        try testing.expectEqual(@round(right), right);
+    }
 }
 
 test "a view whose slot fits it is sized by its content" {
