@@ -11,7 +11,9 @@
 //! reports it, since a sheet zui compiles must be valid CSS. It refuses
 //! too what the grammar of a rule refuses: a rule where its parent allows
 //! none, a block on `@import`, an `@import` after a style rule, a property
-//! CSS does not define.
+//! CSS does not define. It refuses as well a sheet whose end cuts a rule,
+//! a block or a function off, which the draft closes without an error,
+//! since such a sheet is almost always cut short by mistake.
 //!
 //! The shape follows `std/zig/Parse.zig`: a struct over a token stream,
 //! one method for each production, and a `fail` that records the first
@@ -133,7 +135,8 @@ fn isAllowed(at: AtRule, context: Context) bool {
 /// The at-rule `raw` names, with a vendor's prefix on `@keyframes` and
 /// `@document` read through, or null when CSS defines none.
 fn lookupAtRule(raw: []const u8) ?AtRule {
-    var name = raw[1..];
+    // A slice, since in the compiler `raw[1..]` is an array of fixed length.
+    var name: []const u8 = raw[1..];
     var vendor = false;
     if (name.len > 1 and name[0] == '-' and name[1] != '-') {
         vendor = true;
@@ -191,11 +194,14 @@ const Parser = struct {
     peeked: ?Token = null,
     storage: *Storage,
     diagnostics: ?*Diagnostics,
-    /// Whether a rule other than `@charset`, `@import`, `@namespace` and a
-    /// `@layer` statement has come, after which those three may not.
-    has_body: bool = false,
+    /// How far the rules at the top have come, since `@import` must come
+    /// before `@namespace`, and both before every other rule but `@charset`
+    /// and a `@layer` statement.
+    phase: Phase = .imports,
     /// The first `!` the current declaration's value holds.
     bang: ?Token = null,
+
+    const Phase = enum { imports, namespaces, body };
 
     const Mark = struct {
         tokenizer: Tokenizer,
@@ -249,7 +255,7 @@ const Parser = struct {
         return token.loc.slice(p.tokenizer.buffer);
     }
 
-    /// Consume a stylesheet's contents, section 5.4.1.
+    /// Consume a stylesheet's contents, section 5.5.1.
     fn stylesheet(p: *Parser) Error!void {
         while (true) {
             const token = try p.peek();
@@ -258,14 +264,14 @@ const Parser = struct {
                 .eof => return,
                 .at_keyword => try p.atRule(.top),
                 else => {
-                    p.has_body = true;
+                    p.phase = .body;
                     try p.qualifiedRule(.top);
                 },
             }
         }
     }
 
-    /// Consume a component value, section 5.4.9, with the block or function
+    /// Consume a component value, section 5.5.8, with the block or function
     /// it opens consumed whole. A `)` or `]` that closes nothing is an
     /// error, since no grammar of CSS allows one.
     fn componentValue(p: *Parser, span: *Span) Error!void {
@@ -299,15 +305,20 @@ const Parser = struct {
         }
     }
 
-    /// Consume an at-rule, section 5.4.2, and check it against its grammar.
+    /// Consume an at-rule, section 5.5.2, and check it against its grammar.
     fn atRule(p: *Parser, context: Context) Error!void {
         const name_token, const name_index = try p.consume();
         const at = lookupAtRule(p.text(name_token)) orelse return p.fail(.unknown_at_rule, name_token.loc);
         if (!isAllowed(at, context)) return p.fail(.not_allowed_here, name_token.loc);
         if (context == .top) switch (at) {
-            .charset, .import, .namespace => if (p.has_body) return p.fail(.misplaced_at_rule, name_token.loc),
+            .charset => try p.checkCharsetPlace(name_token),
+            .import => if (p.phase != .imports) return p.fail(.misplaced_at_rule, name_token.loc),
+            .namespace => {
+                if (p.phase == .body) return p.fail(.misplaced_at_rule, name_token.loc);
+                p.phase = .namespaces;
+            },
             .layer => {},
-            else => p.has_body = true,
+            else => p.phase = .body,
         };
         const rule_index = p.storage.rules.append(.{ .kind = .at, .end = 0, .prelude = .empty, .at = at, .name = name_index });
         var prelude: Span = .{};
@@ -329,7 +340,7 @@ const Parser = struct {
         if (has_block and rule_info.form == .statement) return p.fail(.unexpected_block, name_token.loc);
         if (!has_block and rule_info.form == .block) return p.fail(.missing_block, name_token.loc);
         // A `@layer` statement may come before `@import`. A block may not.
-        if (context == .top and at == .layer and has_block) p.has_body = true;
+        if (context == .top and at == .layer and has_block) p.phase = .body;
         try p.checkPrelude(at, prelude, has_block, name_token);
 
         var block: ?Range = null;
@@ -358,6 +369,32 @@ const Parser = struct {
         }
     }
 
+    /// `@charset` is not a rule but the bytes that section 3.2 reads for
+    /// the encoding, which must start the sheet, after a byte order mark if
+    /// there is one.
+    fn checkCharsetPlace(p: *Parser, name: Token) Error!void {
+        const has_bom = std.mem.startsWith(u8, p.tokenizer.buffer, "\xEF\xBB\xBF");
+        if (name.loc.start != @as(u32, if (has_bom) 3 else 0)) return p.fail(.misplaced_at_rule, name.loc);
+    }
+
+    /// The bytes of `@charset "label";` as section 3.2 reads them: one
+    /// space, a label of ASCII other than `"`, and `";` after it, in the
+    /// first 1024 bytes. Since zui reads only UTF-8, the label must name
+    /// UTF-8, or UTF-16, which the section reads as UTF-8. After a byte
+    /// order mark the mark decides, and the label is not read.
+    fn checkCharsetBytes(p: *Parser, name: Token, label_token: Token) Error!void {
+        const head = "@charset \"";
+        const after = p.tokenizer.buffer[name.loc.start..];
+        if (!std.mem.startsWith(u8, after, head)) return p.fail(.invalid_prelude, label_token.loc);
+        const label_len = std.mem.findScalar(u8, after[head.len..], '"') orelse after.len;
+        const label = after[head.len..][0..@min(label_len, after.len - head.len)];
+        if (!std.mem.startsWith(u8, after[head.len + label.len ..], "\";") or head.len + label.len + 2 > 1024) {
+            return p.fail(.invalid_prelude, label_token.loc);
+        }
+        for (label) |c| if (c > 0x7f) return p.fail(.invalid_prelude, label_token.loc);
+        if (name.loc.start == 0 and !isUtf8Label(label)) return p.fail(.invalid_prelude, label_token.loc);
+    }
+
     fn closeBlock(p: *Parser) Error!void {
         const token = try p.peek();
         if (token.tag != .r_brace) return p.fail(.eof_in_block, token.loc);
@@ -371,7 +408,10 @@ const Parser = struct {
         var t: Tokenizer = .initRange(p.tokenizer.buffer, prelude.bytes());
         const first = nextSolid(&t);
         switch (at) {
-            .charset => if (first.tag != .string or nextSolid(&t).tag != .eof) return p.fail(.invalid_prelude, first.loc),
+            .charset => {
+                if (first.tag != .string or nextSolid(&t).tag != .eof) return p.fail(.invalid_prelude, first.loc);
+                try p.checkCharsetBytes(name, first);
+            },
             .import => if (first.tag != .string and first.tag != .url and !isUrlFunction(p, first)) return p.fail(.invalid_prelude, first.loc),
             .namespace => {
                 var target = first;
@@ -387,14 +427,13 @@ const Parser = struct {
                 }
                 var token = first;
                 while (true) {
-                    // A layer's name is idents joined by `.`, with no space.
+                    // A layer's name is idents joined by `.`, with no
+                    // whitespace token between them.
                     if (token.tag != .ident) return p.fail(.invalid_prelude, token.loc);
-                    var end = token.loc.end;
                     var after = t.next();
-                    while (after.tag == .delim and p.text(after)[0] == '.' and after.loc.start == end) {
+                    while (after.tag == .delim and p.text(after)[0] == '.') {
                         const part = t.next();
                         if (part.tag != .ident) return p.fail(.invalid_prelude, part.loc);
-                        end = part.loc.end;
                         after = t.next();
                     }
                     if (after.tag == .whitespace) after = nextSolid(&t);
@@ -427,7 +466,7 @@ const Parser = struct {
         return token.tag == .function and tokenizer.eqlKeyword(name[0 .. name.len - 1], "url");
     }
 
-    /// Consume a qualified rule, section 5.4.3: a style rule, or a keyframe
+    /// Consume a qualified rule, section 5.5.3: a style rule, or a keyframe
     /// rule inside `@keyframes`.
     fn qualifiedRule(p: *Parser, context: Context) Error!void {
         const rule_index = p.storage.rules.append(.{ .kind = .style, .end = 0, .prelude = .empty });
@@ -439,7 +478,9 @@ const Parser = struct {
             switch (token.tag) {
                 .eof => return p.fail(.eof_in_prelude, token.loc),
                 .semicolon => if (context != .top) return p.fail(.invalid_block_item, if (prelude.is_empty) token.loc else prelude.bytes()),
-                .r_brace => return p.fail(if (context == .top) .unexpected_r_brace else .invalid_block_item, token.loc),
+                .r_brace => if (context == .top) {
+                    return p.fail(.unexpected_r_brace, token.loc);
+                } else return p.fail(.invalid_block_item, if (prelude.is_empty) token.loc else prelude.bytes()),
                 .l_brace => break,
                 else => {},
             }
@@ -498,7 +539,7 @@ const Parser = struct {
         }
     }
 
-    /// Consume a block's contents, section 5.4.4, up to the `}`. Returns
+    /// Consume a block's contents, section 5.5.5, up to the `}`. Returns
     /// the declarations before the first rule inside it. A later run of
     /// declarations becomes a `nested_declarations` rule.
     fn blockContents(p: *Parser, context: Context, owner: ?AtRule) Error!Range {
@@ -546,7 +587,7 @@ const Parser = struct {
         if (p.storage.rules.at(index)) |rule| rule.end = index + 1;
     }
 
-    /// Consume a declaration, section 5.4.6. Returns false, having written
+    /// Consume a declaration, section 5.5.6. Returns false, having written
     /// nothing worth keeping, when the item is not a declaration, so that
     /// the caller reads it as a rule.
     fn declaration(p: *Parser, owner: ?AtRule) Error!bool {
@@ -556,6 +597,11 @@ const Parser = struct {
         try p.skipWhitespace();
         if ((try p.peek()).tag != .colon) return false;
         _ = try p.consume();
+        // Section 5.5.6 reads the value of `unicode-range` with unicode
+        // ranges allowed, and the colon has been consumed, so no token of
+        // the value is read yet.
+        p.tokenizer.has_unicode_ranges = tokenizer.eqlKeyword(p.text(name_token), "unicode-range");
+        defer p.tokenizer.has_unicode_ranges = false;
 
         var value: Span = .{};
         // The last two component values that are not whitespace: each one's
@@ -564,6 +610,9 @@ const Parser = struct {
         var before_last: ?Solid = null;
         var has_block = false;
         var has_other = false;
+        // The first `!` at the top of the value, which a custom property's
+        // value may not hold either (CSS Syntax Level 3, section 7.2).
+        var top_bang: ?Token = null;
         p.bang = null;
         while (true) {
             const token = try p.peek();
@@ -574,6 +623,7 @@ const Parser = struct {
             const end_before = value.end;
             try p.componentValue(&value);
             if (token.tag == .whitespace) continue;
+            if (token.tag == .delim and p.text(token)[0] == '!' and top_bang == null) top_bang = token;
             if (token.tag == .l_brace) has_block = true else has_other = true;
             before_last = last;
             last = .{ .token = token, .end_before = end_before };
@@ -590,6 +640,9 @@ const Parser = struct {
                 if (p.bang) |bang| if (bang.loc.start == b.token.loc.start) {
                     p.bang = null;
                 };
+                if (top_bang) |bang| if (bang.loc.start == b.token.loc.start) {
+                    top_bang = null;
+                };
             }
         };
         if (!is_custom and has_block and has_other) return false;
@@ -597,7 +650,7 @@ const Parser = struct {
         if (!is_custom) {
             if (p.bang) |bang| return p.fail(.invalid_important, bang.loc);
             if (range.len() == 0) return p.fail(.empty_value, name_token.loc);
-        }
+        } else if (top_bang) |bang| return p.fail(.invalid_important, bang.loc);
         _ = p.storage.declarations.append(.{ .property = known, .name = name_index, .value = range, .important = important });
         return true;
     }
@@ -608,6 +661,8 @@ const Parser = struct {
 /// What a declaration's name is in a block of `owner`: a property, or a
 /// descriptor of the at-rule. Null when CSS defines neither there.
 fn nameOf(raw: []const u8, owner: ?AtRule) ?properties.Name {
+    // CSS Variables reserves `--` alone for itself.
+    if (std.mem.eql(u8, raw, "--")) return null;
     const lists = properties.descriptors;
     const list: []const []const u8 = switch (owner orelse return properties.lookup(raw)) {
         .font_face => &lists.font_face,
@@ -625,12 +680,29 @@ fn nameOf(raw: []const u8, owner: ?AtRule) ?properties.Name {
     return if (properties.isDescriptor(list, raw)) .descriptor else null;
 }
 
+/// Whether an encoding label names UTF-8 or UTF-16 in the Encoding
+/// Standard, which section 3.2 of CSS Syntax Level 3 reads as UTF-8.
+fn isUtf8Label(raw: []const u8) bool {
+    const labels = [_][]const u8{
+        "unicode-1-1-utf-8", "unicode11utf8", "unicode20utf8", "utf-8",           "utf8",  "x-unicode20utf8",
+        "unicodefffe",       "utf-16be",      "csunicode",     "iso-10646-ucs-2", "ucs-2", "unicode",
+        "unicodefeff",       "utf-16",        "utf-16le",
+    };
+    const label = std.mem.trim(u8, raw, "\t\n\x0c\r ");
+    for (labels) |name| if (std.ascii.eqlIgnoreCase(label, name)) return true;
+    return false;
+}
+
 /// The next token that is not whitespace.
 fn nextSolid(t: *Tokenizer) Token {
     while (true) {
         const token = t.next();
         if (token.tag != .whitespace) return token;
     }
+}
+
+test {
+    _ = @import("parser_test.zig");
 }
 
 fn expectValid(source: [:0]const u8) !void {
@@ -719,7 +791,6 @@ test "declarations" {
         \\.a {
         \\  --empty:;
         \\  --block: { a: b; c: [d] };
-        \\  --bang: a ! b;
         \\  color: red ! IMPORTANT;
         \\  background: url(x.png) no-repeat, linear-gradient(to right, #fff 0%, rgb(0 0 0 / .5) 100%);
         \\  -webkit-appearance: none;

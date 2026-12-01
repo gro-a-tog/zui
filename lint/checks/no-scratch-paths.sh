@@ -24,7 +24,7 @@ set -u
 # In two parts, so that this script does not find itself.
 scratch='/tmp/''claude-'
 recipes=.claude/skills/verify-zui/features
-# A path below .verify/, which `RUN=.verify/$(date ...)` is not.
+# A path below .verify/, which `RUN=$PWD/.verify/$(date ...)` is not.
 fixed_verify='\.verify/[A-Za-z0-9_-]'
 
 if [ $# -gt 0 ]; then

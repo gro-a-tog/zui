@@ -26,6 +26,10 @@
 #   the file back, as "two more breaks, each undone with git checkout"
 #   followed by two bare edits. A run of every recipe applied both and left
 #   src/app.zig broken for the next recipe.
+# - A path joined as `$PWD/$RUN`. SKILL.md sets RUN to an absolute path,
+#   and on 2026-12-01 two runners given one found that the join doubled it:
+#   a window's wait never ended, and a program ran from a directory that
+#   did not exist.
 #
 # With no file named, it reads every recipe under the map. Run from the
 # repository root.
@@ -51,6 +55,8 @@ hits=$(awk '
         for (i = 2; i <= n; i += 2)
             if (parts[i] ~ /^(\$V\/|zig |sh |env |bench\/|git |sed |magick |python3 |for |cd |\.\/)/ && parts[i] ~ /<[a-z][a-z0-9|._-]*>/)
                 printf "%s:%d: a placeholder in a command: %s\n", FILENAME, FNR, substr(parts[i], 1, 100)
+        if ($0 ~ /\$PWD\/\$RUN/)
+            printf "%s:%d: RUN is absolute, as SKILL.md of verify-zui sets it, so write $RUN for $PWD/$RUN: %s\n", FILENAME, FNR, substr($0, 1, 80)
         # Each edit of the source needs a test run and a restore of its own.
         edits = 0; restores = 0; captures = 0
         for (i = 2; i <= n; i += 2) {
