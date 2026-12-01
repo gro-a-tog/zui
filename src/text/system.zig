@@ -1,0 +1,626 @@
+//! A text stack and the caches the core keeps in front of it.
+//!
+//! `System(Stack)` owns the stack. `line` finds or shapes a text, `measure`
+//! sizes it, and `emit` paints it into a scene. Each of the three is cheap
+//! for a text that was seen before: a line is shaped once, its rows are cut
+//! once for a width, and its glyph records are made once and then copied.
+//!
+//! The stack speaks device pixels and so do `line` and `measure`. Scene
+//! records are in logical pixels, so `emit` takes the scale.
+//!
+//! `System` follows std/hash_map.zig: a type function over a type that is
+//! checked at compile time, with the allocator on each call that needs one.
+
+const builtin = @import("builtin");
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const assert = std.debug.assert;
+const geometry = @import("../geometry.zig");
+const scene = @import("../scene.zig");
+const text = @import("../text.zig");
+const Atlas = @import("Atlas.zig");
+const LineCache = @import("LineCache.zig");
+const line_break = @import("line_break.zig");
+const wrap = @import("wrap.zig");
+
+pub fn System(comptime Stack: type) type {
+    text.check(Stack);
+    return struct {
+        stack: Stack,
+        /// The face the stack matched for each font that was asked for.
+        fonts: std.AutoHashMapUnmanaged(text.Font, text.FontId) = .empty,
+        lines: LineCache,
+        /// One atlas feeds one renderer: see `Atlas`.
+        atlas: Atlas = .empty,
+        /// What the last miss shaped, until the line cache copied it.
+        glyphs: std.ArrayList(text.ShapedGlyph) = .empty,
+        opportunities: std.ArrayList(line_break.Break) = .empty,
+        breaks: std.ArrayList(wrap.Break) = .empty,
+
+        const Self = @This();
+
+        pub const Options = struct {
+            stack: Stack.Options = .{},
+            /// The bytes of shaped lines to keep. Past it, the lines used
+            /// longest ago are evicted.
+            line_budget: usize = 32 * 1024 * 1024,
+        };
+
+        pub fn init(gpa: Allocator, io: std.Io, options: Options) !Self {
+            return .{
+                .stack = try Stack.init(gpa, io, options.stack),
+                .lines = .init(options.line_budget),
+            };
+        }
+
+        pub fn deinit(system: *Self, gpa: Allocator) void {
+            system.stack.deinit();
+            system.fonts.deinit(gpa);
+            system.lines.deinit(gpa);
+            system.atlas.deinit(gpa);
+            system.glyphs.deinit(gpa);
+            system.opportunities.deinit(gpa);
+            system.breaks.deinit(gpa);
+            system.* = undefined;
+        }
+
+        /// Finds or shapes a text in a font at a size of `px` device pixels.
+        ///
+        /// `ref` is `.none`, or what an earlier call returned for the same
+        /// bytes, font and size. While that line is still cached the lookup
+        /// hashes nothing. Otherwise one hash of the bytes finds the line,
+        /// and a miss shapes it and may evict the lines used longest ago.
+        ///
+        /// The text may hold hard line breaks. Each stretch between them is
+        /// shaped on its own and starts a row.
+        ///
+        /// The reference is good for `measure` and `emit` until the next
+        /// call that misses. A caller that kept one from an earlier frame
+        /// passes it here first, which costs a compare for a line that is
+        /// still there.
+        ///
+        /// The size is kept to a sixty-fourth of a pixel. Asserts that
+        /// `bytes` is no longer than a `u32` can count, and in safe builds
+        /// that `ref` is to a line of these bytes, font and size.
+        pub fn line(
+            system: *Self,
+            gpa: Allocator,
+            ref: text.LineRef,
+            bytes: []const u8,
+            font: text.Font,
+            px: f32,
+        ) !text.LineRef {
+            const size = text.GlyphKey.sizeFromPixels(px);
+            if (system.lines.touch(ref)) {
+                if (builtin.mode.runtimeSafety()) assert(system.lines.at(ref).key.eql(.init(bytes, font, size)));
+                return ref;
+            }
+            const key: LineCache.Key = .init(bytes, font, size);
+            if (system.lines.find(key)) |found| return found;
+
+            const face = try system.matchFont(gpa, font);
+            // Two sizes that share a key must shape alike.
+            const shaped_px = @as(f32, @floatFromInt(size)) / 64;
+            try system.shape(gpa, bytes, face, shaped_px);
+            return system.lines.insert(gpa, key, .{
+                .glyphs = system.glyphs.items,
+                .breaks = system.breaks.items,
+                .metrics = system.stack.metrics(face, shaped_px),
+            });
+        }
+
+        /// The size of a line in device pixels: with only its hard line
+        /// breaks when `width` is null, else wrapped to `width` device
+        /// pixels. Wrapping never shapes, and the rows for the last width
+        /// asked are kept.
+        ///
+        /// The width of the size is a whole number of pixels. A row that
+        /// wrapping cut leaves the white space at its end out of the width.
+        pub fn measure(system: *Self, ref: text.LineRef, width: ?f32) geometry.Size {
+            return system.lines.at(ref).measure(width);
+        }
+
+        /// Appends the glyphs of a line to `out` as glyph and image records.
+        ///
+        /// The first emit of a line asks the atlas for each glyph, which
+        /// rasterizes the ones it lacks and queues their texels in `target`,
+        /// and keeps the records relative to the origin. A later emit copies
+        /// them and adds the origin, and asks nothing of the stack or the
+        /// atlas. The records are made again when the rows, the scale or the
+        /// atlas's generation change.
+        ///
+        /// When `atlas.generation` is not what it was before the call, the
+        /// atlas started over, and every glyph record emitted before is
+        /// stale wherever it was appended.
+        ///
+        /// Fails with `error.AtlasFull` when the line alone needs more room
+        /// than the whole atlas has.
+        pub fn emit(
+            system: *Self,
+            gpa: Allocator,
+            ref: text.LineRef,
+            options: text.EmitOptions,
+            target: *scene.Scene,
+            out: *std.ArrayList(scene.Record),
+        ) !void {
+            assert(options.scale > 0);
+            const cached = system.lines.at(ref);
+            cached.cut(cached.limitFor(options.width));
+            if (cached.records_scale != options.scale or cached.records_generation != system.atlas.generation) {
+                try system.makeRecords(gpa, cached, options.scale, target);
+            }
+            const records = cached.records[0..cached.record_count];
+            const image_tint: geometry.Color = .{ .r = 255, .g = 255, .b = 255, .a = options.color.a };
+            for (try out.addManyAsSlice(gpa, records.len), records) |*to, from| {
+                to.* = from;
+                to.rect.x += options.origin.x;
+                to.rect.y += options.origin.y;
+                to.color = if (from.kind == .glyph) options.color else image_tint;
+            }
+        }
+
+        fn matchFont(system: *Self, gpa: Allocator, font: text.Font) !text.FontId {
+            if (system.fonts.get(font)) |face| return face;
+            try system.fonts.ensureUnusedCapacity(gpa, 1);
+            const face = try system.stack.matchFont(font);
+            system.fonts.putAssumeCapacity(font, face);
+            return face;
+        }
+
+        /// Shapes a text into `glyphs` and `breaks`.
+        fn shape(system: *Self, gpa: Allocator, bytes: []const u8, face: text.FontId, px: f32) !void {
+            system.glyphs.clearRetainingCapacity();
+            system.opportunities.clearRetainingCapacity();
+            system.breaks.clearRetainingCapacity();
+            try line_break.opportunities(gpa, bytes, &system.opportunities);
+            var segments: wrap.SegmentIterator = .{ .bytes = bytes, .opportunities = system.opportunities.items };
+            var pen: f32 = 0;
+            while (segments.next()) |segment| {
+                const first = system.glyphs.items.len;
+                if (segment.end > segment.start) {
+                    try system.stack.shape(gpa, bytes[segment.start..segment.end], face, px, &system.glyphs);
+                }
+                pen = try wrap.place(gpa, bytes, segment, system.glyphs.items[first..], @intCast(first), pen, &system.breaks);
+            }
+        }
+
+        /// Makes the records of a line for its rows, relative to the top-left
+        /// corner of the first row.
+        fn makeRecords(system: *Self, gpa: Allocator, cached: *LineCache.Line, scale: f32, target: *scene.Scene) !void {
+            if (cached.records.len < cached.glyphs.len) try system.lines.allocRecords(gpa, cached);
+            cached.records_scale = 0;
+            // When the atlas starts over under this line, the records made
+            // so far point at cleared pages. A second pass over an atlas
+            // that holds nothing else must fit, or the line never will.
+            var attempts: u2 = 0;
+            attempt: while (attempts < 2) : (attempts += 1) {
+                const generation = system.atlas.generation;
+                var count: u32 = 0;
+                for (cached.rowSlice(), 0..) |row, row_index| {
+                    const baseline = cached.baseline + cached.line_height * @as(f32, @floatFromInt(row_index));
+                    for (cached.glyphs[row.first..row.end]) |shaped| {
+                        // The pen lands on a quarter of a pixel: the whole
+                        // part places the bitmap and the rest picks it.
+                        const quarters: i32 = @round((shaped.x - row.x) * 4);
+                        const glyph = try system.atlas.get(gpa, &system.stack, .{
+                            .font = shaped.font,
+                            .glyph = shaped.glyph,
+                            .size = cached.key.size,
+                            .subpixel_x = @intCast(@mod(quarters, 4)),
+                        }, target);
+                        if (system.atlas.generation != generation) continue :attempt;
+                        if (glyph.isEmpty()) continue;
+
+                        const x: f32 = @floatFromInt(@divFloor(quarters, 4) + glyph.bearing_x);
+                        const y = @round(baseline + shaped.y) + @as(f32, @floatFromInt(glyph.bearing_y));
+                        const rect: geometry.Rect = .{
+                            .x = x / scale,
+                            .y = y / scale,
+                            .w = @as(f32, @floatFromInt(glyph.rect.w)) / scale,
+                            .h = @as(f32, @floatFromInt(glyph.rect.h)) / scale,
+                        };
+                        cached.records[count] = switch (glyph.format) {
+                            .a8 => .glyph(rect, glyph.rect, glyph.page, .transparent),
+                            .rgba8 => .image(rect, glyph.rect, glyph.page, .transparent),
+                        };
+                        count += 1;
+                    }
+                }
+                cached.record_count = count;
+                cached.records_scale = scale;
+                cached.records_generation = generation;
+                return;
+            }
+            return error.AtlasFull;
+        }
+    };
+}
+
+const TestStack = @import("../testing/Text.zig");
+const TestSystem = System(TestStack);
+
+const red: geometry.Color = .rgb(0xff0000);
+
+fn expectRects(expected: []const geometry.Rect, records: []const scene.Record) !void {
+    try std.testing.expectEqual(expected.len, records.len);
+    for (expected, records) |rect, record| try std.testing.expectEqual(rect, record.rect);
+}
+
+test "a line shapes once, and a second lookup hits" {
+    const gpa = std.testing.allocator;
+    var system: TestSystem = try .init(gpa, std.testing.io, .{});
+    defer system.deinit(gpa);
+
+    const first = try system.line(gpa, .none, "hello", .{}, 16);
+    try std.testing.expectEqual(1, system.stack.shape_calls);
+    try std.testing.expectEqual(1, system.stack.match_calls);
+
+    // Found by its hash, then by its reference.
+    try std.testing.expectEqual(first, try system.line(gpa, .none, "hello", .{}, 16));
+    try std.testing.expectEqual(first, try system.line(gpa, first, "hello", .{}, 16));
+    try std.testing.expectEqual(1, system.stack.shape_calls);
+    try std.testing.expectEqual(1, system.stack.match_calls);
+
+    // Other bytes, another size and another font are other lines.
+    const other_bytes = try system.line(gpa, .none, "hellp", .{}, 16);
+    const other_size = try system.line(gpa, .none, "hello", .{}, 18);
+    const other_font = try system.line(gpa, .none, "hello", .{ .weight = .bold }, 16);
+    try std.testing.expectEqual(4, system.stack.shape_calls);
+    try std.testing.expectEqual(2, system.stack.match_calls);
+    for ([_]text.LineRef{ other_bytes, other_size, other_font }) |other| {
+        try std.testing.expect(other.index != first.index);
+    }
+    try std.testing.expectEqual(first, try system.line(gpa, .none, "hello", .{}, 16));
+    try std.testing.expectEqual(4, system.stack.shape_calls);
+}
+
+test "a stale reference misses and the line is shaped again" {
+    const gpa = std.testing.allocator;
+    // No two lines fit this budget, so each new line evicts the last.
+    var system: TestSystem = try .init(gpa, std.testing.io, .{ .line_budget = 1 });
+    defer system.deinit(gpa);
+
+    const first = try system.line(gpa, .none, "first", .{}, 16);
+    try std.testing.expectEqual(first, try system.line(gpa, first, "first", .{}, 16));
+    try std.testing.expectEqual(1, system.stack.shape_calls);
+
+    _ = try system.line(gpa, .none, "second", .{}, 16);
+    try std.testing.expectEqual(2, system.stack.shape_calls);
+    try std.testing.expectEqual(1, system.lines.count());
+
+    const again = try system.line(gpa, first, "first", .{}, 16);
+    try std.testing.expectEqual(3, system.stack.shape_calls);
+    try std.testing.expect(!std.meta.eql(first, again));
+    try std.testing.expectEqual(geometry.Size{ .w = 40, .h = 16 }, system.measure(again, null));
+}
+
+test "wrapping to the width of seven glyphs gives two rows and shapes nothing" {
+    const gpa = std.testing.allocator;
+    var system: TestSystem = try .init(gpa, std.testing.io, .{});
+    defer system.deinit(gpa);
+
+    // At 16 pixels a glyph advances by 8 and a line is 16 tall.
+    const ref = try system.line(gpa, .none, "aaa bbb ccc", .{}, 16);
+    try std.testing.expectEqual(geometry.Size{ .w = 11 * 8, .h = 16 }, system.measure(ref, null));
+
+    // "aaa bbb" is seven glyphs, the space after it hangs, and "ccc" is three.
+    try std.testing.expectEqual(geometry.Size{ .w = 7 * 8, .h = 2 * 16 }, system.measure(ref, 7 * 8));
+    try std.testing.expectEqualSlices(wrap.Row, &.{
+        .{ .first = 0, .end = 8, .x = 0, .width = 7 * 8 },
+        .{ .first = 8, .end = 11, .x = 8 * 8, .width = 3 * 8 },
+    }, system.lines.at(ref).rowSlice());
+
+    try std.testing.expectEqual(geometry.Size{ .w = 3 * 8, .h = 3 * 16 }, system.measure(ref, 6 * 8));
+    try std.testing.expectEqual(geometry.Size{ .w = 3 * 8, .h = 3 * 16 }, system.measure(ref, 0));
+    try std.testing.expectEqual(geometry.Size{ .w = 11 * 8, .h = 16 }, system.measure(ref, 11 * 8));
+    try std.testing.expectEqual(1, system.stack.shape_calls);
+}
+
+test "hard line breaks start rows, and the last one opens an empty row" {
+    const gpa = std.testing.allocator;
+    var system: TestSystem = try .init(gpa, std.testing.io, .{});
+    defer system.deinit(gpa);
+    var target: scene.Scene = .empty;
+    defer target.deinit(gpa);
+    var out: std.ArrayList(scene.Record) = .empty;
+    defer out.deinit(gpa);
+
+    const ref = try system.line(gpa, .none, "ab\r\ncde\n", .{}, 16);
+    // One call for "ab" and one for "cde": a terminator is never shaped.
+    try std.testing.expectEqual(2, system.stack.shape_calls);
+    try std.testing.expectEqual(5, system.lines.at(ref).glyphs.len);
+    try std.testing.expectEqual(geometry.Size{ .w = 3 * 8, .h = 3 * 16 }, system.measure(ref, null));
+
+    try system.emit(gpa, ref, .{ .color = red }, &target, &out);
+    try expectRects(&.{
+        .{ .x = 0, .y = 0, .w = 8, .h = 12 },
+        .{ .x = 8, .y = 0, .w = 8, .h = 12 },
+        .{ .x = 0, .y = 16, .w = 8, .h = 12 },
+        .{ .x = 8, .y = 16, .w = 8, .h = 12 },
+        .{ .x = 16, .y = 16, .w = 8, .h = 12 },
+    }, out.items);
+
+    const empty = try system.line(gpa, .none, "", .{}, 16);
+    try std.testing.expectEqual(2, system.stack.shape_calls);
+    try std.testing.expectEqual(geometry.Size{ .w = 0, .h = 16 }, system.measure(empty, null));
+}
+
+test "a second emit copies the records to its origin and asks the stack and the atlas nothing" {
+    const gpa = std.testing.allocator;
+    var system: TestSystem = try .init(gpa, std.testing.io, .{});
+    defer system.deinit(gpa);
+    var target: scene.Scene = .empty;
+    defer target.deinit(gpa);
+    var out: std.ArrayList(scene.Record) = .empty;
+    defer out.deinit(gpa);
+
+    const ref = try system.line(gpa, .none, "ab a", .{}, 16);
+    try system.emit(gpa, ref, .{ .origin = .{ .x = 10, .y = 20 }, .color = red }, &target, &out);
+
+    // A box is 8 by 12 and stands on the baseline, 12 below the top. The
+    // space has no bitmap. Each bitmap sits one texel inside its cell, and
+    // the second "a" is the first one's glyph.
+    try std.testing.expectEqualSlices(scene.Record, &.{
+        .glyph(.{ .x = 10, .y = 20, .w = 8, .h = 12 }, .{ .x = 1, .y = 1, .w = 8, .h = 12 }, 0, red),
+        .glyph(.{ .x = 18, .y = 20, .w = 8, .h = 12 }, .{ .x = 11, .y = 1, .w = 8, .h = 12 }, 0, red),
+        .glyph(.{ .x = 34, .y = 20, .w = 8, .h = 12 }, .{ .x = 1, .y = 1, .w = 8, .h = 12 }, 0, red),
+    }, out.items);
+    try std.testing.expectEqual(2, target.uploads.items.len);
+    try std.testing.expectEqual(3, system.stack.rasterize_calls);
+    try std.testing.expectEqual(4, system.atlas.lookups);
+
+    const blue: geometry.Color = .rgba(0x0000ff80);
+    try system.emit(gpa, ref, .{ .origin = .{ .x = 110, .y = 220 }, .color = blue }, &target, &out);
+
+    try std.testing.expectEqual(1, system.stack.shape_calls);
+    try std.testing.expectEqual(3, system.stack.rasterize_calls);
+    try std.testing.expectEqual(4, system.atlas.lookups);
+    try std.testing.expectEqual(2, target.uploads.items.len);
+    try std.testing.expectEqual(6, out.items.len);
+    for (out.items[0..3], out.items[3..6]) |first, second| {
+        var moved = first;
+        moved.rect.x += 100;
+        moved.rect.y += 200;
+        moved.color = blue;
+        try std.testing.expectEqual(moved, second);
+    }
+}
+
+test "a warm line, measure and emit allocate nothing" {
+    var failing: std.testing.FailingAllocator = .init(std.testing.allocator, .{});
+    const gpa = failing.allocator();
+    var system: TestSystem = try .init(gpa, std.testing.io, .{});
+    defer system.deinit(gpa);
+    var target: scene.Scene = .empty;
+    defer target.deinit(gpa);
+    var out: std.ArrayList(scene.Record) = .empty;
+    defer out.deinit(gpa);
+
+    const bytes = "the quick brown fox jumps over the lazy dog";
+    const width = 20 * 8;
+    var ref: text.LineRef = .none;
+    var sizes: [2][2]geometry.Size = undefined;
+    for (&sizes) |*frame| {
+        out.clearRetainingCapacity();
+        const before = failing;
+
+        ref = try system.line(gpa, ref, bytes, .{}, 16);
+        try std.testing.expectEqual(ref, try system.line(gpa, .none, bytes, .{}, 16));
+        frame.* = .{ system.measure(ref, null), system.measure(ref, width) };
+        try system.emit(gpa, ref, .{ .color = red, .width = width }, &target, &out);
+
+        if (frame == &sizes[0]) {
+            try std.testing.expect(failing.allocations > before.allocations);
+            continue;
+        }
+        try std.testing.expectEqual(before.allocations, failing.allocations);
+        try std.testing.expectEqual(before.deallocations, failing.deallocations);
+        try std.testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
+        try std.testing.expectEqual(before.freed_bytes, failing.freed_bytes);
+        try std.testing.expectEqual(before.resize_index, failing.resize_index);
+    }
+    try std.testing.expectEqual(sizes[0], sizes[1]);
+    try std.testing.expectEqual(geometry.Size{ .w = 19 * 8, .h = 3 * 16 }, sizes[1][1]);
+    try std.testing.expectEqual(35, out.items.len);
+    try std.testing.expectEqual(1, system.stack.shape_calls);
+}
+
+test "wrapped rows are emitted one line height apart, each from the left" {
+    const gpa = std.testing.allocator;
+    var system: TestSystem = try .init(gpa, std.testing.io, .{});
+    defer system.deinit(gpa);
+    var target: scene.Scene = .empty;
+    defer target.deinit(gpa);
+    var out: std.ArrayList(scene.Record) = .empty;
+    defer out.deinit(gpa);
+
+    const ref = try system.line(gpa, .none, "aa bb", .{}, 16);
+    try system.emit(gpa, ref, .{ .color = red, .width = 3 * 8 }, &target, &out);
+    try expectRects(&.{
+        .{ .x = 0, .y = 0, .w = 8, .h = 12 },
+        .{ .x = 8, .y = 0, .w = 8, .h = 12 },
+        .{ .x = 0, .y = 16, .w = 8, .h = 12 },
+        .{ .x = 8, .y = 16, .w = 8, .h = 12 },
+    }, out.items);
+    try std.testing.expectEqual(5, system.atlas.lookups);
+
+    // Rows cut another way make the records again, one lookup for each of
+    // the five glyphs. Any width that holds the whole line is one way.
+    out.clearRetainingCapacity();
+    try system.emit(gpa, ref, .{ .color = red }, &target, &out);
+    try expectRects(&.{
+        .{ .x = 0, .y = 0, .w = 8, .h = 12 },
+        .{ .x = 8, .y = 0, .w = 8, .h = 12 },
+        .{ .x = 24, .y = 0, .w = 8, .h = 12 },
+        .{ .x = 32, .y = 0, .w = 8, .h = 12 },
+    }, out.items);
+    try std.testing.expectEqual(10, system.atlas.lookups);
+    try system.emit(gpa, ref, .{ .color = red, .width = 400 }, &target, &out);
+    try std.testing.expectEqual(10, system.atlas.lookups);
+    try std.testing.expectEqual(3, system.stack.rasterize_calls);
+}
+
+test "records are in logical pixels at any scale" {
+    const gpa = std.testing.allocator;
+    var system: TestSystem = try .init(gpa, std.testing.io, .{});
+    defer system.deinit(gpa);
+    var target: scene.Scene = .empty;
+    defer target.deinit(gpa);
+    var out: std.ArrayList(scene.Record) = .empty;
+    defer out.deinit(gpa);
+
+    // A 16 pixel font on a display of scale 2 is shaped at 32 device pixels.
+    const ref = try system.line(gpa, .none, "ab", .{}, 32);
+    try std.testing.expectEqual(geometry.Size{ .w = 32, .h = 32 }, system.measure(ref, null));
+    try system.emit(gpa, ref, .{ .origin = .{ .x = 5, .y = 7 }, .color = red, .scale = 2 }, &target, &out);
+    try std.testing.expectEqualSlices(scene.Record, &.{
+        .glyph(.{ .x = 5, .y = 7, .w = 8, .h = 12 }, .{ .x = 1, .y = 1, .w = 16, .h = 24 }, 0, red),
+        .glyph(.{ .x = 13, .y = 7, .w = 8, .h = 12 }, .{ .x = 19, .y = 1, .w = 16, .h = 24 }, 0, red),
+    }, out.items);
+
+    // The same line at another scale gets records of its own.
+    out.clearRetainingCapacity();
+    try system.emit(gpa, ref, .{ .color = red, .scale = 1 }, &target, &out);
+    try expectRects(&.{ .{ .x = 0, .y = 0, .w = 16, .h = 24 }, .{ .x = 16, .y = 0, .w = 16, .h = 24 } }, out.items);
+    try std.testing.expectEqual(2, system.stack.rasterize_calls);
+}
+
+test "a color glyph is an image record that takes only the alpha of the text color" {
+    const gpa = std.testing.allocator;
+    var system: TestSystem = try .init(gpa, std.testing.io, .{});
+    defer system.deinit(gpa);
+    var target: scene.Scene = .empty;
+    defer target.deinit(gpa);
+    var out: std.ArrayList(scene.Record) = .empty;
+    defer out.deinit(gpa);
+
+    const ref = try system.line(gpa, .none, "a\u{1F600}", .{}, 16);
+    try system.emit(gpa, ref, .{ .color = .rgba(0xff000080) }, &target, &out);
+    try std.testing.expectEqualSlices(scene.Record, &.{
+        .glyph(.{ .x = 0, .y = 0, .w = 8, .h = 12 }, .{ .x = 1, .y = 1, .w = 8, .h = 12 }, 0, .rgba(0xff000080)),
+        .image(.{ .x = 8, .y = 0, .w = 8, .h = 12 }, .{ .x = 1, .y = 1, .w = 8, .h = 12 }, 0, .rgba(0xffffff80)),
+    }, out.items);
+    try std.testing.expectEqual(scene.AtlasFormat.a8, target.uploads.items[0].format);
+    try std.testing.expectEqual(scene.AtlasFormat.rgba8, target.uploads.items[1].format);
+}
+
+/// A stack whose glyphs advance by a pixel and a quarter.
+const Quarters = struct {
+    inner: TestStack,
+    keys: [4]text.GlyphKey = undefined,
+    key_count: usize = 0,
+
+    pub const Options = TestStack.Options;
+
+    pub fn init(gpa: Allocator, io: std.Io, options: Options) !Quarters {
+        return .{ .inner = try .init(gpa, io, options) };
+    }
+
+    pub fn deinit(stack: *Quarters) void {
+        stack.inner.deinit();
+    }
+
+    pub fn matchFont(stack: *Quarters, font: text.Font) !text.FontId {
+        return stack.inner.matchFont(font);
+    }
+
+    pub fn metrics(stack: *Quarters, font: text.FontId, px: f32) text.Metrics {
+        return stack.inner.metrics(font, px);
+    }
+
+    pub fn shape(stack: *Quarters, gpa: Allocator, bytes: []const u8, font: text.FontId, px: f32, out: *std.ArrayList(text.ShapedGlyph)) !void {
+        const first = out.items.len;
+        try stack.inner.shape(gpa, bytes, font, px, out);
+        for (out.items[first..], 0..) |*glyph, index| {
+            glyph.advance = 1.25;
+            glyph.x = 1.25 * @as(f32, @floatFromInt(index));
+        }
+    }
+
+    pub fn rasterize(stack: *Quarters, gpa: Allocator, key: text.GlyphKey, out: *std.ArrayList(u8)) !text.GlyphImage {
+        stack.keys[stack.key_count] = key;
+        stack.key_count += 1;
+        return stack.inner.rasterize(gpa, key, out);
+    }
+};
+
+test "a pen between pixels picks the bitmap for its quarter" {
+    const gpa = std.testing.allocator;
+    var system: System(Quarters) = try .init(gpa, std.testing.io, .{});
+    defer system.deinit(gpa);
+    var target: scene.Scene = .empty;
+    defer target.deinit(gpa);
+    var out: std.ArrayList(scene.Record) = .empty;
+    defer out.deinit(gpa);
+
+    const ref = try system.line(gpa, .none, "aaaaa", .{}, 16);
+    try std.testing.expectEqual(geometry.Size{ .w = 7, .h = 16 }, system.measure(ref, null));
+    try system.emit(gpa, ref, .{ .color = red }, &target, &out);
+
+    // Pens at 0, 1.25, 2.5, 3.75 and 5: the fifth shares the first's bitmap.
+    const xs = [_]f32{ 0, 1, 2, 3, 5 };
+    for (out.items, xs) |record, x| try std.testing.expectEqual(x, record.rect.x);
+    try std.testing.expectEqual(4, system.stack.key_count);
+    for (system.stack.keys, 0..) |key, quarter| {
+        try std.testing.expectEqual(quarter, key.subpixel_x);
+        try std.testing.expectEqual(text.GlyphKey.sizeFromPixels(16), key.size);
+        try std.testing.expectEqual('a', key.glyph);
+    }
+}
+
+test "a line is painted again after the atlas starts over" {
+    const gpa = std.testing.allocator;
+    var system: TestSystem = try .init(gpa, std.testing.io, .{});
+    defer system.deinit(gpa);
+    var target: scene.Scene = .empty;
+    defer target.deinit(gpa);
+    var out: std.ArrayList(scene.Record) = .empty;
+    defer out.deinit(gpa);
+
+    // At 2,000 pixels a box is 1,000 by 1,500, so a page holds two and the
+    // atlas holds eight.
+    const px = 2000;
+    const eight = try system.line(gpa, .none, "abcdefgh", .{}, px);
+    try system.emit(gpa, eight, .{ .color = red }, &target, &out);
+    try std.testing.expectEqual(0, system.atlas.generation);
+    try std.testing.expectEqual(scene.atlas_max_pages - 1, out.items[7].page);
+
+    out.clearRetainingCapacity();
+    const two = try system.line(gpa, .none, "ab", .{}, px);
+    try system.emit(gpa, two, .{ .color = red }, &target, &out);
+    try std.testing.expectEqual(0, system.atlas.generation);
+    try std.testing.expectEqual([2]u16{ 0, 1 }, .{ out.items[0].page, out.items[0].a[0] });
+    try std.testing.expectEqual([2]u16{ 0, 1003 }, .{ out.items[1].page, out.items[1].a[0] });
+
+    // "x" finds no room. The atlas starts over with "x" in its first cell,
+    // and the line is made again from its first glyph, so no record points
+    // at a cleared page.
+    out.clearRetainingCapacity();
+    const four = try system.line(gpa, .none, "abxy", .{}, px);
+    try system.emit(gpa, four, .{ .color = red }, &target, &out);
+    try std.testing.expectEqual(1, system.atlas.generation);
+    try std.testing.expectEqual(4, out.items.len);
+    const pages = [_]u16{ 0, 1, 0, 1 };
+    const source_xs = [_]u16{ 1003, 1, 1, 1003 };
+    for (out.items, pages, source_xs) |record, page, source_x| {
+        try std.testing.expectEqual(page, record.page);
+        try std.testing.expectEqual(source_x, record.a[0]);
+    }
+
+    // The records "ab" kept are stale. Its next emit sees the generation
+    // and makes them anew, from glyphs the atlas now holds elsewhere.
+    out.clearRetainingCapacity();
+    const lookups = system.atlas.lookups;
+    const rasterize_calls = system.stack.rasterize_calls;
+    try system.emit(gpa, two, .{ .color = red }, &target, &out);
+    try std.testing.expectEqual(lookups + 2, system.atlas.lookups);
+    try std.testing.expectEqual(rasterize_calls, system.stack.rasterize_calls);
+    try std.testing.expectEqual(1, system.atlas.generation);
+    try std.testing.expectEqual([2]u16{ 0, 1003 }, .{ out.items[0].page, out.items[0].a[0] });
+    try std.testing.expectEqual([2]u16{ 1, 1 }, .{ out.items[1].page, out.items[1].a[0] });
+
+    target.uploads.clearRetainingCapacity();
+    target.upload_bytes.clearRetainingCapacity();
+    const nine = try system.line(gpa, .none, "abcdefghi", .{}, px);
+    try std.testing.expectError(error.AtlasFull, system.emit(gpa, nine, .{ .color = red }, &target, &out));
+}

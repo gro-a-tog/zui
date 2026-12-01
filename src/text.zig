@@ -5,6 +5,7 @@
 //! stack is a type that `check` accepts, chosen at compile time.
 
 const std = @import("std");
+const geometry = @import("geometry.zig");
 const scene = @import("scene.zig");
 
 /// A face that a stack loaded. A stack hands these out from `matchFont` and
@@ -112,6 +113,23 @@ pub const LineRef = struct {
     pub const none: LineRef = .{ .index = std.math.maxInt(u32), .generation = 0 };
 };
 
+/// Where `System.emit` draws a line, and how.
+pub const EmitOptions = struct {
+    /// The top-left corner of the first row, in logical pixels.
+    origin: geometry.Point = .{},
+    /// The color of the text. A color glyph keeps its own colors and takes
+    /// the alpha.
+    color: geometry.Color,
+    /// Device pixels for each logical pixel.
+    scale: f32 = 1,
+    /// The width the rows wrap to, in device pixels, as `System.measure`
+    /// takes it. Null leaves only the hard line breaks.
+    width: ?f32 = null,
+};
+
+/// A text stack and the caches in front of it: the line cache, wrapping, the
+/// atlas and glyph records.
+pub const System = @import("text/system.zig").System;
 pub const Atlas = @import("text/Atlas.zig");
 pub const LineCache = @import("text/LineCache.zig");
 pub const line_break = @import("text/line_break.zig");
@@ -131,6 +149,7 @@ test GlyphKey {
 test {
     _ = Atlas;
     _ = LineCache;
+    _ = @import("text/system.zig");
     _ = wrap;
     _ = @import("testing/Text.zig");
 }
