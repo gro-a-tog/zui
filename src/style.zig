@@ -4,6 +4,7 @@
 
 const std = @import("std");
 const geometry = @import("geometry.zig");
+const space = @import("space.zig");
 const Tape = @import("Tape.zig");
 const text = @import("text.zig");
 const Color = geometry.Color;
@@ -88,6 +89,28 @@ pub const Gradient = struct {
     from: Color,
     /// The color where the line ends.
     to: Color,
+};
+
+/// How the transforms of an element's children meet its own, as CSS's
+/// `transform-style` says.
+pub const TransformStyle = enum(u1) {
+    /// The children are drawn flat into the element's plane.
+    flat,
+    /// The children share the element's 3D space: their planes are drawn
+    /// back to front by depth and split where they pass through each other,
+    /// as CSS's `preserve-3d`.
+    preserve_3d,
+};
+
+/// A point of an element's border box, as CSS's `transform-origin` and
+/// `perspective-origin` name one: a fraction of the box's width from its
+/// left edge, a fraction of its height from its top edge, and a distance
+/// toward the viewer in logical pixels, which only `transform_origin` reads.
+/// The default is the middle of the box.
+pub const Origin = struct {
+    x: f32 = 0.5,
+    y: f32 = 0.5,
+    z: f32 = 0,
 };
 
 /// What an element paints differently while the pointer or the keyboard is
@@ -199,6 +222,22 @@ pub const Box = struct {
     /// to 1. Each record takes it on its own, so where two children overlap,
     /// the one below shows through the one above.
     opacity: f32 = 1,
+    /// A 3D transform drawn about `transform_origin`, as CSS's `transform`:
+    /// `.rotationY(0.5)`, or matrices multiplied with `space.Mat4.times`. It
+    /// moves what the element paints and lays nothing out, so the element
+    /// keeps its place and size. Inside an element whose `transform_style`
+    /// is `preserve_3d`, the element is a plane of that element's 3D space.
+    transform: ?space.Mat4 = null,
+    transform_origin: Origin = .{},
+    /// Whether the transforms of its children share its 3D space, as CSS's
+    /// `transform-style`. An element that clips or whose opacity is under
+    /// one is flat whatever it declares, as CSS makes it.
+    transform_style: TransformStyle = .flat,
+    /// The distance from the viewer to the plane z = 0 for the transforms of
+    /// its children, in logical pixels, as CSS's `perspective`, or null for
+    /// none. The viewer stands across from `perspective_origin`.
+    perspective: ?f32 = null,
+    perspective_origin: Origin = .{},
     /// What it paints while the pointer is over it or over an element
     /// inside it.
     hover: Look = .{},
@@ -289,6 +328,13 @@ pub const Box = struct {
     pub inline fn hasDecor(box: Box) bool {
         return box.shadow != null or box.gradient != null or box.opacity != 1 or
             (box.states.contains(.disabled) and box.disabled.gradient != null);
+    }
+
+    /// Whether the element declares a transform, a 3D transform style or a
+    /// perspective, which is whether the tape keeps a `Tape.Transform` for
+    /// it.
+    pub inline fn hasTransform(box: Box) bool {
+        return box.transform != null or box.transform_style != .flat or box.perspective != null;
     }
 
     /// Whether the element clips its children, which is whether the tape

@@ -12,14 +12,16 @@
 //! a list beside `nodes`, as `extra_data` does in Ast.zig, so that an
 //! element which lacks it pays nothing for it: `targets` for input,
 //! `selectables` for what selectors read, `clips` for clipping and
-//! scrolling, `decors` for shadows, gradients and opacity, and `accessibles`
-//! for what a tool that reads the window sees.
+//! scrolling, `decors` for shadows, gradients and opacity, `transforms` for
+//! 3D transforms, and `accessibles` for what a tool that reads the window
+//! sees.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const accessibility = @import("accessibility.zig");
 const geometry = @import("geometry.zig");
 const icon = @import("icon.zig");
+const space = @import("space.zig");
 const style = @import("style.zig");
 const text = @import("text.zig");
 const Tape = @This();
@@ -359,6 +361,65 @@ pub const Decor = struct {
     }
 };
 
+/// What an element declares of CSS's shared 3D space: a transform, a
+/// transform style or a perspective. Most elements declare none of it and
+/// have no record.
+pub const Transform = struct {
+    /// The element, as an index into `nodes`.
+    node: u32,
+    /// The element's transform, about `origin`, or null for none.
+    matrix: ?space.Mat4,
+    origin: style.Origin,
+    /// The style it is drawn with, which is `flat` for an element that clips
+    /// or whose opacity is under one, whatever it declared, as CSS's
+    /// grouping properties make it.
+    style: style.TransformStyle,
+    perspective: ?f32,
+    perspective_origin: style.Origin,
+    /// Written by paint: how the element's plane meets the planes around
+    /// it, or `none` when the element draws in the plane around it.
+    role: Role = .none,
+    /// Written by paint, for an element with a plane: the record of the
+    /// innermost element around it with a plane, as an index into
+    /// `transforms`, or `none`.
+    outer: u32 = none,
+    /// Written by paint, for an element with a plane: the plane's index
+    /// among the planes of its view's segment.
+    plane: u32 = none,
+
+    pub const none = std.math.maxInt(u32);
+
+    /// How a plane meets the planes around it, as css-transforms-2's 3D
+    /// rendering contexts say.
+    pub const Role = enum(u8) {
+        /// No plane of its own.
+        none,
+        /// Starts a 3D rendering context with no plane around it.
+        root,
+        /// A 3D transformed element in the context of the plane around it,
+        /// which is drawn back to front with the context's other planes.
+        participant,
+        /// A transformed element, or one that starts a context, inside a
+        /// plane whose context it is not part of. It is drawn flat into that
+        /// plane, as a painting effect, and the planes of a context it
+        /// starts are drawn there in paint order.
+        flattened,
+    };
+
+    /// What `box` declares for the element at `node`.
+    pub fn init(node: u32, box: style.Box) Transform {
+        const groups = box.isClip() or box.opacity != 1;
+        return .{
+            .node = node,
+            .matrix = box.transform,
+            .origin = box.transform_origin,
+            .style = if (groups) .flat else box.transform_style,
+            .perspective = box.perspective,
+            .perspective_origin = box.perspective_origin,
+        };
+    }
+};
+
 /// What an element declares for selectors to read past its id: its tag, its
 /// classes, its attributes and its states. zui itself reads none of it. Most
 /// elements declare none of it and have no record.
@@ -617,6 +678,13 @@ last_clips: std.ArrayList(Clip) = .empty,
 /// The elements that paint a shadow, a gradient or an opacity, in
 /// declaration order.
 decors: std.ArrayList(Decor) = .empty,
+/// The elements that declare a transform, a transform style or a
+/// perspective, in declaration order, or null for a tape that never had
+/// one. The list is behind a pointer because a tape 24 bytes larger made
+/// the frame cost more where no element declares one: 12 instructions of
+/// the 1,841 a scroll of the benchmark costs, measured with `zig build
+/// bench-check`, where a pointer costs none.
+transforms: ?*std.ArrayList(Transform) = null,
 /// The elements that described themselves for a tool that reads the window,
 /// in declaration order.
 accessibles: std.ArrayList(Accessible) = .empty,
@@ -638,6 +706,10 @@ pub fn deinit(tape: *Tape, gpa: Allocator) void {
     tape.clips.deinit(gpa);
     tape.last_clips.deinit(gpa);
     tape.decors.deinit(gpa);
+    if (tape.transforms) |transforms| {
+        transforms.deinit(gpa);
+        gpa.destroy(transforms);
+    }
     tape.accessibles.deinit(gpa);
     tape.* = undefined;
 }
@@ -656,6 +728,7 @@ pub fn clearRetainingCapacity(tape: *Tape) void {
     tape.selectables.clearRetainingCapacity();
     tape.targets.clearRetainingCapacity();
     tape.decors.clearRetainingCapacity();
+    if (tape.transforms) |transforms| transforms.clearRetainingCapacity();
     tape.accessibles.clearRetainingCapacity();
 }
 
@@ -732,6 +805,36 @@ pub fn decorOf(tape: *const Tape, node: u32) ?u32 {
 
 fn orderDecor(node: u32, decor: Decor) std.math.Order {
     return std.math.order(node, decor.node);
+}
+
+/// What the elements of the tape declare of CSS's 3D space, in declaration
+/// order.
+pub fn declaredTransforms(tape: *const Tape) []Transform {
+    const transforms = tape.transforms orelse return &.{};
+    return transforms.items;
+}
+
+/// Keeps what the element at `transform.node` declares of CSS's 3D space,
+/// after every element declared before it.
+pub fn appendTransform(tape: *Tape, gpa: Allocator, transform: Transform) Allocator.Error!void {
+    const transforms = tape.transforms orelse made: {
+        const made = try gpa.create(std.ArrayList(Transform));
+        made.* = .empty;
+        tape.transforms = made;
+        break :made made;
+    };
+    try transforms.append(gpa, transform);
+}
+
+/// The 3D record of the element at `node`, as an index into
+/// `declaredTransforms`, or null when the element declares none.
+pub fn transformOf(tape: *const Tape, node: u32) ?u32 {
+    const index = std.sort.binarySearch(Transform, tape.declaredTransforms(), node, orderTransform) orelse return null;
+    return @intCast(index);
+}
+
+fn orderTransform(node: u32, transform: Transform) std.math.Order {
+    return std.math.order(node, transform.node);
 }
 
 /// The clip of the element with `key`, as an index into `clips`, or null

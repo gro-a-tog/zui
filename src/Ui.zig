@@ -1299,7 +1299,16 @@ inline fn append(ui: *Ui, kind: Tape.Kind, declared: style.Box) Allocator.Error!
     if (box.isSelectable()) try ui.appendSelectable(index, box.tag, box.classes, box.attributes, box.states);
     if (box.isClip()) try ui.appendClip(index, key, box.scroll);
     if (box.hasDecor()) try ui.appendDecor(.init(index, box));
+    if (box.hasTransform()) try ui.appendTransform(.init(index, box));
     return .{ .index = index, .key = key };
+}
+
+/// Keeps what an element declares of CSS's shared 3D space. Out of line for
+/// the reason `appendTarget` is.
+noinline fn appendTransform(ui: *Ui, transform: Tape.Transform) Allocator.Error!void {
+    // An event pass paints nothing.
+    if (ui.mode == .event) return;
+    try ui.tape.appendTransform(ui.core.gpa, transform);
 }
 
 /// Keeps the shadow, the gradient and the opacity of an element. Out of
