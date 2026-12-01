@@ -21,7 +21,8 @@
 //! where GLSL writes `terminateInvocation`. Both end the invocation. The
 //! `OpKill` comes after the loop over the half-planes, as in GLSL: inside
 //! the loop, NVIDIA's compiler in driver 595.104.02 crashed while it made
-//! the pipeline.
+//! the pipeline. The screen derivatives are `std.spirv.dPdx` and `dPdy`,
+//! the same `OpDPdx` and `OpDPdy` that GLSL's `dFdx` and `dFdy` become.
 
 const std = @import("std");
 
@@ -131,6 +132,7 @@ const out = struct {
     const fill_end = @extern(*addrspace(.output) Vec4, .{ .name = "fill_end_out", .decoration = .{ .flat = 12 } });
     const band_end = @extern(*addrspace(.output) Vec4, .{ .name = "band_end_out", .decoration = .{ .flat = 13 } });
     const cuts = @extern(*addrspace(.output) @Vector(2, u32), .{ .name = "cuts_out", .decoration = .{ .flat = 14 } });
+    const plane = @extern(*addrspace(.output) Vec2, .{ .name = "plane_out", .decoration = .{ .location = 15 } });
 };
 
 const in = struct {
@@ -149,6 +151,7 @@ const in = struct {
     const fill_end = @extern(*addrspace(.input) const Vec4, .{ .name = "fill_end_in", .decoration = .{ .flat = 12 } });
     const band_end = @extern(*addrspace(.input) const Vec4, .{ .name = "band_end_in", .decoration = .{ .flat = 13 } });
     const cuts = @extern(*addrspace(.input) const @Vector(2, u32), .{ .name = "cuts_in", .decoration = .{ .flat = 14 } });
+    const plane = @extern(*addrspace(.input) const Vec2, .{ .name = "plane_in", .decoration = .{ .location = 15 } });
 };
 
 export fn vertex() callconv(.spirv_vertex) void {
@@ -260,6 +263,7 @@ export fn vertex() callconv(.spirv_vertex) void {
     out.fill_end.* = fill_end;
     out.band_end.* = band_end;
     out.cuts.* = .{ 0, 0 };
+    out.plane.* = vec2(0);
 
     if (!isProjective()) {
         const clip = corner / frame.viewport * vec2(2.0) - vec2(1.0);
@@ -291,7 +295,8 @@ export fn vertex() callconv(.spirv_vertex) void {
         const step = direction / vec2(line);
         out.along.* = from_center[0] * step[0] + from_center[1] * step[1] + 0.5;
     }
-    out.cuts.* = .{ frame.plane + 3, frame.half_planes };
+    out.cuts.* = .{ frame.plane + 6, frame.half_planes };
+    out.plane.* = grown * vec2(frame.scale);
     const placed = mapPoint(map_x, map_y, map_w, grown);
     const target = frame.viewport * vec2(frame.scale);
     position.* = .{ placed[0] / target[0] * 2.0 - placed[2], placed[1] / target[1] * 2.0 - placed[2], 0.0, placed[2] };
@@ -306,17 +311,13 @@ export fn fragment() callconv(.{ .spirv_fragment = .{} }) void {
     var dy = vec2(0);
     if (is_projective) {
         const cuts = in.cuts.*;
-        const back_x = row(cuts[0]);
-        const back_y = row(cuts[0] + 1);
-        const back_w = row(cuts[0] + 2);
-        const q = mapPoint(back_x, back_y, back_w, at);
-        const point = Vec2{ q[0], q[1] } / vec2(q[2]);
-        dx = (Vec2{ back_x[0], back_y[0] } - point * vec2(back_w[0])) / vec2(q[2]);
-        dy = (Vec2{ back_x[1], back_y[1] } - point * vec2(back_w[1])) / vec2(q[2]);
-        var is_outside = !(q[2] > 0.0);
+        const point = in.plane.*;
+        dx = std.spirv.dPdx(point);
+        dy = std.spirv.dPdy(point);
+        var is_outside = false;
         var index: u32 = 0;
         while (index < cuts[1]) : (index += 1) {
-            const half = row(cuts[0] + 3 + index);
+            const half = row(cuts[0] + index);
             if (half[0] * point[0] + half[1] * point[1] + half[2] < 0.0) is_outside = true;
         }
         if (is_outside) asm volatile ("OpKill");
@@ -465,7 +466,7 @@ fn coverage(from_corner: Vec2, corner_radii: Vec2, half_size: Vec2, limit: f32) 
 /// plane, as `coverageInPlane` in `record.frag` measures it: `point` from
 /// the rectangle's center in the plane's device pixels, and `dx` and `dy`
 /// how far it moves for a step of one device pixel across and down, the
-/// Jacobian of the inverse map.
+/// Jacobian of the inverse map as the screen derivatives measure it.
 fn coverageInPlane(point: Vec2, half_size: Vec2, radius: f32, dx: Vec2, dy: Vec2) f32 {
     if (@min(half_size[0], half_size[1]) <= 0.0) return 0.0;
     const sign: Vec2 = .{ if (point[0] < 0.0) -1.0 else 1.0, if (point[1] < 0.0) -1.0 else 1.0 };

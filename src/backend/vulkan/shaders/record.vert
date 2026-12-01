@@ -14,11 +14,14 @@
 // Both stages read `planes`.
 //
 // The records of a plane of a 3D rendering context go through the plane's
-// map to the screen, with its w, and the fragment stage takes the center of
-// each pixel back into the plane by the inverse map and measures each
-// distance there, as `docs/research/css-3d.md` says. The flat path and the
-// projective path are one shader, and `is_projective` picks one when a
-// pipeline is made, so the flat pipeline holds nothing of the other.
+// map to the screen, with its w, and carry the point of the plane at each
+// corner. The point is affine in the plane, so the rasterizer's
+// interpolation with perspective gives it exactly at the center of each
+// pixel, where the fragment stage measures each distance and turns it into
+// device pixels by the point's screen derivatives, as
+// `docs/research/css-3d.md` says. The flat path and the projective path
+// are one shader, and `is_projective` picks one when a pipeline is made,
+// so the flat pipeline holds nothing of the other.
 
 // Whether the records are a piece of a plane, drawn through the map that
 // `frame.plane` names and cut by its half-planes, or are drawn flat.
@@ -53,10 +56,12 @@ layout(push_constant) uniform Frame {
 // to the x, the y and the w of a point on screen in device pixels, once x
 // and y are divided by w. Three rows of the inverse map follow, which take
 // a point on screen to the plane, in the plane's device pixels: its logical
-// pixels times the scale. Each half-plane after them keeps the points of
-// the plane where `a * x + b * y + c` is not negative, for a point in the
-// plane's device pixels: `a` and `b` as the records' logical pixels have
-// them, and `c` times the scale.
+// pixels times the scale. The shaders read none of them, since the
+// rasterizer hands the fragment stage the point of the plane. Each
+// half-plane after them keeps the points of the plane where
+// `a * x + b * y + c` is not negative, for a point in the plane's device
+// pixels: `a` and `b` as the records' logical pixels have them, and `c`
+// times the scale.
 layout(std430, set = 0, binding = 2) readonly buffer Planes {
     vec4 planes[];
 };
@@ -101,9 +106,11 @@ layout(location = 11) out float along;
 // Gradients: `fill` and `band` where the line ends.
 layout(location = 12) flat out vec4 fill_end;
 layout(location = 13) flat out vec4 band_end;
-// A piece of a plane: where its inverse map starts in `planes`, and how
-// many half-planes follow it.
+// A piece of a plane: where its half-planes start in `planes`, and how
+// many there are.
 layout(location = 14) flat out uvec2 cuts;
+// A piece of a plane: the point of the plane, in its device pixels.
+layout(location = 15) out vec2 plane;
 
 const uint kind_quad = 0;
 const uint kind_shadow = 3;
@@ -158,6 +165,7 @@ void main() {
     fill_end = vec4(0.0);
     band_end = vec4(0.0);
     cuts = uvec2(0);
+    plane = vec2(0.0);
 
     if (record_kind == kind_quad || record_kind == kind_gradient) {
         vec2 half_size = size * (frame.scale * 0.5);
@@ -266,7 +274,8 @@ void main() {
         float line = max(abs(2.0 * outer.z * direction.x) + abs(2.0 * outer.w * direction.y), 1e-6);
         along = dot(grown * frame.scale - outer.xy, direction / line) + 0.5;
     }
-    cuts = uvec2(frame.plane + 3u, frame.half_planes);
+    cuts = uvec2(frame.plane + 6u, frame.half_planes);
+    plane = grown * frame.scale;
     vec3 placed = vec3(dot(map_x, vec3(grown, 1.0)), dot(map_y, vec3(grown, 1.0)), dot(map_w, vec3(grown, 1.0)));
     vec2 target = frame.viewport * frame.scale;
     gl_Position = vec4(placed.x / target.x * 2.0 - placed.z, placed.y / target.y * 2.0 - placed.z, 0.0, placed.z);
