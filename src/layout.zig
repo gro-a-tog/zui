@@ -15,6 +15,25 @@
 //! no memory of its own. A parent finds its children through `end`, and
 //! nothing recurses.
 //!
+//! What `style.Sizing` leaves open is settled here:
+//!
+//! - The free space along a direction is the parent's content box less the
+//!   gaps and the children that do not grow. Growing children share it by
+//!   weight. A growing child is never smaller than its content, so one whose
+//!   share would be keeps its content and the others share what is left.
+//! - Free space is never negative. Children that do not fit start at the
+//!   start and run past the far edge, on both axes, whatever the alignment.
+//! - A `percent` child adds nothing to a parent that fits its content, since
+//!   the fraction is of a size that is not known yet.
+//! - Across the direction, `grow` and `stretch` never make a child smaller
+//!   than its content, and `stretch` stops at the child's `max`.
+//! - A slot's padding goes around its view, as a box's goes around its
+//!   children.
+//! - Every edge moves to the nearest device pixel by itself, and a size is
+//!   the distance between two snapped edges. Children are placed from their
+//!   parent's edges as they were before snapping, so edges that coincide
+//!   stay together and an error never adds up along a row.
+//!
 //! Modelled on std/sort.zig for the comptime callback and its context, which
 //! `insertion` takes as `lessThanFn`, and on std/multi_array_list.zig for
 //! choosing a field with a comptime enum, as `Slice.items` does. std has no
@@ -364,8 +383,6 @@ fn append(tape: *Tape, kind: Tape.Kind, parent: ?Tape.Node, box: style.Box) !Tap
     const index: u32 = @intCast(tape.nodes.len);
     const parent_index = if (parent) |p| @backingInt(p) else index;
     assert((parent == null) == (index == 0));
-    // A rectangle that no test expects, so that one layout forgot shows.
-    const stale = std.math.nan(f32);
     try tape.nodes.append(std.testing.allocator, .{
         .kind = kind,
         .parent = parent_index,
@@ -387,7 +404,7 @@ fn append(tape: *Tape, kind: Tape.Kind, parent: ?Tape.Node, box: style.Box) !Tap
             .radius = box.radius,
         },
         .payload = 0,
-        .rect = .{ .x = stale, .y = stale, .w = stale, .h = stale },
+        .rect = stale,
     });
     const ends = tape.nodes.items(.end);
     const parents = tape.nodes.items(.parent);
@@ -402,9 +419,45 @@ fn append(tape: *Tape, kind: Tape.Kind, parent: ?Tape.Node, box: style.Box) !Tap
     return @fromBackingInt(index);
 }
 
+/// A rectangle that no test expects, so that one layout forgot shows.
+const stale: geometry.Rect = .{
+    .x = std.math.nan(f32),
+    .y = std.math.nan(f32),
+    .w = std.math.nan(f32),
+    .h = std.math.nan(f32),
+};
+
 /// For a tape with no slot.
 fn noLeaf(_: void, _: Tape.Node, _: ?f32) Allocator.Error!geometry.Size {
     unreachable;
+}
+
+/// Lays out a tape that has no slot, and then its mirror image across the
+/// diagonal, which must come out as the mirror image of its rectangles.
+/// Only a slot tells one axis from the other, so every rule a test checks
+/// this way holds along both.
+fn runBothWays(tape: *Tape, space: Space) !geometry.Size {
+    const size = try run(tape, space, {}, noLeaf);
+
+    var mirror: Tape = .{ .nodes = try tape.nodes.clone(std.testing.allocator) };
+    defer mirror.deinit(std.testing.allocator);
+    @memset(mirror.nodes.items(.rect), stale);
+    for (mirror.nodes.items(.layout)) |*layout| {
+        layout.direction = switch (layout.direction) {
+            .row => .column,
+            .column => .row,
+        };
+        std.mem.swap(style.Sizing, &layout.width, &layout.height);
+        const padding = layout.padding;
+        layout.padding = .{ .top = padding.left, .right = padding.bottom, .bottom = padding.right, .left = padding.top };
+    }
+    const mirror_size = try run(&mirror, .{ .width = space.height, .height = space.width, .scale = space.scale }, {}, noLeaf);
+
+    try std.testing.expectEqual(geometry.Size{ .w = size.h, .h = size.w }, mirror_size);
+    for (tape.nodes.items(.rect), mirror.nodes.items(.rect)) |rect, mirrored| {
+        try std.testing.expectEqual(geometry.Rect{ .x = rect.y, .y = rect.x, .w = rect.h, .h = rect.w }, mirrored);
+    }
+    return size;
 }
 
 fn fixed(width: f32, height: f32) style.Box {
@@ -423,7 +476,7 @@ test "a column of fixed boxes with padding and gap" {
     _ = try append(&tape, .box, root, fixed(60, 30));
     _ = try append(&tape, .box, root, fixed(80, 10));
 
-    const size = try run(&tape, .{ .width = 800, .height = 600 }, {}, noLeaf);
+    const size = try runBothWays(&tape, .{ .width = 800, .height = 600 });
 
     // The root fits: 40 + 100 + 20 wide, and 10 + 20 + 5 + 30 + 5 + 10 + 30 high.
     try std.testing.expectEqual(geometry.Size{ .w = 160, .h = 110 }, size);
@@ -443,7 +496,7 @@ test "grow shares the free space by weight" {
     _ = try append(&tape, .box, root, fixed(50, 20));
     _ = try append(&tape, .box, root, .{ .width = .{ .grow = 3 }, .height = .{ .fixed = 20 } });
 
-    const size = try run(&tape, .{ .width = 400, .height = 100 }, {}, noLeaf);
+    const size = try runBothWays(&tape, .{ .width = 400, .height = 100 });
 
     // The content box is 380 wide. The fixed box and two gaps leave 310,
     // which is 77.5 for each unit of weight. The edge at 87.5 snaps to 88.
@@ -465,7 +518,7 @@ test "a growing child keeps at least its content" {
     _ = try append(&tape, .box, root, .{ .width = .fill, .height = .fill });
     _ = try append(&tape, .box, root, .{ .width = .fill, .height = .fill });
 
-    _ = try run(&tape, .{ .width = 800, .height = 600 }, {}, noLeaf);
+    _ = try runBothWays(&tape, .{ .width = 800, .height = 600 });
 
     // A third of 300 is less than the first child's content, so it keeps
     // 200 and the other two share the 100 that is left.
@@ -478,6 +531,94 @@ test "a growing child keeps at least its content" {
     }, tape);
 }
 
+test "growing children leave the sharing one at a time" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    var box = fixed(300, 10);
+    box.direction = .row;
+    const root = try append(&tape, .box, null, box);
+    const first = try append(&tape, .box, root, .{ .width = .fill, .height = .fill });
+    _ = try append(&tape, .box, first, fixed(150, 10));
+    const second = try append(&tape, .box, root, .{ .width = .fill, .height = .fill });
+    _ = try append(&tape, .box, second, fixed(80, 10));
+    _ = try append(&tape, .box, root, .{ .width = .fill, .height = .fill });
+
+    _ = try runBothWays(&tape, .{ .width = 800, .height = 600 });
+
+    // A third of 300 is 100, which only the first child's content exceeds.
+    // Without it the other two would get 75 each, and now the second
+    // child's content exceeds that. The third takes the 70 that is left.
+    try expectRects(&.{
+        .{ .x = 0, .y = 0, .w = 300, .h = 10 },
+        .{ .x = 0, .y = 0, .w = 150, .h = 10 },
+        .{ .x = 0, .y = 0, .w = 150, .h = 10 },
+        .{ .x = 150, .y = 0, .w = 80, .h = 10 },
+        .{ .x = 150, .y = 0, .w = 80, .h = 10 },
+        .{ .x = 230, .y = 0, .w = 70, .h = 10 },
+    }, tape);
+}
+
+test "a weight of zero takes no share" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    var box = fixed(100, 20);
+    box.direction = .row;
+    box.align_main = .end;
+    const root = try append(&tape, .box, null, box);
+    const child = try append(&tape, .box, root, .{ .width = .{ .grow = 0 } });
+    _ = try append(&tape, .box, child, fixed(30, 20));
+
+    _ = try runBothWays(&tape, .{ .width = 800, .height = 600 });
+
+    // The child keeps its content, and since nothing grows, the alignment
+    // places it.
+    try expectRects(&.{
+        .{ .x = 0, .y = 0, .w = 100, .h = 20 },
+        .{ .x = 70, .y = 0, .w = 30, .h = 20 },
+        .{ .x = 70, .y = 0, .w = 30, .h = 20 },
+    }, tape);
+}
+
+test "percent and grow share a row" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    var box = fixed(200, 10);
+    box.direction = .row;
+    const root = try append(&tape, .box, null, box);
+    _ = try append(&tape, .box, root, .{ .width = .{ .percent = 0.25 }, .height = .fill });
+    _ = try append(&tape, .box, root, .{ .width = .fill, .height = .fill });
+
+    _ = try runBothWays(&tape, .{ .width = 800, .height = 600 });
+
+    try expectRects(&.{
+        .{ .x = 0, .y = 0, .w = 200, .h = 10 },
+        .{ .x = 0, .y = 0, .w = 50, .h = 10 },
+        .{ .x = 50, .y = 0, .w = 150, .h = 10 },
+    }, tape);
+}
+
+test "a percent child adds nothing to a parent that fits" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    const root = try append(&tape, .box, null, .{ .direction = .row, .gap = 10 });
+    _ = try append(&tape, .box, root, fixed(100, 20));
+    const half = try append(&tape, .box, root, .{ .width = .{ .percent = 0.5 }, .height = .{ .fixed = 10 } });
+    _ = try append(&tape, .box, half, fixed(40, 5));
+
+    const size = try runBothWays(&tape, .{ .width = 800, .height = 600 });
+
+    // The root fits the fixed child and the gap, and not the 40 inside the
+    // percent child. Half of the root's content box is 55, and the percent
+    // child overflows by it.
+    try std.testing.expectEqual(geometry.Size{ .w = 110, .h = 20 }, size);
+    try expectRects(&.{
+        .{ .x = 0, .y = 0, .w = 110, .h = 20 },
+        .{ .x = 0, .y = 0, .w = 100, .h = 20 },
+        .{ .x = 110, .y = 0, .w = 55, .h = 10 },
+        .{ .x = 110, .y = 0, .w = 40, .h = 5 },
+    }, tape);
+}
+
 test "percent is a fraction of the parent's content box" {
     var tape: Tape = .empty;
     defer tape.deinit(std.testing.allocator);
@@ -485,7 +626,7 @@ test "percent is a fraction of the parent's content box" {
     _ = try append(&tape, .box, root, .{ .width = .{ .percent = 0.25 }, .height = .{ .percent = 0.5 } });
     _ = try append(&tape, .box, root, .{ .width = .{ .percent = 0.75 }, .height = .{ .percent = 1 } });
 
-    const size = try run(&tape, .{ .width = 880, .height = 240 }, {}, noLeaf);
+    const size = try runBothWays(&tape, .{ .width = 880, .height = 240 });
 
     // The root is half of 880 wide, and its content box is 400 by 200.
     try std.testing.expectEqual(geometry.Size{ .w = 440, .h = 240 }, size);
@@ -505,7 +646,7 @@ test "fit wraps its children and their padding" {
     _ = try append(&tape, .box, column, fixed(50, 20));
     _ = try append(&tape, .box, root, fixed(20, 60));
 
-    const size = try run(&tape, .{ .width = 800, .height = 600 }, {}, noLeaf);
+    const size = try runBothWays(&tape, .{ .width = 800, .height = 600 });
 
     // The column is 3 + 50 + 3 wide and 2 + 10 + 1 + 20 + 2 high. The root
     // is 4 + 56 + 6 + 20 + 4 wide, and as high as its taller child and
@@ -535,7 +676,7 @@ test "fit stays between its min and max" {
     });
     _ = try append(&tape, .box, large, fixed(70, 30));
 
-    _ = try run(&tape, .{ .width = 800, .height = 600 }, {}, noLeaf);
+    _ = try runBothWays(&tape, .{ .width = 800, .height = 600 });
 
     // The child of the second box is larger than the box may be, and
     // overflows it.
@@ -568,7 +709,7 @@ test "align_main places children in the free space" {
             const root = try append(&tape, .box, null, box);
             for (0..3) |_| _ = try append(&tape, .box, root, fixed(20, 20));
 
-            _ = try run(&tape, .{ .width = 800, .height = 600 }, {}, noLeaf);
+            _ = try runBothWays(&tape, .{ .width = 800, .height = 600 });
 
             for (case.positions, tape.nodes.items(.rect)[1..]) |position, rect| {
                 const expected: geometry.Rect = switch (direction) {
@@ -581,6 +722,23 @@ test "align_main places children in the free space" {
     }
 }
 
+test "space_between with one child starts at the start" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    var box = fixed(100, 100);
+    box.direction = .row;
+    box.align_main = .space_between;
+    const root = try append(&tape, .box, null, box);
+    _ = try append(&tape, .box, root, fixed(20, 20));
+
+    _ = try runBothWays(&tape, .{ .width = 800, .height = 600 });
+
+    try expectRects(&.{
+        .{ .x = 0, .y = 0, .w = 100, .h = 100 },
+        .{ .x = 0, .y = 0, .w = 20, .h = 20 },
+    }, tape);
+}
+
 test "align_main does nothing when a child grows" {
     var tape: Tape = .empty;
     defer tape.deinit(std.testing.allocator);
@@ -591,7 +749,7 @@ test "align_main does nothing when a child grows" {
     _ = try append(&tape, .box, root, fixed(20, 20));
     _ = try append(&tape, .box, root, .{ .width = .fill, .height = .fill });
 
-    _ = try run(&tape, .{ .width = 800, .height = 600 }, {}, noLeaf);
+    _ = try runBothWays(&tape, .{ .width = 800, .height = 600 });
 
     try expectRects(&.{
         .{ .x = 0, .y = 0, .w = 100, .h = 20 },
@@ -620,7 +778,7 @@ test "align_cross places a child across the direction" {
             const child = try append(&tape, .box, root, .{});
             _ = try append(&tape, .box, child, fixed(20, 20));
 
-            _ = try run(&tape, .{ .width = 800, .height = 600 }, {}, noLeaf);
+            _ = try runBothWays(&tape, .{ .width = 800, .height = 600 });
 
             const expected: geometry.Rect = switch (direction) {
                 .row => .{ .x = 0, .y = case.position, .w = 20, .h = case.extent },
@@ -641,12 +799,35 @@ test "stretch leaves a fixed child alone and stops at a max" {
     _ = try append(&tape, .box, root, fixed(10, 30));
     _ = try append(&tape, .box, root, .{ .width = .{ .fixed = 10 }, .height = .{ .fit = .{ .max = 60 } } });
 
-    _ = try run(&tape, .{ .width = 800, .height = 600 }, {}, noLeaf);
+    _ = try runBothWays(&tape, .{ .width = 800, .height = 600 });
 
     try expectRects(&.{
         .{ .x = 0, .y = 0, .w = 100, .h = 100 },
         .{ .x = 0, .y = 0, .w = 10, .h = 30 },
         .{ .x = 10, .y = 0, .w = 10, .h = 60 },
+    }, tape);
+}
+
+test "growing and stretching across keep at least the content" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    var box = fixed(100, 20);
+    box.direction = .row;
+    box.align_cross = .stretch;
+    const root = try append(&tape, .box, null, box);
+    const growing = try append(&tape, .box, root, .{ .height = .fill });
+    _ = try append(&tape, .box, growing, fixed(30, 50));
+    const stretched = try append(&tape, .box, root, .{});
+    _ = try append(&tape, .box, stretched, fixed(30, 40));
+
+    _ = try runBothWays(&tape, .{ .width = 800, .height = 600 });
+
+    try expectRects(&.{
+        .{ .x = 0, .y = 0, .w = 100, .h = 20 },
+        .{ .x = 0, .y = 0, .w = 30, .h = 50 },
+        .{ .x = 0, .y = 0, .w = 30, .h = 50 },
+        .{ .x = 30, .y = 0, .w = 30, .h = 40 },
+        .{ .x = 30, .y = 0, .w = 30, .h = 40 },
     }, tape);
 }
 
@@ -663,7 +844,7 @@ test "children that do not fit overflow" {
     _ = try append(&tape, .box, root, .{ .width = .fill, .height = .{ .fixed = 10 } });
     _ = try append(&tape, .box, root, fixed(60, 10));
 
-    const size = try run(&tape, .{ .width = 800, .height = 600 }, {}, noLeaf);
+    const size = try runBothWays(&tape, .{ .width = 800, .height = 600 });
 
     // Free space is never negative: the children start at the start on both
     // axes and run past the far edges, and the growing child gets nothing.
@@ -691,7 +872,7 @@ test "nested rows and columns" {
     const main = try append(&tape, .box, body, .{ .width = .fill, .height = .fill, .align_main = .end, .align_cross = .end });
     _ = try append(&tape, .box, main, fixed(50, 25));
 
-    const size = try run(&tape, .{ .width = 500, .height = 300 }, {}, noLeaf);
+    const size = try runBothWays(&tape, .{ .width = 500, .height = 300 });
 
     try std.testing.expectEqual(geometry.Size{ .w = 500, .h = 300 }, size);
     try expectRects(&.{
@@ -711,13 +892,50 @@ test "nested rows and columns" {
     }, tape);
 }
 
+test "boxes nested a hundred deep" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    var innermost = try append(&tape, .box, null, .{ .padding = .all(1) });
+    for (1..100) |_| innermost = try append(&tape, .box, innermost, .{ .padding = .all(1) });
+    _ = try append(&tape, .box, innermost, fixed(10, 10));
+
+    const size = try runBothWays(&tape, .{ .width = 800, .height = 600 });
+
+    try std.testing.expectEqual(geometry.Size{ .w = 210, .h = 210 }, size);
+    const rects = tape.nodes.items(.rect);
+    for (rects[0..100], 0..) |rect, depth| {
+        const inset: f32 = @floatFromInt(depth);
+        try std.testing.expectEqual(geometry.Rect{ .x = inset, .y = inset, .w = 210 - (2 * inset), .h = 210 - (2 * inset) }, rect);
+    }
+    try std.testing.expectEqual(geometry.Rect{ .x = 100, .y = 100, .w = 10, .h = 10 }, rects[100]);
+}
+
+test "laying out again reads nothing from the time before" {
+    const gpa = std.testing.allocator;
+    var tape: Tape = .empty;
+    defer tape.deinit(gpa);
+    const root = try append(&tape, .box, null, .{ .direction = .row, .width = .fill, .height = .fill, .padding = .all(7), .gap = 3, .align_cross = .center });
+    _ = try append(&tape, .box, root, .{ .width = .fill, .height = .{ .percent = 0.5 } });
+    const middle = try append(&tape, .box, root, .{ .padding = .all(2) });
+    _ = try append(&tape, .box, middle, fixed(33, 21));
+    _ = try append(&tape, .box, root, .{ .width = .{ .grow = 2 }, .height = .fill });
+
+    _ = try runBothWays(&tape, .{ .width = 500, .height = 300 });
+    const first = try gpa.dupe(geometry.Rect, tape.nodes.items(.rect));
+    defer gpa.free(first);
+    _ = try runBothWays(&tape, .{ .width = 641, .height = 479, .scale = 1.25 });
+    _ = try runBothWays(&tape, .{ .width = 500, .height = 300 });
+
+    try expectRects(first, tape);
+}
+
 test "a border takes no layout space" {
     var tape: Tape = .empty;
     defer tape.deinit(std.testing.allocator);
     const root = try append(&tape, .box, null, .{ .padding = .all(2), .border = .{ .widths = .all(8), .color = .rgb(0xffffff) } });
     _ = try append(&tape, .box, root, fixed(10, 10));
 
-    _ = try run(&tape, .{ .width = 800, .height = 600 }, {}, noLeaf);
+    _ = try runBothWays(&tape, .{ .width = 800, .height = 600 });
 
     try expectRects(&.{
         .{ .x = 0, .y = 0, .w = 14, .h = 14 },
@@ -727,7 +945,7 @@ test "a border takes no layout space" {
 
 test "an empty tape has no size" {
     var tape: Tape = .empty;
-    try std.testing.expectEqual(geometry.Size{}, try run(&tape, .{ .width = 800, .height = 600 }, {}, noLeaf));
+    try std.testing.expectEqual(geometry.Size{}, try runBothWays(&tape, .{ .width = 800, .height = 600 }));
 }
 
 test "a root that grows fits its content where the space has no bound" {
@@ -736,7 +954,7 @@ test "a root that grows fits its content where the space has no bound" {
     const root = try append(&tape, .box, null, .{ .width = .fill, .height = .{ .percent = 0.5 }, .padding = .all(5) });
     _ = try append(&tape, .box, root, fixed(30, 40));
 
-    const size = try run(&tape, .{ .width = std.math.inf(f32), .height = std.math.inf(f32) }, {}, noLeaf);
+    const size = try runBothWays(&tape, .{ .width = std.math.inf(f32), .height = std.math.inf(f32) });
 
     try std.testing.expectEqual(geometry.Size{ .w = 40, .h = 50 }, size);
     try expectRects(&.{
@@ -808,6 +1026,87 @@ test "a slot given a width is asked only for its height" {
     }, paragraph.calls.items);
 }
 
+test "a slot's max makes its content wrap" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    const root = try append(&tape, .box, null, .{});
+    const slot = try append(&tape, .slot, root, .{ .width = .{ .fit = .{ .max = 60 } } });
+    var calls: [4]Paragraph.Call = undefined;
+    var paragraph: Paragraph = .{ .line = .{ .w = 120, .h = 16 }, .calls = .initBuffer(&calls) };
+
+    const size = try run(&tape, .{ .width = 800, .height = 600 }, &paragraph, Paragraph.leafSize);
+
+    try std.testing.expectEqual(geometry.Size{ .w = 60, .h = 32 }, size);
+    try expectRects(&.{
+        .{ .x = 0, .y = 0, .w = 60, .h = 32 },
+        .{ .x = 0, .y = 0, .w = 60, .h = 32 },
+    }, tape);
+    try std.testing.expectEqualSlices(Paragraph.Call, &.{
+        .{ .node = slot, .width = null },
+        .{ .node = slot, .width = 60 },
+    }, paragraph.calls.items);
+}
+
+test "a slot that is stretched is asked for its height at the stretched width" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    const root = try append(&tape, .box, null, .{ .width = .{ .fixed = 200 }, .align_cross = .stretch });
+    const slot = try append(&tape, .slot, root, .{});
+    var calls: [4]Paragraph.Call = undefined;
+    var paragraph: Paragraph = .{ .line = .{ .w = 120, .h = 16 }, .calls = .initBuffer(&calls) };
+
+    _ = try run(&tape, .{ .width = 800, .height = 600 }, &paragraph, Paragraph.leafSize);
+
+    try expectRects(&.{
+        .{ .x = 0, .y = 0, .w = 200, .h = 16 },
+        .{ .x = 0, .y = 0, .w = 200, .h = 16 },
+    }, tape);
+    try std.testing.expectEqualSlices(Paragraph.Call, &.{
+        .{ .node = slot, .width = null },
+        .{ .node = slot, .width = 200 },
+    }, paragraph.calls.items);
+}
+
+test "a slot with a height of its own is still told its width" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    const root = try append(&tape, .box, null, .{ .width = .{ .fixed = 100 } });
+    const first = try append(&tape, .slot, root, .{ .width = .fill, .height = .{ .fixed = 50 } });
+    const second = try append(&tape, .slot, root, .{ .width = .{ .percent = 0.5 }, .height = .{ .fixed = 5 } });
+    var calls: [4]Paragraph.Call = undefined;
+    var paragraph: Paragraph = .{ .line = .{ .w = 120, .h = 16 }, .calls = .initBuffer(&calls) };
+
+    _ = try run(&tape, .{ .width = 800, .height = 600 }, &paragraph, Paragraph.leafSize);
+
+    try expectRects(&.{
+        .{ .x = 0, .y = 0, .w = 100, .h = 55 },
+        .{ .x = 0, .y = 0, .w = 100, .h = 50 },
+        .{ .x = 0, .y = 50, .w = 50, .h = 5 },
+    }, tape);
+    // Heights go up, so the later slot is asked first.
+    try std.testing.expectEqualSlices(Paragraph.Call, &.{
+        .{ .node = second, .width = 50 },
+        .{ .node = first, .width = 100 },
+    }, paragraph.calls.items);
+}
+
+test "a tape that is one slot" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    const slot = try append(&tape, .slot, null, .{ .padding = .all(4) });
+    var calls: [4]Paragraph.Call = undefined;
+    var paragraph: Paragraph = .{ .line = .{ .w = 120, .h = 16 }, .calls = .initBuffer(&calls) };
+
+    const size = try run(&tape, .{ .width = 800, .height = 600 }, &paragraph, Paragraph.leafSize);
+
+    try std.testing.expectEqual(geometry.Size{ .w = 128, .h = 24 }, size);
+    try expectRects(&.{.{ .x = 0, .y = 0, .w = 128, .h = 24 }}, tape);
+    try std.testing.expectEqualSlices(Paragraph.Call, &.{
+        .{ .node = slot, .width = null },
+        .{ .node = slot, .width = 120 },
+    }, paragraph.calls.items);
+}
+
 test "a failure to size a slot fails the layout" {
     var tape: Tape = .empty;
     defer tape.deinit(std.testing.allocator);
@@ -825,7 +1124,7 @@ test "edges snap to device pixels at scale 1.5" {
     for (0..5) |_| _ = try append(&tape, .box, root, fixed(10.3, 7.7));
 
     const scale = 1.5;
-    const size = try run(&tape, .{ .width = 200, .height = 100, .scale = scale }, {}, noLeaf);
+    const size = try runBothWays(&tape, .{ .width = 200, .height = 100, .scale = scale });
 
     try std.testing.expectEqual(geometry.Size{ .w = 200, .h = 100 }, size);
     // A child is 15.45 device pixels wide. Its size snapped alone is 15,
@@ -903,7 +1202,7 @@ test "the small grid of the benchmark" {
     try grid.build(&tape);
     try std.testing.expectEqual(1051, tape.nodes.len);
 
-    const size = try run(&tape, .{ .width = 1920, .height = 1080 }, {}, noLeaf);
+    const size = try runBothWays(&tape, .{ .width = 1920, .height = 1080 });
 
     try std.testing.expectEqual(geometry.Size{ .w = 1920, .h = 1080 }, size);
     // A row is 1920 - 16 wide and 12 + 4 high, and rows are 18 apart.
@@ -930,7 +1229,7 @@ test "the large grid of the benchmark" {
     try grid.build(&tape);
     try std.testing.expectEqual(10101, tape.nodes.len);
 
-    const size = try run(&tape, .{ .width = 1920, .height = 1080 }, {}, noLeaf);
+    const size = try runBothWays(&tape, .{ .width = 1920, .height = 1080 });
 
     try std.testing.expectEqual(geometry.Size{ .w = 1920, .h = 1080 }, size);
     // A row is 6 + 2 high, and rows are 10 apart.
