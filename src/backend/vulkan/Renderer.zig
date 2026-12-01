@@ -70,6 +70,18 @@
 //! commits nothing, and `takeMissedPresent` says so once the worker is done
 //! with it.
 //!
+//! A record of a 3D rendering context stands where the context draws. On
+//! the caller's thread, `draw` hands each context that an item draws to
+//! `scene.emitContext`, and keeps the runs of records it gets back, each
+//! piece of each plane back to front, in the snapshot, and the map and the
+//! half-planes of each in the frame's buffer of planes, a storage buffer,
+//! so that the worker reads nothing of the scene's. The worker draws an
+//! item up to such a record, then the context's runs with the pipeline's
+//! projective variant, each with the place of its map in the push
+//! constants, and then the rest of the item. The shaders say how a record
+//! goes through a map. A frame with no 3D context does none of this, and
+//! pushes the 32 bytes it pushed before 3D existed.
+//!
 //! The instance and the device are not the renderer's. A `Context` holds
 //! them for every renderer of an app, and `Context.zig` says why one per
 //! renderer fails.
@@ -87,6 +99,7 @@ const assert = std.debug.assert;
 const zui = @import("zui");
 const geometry = zui.geometry;
 const scene = zui.scene;
+const space = zui.space;
 const vk = @import("ffi/vk.zig");
 pub const Context = @import("Context.zig");
 
@@ -155,6 +168,14 @@ misses: u32 = 0,
 /// saw it. Only the caller's thread reads and writes them.
 misses_drawn: u32 = 0,
 misses_taken: u32 = 0,
+/// The half-planes of the piece that `scene.emitContext` hands out, kept
+/// for their capacity. Only the caller's thread uses it.
+half_planes: std.ArrayList(space.HalfPlane) = .empty,
+/// What the next frame's buffer of planes gets: for each run of a 3D
+/// context, three rows of its map, three of the inverse map, and its
+/// half-planes, as `planes` in `shaders/record.vert` lays them out. Only
+/// the caller's thread uses it.
+plane_vectors: std.ArrayList([4]f32) = .empty,
 
 /// Whether the worker runs.
 const Worker = union(enum) {
@@ -202,7 +223,11 @@ const PushConstants = extern struct {
     scale: f32,
     /// Multiplies the alpha of every record.
     opacity: f32,
-    padding: [2]f32 = @splat(0),
+    /// For a run of a 3D context, where its map starts in the frame's
+    /// buffer of planes, and how many half-planes follow. Zero for a flat
+    /// draw.
+    plane: u32 = 0,
+    half_planes: u32 = 0,
 };
 
 comptime {
@@ -258,6 +283,11 @@ const Frame = struct {
     used: u32 = 0,
     /// Atlas texels on their way to the textures.
     staging: vk.Buffer,
+    /// The maps and the half-planes of the runs of 3D contexts the frame
+    /// draws, as `plane_vectors` laid them out.
+    planes: vk.Buffer,
+    /// The pipeline's descriptor set that holds `planes`.
+    set: u32,
     /// What the worker records the frame from.
     snapshot: Snapshot = .{},
     /// When the GPU started and finished the frame.
@@ -282,8 +312,11 @@ const Frame = struct {
 
     const initial_record_capacity = 1024;
     const initial_staging_capacity = 64 * 1024;
+    /// Enough for a context of a few dozen planes. A frame with none still
+    /// binds the buffer, which the shaders declare.
+    const initial_plane_capacity = 4 * 1024;
 
-    fn init(device: vk.Device, pool: vk.CommandPool) !Frame {
+    fn init(device: vk.Device, pool: vk.CommandPool, set: u32) !Frame {
         const commands = try pool.allocate(device);
         const finished = try device.createFence();
         errdefer device.destroyFence(finished);
@@ -293,6 +326,8 @@ const Frame = struct {
         errdefer instances.deinit(device);
         var staging: vk.Buffer = try .init(device, initial_staging_capacity, .transfer_source);
         errdefer staging.deinit(device);
+        var planes: vk.Buffer = try .init(device, initial_plane_capacity, .storage);
+        errdefer planes.deinit(device);
         const timestamps: vk.Timestamps = try .init(device);
         return .{
             .commands = commands,
@@ -300,6 +335,8 @@ const Frame = struct {
             .acquired = acquired,
             .instances = instances,
             .staging = staging,
+            .planes = planes,
+            .set = set,
             .timestamps = timestamps,
         };
     }
@@ -308,6 +345,7 @@ const Frame = struct {
         frame.snapshot.deinit(gpa);
         frame.slots.deinit(gpa);
         frame.timestamps.deinit(device);
+        frame.planes.deinit(device);
         frame.staging.deinit(device);
         frame.instances.deinit(device);
         device.destroySemaphore(frame.acquired);
@@ -335,6 +373,40 @@ const Snapshot = struct {
     /// Where each upload goes in an atlas. `draw` has already copied the
     /// texels to the frame's staging buffer, so `start` is not read.
     uploads: std.ArrayList(scene.AtlasUpload) = .empty,
+    /// The 3D contexts the items draw, in the order of the items, and in
+    /// the order of their records within one item.
+    contexts: std.ArrayList(ContextDraw) = .empty,
+    /// The runs of records the contexts draw through their planes, each
+    /// context's back to front.
+    runs: std.ArrayList(PlaneDraw) = .empty,
+
+    /// A 3D context, which an item draws in place of the record that
+    /// stands for it.
+    const ContextDraw = struct {
+        /// The item, by its index in `items`, and the record, by its index
+        /// in the item's segment.
+        item: u32,
+        record: u32,
+        /// Its runs, from `first_run` up to `end_run` in `runs`.
+        first_run: u32,
+        end_run: u32,
+        /// A rectangle that holds what it draws, in window coordinates.
+        box: geometry.Rect,
+    };
+
+    /// A run of one segment's records, drawn through the map that `plane`
+    /// names and cut by the half-planes after it.
+    const PlaneDraw = struct {
+        segment: u32,
+        first: u32,
+        len: u32,
+        /// Where the map starts in the frame's buffer of planes, and how
+        /// many half-planes follow it.
+        plane: u32,
+        half_planes: u32,
+        /// Multiplies the alpha of every record, with the placement's.
+        opacity: f32,
+    };
 
     /// Copies what recording reads of `drawn`, keeping the lists' memory.
     fn copy(snapshot: *Snapshot, gpa: Allocator, drawn: *const scene.Scene) Allocator.Error!void {
@@ -357,6 +429,8 @@ const Snapshot = struct {
         snapshot.bounds.deinit(gpa);
         snapshot.placements.deinit(gpa);
         snapshot.uploads.deinit(gpa);
+        snapshot.contexts.deinit(gpa);
+        snapshot.runs.deinit(gpa);
         snapshot.* = undefined;
     }
 };
@@ -560,8 +634,8 @@ pub fn init(gpa: Allocator, io: std.Io, context: *Context, surface: zui.backend.
     var frames: [frame_count]Frame = undefined;
     var frames_created: usize = 0;
     errdefer for (frames[0..frames_created]) |*frame| frame.deinit(gpa, device);
-    for (&frames) |*frame| {
-        frame.* = try .init(device, pool);
+    for (&frames, 0..) |*frame, index| {
+        frame.* = try .init(device, pool, @intCast(index));
         frames_created += 1;
     }
 
@@ -600,6 +674,8 @@ pub fn deinit(renderer: *Renderer) void {
     renderer.setup.deinit(device);
     renderer.pool.deinit(device);
     if (renderer.surface) |surface| renderer.context.instance.destroySurface(surface);
+    renderer.half_planes.deinit(renderer.gpa);
+    renderer.plane_vectors.deinit(renderer.gpa);
     renderer.* = undefined;
 }
 
@@ -613,6 +689,7 @@ fn createPipeline(device: vk.Device, target_format: vk.Format, atlases: [atlas_c
         .attributes = &attributes,
         .push_constant_size = @sizeOf(PushConstants),
         .textures = &textures,
+        .sets = frame_count,
         .target_format = target_format,
     });
 }
@@ -679,6 +756,7 @@ pub fn draw(renderer: *Renderer, drawn: *const scene.Scene) !void {
 
     // Everything that can fail for want of memory happens before an image
     // is acquired, since an acquired image has to be presented.
+    try renderer.placeContexts(frame, drawn);
     try renderer.copySegments(frame, drawn);
     var staged_size: usize = 0;
     for (drawn.uploads.items) |upload| staged_size = stagedOffset(staged_size) + texelBytes(upload);
@@ -872,7 +950,10 @@ fn record(renderer: *Renderer, frame: *Frame) vk.Error!bool {
     renderer.recordUploads(commands, frame, drawn);
     commands.transition(canvas, if (is_whole) .undefined else .transfer_source, .color_attachment);
     commands.beginRendering(canvas, size, .keep);
-    commands.bindPipeline(renderer.pipeline, frame.instances);
+    // The pipeline may be new since the last frame, if the swapchain was
+    // made again in another format.
+    renderer.pipeline.useBuffer(device, frame.set, frame.planes);
+    commands.bindPipeline(renderer.pipeline, frame.set, frame.instances);
     const background = premultiply(drawn.background);
     for (drawing.rects()) |rect| {
         const area = areaOf(rect);
@@ -980,12 +1061,105 @@ fn meetArea(a: vk.Area, b: vk.Area) ?vk.Area {
     return areaOf(rect);
 }
 
-/// Brings the frame's copy of every segment an item draws up to date. A
-/// segment whose generation and length match its copy costs nothing. One
-/// that changed is copied over its old run when it fits there, and to the
-/// end of the used part of the buffer when it does not. When the buffer has
-/// no room left, it starts over with only the segments this scene draws,
-/// and grows first when even those do not fit.
+/// Hands each 3D context that an item of `drawn` draws to
+/// `scene.emitContext`, keeps where it stands and the runs of records it
+/// draws in the frame's snapshot, and the map and the half-planes of each
+/// run in the frame's buffer of planes. A scene with no 3D context costs a
+/// comparison.
+fn placeContexts(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !void {
+    const snapshot = &frame.snapshot;
+    snapshot.contexts.clearRetainingCapacity();
+    snapshot.runs.clearRetainingCapacity();
+    if (drawn.spatial.items.len == 0) return;
+    const gpa = renderer.gpa;
+    renderer.plane_vectors.clearRetainingCapacity();
+    for (drawn.items.items, 0..) |item, index| {
+        if (item.segment >= drawn.spatial.items.len) continue;
+        for (drawn.spatial.items[item.segment].contexts.items, 0..) |context, which| {
+            if (context.record < item.first or context.record - item.first >= item.len) continue;
+            const placement = drawn.placements.items[item.placement];
+            const first_run: u32 = @intCast(snapshot.runs.items.len);
+            var collector: Collector = .{ .renderer = renderer, .snapshot = snapshot, .drawn = drawn };
+            try scene.emitContext(drawn, gpa, &renderer.half_planes, item.segment, @intCast(which), placement.offset, &collector);
+            if (collector.failure) |failure| return failure;
+            try snapshot.contexts.append(gpa, .{
+                .item = @intCast(index),
+                .record = context.record,
+                .first_run = first_run,
+                .end_run = @intCast(snapshot.runs.items.len),
+                .box = .{ .x = placement.offset.x + context.box.x, .y = placement.offset.y + context.box.y, .w = context.box.w, .h = context.box.h },
+            });
+        }
+    }
+    const vectors = std.mem.sliceAsBytes(renderer.plane_vectors.items);
+    try ensureCapacity(&frame.planes, renderer.device, vectors.len, .storage);
+    @memcpy(frame.planes.bytes[0..vectors.len], vectors);
+}
+
+/// What `scene.emitContext` hands the runs of a context to: it keeps each
+/// run in the snapshot and its map and half-planes in `plane_vectors`.
+/// `drawItem` returns nothing, so the first allocation that fails waits in
+/// `failure` for `placeContexts` to return it.
+const Collector = struct {
+    renderer: *Renderer,
+    snapshot: *Snapshot,
+    drawn: *const scene.Scene,
+    failure: ?Allocator.Error = null,
+
+    pub fn drawItem(collector: *Collector, item: scene.PlaneItem) void {
+        if (collector.failure != null) return;
+        collector.add(item) catch |err| {
+            collector.failure = err;
+        };
+    }
+
+    fn add(collector: *Collector, item: scene.PlaneItem) Allocator.Error!void {
+        const gpa = collector.renderer.gpa;
+        const vectors = &collector.renderer.plane_vectors;
+        const plane: u32 = @intCast(vectors.items.len);
+        try vectors.ensureUnusedCapacity(gpa, 6 + item.half_planes.len);
+        const map: space.Homography = .of(item.matrix);
+        for (map.h) |row| vectors.appendAssumeCapacity(.{ row[0], row[1], row[2], 0 });
+        // The fragment stage measures in the plane's device pixels.
+        const s = collector.drawn.scale;
+        for (map.inverse().h, [3]f32{ s, s, 1 }) |row, factor| vectors.appendAssumeCapacity(.{ row[0] * factor, row[1] * factor, row[2] * factor, 0 });
+        for (item.half_planes) |half| vectors.appendAssumeCapacity(.{ half.a, half.b, half.c * s, 0 });
+
+        // A view mounted inside a plane draws none of its own contexts, and
+        // the records that stand for them draw nothing, so the run leaves
+        // them out.
+        const runs = &collector.snapshot.runs;
+        const spatial = collector.drawn.spatial.items;
+        var first = item.first;
+        const end = item.first + item.len;
+        if (item.segment < spatial.len) {
+            for (spatial[item.segment].contexts.items) |context| {
+                if (context.record < first or context.record >= end) continue;
+                if (context.record > first) try runs.append(gpa, run(item, plane, first, context.record));
+                first = context.record + 1;
+            }
+        }
+        if (end > first) try runs.append(gpa, run(item, plane, first, end));
+    }
+
+    fn run(item: scene.PlaneItem, plane: u32, first: u32, end: u32) Snapshot.PlaneDraw {
+        return .{
+            .segment = item.segment,
+            .first = first,
+            .len = end - first,
+            .plane = plane,
+            .half_planes = @intCast(item.half_planes.len),
+            .opacity = item.opacity,
+        };
+    }
+};
+
+/// Brings the frame's copy of every segment an item or a run of a 3D
+/// context draws up to date. A segment whose generation and length match
+/// its copy costs nothing. One that changed is copied over its old run when
+/// it fits there, and to the end of the used part of the buffer when it
+/// does not. When the buffer has no room left, it starts over with only the
+/// segments this scene draws, and grows first when even those do not fit.
 fn copySegments(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !void {
     const segments = drawn.segments.items;
     if (frame.slots.items.len < segments.len) {
@@ -996,12 +1170,8 @@ fn copySegments(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !
 
     var needed: usize = 0;
     renderer.nextDraw();
-    for (drawn.items.items) |item| {
-        const slot = &frame.slots.items[item.segment];
-        if (slot.draw == renderer.draws) continue;
-        slot.draw = renderer.draws;
-        needed += segments[item.segment].records.items.len;
-    }
+    for (drawn.items.items) |item| needed += renderer.claim(frame, drawn, item.segment);
+    for (frame.snapshot.runs.items) |run| needed += renderer.claim(frame, drawn, run.segment);
     try ensureCapacity(&frame.instances, renderer.device, needed * @sizeOf(scene.Record), .vertex);
     for (frame.slots.items) |*slot| slot.is_copied = false;
     frame.used = 0;
@@ -1010,34 +1180,53 @@ fn copySegments(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !
     assert(fits);
 }
 
-/// Copies what changed of the segments the items draw, and returns whether
-/// the buffer had room for all of it. The copies made before it ran out of
-/// room stay valid.
+/// The records of segment `index`, which this draw needs a copy of, or
+/// zero when it already counted them.
+fn claim(renderer: *const Renderer, frame: *Frame, drawn: *const scene.Scene, index: u32) usize {
+    const slot = &frame.slots.items[index];
+    if (slot.draw == renderer.draws) return 0;
+    slot.draw = renderer.draws;
+    return drawn.segments.items[index].records.items.len;
+}
+
+/// Copies what changed of the segments the items and the runs of 3D
+/// contexts draw, and returns whether the buffer had room for all of it.
+/// The copies made before it ran out of room stay valid.
 fn copyChanged(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) bool {
     renderer.nextDraw();
     const capacity = frame.instances.bytes.len / @sizeOf(scene.Record);
     const copies = std.mem.bytesAsSlice(scene.Record, frame.instances.bytes[0 .. capacity * @sizeOf(scene.Record)]);
     for (drawn.items.items) |item| {
         if (item.len == 0) continue;
-        const slot = &frame.slots.items[item.segment];
-        if (slot.draw == renderer.draws) continue;
-        slot.draw = renderer.draws;
-        const segment = &drawn.segments.items[item.segment];
-        const records = segment.records.items;
-        const len: u32 = @intCast(records.len);
-        if (slot.is_copied and slot.generation == segment.generation and slot.len == len) continue;
-        if (!slot.is_copied or len > slot.capacity) {
-            if (frame.used + len > capacity) return false;
-            slot.first = frame.used;
-            slot.capacity = len;
-            frame.used += len;
-        }
-        @memcpy(copies[slot.first..][0..len], records);
-        slot.len = len;
-        slot.generation = segment.generation;
-        slot.is_copied = true;
-        renderer.stats.records_uploaded += len;
+        if (!renderer.copySegment(frame, drawn, item.segment, copies)) return false;
     }
+    for (frame.snapshot.runs.items) |run| {
+        if (!renderer.copySegment(frame, drawn, run.segment, copies)) return false;
+    }
+    return true;
+}
+
+/// Copies segment `index` into `copies` unless this draw has looked at it
+/// already or its copy is up to date, and returns whether it had room.
+fn copySegment(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene, index: u32, copies: []align(1) scene.Record) bool {
+    const slot = &frame.slots.items[index];
+    if (slot.draw == renderer.draws) return true;
+    slot.draw = renderer.draws;
+    const segment = &drawn.segments.items[index];
+    const records = segment.records.items;
+    const len: u32 = @intCast(records.len);
+    if (slot.is_copied and slot.generation == segment.generation and slot.len == len) return true;
+    if (!slot.is_copied or len > slot.capacity) {
+        if (frame.used + len > copies.len) return false;
+        slot.first = frame.used;
+        slot.capacity = len;
+        frame.used += len;
+    }
+    @memcpy(copies[slot.first..][0..len], records);
+    slot.len = len;
+    slot.generation = segment.generation;
+    slot.is_copied = true;
+    renderer.stats.records_uploaded += len;
     return true;
 }
 
@@ -1126,7 +1315,12 @@ fn recordItems(renderer: *const Renderer, commands: vk.CommandBuffer, frame: *Fr
     // anything drawn with it can show.
     var placement_index: ?u32 = null;
     var is_visible = false;
-    for (drawn.items.items, drawn.bounds.items) |item, bounds| {
+    var constants: PushConstants = undefined;
+    // The first context of `drawn.contexts` that a later item draws.
+    var next_context: usize = 0;
+    for (drawn.items.items, drawn.bounds.items, 0..) |item, bounds, index| {
+        const first_context = next_context;
+        while (next_context < drawn.contexts.items.len and drawn.contexts.items[next_context].item == index) next_context += 1;
         if (item.len == 0) continue;
         const placement = drawn.placements.items[item.placement];
         if (placement_index != item.placement) {
@@ -1135,7 +1329,7 @@ fn recordItems(renderer: *const Renderer, commands: vk.CommandBuffer, frame: *Fr
             is_visible = cut != null and placement.opacity > 0;
             if (!is_visible) continue;
             commands.setScissor(cut.?);
-            const constants: PushConstants = .{
+            constants = .{
                 .viewport = viewport,
                 .offset = placement.offset,
                 .scale = drawn.scale,
@@ -1150,8 +1344,47 @@ fn recordItems(renderer: *const Renderer, commands: vk.CommandBuffer, frame: *Fr
         const reach: scene.PixelRect = .of(.{ .x = placement.offset.x + bounds.x, .y = placement.offset.y + bounds.y, .w = bounds.w, .h = bounds.h }, drawn.scale, size);
         const is_bounded = bounds.w > 0 and bounds.h > 0;
         if (is_bounded and !reach.overlaps(.{ .x = area.x, .y = area.y, .w = area.w, .h = area.h })) continue;
-        commands.draw(4, item.len, frame.slots.items[item.segment].first + item.first);
+        const first_instance = frame.slots.items[item.segment].first;
+        const contexts = drawn.contexts.items[first_context..next_context];
+        if (contexts.len == 0) {
+            commands.draw(4, item.len, first_instance + item.first);
+            continue;
+        }
+        // The item in parts, and each context in place of its record.
+        var first = item.first;
+        for (contexts) |context| {
+            if (context.record > first) commands.draw(4, context.record - first, first_instance + first);
+            first = context.record + 1;
+            renderer.recordContext(commands, frame, drawn, context, constants, size, area);
+        }
+        const end = item.first + item.len;
+        if (end > first) commands.draw(4, end - first, first_instance + first);
     }
+}
+
+/// Records the runs of `context` through their planes, with the scissor
+/// of the item that draws it, and then binds the flat pipeline and pushes
+/// `constants` again for the rest of the item.
+fn recordContext(renderer: *const Renderer, commands: vk.CommandBuffer, frame: *Frame, drawn: *const Snapshot, context: Snapshot.ContextDraw, constants: PushConstants, size: [2]u32, area: vk.Area) void {
+    const reach: scene.PixelRect = .of(context.box, drawn.scale, size);
+    if (!reach.overlaps(.{ .x = area.x, .y = area.y, .w = area.w, .h = area.h })) return;
+    commands.bindVariant(renderer.pipeline, .projective);
+    for (drawn.runs.items[context.first_run..context.end_run]) |run| {
+        // The map places the records, so no offset moves them.
+        const piece: PushConstants = .{
+            .viewport = constants.viewport,
+            .offset = .{},
+            .scale = constants.scale,
+            .opacity = constants.opacity * run.opacity,
+            .plane = run.plane,
+            .half_planes = run.half_planes,
+        };
+        if (!(piece.opacity > 0)) continue;
+        commands.pushConstants(renderer.pipeline, std.mem.asBytes(&piece));
+        commands.draw(4, run.len, frame.slots.items[run.segment].first + run.first);
+    }
+    commands.bindVariant(renderer.pipeline, .flat);
+    commands.pushConstants(renderer.pipeline, std.mem.asBytes(&constants));
 }
 
 /// The device pixels of a target `size` large that `clip`, in logical pixels,
@@ -1222,4 +1455,5 @@ pub fn unpremultiply(pixels: []u8) void {
 test {
     _ = @import("test.zig");
     _ = @import("software_test.zig");
+    _ = @import("space_test.zig");
 }
