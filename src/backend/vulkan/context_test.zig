@@ -82,6 +82,32 @@ test "one context makes and destroys a hundred renderers" {
     }
 }
 
+/// How late the kernel may fire a timer of the calling thread, in
+/// nanoseconds. Another thread's slack is out of reach: even a thread of the
+/// same process needs `CAP_SYS_NICE` to read it.
+fn ownTimerSlack() usize {
+    const linux = std.os.linux;
+    return linux.prctl(@backingInt(linux.PR.GET_TIMERSLACK), 0, 0, 0, 0);
+}
+
+fn setOwnTimerSlack(nanoseconds: usize) void {
+    const linux = std.os.linux;
+    _ = linux.prctl(@backingInt(linux.PR.SET_TIMERSLACK), nanoseconds, 0, 0, 0);
+}
+
+test "making a context leaves the caller's timer slack as it was" {
+    // A slack of the test's own, so that what an earlier test left cannot
+    // pass for it.
+    const outside = ownTimerSlack();
+    defer setOwnTimerSlack(outside);
+    const chosen = 123_457;
+    setOwnTimerSlack(chosen);
+
+    var context: Renderer.Context = try .init(gpa, testing.io);
+    defer context.deinit();
+    try testing.expectEqual(chosen, ownTimerSlack());
+}
+
 test "renderers of one context that are alive at once each keep their own picture" {
     var context: Renderer.Context = try .init(gpa, testing.io);
     defer context.deinit();

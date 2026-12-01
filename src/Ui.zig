@@ -25,12 +25,14 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const assert = std.debug.assert;
 const Io = std.Io;
+const accessibility = @import("accessibility.zig");
 const edit = @import("edit.zig");
 const field = @import("field.zig");
 const geometry = @import("geometry.zig");
 const hit = @import("hit.zig");
 const Icon = @import("icon.zig").Icon;
 const input = @import("input.zig");
+const looks = @import("looks.zig");
 const Pointer = @import("Pointer.zig");
 const style = @import("style.zig");
 const Tape = @import("Tape.zig");
@@ -107,6 +109,10 @@ const TextScope = struct {
     outer: style.Inherited.Resolved,
     /// The `color_source` outside it, which takes over too.
     outer_source: u32,
+    /// The color of the element's disabled look, which goes over any text
+    /// style the element sets, as a look's color goes over the element's
+    /// own text color.
+    disabled_color: ?geometry.Color = null,
 };
 
 pub const Mode = enum {
@@ -128,7 +134,16 @@ pub inline fn open(ui: *Ui, box: style.Box) Node {
     if (core.open.items.len == core.open.capacity) ui.reserveOpen() catch |err| return ui.fail(err);
     const element = ui.append(.box, box) catch |err| return ui.fail(err);
     core.open.appendAssumeCapacity(.{ .node = element.index, .key = element.key, .children = 0 });
+    if (box.states.contains(.disabled)) if (box.disabled.color) |color| ui.colorDisabled(color);
     return @fromBackingInt(element.index);
+}
+
+/// Gives the texts and icons inside the innermost open element, which is
+/// disabled, the color of its disabled look, from here to its `close`.
+fn colorDisabled(ui: *Ui, color: geometry.Color) void {
+    ui.styleText(.{ .color = color });
+    if (ui.err != null) return;
+    ui.text_scopes[ui.text_depth - 1].disabled_color = color;
 }
 
 /// Opens a scroll container, which is an element as `open` makes one with
@@ -231,7 +246,7 @@ fn listRows(ui: *Ui, node: Node, options: ListOptions, box: style.Box) Tape.List
                 .count = count,
                 .row_height = options.row_height,
                 .overscan = options.overscan,
-                .lead = box.padding.top - box.border.widths.top,
+                .lead = box.padding.top,
             };
             // A list that no frame has painted guesses that it is as tall as
             // the window. Paint measures it, and a list that is taller runs
@@ -297,6 +312,7 @@ pub fn styleText(ui: *Ui, over: style.Inherited) void {
         ui.text_depth += 1;
     }
     ui.text_style = outer.with(over);
+    if (ui.text_scopes[ui.text_depth - 1].disabled_color) |color| ui.text_style.color = color;
     if (over.color != null) ui.color_source = opened[owner].node;
 }
 
@@ -803,6 +819,26 @@ fn appendIcon(ui: *Ui, drawn: Icon, look: style.Icon) Allocator.Error!void {
     });
 }
 
+/// Says what `node` is to a tool that reads the window, such as a screen
+/// reader: its role, its name when the texts inside it do not give it one,
+/// and the states only the body knows, such as whether it is checked.
+/// Whether it can be clicked or focused, where it is and what is inside it,
+/// zui knows from the element itself. A text needs no description: it is a
+/// label, or it names the element around it when that element's role takes
+/// its name from its content, as a button's does.
+///
+/// `node` is any element the running body declared, a slot that `mount`
+/// returned among them, and a second description replaces the first. It
+/// does nothing while no tool listens and nothing in an event pass, so a
+/// component describes its element each time it declares it and pays one
+/// branch for it when nobody listens.
+pub fn describe(ui: *Ui, node: Node, description: accessibility.Description) void {
+    if (!ui.core.is_accessible or ui.mode != .render or ui.err != null) return;
+    ui.tape.describe(ui.core.gpa, @backingInt(node), description) catch |err| {
+        ui.err = err;
+    };
+}
+
 /// Runs the body of view `index`, whose state is `state`, into that view's
 /// tape, and then destroys the views it stopped mounting. zui calls this
 /// where it can name a view type: in `mount`, and for a window's root.
@@ -1208,8 +1244,9 @@ fn watch(ui: *Ui, what: view.Watches) void {
 
 const Appended = struct { index: u32, key: Tape.Key };
 
-inline fn append(ui: *Ui, kind: Tape.Kind, box: style.Box) Allocator.Error!Appended {
+inline fn append(ui: *Ui, kind: Tape.Kind, declared: style.Box) Allocator.Error!Appended {
     if (ui.err) |err| return err;
+    const box = looks.resolveDeclared(declared);
     const core = ui.core;
     if (ui.nodes.len == ui.nodes.capacity) try ui.reserveNode();
 
@@ -1240,7 +1277,7 @@ inline fn append(ui: *Ui, kind: Tape.Kind, box: style.Box) Allocator.Error!Appen
             .align_cross = box.align_cross,
             .width = box.width,
             .height = box.height,
-            .padding = box.padding,
+            .padding = box.insets(),
             .gap = box.gap,
             .scroll = box.scroll,
         },
@@ -1262,7 +1299,16 @@ inline fn append(ui: *Ui, kind: Tape.Kind, box: style.Box) Allocator.Error!Appen
     if (box.isSelectable()) try ui.appendSelectable(index, box.tag, box.classes, box.attributes, box.states);
     if (box.isClip()) try ui.appendClip(index, key, box.scroll);
     if (box.hasDecor()) try ui.appendDecor(.init(index, box));
+    if (box.isFlexbox()) try ui.appendFlexbox(.init(index, box));
     return .{ .index = index, .key = key };
+}
+
+/// Keeps what an element declared of flexbox. Out of line for the reason
+/// `appendTarget` is.
+noinline fn appendFlexbox(ui: *Ui, flexbox: Tape.Flexbox) Allocator.Error!void {
+    // An event pass lays nothing out.
+    if (ui.mode == .event) return;
+    try ui.tape.appendFlexbox(ui.core.gpa, flexbox);
 }
 
 /// Keeps the shadow, the gradient and the opacity of an element. Out of
