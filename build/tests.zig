@@ -22,3 +22,32 @@ pub fn run(b: *std.Build, tests: *std.Build.Step.Compile) *std.Build.Step.Run {
     step.has_side_effects = true;
     return step;
 }
+
+/// Sets `key` to `value` in the environment of a test run, as
+/// `std.Build.Step.Run.setEnvironmentVariable` does, after `isolate`.
+pub fn setVariable(step: *std.Build.Step.Run, key: []const u8, value: []const u8) void {
+    isolate(step);
+    step.setEnvironmentVariable(key, value);
+}
+
+/// Drops `key` from the environment of a test run, as
+/// `std.Build.Step.Run.removeEnvironmentVariable` does, after `isolate`.
+pub fn removeVariable(step: *std.Build.Step.Run, key: []const u8) void {
+    isolate(step);
+    step.removeEnvironmentVariable(key);
+}
+
+/// A run that sets or drops a variable takes its whole environment from
+/// the one that the build was configured in, which Zig keeps in its cache,
+/// and not from the command that runs it. On 2026-12-01 a `zig build --help`
+/// on the owner's desktop configured a worktree, and the keyboard tests then
+/// ran with the desktop's Wayland display, X display and session bus,
+/// though `capture.sh` of the `verify-zui` skill had given them dead ones.
+/// So such a run gets the same dead ones here: a display and a session bus
+/// that nothing serves, and no X display. A Wayland client falls back to
+/// `wayland-0` when the variable is unset, so it is set, not dropped.
+fn isolate(step: *std.Build.Step.Run) void {
+    step.setEnvironmentVariable("WAYLAND_DISPLAY", "zui-verify-no-display");
+    step.setEnvironmentVariable("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent/zui-verify-no-bus");
+    inline for (.{ "DISPLAY", "XAUTHORITY", "AT_SPI_BUS_ADDRESS" }) |name| step.removeEnvironmentVariable(name);
+}
