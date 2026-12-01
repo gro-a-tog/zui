@@ -19,6 +19,13 @@
 //! content, with the second round of §algo-grid-sizing when the rows change
 //! an item's width.
 //!
+//! A subgrid's items follow it in the items (§subgrids). The root layout
+//! keeps a layout for each subgrid, which places its items in the tracks it
+//! spans, and sizes its own tracks along an axis it does not take from its
+//! parent. Along an axis it takes, its items size the tracks of the first
+//! grid up that sizes its own. `itemRect` gives every item's border box from
+//! the start of the root's content box, the subgrids' items among them.
+//!
 //! A context gives the sizes of an item's content, as std.sort's
 //! `insertionContext` takes `lessThan` and `swap` from its context, and each
 //! call names the item by its index in the items:
