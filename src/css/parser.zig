@@ -92,7 +92,7 @@ const Info = struct {
 fn info(at: AtRule, outer: Context) Info {
     const group: Context = if (outer == .style) .style else .rules;
     return switch (at) {
-        .charset, .import, .namespace => .{ .form = .statement, .inner = null },
+        .charset, .import, .namespace, .custom_media => .{ .form = .statement, .inner = null },
         .layer => .{ .form = .either, .inner = group },
         .media, .supports, .container, .scope, .starting_style, .document => .{ .form = .block, .inner = group },
         .font_face, .font_palette_values, .counter_style, .property, .view_transition, .position_try => .{ .form = .block, .inner = .declarations },
@@ -116,7 +116,10 @@ fn isFeatureBlock(at: AtRule) bool {
 fn isAllowed(at: AtRule, context: Context) bool {
     return switch (context) {
         .top => !isMarginRule(at) and !isFeatureBlock(at),
-        .rules => !isMarginRule(at) and !isFeatureBlock(at) and at != .charset and at != .import and at != .namespace,
+        .rules => switch (at) {
+            .charset, .import, .namespace, .custom_media => false,
+            else => !isMarginRule(at) and !isFeatureBlock(at),
+        },
         .style => switch (at) {
             .media, .supports, .container, .layer, .scope, .starting_style, .vendor => true,
             else => false,
@@ -400,6 +403,11 @@ const Parser = struct {
                     token = nextSolid(&t);
                 }
             },
+            .custom_media => {
+                const custom = first.tag == .ident and std.mem.startsWith(u8, p.text(first), "--") and p.text(first).len > 2;
+                if (!custom) return p.fail(.invalid_prelude, first.loc);
+                if (nextSolid(&t).tag == .eof) return p.fail(.invalid_prelude, name.loc);
+            },
             .keyframes, .counter_style, .font_palette_values, .position_try, .property => {
                 if (first.tag != .ident and !(at == .keyframes and first.tag == .string)) return p.fail(.invalid_prelude, first.loc);
                 const custom = p.text(first).len > 2 and std.mem.startsWith(u8, p.text(first), "--");
@@ -676,6 +684,7 @@ test "every at-rule CSS defines" {
         \\@position-try --custom-bottom { top: anchor(bottom); }
         \\@-moz-document url-prefix() { .g { color: red } }
         \\@-ms-viewport { width: device-width; }
+        \\@custom-media --narrow (width < 600px);
     );
 }
 

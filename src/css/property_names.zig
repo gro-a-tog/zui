@@ -1,8 +1,16 @@
-//! The name of every CSS property in the W3C's index of all properties,
-//! `https://www.w3.org/Style/CSS/all-properties.en.json`, fetched on
-//! 2026-12-01: each specification's properties at every maturity, from an
-//! editor's draft to a recommendation. Custom properties, `--*`, are left
-//! out, since their names are the author's. The list is sorted.
+//! The name of every CSS property, sorted. Most come from the W3C's index
+//! of all properties, `https://www.w3.org/Style/CSS/all-properties.en.json`,
+//! fetched on 2026-12-01: each specification's properties at every
+//! maturity, from an editor's draft to a recommendation. Custom properties,
+//! `--*`, are left out, since their names are the author's.
+//!
+//! The index leaves out properties that other specifications define and
+//! that real sheets use, so these are added: the legacy aliases `word-wrap`,
+//! `grid-gap`, `grid-row-gap` and `grid-column-gap` of CSS Text Level 3 and
+//! CSS Box Alignment Level 3; the styling properties of SVG 2, chapter
+//! "Styling", that no CSS specification defines, from `color-interpolation`
+//! to `y`; `touch-action` of Pointer Events Level 3; and `text-size-adjust`
+//! of CSS Mobile Text Size Adjustment Level 1.
 
 pub const names = [_][]const u8{
     "-webkit-line-clamp",
@@ -176,7 +184,9 @@ pub const names = [_][]const u8{
     "clip-rule",
     "color",
     "color-adjust",
+    "color-interpolation",
     "color-interpolation-filters",
+    "color-rendering",
     "color-scheme",
     "column-count",
     "column-fill",
@@ -254,6 +264,9 @@ pub const names = [_][]const u8{
     "cue-after",
     "cue-before",
     "cursor",
+    "cx",
+    "cy",
+    "d",
     "direction",
     "display",
     "dominant-baseline",
@@ -333,9 +346,12 @@ pub const names = [_][]const u8{
     "grid-auto-rows",
     "grid-column",
     "grid-column-end",
+    "grid-column-gap",
     "grid-column-start",
+    "grid-gap",
     "grid-row",
     "grid-row-end",
+    "grid-row-gap",
     "grid-row-start",
     "grid-template",
     "grid-template-areas",
@@ -508,6 +524,7 @@ pub const names = [_][]const u8{
     "page-break-after",
     "page-break-before",
     "page-break-inside",
+    "paint-order",
     "pause",
     "pause-after",
     "pause-before",
@@ -533,6 +550,7 @@ pub const names = [_][]const u8{
     "print-color-adjust",
     "property-name",
     "quotes",
+    "r",
     "reading-flow",
     "reading-order",
     "region-fragment",
@@ -576,6 +594,8 @@ pub const names = [_][]const u8{
     "rule-visibility-items",
     "rule-width",
     "running",
+    "rx",
+    "ry",
     "scale",
     "scroll-axis-lock",
     "scroll-behavior",
@@ -618,6 +638,7 @@ pub const names = [_][]const u8{
     "shape-inside",
     "shape-margin",
     "shape-outside",
+    "shape-rendering",
     "size",
     "slider-orientation",
     "spatial-navigation-action",
@@ -629,6 +650,8 @@ pub const names = [_][]const u8{
     "speak-numeral",
     "speak-punctuation",
     "speech-rate",
+    "stop-color",
+    "stop-opacity",
     "stress",
     "string-set",
     "stroke",
@@ -657,6 +680,7 @@ pub const names = [_][]const u8{
     "text-align",
     "text-align-all",
     "text-align-last",
+    "text-anchor",
     "text-autospace",
     "text-autospace-size",
     "text-box",
@@ -685,7 +709,9 @@ pub const names = [_][]const u8{
     "text-justify",
     "text-orientation",
     "text-overflow",
+    "text-rendering",
     "text-shadow",
+    "text-size-adjust",
     "text-spacing",
     "text-spacing-trim",
     "text-transform",
@@ -706,6 +732,7 @@ pub const names = [_][]const u8{
     "timeline-trigger-range",
     "timeline-trigger-source",
     "top",
+    "touch-action",
     "transform",
     "transform-box",
     "transform-origin",
@@ -720,6 +747,7 @@ pub const names = [_][]const u8{
     "trigger-scope",
     "unicode-bidi",
     "user-select",
+    "vector-effect",
     "vertical-align",
     "view-timeline",
     "view-timeline-axis",
@@ -749,12 +777,15 @@ pub const names = [_][]const u8{
     "word-break",
     "word-space-transform",
     "word-spacing",
+    "word-wrap",
     "wrap-after",
     "wrap-before",
     "wrap-flow",
     "wrap-inside",
     "wrap-through",
     "writing-mode",
+    "x",
+    "y",
     "z-index",
     "zoom",
 };

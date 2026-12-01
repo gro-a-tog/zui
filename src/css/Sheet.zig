@@ -88,6 +88,8 @@ pub const AtRule = enum(u8) {
     charset,
     import,
     namespace,
+    /// `@custom-media`, of Media Queries Level 5.
+    custom_media,
     layer,
     media,
     supports,
