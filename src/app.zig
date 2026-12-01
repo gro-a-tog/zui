@@ -11,34 +11,46 @@
 //! The loop draws a window when two things are true: it needs a frame,
 //! because a view is marked or a look rewrote a record, and the platform
 //! takes a frame. The platform takes one once it has said the window's size.
-//! After a frame the loop asks the platform to say when it takes the next
-//! only while the window moves: a view waits for the next frame, the window
-//! still needs one, input or a worker's wake reached it, or a timer comes
-//! due again sooner than a display shows frames. Until the platform says
-//! so, the window draws nothing. So a window that changes while nothing is
-//! on its way draws at once, a window that moves draws once for each frame
-//! the platform shows, and a window the platform does not show stops
-//! drawing what moves. When the moving ends the platform says once more
-//! that it is ready, and from then on the loop sleeps until the next event.
+//! Each frame asks the platform to say when it takes the next, and until
+//! the platform says so the window draws nothing. So a window that changes
+//! while nothing is on its way draws at once, a window that moves draws
+//! once for each frame the platform shows, and a window the platform does
+//! not show draws once more and then waits. When the platform answers and
+//! nothing moves, the loop sleeps until the next event.
+//!
+//! A renderer that presents on the platform's surface carries the request.
+//! The loop asks the platform before it hands the renderer the frame, the
+//! platform leaves the request for the next commit of the surface, and the
+//! present makes that commit. So the renderer never gets a frame while the
+//! frame before still waits for the platform. That matters because a driver
+//! that presents in FIFO order waits in each present for the compositor to
+//! take the frame before, and a compositor that hides a window without
+//! saying so takes none of its frames: a renderer handed one more frame
+//! would wait in the driver until the window shows again, and the loop
+//! would wait behind it. Where no present carries the request, because the
+//! frame showed nothing new, its present failed, or the platform or the
+//! renderer cannot hand it over, the platform sends it with a commit of its
+//! own once the renderer is done with the frame.
 //!
 //! A view's timers wake the loop too. Each turn reads the clock and runs the
 //! views whose timers are due, the platform's `wait` sleeps no longer than
 //! the first deadline, and a view that asked for the next frame runs when
-//! the platform takes one. A frame that only a slower timer asked for asks
-//! the platform for nothing, so the platform's answer does not wake the
-//! loop again: a window whose views wait on such a timer wakes once each
-//! time it comes due, and an app with no timer and no input does not wake.
+//! the platform takes one. A frame that a timer asked for waits for the
+//! platform's answer like any other, so a window whose views wait on a slow
+//! timer wakes twice each time it comes due, once for the timer and once
+//! for the answer. On Wayland the answer reaches the loop's socket together
+//! with the answer that the driver waits for, which woke the loop's thread
+//! before as well. An app with no timer and no input does not wake.
 //!
 //! A window that the platform says is suspended, because nobody sees it,
-//! draws nothing: no frame would show, and a present could wait for a frame
-//! that the platform does not take. Its timers, wakes and input still run
+//! draws nothing: no frame would show. Its timers, wakes and input still run
 //! its views, and a frame timer waits with what they ask to draw. When the
 //! platform shows the window again, `wait` returns, and the window draws
-//! one frame with what its views hold then. A platform that cannot say so
-//! shows every window, so a hidden one goes on drawing its ticks. A driver
-//! whose present waits for the compositor to take the frame before then
-//! stops the loop until the window shows again, as the test of a covered
-//! window in backend/wayland/Window.zig says.
+//! one frame with what its views hold then. A platform that cannot say so,
+//! as when cage covers a window, stops answering instead: the window draws
+//! the frame it had asked to, waits for an answer that comes once the
+//! window shows again, and meanwhile its timers, wakes and input run its
+//! views as for a suspended one.
 //!
 //! Each window has a queue where workers post wakes for its views. A post
 //! makes the platform's `wait` return, and the loop drains every window's
@@ -67,15 +79,10 @@ pub const Stats = struct {
     views_rendered: u64 = 0,
     /// How many bodies event passes ran, as the frames drawn report it.
     event_views: u64 = 0,
-    /// How many frames asked the platform to say when it takes the next.
+    /// How many frames asked the platform to say when it takes the next,
+    /// which every frame does.
     frame_requests: u64 = 0,
 };
-
-/// A timer that comes due again sooner than this after a frame moves the
-/// window as an animation does, and its frames wait for the platform.
-/// Displays show at least 20 frames a second, so a slower timer never draws
-/// faster than one, and it asks the platform for nothing.
-const motion_period: Io.Duration = .fromMilliseconds(50);
 
 /// An app whose windows open on `Backend.Platform` and draw with
 /// `Backend.Renderer`.
@@ -126,10 +133,6 @@ pub fn App(comptime Backend: type) type {
             /// Where a worker posts a wake for one of the window's views.
             queue: input.Wake = .init(notify),
             pace: Pace = .unsized,
-            /// Whether an event, a worker's wake or `invalidate` left the
-            /// window needing a frame since its last one. Input comes in
-            /// streams, so the frame that shows it asks for the next.
-            has_input: bool = false,
             /// The shape the platform was last told to give the pointer.
             cursor: backend.Cursor = .default,
             /// What the platform's input method was last told.
@@ -140,11 +143,15 @@ pub fn App(comptime Backend: type) type {
                 /// The platform has not said the window's size yet. A frame
                 /// drawn before that has nowhere to go.
                 unsized,
-                /// The platform said that it takes a frame, or the last
-                /// frame asked it for none.
+                /// The platform said that it takes a frame.
                 ready,
                 /// A frame asked the platform to say when it takes the
-                /// next, and the platform has not said so yet.
+                /// next, the renderer's present of that frame carries the
+                /// request, and the platform has not said so yet.
+                presenting,
+                /// A frame asked the platform to say when it takes the
+                /// next with a commit of the platform's own, and the
+                /// platform has not said so yet.
                 waiting,
             };
 
@@ -153,16 +160,6 @@ pub fn App(comptime Backend: type) type {
             /// the thread that runs the loop.
             pub fn invalidate(window: *Window) void {
                 window.content.invalidate();
-                window.has_input = true;
-            }
-
-            /// Whether the frame just drawn leaves the window moving, so
-            /// that its next frame waits for the platform.
-            fn isMoving(window: *Window) bool {
-                const content = &window.content;
-                if (window.has_input or content.hasFrameTimers() or content.needsFrame()) return true;
-                const deadline = content.nextDeadline() orelse return false;
-                return content.core.now.durationTo(deadline).nanoseconds < motion_period.nanoseconds;
             }
 
             /// Makes the platform's `wait` return, from the worker's thread.
@@ -187,13 +184,7 @@ pub fn App(comptime Backend: type) type {
             /// Runs the views that workers woke since the last drain.
             fn drainWakes(window: *Window, io: Io) !void {
                 var tokens: [input.Wake.capacity]input.Wake.Token = undefined;
-                const drained = window.queue.drain(io, &tokens);
-                try window.content.wake(drained);
-                const woken = switch (drained) {
-                    .tokens => |posted| posted.len != 0,
-                    .everything => true,
-                };
-                if (woken and window.content.needsFrame()) window.has_input = true;
+                try window.content.wake(window.queue.drain(io, &tokens));
             }
 
             /// Hands the platform what the window's bodies asked of it since
@@ -314,39 +305,47 @@ pub fn App(comptime Backend: type) type {
             try window.content.dispatch(envelope.event);
             window.showCursor();
             switch (envelope.event) {
-                .frame_ready => {
-                    window.pace = .ready;
-                    return;
-                },
-                .close_requested => return app.closeWindow(window),
+                .frame_ready => window.pace = .ready,
+                .close_requested => app.closeWindow(window),
                 .resize => if (window.pace == .unsized) {
                     window.pace = .ready;
                 },
                 else => {},
             }
-            if (window.content.needsFrame()) window.has_input = true;
         }
 
         /// Draws every window that needs a frame and that the platform
-        /// takes a frame of. A window that moves on after its frame asks
-        /// the platform to say when it takes the next.
+        /// takes a frame of, and asks the platform to say when it takes the
+        /// next. The renderer's present carries the request where the
+        /// platform can leave it for one, and the platform sends it itself
+        /// for a frame that no present carries.
         fn drawChanged(app: *Self) !void {
             for (app.windows.items) |window| {
+                // A present that failed committed nothing, and the renderer
+                // is done with its frame, so the platform may commit now.
+                if (window.pace == .presenting and takeMissedPresent(&window.content.renderer)) {
+                    window.platform.requestFrame();
+                    window.pace = .waiting;
+                }
                 if (window.pace != .ready or backend.isSuspended(window.platform)) continue;
                 try window.content.runFrameTimers();
                 if (!window.content.needsFrame()) continue;
+                const is_on_present = requestFrameOnPresent(window.platform);
                 try window.content.frame();
                 window.showCursor();
                 const drawn = window.content.core.stats;
                 app.stats.frames += 1;
                 app.stats.views_rendered += drawn.views_rendered;
                 app.stats.event_views += drawn.event_views;
-                if (window.isMoving()) {
+                app.stats.frame_requests += 1;
+                if (is_on_present and takePresent(&window.content.renderer)) {
+                    window.pace = .presenting;
+                } else {
+                    // The renderer presents nothing of this frame, so no
+                    // commit of its own can meet the platform's.
                     window.platform.requestFrame();
                     window.pace = .waiting;
-                    app.stats.frame_requests += 1;
                 }
-                window.has_input = false;
             }
         }
 
@@ -384,7 +383,49 @@ pub fn App(comptime Backend: type) type {
     };
 }
 
+/// Asks the platform to say when it takes the frame that the renderer
+/// presents next, with a request that waits for the present's commit, and
+/// returns true, where `window`, a pointer to a platform's window, declares
+///
+///     requestFrameOnPresent(window: *Window) void
+///
+/// A window that does not has only `requestFrame`, which commits its
+/// request at once, and this returns false. The calls are made only where
+/// a type declares them, as std/json/Stringify.zig calls `jsonStringify`.
+fn requestFrameOnPresent(window: anytype) bool {
+    const Window = @typeInfo(@TypeOf(window)).pointer.child;
+    if (std.meta.hasFn(Window, "requestFrameOnPresent")) {
+        window.requestFrameOnPresent();
+        return true;
+    }
+    return false;
+}
+
+/// Whether a draw since the last call handed `renderer` a frame that it
+/// presents on the window's surface, where the renderer declares
+///
+///     takePresent(renderer: *Renderer) bool
+///
+/// A renderer that does not presents nothing there, and its frames carry
+/// no request of the platform's.
+fn takePresent(renderer: anytype) bool {
+    const Renderer = @typeInfo(@TypeOf(renderer)).pointer.child;
+    return if (std.meta.hasFn(Renderer, "takePresent")) renderer.takePresent() else false;
+}
+
+/// Whether a frame that `renderer` was to present has failed to reach the
+/// window's surface since the last call, where the renderer declares
+///
+///     takeMissedPresent(renderer: *Renderer) bool
+///
+/// and false where it does not.
+fn takeMissedPresent(renderer: anytype) bool {
+    const Renderer = @typeInfo(@TypeOf(renderer)).pointer.child;
+    return if (std.meta.hasFn(Renderer, "takeMissedPresent")) renderer.takeMissedPresent() else false;
+}
+
 const testing = std.testing;
+const Scene = @import("scene.zig").Scene;
 const Tape = @import("Tape.zig");
 const Ui = @import("Ui.zig");
 
@@ -412,8 +453,12 @@ const Script = struct {
     pub const Window = struct {
         number: input.WindowId,
         logical_size: geometry.Size,
-        /// How many times the app asked to hear when the next frame is due.
+        /// How many times the app asked to hear when the next frame is due
+        /// with a request that the platform commits itself.
         frame_requests: u32 = 0,
+        /// How many times the app asked to hear when the next frame is due
+        /// with a request that the renderer's next present carries.
+        present_requests: u32 = 0,
         /// How many times something asked `wait` to return.
         wake_requests: u32 = 0,
         /// The shapes `setCursor` gave the pointer, oldest first.
@@ -456,6 +501,10 @@ const Script = struct {
 
         pub fn requestFrame(window: *Window) void {
             window.frame_requests += 1;
+        }
+
+        pub fn requestFrameOnPresent(window: *Window) void {
+            window.present_requests += 1;
         }
 
         pub fn wake(window: *Window) void {
@@ -527,6 +576,66 @@ const Scripted = struct {
 };
 
 const TestApp = App(Scripted);
+
+/// The testing backend's renderer, presenting each frame it draws on the
+/// window's surface as the Vulkan renderer does on a window. A test makes
+/// the next frame show nothing new, or says that a present failed, as the
+/// Vulkan renderer's worker does once it is done with a frame whose
+/// swapchain was out of date. A wrapper over `internal_renderer`, as
+/// `std.testing.FailingAllocator` wraps its `internal_allocator`
+/// (std/testing/FailingAllocator.zig).
+const PresentingRenderer = struct {
+    internal_renderer: TestBackend.Renderer,
+    /// Whether the next draw presents. It goes back to true after each.
+    presents_next: bool = true,
+    /// Whether a draw since the last `takePresent` handed over a frame to
+    /// present.
+    has_present: bool = false,
+    /// Whether a present failed since the last `takeMissedPresent`.
+    has_missed: bool = false,
+
+    pub fn init(gpa: Allocator, io: Io, surface: backend.Surface, size: [2]u32) !PresentingRenderer {
+        return .{ .internal_renderer = try .init(gpa, io, surface, size) };
+    }
+
+    pub fn deinit(renderer: *PresentingRenderer) void {
+        renderer.internal_renderer.deinit();
+    }
+
+    pub fn resize(renderer: *PresentingRenderer, size: [2]u32) !void {
+        try renderer.internal_renderer.resize(size);
+    }
+
+    pub fn draw(renderer: *PresentingRenderer, drawn: *const Scene) !void {
+        try renderer.internal_renderer.draw(drawn);
+        defer renderer.presents_next = true;
+        if (renderer.presents_next) renderer.has_present = true;
+    }
+
+    pub fn takePresent(renderer: *PresentingRenderer) bool {
+        defer renderer.has_present = false;
+        return renderer.has_present;
+    }
+
+    pub fn takeMissedPresent(renderer: *PresentingRenderer) bool {
+        defer renderer.has_missed = false;
+        return renderer.has_missed;
+    }
+
+    /// How many scenes it was handed.
+    fn draws(renderer: *const PresentingRenderer) u32 {
+        return renderer.internal_renderer.draws;
+    }
+};
+
+/// The scripted platform, with a renderer that presents.
+const Presenting = struct {
+    pub const Platform = Script;
+    pub const Renderer = PresentingRenderer;
+    pub const Text = Scripted.Text;
+};
+
+const PresentingApp = App(Presenting);
 
 /// A view that counts its runs and its end in a place its props point at.
 const Probe = struct {
@@ -703,8 +812,8 @@ test "the app hands the platform what bodies copy and ask to paste, and where th
     try testing.expectEqual(2, platform.text_input_calls);
 }
 
-/// Wakes `app` once with `events`.
-fn wake(app: *TestApp, events: []const input.Envelope) !void {
+/// Wakes `app`, an app on the scripted platform, once with `events`.
+fn wake(app: anytype, events: []const input.Envelope) !void {
     app.platform.wakes = &.{events};
     try app.poll(.none);
 }
@@ -1155,10 +1264,11 @@ test "a timer that is due runs its view, which the next frame the platform takes
     try wake(&app, &.{frameReady(0)});
     try testing.expectEqual(2, window.content.renderer.draws);
     try testing.expectEqual(3, log.runs);
-    // Only the timer asked for that frame, so it asked for no next one.
-    try testing.expectEqual(1, window.platform.frame_requests);
+    // Only the timer asked for that frame, and it asks for the next as
+    // every frame does.
+    try testing.expectEqual(2, window.platform.frame_requests);
 
-    // It asked once, and nothing is left to wake for.
+    // The timer asked once, and nothing is left to wake for.
     try wake(&app, &.{frameReady(0)});
     try testing.expectEqual(1, log.heard);
     try testing.expectEqual(.none, std.meta.activeTag(app.platform.timeout));
@@ -1184,9 +1294,9 @@ test "a view that asks for the next frame runs and draws once for each frame the
     try wake(&app, &.{frameReady(0)});
     try testing.expectEqual(3, log.heard);
     try testing.expectEqual(4, window.content.renderer.draws);
-    // Each frame of the animation asked for the next, and the frame that
-    // ended it asked for none.
-    try testing.expectEqual(3, window.platform.frame_requests);
+    // Each frame asked for the next, the one that ended the animation too,
+    // and the answer to that one found nothing to draw.
+    try testing.expectEqual(4, window.platform.frame_requests);
 }
 
 /// A view that runs every period its props give, a second unless they say
@@ -1209,14 +1319,15 @@ const Ticker = struct {
     }
 };
 
-/// Moves the clock of `app` on by `by`, and wakes it once with no event, as
-/// a platform does whose sleep ended at a deadline.
-fn tick(app: *TestApp, by: Io.Duration) !void {
+/// Moves the clock of `app`, an app on the scripted platform, on by `by`,
+/// and wakes it once with no event, as a platform does whose sleep ended at
+/// a deadline.
+fn tick(app: anytype, by: Io.Duration) !void {
     app.now = app.now.?.addDuration(by);
     try wake(app, &.{});
 }
 
-test "an idle clock wakes once for each tick, and its frames ask the platform for nothing" {
+test "an idle clock wakes for each tick and for the platform's answer to the tick's frame" {
     var log: Ticker.Log = .{};
     var app: TestApp = try .init(testing.allocator, testing.io, .{});
     defer app.deinit();
@@ -1233,12 +1344,162 @@ test "an idle clock wakes once for each tick, and its frames ask the platform fo
         try tick(&app, .fromSeconds(1));
         try testing.expectEqual(ticks, log.ticks);
         try testing.expectEqual(ticks + 1, window.content.renderer.draws);
+        // The answer to the tick's frame draws nothing.
+        try wake(&app, &.{frameReady(0)});
+        try testing.expectEqual(ticks + 1, window.content.renderer.draws);
     }
-    try testing.expectEqual(5, app.stats.wakeups - before.wakeups);
+    try testing.expectEqual(10, app.stats.wakeups - before.wakeups);
     try testing.expectEqual(5, app.stats.frames - before.frames);
-    // The frame of the window's size asked for the next. No tick did.
-    try testing.expectEqual(1, window.platform.frame_requests);
-    try testing.expectEqual(before.frame_requests, app.stats.frame_requests);
+    try testing.expectEqual(6, window.platform.frame_requests);
+    try testing.expectEqual(5, app.stats.frame_requests - before.frame_requests);
+}
+
+test "a frame waits for the answer to the frame before, which the present of that frame asked for" {
+    var log: Ticker.Log = .{};
+    var app: PresentingApp = try .init(testing.allocator, testing.io, .{});
+    defer app.deinit();
+    app.now = .zero;
+    const window = try app.openWindow(Ticker, .{ .log = &log }, .{});
+    const renderer = &window.content.renderer;
+    const platform = window.platform;
+    try wake(&app, &.{resized(0, 400, 300)});
+    try testing.expectEqual(1, renderer.draws());
+    // The platform left the request for the present, and committed none
+    // of its own.
+    try testing.expectEqual(1, platform.present_requests);
+    try testing.expectEqual(0, platform.frame_requests);
+
+    // The tick runs the view, and the frame waits for the platform.
+    try tick(&app, .fromSeconds(1));
+    try testing.expectEqual(1, log.ticks);
+    try testing.expectEqual(1, renderer.draws());
+    try wake(&app, &.{frameReady(0)});
+    try testing.expectEqual(2, renderer.draws());
+    try testing.expectEqual(2, platform.present_requests);
+    try testing.expectEqual(0, platform.frame_requests);
+    try testing.expectEqual(2, app.stats.frame_requests);
+}
+
+/// A view that runs every second, as a clock does, and shows its ticks as
+/// the width of a bar, over a button whose clicks it counts.
+const Watch = struct {
+    pub const Props = struct { log: *Log };
+
+    const Log = struct {
+        ticks: u32 = 0,
+        clicks: u32 = 0,
+    };
+
+    pub fn render(_: *Watch, ui: *Ui, props: Props) !void {
+        if (ui.isDue(Ticker.tick_id)) props.log.ticks += 1;
+        ui.runEvery(Ticker.tick_id, .fromSeconds(1));
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        const width: f32 = @floatFromInt(10 * (props.log.ticks + 1));
+        ui.close(ui.open(.{ .width = .{ .fixed = width }, .height = .{ .fixed = 10 }, .background = .rgb(0x336699) }));
+        const button = ui.open(.{ .id = .named("button"), .width = .{ .fixed = 100 }, .height = .{ .fixed = 40 }, .clickable = true });
+        ui.close(button);
+        if (ui.wasClicked(button)) props.log.clicks += 1;
+    }
+
+    /// The width of the bar in the scene that `renderer` was handed last.
+    fn drawnWidth(renderer: *const PresentingRenderer) !f32 {
+        const records = try renderer.internal_renderer.records(testing.allocator);
+        defer testing.allocator.free(records);
+        return records[0].rect.w;
+    }
+};
+
+test "a window whose frame goes unanswered draws nothing more, while its timers and input run its views and the app's other windows draw" {
+    var log: Watch.Log = .{};
+    var other_log: Ticker.Log = .{};
+    var app: PresentingApp = try .init(testing.allocator, testing.io, .{});
+    defer app.deinit();
+    app.now = .zero;
+    const covered = try app.openWindow(Watch, .{ .log = &log }, .{});
+    const other = try app.openWindow(Ticker, .{ .log = &other_log }, .{});
+    try wake(&app, &.{ resized(0, 400, 300), resized(1, 400, 300) });
+    try wake(&app, &.{ frameReady(0), frameReady(1) });
+
+    // The tick's frame goes to the first window's surface, and from here on
+    // the compositor hides that window and answers nothing of it, as cage
+    // does under a newer window.
+    try tick(&app, .fromSeconds(1));
+    try testing.expectEqual(2, covered.content.renderer.draws());
+    try testing.expectEqual(20, try Watch.drawnWidth(&covered.content.renderer));
+    for (2..5) |ticks| {
+        try wake(&app, &.{frameReady(1)});
+        try tick(&app, .fromSeconds(1));
+        try testing.expectEqual(ticks, log.ticks);
+        try testing.expectEqual(ticks + 1, other.content.renderer.draws());
+    }
+    try wake(&app, &.{ leftButton(0, 50, 30, true), leftButton(0, 50, 30, false) });
+    try testing.expectEqual(1, log.clicks);
+    // Nothing more went to the hidden window's renderer or its platform.
+    try testing.expectEqual(2, covered.content.renderer.draws());
+    try testing.expectEqual(2, covered.platform.present_requests);
+    try testing.expectEqual(0, covered.platform.frame_requests);
+
+    // The window shows, and the compositor answers what its last present
+    // carried. One frame shows what its views hold now.
+    try wake(&app, &.{frameReady(0)});
+    try testing.expectEqual(3, covered.content.renderer.draws());
+    try testing.expectEqual(50, try Watch.drawnWidth(&covered.content.renderer));
+}
+
+test "a frame that presents nothing, or whose present fails, sends its request with a commit of the platform's own" {
+    var log: Probe.Log = .{};
+    var app: PresentingApp = try .init(testing.allocator, testing.io, .{});
+    defer app.deinit();
+    const window = try app.openWindow(Probe, .{ .log = &log }, .{});
+    const renderer = &window.content.renderer;
+    const platform = window.platform;
+    try wake(&app, &.{resized(0, 400, 300)});
+    try wake(&app, &.{frameReady(0)});
+
+    // A frame that shows nothing new reaches no present, so the platform
+    // commits the request at once.
+    renderer.presents_next = false;
+    window.invalidate();
+    try wake(&app, &.{});
+    try testing.expectEqual(2, renderer.draws());
+    try testing.expectEqual(2, platform.present_requests);
+    try testing.expectEqual(1, platform.frame_requests);
+    try wake(&app, &.{frameReady(0)});
+
+    // A present that fails commits nothing either. The renderer says so
+    // once it is done with the frame, which may be after the loop went to
+    // sleep, and the loop then sends the request, once.
+    window.invalidate();
+    try wake(&app, &.{});
+    try testing.expectEqual(3, renderer.draws());
+    try testing.expectEqual(1, platform.frame_requests);
+    renderer.has_missed = true;
+    try wake(&app, &.{});
+    try testing.expectEqual(2, platform.frame_requests);
+    try wake(&app, &.{});
+    try testing.expectEqual(2, platform.frame_requests);
+    try wake(&app, &.{frameReady(0)});
+    window.invalidate();
+    try wake(&app, &.{});
+    try testing.expectEqual(4, renderer.draws());
+    try testing.expectEqual(4, platform.present_requests);
+}
+
+test requestFrameOnPresent {
+    const Committing = struct {
+        frame_requests: u32 = 0,
+
+        pub fn requestFrame(window: *@This()) void {
+            window.frame_requests += 1;
+        }
+    };
+    var committing: Committing = .{};
+    try testing.expect(!requestFrameOnPresent(&committing));
+    var scripted: Script.Window = .{ .number = windowId(0), .logical_size = .{ .w = 1, .h = 1 } };
+    try testing.expect(requestFrameOnPresent(&scripted));
+    try testing.expectEqual(1, scripted.present_requests);
+    try testing.expectEqual(0, scripted.frame_requests);
 }
 
 test "a timer that comes due faster than a display shows frames draws when the platform takes one" {
@@ -1356,14 +1617,14 @@ test "a suspended window draws nothing while its timers run its views, and one f
     try testing.expectEqual(1, renderer.draws);
     try testing.expectEqual(1, app.stats.frames);
 
-    // One frame, which shows the fifth tick and asks the platform for
-    // nothing, as the frame of a tick does.
+    // One frame, which shows the fifth tick and asks for the next.
     window.platform.is_suspended = false;
     try wake(&app, &.{});
     try testing.expectEqual(2, renderer.draws);
     try testing.expectEqual(60, try Bar.drawnWidth(window));
-    try testing.expectEqual(1, window.platform.frame_requests);
+    try testing.expectEqual(2, window.platform.frame_requests);
 
+    try wake(&app, &.{frameReady(0)});
     try tick(&app, .fromSeconds(1));
     try testing.expectEqual(3, renderer.draws);
     try testing.expectEqual(70, try Bar.drawnWidth(window));
