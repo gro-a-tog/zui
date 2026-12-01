@@ -985,8 +985,10 @@ pub fn runNextFrame(ui: *Ui, id: Tape.Id) void {
 /// views above it run too, and their timers are not due.
 pub fn isDue(ui: *const Ui, id: Tape.Id) bool {
     if (ui.mode != .event or ui.err != null) return false;
-    const fired = ui.core.firing orelse return false;
-    return fired.view == ui.current and fired.id == id;
+    return switch (ui.core.delivery.?) {
+        .timer => |due| due.view == ui.current and due.id == id,
+        else => false,
+    };
 }
 
 /// The window's clock: a reading of the awake clock that the app took when
