@@ -58,6 +58,18 @@
 //! wait until the worker has finished every frame it was handed, since they
 //! replace or read what it draws into.
 //!
+//! On a window, `draw` decides whether a frame presents: when the scene
+//! changed, or when the window shows nothing of the canvas yet. The worker
+//! presents exactly those frames, so the caller's thread learns from
+//! `takePresent` whether a present will commit the window's surface, and
+//! the platform can leave something for that commit to carry, such as a
+//! request to hear when the compositor takes the frame. A caller that gets
+//! that answer before it draws again never hands the worker a frame while
+//! the driver would wait in the present for the frame before, which a
+//! compositor that hides the window withholds. A present that fails
+//! commits nothing, and `takeMissedPresent` says so once the worker is done
+//! with it.
+//!
 //! The instance and the device are not the renderer's. A `Context` holds
 //! them for every renderer of an app, and `Context.zig` says why one per
 //! renderer fails.
@@ -128,6 +140,21 @@ is_kept: bool = false,
 /// The frame that the worker last submitted, whose timestamps and pixels
 /// `gpuNanoseconds` and `pixelsDrawn` read. Null when it drew nothing.
 submitted: ?*Frame = null,
+/// Whether the next draw on a window presents even when its scene has no
+/// damage, because the window shows nothing of the canvas: the swapchain is
+/// new, or a frame before failed to reach the surface. Only the caller's
+/// thread reads and writes it.
+must_present: bool = false,
+/// Whether a draw since the last `takePresent` handed the worker a frame to
+/// present. Only the caller's thread reads and writes it.
+has_present: bool = false,
+/// How many frames that `draw` handed the worker to present failed to reach
+/// the surface, counted from the first and wrapping. Guarded by `lock`.
+misses: u32 = 0,
+/// `misses` as the last draw saw it, and as the last `takeMissedPresent`
+/// saw it. Only the caller's thread reads and writes them.
+misses_drawn: u32 = 0,
+misses_taken: u32 = 0,
 
 /// Whether the worker runs.
 const Worker = union(enum) {
@@ -296,6 +323,10 @@ const Snapshot = struct {
     background: geometry.Color = .transparent,
     /// The device pixels that changed since the frame before.
     damage: scene.Damage = .{},
+    /// Whether the frame goes to the window's surface. `draw` decides it on
+    /// the caller's thread, which then knows whether a present will commit
+    /// the surface, and the worker presents exactly the frames it says.
+    presents: bool = false,
     items: std.ArrayList(scene.DrawItem) = .empty,
     /// The bounds of each item's segment, by the item's index, which say
     /// what of the target the item can reach.
@@ -547,6 +578,7 @@ pub fn init(gpa: Allocator, io: std.Io, context: *Context, surface: zui.backend.
         .pipeline = pipeline,
         .target = target,
         .frames = frames,
+        .must_present = window_surface != null,
     };
 }
 
@@ -603,6 +635,7 @@ pub fn resize(renderer: *Renderer, size: [2]u32) !void {
         .window => |*window| {
             if (std.mem.eql(u32, &window.swapchain.size, &size)) return;
             try renderer.replaceSwapchain(window, size);
+            renderer.must_present = true;
         },
     }
 }
@@ -634,6 +667,10 @@ fn replaceSwapchain(renderer: *Renderer, window: *Window, size: [2]u32) !void {
 /// changed and the uploaded texels to memory the GPU reads, and the rest of
 /// what the worker reads to the frame's snapshot. An error the worker met
 /// with an earlier frame comes back from this draw and every later one.
+///
+/// On a window, `draw` decides whether the frame presents, and `takePresent`
+/// tells the caller. A present commits the window's surface, so it carries
+/// what the platform asked of the next commit before the draw.
 pub fn draw(renderer: *Renderer, drawn: *const scene.Scene) !void {
     const device = renderer.device;
     try renderer.waitForWorker(frame_count - 1);
@@ -648,7 +685,30 @@ pub fn draw(renderer: *Renderer, drawn: *const scene.Scene) !void {
     try ensureCapacity(&frame.staging, device, staged_size, .transfer_source);
     stageUploads(frame, drawn);
     try frame.snapshot.copy(renderer.gpa, drawn);
+    frame.snapshot.presents = renderer.decidePresent(drawn);
     try renderer.handOff(frame);
+}
+
+/// Whether a frame of `drawn` goes to the window's surface: on a window,
+/// when the scene changed, or when the window shows nothing of the canvas.
+/// The worker presents what this decides, so the caller's thread knows
+/// whether a present will commit the surface, and may commit it itself
+/// when none will.
+fn decidePresent(renderer: *Renderer, drawn: *const scene.Scene) bool {
+    if (renderer.surface == null) return false;
+    const io = renderer.io;
+    renderer.lock.lockUncancelable(io);
+    const misses = renderer.misses;
+    renderer.lock.unlock(io);
+    // A frame that missed never showed, whatever this one's damage says.
+    if (misses != renderer.misses_drawn) {
+        renderer.misses_drawn = misses;
+        renderer.must_present = true;
+    }
+    if (!renderer.must_present and drawn.damage.isEmpty()) return false;
+    renderer.must_present = false;
+    renderer.has_present = true;
+    return true;
 }
 
 /// Gives the worker `frame`, which is ready to record, and starts the worker
@@ -671,7 +731,8 @@ fn handOff(renderer: *Renderer, frame: *Frame) !void {
         .unavailable => {
             renderer.handed +%= 1;
             renderer.finished +%= 1;
-            try renderer.record(frame);
+            const is_shown = try renderer.record(frame);
+            if (frame.snapshot.presents and !is_shown) renderer.misses +%= 1;
         },
     }
 }
@@ -698,17 +759,49 @@ fn work(renderer: *Renderer) std.Io.Cancelable!void {
             while (renderer.handed == renderer.finished) try renderer.handed_changed.wait(io, &renderer.lock);
             break :next renderer.finished;
         };
-        const result = renderer.record(&renderer.frames[next % frame_count]);
+        const frame = &renderer.frames[next % frame_count];
+        const result = renderer.record(frame);
         {
             renderer.lock.lockUncancelable(io);
             defer renderer.lock.unlock(io);
             renderer.finished = next +% 1;
-            result catch |err| {
+            const is_shown = result catch |err| failed: {
                 if (renderer.failure == null) renderer.failure = err;
+                break :failed false;
             };
+            if (frame.snapshot.presents and !is_shown) renderer.misses +%= 1;
         }
         renderer.finished_changed.signal(io);
     }
+}
+
+/// Whether a draw since the last call handed the worker a frame that it
+/// presents on the window's surface. A present commits the surface, and so
+/// carries what the window's platform asked of the next commit before the
+/// draw, such as a request to hear when the compositor takes the frame. A
+/// headless renderer presents nothing.
+///
+/// Not thread-safe: call it from the thread that draws.
+pub fn takePresent(renderer: *Renderer) bool {
+    defer renderer.has_present = false;
+    return renderer.has_present;
+}
+
+/// Whether a frame that a draw handed the worker to present has failed to
+/// reach the window's surface since the last call, as one does on a
+/// swapchain that is out of date. Such a frame committed nothing, so what
+/// the platform asked of the next commit is still to be sent. The worker is
+/// done with that frame, and the next draw presents even with no damage,
+/// since the frame never showed.
+///
+/// Not thread-safe: call it from the thread that draws.
+pub fn takeMissedPresent(renderer: *Renderer) bool {
+    const io = renderer.io;
+    renderer.lock.lockUncancelable(io);
+    const misses = renderer.misses;
+    renderer.lock.unlock(io);
+    defer renderer.misses_taken = misses;
+    return misses != renderer.misses_taken;
 }
 
 /// Blocks until the GPU has finished every frame drawn so far, and returns
@@ -719,24 +812,33 @@ pub fn waitIdle(renderer: *Renderer) !void {
 }
 
 /// Records the commands of `frame` from its snapshot, submits them, and on a
-/// window presents the picture. The frame draws the snapshot's damage, or
-/// all of the target when its image holds nothing to keep, and a frame with
-/// nothing to draw acquires no image and presents nothing.
-fn record(renderer: *Renderer, frame: *Frame) vk.Error!void {
+/// window presents the picture. Returns whether the picture reached the
+/// window's surface. The frame draws the snapshot's damage, or all of the
+/// target when its image holds nothing to keep. A headless frame with
+/// nothing to draw, and a window's frame that `draw` said does not present,
+/// acquire no image and present nothing.
+fn record(renderer: *Renderer, frame: *Frame) vk.Error!bool {
     const device = renderer.device;
     const drawn = &frame.snapshot;
     renderer.submitted = null;
     frame.pixels_drawn = 0;
     const commands = frame.commands;
-    if (renderer.areasToDraw(drawn).isEmpty()) {
+    const is_drawn = switch (renderer.target) {
+        .headless => !renderer.areasToDraw(drawn).isEmpty(),
+        // The caller's thread commits the surface itself when no present
+        // will, so a frame it was told presents nothing must not.
+        .window => drawn.presents,
+    };
+    if (!is_drawn) {
         // Nothing shows another pixel, but the textures take what the
         // scene added to the atlases, which the core forgets after `draw`.
-        if (drawn.uploads.items.len == 0) return;
+        if (drawn.uploads.items.len == 0) return false;
         try commands.begin();
         renderer.recordUploads(commands, frame, drawn);
         try commands.end();
         try device.resetFence(frame.finished);
-        return renderer.context.submit(renderer.io, commands, .{ .fence = frame.finished });
+        try renderer.context.submit(renderer.io, commands, .{ .fence = frame.finished });
+        return false;
     }
 
     const acquired: ?u32 = switch (renderer.target) {
@@ -748,13 +850,16 @@ fn record(renderer: *Renderer, frame: *Frame) vk.Error!void {
                 // Its damage never reached the image, so the next frame
                 // draws all of it.
                 renderer.is_kept = false;
-                return;
+                return false;
             };
         },
     };
     // A swapchain made again just now holds nothing, and neither does its
-    // image to draw into.
-    const drawing = renderer.areasToDraw(drawn);
+    // image to draw into. A frame that presents shows all of the target
+    // when its damage lies wholly in the pixel by which a scene can
+    // overhang the target.
+    var drawing = renderer.areasToDraw(drawn);
+    if (drawing.isEmpty()) drawing.add(.{ .w = renderer.target.size()[0], .h = renderer.target.size()[1] });
     const is_whole = !renderer.is_kept;
     renderer.is_kept = false;
     for (drawing.rects()) |rect| frame.pixels_drawn += rect.pixels();
@@ -786,6 +891,7 @@ fn record(renderer: *Renderer, frame: *Frame) vk.Error!void {
             try renderer.context.submit(renderer.io, commands, .{ .fence = frame.finished });
             renderer.is_kept = true;
             renderer.submitted = frame;
+            return false;
         },
         .window => |*window| {
             const index = acquired.?;
@@ -795,9 +901,9 @@ fn record(renderer: *Renderer, frame: *Frame) vk.Error!void {
             renderer.submitted = frame;
             var changed: [scene.Damage.capacity]vk.Area = undefined;
             for (changed[0..drawing.rects().len], drawing.rects()) |*area, rect| area.* = areaOf(rect);
-            if (!try renderer.context.present(renderer.io, &window.swapchain, index, rendered, changed[0..drawing.rects().len])) {
-                try renderer.replaceSwapchain(window, window.swapchain.size);
-            }
+            if (try renderer.context.present(renderer.io, &window.swapchain, index, rendered, changed[0..drawing.rects().len])) return true;
+            try renderer.replaceSwapchain(window, window.swapchain.size);
+            return false;
         },
     }
 }
