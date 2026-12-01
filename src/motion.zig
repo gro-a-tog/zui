@@ -15,6 +15,7 @@ pub const Transition = @import("motion/transition.zig").Transition;
 
 pub const interpolate = @import("motion/interpolate.zig");
 pub const lerp = interpolate.lerp;
+pub const matrix = @import("motion/matrix.zig");
 pub const time = @import("motion/time.zig");
 
 test {

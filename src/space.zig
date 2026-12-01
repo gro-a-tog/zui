@@ -125,6 +125,15 @@ pub const Mat4 = extern struct {
         return flat;
     }
 
+    /// Whether a plane that this accumulated 3D transformation matrix
+    /// places shows its back to the viewer, by the test of css-transforms-2
+    /// (`Overview.bs`, lines 943 to 946): the component in row 3, column 3 is
+    /// negative. A positive scale on the whole matrix keeps the answer, so a
+    /// matrix to device pixels gives the same one.
+    pub fn showsBack(self: Mat4) bool {
+        return self.r2.z < 0;
+    }
+
     /// CSS's `translate3d(x, y, z)`.
     pub fn translation(delta: Vec3) Mat4 {
         return .{
@@ -312,6 +321,16 @@ test "a homography and its inverse undo each other" {
     const again = back.apply(on_screen[0] / on_screen[2], on_screen[1] / on_screen[2]);
     try std.testing.expectApproxEqAbs(@as(f32, 12), again[0] / again[2], 1e-3);
     try std.testing.expectApproxEqAbs(@as(f32, -7), again[1] / again[2], 1e-3);
+}
+
+test "a plane shows its back past a quarter turn, whatever the perspective it is seen through" {
+    try std.testing.expect(!Mat4.identity.showsBack());
+    try std.testing.expect(!Mat4.rotationY(1.5).showsBack());
+    try std.testing.expect(Mat4.rotationY(1.65).showsBack());
+    try std.testing.expect(Mat4.rotationX(-3).showsBack());
+    const seen = Mat4.scaling(.{ .x = 2, .y = 2, .z = 2 }).times(Mat4.perspective(300).about(.{ .x = 50, .y = 40, .z = 0 }));
+    try std.testing.expect(seen.times(Mat4.rotationY(2).about(.{ .x = 80, .y = 0, .z = 0 })).showsBack());
+    try std.testing.expect(!seen.times(Mat4.rotationY(1).about(.{ .x = 80, .y = 0, .z = 0 })).showsBack());
 }
 
 test "a half-plane keeps its points through a map into its plane" {
