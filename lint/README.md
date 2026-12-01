@@ -33,8 +33,9 @@ on the line above, with the reason after the dash:
 
 ## The project's rules
 
-These come from tako's lint package, and the rule files are its copies
-unchanged, so that a fix to a rule can travel between the two.
+These come from tako's lint package, so that a fix to a rule can travel
+between the two. `no_c_outside_ffi` differs in its messages alone: tako's
+name the GTK helpers of its desktop client, and zui's name an FFI directory.
 
 | Rule | Flags |
 |---|---|

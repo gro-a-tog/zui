@@ -2,12 +2,11 @@
 //! `@constCast`, the type `anyopaque`, C pointers (`[*c]T`), and an import of
 //! translated C headers.
 //!
-//! The app reaches GTK through generated bindings, which are typed. `src/ffi`
-//! holds what they do not give, and is the only directory that casts a
-//! pointer. Code everywhere else holds no pointer to an untyped C object.
+//! zui reaches C through typed wrappers. An FFI directory holds them and is
+//! the only place that casts a pointer. Code everywhere else holds no pointer
+//! to an untyped C object.
 //!
-//! A directory that is allowed raw C turns the rule off in its own
-//! `zlinter.zon`:
+//! An FFI directory is one that turns the rule off in its own `zlinter.zon`:
 //!
 //! ```zig
 //! .{ .rules = .{ .no_c_outside_ffi = .{ .severity = .off } } }
@@ -79,23 +78,23 @@ fn describe(tree: Ast, node: Ast.Node.Index, config: Config) ?[]const u8 {
     switch (tree.nodeTag(node)) {
         .identifier => {
             if (std.mem.eql(u8, tree.tokenSlice(tree.nodeMainToken(node)), "anyopaque"))
-                return "`anyopaque` is an untyped C pointee. Use a type from the bindings, or give the call a typed form in src/ffi";
+                return "`anyopaque` is an untyped C pointee. Keep it in an FFI directory, behind a wrapper that gives the call a typed form";
         },
         .builtin_call, .builtin_call_comma, .builtin_call_two, .builtin_call_two_comma => {
             const name = tree.tokenSlice(tree.nodeMainToken(node));
             for (pointer_casts) |pointer_cast| {
                 if (std.mem.eql(u8, name, pointer_cast))
-                    return "A pointer cast belongs in src/ffi. Use gobject.ext.as or gobject.ext.cast, or give the call a typed form there";
+                    return "A pointer cast belongs in an FFI directory, one whose zlinter.zon turns no_c_outside_ffi off. Give the call a typed form there";
             }
             if (std.mem.eql(u8, name, "@import") and importsAnyOf(tree, node, config.c_modules))
-                return "Translated C headers are for src/ffi. Import the generated bindings instead";
+                return "Translated C headers are for an FFI directory. Import its typed wrappers instead";
         },
         else => {},
     }
 
     const ptr_type = tree.fullPtrType(node) orelse return null;
     if (ptr_type.size == .c)
-        return "A C pointer belongs in src/ffi. Use a slice or a single-item pointer";
+        return "A C pointer belongs in an FFI directory. Use a slice or a single-item pointer";
     return null;
 }
 
@@ -131,37 +130,37 @@ test "flags pointer casts, anyopaque, C pointers and the raw C import" {
                 .rule_id = "no_c_outside_ffi",
                 .severity = .@"error",
                 .slice = "@constCast(state.window)",
-                .message = "A pointer cast belongs in src/ffi. Use gobject.ext.as or gobject.ext.cast, or give the call a typed form there",
+                .message = "A pointer cast belongs in an FFI directory, one whose zlinter.zon turns no_c_outside_ffi off. Give the call a typed form there",
             },
             .{
                 .rule_id = "no_c_outside_ffi",
                 .severity = .@"error",
                 .slice = "[*c]const u8",
-                .message = "A C pointer belongs in src/ffi. Use a slice or a single-item pointer",
+                .message = "A C pointer belongs in an FFI directory. Use a slice or a single-item pointer",
             },
             .{
                 .rule_id = "no_c_outside_ffi",
                 .severity = .@"error",
                 .slice = "@ptrCast(@alignCast(data))",
-                .message = "A pointer cast belongs in src/ffi. Use gobject.ext.as or gobject.ext.cast, or give the call a typed form there",
+                .message = "A pointer cast belongs in an FFI directory, one whose zlinter.zon turns no_c_outside_ffi off. Give the call a typed form there",
             },
             .{
                 .rule_id = "no_c_outside_ffi",
                 .severity = .@"error",
                 .slice = "@alignCast(data)",
-                .message = "A pointer cast belongs in src/ffi. Use gobject.ext.as or gobject.ext.cast, or give the call a typed form there",
+                .message = "A pointer cast belongs in an FFI directory, one whose zlinter.zon turns no_c_outside_ffi off. Give the call a typed form there",
             },
             .{
                 .rule_id = "no_c_outside_ffi",
                 .severity = .@"error",
                 .slice = "anyopaque",
-                .message = "`anyopaque` is an untyped C pointee. Use a type from the bindings, or give the call a typed form in src/ffi",
+                .message = "`anyopaque` is an untyped C pointee. Keep it in an FFI directory, behind a wrapper that gives the call a typed form",
             },
             .{
                 .rule_id = "no_c_outside_ffi",
                 .severity = .@"error",
                 .slice = "@import(\"c\")",
-                .message = "Translated C headers are for src/ffi. Import the generated bindings instead",
+                .message = "Translated C headers are for an FFI directory. Import its typed wrappers instead",
             },
         },
     );
@@ -200,7 +199,7 @@ test "c_modules names the modules that hold translated headers" {
                 .rule_id = "no_c_outside_ffi",
                 .severity = .@"error",
                 .slice = "@import(\"strophe_c\")",
-                .message = "Translated C headers are for src/ffi. Import the generated bindings instead",
+                .message = "Translated C headers are for an FFI directory. Import its typed wrappers instead",
             },
         },
     );
