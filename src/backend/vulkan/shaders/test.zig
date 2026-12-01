@@ -61,20 +61,35 @@ const Scene = struct {
 /// target holds them, premultiplied.
 const Pixel = struct { u32, u32, [4]u8 };
 
+/// One host for every test in the binary, as std/testing.zig keeps one
+/// `io_instance`, and as `test_context.zig` keeps one context for the
+/// renderer's tests. Each host loads the driver and unloads it again, and
+/// without a display the NVIDIA driver also loads EGL, whose static TLS
+/// runs out after about twenty loads in one process. So the first test that
+/// draws makes the host, and it lives to the end of the process.
+var host_instance: ?Host = null;
+
+/// The shared host. It outlives every test, so it takes the page allocator
+/// that the test runner builds each test's allocator on, and not
+/// `std.testing.allocator`, which checks for leaks when a test ends.
+fn sharedHost() !*Host {
+    if (host_instance == null) host_instance = try .init(std.heap.page_allocator, .{ .width = size, .height = size });
+    return &host_instance.?;
+}
+
 /// What every program drew for one scene.
 const Drawing = struct {
     pixels: [programs.len][size * size * 4]u8,
 
     fn init(scene: Scene) !Drawing {
-        const gpa = std.testing.allocator;
-        var host: Host = try .init(gpa, .{ .width = size, .height = size });
-        defer host.deinit();
+        const host = try sharedHost();
+        try host.reset();
         for (scene.uploads) |upload| try host.upload(upload.format, upload.page, upload.rect, upload.texels);
 
         var drawing: Drawing = undefined;
         for (programs, &drawing.pixels) |program, *pixels| {
-            var compiled: Host.Program = try .init(&host, program.shaders);
-            defer compiled.deinit(&host);
+            var compiled: Host.Program = try .init(host, program.shaders);
+            defer compiled.deinit(host);
             try host.draw(compiled, scene.frame, scene.records, pixels);
             try save(scene.name, program.name, pixels);
         }
@@ -331,6 +346,18 @@ const scenes = struct {
             .quad(.{ .rect = .{ .x = 20, .y = 4, .w = 16, .h = 16 }, .background = blue, .border_color = yellow, .border_widths = .all(4) }),
             .glyph(.{ .x = 4, .y = 24, .w = 4, .h = 4 }, glyph_source, 1, orange),
             .image(.{ .x = 20, .y = 24, .w = 2, .h = 2 }, image_source, 1, .rgb(0xffffff)),
+        },
+    };
+
+    /// A glyph and an image on each page with nothing uploaded, so every
+    /// texel they sample is zero and they draw nothing.
+    pub const unloaded: Scene = .{
+        .name = "unloaded",
+        .records = &.{
+            .glyph(.{ .x = 20, .y = 24, .w = 4, .h = 4 }, glyph_source, 1, orange),
+            .glyph(.{ .x = 28, .y = 24, .w = 4, .h = 4 }, glyph_source, 0, orange),
+            .image(.{ .x = 30, .y = 10, .w = 8, .h = 8 }, image_source, 1, .rgb(0xffffff)),
+            .image(.{ .x = 44, .y = 10, .w = 2, .h = 2 }, image_source, 0, .rgb(0xffffff)),
         },
     };
 
@@ -648,6 +675,23 @@ test "opacity scales every kind of record" {
         .{ 7, 24, .{ 128, 64, 0, 128 } },
         .{ 20, 24, .{ 128, 0, 0, 128 } },
         .{ 21, 24, .{ 0, 64, 0, 64 } },
+    });
+}
+
+test "a scene samples none of the texels an earlier scene uploaded" {
+    // This scene uploads to both pages of both atlases, where the next
+    // scene's records sample.
+    _ = try Drawing.init(scenes.opacity);
+    const drawing: Drawing = try .init(scenes.unloaded);
+    try drawing.expectPixels(&.{
+        .{ 23, 24, nothing },
+        .{ 20, 25, nothing },
+        .{ 29, 25, nothing },
+        .{ 30, 10, nothing },
+        .{ 37, 10, nothing },
+        .{ 30, 17, nothing },
+        .{ 44, 10, nothing },
+        .{ 45, 11, nothing },
     });
 }
 

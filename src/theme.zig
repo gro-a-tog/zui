@@ -1,5 +1,6 @@
 //! A theme: the colors, text sizes, spacing steps and radii that an app's
-//! components share, derived from a few seeds.
+//! components share, derived from a few seeds, and the classes of the
+//! common elements, built from them.
 //!
 //! A `Theme` is a plain value, and zui keeps no current one. An app holds a
 //! theme in its state or hands one down in props, where it hashes like any
@@ -10,11 +11,13 @@
 //! `Theme.init` expands its seeds as `std.Random.Xoshiro256.init` in
 //! std/Random/Xoshiro256.zig expands one integer into a generator's state,
 //! and the named themes and scales are declarations on their type, as
-//! `std.Io.Threaded.UseSendfile.default` is.
+//! `std.Io.Threaded.UseSendfile.default` is. `Classes.init` builds its boxes
+//! from a theme the same way, as one value made at compile time.
 
 const std = @import("std");
 const color = @import("color.zig");
 const geometry = @import("geometry.zig");
+const style = @import("style.zig");
 const Color = geometry.Color;
 
 /// Whether a theme puts dark text on a light background or the reverse.
@@ -37,6 +40,8 @@ pub const Text = struct {
     muted: Color,
     /// Text for every state of `accent`.
     on_accent: Color,
+    /// Text for every state of `danger`.
+    on_danger: Color,
 };
 
 /// Text sizes in logical pixels, each a whole number so glyphs sit on the
@@ -103,6 +108,8 @@ pub const Seeds = struct {
     /// The color of the element that asks for attention: a primary button,
     /// a selection, a focus ring.
     accent: Color,
+    /// The color of an element whose action destroys or cannot be undone.
+    danger: Color = .rgb(0xdc2626),
     type_scale: TypeScale = .default,
     spacing: Spacing = .default,
     radii: Radii = .default,
@@ -118,6 +125,8 @@ pub const Theme = struct {
     /// The element that asks for attention. Each state steps further from
     /// `text.on_accent`, so its label never loses contrast.
     accent: States,
+    /// An element whose action destroys, as `accent` is derived.
+    danger: States,
     /// The outline of a surface.
     border: States,
     text: Text,
@@ -126,7 +135,7 @@ pub const Theme = struct {
     radii: Radii,
 
     pub const light: Theme = .init(.{ .background = .rgb(0xffffff), .text = .rgb(0x18181b), .accent = .rgb(0x2563eb) });
-    pub const dark: Theme = .init(.{ .background = .rgb(0x18181b), .text = .rgb(0xf4f4f5), .accent = .rgb(0x60a5fa) });
+    pub const dark: Theme = .init(.{ .background = .rgb(0x18181b), .text = .rgb(0xf4f4f5), .accent = .rgb(0x60a5fa), .danger = .rgb(0xf87171) });
 
     /// Derives every color from the seeds. Steps are in Oklab lightness, so
     /// a hover looks like the same change in a light theme as in a dark one.
@@ -140,7 +149,7 @@ pub const Theme = struct {
         // darkening moves a light one toward its dark text.
         const toward_text: f32 = if (scheme == .dark) 1 else -1;
         const on_accent = color.pickText(seeds.accent);
-        const from_on_accent: f32 = if (on_accent.r == 0) 1 else -1;
+        const on_danger = color.pickText(seeds.danger);
         return .{
             .scheme = scheme,
             .background = seeds.background,
@@ -149,11 +158,8 @@ pub const Theme = struct {
                 .hover = color.lighten(seeds.background, 0.07 * toward_text),
                 .pressed = color.lighten(seeds.background, 0.10 * toward_text),
             },
-            .accent = .{
-                .rest = seeds.accent,
-                .hover = color.lighten(seeds.accent, 0.05 * from_on_accent),
-                .pressed = color.lighten(seeds.accent, 0.10 * from_on_accent),
-            },
+            .accent = awayFrom(seeds.accent, on_accent),
+            .danger = awayFrom(seeds.danger, on_danger),
             .border = .{
                 .rest = color.lighten(seeds.background, 0.14 * toward_text),
                 .hover = color.lighten(seeds.background, 0.24 * toward_text),
@@ -163,10 +169,138 @@ pub const Theme = struct {
                 .primary = seeds.text,
                 .muted = color.mix(seeds.text, seeds.background, 0.3),
                 .on_accent = on_accent,
+                .on_danger = on_danger,
             },
             .type_scale = seeds.type_scale,
             .spacing = seeds.spacing,
             .radii = seeds.radii,
+        };
+    }
+};
+
+/// The states of an element of color `rest` whose text is `text`, each a step
+/// further from the text so that the text never loses contrast.
+fn awayFrom(rest: Color, text: Color) States {
+    const direction: f32 = if (text.r == 0) 1 else -1;
+    return .{
+        .rest = rest,
+        .hover = color.lighten(rest, 0.05 * direction),
+        .pressed = color.lighten(rest, 0.10 * direction),
+    };
+}
+
+/// The boxes and texts of the common elements, built from one theme's
+/// tokens. Each is a class: a box to open as it is or to put fields over
+/// with `style.Box.with`, a partial to put over such a box, or a look for
+/// `Ui.write`. A box's own text goes in the `*_text` style beside it, which
+/// `Ui.styleText` sets on the element so that its texts take it.
+///
+/// Classes are a plain value, as a theme is. Built in a container-level
+/// constant, as `const classes: Classes = .init(.light);` builds them, or
+/// behind `comptime` in a function, they cost nothing in a frame, and
+/// neither does a merge of them behind `comptime`.
+pub const Classes = struct {
+    /// The window's own area, which fills it, with the body text over it.
+    surface: style.Box,
+    /// The body text: on the background, and on every surface and card.
+    text: style.Inherited,
+    /// An area set apart from the background, with an outline.
+    card: style.Box,
+    /// The element that asks for attention, in the accent color, which
+    /// takes a click and the focus and shows its hover, its press and its
+    /// focus by itself.
+    button: style.Box,
+    button_text: style.Inherited,
+    /// Over `button`: a quieter button on a surface, with an outline.
+    quiet: style.Partial(style.Box),
+    quiet_text: style.Inherited,
+    /// Over `button`: a button whose action destroys.
+    danger: style.Partial(style.Box),
+    danger_text: style.Inherited,
+    /// Over `button`: a button that takes neither a click nor the focus,
+    /// and shows no hover.
+    disabled: style.Partial(style.Box),
+    disabled_text: style.Inherited,
+    /// Where text is typed: a surface whose outline shows the hover and, in
+    /// the accent color, the focus.
+    field: style.Box,
+    /// A label beside or above a field.
+    label: style.Text,
+    /// The title of a page or a section.
+    heading: style.Text,
+
+    pub fn init(theme: Theme) Classes {
+        const spacing = theme.spacing;
+        const button: style.Box = .{
+            .direction = .row,
+            .padding = .{ .left = spacing.medium, .right = spacing.medium, .top = spacing.small, .bottom = spacing.small },
+            .gap = spacing.small,
+            .align_main = .center,
+            .align_cross = .center,
+            .background = theme.accent.rest,
+            .border = .{ .widths = .all(1), .color = theme.accent.rest },
+            .radius = .all(theme.radii.medium),
+            .hover = .{ .background = theme.accent.hover, .border_color = theme.accent.hover },
+            .active = .{ .background = theme.accent.pressed, .border_color = theme.accent.pressed },
+            .focus = .{ .border_color = theme.text.primary },
+            .clickable = true,
+            .focusable = true,
+        };
+        return .{
+            .surface = .{
+                .width = .fill,
+                .height = .fill,
+                .padding = .all(spacing.large),
+                .gap = spacing.medium,
+                .background = theme.background,
+            },
+            .text = .{ .size = theme.type_scale.body, .color = theme.text.primary },
+            .card = .{
+                .padding = .all(spacing.large),
+                .gap = spacing.small,
+                .background = theme.surface.rest,
+                .border = .{ .widths = .all(1), .color = theme.border.rest },
+                .radius = .all(theme.radii.large),
+            },
+            .button = button,
+            .button_text = .{ .color = theme.text.on_accent, .weight = .medium },
+            .quiet = .{
+                .background = theme.surface.rest,
+                .border = .{ .widths = .all(1), .color = theme.border.rest },
+                .hover = .{ .background = theme.surface.hover, .border_color = theme.border.hover },
+                .active = .{ .background = theme.surface.pressed, .border_color = theme.border.pressed },
+                .focus = .{ .border_color = theme.accent.rest },
+            },
+            .quiet_text = .{ .color = theme.text.primary, .weight = .medium },
+            .danger = .{
+                .background = theme.danger.rest,
+                .border = .{ .widths = .all(1), .color = theme.danger.rest },
+                .hover = .{ .background = theme.danger.hover, .border_color = theme.danger.hover },
+                .active = .{ .background = theme.danger.pressed, .border_color = theme.danger.pressed },
+            },
+            .danger_text = .{ .color = theme.text.on_danger, .weight = .medium },
+            .disabled = .{
+                .background = theme.surface.rest,
+                .border = .{ .widths = .all(1), .color = theme.surface.rest },
+                .hover = .{},
+                .active = .{},
+                .focus = .{},
+                .clickable = false,
+                .focusable = false,
+            },
+            .disabled_text = .{ .color = theme.text.muted },
+            .field = .{
+                .width = .fill,
+                .padding = .{ .left = spacing.small, .right = spacing.small, .top = spacing.smallest, .bottom = spacing.smallest },
+                .background = theme.surface.rest,
+                .border = .{ .widths = .all(1), .color = theme.border.rest },
+                .radius = .all(theme.radii.small),
+                .hover = .{ .border_color = theme.border.hover },
+                .focus = .{ .border_color = theme.accent.rest },
+                .focusable = true,
+            },
+            .label = .{ .size = theme.type_scale.small, .color = theme.text.muted, .weight = .medium },
+            .heading = .{ .size = theme.type_scale.title, .color = theme.text.primary, .weight = .semibold },
         };
     }
 };
@@ -186,6 +320,9 @@ test "the named themes give text a contrast of 4.5 on each surface it is meant f
         for ([_]Color{ theme.accent.rest, theme.accent.hover, theme.accent.pressed }) |accent| {
             try std.testing.expect(color.contrast(theme.text.on_accent, accent) >= 4.5);
         }
+        for ([_]Color{ theme.danger.rest, theme.danger.hover, theme.danger.pressed }) |danger| {
+            try std.testing.expect(color.contrast(theme.text.on_danger, danger) >= 4.5);
+        }
     }
 }
 
@@ -195,7 +332,8 @@ test "every color of a named theme is opaque" {
             theme.background,     theme.text.primary,   theme.text.muted,      theme.text.on_accent,
             theme.surface.rest,   theme.surface.hover,  theme.surface.pressed, theme.accent.rest,
             theme.accent.hover,   theme.accent.pressed, theme.border.rest,     theme.border.hover,
-            theme.border.pressed,
+            theme.border.pressed, theme.danger.rest,    theme.danger.hover,    theme.danger.pressed,
+            theme.text.on_danger,
         };
         for (colors) |opaque_color| try std.testing.expectEqual(255, opaque_color.a);
     }
@@ -278,7 +416,7 @@ test "one seed restyles what derives from it and nothing else" {
 test "a theme computed at compile time equals the same one computed at run time" {
     const seeds = comptime [_]Seeds{
         .{ .background = .rgb(0xffffff), .text = .rgb(0x18181b), .accent = .rgb(0x2563eb) },
-        .{ .background = .rgb(0x18181b), .text = .rgb(0xf4f4f5), .accent = .rgb(0x60a5fa) },
+        .{ .background = .rgb(0x18181b), .text = .rgb(0xf4f4f5), .accent = .rgb(0x60a5fa), .danger = .rgb(0xf87171) },
         .{ .background = .rgb(0xfdf6e3), .text = .rgb(0x586e75), .accent = .rgb(0xcb4b16), .type_scale = .init(15, 1.2) },
     };
     const at_compile_time = comptime themes: {
@@ -318,4 +456,54 @@ test Spacing {
 
 test Radii {
     try std.testing.expectEqual(Radii{ .small = 4, .medium = 6, .large = 10 }, Radii.default);
+}
+
+test "classes built at compile time equal the same ones built at run time" {
+    const at_compile_time = comptime [_]Classes{ .init(.light), .init(.dark) };
+    var themes = named_themes;
+    _ = &themes;
+    for (at_compile_time, themes) |classes, theme| try std.testing.expectEqual(classes, Classes.init(theme));
+}
+
+test "classes compose over a box, and the result is known at compile time" {
+    const classes: Classes = comptime .init(.light);
+    const button = comptime classes.button.with(classes.danger).with(.{ .padding = .all(4) });
+    comptime std.debug.assert(button.background.r == Theme.light.danger.rest.r);
+    try std.testing.expectEqual(Theme.light.danger.rest, button.background);
+    try std.testing.expectEqual(Theme.light.danger.hover, button.hover.background.?);
+    try std.testing.expectEqual(geometry.Edges.all(4), button.padding);
+    // What the danger class leaves alone comes from the button.
+    try std.testing.expectEqual(classes.button.radius, button.radius);
+    try std.testing.expect(button.clickable);
+}
+
+test "a disabled button takes no input and shows no hover" {
+    for (named_themes) |theme| {
+        const classes: Classes = .init(theme);
+        try std.testing.expect(classes.button.isTarget());
+        try std.testing.expect(!classes.button.with(classes.disabled).isTarget());
+        try std.testing.expect(classes.button.with(classes.quiet).isTarget());
+    }
+}
+
+test "the text of each class is legible on its box in the named themes" {
+    for (named_themes) |theme| {
+        const classes: Classes = .init(theme);
+        const pairs = [_]struct { style.Box, style.Inherited }{
+            .{ classes.surface, classes.text },
+            .{ classes.card, classes.text },
+            .{ classes.field, classes.text },
+            .{ classes.button, classes.button_text },
+            .{ classes.button.with(classes.quiet), classes.quiet_text },
+            .{ classes.button.with(classes.danger), classes.danger_text },
+        };
+        for (pairs) |pair| {
+            const box, const text = pair;
+            try std.testing.expect(color.contrast(text.color.?, box.background) >= 4.5);
+            if (box.hover.background) |hover| try std.testing.expect(color.contrast(text.color.?, hover) >= 4.5);
+            if (box.active.background) |pressed| try std.testing.expect(color.contrast(text.color.?, pressed) >= 4.5);
+        }
+        try std.testing.expect(color.contrast(classes.label.color.?, classes.card.background) >= 4.5);
+        try std.testing.expect(classes.heading.size.? > classes.text.size.?);
+    }
 }

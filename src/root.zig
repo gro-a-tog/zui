@@ -23,6 +23,7 @@ pub const event_pass = @import("event_pass.zig");
 pub const focus = @import("focus.zig");
 pub const geometry = @import("geometry.zig");
 pub const hit = @import("hit.zig");
+pub const icon = @import("icon.zig");
 pub const image = @import("image.zig");
 pub const input = @import("input.zig");
 pub const inspect = @import("inspect.zig");
