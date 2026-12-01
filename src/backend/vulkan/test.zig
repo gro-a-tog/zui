@@ -23,6 +23,7 @@ const Color = zui.geometry.Color;
 const Rect = zui.geometry.Rect;
 const scene = zui.scene;
 const Renderer = @import("Renderer.zig");
+const test_context = @import("test_context.zig");
 
 /// A headless renderer and a scene to fill by hand.
 const Stage = struct {
@@ -32,7 +33,7 @@ const Stage = struct {
     /// The target is `size` device pixels large, and so is the scene's
     /// viewport in logical pixels, until a test sets a scale.
     fn init(size: [2]u32) !Stage {
-        var stage: Stage = .{ .renderer = try .init(gpa, testing.io, .headless, size) };
+        var stage: Stage = .{ .renderer = try .init(gpa, testing.io, try test_context.get(), .headless, size) };
         stage.drawn.viewport = .{ .w = @floatFromInt(size[0]), .h = @floatFromInt(size[1]) };
         return stage;
     }
@@ -153,7 +154,7 @@ test "a scene with no items is its background" {
 }
 
 test "the picture is transparent before the first draw" {
-    var renderer: Renderer = try .init(gpa, testing.io, .headless, .{ 4, 4 });
+    var renderer: Renderer = try .init(gpa, testing.io, try test_context.get(), .headless, .{ 4, 4 });
     defer renderer.deinit();
     const pixels = try renderer.readPixels(gpa);
     defer gpa.free(pixels);
@@ -621,7 +622,7 @@ test "more records than the instance buffer starts with" {
 
 test "a steady draw asks its allocator for nothing" {
     var failing: testing.FailingAllocator = .init(gpa, .{});
-    var renderer: Renderer = try .init(failing.allocator(), testing.io, .headless, .{ 16, 16 });
+    var renderer: Renderer = try .init(failing.allocator(), testing.io, try test_context.get(), .headless, .{ 16, 16 });
     defer renderer.deinit();
     var drawn: scene.Scene = .empty;
     defer drawn.deinit(gpa);

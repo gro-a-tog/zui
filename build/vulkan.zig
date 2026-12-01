@@ -54,7 +54,25 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
     run_tests.setCwd(b.path("."));
     // The result depends on the driver, which no cache key covers.
     run_tests.has_side_effects = true;
-    b.step("test-vulkan", "Run the Vulkan renderer's tests, which need a GPU").dependOn(&run_tests.step);
+    const gpu_step = b.step("test-vulkan", "Run the Vulkan renderer's tests, which need a GPU");
+    gpu_step.dependOn(&run_tests.step);
+
+    // The tests of many renderers on one context run in a process of their
+    // own. The driver stays loaded while any instance lives, and the other
+    // tests keep one alive, which would hide a renderer that loads the
+    // driver for itself.
+    const context_tests = b.addTest(.{ .name = "vulkan-context", .root_module = b.createModule(.{
+        .root_source_file = b.path("src/backend/vulkan/context_test.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "zui", .module = zui },
+            .{ .name = "vulkan", .module = renderer },
+        },
+    }) });
+    const run_context_tests = b.addRunArtifact(context_tests);
+    run_context_tests.has_side_effects = true;
+    gpu_step.dependOn(&run_context_tests.step);
 
     // The demo draws into a file, or into a window of the Wayland platform.
     const demo = b.createModule(.{

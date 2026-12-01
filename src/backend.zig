@@ -67,10 +67,30 @@ pub fn checkPlatform(comptime Platform: type) void {
 ///
 /// `size` is in device pixels. `draw` copies the scene's atlas uploads into
 /// its textures, draws every item in order, and presents.
+///
+/// A renderer may also declare `Context`, what the renderers of one app
+/// share, such as a GPU device that is costly or unsafe to make again for
+/// each window. An app makes one before its first window, and the renderer
+/// takes it after `io`:
+///
+///     Context.init(gpa: Allocator, io: std.Io) !Context
+///     Context.deinit(context: *Context) void
+///     init(gpa: Allocator, io: std.Io, context: *Context, surface: Surface, size: [2]u32) !Renderer
 pub fn checkRenderer(comptime Renderer: type) void {
     inline for (.{ "init", "deinit", "resize", "draw" }) |name| {
         if (!@hasDecl(Renderer, name)) @compileError(@typeName(Renderer) ++ " is not a renderer: it has no `" ++ name ++ "`");
     }
+    if (@hasDecl(Renderer, "Context")) {
+        inline for (.{ "init", "deinit" }) |name| {
+            if (!@hasDecl(Renderer.Context, name)) @compileError(@typeName(Renderer.Context) ++ " is not a renderer context: it has no `" ++ name ++ "`");
+        }
+    }
+}
+
+/// What the renderers of one app share: `Renderer.Context` when the renderer
+/// declares one, and nothing otherwise.
+pub fn RendererContext(comptime Renderer: type) type {
+    return if (@hasDecl(Renderer, "Context")) Renderer.Context else void;
 }
 
 /// Fails to compile unless `Backend` has a platform, a renderer and a text

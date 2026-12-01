@@ -7,6 +7,7 @@ const std = @import("std");
 const examples = [_][]const u8{
     "boxes",
     "counter",
+    "paragraph",
     "scroll",
 };
 

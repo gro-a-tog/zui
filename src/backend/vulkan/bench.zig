@@ -53,7 +53,9 @@ pub fn main(init: std.process.Init) !void {
     try window.frame();
 
     const size: [2]u32 = .{ @round(grid.window_options.size.w), @round(grid.window_options.size.h) };
-    var renderer: Renderer = try .init(gpa, io, .headless, size);
+    var context: Renderer.Context = try .init(gpa, io);
+    defer context.deinit();
+    var renderer: Renderer = try .init(gpa, io, &context, .headless, size);
     defer renderer.deinit();
 
     const samples = try gpa.alloc(u64, frames);
