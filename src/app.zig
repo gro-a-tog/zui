@@ -347,12 +347,13 @@ pub fn App(comptime Backend: type) type {
                 try window.content.runFrameTimers();
                 if (!window.content.needsFrame()) continue;
                 const is_on_present = backend.requestFrameOnPresent(window.platform);
+                const undrawn = window.content.undrawn_frames;
                 try window.content.frame();
                 window.showCursor();
                 const drawn = window.content.core.stats;
                 // A frame whose views all declared what they declared
                 // before draws nothing.
-                if (window.content.is_drawn) app.stats.frames += 1;
+                if (window.content.undrawn_frames == undrawn) app.stats.frames += 1;
                 app.stats.views_rendered += drawn.views_rendered;
                 app.stats.event_views += drawn.event_views;
                 app.stats.layouts += drawn.layouts;

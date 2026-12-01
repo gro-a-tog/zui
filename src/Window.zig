@@ -796,8 +796,9 @@ fn reuseRetired(core: *Self, comptime V: type, index: u32) ?*align(view.max_alig
 
 /// Starts a run of the body of view `index` and returns its tape, emptied.
 /// Inline, as LLVM inlines it into `Ui.run` while it holds no call: with
-/// the call to `turnKeeping`, it stayed out of line, and that cost each
-/// render of the benchmark's table about 13 instructions.
+/// the call to `turnKeeping`, it stayed out of line, which cost a frame of
+/// the benchmark's table past 199 instructions and one of its one-cell grid
+/// 38, as `zig build bench-check` counted them.
 pub inline fn beginRender(core: *Self, index: u32) *Tape {
     core.views.items(.renders)[index] +%= 1;
     core.stats.views_rendered += 1;
@@ -1219,11 +1220,13 @@ pub fn Window(comptime Backend: type) type {
         /// Vulkan one does. A renderer that keeps no count leaves it zero,
         /// and its frames do no work for it.
         records_uploaded: u32 = 0,
-        /// Whether the last `frame` drew. A frame whose views all declared
-        /// what they declared before, and in which no look changed, draws
-        /// nothing, as one with nothing marked draws nothing. A window that
-        /// `needsFrame` may still draw nothing.
-        is_drawn: bool = false,
+        /// How many calls of `frame` drew nothing, because every view that
+        /// ran declared what it declared before and no look changed. A
+        /// window that `needsFrame` may still draw nothing, and an app that
+        /// counts the frames it drew counts a call that leaves this as it
+        /// was. Counted where a frame draws nothing, so that a frame that
+        /// draws pays nothing for it.
+        undrawn_frames: u64 = 0,
 
         const Provider = backend.AccessibilityProvider(Backend);
 
@@ -1457,7 +1460,7 @@ pub fn Window(comptime Backend: type) type {
         /// to tell a tool that reads the window or to hear from it. An app
         /// asks the platform for a frame only while this holds. A view that
         /// an event pass ran may declare what it declared before, and then
-        /// the frame draws nothing, which `is_drawn` tells.
+        /// the frame draws nothing, which `undrawn_frames` counts.
         pub fn needsFrame(window: *const @This()) bool {
             if (speaks and window.providerWaits()) return true;
             return window.core.needsFrame();
@@ -1470,9 +1473,9 @@ pub fn Window(comptime Backend: type) type {
         pub fn frame(window: *@This()) !void {
             const core = &window.core;
             if (comptime countsUploads(Backend.Renderer)) window.records_uploaded = 0;
-            window.is_drawn = false;
             if (speaks) try window.readProvider();
             if (!try core.update(&window.text)) {
+                window.undrawn_frames += 1;
                 if (speaks) try window.updateProvider();
                 return;
             }
@@ -1480,7 +1483,6 @@ pub fn Window(comptime Backend: type) type {
                 core.is_stale = true;
                 return err;
             };
-            window.is_drawn = true;
             if (comptime countsUploads(Backend.Renderer)) window.records_uploaded = @intCast(window.renderer.stats.records_uploaded);
             core.scene.uploads.clearRetainingCapacity();
             core.scene.upload_bytes.clearRetainingCapacity();

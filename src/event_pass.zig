@@ -584,7 +584,7 @@ test "a wake whose body declares what it declared before draws no frame, and one
     try postRoot(&window, &inbox);
     try testing.expect(window.needsFrame());
     try window.frame();
-    try testing.expect(!window.is_drawn);
+    try testing.expectEqual(1, window.undrawn_frames);
     try testing.expectEqual(2, window.renderer.draws);
     try testing.expectEqual(FrameStats{ .views_rendered = 1, .event_passes = 1, .event_views = 1 }, window.core.stats);
     try testing.expect(!window.needsFrame());
@@ -594,7 +594,7 @@ test "a wake whose body declares what it declared before draws no frame, and one
     source = 8;
     try postRoot(&window, &inbox);
     try window.frame();
-    try testing.expect(window.is_drawn);
+    try testing.expectEqual(1, window.undrawn_frames);
     try testing.expectEqual(3, window.renderer.draws);
     try testing.expectEqualStrings("8", window.core.tapeOf(Core.root).bytes.items);
     const records = try window.renderer.records(testing.allocator);

@@ -996,9 +996,21 @@ pub fn keepInto(tape: *Tape, spare: *Tape) bool {
 pub fn restore(tape: *Tape, spare: *Tape) void {
     const is_whole = swapSpared(tape, spare);
     assert(is_whole);
-    std.mem.swap(std.ArrayList(Text), &tape.texts, &tape.last_texts);
-    std.mem.swap(std.ArrayList(u8), &tape.bytes, &tape.last_bytes);
-    std.mem.swap(std.ArrayList(Clip), &tape.clips, &tape.last_clips);
+    swapValues(std.ArrayList(Text), &tape.texts, &tape.last_texts);
+    swapValues(std.ArrayList(u8), &tape.bytes, &tape.last_bytes);
+    swapValues(std.ArrayList(Clip), &tape.clips, &tape.last_clips);
+}
+
+/// Swaps `a` and `b` as wholes. `std.mem.swap` swaps them byte by byte,
+/// which LLVM turns into moves where it inlines it, as
+/// `clearRetainingCapacity` does. Calls of it here, on the same types, made
+/// it outline the swap, and each render of the benchmark's table then
+/// swapped its lists of the render before a byte at a time, which cost a
+/// frame of table past 427 instructions.
+inline fn swapValues(comptime T: type, a: *T, b: *T) void {
+    const held = a.*;
+    a.* = b.*;
+    b.* = held;
 }
 
 /// Gives `spare` room for every list the tape holds that `keepInto` keeps
@@ -1131,11 +1143,11 @@ const no_dashes: []const f32 = &.{};
 fn swapSpared(a: *Tape, b: *Tape) bool {
     inline for (@typeInfo(Tape).@"struct".field_names) |name| {
         if (comptime !isSpared(name)) continue;
-        std.mem.swap(@FieldType(Tape, name), &@field(a, name), &@field(b, name));
+        swapValues(@FieldType(Tape, name), &@field(a, name), &@field(b, name));
     }
     const a_positions = a.positionScratch() orelse return true;
     const b_positions = b.positionScratch() orelse return false;
-    std.mem.swap(std.ArrayList(Position), &a_positions.records, &b_positions.records);
+    swapValues(std.ArrayList(Position), &a_positions.records, &b_positions.records);
     return true;
 }
 
