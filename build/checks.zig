@@ -10,6 +10,12 @@ pub fn add(b: *std.Build, lint_step: *std.Build.Step) void {
     // The git hooks keep private names and attribution lines out of what
     // the repository publishes. Their test makes a repository of its own.
     lint_step.dependOn(&script(b, ".githooks/test.sh").step);
+
+    // A build step is something a person can run, so the verification map
+    // says how to prove each one.
+    const steps_in_map = script(b, "lint/checks/steps-in-map.sh");
+    steps_in_map.addArgs(b.top_level_steps.keys());
+    lint_step.dependOn(&steps_in_map.step);
 }
 
 /// Runs a shell script from the repository root.

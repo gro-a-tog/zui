@@ -160,3 +160,14 @@ any limit can be tuned until std passes.
 | `max_positional_args` | A free number. 221 functions in 72 files take more than five parameters. |
 | `require_errdefer_dealloc` | 23 findings in 14 files, under the line. Off because upstream marks the rule experimental, and it misreads an arena-backed list in `zig/PkgConfig.zig`. |
 | `build_zig_zon` | std has no `build.zig.zon` to test it against. |
+
+## Checks on the repository
+
+`zig build lint` also runs checks that no linter makes. Each is a script, and each exists because the same mistake happened more than once. `build/checks.zig` wires them in.
+
+| Check | What it refuses | Why it exists |
+|---|---|---|
+| `.githooks/test.sh` | Hooks that stop doing their job: refusing a commit message with an AI attribution line or a private word, deleting a leftover branch named with a private word, refusing to push one. | The leftover branches were deleted by hand five times in one evening. Run it with `-v` to see each case. |
+| `lint/checks/steps-in-map.sh` | A build step that no file under `.claude/skills/verify-zui/features/` names. | Nine lanes added a build step or a program and each reported that the verification map had no entry for it. |
+
+A check that fails names the file to change. `known_gaps` in `steps-in-map.sh` lists the steps that had no entry when the check was written. It only shrinks.
