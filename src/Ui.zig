@@ -35,6 +35,7 @@ const Icon = @import("icon.zig").Icon;
 const images = @import("image.zig");
 const inherit = @import("inherit.zig");
 const input = @import("input.zig");
+const Layer = @import("overlay/Layer.zig");
 const looks = @import("looks.zig");
 const paths = @import("path.zig");
 const Pointer = @import("Pointer.zig");
@@ -1197,6 +1198,32 @@ pub fn wasAction(ui: *const Ui, action: input.Action) bool {
     };
 }
 
+/// The action of the event this body runs for, when a binding of the key
+/// context that `node` declares names it and the focus is on `node` or
+/// inside it: the action an element takes for itself, as a menu takes
+/// `dismiss` and its shortcuts. Null for any other event, and whenever the
+/// body runs to render.
+pub fn takeAction(ui: *const Ui, node: Node) ?input.Action {
+    if (ui.mode != .event or ui.err != null) return null;
+    const action = switch (ui.core.delivery.?) {
+        .action => |matched| matched,
+        else => return null,
+    };
+    return if (Layer.isBound(ui.core, ui.current, ui.keyOf(node), action)) action else null;
+}
+
+/// Whether the event this body runs for dismisses `node`, an anchored
+/// element: a press outside it, when it declared `.dismiss =
+/// .outside_press`, or the action `dismiss` while the focus is inside it,
+/// or while no open anchored element holds the focus and it opened last.
+/// The body closes it by no longer declaring it. False whenever the body
+/// runs to render.
+pub fn wasDismissed(ui: *const Ui, node: Node) bool {
+    if (ui.mode != .event or ui.err != null) return false;
+    const dismissing = ui.core.overlays.dismissing orelse return false;
+    return dismissing == ui.keyOf(node);
+}
+
 /// The key that went down while `node` had the focus, when no binding of
 /// the keymap took it. Null otherwise.
 pub fn pressedKey(ui: *const Ui, node: Node) ?input.Keystroke {
@@ -1521,6 +1548,7 @@ inline fn append(ui: *Ui, kind: Tape.Kind, declared: style.Box) Allocator.Error!
     if (box.isFlexbox()) try ui.appendFlexbox(.init(index, box));
     if (box.isGrid()) try ui.appendGrid(.init(index, box));
     if (box.hasTransform()) try ui.appendTransform(.init(index, box));
+    if (box.isPositioned()) try ui.appendPosition(.init(index, box), box.dismiss, box.autofocus);
     return .{ .index = index, .key = key };
 }
 
@@ -1547,6 +1575,16 @@ noinline fn appendTransform(ui: *Ui, transform: Tape.Transform) Allocator.Error!
     if (ui.mode == .event) return;
     try ui.tape.appendTransform(ui.core.gpa, transform);
     if (transform.transition != null or transform.animation != null) try animation.declare(ui.core, ui.tape, ui.current, transform);
+}
+
+/// Keeps what an element declares of positioning and stacking, and tells
+/// the window's top layer of an anchored element, which `dismiss` and
+/// `autofocus` are for. Out of line for the reason `appendTarget` is.
+noinline fn appendPosition(ui: *Ui, record: Tape.Position, dismiss: style.Dismiss, autofocus: bool) Allocator.Error!void {
+    // An event pass lays nothing out and paints nothing.
+    if (ui.mode == .event) return;
+    try ui.tape.appendPosition(ui.core.gpa, record);
+    if (record.position == .anchored) try Layer.declare(ui.core, ui.current, record.node, dismiss, autofocus);
 }
 
 /// Keeps the shadow, the gradient and the opacity of an element. Out of

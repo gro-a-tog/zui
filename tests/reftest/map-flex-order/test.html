@@ -1,0 +1,41 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* A wrapping flex row from a sheet: `order` moves items among their
+   siblings, `align-self` places each in its line, `flex` grows one into
+   the space its line leaves, `gap` sets the gaps between items and
+   between lines, and `flex-flow` turns a second row around. */
+.row { flex-direction: row; flex-wrap: wrap; width: 230px; gap: 6px 4px; padding: 6px; align-content: flex-start; background-color: #e5e7eb; }
+.item { width: 50px; height: 20px; background-color: #3b82f6; }
+.first { order: -1; background-color: #ef4444; }
+.last { order: 2; background-color: #22c55e; }
+.end { align-self: flex-end; height: 34px; background-color: #f59e0b; }
+.mid { align-self: center; background-color: #a855f7; }
+.grow { flex: 1 1 40px; background-color: #14b8a6; }
+.stretch { align-self: stretch; height: auto; min-height: 10px; background-color: #ec4899; }
+.back { flex-flow: row-reverse; width: 230px; column-gap: 4px; margin-top: 8px; padding: 4px; background-color: #d1d5db; }
+.small { width: 30px; height: 16px; background-color: #0ea5e9; }
+.small.first { background-color: #b91c1c; }
+</style>
+<div class="row">
+  <div class="item"></div>
+  <div class="item last"></div>
+  <div class="item end"></div>
+  <div class="item first"></div>
+  <div class="item mid"></div>
+  <div class="item grow"></div>
+  <div class="item stretch"></div>
+  <div class="item"></div>
+</div>
+<div class="back">
+  <div class="small"></div>
+  <div class="small first"></div>
+  <div class="small"></div>
+</div>
