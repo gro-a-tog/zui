@@ -33,10 +33,18 @@ const Program = struct {
     shaders: Host.Shaders,
 };
 
+/// The same shader twice: the GLSL pair, and `record.zig` with both stages
+/// in one module. Every expectation below holds for each.
 const programs = [_]Program{
     .{ .name = "glsl", .shaders = .{
         .vertex = @embedFile("record.vert.spv"),
         .fragment = @embedFile("record.frag.spv"),
+    } },
+    .{ .name = "zig", .shaders = .{
+        .vertex = @embedFile("record.zig.spv"),
+        .vertex_entry = "vertex",
+        .fragment = @embedFile("record.zig.spv"),
+        .fragment_entry = "fragment",
     } },
 };
 
@@ -93,6 +101,16 @@ const Drawing = struct {
             }
         }
         if (failed) return error.TestExpectedEqual;
+    }
+
+    /// The largest difference in any channel of any pixel between what the
+    /// GLSL shader drew and what the Zig shader drew.
+    fn largestDifference(drawing: *const Drawing) u8 {
+        var largest: u8 = 0;
+        for (drawing.pixels[0], drawing.pixels[1]) |glsl, zig| {
+            largest = @max(largest, @max(glsl, zig) - @min(glsl, zig));
+        }
+        return largest;
     }
 };
 
@@ -156,7 +174,7 @@ const image_uploads = [_]Scene.Upload{
 };
 
 const scenes = struct {
-    const fill: Scene = .{
+    pub const fill: Scene = .{
         .name = "fill",
         .frame = .{ .background = .rgb(0x202020) },
         .records = &.{
@@ -165,7 +183,7 @@ const scenes = struct {
         },
     };
 
-    const corner: Scene = .{
+    pub const corner: Scene = .{
         .name = "corner",
         .records = &.{
             .quad(.{ .rect = .{ .x = 4, .y = 4, .w = 32, .h = 32 }, .background = blue, .corner_radii = .all(12) }),
@@ -174,7 +192,7 @@ const scenes = struct {
         },
     };
 
-    const half: Scene = .{
+    pub const half: Scene = .{
         .name = "half",
         .records = &.{
             .quad(.{ .rect = .{ .x = 10.5, .y = 4, .w = 30, .h = 12 }, .background = blue }),
@@ -185,7 +203,7 @@ const scenes = struct {
         },
     };
 
-    const thin: Scene = .{
+    pub const thin: Scene = .{
         .name = "thin",
         .records = &.{
             .quad(.{ .rect = .{ .x = 20.25, .y = 4, .w = 0.5, .h = 20 }, .background = blue }),
@@ -197,7 +215,7 @@ const scenes = struct {
         },
     };
 
-    const border: Scene = .{
+    pub const border: Scene = .{
         .name = "border",
         .records = &.{
             .quad(.{ .rect = .{ .x = 4, .y = 4, .w = 24, .h = 24 }, .background = blue, .border_color = yellow, .border_widths = .all(4) }),
@@ -209,7 +227,7 @@ const scenes = struct {
 
     /// One quad from 4 to 60 on both axes, with a radius and a border width
     /// of its own at every corner and side.
-    const corners: Scene = .{
+    pub const corners: Scene = .{
         .name = "corners",
         .records = &.{.quad(.{
             .rect = .{ .x = 4, .y = 4, .w = 56, .h = 56 },
@@ -220,7 +238,7 @@ const scenes = struct {
         })},
     };
 
-    const glyph: Scene = .{
+    pub const glyph: Scene = .{
         .name = "glyph",
         .uploads = &glyph_uploads,
         .records = &.{
@@ -230,7 +248,7 @@ const scenes = struct {
         },
     };
 
-    const image: Scene = .{
+    pub const image: Scene = .{
         .name = "image",
         .uploads = &image_uploads,
         .records = &.{
@@ -240,7 +258,7 @@ const scenes = struct {
         },
     };
 
-    const opacity: Scene = .{
+    pub const opacity: Scene = .{
         .name = "opacity",
         .frame = .{ .opacity = 0.5 },
         .uploads = &(glyph_uploads ++ image_uploads),
@@ -254,7 +272,7 @@ const scenes = struct {
 
     /// Two device pixels for each logical pixel, and everything moved by
     /// 3, 5 logical pixels.
-    const placement: Scene = .{
+    pub const placement: Scene = .{
         .name = "placement",
         .frame = .{ .scale = 2, .offset = .{ .x = 3, .y = 5 } },
         .uploads = &glyph_uploads,
@@ -267,7 +285,7 @@ const scenes = struct {
 
     /// One and a half device pixels for each logical pixel, which puts the
     /// edges of a whole-numbered rectangle on pixel centers.
-    const fractional: Scene = .{
+    pub const fractional: Scene = .{
         .name = "fractional",
         .frame = .{ .scale = 1.5 },
         .records = &.{
@@ -538,4 +556,29 @@ test "a fractional scale antialiases the edges it puts between pixels" {
         .{ 40, 20, .{ 128, 102, 0, 128 } },
         .{ 41, 20, nothing },
     });
+}
+
+test "the Zig shader draws every scene as the GLSL shader does" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var report: std.Io.Writer.Allocating = .init(gpa);
+    defer report.deinit();
+
+    var largest: u8 = 0;
+    inline for (@typeInfo(scenes).@"struct".decl_names) |name| {
+        const drawing: Drawing = try .init(@field(scenes, name));
+        const difference = drawing.largestDifference();
+        largest = @max(largest, difference);
+        try report.writer.print("{s}: {d}\n", .{ name, difference });
+    }
+    try report.writer.print(
+        "largest difference in any channel of any pixel, of 255: {d}\n",
+        .{largest},
+    );
+
+    var path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const path = try std.mem.print(&path_buffer, "{s}/zig-vs-glsl.txt", .{build_options.images_dir});
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = report.written() });
+
+    try std.testing.expect(largest <= tolerance);
 }

@@ -1,0 +1,291 @@
+//! The shader that draws a `scene.Record`, written in Zig for the
+//! self-hosted SPIR-V backend, target `spirv32-vulkan`. It holds both
+//! stages: `vertex` and `fragment` are the entry points.
+//!
+//! This is `record.vert` and `record.frag` again, on the same interface and
+//! with the same math, so that the two can be drawn side by side and
+//! compared. Those files say why each step is there.
+//!
+//! An `@extern` whose name is that of a SPIR-V built-in, such as `position`
+//! or `frag_coord`, becomes that built-in. `layer` is one too, which is why
+//! the variables that pass between the stages end in `_out` and `_in`.
+//!
+//! Modelled on the compiler's own test of this backend,
+//! `test/compiler/image_sampling_spirv` in the Zig repository. std has no
+//! shader.
+
+const Vec2 = @Vector(2, f32);
+const Vec3 = @Vector(3, f32);
+const Vec4 = @Vector(4, f32);
+
+/// The values of `scene.Record.Kind` the stages tell apart.
+const kind_quad = 0;
+const kind_glyph = 1;
+
+/// The number of fixed-point steps in one logical pixel, as `scene.Record`
+/// has it.
+const fixed_steps = 64.0;
+
+const Frame = extern struct {
+    /// The size of the target, in logical pixels.
+    viewport: Vec2,
+    /// Added to `rect`, in logical pixels.
+    offset: Vec2,
+    /// Device pixels for each logical pixel.
+    scale: f32,
+    opacity: f32,
+};
+
+const frame = @extern(*addrspace(.push_constant) const Frame, .{ .name = "frame" });
+
+const Atlas = @SpirvType(.{ .image = .{
+    .usage = .{ .sampled = f32 },
+    .format = .unknown,
+    .dim = .@"2d",
+    .depth = .not_depth,
+    .arrayed = true,
+    .multisampled = false,
+    .access = .unknown,
+} });
+const SampledAtlas = @SpirvType(.{ .sampled_image = Atlas });
+
+const a8 = @extern(*addrspace(.constant) const SampledAtlas, .{
+    .name = "a8",
+    .decoration = .{ .descriptor = .{ .set = 0, .binding = 0 } },
+});
+const rgba8 = @extern(*addrspace(.constant) const SampledAtlas, .{
+    .name = "rgba8",
+    .decoration = .{ .descriptor = .{ .set = 0, .binding = 1 } },
+});
+
+/// The fields of a `scene.Record`, as the vertex stage receives them.
+const record = struct {
+    const rect = @extern(*addrspace(.input) const Vec4, .{ .name = "rect", .decoration = .{ .location = 0 } });
+    const a = @extern(*addrspace(.input) const @Vector(4, u32), .{ .name = "a", .decoration = .{ .location = 1 } });
+    const b = @extern(*addrspace(.input) const @Vector(4, u32), .{ .name = "b", .decoration = .{ .location = 2 } });
+    const color = @extern(*addrspace(.input) const Vec4, .{ .name = "color", .decoration = .{ .location = 3 } });
+    const border_color = @extern(*addrspace(.input) const Vec4, .{ .name = "border_color", .decoration = .{ .location = 4 } });
+    const kind = @extern(*addrspace(.input) const u32, .{ .name = "kind", .decoration = .{ .location = 5 } });
+    const page = @extern(*addrspace(.input) const u32, .{ .name = "page", .decoration = .{ .location = 6 } });
+};
+
+const vertex_index = @extern(*addrspace(.input) const u32, .{ .name = "vertex_index" });
+const position = @extern(*addrspace(.output) Vec4, .{ .name = "position" });
+const frag_coord = @extern(*addrspace(.input) const Vec4, .{ .name = "frag_coord" });
+const pixel = @extern(*addrspace(.output) Vec4, .{ .name = "pixel", .decoration = .{ .location = 0 } });
+
+/// What the vertex stage hands to the fragment stage. `record.vert` says
+/// what each holds.
+const out = struct {
+    const texel = @extern(*addrspace(.output) Vec2, .{ .name = "texel_out", .decoration = .{ .location = 0 } });
+    const texel_bounds = @extern(*addrspace(.output) Vec4, .{ .name = "texel_bounds_out", .decoration = .{ .flat = 1 } });
+    const outer = @extern(*addrspace(.output) Vec4, .{ .name = "outer_out", .decoration = .{ .flat = 2 } });
+    const inner = @extern(*addrspace(.output) Vec4, .{ .name = "inner_out", .decoration = .{ .flat = 3 } });
+    const radii = @extern(*addrspace(.output) Vec4, .{ .name = "radii_out", .decoration = .{ .flat = 4 } });
+    const widths = @extern(*addrspace(.output) Vec4, .{ .name = "widths_out", .decoration = .{ .flat = 5 } });
+    const limits = @extern(*addrspace(.output) Vec2, .{ .name = "limits_out", .decoration = .{ .flat = 6 } });
+    const fill = @extern(*addrspace(.output) Vec4, .{ .name = "fill_out", .decoration = .{ .flat = 7 } });
+    const band = @extern(*addrspace(.output) Vec4, .{ .name = "band_out", .decoration = .{ .flat = 8 } });
+    const kind = @extern(*addrspace(.output) u32, .{ .name = "kind_out", .decoration = .{ .flat = 9 } });
+    const layer = @extern(*addrspace(.output) f32, .{ .name = "layer_out", .decoration = .{ .flat = 10 } });
+};
+
+const in = struct {
+    const texel = @extern(*addrspace(.input) const Vec2, .{ .name = "texel_in", .decoration = .{ .location = 0 } });
+    const texel_bounds = @extern(*addrspace(.input) const Vec4, .{ .name = "texel_bounds_in", .decoration = .{ .flat = 1 } });
+    const outer = @extern(*addrspace(.input) const Vec4, .{ .name = "outer_in", .decoration = .{ .flat = 2 } });
+    const inner = @extern(*addrspace(.input) const Vec4, .{ .name = "inner_in", .decoration = .{ .flat = 3 } });
+    const radii = @extern(*addrspace(.input) const Vec4, .{ .name = "radii_in", .decoration = .{ .flat = 4 } });
+    const widths = @extern(*addrspace(.input) const Vec4, .{ .name = "widths_in", .decoration = .{ .flat = 5 } });
+    const limits = @extern(*addrspace(.input) const Vec2, .{ .name = "limits_in", .decoration = .{ .flat = 6 } });
+    const fill = @extern(*addrspace(.input) const Vec4, .{ .name = "fill_in", .decoration = .{ .flat = 7 } });
+    const band = @extern(*addrspace(.input) const Vec4, .{ .name = "band_in", .decoration = .{ .flat = 8 } });
+    const kind = @extern(*addrspace(.input) const u32, .{ .name = "kind_in", .decoration = .{ .flat = 9 } });
+    const layer = @extern(*addrspace(.input) const f32, .{ .name = "layer_in", .decoration = .{ .flat = 10 } });
+};
+
+export fn vertex() callconv(.spirv_vertex) void {
+    const index = vertex_index.*;
+    const unit: Vec2 = .{ @floatFromInt(index & 1), @floatFromInt((index >> 1) & 1) };
+    const rect = record.rect.*;
+    const origin = Vec2{ rect[0], rect[1] } + frame.offset;
+    const size = @max(Vec2{ rect[2], rect[3] }, vec2(0));
+    var corner = origin + unit * size;
+
+    const tint = premultiplied(record.color.*);
+    out.fill.* = tint * vec4(frame.opacity);
+    out.kind.* = record.kind.*;
+    out.layer.* = @floatFromInt(record.page.*);
+
+    var texel = vec2(0);
+    var texel_bounds = vec4(0);
+    var outer = vec4(0);
+    var inner = vec4(0);
+    var radii = vec4(0);
+    var widths = vec4(0);
+    var limits = vec2(0);
+    var band = vec4(0);
+
+    const a: Vec4 = @floatFromInt(record.a.*);
+    const b: Vec4 = @floatFromInt(record.b.*);
+    if (record.kind.* == kind_quad) {
+        const half_size = size * vec2(frame.scale * 0.5);
+        const center = (origin + size * vec2(0.5)) * vec2(frame.scale);
+        const to_device = frame.scale / fixed_steps;
+
+        outer = .{ center[0], center[1], half_size[0], half_size[1] };
+        radii = @min(a * vec4(to_device), vec4(@min(half_size[0], half_size[1])));
+        widths = b * vec4(to_device);
+        const inner_center = center + Vec2{ widths[3] - widths[1], widths[0] - widths[2] } * vec2(0.5);
+        const inner_half_size = half_size - Vec2{ widths[3] + widths[1], widths[0] + widths[2] } * vec2(0.5);
+        inner = .{ inner_center[0], inner_center[1], inner_half_size[0], inner_half_size[1] };
+        limits = .{ coverageLimit(half_size), coverageLimit(inner_half_size) };
+
+        const edge = premultiplied(record.border_color.*);
+        band = (edge + tint * vec4(1.0 - edge[3])) * vec4(frame.opacity);
+
+        corner += (unit * vec2(2.0) - vec2(1.0)) * vec2(0.5 / frame.scale);
+    } else {
+        const source: Vec2 = .{ a[0], a[1] };
+        const extent: Vec2 = .{ a[2], a[3] };
+        texel = source + unit * extent;
+        const inset = @min(extent * vec2(0.5), vec2(0.5));
+        const first = source + inset;
+        const last = source + extent - inset;
+        texel_bounds = .{ first[0], first[1], last[0], last[1] };
+    }
+
+    out.texel.* = texel;
+    out.texel_bounds.* = texel_bounds;
+    out.outer.* = outer;
+    out.inner.* = inner;
+    out.radii.* = radii;
+    out.widths.* = widths;
+    out.limits.* = limits;
+    out.band.* = band;
+
+    const clip = corner / frame.viewport * vec2(2.0) - vec2(1.0);
+    position.* = .{ clip[0], clip[1], 0.0, 1.0 };
+}
+
+export fn fragment() callconv(.{ .spirv_fragment = .{} }) void {
+    const fill = in.fill.*;
+    if (in.kind.* == kind_quad) {
+        const at: Vec2 = .{ frag_coord.*[0], frag_coord.*[1] };
+        const radii = in.radii.*;
+        const widths = in.widths.*;
+        const limits = in.limits.*;
+
+        const outer = in.outer.*;
+        const from_outer = at - Vec2{ outer[0], outer[1] };
+        const outer_distance = cornerDistance(
+            @abs(from_outer) - Vec2{ outer[2], outer[3] },
+            vec2(cornerRadius(from_outer, radii)),
+        );
+        const outer_coverage = clamp(0.5 - outer_distance, 0.0, limits[0]);
+
+        const inner = in.inner.*;
+        const from_inner = at - Vec2{ inner[0], inner[1] };
+        const width: Vec2 = .{
+            if (from_inner[0] < 0.0) widths[3] else widths[1],
+            if (from_inner[1] < 0.0) widths[0] else widths[2],
+        };
+        const inner_distance = cornerDistance(
+            @abs(from_inner) - Vec2{ inner[2], inner[3] },
+            @max(vec2(cornerRadius(from_inner, radii)) - width, vec2(0)),
+        );
+        const inner_coverage = clamp(0.5 - inner_distance, 0.0, @min(limits[1], outer_coverage));
+
+        pixel.* = fill * vec4(inner_coverage) + in.band.* * vec4(outer_coverage - inner_coverage);
+    } else {
+        const bounds = in.texel_bounds.*;
+        const at = @min(@max(in.texel.*, Vec2{ bounds[0], bounds[1] }), Vec2{ bounds[2], bounds[3] });
+        if (in.kind.* == kind_glyph) {
+            const coverage = sample(a8, at, in.layer.*)[0];
+            pixel.* = fill * vec4(coverage);
+        } else {
+            const straight = sample(rgba8, at, in.layer.*);
+            pixel.* = fill * Vec4{ straight[0] * straight[3], straight[1] * straight[3], straight[2] * straight[3], straight[3] };
+        }
+    }
+}
+
+fn vec2(value: f32) Vec2 {
+    return @splat(value);
+}
+
+fn vec4(value: f32) Vec4 {
+    return @splat(value);
+}
+
+fn clamp(value: f32, low: f32, high: f32) f32 {
+    return @min(@max(value, low), high);
+}
+
+fn length(vector: Vec2) f32 {
+    return @sqrt(vector[0] * vector[0] + vector[1] * vector[1]);
+}
+
+/// A color with straight alpha, with its alpha multiplied in.
+fn premultiplied(color: Vec4) Vec4 {
+    return .{ color[0] * color[3], color[1] * color[3], color[2] * color[3], color[3] };
+}
+
+/// The largest share of a pixel that a rectangle of this half size can cover.
+fn coverageLimit(half_size: Vec2) f32 {
+    const size = @min(@max(half_size * vec2(2.0), vec2(0.0)), vec2(1.0));
+    return size[0] * size[1];
+}
+
+/// The radius of the corner in the quadrant that `point` is in, where
+/// `point` is measured from the center of the rectangle.
+fn cornerRadius(point: Vec2, radii: Vec4) f32 {
+    if (point[0] < 0.0) return if (point[1] < 0.0) radii[0] else radii[3];
+    return if (point[1] < 0.0) radii[1] else radii[2];
+}
+
+/// The signed distance from a point to the edge of a rectangle near one of
+/// its corners, negative inside. `from_corner` is the vector from that corner
+/// to the point, positive on each axis where the point is past the edge, and
+/// `corner_radii` are the two radii of the ellipse that rounds the corner.
+fn cornerDistance(from_corner: Vec2, corner_radii: Vec2) f32 {
+    const straight = @max(from_corner[0], from_corner[1]);
+    if (@min(corner_radii[0], corner_radii[1]) <= 0.0) {
+        return length(@max(from_corner, vec2(0.0))) + @min(straight, 0.0);
+    }
+    const from_center = from_corner + corner_radii;
+    if (@min(from_center[0], from_center[1]) <= 0.0) return straight;
+    const k0 = length(from_center / corner_radii);
+    const k1 = length(from_center / (corner_radii * corner_radii));
+    return @max(k0 * (k0 - 1.0) / k1, straight);
+}
+
+/// The texel of `atlas` at `at`, which is in texels, on the page `layer`.
+fn sample(atlas: *addrspace(.constant) const SampledAtlas, at: Vec2, layer: f32) Vec4 {
+    const size: @Vector(3, i32) = asm volatile (
+        \\%sampled = OpLoad %SampledAtlas %atlas
+        \\%image   = OpImage %Atlas %sampled
+        \\%size    = OpImageQuerySizeLod %Size %image %level
+        : [size] "" (-> @Vector(3, i32)),
+        : [SampledAtlas] "t" (SampledAtlas),
+          [Atlas] "t" (Atlas),
+          [Size] "t" (@Vector(3, i32)),
+          [atlas] "" (atlas),
+          [level] "" (@as(i32, 0)),
+    );
+    const uv: Vec3 = .{
+        at[0] / @as(f32, @floatFromInt(size[0])),
+        at[1] / @as(f32, @floatFromInt(size[1])),
+        layer,
+    };
+    return asm volatile (
+        \\%sampled = OpLoad %SampledAtlas %atlas
+        \\%texel   = OpImageSampleExplicitLod %Texel %sampled %uv Lod %level
+        : [texel] "" (-> Vec4),
+        : [SampledAtlas] "t" (SampledAtlas),
+          [Texel] "t" (Vec4),
+          [atlas] "" (atlas),
+          [uv] "" (uv),
+          [level] "" (@as(f32, 0.0)),
+    );
+}

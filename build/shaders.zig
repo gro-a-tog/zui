@@ -1,10 +1,10 @@
 //! Build steps for the shaders that draw a `scene.Record`, which live in
 //! `src/backend/vulkan/shaders/`.
 //!
-//! `test-shaders` compiles the GLSL pair with `glslc`, draws records with it
-//! on a GPU through a small Vulkan host, and checks pixels. It needs `glslc`,
-//! a Vulkan device and the validation layer, so it stays out of the shared
-//! `test` step.
+//! `test-shaders` compiles the GLSL pair with `glslc` and the Zig shader with
+//! the self-hosted SPIR-V backend, draws records with each on a GPU through
+//! a small Vulkan host, and checks pixels. It needs `glslc`, a Vulkan device
+//! and the validation layer, so it stays out of the shared `test` step.
 
 const std = @import("std");
 
@@ -46,6 +46,8 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
         tests_module.addAnonymousImport(name, .{ .root_source_file = compileGlsl(b, glslc, source, name) });
     }
 
+    tests_module.addAnonymousImport("record.zig.spv", .{ .root_source_file = compileZig(b).getEmittedBin() });
+
     const tests = b.addTest(.{ .name = "shaders", .root_module = tests_module });
     const run = b.addRunArtifact(tests);
     // The tests save images under a path that starts at the build root.
@@ -61,4 +63,27 @@ fn compileGlsl(b: *std.Build, glslc: std.Build.LazyPath, source: []const u8, out
     run.addFileArg(b.path(b.fmt("{s}{s}", .{ directory, source })));
     run.addArg("-o");
     return run.addOutputFileArg2(output, .{});
+}
+
+/// Compiles `record.zig` to one SPIR-V module that holds both stages.
+fn compileZig(b: *std.Build) *std.Build.Step.Compile {
+    return b.addObject(.{
+        .name = "record",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path(directory ++ "record.zig"),
+            // The 32-bit target has logical pointers, which Vulkan takes as
+            // they are. The 64-bit one asks a device for 64-bit integers and
+            // buffer addresses.
+            .target = b.resolveTargetQuery(.{
+                .cpu_arch = .spirv32,
+                .os_tag = .vulkan,
+                .cpu_model = .{ .explicit = &std.Target.spirv.cpu.vulkan_v1_2 },
+                // The shader asks an atlas for its size.
+                .cpu_features_add = std.Target.spirv.featureSet(&.{.image_query}),
+            }),
+            .optimize = .fast,
+        }),
+        // Only the self-hosted backend compiles shader entry points.
+        .use_llvm = false,
+    });
 }
