@@ -1,0 +1,212 @@
+//! A text stack for tests, which needs no font.
+//!
+//! Each code point is one glyph whose advance is half the font size, so a
+//! test can work out every position by hand. A rasterized glyph is a solid
+//! box, and white space has no bitmap. The stack counts the calls made to it,
+//! as `std.testing.FailingAllocator` counts allocations, so that a test can
+//! tell cached work from repeated work.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const text = @import("../text.zig");
+const Text = @This();
+
+/// How many times `matchFont` ran.
+match_calls: usize = 0,
+/// How many times `shape` ran.
+shape_calls: usize = 0,
+/// How many times `rasterize` ran.
+rasterize_calls: usize = 0,
+
+// zlinter-disable-next-line declaration_naming - the options struct the seam asks for, with no options yet
+pub const Options = struct {};
+
+/// The first code point that rasterizes in color, as an emoji does.
+pub const first_color_code_point = 0x1F000;
+
+pub fn init(gpa: Allocator, io: std.Io, options: Options) error{}!Text {
+    _ = gpa;
+    _ = io;
+    _ = options;
+    return .{};
+}
+
+pub fn deinit(stack: *Text) void {
+    stack.* = undefined;
+}
+
+/// Every request matches, and two requests that differ get different faces.
+pub fn matchFont(stack: *Text, font: text.Font) error{}!text.FontId {
+    stack.match_calls += 1;
+    const family: u16 = @truncate(@backingInt(font.family));
+    const weight: u16 = @backingInt(font.weight);
+    return @fromBackingInt((family << 3) | (weight << 1) | @intFromBool(font.italic));
+}
+
+/// The ascent is three quarters of the size and the descent is the rest, so
+/// one line is as tall as the font size.
+pub fn metrics(stack: *Text, font: text.FontId, px: f32) text.Metrics {
+    _ = stack;
+    _ = font;
+    return .{ .ascent = px * 0.75, .descent = px * 0.25, .line_gap = 0 };
+}
+
+/// One glyph for each code point, left to right. The glyph is the code
+/// point, and a byte that is not UTF-8 becomes the replacement character.
+pub fn shape(
+    stack: *Text,
+    gpa: Allocator,
+    line: []const u8,
+    font: text.FontId,
+    px: f32,
+    out: *std.ArrayList(text.ShapedGlyph),
+) Allocator.Error!void {
+    stack.shape_calls += 1;
+    const advance = px / 2;
+    var x: f32 = 0;
+    var offset: usize = 0;
+    while (offset < line.len) {
+        const decoded = decode(line[offset..]);
+        try out.append(gpa, .{
+            .glyph = decoded.code_point,
+            .font = font,
+            .x = x,
+            .y = 0,
+            .advance = advance,
+            .cluster = @intCast(offset),
+        });
+        x += advance;
+        offset += decoded.len;
+    }
+}
+
+/// A solid box as wide as the advance and as tall as the ascent, standing on
+/// the baseline. White space is empty. A code point from
+/// `first_color_code_point` up is `rgba8`, and every other is `a8`.
+pub fn rasterize(
+    stack: *Text,
+    gpa: Allocator,
+    key: text.GlyphKey,
+    out: *std.ArrayList(u8),
+) Allocator.Error!text.GlyphImage {
+    stack.rasterize_calls += 1;
+    const format: @FieldType(text.GlyphImage, "format") = if (key.glyph >= first_color_code_point) .rgba8 else .a8;
+    if (isSpace(key.glyph)) return .{ .width = 0, .height = 0, .bearing_x = 0, .bearing_y = 0, .format = format };
+
+    const px = @as(f32, @floatFromInt(key.size)) / 64;
+    const width = @max(1, @as(u16, @round(px / 2)));
+    const height = @max(1, @as(u16, @round(px * 0.75)));
+    const texel_bytes: usize = switch (format) {
+        .a8 => 1,
+        .rgba8 => 4,
+    };
+    try out.appendNTimes(gpa, 0xff, @as(usize, width) * height * texel_bytes);
+    return .{
+        .width = width,
+        .height = height,
+        .bearing_x = 0,
+        .bearing_y = -@as(i16, @intCast(height)),
+        .format = format,
+    };
+}
+
+fn isSpace(code_point: u32) bool {
+    return switch (code_point) {
+        ' ', '\t', '\n', '\r' => true,
+        else => false,
+    };
+}
+
+const Decoded = struct { code_point: u21, len: u3 };
+
+fn decode(bytes: []const u8) Decoded {
+    const invalid: Decoded = .{ .code_point = std.unicode.replacement_character, .len = 1 };
+    const len = std.unicode.utf8ByteSequenceLength(bytes[0]) catch return invalid;
+    if (len > bytes.len) return invalid;
+    const code_point: u21 = switch (len) {
+        1 => bytes[0],
+        2 => std.unicode.utf8Decode2(bytes[0..2].*) catch return invalid,
+        3 => std.unicode.utf8Decode3(bytes[0..3].*) catch return invalid,
+        4 => std.unicode.utf8Decode4(bytes[0..4].*) catch return invalid,
+        else => unreachable,
+    };
+    return .{ .code_point = code_point, .len = len };
+}
+
+test "a code point is one glyph that advances by half the font size" {
+    const gpa = std.testing.allocator;
+    var stack: Text = try .init(gpa, std.testing.io, .{});
+    defer stack.deinit();
+    var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+
+    const font = try stack.matchFont(.{});
+    try stack.shape(gpa, "a\u{e9}\u{4e2d}!", font, 16, &glyphs);
+
+    try std.testing.expectEqual(4, glyphs.items.len);
+    try std.testing.expectEqual(1, stack.shape_calls);
+    const xs = [_]f32{ 0, 8, 16, 24 };
+    const clusters = [_]u32{ 0, 1, 3, 6 };
+    const code_points = [_]u32{ 'a', 0xe9, 0x4e2d, '!' };
+    for (glyphs.items, xs, clusters, code_points) |glyph, x, cluster, code_point| {
+        try std.testing.expectEqual(x, glyph.x);
+        try std.testing.expectEqual(8, glyph.advance);
+        try std.testing.expectEqual(cluster, glyph.cluster);
+        try std.testing.expectEqual(code_point, glyph.glyph);
+        try std.testing.expectEqual(font, glyph.font);
+    }
+}
+
+test "a byte that is not UTF-8 shapes as the replacement character" {
+    const gpa = std.testing.allocator;
+    var stack: Text = try .init(gpa, std.testing.io, .{});
+    defer stack.deinit();
+    var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+
+    try stack.shape(gpa, "a\xffb\xe4", try stack.matchFont(.{}), 10, &glyphs);
+
+    const code_points = [_]u32{ 'a', 0xfffd, 'b', 0xfffd };
+    try std.testing.expectEqual(code_points.len, glyphs.items.len);
+    for (glyphs.items, code_points) |glyph, code_point| try std.testing.expectEqual(code_point, glyph.glyph);
+}
+
+test "a glyph rasterizes as a solid box on the baseline" {
+    const gpa = std.testing.allocator;
+    var stack: Text = try .init(gpa, std.testing.io, .{});
+    defer stack.deinit();
+    var bytes: std.ArrayList(u8) = .empty;
+    defer bytes.deinit(gpa);
+    const font = try stack.matchFont(.{});
+    const size = text.GlyphKey.sizeFromPixels(16);
+
+    const box = try stack.rasterize(gpa, .{ .font = font, .glyph = 'a', .size = size, .subpixel_x = 0 }, &bytes);
+    try std.testing.expectEqual(text.GlyphImage{ .width = 8, .height = 12, .bearing_x = 0, .bearing_y = -12, .format = .a8 }, box);
+    try std.testing.expectEqual(8 * 12, bytes.items.len);
+    try std.testing.expect(std.mem.allEqual(u8, bytes.items, 0xff));
+
+    bytes.clearRetainingCapacity();
+    const space = try stack.rasterize(gpa, .{ .font = font, .glyph = ' ', .size = size, .subpixel_x = 0 }, &bytes);
+    try std.testing.expectEqual(0, space.width);
+    try std.testing.expectEqual(0, bytes.items.len);
+
+    const color = try stack.rasterize(gpa, .{ .font = font, .glyph = 0x1F600, .size = size, .subpixel_x = 0 }, &bytes);
+    try std.testing.expectEqual(.rgba8, color.format);
+    try std.testing.expectEqual(8 * 12 * 4, bytes.items.len);
+    try std.testing.expectEqual(3, stack.rasterize_calls);
+}
+
+test "requests that differ match different faces" {
+    var stack: Text = try .init(std.testing.allocator, std.testing.io, .{});
+    defer stack.deinit();
+    const regular = try stack.matchFont(.{});
+    try std.testing.expectEqual(regular, try stack.matchFont(.{}));
+    try std.testing.expect(regular != try stack.matchFont(.{ .weight = .bold }));
+    try std.testing.expect(regular != try stack.matchFont(.{ .italic = true }));
+    try std.testing.expect(regular != try stack.matchFont(.{ .family = .mono }));
+    try std.testing.expectEqual(5, stack.match_calls);
+}
+
+comptime {
+    text.check(Text);
+}

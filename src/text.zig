@@ -112,3 +112,7 @@ test GlyphKey {
     try std.testing.expectEqual(832, GlyphKey.sizeFromPixels(13));
     try std.testing.expectEqual(1296, GlyphKey.sizeFromPixels(20.25));
 }
+
+test {
+    _ = @import("testing/Text.zig");
+}
