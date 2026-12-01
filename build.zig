@@ -37,6 +37,7 @@ pub fn build(b: *std.Build) void {
     @import("build/bench.zig").add(b, zui, test_step);
     @import("build/icons.zig").add(b, zui, test_step);
     @import("build/image.zig").add(b, zui, test_step);
+    @import("build/reftest.zig").add(b, zui, test_step);
     @import("build/shaders.zig").add(b, zui, test_step);
     @import("build/text.zig").add(b, zui, test_step);
     @import("build/unicode.zig").add(b, zui, test_step);
