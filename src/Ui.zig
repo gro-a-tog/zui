@@ -185,7 +185,7 @@ fn listRows(ui: *Ui, node: Node, options: ListOptions, box: style.Box) Tape.List
                 .count = count,
                 .row_height = options.row_height,
                 .overscan = options.overscan,
-                .lead = box.padding.top - box.border.widths.top,
+                .lead = box.padding.top,
             };
             // A list that no frame has painted guesses that it is as tall as
             // the window. Paint measures it, and a list that is taller runs
@@ -572,7 +572,7 @@ inline fn append(ui: *Ui, kind: Tape.Kind, box: style.Box) Allocator.Error!Appen
             .align_cross = box.align_cross,
             .width = box.width,
             .height = box.height,
-            .padding = box.padding,
+            .padding = box.insets(),
             .gap = box.gap,
             .scroll = box.scroll,
         },

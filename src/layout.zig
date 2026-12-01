@@ -1495,7 +1495,7 @@ fn append(tape: *Tape, kind: Tape.Kind, parent: ?Tape.Node, box: style.Box) !Tap
             .align_cross = box.align_cross,
             .width = box.width,
             .height = box.height,
-            .padding = box.padding,
+            .padding = box.insets(),
             .gap = box.gap,
             .scroll = box.scroll,
         },
@@ -2088,17 +2088,22 @@ test "laying out again reads nothing from the time before" {
     try expectRects(first, tape);
 }
 
-test "a border takes no layout space" {
+test "a border takes layout space between the edge and the padding" {
     var tape: Tape = .empty;
     defer tape.deinit(std.testing.allocator);
     const root = try append(&tape, .box, null, .{ .padding = .all(2), .border = .{ .widths = .all(8), .color = .rgb(0xffffff) } });
     _ = try append(&tape, .box, root, fixed(10, 10));
+    _ = try append(&tape, .box, root, .{ .width = .{ .fixed = 30 }, .border = .{ .widths = .all(4) } });
+    _ = try append(&tape, .box, root, .{ .width = .{ .fixed = 30 }, .padding = .all(1), .border = .{ .widths = .all(4) }, .box_sizing = .content_box });
 
     _ = try runBothWays(&tape, .{ .width = 800, .height = 600 });
 
+    // A fixed size holds the border, unless the box sizes its content box.
     try expectRects(&.{
-        .{ .x = 0, .y = 0, .w = 14, .h = 14 },
-        .{ .x = 2, .y = 2, .w = 10, .h = 10 },
+        .{ .x = 0, .y = 0, .w = 60, .h = 48 },
+        .{ .x = 10, .y = 10, .w = 10, .h = 10 },
+        .{ .x = 10, .y = 20, .w = 30, .h = 8 },
+        .{ .x = 10, .y = 28, .w = 40, .h = 10 },
     }, tape);
 }
 

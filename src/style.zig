@@ -101,11 +101,11 @@ pub const FlexWrap = enum(u2) {
 };
 
 /// What a fixed or percent size, a minimum and a maximum measure: CSS's
-/// `box-sizing`. A border takes no layout space either way.
+/// `box-sizing`.
 pub const BoxSizing = enum(u1) {
-    /// The padding is inside the size.
+    /// The border and the padding are inside the size.
     border_box,
-    /// The padding comes on top of the size.
+    /// The border and the padding come on top of the size.
     content_box,
 };
 
@@ -216,7 +216,8 @@ pub const Scroll = enum(u2) {
     }
 };
 
-/// A border is painted inside the element's edge and takes no layout space.
+/// A border is painted inside the element's edge, and takes layout space
+/// between that edge and the padding, as CSS lays a border out.
 pub const Border = struct {
     widths: geometry.Edges = .{},
     color: Color = .transparent,
@@ -330,6 +331,18 @@ pub const Box = struct {
     pub inline fn isTarget(box: Box) bool {
         return box.clickable or box.focusable or box.scrollable or box.key_context != .none or
             box.hover.isSet() or box.active.isSet() or box.focus.isSet() or box.scroll != .none;
+    }
+
+    /// How far its content box is inside its edge on each side: its border
+    /// and then its padding.
+    pub inline fn insets(box: Box) geometry.Edges {
+        const widths = box.border.widths;
+        return .{
+            .top = widths.top + box.padding.top,
+            .right = widths.right + box.padding.right,
+            .bottom = widths.bottom + box.padding.bottom,
+            .left = widths.left + box.padding.left,
+        };
     }
 
     /// Whether the element declares anything past rows and columns, which

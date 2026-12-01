@@ -75,6 +75,8 @@ pub const Layout = struct {
     align_cross: style.AlignCross,
     width: style.Sizing,
     height: style.Sizing,
+    /// The border and the padding on each side, which is how far the
+    /// content box is inside the element's edge.
     padding: geometry.Edges,
     gap: f32,
     scroll: style.Scroll,
@@ -334,7 +336,7 @@ pub const List = struct {
     /// the one beyond them.
     overscan: u32,
     /// How far below the top of the clip, in its content, the first row
-    /// starts: the container's padding less its border.
+    /// starts: the container's padding, since the clip is inside its border.
     lead: f32,
     /// The rows the body declared.
     rows: Rows = .{},
