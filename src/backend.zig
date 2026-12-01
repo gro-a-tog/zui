@@ -48,6 +48,9 @@ pub const WindowOptions = struct {
 ///         requestFrame(window: *Window) void
 ///         wake(window: *Window) void
 ///         setCursor(window: *Window, shape: style.Cursor) void
+///         copy(window: *Window, selection: input.Selection, text: []const u8) Allocator.Error!void
+///         requestPaste(window: *Window, selection: input.Selection) void
+///         setTextInput(window: *Window, text_input: ?input.TextInput) void
 ///
 /// `wait` blocks until an event arrives, a window is woken, or the timeout
 /// passes. It fills `out` and returns how many events it wrote. `size` is in
@@ -56,11 +59,20 @@ pub const WindowOptions = struct {
 /// from any thread and makes `wait` return. `setCursor` gives the pointer
 /// that shape while it is over the window, from now on and each time it
 /// comes back, and a platform that has no such shape shows its default.
+///
+/// `copy` puts a copy of `text` on a selection. `requestPaste` asks for the
+/// text on one, and a `paste` event for the window follows once the text
+/// has arrived, which may take many calls to `wait` and must block none of
+/// them. `setTextInput` turns the input method on for the window, or off
+/// with null.
 pub fn checkPlatform(comptime Platform: type) void {
     inline for (.{ "Options", "init", "deinit", "openWindow", "closeWindow", "wait", "Window" }) |name| {
         if (!@hasDecl(Platform, name)) @compileError(@typeName(Platform) ++ " is not a platform: it has no `" ++ name ++ "`");
     }
     inline for (.{ "id", "size", "scale", "surface", "requestFrame", "wake", "setCursor" }) |name| {
+        if (!@hasDecl(Platform.Window, name)) @compileError(@typeName(Platform.Window) ++ " is not a platform window: it has no `" ++ name ++ "`");
+    }
+    inline for (.{ "copy", "requestPaste", "setTextInput" }) |name| {
         if (!@hasDecl(Platform.Window, name)) @compileError(@typeName(Platform.Window) ++ " is not a platform window: it has no `" ++ name ++ "`");
     }
 }

@@ -53,6 +53,36 @@ pub fn expectNoEvent(platform: *Platform, window: *const Window, comptime tag: s
     }
 }
 
+/// Shows `window` in a flat color and waits until the seat's keyboard is on
+/// it, as a window must be before the compositor lets it set a selection.
+/// Skips the test when the seat has no keyboard.
+pub fn showFocused(platform: *Platform, window: *Window) !void {
+    _ = try expectEvent(platform, window, .resize);
+    try window.fill(.rgb(0x445566));
+    window.requestFrame();
+    const seat = &platform.connection.seat;
+    const deadline = milliseconds(5000).toDeadline(testing.io);
+    var envelopes: [8]input.Envelope = undefined;
+    while (seat.keyboard_focus != window) {
+        if (seat.proxy == null) return error.SkipZigTest;
+        if (try platform.wait(deadline, &envelopes) == 0) return error.TestExpectedKeyboard;
+    }
+}
+
+/// Waits until the compositor has handled every request sent so far, and
+/// the platform has heard what it answered.
+pub fn roundtrip(platform: *Platform) !void {
+    if (platform.connection.display.roundtrip() != .SUCCESS) return error.ConnectionLost;
+}
+
+/// Text of `len` bytes that repeats the alphabet, a newline every 64 bytes.
+/// The caller frees it.
+pub fn longText(len: usize) ![]u8 {
+    const text = try testing.allocator.alloc(u8, len);
+    for (text, 0..) |*byte, i| byte.* = if (i % 64 == 63) '\n' else 'a' + @as(u8, @intCast(i % 26));
+    return text;
+}
+
 /// Drops the events of the next tenth of a second.
 pub fn drain(platform: *Platform) !void {
     const deadline = milliseconds(100).toDeadline(testing.io);
