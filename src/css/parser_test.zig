@@ -33,13 +33,17 @@ const Outcome = struct {
         return .{};
     }
 
-    /// Parses `source` in the compiler and at run time.
-    fn both(comptime source: [:0]const u8) [2]Outcome {
-        const compiled = comptime compiled: {
+    /// Parses `source` in the compiler.
+    fn compiled(comptime source: [:0]const u8) Outcome {
+        return comptime compiled: {
             @setEvalBranchQuota(200_000 + 4_000 * source.len);
             break :compiled Outcome.init(source);
         };
-        return .{ compiled, .init(source) };
+    }
+
+    /// Parses `source` in the compiler and at run time.
+    fn both(comptime source: [:0]const u8) [2]Outcome {
+        return .{ compiled(source), .init(source) };
     }
 };
 
@@ -58,9 +62,15 @@ fn expectFailure(tag: Diagnostics.Tag, line: usize, column: usize, comptime sour
 
 /// Parses `source` in the compiler and at run time, checks that both give
 /// the same sheet, and returns the one parsed at run time, which the caller
-/// frees.
+/// frees. A sheet the compiler cannot parse fails the test rather than the
+/// build, so that a fault in the parser shows as the test it breaks.
 fn parseBoth(comptime source: [:0]const u8) !Sheet {
-    const compiled = comptime Sheet.parseComptime(source);
+    const outcome = comptime Outcome.compiled(source);
+    const maybe_compiled: ?Sheet = comptime if (outcome.tag == null) Sheet.parseComptime(source) else null;
+    const compiled = maybe_compiled orelse {
+        std.debug.print("{t} at {d}:{d}\n", .{ outcome.tag.?, outcome.line, outcome.column });
+        return error.TestUnexpectedError;
+    };
     var sheet = try Sheet.parse(testing.allocator, source, null);
     errdefer sheet.deinit(testing.allocator);
     try testing.expectEqualDeep(compiled.tokens, sheet.tokens);
