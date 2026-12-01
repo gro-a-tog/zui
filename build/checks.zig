@@ -24,6 +24,10 @@ pub fn add(b: *std.Build, lint_step: *std.Build.Step) void {
     // An exact test count in a recipe goes stale whenever any lane adds a
     // test, so recipes state floors.
     lint_step.dependOn(&script(b, "lint/checks/recipe-counts.sh").step);
+
+    // A recipe step that points at another step gets skipped by whoever
+    // runs it alone, so each step gives its own commands.
+    lint_step.dependOn(&script(b, "lint/checks/recipe-steps.sh").step);
 }
 
 /// Runs a shell script from the repository root.

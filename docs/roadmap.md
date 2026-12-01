@@ -17,6 +17,24 @@ phase is done when its check passes, not when its code exists.
 | 8. Reach | Work on other threads through `std.Io`, several windows, accessibility. | A background task updates a view, two windows run at once, and a screen reader names a button. |
 | 9. Platforms | X11, macOS, Windows. | The counter example runs on each. |
 
+## CSS, all of it, faster than a web app
+
+The owner decided on 2026-12-01 that zui supports CSS fully, and that a zui app must be faster than the same app in Electron or Tauri. `docs/design.md`, "CSS", has what that means for the shape. These milestones run beside the phases above, each ending in a check someone can run.
+
+| Milestone | What it adds | Done when |
+|---|---|---|
+| C1. Syntax | CSS Syntax Level 3 and Selectors Level 4, parsed whole, at compile time and at run time. | A corpus of real stylesheets parses with no error, and every construct the specifications define has a test. |
+| C2. Cascade | Selector matching against zui's element tree, specificity, origins, `!important`, inheritance, custom properties, `calc()` and every unit. | Computed styles of test trees match the specifications' own examples. |
+| C3. Flexbox | Flexbox whole: wrapping, basis, grow and shrink, `order`, `align-self` and `align-content`, auto margins. | Reference tests match WebKitGTK's rendering of the same HTML and CSS. |
+| C4. Grid | Grid whole: tracks, `fr`, `minmax()`, `repeat()`, auto placement, areas, spans. | As C3. |
+| C5. Flow | Block and inline flow, margins that collapse, positioning, floats, and stacking contexts with `z-index`. | As C3. |
+| C6. Paint | Every border style, backgrounds with images and gradients, shadows, transforms, filters, clipping and masks, blend modes. | As C3. |
+| C7. Motion | Transitions and `@keyframes` animations that run no app code per frame. | As C3, at sampled times. |
+| C8. Queries | Media queries and container queries. | As C3, at several window sizes. |
+| W. Web speed | The benchmark's scenes and a styled app, in Electron and in Tauri, beside zui. | zui starts sooner, holds less memory, and builds each frame faster than both, by the benchmark. |
+
+WebKitGTK 2.54 is on the development machine, so a reference test can render the same HTML and CSS with it and compare pictures with zui's software renderer.
+
 ## Decisions the owner made
 
 On 2026-11-30 the owner decided that zui takes its libraries from the forks the owner keeps on Zig master at `https://github.com/gro-a-tog`. The first build had linked system libraries through translated headers and written the rest by hand. Each row below is a lane that moves one layer.
@@ -29,6 +47,8 @@ On 2026-11-30 the owner decided that zui takes its libraries from the forks the 
 | Unicode data | Tables for line breaking and grapheme clusters, each from a generator in `tools/`. | `uucode`, for whatever of that data it has. |
 | Shaders | GLSL compiled by the system's `glslc`. | The same GLSL compiled by `glslang_zig`. The shader also exists in Zig for the SPIR-V backend and is tested against the GLSL one, with no difference in any channel. |
 | Fonts | Fontconfig, FreeType and HarfBuzz from the system. | `inter` as the bundled font and `freetype` from the forge. Fontconfig and HarfBuzz stay system libraries, since the forge has neither. |
+
+On 2026-12-01 the owner decided two more things. Styling comes in three layers: CSS's vocabulary as fields an element can set, reusable styles merged at compile time, and real `.css` files parsed at compile time into those styles, both the Zig way and the files. And the GPU and the compositor redraw only what changed: zui computes the damage of each frame, tells the compositor, and draws only that. Lanes `looks`, `style-classes`, `css-files` and `damage` build them.
 
 ## Decisions that wait for the owner
 
