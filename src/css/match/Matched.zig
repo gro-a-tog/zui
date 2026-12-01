@@ -38,6 +38,9 @@ stack: std.ArrayList(Open) = .empty,
 filter: Filter = .{},
 /// What matching did since `stats` was last set to zero.
 stats: Stats = .{},
+/// The views whose rules the last `refresh` found, each before the views
+/// it mounts, which is the order the cascade restyles them in.
+rematched: std.ArrayList(u32) = .empty,
 
 pub const View = struct {
     /// The view's `renders` and key when its rules were found, or null for a
@@ -89,6 +92,7 @@ pub fn deinit(matched: *Matched, gpa: Allocator) void {
     matched.views.deinit(gpa);
     matched.stack.deinit(gpa);
     matched.filter.deinit(gpa);
+    matched.rematched.deinit(gpa);
     matched.* = undefined;
 }
 
@@ -103,8 +107,10 @@ pub fn rulesOf(matched: *const Matched, element: tree.Element) []const u32 {
 /// found, and forgets those of destroyed views. It is meant to run after
 /// each frame's bodies have run: a view destroyed and mounted again in the
 /// same row with the same key and as many runs of its body, between two
-/// calls, would keep the rules of the one before.
+/// calls, would keep the rules of the one before, unless `forget` heard of
+/// the first one's end, as the window has it do.
 pub fn refresh(matched: *Matched, gpa: Allocator, core: *const Core, index: *const Index) Allocator.Error!void {
+    matched.rematched.clearRetainingCapacity();
     for (core.free_views.items) |row| {
         if (row < matched.views.items.len) matched.views.items[row].stamp = null;
     }
@@ -115,8 +121,24 @@ fn refreshFrom(matched: *Matched, gpa: Allocator, core: *const Core, index: *con
     const views = core.views.slice();
     const stamp: View.Stamp = .{ .renders = views.items(.renders)[row], .key = views.items(.key)[row] };
     const kept = if (row < matched.views.items.len) matched.views.items[row].stamp else null;
-    if (kept == null or !std.meta.eql(kept.?, stamp)) try matched.matchView(gpa, core, index, row);
+    if (kept == null or !std.meta.eql(kept.?, stamp)) {
+        try matched.matchView(gpa, core, index, row);
+        try matched.rematched.append(gpa, row);
+    }
     for (views.items(.children)[row].items) |child| try matched.refreshFrom(gpa, core, index, child);
+}
+
+/// Forgets the rules of view `row`, whose view was destroyed, so that a
+/// view mounted in its row with the same key is matched before the next
+/// `refresh` reads it, however many times its body ran.
+pub fn forget(matched: *Matched, row: u32) void {
+    if (row < matched.views.items.len) matched.views.items[row].stamp = null;
+}
+
+/// Forgets the rules of every view, so that the next `refresh` finds them
+/// all again, as it must for another index.
+pub fn reset(matched: *Matched) void {
+    for (matched.views.items) |*results| results.stamp = null;
 }
 
 /// Finds the rules of every element of view `row`.
@@ -142,7 +164,8 @@ pub fn matchView(matched: *Matched, gpa: Allocator, core: *const Core, index: *c
     context.kept = matched.views.items;
     const filtering = index.has_ancestor_keys;
     matched.stack.clearRetainingCapacity();
-    if (filtering) {
+    // A view that has not rendered yet has no element to start from.
+    if (filtering and nodes.len != 0) {
         matched.filter.clear();
         var ancestors: tree.Ancestors = .init(core, .{ .view = row, .node = 0 });
         while (ancestors.next()) |ancestor| try matched.filter.push(gpa, context.declaredOf(ancestor), context.idOf(ancestor));
