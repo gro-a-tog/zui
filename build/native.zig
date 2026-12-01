@@ -8,6 +8,7 @@ const examples = [_][]const u8{
     "boxes",
     "clock",
     "counter",
+    "icons",
     "paragraph",
     "scroll",
     "table",
