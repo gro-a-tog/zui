@@ -12,10 +12,14 @@ pub const style = @import("style.zig");
 pub const Tape = @import("Tape.zig");
 pub const scene = @import("scene.zig");
 pub const software = @import("software/root.zig");
+pub const testing = @import("testing.zig");
 pub const text = @import("text.zig");
 pub const input = @import("input.zig");
 pub const layout = @import("layout.zig");
 pub const backend = @import("backend.zig");
+pub const Ui = @import("Ui.zig");
+pub const view = @import("view.zig");
+pub const Window = @import("Window.zig").Window;
 
 test {
     std.testing.refAllDecls(@This());

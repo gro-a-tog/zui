@@ -13,6 +13,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const geometry = @import("geometry.zig");
+const Tape = @import("Tape.zig");
 const Color = geometry.Color;
 const Point = geometry.Point;
 const Rect = geometry.Rect;
@@ -154,6 +155,21 @@ pub const Segment = struct {
     /// copy on the GPU and upload again only when it differs.
     generation: u32 = 0,
     records: std.ArrayList(Record) = .empty,
+    /// The segments of the views this one mounts, in paint order. A renderer
+    /// does not read them: `compose` turns them into placements and items.
+    children: std.ArrayList(Child) = .empty,
+    /// A rectangle that holds every record, in the segment's coordinates.
+    bounds: Rect = .{},
+
+    /// A segment that draws inside another one.
+    pub const Child = struct {
+        segment: u32,
+        /// How many of the parent's records draw before the child. The rest
+        /// draw over it.
+        before: u32,
+        /// Where the child's origin is, in the parent's coordinates.
+        origin: Point,
+    };
 };
 
 pub const Scene = struct {
@@ -175,7 +191,10 @@ pub const Scene = struct {
     pub const empty: Scene = .{};
 
     pub fn deinit(scene: *Scene, gpa: Allocator) void {
-        for (scene.segments.items) |*segment| segment.records.deinit(gpa);
+        for (scene.segments.items) |*segment| {
+            segment.records.deinit(gpa);
+            segment.children.deinit(gpa);
+        }
         scene.segments.deinit(gpa);
         scene.placements.deinit(gpa);
         scene.items.deinit(gpa);
@@ -184,6 +203,81 @@ pub const Scene = struct {
         scene.* = undefined;
     }
 };
+
+/// Paints a laid-out tape into the segment of its view: one quad for each
+/// element that has a background or a border, in declaration order, and one
+/// child for each slot. `segments` gives the segment of each view, by the
+/// index a slot holds.
+pub fn paint(scene: *Scene, gpa: Allocator, tape: *const Tape, index: u32, segments: []const u32) Allocator.Error!void {
+    const segment = &scene.segments.items[index];
+    const nodes = tape.nodes.slice();
+    try segment.records.ensureTotalCapacity(gpa, nodes.len);
+    segment.records.clearRetainingCapacity();
+    segment.children.clearRetainingCapacity();
+    segment.generation +%= 1;
+
+    var low: @Vector(2, f32) = @splat(std.math.inf(f32));
+    var high: @Vector(2, f32) = @splat(-std.math.inf(f32));
+    for (nodes.items(.kind), nodes.items(.paint), nodes.items(.rect), 0..) |kind, *look, rect, n| {
+        if (look.background.a != 0 or (look.border_color.a != 0 and hasBorder(look.border_widths))) {
+            segment.records.appendAssumeCapacity(.quad(.{
+                .rect = rect,
+                .background = look.background,
+                .border_color = look.border_color,
+                .border_widths = look.border_widths,
+                .corner_radii = look.radius,
+            }));
+            low = @min(low, @Vector(2, f32){ rect.x, rect.y });
+            high = @max(high, @Vector(2, f32){ rect.x + rect.w, rect.y + rect.h });
+        }
+        if (kind == .slot) {
+            const padding = nodes.items(.layout)[n].padding;
+            try segment.children.append(gpa, .{
+                .segment = segments[nodes.items(.payload)[n]],
+                .before = @intCast(segment.records.items.len),
+                .origin = .{ .x = rect.x + padding.left, .y = rect.y + padding.top },
+            });
+        }
+    }
+    segment.bounds = if (segment.records.items.len == 0) .{} else .{ .x = low[0], .y = low[1], .w = high[0] - low[0], .h = high[1] - low[1] };
+}
+
+fn hasBorder(widths: geometry.Edges) bool {
+    return widths.top > 0 or widths.right > 0 or widths.bottom > 0 or widths.left > 0;
+}
+
+/// Fills `placements` and `items` for the segments that show in the
+/// viewport, walking down from the segment `root`. A segment gets one
+/// placement, and one item for each run of its records between two children,
+/// so the cost follows the segments and not the records in them.
+pub fn compose(scene: *Scene, gpa: Allocator, root: u32) Allocator.Error!void {
+    scene.placements.clearRetainingCapacity();
+    scene.items.clearRetainingCapacity();
+    try composeSegment(scene, gpa, root, .{}, .{ .w = scene.viewport.w, .h = scene.viewport.h });
+}
+
+fn composeSegment(scene: *Scene, gpa: Allocator, index: u32, offset: Point, clip: Rect) Allocator.Error!void {
+    const segment = &scene.segments.items[index];
+    const len: u32 = @intCast(segment.records.items.len);
+    const bounds = segment.bounds;
+    const is_visible = len > 0 and
+        offset.x + bounds.x < clip.x + clip.w and offset.x + bounds.x + bounds.w > clip.x and
+        offset.y + bounds.y < clip.y + clip.h and offset.y + bounds.y + bounds.h > clip.y;
+    const placement: u32 = @intCast(scene.placements.items.len);
+    if (is_visible) try scene.placements.append(gpa, .{ .offset = offset, .clip = clip });
+
+    var first: u32 = 0;
+    for (segment.children.items) |child| {
+        if (is_visible and child.before > first) {
+            try scene.items.append(gpa, .{ .segment = index, .first = first, .len = child.before - first, .placement = placement });
+            first = child.before;
+        }
+        try composeSegment(scene, gpa, child.segment, .{ .x = offset.x + child.origin.x, .y = offset.y + child.origin.y }, clip);
+    }
+    if (is_visible and len > first) {
+        try scene.items.append(gpa, .{ .segment = index, .first = first, .len = len - first, .placement = placement });
+    }
+}
 
 test "a quad keeps radii and border widths to a sixty-fourth of a pixel" {
     const record: Record = .quad(.{

@@ -1,0 +1,66 @@
+//! A renderer that draws nothing and keeps the scene it was handed.
+//!
+//! It keeps a pointer and copies nothing, so that a frame on this backend
+//! costs what building the scene costs. The pointer is to the window's own
+//! scene, which lives as long as the window stays where it is.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const Io = std.Io;
+const backend = @import("../backend.zig");
+const Record = @import("../scene.zig").Record;
+const Scene = @import("../scene.zig").Scene;
+const Renderer = @This();
+
+/// The scene of the last `draw`.
+scene: ?*const Scene = null,
+/// The size it was last given, in device pixels.
+size: [2]u32,
+/// How many scenes it was handed.
+draws: u32 = 0,
+
+pub fn init(gpa: Allocator, io: Io, surface: backend.Surface, size: [2]u32) !Renderer {
+    _ = gpa;
+    _ = io;
+    _ = surface;
+    return .{ .size = size };
+}
+
+pub fn deinit(renderer: *Renderer) void {
+    renderer.* = undefined;
+}
+
+pub fn resize(renderer: *Renderer, size: [2]u32) !void {
+    renderer.size = size;
+}
+
+pub fn draw(renderer: *Renderer, scene: *const Scene) !void {
+    renderer.scene = scene;
+    renderer.draws += 1;
+}
+
+/// How many records the last scene draws.
+pub fn count(renderer: *const Renderer) usize {
+    const scene = renderer.scene orelse return 0;
+    var total: usize = 0;
+    for (scene.items.items) |item| total += item.len;
+    return total;
+}
+
+/// Every record the last scene draws, in the order a renderer draws them,
+/// with its rectangle in window coordinates. The caller frees the result.
+pub fn records(renderer: *const Renderer, gpa: Allocator) Allocator.Error![]Record {
+    const scene = renderer.scene orelse return &.{};
+    const result = try gpa.alloc(Record, renderer.count());
+    var i: usize = 0;
+    for (scene.items.items) |item| {
+        const offset = scene.placements.items[item.placement].offset;
+        for (scene.segments.items[item.segment].records.items[item.first..][0..item.len]) |record| {
+            result[i] = record;
+            result[i].rect.x += offset.x;
+            result[i].rect.y += offset.y;
+            i += 1;
+        }
+    }
+    return result;
+}

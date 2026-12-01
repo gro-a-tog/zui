@@ -36,6 +36,18 @@ pub const Id = enum(u64) {
 /// siblings when it has none.
 pub const Key = enum(u64) { _ };
 
+/// The key of an element whose parent has the key `parent`: named by `id`,
+/// or by `ordinal`, its place among its siblings, when `id` is `none`. A
+/// view's first element takes the key of the slot that mounts the view as
+/// its parent's.
+pub fn hashKey(parent: Key, id: Id, ordinal: u32) Key {
+    // An id has its lowest bit set, so a place shifted left never equals one.
+    const salt = if (id != .none) @backingInt(id) else @as(u64, ordinal) << 1;
+    // The constant keeps 0 from hashing to itself, which would give a first
+    // child its parent's key.
+    return @fromBackingInt(std.hash.int((@backingInt(parent) +% 0x9e3779b97f4a7c15) ^ salt));
+}
+
 /// An element of one tape. It is valid until the view renders again.
 pub const Node = enum(u32) { root = 0, _ };
 
@@ -90,6 +102,18 @@ pub const empty: Tape = .{};
 pub fn deinit(tape: *Tape, gpa: Allocator) void {
     tape.nodes.deinit(gpa);
     tape.* = undefined;
+}
+
+test hashKey {
+    const root: Key = @fromBackingInt(0);
+    const first = hashKey(root, .none, 0);
+    try std.testing.expect(first != root);
+    try std.testing.expect(first != hashKey(root, .none, 1));
+    try std.testing.expect(hashKey(first, .none, 0) != first);
+    try std.testing.expect(hashKey(root, .named("save"), 0) != first);
+    // A named element keeps its key wherever it stands among its siblings.
+    try std.testing.expectEqual(hashKey(root, .named("save"), 0), hashKey(root, .named("save"), 7));
+    try std.testing.expectEqual(hashKey(root, .index(3), 0), hashKey(root, .index(3), 1));
 }
 
 test Id {

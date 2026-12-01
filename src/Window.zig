@@ -1,0 +1,905 @@
+//! Everything zui keeps for one window that does not depend on a backend:
+//! the mounted views, the marks that say which of them have work to do, and
+//! the scene. `Window(Backend)` adds a renderer and draws a frame.
+//!
+//! A frame has four stages, and each does work only for the views that
+//! changed. Render runs the bodies of the marked views, from the root down.
+//! Layout lays out the tapes that were rebuilt, and a view its parent gives
+//! a new size. Paint writes the segment of every view that was laid out.
+//! Compose says where each segment goes.
+//!
+//! The rows of `views` follow `nodes` in std/zig/Ast.zig, a
+//! `MultiArrayList` that everything else names by index. A view that is
+//! destroyed leaves its row on a free list, and the row keeps its tape and
+//! its lists for the next view that takes it.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const assert = std.debug.assert;
+const Io = std.Io;
+const backend = @import("backend.zig");
+const geometry = @import("geometry.zig");
+const layout = @import("layout.zig");
+const Scene = @import("scene.zig").Scene;
+const paintSegment = @import("scene.zig").paint;
+const composeScene = @import("scene.zig").compose;
+const Tape = @import("Tape.zig");
+const Ui = @import("Ui.zig");
+const view = @import("view.zig");
+const Self = @This();
+
+gpa: Allocator,
+io: Io,
+views: std.MultiArrayList(view.Record) = .empty,
+/// Rows whose view was destroyed. It always has room for every row, so that
+/// destroying a view cannot fail.
+free_views: std.ArrayList(u32) = .empty,
+by_key: std.AutoHashMapUnmanaged(Tape.Key, u32) = .empty,
+scene: Scene = .empty,
+/// The open elements of the views whose bodies are running, outermost first.
+open: std.ArrayList(Ui.Open) = .empty,
+/// The views laid out since the last paint, which is the views to paint.
+repaint: std.ArrayList(u32) = .empty,
+/// Runs the body of the root view, whose type only `init` could name.
+renderRootFn: *const fn (header: *align(view.max_align) view.Header, ui: *Ui) Allocator.Error!void,
+/// The scene is behind the views even where no view is marked: a frame
+/// failed after its marks were cleared.
+is_stale: bool = false,
+/// What the last `update` did.
+stats: FrameStats = .{},
+
+/// The root view is always row 0.
+pub const root = 0;
+
+const root_key: Tape.Key = @fromBackingInt(1);
+
+/// What one frame did.
+pub const FrameStats = struct {
+    /// Views whose body ran.
+    views_rendered: u32 = 0,
+    /// Tapes laid out. A view that is measured and then given another size
+    /// counts twice.
+    layouts: u32 = 0,
+    /// Segments painted.
+    segments_painted: u32 = 0,
+    /// Segments placed, which is what composing cost.
+    placements: u32 = 0,
+};
+
+pub const Options = struct {
+    /// The window's size in logical pixels.
+    size: geometry.Size = .{ .w = 800, .h = 600 },
+    /// Device pixels for each logical pixel.
+    scale: f32 = 1,
+    /// What the window shows where nothing is drawn.
+    background: geometry.Color = .transparent,
+    /// What a renderer draws on. The core itself draws nothing.
+    surface: backend.Surface = .headless,
+};
+
+/// Creates a window whose root view is a `Root`. The first frame runs its
+/// body. The app keeps whatever `props` points at alive until `deinit`.
+pub fn init(gpa: Allocator, io: Io, comptime Root: type, props: Root.Props, options: Options) Allocator.Error!Self {
+    var core: Self = .{ .gpa = gpa, .io = io, .renderRootFn = view.Root(Root).render };
+    errdefer core.deinit();
+    core.scene.viewport = options.size;
+    core.scene.scale = options.scale;
+    core.scene.background = options.background;
+
+    const index = try core.reserveView();
+    assert(index == root);
+    const header = view.Root(Root).create(gpa, props) catch |err| {
+        core.free_views.appendAssumeCapacity(index);
+        return err;
+    };
+    core.commitView(index, header, root_key, root, 0);
+    return core;
+}
+
+/// Destroys every view, leaves first, and frees everything the window keeps.
+pub fn deinit(core: *Self) void {
+    const gpa = core.gpa;
+    if (core.by_key.count() != 0) core.destroyView(root);
+    for (core.views.items(.tape), core.views.items(.children)) |*tape, *children| {
+        tape.deinit(gpa);
+        children.deinit(gpa);
+    }
+    core.views.deinit(gpa);
+    core.free_views.deinit(gpa);
+    core.by_key.deinit(gpa);
+    core.scene.deinit(gpa);
+    core.open.deinit(gpa);
+    core.repaint.deinit(gpa);
+    core.* = undefined;
+}
+
+/// Marks view `index` to run in the next frame. A run starts at the root and
+/// reaches a view through the bodies that mount it, so every view above it
+/// is marked as well.
+pub fn invalidate(core: *Self, index: u32) void {
+    const views = core.views.slice();
+    const dirty = views.items(.dirty);
+    const parents = views.items(.parent);
+    var at = index;
+    // A marked view has every view above it marked already.
+    while (!dirty[at].render) {
+        dirty[at].render = true;
+        at = parents[at];
+    }
+}
+
+/// Brings the scene up to date with the views: runs the bodies of the
+/// marked views, lays out and paints what changed, and composes. Returns
+/// whether the scene changed, which is whether a renderer has anything new
+/// to draw.
+pub fn update(core: *Self) Allocator.Error!bool {
+    core.stats = .{};
+    const marks = core.views.items(.dirty)[root];
+    if (!marks.render and !marks.layout and core.repaint.items.len == 0 and !core.is_stale) return false;
+    core.is_stale = true;
+    if (marks.render) try core.render();
+    _ = try core.layoutView(root, core.scene.viewport.w, core.scene.viewport.h);
+    try core.paint();
+    try composeScene(&core.scene, core.gpa, core.views.items(.segment)[root]);
+    core.stats.placements = @intCast(core.scene.placements.items.len);
+    core.is_stale = false;
+    return true;
+}
+
+/// Runs the bodies of the marked views, from the root down.
+pub fn render(core: *Self) Allocator.Error!void {
+    core.open.clearRetainingCapacity();
+    var ui: Ui = .{ .core = core, .current = root, .key = root_key, .tape = core.tapeOf(root), .base = 0 };
+    try core.renderRootFn(core.views.items(.header)[root], &ui);
+}
+
+/// The tape of view `index`. A mount that adds a row moves it.
+pub fn tapeOf(core: *Self, index: u32) *Tape {
+    return &core.views.items(.tape)[index];
+}
+
+/// Finds the view of type `V` that the slot with `key` mounted the last time
+/// the body of `parent` ran, or creates it, and returns its row.
+pub fn mountView(core: *Self, comptime V: type, key: Tape.Key, parent: u32, slot: u32) Allocator.Error!u32 {
+    if (core.by_key.get(key)) |index| {
+        const views = core.views.slice();
+        if (view.Instance(V).owns(views.items(.header)[index])) {
+            assert(views.items(.parent)[index] == parent);
+            // Two mounts of one render with the same key need an `id` each.
+            assert(views.items(.seen)[index] != views.items(.renders)[parent]);
+            views.items(.seen)[index] = views.items(.renders)[parent];
+            views.items(.slot)[index] = slot;
+            return index;
+        }
+        // Another view type has this place now, so the view that had it is
+        // gone.
+        core.unmount(index);
+    }
+    try core.views.items(.children)[parent].ensureUnusedCapacity(core.gpa, 1);
+    const index = try core.reserveView();
+    const header = view.Instance(V).create(core.gpa) catch |err| {
+        core.free_views.appendAssumeCapacity(index);
+        return err;
+    };
+    core.commitView(index, header, key, parent, slot);
+    return index;
+}
+
+/// Starts a run of the body of view `index` and returns its tape, emptied.
+pub fn beginRender(core: *Self, index: u32) *Tape {
+    core.views.items(.renders)[index] +%= 1;
+    core.stats.views_rendered += 1;
+    const tape = core.tapeOf(index);
+    tape.nodes.clearRetainingCapacity();
+    return tape;
+}
+
+/// Ends a run of the body of view `index`: destroys the views it stopped
+/// mounting, and marks the view for layout.
+pub fn endRender(core: *Self, index: u32) void {
+    const views = core.views.slice();
+    const renders = views.items(.renders)[index];
+    const seen = views.items(.seen);
+    const children = &views.items(.children)[index];
+    var i: usize = 0;
+    while (i < children.items.len) {
+        const child = children.items[i];
+        if (seen[child] == renders) {
+            i += 1;
+        } else {
+            core.destroyView(child);
+            _ = children.swapRemove(i);
+        }
+    }
+    const dirty = &views.items(.dirty)[index];
+    dirty.render = false;
+    dirty.layout = true;
+    dirty.has_content = false;
+    dirty.has_measured = false;
+    dirty.takes_width = false;
+    dirty.takes_height = false;
+    const nodes = &views.items(.tape)[index].nodes;
+    if (nodes.len > 0) {
+        const first = &nodes.items(.layout)[0];
+        dirty.takes_width = first.width == .grow or first.width == .percent;
+        dirty.takes_height = first.height == .grow or first.height == .percent;
+    }
+}
+
+/// The context `layout.run` hands back with each slot it sizes.
+const Leaf = struct { core: *Self, parent: u32 };
+
+/// Sizes the view a slot mounts. With no width it answers the size of the
+/// view's content, and with one, the height the view needs at that width.
+/// A view that is clean answers from what its last layout left.
+fn leafSize(leaf: Leaf, node: Tape.Node, width: ?f32) Allocator.Error!geometry.Size {
+    const core = leaf.core;
+    const views = core.views.slice();
+    const index = views.items(.tape)[leaf.parent].nodes.items(.payload)[@backingInt(node)];
+    const marks = &views.items(.dirty)[index];
+    const unbounded = std.math.inf(f32);
+    if (width) |given| {
+        if (marks.has_measured and (!marks.takes_width or views.items(.measured_width)[index] == given)) {
+            return views.items(.measured)[index];
+        }
+        const size = try core.layoutView(index, given, unbounded);
+        views.items(.measured)[index] = size;
+        views.items(.measured_width)[index] = given;
+        marks.has_measured = true;
+        return size;
+    }
+    if (marks.has_content) return views.items(.content)[index];
+    const size = try core.layoutView(index, unbounded, unbounded);
+    views.items(.content)[index] = size;
+    marks.has_content = true;
+    return size;
+}
+
+/// Lays out the tape of view `index` in `width` by `height`, and then the
+/// views it mounts in the content boxes of their slots. Returns the size of
+/// the view. Nothing runs when the tape is as it was laid out and the space
+/// is the same along every axis the view takes its size from.
+fn layoutView(core: *Self, index: u32, width: f32, height: f32) Allocator.Error!geometry.Size {
+    const views = core.views.slice();
+    const marks = &views.items(.dirty)[index];
+    const space = &views.items(.space)[index];
+    if (!marks.layout and
+        (!marks.takes_width or space.width == width) and
+        (!marks.takes_height or space.height == height))
+    {
+        return views.items(.size)[index];
+    }
+    if (!marks.paint) {
+        try core.repaint.append(core.gpa, index);
+        marks.paint = true;
+    }
+    const tape = &views.items(.tape)[index];
+    const size = try layout.run(tape, .{ .width = width, .height = height, .scale = core.scene.scale }, Leaf{ .core = core, .parent = index }, leafSize);
+    marks.layout = false;
+    space.* = .{ .width = width, .height = height };
+    views.items(.size)[index] = size;
+    core.stats.layouts += 1;
+
+    // A slot's height is final only now, and `leafSize` never hears it.
+    const nodes = tape.nodes.slice();
+    for (views.items(.children)[index].items) |child| {
+        const slot = views.items(.slot)[child];
+        const rect = nodes.items(.rect)[slot];
+        const padding = nodes.items(.layout)[slot].padding;
+        _ = try core.layoutView(child, @max(rect.w - padding.left - padding.right, 0), @max(rect.h - padding.top - padding.bottom, 0));
+    }
+    return size;
+}
+
+/// Paints the segment of every view that was laid out since the last paint.
+fn paint(core: *Self) Allocator.Error!void {
+    const views = core.views.slice();
+    const segments = views.items(.segment);
+    for (core.repaint.items) |index| {
+        const marks = &views.items(.dirty)[index];
+        // A view listed by a frame that failed may have been destroyed since.
+        if (!marks.paint) continue;
+        try paintSegment(&core.scene, core.gpa, &views.items(.tape)[index], segments[index], segments);
+        marks.paint = false;
+        core.stats.segments_painted += 1;
+    }
+    core.repaint.clearRetainingCapacity();
+}
+
+/// Makes room for one more view and returns its row. After this, a mount
+/// can only fail to create the instance.
+fn reserveView(core: *Self) Allocator.Error!u32 {
+    const gpa = core.gpa;
+    try core.by_key.ensureUnusedCapacity(gpa, 1);
+    if (core.free_views.pop()) |index| return index;
+
+    try core.views.ensureUnusedCapacity(gpa, 1);
+    try core.free_views.ensureTotalCapacity(gpa, core.views.len + 1);
+    try core.scene.segments.ensureUnusedCapacity(gpa, 1);
+    const index: u32 = @intCast(core.views.addOneAssumeCapacity());
+    const views = core.views.slice();
+    views.items(.tape)[index] = .empty;
+    views.items(.children)[index] = .empty;
+    views.items(.segment)[index] = @intCast(core.scene.segments.items.len);
+    views.items(.dirty)[index] = .{};
+    core.scene.segments.appendAssumeCapacity(.{});
+    return index;
+}
+
+fn commitView(core: *Self, index: u32, header: *align(view.max_align) view.Header, key: Tape.Key, parent: u32, slot: u32) void {
+    const views = core.views.slice();
+    views.items(.header)[index] = header;
+    views.items(.key)[index] = key;
+    views.items(.props_hash)[index] = 0;
+    views.items(.parent)[index] = parent;
+    views.items(.slot)[index] = slot;
+    views.items(.renders)[index] = 0;
+    views.items(.seen)[index] = views.items(.renders)[parent];
+    // A new view runs at once: the body that mounts it is running.
+    views.items(.dirty)[index] = .{ .render = true };
+    views.items(.space)[index] = .{};
+    views.items(.size)[index] = .{};
+    views.items(.content)[index] = .{};
+    views.items(.measured)[index] = .{};
+    views.items(.measured_width)[index] = 0;
+    core.by_key.putAssumeCapacityNoClobber(key, index);
+    if (index != parent) views.items(.children)[parent].appendAssumeCapacity(index);
+}
+
+/// Destroys view `index` outside a sweep of its parent's children.
+fn unmount(core: *Self, index: u32) void {
+    const views = core.views.slice();
+    const siblings = &views.items(.children)[views.items(.parent)[index]];
+    _ = siblings.swapRemove(std.mem.findScalar(u32, siblings.items, index).?);
+    core.destroyView(index);
+}
+
+/// Destroys view `index` and every view under it, leaves first, so that a
+/// view's `deinit` runs while the views above it still exist.
+fn destroyView(core: *Self, index: u32) void {
+    const views = core.views.slice();
+    const children = &views.items(.children)[index];
+    for (children.items) |child| core.destroyView(child);
+    children.clearRetainingCapacity();
+
+    views.items(.header)[index].destroy(core.gpa, core.io);
+    views.items(.header)[index] = undefined;
+    const was_mounted = core.by_key.remove(views.items(.key)[index]);
+    assert(was_mounted);
+    views.items(.tape)[index].nodes.clearRetainingCapacity();
+    views.items(.dirty)[index] = .{};
+    const segment = &core.scene.segments.items[views.items(.segment)[index]];
+    segment.records.clearRetainingCapacity();
+    segment.children.clearRetainingCapacity();
+    segment.generation +%= 1;
+    core.free_views.appendAssumeCapacity(index);
+}
+
+/// A window whose scene a `Backend.Renderer` draws.
+pub fn Window(comptime Backend: type) type {
+    comptime backend.checkRenderer(Backend.Renderer);
+    return struct {
+        core: Self,
+        renderer: Backend.Renderer,
+
+        /// Creates a window whose root view is a `Root`. The app keeps
+        /// whatever `props` points at alive until `deinit`. Nothing is drawn
+        /// until the first `frame`.
+        pub fn init(gpa: Allocator, io: Io, comptime Root: type, props: Root.Props, options: Options) !@This() {
+            var core: Self = try .init(gpa, io, Root, props, options);
+            errdefer core.deinit();
+            const device_size: [2]u32 = .{ @round(options.size.w * options.scale), @round(options.size.h * options.scale) };
+            const renderer: Backend.Renderer = try .init(gpa, io, options.surface, device_size);
+            return .{ .core = core, .renderer = renderer };
+        }
+
+        pub fn deinit(window: *@This()) void {
+            window.renderer.deinit();
+            window.core.deinit();
+            window.* = undefined;
+        }
+
+        /// Says that app state changed. The next frame runs the root's body,
+        /// and from there every view whose props hash differently than the
+        /// last time it ran.
+        pub fn invalidate(window: *@This()) void {
+            window.core.invalidate(root);
+        }
+
+        /// Brings the scene up to date and draws it. A frame with nothing
+        /// marked does nothing and draws nothing.
+        pub fn frame(window: *@This()) !void {
+            const core = &window.core;
+            if (!try core.update()) return;
+            window.renderer.draw(&core.scene) catch |err| {
+                core.is_stale = true;
+                return err;
+            };
+            core.scene.uploads.clearRetainingCapacity();
+            core.scene.upload_bytes.clearRetainingCapacity();
+        }
+    };
+}
+
+const testing = std.testing;
+
+// zlinter-disable declaration_naming - a view is a type zui makes instances of, and the rule takes a view with no state, or props with no fields, for a namespace
+
+/// A view that counts its runs in a place its props point at, and mounts
+/// what the props list.
+const Probe = struct {
+    pub const Props = struct {
+        log: *Log,
+        name: u8,
+        /// Changing this is how a test says the view's input changed.
+        revision: u32 = 0,
+        children: []const u8 = "",
+    };
+
+    const Log = struct {
+        runs: [256]u32 = @splat(0),
+        dropped: [256]u32 = @splat(0),
+        child_revision: u32 = 0,
+    };
+
+    log: ?*Log = null,
+    name: u8 = 0,
+
+    pub fn render(self: *Probe, ui: *Ui, props: Props) !void {
+        self.log = props.log;
+        self.name = props.name;
+        props.log.runs[props.name] += 1;
+        const node = ui.open(.{});
+        defer ui.close(node);
+        for (props.children) |child| {
+            _ = ui.mount(Probe, .{ .log = props.log, .name = child, .revision = props.log.child_revision }, .{ .id = .index(child) });
+        }
+    }
+
+    pub fn deinit(self: *Probe, _: Io) void {
+        if (self.log) |log| log.dropped[self.name] += 1;
+    }
+};
+
+test "a parent that runs skips a child whose props are equal" {
+    var log: Probe.Log = .{};
+    var core: Self = try .init(testing.allocator, testing.io, Probe, .{ .log = &log, .name = 'r', .children = "ab" }, .{});
+    defer core.deinit();
+
+    try core.render();
+    try testing.expectEqual(3, core.stats.views_rendered);
+    try testing.expectEqual(1, log.runs['r']);
+    try testing.expectEqual(1, log.runs['a']);
+    try testing.expectEqual(1, log.runs['b']);
+
+    core.stats = .{};
+    core.invalidate(root);
+    try core.render();
+    try testing.expectEqual(1, core.stats.views_rendered);
+    try testing.expectEqual(2, log.runs['r']);
+    try testing.expectEqual(1, log.runs['a']);
+
+    core.stats = .{};
+    log.child_revision = 1;
+    core.invalidate(root);
+    try core.render();
+    try testing.expectEqual(3, core.stats.views_rendered);
+    try testing.expectEqual(2, log.runs['a']);
+    try testing.expectEqual(2, log.runs['b']);
+}
+
+test "invalidating a view runs it and every view above it, and nothing beside it" {
+    const Middle = struct {
+        pub const Props = struct { log: *Probe.Log };
+
+        pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
+            props.log.runs['m'] += 1;
+            const node = ui.open(.{});
+            defer ui.close(node);
+            _ = ui.mount(Probe, .{ .log = props.log, .name = 'x' }, .{ .id = .named("x") });
+            _ = ui.mount(Probe, .{ .log = props.log, .name = 'y' }, .{ .id = .named("y") });
+        }
+    };
+
+    var log: Probe.Log = .{};
+    var core: Self = try .init(testing.allocator, testing.io, Middle, .{ .log = &log }, .{});
+    defer core.deinit();
+    try core.render();
+
+    const x = core.by_key.get(Tape.hashKey(Tape.hashKey(root_key, .none, 0), .named("x"), 0)).?;
+    core.stats = .{};
+    core.invalidate(x);
+    try core.render();
+    try testing.expectEqual(2, core.stats.views_rendered);
+    try testing.expectEqual(2, log.runs['m']);
+    try testing.expectEqual(2, log.runs['x']);
+    try testing.expectEqual(1, log.runs['y']);
+}
+
+test "a view its parent stopped mounting is destroyed, with the views under it" {
+    const Parent = struct {
+        pub const Props = struct { log: *Probe.Log, show: *const bool };
+
+        pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
+            const node = ui.open(.{});
+            defer ui.close(node);
+            _ = ui.mount(Probe, .{ .log = props.log, .name = 'k' }, .{ .id = .named("kept") });
+            if (props.show.*) _ = ui.mount(Probe, .{ .log = props.log, .name = 'p', .children = "cd" }, .{ .id = .named("panel") });
+        }
+    };
+
+    var log: Probe.Log = .{};
+    var show = true;
+    var core: Self = try .init(testing.allocator, testing.io, Parent, .{ .log = &log, .show = &show }, .{});
+    defer core.deinit();
+    try core.render();
+    try testing.expectEqual(5, core.by_key.count());
+
+    show = false;
+    core.invalidate(root);
+    try core.render();
+    try testing.expectEqual(2, core.by_key.count());
+    try testing.expectEqual(1, log.dropped['p']);
+    try testing.expectEqual(1, log.dropped['c']);
+    try testing.expectEqual(1, log.dropped['d']);
+    try testing.expectEqual(0, log.dropped['k']);
+
+    // The view that comes back is a new one: its state starts over.
+    show = true;
+    core.invalidate(root);
+    try core.render();
+    try testing.expectEqual(5, core.by_key.count());
+    try testing.expectEqual(2, log.runs['p']);
+    try testing.expectEqual(1, log.runs['k']);
+}
+
+test "a view of another type in the same place replaces the view that was there" {
+    const Other = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            ui.close(ui.open(.{}));
+        }
+    };
+    const Parent = struct {
+        pub const Props = struct { log: *Probe.Log, other: *const bool };
+
+        pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
+            if (props.other.*) {
+                _ = ui.mount(Other, .{}, .{});
+            } else {
+                _ = ui.mount(Probe, .{ .log = props.log, .name = 'p' }, .{});
+            }
+        }
+    };
+
+    var log: Probe.Log = .{};
+    var other = false;
+    var core: Self = try .init(testing.allocator, testing.io, Parent, .{ .log = &log, .other = &other }, .{});
+    defer core.deinit();
+    try core.render();
+    try testing.expectEqual(0, log.dropped['p']);
+
+    other = true;
+    core.invalidate(root);
+    try core.render();
+    try testing.expectEqual(1, log.dropped['p']);
+    try testing.expectEqual(2, core.by_key.count());
+}
+
+test "destroying a window destroys every view" {
+    var log: Probe.Log = .{};
+    var core: Self = try .init(testing.allocator, testing.io, Probe, .{ .log = &log, .name = 'r', .children = "ab" }, .{});
+    try core.render();
+    core.deinit();
+    try testing.expectEqual(1, log.dropped['r']);
+    try testing.expectEqual(1, log.dropped['a']);
+    try testing.expectEqual(1, log.dropped['b']);
+}
+
+test "a render that runs out of memory fails the frame, and the next one starts over" {
+    var log: Probe.Log = .{};
+    var failing: testing.FailingAllocator = .init(testing.allocator, .{});
+    var core: Self = try .init(failing.allocator(), testing.io, Probe, .{ .log = &log, .name = 'r', .children = "abc" }, .{});
+    defer core.deinit();
+
+    // Fail at each allocation of the first render in turn. Every failure
+    // must leave a window that renders fully once memory is back.
+    var fail_at: usize = 0;
+    while (true) : (fail_at += 1) {
+        failing.fail_index = failing.alloc_index + fail_at;
+        core.stats = .{};
+        if (core.render()) |_| break else |err| try testing.expectEqual(error.OutOfMemory, err);
+        try testing.expect(core.views.items(.dirty)[root].render);
+    }
+    try testing.expect(fail_at > 0);
+    failing.fail_index = std.math.maxInt(usize);
+
+    try testing.expectEqual(4, core.by_key.count());
+    try testing.expect(!core.views.items(.dirty)[root].render);
+    for ("abc") |name| try testing.expect(log.runs[name] >= 1);
+}
+
+const TestWindow = @import("testing.zig").Window;
+const Color = geometry.Color;
+const Rect = geometry.Rect;
+const Record = @import("scene.zig").Record;
+
+/// A sidebar beside a body, under a header, in a page that paints nothing.
+const Page = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Page, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(10), .gap = 5 });
+        defer ui.close(page);
+        ui.close(ui.open(.{ .width = .fill, .height = .{ .fixed = 20 }, .background = .rgb(0x111111) }));
+        const body = ui.open(.{ .direction = .row, .width = .fill, .height = .fill, .gap = 5, .background = .rgb(0x222222), .radius = .all(4) });
+        defer ui.close(body);
+        ui.close(ui.open(.{ .width = .{ .fixed = 50 }, .height = .fill, .border = .{ .widths = .all(1), .color = .rgb(0xffffff) } }));
+        ui.close(ui.open(.{ .width = .fill, .height = .fill, .background = .rgb(0x333333) }));
+    }
+};
+
+test "a frame lays out the declared tree and paints one record for each element that paints" {
+    const gpa = testing.allocator;
+    var window: TestWindow = try .init(gpa, testing.io, Page, .{}, .{ .size = .{ .w = 200, .h = 100 } });
+    defer window.deinit();
+    try window.frame();
+
+    const records = try window.renderer.records(gpa);
+    defer gpa.free(records);
+    try testing.expectEqualSlices(Record, &.{
+        .quad(.{ .rect = .{ .x = 10, .y = 10, .w = 180, .h = 20 }, .background = .rgb(0x111111) }),
+        .quad(.{ .rect = .{ .x = 10, .y = 35, .w = 180, .h = 55 }, .background = .rgb(0x222222), .corner_radii = .all(4) }),
+        .quad(.{ .rect = .{ .x = 10, .y = 35, .w = 50, .h = 55 }, .border_color = .rgb(0xffffff), .border_widths = .all(1) }),
+        .quad(.{ .rect = .{ .x = 65, .y = 35, .w = 125, .h = 55 }, .background = .rgb(0x333333) }),
+    }, records);
+    try testing.expectEqual(1, window.renderer.draws);
+    try testing.expectEqual([2]u32{ 200, 100 }, window.renderer.size);
+}
+
+test "a frame with nothing marked draws nothing" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Page, .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    try window.frame();
+    try testing.expectEqual(1, window.renderer.draws);
+    try testing.expectEqual(FrameStats{}, window.core.stats);
+
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(2, window.renderer.draws);
+    try testing.expectEqual(FrameStats{ .views_rendered = 1, .layouts = 1, .segments_painted = 1, .placements = 1 }, window.core.stats);
+}
+
+/// Rows of cells. Each row is a view, and a row's props carry the revision
+/// of the app data it reads, as the design asks of a view that reads through
+/// a pointer.
+const Table = struct {
+    pub const Props = struct { data: *const Data };
+
+    const Data = struct {
+        /// The number of cells in each row.
+        cells: []const u32,
+        revisions: []const u32,
+        row_runs: u32 = 0,
+    };
+
+    pub fn render(_: *Table, ui: *Ui, props: Props) !void {
+        const table = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(8), .gap = 2 });
+        defer ui.close(table);
+        for (props.data.revisions, 0..) |revision, row| {
+            _ = ui.mount(Row, .{ .data = props.data, .row = @intCast(row), .revision = revision }, .{ .id = .index(row), .width = .fill });
+        }
+    }
+
+    const Row = struct {
+        pub const Props = struct { data: *const Data, row: u32, revision: u32 };
+
+        pub fn render(_: *Row, ui: *Ui, props: Row.Props) !void {
+            const row = ui.open(.{ .direction = .row, .width = .fill, .padding = .all(2), .gap = 2, .background = .rgb(0x202020) });
+            defer ui.close(row);
+            for (0..props.data.cells[props.row]) |cell| {
+                ui.close(ui.open(.{ .width = .fill, .height = .{ .fixed = 10 + @as(f32, @floatFromInt(props.revision)) }, .background = .rgb(@intCast(cell + 1)) }));
+            }
+        }
+    };
+};
+
+test "a frame runs, lays out and paints only the views whose props changed" {
+    const gpa = testing.allocator;
+    var revisions: [3]u32 = @splat(0);
+    const data: Table.Data = .{ .cells = &.{ 2, 2, 2 }, .revisions = &revisions };
+    var window: TestWindow = try .init(gpa, testing.io, Table, .{ .data = &data }, .{ .size = .{ .w = 120, .h = 100 } });
+    defer window.deinit();
+    try window.frame();
+    try testing.expectEqual(FrameStats{ .views_rendered = 4, .layouts = 4, .segments_painted = 4, .placements = 3 }, window.core.stats);
+    try testing.expectEqual(9, window.renderer.count());
+
+    const segments = window.core.scene.segments.items;
+    const before = .{ segments[1].generation, segments[2].generation, segments[3].generation };
+
+    revisions[1] += 1;
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(FrameStats{ .views_rendered = 2, .layouts = 2, .segments_painted = 2, .placements = 3 }, window.core.stats);
+    try testing.expectEqual(before[0], segments[1].generation);
+    try testing.expect(before[1] != segments[2].generation);
+    try testing.expectEqual(before[2], segments[3].generation);
+
+    // The second row grew by a pixel, so the third moved down by one without
+    // being painted again.
+    const records = try window.renderer.records(gpa);
+    defer gpa.free(records);
+    try testing.expectEqual(9, records.len);
+    try testing.expectEqual(Rect{ .x = 8, .y = 8, .w = 104, .h = 14 }, records[0].rect);
+    try testing.expectEqual(Rect{ .x = 10, .y = 10, .w = 49, .h = 10 }, records[1].rect);
+    try testing.expectEqual(Rect{ .x = 61, .y = 10, .w = 49, .h = 10 }, records[2].rect);
+    try testing.expectEqual(Rect{ .x = 8, .y = 24, .w = 104, .h = 15 }, records[3].rect);
+    try testing.expectEqual(Rect{ .x = 10, .y = 26, .w = 49, .h = 11 }, records[4].rect);
+    try testing.expectEqual(Rect{ .x = 8, .y = 41, .w = 104, .h = 14 }, records[6].rect);
+}
+
+test "a warm frame allocates nothing" {
+    var failing: testing.FailingAllocator = .init(testing.allocator, .{});
+    var revisions: [3]u32 = @splat(0);
+    const data: Table.Data = .{ .cells = &.{ 4, 4, 4 }, .revisions = &revisions };
+    var window: TestWindow = try .init(failing.allocator(), testing.io, Table, .{ .data = &data }, .{});
+    defer window.deinit();
+    try window.frame();
+
+    // One row changes, then every row, then nothing: each is a frame that
+    // declares no more than a frame before it did.
+    for ([_][3]u32{ .{ 0, 1, 0 }, .{ 1, 2, 1 }, .{ 1, 2, 1 } }) |next| {
+        revisions = next;
+        const before = failing;
+        window.invalidate();
+        try window.frame();
+        try testing.expectEqual(before.allocations, failing.allocations);
+        try testing.expectEqual(before.deallocations, failing.deallocations);
+        try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
+        try testing.expectEqual(before.freed_bytes, failing.freed_bytes);
+    }
+    try testing.expect(window.renderer.draws == 4);
+}
+
+test "a frame that runs out of memory fails, and the next one draws the whole scene" {
+    const gpa = testing.allocator;
+    var revisions: [3]u32 = @splat(0);
+    const data: Table.Data = .{ .cells = &.{ 2, 2, 2 }, .revisions = &revisions };
+
+    var whole: TestWindow = try .init(gpa, testing.io, Table, .{ .data = &data }, .{});
+    defer whole.deinit();
+    try whole.frame();
+    const expected = try whole.renderer.records(gpa);
+    defer gpa.free(expected);
+
+    // Fail the first frame at each of its allocations in turn.
+    var fail_index: usize = 0;
+    while (true) : (fail_index += 1) {
+        var failing: testing.FailingAllocator = .init(gpa, .{ .fail_index = fail_index });
+        var window = TestWindow.init(failing.allocator(), testing.io, Table, .{ .data = &data }, .{}) catch |err| {
+            try testing.expectEqual(error.OutOfMemory, err);
+            continue;
+        };
+        defer window.deinit();
+        if (window.frame()) |_| break else |err| try testing.expectEqual(error.OutOfMemory, err);
+        try testing.expectEqual(0, window.renderer.draws);
+
+        failing.fail_index = std.math.maxInt(usize);
+        try window.frame();
+        const records = try window.renderer.records(gpa);
+        defer gpa.free(records);
+        try testing.expectEqualSlices(Record, expected, records);
+    }
+    try testing.expect(fail_index > 12);
+}
+
+/// A view in a slot that has padding and a background of its own, between
+/// two elements of its parent.
+const Framed = struct {
+    pub const Props = struct { fill_height: bool = false };
+
+    pub fn render(_: *Framed, ui: *Ui, props: Props) !void {
+        const column = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(column);
+        ui.close(ui.open(.{ .width = .fill, .height = .{ .fixed = 10 }, .background = .rgb(0xa) }));
+        _ = ui.mount(Inner, .{ .fill_height = props.fill_height }, .{
+            .width = .fill,
+            .height = if (props.fill_height) .fill else .auto,
+            .padding = .all(4),
+            .background = .rgb(0xb),
+        });
+        ui.close(ui.open(.{ .width = .fill, .height = .{ .fixed = 10 }, .background = .rgb(0xc) }));
+    }
+
+    const Inner = struct {
+        pub const Props = struct { fill_height: bool };
+
+        pub fn render(_: *Inner, ui: *Ui, props: Inner.Props) !void {
+            ui.close(ui.open(.{ .width = .fill, .height = if (props.fill_height) .fill else .{ .fixed = 20 }, .background = .rgb(0xd) }));
+        }
+    };
+};
+
+test "a mounted view draws in the content box of its slot, between what its parent declares around it" {
+    const gpa = testing.allocator;
+    var window: TestWindow = try .init(gpa, testing.io, Framed, .{}, .{ .size = .{ .w = 100, .h = 80 } });
+    defer window.deinit();
+    try window.frame();
+
+    const records = try window.renderer.records(gpa);
+    defer gpa.free(records);
+    try testing.expectEqualSlices(Record, &.{
+        .quad(.{ .rect = .{ .x = 0, .y = 0, .w = 100, .h = 10 }, .background = .rgb(0xa) }),
+        .quad(.{ .rect = .{ .x = 0, .y = 10, .w = 100, .h = 28 }, .background = .rgb(0xb) }),
+        .quad(.{ .rect = .{ .x = 4, .y = 14, .w = 92, .h = 20 }, .background = .rgb(0xd) }),
+        .quad(.{ .rect = .{ .x = 0, .y = 38, .w = 100, .h = 10 }, .background = .rgb(0xc) }),
+    }, records);
+    try testing.expectEqual(3, window.core.scene.items.items.len);
+}
+
+test "a view whose first element fills takes the height its slot ends up with" {
+    const gpa = testing.allocator;
+    var window: TestWindow = try .init(gpa, testing.io, Framed, .{ .fill_height = true }, .{ .size = .{ .w = 100, .h = 80 } });
+    defer window.deinit();
+    try window.frame();
+
+    const records = try window.renderer.records(gpa);
+    defer gpa.free(records);
+    try testing.expectEqual(Rect{ .x = 0, .y = 10, .w = 100, .h = 60 }, records[1].rect);
+    try testing.expectEqual(Rect{ .x = 4, .y = 14, .w = 92, .h = 52 }, records[2].rect);
+    try testing.expectEqual(Rect{ .x = 0, .y = 70, .w = 100, .h = 10 }, records[3].rect);
+
+    // A second frame finds the view laid out in that height already.
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(FrameStats{ .views_rendered = 1, .layouts = 1, .segments_painted = 1, .placements = 2 }, window.core.stats);
+}
+
+test "a view whose slot fits it is sized by its content" {
+    const Fitted = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const row = ui.open(.{ .direction = .row, .width = .fill, .height = .fill, .gap = 3 });
+            defer ui.close(row);
+            _ = ui.mount(Badge, .{ .width = 30 }, .{ .id = .named("small") });
+            _ = ui.mount(Badge, .{ .width = 50 }, .{ .id = .named("large") });
+        }
+
+        const Badge = struct {
+            pub const Props = struct { width: f32 };
+
+            pub fn render(_: *Badge, ui: *Ui, props: Badge.Props) !void {
+                ui.close(ui.open(.{ .width = .{ .fixed = props.width }, .height = .{ .fixed = 12 }, .background = .rgb(0xe) }));
+            }
+        };
+    };
+
+    const gpa = testing.allocator;
+    var window: TestWindow = try .init(gpa, testing.io, Fitted, .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    // Each badge is asked for its content and then for its height, and
+    // answers the second from the layout the first left.
+    try testing.expectEqual(3, window.core.stats.layouts);
+
+    const records = try window.renderer.records(gpa);
+    defer gpa.free(records);
+    try testing.expectEqual(2, records.len);
+    try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 30, .h = 12 }, records[0].rect);
+    try testing.expectEqual(Rect{ .x = 33, .y = 0, .w = 50, .h = 12 }, records[1].rect);
+}
+
+test "a view below the window's edge is not placed" {
+    var revisions: [12]u32 = @splat(0);
+    const data: Table.Data = .{ .cells = &@as([12]u32, @splat(1)), .revisions = &revisions };
+    var window: TestWindow = try .init(testing.allocator, testing.io, Table, .{ .data = &data }, .{ .size = .{ .w = 100, .h = 60 } });
+    defer window.deinit();
+    try window.frame();
+    // Rows are 14 tall and 2 apart from y = 8: the fourth starts at 56 and
+    // the fifth at 72, past the edge at 60.
+    try testing.expectEqual(4, window.core.stats.placements);
+    try testing.expectEqual(8, window.renderer.count());
+}
