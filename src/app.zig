@@ -18,6 +18,12 @@
 //! says once more that it is ready, and from then on the loop sleeps until
 //! the next event.
 //!
+//! A view's timers wake the loop too. Each turn reads the awake clock and
+//! runs the views whose timers are due, the platform's `wait` sleeps no
+//! longer than the first deadline, and a view that asked for the next frame
+//! runs when the platform takes one. An app with no timer sleeps until an
+//! event, as before.
+//!
 //! Each window has a queue where workers post wakes for its views. A post
 //! makes the platform's `wait` return, and the loop drains every window's
 //! queue after each `wait`, because the platform does not say which window
@@ -188,10 +194,12 @@ pub fn App(comptime Backend: type) type {
         pub fn poll(app: *Self, timeout: Io.Timeout) !void {
             // What the caller marked since the last turn must not wait for
             // an event.
+            try app.runTimers();
             try app.drawChanged();
             var envelopes: [64]input.Envelope = undefined;
-            const count = try app.platform.wait(timeout, &envelopes);
+            const count = try app.platform.wait(app.untilTimer(timeout), &envelopes);
             app.stats.wakeups += 1;
+            try app.runTimers();
             for (envelopes[0..count]) |envelope| try app.deliver(envelope);
             for (app.windows.items) |window| try window.drainWakes(app.io);
             try app.drawChanged();
@@ -219,7 +227,9 @@ pub fn App(comptime Backend: type) type {
         /// next.
         fn drawChanged(app: *Self) !void {
             for (app.windows.items) |window| {
-                if (window.pace != .ready or !window.content.needsFrame()) continue;
+                if (window.pace != .ready) continue;
+                try window.content.runFrameTimers();
+                if (!window.content.needsFrame()) continue;
                 try window.content.frame();
                 const drawn = window.content.core.stats;
                 app.stats.frames += 1;
@@ -228,6 +238,26 @@ pub fn App(comptime Backend: type) type {
                 window.platform.requestFrame();
                 window.pace = .waiting;
             }
+        }
+
+        /// Reads the awake clock, and runs in each window the views whose
+        /// timers are due by then.
+        fn runTimers(app: *Self) !void {
+            const now = Io.Clock.awake.now(app.io);
+            for (app.windows.items) |window| try window.content.runTimers(now);
+        }
+
+        /// `timeout`, or the first deadline of a window's timers when that
+        /// comes sooner.
+        fn untilTimer(app: *const Self, timeout: Io.Timeout) Io.Timeout {
+            var first: ?Io.Timestamp = null;
+            for (app.windows.items) |window| {
+                const deadline = window.content.nextDeadline() orelse continue;
+                if (first == null or deadline.nanoseconds < first.?.nanoseconds) first = deadline;
+            }
+            const timer: Io.Clock.Timestamp = .{ .raw = first orelse return timeout, .clock = .awake };
+            const asked = timeout.toTimestamp(app.io) orelse return .{ .deadline = timer };
+            return if (asked.toClock(app.io, .awake).compare(.lt, timer)) timeout else .{ .deadline = timer };
         }
 
         fn find(app: *const Self, id: input.WindowId) ?*Window {

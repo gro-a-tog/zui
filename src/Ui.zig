@@ -24,10 +24,12 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const assert = std.debug.assert;
+const Io = std.Io;
 const geometry = @import("geometry.zig");
 const input = @import("input.zig");
 const style = @import("style.zig");
 const Tape = @import("Tape.zig");
+const timer = @import("timer.zig");
 const view = @import("view.zig");
 const Core = @import("Window.zig");
 const Ui = @This();
@@ -492,6 +494,52 @@ pub fn wasWoken(ui: *const Ui) bool {
 pub fn invalidator(ui: *const Ui) input.Invalidator {
     const key = ui.core.views.items(.key)[ui.current];
     return .{ .wake = ui.core.wake.?, .token = @fromBackingInt(@backingInt(key)) };
+}
+
+/// Asks to run this view's body `delay` after now, in an event pass where
+/// `isDue(id)` is true, and then to render it. The timer lasts while each
+/// render of the view declares it again, and it keeps the deadline it got
+/// first, so a body declares it from its state every time it renders and
+/// is not put off by a render for another reason. It does nothing in an
+/// event pass, whose declarations are thrown away.
+pub fn runAfter(ui: *Ui, id: Tape.Id, delay: Io.Duration) void {
+    ui.declareTimer(id, .once, delay);
+}
+
+/// Asks to run this view's body every `period`, which is above zero, in an
+/// event pass where `isDue(id)` is true, and then to render it. It lasts as
+/// `runAfter` does. A loop that wakes late runs it once and keeps its beat.
+pub fn runEvery(ui: *Ui, id: Tape.Id, period: Io.Duration) void {
+    ui.declareTimer(id, .every, period);
+}
+
+/// Asks to run this view's body when the platform takes the next frame, in
+/// an event pass where `isDue(id)` is true, and then to render it. A body
+/// that declares it in every render runs once a frame for as long as it
+/// does, which is how an animation runs.
+pub fn runNextFrame(ui: *Ui, id: Tape.Id) void {
+    ui.declareTimer(id, .frame, .zero);
+}
+
+/// Whether the event this body runs for is its timer `id` coming due. The
+/// views above it run too, and their timers are not due.
+pub fn isDue(ui: *const Ui, id: Tape.Id) bool {
+    if (ui.mode != .event or ui.err != null) return false;
+    const fired = ui.core.firing orelse return false;
+    return fired.view == ui.current and fired.id == id;
+}
+
+/// The window's clock: a reading of the awake clock that the app took when
+/// it last woke, or the time of a test's harness. Timers count from it.
+pub fn now(ui: *const Ui) Io.Timestamp {
+    return ui.core.now;
+}
+
+fn declareTimer(ui: *Ui, id: Tape.Id, kind: timer.Kind, delay: Io.Duration) void {
+    if (ui.mode != .render or ui.err != null) return;
+    timer.declare(ui.core, ui.current, id, kind, delay) catch |err| {
+        ui.err = err;
+    };
 }
 
 /// Whether `node` has the keyboard's focus. A focus look needs no body. A
