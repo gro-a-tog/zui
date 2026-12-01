@@ -9,6 +9,7 @@ const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const backend = @import("../backend.zig");
 const Rect = @import("../geometry.zig").Rect;
+const Damage = @import("../scene.zig").Damage;
 const Record = @import("../scene.zig").Record;
 const Scene = @import("../scene.zig").Scene;
 const intersect = @import("../scene.zig").intersect;
@@ -20,6 +21,9 @@ scene: ?*const Scene = null,
 size: [2]u32,
 /// How many scenes it was handed.
 draws: u32 = 0,
+/// The damage of the last scene, which the core empties once `draw`
+/// returns.
+damage: Damage = .{},
 
 pub fn init(gpa: Allocator, io: Io, surface: backend.Surface, size: [2]u32) !Renderer {
     _ = gpa;
@@ -38,6 +42,7 @@ pub fn resize(renderer: *Renderer, size: [2]u32) !void {
 
 pub fn draw(renderer: *Renderer, scene: *const Scene) !void {
     renderer.scene = scene;
+    renderer.damage = scene.damage;
     renderer.draws += 1;
 }
 

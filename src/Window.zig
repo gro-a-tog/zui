@@ -25,6 +25,8 @@ const Pointer = @import("Pointer.zig");
 const Scene = @import("scene.zig").Scene;
 const paintSegment = @import("scene.zig").paint;
 const moveClip = @import("scene.zig").moveClip;
+const shownClip = @import("scene.zig").shownClip;
+const shownRecord = @import("scene.zig").shownRecord;
 const composeScene = @import("scene.zig").compose;
 const event_pass = @import("event_pass.zig");
 const Delivery = event_pass.Delivery;
@@ -93,6 +95,8 @@ key_took_action: bool = false,
 contexts: std.ArrayList(Tape.Id) = .empty,
 /// Where a worker posts the wake that `Ui.invalidator` hands it.
 wake: ?*input.Wake,
+/// The elements that could show a look at the last `update`.
+lit: Lit = .{},
 
 /// The root view is always row 0.
 pub const root = 0;
@@ -145,6 +149,8 @@ pub fn init(gpa: Allocator, io: Io, comptime Root: type, props: Root.Props, opti
     core.scene.viewport = options.size;
     core.scene.scale = options.scale;
     core.scene.background = options.background;
+    // A new window shows nothing yet.
+    core.scene.damageAll();
 
     const index = try core.reserveView();
     assert(index == root);
@@ -214,7 +220,11 @@ pub fn scrollTo(core: *Self, index: u32, clip: u32, offset: geometry.Point) bool
     entry.offset = next;
     const placed = entry.placed(core.scene.scale);
     if (!std.meta.eql(placed, before)) {
-        moveClip(&core.scene.segments.items[views.items(.segment)[index]], clip, placed);
+        const segment = &core.scene.segments.items[views.items(.segment)[index]];
+        moveClip(segment, clip, placed);
+        // The run's records and children move inside the part of the
+        // window that it shows.
+        if (clip < segment.clips.items.len) core.scene.damageRect(shownClip(segment, clip));
         core.is_stale = true;
     }
     core.wakeWatching(views.items(.key)[index], .{ .scroll = true });
@@ -241,6 +251,7 @@ pub fn setViewport(core: *Self, size: geometry.Size, scale: f32) void {
     }
     scene.viewport = size;
     scene.scale = scale;
+    scene.damageAll();
     core.is_stale = true;
 }
 
@@ -254,6 +265,10 @@ pub fn setViewport(core: *Self, size: geometry.Size, scale: f32) void {
 /// depends on the backend and this struct does not.
 pub fn update(core: *Self, system: anytype) @TypeOf(system.*).Error!bool {
     core.stats = .{};
+    // The events since the last update may have rewritten records with
+    // looks.
+    const patched = core.pending.records_patched;
+    core.damageLooks(patched);
     if (!core.hasWork()) {
         // Looks alone changed some records. Every placement stands.
         core.takePending();
@@ -276,6 +291,7 @@ pub fn update(core: *Self, system: anytype) @TypeOf(system.*).Error!bool {
     // every element at rest.
     try Pointer.refresh(core);
     focus.afterPaint(core);
+    core.damageLooks(core.pending.records_patched - patched);
     try composeScene(&core.scene, core.gpa, core.views.items(.segment)[root]);
     core.stats.placements = @intCast(core.scene.placements.items.len);
     core.takePending();
@@ -302,6 +318,117 @@ fn takePending(core: *Self) void {
     core.stats.event_passes = core.pending.event_passes;
     core.stats.event_views = core.pending.event_views;
     core.pending = .{};
+}
+
+/// The elements that can show a look: those the pointer is over, the one a
+/// press landed on, and the one with the focus. A buffer and a length, as
+/// `prefixes_buffer` in std/Build/Cache.zig, so that keeping it allocates
+/// nothing.
+const Lit = struct {
+    refs_buffer: [capacity]Pointer.Ref = undefined,
+    /// Null when there were more than `capacity`.
+    refs_len: ?u8 = 0,
+
+    const capacity = 16;
+
+    fn of(core: *const Self) Lit {
+        var lit: Lit = .{};
+        for (core.pointer.hovered.items) |over| {
+            if (over.flags.hasAny(.looks)) lit.add(over.ref);
+        }
+        if (core.pointer.pressed) |over| {
+            if (over.flags.hasAny(.looks)) lit.add(over.ref);
+        }
+        if (core.focused) |ref| lit.add(ref);
+        return lit;
+    }
+
+    fn add(lit: *Lit, ref: Pointer.Ref) void {
+        const len = lit.refs_len orelse return;
+        if (len == capacity) {
+            lit.refs_len = null;
+            return;
+        }
+        lit.refs_buffer[len] = ref;
+        lit.refs_len = len + 1;
+    }
+
+    fn refs(lit: *const Lit) ?[]const Pointer.Ref {
+        return lit.refs_buffer[0 .. lit.refs_len orelse return null];
+    }
+};
+
+/// Adds to the damage the records that looks rewrote since the elements
+/// that could show a look were last taken, which is `patched` rewrites, and
+/// takes them again.
+///
+/// A look rewrites only the record of an element that shows one now or
+/// showed one when they were last taken: any other element was at rest then
+/// and is at rest now. Each rewrite moves one segment's generation on by
+/// one, and painting a segment starts its count again. So when the segments
+/// of those elements moved on `patched` times in all, those records are all
+/// that looks changed, and the segments are left as they were drawn but for
+/// them. Otherwise something else rewrote records, and the segments keep
+/// their generation for `compose` to damage whole. With no compose to come,
+/// this damages them whole itself.
+fn damageLooks(core: *Self, patched: u32) void {
+    const now: Lit = .of(core);
+    defer core.lit = now;
+    if (patched == 0) return;
+    const segments = core.scene.segments.items;
+    const views = core.views.slice();
+    const sets: [2]?[]const Pointer.Ref = .{ core.lit.refs(), now.refs() };
+    var touched: [2 * Lit.capacity]u32 = undefined;
+    var touched_len: usize = 0;
+    var changes: u32 = 0;
+    for (sets) |set| for (set orelse &.{}) |ref| {
+        const at = Pointer.locate(core, ref) orelse continue;
+        const index = views.items(.segment)[at.view];
+        if (std.mem.findScalar(u32, touched[0..touched_len], index) != null) continue;
+        touched[touched_len] = index;
+        touched_len += 1;
+        changes +%= segments[index].generation -% segments[index].drawn_generation;
+    };
+    if (sets[0] == null or sets[1] == null or changes != patched) {
+        if (core.hasWork()) return;
+        for (segments) |*segment| {
+            if (segment.generation == segment.drawn_generation) continue;
+            core.scene.damageRect(segment.drawn);
+            segment.drawn_generation = segment.generation;
+        }
+        return;
+    }
+    for (sets) |set| for (set.?) |ref| {
+        const at = Pointer.locate(core, ref) orelse continue;
+        const target = views.items(.tape)[at.view].targets.items[at.target];
+        const segment = &segments[views.items(.segment)[at.view]];
+        // `compose` compares a painted segment with what was drawn.
+        if (segment.is_painted or !target.flags.hasAny(.looks) or target.record >= segment.records.items.len) continue;
+        core.scene.damageRect(shownRecord(segment, target.record));
+    };
+    for (touched[0..touched_len]) |index| segments[index].drawn_generation = segments[index].generation;
+}
+
+/// Sets aside the records and clips that segment `index` was drawn with,
+/// before a paint writes new ones, for `compose` to compare them. A segment
+/// painted again before a compose, or after a paint that failed, keeps what
+/// it set aside the first time, which is what was drawn.
+fn keepDrawn(core: *Self, index: u32) void {
+    const segment = &core.scene.segments.items[index];
+    if (segment.is_painted) return;
+    std.mem.swap(@TypeOf(segment.records), &segment.records, &segment.drawn_records);
+    std.mem.swap(@TypeOf(segment.clips), &segment.clips, &segment.drawn_clips);
+    segment.is_painted = true;
+}
+
+/// Says that a paint of segment `index` ended. Its generation counts the
+/// rewrites of looks from here. The lists that the next paint swaps in get
+/// the capacity this one needed, so that a steady frame allocates nothing.
+fn notePainted(core: *Self, index: u32) Allocator.Error!void {
+    const segment = &core.scene.segments.items[index];
+    segment.drawn_generation = segment.generation;
+    try segment.drawn_records.ensureTotalCapacityPrecise(core.gpa, segment.records.capacity);
+    try segment.drawn_clips.ensureTotalCapacityPrecise(core.gpa, segment.clips.capacity);
 }
 
 /// Runs the bodies of the marked views, from the root down.
@@ -530,7 +657,9 @@ fn paint(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
         const marks = &views.items(.dirty)[index];
         // A view listed by a frame that failed may have been destroyed since.
         if (!marks.paint) continue;
+        core.keepDrawn(segments[index]);
         try paintSegment(&core.scene, core.gpa, system, core.frame, &views.items(.tape)[index], segments[index], segments);
+        try core.notePainted(segments[index]);
         marks.paint = false;
         core.stats.segments_painted += 1;
         core.checkLists(index);
@@ -567,7 +696,9 @@ fn repaintText(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
         // A row with no view has an empty tape.
         for (views.items(.tape), 0..) |*tape, index| {
             if (tape.texts.items.len == 0) continue;
+            core.keepDrawn(segments[index]);
             try paintSegment(&core.scene, core.gpa, system, core.frame, tape, segments[index], segments);
+            try core.notePainted(segments[index]);
             core.stats.segments_painted += 1;
         }
         if (system.atlas.generation == generation) {
@@ -649,10 +780,18 @@ fn destroyView(core: *Self, index: u32) void {
     tape.last_clips.clearRetainingCapacity();
     views.items(.dirty)[index] = .{};
     const segment = &core.scene.segments.items[views.items(.segment)[index]];
+    // No compose reaches the segment again to say that what it showed went.
+    core.scene.damageRect(segment.drawn);
+    segment.drawn = .{};
     segment.records.clearRetainingCapacity();
     segment.children.clearRetainingCapacity();
     segment.clips.clearRetainingCapacity();
     segment.generation +%= 1;
+    segment.drawn_generation = segment.generation;
+    // The next view in this row compares its first paint with nothing.
+    segment.drawn_records.clearRetainingCapacity();
+    segment.drawn_clips.clearRetainingCapacity();
+    segment.is_painted = false;
     core.free_views.appendAssumeCapacity(index);
 }
 
@@ -781,6 +920,7 @@ pub fn Window(comptime Backend: type) type {
             };
             core.scene.uploads.clearRetainingCapacity();
             core.scene.upload_bytes.clearRetainingCapacity();
+            core.scene.damage.clear();
         }
     };
 }
@@ -1367,4 +1507,205 @@ test "a view below the window's edge is not placed" {
     // the fifth at 72, past the edge at 60.
     try testing.expectEqual(4, window.core.stats.placements);
     try testing.expectEqual(8, window.renderer.count());
+}
+
+const Harness = @import("testing.zig").Harness;
+const PixelRect = @import("scene.zig").PixelRect;
+
+/// The view of `examples/counter.zig`: a label over a button, in the middle
+/// of a page.
+const Counter = struct {
+    count: u32 = 0,
+
+    pub const Props = struct {};
+
+    pub fn render(self: *Counter, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill, .align_main = .center, .align_cross = .center, .gap = 12, .background = .rgb(0x14161a) });
+        defer ui.close(page);
+        ui.print("Clicked {d} times", .{self.count}, .{ .size = 18 });
+        const node = ui.open(.{
+            .id = .named("increment"),
+            .padding = .symmetric(16, 8),
+            .background = .rgb(0x3e63dd),
+            .border = .{ .widths = .all(3), .color = .rgb(0x3e63dd) },
+            .radius = .all(6),
+            .hover = .{ .background = .rgb(0x30a46c), .border_color = .rgb(0x30a46c) },
+            .active = .{ .background = .rgb(0xe5484d), .border_color = .rgb(0xe5484d) },
+            .focus = .{ .border_color = .rgb(0xf5a524) },
+            .clickable = true,
+            .focusable = true,
+        });
+        defer ui.close(node);
+        ui.write("Increment", .{ .size = 16 });
+        if (ui.wasClicked(node)) self.count += 1;
+    }
+};
+
+fn expectDamage(expected: []const PixelRect, driver: *const Harness.Driver) !void {
+    try testing.expectEqualSlices(PixelRect, expected, driver.window.renderer.damage.rects());
+}
+
+test "a new window damages every pixel" {
+    for ([_]f32{ 1, 2, 1.5 }) |scale| {
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        const counter = try harness.openWindow(Counter, .{}, .{ .size = .{ .w = 300, .h = 201 }, .scale = scale });
+        const size = counter.window.core.scene.pixelSize();
+        try expectDamage(&.{.{ .w = size[0], .h = size[1] }}, counter);
+        try testing.expectEqual(@as(u32, @round(201 * scale)), size[1]);
+    }
+    // The background shows where no view draws, and it is new too.
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var colors: [4]u8 = @splat(1);
+    const strip = try harness.openWindow(Strip, .{ .colors = &colors }, .{ .size = .{ .w = 300, .h = 200 } });
+    try expectDamage(&.{.{ .w = 300, .h = 200 }}, strip);
+}
+
+test "the pointer on the counter's button damages the button and nothing else" {
+    for ([_]f32{ 1, 2, 1.5 }) |scale| {
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        const counter = try harness.openWindow(Counter, .{}, .{ .size = .{ .w = 300, .h = 200 }, .scale = scale });
+        const button = try counter.find(.{ .id = .named("increment") });
+        const scene = &counter.window.core.scene;
+        const expected: PixelRect = .of(button.rect, scale, scene.pixelSize());
+        try testing.expect(expected.w >= @as(u32, @trunc(button.rect.w * scale)));
+
+        try counter.hover(.{ .id = .named("increment") });
+        try testing.expectEqual(1, counter.lastFrame().frames);
+        try testing.expectEqual(FrameStats{ .records_patched = 1 }, counter.lastFrame().stats);
+        try expectDamage(&.{expected}, counter);
+
+        // A move that stays on the button changes nothing and draws nothing.
+        const draws = counter.window.renderer.draws;
+        try counter.act(&.{.{ .pointer_move = .{ .x = button.rect.x + 2, .y = button.rect.y + 2 } }});
+        try testing.expectEqual(draws, counter.window.renderer.draws);
+
+        try counter.press(.{ .id = .named("increment") });
+        try expectDamage(&.{expected}, counter);
+        try counter.act(&.{.{ .pointer_move = .{ .x = 1, .y = 1 } }});
+        try expectDamage(&.{expected}, counter);
+    }
+}
+
+/// A bar over a list that scrolls, in a window 100 by 120: ten rows 30 high
+/// with a hover look, every other one a view of its own. The list's border
+/// and padding are 2, so its clip is 96 by 96 from (2, 22).
+const Scroller = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Scroller, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        ui.close(ui.open(.{ .width = .fill, .height = .{ .fixed = 20 }, .background = .rgb(0x101010) }));
+        const list = ui.scroll(.{ .id = .named("list"), .width = .fill, .height = .fill, .padding = .all(2), .border = .{ .widths = .all(2), .color = .rgb(0x303030) } });
+        defer ui.close(list);
+        for (0..10) |i| {
+            if (i % 2 == 0) {
+                ui.close(ui.open(.{ .id = .index(i), .width = .fill, .height = .{ .fixed = 30 }, .background = .rgb(0x202020), .hover = .{ .background = .rgb(0x404040) }, .clickable = true }));
+            } else {
+                _ = ui.mount(Row, .{}, .{ .id = .index(i), .width = .fill, .height = .{ .fixed = 30 } });
+            }
+        }
+    }
+
+    const Row = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Row, ui: *Ui, _: Row.Props) !void {
+            ui.close(ui.open(.{ .width = .fill, .height = .fill, .background = .rgb(0x505050), .hover = .{ .background = .rgb(0x606060) }, .clickable = true }));
+        }
+    };
+};
+
+test "a scroll damages the container and nothing else" {
+    for ([_]f32{ 1, 2 }) |scale| {
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        const scroller = try harness.openWindow(Scroller, .{}, .{ .size = .{ .w = 100, .h = 120 }, .scale = scale });
+        const clip: PixelRect = .of(.{ .x = 2, .y = 22, .w = 96, .h = 96 }, scale, scroller.window.core.scene.pixelSize());
+
+        // The pointer stands on the list while it scrolls, so the row under
+        // it changes as well, and that row is inside the list.
+        try scroller.scroll(.{ .id = .named("list") }, .{ .y = 25 });
+        try testing.expectEqual(0, scroller.lastFrame().stats.views_rendered);
+        try expectDamage(&.{clip}, scroller);
+        try scroller.scroll(.{ .id = .named("list") }, .{ .y = 7 });
+        try expectDamage(&.{clip}, scroller);
+    }
+}
+
+/// Four cells in a row, each a view 20 by 10 whose color its props give.
+const Strip = struct {
+    pub const Props = struct { colors: *const [4]u8 };
+
+    pub fn render(_: *Strip, ui: *Ui, props: Props) !void {
+        const row = ui.open(.{ .direction = .row, .padding = .all(4), .gap = 2, .background = .rgb(0x101010) });
+        defer ui.close(row);
+        for (props.colors, 0..) |color, i| _ = ui.mount(Cell, .{ .color = color }, .{ .id = .index(i) });
+    }
+
+    const Cell = struct {
+        pub const Props = struct { color: u8 };
+
+        pub fn render(_: *Cell, ui: *Ui, props: Cell.Props) !void {
+            ui.close(ui.open(.{ .width = .{ .fixed = 20 }, .height = .{ .fixed = 10 }, .background = .rgb(props.color) }));
+        }
+    };
+};
+
+test "a view whose props change damages what it covers and nothing else" {
+    for ([_]f32{ 1, 2 }) |scale| {
+        var colors: [4]u8 = .{ 1, 2, 3, 4 };
+        var window: TestWindow = try .init(testing.allocator, testing.io, Strip, .{ .colors = &colors }, .{ .size = .{ .w = 100, .h = 30 }, .scale = scale });
+        defer window.deinit();
+        try window.frame();
+
+        colors[2] = 9;
+        window.invalidate();
+        try window.frame();
+        // The root ran and painted again as well, and drew what it drew
+        // before, so it damages nothing.
+        try testing.expectEqual(2, window.core.stats.segments_painted);
+        // The third cell starts at 4 + 2 * (20 + 2).
+        const cell: PixelRect = .of(.{ .x = 48, .y = 4, .w = 20, .h = 10 }, scale, window.core.scene.pixelSize());
+        try testing.expectEqualSlices(PixelRect, &.{cell}, window.renderer.damage.rects());
+    }
+}
+
+test "a view that goes damages what it showed" {
+    const Shelf = struct {
+        pub const Props = struct { shows: *const bool };
+
+        pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
+            const page = ui.open(.{ .width = .fill, .height = .fill, .direction = .row });
+            defer ui.close(page);
+            ui.close(ui.open(.{ .width = .{ .fixed = 10 }, .height = .{ .fixed = 10 }, .background = .rgb(0x1) }));
+            if (props.shows.*) _ = ui.mount(Item, .{}, .{ .id = .named("item") });
+        }
+
+        const Item = struct {
+            pub const Props = struct {};
+
+            pub fn render(_: *Item, ui: *Ui, _: Item.Props) !void {
+                ui.close(ui.open(.{ .width = .{ .fixed = 20 }, .height = .{ .fixed = 5 }, .background = .rgb(0x2) }));
+            }
+        };
+    };
+
+    var shows = true;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Shelf, .{ .shows = &shows }, .{ .size = .{ .w = 100, .h = 50 } });
+    defer window.deinit();
+    try window.frame();
+    shows = false;
+    window.invalidate();
+    try window.frame();
+    // The page repaints and covers the square at the left; the item's
+    // segment is gone and damages the strip it drew in.
+    const damage = window.renderer.damage.rects();
+    var covered: PixelRect = .{};
+    for (damage) |rect| covered = if (covered.isEmpty()) rect else covered.join(rect);
+    try testing.expect(covered.contains(.{ .x = 10, .y = 0, .w = 20, .h = 5 }));
+    try testing.expect(!covered.contains(.{ .w = 100, .h = 50 }));
 }
