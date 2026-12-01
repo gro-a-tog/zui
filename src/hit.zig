@@ -911,11 +911,15 @@ fn whereInFront(core: *const Core, front: usize) ?Point {
         var x: f32 = 0;
         while (x < core.scene.viewport.w) : (x += 3) {
             var depths: [2]f32 = undefined;
+            // Measured here, apart from the hit test's own maps.
             const is_inside = for (panels, &depths) |plane, *depth| {
-                const local = into(plane.placed, .{ .x = x, .y = y }) orelse break false;
+                const mapped = space.Homography.of(plane.placed).inverse().apply(x, y);
+                if (!(mapped[2] > 0)) break false;
+                const local: Point = .{ .x = mapped[0] / mapped[2], .y = mapped[1] / mapped[2] };
                 const r = plane.outline;
                 if (local.x < r.x + 6 or local.y < r.y + 6 or local.x > r.x + r.w - 6 or local.y > r.y + r.h - 6) break false;
-                depth.* = depthAt(plane.placed, local);
+                const at = plane.placed.timesVec4(.{ .x = local.x, .y = local.y, .z = 0, .w = 1 });
+                depth.* = at.z / at.w;
             } else true;
             if (is_inside and depths[front] > depths[1 - front] + 2) return .{ .x = x, .y = y };
         }
