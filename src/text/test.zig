@@ -4,12 +4,18 @@
 //! made to it, so each test works its numbers out by hand.
 
 const std = @import("std");
+const Allocator = std.mem.Allocator;
 const testing = std.testing;
+const backend = @import("../backend.zig");
 const geometry = @import("../geometry.zig");
 const scene = @import("../scene.zig");
+const software = @import("../software/root.zig");
 const style = @import("../style.zig");
+const text = @import("../text.zig");
+const TestBackend = @import("../testing.zig").Backend;
 const Ui = @import("../Ui.zig");
 const Window = @import("../testing.zig").Window;
+const WindowOf = @import("../Window.zig").Window;
 const Color = geometry.Color;
 const Rect = geometry.Rect;
 const Record = scene.Record;
@@ -519,4 +525,274 @@ test "a paragraph wraps to its width in device pixels at a scale of 2" {
     try testing.expectEqual(16, glyphs.len);
     try testing.expectEqual(Rect{ .x = 8 * 8, .y = 0, .w = 8, .h = 12 }, glyphs[7].rect);
     try testing.expectEqual(Rect{ .x = 0, .y = 16, .w = 8, .h = 12 }, glyphs[8].rect);
+}
+
+/// A renderer that draws nothing and counts the atlas uploads it is handed.
+const UploadCounter = struct {
+    /// The uploads of the last `draw`, and their texels.
+    uploads: usize = 0,
+    texels: usize = 0,
+    draws: usize = 0,
+
+    pub fn init(gpa: Allocator, io: std.Io, surface: backend.Surface, size: [2]u32) error{}!UploadCounter {
+        _ = gpa;
+        _ = io;
+        _ = surface;
+        _ = size;
+        return .{};
+    }
+
+    pub fn deinit(renderer: *UploadCounter) void {
+        renderer.* = undefined;
+    }
+
+    pub fn resize(renderer: *UploadCounter, size: [2]u32) error{}!void {
+        _ = renderer;
+        _ = size;
+    }
+
+    pub fn draw(renderer: *UploadCounter, drawn: *const scene.Scene) error{}!void {
+        renderer.uploads = drawn.uploads.items.len;
+        renderer.texels = 0;
+        for (drawn.uploads.items) |upload| {
+            const len = @as(usize, upload.rect.w) * upload.rect.h;
+            // Every upload names texels that are there to copy.
+            std.debug.assert(upload.start + len <= drawn.upload_bytes.items.len);
+            renderer.texels += len;
+        }
+        renderer.draws += 1;
+    }
+};
+
+test "a new glyph's bitmap reaches the renderer once, with the frame that first shows it" {
+    const Counted = WindowOf(struct {
+        pub const Platform = TestBackend.Platform;
+        pub const Renderer = UploadCounter;
+        pub const Text = TestBackend.Text;
+    });
+    var count: u32 = 7;
+    var window: Counted = try .init(testing.allocator, testing.io, Counter, .{ .count = &count }, .{});
+    defer window.deinit();
+
+    // "Clicked 7 times" has eleven different glyphs that draw, and
+    // "Increment" three more. Each is 8 by 12 inside a border of one texel.
+    try window.frame();
+    try testing.expectEqual(14, window.renderer.uploads);
+    try testing.expectEqual(14 * 10 * 14, window.renderer.texels);
+    // The window empties the lists once the renderer has drawn.
+    try testing.expectEqual(0, window.core.scene.uploads.items.len);
+    try testing.expectEqual(0, window.core.scene.upload_bytes.items.len);
+
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(0, window.renderer.uploads);
+
+    count = 8;
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(1, window.renderer.uploads);
+    try testing.expectEqual(3, window.renderer.draws);
+}
+
+/// The color of the pixel at `x`, `y` of an image of the software renderer.
+fn pixelAt(renderer: *const software.Renderer, x: usize, y: usize) Color {
+    const bytes = renderer.pixels()[(y * renderer.size[0] + x) * 4 ..][0..4];
+    return .{ .r = bytes[0], .g = bytes[1], .b = bytes[2], .a = bytes[3] };
+}
+
+test "the software renderer draws a frame's text from the uploads of that frame" {
+    const Drawn = WindowOf(struct {
+        pub const Platform = TestBackend.Platform;
+        pub const Renderer = software.Renderer;
+        pub const Text = TestBackend.Text;
+    });
+    var window: Drawn = try .init(testing.allocator, testing.io, Label, .{ .text = "a b" }, .{
+        .size = .{ .w = 48, .h = 40 },
+        .background = .rgb(0xffffff),
+    });
+    defer window.deinit();
+    try window.frame();
+
+    // The box is 44 by 36. The glyphs are boxes of 8 by 12 at 10 and at 26,
+    // from 10 down to 22, and the space between them draws nothing.
+    const paper: Color = .rgb(0xeeeeee);
+    const renderer = &window.renderer;
+    try testing.expectEqual(ink, pixelAt(renderer, 10, 10));
+    try testing.expectEqual(ink, pixelAt(renderer, 17, 21));
+    try testing.expectEqual(paper, pixelAt(renderer, 18, 10));
+    try testing.expectEqual(paper, pixelAt(renderer, 25, 21));
+    try testing.expectEqual(ink, pixelAt(renderer, 26, 10));
+    try testing.expectEqual(ink, pixelAt(renderer, 33, 21));
+    try testing.expectEqual(paper, pixelAt(renderer, 34, 21));
+    try testing.expectEqual(paper, pixelAt(renderer, 10, 9));
+    try testing.expectEqual(paper, pixelAt(renderer, 10, 22));
+    try testing.expectEqual(Color.rgb(0xffffff), pixelAt(renderer, 46, 38));
+
+    // A second frame brings no upload, and the picture stays.
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(ink, pixelAt(renderer, 10, 10));
+    try testing.expectEqual(ink, pixelAt(renderer, 33, 21));
+    try testing.expectEqual(paper, pixelAt(renderer, 18, 10));
+}
+
+/// The testing stack with a coverage of its own for each glyph, so that a
+/// picture tells one glyph from another.
+const Shades = struct {
+    inner: TestBackend.Text,
+
+    pub const Options = TestBackend.Text.Options;
+
+    pub fn init(gpa: Allocator, io: std.Io, options: Options) !Shades {
+        return .{ .inner = try .init(gpa, io, options) };
+    }
+
+    pub fn deinit(stack: *Shades) void {
+        stack.inner.deinit();
+    }
+
+    pub fn matchFont(stack: *Shades, font: text.Font) !text.FontId {
+        return stack.inner.matchFont(font);
+    }
+
+    pub fn metrics(stack: *Shades, font: text.FontId, px: f32) text.Metrics {
+        return stack.inner.metrics(font, px);
+    }
+
+    pub fn shape(stack: *Shades, gpa: Allocator, line: []const u8, font: text.FontId, px: f32, out: *std.ArrayList(text.ShapedGlyph)) !void {
+        return stack.inner.shape(gpa, line, font, px, out);
+    }
+
+    pub fn rasterize(stack: *Shades, gpa: Allocator, key: text.GlyphKey, out: *std.ArrayList(u8)) !text.GlyphImage {
+        const first = out.items.len;
+        const image = try stack.inner.rasterize(gpa, key, out);
+        @memset(out.items[first..], shadeOf(key.glyph));
+        return image;
+    }
+
+    /// What white text shows for `glyph` over a black background.
+    fn shadeOf(glyph: u32) u8 {
+        return @truncate(glyph *% 29);
+    }
+};
+
+/// Two views side by side, each one line of glyphs so large that eight fill
+/// the atlas: at 2,000 pixels a glyph is 1,000 by 1,500, and a page holds
+/// two.
+const Giants = struct {
+    pub const Props = struct { second: *const []const u8, first_runs: *u32 };
+
+    pub fn render(_: *Giants, ui: *Ui, props: Props) !void {
+        const row = ui.open(.{ .direction = .row });
+        defer ui.close(row);
+        _ = ui.mount(Line, .{ .text = "abcdef", .runs = props.first_runs }, .{ .id = .named("first") });
+        _ = ui.mount(Line, .{ .text = props.second.* }, .{ .id = .named("second") });
+    }
+
+    const Line = struct {
+        pub const Props = struct { text: []const u8, runs: ?*u32 = null };
+
+        pub fn render(_: *Line, ui: *Ui, props: Line.Props) !void {
+            if (props.runs) |runs| runs.* += 1;
+            ui.write(props.text, .{ .size = 2000, .color = .rgb(0xffffff) });
+        }
+    };
+
+    const Shaded = WindowOf(struct {
+        pub const Platform = TestBackend.Platform;
+        pub const Renderer = software.Renderer;
+        pub const Text = Shades;
+    });
+
+    /// A strip across the tops of the glyphs: every glyph shows, 1,000
+    /// pixels each, and the picture stays small.
+    const options: Shaded.Options = .{ .size = .{ .w = 9000, .h = 2 }, .background = .rgb(0x000000) };
+
+    /// The shade the strip shows at glyph number `index` from the left.
+    fn shadeAt(window: *const Shaded, index: usize) u8 {
+        return pixelAt(&window.renderer, index * 1000 + 500, 1).r;
+    }
+
+    fn expectShades(window: *const Shaded, expected: []const u8) !void {
+        for (expected, 0..) |glyph, index| try testing.expectEqual(Shades.shadeOf(glyph), shadeAt(window, index));
+        try testing.expectEqual(0, shadeAt(window, expected.len));
+    }
+};
+
+test "an atlas that fills and starts over repaints every segment that holds glyphs, and the picture is right" {
+    const gpa = testing.allocator;
+    var second: []const u8 = "gh";
+    var first_runs: u32 = 0;
+    var window: Giants.Shaded = try .init(gpa, testing.io, Giants, .{ .second = &second, .first_runs = &first_runs }, Giants.options);
+    defer window.deinit();
+    try window.frame();
+    // Eight glyphs fill the four pages.
+    try testing.expectEqual(0, window.text.atlas.generation);
+    try Giants.expectShades(&window, "abcdefgh");
+
+    // "x" finds no room, so the atlas starts over with "x" where "a" was.
+    // The first view did not change, and its records point at the old
+    // places, so its segment is painted again.
+    const segments = window.core.scene.segments.items;
+    const first_segment = window.core.views.items(.segment)[1];
+    const generation = segments[first_segment].generation;
+    second = "x";
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(1, window.text.atlas.generation);
+    try testing.expectEqual(1, window.core.atlas_generation);
+    try testing.expectEqual(1, first_runs);
+    try testing.expectEqual(2, window.core.stats.views_rendered);
+    try testing.expect(segments[first_segment].generation != generation);
+    try Giants.expectShades(&window, "abcdefx");
+
+    // The picture is the one a window draws that showed "x" from the start.
+    var fresh_runs: u32 = 0;
+    var fresh: Giants.Shaded = try .init(gpa, testing.io, Giants, .{ .second = &second, .first_runs = &fresh_runs }, Giants.options);
+    defer fresh.deinit();
+    try fresh.frame();
+    try testing.expectEqual(0, fresh.text.atlas.generation);
+    try testing.expectEqualSlices(u8, fresh.renderer.pixels(), window.renderer.pixels());
+
+    // Every glyph record names the place the atlas holds its glyph at now.
+    for (segments[first_segment].records.items, "abcdef") |record, glyph| {
+        const held = window.text.atlas.glyphs.get(.{
+            .font = try window.text.stack.matchFont(.{}),
+            .glyph = glyph,
+            .size = text.GlyphKey.sizeFromPixels(2000),
+            .subpixel_x = 0,
+        }).?;
+        try testing.expectEqual(held.page, record.page);
+        try testing.expectEqual([4]u16{ held.rect.x, held.rect.y, held.rect.w, held.rect.h }, record.a);
+    }
+
+    // "y" takes the last free place, and the frame paints only what ran:
+    // the root and the second view.
+    const repainted = segments[first_segment].generation;
+    second = "y";
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(1, window.text.atlas.generation);
+    try testing.expectEqual(2, window.core.stats.segments_painted);
+    try testing.expectEqual(repainted, segments[first_segment].generation);
+    try Giants.expectShades(&window, "abcdefy");
+}
+
+test "a window whose text does not fit the atlas fails the frame, and draws whole once it fits" {
+    const gpa = testing.allocator;
+    // Nine glyphs, and the atlas holds eight.
+    var second: []const u8 = "ghi";
+    var first_runs: u32 = 0;
+    var window: Giants.Shaded = try .init(gpa, testing.io, Giants, .{ .second = &second, .first_runs = &first_runs }, Giants.options);
+    defer window.deinit();
+    try testing.expectError(error.AtlasFull, window.frame());
+    try testing.expectError(error.AtlasFull, window.frame());
+
+    // The atlas still holds glyphs of the frames that failed. The next
+    // frame starts it over and fits.
+    second = "x";
+    window.invalidate();
+    try window.frame();
+    try Giants.expectShades(&window, "abcdefx");
+    try testing.expectEqual(window.text.atlas.generation, window.core.atlas_generation);
 }

@@ -49,6 +49,10 @@ renderRootFn: *const fn (header: *align(view.max_align) view.Header, ui: *Ui) Al
 /// The scene is behind the views even where no view is marked: a frame
 /// failed after its marks were cleared.
 is_stale: bool = false,
+/// The generation of the glyph atlas that the scene's glyph records point
+/// into. When the atlas has another, it started over, and every segment
+/// that holds glyphs is painted again.
+atlas_generation: u32 = 0,
 /// What the last `update` did.
 stats: FrameStats = .{},
 
@@ -372,6 +376,36 @@ fn paint(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
         core.stats.segments_painted += 1;
     }
     core.repaint.clearRetainingCapacity();
+    if (system.atlas.generation != core.atlas_generation) try core.repaintText(system);
+}
+
+/// Paints again every view that shows text, after the glyph atlas started
+/// over: the glyph records painted before point at pages that were cleared,
+/// in views that have no other reason to paint.
+///
+/// A pass in which the atlas does not start over leaves every record good.
+/// The first pass may meet glyphs that nothing shows any more, left by a
+/// frame that failed. The second starts from an atlas that holds only what
+/// the first painted, so when the atlas starts over in both, the window's
+/// text does not fit in it all at once and the frame fails with
+/// `error.AtlasFull`. The scene stays behind, and the next frame tries again.
+fn repaintText(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
+    const views = core.views.slice();
+    const segments = views.items(.segment);
+    for (0..2) |_| {
+        const generation = system.atlas.generation;
+        // A row with no view has an empty tape.
+        for (views.items(.tape), 0..) |*tape, index| {
+            if (tape.texts.items.len == 0) continue;
+            try paintSegment(&core.scene, core.gpa, system, tape, segments[index], segments);
+            core.stats.segments_painted += 1;
+        }
+        if (system.atlas.generation == generation) {
+            core.atlas_generation = generation;
+            return;
+        }
+    }
+    return error.AtlasFull;
 }
 
 /// Makes room for one more view and returns its row. After this, a mount
