@@ -929,6 +929,8 @@ fn paintOwn(
         const decor = &tape.decors.items[found];
         if (decor.opacity != 1) decor.alpha = alpha;
         drawn = try paintDecorated(scene, gpa, system, frame, tape, segment, segments, .{ .kind = .decor, .start = n, .end = n + 1, .decor = found, .has_look = has_look }, alpha);
+    } else if (inlineBoxOf(tape, n)) |p| {
+        drawn = try paintInlineBox(scene, gpa, tape, segment, p, n, has_look);
     } else {
         const look = nodes.items(.paint)[n];
         const rect = nodes.items(.rect)[n];
@@ -946,7 +948,8 @@ fn paintOwn(
             .box => {},
             .slot => try appendChild(gpa, &nodes, segment, segments, n, rect, alpha),
             .text => {
-                const text_rect = try paintText(scene, gpa, system, frame, tape, segment, n);
+                var paragraphs: InlineCursor = .{ .declared = tape.declaredParagraphs(), .ends = nodes.items(.end) };
+                const text_rect = try paintInlineText(scene, gpa, system, frame, tape, segment, &paragraphs, n);
                 drawn = if (drawn) |inside| hull(inside, text_rect) else text_rect;
             },
             .icon => if (try paintIcon(scene, gpa, system, tape, segment, n)) |icon_rect| {
@@ -1313,6 +1316,17 @@ const InlineCursor = struct {
         return if (node < n) @intCast(cursor.next) else null;
     }
 };
+
+/// The paragraph that element `n` of `tape` is an inline box of, as an
+/// index into its declared paragraphs, or null. For `paintOwn`, which takes
+/// the elements of a tape that positions one in the order of its stacking
+/// contexts.
+fn inlineBoxOf(tape: *const Tape, n: usize) ?u32 {
+    const declared = tape.declaredParagraphs();
+    if (declared.len == 0 or tape.nodes.items(.kind)[n] != .box) return null;
+    var paragraphs: InlineCursor = .{ .declared = declared, .ends = tape.nodes.items(.end) };
+    return paragraphs.find(n);
+}
 
 /// `paintText` for a tape with a paragraph: the anchor of a paragraph draws
 /// nothing, a run draws its part of the paragraph's lines, and any other

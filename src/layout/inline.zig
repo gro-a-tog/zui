@@ -1225,3 +1225,41 @@ test "hovering a link in a paragraph gives its runs the color of its look and it
     try testing.expect(background);
     try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
 }
+
+const Positioned = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Positioned, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .position = .relative });
+        defer ui.close(root);
+        const badge = ui.open(.{
+            .position = .absolute,
+            .inset = .{ .top = .{ .fixed = 0 }, .right = .{ .fixed = 0 } },
+            .width = .{ .fixed = 10 },
+            .height = .{ .fixed = 10 },
+            .background = red,
+        });
+        ui.close(badge);
+        const p = ui.openParagraph(.{ .width = .{ .fixed = 80 } }, .{});
+        defer ui.closeParagraph(p);
+        ui.styleText(.{ .size = 16 });
+        declareThreeRuns(ui, .{});
+    }
+};
+
+test "a paragraph in a view that positions an element lays out and paints its runs on their lines" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Positioned, .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    try testing.expectEqualSlices(Rect, &.{
+        .{ .w = 80, .h = 32 },
+        .{ .w = 32, .h = 16 },
+        .{ .x = 32, .w = 24, .h = 16 },
+        .{ .w = 64, .h = 32 },
+    }, rectsOf(&window)[3..]);
+    const glyphs = try glyphRects(&window, testing.allocator);
+    defer testing.allocator.free(glyphs);
+    try testing.expectEqual(12, glyphs.len);
+    try testing.expectEqual(Rect{ .x = 0, .y = 16, .w = 8, .h = 12 }, glyphs[6]);
+    try testing.expectEqual(Rect{ .x = 48, .y = 16, .w = 8, .h = 12 }, glyphs[11]);
+}
