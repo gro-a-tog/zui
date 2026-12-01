@@ -44,6 +44,11 @@ views: Rows = .empty,
 /// destroying a view cannot fail.
 free_views: std.ArrayList(u32) = .empty,
 by_key: std.AutoHashMapUnmanaged(Tape.Key, u32) = .empty,
+/// Keys removed from `by_key` since it was last rehashed. Each leaves a
+/// tombstone that later lookups probe past, as `rehash` in
+/// std/hash_map.zig says of a map with repeated inserts and removals, which
+/// is what a virtual list that keeps scrolling makes of it.
+removed_keys: u32 = 0,
 scene: Scene = .empty,
 /// The open elements of the views whose bodies are running, outermost first.
 open: std.ArrayList(Ui.Open) = .empty,
@@ -393,6 +398,10 @@ pub fn endRender(core: *Self, index: u32) void {
             _ = children.swapRemove(i);
         }
     }
+    if (core.removed_keys > core.by_key.capacity() / 2) {
+        core.by_key.rehash(std.hash_map.AutoContext(Tape.Key){});
+        core.removed_keys = 0;
+    }
     const dirty = &views.items(.dirty)[index];
     dirty.render = false;
     dirty.layout = true;
@@ -633,6 +642,7 @@ fn destroyView(core: *Self, index: u32) void {
     views.items(.header)[index] = undefined;
     const was_mounted = core.by_key.remove(views.items(.key)[index]);
     assert(was_mounted);
+    core.removed_keys += 1;
     const tape = &views.items(.tape)[index];
     tape.clearRetainingCapacity();
     // The next view in this row starts with no offsets.
