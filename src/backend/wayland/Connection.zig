@@ -20,12 +20,12 @@ const posix = std.posix;
 const log = std.log.scoped(.wayland);
 
 const zui = @import("zui");
-const geometry = zui.geometry;
 const input = zui.input;
 
 const wl = @import("ffi/wl.zig");
 const wp = @import("ffi/wp.zig");
 const xdg = @import("ffi/xdg.zig");
+const Seat = @import("Seat.zig");
 const Wake = @import("Wake.zig");
 const Window = @import("Window.zig");
 
@@ -46,16 +46,7 @@ decoration_manager: ?*xdg.DecorationManager = null,
 fractional_scale_manager: ?*wp.FractionalScaleManager = null,
 viewporter: ?*wp.Viewporter = null,
 
-seat: ?*wl.Seat = null,
-/// The registry's number for `seat`, to know it when the compositor takes
-/// the seat away.
-seat_name: u32 = 0,
-pointer: ?*wl.Pointer = null,
-/// The window under the pointer.
-pointer_focus: ?*Window = null,
-pointer_position: geometry.Point = .{},
-/// What the pointer scrolled since its last frame.
-scroll: geometry.Point = .{},
+seat: Seat,
 
 windows: std.ArrayList(*Window) = .empty,
 next_window_id: u32 = 0,
@@ -108,6 +99,7 @@ pub fn create(gpa: Allocator, io: Io, options: Options) CreateError!*Connection 
         .display = display,
         .registry = registry,
         .wake = wake,
+        .seat = .init(connection),
     };
     errdefer connection.destroyGlobals();
     registry.setListener(Connection, onRegistry, connection);
@@ -138,7 +130,7 @@ pub fn destroy(connection: *Connection) void {
 }
 
 fn destroyGlobals(connection: *Connection) void {
-    connection.dropSeat();
+    connection.seat.deinit();
     if (connection.viewporter) |viewporter| viewporter.destroy();
     if (connection.fractional_scale_manager) |manager| manager.destroy();
     if (connection.decoration_manager) |manager| manager.destroy();
@@ -179,7 +171,7 @@ pub fn fail(connection: *Connection, err: Allocator.Error) void {
 pub fn forget(connection: *Connection, window: *Window) void {
     const index = std.mem.findScalar(*Window, connection.windows.items, window).?;
     _ = connection.windows.swapRemove(index);
-    if (connection.pointer_focus == window) connection.pointer_focus = null;
+    connection.seat.forget(window);
 
     // No event may name a window after it closed.
     var remaining = connection.events.len;
@@ -223,8 +215,13 @@ fn pump(connection: *Connection, deadline: ?Io.Clock.Timestamp) WaitError!Round 
         // Events that the dispatch above queued go out now, and this round
         // only collects what else is ready.
         if (connection.events.len != 0) break :sleep .{ .sec = 0, .nsec = 0 };
-        const until = deadline orelse break :sleep null;
-        const nanoseconds = @max(0, until.durationFromNow(io).raw.nanoseconds);
+        var left: ?i96 = if (deadline) |until| until.durationFromNow(io).raw.nanoseconds else null;
+        // A held key repeats on time even when the caller would sleep on.
+        if (connection.seat.nextRepeat()) |next| {
+            const until_repeat = Io.Clock.awake.now(io).durationTo(next).nanoseconds;
+            left = if (left) |nanoseconds| @min(nanoseconds, until_repeat) else until_repeat;
+        }
+        const nanoseconds = @max(0, left orelse break :sleep null);
         break :sleep .{
             .sec = std.math.lossyCast(isize, @divFloor(nanoseconds, std.time.ns_per_s)),
             .nsec = @intCast(@mod(nanoseconds, std.time.ns_per_s)),
@@ -241,6 +238,7 @@ fn pump(connection: *Connection, deadline: ?Io.Clock.Timestamp) WaitError!Round 
         display.readEvents() catch |err| return connection.report(err);
     }
     try connection.dispatch();
+    connection.seat.repeat(Io.Clock.awake.now(io));
 
     if (fds[1].revents != 0) {
         connection.wake.reset();
@@ -280,9 +278,7 @@ fn report(connection: *Connection, err: wl.Display.Error) wl.Display.Error {
 fn onRegistry(connection: *Connection, event: wl.Registry.Event) void {
     switch (event) {
         .global => |global| connection.bind(global) catch |err| connection.fail(err),
-        .global_remove => |name| {
-            if (connection.seat != null and name == connection.seat_name) connection.dropSeat();
-        },
+        .global_remove => |name| connection.seat.remove(name),
     }
 }
 
@@ -305,12 +301,7 @@ fn bind(connection: *Connection, global: wl.Registry.Global) Allocator.Error!voi
     } else if (global.is(wp.Viewporter)) {
         if (connection.viewporter == null) connection.viewporter = try registry.bind(global, wp.Viewporter);
     } else if (global.is(wl.Seat)) {
-        // The platform follows one seat, the first the compositor names.
-        if (connection.seat != null) return;
-        const seat = try registry.bind(global, wl.Seat);
-        seat.setListener(Connection, onSeat, connection);
-        connection.seat = seat;
-        connection.seat_name = global.name;
+        try connection.seat.bind(registry, global);
     }
 }
 
@@ -320,108 +311,11 @@ fn onWmBase(connection: *Connection, event: xdg.WmBase.Event) void {
     }
 }
 
-fn onSeat(connection: *Connection, event: wl.Seat.Event) void {
-    switch (event) {
-        .capabilities => |capabilities| {
-            if (!capabilities.pointer) {
-                connection.dropPointer();
-            } else if (connection.pointer == null) {
-                const pointer = connection.seat.?.getPointer() catch |err| return connection.fail(err);
-                pointer.setListener(Connection, onPointer, connection);
-                connection.pointer = pointer;
-            }
-        },
-    }
-}
-
-fn dropSeat(connection: *Connection) void {
-    const seat = connection.seat orelse return;
-    connection.dropPointer();
-    seat.destroy();
-    connection.seat = null;
-}
-
-fn dropPointer(connection: *Connection) void {
-    const pointer = connection.pointer orelse return;
-    pointer.destroy();
-    connection.pointer = null;
-    connection.scroll = .{};
-    if (connection.pointer_focus) |window| {
-        connection.pointer_focus = null;
-        connection.push(window, .pointer_leave);
-    }
-}
-
-fn onPointer(connection: *Connection, event: wl.Pointer.Event) void {
-    switch (event) {
-        .enter => |enter| {
-            const window = connection.windowOf(enter.surface) orelse return;
-            connection.pointer_focus = window;
-            connection.pointer_position = .{ .x = enter.x, .y = enter.y };
-            connection.push(window, .{ .pointer_move = connection.pointer_position });
-        },
-        .leave => {
-            const window = connection.pointer_focus orelse return;
-            connection.pointer_focus = null;
-            connection.scroll = .{};
-            connection.push(window, .pointer_leave);
-        },
-        .motion => |motion| {
-            const window = connection.pointer_focus orelse return;
-            connection.pointer_position = .{ .x = motion.x, .y = motion.y };
-            connection.push(window, .{ .pointer_move = connection.pointer_position });
-        },
-        .button => |button| {
-            const window = connection.pointer_focus orelse return;
-            connection.push(window, .{ .pointer_button = .{
-                .position = connection.pointer_position,
-                .button = buttonOf(button.button) orelse return,
-                .pressed = button.pressed,
-            } });
-        },
-        .axis => |axis| {
-            switch (axis.axis) {
-                .vertical => connection.scroll.y += axis.value,
-                .horizontal => connection.scroll.x += axis.value,
-            }
-            // A compositor that sends no frames sends each axis alone.
-            if (!connection.pointer.?.hasFrames()) connection.pushScroll();
-        },
-        .frame => connection.pushScroll(),
-    }
-}
-
-/// Reports what the pointer scrolled on both axes as one event.
-fn pushScroll(connection: *Connection) void {
-    const delta = connection.scroll;
-    connection.scroll = .{};
-    if (delta.x == 0 and delta.y == 0) return;
-    const window = connection.pointer_focus orelse return;
-    connection.push(window, .{ .scroll = .{ .position = connection.pointer_position, .delta = delta } });
-}
-
-fn windowOf(connection: *const Connection, surface: ?*wl.Surface) ?*Window {
+/// The window that shows `surface`, if one of this connection's does.
+pub fn windowOf(connection: *const Connection, surface: ?*wl.Surface) ?*Window {
     const wanted = surface orelse return null;
     for (connection.windows.items) |window| {
         if (window.wl_surface == wanted) return window;
     }
     return null;
-}
-
-/// The button of a Linux input event code, as linux/input-event-codes.h
-/// numbers them. The platform reports no other button.
-fn buttonOf(code: u32) ?input.Event.Button {
-    return switch (code) {
-        0x110 => .left,
-        0x111 => .right,
-        0x112 => .middle,
-        else => null,
-    };
-}
-
-test buttonOf {
-    try std.testing.expectEqual(.left, buttonOf(0x110));
-    try std.testing.expectEqual(.right, buttonOf(0x111));
-    try std.testing.expectEqual(.middle, buttonOf(0x112));
-    try std.testing.expectEqual(null, buttonOf(0x113));
 }

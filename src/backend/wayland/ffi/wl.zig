@@ -393,6 +393,7 @@ pub const Seat = opaque {
     /// The kinds of device a seat has now.
     pub const Capabilities = struct {
         pointer: bool,
+        keyboard: bool,
     };
 
     pub fn setListener(
@@ -405,6 +406,7 @@ pub const Seat = opaque {
             fn capabilities(data: ?*anyopaque, _: ?*Raw, bits: u32) callconv(.c) void {
                 handler(contextOf(Context, data), .{ .capabilities = .{
                     .pointer = bits & c.WL_SEAT_CAPABILITY_POINTER != 0,
+                    .keyboard = bits & c.WL_SEAT_CAPABILITY_KEYBOARD != 0,
                 } });
             }
             fn seatName(_: ?*anyopaque, _: ?*Raw, _: [*c]const u8) callconv(.c) void {}
@@ -415,6 +417,10 @@ pub const Seat = opaque {
 
     pub fn getPointer(seat: *Seat) Allocator.Error!*Pointer {
         return wrap(Pointer, c.wl_seat_get_pointer(raw(seat)));
+    }
+
+    pub fn getKeyboard(seat: *Seat) Allocator.Error!*Keyboard {
+        return wrap(Keyboard, c.wl_seat_get_keyboard(raw(seat)));
     }
 
     pub fn destroy(seat: *Seat) void {
@@ -517,6 +523,95 @@ pub const Pointer = opaque {
             c.wl_pointer_release(raw(pointer));
         } else {
             c.wl_pointer_destroy(raw(pointer));
+        }
+    }
+};
+
+/// A keyboard. It reports keys by their place on the board, and the keymap
+/// says what each one means.
+pub const Keyboard = opaque {
+    pub const Raw: type = c.struct_wl_keyboard;
+
+    pub const Event = union(enum) {
+        /// The keymap, as `size` bytes of the file `file`, which the
+        /// receiver owns and closes. Map it privately and read-only.
+        keymap: struct { format: KeymapFormat, file: posix.fd_t, size: u32 },
+        /// The keys go to `surface` from now on. It is null when the
+        /// surface was destroyed while the event was on its way.
+        enter: struct { surface: ?*Surface },
+        leave,
+        /// `key` is a Linux input event code, such as `KEY_A`.
+        key: struct { key: u32, pressed: bool },
+        /// The modifiers and the layout group in effect, as xkbcommon's
+        /// `xkb_state_update_mask` takes them.
+        modifiers: struct { depressed: u32, latched: u32, locked: u32, group: u32 },
+        /// How a held key repeats: `rate` times a second, after `delay`
+        /// milliseconds. A rate of zero turns repeating off. A compositor
+        /// older than version 4 never says.
+        repeat_info: struct { rate: i32, delay: i32 },
+    };
+
+    pub const KeymapFormat = enum(u32) {
+        no_keymap = 0,
+        /// The text that libxkbcommon compiles, ending in a zero byte.
+        xkb_v1 = 1,
+        _,
+    };
+
+    pub fn setListener(
+        keyboard: *Keyboard,
+        comptime Context: type,
+        comptime handler: fn (context: *Context, event: Event) void,
+        context: *Context,
+    ) void {
+        const thunks = struct {
+            fn keymap(data: ?*anyopaque, _: ?*Raw, format: u32, file: i32, size: u32) callconv(.c) void {
+                handler(contextOf(Context, data), .{ .keymap = .{
+                    .format = @fromBackingInt(format),
+                    .file = file,
+                    .size = size,
+                } });
+            }
+            fn enter(data: ?*anyopaque, _: ?*Raw, _: u32, surface: ?*Surface.Raw, _: [*c]c.struct_wl_array) callconv(.c) void {
+                handler(contextOf(Context, data), .{ .enter = .{ .surface = @ptrCast(surface) } });
+            }
+            fn leave(data: ?*anyopaque, _: ?*Raw, _: u32, _: ?*Surface.Raw) callconv(.c) void {
+                handler(contextOf(Context, data), .leave);
+            }
+            fn key(data: ?*anyopaque, _: ?*Raw, _: u32, _: u32, code: u32, state: u32) callconv(.c) void {
+                handler(contextOf(Context, data), .{ .key = .{
+                    .key = code,
+                    .pressed = state == c.WL_KEYBOARD_KEY_STATE_PRESSED,
+                } });
+            }
+            fn modifiers(data: ?*anyopaque, _: ?*Raw, _: u32, depressed: u32, latched: u32, locked: u32, group: u32) callconv(.c) void {
+                handler(contextOf(Context, data), .{ .modifiers = .{
+                    .depressed = depressed,
+                    .latched = latched,
+                    .locked = locked,
+                    .group = group,
+                } });
+            }
+            fn repeatInfo(data: ?*anyopaque, _: ?*Raw, rate: i32, delay: i32) callconv(.c) void {
+                handler(contextOf(Context, data), .{ .repeat_info = .{ .rate = rate, .delay = delay } });
+            }
+            const listener: c.struct_wl_keyboard_listener = .{
+                .keymap = keymap,
+                .enter = enter,
+                .leave = leave,
+                .key = key,
+                .modifiers = modifiers,
+                .repeat_info = repeatInfo,
+            };
+        };
+        assertAdded(c.wl_keyboard_add_listener(raw(keyboard), &thunks.listener, context));
+    }
+
+    pub fn destroy(keyboard: *Keyboard) void {
+        if (c.wl_keyboard_get_version(raw(keyboard)) >= c.WL_KEYBOARD_RELEASE_SINCE_VERSION) {
+            c.wl_keyboard_release(raw(keyboard));
+        } else {
+            c.wl_keyboard_destroy(raw(keyboard));
         }
     }
 };

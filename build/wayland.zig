@@ -1,5 +1,6 @@
-//! The Wayland platform: its module, the bindings it is built on, its tests
-//! and its demo.
+//! The build of the Wayland platform: libwayland's headers and the
+//! protocols translated to the module `wayland_c`, the module that wraps
+//! them, its tests and its demo.
 
 const std = @import("std");
 
@@ -13,26 +14,14 @@ const protocols = [_][]const u8{
 };
 
 pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) void {
-    // These tests need a compositor, so they stay out of the shared step.
+    // These tests open windows, so they stay out of the shared step.
     _ = test_step;
-    const target = zui.resolved_target.?;
-    const optimize = zui.optimize.?;
-
-    const platform = b.addModule("wayland", .{
-        .root_source_file = b.path("src/backend/wayland/Platform.zig"),
-        .target = target,
-        .optimize = optimize,
-        .link_libc = true,
-        .imports = &.{
-            .{ .name = "zui", .module = zui },
-            .{ .name = "wayland_c", .module = bindings(b, target, optimize) },
-        },
-    });
+    const platform = module(b, zui);
 
     const demo = b.createModule(.{
         .root_source_file = b.path("src/backend/wayland/demo.zig"),
-        .target = target,
-        .optimize = optimize,
+        .target = platform.resolved_target,
+        .optimize = platform.optimize,
         .imports = &.{
             .{ .name = "zui", .module = zui },
             .{ .name = "wayland", .module = platform },
@@ -50,6 +39,28 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
     wayland_test_step.dependOn(&run_platform_tests.step);
     const demo_tests = b.addTest(.{ .name = "wayland-demo", .root_module = demo });
     wayland_test_step.dependOn(&b.addRunArtifact(demo_tests).step);
+}
+
+/// Returns the module whose root is `Platform.zig`, for a build file that
+/// puts the platform under a renderer or an app. It imports the core as
+/// `zui`, and a compilation that includes it links libc, wayland-client and
+/// xkbcommon. Every call returns the same module, which a project that
+/// depends on zui finds under the name `wayland`.
+pub fn module(b: *std.Build, zui: *std.Build.Module) *std.Build.Module {
+    if (b.modules.get("wayland")) |platform| return platform;
+    const target = zui.resolved_target orelse b.graph.host;
+    const optimize = zui.optimize orelse .debug;
+    return b.addModule("wayland", .{
+        .root_source_file = b.path("src/backend/wayland/Platform.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "zui", .module = zui },
+            .{ .name = "wayland_c", .module = bindings(b, target, optimize) },
+            .{ .name = "keyboard", .module = @import("xkb.zig").module(b, zui) },
+        },
+    });
 }
 
 /// Translates libwayland's client header and the header of each protocol
@@ -90,7 +101,7 @@ fn bindings(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.lang.
         .optimize = optimize,
     });
     translate.linkSystemLibrary("wayland-client", .{});
-    const module = translate.createModule();
-    for (sources) |source| module.addCSourceFile(.{ .file = source });
-    return module;
+    const translated = translate.createModule();
+    for (sources) |source| translated.addCSourceFile(.{ .file = source });
+    return translated;
 }

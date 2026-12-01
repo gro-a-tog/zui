@@ -15,19 +15,19 @@ const input = zui.input;
 const Platform = @import("Platform.zig");
 const Window = Platform.Window;
 
-fn connect() !Platform {
+pub fn connect() !Platform {
     const display = testing.environ.getPosix("ZUI_TEST_WAYLAND_DISPLAY") orelse return error.SkipZigTest;
     return .init(testing.allocator, testing.io, .{ .app_id = "dev.zui.test", .display = display });
 }
 
-fn milliseconds(count: i64) Io.Timeout {
+pub fn milliseconds(count: i64) Io.Timeout {
     return .{ .duration = .{ .raw = .fromMilliseconds(count), .clock = .awake } };
 }
 
 /// Waits for the next event of `window` with the tag `tag` and returns its
 /// payload. Drops the events before it, and fails when five seconds pass
 /// without it.
-fn expectEvent(
+pub fn expectEvent(
     platform: *Platform,
     window: *const Window,
     comptime tag: std.meta.Tag(input.Event),
@@ -44,13 +44,20 @@ fn expectEvent(
 
 /// Fails if `window` gets an event with the tag `tag` in the next tenth of
 /// a second.
-fn expectNoEvent(platform: *Platform, window: *const Window, comptime tag: std.meta.Tag(input.Event)) !void {
+pub fn expectNoEvent(platform: *Platform, window: *const Window, comptime tag: std.meta.Tag(input.Event)) !void {
     const deadline = milliseconds(100).toDeadline(testing.io);
     var envelopes: [1]input.Envelope = undefined;
     while (try platform.wait(deadline, &envelopes) != 0) {
         const envelope = envelopes[0];
         if (envelope.window == window.id() and envelope.event == tag) return error.TestUnexpectedEvent;
     }
+}
+
+/// Drops the events of the next tenth of a second.
+pub fn drain(platform: *Platform) !void {
+    const deadline = milliseconds(100).toDeadline(testing.io);
+    var envelopes: [8]input.Envelope = undefined;
+    while (try platform.wait(deadline, &envelopes) != 0) {}
 }
 
 test "no compositor at the name given" {

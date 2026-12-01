@@ -51,11 +51,12 @@ pub const Extent = struct {
     height: u31,
 
     /// The size in device pixels of `extent` logical pixels at `scale_120`,
-    /// rounded half up as the fractional-scale protocol says.
+    /// rounded half up as the fractional-scale protocol says, and never
+    /// empty.
     pub fn scaled(extent: Extent, scale_120: u32) Extent {
         return .{
-            .width = @intCast((@as(u64, extent.width) * scale_120 + 60) / 120),
-            .height = @intCast((@as(u64, extent.height) * scale_120 + 60) / 120),
+            .width = @intCast(@max(1, (@as(u64, extent.width) * scale_120 + 60) / 120)),
+            .height = @intCast(@max(1, (@as(u64, extent.height) * scale_120 + 60) / 120)),
         };
     }
 };
@@ -302,4 +303,6 @@ test "Extent.scaled rounds half up" {
     try std.testing.expectEqual(Extent{ .width = 1920, .height = 1082 }, extent.scaled(180));
     // 721 at one and a quarter are 901.25.
     try std.testing.expectEqual(Extent{ .width = 1600, .height = 901 }, extent.scaled(150));
+    const dot: Extent = .{ .width = 1, .height = 1 };
+    try std.testing.expectEqual(dot, dot.scaled(30));
 }

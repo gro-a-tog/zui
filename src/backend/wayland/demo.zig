@@ -75,10 +75,14 @@ fn printEnvelope(out: *Io.Writer, envelope: input.Envelope) Io.Writer.Error!void
             if (mods.alt) try out.writeAll("alt+");
             if (mods.shift) try out.writeAll("shift+");
             if (mods.super) try out.writeAll("super+");
+            const code_point = @backingInt(key.keystroke.key);
             if (std.enums.tagName(input.Key, key.keystroke.key)) |name| {
                 try out.writeAll(name);
+            } else if (code_point < 0x20) {
+                // A key with no name and no character, such as a modifier.
+                try out.print("U+{X:0>4}", .{code_point});
             } else {
-                try out.print("'{u}'", .{@as(u21, @intCast(@backingInt(key.keystroke.key)))});
+                try out.print("'{u}'", .{@as(u21, @intCast(code_point))});
             }
             try out.writeAll(if (key.pressed) " pressed" else " released");
             if (key.repeat) try out.writeAll(" repeat");
@@ -111,12 +115,18 @@ test printEnvelope {
         .pressed = false,
         .repeat = false,
     } } });
+    try printEnvelope(&out, .{ .window = window, .event = .{ .key = .{
+        .keystroke = .{ .key = .char(0), .mods = .{ .ctrl = true } },
+        .pressed = true,
+        .repeat = false,
+    } } });
     try printEnvelope(&out, .{ .window = window, .event = .{ .text = .init("é") } });
     try std.testing.expectEqualStrings(
         \\window 3: resize 1280x720 scale 1.5
         \\window 3: pointer_button left pressed at 10.5,20
         \\window 3: key ctrl+shift+'p' pressed repeat
         \\window 3: key enter released
+        \\window 3: key ctrl+U+0000 pressed
         \\window 3: text "é"
         \\
     , out.buffered());

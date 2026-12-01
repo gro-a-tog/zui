@@ -60,6 +60,7 @@ comptime {
 
 test {
     _ = @import("Connection.zig");
+    _ = @import("Seat.zig");
     _ = @import("Wake.zig");
     _ = @import("Window.zig");
     _ = @import("ffi/object.zig");
