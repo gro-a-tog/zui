@@ -23,6 +23,10 @@
 //! zui's defaults, so that the sheet's layers and keywords roll back to the
 //! same values on both sides.
 //!
+//! A page whose `<meta name="input" content="...">` holds steps has them
+//! done to both sides before the pictures are taken, as `pageInput` reads
+//! them, so that a test can show what hover, press and focus match.
+//!
 //! A test whose two sides differ for a reason zui has yet to fix declares
 //! `pub const known_difference`, a sentence that says the reason. The run
 //! reports it as known and does not fail for it. Once it passes, the run
@@ -94,6 +98,11 @@ const tests = .{
     .{ "inherit-keywords", @import("inherit-keywords/test.zig") },
     .{ "inherit-type", @import("inherit-type/test.zig") },
     .{ "inherit-views", @import("inherit-views/test.zig") },
+    .{ "invalidate-active", @import("invalidate-active/test.zig") },
+    .{ "invalidate-focus", @import("invalidate-focus/test.zig") },
+    .{ "invalidate-hover", @import("invalidate-hover/test.zig") },
+    .{ "invalidate-hover-layout", @import("invalidate-hover-layout/test.zig") },
+    .{ "invalidate-views", @import("invalidate-views/test.zig") },
     .{ "motion-keyframes-box", @import("motion-keyframes-box/test.zig") },
     .{ "motion-keyframes-colors", @import("motion-keyframes-colors/test.zig") },
     .{ "motion-keyframes-direction", @import("motion-keyframes-direction/test.zig") },
@@ -220,6 +229,7 @@ fn run(gpa: Allocator, io: Io, references: Io.Dir, out: Io.Dir, comptime name: [
     var window: zui.Window(Backend) = try .initShared(gpa, io, &none, Page(Test), .{}, .{ .size = size, .background = white, .sheet = comptime pageSheet(name) }, text_options);
     defer window.deinit();
     try window.frame();
+    try act(&window, comptime pageInput(name));
     const actual: compare.Picture = .{
         .width = window.renderer.size[0],
         .height = window.renderer.size[1],
@@ -279,6 +289,62 @@ fn pageSheet(comptime name: []const u8) ?[]const u8 {
         const start = (std.mem.find(u8, page, open_tag) orelse return null) + open_tag.len;
         const end = std.mem.findPos(u8, page, start, "</style>") orelse @compileError(name ++ "/test.html: the sheet has no </style>");
         return page[start..end];
+    }
+}
+
+/// A step of a page's input: put the pointer at a point, put it there and
+/// hold the left button down, or press Tab.
+const Step = union(enum) {
+    move: zui.geometry.Point,
+    press: zui.geometry.Point,
+    tab,
+};
+
+/// The steps of the `<meta name="input" content="...">` of test `name`'s
+/// page, split by `;`: `move <x> <y>`, `press <x> <y>` and `tab`, with whole
+/// pixels. `reference.py` reads the same line and does the same to WebKit.
+fn pageInput(comptime name: []const u8) []const Step {
+    comptime {
+        const page = @embedFile(name ++ "/test.html");
+        @setEvalBranchQuota(20 * page.len);
+        const open_tag = "<meta name=\"input\" content=\"";
+        const start = (std.mem.find(u8, page, open_tag) orelse return &.{}) + open_tag.len;
+        const end = std.mem.findScalarPos(u8, page, start, '"') orelse @compileError(name ++ "/test.html: the input has no closing quote");
+        var steps: []const Step = &.{};
+        var parts = std.mem.tokenizeScalar(u8, page[start..end], ';');
+        while (parts.next()) |part| {
+            var words = std.mem.tokenizeScalar(u8, part, ' ');
+            const verb = words.next() orelse continue;
+            const step: Step = if (std.mem.eql(u8, verb, "tab")) .tab else point: {
+                const x = std.fmt.parseInt(u16, words.next() orelse @compileError(name ++ ": " ++ part ++ " needs a point"), 10) catch @compileError(name ++ ": " ++ part);
+                const y = std.fmt.parseInt(u16, words.next() orelse @compileError(name ++ ": " ++ part ++ " needs a point"), 10) catch @compileError(name ++ ": " ++ part);
+                const at: zui.geometry.Point = .{ .x = x, .y = y };
+                if (std.mem.eql(u8, verb, "move")) break :point .{ .move = at };
+                if (std.mem.eql(u8, verb, "press")) break :point .{ .press = at };
+                @compileError(name ++ "/test.html: no input step is named " ++ verb);
+            };
+            steps = steps ++ .{step};
+        }
+        const final = steps[0..steps.len].*;
+        return &final;
+    }
+}
+
+/// Does `steps` to `window`, and draws frames until it needs none, as an
+/// app draws one for each that a change asks for.
+fn act(window: anytype, steps: []const Step) !void {
+    if (steps.len == 0) return;
+    for (steps) |step| switch (step) {
+        .move => |at| try window.dispatch(.{ .pointer_move = at }),
+        .press => |at| {
+            try window.dispatch(.{ .pointer_move = at });
+            try window.dispatch(.{ .pointer_button = .{ .position = at, .button = .left, .pressed = true } });
+        },
+        .tab => try window.dispatch(.{ .key = .{ .keystroke = .{ .key = .tab }, .pressed = true, .repeat = false } }),
+    };
+    for (0..4) |_| {
+        try window.frame();
+        if (!window.needsFrame()) return;
     }
 }
 
