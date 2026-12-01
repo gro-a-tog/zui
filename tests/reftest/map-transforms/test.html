@@ -1,0 +1,29 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* 3D transforms with no perspective, from a sheet: each list of functions
+   composes into one matrix, which the flat plane of the page takes as a
+   parallel projection, about the point `transform-origin` names. */
+.stage { flex-direction: row; flex-wrap: wrap; width: 380px; gap: 30px 40px; padding: 30px; background-color: #e5e7eb; }
+.y { width: 80px; height: 80px; transform: rotateY(50deg); background-color: #3b82f6; }
+.x { width: 80px; height: 60px; transform: rotateX(60deg); transform-origin: top; background-color: #ef4444; }
+.skew { width: 70px; height: 50px; transform: skewX(20deg) scale(0.9, 1.1); background-color: #22c55e; }
+.matrix { width: 60px; height: 60px; transform: matrix3d(0.8, 0.2, 0, 0, -0.2, 0.8, 0, 0, 0, 0, 1, 0, 10, 5, 0, 1); background-color: #a855f7; }
+.axis { width: 70px; height: 40px; transform: rotate3d(1, 1, 0, 45deg); background-color: #f59e0b; }
+.origin { width: 60px; height: 30px; transform: rotate(30deg); transform-origin: left bottom; background-color: #14b8a6; }
+</style>
+<div class="stage">
+  <div class="y"></div>
+  <div class="x"></div>
+  <div class="skew"></div>
+  <div class="matrix"></div>
+  <div class="axis"></div>
+  <div class="origin"></div>
+</div>

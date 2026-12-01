@@ -446,7 +446,10 @@ pub fn fromColumns(layout: Tape.Layout, paint: Tape.Paint, decor: ?Tape.Decor) S
         .border_color = paint.border_color,
         .radius = paint.radius,
     };
-    result.setGaps(layout.gap, 0);
+    // A gap declared with no gap between lines reads as CSS's `gap`, so
+    // that it stays between the children when a sheet turns the direction.
+    result.row_gap = layout.gap;
+    result.column_gap = layout.gap;
     if (layout.scroll != .none) {
         result.overflow_x = if (layout.scroll.isHorizontal()) .auto else .hidden;
         result.overflow_y = if (layout.scroll.isVertical()) .auto else .hidden;
@@ -568,8 +571,10 @@ pub fn withRecords(s: Style, records: Records) Style {
         result.max_height = flexbox.max_height;
         result.aspect_ratio = flexbox.aspect_ratio;
         result.box_sizing = flexbox.box_sizing;
-        const along = if (s.direction == .row) s.column_gap else s.row_gap;
-        result.setGaps(along, flexbox.line_gap);
+        if (flexbox.line_gap != 0) {
+            const along = if (s.direction == .row) s.column_gap else s.row_gap;
+            result.setGaps(along, flexbox.line_gap);
+        }
     }
     if (records.grid) |record| {
         if (record.template) |template| {
@@ -707,7 +712,12 @@ pub fn layoutColumn(s: *const Style, base: Tape.Layout) Tape.Layout {
 /// this style. A grid container's gaps are its template's gutters alone.
 fn flexGaps(s: *const Style) @TypeOf(classes.gapsOf(.row, 0, 0)) {
     if (s.display == .grid) return .{ .gap = 0, .line_gap = 0 };
-    return classes.gapsOf(s.direction, s.row_gap, s.column_gap);
+    return s.flexGapsAlong(s.direction);
+}
+
+/// The gaps of this style along `direction`.
+fn flexGapsAlong(s: *const Style, direction: style.Direction) @TypeOf(classes.gapsOf(.row, 0, 0)) {
+    return classes.gapsOf(direction, s.row_gap, s.column_gap);
 }
 
 /// The paint column of an element of this style.
@@ -757,11 +767,17 @@ pub fn nextRecords(
     rules: *Rules,
     tape: *const Tape,
     node: u32,
+    declared_style: *const Style,
     declared_records: Records,
     current: Records,
 ) Allocator.Error!Records {
     var result: Records = .{};
-    const gaps = s.flexGaps();
+    var gaps = s.flexGaps();
+    // A gap between lines that the sheet left as the body declared it is
+    // the body's own, which a gap declared alone reads as across too.
+    if (s.display != .grid and gaps.line_gap == declared_style.flexGapsAlong(s.direction).line_gap) {
+        gaps.line_gap = if (declared_records.flexbox) |own| own.line_gap else 0;
+    }
     const flexbox: Tape.Flexbox = .{
         .node = node,
         .display = s.display.box(),
@@ -1144,4 +1160,32 @@ test "a warm frame allocates nothing while a sheet sets the grid, margins, trans
         try testing.expectEqual(before.deallocations, failing.deallocations);
     }
     try testing.expect(Records.of(&window.core.views.items(.tape)[0], 5).grid.?.template != null);
+}
+
+/// Two rows whose body declares a gap and no gap between lines.
+const OwnGaps = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *OwnGaps, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{});
+        defer ui.close(root);
+        inline for (.{ "turned", "painted" }) |name| {
+            const row = ui.open(.{ .gap = 30, .wrap = .wrap, .width = .{ .fixed = 50 }, .classes = &.{.named(name)} });
+            defer ui.close(row);
+            for (0..2) |i| ui.close(ui.open(.{ .id = .index(i), .width = .{ .fixed = 20 }, .height = .{ .fixed = 10 } }));
+        }
+    }
+};
+
+test "a gap the body declares stays between the children when a sheet turns the direction" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, OwnGaps, .{}, .{ .sheet = ".turned { flex-direction: row; gap: 2px } .painted { background-color: #ff0000 }" });
+    defer window.deinit();
+    try window.frame();
+    const tape = &window.core.views.items(.tape)[0];
+    // The body's gap is its style attribute, which wins over the rule's.
+    try testing.expectEqual(30, tape.nodes.items(.layout)[1].gap);
+    // A sheet that sets no gap leaves the body's gaps as they were.
+    try testing.expectEqual(30, tape.nodes.items(.layout)[4].gap);
+    try testing.expectEqual(0, Records.of(tape, 1).flexbox.?.line_gap);
+    try testing.expectEqual(0, Records.of(tape, 4).flexbox.?.line_gap);
 }

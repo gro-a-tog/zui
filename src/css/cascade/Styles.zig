@@ -441,7 +441,7 @@ fn put(
 
     const decor: ?Tape.Decor = if (found) |index| tape.decors.items[index] else null;
     const current: Style.Records = .of(tape, node);
-    const next_records = try computed.nextRecords(gpa, rules, tape, node, declared.records, current);
+    const next_records = try computed.nextRecords(gpa, rules, tape, node, declared_style, declared.records, current);
     const is_changed = !std.meta.eql(next_layout, layout.*) or !std.meta.eql(next_paint, paint.*) or !eqlDecor(decor, next_decor) or !next_records.eql(current);
     const is_restyled = !std.meta.eql(next_layout, declared.layout) or !std.meta.eql(next_paint, declared.paint) or !eqlDecor(declared.decor, next_decor) or !next_records.eql(declared.records);
     if (is_restyled) try view.saved.ensureUnusedCapacity(gpa, 1);
