@@ -138,6 +138,8 @@ pub const Compound = struct {
     combinator: selector.Combinator,
 };
 
+/// A part as matching reads it, worked out once, so that a compound is
+/// checked from these records alone where it can be.
 pub const Prepared = struct {
     /// For a type, the atom of its `Tape.Tag`, or 0 for `*`. For an id, the
     /// `Tape.Id`. For a class, the `Tape.Class`. For an attribute, its
@@ -145,8 +147,34 @@ pub const Prepared = struct {
     atom: u64 = 0,
     /// For an attribute, its value in `values`.
     value: Sheet.Range = .empty,
-    /// Whether no element can match it.
-    is_never: bool = false,
+    /// The index past it and the arguments that follow it.
+    next: u32,
+    kind: Kind,
+    /// For `state` and `not_state`, the state.
+    state: Tape.Selectable.State = .disabled,
+
+    /// What it tests of an element.
+    pub const Kind = enum(u8) {
+        /// Nothing: `*` with no namespace prefix, or a part that is no
+        /// simple selector.
+        any,
+        /// What no element is, such as a pseudo-element or `:hover`.
+        never,
+        tag,
+        id,
+        class,
+        attribute,
+        /// A declared state, or the negative of one, such as `:enabled`.
+        state,
+        not_state,
+        /// Another pseudo-class, which reads its part of the sheet.
+        pseudo,
+        nesting,
+    };
+
+    pub fn isNever(prepared: Prepared) bool {
+        return prepared.kind == .never;
+    }
 };
 
 /// Where an entry is filed.
@@ -230,6 +258,18 @@ pub fn stateOf(kind: selector.PseudoClass) ?Tape.Selectable.State {
     };
 }
 
+/// The state whose negative a pseudo-class is, such as `disabled` for
+/// `:enabled`, or null.
+pub fn negativeStateOf(kind: selector.PseudoClass) ?Tape.Selectable.State {
+    return switch (kind) {
+        .enabled => .disabled,
+        .closed => .open,
+        .valid => .invalid,
+        .read_write => .read_only,
+        else => null,
+    };
+}
+
 /// Whether the element tree can answer a pseudo-class. The rest match
 /// nothing, as `match.zig` lists.
 pub fn isAnswered(kind: selector.PseudoClass) bool {
@@ -281,26 +321,37 @@ const Builder = struct {
         const parts = b.sheet.selectors;
         b.prepared = try b.gpa.alloc(Prepared, parts.len);
         const source = b.sheet.source;
-        for (parts, b.prepared) |part, *prepared| {
+        for (parts, b.prepared, 0..) |part, *prepared, i| {
+            const next = partEnd(parts, @intCast(i));
             prepared.* = switch (part) {
-                .type => |t| if (t.name.start == t.name.end)
-                    .{ .is_never = t.namespace == .prefix }
+                .type => |t| if (t.namespace == .prefix)
+                    .{ .next = next, .kind = .never }
+                else if (t.name.start == t.name.end)
+                    .{ .next = next, .kind = .any }
                 else
-                    .{ .atom = @backingInt(Tape.Tag.fromName(try b.decode(t.name.slice(source)))), .is_never = t.namespace == .prefix },
-                .id => |loc| .{ .atom = @backingInt(idFromName(try b.decode(loc.slice(source)))) },
-                .class => |loc| .{ .atom = @backingInt(Tape.Class.fromName(try b.decode(loc.slice(source)))) },
-                .attribute => |attribute| try b.prepareAttribute(attribute),
-                .pseudo_class => |pseudo| .{ .is_never = !isAnswered(pseudo.kind) },
+                    .{ .next = next, .kind = .tag, .atom = @backingInt(Tape.Tag.fromName(try b.decode(t.name.slice(source)))) },
+                .id => |loc| .{ .next = next, .kind = .id, .atom = @backingInt(idFromName(try b.decode(loc.slice(source)))) },
+                .class => |loc| .{ .next = next, .kind = .class, .atom = @backingInt(Tape.Class.fromName(try b.decode(loc.slice(source)))) },
+                .attribute => |attribute| try b.prepareAttribute(attribute, next),
+                .pseudo_class => |pseudo| if (!isAnswered(pseudo.kind))
+                    .{ .next = next, .kind = .never }
+                else if (stateOf(pseudo.kind)) |state|
+                    .{ .next = next, .kind = .state, .state = state }
+                else if (negativeStateOf(pseudo.kind)) |state|
+                    .{ .next = next, .kind = .not_state, .state = state }
+                else
+                    .{ .next = next, .kind = .pseudo },
                 // A pseudo-element is no element, and the lane of
                 // pseudo-elements matches them.
-                .pseudo_element => .{ .is_never = true },
-                .combinator => |combinator| .{ .is_never = combinator == .column },
-                .complex, .nesting => .{},
+                .pseudo_element => .{ .next = next, .kind = .never },
+                .combinator => |combinator| .{ .next = next, .kind = if (combinator == .column) .never else .any },
+                .nesting => .{ .next = next, .kind = .nesting },
+                .complex => .{ .next = next, .kind = .any },
             };
         }
     }
 
-    fn prepareAttribute(b: *Builder, attribute: selector.Attribute) Allocator.Error!Prepared {
+    fn prepareAttribute(b: *Builder, attribute: selector.Attribute, next: u32) Allocator.Error!Prepared {
         const source = b.sheet.source;
         const atom = @backingInt(Tape.Attribute.Name.fromName(try b.decode(attribute.name.slice(source))));
         const start: u32 = @intCast(b.values.items.len);
@@ -313,7 +364,7 @@ const Builder = struct {
             .prefix, .suffix, .substring => value.len == 0,
             .exists, .equal, .dash => false,
         };
-        return .{ .atom = atom, .value = .{ .start = start, .end = @intCast(b.values.items.len) }, .is_never = is_never };
+        return .{ .atom = atom, .value = .{ .start = start, .end = @intCast(b.values.items.len) }, .next = next, .kind = if (is_never) .never else .attribute };
     }
 
     /// The name `raw` with its escapes decoded, good until the next call.
@@ -381,7 +432,7 @@ const Builder = struct {
         var has_nesting = false;
         var i = at + 1;
         while (i < end) {
-            is_never = is_never or b.prepared[i].is_never;
+            is_never = is_never or b.prepared[i].isNever();
             switch (parts[i]) {
                 .combinator => |found| {
                     if (i == start and b.compounds.items.len == first) {

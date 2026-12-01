@@ -36,8 +36,6 @@ views: std.ArrayList(View) = .empty,
 /// The ancestors open in the view being matched, outermost first.
 stack: std.ArrayList(Open) = .empty,
 filter: Filter = .{},
-/// For each element of the view being matched, its record.
-records: std.ArrayList(u32) = .empty,
 /// What matching did since `stats` was last set to zero.
 stats: Stats = .{},
 
@@ -50,12 +48,17 @@ pub const View = struct {
     starts: std.ArrayList(u32) = .empty,
     /// Entries of the index.
     rules: std.ArrayList(u32) = .empty,
+    /// For each element of the view's tape, its record in the tape's
+    /// `selectables`, or `Index.none`, which the matching of the views
+    /// below it reads while `stamp` holds.
+    records: std.ArrayList(u32) = .empty,
 
     pub const Stamp = struct { renders: u32, key: Tape.Key };
 
     fn deinit(results: *View, gpa: Allocator) void {
         results.starts.deinit(gpa);
         results.rules.deinit(gpa);
+        results.records.deinit(gpa);
     }
 };
 
@@ -86,7 +89,6 @@ pub fn deinit(matched: *Matched, gpa: Allocator) void {
     matched.views.deinit(gpa);
     matched.stack.deinit(gpa);
     matched.filter.deinit(gpa);
-    matched.records.deinit(gpa);
     matched.* = undefined;
 }
 
@@ -130,13 +132,14 @@ pub fn matchView(matched: *Matched, gpa: Allocator, core: *const Core, index: *c
     results.starts.clearRetainingCapacity();
     results.rules.clearRetainingCapacity();
     try results.starts.ensureTotalCapacity(gpa, nodes.len + 1);
-    try matched.records.resize(gpa, nodes.len);
-    @memset(matched.records.items, Index.none);
-    for (tape.selectables.items, 0..) |selectable, i| matched.records.items[selectable.node] = @intCast(i);
+    try results.records.resize(gpa, nodes.len);
+    @memset(results.records.items, Index.none);
+    for (tape.selectables.items, 0..) |selectable, i| results.records.items[selectable.node] = @intCast(i);
 
     var context: check.Context = .init(core, index);
-    context.records = matched.records.items;
+    context.records = results.records.items;
     context.records_view = row;
+    context.kept = matched.views.items;
     const filtering = index.has_ancestor_keys;
     matched.stack.clearRetainingCapacity();
     if (filtering) {
@@ -183,10 +186,12 @@ fn matchElement(
     const index = context.index;
     matched.stats.elements += 1;
     if (id != .none) try matched.matchBucket(gpa, context, element, index.bucket(&index.ids, @backingInt(id)), rules, filter);
-    for (declared.classes, 0..) |class, i| {
-        // A class declared twice reaches its bucket once.
-        if (std.mem.findScalar(Tape.Class, declared.classes[0..i], class) != null) continue;
-        try matched.matchBucket(gpa, context, element, index.bucket(&index.classes, @backingInt(class)), rules, filter);
+    if (index.classes.count() != 0) {
+        for (declared.classes, 0..) |class, i| {
+            // A class declared twice reaches its bucket once.
+            if (hasClass(declared.classes[0..i], class)) continue;
+            try matched.matchBucket(gpa, context, element, index.bucket(&index.classes, @backingInt(class)), rules, filter);
+        }
     }
     if (index.attributes.count() != 0) {
         for (declared.attributes, 0..) |attribute, i| {
@@ -194,10 +199,17 @@ fn matchElement(
             try matched.matchBucket(gpa, context, element, index.bucket(&index.attributes, @backingInt(attribute.name)), rules, filter);
         }
     }
-    if (declared.tag != .none) try matched.matchBucket(gpa, context, element, index.bucket(&index.tags, @backingInt(declared.tag)), rules, filter);
+    if (declared.tag != .none and index.tags.count() != 0) try matched.matchBucket(gpa, context, element, index.bucket(&index.tags, @backingInt(declared.tag)), rules, filter);
     var states = declared.states.iterator();
     while (states.next()) |state| try matched.matchBucket(gpa, context, element, index.stateBucket(state), rules, filter);
     try matched.matchBucket(gpa, context, element, index.universalBucket(), rules, filter);
+}
+
+fn hasClass(classes: []const Tape.Class, class: Tape.Class) bool {
+    for (classes) |declared| {
+        if (declared == class) return true;
+    }
+    return false;
 }
 
 fn hasName(attributes: []const Tape.Attribute, name: Tape.Attribute.Name) bool {

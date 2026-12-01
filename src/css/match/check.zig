@@ -17,6 +17,7 @@
 
 const std = @import("std");
 const Index = @import("Index.zig");
+const Matched = @import("Matched.zig");
 const Sheet = @import("../Sheet.zig");
 const selector = @import("../selector.zig");
 const tree = @import("../tree.zig");
@@ -37,10 +38,13 @@ pub const Context = struct {
     index: *const Index,
     views: Rows.Slice,
     /// For each element of the tape of `records_view`, its record in the
-    /// tape's `selectables`, or `Index.none`. Elements of other views find
-    /// theirs by a search.
+    /// tape's `selectables`, or `Index.none`.
     records: []const u32 = &.{},
     records_view: u32 = Index.none,
+    /// The rules and records kept for each view. An element of another view
+    /// finds its record there while the view's stamp holds, and by a search
+    /// otherwise.
+    kept: []const Matched.View = &.{},
     /// The element whose rules a walk is finding, and its siblings.
     subject: ?tree.Element = null,
     subject_siblings: ?*Siblings = null,
@@ -59,10 +63,7 @@ pub const Context = struct {
     /// What `element` declares for selectors.
     pub fn declaredOf(context: *const Context, element: tree.Element) Tape.Declared {
         const tape = &context.views.items(.tape)[element.view];
-        const record = if (element.view == context.records_view)
-            context.records[element.node]
-        else
-            tape.selectableOf(element.node) orelse Index.none;
+        const record = context.recordOf(element);
         if (record == Index.none) return .{};
         const selectable = tape.selectables.items[record];
         return .{
@@ -72,6 +73,20 @@ pub const Context = struct {
             .states = selectable.states,
             .values = tape.values.items,
         };
+    }
+
+    fn recordOf(context: *const Context, element: tree.Element) u32 {
+        if (element.view == context.records_view) return context.records[element.node];
+        if (element.view < context.kept.len) {
+            const kept = &context.kept[element.view];
+            if (kept.stamp) |stamp| {
+                const views = context.views;
+                if (stamp.renders == views.items(.renders)[element.view] and stamp.key == views.items(.key)[element.view]) {
+                    return kept.records.items[element.node];
+                }
+            }
+        }
+        return context.views.items(.tape)[element.view].selectableOf(element.node) orelse Index.none;
     }
 
     /// The `Tape.Id` that `element` was declared with, or `none`.
@@ -186,35 +201,38 @@ pub const Context = struct {
 
     fn matchesCompound(context: *Context, compound: Index.Compound, element: tree.Element, scope: Scope) bool {
         const parts = context.index.sheet.selectors;
-        const prepared = context.index.prepared;
         var declared: ?Tape.Declared = null;
         var i = compound.start;
-        while (i < compound.end) : (i = Index.partEnd(parts, i)) {
-            if (prepared[i].is_never) return false;
-            const atom = prepared[i].atom;
-            switch (parts[i]) {
-                .type => if (atom != 0) {
+        while (i < compound.end) {
+            const prepared = &context.index.prepared[i];
+            switch (prepared.kind) {
+                .any => {},
+                .never => return false,
+                .tag => {
                     if (declared == null) declared = context.declaredOf(element);
-                    if (@backingInt(declared.?.tag) != atom) return false;
+                    if (@backingInt(declared.?.tag) != prepared.atom) return false;
                 },
-                .id => if (@backingInt(context.idOf(element)) != atom) return false,
+                .id => if (@backingInt(context.idOf(element)) != prepared.atom) return false,
                 .class => {
                     if (declared == null) declared = context.declaredOf(element);
-                    if (!declared.?.hasClass(@fromBackingInt(atom))) return false;
+                    if (!hasClass(declared.?.classes, prepared.atom)) return false;
                 },
-                .attribute => |attribute| {
+                .attribute => {
                     if (declared == null) declared = context.declaredOf(element);
-                    if (!context.matchesAttribute(attribute, prepared[i], declared.?)) return false;
+                    if (!context.matchesAttribute(parts[i].attribute, prepared.*, declared.?)) return false;
                 },
-                .pseudo_class => |pseudo| {
-                    if (Index.stateOf(pseudo.kind) != null or isNegativeState(pseudo.kind)) {
-                        if (declared == null) declared = context.declaredOf(element);
-                        if (!matchesState(pseudo.kind, declared.?.states)) return false;
-                    } else if (!context.matchesPseudo(pseudo, i, element, scope)) return false;
+                .state => {
+                    if (declared == null) declared = context.declaredOf(element);
+                    if (!declared.?.states.contains(prepared.state)) return false;
                 },
+                .not_state => {
+                    if (declared == null) declared = context.declaredOf(element);
+                    if (declared.?.states.contains(prepared.state)) return false;
+                },
+                .pseudo => if (!context.matchesPseudo(parts[i].pseudo_class, i, element, scope)) return false,
                 .nesting => if (!context.matchesNesting(element, scope)) return false,
-                .pseudo_element, .complex, .combinator => unreachable,
             }
+            i = prepared.next;
         }
         return true;
     }
@@ -418,24 +436,13 @@ pub const Context = struct {
     }
 };
 
-/// Whether a pseudo-class is the negative of a declared state.
-fn isNegativeState(kind: selector.PseudoClass) bool {
-    return switch (kind) {
-        .enabled, .closed, .valid, .read_write => true,
-        else => false,
-    };
-}
-
-/// Whether an element that declares `states` matches a pseudo-class of a
-/// declared state or its negative.
-fn matchesState(kind: selector.PseudoClass, states: Tape.Selectable.States) bool {
-    return switch (kind) {
-        .enabled => !states.contains(.disabled),
-        .closed => !states.contains(.open),
-        .valid => !states.contains(.invalid),
-        .read_write => !states.contains(.read_only),
-        else => states.contains(Index.stateOf(kind).?),
-    };
+/// Whether `classes` holds the class whose atom is `atom`. An element
+/// declares a few, so a loop does better than a search made for long lists.
+fn hasClass(classes: []const Tape.Class, atom: u64) bool {
+    for (classes) |class| {
+        if (@backingInt(class) == atom) return true;
+    }
+    return false;
 }
 
 /// Whether `index`, counted from 1, is `a * n + b` for some `n` of 0 or
