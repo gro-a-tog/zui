@@ -2,9 +2,9 @@
 //! change of hover, press or focus rewrites its record and restyles
 //! nothing, as `zui.looks` does for the looks a body declares.
 //!
-//! An element's rules may hold some that apply only while it is hovered,
-//! active or focused, such as `.button:hover`, as `Index.Entry.requires`
-//! says. When each of those sets only what a look can rewrite, which is a
+//! An element's rules may hold some that apply only while it is hovered or
+//! focused, such as `.button:hover`, as `Index.Entry.requires` says. When
+//! each of those sets only what a look can rewrite, which is a
 //! background, a border's color, the color of a shadow the element has, a
 //! gradient in place of one it has, and the color of the texts its own
 //! view declares inside it, and the looks of the states put over each
@@ -15,6 +15,10 @@
 //!
 //! Any other element's columns follow its state: `follows` names the
 //! states its rules read, and a change of one restyles it, with no body.
+//! So do the columns of an element whose rules read `:active`,
+//! `:focus-visible` or `:focus-within`, which no look stands for: a look's
+//! press is the pressed element's alone, where `:active` matches every
+//! element around it too.
 //!
 //! Modelled on `zui.looks.resolve`, which puts optional overrides over what
 //! an element declared with `orelse`, as `resolveTargetQuery` in
@@ -29,21 +33,20 @@ const Styles = @import("../cascade/Styles.zig");
 const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
 
-/// The looks of the three states a look can stand for.
+/// The looks of the two states a look can stand for.
 pub const Looks = struct {
     focus: style.Look = .{},
     hover: style.Look = .{},
-    active: style.Look = .{},
 
     /// Whether any look sets a color for the texts inside.
     pub fn tints(looks: Looks) bool {
-        return looks.focus.color != null or looks.hover.color != null or looks.active.color != null;
+        return looks.focus.color != null or looks.hover.color != null;
     }
 };
 
 /// The states a look can stand for, in the order `zui.looks.resolve` puts
 /// them over each other: a later one wins.
-const looked = [_]Input.State{ .focus, .hover, .active };
+const looked = [_]Input.State{ .focus, .hover };
 
 /// What a sheet gives an element whose rules hold some that apply only in
 /// a user action state.
@@ -98,9 +101,8 @@ fn resolveLooks(
         const full = try cascadeIn(gpa, rules, entries, .initOne(state), declared, parent, scratch);
         lookPtr(&looks, state).* = lookOf(&base, &full, reaches_views) orelse return null;
     }
-    // Two or three states at once: the looks over each other must give
-    // what the cascade gives, which a later rule of an earlier state can
-    // break.
+    // Both states at once: the looks over each other must give what the
+    // cascade gives, which a later rule of the earlier state can break.
     for (1..1 << looked.len) |mask| {
         var states: Input.States = .empty;
         for (looked, 0..) |state, bit| {
@@ -135,7 +137,6 @@ fn lookPtr(looks: *Looks, state: Input.State) *style.Look {
     return switch (state) {
         .focus => &looks.focus,
         .hover => &looks.hover,
-        .active => &looks.active,
         else => unreachable,
     };
 }
@@ -177,7 +178,6 @@ fn overlay(base: Style, looks: Looks, states: Input.States) Style {
         const look = switch (state) {
             .focus => looks.focus,
             .hover => looks.hover,
-            .active => looks.active,
             else => unreachable,
         };
         shown.background = look.background orelse shown.background;

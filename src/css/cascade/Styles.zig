@@ -48,9 +48,9 @@
 //! matched again alone, and restyled alone when its rules changed, with
 //! no body. One whose inherited values change restyles its whole view.
 //!
-//! A rule whose subject holds `:hover`, `:active` or `:focus` applies to
-//! an element while the element is in that state. When those rules set
-//! only what a look can rewrite, the element keeps its rest style in its
+//! A rule whose subject holds a user action pseudo-class applies to an
+//! element while the element is in that state. When those rules read only
+//! `:hover` and `:focus` and set only what a look can rewrite, the element keeps its rest style in its
 //! columns and the rules' looks in its target, as `invalidate.looks`
 //! decides, so a change of the state rewrites its record and restyles
 //! nothing. Otherwise its columns follow its state, and a change of the
@@ -592,10 +592,8 @@ fn applyTarget(gpa: Allocator, tape: *Tape, view: *View, node: u32, looks: ?stat
     var target: Tape.Target = original orelse .{ .node = node, .flags = .{}, .hover = .{}, .active = .{}, .focus = .{}, .key_context = .none };
     if (looks) |sheet| {
         target.hover = state_looks.merge(target.hover, sheet.hover);
-        target.active = state_looks.merge(target.active, sheet.active);
         target.focus = state_looks.merge(target.focus, sheet.focus);
         target.flags.hover = target.flags.hover or sheet.hover.isSet();
-        target.flags.active = target.flags.active or sheet.active.isSet();
         target.flags.focus = target.flags.focus or sheet.focus.isSet();
         target.flags.tints = target.flags.tints or sheet.tints();
     }
