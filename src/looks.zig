@@ -9,6 +9,10 @@
 //! A `style.Look` is a set of optional overrides over what the element
 //! declared, resolved with `orelse` as `resolveTargetQuery` in
 //! std/zig/system.zig resolves a `Target.Query` over the native target.
+//!
+//! The look of a disabled element is the one look that a body changes, so
+//! `resolveDeclared` puts it over the element as the body declares it, and
+//! paint draws it at rest.
 
 const std = @import("std");
 const hit = @import("hit.zig");
@@ -75,6 +79,39 @@ fn overrideDecor(decor: *Tape.Decor, look: style.Look) void {
     decor.gradient = look.gradient orelse decor.gradient;
 }
 
+/// The box that an element declared as `box` paints and takes input with,
+/// given its `states`. A disabled element paints its `disabled` look over
+/// what it declared, with `orelse` as `resolve` puts a look over an
+/// element's paint, has no other look, and takes no click, no drag and not
+/// the focus. Any other element keeps `box` as it is. The result declares
+/// no state, since it holds what the states do, so resolving it again
+/// changes nothing.
+///
+/// A declared state changes only when a body runs, which paints the view
+/// again, so the look resolves here, as the body declares the element, and
+/// paint draws it at rest. A target keeps no fourth look for it, and no
+/// record is patched for it.
+pub inline fn resolveDeclared(box: style.Box) style.Box {
+    var resolved = box;
+    // One return, and fields set in place, so that a box known to be enabled
+    // costs nothing where this is inlined.
+    if (box.states.disabled) {
+        const look = box.disabled;
+        resolved.background = look.background orelse box.background;
+        resolved.border.color = look.border_color orelse box.border.color;
+        if (resolved.shadow) |*shadow| shadow.color = look.shadow_color orelse shadow.color;
+        resolved.gradient = look.gradient orelse box.gradient;
+        resolved.hover = .{};
+        resolved.active = .{};
+        resolved.focus = .{};
+        resolved.clickable = false;
+        resolved.draggable = false;
+        resolved.focusable = false;
+        resolved.states = .{};
+    }
+    return resolved;
+}
+
 /// Rewrites the record of the element `at` names to what the element paints
 /// in `state`, and returns whether that changed the record. An element that
 /// paint has not reached since its view last rendered has no record yet, and
@@ -131,4 +168,170 @@ test resolve {
     try testing.expectEqual(Color.rgb(0x777777), focused.border_color);
     const both = resolve(base, target, .{ .focused = true, .hovered = true });
     try testing.expectEqual(Color.rgb(0x333333), both.background);
+}
+
+test resolveDeclared {
+    const button: style.Box = .{
+        .background = .rgb(0x111111),
+        .border = .{ .widths = .all(2), .color = .rgb(0x222222) },
+        .shadow = .{ .blur = 4 },
+        .hover = .{ .background = .rgb(0x333333) },
+        .disabled = .{ .background = .rgb(0x444444), .shadow_color = .rgb(0x555555) },
+        .clickable = true,
+        .focusable = true,
+        .draggable = true,
+        .cursor = .pointer,
+    };
+    try testing.expectEqual(button, resolveDeclared(button));
+
+    var declared = button;
+    declared.states.disabled = true;
+    const disabled = resolveDeclared(declared);
+    try testing.expectEqual(Color.rgb(0x444444), disabled.background);
+    // What the look leaves alone stays as declared, and so does every field
+    // that layout reads.
+    try testing.expectEqual(button.border, disabled.border);
+    try testing.expectEqual(button.padding, disabled.padding);
+    try testing.expectEqual(Color.rgb(0x555555), disabled.shadow.?.color);
+    try testing.expectEqual(button.shadow.?.blur, disabled.shadow.?.blur);
+    try testing.expect(!disabled.hover.isSet());
+    try testing.expect(!disabled.clickable and !disabled.focusable and !disabled.draggable);
+    try testing.expectEqual(style.Cursor.pointer, disabled.cursor);
+    try testing.expectEqual(disabled, resolveDeclared(disabled));
+}
+
+const Harness = @import("testing.zig").Harness;
+const Ui = @import("Ui.zig");
+
+/// The colors of a button that a render may disable.
+const button_paint = struct {
+    const rest: Color = .rgb(0x2563eb);
+    const hover: Color = .rgb(0x1d4ed8);
+    const ring: Color = .rgb(0xf59e0b);
+    const grey: Color = .rgb(0x9ca3af);
+};
+
+/// A clickable card with two buttons in a row inside it: `save`, which the
+/// props may disable and give a pointer shape, and `next`. Each counts its
+/// clicks in `clicks`, in that order after the card's.
+const Form = struct {
+    pub const Props = struct { runs: *u32, clicks: *[3]u32, disabled: *const bool, cursor: style.Cursor = .default };
+
+    pub fn render(_: *Form, ui: *Ui, props: Props) !void {
+        props.runs.* += 1;
+        const card = ui.open(.{ .id = .named("card"), .direction = .row, .width = .fill, .height = .fill, .padding = .all(10), .gap = 10, .clickable = true });
+        defer ui.close(card);
+        if (ui.wasClicked(card)) props.clicks[0] += 1;
+        const looks: style.Box = .{
+            .width = .{ .fixed = 40 },
+            .height = .{ .fixed = 20 },
+            .background = button_paint.rest,
+            .border = .{ .widths = .all(1), .color = button_paint.rest },
+            .hover = .{ .background = button_paint.hover },
+            .focus = .{ .border_color = button_paint.ring },
+            .disabled = .{ .background = button_paint.grey, .border_color = button_paint.grey },
+            .clickable = true,
+            .focusable = true,
+        };
+        const save = ui.open(looks.with(.{ .id = .named("save"), .cursor = props.cursor, .states = .{ .disabled = props.disabled.* } }));
+        if (ui.wasClicked(save)) props.clicks[1] += 1;
+        ui.close(save);
+        const next = ui.open(looks.with(.{ .id = .named("next") }));
+        if (ui.wasClicked(next)) props.clicks[2] += 1;
+        ui.close(next);
+    }
+};
+
+/// The record of the element `target` names, which paints a quad.
+fn recordOf(driver: *const Harness.Driver, target: Harness.Target) !scene.Record {
+    const rect = (try driver.find(target)).rect;
+    const records = try driver.records(testing.allocator);
+    defer testing.allocator.free(records);
+    for (records) |record| {
+        if (record.kind == .quad and std.meta.eql(record.rect, rect)) return record;
+    }
+    return error.TestUnexpectedResult;
+}
+
+test "a disabled element paints its disabled look and lets clicks and the focus pass it by" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var runs: u32 = 0;
+    var clicks: [3]u32 = @splat(0);
+    var disabled = true;
+    const driver = try harness.openWindow(Form, .{ .runs = &runs, .clicks = &clicks, .disabled = &disabled }, .{ .size = .{ .w = 120, .h = 40 } });
+
+    const at_rest = try recordOf(driver, .{ .id = .named("save") });
+    try testing.expectEqual(button_paint.grey, at_rest.color);
+    try testing.expectEqual(button_paint.grey, at_rest.border_color);
+
+    // The pointer passes through it to the card, which takes the click.
+    try driver.click(.{ .id = .named("save") });
+    try testing.expectEqual([3]u32{ 1, 0, 0 }, clicks);
+    try testing.expectEqual(at_rest, try recordOf(driver, .{ .id = .named("save") }));
+
+    // Hovering it patches nothing and runs no body.
+    const before = runs;
+    try driver.hover(.{ .id = .named("save") });
+    try testing.expectEqual(before, runs);
+    try testing.expectEqual(0, driver.lastFrame().stats.records_patched);
+    try testing.expectEqual(at_rest, try recordOf(driver, .{ .id = .named("save") }));
+
+    // The focus goes from nothing to `next`, past it.
+    try driver.leave();
+    try driver.key("tab");
+    try testing.expectEqual(button_paint.ring, (try recordOf(driver, .{ .id = .named("next") })).border_color);
+    try testing.expectEqual(button_paint.grey, (try recordOf(driver, .{ .id = .named("save") })).border_color);
+    try driver.key("tab");
+    try testing.expectEqual(button_paint.ring, (try recordOf(driver, .{ .id = .named("next") })).border_color);
+}
+
+test "an element a render enables again takes clicks and shows its looks, and one it disables loses the focus" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var runs: u32 = 0;
+    var clicks: [3]u32 = @splat(0);
+    var disabled = true;
+    const driver = try harness.openWindow(Form, .{ .runs = &runs, .clicks = &clicks, .disabled = &disabled }, .{ .size = .{ .w = 120, .h = 40 } });
+
+    disabled = false;
+    driver.window.invalidate();
+    try driver.settle();
+    try testing.expectEqual(button_paint.rest, (try recordOf(driver, .{ .id = .named("save") })).color);
+    try driver.hover(.{ .id = .named("save") });
+    try testing.expectEqual(button_paint.hover, (try recordOf(driver, .{ .id = .named("save") })).color);
+    try driver.click(.{ .id = .named("save") });
+    try testing.expectEqual([3]u32{ 0, 1, 0 }, clicks);
+    try testing.expectEqual(button_paint.ring, (try recordOf(driver, .{ .id = .named("save") })).border_color);
+
+    // Disabled while it has the focus, it gives the focus up and shows its
+    // disabled look under the pointer.
+    disabled = true;
+    driver.window.invalidate();
+    try driver.settle();
+    try testing.expectEqual(null, driver.window.core.focused);
+    const record = try recordOf(driver, .{ .id = .named("save") });
+    try testing.expectEqual(button_paint.grey, record.color);
+    try testing.expectEqual(button_paint.grey, record.border_color);
+}
+
+test "a disabled element with a pointer shape shows the shape and still takes no click, look or focus" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var runs: u32 = 0;
+    var clicks: [3]u32 = @splat(0);
+    const disabled = true;
+    const driver = try harness.openWindow(Form, .{ .runs = &runs, .clicks = &clicks, .disabled = &disabled, .cursor = .not_allowed }, .{ .size = .{ .w = 120, .h = 40 } });
+
+    try driver.hover(.{ .id = .named("save") });
+    try testing.expectEqual(style.Cursor.not_allowed, driver.cursor());
+    try testing.expectEqual(0, driver.lastFrame().stats.records_patched);
+    // A press on it lands on the clickable card around it, as on any
+    // element that takes no click.
+    try driver.click(.{ .id = .named("save") });
+    try testing.expectEqual([3]u32{ 1, 0, 0 }, clicks);
+    try testing.expectEqual(null, driver.window.core.focused);
+    try testing.expectEqual(button_paint.grey, (try recordOf(driver, .{ .id = .named("save") })).color);
+    try driver.key("tab");
+    try testing.expectEqual(button_paint.ring, (try recordOf(driver, .{ .id = .named("next") })).border_color);
 }

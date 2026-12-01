@@ -30,6 +30,7 @@ const field = @import("field.zig");
 const geometry = @import("geometry.zig");
 const hit = @import("hit.zig");
 const input = @import("input.zig");
+const looks = @import("looks.zig");
 const Pointer = @import("Pointer.zig");
 const style = @import("style.zig");
 const Tape = @import("Tape.zig");
@@ -927,8 +928,9 @@ fn watch(ui: *Ui, what: view.Watches) void {
 
 const Appended = struct { index: u32, key: Tape.Key };
 
-inline fn append(ui: *Ui, kind: Tape.Kind, box: style.Box) Allocator.Error!Appended {
+inline fn append(ui: *Ui, kind: Tape.Kind, declared: style.Box) Allocator.Error!Appended {
     if (ui.err) |err| return err;
+    const box = looks.resolveDeclared(declared);
     const core = ui.core;
     if (ui.nodes.len == ui.nodes.capacity) try ui.reserveNode();
 

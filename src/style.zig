@@ -110,6 +110,18 @@ pub const Look = struct {
     }
 };
 
+/// What an app declares about an element, which CSS's input pseudo-classes
+/// such as `:disabled` read. A state changes only when a body runs, which
+/// paints its view again, so zui resolves what a state does as the body
+/// declares the element, and no look is patched for it.
+pub const States = struct {
+    /// It takes no click, no drag and not the focus, and paints its
+    /// `disabled` look in place of its hover, active and focus looks. The
+    /// pointer passes through it to the element under it, unless it declares
+    /// a `cursor`, and its shape, its scrolling and its key context stay.
+    disabled: bool = false,
+};
+
 /// The shape of the pointer over an element. The names are those of CSS and
 /// of the Wayland cursor shape protocol, which a platform maps them to. A
 /// platform that has no image for a shape shows `default`.
@@ -195,6 +207,11 @@ pub const Box = struct {
     /// What it paints while it has the keyboard's focus. Where `hover` or
     /// `active` sets the same field, they win.
     focus: Look = .{},
+    /// What it paints while `states.disabled` holds, in place of its other
+    /// looks, as CSS's `:disabled` styles an element.
+    disabled: Look = .{},
+    /// What the app declares about it.
+    states: States = .{},
 
     /// A press and a release of the pointer's left button on it are a click,
     /// which `Ui.wasClicked` reports.
@@ -236,16 +253,21 @@ pub const Box = struct {
     scroll: Scroll = .none,
 
     /// Whether the element asks for anything past layout and paint, which is
-    /// whether the tape keeps a `Tape.Target` for it.
+    /// whether the tape keeps a `Tape.Target` for it. A disabled element
+    /// asks for no click, drag, focus or look.
     pub inline fn isTarget(box: Box) bool {
-        return box.clickable or box.draggable or box.cursor != .default or box.focusable or box.scrollable or box.key_context != .none or
-            box.hover.isSet() or box.active.isSet() or box.focus.isSet() or box.scroll != .none;
+        const takes_input = box.clickable or box.draggable or box.focusable or
+            box.hover.isSet() or box.active.isSet() or box.focus.isSet();
+        return (takes_input and !box.states.disabled) or box.cursor != .default or box.scrollable or
+            box.key_context != .none or box.scroll != .none;
     }
 
     /// Whether the element paints a shadow, a gradient or an opacity, which
-    /// is whether the tape keeps a `Tape.Decor` for it.
+    /// is whether the tape keeps a `Tape.Decor` for it. A disabled element
+    /// whose `disabled` look sets a gradient paints one.
     pub inline fn hasDecor(box: Box) bool {
-        return box.shadow != null or box.gradient != null or box.opacity != 1;
+        return box.shadow != null or box.gradient != null or box.opacity != 1 or
+            (box.states.disabled and box.disabled.gradient != null);
     }
 
     /// Whether the element clips its children, which is whether the tape
@@ -456,6 +478,18 @@ test "a partial merged over another sets what a box would take from one after th
     try std.testing.expectEqual(Color.rgb(0x333333), merged.background.?);
     try std.testing.expectEqual(5, merged.gap.?);
     try std.testing.expectEqual(null, merged.width);
+}
+
+test "a disabled box asks for no input and no look, and keeps its shape" {
+    const button: Box = .{ .clickable = true, .focusable = true, .hover = .{ .background = .rgb(0x111111) } };
+    try std.testing.expect(button.isTarget());
+    const disabled = button.with(.{ .states = .{ .disabled = true } });
+    try std.testing.expect(!disabled.isTarget());
+    try std.testing.expect(disabled.with(.{ .cursor = .not_allowed }).isTarget());
+    try std.testing.expect(!disabled.hasDecor());
+    const fading: Gradient = .{ .from = .rgb(0x000000), .to = .rgb(0xffffff) };
+    try std.testing.expect(disabled.with(.{ .disabled = .{ .gradient = fading } }).hasDecor());
+    try std.testing.expect(!button.with(.{ .disabled = .{ .gradient = fading } }).hasDecor());
 }
 
 test "a partial of a struct with an optional field can set it to null" {

@@ -74,9 +74,6 @@ pub const Unmapped = struct {
         /// A state's look cannot set the property, since a look runs no
         /// layout.
         look,
-        /// zui has no look for the state, such as `:disabled` before `Box`
-        /// has a field for it.
-        state,
     };
 };
 
@@ -300,7 +297,6 @@ const Builder = struct {
             switch (s) {
                 inline else => |tag| {
                     const field = @tagName(tag);
-                    if (!@hasField(style.Box, field)) return b.skip(index, .state);
                     const color = values.color() orelse return b.skip(index, .value);
                     if (!values.isEnd()) return b.skip(index, .value);
                     var look: style.Look = @field(target.box, field) orelse .{};
@@ -772,4 +768,10 @@ test "a sheet compiled at run time equals the same sheet compiled in the compile
     try std.testing.expectEqualStrings("sm:p-4", at_run_time.classes[1].name);
     try std.testing.expectEqualSlices(Unmapped, at_compile_time.unmapped, at_run_time.unmapped);
     try std.testing.expectEqual(2, at_run_time.unmapped.len);
+}
+
+test "a disabled rule sets the look of a disabled element" {
+    const app = comptime sheet(".button { background: #333; &:disabled { border-color: #999 } } .button:disabled { background: #999 }");
+    try std.testing.expectEqual(style.Look{ .background = .rgb(0x999999), .border_color = .rgb(0x999999) }, app.class("button").box.disabled.?);
+    try std.testing.expectEqual(0, app.unmapped.len);
 }
