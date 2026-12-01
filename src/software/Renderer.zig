@@ -70,6 +70,9 @@ is_kept: bool = false,
 /// The device pixels the last draw drew.
 pixels_drawn: u64 = 0,
 
+/// The renderer draws only the scene's damage, so the core works it out.
+pub const draws_damage = true;
+
 comptime {
     backend.checkRenderer(Renderer);
 }
@@ -1654,7 +1657,9 @@ const Pair = struct {
     whole: Renderer,
 
     fn init(pair: *Pair, props: Panel.Props, options: TestWindow.Options) !void {
-        pair.window = try .init(testing.allocator, testing.io, Panel, props, options);
+        var damaged = options;
+        damaged.has_damage = true;
+        pair.window = try .init(testing.allocator, testing.io, Panel, props, damaged);
         errdefer pair.window.deinit();
         const size = pair.window.core.scene.pixelSize();
         pair.partial = try .init(testing.allocator, testing.io, .headless, size);
@@ -1745,4 +1750,26 @@ test "a scene with no damage draws nothing" {
     try pair.partial.draw(&pair.window.core.scene);
     try testing.expectEqual(0, pair.partial.pixels_drawn);
     try testing.expectEqualSlices(u8, before, pair.partial.pixels());
+}
+
+/// The testing platform and text stack, with this renderer.
+const Software = struct {
+    pub const Platform = @import("../testing/Platform.zig");
+    pub const Renderer = @import("Renderer.zig");
+    pub const Text = @import("../testing/Text.zig");
+};
+
+test "a window on the software renderer works out its damage unasked" {
+    var cells: [4]u8 = @splat(0x40);
+    var clicks: u32 = 0;
+    var fade: f32 = 1;
+    var window: @import("../Window.zig").Window(Software) = try .init(testing.allocator, testing.io, Panel, .{ .cells = &cells, .clicks = &clicks, .fade = &fade }, .{ .size = .{ .w = 120, .h = 110 } });
+    defer window.deinit();
+    try testing.expect(window.core.scene.has_damage);
+    try window.frame();
+    const all = @as(u64, window.renderer.size[0]) * window.renderer.size[1];
+    try testing.expectEqual(all, window.renderer.pixels_drawn);
+    try window.dispatch(.{ .pointer_move = .{ .x = 14, .y = 26 } });
+    try window.frame();
+    try testing.expect(window.renderer.pixels_drawn > 0 and window.renderer.pixels_drawn < all / 4);
 }

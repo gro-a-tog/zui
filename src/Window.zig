@@ -154,6 +154,10 @@ pub const Options = struct {
     /// The queue that the owner of the window drains and hands to `wake`.
     /// A body asks for an `Invalidator` only when the window has one.
     wake: ?*input.Wake = null,
+    /// Whether each frame works out its damage, the device pixels that
+    /// changed. A window whose renderer draws only the damage always does,
+    /// and one whose renderer draws all of every frame need not.
+    has_damage: bool = false,
 };
 
 /// Creates a window whose root view is a `Root`. The first frame runs its
@@ -164,8 +168,9 @@ pub fn init(gpa: Allocator, io: Io, comptime Root: type, props: Root.Props, opti
     core.scene.viewport = options.size;
     core.scene.scale = options.scale;
     core.scene.background = options.background;
+    core.scene.has_damage = options.has_damage;
     // A new window shows nothing yet.
-    core.scene.damageAll();
+    if (options.has_damage) core.scene.damageAll();
 
     const index = try core.reserveView();
     assert(index == root);
@@ -239,10 +244,8 @@ pub fn scrollTo(core: *Self, index: u32, clip: u32, offset: geometry.Point) bool
     const placed = entry.placed(core.scene.scale);
     if (!std.meta.eql(placed, before)) {
         const segment = views.items(.segment)[index];
+        if (core.scene.has_damage) core.damageClip(segment, clip);
         moveClip(&core.scene.segments.items[segment], clip, placed);
-        // The run's records and children move inside the part of the
-        // window that it shows.
-        if (clip < core.scene.segments.items[segment].clips.items.len) core.scene.damageRect(shownClip(&core.scene, segment, clip));
         core.is_stale = true;
     }
     core.wakeWatching(views.items(.key)[index], .{ .scroll = true });
@@ -269,7 +272,7 @@ pub fn setViewport(core: *Self, size: geometry.Size, scale: f32) void {
     }
     scene.viewport = size;
     scene.scale = scale;
-    scene.damageAll();
+    if (scene.has_damage) scene.damageAll();
     core.is_stale = true;
 }
 
@@ -285,8 +288,9 @@ pub fn update(core: *Self, system: anytype) @TypeOf(system.*).Error!bool {
     core.stats = .{};
     // The events since the last update may have rewritten records with
     // looks.
-    const patched = core.pending.records_patched;
-    core.damageLooks(patched);
+    const has_damage = core.scene.has_damage;
+    const patched = if (has_damage) core.pending.records_patched else 0;
+    if (has_damage) core.damageLooks(patched);
     if (!core.hasWork()) {
         // Looks alone changed some records. Every placement stands.
         core.takePending();
@@ -309,8 +313,13 @@ pub fn update(core: *Self, system: anytype) @TypeOf(system.*).Error!bool {
     // every element at rest.
     try Pointer.refresh(core);
     focus.afterPaint(core);
-    core.damageLooks(core.pending.records_patched - patched);
-    try composeScene(&core.scene, core.gpa, core.views.items(.segment)[root]);
+    // And so may the frame, which moved elements under the pointer.
+    if (has_damage) {
+        core.damageLooks(core.pending.records_patched - patched);
+        try composeScene(&core.scene, core.gpa, core.views.items(.segment)[root], true);
+    } else {
+        try composeScene(&core.scene, core.gpa, core.views.items(.segment)[root], false);
+    }
     core.stats.placements = @intCast(core.scene.placements.items.len);
     core.takePending();
     core.is_stale = false;
@@ -378,21 +387,25 @@ const Lit = struct {
 
 /// Adds to the damage the records that looks rewrote since the elements
 /// that could show a look were last taken, which is `patched` rewrites, and
-/// takes them again.
+/// takes them again when there were any.
 ///
 /// A look rewrites only the record of an element that shows one now or
 /// showed one when they were last taken: any other element was at rest then
 /// and is at rest now. Each rewrite moves one segment's generation on by
-/// one, and painting a segment starts its count again. So when the segments
-/// of those elements moved on `patched` times in all, those records are all
-/// that looks changed, and the segments are left as they were drawn but for
-/// them. Otherwise something else rewrote records, and the segments keep
-/// their generation for `compose` to damage whole. With no compose to come,
-/// this damages them whole itself.
+/// one, and so does each paint, which `Drawn.paints` counts. So when the
+/// segments of those elements moved on `patched` times in all past their
+/// paints, those records are all that looks changed, and the segments are
+/// left as they were drawn but for them. A painted segment's records are
+/// left to `compose`, which compares them all. Otherwise something else
+/// rewrote records, and the segments keep their generation for `compose`
+/// to damage whole. With no compose to come, this damages them whole
+/// itself.
 fn damageLooks(core: *Self, patched: u32) void {
+    // With no rewrite since they were last taken, every record stands as it
+    // was then, so the elements taken then still account for what changed.
+    if (patched == 0) return;
     const now: Lit = .of(core);
     defer core.lit = now;
-    if (patched == 0) return;
     const segments = core.scene.segments.items;
     const drawn = core.scene.drawn.items;
     const views = core.views.slice();
@@ -406,7 +419,7 @@ fn damageLooks(core: *Self, patched: u32) void {
         if (std.mem.findScalar(u32, touched[0..touched_len], index) != null) continue;
         touched[touched_len] = index;
         touched_len += 1;
-        changes +%= segments[index].generation -% drawn[index].generation;
+        changes +%= segments[index].generation -% drawn[index].generation -% drawn[index].paints;
     };
     if (sets[0] == null or sets[1] == null or changes != patched) {
         if (core.hasWork()) return;
@@ -430,7 +443,18 @@ fn damageLooks(core: *Self, patched: u32) void {
             core.scene.damageRect(shownRecord(&core.scene, index, @intCast(record)));
         }
     };
-    for (touched[0..touched_len]) |index| drawn[index].generation = segments[index].generation;
+    // A painted segment keeps a generation it has moved past, so that
+    // `compose` still compares it.
+    for (touched[0..touched_len]) |index| drawn[index].generation = segments[index].generation -% drawn[index].paints;
+}
+
+/// Adds to the damage the part of the window that the run of clip `clip`
+/// of segment `index` shows, which a scroll moves the run's records and
+/// children inside.
+noinline fn damageClip(core: *Self, index: u32, clip: u32) void {
+    // A paint that failed may have left the run out.
+    if (clip >= core.scene.segments.items[index].clips.items.len) return;
+    core.scene.damageRect(shownClip(&core.scene, index, clip));
 }
 
 /// Sets aside the records and clips that segment `index` was drawn with,
@@ -446,13 +470,13 @@ fn keepDrawn(core: *Self, index: u32) void {
     drawn.is_painted = true;
 }
 
-/// Says that a paint of segment `index` ended. Its generation counts the
-/// rewrites of looks from here. The lists that the next paint swaps in get
-/// the capacity this one needed, so that a steady frame allocates nothing.
+/// Counts a paint of segment `index` that ended. The lists that the next
+/// paint swaps in get the capacity this one needed, so that a steady frame
+/// allocates nothing.
 fn notePainted(core: *Self, index: u32) Allocator.Error!void {
     const segment = &core.scene.segments.items[index];
     const drawn = &core.scene.drawn.items[index];
-    drawn.generation = segment.generation;
+    drawn.paints += 1;
     try drawn.records.ensureTotalCapacityPrecise(core.gpa, segment.records.capacity);
     try drawn.clips.ensureTotalCapacityPrecise(core.gpa, segment.clips.capacity);
 }
@@ -685,9 +709,9 @@ fn paint(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
         const marks = &views.items(.dirty)[index];
         // A view listed by a frame that failed may have been destroyed since.
         if (!marks.paint) continue;
-        core.keepDrawn(segments[index]);
+        if (core.scene.has_damage) core.keepDrawn(segments[index]);
         try paintSegment(&core.scene, core.gpa, system, core.frame, &views.items(.tape)[index], segments[index], segments);
-        try core.notePainted(segments[index]);
+        if (core.scene.has_damage) try core.notePainted(segments[index]);
         marks.paint = false;
         core.stats.segments_painted += 1;
         core.checkLists(index);
@@ -724,9 +748,9 @@ fn repaintText(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
         // A row with no view has an empty tape.
         for (views.items(.tape), 0..) |*tape, index| {
             if (tape.texts.items.len == 0) continue;
-            core.keepDrawn(segments[index]);
+            if (core.scene.has_damage) core.keepDrawn(segments[index]);
             try paintSegment(&core.scene, core.gpa, system, core.frame, tape, segments[index], segments);
-            try core.notePainted(segments[index]);
+            if (core.scene.has_damage) try core.notePainted(segments[index]);
             core.stats.segments_painted += 1;
         }
         if (system.atlas.generation == generation) {
@@ -817,11 +841,13 @@ fn destroyView(core: *Self, index: u32) void {
     segment.generation +%= 1;
     // No compose reaches the segment again to say that what it showed went,
     // and the next view in this row compares its first paint with nothing.
-    const drawn = &core.scene.drawn.items[views.items(.segment)[index]];
-    core.scene.damageRect(drawn.covered);
-    drawn.records.clearRetainingCapacity();
-    drawn.clips.clearRetainingCapacity();
-    drawn.* = .{ .generation = segment.generation, .records = drawn.records, .clips = drawn.clips };
+    if (core.scene.has_damage) {
+        const drawn = &core.scene.drawn.items[views.items(.segment)[index]];
+        core.scene.damageRect(drawn.covered);
+        drawn.records.clearRetainingCapacity();
+        drawn.clips.clearRetainingCapacity();
+        drawn.* = .{ .generation = segment.generation, .records = drawn.records, .clips = drawn.clips };
+    }
     core.free_views.appendAssumeCapacity(index);
 }
 
@@ -843,6 +869,7 @@ pub fn Window(comptime Backend: type) type {
 
         pub const Options = Self.Options;
         pub const FrameStats = Self.FrameStats;
+        const draws_damage = backend.drawsDamage(Backend.Renderer);
         /// What the renderers of an app's windows share, or `void`.
         pub const RendererContext = backend.RendererContext(Backend.Renderer);
 
@@ -859,7 +886,9 @@ pub fn Window(comptime Backend: type) type {
         /// Creates a window as `init` does, whose renderer takes `context`.
         /// The context outlives the window and keeps its address.
         pub fn initShared(gpa: Allocator, io: Io, context: *RendererContext, comptime Root: type, props: Root.Props, options: Self.Options) !@This() {
-            var core: Self = try .init(gpa, io, Root, props, options);
+            var core_options = options;
+            core_options.has_damage = options.has_damage or draws_damage;
+            var core: Self = try .init(gpa, io, Root, props, core_options);
             errdefer core.deinit();
             var system: text.System(Backend.Text) = try .init(gpa, io, .{});
             errdefer system.deinit(gpa);
@@ -976,7 +1005,9 @@ pub fn Window(comptime Backend: type) type {
             };
             core.scene.uploads.clearRetainingCapacity();
             core.scene.upload_bytes.clearRetainingCapacity();
-            core.scene.damage.clear();
+            // A renderer that draws all of every frame never reads the
+            // damage, and a test that asks for it reads and empties it.
+            if (comptime draws_damage) core.scene.damage.clear();
         }
     };
 }
@@ -1597,15 +1628,18 @@ const Counter = struct {
     }
 };
 
-fn expectDamage(expected: []const PixelRect, driver: *const Harness.Driver) !void {
-    try testing.expectEqualSlices(PixelRect, expected, driver.window.renderer.damage.rects());
+/// Fails unless the damage since the last call is `expected`, and empties
+/// it. A window on the testing renderer keeps its damage until then.
+fn expectDamage(expected: []const PixelRect, driver: *Harness.Driver) !void {
+    defer driver.window.core.scene.damage.clear();
+    try testing.expectEqualSlices(PixelRect, expected, driver.window.core.scene.damage.rects());
 }
 
 test "a new window damages every pixel" {
     for ([_]f32{ 1, 2, 1.5 }) |scale| {
         var harness: Harness = .init(testing.allocator, testing.io, .{});
         defer harness.deinit();
-        const counter = try harness.openWindow(Counter, .{}, .{ .size = .{ .w = 300, .h = 201 }, .scale = scale });
+        const counter = try harness.openWindow(Counter, .{}, .{ .has_damage = true, .size = .{ .w = 300, .h = 201 }, .scale = scale });
         const size = counter.window.core.scene.pixelSize();
         try expectDamage(&.{.{ .w = size[0], .h = size[1] }}, counter);
         try testing.expectEqual(@as(u32, @round(201 * scale)), size[1]);
@@ -1614,7 +1648,7 @@ test "a new window damages every pixel" {
     var harness: Harness = .init(testing.allocator, testing.io, .{});
     defer harness.deinit();
     var colors: [4]u8 = @splat(1);
-    const strip = try harness.openWindow(Strip, .{ .colors = &colors }, .{ .size = .{ .w = 300, .h = 200 } });
+    const strip = try harness.openWindow(Strip, .{ .colors = &colors }, .{ .has_damage = true, .size = .{ .w = 300, .h = 200 } });
     try expectDamage(&.{.{ .w = 300, .h = 200 }}, strip);
 }
 
@@ -1622,7 +1656,8 @@ test "the pointer on the counter's button damages the button and nothing else" {
     for ([_]f32{ 1, 2, 1.5 }) |scale| {
         var harness: Harness = .init(testing.allocator, testing.io, .{});
         defer harness.deinit();
-        const counter = try harness.openWindow(Counter, .{}, .{ .size = .{ .w = 300, .h = 200 }, .scale = scale });
+        const counter = try harness.openWindow(Counter, .{}, .{ .has_damage = true, .size = .{ .w = 300, .h = 200 }, .scale = scale });
+        counter.window.core.scene.damage.clear();
         const button = try counter.find(.{ .id = .named("increment") });
         const scene = &counter.window.core.scene;
         const expected: PixelRect = .of(button.rect, scale, scene.pixelSize());
@@ -1679,7 +1714,8 @@ test "a scroll damages the container and nothing else" {
     for ([_]f32{ 1, 2 }) |scale| {
         var harness: Harness = .init(testing.allocator, testing.io, .{});
         defer harness.deinit();
-        const scroller = try harness.openWindow(Scroller, .{}, .{ .size = .{ .w = 100, .h = 120 }, .scale = scale });
+        const scroller = try harness.openWindow(Scroller, .{}, .{ .has_damage = true, .size = .{ .w = 100, .h = 120 }, .scale = scale });
+        scroller.window.core.scene.damage.clear();
         const clip: PixelRect = .of(.{ .x = 2, .y = 22, .w = 96, .h = 96 }, scale, scroller.window.core.scene.pixelSize());
 
         // The pointer stands on the list while it scrolls, so the row under
@@ -1714,9 +1750,10 @@ const Strip = struct {
 test "a view whose props change damages what it covers and nothing else" {
     for ([_]f32{ 1, 2 }) |scale| {
         var colors: [4]u8 = .{ 1, 2, 3, 4 };
-        var window: TestWindow = try .init(testing.allocator, testing.io, Strip, .{ .colors = &colors }, .{ .size = .{ .w = 100, .h = 30 }, .scale = scale });
+        var window: TestWindow = try .init(testing.allocator, testing.io, Strip, .{ .colors = &colors }, .{ .has_damage = true, .size = .{ .w = 100, .h = 30 }, .scale = scale });
         defer window.deinit();
         try window.frame();
+        window.core.scene.damage.clear();
 
         colors[2] = 9;
         window.invalidate();
@@ -1726,7 +1763,7 @@ test "a view whose props change damages what it covers and nothing else" {
         try testing.expectEqual(2, window.core.stats.segments_painted);
         // The third cell starts at 4 + 2 * (20 + 2).
         const cell: PixelRect = .of(.{ .x = 48, .y = 4, .w = 20, .h = 10 }, scale, window.core.scene.pixelSize());
-        try testing.expectEqualSlices(PixelRect, &.{cell}, window.renderer.damage.rects());
+        try testing.expectEqualSlices(PixelRect, &.{cell}, window.core.scene.damage.rects());
     }
 }
 
@@ -1751,15 +1788,16 @@ test "a view that goes damages what it showed" {
     };
 
     var shows = true;
-    var window: TestWindow = try .init(testing.allocator, testing.io, Shelf, .{ .shows = &shows }, .{ .size = .{ .w = 100, .h = 50 } });
+    var window: TestWindow = try .init(testing.allocator, testing.io, Shelf, .{ .shows = &shows }, .{ .has_damage = true, .size = .{ .w = 100, .h = 50 } });
     defer window.deinit();
     try window.frame();
+    window.core.scene.damage.clear();
     shows = false;
     window.invalidate();
     try window.frame();
     // The page repaints and covers the square at the left; the item's
     // segment is gone and damages the strip it drew in.
-    const damage = window.renderer.damage.rects();
+    const damage = window.core.scene.damage.rects();
     var covered: PixelRect = .{};
     for (damage) |rect| covered = if (covered.isEmpty()) rect else covered.join(rect);
     try testing.expect(covered.contains(.{ .x = 10, .y = 0, .w = 20, .h = 5 }));
@@ -1780,14 +1818,15 @@ test "an opacity that changes around a view damages the view" {
     };
 
     var opacity: f32 = 1;
-    var window: TestWindow = try .init(testing.allocator, testing.io, Faded, .{ .opacity = &opacity }, .{ .size = .{ .w = 100, .h = 50 } });
+    var window: TestWindow = try .init(testing.allocator, testing.io, Faded, .{ .opacity = &opacity }, .{ .has_damage = true, .size = .{ .w = 100, .h = 50 } });
     defer window.deinit();
     try window.frame();
+    window.core.scene.damage.clear();
     opacity = 0.5;
     window.invalidate();
     try window.frame();
     // The cell's own records stand. What its placement fades them by moved.
-    try testing.expectEqualSlices(PixelRect, &.{.{ .x = 10, .y = 10, .w = 20, .h = 10 }}, window.renderer.damage.rects());
+    try testing.expectEqualSlices(PixelRect, &.{.{ .x = 10, .y = 10, .w = 20, .h = 10 }}, window.core.scene.damage.rects());
 }
 
 test "the pointer on a button with a shadow damages all the shadow covers" {
@@ -1811,9 +1850,33 @@ test "the pointer on a button with a shadow damages all the shadow covers" {
 
     var harness: Harness = .init(testing.allocator, testing.io, .{});
     defer harness.deinit();
-    const raised = try harness.openWindow(Raised, .{}, .{ .size = .{ .w = 100, .h = 80 } });
+    const raised = try harness.openWindow(Raised, .{}, .{ .has_damage = true, .size = .{ .w = 100, .h = 80 } });
+    raised.window.core.scene.damage.clear();
     try raised.hover(.{ .id = .named("raised") });
     // The shadow is the button moved down by 4, and its blur of 8 reaches
     // 12 past that on every side.
     try expectDamage(&.{.{ .x = 8, .y = 12, .w = 54, .h = 44 }}, raised);
+}
+
+test "a view inside a scroll container damages what it covers and nothing else" {
+    const Listed = struct {
+        pub const Props = struct { colors: *const [4]u8 };
+
+        pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
+            const list = ui.scroll(.{ .id = .named("list"), .width = .fill, .height = .fill, .padding = .all(4), .gap = 2 });
+            defer ui.close(list);
+            for (props.colors, 0..) |color, i| _ = ui.mount(Strip.Cell, .{ .color = color }, .{ .id = .index(i) });
+        }
+    };
+
+    var colors: [4]u8 = .{ 1, 2, 3, 4 };
+    var window: TestWindow = try .init(testing.allocator, testing.io, Listed, .{ .colors = &colors }, .{ .has_damage = true, .size = .{ .w = 60, .h = 40 } });
+    defer window.deinit();
+    try window.frame();
+    window.core.scene.damage.clear();
+    colors[1] = 9;
+    window.invalidate();
+    try window.frame();
+    // The second cell is 2 under the first, which is 10 high from 4.
+    try testing.expectEqualSlices(PixelRect, &.{.{ .x = 4, .y = 16, .w = 20, .h = 10 }}, window.core.scene.damage.rects());
 }

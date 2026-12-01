@@ -285,17 +285,18 @@ pub const Segment = struct {
 /// them, so that `compose` reads no more of a segment than it did without
 /// damage.
 pub const Drawn = struct {
-    /// What `compose` added to every record and what it cut the segment by,
-    /// in window coordinates.
-    offset: Point = .{},
-    clip: Rect = .{},
-    /// What `compose` multiplied the alpha of everything the segment draws
-    /// by.
-    opacity: f32 = 1,
+    /// Where `compose` placed the segment: what it added to every record,
+    /// what it cut the segment by, and what it faded it by.
+    placement: Placement = .{ .clip = .{} },
     /// What of the window the segment covered when damage last looked at
-    /// it, and the segment's `generation` then.
+    /// it, and the segment's `generation` then. A paint moves the
+    /// generation on, so a segment whose generation is still this one was
+    /// not painted since.
     covered: Rect = .{},
     generation: u32 = 0,
+    /// How many paints of the segment ended since `compose` last placed it.
+    /// Each moved its generation on by one, as each rewrite of a look does.
+    paints: u32 = 0,
     /// Whether the segment was painted since `compose` last placed it.
     is_painted: bool = false,
     /// The records and clips the segment was drawn with, which a paint
@@ -388,6 +389,15 @@ pub const Damage = struct {
         damage.rects_len = 0;
     }
 
+    /// Whether one rectangle of the damage holds every pixel of `rect`.
+    pub fn holds(damage: *const Damage, rect: PixelRect) bool {
+        if (rect.isEmpty()) return true;
+        for (damage.rects()) |held| {
+            if (held.contains(rect)) return true;
+        }
+        return false;
+    }
+
     /// The smallest rectangle that holds every changed pixel.
     pub fn bounds(damage: *const Damage) PixelRect {
         var result: PixelRect = .{};
@@ -401,7 +411,7 @@ pub const Damage = struct {
     /// more than `capacity`, the nearest two merge, which are the two whose
     /// merged rectangle holds the fewest pixels that neither held.
     pub fn add(damage: *Damage, rect: PixelRect) void {
-        if (rect.isEmpty()) return;
+        if (damage.holds(rect)) return;
         var next = rect;
         while (true) {
             next = damage.absorb(next);
@@ -494,6 +504,10 @@ pub const Scene = struct {
     /// What damage keeps of each segment, by the segment's index. A
     /// renderer does not read it.
     drawn: std.ArrayList(Drawn) = .empty,
+    /// Whether the core works out `damage`, which it does for a renderer
+    /// that draws only the damage. Without, `damage` stays empty and no
+    /// frame does any work for it.
+    has_damage: bool = false,
 
     pub const empty: Scene = .{};
 
@@ -1002,7 +1016,10 @@ const Runs = struct {
 /// placement, and each run that clips one more, and one item for each run
 /// of records between two children or clips, so the cost follows the
 /// segments and their clips and not the records in them.
-pub fn compose(scene: *Scene, gpa: Allocator, root: u32) Allocator.Error!void {
+///
+/// With `has_damage`, which the core passes as `scene.has_damage`, each
+/// segment adds what changed of it to the damage.
+pub fn compose(scene: *Scene, gpa: Allocator, root: u32, comptime has_damage: bool) Allocator.Error!void {
     scene.placements.clearRetainingCapacity();
     scene.items.clearRetainingCapacity();
     // A segment or a clip is reached once and has one placement. Its items
@@ -1013,11 +1030,19 @@ pub fn compose(scene: *Scene, gpa: Allocator, root: u32) Allocator.Error!void {
     for (scene.segments.items) |*segment| count += segment.clips.items.len;
     try scene.placements.ensureTotalCapacity(gpa, count);
     try scene.items.ensureTotalCapacity(gpa, 2 * count);
+    const whole: Rect = .{ .w = scene.viewport.w, .h = scene.viewport.h };
+    if (!has_damage) return composeSegment(false, scene, root, .{}, whole, 1, {});
     // A scene made by hand may lack them.
     if (scene.drawn.items.len < scene.segments.items.len) {
         try scene.drawn.appendNTimes(gpa, .{}, scene.segments.items.len - scene.drawn.items.len);
     }
-    composeSegment(scene, root, .{}, .{ .w = scene.viewport.w, .h = scene.viewport.h }, 1);
+    composeSegment(true, scene, root, .{}, whole, 1, scene.damage.holds(.of(whole, scene.scale, scene.pixelSize())));
+}
+
+/// What `compose` hands down about the damage: whether it holds all of a
+/// segment's clip, and nothing when it works out no damage.
+fn Damaged(comptime has_damage: bool) type {
+    return if (has_damage) bool else void;
 }
 
 /// What one placement of a segment draws: a range of its records, and the
@@ -1033,22 +1058,35 @@ const Span = struct {
 
 /// `opacity` multiplies the alpha of everything the segment draws, and is
 /// what the opacity of the elements around it in the views above comes to.
-fn composeSegment(scene: *Scene, index: u32, offset: Point, clip: Rect, opacity: f32) void {
+/// With `has_damage`, the segment adds what it changed to the damage, and
+/// `is_damaged` says that the damage holds all of `clip`, and all that the
+/// segment covered before, so that it adds nothing. Without, compose does
+/// no damage work at all.
+fn composeSegment(comptime has_damage: bool, scene: *Scene, index: u32, offset: Point, clip: Rect, opacity: f32, is_damaged: Damaged(has_damage)) void {
     const segment = &scene.segments.items[index];
     const len: u32 = @intCast(segment.records.items.len);
     const bounds = segment.bounds;
     const is_visible = len > 0 and clip.w > 0 and clip.h > 0 and
         offset.x + bounds.x < clip.x + clip.w and offset.x + bounds.x + bounds.w > clip.x and
         offset.y + bounds.y < clip.y + clip.h and offset.y + bounds.y + bounds.h > clip.y;
-    damageSegment(scene, index, offset, clip, opacity, is_visible);
-    if (segment.clips.items.len != 0) return composeSpan(scene, index, .{
+    // Most segments did nothing, and the frame that changes one cell of the
+    // benchmark's large grid passes a hundred of them. Bounds change only
+    // when a segment is painted, which moves its generation on.
+    if (has_damage) {
+        const placed: Placement = .{ .offset = offset, .clip = clip, .opacity = opacity };
+        const drawn = &scene.drawn.items[index];
+        if (segment.generation != drawn.generation or !std.mem.eql(u8, std.mem.asBytes(&placed), std.mem.asBytes(&drawn.placement))) {
+            damageSegment(scene, index, placed, is_visible, is_damaged);
+        }
+    }
+    if (segment.clips.items.len != 0) return composeSpan(has_damage, scene, index, .{
         .first = 0,
         .end = len,
         .first_child = 0,
         .end_child = @intCast(segment.children.items.len),
         .first_clip = 0,
         .end_clip = @intCast(segment.clips.items.len),
-    }, offset, clip, opacity, is_visible);
+    }, offset, clip, opacity, is_visible, is_damaged);
 
     // Most segments clip nothing, and the frame that changes one cell of
     // the benchmark's large grid spends a tenth of its time here.
@@ -1060,14 +1098,14 @@ fn composeSegment(scene: *Scene, index: u32, offset: Point, clip: Rect, opacity:
             scene.items.appendAssumeCapacity(.{ .segment = index, .first = first, .len = child.before - first, .placement = placement });
             first = child.before;
         }
-        composeSegment(scene, child.segment, .{ .x = offset.x + child.origin.x, .y = offset.y + child.origin.y }, clip, opacity * child.opacity);
+        composeSegment(has_damage, scene, child.segment, .{ .x = offset.x + child.origin.x, .y = offset.y + child.origin.y }, clip, opacity * child.opacity, is_damaged);
     }
     if (is_visible and len > first) {
         scene.items.appendAssumeCapacity(.{ .segment = index, .first = first, .len = len - first, .placement = placement });
     }
 }
 
-fn composeSpan(scene: *Scene, index: u32, span: Span, offset: Point, clip: Rect, opacity: f32, is_visible: bool) void {
+fn composeSpan(comptime has_damage: bool, scene: *Scene, index: u32, span: Span, offset: Point, clip: Rect, opacity: f32, is_visible: bool, is_damaged: Damaged(has_damage)) void {
     const segment = &scene.segments.items[index];
     const placement: u32 = @intCast(scene.placements.items.len);
     if (is_visible) scene.placements.appendAssumeCapacity(.{ .offset = offset, .clip = clip, .opacity = opacity });
@@ -1083,7 +1121,7 @@ fn composeSpan(scene: *Scene, index: u32, span: Span, offset: Point, clip: Rect,
                 scene.items.appendAssumeCapacity(.{ .segment = index, .first = first, .len = inner.before - first, .placement = placement });
                 first = inner.before;
             }
-            composeSegment(scene, inner.segment, .{ .x = offset.x + inner.origin.x, .y = offset.y + inner.origin.y }, clip, opacity * inner.opacity);
+            composeSegment(has_damage, scene, inner.segment, .{ .x = offset.x + inner.origin.x, .y = offset.y + inner.origin.y }, clip, opacity * inner.opacity, is_damaged);
         }
         if (next_clip == span.end_clip) break;
         const run = segment.clips.items[next_clip];
@@ -1091,14 +1129,21 @@ fn composeSpan(scene: *Scene, index: u32, span: Span, offset: Point, clip: Rect,
             scene.items.appendAssumeCapacity(.{ .segment = index, .first = first, .len = run.first - first, .placement = placement });
         }
         const cut = intersect(clip, .{ .x = offset.x + run.rect.x, .y = offset.y + run.rect.y, .w = run.rect.w, .h = run.rect.h });
-        composeSpan(scene, index, .{
+        // A run's cut stays where it was unless its segment was damaged
+        // whole, which damages where it was. So when the damage holds the
+        // cut, as a scroll's does, it holds all that the run's children
+        // covered and cover.
+        // Asked only of a run that holds children, which are what it spares.
+        const has_children = run.end_child > run.first_child or run.end_clip > next_clip + 1;
+        const is_cut_damaged = if (has_damage) is_damaged or (has_children and scene.damage.holds(.of(cut, scene.scale, scene.pixelSize()))) else {};
+        composeSpan(has_damage, scene, index, .{
             .first = run.first,
             .end = run.end,
             .first_child = run.first_child,
             .end_child = run.end_child,
             .first_clip = next_clip + 1,
             .end_clip = run.end_clip,
-        }, .{ .x = offset.x + run.origin.x, .y = offset.y + run.origin.y }, cut, opacity, run.end > run.first and cut.w > 0 and cut.h > 0);
+        }, .{ .x = offset.x + run.origin.x, .y = offset.y + run.origin.y }, cut, opacity, run.end > run.first and cut.w > 0 and cut.h > 0, is_cut_damaged);
         first = run.end;
         child = run.end_child;
         next_clip = run.end_clip;
@@ -1122,31 +1167,31 @@ const max_damaged_records = 16;
 /// it when its clips differ or too many records do. Everything a segment
 /// draws is inside its bounds, so one that did none of these draws the
 /// same pixels.
-inline fn damageSegment(scene: *Scene, index: u32, offset: Point, clip: Rect, opacity: f32, is_visible: bool) void {
+inline fn damageSegment(scene: *Scene, index: u32, placement: Placement, is_visible: bool, is_damaged: bool) void {
     const segment = &scene.segments.items[index];
     const drawn = &scene.drawn.items[index];
-    // Most segments did nothing, and the frame that changes one cell of the
-    // benchmark's large grid passes a hundred of them. Bounds change only
-    // when a segment is painted.
-    if (!drawn.is_painted and segment.generation == drawn.generation and opacity == drawn.opacity and
-        offset.x == drawn.offset.x and offset.y == drawn.offset.y and std.meta.eql(clip, drawn.clip)) return;
+    const offset = placement.offset;
+    const clip = placement.clip;
+    const opacity = placement.opacity;
     const covered: Rect = if (is_visible) intersect(.{
         .x = offset.x + segment.bounds.x,
         .y = offset.y + segment.bounds.y,
         .w = segment.bounds.w,
         .h = segment.bounds.h,
     }, clip) else .{};
-    const is_moved = !std.meta.eql(offset, drawn.offset) or !std.meta.eql(covered, drawn.covered) or opacity != drawn.opacity;
-    const is_whole = is_moved or segment.generation != drawn.generation or
-        (drawn.is_painted and !damageRecords(scene, index, covered));
+    const is_moved = !std.meta.eql(offset, drawn.placement.offset) or !std.meta.eql(covered, drawn.covered) or opacity != drawn.placement.opacity;
+    // A painted segment's records are compared with those it was drawn
+    // with, which finds a rewrite of a look as well.
+    const is_whole = !is_damaged and (is_moved or if (drawn.is_painted)
+        !damageRecords(scene, index, covered)
+    else
+        segment.generation != drawn.generation);
     if (is_whole) {
         scene.damageRect(drawn.covered);
         scene.damageRect(covered);
     }
     drawn.* = .{
-        .offset = offset,
-        .clip = clip,
-        .opacity = opacity,
+        .placement = placement,
         .covered = covered,
         .generation = segment.generation,
         .records = drawn.records,
@@ -1223,8 +1268,8 @@ pub fn drawnRect(record: Record) Rect {
 /// segment `index`, placed as `compose` last placed the segment.
 fn placeRecord(scene: *const Scene, index: u32, record: u32, rect: Rect) Rect {
     const drawn = scene.drawn.items[index];
-    var offset = drawn.offset;
-    var clip = drawn.clip;
+    var offset = drawn.placement.offset;
+    var clip = drawn.placement.clip;
     var at: u32 = 0;
     const clips = scene.segments.items[index].clips.items;
     while (at < clips.len) {
@@ -1245,8 +1290,8 @@ fn placeRecord(scene: *const Scene, index: u32, record: u32, rect: Rect) Rect {
 /// the window its records and children could draw in.
 pub fn shownClip(scene: *const Scene, index: u32, run_index: u32) Rect {
     const drawn = scene.drawn.items[index];
-    var offset = drawn.offset;
-    var clip = drawn.clip;
+    var offset = drawn.placement.offset;
+    var clip = drawn.placement.clip;
     var outer: u32 = 0;
     const clips = scene.segments.items[index].clips.items;
     while (outer < run_index) {

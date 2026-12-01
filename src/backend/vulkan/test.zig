@@ -760,7 +760,9 @@ const Pair = struct {
     whole: Renderer,
 
     fn init(pair: *Pair, comptime Root: type, props: Root.Props, options: zui.testing.Window.Options) !void {
-        pair.window = try .init(gpa, testing.io, Root, props, options);
+        var damaged = options;
+        damaged.has_damage = true;
+        pair.window = try .init(gpa, testing.io, Root, props, damaged);
         errdefer pair.window.deinit();
         const size = pair.window.core.scene.pixelSize();
         pair.partial = try .init(gpa, testing.io, try test_context.get(), .headless, size);

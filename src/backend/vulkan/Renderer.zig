@@ -55,6 +55,9 @@ const scene = zui.scene;
 const vk = @import("ffi/vk.zig");
 pub const Context = @import("Context.zig");
 
+/// The renderer draws only the scene's damage, so the core works it out.
+pub const draws_damage = true;
+
 const log = std.log.scoped(.vulkan);
 
 gpa: Allocator,

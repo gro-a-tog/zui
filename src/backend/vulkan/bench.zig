@@ -52,9 +52,13 @@ pub fn main(init: std.process.Init) !void {
     var state: grid.State = try .init(gpa, grid.Grid.large, .styled);
     defer state.deinit(gpa);
     const Window = zui.testing.Window;
+    // The window's own renderer keeps the scene and draws nothing, so the
+    // window is asked for the damage that this renderer draws.
+    var options = grid.window_options;
+    options.has_damage = true;
     var window: Window = switch (variant) {
-        .rebuild => try .init(gpa, io, grid.Whole, .{ .state = &state }, grid.window_options),
-        .one_cell, .still => try .init(gpa, io, grid.ByRow, .{ .state = &state }, grid.window_options),
+        .rebuild => try .init(gpa, io, grid.Whole, .{ .state = &state }, options),
+        .one_cell, .still => try .init(gpa, io, grid.ByRow, .{ .state = &state }, options),
     };
     defer window.deinit();
     try window.frame();
@@ -80,8 +84,8 @@ pub fn main(init: std.process.Init) !void {
         }
         window.invalidate();
         try window.frame();
-        // The window's own renderer kept the damage that the frame emptied.
-        window.core.scene.damage = window.renderer.damage;
+        // The window's own renderer draws all of every frame, so the frame
+        // left the damage in the scene for this one.
         if (is_whole) renderer.is_kept = false;
 
         const start = Io.Clock.awake.now(io);
