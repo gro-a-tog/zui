@@ -625,9 +625,11 @@ pub const Box = struct {
 
     /// Whether the element clips its children, which is whether the tape
     /// keeps a `Tape.Clip` for it. One that makes no box of its own clips
-    /// nothing and scrolls nothing.
+    /// nothing and scrolls nothing. One whose `display` is `none` keeps a
+    /// clip that paint never opens, whose empty rectangle keeps the pointer
+    /// from everything inside it, a mounted view included.
     pub inline fn isClip(box: Box) bool {
-        return (box.clip or box.scroll != .none) and box.display != .contents;
+        return (box.clip or box.scroll != .none or box.display == .none) and box.display != .contents;
     }
 
     /// Whether the element declares anything that selectors read past its

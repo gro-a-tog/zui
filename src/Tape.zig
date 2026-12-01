@@ -14,7 +14,7 @@
 //! `selectables` for what selectors read, `clips` for clipping and
 //! scrolling, `decors` for shadows, gradients and opacity, `transforms` for
 //! 3D transforms, `accessibles` for what a tool that reads the window sees,
-//! and `flexboxes` and `grids` for flexbox and CSS grid.
+//! and `flexboxes` and `grids` for flexbox, `display` and CSS grid.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

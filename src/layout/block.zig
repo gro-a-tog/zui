@@ -300,6 +300,8 @@ pub const Scratch = struct {
 };
 
 const testing = std.testing;
+const TestWindow = @import("../testing.zig").Window;
+const hit = @import("../hit.zig");
 
 test Strut {
     // Section 8.3.1: the largest positive margin less the largest magnitude
@@ -616,11 +618,16 @@ test "margins collapse through an empty block, and through a block of no height 
     const flat = try built.box(root, .{ .display = .block, .height = .{ .fixed = 0 }, .margin = Built.margins(20, 0) });
     _ = try built.box(flat, .{ .display = .block, .margin = Built.margins(30, 30) });
     const c = try built.box(root, Built.high(10, .{ .margin = Built.margins(10, 0) }));
+    // A minimum height stops margins collapsing through a block.
+    const held = try built.box(root, .{ .display = .block, .min_height = .{ .fixed = 1 }, .margin = Built.margins(20, 20) });
+    const d = try built.box(root, Built.high(10, .{}));
     _ = try built.layOut(1000);
     // The empty block's top edge is where a bottom border would put it.
     try built.expectRect(empty, 0, 30, 100, 0);
     try built.expectRect(b, 0, 15, 100, 10);
     try built.expectRect(c, 0, 55, 100, 10);
+    try built.expectRect(held, 0, 85, 100, 1);
+    try built.expectRect(d, 0, 106, 100, 10);
 }
 
 test "a flow_root, a scroll container and a flex container keep their children's margins inside (CSS 2.2 8.3.1)" {
@@ -794,10 +801,8 @@ const Hiding = struct {
 };
 
 test "an element whose display is none paints nothing and takes no pointer, and a warm frame of blocks allocates nothing" {
-    const Window = @import("../testing.zig").Window;
-    const hit = @import("../hit.zig");
     var failing: std.testing.FailingAllocator = .init(testing.allocator, .{});
-    var window: Window = try .init(failing.allocator(), testing.io, Hiding, .{}, .{ .size = .{ .w = 200, .h = 100 } });
+    var window: TestWindow = try .init(failing.allocator(), testing.io, Hiding, .{}, .{ .size = .{ .w = 200, .h = 100 } });
     defer window.deinit();
     try window.frame();
 
@@ -823,4 +828,36 @@ test "an element whose display is none paints nothing and takes no pointer, and 
     try window.frame();
     try testing.expectEqual(before.allocations, failing.allocations);
     try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
+}
+
+/// A view that mounts a view with a clickable box inside an element whose
+/// `display` is `none`.
+const Host = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Host, ui: *Hiding.Ui, _: Props) !void {
+        const root = ui.open(.{ .display = .block, .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const hidden = ui.open(.{ .display = .none });
+        defer ui.close(hidden);
+        _ = ui.mount(Guest, .{}, .{ .id = .named("guest") });
+    }
+
+    const Guest = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Guest, ui: *Hiding.Ui, _: Guest.Props) !void {
+            ui.close(ui.open(.{ .width = .{ .fixed = 100 }, .height = .{ .fixed = 50 }, .clickable = true, .background = .rgb(0xff0000) }));
+        }
+    };
+};
+
+test "a view mounted inside an element whose display is none draws nothing and takes no pointer" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Host, .{}, .{ .size = .{ .w = 200, .h = 100 } });
+    defer window.deinit();
+    try window.frame();
+    try testing.expectEqual(null, hit.find(&window.core, .{ .x = 20, .y = 20 }, .pointer));
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    try testing.expectEqual(0, records.len);
 }
