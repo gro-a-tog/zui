@@ -1,18 +1,20 @@
 #!/bin/sh
 # usage: run-web.sh [rounds] [frames|startup|idle|all]
 #
-# Runs the scenes of scenes.md on zui, in Electron and in Tauri, and prints
-# one JSON object per run on stdout. Pipe it into web/summarize.py, or save
-# it and summarize the file.
+# Runs the scenes of scenes.md on zui, in Electron and in Tauri, and for
+# start-up and idle in gpui's windows too, and prints one JSON object per
+# run on stdout. Pipe it into web/summarize.py, or save it and summarize the
+# file.
 #
 # frames  runs every configuration of the grid and the table once per round
 #         on each side, as run.sh does for zui and gpui: zui-bench on the
 #         testing backend, and each web page in a window. The grid also runs
 #         as `tauri-ipc`, with its state in Tauri's Rust side.
 # startup opens the small grid, the large grid and the table once per round
-#         on each side, in zui's windows of those scenes and in each web
-#         page, and measures the time from the launch to the first frame on
-#         screen and the memory of the app's processes once the scene is up.
+#         on each side, in zui's and gpui's windows of those scenes and in
+#         each web page, and measures the time from the launch to the first
+#         frame on screen and the memory of the app's processes once the
+#         scene is up. gpui's frames are run.sh's, so frames has no gpui.
 # idle    opens the same apps, each in a compositor of its own and all of a
 #         round at once, and counts the wakeups and the CPU time of their
 #         threads over one minute in which nothing changes.
@@ -25,11 +27,13 @@
 # to .verify/web-bench/<time>.
 #
 # The script builds zui's side and the Tauri app from the source as it is
-# before the rounds, so it never times an old binary. Tauri needs Rust 1.92
-# or newer. RUST_BIN names the bin directory of a toolchain to put first on
-# PATH, and defaults to ~/opt/rust-1.100.0/toolchain/bin, where the owner's
-# machine keeps Rust 1.100.0. Electron needs `npm ci` in bench/web/electron,
-# as bench/README.md says. A side that is missing stops the run.
+# before the rounds, and gpui's benchmark before start-up and idle, so it
+# never times an old binary. Tauri needs Rust 1.92 or newer, and gpui the
+# Rust 1.100.0 that bench/gpui/rust-toolchain.toml names. RUST_BIN names the
+# bin directory of a toolchain to put first on PATH, and defaults to
+# ~/opt/rust-1.100.0/toolchain/bin, where the owner's machine keeps Rust
+# 1.100.0. Electron needs `npm ci` in bench/web/electron, as bench/README.md
+# says. A side that is missing stops the run.
 set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -40,8 +44,10 @@ state_root=${WEB_BENCH_STATE:-$root/.verify/web-bench/$(date -u +%Y%m%dT%H%M%SZ)
 zui=$root/zig-out/bin/zui-bench
 electron=$root/bench/web/electron/node_modules/electron/dist/electron
 tauri=$root/bench/web/tauri/target/release/web-bench-tauri
+gpui=$root/bench/gpui/target/release/gpui-bench
 # The scenes that start-up and idle open on every side. zui's window of
-# each is zig-out/bin/bench-window-<scene>.
+# each is zig-out/bin/bench-window-<scene>, and gpui's is `gpui-bench window
+# <scene>`.
 scenes="grid-small grid-large table"
 
 case $rounds in
@@ -80,6 +86,7 @@ if [ "$what" != frames ]; then
     done
     # One word to a step, split on purpose.
     (cd "$root" && zig build $steps -Doptimize=fast) >&2
+    cargo build --release --quiet --manifest-path "$root/bench/gpui/Cargo.toml" >&2
 fi
 # The Tauri app holds the pages in its binary, so a page that changed
 # builds it again.
@@ -137,7 +144,7 @@ run_zui() {
 # The libraries of round <n>, in the opposite order to the round before,
 # so that neither always runs on the caches the other left behind.
 order() {
-    if [ $(($1 % 2)) -eq 0 ]; then echo "zui electron tauri tauri-ipc"; else echo "tauri-ipc tauri electron zui"; fi
+    if [ $(($1 % 2)) -eq 0 ]; then echo "zui gpui electron tauri tauri-ipc"; else echo "tauri-ipc tauri electron gpui zui"; fi
 }
 
 frames_round() {
@@ -153,6 +160,8 @@ frames_round() {
             for style in styled plain; do
                 for lib in $(order "$round"); do
                     case $lib in
+                        # gpui's frames are run.sh's.
+                        gpui) ;;
                         zui) run_zui "$size" "$variant" "$frames" "$warmup" "$style" ;;
                         tauri-ipc) run_web "$lib" grid.html "size=$size&variant=$variant&style=$style&frames=$frames&warmup=$warmup&state=rust" "r$round-$lib-$size-$variant-$style" ;;
                         *) run_web "$lib" grid.html "size=$size&variant=$variant&style=$style&frames=$frames&warmup=$warmup" "r$round-$lib-$size-$variant-$style" ;;
@@ -163,6 +172,7 @@ frames_round() {
     done
     for lib in $(order "$round"); do
         case $lib in
+            gpui) ;;
             zui) run_zui table 300 30 ;;
             # The table's state is the browser's scroll offset, so it has no
             # Rust side.
@@ -192,8 +202,8 @@ open_scene() {
 }
 
 # Calls <function> <lib> <app> <command...> for every app of round <n>:
-# zui's window of each scene, and the startup page of each scene on each
-# web side.
+# zui's and gpui's window of each scene, and the startup page of each scene
+# on each web side.
 each_app() {
     function=$1 round=$2
     for lib in $(order "$round"); do
@@ -201,6 +211,11 @@ each_app() {
             zui)
                 for scene in $scenes; do
                     "$function" zui "$scene" "$root/zig-out/bin/bench-window-$scene"
+                done
+                ;;
+            gpui)
+                for scene in $scenes; do
+                    "$function" gpui "$scene" "$gpui" window "$scene"
                 done
                 ;;
             electron | tauri)
