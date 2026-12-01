@@ -7,7 +7,10 @@
 //! or when it is nested in such a rule as `&:hover`. A state's rule sets the
 //! element's look for that state, which zui applies by rewriting the
 //! element's records, so it runs no layout and sets only what `style.Look`
-//! has. Every other rule, such as `.list > .item` or one inside `@media`,
+//! has: a background, a gradient, a text color, and the color of a border
+//! or a shadow that keeps the size the class gives it. The declarations
+//! that follow a rule nested in a class's rule belong to the class too.
+//! Every other rule, such as `.list > .item` or one inside `@media`,
 //! stays in `Compiled.sheet` for the cascade to come, since it matches
 //! against the tree and so would cost work every frame.
 //!
@@ -71,8 +74,10 @@ pub const Unmapped = struct {
         /// zui maps the property, but not this value of it, such as a
         /// length in `em` or a `var()`.
         value,
-        /// A state's look cannot set the property, since a look runs no
-        /// layout.
+        /// A state's look cannot set the property or this value of it,
+        /// since a look runs no layout and keeps what it does not set: a
+        /// padding, an opacity, a shadow or a border of another size than
+        /// the class's own, or an image taken away.
         look,
     };
 };
@@ -160,7 +165,9 @@ pub fn compile(gpa: Allocator, parsed: *const Sheet) Allocator.Error!Compiled {
 /// Calls `visitor.visit(name, state, declarations)` for each run of
 /// declarations of a rule that makes a class: a rule whose selector is a
 /// class alone or a class and a state, with `name` the class's name token
-/// and `state` null or that state, and a rule nested in it as `&:hover` is.
+/// and `state` null or that state, the declarations that follow a rule
+/// nested in it, and a state's rule nested in a class's own as `&:hover`
+/// is.
 fn walk(parsed: *const Sheet, visitor: anytype) void {
     var top = parsed.topLevel();
     while (top.next()) |index| {
@@ -169,30 +176,44 @@ fn walk(parsed: *const Sheet, visitor: anytype) void {
         var parts = r.selectors.start;
         while (parts < r.selectors.end) {
             const complex = parsed.selectors[parts].complex;
-            if (classSelector(parsed, parts + 1, complex.end)) |target| {
-                visitor.visit(target.name, target.state, r.declarations);
-                var inside = parsed.children(index);
-                while (inside.next()) |child| nested(parsed, target.name, child, visitor);
-            }
+            if (classSelector(parsed, parts + 1, complex.end)) |target| visitRule(parsed, index, target, visitor);
             parts = complex.end;
         }
     }
 }
 
-/// A rule nested in the rule of the class named at `name`: `&:hover` and
-/// its kin.
-fn nested(parsed: *const Sheet, name: Token.Loc, index: u32, visitor: anytype) void {
-    const r = parsed.rules[index];
-    if (r.kind != .style) return;
-    var parts = r.selectors.start;
-    while (parts < r.selectors.end) {
-        const complex = parsed.selectors[parts].complex;
-        const body = parsed.selectors[parts + 1 .. complex.end];
-        if (body.len == 2 and body[0] == .nesting and body[1] == .pseudo_class) {
-            if (stateOf(body[1].pseudo_class.kind)) |state| visitor.visit(name, state, r.declarations);
+/// Visits the declarations of the rule at `index`, which styles `target`,
+/// and those of the rules inside it that style it too.
+fn visitRule(parsed: *const Sheet, index: u32, target: Target, visitor: anytype) void {
+    visitor.visit(target.name, target.state, parsed.rules[index].declarations);
+    var inside = parsed.children(index);
+    while (inside.next()) |child| {
+        const r = parsed.rules[child];
+        switch (r.kind) {
+            .nested_declarations => visitor.visit(target.name, target.state, r.declarations),
+            // `&:active` inside `.a:hover` styles both states at once, which
+            // no look of zui does.
+            .style => if (target.state == null) {
+                var parts = r.selectors.start;
+                while (parts < r.selectors.end) {
+                    const complex = parsed.selectors[parts].complex;
+                    if (nestedState(parsed, parts + 1, complex.end)) |state| {
+                        visitRule(parsed, child, .{ .name = target.name, .state = state }, visitor);
+                    }
+                    parts = complex.end;
+                }
+            },
+            .at, .keyframe => {},
         }
-        parts = complex.end;
     }
+}
+
+/// The state that the parts `start..end` of a nested rule's complex
+/// selector style, if they are `&` and a state.
+fn nestedState(parsed: *const Sheet, start: u32, end: u32) ?State {
+    const parts = parsed.selectors[start..end];
+    if (parts.len != 2 or parts[0] != .nesting or parts[1] != .pseudo_class) return null;
+    return stateOf(parts[1].pseudo_class.kind);
 }
 
 /// A class a selector names, and the state it styles.
@@ -291,21 +312,63 @@ const Builder = struct {
         const d = b.sheet.declarations[index];
         const mapping = properties.mapping(d.property) orelse return b.skip(index, .property);
         var values: Values = .{ .sheet = b.sheet, .index = d.value.start, .end = d.value.end };
-        const target = &b.entries[class].class;
         if (state) |s| {
             if (!mapping.in_look) return b.skip(index, .look);
-            switch (s) {
-                inline else => |tag| {
-                    const field = @tagName(tag);
-                    const color = values.color() orelse return b.skip(index, .value);
-                    if (!values.isEnd()) return b.skip(index, .value);
-                    const look = &@field(target.box, field);
-                    if (std.mem.eql(u8, mapping.fields[0], "background")) look.background = color else look.border_color = color;
-                },
-            }
+            const box = &b.entries[class].class.box;
+            const look = switch (s) {
+                inline else => |tag| &@field(box, @tagName(tag)),
+            };
+            if (applyLook(box, look, mapping.property, &values)) |reason| b.skip(index, reason);
             return;
         }
         if (!b.apply(class, mapping.property, &values) or !values.isEnd()) b.skip(index, .value);
+    }
+
+    /// Reads the value of `property` in a state's rule and sets what it maps
+    /// to in `look`, a look of the class whose box is `box`. Returns why zui
+    /// cannot, having set nothing, or null when it did.
+    ///
+    /// A look changes colors and a gradient and runs no layout, so a state
+    /// colors a shadow or a border only when it is the size of the class's
+    /// own, as the sheet has declared it so far.
+    fn applyLook(box: *const style.Partial(style.Box), look: *style.Partial(style.Look), property: []const u8, values: *Values) ?Unmapped.Reason {
+        const eql = std.mem.eql;
+        if (eql(u8, property, "background-color") or eql(u8, property, "border-color") or eql(u8, property, "color")) {
+            const color = values.color() orelse return .value;
+            if (!values.isEnd()) return .value;
+            if (eql(u8, property, "background-color")) {
+                look.background = color;
+            } else if (eql(u8, property, "border-color")) {
+                look.border_color = color;
+            } else look.color = color;
+        } else if (eql(u8, property, "background") or eql(u8, property, "background-image")) {
+            switch (values.background() orelse return .value) {
+                .color => |color| {
+                    if (eql(u8, property, "background-image")) return .value;
+                    look.background = color;
+                },
+                .gradient => |gradient| look.gradient = gradient,
+                // A look keeps what it does not set, so it cannot take an
+                // image away.
+                .none => return .look,
+            }
+        } else if (eql(u8, property, "box-shadow")) {
+            const shadow = switch (values.shadow() orelse return .value) {
+                .one => |one| one,
+                .none => return .look,
+            };
+            const own = (box.shadow orelse return .look) orelse return .look;
+            if (!std.meta.eql(own.offset, shadow.offset) or own.blur != shadow.blur or own.spread != shadow.spread) return .look;
+            look.shadow_color = shadow.color;
+        } else if (eql(u8, property, "border")) {
+            const parts = values.border() orelse return .value;
+            const widths = box.border.widths orelse return .look;
+            if (parts.width) |width| {
+                if (!std.meta.eql(widths, geometry.Edges.all(width))) return .look;
+            }
+            look.border_color = parts.color orelse return .look;
+        } else unreachable;
+        return null;
     }
 
     /// Reads the value of `property` and sets what it maps to. Returns
@@ -338,8 +401,38 @@ const Builder = struct {
                 .{ "flex-start", .start }, .{ "start", .start }, .{ "center", .center },
                 .{ "flex-end", .end },     .{ "end", .end },     .{ "space-between", .space_between },
             }) orelse return false;
-        } else if (eql(u8, property, "background-color") or eql(u8, property, "background")) {
+        } else if (eql(u8, property, "background-color")) {
             box.background = values.color() orelse return false;
+        } else if (eql(u8, property, "background")) {
+            // The shorthand sets the color and the image both, and resets
+            // whichever it does not name, as CSS's shorthands do.
+            switch (values.background() orelse return false) {
+                .color => |color| {
+                    box.background = color;
+                    box.gradient = @as(?style.Gradient, null);
+                },
+                .gradient => |gradient| {
+                    box.background = .transparent;
+                    box.gradient = gradient;
+                },
+                .none => {
+                    box.background = .transparent;
+                    box.gradient = @as(?style.Gradient, null);
+                },
+            }
+        } else if (eql(u8, property, "background-image")) {
+            box.gradient = switch (values.background() orelse return false) {
+                .color => return false,
+                .gradient => |gradient| gradient,
+                .none => @as(?style.Gradient, null),
+            };
+        } else if (eql(u8, property, "box-shadow")) {
+            box.shadow = switch (values.shadow() orelse return false) {
+                .one => |shadow| shadow,
+                .none => @as(?style.Shadow, null),
+            };
+        } else if (eql(u8, property, "opacity")) {
+            box.opacity = values.fraction() orelse return false;
         } else if (eql(u8, property, "border")) {
             const parts = values.border() orelse return false;
             box.border.widths = .all(parts.width orelse 0);
@@ -434,13 +527,18 @@ const Values = struct {
 
     /// A length in px, or a bare 0, that is not negative.
     fn lengthOf(v: *Values, token: Token) ?f32 {
-        const source = v.textOf(token);
-        const value: f32 = switch (token.tag) {
-            .dimension => if (tokenizer.eqlKeyword(tokenizer.unit(source), "px")) @floatCast(tokenizer.numberValue(source)) else return null,
-            .number => if (tokenizer.numberValue(source) == 0) 0 else return null,
-            else => return null,
-        };
+        const value = v.signedLengthOf(token) orelse return null;
         return if (value < 0) null else value;
+    }
+
+    /// A length in px, or a bare 0, of either sign.
+    fn signedLengthOf(v: *Values, token: Token) ?f32 {
+        const source = v.textOf(token);
+        return switch (token.tag) {
+            .dimension => if (tokenizer.eqlKeyword(tokenizer.unit(source), "px")) @floatCast(tokenizer.numberValue(source)) else null,
+            .number => if (tokenizer.numberValue(source) == 0) 0 else null,
+            else => null,
+        };
     }
 
     fn length(v: *Values) ?f32 {
@@ -591,6 +689,136 @@ const Values = struct {
         if (width == null and found_color == null) return null;
         return .{ .width = width, .color = found_color };
     }
+
+    /// A value of `background` or `background-image` that zui draws:
+    /// `none`, one color, or one `linear-gradient()`, and nothing after it.
+    fn background(v: *Values) ?Layer {
+        const token = v.next() orelse return null;
+        const source = v.textOf(token);
+        const layer: Layer = if (token.tag == .ident and tokenizer.eqlKeyword(source, "none"))
+            .none
+        else if (token.tag == .function and tokenizer.eqlKeyword(source, "linear-gradient("))
+            .{ .gradient = v.linearGradient() orelse return null }
+        else
+            .{ .color = v.colorOf(token) orelse return null };
+        return if (v.isEnd()) layer else null;
+    }
+
+    /// The arguments of `linear-gradient()` when zui draws them: an angle or
+    /// a side to go to, then two colors, each placed at most at its own end
+    /// of the line. A corner, a third stop, a hint between the stops, and a
+    /// space to mix the colors in read as null.
+    fn linearGradient(v: *Values) ?style.Gradient {
+        var direction: f32 = 180;
+        if (v.angle()) |degrees| {
+            direction = degrees;
+            if (!v.isDelim(',')) return null;
+        } else if (v.isKeyword("to")) {
+            direction = v.keyword(f32, &.{ .{ "top", 0 }, .{ "right", 90 }, .{ "bottom", 180 }, .{ "left", 270 } }) orelse return null;
+            if (!v.isDelim(',')) return null;
+        }
+        const from = v.stop(0) orelse return null;
+        if (!v.isDelim(',')) return null;
+        const to = v.stop(100) orelse return null;
+        const close = v.next() orelse return null;
+        if (close.tag != .r_paren) return null;
+        return .{ .angle = direction, .from = from, .to = to };
+    }
+
+    /// An angle in degrees, from a dimension in `deg`, `grad`, `rad` or
+    /// `turn` or from a bare 0. Reads nothing when the next token is none of
+    /// these.
+    fn angle(v: *Values) ?f32 {
+        const token = v.peek() orelse return null;
+        const source = v.textOf(token);
+        const degrees: f64 = switch (token.tag) {
+            .number => if (tokenizer.numberValue(source) == 0) 0 else return null,
+            .dimension => degrees: {
+                const units = .{ .{ "deg", 1.0 }, .{ "grad", 0.9 }, .{ "rad", 180.0 / std.math.pi }, .{ "turn", 360.0 } };
+                inline for (units) |entry| {
+                    if (tokenizer.eqlKeyword(tokenizer.unit(source), entry[0])) break :degrees tokenizer.numberValue(source) * entry[1];
+                }
+                return null;
+            },
+            else => return null,
+        };
+        v.index += 1;
+        return @floatCast(degrees);
+    }
+
+    /// A color stop at `end` percent along the line: a color, and at most
+    /// that position.
+    fn stop(v: *Values, end: f64) ?Color {
+        const found = v.color() orelse return null;
+        const token = v.peek() orelse return found;
+        if (token.tag != .percentage) return found;
+        if (tokenizer.numberValue(v.textOf(token)) != end) return null;
+        v.index += 1;
+        return found;
+    }
+
+    /// A value of `box-shadow` that zui draws: `none`, or one outer shadow
+    /// of two to four lengths and a color, the lengths together and before
+    /// or after the color, and nothing after it. `inset`, a second shadow
+    /// after a comma, and a shadow with no color read as null: the color
+    /// would be `currentcolor`, which zui does not know when it compiles a
+    /// class.
+    fn shadow(v: *Values) ?Shadowed {
+        if (v.isKeyword("none")) return if (v.isEnd()) .none else null;
+        var measures: [4]f32 = undefined;
+        var count: usize = 0;
+        var found_color: ?Color = null;
+        // How many lengths came before the color.
+        var before_color: usize = 0;
+        while (v.peek()) |token| {
+            if (token.tag == .comma) return null;
+            v.index += 1;
+            if (v.signedLengthOf(token)) |measure| {
+                if (count == measures.len) return null;
+                if (found_color != null and before_color != 0) return null;
+                measures[count] = measure;
+                count += 1;
+            } else {
+                if (found_color != null) return null;
+                found_color = v.colorOf(token) orelse return null;
+                before_color = count;
+            }
+        }
+        if (count < 2) return null;
+        const blur = if (count > 2) measures[2] else 0;
+        if (blur < 0) return null;
+        return .{ .one = .{
+            .offset = .{ .x = measures[0], .y = measures[1] },
+            .blur = blur,
+            .spread = if (count > 3) measures[3] else 0,
+            .color = found_color orelse return null,
+        } };
+    }
+
+    /// A number or a percentage, clamped to 0 to 1 as CSS clamps an
+    /// opacity.
+    fn fraction(v: *Values) ?f32 {
+        const token = v.next() orelse return null;
+        const value: f64 = switch (token.tag) {
+            .number => tokenizer.numberValue(v.textOf(token)),
+            .percentage => tokenizer.numberValue(v.textOf(token)) / 100,
+            else => return null,
+        };
+        return @floatCast(std.math.clamp(value, 0, 1));
+    }
+};
+
+/// One layer of `background` or `background-image`, as zui draws it.
+const Layer = union(enum) {
+    none,
+    color: Color,
+    gradient: style.Gradient,
+};
+
+/// The value of `box-shadow`, as zui draws it.
+const Shadowed = union(enum) {
+    none,
+    one: style.Shadow,
 };
 
 /// A color from 3, 4, 6 or 8 hexadecimal digits, as `#rgb`, `#rgba`,
@@ -777,4 +1005,136 @@ test "a class that sets only a border's color keeps the widths of the class unde
     try std.testing.expectEqual(box, (style.Box{}).with(app.class("edged").box).with(app.class("red").box));
     const wide = (style.Box{}).with(app.class("red").box).with(app.class("wide").box);
     try std.testing.expectEqual(style.Border{ .widths = .{ .top = 1, .right = 2, .bottom = 1, .left = 2 }, .color = .rgb(0xff0000) }, wide.border);
+}
+
+test "box-shadow maps one outer shadow with its color, and lists what zui cannot draw" {
+    const app = comptime sheet(
+        \\.raised { box-shadow: 0 4px 12px -2px rgba(0, 0, 0, 0.25) }
+        \\.left { box-shadow: #123456 -3px 2px }
+        \\.flat { box-shadow: none }
+        \\.inset { box-shadow: inset 0 1px 2px black }
+        \\.two { box-shadow: 0 1px 2px black, 0 2px 4px black }
+        \\.plain { box-shadow: 0 1px 2px }
+        \\.split { box-shadow: 1px red 2px }
+    );
+    const raised: style.Shadow = .{ .offset = .{ .y = 4 }, .blur = 12, .spread = -2, .color = .rgba(0x00000040) };
+    try std.testing.expectEqual(raised, app.class("raised").box.shadow.?.?);
+    const left: style.Shadow = .{ .offset = .{ .x = -3, .y = 2 }, .color = .rgb(0x123456) };
+    try std.testing.expectEqual(left, app.class("left").box.shadow.?.?);
+    // `none` takes away a shadow that a class under it gives.
+    try std.testing.expectEqual(@as(?style.Shadow, null), app.class("flat").box.shadow.?);
+    try std.testing.expectEqual(null, (style.Box{}).with(app.class("raised").with(app.class("flat")).box).shadow);
+    try std.testing.expectEqual(4, app.unmapped.len);
+    for (app.unmapped) |entry| try std.testing.expectEqual(Unmapped.Reason.value, entry.reason);
+}
+
+test "linear-gradient maps two stops at any angle or side as a background, and lists the rest" {
+    const app = comptime sheet(
+        \\.down { background: linear-gradient(#000, #fff) }
+        \\.right { background-image: linear-gradient(to right, red 0%, blue 100%) }
+        \\.turn { background: linear-gradient(0.25turn, red, blue) }
+        \\.rad { background: linear-gradient(3.14159265rad, red, blue) }
+        \\.grad { background: linear-gradient(100grad, red, blue) }
+        \\.zero { background: linear-gradient(0, red, blue) }
+        \\.three { background: linear-gradient(red, white, blue) }
+        \\.corner { background: linear-gradient(to top right, red, blue) }
+        \\.hint { background: linear-gradient(red, 30%, blue) }
+        \\.placed { background: linear-gradient(red 10%, blue) }
+        \\.oklab { background: linear-gradient(in oklab, red, blue) }
+        \\.repeat { background: repeating-linear-gradient(red, blue 10px) }
+    );
+    const down = app.class("down").box;
+    try std.testing.expectEqual(style.Gradient{ .angle = 180, .from = .rgb(0x000000), .to = .rgb(0xffffff) }, down.gradient.?.?);
+    // The shorthand resets the color under the image.
+    try std.testing.expectEqual(Color.transparent, down.background.?);
+    try std.testing.expectEqual(style.Gradient{ .angle = 90, .from = .rgb(0xff0000), .to = .rgb(0x0000ff) }, app.class("right").box.gradient.?.?);
+    try std.testing.expectEqual(null, app.class("right").box.background);
+    try std.testing.expectEqual(90, app.class("turn").box.gradient.?.?.angle);
+    try std.testing.expectApproxEqAbs(180, app.class("rad").box.gradient.?.?.angle, 0.001);
+    try std.testing.expectEqual(90, app.class("grad").box.gradient.?.?.angle);
+    try std.testing.expectEqual(0, app.class("zero").box.gradient.?.?.angle);
+    try std.testing.expectEqual(6, app.unmapped.len);
+    for (app.unmapped) |entry| try std.testing.expectEqual(Unmapped.Reason.value, entry.reason);
+}
+
+test "background takes a color or none, and resets a gradient under it" {
+    const app = comptime sheet(
+        \\.fade { background: linear-gradient(red, blue) }
+        \\.red { background: red }
+        \\.tint { background-color: green }
+        \\.none { background: none }
+        \\.bare { background-image: none }
+    );
+    const fade = app.class("fade");
+    try std.testing.expectEqual(null, (style.Box{}).with(fade.with(app.class("red")).box).gradient);
+    try std.testing.expectEqual(Color.rgb(0xff0000), (style.Box{}).with(fade.with(app.class("red")).box).background);
+    // A color alone leaves the image, which paints over it.
+    const tinted = (style.Box{}).with(fade.with(app.class("tint")).box);
+    try std.testing.expect(tinted.gradient != null);
+    try std.testing.expectEqual(Color.rgb(0x008000), tinted.background);
+    const none = (style.Box{ .background = .rgb(0x111111) }).with(fade.with(app.class("none")).box);
+    try std.testing.expectEqual(null, none.gradient);
+    try std.testing.expectEqual(Color.transparent, none.background);
+    try std.testing.expectEqual(null, (style.Box{}).with(fade.with(app.class("bare")).box).gradient);
+    try std.testing.expectEqual(0, app.unmapped.len);
+}
+
+test "opacity takes a number or a percentage, clamped to 0 to 1" {
+    const app = comptime sheet(".half { opacity: 0.5 } .most { opacity: 80% } .over { opacity: 2 } .under { opacity: -1 } .word { opacity: auto }");
+    try std.testing.expectEqual(0.5, app.class("half").box.opacity.?);
+    try std.testing.expectApproxEqAbs(0.8, app.class("most").box.opacity.?, 0.0001);
+    try std.testing.expectEqual(1, app.class("over").box.opacity.?);
+    try std.testing.expectEqual(0, app.class("under").box.opacity.?);
+    try std.testing.expectEqual(1, app.unmapped.len);
+    try std.testing.expectEqual(Unmapped.Reason.value, app.unmapped[0].reason);
+}
+
+test "a state's rule sets a gradient, a text color, and the color of a shadow or a border of the class's size" {
+    const app = comptime sheet(
+        \\.go {
+        \\  border: 2px solid #111;
+        \\  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.5);
+        \\  background: linear-gradient(to right, #222, #333);
+        \\  &:hover {
+        \\    background: linear-gradient(to right, #444, #555);
+        \\    box-shadow: 0 2px 4px #666;
+        \\    border: 2px solid #777;
+        \\    color: #888;
+        \\  }
+        \\  &:active { box-shadow: 0 8px 16px black; border: 4px solid black; background: none }
+        \\  &:focus { border-color: #999; padding: 2px }
+        \\}
+        \\.go:disabled { color: #aaa; background-color: #bbb }
+        \\.bare:hover { box-shadow: 0 1px 2px black; border: 1px solid black }
+    );
+    const box = app.class("go").box;
+    const hover: style.Partial(style.Look) = .{
+        .gradient = style.Gradient{ .angle = 90, .from = .rgb(0x444444), .to = .rgb(0x555555) },
+        .shadow_color = .rgb(0x666666),
+        .border_color = .rgb(0x777777),
+        .color = .rgb(0x888888),
+    };
+    try std.testing.expectEqualDeep(hover, box.hover);
+    try std.testing.expectEqualDeep(style.Partial(style.Look){}, box.active);
+    try std.testing.expectEqualDeep(style.Partial(style.Look){ .border_color = .rgb(0x999999) }, box.focus);
+    try std.testing.expectEqualDeep(style.Partial(style.Look){ .color = .rgb(0xaaaaaa), .background = .rgb(0xbbbbbb) }, box.disabled);
+    // A shadow or a border of another size, an image taken away, a padding,
+    // and a shadow or a border over a class that declares none need layout
+    // or a record that a look does not have.
+    const reasons = [_]Unmapped.Reason{ .look, .look, .look, .look, .look, .look };
+    try std.testing.expectEqual(reasons.len, app.unmapped.len);
+    for (app.unmapped, reasons) |entry, reason| try std.testing.expectEqual(reason, entry.reason);
+}
+
+test "declarations after a nested rule belong to the class, and a state inside a state makes no look" {
+    const app = comptime sheet(
+        \\.card { padding: 4px; &:hover { background: red } gap: 2px; @media (width > 1px) { gap: 9px } border-radius: 3px }
+        \\.card:focus { border-color: blue; &:hover { background: green } }
+    );
+    const box = app.class("card").box;
+    try std.testing.expectEqual(2, box.gap.?);
+    try std.testing.expectEqual(geometry.Corners.all(3), box.radius.?);
+    try std.testing.expectEqual(Color.rgb(0xff0000), box.hover.background.?.?);
+    try std.testing.expectEqual(Color.rgb(0x0000ff), box.focus.border_color.?.?);
+    try std.testing.expectEqual(0, app.unmapped.len);
 }

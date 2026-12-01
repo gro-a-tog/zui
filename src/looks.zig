@@ -622,3 +622,36 @@ test "a warm frame after a look colors texts and icons allocates nothing" {
     try driver.leave();
     try testing.expectEqual(0, driver.lastFrame().allocations);
 }
+
+/// A button that the props may disable, with a label that takes the
+/// button's text color and a badge inside it that sets its own.
+const Muted = struct {
+    pub const Props = struct { disabled: *const bool };
+
+    pub fn render(_: *Muted, ui: *Ui, props: Props) !void {
+        const button = ui.open(.{ .padding = .all(4), .disabled = .{ .color = button_paint.grey }, .states = .{ .disabled = props.disabled.* } });
+        defer ui.close(button);
+        ui.styleText(.{ .color = .rgb(0xffffff) });
+        ui.write("ok", .{});
+        const badge = ui.open(.{});
+        defer ui.close(badge);
+        ui.styleText(.{ .color = .rgb(0xff0000) });
+        ui.write("!", .{});
+    }
+};
+
+test "a disabled look's color reaches the texts inside the element, over its own text color" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var disabled = true;
+    const driver = try harness.openWindow(Muted, .{ .disabled = &disabled }, .{});
+    var buffer: [8]Color = undefined;
+    const white: Color = .rgb(0xffffff);
+    const red: Color = .rgb(0xff0000);
+    try testing.expectEqualSlices(Color, &.{ button_paint.grey, button_paint.grey, red }, try glyphColors(driver, &buffer));
+
+    disabled = false;
+    driver.window.invalidate();
+    try driver.settle();
+    try testing.expectEqualSlices(Color, &.{ white, white, red }, try glyphColors(driver, &buffer));
+}

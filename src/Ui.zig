@@ -96,6 +96,10 @@ const TextScope = struct {
     outer: style.Inherited.Resolved,
     /// The `color_source` outside it, which its `close` puts back too.
     outer_source: u32,
+    /// The color of the element's disabled look, which goes over any text
+    /// style the element sets, as a look's color goes over the element's
+    /// own text color.
+    disabled_color: ?geometry.Color = null,
 };
 
 pub const Mode = enum {
@@ -117,7 +121,16 @@ pub inline fn open(ui: *Ui, box: style.Box) Node {
     if (core.open.items.len == core.open.capacity) ui.reserveOpen() catch |err| return ui.fail(err);
     const element = ui.append(.box, box) catch |err| return ui.fail(err);
     core.open.appendAssumeCapacity(.{ .node = element.index, .key = element.key, .children = 0 });
+    if (box.states.disabled) if (box.disabled.color) |color| ui.colorDisabled(color);
     return @fromBackingInt(element.index);
+}
+
+/// Gives the texts and icons inside the innermost open element, which is
+/// disabled, the color of its disabled look, from here to its `close`.
+fn colorDisabled(ui: *Ui, color: geometry.Color) void {
+    ui.styleText(.{ .color = color });
+    if (ui.err != null) return;
+    ui.text_scopes[ui.text_depth - 1].disabled_color = color;
 }
 
 /// Opens a scroll container, which is an element as `open` makes one with
@@ -283,6 +296,7 @@ pub fn styleText(ui: *Ui, over: style.Inherited) void {
         ui.text_depth += 1;
     }
     ui.text_style = ui.text_style.with(over);
+    if (ui.text_scopes[ui.text_depth - 1].disabled_color) |color| ui.text_style.color = color;
     if (over.color != null) ui.color_source = ui.core.open.items[owner].node;
 }
 

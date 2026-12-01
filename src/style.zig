@@ -215,7 +215,9 @@ pub const Box = struct {
     /// `active` sets the same field, they win.
     focus: Look = .{},
     /// What it paints while `states.disabled` holds, in place of its other
-    /// looks, as CSS's `:disabled` styles an element.
+    /// looks, as CSS's `:disabled` styles an element. Its `color` reaches
+    /// the texts and icons inside it that take their color from it or from
+    /// around it, over the text style it sets itself.
     disabled: Look = .{},
     /// What the app declares about it.
     states: States = .{},
