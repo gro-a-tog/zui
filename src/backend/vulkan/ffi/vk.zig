@@ -1119,7 +1119,8 @@ pub const Swapchain = struct {
 
     /// Hands image `index` to the surface once `wait` is signaled. Returns
     /// false when the swapchain no longer fits the surface and must be made
-    /// again.
+    /// again. A swapchain that still presents, only not in the best way, is
+    /// kept: making it again every frame would cost more than it saves.
     pub fn present(swapchain: Swapchain, device: Device, index: u32, wait: Semaphore) Error!bool {
         const info: c.VkPresentInfoKHR = .{
             .sType = c.VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
@@ -1130,8 +1131,8 @@ pub const Swapchain = struct {
             .pImageIndices = &index,
         };
         switch (c.vkQueuePresentKHR(device.queue, &info)) {
-            c.VK_SUCCESS => return true,
-            c.VK_SUBOPTIMAL_KHR, c.VK_ERROR_OUT_OF_DATE_KHR => return false,
+            c.VK_SUCCESS, c.VK_SUBOPTIMAL_KHR => return true,
+            c.VK_ERROR_OUT_OF_DATE_KHR => return false,
             else => |result| {
                 try check(result);
                 return unexpectedResult(result);

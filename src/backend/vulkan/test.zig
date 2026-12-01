@@ -438,6 +438,21 @@ test "more records than the instance buffer starts with" {
     }
 }
 
+test "a headless renderer never asks its allocator for memory" {
+    var renderer: Renderer = try .init(testing.failing_allocator, testing.io, .headless, .{ 16, 16 });
+    defer renderer.deinit();
+    var drawn: scene.Scene = .empty;
+    defer drawn.deinit(gpa);
+    drawn.viewport = .{ .w = 16, .h = 16 };
+    try drawn.segments.append(gpa, .{});
+    try drawn.segments.items[0].records.append(gpa, .quad(.{ .rect = .{ .w = 8, .h = 8 }, .background = orange }));
+    try drawn.placements.append(gpa, .{ .clip = everything });
+    try drawn.items.append(gpa, .{ .segment = 0, .first = 0, .len = 1, .placement = 0 });
+    for (0..4) |_| try renderer.draw(&drawn);
+    try renderer.resize(.{ 8, 8 });
+    try renderer.draw(&drawn);
+}
+
 test "resize changes the size of the picture" {
     var stage: Stage = try .init(.{ 16, 16 });
     defer stage.deinit();
