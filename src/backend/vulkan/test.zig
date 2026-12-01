@@ -692,6 +692,9 @@ test "a draw copies only the segments that changed" {
         defer picture.deinit();
         try testing.expectEqual(expected, stage.renderer.stats.records_uploaded);
         try picture.expect(0, 4, red);
+        // The middle segment's first record, which a grown copy that did
+        // not move would write over.
+        try picture.expect(8, 4, red);
         try picture.expect(12, 4, blue);
         try picture.expect(20, 4, green);
         // The record the first segment gained, past the third segment.
