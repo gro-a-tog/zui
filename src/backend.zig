@@ -75,6 +75,16 @@ pub fn checkPlatform(comptime Platform: type) void {
 /// `size` is in device pixels. `draw` copies the scene's atlas uploads into
 /// its textures, draws every item in order, and presents.
 ///
+/// A renderer may draw only `scene.damage`, the device pixels that changed
+/// since its last `draw`, when it keeps the rest of the last frame. The
+/// core damages every pixel of a new window and of a new size or scale, and
+/// empties the damage once `draw` returns. A renderer that keeps nothing
+/// draws all of the scene and ignores it. A renderer on a surface tells the
+/// compositor which pixels changed: on Wayland that is
+/// `wl_surface.damage_buffer` in device pixels, which a Vulkan swapchain
+/// sends from the rectangles a present names, since it attaches, damages
+/// and commits the surface itself.
+///
 /// A renderer may also declare `Context`, what the renderers of one app
 /// share, such as a GPU device that is costly or unsafe to make again for
 /// each window. An app makes one before its first window, and the renderer

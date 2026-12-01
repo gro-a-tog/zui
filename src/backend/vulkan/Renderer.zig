@@ -528,6 +528,7 @@ pub fn draw(renderer: *Renderer, drawn: *const scene.Scene) !void {
     try ensureCapacity(&frame.staging, device, staged_size, .transfer_source);
 
     const areas = renderer.areasToDraw(drawn);
+    renderer.submitted = null;
     renderer.stats.pixels_drawn = 0;
     for (areas.rects()) |rect| renderer.stats.pixels_drawn += rect.pixels();
     const commands = frame.commands;
@@ -643,8 +644,8 @@ fn recordCopy(renderer: *Renderer, commands: vk.CommandBuffer, index: u32, drawi
     }
 }
 
-/// The nanoseconds the GPU took over the last draw that drew something,
-/// from its first command to its last, or null when the device writes no
+/// The nanoseconds the GPU took over the last draw, from its first command
+/// to its last, or null when that draw drew nothing or the device writes no
 /// timestamps. Waits for the GPU to finish that draw.
 pub fn gpuNanoseconds(renderer: *Renderer) !?u64 {
     const frame = &renderer.frames[renderer.submitted orelse return null];
