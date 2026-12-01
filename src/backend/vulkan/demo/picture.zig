@@ -17,13 +17,18 @@ const tiles_page = 2;
 const palette = [_]Color{ .rgb(0xe06c75), .rgb(0xe5c07b), .rgb(0x98c379), .rgb(0x56b6c2), .rgb(0x61afef), .rgb(0xc678dd) };
 
 /// Replaces `drawn` with the demo picture for a window `size` logical pixels
-/// large. `progress`, from 0 to 1, moves the one part that moves.
-/// `with_uploads` adds the texels of the two atlas bitmaps, which the first
-/// draw of a renderer needs.
-pub fn build(gpa: Allocator, drawn: *scene.Scene, size: Size, progress: f32, with_uploads: bool) !void {
+/// large, at `scale` device pixels for each of them. `progress`, from 0 to
+/// 1, moves the one part that moves. `with_uploads` adds the texels of the
+/// two atlas bitmaps, which the first draw of a renderer needs.
+///
+/// Every segment gets `generation`. A renderer keeps a copy of a segment
+/// until its generation changes, so a caller that builds the picture again
+/// passes a new one.
+pub fn build(gpa: Allocator, drawn: *scene.Scene, size: Size, scale: f32, progress: f32, with_uploads: bool, generation: u32) !void {
     drawn.deinit(gpa);
     drawn.* = .empty;
     drawn.viewport = size;
+    drawn.scale = scale;
     drawn.background = .rgb(0x282c34);
     const window: Rect = .{ .w = size.w, .h = size.h };
 
@@ -32,10 +37,16 @@ pub fn build(gpa: Allocator, drawn: *scene.Scene, size: Size, progress: f32, wit
         try uploadTiles(gpa, drawn);
     }
 
-    // A row of opaque rectangles, each in a color of its own.
+    // A row of opaque rectangles, each in a color of its own and rounder
+    // than the one before, from square corners to a disk.
     var swatches: [palette.len]scene.Record = undefined;
     for (&swatches, palette, 0..) |*record, color, index| {
-        record.* = .quad(.{ .rect = .{ .x = 40 + 110 * @as(f32, @floatFromInt(index)), .y = 40, .w = 100, .h = 100 }, .background = color });
+        const step: f32 = @floatFromInt(index);
+        record.* = .quad(.{
+            .rect = .{ .x = 40 + 110 * step, .y = 40, .w = 100, .h = 100 },
+            .background = color,
+            .corner_radii = .all(10 * step),
+        });
     }
     try add(gpa, drawn, .{ .clip = window }, &swatches);
 
@@ -76,10 +87,34 @@ pub fn build(gpa: Allocator, drawn: *scene.Scene, size: Size, progress: f32, wit
         .image(.{ .x = 880, .y = 180, .w = 128, .h = 128 }, tiles, tiles_page, .rgb(0xffffff)),
     });
 
-    // The part that moves: a bar that crosses the bottom of the window.
-    try add(gpa, drawn, .{ .offset = .{ .x = progress * (size.w - 240), .y = size.h - 80 }, .clip = window }, &.{
-        .quad(.{ .rect = .{ .w = 240, .h = 40 }, .background = .rgb(0x98c379) }),
+    // Borders and corners: a card, a wide translucent border, a width for
+    // each side and a radius for each corner, a pill, a ring, two hairlines,
+    // and a rounded rectangle that lies between pixels.
+    const ink: Color = .rgb(0xabb2bf);
+    const card: Color = .rgb(0x21252b);
+    try add(gpa, drawn, .{ .offset = .{ .x = 720, .y = 340 }, .clip = window }, &.{
+        .quad(.{ .rect = .{ .w = 200, .h = 120 }, .background = card, .border_color = ink, .border_widths = .all(2), .corner_radii = .all(12) }),
+        .quad(.{ .rect = .{ .x = 220, .w = 140, .h = 120 }, .background = .rgb(0x61afef), .border_color = .rgba(0xffffff80), .border_widths = .all(10), .corner_radii = .all(24) }),
+        .quad(.{
+            .rect = .{ .x = 380, .w = 140, .h = 120 },
+            .background = card,
+            .border_color = .rgb(0xe5c07b),
+            .border_widths = .{ .top = 2, .right = 6, .bottom = 10, .left = 14 },
+            .corner_radii = .{ .top_right = 12, .bottom_right = 24, .bottom_left = 48 },
+        }),
+        .quad(.{ .rect = .{ .y = 140, .w = 200, .h = 40 }, .background = .rgb(0x98c379), .border_color = card, .border_widths = .all(1), .corner_radii = .all(100) }),
+        .quad(.{ .rect = .{ .x = 220, .y = 140, .w = 80, .h = 80 }, .border_color = .rgb(0xe06c75), .border_widths = .all(4), .corner_radii = .all(40) }),
+        .quad(.{ .rect = .{ .x = 320, .y = 140, .w = 1, .h = 80 }, .background = ink }),
+        .quad(.{ .rect = .{ .x = 330.25, .y = 140, .w = 0.5, .h = 80 }, .background = ink }),
+        .quad(.{ .rect = .{ .x = 380.5, .y = 140.5, .w = 139, .h = 79 }, .background = .rgb(0xc678dd), .corner_radii = .all(8.5) }),
     });
+
+    // The part that moves: a pill that crosses the bottom of the window.
+    try add(gpa, drawn, .{ .offset = .{ .x = progress * (size.w - 240), .y = size.h - 80 }, .clip = window }, &.{
+        .quad(.{ .rect = .{ .w = 240, .h = 40 }, .background = .rgb(0x98c379), .border_color = ink, .border_widths = .all(2), .corner_radii = .all(20) }),
+    });
+
+    for (drawn.segments.items) |*segment| segment.generation = generation;
 }
 
 /// Adds a segment that holds `records` and an item that draws all of it with

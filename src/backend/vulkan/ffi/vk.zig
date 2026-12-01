@@ -618,16 +618,15 @@ pub const Pipeline = struct {
         /// The size of one instance in the one vertex buffer, in bytes.
         stride: u32,
         attributes: []const Attribute,
-        /// The size of the push constant block, which both stages read.
+        /// The size of the push constant block, which the vertex stage reads.
         push_constant_size: u32,
-        /// Bound in set 0 as combined image samplers, at bindings 0, 1 and so
-        /// on, and expected in the layout `shader_read` when a draw runs.
+        /// Bound in set 0 as combined image samplers for the fragment stage,
+        /// at bindings 0, 1 and so on, and expected in the layout
+        /// `shader_read` when a draw runs.
         textures: []const Texture,
         /// The format of the one color attachment.
         target_format: Format,
     };
-
-    const stages = c.VK_SHADER_STAGE_VERTEX_BIT | c.VK_SHADER_STAGE_FRAGMENT_BIT;
 
     pub fn init(device: Device, options: Options) Error!Pipeline {
         assert(options.attributes.len <= max_attributes);
@@ -639,7 +638,7 @@ pub const Pipeline = struct {
             .binding = @intCast(index),
             .descriptorType = c.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
             .descriptorCount = 1,
-            .stageFlags = stages,
+            .stageFlags = c.VK_SHADER_STAGE_FRAGMENT_BIT,
         };
         const set_layout_info: c.VkDescriptorSetLayoutCreateInfo = .{
             .sType = c.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
@@ -650,7 +649,7 @@ pub const Pipeline = struct {
         try check(c.vkCreateDescriptorSetLayout(device.handle, &set_layout_info, null, &set_layout));
         errdefer c.vkDestroyDescriptorSetLayout(device.handle, set_layout, null);
 
-        const push_range: c.VkPushConstantRange = .{ .stageFlags = stages, .size = options.push_constant_size };
+        const push_range: c.VkPushConstantRange = .{ .stageFlags = c.VK_SHADER_STAGE_VERTEX_BIT, .size = options.push_constant_size };
         const layout_info: c.VkPipelineLayoutCreateInfo = .{
             .sType = c.VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
             .setLayoutCount = 1,
@@ -994,7 +993,7 @@ pub const CommandBuffer = struct {
     /// Sets the whole push constant block.
     pub fn pushConstants(commands: CommandBuffer, pipeline: Pipeline, bytes: []const u8) void {
         assert(bytes.len == pipeline.push_constant_size);
-        c.vkCmdPushConstants(commands.handle, pipeline.layout, Pipeline.stages, 0, pipeline.push_constant_size, bytes.ptr);
+        c.vkCmdPushConstants(commands.handle, pipeline.layout, c.VK_SHADER_STAGE_VERTEX_BIT, 0, pipeline.push_constant_size, bytes.ptr);
     }
 
     pub fn draw(commands: CommandBuffer, vertex_count: u32, instance_count: u32, first_instance: u32) void {

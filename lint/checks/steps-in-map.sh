@@ -14,7 +14,7 @@ map=.claude/skills/verify-zui/features
 # Steps that had no entry when this check was written. A lane is writing
 # each. Take a step off this list in the change that gives it an entry, and
 # delete the list with its last step. Add nothing to it.
-known_gaps="test-vulkan vulkan-demo"
+known_gaps=""
 
 is_known_gap() {
     case " $known_gaps " in
