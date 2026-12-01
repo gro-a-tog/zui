@@ -88,6 +88,8 @@ const tests = .{
     .{ "grid-subgrid-padding", @import("grid-subgrid-padding/test.zig") },
     .{ "grid-tracks", @import("grid-tracks/test.zig") },
     .{ "grow", @import("grow/test.zig") },
+    .{ "image-fit", @import("image-fit/test.zig") },
+    .{ "image-position", @import("image-position/test.zig") },
     .{ "motion-keyframes-box", @import("motion-keyframes-box/test.zig") },
     .{ "motion-keyframes-colors", @import("motion-keyframes-colors/test.zig") },
     .{ "motion-keyframes-direction", @import("motion-keyframes-direction/test.zig") },
