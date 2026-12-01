@@ -28,10 +28,13 @@ const moveClip = @import("scene.zig").moveClip;
 const composeScene = @import("scene.zig").compose;
 const event_pass = @import("event_pass.zig");
 const Delivery = event_pass.Delivery;
+const field = @import("field.zig");
 const focus = @import("focus.zig");
 const Tape = @import("Tape.zig");
 const text = @import("text.zig");
 const text_element = @import("text/element.zig");
+const TextInput = @import("TextInput.zig");
+const timer = @import("timer.zig");
 const Ui = @import("Ui.zig");
 const view = @import("view.zig");
 const Self = @This();
@@ -93,6 +96,18 @@ key_took_action: bool = false,
 contexts: std.ArrayList(Tape.Id) = .empty,
 /// Where a worker posts the wake that `Ui.invalidator` hands it.
 wake: ?*input.Wake,
+/// What zui keeps for each text field, by its element's key.
+text_fields: field.Store = .empty,
+/// The timers the views declared.
+timers: timer.Queue = .empty,
+/// The window's clock, as whoever drives the window last set it. Its
+/// natural alignment of 16 would raise the window's, and an app finds its
+/// window from the field of the wake queue, which has less.
+now: Io.Timestamp align(8) = .zero,
+/// The timer whose event pass is under way.
+firing: ?timer.Fired = null,
+/// The clipboard both ways, and what an input method composes.
+text_input: TextInput = .empty,
 
 /// The root view is always row 0.
 pub const root = 0;
@@ -175,6 +190,9 @@ pub fn deinit(core: *Self) void {
     for (core.scratch.items) |*tape| tape.deinit(gpa);
     core.scratch.deinit(gpa);
     core.contexts.deinit(gpa);
+    core.text_fields.deinit(gpa);
+    core.timers.deinit(gpa);
+    core.text_input.deinit(gpa);
     core.* = undefined;
 }
 
@@ -398,6 +416,7 @@ pub fn endRender(core: *Self, index: u32) void {
             _ = children.swapRemove(i);
         }
     }
+    if (core.timers.count() != 0) timer.sweep(core, index);
     if (core.removed_keys > core.by_key.capacity() / 2) {
         core.by_key.rehash(std.hash_map.AutoContext(Tape.Key){});
         core.removed_keys = 0;
@@ -524,6 +543,7 @@ fn layoutView(core: *Self, system: anytype, views: Rows.Slice, index: u32, width
 
 /// Paints the segment of every view that was laid out since the last paint.
 fn paint(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
+    try field.place(core, system);
     const views = core.views.slice();
     const segments = views.items(.segment);
     for (core.repaint.items) |index| {
@@ -636,6 +656,7 @@ fn destroyView(core: *Self, index: u32) void {
     for (children.items) |child| core.destroyView(child);
     children.clearRetainingCapacity();
 
+    if (core.timers.count() != 0) timer.drop(core, index);
     // The memory waits in the row for the next view of the same type.
     views.items(.header)[index].retire(core.io);
     views.items(.retired)[index] = views.items(.header)[index];
@@ -735,16 +756,19 @@ pub fn Window(comptime Backend: type) type {
                 .resize => |to| try window.resize(to.size, to.scale),
                 .pointer_move => |to| try Pointer.move(core, to),
                 .pointer_leave => try Pointer.leave(core),
-                .pointer_button => |button| switch (button.button) {
-                    .left => if (button.pressed) try Pointer.press(core, button.position) else try Pointer.release(core, button.position),
-                    // The other buttons reach no view yet.
-                    .middle, .right => try Pointer.move(core, button.position),
+                .pointer_button => |button| if (button.pressed) {
+                    try Pointer.press(core, button.position, button.button);
+                } else {
+                    try Pointer.release(core, button.position, button.button);
                 },
                 .scroll => |scroll| try Pointer.scroll(core, scroll.position, scroll.delta),
                 .key => |key| if (key.pressed) {
                     core.key_took_action = try focus.keyDown(core, key.keystroke);
                 },
                 .text => |committed| if (!after_action) try focus.commitText(core, committed),
+                .commit => |committed| try TextInput.commit(core, committed),
+                .preedit => |preedit| try TextInput.setPreedit(core, preedit),
+                .paste => |pasted| try TextInput.paste(core, pasted),
                 .frame_ready, .close_requested => {},
             }
         }
@@ -762,6 +786,29 @@ pub fn Window(comptime Backend: type) type {
                 },
                 .everything => try event_pass.runAll(core, .{ .wake = null }),
             }
+        }
+
+        /// Sets the window's clock to `now`, a reading of the awake clock,
+        /// and runs the views whose timers are due by then.
+        pub fn runTimers(window: *@This(), now: Io.Timestamp) !void {
+            try timer.runDue(&window.core, now);
+        }
+
+        /// Runs the views that asked to run at the next frame. An app
+        /// calls this when the platform takes a frame, before `frame`.
+        pub fn runFrameTimers(window: *@This()) !void {
+            try timer.runFrame(&window.core);
+        }
+
+        /// When the first timer that has a time comes due, on the clock
+        /// `runTimers` reads. An app sleeps no longer than this.
+        pub fn nextDeadline(window: *const @This()) ?Io.Timestamp {
+            return timer.nextDeadline(&window.core);
+        }
+
+        /// Whether a view waits for the next frame.
+        pub fn hasFrameTimers(window: *@This()) bool {
+            return timer.hasFrame(&window.core);
         }
 
         /// Whether the next `frame` has anything to draw. An app asks the

@@ -136,8 +136,27 @@ No independent judge scored the candidates. The decision rests on their agreemen
 - We accept that app code in `render` runs twice for an event, once in each mode, in exchange for handlers written inline with no closures and no listener storage. A body must change state only inside an input query.
 - We accept that a view which reads app data through a pointer must receive a revision in its props, in exchange for views that are skipped without observers or counted handles. The debug check exists to catch a forgotten one.
 - We accept a 48-byte record for a glyph that needs 24, in exchange for a scene with no sorting and one draw per segment.
-- We accept a layout engine that covers rows, columns, fit, grow, fixed, percent, alignment, absolute and anchored positions, and wrapped text, and that does not cover CSS grid or flex wrap, in exchange for linear passes over flat columns.
+- We accepted a layout engine of rows and columns that left out CSS grid and flex wrap, in exchange for linear passes over flat columns. The owner reversed that on 2026-12-01, as "CSS" below says.
 - We accept that `zui.App(Backend)` makes the window and text types generic, in exchange for direct calls into the backend and two backends in one test binary.
+
+## CSS
+
+On 2026-12-01 the owner decided that zui supports CSS: not a subset, all of it that applies to a user interface with no HTML, so that zui can build interfaces as rich as a web page's at a native program's speed. The goal is to be faster than an Electron or a Tauri app doing the same work, and the benchmark measures it against both.
+
+What that means for the shape:
+
+- **Styles come three ways, and meet in one place.** Fields an element sets in Zig, classes merged at compile time, and stylesheets in CSS syntax. All three resolve to the computed style of an element.
+- **Selectors match zui's element tree.** An element has a kind, an id, classes, states and its place among its siblings, which is what CSS's selectors read. The cascade, specificity, `!important`, inheritance, custom properties and `calc()` follow the specifications.
+- **Layout covers CSS's formatting models:** block and inline flow, flexbox with wrapping, grid, positioning, and the rest the specifications define. Each mode lays out in as few passes as it can, and the rows and columns of today become what flexbox does without wrapping.
+- **Paint covers CSS's visual properties:** backgrounds with images and gradients, every border style, shadows, transforms, opacity, filters and clipping, in stacking contexts that keep paint order without sorting where they can.
+
+How it stays fast, and what each point rests on:
+
+- **Work follows what changed, now for styles too.** A change of class, state or structure restyles only the elements whose selectors it can affect, as a browser's invalidation sets do, and an unchanged view keeps its styles, tape, layout and records.
+- **A stylesheet known at compile time is compiled.** Its rules are indexed by class, id and kind in the binary, and a rule that matches by class alone costs a lookup.
+- **No document, no script engine, no second process.** The app is native code that declares its elements, and the scene is retained on the GPU.
+
+`docs/research/css-engine.md` will hold the design of the style engine and the layout modes, and the roadmap holds the order they are built in.
 
 ## Alternatives considered
 
@@ -150,7 +169,7 @@ No independent judge scored the candidates. The decision rests on their agreemen
 - Is a revision beside each pointer prop a burden authors will accept, or do they need a helper that hashes what the pointer reaches?
 - The `Box` an element is declared with holds every layout, paint and interaction field. Does building it cost enough per element to show in the `rebuild` benchmark? If so, which fields move behind a pointer?
 - Which text stack, and which line breaker? HarfBuzz, FreeType and Fontconfig work through translated headers on this machine. Each is a dependency that needs the owner's approval.
-- Vector paths, images larger than an atlas page, gradients, accessibility, input methods, drag and drop, and a second platform are not designed here. Nothing in the shape rules them out, and none has been tried.
+- Vector paths beyond icons, images larger than an atlas page, gradients of more than two stops, accessibility, drag and drop between programs, and a second platform are not designed here. Nothing in the shape rules them out. Shadows, two-stop gradients and opacity are records of the scene, and icons draw as glyphs from TinyVG.
 - The installed Zig moved from `0.18.0-dev.1300` to `dev.1375` while this was written. The sketches compile on the newer one. Later moves will break things.
 
 ## Deviations in the core as built

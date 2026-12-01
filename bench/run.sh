@@ -7,6 +7,12 @@
 #
 # GPUI_BENCH and ZUI_BENCH name the two binaries. They default to
 # bench/gpui/target/release/gpui-bench and zig-out/bin/zui-bench.
+#
+# A binary older than its source measures code that is gone, and twice such
+# a run went unnoticed until a scene was missing. So with the default
+# binaries, the script builds zui's first, and refuses gpui's when a file of
+# its source is newer, since gpui needs a Rust toolchain this script cannot
+# assume. A binary named by the variable is taken as it is.
 set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -20,6 +26,19 @@ case $rounds in
         exit 2
         ;;
 esac
+
+if [ -z "${ZUI_BENCH:-}" ]; then
+    echo "run.sh: building zui-bench from the source as it is" >&2
+    (cd "$root" && zig build bench) >&2
+fi
+if [ -z "${GPUI_BENCH:-}" ] && [ -x "$gpui" ]; then
+    newer=$(find "$root/bench/gpui/src" "$root/bench/gpui/Cargo.toml" "$root/bench/gpui/Cargo.lock" -newer "$gpui" -type f 2>/dev/null | head -n 1)
+    if [ -n "$newer" ]; then
+        echo "run.sh: $gpui is older than ${newer#"$root"/}, so it measures code that is gone." >&2
+        echo "Build it again with: cd bench/gpui && cargo build --release, as bench/README.md says." >&2
+        exit 1
+    fi
+fi
 
 present=
 for lib in gpui zui; do

@@ -12,6 +12,12 @@ const protocols = [_][]const u8{
     "unstable/xdg-decoration/xdg-decoration-unstable-v1.xml",
     "staging/fractional-scale/fractional-scale-v1.xml",
     "stable/viewporter/viewporter.xml",
+    "staging/cursor-shape/cursor-shape-v1.xml",
+    // The cursor shape protocol names a tablet tool, so the scanner needs
+    // that protocol too.
+    "unstable/tablet/tablet-unstable-v2.xml",
+    "unstable/primary-selection/primary-selection-unstable-v1.xml",
+    "unstable/text-input/text-input-unstable-v3.xml",
 };
 
 /// A global the platform binds, and the newest version of it that the
@@ -33,8 +39,17 @@ const globals = [_]Global{
     .{ .interface = "zxdg_decoration_manager_v1", .version = 1 },
     .{ .interface = "wp_fractional_scale_manager_v1", .version = 1 },
     .{ .interface = "wp_viewporter", .version = 1 },
+    // Version 2 adds shapes that zui does not name.
+    .{ .interface = "wp_cursor_shape_manager_v1", .version = 1 },
     // The platform binds no output, but the events of a surface name one.
     .{ .interface = "wl_output", .version = 1 },
+    // Version 3 is the newest. Its additions are for dragging, which the
+    // platform does not do.
+    .{ .interface = "wl_data_device_manager", .version = 3 },
+    .{ .interface = "zwp_primary_selection_device_manager_v1", .version = 1 },
+    // Version 2 changes when the cursor rectangle applies and adds requests
+    // the platform does not make.
+    .{ .interface = "zwp_text_input_manager_v3", .version = 1 },
 };
 
 pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) void {

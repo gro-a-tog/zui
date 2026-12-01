@@ -58,6 +58,38 @@ pub const Border = struct {
     color: Color = .transparent,
 };
 
+/// A shadow under an element: the element's rounded rectangle, moved, grown
+/// and blurred, as `box-shadow` is in CSS. It is drawn under the element
+/// and is not cut away there, so a translucent background shows it.
+pub const Shadow = struct {
+    /// How far the shadow is moved from the element, in logical pixels.
+    offset: geometry.Point = .{},
+    /// How far the shadow fades past its edge, in logical pixels. The blur
+    /// is a Gaussian whose standard deviation is half of this, as in CSS.
+    blur: f32 = 0,
+    /// How far the shadow's rectangle reaches past the element's on every
+    /// side before the blur, in logical pixels. A rounded corner grows by
+    /// as much. A negative spread shrinks the rectangle.
+    spread: f32 = 0,
+    color: Color = .rgba(0x00000040),
+};
+
+/// A background that changes from one color to another along a line, as
+/// `linear-gradient` with two stops is in CSS. The line runs through the
+/// element's center and is as long as it must be for the corners farthest
+/// along it to take the two colors. Between them the colors mix with their
+/// alpha multiplied in.
+pub const Gradient = struct {
+    /// Where the line points, in degrees clockwise from up: 0 runs from the
+    /// bottom edge to the top, 90 from the left edge to the right, and 180
+    /// from the top down.
+    angle: f32 = 180,
+    /// The color where the line starts.
+    from: Color,
+    /// The color where the line ends.
+    to: Color,
+};
+
 /// What an element paints differently while the pointer or the keyboard is
 /// on it. A null field keeps what the element declared. zui applies a look
 /// by rewriting the element's record, so a look runs no body and no layout,
@@ -65,11 +97,64 @@ pub const Border = struct {
 pub const Look = struct {
     background: ?Color = null,
     border_color: ?Color = null,
+    /// The color of the element's shadow. An element that declared no
+    /// shadow gets none.
+    shadow_color: ?Color = null,
+    /// A gradient in place of the element's own gradient or background.
+    gradient: ?Gradient = null,
 
     /// Whether the look changes anything.
     pub inline fn isSet(look: Look) bool {
-        return look.background != null or look.border_color != null;
+        return look.background != null or look.border_color != null or
+            look.shadow_color != null or look.gradient != null;
     }
+};
+
+/// The shape of the pointer over an element. The names are those of CSS and
+/// of the Wayland cursor shape protocol, which a platform maps them to. A
+/// platform that has no image for a shape shows `default`.
+pub const Cursor = enum(u8) {
+    /// What the platform shows over a window: an arrow.
+    default,
+    /// A hand that points: a link or a button.
+    pointer,
+    /// An I-beam: text that can be selected or typed into.
+    text,
+    crosshair,
+    /// An open hand: something that can be dragged.
+    grab,
+    /// A closed hand: something being dragged.
+    grabbing,
+    /// Something that moves in every direction.
+    move,
+    /// What the pointer is on does not take it now.
+    not_allowed,
+    wait,
+    /// Busy, and still taking input.
+    progress,
+    help,
+    context_menu,
+    copy,
+    alias,
+    /// Resizes left and right, or up and down.
+    ew_resize,
+    ns_resize,
+    /// Resizes along a diagonal: up and right with down and left, or up and
+    /// left with down and right.
+    nesw_resize,
+    nwse_resize,
+    /// Resizes a column or a row of a table or a split.
+    col_resize,
+    row_resize,
+    /// Resizes from one edge or corner, named by its compass direction.
+    n_resize,
+    e_resize,
+    s_resize,
+    w_resize,
+    ne_resize,
+    nw_resize,
+    se_resize,
+    sw_resize,
 };
 
 /// One element. Layout fields first, then paint, then input.
@@ -90,12 +175,22 @@ pub const Box = struct {
     background: Color = .transparent,
     border: Border = .{},
     radius: geometry.Corners = .{},
+    /// A shadow under it, or none.
+    shadow: ?Shadow = null,
+    /// A background that changes along a line, drawn in place of
+    /// `background`.
+    gradient: ?Gradient = null,
+    /// Multiplies the alpha of everything it and its children paint, from 0
+    /// to 1. Each record takes it on its own, so where two children overlap,
+    /// the one below shows through the one above.
+    opacity: f32 = 1,
     /// What it paints while the pointer is over it or over an element
     /// inside it.
     hover: Look = .{},
     /// What it paints from a press of the left button on it until the
-    /// release, while the pointer stays on it. Only a `clickable` element
-    /// is pressed. Where `hover` sets the same field, `active` wins.
+    /// release, while the pointer stays on it. Only a `clickable` or a
+    /// `draggable` element is pressed. Where `hover` sets the same field,
+    /// `active` wins.
     active: Look = .{},
     /// What it paints while it has the keyboard's focus. Where `hover` or
     /// `active` sets the same field, they win.
@@ -104,6 +199,18 @@ pub const Box = struct {
     /// A press and a release of the pointer's left button on it are a click,
     /// which `Ui.wasClicked` reports.
     clickable: bool = false,
+    /// A press of a pointer button on it and a move of more than a few
+    /// pixels before the release is a drag, which `Ui.dragged` reports on
+    /// each move until the release, wherever the pointer goes. A drag is no
+    /// click. The pointer moving with a button held over an element that is
+    /// not draggable runs no body.
+    draggable: bool = false,
+    /// The shape of the pointer while it is over the element, or over an
+    /// element inside it that declares none, and while the element is being
+    /// dragged. An element with a shape takes the pointer, as a clickable
+    /// one does. On a slot, give the mounted view's first element the shape
+    /// instead: a slot has none of its own.
+    cursor: Cursor = .default,
     /// It takes the keyboard's focus: from a press of the pointer's left
     /// button on it, and from the actions `focus_next` and `focus_prev`,
     /// which go through focusable elements in declaration order.
@@ -131,8 +238,14 @@ pub const Box = struct {
     /// Whether the element asks for anything past layout and paint, which is
     /// whether the tape keeps a `Tape.Target` for it.
     pub inline fn isTarget(box: Box) bool {
-        return box.clickable or box.focusable or box.scrollable or box.key_context != .none or
+        return box.clickable or box.draggable or box.cursor != .default or box.focusable or box.scrollable or box.key_context != .none or
             box.hover.isSet() or box.active.isSet() or box.focus.isSet() or box.scroll != .none;
+    }
+
+    /// Whether the element paints a shadow, a gradient or an opacity, which
+    /// is whether the tape keeps a `Tape.Decor` for it.
+    pub inline fn hasDecor(box: Box) bool {
+        return box.shadow != null or box.gradient != null or box.opacity != 1;
     }
 
     /// Whether the element clips its children, which is whether the tape
@@ -140,7 +253,55 @@ pub const Box = struct {
     pub inline fn isClip(box: Box) bool {
         return box.clip or box.scroll != .none;
     }
+
+    /// The box with every field that `partial` sets put over it, so that a
+    /// class and the fields an element adds read as one value:
+    /// `classes.button.with(classes.danger).with(.{ .padding = .all(4) })`.
+    ///
+    /// A field is replaced whole. A partial that sets `border` sets its
+    /// widths and its color, as a field of a struct literal would.
+    ///
+    /// A merge whose values are all known at compile time folds into one
+    /// constant where the compiler evaluates it: in a container-level
+    /// declaration, or behind `comptime` in a body. Inline, so that a merge
+    /// in a body with a partial known only at run time writes only the
+    /// fields it sets.
+    pub inline fn with(box: Box, partial: Partial(Box)) Box {
+        var result = box;
+        inline for (@typeInfo(Box).@"struct".field_names) |name| {
+            if (@field(partial, name)) |value| @field(result, name) = value;
+        }
+        return result;
+    }
 };
+
+/// A struct with the fields of `T` in the same order, each optional and null
+/// unless set. A partial of `Box` is a class: the fields it sets go over a
+/// box with `Box.with`, and over another partial with `merge`.
+///
+/// Made as `std.enums.EnumFieldStruct` makes its struct, in std/enums.zig. A
+/// field of `T` that is itself optional is doubly optional here, and a
+/// partial sets it to null with `@as(?F, null)`.
+pub fn Partial(comptime T: type) type {
+    const info = @typeInfo(T).@"struct";
+    var field_types: [info.field_names.len]type = undefined;
+    var field_attrs: [info.field_names.len]std.lang.Type.Struct.FieldAttributes = undefined;
+    for (info.field_types, &field_types, &field_attrs) |Field, *field_type, *attrs| {
+        field_type.* = ?Field;
+        attrs.* = .{ .default_value_ptr = &@as(?Field, null) };
+    }
+    return @Struct(.auto, null, info.field_names, &field_types, &field_attrs);
+}
+
+/// The partial that sets what `over` sets, and what `under` sets where `over`
+/// leaves a field null. Classes compose with it before they meet a box.
+pub inline fn merge(comptime T: type, under: Partial(T), over: Partial(T)) Partial(T) {
+    var result = under;
+    inline for (@typeInfo(T).@"struct".field_names) |name| {
+        if (@field(over, name)) |value| @field(result, name) = value;
+    }
+    return result;
+}
 
 /// Where a text may start a new row besides its hard line breaks.
 pub const Wrap = enum(u8) {
@@ -156,14 +317,20 @@ pub const Text = struct {
     /// Tells this element from its siblings across frames.
     id: Tape.Id = .none,
 
-    font: text.Font = .{},
+    /// The font, or null for what the enclosing elements hand down. The
+    /// fields from here to `color` are those that `Inherited` names, and
+    /// each one left null takes what the innermost element that set it
+    /// gave, as CSS inherits them.
+    font: ?text.Font = null,
+    /// The weight, over that of the font, or null to keep the font's.
+    weight: ?text.Font.Weight = null,
     /// The font size in logical pixels.
-    size: f32 = 14,
-    /// The distance from one baseline to the next in logical pixels, or null
+    size: ?f32 = null,
+    /// The distance from one baseline to the next in logical pixels, or 0
     /// for what the font's metrics give. Whatever it has beyond the font's
     /// ascent and descent goes half above the text and half below.
     line_height: ?f32 = null,
-    color: Color = .rgb(0x000000),
+    color: ?Color = null,
     wrap: Wrap = .none,
     /// What a row wider than the element does.
     overflow: Overflow = .visible,
@@ -176,6 +343,11 @@ pub const Text = struct {
     /// `fill`, `fixed`, `percent`, or a `fit` with a `max`.
     width: Sizing = .auto,
 
+    /// The fields this text sets of those it would otherwise inherit.
+    pub inline fn inherited(look: Text) Inherited {
+        return .{ .font = look.font, .weight = look.weight, .size = look.size, .line_height = look.line_height, .color = look.color };
+    }
+
     /// What a row of text wider than its element does. A new width cuts the
     /// row again in layout, and runs no body.
     pub const Overflow = enum(u8) {
@@ -184,6 +356,45 @@ pub const Text = struct {
         /// It keeps the glyphs that fit with an ellipsis after them, from
         /// the text's own font.
         ellipsis,
+    };
+};
+
+/// The text properties an element hands down to the texts inside it, which
+/// `Ui.styleText` sets. A null field keeps what the element above handed
+/// down. zui resolves them as the body declares each text, so they cost
+/// nothing after the declaration.
+pub const Inherited = struct {
+    font: ?text.Font = null,
+    /// The weight, over that of the font, or null to keep the font's.
+    weight: ?text.Font.Weight = null,
+    /// The font size in logical pixels.
+    size: ?f32 = null,
+    /// The distance from one baseline to the next in logical pixels, or 0
+    /// for what the font's metrics give.
+    line_height: ?f32 = null,
+    color: ?Color = null,
+
+    /// Every inherited property with its value. The default is what a text
+    /// takes when no element above it sets anything.
+    pub const Resolved = struct {
+        font: text.Font = .{},
+        size: f32 = 14,
+        /// 0 for what the font's metrics give.
+        line_height: f32 = 0,
+        color: Color = .rgb(0x000000),
+
+        /// The properties with those that `over` sets put over them. A
+        /// weight goes over the font, whether `over` sets one or not.
+        pub inline fn with(resolved: Resolved, over: Inherited) Resolved {
+            var font = over.font orelse resolved.font;
+            if (over.weight) |weight| font.weight = weight;
+            return .{
+                .font = font,
+                .size = over.size orelse resolved.size,
+                .line_height = over.line_height orelse resolved.line_height,
+                .color = over.color orelse resolved.color,
+            };
+        }
     };
 };
 
@@ -196,8 +407,73 @@ test Sizing {
 test Text {
     const label: Text = .{ .size = 18 };
     try std.testing.expectEqual(Wrap.none, label.wrap);
-    try std.testing.expectEqual(text.Font{ .family = .sans }, label.font);
+    try std.testing.expectEqual(null, label.font);
+    try std.testing.expectEqual(null, label.color);
     try std.testing.expectEqual(Sizing{ .fit = .{} }, label.width);
     try std.testing.expectEqual(Text.Overflow.visible, label.overflow);
     try std.testing.expectEqual(null, label.max_lines);
+}
+
+test "a box takes the fields a partial sets and keeps the others" {
+    const base: Box = .{ .padding = .all(2), .background = .rgb(0x111111), .clickable = true };
+    try std.testing.expectEqual(base, base.with(.{}));
+
+    const over = base.with(.{ .background = .rgb(0x222222), .border = .{ .widths = .all(1) } });
+    try std.testing.expectEqual(Color.rgb(0x222222), over.background);
+    try std.testing.expectEqual(Border{ .widths = .all(1) }, over.border);
+    try std.testing.expectEqual(base.padding, over.padding);
+    try std.testing.expect(over.clickable);
+}
+
+test "a merge at compile time equals the same merge at run time" {
+    const base: Box = comptime .{ .padding = .all(2), .background = .rgb(0x111111) };
+    const danger: Partial(Box) = comptime .{ .background = .rgb(0xdc2626), .hover = .{ .background = .rgb(0xb91c1c) } };
+    const at_compile_time = comptime base.with(danger).with(.{ .padding = .all(4) });
+    // The partial reaches the run-time merge through a variable, so that
+    // nothing can fold it into a constant.
+    var runtime_danger = danger;
+    _ = &runtime_danger;
+    try std.testing.expectEqual(at_compile_time, base.with(runtime_danger).with(.{ .padding = .all(4) }));
+    try std.testing.expectEqual(geometry.Edges.all(4), at_compile_time.padding);
+    try std.testing.expectEqual(Color.rgb(0xdc2626), at_compile_time.background);
+}
+
+test "a class built in a comptime block is a value the compiler knows" {
+    const button = comptime (Box{ .clickable = true }).with(.{ .background = .rgb(0x2563eb) }).with(.{ .padding = .all(4) });
+    // Each of these is evaluated by the compiler, so this test does not
+    // build unless the merges folded into a constant.
+    comptime std.debug.assert(button.clickable);
+    comptime std.debug.assert(button.background.b == 0xeb);
+    comptime std.debug.assert(button.padding.left == 4);
+}
+
+test "a partial merged over another sets what a box would take from one after the other" {
+    const base: Box = .{ .gap = 3, .background = .rgb(0x111111) };
+    const under: Partial(Box) = .{ .background = .rgb(0x222222), .gap = 5, .clip = true };
+    const over: Partial(Box) = .{ .background = .rgb(0x333333), .radius = .all(2) };
+    const merged = merge(Box, under, over);
+    try std.testing.expectEqual(base.with(under).with(over), base.with(merged));
+    try std.testing.expectEqual(Color.rgb(0x333333), merged.background.?);
+    try std.testing.expectEqual(5, merged.gap.?);
+    try std.testing.expectEqual(null, merged.width);
+}
+
+test "a partial of a struct with an optional field can set it to null" {
+    const Look2 = Partial(Look);
+    const look: Look = .{ .background = .rgb(0x111111) };
+    const cleared: Look2 = .{ .background = @as(?Color, null) };
+    try std.testing.expectEqual(@as(?Color, null), cleared.background.?);
+    try std.testing.expectEqual(@as(??Color, null), (Look2{}).background);
+    try std.testing.expect(look.isSet());
+}
+
+test "resolved text properties take what a text sets over what it inherits" {
+    const outer: Inherited.Resolved = (Inherited.Resolved{}).with(.{ .font = .{ .family = .serif }, .size = 20, .color = .rgb(0x102030) });
+    const label = outer.with((Text{ .weight = .bold, .line_height = 24 }).inherited());
+    try std.testing.expectEqual(text.Font{ .family = .serif, .weight = .bold }, label.font);
+    try std.testing.expectEqual(20, label.size);
+    try std.testing.expectEqual(24, label.line_height);
+    try std.testing.expectEqual(Color.rgb(0x102030), label.color);
+    // A font of its own replaces the inherited one, family and all.
+    try std.testing.expectEqual(text.Font{ .family = .mono }, outer.with(.{ .font = .{ .family = .mono } }).font);
 }

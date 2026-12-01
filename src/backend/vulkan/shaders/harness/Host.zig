@@ -208,6 +208,16 @@ pub fn deinit(host: *Host) void {
     host.* = undefined;
 }
 
+/// Returns the host to the state `init` leaves it in, keeping its instance,
+/// device and memory: every atlas texel is zero and no report is pending.
+/// Tests that share one host call this before each scene, so that nothing
+/// one scene uploaded shows in the next.
+pub fn reset(host: *Host) Error!void {
+    host.reports.count = 0;
+    try host.clearAtlases(.sampled);
+    try host.expectNoReports();
+}
+
 /// The name of the device that draws.
 pub fn deviceName(host: *const Host) []const u8 {
     return std.mem.sliceTo(&host.device_name, 0);
@@ -434,19 +444,7 @@ fn createAtlases(host: *Host) Error!void {
 
     // A texel no test uploaded reads as nothing, and not as whatever the
     // memory held.
-    try host.begin();
-    for (host.atlases) |atlas| {
-        host.transition(atlas.handle, .undefined, .copy_target);
-        const nothing: vk.VkClearColorValue = .{ .float32 = @splat(0) };
-        const range: vk.VkImageSubresourceRange = .{
-            .aspectMask = vk.VK_IMAGE_ASPECT_COLOR_BIT,
-            .levelCount = 1,
-            .layerCount = vk.VK_REMAINING_ARRAY_LAYERS,
-        };
-        vk.vkCmdClearColorImage(host.commands, atlas.handle, vk.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &nothing, 1, &range);
-        host.transition(atlas.handle, .copy_target, .sampled);
-    }
-    try host.submit();
+    try host.clearAtlases(.undefined);
 
     const filter: vk.VkFilter = switch (host.options.filter) {
         .nearest => vk.VK_FILTER_NEAREST,
@@ -462,6 +460,24 @@ fn createAtlases(host: *Host) Error!void {
         .addressModeW = vk.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
     };
     try check(vk.vkCreateSampler(host.device, &sampler_info, null, &host.sampler));
+}
+
+/// Sets every texel of every page of both atlases to zero. `from` is what
+/// the atlases were last used for.
+fn clearAtlases(host: *Host, from: Use) Error!void {
+    try host.begin();
+    for (host.atlases) |atlas| {
+        host.transition(atlas.handle, from, .copy_target);
+        const nothing: vk.VkClearColorValue = .{ .float32 = @splat(0) };
+        const range: vk.VkImageSubresourceRange = .{
+            .aspectMask = vk.VK_IMAGE_ASPECT_COLOR_BIT,
+            .levelCount = 1,
+            .layerCount = vk.VK_REMAINING_ARRAY_LAYERS,
+        };
+        vk.vkCmdClearColorImage(host.commands, atlas.handle, vk.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &nothing, 1, &range);
+        host.transition(atlas.handle, .copy_target, .sampled);
+    }
+    try host.submit();
 }
 
 /// Creates the descriptor set that holds the atlases and the pipeline layout
@@ -578,6 +594,7 @@ fn createPipeline(host: *Host, program: Program, shaders: Shaders) Error!vk.VkPi
         .{ .location = 4, .format = vk.VK_FORMAT_R8G8B8A8_UNORM, .offset = @offsetOf(Record, "border_color") },
         .{ .location = 5, .format = vk.VK_FORMAT_R8_UINT, .offset = @offsetOf(Record, "kind") },
         .{ .location = 6, .format = vk.VK_FORMAT_R16_UINT, .offset = @offsetOf(Record, "page") },
+        .{ .location = 7, .format = vk.VK_FORMAT_R8G8B8A8_UNORM, .offset = @offsetOf(Record, "end_color") },
     };
     const vertex_input: vk.VkPipelineVertexInputStateCreateInfo = .{
         .sType = vk.VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,

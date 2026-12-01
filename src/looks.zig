@@ -57,6 +57,24 @@ fn override(paint: *Tape.Paint, look: style.Look) void {
     paint.border_color = look.border_color orelse paint.border_color;
 }
 
+/// The shadow and the gradient of an element that declared `base` and the
+/// looks of `target`, in `state`, with the looks taken in the order
+/// `resolve` takes them. A look colors a shadow the element declared and
+/// gives none to an element that declared none, so that the element keeps
+/// its number of records.
+pub fn resolveDecor(base: Tape.Decor, target: Tape.Target, state: State) Tape.Decor {
+    var decor = base;
+    if (state.focused) overrideDecor(&decor, target.focus);
+    if (state.hovered) overrideDecor(&decor, target.hover);
+    if (state.pressed) overrideDecor(&decor, target.active);
+    return decor;
+}
+
+fn overrideDecor(decor: *Tape.Decor, look: style.Look) void {
+    if (decor.shadow) |*shadow| shadow.color = look.shadow_color orelse shadow.color;
+    decor.gradient = look.gradient orelse decor.gradient;
+}
+
 /// Rewrites the record of the element `at` names to what the element paints
 /// in `state`, and returns whether that changed the record. An element that
 /// paint has not reached since its view last rendered has no record yet, and
@@ -73,12 +91,10 @@ pub fn apply(core: *Core, at: hit.Hit, state: State) bool {
 
     const nodes = tape.nodes.slice();
     const paint = resolve(nodes.items(.paint)[target.node], target, state);
-    const record = &segment.records.items[target.record];
-    const next = scene.quadOf(nodes.items(.rect)[target.node], paint);
-    if (std.meta.eql(record.*, next)) return false;
-    record.* = next;
-    segment.generation +%= 1;
-    return true;
+    const none: Tape.Decor = .{ .node = target.node, .shadow = null, .gradient = null, .opacity = 1 };
+    const base = if (tape.decorOf(target.node)) |index| tape.decors.items[index] else none;
+    const decor = resolveDecor(base, target, state);
+    return scene.repaint(segment, target.record, nodes.items(.rect)[target.node], paint, decor.shadow, decor.gradient, target.alpha);
 }
 
 const testing = std.testing;

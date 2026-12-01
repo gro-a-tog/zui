@@ -63,7 +63,10 @@ comptime {
 
 test {
     _ = @import("Connection.zig");
+    _ = @import("InputMethod.zig");
     _ = @import("Seat.zig");
+    _ = @import("Selections.zig");
+    _ = @import("Transfers.zig");
     _ = @import("Wake.zig");
     _ = @import("Window.zig");
     _ = @import("ffi/libwayland.zig");
