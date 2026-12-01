@@ -144,8 +144,6 @@ pub const Siblings = struct {
     /// The first of them, which may be a text. For the first element of a
     /// view, the element itself, which is an only child.
     first: u32,
-    /// One past the last of them and everything inside it.
-    end: u32,
     /// How many of them are no text.
     count: u32,
     /// The sibling the cursor is at, and how many before it are no text.
@@ -166,7 +164,7 @@ pub const Siblings = struct {
         while (at < end) : (at = ends[at]) {
             if (kinds[at] != .text) count += 1;
         }
-        return .{ .view = element.view, .first = first, .end = end, .count = count, .cursor = first, .before = 0 };
+        return .{ .view = element.view, .first = first, .count = count, .cursor = first, .before = 0 };
     }
 
     /// Whether `element` is one of these siblings.
