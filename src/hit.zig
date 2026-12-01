@@ -36,6 +36,12 @@
 //! moved as paint placed it, through the clips that apply to it and the
 //! offsets of the sticky elements around it.
 //!
+//! The top layer comes before all of it. An open anchored element, with what
+//! is inside it, draws above every view, so `find` tries the open elements
+//! first, from the last opened back. A point on one where no element takes
+//! it reaches nothing under it, as an element with a background takes a
+//! press in a browser.
+//!
 //! `find` walks each list back from its end and stops at the first match, as
 //! `findScalarLast` does in std/mem.zig. `Ancestors` is an iterator with a
 //! `next`, as `TokenIterator` is there.
@@ -89,8 +95,108 @@ pub fn handleOf(tape: *const Tape, node: u32) Handle {
 /// The element on top at `point`, in window coordinates, among those that
 /// have a flag of `wanted`. Null when no such element is there.
 pub fn find(core: *const Core, point: Point, wanted: Tape.Target.Flags) ?Hit {
+    if (core.overlays.open.items.len != 0) {
+        @branchHint(.unlikely);
+        return findOver(core, point, wanted);
+    }
     const views: Views = .of(core);
     return findIn(false, &views, &core.scene, Core.root, point, wanted, core.scene.scale);
+}
+
+/// `find` while an anchored element is open: the top layer first, then the
+/// views. Out of line, as `findStacked` is: with the top layer tried after
+/// `find` built its columns, a frame of the benchmark's scroll scene, which
+/// tests a point three times, cost 93 instructions more, where the test of
+/// an empty list before them costs it about three a test.
+noinline fn findOver(core: *const Core, point: Point, wanted: Tape.Target.Flags) ?Hit {
+    const views: Views = .of(core);
+    switch (findTop(core, &views, point, wanted)) {
+        .hit => |found| return found,
+        .blocked => return null,
+        .through => {},
+    }
+    return findIn(false, &views, &core.scene, Core.root, point, wanted, core.scene.scale);
+}
+
+/// What the top layer does with a point.
+pub const Topped = union(enum) {
+    /// An element inside an open anchored element takes it.
+    hit: Hit,
+    /// It is on an open anchored element where no element takes it, so it
+    /// reaches nothing under it.
+    blocked,
+    /// It is on no open anchored element.
+    through,
+};
+
+/// Where `point`, in window coordinates, falls in the top layer: the open
+/// anchored elements are tried from the last opened back, each where its
+/// view's origin was at the last frame.
+fn findTop(core: *const Core, views: *const Views, point: Point, wanted: Tape.Target.Flags) Topped {
+    const open = core.overlays.open.items;
+    var i = open.len;
+    while (i != 0) {
+        i -= 1;
+        const entry = open[i];
+        if (!entry.isPlaced(core)) continue;
+        const local: Point = .{ .x = point.x - entry.origin.x, .y = point.y - entry.origin.y };
+        switch (findAnchored(views, &core.scene, entry.view, entry.node, local, wanted, core.scene.scale)) {
+            .through => {},
+            else => |found| return found,
+        }
+    }
+    return .through;
+}
+
+/// Anchored element `node` of view `index` and what is inside it at
+/// `point`, in the view's coordinates: the element drawn on top there in
+/// the order of the last paint, as `findStacked` finds it, among its own
+/// elements and the views mounted inside it. No clip around the anchored
+/// element cuts it.
+fn findAnchored(views: *const Views, drawn: *const scene.Scene, index: u32, node: u32, point: Point, wanted: Tape.Target.Flags, scale: f32) Topped {
+    const tape = &views.tape[index];
+    const nodes = tape.nodes.slice();
+    const rects = nodes.items(.rect);
+    const layouts = nodes.items(.layout);
+    const end = nodes.items(.end)[node];
+    // A tape painted in its planes has no order of stacking contexts, and
+    // declaration order stands in for it.
+    const ranks: ?[]const u32 = if (isStacked(tape)) tape.positionScratch().?.rank.items else null;
+    var own: ?u32 = null;
+    var best: u32 = 0;
+    for (tape.targets.items, 0..) |target, i| {
+        if (target.node < node) continue;
+        if (target.node >= end) break;
+        if (!target.flags.hasAny(wanted)) continue;
+        const place = if (ranks) |rank| rank[target.node] else target.node;
+        if (place == position.none or (own != null and place < best)) continue;
+        const at = position.reach(tape, target.node, point, scale) orelse continue;
+        if (contains(rects[target.node], at)) {
+            own = @intCast(i);
+            best = place;
+        }
+    }
+    var under: ?Hit = null;
+    for (views.children[index].items) |child| {
+        const slot = views.slot[child];
+        if (slot < node or slot >= end) continue;
+        const place = if (ranks) |rank| rank[slot] else slot;
+        if (place == position.none or ((own != null or under != null) and place < best)) continue;
+        const at = position.reach(tape, slot, point, scale) orelse continue;
+        if (tape.clipOf(slot)) |clip| {
+            if (!contains(tape.clips.items[clip].rect, at)) continue;
+        }
+        const padding = layouts[slot].padding;
+        const inside: Point = .{ .x = at.x - rects[slot].x - padding.left, .y = at.y - rects[slot].y - padding.top };
+        if (findIn(false, views, drawn, child, inside, wanted, scale)) |found| {
+            under = found;
+            best = place;
+        }
+    }
+    if (under) |found| return .{ .hit = found };
+    if (own) |target| return .{ .hit = .{ .view = index, .target = target } };
+    const at = position.reach(tape, node, point, scale) orelse return .through;
+    return if (contains(rects[node], at)) .blocked else .through;
 }
 
 /// The columns of the views that a hit test reads, taken once for each

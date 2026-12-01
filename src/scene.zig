@@ -317,6 +317,18 @@ pub const Segment = struct {
     };
 };
 
+/// A run that draws above every view: the run of an anchored element, which
+/// `position.plan` paints into its view's segment last and with an empty
+/// cut, so that `compose` draws nothing of it where its view stands.
+/// `composeTop` draws it after everything else.
+pub const Top = struct {
+    segment: u32,
+    /// The run, as an index into the segment's `clips`.
+    run: u32,
+    /// Where the segment's origin is, in window coordinates.
+    offset: Point,
+};
+
 /// What a segment that `position.plan` ordered keeps so that a scroll moves
 /// its runs with no paint. Its runs do not stand in the order of its view's
 /// clips, and a clip may have more than one: its own, and a copy around each
@@ -608,6 +620,10 @@ pub const Scene = struct {
     /// The rasters of the paths the window draws, which paint keeps. A
     /// renderer does not read it.
     paths: path.Cache = .empty,
+    /// The runs that `composeTop` draws over everything, in the order it
+    /// draws them, which damage reads to find where a record of one shows.
+    /// A renderer does not read it.
+    top_layer: std.ArrayList(Top) = .empty,
 
     pub const empty: Scene = .{};
 
@@ -652,6 +668,7 @@ pub const Scene = struct {
         scene.uploads.deinit(gpa);
         scene.upload_bytes.deinit(gpa);
         scene.paths.deinit(gpa);
+        scene.top_layer.deinit(gpa);
         scene.* = undefined;
     }
 };
@@ -693,7 +710,10 @@ pub fn paint(
     // more.
     if (tape.decors.items.len == 0 and tape.transforms == null) return @call(.always_inline, paintTape, .{ false, false, false, scene, gpa, system, frame, tape, index, segments });
     if (tape.transforms) |transforms| {
-        if (transforms.items.len != 0) return paintSpatial(scene, gpa, system, frame, tape, index, segments);
+        if (transforms.items.len != 0) {
+            forgetTops(tape);
+            return paintSpatial(scene, gpa, system, frame, tape, index, segments);
+        }
         return paintPositioned(scene, gpa, system, frame, tape, index, segments);
     }
     return @call(.always_inline, paintTape, .{ true, false, false, scene, gpa, system, frame, tape, index, segments });
@@ -713,6 +733,12 @@ fn isHiding(tape: *const Tape) bool {
 fn forgetStacking(segment: *Segment) void {
     segment.stacking.sources.clearRetainingCapacity();
     if (segment.stacking.stickies) |stickies| stickies.clearRetainingCapacity();
+}
+
+/// Says that no run of the segment of `tape` draws above every view, for a
+/// paint that does not walk the steps of `position.plan`.
+fn forgetTops(tape: *Tape) void {
+    if (tape.positionScratch()) |scratch| scratch.tops.clearRetainingCapacity();
 }
 
 /// A rectangle past every edge, which cuts nothing.
@@ -738,6 +764,7 @@ noinline fn paintPositioned(
 ) @TypeOf(system.*).Error!void {
     if (tape.declaredPositions().len != 0) return paintStacked(scene, gpa, system, frame, tape, index, segments);
     forgetStacking(&scene.segments.items[index]);
+    forgetTops(tape);
     // A tape with a paragraph has a list of transforms too, so it comes
     // here, and paints its runs and inline boxes as the lines placed them.
     if (tape.declaredParagraphs().len != 0) {
@@ -754,7 +781,8 @@ noinline fn paintPositioned(
 /// positioned, that order is declaration order. Each element paints as
 /// `paintTape` paints it. A run's source goes into the segment's
 /// `Stacking`, so that a scroll finds every run of its clip and each sticky
-/// element's run.
+/// element's run. The run of each anchored element goes into the scratch's
+/// `tops`, for `composeTop`.
 fn paintStacked(
     scene: *Scene,
     gpa: Allocator,
@@ -776,13 +804,19 @@ fn paintStacked(
     const sticky_runs = stacking.stickies.?;
     const steps = scratch.steps.items;
     var runs: usize = 0;
-    for (steps) |step| runs += @intFromBool(step.kind == .open or step.kind == .copy or step.kind == .sticky);
+    var tops: usize = 0;
+    for (steps) |step| {
+        runs += @intFromBool(step.kind == .open or step.kind == .copy or step.kind == .sticky or step.kind == .top);
+        tops += @intFromBool(step.kind == .top);
+    }
     const nodes = tape.nodes.slice();
     try segment.records.ensureTotalCapacity(gpa, nodes.len + tape.decors.items.len);
     try segment.clips.ensureTotalCapacity(gpa, runs);
     try stacking.sources.ensureTotalCapacity(gpa, runs);
     try sticky_runs.ensureTotalCapacity(gpa, scratch.stickies.items.len);
     try scratch.pending.ensureTotalCapacity(gpa, runs);
+    try scratch.tops.ensureTotalCapacity(gpa, tops);
+    scratch.tops.clearRetainingCapacity();
     segment.records.clearRetainingCapacity();
     segment.children.clearRetainingCapacity();
     segment.clips.clearRetainingCapacity();
@@ -823,6 +857,16 @@ fn paintStacked(
                 // With no scroll container around it, it moves inside its
                 // parent's content box.
                 break :drawn sticky.bounds;
+            },
+            .top => drawn: {
+                const run: u32 = @intCast(segment.clips.items.len);
+                scratch.pending.appendAssumeCapacity(run);
+                // An empty cut, so that `compose` draws nothing of the run
+                // where its view stands.
+                openRun(segment, .{}, .{});
+                stacking.sources.appendAssumeCapacity(position.none);
+                scratch.tops.appendAssumeCapacity(.{ .node = step.index, .run = run });
+                break :drawn null;
             },
             .close => drawn: {
                 const clip = &segment.clips.items[scratch.pending.pop().?];
@@ -1691,6 +1735,71 @@ pub fn compose(scene: *Scene, gpa: Allocator, root: u32, comptime has_damage: bo
     composeSegment(true, scene, root, .{}, whole, 1, scene.damage.holds(.of(whole, scene.scale, scene.pixelSize())));
 }
 
+/// Draws the runs of `scene.top_layer` after what `compose` drew, in order:
+/// each where its segment's origin is, cut by the window alone and faded by
+/// nothing, with the views painted in it. `compose` drew nothing of them,
+/// since a top run has an empty cut, and nothing of the views in them,
+/// which it reached through that cut.
+///
+/// With `has_damage`, each view in a top run adds what it changed to the
+/// damage, as `compose` has it add it. The records of a top run's own view
+/// add theirs where `compose` reached them, and `placeRecord` finds where
+/// they show.
+pub fn composeTop(scene: *Scene, gpa: Allocator, comptime has_damage: bool) Allocator.Error!void {
+    // What `compose` passed over is all a top run can draw, so its bound
+    // holds again for the top runs together.
+    var count = scene.segments.items.len;
+    for (scene.segments.items) |*segment| count += segment.clips.items.len;
+    try scene.placements.ensureUnusedCapacity(gpa, count);
+    try scene.items.ensureUnusedCapacity(gpa, 2 * count);
+    const whole: Rect = .{ .w = scene.viewport.w, .h = scene.viewport.h };
+    for (scene.top_layer.items) |top| {
+        const clips = scene.segments.items[top.segment].clips.items;
+        // A paint that failed may have left the run out.
+        if (top.run >= clips.len) continue;
+        const run = clips[top.run];
+        composeSpan(has_damage, scene, top.segment, .{
+            .first = run.first,
+            .end = run.end,
+            .first_child = run.first_child,
+            .end_child = run.end_child,
+            .first_clip = top.run + 1,
+            .end_clip = run.end_clip,
+        }, .{ .x = top.offset.x + run.origin.x, .y = top.offset.y + run.origin.y }, whole, 1, run.end > run.first, if (has_damage) false else {});
+    }
+}
+
+/// The top run that run `run` of segment `index` is, or null when it is
+/// none.
+fn topOf(scene: *const Scene, index: u32, run: u32) ?Top {
+    for (scene.top_layer.items) |top| {
+        if (top.segment == index and top.run == run) return top;
+    }
+    return null;
+}
+
+/// A rectangle that holds everything top run `top` draws, in window
+/// coordinates: its records and the views painted in it, where
+/// `composeTop` draws them. Empty when the run draws nothing.
+pub fn topCovered(scene: *const Scene, top: Top) Rect {
+    const segment = &scene.segments.items[top.segment];
+    if (top.run >= segment.clips.items.len) return .{};
+    const run = segment.clips.items[top.run];
+    var covered: ?Rect = null;
+    for (segment.records.items[run.first..run.end]) |record| {
+        const rect = drawnRect(record);
+        covered = if (covered) |so_far| hull(so_far, rect) else rect;
+    }
+    for (segment.children.items[run.first_child..run.end_child]) |child| {
+        const bounds = scene.segments.items[child.segment].bounds;
+        const rect: Rect = .{ .x = child.origin.x + bounds.x, .y = child.origin.y + bounds.y, .w = bounds.w, .h = bounds.h };
+        covered = if (covered) |so_far| hull(so_far, rect) else rect;
+    }
+    const inside = covered orelse return .{};
+    const whole: Rect = .{ .w = scene.viewport.w, .h = scene.viewport.h };
+    return intersect(whole, .{ .x = top.offset.x + run.origin.x + inside.x, .y = top.offset.y + run.origin.y + inside.y, .w = inside.w, .h = inside.h });
+}
+
 /// What `compose` hands down about the damage: whether it holds all of a
 /// segment's clip, and nothing when it works out no damage.
 fn Damaged(comptime has_damage: bool) type {
@@ -1951,7 +2060,8 @@ pub fn drawnRect(record: Record) Rect {
 }
 
 /// Where `rect` shows when it is the rectangle of record `record` of
-/// segment `index`, placed as `compose` last placed the segment.
+/// segment `index`, placed as `compose` last placed the segment, or in a
+/// top run, as `composeTop` last placed it.
 fn placeRecord(scene: *const Scene, index: u32, record: u32, rect: Rect) Rect {
     const drawn = scene.drawn.items[index];
     var offset = drawn.placement.offset;
@@ -1964,11 +2074,24 @@ fn placeRecord(scene: *const Scene, index: u32, record: u32, rect: Rect) Rect {
             at = run.end_clip;
             continue;
         }
-        clip = intersect(clip, .{ .x = offset.x + run.rect.x, .y = offset.y + run.rect.y, .w = run.rect.w, .h = run.rect.h });
-        offset = .{ .x = offset.x + run.origin.x, .y = offset.y + run.origin.y };
+        enterRun(scene, index, at, &offset, &clip);
         at += 1;
     }
     return intersect(clip, .{ .x = offset.x + rect.x, .y = offset.y + rect.y, .w = rect.w, .h = rect.h });
+}
+
+/// Moves `offset` and cuts `clip` as run `run` of segment `index` moves and
+/// cuts what it holds, where the runs around it moved and cut them to. A
+/// top run starts afresh where `composeTop` placed it, cut by the window.
+fn enterRun(scene: *const Scene, index: u32, run: u32, offset: *Point, clip: *Rect) void {
+    const entered = scene.segments.items[index].clips.items[run];
+    if (scene.top_layer.items.len != 0) if (topOf(scene, index, run)) |top| {
+        offset.* = .{ .x = top.offset.x + entered.origin.x, .y = top.offset.y + entered.origin.y };
+        clip.* = .{ .w = scene.viewport.w, .h = scene.viewport.h };
+        return;
+    };
+    clip.* = intersect(clip.*, .{ .x = offset.x + entered.rect.x, .y = offset.y + entered.rect.y, .w = entered.rect.w, .h = entered.rect.h });
+    offset.* = .{ .x = offset.x + entered.origin.x, .y = offset.y + entered.origin.y };
 }
 
 /// Where the run of clip `run_index` of segment `index` showed when
@@ -1986,8 +2109,7 @@ pub fn shownClip(scene: *const Scene, index: u32, run_index: u32) Rect {
             outer = run.end_clip;
             continue;
         }
-        clip = intersect(clip, .{ .x = offset.x + run.rect.x, .y = offset.y + run.rect.y, .w = run.rect.w, .h = run.rect.h });
-        offset = .{ .x = offset.x + run.origin.x, .y = offset.y + run.origin.y };
+        enterRun(scene, index, outer, &offset, &clip);
         outer += 1;
     }
     const rect = clips[run_index].rect;

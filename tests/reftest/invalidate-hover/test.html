@@ -1,0 +1,25 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; outline: none; }
+  span { white-space: nowrap; flex-shrink: 0; }
+}
+</style>
+<style id="sheet">
+/* The pointer rests on the second button. Its hover rule sets only what a
+   look rewrites: the background, the border's color and the color of the
+   text inside, so zui rewrites its records and restyles nothing. */
+.page { flex-direction: row; padding: 20px; gap: 12px; }
+.button { width: 100px; height: 40px; padding: 8px; border: 2px solid #9ca3af; background-color: #e5e7eb; color: #111827; }
+.button:hover { background-color: #2563eb; border-color: #1e3a8a; color: #ffffff; }
+</style>
+<meta name="input" content="move 180 40">
+<div class="page">
+  <div class="button"><span>Save</span></div>
+  <div class="button"><span>Open</span></div>
+  <div class="button"><span>Close</span></div>
+</div>

@@ -26,11 +26,17 @@
 //!     `:valid` and `:read-write`. zui knows no element that lacks such a
 //!     state, so a negative matches every element that does not declare its
 //!     positive, where HTML matches only the elements that have the state.
+//!   - The user action pseudo-classes `:hover`, `:active`, `:focus`,
+//!     `:focus-visible` and `:focus-within`, from what `Input` says the
+//!     pointer and the keyboard are doing. Those in an entry's subject
+//!     compound, outside any argument, are left to the cascade, which
+//!     applies the entry while its element matches them, so a change of
+//!     them on an element matches nothing again. The rest are read as
+//!     matching runs, and `css.invalidate` finds what a change of them
+//!     reaches.
 //!
 //! What matches nothing yet:
 //!
-//!   - `:hover`, `:active`, `:focus`, `:focus-visible` and `:focus-within`,
-//!     which wait for invalidation.
 //!   - `:dir()`, `:lang()`, `:any-link`, `:link`, `:visited`,
 //!     `:local-link`, `:target`, `:target-within`, `:current`, `:past`,
 //!     `:future`, the resource states such as `:playing`, `:modal`,
@@ -46,12 +52,13 @@
 //!   - Rules inside `@scope`, which the cascade adds with its scoping roots.
 //!
 //! A pseudo-class that matches nothing makes `:not()` around it match
-//! everything: `:not(:hover)` matches every element until hover is known.
+//! everything: `:not(:target)` matches every element.
 
 const tree = @import("tree.zig");
 
 pub const Context = @import("match/check.zig").Context;
 pub const Index = @import("match/Index.zig");
+pub const Input = @import("match/Input.zig");
 pub const Matched = @import("match/Matched.zig");
 
 /// An element of a window, as matching names it.
@@ -61,6 +68,7 @@ pub const random = @import("match/random.zig");
 
 test {
     _ = Index;
+    _ = Input;
     _ = Matched;
     _ = @import("match/check.zig");
     _ = @import("match/Filter.zig");

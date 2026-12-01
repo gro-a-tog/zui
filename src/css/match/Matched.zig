@@ -25,6 +25,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Filter = @import("Filter.zig");
 const Index = @import("Index.zig");
+const Input = @import("Input.zig");
 const check = @import("check.zig");
 const tree = @import("../tree.zig");
 const Tape = @import("../../Tape.zig");
@@ -41,6 +42,12 @@ stats: Stats = .{},
 /// The views whose rules the last `refresh` found, each before the views
 /// it mounts, which is the order the cascade restyles them in.
 rematched: std.ArrayList(u32) = .empty,
+/// What the pointer and the keyboard are doing, which the user action
+/// pseudo-classes read. Its owner refreshes it before matching.
+input: Input = .{},
+/// The rules that `rematch` finds for one element, before they take the
+/// place of those it kept.
+found: std.ArrayList(u32) = .empty,
 
 pub const View = struct {
     /// The view's `renders` and key when its rules were found, or null for a
@@ -93,6 +100,8 @@ pub fn deinit(matched: *Matched, gpa: Allocator) void {
     matched.stack.deinit(gpa);
     matched.filter.deinit(gpa);
     matched.rematched.deinit(gpa);
+    matched.input.deinit(gpa);
+    matched.found.deinit(gpa);
     matched.* = undefined;
 }
 
@@ -162,6 +171,7 @@ pub fn matchView(matched: *Matched, gpa: Allocator, core: *const Core, index: *c
     context.records = results.records.items;
     context.records_view = row;
     context.kept = matched.views.items;
+    context.input = &matched.input;
     const filtering = index.has_ancestor_keys;
     matched.stack.clearRetainingCapacity();
     // A view that has not rendered yet has no element to start from.
@@ -192,6 +202,41 @@ pub fn matchView(matched: *Matched, gpa: Allocator, core: *const Core, index: *c
     }
     results.starts.appendAssumeCapacity(@intCast(results.rules.items.len));
     results.stamp = .{ .renders = core.views.items(.renders)[row], .key = core.views.items(.key)[row] };
+}
+
+/// Finds the rules of `element` again, in a view whose rules are kept, and
+/// returns whether they changed. It reads no ancestor filter, so it checks
+/// every entry of the buckets the element reaches that is not full. An
+/// element of a view whose rules are not kept, or whose body ran since,
+/// is left to `refresh`, and so is a text, which has no rules.
+pub fn rematch(matched: *Matched, gpa: Allocator, core: *const Core, index: *const Index, element: tree.Element) Allocator.Error!bool {
+    if (element.view >= matched.views.items.len) return false;
+    const results = &matched.views.items[element.view];
+    const stamp = results.stamp orelse return false;
+    const views = core.views.slice();
+    if (stamp.renders != views.items(.renders)[element.view] or stamp.key != views.items(.key)[element.view]) return false;
+    const nodes = views.items(.tape)[element.view].nodes.slice();
+    if (element.node >= nodes.len or nodes.items(.kind)[element.node] == .text) return false;
+
+    var context: check.Context = .init(core, index);
+    context.records = results.records.items;
+    context.records_view = element.view;
+    context.kept = matched.views.items;
+    context.input = &matched.input;
+    context.subject = element;
+    const declared = context.declaredOf(element);
+    const id = if (index.ids.count() != 0) context.idOf(element) else .none;
+    matched.found.clearRetainingCapacity();
+    try matched.matchElement(gpa, &context, element, declared, id, &matched.found, null);
+
+    const start = results.starts.items[element.node];
+    const end = results.starts.items[element.node + 1];
+    // The buckets are walked in one order, so the same rules come back in it.
+    if (std.mem.eql(u32, results.rules.items[start..end], matched.found.items)) return false;
+    try results.rules.replaceRange(gpa, start, end - start, matched.found.items);
+    const grown = @as(i64, @intCast(matched.found.items.len)) - (end - start);
+    for (results.starts.items[element.node + 1 ..]) |*after| after.* = @intCast(after.* + grown);
+    return true;
 }
 
 /// Appends to `rules` the entries that match `element`, from the buckets of
