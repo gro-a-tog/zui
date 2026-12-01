@@ -33,6 +33,7 @@ const input = @import("input.zig");
 const Pointer = @import("Pointer.zig");
 const style = @import("style.zig");
 const Tape = @import("Tape.zig");
+const TextInput = @import("TextInput.zig");
 const timer = @import("timer.zig");
 const view = @import("view.zig");
 const Core = @import("Window.zig");
@@ -678,8 +679,58 @@ pub fn typedText(ui: *const Ui, node: Node) ?[]const u8 {
     if (ui.mode != .event or ui.err != null) return null;
     return switch (ui.core.delivery.?) {
         .text => |*text| if (text.target == ui.keyOf(node)) text.text.slice() else null,
+        .action => TextInput.received(ui.core, .commit, ui.keyOf(node)),
         else => null,
     };
+}
+
+/// The text that a paste brought `node`, which asked for it with
+/// `requestPaste` and still has the focus. Null otherwise. The bytes are
+/// good while the body runs.
+pub fn pastedText(ui: *const Ui, node: Node) ?[]const u8 {
+    if (ui.mode != .event or ui.err != null) return null;
+    return TextInput.received(ui.core, .paste, ui.keyOf(node));
+}
+
+/// Puts a copy of `text` on `selection`, where other windows and other apps
+/// paste it from. Call it where an input query answered, as in
+/// `if (ui.wasAction(input.actions.copy)) ui.copy(.clipboard, selected)`.
+/// A body that runs to render copies nothing.
+pub fn copy(ui: *Ui, selection: input.Selection, text: []const u8) void {
+    if (ui.mode != .event or ui.err != null) return;
+    ui.core.text_input.copy(ui.core.gpa, selection, text) catch |err| {
+        ui.err = err;
+    };
+}
+
+/// Asks the platform for the text on `selection`, for the focused element.
+/// `pastedText` reports it in a later event pass, once it has arrived, if
+/// the element still has the focus. Call it where an input query answered,
+/// as `copy` is. Nothing happens while no element has the focus.
+pub fn requestPaste(ui: *Ui, selection: input.Selection) void {
+    if (ui.mode != .event or ui.err != null) return;
+    TextInput.requestPaste(ui.core, selection);
+}
+
+/// What an input method composes in `node`, which has the focus, or null.
+/// A body shows the text at the caret, apart from the element's own text,
+/// until the input method commits it or drops it. A change runs the body
+/// again. The text is good while the body runs.
+pub fn preedit(ui: *const Ui, node: Node) ?input.Preedit {
+    if (ui.err != null) return null;
+    return TextInput.preeditOf(ui.core, ui.keyOf(node));
+}
+
+/// Says that `node`, a focusable element, takes text, and where its caret
+/// is, in logical pixels from the element's top-left corner. While `node`
+/// has the focus, the platform's input method is on, and it shows what it
+/// offers beside the caret. A body reports the caret each time it renders,
+/// and runs again when the focus moves. A body that runs for an event
+/// reports nothing.
+pub fn reportCaret(ui: *Ui, node: Node, caret: geometry.Rect) void {
+    if (ui.mode != .render or ui.err != null) return;
+    ui.watch(.{ .focus = true });
+    TextInput.reportCaret(ui.core, ui.current, ui.keyOf(node), caret);
 }
 
 /// How far a wheel or a touchpad scrolled over `node`, in logical pixels,
