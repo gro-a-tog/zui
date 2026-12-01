@@ -135,9 +135,10 @@ A directory that would need a list of its files keeps none: `docs/research/`, `.
 | A build step has an entry in the verification map. | `lint/checks/steps-in-map.sh`. |
 | A project that fetches zui can build it, so the build reads only files that `.paths` of `build.zig.zon` names. | `lint/checks/package.sh`. |
 | No landing makes a scene of the benchmark cost more instructions per frame than `bench/baseline.zon` allows, unless its commit raises the baseline and says why. | `zig build bench-check`, which `land.sh` runs after the tests and the linters. |
+| A test binary runs each time it is asked and prints its count. | `lint/checks/test-runs.sh`, which refuses a test run that does not go through `build/tests.zig`. |
 | Evidence lives in the repository, not in a scratch directory, and a probe under `.audit/probes/` runs anywhere. | `lint/checks/no-scratch-paths.sh`. |
 | A recipe of the verification map states a test count as a floor, "at least N passed and none failed". | `lint/checks/recipe-counts.sh`. |
-| Each step of a recipe gives its own commands. | `lint/checks/recipe-steps.sh`. A break that edits more than one line is a patch in `.claude/skills/verify-zui/breaks/`. |
+| Each step of a recipe gives its own commands, which run as written: no placeholder, and no loop or copy in prose. | `lint/checks/recipe-steps.sh`. A break that edits more than one line is a patch in `.claude/skills/verify-zui/breaks/`. |
 | A proof command reaches no desktop display. | `capture.sh` of the `verify-zui` skill gives every command it runs outside a session of `compositor.sh` a Wayland display that no compositor serves, and no X display. |
 | No AI attribution line in a commit, and no private word in a commit, a branch or a tag. | `.githooks/commit-msg` and `.githooks/pre-push`. `.githooks/post-checkout` deletes a leftover branch by itself. |
 

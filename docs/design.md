@@ -154,7 +154,7 @@ How it stays fast, and what each point rests on:
 
 - **Work follows what changed, now for styles too.** A change of class, state or structure restyles only the elements whose selectors it can affect, as a browser's invalidation sets do, and an unchanged view keeps its styles, tape, layout and records.
 - **A stylesheet known at compile time is compiled.** Its rules are indexed by class, id and kind in the binary, and a rule that matches by class alone costs a lookup.
-- **No document, no script engine, no second process.** The app is native code that declares its elements, and the scene is retained on the GPU.
+- **No document, no script engine, no second process.** The app is native code that declares its elements, and the scene is retained on the GPU. zui links no browser engine and no JavaScript runtime. WebKitGTK appears in two places on the development machine only: the reference tests (`zig build reftest`) render the same HTML and CSS with it as the answer key for what correct CSS looks like, and the web benchmark runs it as the engine Tauri uses. A project that depends on zui never builds or loads it, which `lint/checks/package.sh` shows by building such a project from the package alone.
 
 `docs/research/css-engine.md` will hold the design of the style engine and the layout modes, and the roadmap holds the order they are built in.
 

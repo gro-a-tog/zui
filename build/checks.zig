@@ -32,6 +32,10 @@ pub fn add(b: *std.Build, lint_step: *std.Build.Step) void {
     // A project that fetches zui gets only the files that `.paths` of
     // build.zig.zon names, and every other test runs inside the repository.
     lint_step.dependOn(&script(b, "lint/checks/package.sh").step);
+
+    // A test run from the cache prints no count, so every test binary runs
+    // through build/tests.zig, which runs it each time.
+    lint_step.dependOn(&script(b, "lint/checks/test-runs.sh").step);
 }
 
 /// Runs a shell script from the repository root.
