@@ -116,6 +116,8 @@ pub const Text = struct {
     line_height: f32,
     color: geometry.Color,
     wrap: style.Wrap,
+    overflow: style.Text.Overflow = .visible,
+    max_lines: ?u32 = null,
     /// Whether `content` holds the size of this text.
     has_content: bool = false,
     /// The shaped line of this text, as the last layout or paint found it.
