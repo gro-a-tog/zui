@@ -105,3 +105,63 @@ Anything less is a ballpark, and say so when you quote it.
 
 One round is enough for a ballpark. It is never enough to choose between two
 designs.
+
+## The web side: Electron and Tauri
+
+`run-web.sh` runs the same scenes as web pages, in Electron and in Tauri, beside zui, so that "faster than a web app" is a number. `web/pages/` holds one page per scene, `grid.html` and `table.html`, written as a competent web developer would write them: the elements are made once, a `requestAnimationFrame` callback changes what the frame changes, a row of the grid is contained with CSS `contain` so that a change inside it stays inside it, and the table is a virtual list that keeps the same rows past each edge as zui's side does. Each page checks its colors and counts its elements and painted rectangles once its frames are done, and prints the same JSON fields as `zui-bench`, with `lib` set to `electron` or `tauri`.
+
+`web/electron/` is a minimal Electron app and `web/tauri/` a minimal Tauri 2 app, each opening one page in one window. They are benchmark targets, as gpui's checkout is, and not dependencies of zui.
+
+### Build each side
+
+Electron comes from npm, pinned in `web/electron/package.json`:
+
+```sh
+cd bench/web/electron && npm ci
+```
+
+npm 11.20 installed the package without running its install script, so the Electron binary was missing. If `node_modules/electron/dist/electron` does not exist after `npm ci`, run `node node_modules/electron/install.js` there.
+
+Tauri needs Rust 1.92 or newer and the WebKitGTK 4.1 development files. It was built with Rust 1.100.0 and WebKitGTK 2.54. On the owner's machine Rust 1.100.0 lives in `~/opt/rust-1.100.0/toolchain/bin`, and `run-web.sh` puts that directory first on `PATH`. `RUST_BIN` names another. `run-web.sh` builds it with `cargo build --release` before the rounds, because the app holds the pages in its binary and an old build would time old pages.
+
+### Run
+
+```sh
+bench/run-web.sh 5 >runs.jsonl
+bench/web/summarize.py <runs.jsonl
+```
+
+`run-web.sh [rounds] [frames|startup|idle|all]` takes 5 rounds and `all` by default. `frames` runs every configuration of `scenes.md` and the table once per round on each side, zui's with `zui-bench` as `run.sh` does, and reverses the order of the sides each round. The grid also runs on a fourth side, `tauri-ipc`, which the next section but one describes. `startup` opens the grid pages and the table on each web side, and each of zui's examples, once per round, and measures the time from the launch to the first frame of the scene on screen and the memory of the app's processes once the scene is up. `idle` opens the same apps, all of a round at once, each in a compositor of its own, and counts the wakeups and the CPU time of their threads over one minute in which nothing changes. It prints `uptime` on stderr before and after, and one JSON line per run on stdout.
+
+Every window opens inside the isolated compositor of the `verify-zui` skill, one compositor to a run. What each session left, the compositor's log, what the app printed, and a screenshot of each startup scene, is under `WEB_BENCH_STATE`, `.verify/web-bench/<time>` by default.
+
+`bench/summarize.py` reads the lines of `run.sh` only. `web/summarize.py` reads those of `run-web.sh`: a table of the frames with the ratio of each web side to zui, where a value above 1 means zui is faster, a table of the start-up time, the memory and the idle cost of each app, and a table of the ratio of each web app's median to zui's on each of those measures.
+
+### What a web sample holds
+
+A sample starts in the `requestAnimationFrame` callback, before the change, and ends when a message the callback posted to its own window arrives. The browser runs that message after the frame's style, layout, paint and commit, so the sample holds the work of `scenes.md` and leaves out raster and the GPU, which run on other threads. A page also reports the part of the median that its own script took, `script_median_ns`, and the style and layout it forced right after, `layout_median_ns`.
+
+- **Clocks.** Electron serves the pages with the headers of cross-origin isolation, and Chromium then steps `performance.now()` by 5 microseconds. WebKitGTK steps it by a whole millisecond even so. A Tauri frame therefore starts at a random point between two steps of the clock, which makes the step count right on average, and `web/summarize.py` reports the mean of a Tauri run instead of its median, marked with a dagger.
+- **The wheel.** A page cannot send itself a wheel event that scrolls. The `scroll` variant and the table set `scrollTop` in the frame's callback instead, and the table's list declares its rows in the same callback, as its scroll handler would. A web sample holds no input dispatch, where zui's does.
+- **The window.** The isolated compositor's window is 1280 by 720. A page lays its scene out at 1920 by 1080 and scales it down with a CSS transform to fit, which changes no layout.
+- **Raster in WebKitGTK.** Where WebKitGTK rasterizes a frame was not checked. If it paints tiles on its main thread before the message runs, a Tauri sample holds raster that an Electron sample leaves out. The time after style and layout, the frame less `script_median_ns` and `layout_median_ns`, is several times larger in Tauri than in Electron on the grid.
+
+### Tauri with its state in Rust
+
+A Tauri app keeps its state in Rust and sends each change to its page through Tauri's IPC. With `state=rust` in its query, which `run-web.sh` gives the `tauri-ipc` side, the grid page keeps no state of the scene. Every frame it calls the command `grid_advance` of `web/tauri/src/main.rs`, which changes the versions or the scroll offset in Rust as `scenes.md` says and returns what changed as binary 32-bit words, every color for `rebuild` and `text`, one index and color for `one-cell`, and the offset for `scroll`. The page keeps the result as it arrives and puts it in the DOM in the next `requestAnimationFrame` callback, as an app batches its DOM writes.
+
+A sample is the time from the call to the result's arrival, which holds both crossings of the IPC and the work in Rust, plus the time from the start of that callback to the end of its frame. The wait for the display's frame between the two is left out. The line also gives the two parts, `ipc_mean_ns` and `render_mean_ns`, and `ipc_noop_mean_ns`, the round trip of an empty command. A pushed event would cross the IPC once where a command crosses it twice, so the empty round trip says how much of `ipc_mean_ns` is the request. Once the frames are done the page asks Rust for every version and checks its colors against them.
+
+The table has no `tauri-ipc` side: its state is the scroll offset, which the browser keeps.
+
+### Start-up and memory
+
+A startup run sets `WAYLAND_DEBUG=1`, and `web/measure.py` reads the time of each `wl_surface.attach` from the compositor's log. The first frame of a zui example is its first buffer. A web page reports when it built its scene, and its first frame is the first buffer attached after that, since WebKitGTK attaches an empty window first. The clock starts in `web/session.sh`, just before the app, and leaves out the compositor's start.
+
+The memory is the proportional set size of every process under the app, summed, once the scene is up and the picture has settled. Shared pages count once, divided among the processes that map them. Memory that a GPU driver holds for the app is in neither the proportional nor the resident size.
+
+### Idle
+
+An idle round brings up every app of the round in a compositor of its own, all at once, waits for each scene to settle, and reads the counters of every thread of each app, then reads them again a minute later. A wakeup is a voluntary context switch, which a thread makes each time it sleeps. The CPU time is the sum of each thread's `schedstat`, in nanoseconds. A thread that ended in the minute takes its counts with it.
+
+zui has no window of the grid scenes, so a ratio of start-up, memory or idle cost sets the web table against `example-table`, a virtual list of 100,000 rows with text in its cells, and sets each grid page against the zui example that did worst on that measure.
