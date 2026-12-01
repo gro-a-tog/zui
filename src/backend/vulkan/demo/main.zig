@@ -40,7 +40,9 @@ fn logicalSize(size: [2]u32) zui.geometry.Size {
 fn drawToFile(init: std.process.Init, path: []const u8) !void {
     const gpa = init.gpa;
     const io = init.io;
-    var renderer: Renderer = try .init(gpa, io, .headless, default_size);
+    var context: Renderer.Context = try .init(gpa, io);
+    defer context.deinit();
+    var renderer: Renderer = try .init(gpa, io, &context, .headless, default_size);
     defer renderer.deinit();
     var drawn: scene.Scene = .empty;
     defer drawn.deinit(gpa);
@@ -65,6 +67,8 @@ fn drawToWindow(init: std.process.Init) !void {
     const window = try platform.openWindow(.{ .title = "zui vulkan demo", .size = logicalSize(default_size) });
     defer platform.closeWindow(window);
 
+    var context: Renderer.Context = try .init(gpa, io);
+    defer context.deinit();
     // A swapchain needs a window the compositor has configured, so the
     // renderer comes with the first `resize` event.
     var renderer: ?Renderer = null;
@@ -103,7 +107,7 @@ fn drawToWindow(init: std.process.Init) !void {
                 resizes += 1;
             }
         } else {
-            renderer = try .init(gpa, io, window.surface(), size);
+            renderer = try .init(gpa, io, &context, window.surface(), size);
         }
         target_size = size;
 

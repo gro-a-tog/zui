@@ -244,12 +244,46 @@ pub const Instance = struct {
             };
             if (rank > best_rank) {
                 best_rank = rank;
-                best = .{ .handle = handle, .queue_family = queue_family };
+                best = .{
+                    .handle = handle,
+                    .queue_family = queue_family,
+                    .has_swapchain = hasDeviceExtension(handle, c.VK_KHR_SWAPCHAIN_EXTENSION_NAME),
+                };
             }
         }
         return best orelse error.NoSuitableDevice;
     }
 };
+
+/// Whether the loader offers the two instance extensions that a Wayland
+/// surface needs.
+pub fn hasWaylandExtensions() bool {
+    var extensions: [64]c.VkExtensionProperties = undefined;
+    var count: u32 = extensions.len;
+    switch (c.vkEnumerateInstanceExtensionProperties(null, &count, &extensions)) {
+        c.VK_SUCCESS, c.VK_INCOMPLETE => {},
+        else => return false,
+    }
+    return hasExtension(extensions[0..count], c.VK_KHR_SURFACE_EXTENSION_NAME) and
+        hasExtension(extensions[0..count], c.VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME);
+}
+
+fn hasDeviceExtension(handle: c.VkPhysicalDevice, name: [*:0]const u8) bool {
+    var extensions: [512]c.VkExtensionProperties = undefined;
+    var count: u32 = extensions.len;
+    switch (c.vkEnumerateDeviceExtensionProperties(handle, null, &count, &extensions)) {
+        c.VK_SUCCESS, c.VK_INCOMPLETE => {},
+        else => return false,
+    }
+    return hasExtension(extensions[0..count], name);
+}
+
+fn hasExtension(extensions: []const c.VkExtensionProperties, name: [*:0]const u8) bool {
+    for (extensions) |*extension| {
+        if (std.mem.eql(u8, std.mem.sliceTo(&extension.extensionName, 0), std.mem.span(name))) return true;
+    }
+    return false;
+}
 
 fn hasValidationLayer() bool {
     var layers: [64]c.VkLayerProperties = undefined;
@@ -301,6 +335,8 @@ pub const PhysicalDevice = struct {
     handle: c.VkPhysicalDevice,
     /// A queue family that draws, and that presents when a surface was given.
     queue_family: u32,
+    /// Whether the device offers the swapchain extension.
+    has_swapchain: bool,
 };
 
 pub const Device = struct {
@@ -352,6 +388,13 @@ pub const Device = struct {
     pub fn deinit(device: *Device) void {
         c.vkDestroyDevice(device.handle, null);
         device.* = undefined;
+    }
+
+    /// Whether the device's queue can present to `surface`.
+    pub fn canPresent(device: Device, surface: Surface) Error!bool {
+        var supported: c.VkBool32 = c.VK_FALSE;
+        try check(c.vkGetPhysicalDeviceSurfaceSupportKHR(device.physical, device.queue_family, surface.handle, &supported));
+        return supported != c.VK_FALSE;
     }
 
     /// Blocks until the GPU has finished everything submitted so far.

@@ -42,6 +42,7 @@ const Rect = zui.geometry.Rect;
 const scene = zui.scene;
 const build_options = @import("build_options");
 const Renderer = @import("Renderer.zig");
+const test_context = @import("test_context.zig");
 
 /// The size of one cell, in logical pixels.
 const cell_width = 64;
@@ -441,7 +442,7 @@ test "the software renderer draws every kind of record as this one does" {
         defer drawn.deinit(gpa);
         try build(&drawn, scale);
 
-        var vulkan: Renderer = try .init(gpa, io, .headless, size);
+        var vulkan: Renderer = try .init(gpa, io, try test_context.get(), .headless, size);
         defer vulkan.deinit();
         try vulkan.draw(&drawn);
         const vulkan_pixels = try vulkan.readPixels(gpa);
