@@ -299,9 +299,8 @@ const Builder = struct {
                     const field = @tagName(tag);
                     const color = values.color() orelse return b.skip(index, .value);
                     if (!values.isEnd()) return b.skip(index, .value);
-                    var look: style.Look = @field(target.box, field) orelse .{};
+                    const look = &@field(target.box, field);
                     if (std.mem.eql(u8, mapping.fields[0], "background")) look.background = color else look.border_color = color;
-                    @field(target.box, field) = look;
                 },
             }
             return;
@@ -343,18 +342,12 @@ const Builder = struct {
             box.background = values.color() orelse return false;
         } else if (eql(u8, property, "border")) {
             const parts = values.border() orelse return false;
-            var border = box.border orelse style.Border{};
-            border.widths = .all(parts.width orelse 0);
-            border.color = parts.color orelse border.color;
-            box.border = border;
+            box.border.widths = .all(parts.width orelse 0);
+            if (parts.color) |color| box.border.color = color;
         } else if (eql(u8, property, "border-width")) {
-            var border = box.border orelse style.Border{};
-            border.widths = values.edges() orelse return false;
-            box.border = border;
+            box.border.widths = values.edges() orelse return false;
         } else if (eql(u8, property, "border-color")) {
-            var border = box.border orelse style.Border{};
-            border.color = values.color() orelse return false;
-            box.border = border;
+            box.border.color = values.color() orelse return false;
         } else if (eql(u8, property, "border-radius")) {
             const l = values.lengths() orelse return false;
             box.radius = .{ .top_left = l[0], .top_right = l[1], .bottom_right = l[2], .bottom_left = l[3] };
@@ -772,6 +765,16 @@ test "a sheet compiled at run time equals the same sheet compiled in the compile
 
 test "a disabled rule sets the look of a disabled element" {
     const app = comptime sheet(".button { background: #333; &:disabled { border-color: #999 } } .button:disabled { background: #999 }");
-    try std.testing.expectEqual(style.Look{ .background = .rgb(0x999999), .border_color = .rgb(0x999999) }, app.class("button").box.disabled.?);
+    const look: style.Partial(style.Look) = .{ .background = .rgb(0x999999), .border_color = .rgb(0x999999) };
+    try std.testing.expectEqualDeep(look, app.class("button").box.disabled);
     try std.testing.expectEqual(0, app.unmapped.len);
+}
+
+test "a class that sets only a border's color keeps the widths of the class under it" {
+    const app = comptime sheet(".edged { border: 3px solid #111 } .red { border-color: red } .wide { border-width: 1px 2px }");
+    const box = (style.Box{}).with(app.class("edged").with(app.class("red")).box);
+    try std.testing.expectEqual(style.Border{ .widths = .all(3), .color = .rgb(0xff0000) }, box.border);
+    try std.testing.expectEqual(box, (style.Box{}).with(app.class("edged").box).with(app.class("red").box));
+    const wide = (style.Box{}).with(app.class("red").box).with(app.class("wide").box);
+    try std.testing.expectEqual(style.Border{ .widths = .{ .top = 1, .right = 2, .bottom = 1, .left = 2 }, .color = .rgb(0xff0000) }, wide.border);
 }

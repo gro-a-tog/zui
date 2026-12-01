@@ -287,8 +287,9 @@ pub const Box = struct {
     /// class and the fields an element adds read as one value:
     /// `classes.button.with(classes.danger).with(.{ .padding = .all(4) })`.
     ///
-    /// A field is replaced whole. A partial that sets `border` sets its
-    /// widths and its color, as a field of a struct literal would.
+    /// Inside a struct of styles, such as `border` or `hover`, only the
+    /// fields the partial sets change: `.with(.{ .border = .{ .color = c } })`
+    /// keeps the box's border widths. Every other field is replaced whole.
     ///
     /// A merge whose values are all known at compile time folds into one
     /// constant where the compiler evaluates it: in a container-level
@@ -296,38 +297,85 @@ pub const Box = struct {
     /// in a body with a partial known only at run time writes only the
     /// fields it sets.
     pub inline fn with(box: Box, partial: Partial(Box)) Box {
-        var result = box;
-        inline for (@typeInfo(Box).@"struct".field_names) |name| {
-            if (@field(partial, name)) |value| @field(result, name) = value;
-        }
-        return result;
+        return overlay(Box, box, partial);
     }
 };
 
-/// A struct with the fields of `T` in the same order, each optional and null
-/// unless set. A partial of `Box` is a class: the fields it sets go over a
-/// box with `Box.with`, and over another partial with `merge`.
+/// A struct with the fields of `T` in the same order, each unset unless the
+/// partial sets it. A partial of `Box` is a class: the fields it sets go
+/// over a box with `Box.with`, and over another partial with `merge`.
 ///
-/// Made as `std.enums.EnumFieldStruct` makes its struct, in std/enums.zig. A
-/// field of `T` that is itself optional is doubly optional here, and a
-/// partial sets it to null with `@as(?F, null)`.
+/// A field whose type is a struct of styles, such as `Border` or `Look`, is
+/// a partial of that struct, so that a class sets only the fields it names
+/// inside it. A struct of styles is a struct with the default layout. A
+/// value with a layout of its own, such as `geometry.Edges` or `Color`, is
+/// set whole, as every other field is, and such a field is optional here
+/// and null unless set. A field of `T` that is itself optional is doubly
+/// optional, and a partial sets it to null with `@as(?F, null)`.
+///
+/// A partial of a struct of styles is made here and has no declarations, so
+/// a class writes its fields, `.border = .{ .widths = .all(1) }`, and not a
+/// constructor of the struct.
+///
+/// Made as `std.enums.EnumFieldStruct` makes its struct, in std/enums.zig,
+/// and nested by the layout of a field's type, as `std.meta.eql` in
+/// std/meta.zig compares a bitpack struct whole and walks any other.
 pub fn Partial(comptime T: type) type {
     const info = @typeInfo(T).@"struct";
+    @setEvalBranchQuota(walk_quota * info.field_names.len);
     var field_types: [info.field_names.len]type = undefined;
     var field_attrs: [info.field_names.len]std.lang.Type.Struct.FieldAttributes = undefined;
     for (info.field_types, &field_types, &field_attrs) |Field, *field_type, *attrs| {
-        field_type.* = ?Field;
-        attrs.* = .{ .default_value_ptr = &@as(?Field, null) };
+        if (isStyles(Field)) {
+            field_type.* = Partial(Field);
+            attrs.* = .{ .default_value_ptr = &@as(Partial(Field), .{}) };
+        } else {
+            field_type.* = ?Field;
+            attrs.* = .{ .default_value_ptr = &@as(?Field, null) };
+        }
     }
     return @Struct(.auto, null, info.field_names, &field_types, &field_attrs);
 }
 
+/// The backward branches the compiler may take for each field of a struct
+/// that `Partial`, `merge` or `Box.with` walks, the structs of styles in it
+/// included, as std/enums.zig sizes the quota of its own walks.
+const walk_quota = 100;
+
+/// Whether a field of type `T` holds a struct of styles, which a partial
+/// sets field by field.
+fn isStyles(comptime T: type) bool {
+    return switch (@typeInfo(T)) {
+        .@"struct" => |info| info.layout == .auto and !info.is_tuple,
+        else => false,
+    };
+}
+
 /// The partial that sets what `over` sets, and what `under` sets where `over`
-/// leaves a field null. Classes compose with it before they meet a box.
+/// leaves a field unset, inside each struct of styles too. Classes compose
+/// with it before they meet a box.
 pub inline fn merge(comptime T: type, under: Partial(T), over: Partial(T)) Partial(T) {
     var result = under;
-    inline for (@typeInfo(T).@"struct".field_names) |name| {
-        if (@field(over, name)) |value| @field(result, name) = value;
+    const info = @typeInfo(T).@"struct";
+    @setEvalBranchQuota(walk_quota * info.field_names.len);
+    inline for (info.field_names, info.field_types) |name, Field| {
+        if (comptime isStyles(Field)) {
+            @field(result, name) = merge(Field, @field(under, name), @field(over, name));
+        } else if (@field(over, name)) |value| @field(result, name) = value;
+    }
+    return result;
+}
+
+/// `value` with every field that `partial` sets put over it, and inside
+/// each struct of styles, the fields that its partial sets.
+inline fn overlay(comptime T: type, value: T, partial: Partial(T)) T {
+    var result = value;
+    const info = @typeInfo(T).@"struct";
+    @setEvalBranchQuota(walk_quota * info.field_names.len);
+    inline for (info.field_names, info.field_types) |name, Field| {
+        if (comptime isStyles(Field)) {
+            @field(result, name) = overlay(Field, @field(value, name), @field(partial, name));
+        } else if (@field(partial, name)) |set| @field(result, name) = set;
     }
     return result;
 }
@@ -499,6 +547,21 @@ test "a partial merged over another sets what a box would take from one after th
     try std.testing.expectEqual(Color.rgb(0x333333), merged.background.?);
     try std.testing.expectEqual(5, merged.gap.?);
     try std.testing.expectEqual(null, merged.width);
+}
+
+test "a partial sets only the fields it names inside a struct of styles" {
+    const edged: Partial(Box) = .{ .border = .{ .widths = .all(3), .color = .rgb(0x111111) }, .hover = .{ .background = .rgb(0x222222) } };
+    const recolored: Partial(Box) = .{ .border = .{ .color = .rgb(0x333333) }, .hover = .{ .border_color = .rgb(0x444444) } };
+    const box = (Box{}).with(edged).with(recolored);
+    try std.testing.expectEqual(Border{ .widths = .all(3), .color = .rgb(0x333333) }, box.border);
+    try std.testing.expectEqual(Look{ .background = .rgb(0x222222), .border_color = .rgb(0x444444) }, box.hover);
+    try std.testing.expectEqual(box, (Box{}).with(merge(Box, edged, recolored)));
+    // A value with a layout of its own is set whole.
+    const padded = (Box{ .padding = .{ .top = 1, .right = 2, .bottom = 3, .left = 4 } }).with(.{ .padding = .all(5) });
+    try std.testing.expectEqual(geometry.Edges.all(5), padded.padding);
+    // A look's field that a partial sets to null goes back to what the
+    // element declared.
+    try std.testing.expectEqual(Look{ .border_color = .rgb(0x444444) }, box.with(.{ .hover = .{ .background = @as(?Color, null) } }).hover);
 }
 
 test "a disabled box asks for no input and no look, and keeps its shape" {
