@@ -21,8 +21,8 @@
             .hash = "wayland-0.5.0-dev-lQa1kgTQAQBz1XpFMDCmQS4--ue-umvNWqreT9tqdAbN",
         },
         .xkbcommon = .{
-            .url = "git+https://github.com/gro-a-tog/zig-xkbcommon#87e0910e12af79cbb74a37143c881abea32c96b7",
-            .hash = "xkbcommon-0.4.0-dev-VDqIe3a9AQDQa1H4Vh7__mVphznD-7tyNWdnjFgf-9fC",
+            .url = "git+https://github.com/gro-a-tog/zig-xkbcommon#b79704d117841978baa52ebec60e56a32a803565",
+            .hash = "xkbcommon-0.4.0-dev-VDqIe0LJAQBTA3CDit2OyPrJtR2pMhHo2qcMYKZTFY1A",
         },
         .zigimg = .{
             .url = "git+https://github.com/gro-a-tog/zigimg#cdbbdf285ea1dd862c83a8644714e4a9a67c3332",
