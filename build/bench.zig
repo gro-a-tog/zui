@@ -92,9 +92,10 @@ fn addWindows(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step)
 /// The native backend, made of the modules `build/native.zig` makes it of.
 /// `build.zig` runs this file before `build/vulkan.zig`, which adds the
 /// renderer module that `native.module` looks up, so this makes a renderer
-/// module of its own from the same files, the way `build/vulkan.zig` does.
-/// Once that file makes its module through a function that returns the same
-/// one on every call, as `build/wayland.zig` does, this can call
+/// module of its own from the same files, the way `build/vulkan.zig` does,
+/// and the screen reader's modules the way `build/native.zig` does. Once
+/// `build/vulkan.zig` makes its module through a function that returns the
+/// same one on every call, as `build/wayland.zig` does, this can call
 /// `native.module` instead.
 fn nativeBackend(b: *std.Build, zui: *std.Build.Module) *std.Build.Module {
     const target = zui.resolved_target.?;
@@ -120,6 +121,20 @@ fn nativeBackend(b: *std.Build, zui: *std.Build.Module) *std.Build.Module {
             .root_source_file = @import("shaders.zig").compileGlsl(b, name),
         });
     }
+    const bus = b.createModule(.{
+        .root_source_file = b.path("src/backend/linux/dbus/root.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    const provider = b.createModule(.{
+        .root_source_file = b.path("src/backend/linux/atspi/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "zui", .module = zui },
+            .{ .name = "dbus", .module = bus },
+        },
+    });
     return b.createModule(.{
         .root_source_file = b.path("src/backend/native/root.zig"),
         .target = target,
@@ -129,6 +144,7 @@ fn nativeBackend(b: *std.Build, zui: *std.Build.Module) *std.Build.Module {
             .{ .name = "wayland", .module = @import("wayland.zig").module(b, zui) },
             .{ .name = "vulkan", .module = renderer },
             .{ .name = "text", .module = @import("text.zig").module(b, zui) },
+            .{ .name = "atspi", .module = provider },
         },
     });
 }
