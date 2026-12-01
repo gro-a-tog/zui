@@ -95,7 +95,9 @@ pub fn main(init: std.process.Init) !void {
     std.mem.sort(u64, samples, {}, std.sort.asc(u64));
     std.mem.sort(u64, turns, {}, std.sort.asc(u64));
     var buffer: [1024]u8 = undefined;
-    var stdout = Io.File.stdout().writer(io, &buffer);
+    // Streaming, so that the runs of a loop redirected to one file follow
+    // one another instead of each writing at its start.
+    var stdout = Io.File.stdout().writerStreaming(io, &buffer);
     try stdout.interface.print(
         "{{\"renderer\":\"vulkan\",\"scene\":\"grid\",\"size\":\"large\",\"variant\":\"{s}\",\"frames\":{d},\"warmup\":{d}," ++
             "\"median_ns\":{d},\"p10_ns\":{d},\"p90_ns\":{d},\"min_ns\":{d},\"max_ns\":{d}," ++
