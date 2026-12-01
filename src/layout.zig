@@ -52,6 +52,7 @@ const Allocator = std.mem.Allocator;
 const geometry = @import("geometry.zig");
 const style = @import("style.zig");
 const Tape = @import("Tape.zig");
+const Ui = @import("Ui.zig");
 
 /// What a tape is laid out in.
 pub const Space = struct {
@@ -937,11 +938,13 @@ fn Pass(
             return inside + padding;
         }
 
-        /// The least width element `c` can take without its content running
-        /// out of it: CSS's min-content size, which a text has at its
-        /// longest word. It walks the subtree up, and leaves each element's
-        /// in its `x`, which nothing has placed yet. A mounted view's is its
-        /// content's, since zui asks a view for no other.
+        /// The least width the content of element `c` and its padding can
+        /// take without the content running out: CSS's min-content size,
+        /// which a text has at its longest word, whatever the width of `c`
+        /// says. It walks the subtree up, and leaves the least width each
+        /// descendant takes in its `x`, which nothing has placed yet. A
+        /// mounted view's is its content's, since zui asks a view for no
+        /// other.
         fn minContent(pass: Self, c: usize) Error!f32 {
             const columns = pass.columns;
             var i: usize = columns.end[c];
@@ -974,6 +977,7 @@ fn Pass(
                     },
                 };
                 const padded = inside + padding;
+                if (i == c) return padded;
                 const extra = boxExtra(flexbox, padding);
                 const own = switch (layout.width) {
                     .fit => |fit| @max(@min(padded, fit.max), fit.min),
@@ -983,7 +987,7 @@ fn Pass(
                 };
                 columns.rect[i].x = clampLimits(.horizontal, flexbox, extra, null, own);
             }
-            return columns.rect[c].x;
+            unreachable;
         }
 
         /// The hypothetical main size of child `c`, which `prepare` left
@@ -1265,7 +1269,7 @@ fn Pass(
                     .center => offset = @max(free, 0) / 2,
                     .end => offset = @max(free, 0),
                     .baseline => if (axis == .vertical) {
-                        offset = line.ascent - (if (mirror) size - pass.ascentOf(c) else pass.ascentOf(c));
+                        offset = line.ascent - before - (if (mirror) size - pass.ascentOf(c) else pass.ascentOf(c));
                     },
                     .last_baseline => if (axis == .vertical) {
                         const descent = if (mirror) size - pass.descentOf(c) else pass.descentOf(c);
@@ -2462,4 +2466,598 @@ test "the large grid of the benchmark" {
     // The last cell ends on the content box's far edge, 1911.
     try std.testing.expectEqual(geometry.Rect{ .x = 1903, .y = 999, .w = 8, .h = 6 }, grid.cellRect(tape, 99, 99));
     try grid.expectRows(tape);
+}
+
+/// A row `width` by `height` that declares `extra` on top.
+fn flexRow(width: f32, height: f32, extra: style.Box) style.Box {
+    var box = extra;
+    box.direction = .row;
+    box.width = .{ .fixed = width };
+    box.height = .{ .fixed = height };
+    return box;
+}
+
+/// A box `width` by `height` that declares `extra` on top.
+fn boxOf(width: f32, height: f32, extra: style.Box) style.Box {
+    var box = extra;
+    box.width = .{ .fixed = width };
+    box.height = .{ .fixed = height };
+    return box;
+}
+
+test "children shrink by their basis times their weight (flexbox 9.7)" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    const root = try append(&tape, .box, null, flexRow(300, 10, .{}));
+    const shrink: style.Box = .{ .height = .{ .fixed = 10 }, .min_width = .zero };
+    var a = shrink;
+    a.flex = .{ .shrink = 1, .basis = .{ .fixed = 200 } };
+    var b = shrink;
+    b.flex = .{ .shrink = 1, .basis = .{ .fixed = 100 } };
+    _ = try append(&tape, .box, root, a);
+    _ = try append(&tape, .box, root, b);
+    _ = try append(&tape, .box, root, b);
+
+    _ = try runBothWays(&tape, .{ .width = 800, .height = 600 });
+
+    // 100 is missing. The first child's basis is half of the 400 the three
+    // weigh, so it gives up 50, and the others 25 each.
+    try expectRects(&.{
+        .{ .x = 0, .y = 0, .w = 300, .h = 10 },
+        .{ .x = 0, .y = 0, .w = 150, .h = 10 },
+        .{ .x = 150, .y = 0, .w = 75, .h = 10 },
+        .{ .x = 225, .y = 0, .w = 75, .h = 10 },
+    }, tape);
+}
+
+test "a child that reaches its maximum freezes, and the others share what is left (flexbox 9.7)" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    const root = try append(&tape, .box, null, flexRow(400, 10, .{}));
+    const grow: style.Box = .{ .height = .{ .fixed = 10 }, .flex = .weight(1) };
+    var capped = grow;
+    capped.max_width = .{ .fixed = 50 };
+    _ = try append(&tape, .box, root, capped);
+    _ = try append(&tape, .box, root, grow);
+    _ = try append(&tape, .box, root, grow);
+
+    _ = try runBothWays(&tape, .{ .width = 800, .height = 600 });
+
+    // A third of 400 passes the first child's maximum, so it stops at 50
+    // and the other two share 350.
+    try expectRects(&.{
+        .{ .x = 0, .y = 0, .w = 400, .h = 10 },
+        .{ .x = 0, .y = 0, .w = 50, .h = 10 },
+        .{ .x = 50, .y = 0, .w = 175, .h = 10 },
+        .{ .x = 225, .y = 0, .w = 175, .h = 10 },
+    }, tape);
+}
+
+test "a child that reaches its minimum while shrinking freezes (flexbox 9.7)" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    const root = try append(&tape, .box, null, flexRow(300, 10, .{}));
+    _ = try append(&tape, .box, root, .{ .height = .{ .fixed = 10 }, .flex = .{ .shrink = 1, .basis = .{ .fixed = 200 } }, .min_width = .{ .fixed = 180 } });
+    _ = try append(&tape, .box, root, .{ .height = .{ .fixed = 10 }, .flex = .{ .shrink = 1, .basis = .{ .fixed = 200 } }, .min_width = .zero });
+
+    _ = try runBothWays(&tape, .{ .width = 800, .height = 600 });
+
+    // Each would give up 50, which takes the first below 180. It stays
+    // there, and the second gives up the other 80.
+    try expectRects(&.{
+        .{ .x = 0, .y = 0, .w = 300, .h = 10 },
+        .{ .x = 0, .y = 0, .w = 180, .h = 10 },
+        .{ .x = 180, .y = 0, .w = 120, .h = 10 },
+    }, tape);
+}
+
+test "weights that sum below one take that fraction of the free space (flexbox 9.7)" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    const root = try append(&tape, .box, null, flexRow(400, 10, .{}));
+    const quarter: style.Box = .{ .height = .{ .fixed = 10 }, .flex = .{ .grow = 0.25, .basis = .{ .fixed = 0 } } };
+    _ = try append(&tape, .box, root, quarter);
+    _ = try append(&tape, .box, root, quarter);
+
+    _ = try runBothWays(&tape, .{ .width = 800, .height = 600 });
+
+    try expectRects(&.{
+        .{ .x = 0, .y = 0, .w = 400, .h = 10 },
+        .{ .x = 0, .y = 0, .w = 100, .h = 10 },
+        .{ .x = 100, .y = 0, .w = 100, .h = 10 },
+    }, tape);
+}
+
+test "a child that shrinks stops at its content unless its minimum says less (flexbox 4.5)" {
+    for ([_]style.Length{ .auto, .zero }, [_]f32{ 120, 100 }) |minimum, width| {
+        var tape: Tape = .empty;
+        defer tape.deinit(std.testing.allocator);
+        const root = try append(&tape, .box, null, flexRow(100, 20, .{}));
+        const child = try append(&tape, .box, root, .{ .flex = .initial, .min_width = minimum });
+        _ = try append(&tape, .box, child, fixed(120, 10));
+
+        _ = try runBothWays(&tape, .{ .width = 800, .height = 600 });
+
+        try expectRects(&.{
+            .{ .x = 0, .y = 0, .w = 100, .h = 20 },
+            .{ .x = 0, .y = 0, .w = width, .h = 10 },
+            .{ .x = 0, .y = 0, .w = 120, .h = 10 },
+        }, tape);
+    }
+}
+
+test "an auto margin takes the free space before align_main does (flexbox 8.1)" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    const root = try append(&tape, .box, null, flexRow(300, 10, .{ .align_main = .center }));
+    _ = try append(&tape, .box, root, fixed(50, 10));
+    _ = try append(&tape, .box, root, fixed(50, 10));
+    _ = try append(&tape, .box, root, boxOf(50, 10, .{ .margin = .{ .left = .auto } }));
+
+    _ = try runBothWays(&tape, .{ .width = 800, .height = 600 });
+
+    // The specification's example: the last item of a menu pushed to the
+    // far end.
+    try expectRects(&.{
+        .{ .x = 0, .y = 0, .w = 300, .h = 10 },
+        .{ .x = 0, .y = 0, .w = 50, .h = 10 },
+        .{ .x = 50, .y = 0, .w = 50, .h = 10 },
+        .{ .x = 250, .y = 0, .w = 50, .h = 10 },
+    }, tape);
+}
+
+test "auto margins on every side center a child along both axes (flexbox 8.1)" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    const root = try append(&tape, .box, null, flexRow(300, 100, .{ .align_cross = .stretch }));
+    _ = try append(&tape, .box, root, boxOf(50, 20, .{ .margin = .auto }));
+    _ = try append(&tape, .box, root, .{ .width = .{ .fixed = 50 }, .margin = .{ .top = .auto } });
+
+    _ = try runBothWays(&tape, .{ .width = 800, .height = 600 });
+
+    // The first child's two margins along the row take 100 each. The
+    // second has a margin above it that takes the free space across, so it
+    // is not stretched and sits at the bottom with no height.
+    try expectRects(&.{
+        .{ .x = 0, .y = 0, .w = 300, .h = 100 },
+        .{ .x = 100, .y = 40, .w = 50, .h = 20 },
+        .{ .x = 250, .y = 100, .w = 50, .h = 0 },
+    }, tape);
+}
+
+test "space_around and space_evenly (flexbox 8.2)" {
+    for ([_]style.AlignMain{ .space_around, .space_evenly }, [_][3]f32{ .{ 20, 120, 220 }, .{ 30, 120, 210 } }) |alignment, xs| {
+        var tape: Tape = .empty;
+        defer tape.deinit(std.testing.allocator);
+        const root = try append(&tape, .box, null, flexRow(300, 10, .{ .align_main = alignment }));
+        for (0..3) |_| _ = try append(&tape, .box, root, fixed(60, 10));
+
+        _ = try runBothWays(&tape, .{ .width = 800, .height = 600 });
+
+        try expectRects(&.{
+            .{ .x = 0, .y = 0, .w = 300, .h = 10 },
+            .{ .x = xs[0], .y = 0, .w = 60, .h = 10 },
+            .{ .x = xs[1], .y = 0, .w = 60, .h = 10 },
+            .{ .x = xs[2], .y = 0, .w = 60, .h = 10 },
+        }, tape);
+    }
+}
+
+test "reverse places children from the far end, margins and all (flexbox 5.1)" {
+    for ([_]style.AlignMain{ .start, .end }, [_][2]f32{ .{ 250, 140 }, .{ 110, 0 } }) |alignment, xs| {
+        var tape: Tape = .empty;
+        defer tape.deinit(std.testing.allocator);
+        const root = try append(&tape, .box, null, flexRow(300, 10, .{ .reverse = true, .align_main = alignment }));
+        _ = try append(&tape, .box, root, boxOf(50, 10, .{ .margin = .{ .left = .{ .fixed = 10 } } }));
+        _ = try append(&tape, .box, root, fixed(100, 10));
+
+        _ = try runBothWays(&tape, .{ .width = 800, .height = 600 });
+
+        try expectRects(&.{
+            .{ .x = 0, .y = 0, .w = 300, .h = 10 },
+            .{ .x = xs[0], .y = 0, .w = 50, .h = 10 },
+            .{ .x = xs[1], .y = 0, .w = 100, .h = 10 },
+        }, tape);
+    }
+}
+
+test "order places children by ascending order, and by declaration within one (flexbox 5.4)" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    const root = try append(&tape, .box, null, flexRow(200, 10, .{}));
+    _ = try append(&tape, .box, root, boxOf(10, 10, .{ .order = 2 }));
+    _ = try append(&tape, .box, root, boxOf(20, 10, .{ .order = -1 }));
+    _ = try append(&tape, .box, root, fixed(30, 10));
+    _ = try append(&tape, .box, root, boxOf(40, 10, .{ .order = 2 }));
+
+    _ = try runBothWays(&tape, .{ .width = 800, .height = 600 });
+
+    try expectRects(&.{
+        .{ .x = 0, .y = 0, .w = 200, .h = 10 },
+        .{ .x = 50, .y = 0, .w = 10, .h = 10 },
+        .{ .x = 0, .y = 0, .w = 20, .h = 10 },
+        .{ .x = 20, .y = 0, .w = 30, .h = 10 },
+        .{ .x = 60, .y = 0, .w = 40, .h = 10 },
+    }, tape);
+}
+
+test "children that do not fit start a new line, with line_gap between lines (flexbox 9.3)" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    const root = try append(&tape, .box, null, flexRow(100, 25, .{ .wrap = .wrap, .gap = 10, .line_gap = 5 }));
+    for (0..4) |_| _ = try append(&tape, .box, root, fixed(40, 10));
+
+    // The mirror image is a column that wraps, which finds its lines in the
+    // pass down and places them across after.
+    _ = try runBothWays(&tape, .{ .width = 800, .height = 600 });
+
+    try expectRects(&.{
+        .{ .x = 0, .y = 0, .w = 100, .h = 25 },
+        .{ .x = 0, .y = 0, .w = 40, .h = 10 },
+        .{ .x = 50, .y = 0, .w = 40, .h = 10 },
+        .{ .x = 0, .y = 15, .w = 40, .h = 10 },
+        .{ .x = 50, .y = 15, .w = 40, .h = 10 },
+    }, tape);
+}
+
+test "a row that wraps fits the height of its lines" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    const root = try append(&tape, .box, null, .{ .direction = .row, .width = .{ .fixed = 100 }, .wrap = .wrap, .line_gap = 5 });
+    _ = try append(&tape, .box, root, fixed(60, 10));
+    _ = try append(&tape, .box, root, fixed(60, 30));
+    _ = try append(&tape, .box, root, fixed(30, 20));
+
+    _ = try run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, {}, noLeaf);
+
+    try expectRects(&.{
+        .{ .x = 0, .y = 0, .w = 100, .h = 45 },
+        .{ .x = 0, .y = 0, .w = 60, .h = 10 },
+        .{ .x = 0, .y = 15, .w = 60, .h = 30 },
+        .{ .x = 60, .y = 15, .w = 30, .h = 20 },
+    }, tape);
+}
+
+test "align_content places the lines in the free space across (flexbox 8.4)" {
+    const cases = [_]struct { style.AlignContent, [2]f32 }{
+        .{ .stretch, .{ 0, 50 } },
+        .{ .start, .{ 0, 10 } },
+        .{ .center, .{ 40, 50 } },
+        .{ .end, .{ 80, 90 } },
+        .{ .space_between, .{ 0, 90 } },
+        .{ .space_around, .{ 20, 70 } },
+        .{ .space_evenly, .{ 27, 63 } },
+    };
+    for (cases) |case| {
+        var tape: Tape = .empty;
+        defer tape.deinit(std.testing.allocator);
+        const root = try append(&tape, .box, null, flexRow(100, 100, .{ .wrap = .wrap, .align_content = case[0] }));
+        for (0..4) |_| _ = try append(&tape, .box, root, fixed(40, 10));
+
+        _ = try runBothWays(&tape, .{ .width = 800, .height = 600 });
+
+        const ys = case[1];
+        try expectRects(&.{
+            .{ .x = 0, .y = 0, .w = 100, .h = 100 },
+            .{ .x = 0, .y = ys[0], .w = 40, .h = 10 },
+            .{ .x = 40, .y = ys[0], .w = 40, .h = 10 },
+            .{ .x = 0, .y = ys[1], .w = 40, .h = 10 },
+            .{ .x = 40, .y = ys[1], .w = 40, .h = 10 },
+        }, tape);
+    }
+}
+
+test "lines that stretch stretch the children that stretch (flexbox 9.4)" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    const root = try append(&tape, .box, null, flexRow(100, 100, .{ .wrap = .wrap, .align_cross = .stretch }));
+    for (0..3) |_| _ = try append(&tape, .box, root, .{ .width = .{ .fixed = 40 } });
+    _ = try append(&tape, .box, root, fixed(40, 10));
+
+    _ = try runBothWays(&tape, .{ .width = 800, .height = 600 });
+
+    // The lines are 0 and 10 high, and each gets half of the 90 left. The
+    // fixed child keeps its height.
+    try expectRects(&.{
+        .{ .x = 0, .y = 0, .w = 100, .h = 100 },
+        .{ .x = 0, .y = 0, .w = 40, .h = 45 },
+        .{ .x = 40, .y = 0, .w = 40, .h = 45 },
+        .{ .x = 0, .y = 45, .w = 40, .h = 55 },
+        .{ .x = 40, .y = 45, .w = 40, .h = 10 },
+    }, tape);
+}
+
+test "wrap_reverse stacks the lines from the far end (flexbox 5.2)" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    const root = try append(&tape, .box, null, flexRow(100, 100, .{ .wrap = .wrap_reverse, .align_content = .start }));
+    for (0..3) |_| _ = try append(&tape, .box, root, fixed(40, 10));
+    _ = try append(&tape, .box, root, boxOf(40, 10, .{ .margin = .{ .bottom = .{ .fixed = 3 } } }));
+
+    _ = try runBothWays(&tape, .{ .width = 800, .height = 600 });
+
+    // The start across is the bottom, so a margin below a child is the one
+    // before it, and the second line is 13 high.
+    try expectRects(&.{
+        .{ .x = 0, .y = 0, .w = 100, .h = 100 },
+        .{ .x = 0, .y = 90, .w = 40, .h = 10 },
+        .{ .x = 40, .y = 90, .w = 40, .h = 10 },
+        .{ .x = 0, .y = 80, .w = 40, .h = 10 },
+        .{ .x = 40, .y = 77, .w = 40, .h = 10 },
+    }, tape);
+}
+
+test "align_self overrides the parent's align_cross (flexbox 8.3)" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    const root = try append(&tape, .box, null, flexRow(100, 50, .{ .align_cross = .center }));
+    _ = try append(&tape, .box, root, boxOf(10, 10, .{ .align_self = .end }));
+    _ = try append(&tape, .box, root, fixed(10, 10));
+    _ = try append(&tape, .box, root, .{ .width = .{ .fixed = 10 }, .align_self = .stretch });
+    _ = try append(&tape, .box, root, boxOf(10, 10, .{ .align_self = .start }));
+
+    _ = try runBothWays(&tape, .{ .width = 800, .height = 600 });
+
+    try expectRects(&.{
+        .{ .x = 0, .y = 0, .w = 100, .h = 50 },
+        .{ .x = 0, .y = 40, .w = 10, .h = 10 },
+        .{ .x = 10, .y = 20, .w = 10, .h = 10 },
+        .{ .x = 20, .y = 0, .w = 10, .h = 50 },
+        .{ .x = 30, .y = 0, .w = 10, .h = 10 },
+    }, tape);
+}
+
+test "a basis may be a percent or the content, whatever the size says (flexbox 7.2)" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    const root = try append(&tape, .box, null, flexRow(200, 10, .{}));
+    _ = try append(&tape, .box, root, .{ .height = .{ .fixed = 10 }, .flex = .{ .basis = .{ .percent = 0.25 } } });
+    const content = try append(&tape, .box, root, boxOf(100, 10, .{ .flex = .{ .basis = .content } }));
+    _ = try append(&tape, .box, content, fixed(30, 10));
+
+    _ = try runBothWays(&tape, .{ .width = 800, .height = 600 });
+
+    try expectRects(&.{
+        .{ .x = 0, .y = 0, .w = 200, .h = 10 },
+        .{ .x = 0, .y = 0, .w = 50, .h = 10 },
+        .{ .x = 50, .y = 0, .w = 30, .h = 10 },
+        .{ .x = 50, .y = 0, .w = 30, .h = 10 },
+    }, tape);
+}
+
+test "box_sizing, a minimum and a maximum on any element" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    const root = try append(&tape, .box, null, fixed(200, 200));
+    _ = try append(&tape, .box, root, .{ .width = .{ .fixed = 100 }, .padding = .all(10), .box_sizing = .content_box });
+    _ = try append(&tape, .box, root, .{ .width = .{ .fixed = 100 }, .min_width = .{ .fixed = 150 } });
+    _ = try append(&tape, .box, root, .{ .width = .fill, .max_width = .{ .percent = 0.5 } });
+    _ = try append(&tape, .box, root, .{ .width = .{ .fixed = 50 }, .padding = .all(5), .box_sizing = .content_box, .min_width = .{ .fixed = 60 } });
+
+    _ = try runBothWays(&tape, .{ .width = 800, .height = 600 });
+
+    // The padding comes on top of a content box's lengths, its minimum's
+    // too, and a percent maximum is of the parent's content box.
+    try expectRects(&.{
+        .{ .x = 0, .y = 0, .w = 200, .h = 200 },
+        .{ .x = 0, .y = 0, .w = 120, .h = 20 },
+        .{ .x = 0, .y = 20, .w = 150, .h = 0 },
+        .{ .x = 0, .y = 20, .w = 100, .h = 0 },
+        .{ .x = 0, .y = 20, .w = 70, .h = 10 },
+    }, tape);
+}
+
+test "margins keep siblings apart and count in a parent that fits" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    const root = try append(&tape, .box, null, .{ .gap = 5 });
+    _ = try append(&tape, .box, root, boxOf(50, 20, .{ .margin = .{ .top = .{ .fixed = 10 }, .left = .{ .fixed = 15 }, .bottom = .{ .fixed = 5 } } }));
+    _ = try append(&tape, .box, root, boxOf(50, 20, .{ .margin = .all(2) }));
+
+    const size = try runBothWays(&tape, .{ .width = 800, .height = 600 });
+
+    try std.testing.expectEqual(geometry.Size{ .w = 65, .h = 64 }, size);
+    try expectRects(&.{
+        .{ .x = 0, .y = 0, .w = 65, .h = 64 },
+        .{ .x = 15, .y = 10, .w = 50, .h = 20 },
+        .{ .x = 2, .y = 42, .w = 50, .h = 20 },
+    }, tape);
+}
+
+test "a percent margin is of the parent's width along both axes" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    const root = try append(&tape, .box, null, flexRow(200, 100, .{}));
+    _ = try append(&tape, .box, root, boxOf(20, 20, .{ .margin = .{ .top = .{ .percent = 0.1 }, .left = .{ .percent = 0.05 } } }));
+
+    _ = try run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, {}, noLeaf);
+
+    try expectRects(&.{
+        .{ .x = 0, .y = 0, .w = 200, .h = 100 },
+        .{ .x = 10, .y = 20, .w = 20, .h = 20 },
+    }, tape);
+}
+
+test "a root's margins place it and count in its size" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    _ = try append(&tape, .box, null, .{ .width = .fill, .height = .{ .fixed = 30 }, .margin = .symmetric(10, 4) });
+
+    const size = try runBothWays(&tape, .{ .width = 200, .height = 100 });
+
+    try std.testing.expectEqual(geometry.Size{ .w = 200, .h = 38 }, size);
+    try expectRects(&.{.{ .x = 10, .y = 4, .w = 180, .h = 30 }}, tape);
+}
+
+test "an aspect ratio gives a height from the width, and a width from a fixed height" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    const root = try append(&tape, .box, null, fixed(300, 300));
+    _ = try append(&tape, .box, root, .{ .width = .{ .fixed = 200 }, .aspect_ratio = 2 });
+    _ = try append(&tape, .box, root, .{ .height = .{ .fixed = 50 }, .aspect_ratio = 2 });
+    _ = try append(&tape, .box, root, .{ .width = .fill, .aspect_ratio = 3 });
+    const tall = try append(&tape, .box, root, .{ .width = .{ .fixed = 100 }, .aspect_ratio = 4 });
+    _ = try append(&tape, .box, tall, fixed(10, 40));
+
+    _ = try run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, {}, noLeaf);
+
+    // The last one's content is taller than its ratio allows, and wins.
+    try expectRects(&.{
+        .{ .x = 0, .y = 0, .w = 300, .h = 300 },
+        .{ .x = 0, .y = 0, .w = 200, .h = 100 },
+        .{ .x = 0, .y = 100, .w = 100, .h = 50 },
+        .{ .x = 0, .y = 150, .w = 300, .h = 100 },
+        .{ .x = 0, .y = 250, .w = 100, .h = 40 },
+        .{ .x = 0, .y = 250, .w = 10, .h = 40 },
+    }, tape);
+}
+
+test "baseline lines up the first baselines of a row's children (flexbox 8.3)" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    const root = try append(&tape, .box, null, .{ .direction = .row, .width = .{ .fixed = 200 }, .align_cross = .baseline });
+    _ = try append(&tape, .box, root, fixed(30, 20));
+    _ = try append(&tape, .box, root, fixed(30, 40));
+    const padded = try append(&tape, .box, root, .{ .padding = .{ .top = 5 } });
+    _ = try append(&tape, .box, padded, fixed(10, 10));
+    _ = try append(&tape, .box, root, boxOf(30, 10, .{ .margin = .{ .top = .{ .fixed = 6 } } }));
+
+    _ = try run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, {}, noLeaf);
+
+    // A box with no baseline has one at its bottom edge, and a box with
+    // children takes its first child's. Every baseline is at 40.
+    try expectRects(&.{
+        .{ .x = 0, .y = 0, .w = 200, .h = 40 },
+        .{ .x = 0, .y = 20, .w = 30, .h = 20 },
+        .{ .x = 30, .y = 0, .w = 30, .h = 40 },
+        .{ .x = 60, .y = 25, .w = 10, .h = 15 },
+        .{ .x = 60, .y = 30, .w = 10, .h = 10 },
+        .{ .x = 70, .y = 30, .w = 30, .h = 10 },
+    }, tape);
+}
+
+test "last_baseline lines up the last baselines at the end of the line" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    const root = try append(&tape, .box, null, flexRow(200, 100, .{ .align_cross = .last_baseline }));
+    _ = try append(&tape, .box, root, fixed(30, 20));
+    const padded = try append(&tape, .box, root, .{ .padding = .{ .bottom = 5 } });
+    _ = try append(&tape, .box, padded, fixed(10, 10));
+
+    _ = try run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, {}, noLeaf);
+
+    // The box's last baseline is its child's bottom edge, 5 above its own.
+    // Both baselines are at 95.
+    try expectRects(&.{
+        .{ .x = 0, .y = 0, .w = 200, .h = 100 },
+        .{ .x = 0, .y = 75, .w = 30, .h = 20 },
+        .{ .x = 30, .y = 85, .w = 10, .h = 15 },
+        .{ .x = 30, .y = 85, .w = 10, .h = 10 },
+    }, tape);
+}
+
+test "a flexbox layout reads nothing from the time before" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    const root = try append(&tape, .box, null, .{ .direction = .row, .width = .{ .fixed = 100 }, .wrap = .wrap, .align_cross = .baseline });
+    for (0..5) |i| _ = try append(&tape, .box, root, boxOf(30, @floatFromInt(10 + i), .{ .flex = .weight(1), .order = @intCast(i % 2) }));
+
+    _ = try run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, {}, noLeaf);
+    const first = try std.testing.allocator.dupe(geometry.Rect, tape.nodes.items(.rect));
+    defer std.testing.allocator.free(first);
+    for (tape.nodes.items(.rect), 0..) |*rect, i| rect.* = .{ .x = @floatFromInt(i * 7), .y = -3, .w = 1e9, .h = 0.5 };
+    _ = try run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, {}, noLeaf);
+
+    try expectRects(first, tape);
+}
+
+/// Leaves that hold words of these widths with a space of 5 between two,
+/// which wrap at the width they are given onto rows 10 high, as a text
+/// does.
+const Words = struct {
+    widths: []const f32,
+
+    fn size(words: Words, _: Tape.Node, width: ?f32) Allocator.Error!geometry.Size {
+        const space = 5;
+        var widest: f32 = 0;
+        var row_width: f32 = 0;
+        var rows: f32 = 1;
+        for (words.widths, 0..) |word, i| {
+            const next = if (i == 0) word else row_width + space + word;
+            if (i > 0 and width != null and next > width.?) {
+                widest = @max(widest, row_width);
+                row_width = word;
+                rows += 1;
+            } else {
+                row_width = next;
+            }
+        }
+        return .{ .w = @max(widest, row_width), .h = rows * 10 };
+    }
+};
+
+test "a text that shrinks stops at its longest word (flexbox 4.5)" {
+    for ([_]f32{ 100, 70 }, [_]f32{ 50, 40 }, [_]f32{ 30, 30 }) |container, width, height| {
+        var tape: Tape = .empty;
+        defer tape.deinit(std.testing.allocator);
+        const root = try append(&tape, .box, null, flexRow(container, 50, .{}));
+        _ = try append(&tape, .text, root, .{ .flex = .initial });
+        _ = try append(&tape, .box, root, fixed(50, 10));
+
+        const words: Words = .{ .widths = &.{ 30, 40, 20 } };
+        _ = try run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, words, Words.size);
+
+        // The text is 100 wide on one row. It gives up what the row lacks,
+        // down to its longest word, and wraps at the width it gets.
+        try expectRects(&.{
+            .{ .x = 0, .y = 0, .w = container, .h = 50 },
+            .{ .x = 0, .y = 0, .w = width, .h = height },
+            .{ .x = width, .y = 0, .w = 50, .h = 10 },
+        }, tape);
+    }
+}
+
+/// A view that declares a row that wraps, with margins, an order and an
+/// auto margin, through `Ui`.
+const Wrapping = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Wrapping, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .direction = .row, .width = .fill, .wrap = .wrap, .gap = 10, .line_gap = 4, .padding = .all(5) });
+        defer ui.close(root);
+        for (0..3) |i| {
+            const order: i32 = if (i == 0) 1 else 0;
+            ui.close(ui.open(.{ .width = .{ .fixed = 80 }, .height = .{ .fixed = 20 }, .order = order, .margin = .{ .top = .{ .fixed = 2 } }, .background = .rgb(0x101010) }));
+        }
+        ui.close(ui.open(.{ .width = .{ .fixed = 30 }, .height = .{ .fixed = 10 }, .margin = .{ .left = .auto }, .background = .rgb(0x202020) }));
+    }
+};
+
+test "a body's flexbox fields reach layout, and a warm frame allocates nothing" {
+    const TestWindow = @import("testing.zig").Window;
+    var failing: std.testing.FailingAllocator = .init(std.testing.allocator, .{});
+    var window: TestWindow = try .init(failing.allocator(), std.testing.io, Wrapping, .{}, .{ .size = .{ .w = 200, .h = 100 } });
+    defer window.deinit();
+    try window.frame();
+
+    const records = try window.renderer.records(std.testing.allocator);
+    defer std.testing.allocator.free(records);
+    var rects: [4]geometry.Rect = undefined;
+    for (records, &rects) |record, *rect| rect.* = record.rect;
+    // The content box is 190 wide. The first child declared goes last,
+    // after the small one, so the first line holds the second and third,
+    // and the small one's auto margin takes the free space of the second
+    // line ahead of the first. Records stay in declaration order.
+    try std.testing.expectEqualSlices(geometry.Rect, &.{
+        .{ .x = 115, .y = 33, .w = 80, .h = 20 },
+        .{ .x = 5, .y = 7, .w = 80, .h = 20 },
+        .{ .x = 95, .y = 7, .w = 80, .h = 20 },
+        .{ .x = 75, .y = 31, .w = 30, .h = 10 },
+    }, &rects);
+
+    const before = failing;
+    window.invalidate();
+    try window.frame();
+    try std.testing.expectEqual(before.allocations, failing.allocations);
+    try std.testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
 }
