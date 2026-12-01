@@ -56,6 +56,21 @@
 //!   and baselines, 8.3 to 8.4: `flexCross`, `alignLines` and `alignLine`.
 //! - 9.9, a container sized by its content: `flexContent`.
 //!
+//! A box that declares a `grid` template lays its children out by CSS Grid
+//! Layout Level 2 in `grid`, inside the same four passes: going up, it
+//! places its items and sizes its tracks at max-content to find its content
+//! (`gridContent`), and going down it sizes them in its content box and
+//! places each item (`gridArrange`). Its items' content sizes come from
+//! `minContent` and `contentOf`, and their own sizes, limits, margins and
+//! alignment from what they declared, which `gridItem` translates. A
+//! subgrid's children are items of the grid it is in, which places them, and
+//! a grid keeps its layout in the tape across renders, so that one whose
+//! placement did not change places nothing again. Layout takes no
+//! allocator, and a grid grows its lists, so the tape keeps the allocator its
+//! grids were declared with. Two steps of the specification wait: the second
+//! round of the grid sizing algorithm, since widths are final before any
+//! height is known, and baseline alignment, which starts an item instead.
+//!
 //! Rows and columns are what flexbox does with these mappings, which the
 //! tests check by laying out every tape both ways:
 //!
@@ -101,6 +116,7 @@ const geometry = @import("geometry.zig");
 const style = @import("style.zig");
 const Tape = @import("Tape.zig");
 const Ui = @import("Ui.zig");
+const css_grid = @import("layout/grid.zig");
 
 /// What a tape is laid out in.
 pub const Space = struct {
@@ -134,12 +150,16 @@ pub fn run(
     assert(space.scale > 0);
     // A tape that declares no flexbox lays out by passes that never look
     // for one, which cost what rows and columns cost before flexbox.
-    if (tape.flexboxes.items.len == 0) return runAs(false, Error, tape, space, context, leafSize);
-    return runAs(true, Error, tape, space, context, leafSize);
+    // A tape with a grid lays its grids out by `grid`, which reads the
+    // flexbox fields of the items too.
+    if (tape.grids.items.len != 0) return runAs(true, true, Error, tape, space, context, leafSize);
+    if (tape.flexboxes.items.len == 0) return runAs(false, false, Error, tape, space, context, leafSize);
+    return runAs(true, false, Error, tape, space, context, leafSize);
 }
 
 fn runAs(
     comptime flexible: bool,
+    comptime gridded: bool,
     comptime Error: type,
     tape: *Tape,
     space: Space,
@@ -153,7 +173,12 @@ fn runAs(
         @memset(index, Tape.Flexbox.none);
         for (tape.flexboxes.items, 0..) |flexbox, i| index[flexbox.node] = @intCast(i);
     }
-    const P = Pass(flexible, Error, @TypeOf(context), leafSize);
+    if (gridded) {
+        const index = nodes.items(.grid);
+        @memset(index, Tape.Grid.none);
+        for (tape.grids.items, 0..) |record, i| index[record.node] = @intCast(i);
+    }
+    const P = Pass(flexible, gridded, Error, @TypeOf(context), leafSize);
     const pass: P = .{
         .columns = .{
             .kind = nodes.items(.kind),
@@ -161,11 +186,15 @@ fn runAs(
             .layout = nodes.items(.layout),
             .flexbox = nodes.items(.flexbox),
             .flexboxes = tape.flexboxes.items,
+            .grid = if (gridded) nodes.items(.grid) else &.{},
+            .grids = tape.grids.items,
             .rect = nodes.items(.rect),
         },
         .context = context,
         .scale = space.scale,
+        .tape = tape,
     };
+    if (gridded) try prepareGrids(tape, pass.columns);
 
     var content = try @call(.always_inline, P.measure, .{ pass, .horizontal, 0, nodes.len, context });
     pass.placeRoot(.horizontal, space.width, content, space.width);
@@ -185,7 +214,29 @@ const Columns = struct {
     layout: []const Tape.Layout,
     flexbox: []const u32,
     flexboxes: []const Tape.Flexbox,
+    grid: []const u32,
+    grids: []Tape.Grid,
     rect: []geometry.Rect,
+
+    /// What element `i` declared of CSS grid, or null.
+    fn gridOf(columns: Columns, i: usize) ?*Tape.Grid {
+        const index = columns.grid[i];
+        return if (index == Tape.Grid.none) null else &columns.grids[index];
+    }
+
+    /// Whether element `n` lays out its children as a grid of its own,
+    /// which is a grid container that is not a subgrid of its parent's.
+    fn isGridRoot(columns: Columns, n: usize) bool {
+        const record = columns.gridOf(n) orelse return false;
+        return record.role == .root;
+    }
+
+    /// Whether element `n` is a subgrid, whose children the grid it is in
+    /// lays out.
+    fn isSubgrid(columns: Columns, n: usize) bool {
+        const record = columns.gridOf(n) orelse return false;
+        return record.role == .subgrid;
+    }
 
     /// What element `i` declared of flexbox, or the defaults when it
     /// declared none.
@@ -493,6 +544,7 @@ fn spreadLines(alignment: style.AlignContent, free: f32, count: u32) Spread {
 /// that receives it, as `run` takes `context` and `leafSize`.
 fn Pass(
     comptime flexible: bool,
+    comptime gridded: bool,
     comptime Error: type,
     comptime Context: type,
     comptime leafSize: fn (Context, node: Tape.Node, width: ?f32) Error!geometry.Size,
@@ -501,6 +553,8 @@ fn Pass(
         columns: Columns,
         context: Context,
         scale: f32,
+        /// The tape, whose grid layouts and scratch a grid reads.
+        tape: *Tape,
 
         const Self = @This();
 
@@ -526,7 +580,9 @@ fn Pass(
                 const rect = &columns.rect[i];
                 const has_flexbox = flexible and columns.flexbox[i] != Tape.Flexbox.none;
                 const content = switch (columns.kind[i]) {
-                    .box, .icon => if (has_flexbox) pass.flexContent(axis, i) else contentExtent(flexible, axis, columns, i) orelse pass.flexContent(axis, i),
+                    .box, .icon => if (gridded and columns.isGridRoot(i))
+                        try pass.gridContent(axis, i)
+                    else if (has_flexbox) pass.flexContent(axis, i) else contentExtent(flexible, axis, columns, i) orelse pass.flexContent(axis, i),
                     .slot, .text => try pass.leafContent(axis, i, context),
                 };
                 const padding = axis.leading(layout.padding) + axis.trailing(layout.padding);
@@ -853,7 +909,11 @@ fn Pass(
                     const leading = axis.leading(layout.padding);
                     const inner = @max(axis.extent(rect).* - leading - axis.trailing(layout.padding), 0);
                     const start = axis.position(rect).* + leading;
-                    if (flexible and columns.isFlexbox(n)) {
+                    if (gridded and columns.isGridRoot(n)) {
+                        try pass.gridArrange(axis, n, start, inner);
+                    } else if (gridded and columns.isSubgrid(n)) {
+                        // The grid it is in placed its children.
+                    } else if (flexible and columns.isFlexbox(n)) {
                         if (layout.direction == axis.direction()) {
                             try pass.flexMain(axis, n, start, inner);
                         } else {
@@ -997,6 +1057,8 @@ fn Pass(
             const inside: f32 = switch (columns.kind[c]) {
                 .box, .icon => if (columns.end[c] == c + 1)
                     0
+                else if (gridded and columns.isGridRoot(c))
+                    try pass.gridContent(axis, c)
                 else if (columns.flexbox[c] != Tape.Flexbox.none)
                     pass.flexContent(axis, c)
                 else
@@ -1026,6 +1088,7 @@ fn Pass(
                 const padding = layout.padding.left + layout.padding.right;
                 const inside: f32 = switch (columns.kind[i]) {
                     .box, .icon => blk: {
+                        if (gridded and columns.isGridRoot(i)) break :blk try pass.gridMinContent(i);
                         var sum: f32 = 0;
                         var most: f32 = 0;
                         var k = i + 1;
@@ -1059,6 +1122,132 @@ fn Pass(
                 columns.rect[i].x = clampLimits(.horizontal, flexbox, extra, null, own);
             }
             unreachable;
+        }
+
+        /// The content sizes of grid items that a grid asks for: a width
+        /// at min-content and at max-content, and a height at the width
+        /// the grid gave the item, each of its border box without its own
+        /// size, which the grid applies.
+        const GridSizes = struct {
+            pass: Self,
+            nodes: []const u32,
+
+            pub fn width(sizes: GridSizes, item: usize, size: css_grid.Intrinsic, known: ?f32) Error!f32 {
+                _ = known;
+                const c = sizes.nodes[item];
+                // An aspect ratio gives a width from a fixed height.
+                if (sizes.pass.transferred(.horizontal, c)) |extent| return extent;
+                return switch (size) {
+                    .min_content => try sizes.pass.minContent(c),
+                    .max_content => try sizes.pass.contentOf(.horizontal, c),
+                };
+            }
+
+            pub fn height(sizes: GridSizes, item: usize, known: f32) Error!f32 {
+                _ = known;
+                const c = sizes.nodes[item];
+                // And a height from the width the grid gave the item.
+                if (sizes.pass.transferred(.vertical, c)) |extent| return extent;
+                return try sizes.pass.contentOf(.vertical, c);
+            }
+        };
+
+        /// The grid of element `n`: its layout, template, items and the
+        /// elements they are.
+        const GridParts = struct {
+            layout: *css_grid.Layout,
+            template: *const css_grid.Template,
+            items: []const css_grid.Item,
+            nodes: []const u32,
+        };
+
+        fn gridParts(pass: Self, n: usize) GridParts {
+            const record = pass.columns.gridOf(n).?;
+            const tape = pass.tape;
+            return .{
+                .layout = &tape.grid_layouts.items[record.layout],
+                .template = record.template.?,
+                .items = tape.grid_items.items[record.first..record.last],
+                .nodes = tape.grid_nodes.items[record.first..record.last],
+            };
+        }
+
+        /// What the content box of element `n` is along `axis` before its
+        /// parent has a say: its fixed size less its padding, or null.
+        fn gridInner(pass: Self, comptime axis: Axis, n: usize) ?f32 {
+            const layout = &pass.columns.layout[n];
+            const padding = axis.leading(layout.padding) + axis.trailing(layout.padding);
+            const extra = boxExtra(pass.columns.flexboxOf(n), padding);
+            return switch (axis.sizing(layout)) {
+                .fixed => |length| @max(length + extra - padding, 0),
+                .fit, .grow, .percent => null,
+            };
+        }
+
+        fn gridSpaces(pass: Self, n: usize, width: ?f32) [2]css_grid.Space {
+            const w = width orelse pass.gridInner(.horizontal, n);
+            const h = pass.gridInner(.vertical, n);
+            return .{
+                if (w) |length| .definite(length) else .max_content,
+                if (h) |length| .definite(length) else .max_content,
+            };
+        }
+
+        /// What the grid of element `n` needs along `axis`: its tracks and
+        /// gaps in its fixed size, or at max-content, after placing its
+        /// items when the axis is the first.
+        fn gridContent(pass: Self, comptime axis: Axis, n: usize) Error!f32 {
+            const parts = pass.gridParts(n);
+            const gpa = pass.tape.grid_gpa.?;
+            const spaces = pass.gridSpaces(n, null);
+            if (axis == .horizontal) _ = try parts.layout.place(gpa, parts.template, parts.items, spaces);
+            const sizes: GridSizes = .{ .pass = pass, .nodes = parts.nodes };
+            try parts.layout.measure(gpa, gridAxis(axis), parts.items, sizes);
+            const space = spaces[@intFromBool(axis == .vertical)];
+            return try parts.layout.sizeTracks(gpa, gridAxis(axis), parts.template, parts.items, space);
+        }
+
+        /// The least width the grid of element `n` takes: its tracks under
+        /// a min-content constraint.
+        fn gridMinContent(pass: Self, n: usize) Error!f32 {
+            const parts = pass.gridParts(n);
+            const gpa = pass.tape.grid_gpa.?;
+            _ = try parts.layout.place(gpa, parts.template, parts.items, pass.gridSpaces(n, null));
+            const sizes: GridSizes = .{ .pass = pass, .nodes = parts.nodes };
+            try parts.layout.measure(gpa, .horizontal, parts.items, sizes);
+            const padding = pass.columns.layout[n].padding;
+            return try parts.layout.sizeTracks(gpa, .horizontal, parts.template, parts.items, .min_content) + padding.left + padding.right;
+        }
+
+        /// Sizes the tracks of the grid of element `n` along `axis` in its
+        /// content box, which starts at `start` and is `inner` long, and
+        /// places its items, those of its subgrids among them.
+        fn gridArrange(pass: Self, comptime axis: Axis, n: usize, start: f32, inner: f32) Error!void {
+            const columns = pass.columns;
+            const parts = pass.gridParts(n);
+            const gpa = pass.tape.grid_gpa.?;
+            const sizes: GridSizes = .{ .pass = pass, .nodes = parts.nodes };
+            if (axis == .horizontal) {
+                // An auto-fill repeat counts its tracks in the width it has.
+                if (try parts.layout.place(gpa, parts.template, parts.items, pass.gridSpaces(n, inner)))
+                    try parts.layout.measure(gpa, .horizontal, parts.items, sizes);
+            }
+            _ = try parts.layout.sizeTracks(gpa, gridAxis(axis), parts.template, parts.items, .definite(inner));
+            try parts.layout.arrange(gpa, gridAxis(axis), parts.template, parts.items, inner);
+            for (parts.nodes, 0..) |node, index| {
+                const rect = parts.layout.itemRect(index);
+                const target = &columns.rect[node];
+                switch (axis) {
+                    .horizontal => {
+                        target.x = start + rect.x;
+                        target.w = rect.w;
+                    },
+                    .vertical => {
+                        target.y = start + rect.y;
+                        target.h = rect.h;
+                    },
+                }
+            }
         }
 
         /// The hypothetical main size of child `c`, which `prepare` left
@@ -1385,6 +1574,142 @@ fn Pass(
 /// What the children of `n` need along `axis`: their sum and the gaps along
 /// the direction, and the largest of them across it. Null when a child
 /// needs the flexbox code instead, which only a `flexible` pass looks for.
+fn gridAxis(comptime axis: Axis) css_grid.Axis {
+    return switch (axis) {
+        .horizontal => .horizontal,
+        .vertical => .vertical,
+    };
+}
+
+/// Finds which elements lay out a grid of their own and which are subgrids
+/// of the grid they are in, and gathers the items of each grid of its own,
+/// its subgrids' items after each subgrid, into the tape's scratch.
+fn prepareGrids(tape: *Tape, columns: Columns) Allocator.Error!void {
+    const gpa = tape.grid_gpa.?;
+    for (tape.grids.items) |*record| record.role = if (record.template != null) .root else .item;
+    var subgrids: usize = 0;
+    for (tape.grids.items) |*record| {
+        if (record.role != .root) continue;
+        subgrids += markSubgrids(columns, record.node);
+    }
+    tape.grid_items.clearRetainingCapacity();
+    tape.grid_nodes.clearRetainingCapacity();
+    tape.grid_subgrids.clearRetainingCapacity();
+    // Items point at their subgrids, which must not move.
+    try tape.grid_subgrids.ensureTotalCapacity(gpa, subgrids);
+    var layouts: u32 = 0;
+    for (tape.grids.items) |*record| {
+        if (record.role != .root) continue;
+        record.layout = layouts;
+        layouts += 1;
+        record.first = @intCast(tape.grid_items.items.len);
+        try appendGridItems(tape, gpa, columns, record.node);
+        record.last = @intCast(tape.grid_items.items.len);
+    }
+    while (tape.grid_layouts.items.len < layouts) try tape.grid_layouts.append(gpa, .empty);
+}
+
+/// Marks the children of grid `n` that are subgrids, and theirs, and
+/// returns how many there are.
+fn markSubgrids(columns: Columns, n: usize) usize {
+    var count: usize = 0;
+    var c = n + 1;
+    while (c < columns.end[n]) : (c = columns.end[c]) {
+        const record = columns.gridOf(c) orelse continue;
+        if (record.template == null or !record.subgrid.isAny()) continue;
+        record.role = .subgrid;
+        count += 1 + markSubgrids(columns, c);
+    }
+    return count;
+}
+
+/// Appends the children of grid `n` as items, each subgrid followed by its
+/// own items.
+fn appendGridItems(tape: *Tape, gpa: Allocator, columns: Columns, n: usize) Allocator.Error!void {
+    var c = n + 1;
+    while (c < columns.end[n]) : (c = columns.end[c]) {
+        const index = tape.grid_items.items.len;
+        try tape.grid_items.append(gpa, gridItem(columns, c));
+        try tape.grid_nodes.append(gpa, @intCast(c));
+        if (!columns.isSubgrid(c)) continue;
+        try appendGridItems(tape, gpa, columns, c);
+        const record = columns.gridOf(c).?;
+        const padding = columns.layout[c].padding;
+        tape.grid_subgrids.appendAssumeCapacity(.{
+            .template = record.template.?.*,
+            .columns = record.subgrid.columns,
+            .rows = record.subgrid.rows,
+            .insets = .{ .top = padding.top, .right = padding.right, .bottom = padding.bottom, .left = padding.left },
+            .count = @intCast(tape.grid_items.items.len - index - 1),
+        });
+        tape.grid_items.items[index].subgrid = &tape.grid_subgrids.items[tape.grid_subgrids.items.len - 1];
+    }
+}
+
+/// What element `c` declares as a grid item, in the terms of `grid`: its
+/// place, its alignment, and its sizes as a border box.
+fn gridItem(columns: Columns, c: usize) css_grid.Item {
+    const layout = &columns.layout[c];
+    const flexbox = columns.flexboxOf(c);
+    const record = columns.gridOf(c);
+    var item: css_grid.Item = .{
+        .order = flexbox.order,
+        .align_self = switch (flexbox.align_self) {
+            .auto => .auto,
+            .stretch => .stretch,
+            // A baseline falls back to start, as CSS Box Alignment says.
+            .start, .baseline => .start,
+            .center => .center,
+            .end, .last_baseline => .end,
+        },
+        .margin = .{
+            .top = gridLength(flexbox.margin.top, 0),
+            .right = gridLength(flexbox.margin.right, 0),
+            .bottom = gridLength(flexbox.margin.bottom, 0),
+            .left = gridLength(flexbox.margin.left, 0),
+        },
+        .is_scroll_container = layout.scroll != .none,
+    };
+    if (record) |own| {
+        item.column = own.column;
+        item.row = own.row;
+        item.justify_self = own.justify_self;
+    }
+    const padding = layout.padding;
+    const across = boxExtra(flexbox, padding.left + padding.right);
+    const down = boxExtra(flexbox, padding.top + padding.bottom);
+    gridSizing(layout.width, flexbox.min_width, flexbox.max_width, across, &item.width, &item.min_width, &item.max_width);
+    gridSizing(layout.height, flexbox.min_height, flexbox.max_height, down, &item.height, &item.min_height, &item.max_height);
+    return item;
+}
+
+/// A length of `style` as `grid` takes it, with `extra` added to a fixed
+/// one.
+fn gridLength(length: style.Length, extra: f32) css_grid.Length {
+    return switch (length) {
+        .auto => .auto,
+        .fixed => |value| .{ .fixed = value + extra },
+        .percent => |fraction| .{ .percent = fraction },
+    };
+}
+
+/// An item's size along one axis and its limits from zui's sizing: `fit`
+/// is `auto` within its own limits, `grow` is `auto`, which the grid
+/// stretches, and `fixed` and `percent` are lengths.
+fn gridSizing(sizing: style.Sizing, min: style.Length, max: style.Length, extra: f32, size: *css_grid.Length, least: *css_grid.Length, most: *css_grid.Length) void {
+    size.* = switch (sizing) {
+        .fit, .grow => .auto,
+        .fixed => |length| .{ .fixed = @max(length, 0) + extra },
+        .percent => |fraction| .{ .percent = fraction },
+    };
+    least.* = gridLength(min, extra);
+    most.* = gridLength(max, extra);
+    if (sizing == .fit) {
+        if (least.* == .auto and sizing.fit.min > 0) least.* = .{ .fixed = sizing.fit.min };
+        if (most.* == .auto and std.math.isFinite(sizing.fit.max)) most.* = .{ .fixed = sizing.fit.max };
+    }
+}
+
 fn contentExtent(comptime flexible: bool, comptime axis: Axis, columns: Columns, n: usize) ?f32 {
     const layout = &columns.layout[n];
     const end = columns.end[n];
@@ -3165,4 +3490,100 @@ test "a child that declares its least height stretches to a line smaller than it
             .{ .x = 0, .y = 0, .w = 10, .h = 40 },
         }, tape);
     }
+}
+
+/// Appends an element as `append` does, with what it declares of CSS grid.
+fn appendGridded(tape: *Tape, kind: Tape.Kind, parent: ?Tape.Node, box: style.Box) !Tape.Node {
+    const node = try append(tape, kind, parent, box);
+    if (box.isGrid()) try tape.appendGrid(std.testing.allocator, .init(@backingInt(node), box));
+    return node;
+}
+
+test "a grid container places and sizes its children by CSS grid" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    const template: css_grid.Template = .{ .columns = &.{ .{ .track = .fixed(100) }, .{ .track = .fr(1) } }, .column_gap = .{ .fixed = 10 } };
+    const root = try appendGridded(&tape, .box, null, .{ .width = .{ .fixed = 300 }, .grid = &template });
+    // A fixed size is not stretched, and an auto one is.
+    _ = try appendGridded(&tape, .box, root, fixed(50, 20));
+    const fill = try appendGridded(&tape, .box, root, .{ .padding = .all(5) });
+    _ = try appendGridded(&tape, .box, fill, fixed(40, 30));
+    _ = try appendGridded(&tape, .box, root, .{ .grid_column = .lines(1, 3), .height = .{ .fixed = 10 } });
+
+    const size = try run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, {}, noLeaf);
+    try std.testing.expectEqual(geometry.Size{ .w = 300, .h = 50 }, size);
+    try expectRects(&.{
+        .{ .x = 0, .y = 0, .w = 300, .h = 50 },
+        .{ .x = 0, .y = 0, .w = 50, .h = 20 },
+        .{ .x = 110, .y = 0, .w = 190, .h = 40 },
+        .{ .x = 115, .y = 5, .w = 40, .h = 30 },
+        .{ .x = 0, .y = 40, .w = 300, .h = 10 },
+    }, tape);
+}
+
+test "a grid laid out again on the same tape allocates nothing" {
+    var failing: std.testing.FailingAllocator = .init(std.testing.allocator, .{});
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    const template: css_grid.Template = .{
+        .columns = &.{.{ .repeat = .{ .count = .auto_fill, .parts = &.{.{ .track = .minmax(.{ .fixed = 60 }, .{ .fr = 1 }) }} } }},
+        .is_dense = true,
+        .row_gap = .{ .fixed = 4 },
+    };
+    const root = try appendGridded(&tape, .box, null, .{ .width = .{ .fixed = 300 }, .grid = &template });
+    for (0..12) |index| {
+        const box: style.Box = if (index % 5 == 0) .{ .grid_column = .span(2), .padding = .all(2) } else .{ .padding = .all(2) };
+        const item = try appendGridded(&tape, .box, root, box);
+        _ = try appendGridded(&tape, .box, item, fixed(@floatFromInt(10 + index * 3), 20));
+    }
+    // The tape's grids take the allocator they were declared with.
+    tape.grid_gpa = failing.allocator();
+    _ = try run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, {}, noLeaf);
+    const before = failing;
+    _ = try run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, {}, noLeaf);
+    try std.testing.expectEqual(before.allocations, failing.allocations);
+    try std.testing.expectEqual(before.deallocations, failing.deallocations);
+    // The lists a grid kept go with the tape, which frees them with the
+    // allocator that grew them.
+    for (tape.grid_layouts.items) |*layout| layout.deinit(failing.allocator());
+    tape.grid_layouts.clearRetainingCapacity();
+}
+
+test "a subgrid's children line up with the rows of the grid it is in" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    const template: css_grid.Template = .{ .columns = &.{ .{ .track = .fixed(100) }, .{ .track = .fixed(100) } }, .rows = &.{ .{ .track = .auto }, .{ .track = .auto } } };
+    const card: css_grid.Template = .{};
+    const root = try appendGridded(&tape, .box, null, .{ .grid = &template });
+    for ([_][2]f32{ .{ 60, 20 }, .{ 20, 100 } }) |heights| {
+        const node = try appendGridded(&tape, .box, root, .{ .grid = &card, .subgrid = .{ .rows = true }, .grid_row = .span(2) });
+        for (heights) |height| _ = try appendGridded(&tape, .box, node, .{ .height = .{ .fixed = height } });
+    }
+    _ = try run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, {}, noLeaf);
+    // The first row is as high as the taller header, the second as the
+    // taller body, and each fixed height keeps its own.
+    try expectRects(&.{
+        .{ .x = 0, .y = 0, .w = 200, .h = 160 },
+        .{ .x = 0, .y = 0, .w = 100, .h = 160 },
+        .{ .x = 0, .y = 0, .w = 100, .h = 60 },
+        .{ .x = 0, .y = 60, .w = 100, .h = 20 },
+        .{ .x = 100, .y = 0, .w = 100, .h = 160 },
+        .{ .x = 100, .y = 0, .w = 100, .h = 20 },
+        .{ .x = 100, .y = 60, .w = 100, .h = 100 },
+    }, tape);
+}
+
+test "a grid item with an aspect ratio is as high as its width gives it" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    const template: css_grid.Template = .{ .columns = &.{ .{ .track = .fixed(120) }, .{ .track = .fixed(80) } }, .align_items = .start };
+    const root = try appendGridded(&tape, .box, null, .{ .grid = &template });
+    _ = try appendGridded(&tape, .box, root, .{ .aspect_ratio = 2 });
+    _ = try appendGridded(&tape, .box, root, .{ .height = .{ .fixed = 30 } });
+    _ = try run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, {}, noLeaf);
+    try expectRects(&.{
+        .{ .x = 0, .y = 0, .w = 200, .h = 60 },
+        .{ .x = 0, .y = 0, .w = 120, .h = 60 },
+        .{ .x = 120, .y = 0, .w = 80, .h = 30 },
+    }, tape);
 }

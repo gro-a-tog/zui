@@ -21,6 +21,7 @@ const accessibility = @import("accessibility.zig");
 const geometry = @import("geometry.zig");
 const icon = @import("icon.zig");
 const style = @import("style.zig");
+const grid = @import("layout/grid.zig");
 const text = @import("text.zig");
 const Tape = @This();
 
@@ -130,6 +131,44 @@ pub const Layout = struct {
     scroll: style.Scroll,
 };
 
+/// What an element declares of CSS grid: a template as a grid container,
+/// the axes it takes from its parent as a subgrid, and its place in its
+/// parent's grid. Few elements declare any, so it lives in `grids`.
+pub const Grid = struct {
+    /// The element, as an index into `nodes`.
+    node: u32,
+    template: ?*const grid.Template = null,
+    subgrid: grid.Axes = .{},
+    column: grid.Placement = .{},
+    row: grid.Placement = .{},
+    justify_self: grid.SelfAlignment = .auto,
+    /// Written by layout: whether the element lays out a grid of its own,
+    /// is a subgrid of the grid it is in, or is only an item, and for a grid
+    /// of its own, its layout among `grid_layouts` and its items in
+    /// `grid_items`.
+    role: Role = .item,
+    layout: u32 = 0,
+    first: u32 = 0,
+    last: u32 = 0,
+
+    pub const Role = enum(u2) { item, root, subgrid };
+
+    /// The `grid` of an element that declared none of it.
+    pub const none = std.math.maxInt(u32);
+
+    /// What `box` declares for the element at `node`.
+    pub inline fn init(node: u32, box: style.Box) Grid {
+        return .{
+            .node = node,
+            .template = box.grid,
+            .subgrid = box.subgrid,
+            .column = box.grid_column,
+            .row = box.grid_row,
+            .justify_self = box.justify_self,
+        };
+    }
+};
+
 /// What an element declares of flexbox and of CSS's box sizing past the
 /// rows and columns that `Layout` holds. Few elements declare any of it,
 /// so it lives in `flexboxes`, and an element that lacks it pays nothing
@@ -199,6 +238,9 @@ pub const Element = struct {
     /// `flexboxes`: the element's index there, or `Flexbox.none`. Left
     /// undefined otherwise, so that an element costs no store for it.
     flexbox: u32 = undefined,
+    /// Written by layout, before it reads it, on a tape that has `grids`:
+    /// the element's index there, or `Grid.none`.
+    grid: u32 = undefined,
     paint: Paint,
     /// By kind: for a box, its `hit.Handle`. For a slot, the index of the
     /// mounted view. For a text, its index in `texts`, and for an icon, its
@@ -671,6 +713,20 @@ clips: std.ArrayList(Clip) = .empty,
 last_clips: std.ArrayList(Clip) = .empty,
 /// What elements declared of flexbox.
 flexboxes: std.ArrayList(Flexbox) = .empty,
+/// What elements declared of CSS grid.
+grids: std.ArrayList(Grid) = .empty,
+/// What layout keeps for each grid container, by the order the tape
+/// declares them in, across renders, so that a grid laid out again finds its
+/// placement and its lists as it left them. Never shorter than it was.
+grid_layouts: std.ArrayList(grid.Layout) = .empty,
+/// Scratch of layout: the items of every grid container, the elements they
+/// are, and the subgrids among them.
+grid_items: std.ArrayList(grid.Item) = .empty,
+grid_nodes: std.ArrayList(u32) = .empty,
+grid_subgrids: std.ArrayList(grid.Subgrid) = .empty,
+/// The allocator the grids were declared with. Layout takes none, and a grid
+/// grows its lists while it lays out, so the tape keeps the one `Ui` gave it.
+grid_gpa: ?Allocator = null,
 /// The elements that paint a shadow, a gradient or an opacity, in
 /// declaration order.
 decors: std.ArrayList(Decor) = .empty,
@@ -695,6 +751,12 @@ pub fn deinit(tape: *Tape, gpa: Allocator) void {
     tape.clips.deinit(gpa);
     tape.last_clips.deinit(gpa);
     tape.flexboxes.deinit(gpa);
+    tape.grids.deinit(gpa);
+    for (tape.grid_layouts.items) |*layout| layout.deinit(gpa);
+    tape.grid_layouts.deinit(gpa);
+    tape.grid_items.deinit(gpa);
+    tape.grid_nodes.deinit(gpa);
+    tape.grid_subgrids.deinit(gpa);
     tape.decors.deinit(gpa);
     tape.accessibles.deinit(gpa);
     tape.* = undefined;
@@ -716,11 +778,19 @@ pub fn clearRetainingCapacity(tape: *Tape) void {
     tape.decors.clearRetainingCapacity();
     tape.accessibles.clearRetainingCapacity();
     tape.flexboxes.clearRetainingCapacity();
+    tape.grids.clearRetainingCapacity();
 }
 
 /// Keeps what an element declared of flexbox.
 pub fn appendFlexbox(tape: *Tape, gpa: Allocator, flexbox: Flexbox) Allocator.Error!void {
     try tape.flexboxes.append(gpa, flexbox);
+}
+
+/// Keeps what an element declared of CSS grid, and the allocator that
+/// layout grows the grids' lists with.
+pub fn appendGrid(tape: *Tape, gpa: Allocator, record: Grid) Allocator.Error!void {
+    tape.grid_gpa = gpa;
+    try tape.grids.append(gpa, record);
 }
 
 /// Appends a text and returns its index. `run` names bytes that are in

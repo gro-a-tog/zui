@@ -6,6 +6,7 @@ const std = @import("std");
 const geometry = @import("geometry.zig");
 const Tape = @import("Tape.zig");
 const text = @import("text.zig");
+const grid = @import("layout/grid.zig");
 const Color = geometry.Color;
 
 /// How an element sizes along one axis.
@@ -384,6 +385,21 @@ pub const Box = struct {
     /// Zero is none.
     aspect_ratio: f32 = 0,
     box_sizing: BoxSizing = .border_box,
+    /// Lays the children out in a grid by CSS Grid Layout, with this
+    /// template: CSS's `display: grid`. The template's lists, and the
+    /// names in a child's placement, must outlive the frame's layout, as
+    /// constants do.
+    grid: ?*const grid.Template = null,
+    /// Of a grid inside a grid, the axes whose tracks it takes from its
+    /// parent: CSS's `subgrid`.
+    subgrid: grid.Axes = .{},
+    /// Where the element goes in the grid of its parent: CSS's
+    /// `grid-column` and `grid-row`.
+    grid_column: grid.Placement = .{},
+    grid_row: grid.Placement = .{},
+    /// Where the element goes across the width of its grid area: CSS's
+    /// `justify-self`. `align_self` places it down the area's height.
+    justify_self: grid.SelfAlignment = .auto,
 
     background: Color = .transparent,
     border: Border = .{},
@@ -501,6 +517,14 @@ pub const Box = struct {
             box.align_self != .auto or box.flex.grow != 0 or box.flex.shrink != 0 or box.flex.basis != .auto or
             box.order != 0 or !box.margin.isZero() or box.min_width != .auto or box.max_width != .auto or
             box.min_height != .auto or box.max_height != .auto or box.aspect_ratio != 0 or box.box_sizing != .border_box;
+    }
+
+    /// Whether the element declares any of CSS grid, which is whether the
+    /// tape keeps a `Tape.Grid` for it.
+    pub inline fn isGrid(box: Box) bool {
+        return box.grid != null or box.subgrid.isAny() or box.justify_self != .auto or
+            box.grid_column.start != .auto or box.grid_column.end != .auto or
+            box.grid_row.start != .auto or box.grid_row.end != .auto;
     }
 
     /// Whether the element paints a shadow, a gradient or an opacity, which
