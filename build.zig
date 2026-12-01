@@ -34,6 +34,8 @@ pub fn build(b: *std.Build) void {
     // under build/, so that work on one part does not touch another's.
     @import("build/bench.zig").add(b, zui, test_step);
     @import("build/vulkan.zig").add(b, zui, test_step);
+    @import("build/shaders.zig").add(b, zui, test_step);
     @import("build/wayland.zig").add(b, zui, test_step);
+    @import("build/xkb.zig").add(b, zui, test_step);
     @import("build/text.zig").add(b, zui, test_step);
 }
