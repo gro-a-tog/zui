@@ -22,13 +22,22 @@ pub const Bus = struct {
     /// or on a name in Linux's abstract namespace.
     pub const Listen = enum { path, abstract };
 
+    /// The longest path of a socket that `dbus-daemon` listens on. Version
+    /// 1.16.2 refuses one of 100 bytes as "Socket name too long", though
+    /// `sockaddr.un` holds 108.
+    const max_socket_path = 99;
+
     /// Starts a bus and waits until it prints its address. Skips the test
-    /// on a machine without `dbus-daemon`.
+    /// on a machine without `dbus-daemon`, and a test of a bus on a path in
+    /// a checkout so deep that the path of the socket is too long for it,
+    /// as std/tar.zig skips a test of symbolic links where they cannot be
+    /// made.
     pub fn start(io: Io, listen: Listen) !Bus {
         var dir = std.testing.tmpDir(.{});
         errdefer dir.cleanup();
         var dir_buffer: [Io.Dir.max_path_bytes]u8 = undefined;
         const dir_path = dir_buffer[0..try dir.dir.realPath(io, &dir_buffer)];
+        if (listen == .path and dir_path.len + "/bus".len > max_socket_path) return error.SkipZigTest;
 
         var listen_buffer: [Io.Dir.max_path_bytes + 32]u8 = undefined;
         const listen_address = switch (listen) {
