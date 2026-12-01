@@ -170,6 +170,11 @@ pub const Envelope = struct {
 /// declares its actions as constants and switches on them as on the values
 /// of an enum.
 pub const Action = enum(u64) {
+    /// What a binding names to take its key back from the bindings outside
+    /// its context, as gpui's `NoAction` does. `match` says that no binding
+    /// takes the key, which then reaches the focused element with the text
+    /// it types.
+    none = 0,
     _,
 
     /// The action with this name. Names that hash alike are one action, so
@@ -186,6 +191,8 @@ pub const actions = struct {
     pub const focus_next: Action = .named("zui.focus_next");
     pub const focus_prev: Action = .named("zui.focus_prev");
     pub const copy: Action = .named("zui.copy");
+    /// Copies what is selected and deletes it.
+    pub const cut: Action = .named("zui.cut");
     pub const paste: Action = .named("zui.paste");
 };
 
@@ -211,6 +218,11 @@ pub const Binding = struct {
 /// which is the key that types it, so shift is always written out:
 /// `shift+a`, never `A`. A context is the name its element gives
 /// `Tape.Id.named`. An unknown key or modifier is a compile error.
+///
+/// The action `.none` takes a key back in a context, from the bindings of
+/// the contexts outside it:
+///
+///     .{ "space", .none, "zui.field" },
 pub fn keymap(comptime spec: anytype) [spec.len]Binding {
     return comptime bindings: {
         // Looking a key up by name costs branches in proportion to the
@@ -252,12 +264,13 @@ pub const default_keymap = keymap(.{
     .{ "ctrl+v", actions.paste },
 });
 
-/// The action bound to `pressed`, or null when no binding applies.
+/// The action bound to `pressed`, or null when no binding takes the key.
 ///
 /// `contexts` are the key contexts on the focus path, from the innermost
 /// out. A binding applies when its context is one of them or is `.none`.
 /// The binding of the innermost context wins, and `.none` is outside every
-/// other. Of two bindings in one context the later wins.
+/// other. Of two bindings in one context the later wins. A winner bound to
+/// `Action.none` takes nothing.
 pub fn match(bindings: []const Binding, pressed: Keystroke, contexts: []const Tape.Id) ?Action {
     var action: ?Action = null;
     var depth: usize = std.math.maxInt(usize);
@@ -274,7 +287,7 @@ pub fn match(bindings: []const Binding, pressed: Keystroke, contexts: []const Ta
             depth = binding_depth;
         }
     }
-    return action;
+    return if (action == .none) null else action;
 }
 
 pub const Wake = @import("input/Wake.zig");
@@ -395,4 +408,21 @@ test "match prefers the later of two bindings in one context" {
     // Order decides only inside one context: the menu still wins.
     const both = keymap(.{.{ "ctrl+c", second, "menu" }}) ++ app;
     try std.testing.expectEqual(second, match(&both, pressed, &.{menu}));
+}
+
+test "a binding to none takes a key back from the contexts outside its own" {
+    const field: Tape.Id = .named("field");
+    const toggle: Tape.Id = .named("toggle");
+    const bindings = default_keymap ++ keymap(.{
+        .{ "space", .none, "field" },
+        .{ "space", actions.activate, "toggle" },
+    });
+    const space: Keystroke = .{ .key = .space };
+    try std.testing.expectEqual(actions.activate, match(&bindings, space, &.{}));
+    try std.testing.expectEqual(null, match(&bindings, space, &.{field}));
+    // The other keys of the context outside keep their bindings.
+    try std.testing.expectEqual(actions.activate, match(&bindings, .{ .key = .enter }, &.{field}));
+    // A context further in binds the key again.
+    try std.testing.expectEqual(actions.activate, match(&bindings, space, &.{ toggle, field }));
+    try std.testing.expectEqual(null, match(&bindings, space, &.{ field, toggle }));
 }
