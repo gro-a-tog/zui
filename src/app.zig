@@ -62,7 +62,7 @@ pub const Stats = struct {
 /// window as an animation does, and its frames wait for the platform.
 /// Displays show at least 20 frames a second, so a slower timer never draws
 /// faster than one, and it asks the platform for nothing.
-pub const motion_period: Io.Duration = .fromMilliseconds(50);
+const motion_period: Io.Duration = .fromMilliseconds(50);
 
 /// An app whose windows open on `Backend.Platform` and draw with
 /// `Backend.Renderer`.
