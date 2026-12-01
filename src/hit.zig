@@ -25,6 +25,7 @@ const geometry = @import("geometry.zig");
 const Tape = @import("Tape.zig");
 const view = @import("view.zig");
 const Core = @import("Window.zig");
+const Segment = @import("scene.zig").Segment;
 const Point = geometry.Point;
 const Rect = geometry.Rect;
 const Rows = std.MultiArrayList(view.Record);
@@ -41,25 +42,26 @@ pub const Hit = struct {
 /// The element on top at `point`, in window coordinates, among those that
 /// have a flag of `wanted`. Null when no such element is there.
 pub fn find(core: *const Core, point: Point, wanted: Tape.Target.Flags) ?Hit {
-    return findIn(core.views.slice(), Core.root, point, wanted, core.scene.scale);
+    return findIn(core.views.slice(), core.scene.segments.items, Core.root, point, wanted, core.scene.scale);
 }
 
 /// The element on top at `point` in view `index` and the views under it.
 /// `point` is in the view's own coordinates.
-fn findIn(views: Rows.Slice, index: u32, point: Point, wanted: Tape.Target.Flags, scale: f32) ?Hit {
+fn findIn(views: Rows.Slice, segments: []const Segment, index: u32, point: Point, wanted: Tape.Target.Flags, scale: f32) ?Hit {
     // A tape that changed since its layout has no rectangles yet.
     if (views.items(.dirty)[index].layout) return null;
     const tape = &views.items(.tape)[index];
     const nodes = tape.nodes.slice();
     const rects = nodes.items(.rect);
     const targets = tape.targets.items;
+    var reacher: Reacher = .{ .tape = tape, .point = point, .scale = scale };
 
     var own: ?u32 = null;
     var i = targets.len;
     while (i != 0) {
         i -= 1;
         if (!targets[i].flags.hasAny(wanted)) continue;
-        const at = reach(tape, targets[i].node, point, scale) orelse continue;
+        const at = reacher.reach(targets[i].node) orelse continue;
         if (contains(rects[targets[i].node], at)) {
             own = @intCast(i);
             break;
@@ -76,7 +78,7 @@ fn findIn(views: Rows.Slice, index: u32, point: Point, wanted: Tape.Target.Flags
     for (views.items(.children)[index].items) |child| {
         const slot = slots[child];
         if (slot < lowest_slot) continue;
-        const at = reach(tape, slot, point, scale) orelse continue;
+        const at = reacher.reach(slot) orelse continue;
         if (tape.clipOf(slot)) |clip| {
             if (!contains(tape.clips.items[clip].rect, at)) continue;
         }
@@ -85,7 +87,10 @@ fn findIn(views: Rows.Slice, index: u32, point: Point, wanted: Tape.Target.Flags
             .x = at.x - rects[slot].x - padding.left,
             .y = at.y - rects[slot].y - padding.top,
         };
-        if (findIn(views, child, inside, wanted, scale)) |hit| {
+        // A view that mounts none has every element it can be hit on inside
+        // the bounds of what it painted.
+        if (views.items(.children)[child].items.len == 0 and !contains(segments[views.items(.segment)[child]].bounds, inside)) continue;
+        if (findIn(views, segments, child, inside, wanted, scale)) |hit| {
             under = hit;
             lowest_slot = slot;
         }
@@ -100,10 +105,20 @@ fn findIn(views: Rows.Slice, index: u32, point: Point, wanted: Tape.Target.Flags
 /// of one of them, or of a box around the element that clips, leaves the
 /// point out. `scale` is the window's, which places every offset.
 pub fn reach(tape: *const Tape, node: u32, point: Point, scale: f32) ?Point {
+    if (tape.clips.items.len == 0) return point;
+    return reachInside(tape, tape.clipAround(node), point, scale);
+}
+
+/// `reach` for an element whose innermost clip around it is `innermost`,
+/// which is all that the answer depends on.
+fn reachInside(tape: *const Tape, innermost: u32, point: Point, scale: f32) ?Point {
     const clips = tape.clips.items;
-    if (clips.len == 0) return point;
-    const innermost = tape.clipAround(node);
-    const total = shift(tape, node, scale);
+    var total: Point = .{};
+    var around = innermost;
+    while (around != Tape.Clip.none) : (around = clips[around].parent) {
+        const placed = clips[around].placed(scale);
+        total = .{ .x = total.x + placed.x, .y = total.y + placed.y };
+    }
     // A clip's own rectangle moves with the containers around it alone.
     var inside: Point = .{};
     var at = innermost;
@@ -115,6 +130,30 @@ pub fn reach(tape: *const Tape, node: u32, point: Point, scale: f32) ?Point {
     }
     return .{ .x = point.x + total.x, .y = point.y + total.y };
 }
+
+/// `reach` for the elements of one tape, which keeps its last answer.
+/// Siblings mostly stand in the same clips, as the rows of a list do, and
+/// finding the clips around each of them again cost most of a frame that
+/// scrolled a list of 64 rows.
+const Reacher = struct {
+    tape: *const Tape,
+    point: Point,
+    scale: f32,
+    /// The innermost clip of the last answer, or null before the first.
+    innermost: ?u32 = null,
+    at: ?Point = null,
+
+    fn reach(reacher: *Reacher, node: u32) ?Point {
+        const tape = reacher.tape;
+        if (tape.clips.items.len == 0) return reacher.point;
+        const innermost = tape.clipAround(node);
+        if (reacher.innermost != innermost) {
+            reacher.innermost = innermost;
+            reacher.at = reachInside(tape, innermost, reacher.point, reacher.scale);
+        }
+        return reacher.at;
+    }
+};
 
 /// How far the scroll containers around the element at `node` move it up
 /// and to the left, all together, as the scene places them at `scale`.
@@ -415,6 +454,41 @@ test "a view's elements are hit where its slot stands among its parent's" {
     try testing.expectEqual(named(top, "after"), keyAt(core, 20, 55));
     try testing.expectEqual(inner, keyAt(core, 20, 70));
     try testing.expectEqual(null, keyAt(core, 50, 70));
+}
+
+/// A slot 10 high whose view runs past it: a painted strip, then, below
+/// the slot, a clickable box that paints nothing.
+const Spill = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Spill, ui: *Ui, _: Props) !void {
+        const column = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(column);
+        _ = ui.mount(Inner, .{}, .{ .id = .named("inner"), .width = .fill, .height = .{ .fixed = 10 } });
+    }
+
+    const Inner = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Inner, ui: *Ui, _: Inner.Props) !void {
+            const column = ui.open(.{ .width = .fill });
+            defer ui.close(column);
+            ui.close(ui.open(.{ .width = .fill, .height = .{ .fixed = 10 }, .background = .rgb(0x333333) }));
+            ui.close(ui.open(.{ .id = .named("ghost"), .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 }, .clickable = true }));
+        }
+    };
+};
+
+test "an element that paints nothing, of a view that runs past its slot, is hit where it stands" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Spill, .{}, .{ .size = .{ .w = 100, .h = 100 } });
+    defer window.deinit();
+    try window.frame();
+    const core = &window.core;
+    const inner = named(top, "inner");
+    const column = Tape.hashKey(inner, .none, 0);
+    try testing.expectEqual(named(column, "ghost"), keyAt(core, 5, 15));
+    try testing.expectEqual(null, keyAt(core, 25, 15));
+    try testing.expectEqual(null, keyAt(core, 5, 35));
 }
 
 test "the ancestors of a hit are its own target and those around it, through the slots of its views" {
