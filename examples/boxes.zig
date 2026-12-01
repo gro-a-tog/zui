@@ -1,10 +1,12 @@
 //! Opens one window and fills it with colored boxes: a bar across the top, a
 //! list down the left side, and a grid of cards. The list and the grid are
-//! views, and so is each of their rows, mounted in a loop.
+//! views, and so is each of their rows, mounted in a loop. The bar and each
+//! card carry a line of text.
 //!
-//! It draws no text and takes no input. It is the proof that an app, a
-//! Wayland window and the Vulkan renderer meet: every box is where its view
-//! declares it, at whatever size the compositor gives the window.
+//! It takes no input. It is the proof that an app, a Wayland window, the
+//! Vulkan renderer and the text stack meet: every box and every label is
+//! where its view declares it, at whatever size the compositor gives the
+//! window.
 //!
 //! When the window closes it logs how often the app woke and how many
 //! frames it drew, which is how an idle app shows that it did nothing.
@@ -58,6 +60,7 @@ const Boxes = struct {
             for (palette[0..3]) |color| {
                 ui.close(ui.open(.{ .width = .{ .fixed = 16 }, .height = .{ .fixed = 16 }, .background = color, .radius = .all(8) }));
             }
+            ui.write("The first zui window", .{ .size = 18, .color = .rgb(0xe6e9ef) });
             ui.close(ui.open(.{ .width = .fill }));
             ui.close(ui.open(.{ .width = .{ .fixed = 120 }, .height = .{ .fixed = 32 }, .background = palette[3], .radius = .all(16) }));
         }
@@ -145,6 +148,7 @@ const Row = struct {
                 .radius = .all(@floatFromInt(4 + 12 * column)),
             });
             defer ui.close(card);
+            ui.print("Card {d}, row {d}", .{ column + 1, props.row + 1 }, .{ .size = 14 + 2 * @as(f32, @floatFromInt(props.row)), .color = color });
             ui.close(ui.open(.{
                 .width = .{ .percent = 0.5 },
                 .height = .{ .fixed = 24 },
