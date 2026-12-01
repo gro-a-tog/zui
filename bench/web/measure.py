@@ -15,7 +15,9 @@ sent, each with the time of day. A frame is on screen once the app attaches
 a buffer to a surface and commits it. A web page reports when it built the
 scene, and the frame that shows it is the first buffer attached after that,
 since WebKitGTK attaches an empty window before the page has drawn. A zui
-window draws its scene in its first frame.
+window draws its scene in its first frame. A gpui window reports when its
+first frame on screen began to draw, and the first buffer attached after
+that shows it.
 
 memory prints the proportional set size and the resident set size of the
 app's processes, in KiB, summed. The proportional size divides each shared
@@ -24,10 +26,10 @@ processes share counts once. Memory a GPU driver holds for the app is in
 neither.
 
 startup prints one JSON line with both, for the session's app. When the
-app printed what its scene holds, as zui's window of each scene does once
-its first frame is up, the line also holds the count of its elements and
-of its rectangles, the rows a table declared, and whether the colors match
-the scene, and a scene in the wrong colors fails the run.
+app printed what its scene holds, as zui's and gpui's windows of each scene
+do once their first frame is up, the line also holds the count of its
+elements and of its rectangles, the rows a table declared, and whether the
+colors match the scene, and a scene in the wrong colors fails the run.
 
 counters saves to <file> the CPU time and the context switches of every
 thread of the app's processes, and idle prints one JSON line with what each
