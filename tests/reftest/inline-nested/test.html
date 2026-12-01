@@ -1,0 +1,16 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+@font-face { font-family: Inter; font-style: italic; font-weight: 100 900; src: url("InterVariable-Italic.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+b { font-weight: 700; }
+.atom { display: inline-block; }
+</style>
+<div style="padding: 10px; gap: 10px">
+<p style="width: 300px">Outer <span style="background: #fde68a; padding: 0 6px">yellow box <span style="background: #f9a8d4; padding: 0 4px">with a pink one</span> inside</span> and the end.</p>
+<p style="width: 120px">Nested <span style="background: #a7f3d0; padding: 0 5px">boxes <span style="background: #93c5fd; padding: 0 3px">break across</span> lines</span> too.</p>
+</div>
