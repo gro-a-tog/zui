@@ -992,7 +992,7 @@ fn openClip(scale: f32, tape: *Tape, segment: *Segment, index: u32) Rect {
         // A virtual list holds every row, declared or not.
         if (clip.list) |list| {
             const rows = @as(f32, @floatFromInt(list.count)) * list.row_height;
-            bottom = @max(bottom, rect.y + padding.top + rows + padding.bottom);
+            bottom = @max(bottom, rect.y + padding.top + rows + padding.bottom - widths.bottom);
         }
         clip.content = .{ .w = right - clip.rect.x, .h = bottom - clip.rect.y };
     }

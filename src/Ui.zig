@@ -1434,6 +1434,8 @@ const Sheet = struct {
         bar_row: usize = 0,
         /// The list's padding on every side.
         padding: f32 = 0,
+        /// The width of the list's border on every side.
+        border: f32 = 0,
     };
 
     pub fn render(_: *Sheet, ui: *Ui, props: Props) !void {
@@ -1448,7 +1450,7 @@ const Sheet = struct {
             .count = state.count,
             .row_height = 20,
             .overscan = state.overscan,
-            .box = .{ .width = .fill, .height = .fill, .padding = .all(state.padding) },
+            .box = .{ .width = .fill, .height = .fill, .padding = .all(state.padding), .border = .{ .widths = .all(state.border) } },
         });
         defer ui.close(list.node);
         if (state.jump) |row| ui.scrollToRow(list, row);
@@ -1698,6 +1700,32 @@ test "bringing the first or the last row into view shows the list's padding with
     state.bar_row = 10;
     try sheet.click(.{ .id = .named("bar") });
     try testing.expectEqual(Point{ .y = 6 + 220 - 100 }, try sheet.scrollOffset(rows_target));
+}
+
+test "a list with a border scrolls to the padding under its last row and no further" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var state: Sheet.State = .{ .padding = 6, .border = 3 };
+    const sheet = try openSheet(&harness, &state);
+    // The list's clip runs from 23 to 117, inside the border, and the first
+    // row starts 6 below its top.
+    try testing.expectEqual(Rect{ .x = 9, .y = 29, .w = 182, .h = 20 }, (try sheet.find(.{ .id = .index(0) })).rect);
+
+    // The content holds the padding, every row and the padding again, so
+    // the last row ends 6 above the clip's bottom.
+    const last: Rect = .{ .x = 9, .y = 117 - 6 - 20, .w = 182, .h = 20 };
+    try sheet.scroll(rows_target, .{ .y = 1e9 });
+    try testing.expectEqual(Point{ .y = 6 + 2_000_000 + 6 - 94 }, try sheet.scrollOffset(rows_target));
+    try testing.expectEqual(last, (try sheet.find(.{ .id = .index(99_999) })).rect);
+    try sheet.scroll(rows_target, .{ .y = 40 });
+    try testing.expectEqual(last, (try sheet.find(.{ .id = .index(99_999) })).rect);
+
+    // Bringing the last row into view from the top stops at the same place.
+    try sheet.scroll(rows_target, .{ .y = -1e9 });
+    try testing.expectEqual(Point{}, try sheet.scrollOffset(rows_target));
+    state.bar_row = 100_000 - 1;
+    try sheet.click(.{ .id = .named("bar") });
+    try testing.expectEqual(last, (try sheet.find(.{ .id = .index(99_999) })).rect);
 }
 
 /// Ten focusable boxes 30 high in a scroll container 100 high, under a
