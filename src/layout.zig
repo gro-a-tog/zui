@@ -167,11 +167,11 @@ fn runAs(
         .scale = space.scale,
     };
 
-    var content = try @call(.always_inline, P.measure, .{ pass, .horizontal, 0, nodes.len });
+    var content = try @call(.always_inline, P.measure, .{ pass, .horizontal, 0, nodes.len, context });
     pass.placeRoot(.horizontal, space.width, content, space.width);
     try @call(.always_inline, P.arrange, .{ pass, .horizontal, 0, nodes.len });
 
-    content = try @call(.always_inline, P.measure, .{ pass, .vertical, 0, nodes.len });
+    content = try @call(.always_inline, P.measure, .{ pass, .vertical, 0, nodes.len, context });
     pass.placeRoot(.vertical, space.height, content, space.width);
     try @call(.always_inline, P.arrange, .{ pass, .vertical, 0, nodes.len });
 
@@ -510,8 +510,9 @@ fn Pass(
         /// whole of it for `fit` and `fixed`, the least it can be for
         /// `grow`, and nothing for `percent`, between its minimum and its
         /// maximum. Returns the content and padding of the element at
-        /// `begin`.
-        fn measure(pass: Self, comptime axis: Axis, begin: usize, end: usize) Error!f32 {
+        /// `begin`. `context` is the one `pass` holds, handed over as `run`
+        /// received it, which calls a leaf with it and copies nothing.
+        fn measure(pass: Self, comptime axis: Axis, begin: usize, end: usize, context: Context) Error!f32 {
             const columns = pass.columns;
             var padded: f32 = 0;
             var i = end;
@@ -526,7 +527,7 @@ fn Pass(
                 const has_flexbox = flexible and columns.flexbox[i] != Tape.Flexbox.none;
                 const content = switch (columns.kind[i]) {
                     .box, .icon => if (has_flexbox) pass.flexContent(axis, i) else contentExtent(flexible, axis, columns, i) orelse pass.flexContent(axis, i),
-                    .slot, .text => try pass.leafContent(axis, i),
+                    .slot, .text => try pass.leafContent(axis, i, context),
                 };
                 const padding = axis.leading(layout.padding) + axis.trailing(layout.padding);
                 padded = content + padding;
@@ -549,16 +550,16 @@ fn Pass(
         }
 
         /// What a leaf needs along `axis` inside its padding.
-        inline fn leafContent(pass: Self, comptime axis: Axis, i: usize) Error!f32 {
+        inline fn leafContent(pass: Self, comptime axis: Axis, i: usize, context: Context) Error!f32 {
             const layout = &pass.columns.layout[i];
             const node: Tape.Node = @fromBackingInt(@intCast(i));
             return switch (axis) {
                 .horizontal => switch (layout.width) {
-                    .fit => (try leafSize(pass.context, node, null)).w,
+                    .fit => (try leafSize(context, node, null)).w,
                     .grow, .fixed, .percent => 0,
                 },
                 .vertical => (try leafSize(
-                    pass.context,
+                    context,
                     node,
                     @max(pass.columns.rect[i].w - layout.padding.left - layout.padding.right, 0),
                 )).h,
@@ -1373,9 +1374,9 @@ fn Pass(
             var c = n + 1;
             while (c < columns.end[n]) : (c = columns.end[c]) {
                 const last = columns.end[c];
-                if (last > c + 1) _ = try pass.measure(.horizontal, c + 1, last);
+                if (last > c + 1) _ = try pass.measure(.horizontal, c + 1, last, pass.context);
                 try pass.arrange(.horizontal, c, last);
-                if (last > c + 1) _ = try pass.measure(.vertical, c + 1, last);
+                if (last > c + 1) _ = try pass.measure(.vertical, c + 1, last, pass.context);
             }
         }
     };
@@ -1440,8 +1441,10 @@ fn arrangeAlong(comptime axis: Axis, columns: Columns, n: usize, start: f32, inn
             },
             .grow => |w| if (w > 0) {
                 weight += w;
-                largest_minimum = @max(largest_minimum, extent.*);
-                smallest_weight = @min(smallest_weight, w);
+                // A comparison is one instruction here, where `@max` and `@min`
+                // also handle NaN, which no extent or weight is.
+                if (extent.* > largest_minimum) largest_minimum = extent.*;
+                if (w < smallest_weight) smallest_weight = w;
             } else {
                 taken += extent.*;
             },
