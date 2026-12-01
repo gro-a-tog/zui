@@ -503,6 +503,18 @@ test "a dead key and a letter compose into one character" {
     try expectPress(unidentified, .{}, null, tap(&keyboard, evdev.left_shift));
 }
 
+test "a key that continues no sequence ends it and types nothing" {
+    var keyboard = try initTest("us", "intl");
+    defer keyboard.deinit();
+
+    // No sequence of `en_US.UTF-8` takes a dead acute and then `q`.
+    _ = tap(&keyboard, evdev.apostrophe);
+    try expectPress(.char('q'), .{}, null, tap(&keyboard, evdev.q));
+    try expectPress(.char('q'), .{}, "q", tap(&keyboard, evdev.q));
+    _ = tap(&keyboard, evdev.apostrophe);
+    try expectPress(.char('e'), .{}, "é", tap(&keyboard, evdev.e));
+}
+
 test "a modifier key does not repeat and a letter does" {
     var keyboard = try initTest("us", "");
     defer keyboard.deinit();
