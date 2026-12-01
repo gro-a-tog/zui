@@ -126,6 +126,9 @@ pub const EmitOptions = struct {
     /// The width the rows wrap to, in device pixels, as `System.measure`
     /// takes it. Null leaves only the hard line breaks.
     width: ?f32 = null,
+    /// What becomes of a row that does not fit `width`: whether rows wrap,
+    /// how many are kept, and whether a cut row ends in an ellipsis.
+    cut: wrap.Cut = .{},
 };
 
 /// A text stack and the caches in front of it: the line cache, wrapping, the

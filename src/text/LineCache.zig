@@ -107,17 +107,23 @@ pub const Line = struct {
     /// Where the line may be cut. The last one is the end of the text.
     breaks: []wrap.Break,
     /// Room for the most rows the line can have. The first `row_count` are
-    /// the rows for `limit`.
+    /// the rows for `limit` and `rule`.
     rows: []wrap.Row,
     row_count: u32,
     /// The width the rows were cut for. Infinity leaves each line whole.
     limit: f32,
-    /// The size of the rows for `limit`.
+    /// What the rows were cut with besides the limit.
+    rule: wrap.Cut,
+    /// The size of the rows for `limit` and `rule`.
     wrapped: geometry.Size,
     /// The size with no row cut by wrapping.
     whole: geometry.Size,
     /// The least limit that cuts no row.
     content_width: f32,
+    /// The width of the ellipsis of the line's font at its size, once
+    /// `System` shaped it. A cut that asks for an ellipsis needs it. The
+    /// glyphs stay with `System`, which alone draws them.
+    ellipsis_width: ?f32,
 
     /// The distance from one baseline to the next.
     line_height: f32,
@@ -126,7 +132,7 @@ pub const Line = struct {
 
     /// The glyph records for the rows, relative to the top-left corner of
     /// the first row, in logical pixels. Empty until the line is first
-    /// painted, then room for one record for each glyph. The first
+    /// painted, then room for at least one record for each glyph. The first
     /// `record_count` are in use.
     records: []scene.Record,
     record_count: u32,
@@ -155,24 +161,50 @@ pub const Line = struct {
         return if (limit + wrap.tolerance >= line.content_width) std.math.inf(f32) else limit;
     }
 
-    /// Cuts the rows for `limit`, unless they are cut for it already.
-    pub fn cut(line: *Line, limit: f32) void {
-        if (limit == line.limit) return;
-        const cut_rows = wrap.rows(line.breaks, limit, line.rows);
+    /// Cuts the rows for a box `width` wide, or of no width when it is
+    /// null, by `rule`, unless they are cut so already. Asserts that a rule
+    /// with an ellipsis finds the line's ellipsis shaped.
+    pub fn cut(line: *Line, width: ?f32, rule: wrap.Cut) void {
+        const limit = if (rule.isWidthBound()) line.limitFor(width) else std.math.inf(f32);
+        if (limit == line.limit and std.meta.eql(rule, line.rule)) return;
+        line.recut(limit, rule);
+    }
+
+    /// Cuts the rows for `limit` by `rule`. Kept apart from `cut`, whose
+    /// check runs for every text in every frame and is all a warm frame
+    /// needs.
+    noinline fn recut(line: *Line, limit: f32, rule: wrap.Cut) void {
+        const wrap_limit = if (rule.wrap) limit else std.math.inf(f32);
+        const all_rows = wrap.rows(line.breaks, wrap_limit, line.rows);
+        const ellipsis_width = if (rule.ellipsis) line.ellipsis_width.? else 0;
+        const cut_rows = wrap.truncate(line.text, line.glyphs, all_rows, limit, rule, ellipsis_width);
         line.row_count = @intCast(cut_rows.len);
         line.limit = limit;
+        line.rule = rule;
         line.wrapped = line.sizeOf(cut_rows);
         line.records_scale = 0;
     }
 
-    /// The size of the text: unwrapped when `width` is null, else wrapped to
-    /// `width`. The width is a whole number of pixels, so that a box snapped
-    /// to the pixel grid still holds the rows it was measured for.
-    pub fn measure(line: *Line, width: ?f32) geometry.Size {
-        const limit = line.limitFor(width);
-        if (std.math.isInf(limit)) return line.whole;
-        line.cut(limit);
+    /// The size of the text cut by `rule` for a box `width` wide, or of no
+    /// width when it is null. The width is a whole number of pixels, so
+    /// that a box snapped to the pixel grid still holds the rows it was
+    /// measured for.
+    pub fn measure(line: *Line, width: ?f32, rule: wrap.Cut) geometry.Size {
+        if (rule.max_rows == wrap.Cut.unlimited and
+            (!rule.isWidthBound() or std.math.isInf(line.limitFor(width)))) return line.whole;
+        line.cut(width, rule);
         return line.wrapped;
+    }
+
+    /// How many records the rows need: one for each glyph they hold and
+    /// `ellipsis_len` for each ellipsis.
+    pub fn recordsNeeded(line: *const Line, ellipsis_len: usize) usize {
+        var needed: usize = 0;
+        for (line.rowSlice()) |row| {
+            needed += row.end - row.first;
+            if (row.ellipsis) needed += ellipsis_len;
+        }
+        return needed;
     }
 
     fn sizeOf(line: *const Line, of: []const wrap.Row) geometry.Size {
@@ -306,9 +338,11 @@ pub fn insert(cache: *LineCache, gpa: Allocator, key: Key, bytes: []const u8, sh
         .rows = rows,
         .row_count = 0,
         .limit = std.math.nan(f32),
+        .rule = .{},
         .wrapped = .{},
         .whole = .{},
         .content_width = contentWidth(breaks),
+        .ellipsis_width = null,
         .line_height = line_height,
         // Half of what the line has beyond the ascent and the descent goes
         // above the text, as it does in a line box.
@@ -318,7 +352,7 @@ pub fn insert(cache: *LineCache, gpa: Allocator, key: Key, bytes: []const u8, sh
         .records_scale = 0,
         .records_generation = 0,
     };
-    line.cut(std.math.inf(f32));
+    line.cut(null, .{});
     line.whole = line.wrapped;
 
     cache.index.putAssumeCapacityNoClobber(key.hash, index);
@@ -328,14 +362,21 @@ pub fn insert(cache: *LineCache, gpa: Allocator, key: Key, bytes: []const u8, sh
     return .{ .index = index, .generation = line.generation };
 }
 
-/// Gives a line the room for its records, one for each glyph. The bytes
-/// count against the budget from the next `insert`.
-pub fn allocRecords(cache: *LineCache, gpa: Allocator, line: *Line) Allocator.Error!void {
-    assert(line.records.len == 0);
-    line.records = try gpa.alloc(scene.Record, line.glyphs.len);
-    const bytes = @sizeOf(scene.Record) * line.records.len;
-    line.bytes += bytes;
-    cache.bytes += bytes;
+/// Gives a line the room for at least `needed` records, and for no fewer
+/// than one for each glyph, so that most cuts fit the first room. The
+/// records are made again after this. The bytes count against the budget
+/// from the next `insert`.
+pub fn reserveRecords(cache: *LineCache, gpa: Allocator, line: *Line, needed: usize) Allocator.Error!void {
+    if (line.records.len >= needed) return;
+    const records = try gpa.alloc(scene.Record, @max(needed, line.glyphs.len));
+    const old_bytes = @sizeOf(scene.Record) * line.records.len;
+    const bytes = @sizeOf(scene.Record) * records.len;
+    gpa.free(line.records);
+    line.records = records;
+    line.record_count = 0;
+    line.records_scale = 0;
+    line.bytes += bytes - old_bytes;
+    cache.bytes += bytes - old_bytes;
 }
 
 /// The widest stretch between two mandatory breaks, without the white space
@@ -588,21 +629,21 @@ test "a line measures whole, and wrapped to a width" {
     // "aaa bbb ccc" with glyphs 8 wide, on lines 16 tall.
     const ref = try testInsert(&cache, gpa, "aaa bbb ccc", testShaped(11, &.{ 4, 8 }));
     const line = cache.at(ref);
-    try std.testing.expectEqual(geometry.Size{ .w = 88, .h = 16 }, line.measure(null));
+    try std.testing.expectEqual(geometry.Size{ .w = 88, .h = 16 }, line.measure(null, .{}));
     try std.testing.expectEqual(1, line.rowSlice().len);
 
-    try std.testing.expectEqual(geometry.Size{ .w = 56, .h = 32 }, line.measure(56));
+    try std.testing.expectEqual(geometry.Size{ .w = 56, .h = 32 }, line.measure(56, .{}));
     try std.testing.expectEqualSlices(wrap.Row, &.{
         .{ .first = 0, .end = 8, .x = 0, .width = 56 },
         .{ .first = 8, .end = 11, .x = 64, .width = 24 },
     }, line.rowSlice());
 
     // The whole size is at hand without cutting the rows again.
-    try std.testing.expectEqual(geometry.Size{ .w = 88, .h = 16 }, line.measure(null));
+    try std.testing.expectEqual(geometry.Size{ .w = 88, .h = 16 }, line.measure(null, .{}));
     try std.testing.expectEqual(2, line.rowSlice().len);
-    try std.testing.expectEqual(geometry.Size{ .w = 24, .h = 48 }, line.measure(30));
-    try std.testing.expectEqual(geometry.Size{ .w = 88, .h = 16 }, line.measure(88));
-    try std.testing.expectEqual(geometry.Size{ .w = 88, .h = 16 }, line.measure(500));
+    try std.testing.expectEqual(geometry.Size{ .w = 24, .h = 48 }, line.measure(30, .{}));
+    try std.testing.expectEqual(geometry.Size{ .w = 88, .h = 16 }, line.measure(88, .{}));
+    try std.testing.expectEqual(geometry.Size{ .w = 88, .h = 16 }, line.measure(500, .{}));
 }
 
 test "records made for the rows go stale when the rows change, and only then" {
@@ -612,23 +653,23 @@ test "records made for the rows go stale when the rows change, and only then" {
 
     const ref = try testInsert(&cache, gpa, "aaa bbb ccc", testShaped(11, &.{ 4, 8 }));
     const line = cache.at(ref);
-    try cache.allocRecords(gpa, line);
+    try cache.reserveRecords(gpa, line, line.glyphs.len);
     try std.testing.expectEqual(11, line.records.len);
     const with_two_more_breaks = testLineBytes(11, 11) + 2 * (@sizeOf(wrap.Break) + @sizeOf(wrap.Row));
     try std.testing.expectEqual(with_two_more_breaks + 11 * @sizeOf(scene.Record), cache.bytes);
 
-    line.cut(line.limitFor(null));
+    line.cut(null, .{});
     line.records_scale = 1;
     // Any width that holds the whole line leaves the rows alone.
-    line.cut(line.limitFor(88));
-    line.cut(line.limitFor(1000));
-    _ = line.measure(null);
+    line.cut(88, .{});
+    line.cut(1000, .{});
+    _ = line.measure(null, .{});
     try std.testing.expectEqual(1, line.records_scale);
 
-    line.cut(line.limitFor(56));
+    line.cut(56, .{});
     try std.testing.expectEqual(0, line.records_scale);
     line.records_scale = 1;
-    line.cut(line.limitFor(56));
+    line.cut(56, .{});
     try std.testing.expectEqual(1, line.records_scale);
 }
 
@@ -648,9 +689,9 @@ test "the size is in whole pixels and the line height comes from rounded metrics
         .metrics = .{ .ascent = 11.6, .descent = 3.2, .line_gap = 2.9 },
     });
     const line = cache.at(ref);
-    try std.testing.expectEqual(geometry.Size{ .w = 15, .h = 18 }, line.measure(null));
+    try std.testing.expectEqual(geometry.Size{ .w = 15, .h = 18 }, line.measure(null, .{}));
     try std.testing.expectEqual(18, line.line_height);
     try std.testing.expectEqual(13, line.baseline);
     // The box the size asks for holds the line it was measured for.
-    try std.testing.expectEqual(geometry.Size{ .w = 15, .h = 18 }, line.measure(15));
+    try std.testing.expectEqual(geometry.Size{ .w = 15, .h = 18 }, line.measure(15, .{}));
 }

@@ -60,7 +60,7 @@ test "a label's rectangle is the measured size of its text, and its glyphs are p
     // Five glyphs of 8 by a line of 16, inside a padding of 10.
     try testing.expectEqual(Rect{ .x = 10, .y = 10, .w = 40, .h = 16 }, rectOf(&window, 1));
     try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 60, .h = 36 }, rectOf(&window, 0));
-    try testing.expectEqual(geometry.Size{ .w = 40, .h = 16 }, window.text.measure(try window.text.line(gpa, .none, "hello", .{}, 16, null), null));
+    try testing.expectEqual(geometry.Size{ .w = 40, .h = 16 }, window.text.measure(try window.text.line(gpa, .none, "hello", .{}, 16, null), null, .{}));
 
     // The box, then a glyph for each letter: a box of 8 by 12 that stands on
     // the baseline, 12 below the top of the line. The two "l" share texels.
@@ -527,6 +527,158 @@ test "a word wider than its box runs past it on a row of its own" {
     try testing.expectEqual(Rect{ .x = 9 * 8, .y = 0, .w = 8, .h = 12 }, glyphs[9].rect);
     try testing.expectEqual(Rect{ .x = 0, .y = 16, .w = 8, .h = 12 }, glyphs[10].rect);
     try testing.expectEqual(10 * 8, window.core.scene.segments.items[0].bounds.w);
+}
+
+/// Labels in a column, each filling its width and ending in an ellipsis
+/// where it does not fit, and a paragraph cut to two rows under them.
+const Cuts = struct {
+    pub const Props = struct {
+        /// The width of the column, or null to fill the window.
+        column: ?f32 = null,
+        paragraph: bool = false,
+        /// Counts the runs of the body.
+        runs: ?*u32 = null,
+    };
+
+    /// Fourteen glyphs, nine, and two: 112, 72 and 16 wide.
+    const labels = [_][]const u8{ "aaaa bbbb cccc", "dddd eeee", "ff" };
+
+    pub fn render(_: *Cuts, ui: *Ui, props: Props) !void {
+        if (props.runs) |runs| runs.* += 1;
+        const column = ui.open(.{ .width = if (props.column) |width| .{ .fixed = width } else .fill });
+        defer ui.close(column);
+        for (labels) |label| ui.write(label, .{ .size = 16, .color = ink, .width = .fill, .overflow = .ellipsis });
+        if (props.paragraph) {
+            ui.write(pangram, .{ .size = 16, .color = ink, .width = .fill, .wrap = .words, .overflow = .ellipsis, .max_lines = 2 });
+        }
+    }
+};
+
+/// The atlas's rectangle for the ellipsis of the testing stack at 16 pixels,
+/// as a record holds it.
+fn ellipsisSource(window: *const Window) [4]u16 {
+    const glyph = window.text.atlas.glyphs.get(.{ .font = @fromBackingInt(0), .glyph = 0x2026, .size = 16 * 64, .subpixel_x = 0 }).?;
+    return .{ glyph.rect.x, glyph.rect.y, glyph.rect.w, glyph.rect.h };
+}
+
+/// Fails unless every one of `glyphs` lies inside `box`.
+fn expectInside(box: Rect, glyphs: []const Record) !void {
+    for (glyphs) |glyph| {
+        try testing.expect(glyph.rect.x >= box.x and glyph.rect.y >= box.y);
+        try testing.expect(glyph.rect.x + glyph.rect.w <= box.x + box.w);
+        try testing.expect(glyph.rect.y + glyph.rect.h <= box.y + box.h);
+    }
+}
+
+test "a label in a box too narrow for it ends in an ellipsis, and its glyphs stay inside the box" {
+    const gpa = testing.allocator;
+    var window: Window = try .init(gpa, testing.io, Cuts, .{ .column = 80 }, .{});
+    defer window.deinit();
+    try window.frame();
+
+    try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 80, .h = 16 }, rectOf(&window, 1));
+    const records = try window.renderer.records(gpa);
+    defer gpa.free(records);
+    const glyphs = glyphsOf(records);
+    // "aaaa bbbb" and the ellipsis fill 80, then "dddd eeee" fits as it is,
+    // and so does "ff".
+    try testing.expectEqual(8 + 1 + 8 + 2, glyphs.len);
+    try expectInside(rectOf(&window, 1), glyphs[0..9]);
+    try expectInside(rectOf(&window, 2), glyphs[9..17]);
+    try testing.expectEqual(Rect{ .x = 72, .y = 0, .w = 8, .h = 12 }, glyphs[8].rect);
+    try testing.expectEqual(ellipsisSource(&window), glyphs[8].a);
+    for (glyphs[9..]) |glyph| try testing.expect(!std.meta.eql(ellipsisSource(&window), glyph.a));
+    try testing.expectEqual(80, window.core.scene.segments.items[0].bounds.w);
+    // Three lines and one ellipsis, which every label of the font shares.
+    try testing.expectEqual(4, window.text.stack.shape_calls);
+}
+
+test "a paragraph cut to three lines has three rows, and the third ends in an ellipsis" {
+    const gpa = testing.allocator;
+    var window: Window = try .init(gpa, testing.io, Page, .{
+        .column = 200,
+        .look = .{ .size = 16, .width = .fill, .wrap = .words, .overflow = .ellipsis, .max_lines = 3 },
+    }, .{});
+    defer window.deinit();
+    try window.frame();
+
+    // Of "the quick brown fox jumps", "over the lazy dog and", "then it naps
+    // in the warm" and "sun", the first three stay. The third is 192 wide
+    // and leaves room for the ellipsis in 200.
+    try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 200, .h = 3 * 16 }, rectOf(&window, 1));
+    try testing.expectEqual(Rect{ .x = 0, .y = 48, .w = 200, .h = 10 }, rectOf(&window, 2));
+    const records = try window.renderer.records(gpa);
+    defer gpa.free(records);
+    const glyphs = glyphsOf(records);
+    try testing.expectEqual(21 + 17 + 19 + 1, glyphs.len);
+    try expectInside(rectOf(&window, 1), glyphs);
+    try testing.expectEqual(Rect{ .x = 192, .y = 32, .w = 8, .h = 12 }, glyphs[glyphs.len - 1].rect);
+    try testing.expectEqual(ellipsisSource(&window), glyphs[glyphs.len - 1].a);
+}
+
+test "a resize that narrows a label cuts it again and runs no body" {
+    const gpa = testing.allocator;
+    var runs: u32 = 0;
+    var window: Window = try .init(gpa, testing.io, Cuts, .{ .runs = &runs }, .{ .size = .{ .w = 400, .h = 300 } });
+    defer window.deinit();
+    try window.frame();
+    {
+        const records = try window.renderer.records(gpa);
+        defer gpa.free(records);
+        try testing.expectEqual(12 + 8 + 2, glyphsOf(records).len);
+    }
+    const calls = Calls.of(&window);
+
+    try window.resize(.{ .w = 80, .h = 300 }, 1);
+    try window.frame();
+    try testing.expectEqual(1, runs);
+    try testing.expectEqual(0, window.core.stats.views_rendered);
+    try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 80, .h = 16 }, rectOf(&window, 1));
+    {
+        const records = try window.renderer.records(gpa);
+        defer gpa.free(records);
+        const glyphs = glyphsOf(records);
+        try testing.expectEqual(8 + 1 + 8 + 2, glyphs.len);
+        try expectInside(rectOf(&window, 1), glyphs[0..9]);
+        try testing.expectEqual(ellipsisSource(&window), glyphs[8].a);
+    }
+    // The cut shapes nothing. Only the ellipsis's bitmap is new.
+    try testing.expectEqual(calls.shape, window.text.stack.shape_calls);
+    try testing.expectEqual(calls.match, window.text.stack.match_calls);
+    try testing.expectEqual(calls.rasterize + 1, window.text.stack.rasterize_calls);
+
+    try window.resize(.{ .w = 400, .h = 300 }, 1);
+    try window.frame();
+    try testing.expectEqual(1, runs);
+    const records = try window.renderer.records(gpa);
+    defer gpa.free(records);
+    try testing.expectEqual(12 + 8 + 2, glyphsOf(records).len);
+}
+
+test "a warm frame with cut text allocates nothing and looks up no glyph" {
+    var failing: testing.FailingAllocator = .init(testing.allocator, .{});
+    var window: Window = try .init(failing.allocator(), testing.io, Cuts, .{ .column = 80, .paragraph = true }, .{});
+    defer window.deinit();
+    try window.frame();
+    window.invalidate();
+    try window.frame();
+    for (0..100) |_| {
+        const before = failing;
+        const lookups = window.text.atlas.lookups;
+        const calls = Calls.of(&window);
+        window.invalidate();
+        try window.frame();
+        try testing.expectEqual(1, window.core.stats.views_rendered);
+        try testing.expectEqual(before.allocations, failing.allocations);
+        try testing.expectEqual(before.deallocations, failing.deallocations);
+        try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
+        try testing.expectEqual(before.freed_bytes, failing.freed_bytes);
+        try testing.expectEqual(lookups, window.text.atlas.lookups);
+        try testing.expectEqual(calls, Calls.of(&window));
+    }
+    // The paragraph keeps two rows: "the quick", and "brown fox" with the
+    // ellipsis after it.
+    try testing.expectEqual(Rect{ .x = 0, .y = 48, .w = 80, .h = 2 * 16 }, rectOf(&window, 4));
 }
 
 test "a paragraph wraps to its width in device pixels at a scale of 2" {

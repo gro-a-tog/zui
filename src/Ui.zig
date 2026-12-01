@@ -165,6 +165,8 @@ fn appendText(ui: *Ui, start: usize, look: style.Text) Allocator.Error!void {
         .line_height = look.line_height orelse 0,
         .color = look.color,
         .wrap = look.wrap,
+        .overflow = look.overflow,
+        .max_lines = look.max_lines,
     });
 }
 
