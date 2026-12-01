@@ -12,10 +12,12 @@
 //! a list beside `nodes`, as `extra_data` does in Ast.zig, so that an
 //! element which lacks it pays nothing for it: `targets` for input,
 //! `selectables` for what selectors read, `clips` for clipping and
-//! scrolling, `decors` for shadows, gradients and opacity.
+//! scrolling, `decors` for shadows, gradients and opacity, and `accessibles`
+//! for what a tool that reads the window sees.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const accessibility = @import("accessibility.zig");
 const geometry = @import("geometry.zig");
 const icon = @import("icon.zig");
 const style = @import("style.zig");
@@ -388,6 +390,25 @@ pub const Selectable = struct {
     };
 };
 
+/// What an element declared with `Ui.describe` for a tool that reads the
+/// window, such as a screen reader. A text and a slot are seen too, and need
+/// no record: the tool finds them by their kind. Records are written only
+/// while a tool listens, so a tape has none otherwise.
+pub const Accessible = struct {
+    /// The element, as an index into `nodes`.
+    node: u32,
+    role: accessibility.Role,
+    states: accessibility.States,
+    /// Where the name it declared is in `bytes`, or null when it declared
+    /// none.
+    name: ?Name,
+
+    pub const Name = struct {
+        start: u32,
+        len: u32,
+    };
+};
+
 /// An attribute an element declares, as the tape keeps it.
 pub const Attribute = struct {
     name: Name,
@@ -596,6 +617,9 @@ last_clips: std.ArrayList(Clip) = .empty,
 /// The elements that paint a shadow, a gradient or an opacity, in
 /// declaration order.
 decors: std.ArrayList(Decor) = .empty,
+/// The elements that described themselves for a tool that reads the window,
+/// in declaration order.
+accessibles: std.ArrayList(Accessible) = .empty,
 
 pub const empty: Tape = .{};
 
@@ -614,6 +638,7 @@ pub fn deinit(tape: *Tape, gpa: Allocator) void {
     tape.clips.deinit(gpa);
     tape.last_clips.deinit(gpa);
     tape.decors.deinit(gpa);
+    tape.accessibles.deinit(gpa);
     tape.* = undefined;
 }
 
@@ -631,6 +656,7 @@ pub fn clearRetainingCapacity(tape: *Tape) void {
     tape.selectables.clearRetainingCapacity();
     tape.targets.clearRetainingCapacity();
     tape.decors.clearRetainingCapacity();
+    tape.accessibles.clearRetainingCapacity();
 }
 
 /// Appends a text and returns its index. `run` names bytes that are in
@@ -814,6 +840,49 @@ pub fn declaredBy(tape: *const Tape, node: u32) Declared {
         .states = selectable.states,
         .values = tape.values.items,
     };
+}
+
+/// Keeps what the element at `node` declared for a tool that reads the
+/// window. A second description of the same element replaces the first.
+/// The name goes into `bytes`, so the caller's bytes need not outlive the
+/// call.
+pub fn describe(tape: *Tape, gpa: Allocator, node: u32, description: accessibility.Description) Allocator.Error!void {
+    try tape.accessibles.ensureUnusedCapacity(gpa, 1);
+    var name: ?Accessible.Name = null;
+    if (description.name) |given| {
+        name = .{ .start = @intCast(tape.bytes.items.len), .len = @intCast(given.len) };
+        try tape.bytes.appendSlice(gpa, given);
+    }
+    const record: Accessible = .{ .node = node, .role = description.role, .states = description.states(), .name = name };
+    const records = &tape.accessibles;
+    // A body mostly describes an element as soon as it opens it, after every
+    // element it described before.
+    if (records.items.len == 0 or records.items[records.items.len - 1].node < node) {
+        return records.appendAssumeCapacity(record);
+    }
+    const at = std.sort.lowerBound(Accessible, records.items, node, orderAccessible);
+    if (at < records.items.len and records.items[at].node == node) {
+        records.items[at] = record;
+    } else {
+        records.insertAssumeCapacity(at, record);
+    }
+}
+
+/// The record of the element at `node`, as an index into `accessibles`, or
+/// null when the element described nothing.
+pub fn accessibleOf(tape: *const Tape, node: u32) ?u32 {
+    const index = std.sort.binarySearch(Accessible, tape.accessibles.items, node, orderAccessible) orelse return null;
+    return @intCast(index);
+}
+
+fn orderAccessible(node: u32, record: Accessible) std.math.Order {
+    return std.math.order(node, record.node);
+}
+
+/// The name that record `record` declared, or null when it declared none.
+pub fn accessibleName(tape: *const Tape, record: Accessible) ?[]const u8 {
+    const name = record.name orelse return null;
+    return tape.bytes.items[name.start..][0..name.len];
 }
 
 test hashKey {
