@@ -1230,6 +1230,20 @@ test "a drag selects from where the button went down to the pointer, either way"
 
     try window.click(name_field);
     try window.typeText("one two three");
+    // While the button is held, the selection follows the pointer.
+    const corner = (try window.find(name_field)).rect;
+    const from: Point = .{ .x = corner.x + alongText(0).x, .y = corner.y + alongText(0).y };
+    try window.act(&.{
+        .{ .pointer_move = from },
+        .{ .pointer_button = .{ .position = from, .button = .left, .pressed = true } },
+    });
+    try window.moveTo(.{ .x = from.x + (3 * 7), .y = from.y });
+    try testing.expectEqualStrings("one", log.model.selected(log.text.items));
+    try window.moveTo(.{ .x = from.x + (7 * 7), .y = from.y });
+    try testing.expectEqualStrings("one two", log.model.selected(log.text.items));
+    try window.release();
+    try testing.expectEqualStrings("one two", log.model.selected(log.text.items));
+
     try window.dragAt(name_field, alongText(4 * 7), .{ .x = 5 * 7, .y = 0 }, 3);
     try testing.expectEqualStrings("two t", log.model.selected(log.text.items));
     try testing.expectEqual(9, log.model.caret);
