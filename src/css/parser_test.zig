@@ -1,0 +1,407 @@
+//! The tests of `parser.zig` against CSS Syntax Level 3, sections 5, 7 and
+//! 8, and CSS Nesting Level 1: each algorithm of section 5.5 and what it
+//! does with a parse error, the contents each kind of block takes, the
+//! at-rules with and without blocks, `!important`, and the examples of CSS
+//! Nesting. Where the specification recovers from an error and drops what
+//! it cannot read, zui refuses the sheet, so each such test names the error
+//! and its line and column. Each test parses its sheet in the compiler and
+//! at run time and checks that both agree. `std/zig/Parse.zig` keeps its
+//! tests in `parser_test.zig` the same way, imported from a test of the
+//! parser.
+
+const std = @import("std");
+const Diagnostics = @import("Diagnostics.zig");
+const parser = @import("parser.zig");
+const Sheet = @import("Sheet.zig");
+const tokenizer = @import("tokenizer.zig");
+const testing = std.testing;
+
+/// Whether a sheet parsed, and where it failed if not, in a form the
+/// compiler can build.
+const Outcome = struct {
+    tag: ?Diagnostics.Tag = null,
+    line: usize = 0,
+    column: usize = 0,
+
+    fn init(source: [:0]const u8) Outcome {
+        var diagnostics: Diagnostics = .{};
+        var storage: parser.Storage = .{};
+        parser.parse(source, &storage, &diagnostics) catch {
+            const where = diagnostics.location();
+            return .{ .tag = diagnostics.tag, .line = where.line, .column = where.column };
+        };
+        return .{};
+    }
+
+    /// Parses `source` in the compiler and at run time.
+    fn both(comptime source: [:0]const u8) [2]Outcome {
+        const compiled = comptime compiled: {
+            @setEvalBranchQuota(200_000 + 4_000 * source.len);
+            break :compiled Outcome.init(source);
+        };
+        return .{ compiled, .init(source) };
+    }
+};
+
+fn expectValid(comptime source: [:0]const u8) !void {
+    for (Outcome.both(source)) |outcome| {
+        if (outcome.tag) |tag| std.debug.print("{t} at {d}:{d}\n", .{ tag, outcome.line, outcome.column });
+        try testing.expectEqual(Outcome{}, outcome);
+    }
+}
+
+fn expectFailure(tag: Diagnostics.Tag, line: usize, column: usize, comptime source: [:0]const u8) !void {
+    for (Outcome.both(source)) |outcome| {
+        try testing.expectEqual(Outcome{ .tag = tag, .line = line, .column = column }, outcome);
+    }
+}
+
+/// Parses `source` in the compiler and at run time, checks that both give
+/// the same sheet, and returns the one parsed at run time, which the caller
+/// frees.
+fn parseBoth(comptime source: [:0]const u8) !Sheet {
+    const compiled = comptime Sheet.parseComptime(source);
+    var sheet = try Sheet.parse(testing.allocator, source, null);
+    errdefer sheet.deinit(testing.allocator);
+    try testing.expectEqualDeep(compiled.tokens, sheet.tokens);
+    try testing.expectEqualDeep(compiled.rules, sheet.rules);
+    try testing.expectEqualDeep(compiled.declarations, sheet.declarations);
+    try testing.expectEqualDeep(compiled.selectors, sheet.selectors);
+    return sheet;
+}
+
+/// Writes the rules of `children` as their kinds, each with the count of
+/// its own declarations and the rules inside it in braces, such as
+/// `style 1 { style 1 nested_declarations 1 }`.
+fn writeOutline(sheet: *const Sheet, w: *std.Io.Writer, children: Sheet.Children) std.Io.Writer.Error!void {
+    var it = children;
+    var is_first = true;
+    while (it.next()) |index| {
+        if (!is_first) try w.writeByte(' ');
+        is_first = false;
+        const rule = sheet.rules[index];
+        if (rule.kind == .at) try w.print("@{t}", .{rule.at}) else try w.print("{t}", .{rule.kind});
+        try w.print(" {d}", .{rule.declarations.len()});
+        if (rule.end > index + 1) {
+            try w.writeAll(" { ");
+            try writeOutline(sheet, w, sheet.children(index));
+            try w.writeAll(" }");
+        }
+    }
+}
+
+fn expectOutline(expected: []const u8, comptime source: [:0]const u8) !void {
+    var sheet = try parseBoth(source);
+    defer sheet.deinit(testing.allocator);
+    var buffer: [512]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buffer);
+    try writeOutline(&sheet, &w, sheet.topLevel());
+    try testing.expectEqualStrings(expected, w.buffered());
+}
+
+/// The declarations of `source` as `name: value` with `!` after an
+/// important one, joined by `; `.
+fn expectDeclarations(expected: []const u8, comptime source: [:0]const u8) !void {
+    var sheet = try parseBoth(source);
+    defer sheet.deinit(testing.allocator);
+    var buffer: [512]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buffer);
+    for (sheet.declarations, 0..) |declaration, i| {
+        if (i > 0) try w.writeAll("; ");
+        try w.print("{s}: {s}", .{ sheet.propertyName(declaration), sheet.rangeText(declaration.value) });
+        if (declaration.important) try w.writeByte('!');
+    }
+    try testing.expectEqualStrings(expected, w.buffered());
+}
+
+test "consume a stylesheet's contents passes whitespace, CDO and CDC at the top (§5.5.1)" {
+    try expectOutline("style 1 @media 0 { style 1 }",
+        \\  <!--
+        \\.a { color: red }
+        \\-->  @media print { .b { color: blue } } <!-- -->
+    );
+    try expectOutline("", " \t\n<!---->");
+    try expectFailure(.invalid_block_item, 1, 6, ".a { <!-- }");
+    try expectFailure(.invalid_block_item, 1, 6, ".a { --> }");
+}
+
+test "consume an at-rule ends at ';', at a block, or at the '}' around it (§5.5.2)" {
+    try expectOutline("@import 0 @media 0 { style 1 }", "@import 'a.css'; @media print { .a { gap: 0 } }");
+    // A `}` around a statement at-rule ends it, with no `;`.
+    try expectOutline("style 0 { @layer 0 }", ".a { @layer x }");
+    // A `}` at the top joins the prelude, where no grammar allows it.
+    try expectFailure(.unexpected_r_brace, 1, 8, "@media } { }");
+    try expectFailure(.unmatched_bracket, 1, 8, "@media ) { }");
+    // zui refuses an at-rule that the end of the sheet cuts off.
+    try expectFailure(.eof_in_prelude, 1, 16, "@import 'a.css'");
+    try expectFailure(.eof_in_block, 1, 15, "@media print {");
+}
+
+test "an at-rule's name is a keyword: any case, any escape (§5.5.2, §8.2)" {
+    try expectOutline("@media 0 @media 0 @font_face 1", "@MEDIA print {} @m\\65 dia print {} @Font-Face { font-family: x }");
+    try expectFailure(.unknown_at_rule, 1, 1, "@medias print {}");
+    // A vendor's at-rule this list does not know keeps its block unread.
+    try expectOutline("@vendor 0 @vendor 0", "@-x-thing { anything: { } [ ] ( ) } @-y-rule a b;");
+}
+
+test "consume a qualified rule ends at '{', and refuses the end of the sheet and a stray '}' (§5.5.3)" {
+    try expectOutline("style 1", "a b > c { color: red }");
+    try expectFailure(.eof_in_prelude, 1, 3, ".a");
+    try expectFailure(.unexpected_r_brace, 1, 4, ".a } { }");
+    try expectFailure(.invalid_block_item, 1, 6, ".a { .b } }");
+    // Nested, the `;` is a stop token, and the rule is a parse error.
+    try expectFailure(.invalid_block_item, 1, 6, ".a { .b; }");
+    try expectFailure(.invalid_block_item, 1, 6, ".a { color red; }");
+    // At the top, the `;` joins the prelude, where a selector cannot hold it.
+    try expectFailure(.unexpected_token, 1, 2, "a; b { }");
+    try expectFailure(.expected_selector, 1, 1, "{ color: red }");
+}
+
+test "a qualified rule whose prelude starts like a custom property is no rule (§5.5.3)" {
+    try expectFailure(.custom_property_prelude, 1, 1, "--x: y { }");
+    try expectFailure(.custom_property_prelude, 1, 2, " --x:hover { color: red }");
+    // Nested, it is a custom property whose value holds a block.
+    try expectDeclarations("--foo: hover {color: red}", ".a { --foo:hover {color: red} }");
+}
+
+test "consume a block's contents: declarations, rules, and the runs between (§5.5.4, §5.5.5)" {
+    try expectOutline("style 1", ".a { ; ; color: red;; }");
+    try expectOutline("style 1 { style 1 style 1 nested_declarations 1 }", ".a { color: red; &:hover { color: blue } b { gap: 0 } padding: 1px; }");
+    try expectOutline("style 1 { @media 1 nested_declarations 2 }", ".a { color: red; @media print { gap: 0 } gap: 1px; margin: 0 }");
+    try expectOutline("style 0 { style 0 }", ".a { .b { } }");
+    // An ident and a colon start a declaration, which a block makes a rule.
+    try expectOutline("style 0 { style 1 }", ".a { a:hover { color: red } }");
+    try expectFailure(.unknown_pseudo_class, 1, 11, ".a { font:bold { } }");
+}
+
+test "each kind of block holds what its grammar names (§7.1)" {
+    // <declaration-list>
+    try expectOutline("@font_face 2", "@font-face { font-family: x; src: url(x.woff2) }");
+    try expectFailure(.invalid_block_item, 1, 22, "@font-face { src: x; .b { } }");
+    try expectFailure(.not_allowed_here, 1, 14, "@font-face { @media print { } }");
+    // <qualified-rule-list>
+    try expectOutline("@keyframes 0 { keyframe 1 keyframe 1 }", "@keyframes spin { from { opacity: 0 } TO { opacity: 1 } }");
+    try expectFailure(.invalid_block_item, 1, 19, "@keyframes spin { gap: 0; }");
+    // <declaration-rule-list>
+    try expectOutline("@page 1 { @top_left 1 }", "@page { margin: 1in; @top-left { content: 'x' } }");
+    try expectFailure(.invalid_block_item, 1, 9, "@page { .a { } }");
+    // <rule-list> at the top, and <block-contents> nested.
+    try expectOutline("@media 0 { style 1 }", "@media print { .a { gap: 0 } }");
+    try expectFailure(.invalid_block_item, 1, 16, "@media print { gap: 0; }");
+    try expectOutline("style 0 { @media 1 }", ".a { @media print { gap: 0; } }");
+    // <block-contents>
+    try expectOutline("style 1 { style 0 @supports 0 }", ".a { gap: 0; .b { } @supports (gap: 0) { } }");
+}
+
+test "consume a declaration: name, colon, value, and !important (§5.5.6)" {
+    try expectDeclarations("color: red", ".a { color : red }");
+    try expectDeclarations("color: red!", ".a { color: red !important }");
+    try expectDeclarations("color: red!", ".a { color: red ! important }");
+    try expectDeclarations("color: red!", ".a { color: red !IMPORTANT; }");
+    try expectDeclarations("color: red!", ".a { color: red !/**/important }");
+    try expectDeclarations("color: red!", ".a { color: red !\\69mportant }");
+    try expectDeclarations("margin: 0 auto", ".a{margin:0 auto}");
+    try expectDeclarations("COLOR: red; co\\lor: blue", ".a { COLOR: red; co\\lor: blue }");
+    try expectDeclarations("-webkit-appearance: none", ".a { -webkit-appearance: none }");
+    try expectFailure(.invalid_important, 1, 17, ".a { color: red !important blue }");
+    try expectFailure(.invalid_important, 1, 17, ".a { color: red !ie }");
+    try expectFailure(.invalid_important, 1, 13, ".a { color: !important !important }");
+    try expectFailure(.empty_value, 1, 6, ".a { color: ; }");
+    try expectFailure(.empty_value, 1, 6, ".a { color: !important }");
+    try expectFailure(.unknown_property, 1, 6, ".a { colour: red }");
+    // The remnants of a bad declaration are a rule, which fails.
+    try expectFailure(.invalid_block_item, 1, 6, ".a { 4px; }");
+    // A block is a whole value or no value of a property.
+    try expectDeclarations("color: {}", ".a { color: {} }");
+}
+
+test "a custom property takes any value but a '!' at its top (§5.5.6, §7.2)" {
+    try expectDeclarations("--empty: ; --space: ; --block: { a: b; c: [d] }; --list: [ ( { } ) ]; --bang: (a ! b) { ! }; --x: y!; --i: !",
+        \\.a {
+        \\  --empty:;
+        \\  --space: ;
+        \\  --block: { a: b; c: [d] };
+        \\  --list: [ ( { } ) ];
+        \\  --bang: (a ! b) { ! };
+        \\  --x: y !important;
+        \\  --i: !important;
+        \\}
+    );
+    try expectFailure(.invalid_important, 1, 13, ".a { --x: a ! b }");
+    try expectFailure(.invalid_important, 1, 13, ".a { --x: a !important !important }");
+    try expectFailure(.unmatched_bracket, 1, 11, ".a { --x: ) }");
+    try expectFailure(.bad_url, 1, 17, ".a { --x: url(a b) }");
+    try expectFailure(.newline_in_string, 1, 13, ".a { --x: 'a\nb' }");
+    // `--` alone is reserved.
+    try expectFailure(.unknown_property, 1, 6, ".a { --: x }");
+}
+
+test "component values: simple blocks and functions nest and must close (§5.5.8 to §5.5.10)" {
+    try expectDeclarations(
+        "grid-template-columns: [a] repeat(2, [b] minmax(0, 1fr)); width: calc(100% - (2 * var(--g, 4px)))",
+        ".a { grid-template-columns: [a] repeat(2, [b] minmax(0, 1fr)); width: calc(100% - (2 * var(--g, 4px))) }",
+    );
+    try expectFailure(.unmatched_bracket, 1, 16, ".a { color: red) }");
+    try expectFailure(.unmatched_bracket, 1, 16, ".a { color: red] }");
+    // A `}` inside a function closes nothing there, and no grammar allows it.
+    try expectFailure(.unmatched_bracket, 1, 19, ".a { color: rgb(1 } 2) }");
+    try expectFailure(.unmatched_bracket, 1, 13, "@supports (a] { }");
+    // zui refuses a block or a function that the end of the sheet cuts off.
+    try expectFailure(.eof_in_block, 1, 16, ".a { color: red");
+    try expectFailure(.eof_in_block, 1, 22, ".a { color: rgb(1 2 3");
+    try expectFailure(.eof_in_block, 1, 15, ".a { --x: [ ( ");
+}
+
+test "the value of unicode-range holds unicode ranges (§5.5.11)" {
+    const source = "@font-face { font-family: x; unicode-range: U+0025-00FF, u+4??, U+26; src: url(x.woff2) }";
+    var sheet = try parseBoth(source);
+    defer sheet.deinit(testing.allocator);
+    const value = sheet.declarations[1].value;
+    var ranges: [3]tokenizer.UnicodeRange = undefined;
+    var len: usize = 0;
+    for (sheet.tokens[value.start..value.end]) |token| if (token.tag == .unicode_range) {
+        ranges[len] = tokenizer.unicodeRange(token.loc.slice(source));
+        len += 1;
+    };
+    try testing.expectEqualSlices(tokenizer.UnicodeRange, &.{ .{ .start = 0x25, .end = 0xff }, .{ .start = 0x400, .end = 0x4ff }, .{ .start = 0x26, .end = 0x26 } }, ranges[0..len]);
+    // The next declaration's tokens are read as usual.
+    try testing.expectEqual(tokenizer.Token.Tag.url, sheet.tokens[sheet.declarations[2].value.start].tag);
+}
+
+test "a style rule's prelude is a selector list, and its names are those CSS defines (§8.1)" {
+    try expectFailure(.unknown_pseudo_class, 1, 3, "a:hovr { }");
+    try expectFailure(.unexpected_token, 1, 2, "a'b' { }");
+    try expectFailure(.unknown_property, 2, 3, ".a {\n  colour: red;\n}");
+    try expectFailure(.unknown_property, 1, 14, "@font-face { color: red }");
+}
+
+test "@charset is the bytes of section 3.2 at the very start, naming UTF-8 (§8.3)" {
+    try expectOutline("@charset 0 style 1", "@charset \"utf-8\";\n.a { color: red }");
+    try expectOutline("@charset 0", "@charset \"UTF-16LE\";");
+    try expectOutline("@charset 0", "\xEF\xBB\xBF@charset \"iso-8859-1\";");
+    try expectFailure(.misplaced_at_rule, 1, 2, " @charset \"utf-8\";");
+    try expectFailure(.misplaced_at_rule, 1, 20, "@import 'a.css';   @charset \"utf-8\";");
+    try expectFailure(.misplaced_at_rule, 1, 18, "@charset \"utf-8\";@charset \"utf-8\";");
+    try expectFailure(.invalid_prelude, 1, 10, "@charset 'utf-8';");
+    try expectFailure(.invalid_prelude, 1, 11, "@charset  \"utf-8\";");
+    try expectFailure(.invalid_prelude, 1, 10, "@charset \"utf-8\" ;");
+    try expectFailure(.invalid_prelude, 1, 10, "@charset \"iso-8859-1\";");
+    try expectFailure(.invalid_prelude, 1, 10, "@charset utf-8;");
+    try expectFailure(.invalid_prelude, 1, 10, "@CHARSET \"utf-8\";");
+}
+
+test "@import comes before every rule but @charset and @layer statements, and @namespace after it" {
+    try expectOutline("@charset 0 @layer 0 @import 0 @layer 0 @import 0 @namespace 0 @layer 0 @namespace 0 style 0", "@charset \"utf-8\"; @layer a; @import 'a.css'; @layer b; @import 'b.css'; @namespace svg url(x); @layer c; @namespace url(y); a {}");
+    try expectFailure(.misplaced_at_rule, 2, 1, ".a {}\n@import url(a.css);");
+    try expectFailure(.misplaced_at_rule, 1, 25, "@namespace url(x);      @import 'a.css';");
+    try expectFailure(.misplaced_at_rule, 1, 14, "@layer a { } @import 'a.css';");
+    try expectFailure(.misplaced_at_rule, 1, 17, "@media print {} @namespace url(x);");
+    try expectFailure(.not_allowed_here, 1, 16, "@media print { @import url(a.css); }");
+}
+
+test "the preludes of the at-rules whose grammar is short" {
+    try expectValid(
+        \\@layer reset, base.colors, a./**/b;
+        \\@import url(a.css);
+        \\@import "b.css" layer(base) supports(display: grid) screen and (min-width: 600px);
+        \\@namespace svg url(http://www.w3.org/2000/svg);
+        \\@namespace "http://www.w3.org/1999/xhtml";
+        \\@layer base { .a { color: red } }
+        \\@layer { .b { color: blue } }
+        \\@media { .c { color: red } }
+        \\@scope { .d { color: red } }
+        \\@property --angle { syntax: '<angle>'; inherits: false; initial-value: 0deg; }
+        \\@custom-media --narrow (width < 600px);
+    );
+    try expectFailure(.invalid_prelude, 1, 15, "@layer a.b, c d;");
+    try expectFailure(.invalid_prelude, 1, 10, "@layer a .b;");
+    try expectFailure(.invalid_prelude, 1, 9, "@layer a, b { }");
+    try expectFailure(.invalid_prelude, 1, 1, "@layer;");
+    try expectFailure(.invalid_prelude, 1, 9, "@import 1;");
+    try expectFailure(.invalid_prelude, 1, 16, "@namespace svg x y;");
+    try expectFailure(.invalid_prelude, 1, 19, "@keyframes spin { 50 { } }");
+    try expectFailure(.invalid_prelude, 1, 11, "@property angle { }");
+    try expectFailure(.invalid_prelude, 1, 12, "@font-face x { }");
+    try expectFailure(.invalid_prelude, 1, 1, "@supports { }");
+    try expectFailure(.invalid_prelude, 1, 15, "@custom-media x (width < 1px);");
+    try expectFailure(.unexpected_block, 1, 1, "@import url(a.css) { }");
+    try expectFailure(.missing_block, 1, 1, "@media screen;");
+}
+
+test "the examples of CSS Nesting §3.2" {
+    try expectOutline("style 1 { style 1 style 1 }", ".foo { color: blue; & > .bar { color: red; } > .baz { color: green; } }");
+    try expectOutline("style 1 { style 1 }", ".foo { color: blue; &.bar { color: red; } }");
+    try expectOutline("style 1 { style 1 }", ".foo, .bar { color: blue; + .baz, &.qux { color: red; } }");
+    try expectOutline("style 1 { style 1 }", ".foo { color: blue; & .bar & .baz & .qux { color: red; } }");
+    try expectOutline("style 1 { style 1 }", ".foo { color: red; .parent & { color: blue; } }");
+    try expectOutline("style 1 { style 1 }", ".foo { color: red; :not(&) { color: blue; } }");
+    try expectOutline("style 1 { style 1 }", ".foo { color: red; + .bar + & { color: blue; } }");
+    try expectOutline("style 1 { style 1 }", ".foo { color: blue; & { padding: 2ch; } }");
+    try expectOutline("style 1 { style 1 }", ".foo { color: blue; && { padding: 2ch; } }");
+    try expectOutline("style 0 { style 1 }", ".error, #e404 { &:hover > .baz { color: red; } }");
+    try expectOutline("style 0 { style 1 }", ".ancestor .el { .other-ancestor & { color: red; } }");
+    try expectOutline("style 0 { style 1 }", ".foo { & :is(.bar, &.baz) { color: red; } }");
+    try expectOutline("style 1 { style 1 { style 1 } }",
+        \\figure {
+        \\  margin: 0;
+        \\  > figcaption {
+        \\    background: hsl(0 0% 0% / 50%);
+        \\    > p { font-size: .9rem; }
+        \\  }
+        \\}
+    );
+    try expectOutline("@layer 0 { style 1 { style 1 } }", "@layer base { html { block-size: 100%; body { min-block-size: 100%; } } }");
+    try expectOutline("@layer 0 { style 1 { @layer 0 { style 1 } } }", "@layer base { html { block-size: 100%; @layer support { body { min-block-size: 100%; } } } }");
+    try expectOutline("@scope 0 { style 2 { style 1 } }", "@scope (.card) to (> header) { :scope { inline-size: 40ch; aspect-ratio: 3/4; > header { border-block-end: 1px solid white; } } }");
+    try expectOutline("style 2 { @scope 0 { style 1 } }", ".card { inline-size: 40ch; aspect-ratio: 3/4; @scope (&) to (> header > *) { :scope > header { border-block-end: 1px solid white; } } }");
+}
+
+test "the examples of CSS Nesting §3.3 and §3.4" {
+    try expectOutline("style 1 { @media 1 }", ".foo { display: grid; @media (orientation: landscape) { grid-auto-flow: column; } }");
+    try expectOutline("style 1 { @media 1 { @media 1 } }", ".foo { display: grid; @media (orientation: landscape) { grid-auto-flow: column; @media (min-width > 1024px) { max-inline-size: 1024px; } } }");
+    try expectOutline("style 0 { @layer 1 { @layer 0 { style 1 } } }", "html { @layer base { block-size: 100%; @layer support { & body { min-block-size: 100%; } } } }");
+    try expectOutline("style 2 { @scope 0 { style 1 } }", ".card { inline-size: 40ch; aspect-ratio: 3/4; @scope (&) { :scope { border: 1px solid white; } } }");
+    try expectOutline("style 1 { @scope 0 { style 1 } }", ".parent { color: blue; @scope (& > .scope) to (& .limit) { & .content { color: red; } } }");
+    try expectOutline("style 1 { style 1 nested_declarations 1 }", "article { color: green; & { color: blue; } color: red; }");
+    try expectOutline("style 1 { style 1 }", "article { color: blue; :where(&) { color: red; } }");
+    // Only group rules nest in a style rule.
+    try expectFailure(.not_allowed_here, 1, 6, ".a { @font-face { } }");
+    try expectFailure(.not_allowed_here, 1, 6, ".a { @keyframes x { } }");
+}
+
+test "a sheet parsed whole: every at-rule CSS defines (§5.4.3)" {
+    try expectValid(
+        \\@charset "utf-8";
+        \\@layer reset, base.colors;
+        \\@import url(a.css);
+        \\@media screen and (min-width: 600px) { @media (hover) { .c { color: red } } }
+        \\@supports (display: grid) and (not (display: inline-grid)) { .d { display: grid } }
+        \\@container sidebar (min-width: 400px) { .e { width: 50% } }
+        \\@scope (.card) to (.content) { img { border: 1px solid } }
+        \\@starting-style { .f { opacity: 0 } }
+        \\@font-face { font-family: "Inter"; src: url(inter.woff2) format("woff2"); unicode-range: U+0000-00FF, U+0131; }
+        \\@font-feature-values Font One { font-display: swap; @styleset { nice-style: 12; } @swash { fancy: 1 } }
+        \\@font-palette-values --identifier { font-family: Bixa; override-colors: 0 red; }
+        \\@counter-style thumbs { system: cyclic; symbols: "👍"; suffix: " "; }
+        \\@keyframes spin { from { transform: rotate(0) } 50%, 75% { opacity: .5 } to { transform: rotate(1turn) } }
+        \\@keyframes "quoted name" { 0% { top: 0 } }
+        \\@-webkit-keyframes spin { from { opacity: 0 } }
+        \\@page :first { margin: 1in; @top-left { content: "x" } @bottom-right-corner { content: counter(page) } }
+        \\@view-transition { navigation: auto; }
+        \\@position-try --custom-bottom { top: anchor(bottom); }
+        \\@-moz-document url-prefix() { .g { color: red } }
+        \\@-ms-viewport { width: device-width; }
+    );
+    // A byte order mark starts the sheet, and the tokens start after it.
+    try expectOutline("style 1", "\xEF\xBB\xBF.a { color: red }");
+}
+
+test "the tokenizer's errors stop the parse where they are (§4)" {
+    try expectFailure(.unterminated_comment, 1, 6, ".a {}/* a");
+    try expectFailure(.newline_in_string, 1, 20, ".a { content: \"line\nbreak\" }");
+    try expectFailure(.unterminated_string, 1, 15, ".a { content: \"x");
+    try expectFailure(.bad_url, 1, 24, ".a { background: url(a b) }");
+    try expectFailure(.unterminated_url, 1, 18, ".a { background: url(a");
+    try expectFailure(.invalid_escape, 1, 6, ".a { \\\n }");
+    try expectFailure(.eof_in_escape, 1, 3, ".a\\");
+}
