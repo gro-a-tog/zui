@@ -449,8 +449,12 @@ pub fn scrollToRow(ui: *Ui, list: List, row: usize) void {
     const located = ui.locateClip(list.node) orelse return;
     const clip = located.tape.clips.items[located.clip];
     const rows = clip.list orelse return;
-    const top = clip.rect.y + rows.lead + (@as(f32, @floatFromInt(row)) * rows.row_height);
-    ui.scrollTo(list.node, clip.reveal(.{ .x = clip.rect.x + clip.offset.x, .y = top, .h = rows.row_height }));
+    var top = clip.rect.y + rows.lead + (@as(f32, @floatFromInt(row)) * rows.row_height);
+    var bottom = top + rows.row_height;
+    // The padding before the first row and after the last shows with it.
+    if (row == 0) top = clip.rect.y;
+    if (row + 1 >= rows.count and clip.content.h > 0) bottom = clip.rect.y + clip.content.h;
+    ui.scrollTo(list.node, clip.reveal(.{ .x = clip.rect.x + clip.offset.x, .y = top, .h = bottom - top }));
 }
 
 const Located = struct { tape: *Tape, clip: u32 };
@@ -665,6 +669,8 @@ const Sheet = struct {
         jump: ?usize = null,
         /// The row a click on the bar brings into view.
         bar_row: usize = 0,
+        /// The list's padding on every side.
+        padding: f32 = 0,
     };
 
     pub fn render(_: *Sheet, ui: *Ui, props: Props) !void {
@@ -675,7 +681,12 @@ const Sheet = struct {
         const bar = ui.open(.{ .id = .named("bar"), .width = .fill, .height = .{ .fixed = 20 }, .clickable = true });
         const top = ui.wasClicked(bar);
         ui.close(bar);
-        const list = ui.scrollList(.named("rows"), .{ .count = state.count, .row_height = 20, .overscan = state.overscan });
+        const list = ui.scrollList(.named("rows"), .{
+            .count = state.count,
+            .row_height = 20,
+            .overscan = state.overscan,
+            .box = .{ .width = .fill, .height = .fill, .padding = .all(state.padding) },
+        });
         defer ui.close(list.node);
         if (state.jump) |row| ui.scrollToRow(list, row);
         if (top) ui.scrollToRow(list, state.bar_row);
@@ -902,6 +913,28 @@ test "a body brings a row into view by its index, while it renders and when it r
     try testing.expectEqual(Point{ .y = 30 * 20 }, try sheet.scrollOffset(rows_target));
     try testing.expectEqual(Rect{ .y = 20, .w = 200, .h = 20 }, (try sheet.find(.{ .id = .index(30) })).rect);
     try testing.expectEqual(Tape.List.Rows{ .first = 25, .end = 40 }, try declaredRows(sheet));
+}
+
+test "bringing the first or the last row into view shows the list's padding with it" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var state: Sheet.State = .{ .padding = 6 };
+    const sheet = try openSheet(&harness, &state);
+    state.bar_row = 100_000 - 1;
+    try sheet.click(.{ .id = .named("bar") });
+    // Every row and the padding above and below them, less the list.
+    try testing.expectEqual(Point{ .y = 2_000_012 - 100 }, try sheet.scrollOffset(rows_target));
+    try testing.expectEqual(Rect{ .x = 6, .y = 94, .w = 188, .h = 20 }, (try sheet.find(.{ .id = .index(99_999) })).rect);
+
+    state.bar_row = 0;
+    try sheet.click(.{ .id = .named("bar") });
+    try testing.expectEqual(Point{}, try sheet.scrollOffset(rows_target));
+    try testing.expectEqual(Rect{ .x = 6, .y = 26, .w = 188, .h = 20 }, (try sheet.find(.{ .id = .index(0) })).rect);
+
+    // A row in the middle comes up to the bottom edge, past the padding.
+    state.bar_row = 10;
+    try sheet.click(.{ .id = .named("bar") });
+    try testing.expectEqual(Point{ .y = 6 + 220 - 100 }, try sheet.scrollOffset(rows_target));
 }
 
 /// Ten focusable boxes 30 high in a scroll container 100 high, under a
