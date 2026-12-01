@@ -298,7 +298,9 @@ fn react(ui: *Ui, box: Ui.Node, model: *Model, options: Options) Result {
             var buffer: [@typeInfo(@FieldType(input.Event.Text, "bytes")).array.len]u8 = undefined;
             return .{ .changed = insert(ui, model, options, keepPrintable(typed, &buffer)) };
         },
-        .click => if (ui.wasClicked(box)) placeAtPointer(core, key, model, options.text.items),
+        .pointer => if (ui.clicked(box)) |click| {
+            if (click.button == .left) placeAt(core, key, model, options.text.items, click.position);
+        },
         .action => |action| {
             const focused = core.focused orelse return .{};
             if (focused.element == key) return run(ui, model, options, action);
@@ -360,11 +362,11 @@ fn keepPrintable(typed: []const u8, buffer: []u8) []const u8 {
     return buffer[0..len];
 }
 
-/// Puts the caret of the field with `key` at the boundary nearest to the
-/// pointer, as the field was last laid out and scrolled.
-fn placeAtPointer(core: *Core, key: Tape.Key, model: *Model, bytes: []const u8) void {
+/// Puts the caret of the field with `key` at the boundary nearest to
+/// `pointer`, in the window's logical pixels, as the field was last laid
+/// out and scrolled.
+fn placeAt(core: *Core, key: Tape.Key, model: *Model, bytes: []const u8, pointer: Point) void {
     const state = core.text_fields.states.getPtr(key) orelse return;
-    const pointer = core.pointer.position orelse return;
     const views = core.views.slice();
     if (!isDeclared(core, views, key, state) or views.items(.dirty)[state.view].layout) return;
     const tape = &views.items(.tape)[state.view];

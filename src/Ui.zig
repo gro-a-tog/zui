@@ -24,12 +24,16 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const assert = std.debug.assert;
+const Io = std.Io;
 const edit = @import("edit.zig");
 const field = @import("field.zig");
 const geometry = @import("geometry.zig");
+const hit = @import("hit.zig");
 const input = @import("input.zig");
+const Pointer = @import("Pointer.zig");
 const style = @import("style.zig");
 const Tape = @import("Tape.zig");
+const timer = @import("timer.zig");
 const view = @import("view.zig");
 const Core = @import("Window.zig");
 const Ui = @This();
@@ -601,13 +605,49 @@ fn tapeOfCurrent(ui: *const Ui) *Tape {
 
 /// Whether the event this body runs for is a click on `node`: a press and a
 /// release of the pointer's left button on the element, which declared
-/// `clickable`. A body reacts to the click here, and the next frame shows
+/// `clickable`, or `activate` while it has the focus. Each click of a double
+/// click is one. A body reacts to the click here, and the next frame shows
 /// what it changed. False whenever the body runs to render.
 pub fn wasClicked(ui: *const Ui, node: Node) bool {
     if (ui.mode != .event or ui.err != null) return false;
     return switch (ui.core.delivery.?) {
         .click => |key| key == ui.keyOf(node),
+        .pointer => |delivered| delivered.target == ui.keyOf(node) and switch (delivered.event) {
+            .click => |click| click.button == .left,
+            .drag => false,
+        },
         else => false,
+    };
+}
+
+/// The click of any pointer button on `node` that the event this body runs
+/// for is: which button, how many presses in a row, and where. Null for
+/// any other event, for `activate`, and whenever the body runs to render.
+pub fn clicked(ui: *const Ui, node: Node) ?Pointer.Click {
+    const delivered = ui.pointerEvent(node) orelse return null;
+    return switch (delivered) {
+        .click => |click| click,
+        .drag => null,
+    };
+}
+
+/// The step of a drag of `node` that the event this body runs for is: where
+/// it started, where the pointer is now and was at the step before, and
+/// whether it started, moved, ended or was cancelled. The element declared
+/// `draggable`. Null otherwise.
+pub fn dragged(ui: *const Ui, node: Node) ?Pointer.Drag {
+    const delivered = ui.pointerEvent(node) orelse return null;
+    return switch (delivered) {
+        .drag => |drag| drag,
+        .click => null,
+    };
+}
+
+fn pointerEvent(ui: *const Ui, node: Node) ?Pointer.Event {
+    if (ui.mode != .event or ui.err != null) return null;
+    return switch (ui.core.delivery.?) {
+        .pointer => |delivered| if (delivered.target == ui.keyOf(node)) delivered.event else null,
+        else => null,
     };
 }
 
@@ -735,6 +775,52 @@ pub fn invalidator(ui: *const Ui) input.Invalidator {
     return .{ .wake = ui.core.wake.?, .token = @fromBackingInt(@backingInt(key)) };
 }
 
+/// Asks to run this view's body `delay` after now, in an event pass where
+/// `isDue(id)` is true, and then to render it. The timer lasts while each
+/// render of the view declares it again, and it keeps the deadline it got
+/// first, so a body declares it from its state every time it renders and
+/// is not put off by a render for another reason. It does nothing in an
+/// event pass, whose declarations are thrown away.
+pub fn runAfter(ui: *Ui, id: Tape.Id, delay: Io.Duration) void {
+    ui.declareTimer(id, .once, delay);
+}
+
+/// Asks to run this view's body every `period`, which is above zero, in an
+/// event pass where `isDue(id)` is true, and then to render it. It lasts as
+/// `runAfter` does. A loop that wakes late runs it once and keeps its beat.
+pub fn runEvery(ui: *Ui, id: Tape.Id, period: Io.Duration) void {
+    ui.declareTimer(id, .every, period);
+}
+
+/// Asks to run this view's body when the platform takes the next frame, in
+/// an event pass where `isDue(id)` is true, and then to render it. A body
+/// that declares it in every render runs once a frame for as long as it
+/// does, which is how an animation runs.
+pub fn runNextFrame(ui: *Ui, id: Tape.Id) void {
+    ui.declareTimer(id, .frame, .zero);
+}
+
+/// Whether the event this body runs for is its timer `id` coming due. The
+/// views above it run too, and their timers are not due.
+pub fn isDue(ui: *const Ui, id: Tape.Id) bool {
+    if (ui.mode != .event or ui.err != null) return false;
+    const fired = ui.core.firing orelse return false;
+    return fired.view == ui.current and fired.id == id;
+}
+
+/// The window's clock: a reading of the awake clock that the app took when
+/// it last woke, or the time of a test's harness. Timers count from it.
+pub fn now(ui: *const Ui) Io.Timestamp {
+    return ui.core.now;
+}
+
+fn declareTimer(ui: *Ui, id: Tape.Id, kind: timer.Kind, delay: Io.Duration) void {
+    if (ui.mode != .render or ui.err != null) return;
+    timer.declare(ui.core, ui.current, id, kind, delay) catch |err| {
+        ui.err = err;
+    };
+}
+
 /// Whether `node` has the keyboard's focus. A focus look needs no body. A
 /// body that asks this runs again when the answer may have changed.
 pub fn isFocused(ui: *Ui, node: Node) bool {
@@ -764,6 +850,15 @@ pub fn isPressed(ui: *Ui, node: Node) bool {
     if (ui.err != null) return false;
     ui.watch(.{ .press = true });
     return ui.core.pointer.isPressing(ui.keyOf(node));
+}
+
+/// Whether a drag of `node` is under way: from the move that made a press
+/// on it a drag until the release. A body that asks this runs again when
+/// the answer changes, and not for each move of the drag.
+pub fn isDragging(ui: *Ui, node: Node) bool {
+    if (ui.err != null) return false;
+    ui.watch(.{ .press = true });
+    return ui.core.pointer.isDragging(ui.keyOf(node));
 }
 
 /// The key of `node`, which the running body declared.
@@ -823,7 +918,7 @@ inline fn append(ui: *Ui, kind: Tape.Kind, box: style.Box) Allocator.Error!Appen
             .border_widths = box.border.widths,
             .radius = box.radius,
         },
-        .payload = 0,
+        .payload = if (kind == .box) @backingInt(hit.Handle.init(box)) else 0,
         .rect = undefined,
     });
     if (box.isTarget()) try ui.appendTarget(.init(index, box));
