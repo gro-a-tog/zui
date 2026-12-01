@@ -123,7 +123,6 @@ pub fn scroll(core: *Core, at: Point, delta: Point) Allocator.Error!void {
     try move(core, at);
     const top = hit.find(core, at, .{ .scrollable = true, .scrolls = true }) orelse return;
     var rest = delta;
-    var moved = false;
     var reader: ?hit.Hit = null;
     var ancestors: hit.Ancestors = .init(core, top);
     while (ancestors.next()) |each| {
@@ -141,7 +140,8 @@ pub fn scroll(core: *Core, at: Point, delta: Point) Allocator.Error!void {
                 offset.y += rest.y;
                 rest.y = 0;
             }
-            if (core.scrollTo(each.view, clip, offset)) moved = true;
+            // The frame that follows finds again what the pointer is over.
+            _ = core.scrollTo(each.view, clip, offset);
         }
         if (flags.scrollable) {
             reader = each;
@@ -149,8 +149,6 @@ pub fn scroll(core: *Core, at: Point, delta: Point) Allocator.Error!void {
         }
         if (rest.x == 0 and rest.y == 0) break;
     }
-    // What the pointer is over moved under it.
-    if (moved) try refresh(core);
     const target = reader orelse return;
     if (rest.x == 0 and rest.y == 0) return;
     try event_pass.run(core, target.view, .{ .scroll = .{ .target = hit.keyOf(core, target), .delta = rest } });
