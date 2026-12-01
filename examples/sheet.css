@@ -1,0 +1,27 @@
+/* The window of examples/sheet.zig. The program reads this file while it
+   runs and reads it again each time it changes, so an edit shows in the
+   window with no restart and no body run. The elements declare only their
+   classes and ids. */
+
+@layer base, theme;
+
+@layer base {
+  .page { width: 100%; height: 100%; align-items: center; justify-content: center; background-color: #f4f4f5; color: #18181b; }
+  .card { width: 440px; padding: 24px; gap: 16px; background-color: #ffffff; border: 1px solid #e4e4e7; border-radius: 12px; box-shadow: 0 12px 32px -12px rgba(0, 0, 0, 0.35); }
+  .row { flex-direction: row; gap: 12px; }
+  .swatch { width: 84px; height: 64px; border-radius: 8px; background-color: #a1a1aa; }
+  .button { padding: 8px 16px; border-radius: 6px; border: 1px solid #d4d4d8; background-color: #fafafa; }
+}
+
+@layer theme {
+  .title { color: #2563eb; }
+  .swatch:nth-child(1) { background-color: #ef4444; }
+  .swatch:nth-child(2) { background-color: #f59e0b; }
+  .swatch:nth-child(3) { background-color: #10b981; }
+  .swatch:nth-child(4) { background-color: #3b82f6; }
+  .button.primary { background-color: #2563eb; border-color: #2563eb; color: #ffffff; }
+}
+
+/* Rules in no layer win over both layers. */
+.note { color: #71717a; }
+#last { border: 3px solid #18181b; }

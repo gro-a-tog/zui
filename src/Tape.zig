@@ -14,7 +14,8 @@
 //! `selectables` for what selectors read, `clips` for clipping and
 //! scrolling, `decors` for shadows, gradients, opacity and pictures,
 //! `transforms` for 3D transforms, `accessibles` for what a tool that reads
-//! the window sees, and `flexboxes` and `grids` for flexbox and CSS grid.
+//! the window sees, and `flexboxes` and `grids` for flexbox, `display` and
+//! CSS grid.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -24,6 +25,7 @@ const icon = @import("icon.zig");
 const space = @import("space.zig");
 const style = @import("style.zig");
 const grid = @import("layout/grid.zig");
+const block = @import("layout/block.zig");
 const image_fit = @import("image/fit.zig");
 const text = @import("text.zig");
 const Tape = @This();
@@ -172,13 +174,15 @@ pub const Grid = struct {
     }
 };
 
-/// What an element declares of flexbox and of CSS's box sizing past the
-/// rows and columns that `Layout` holds. Few elements declare any of it,
-/// so it lives in `flexboxes`, and an element that lacks it pays nothing
-/// for it. One with every field at its default lays out as one without.
+/// What an element declares of flexbox, of CSS's box sizing and of its
+/// `display` past the rows and columns that `Layout` holds. Few elements
+/// declare any of it, so it lives in `flexboxes`, and an element that lacks
+/// it pays nothing for it. One with every field at its default lays out as
+/// one without.
 pub const Flexbox = struct {
     /// The element, as an index into `nodes`.
     node: u32,
+    display: style.Display = .flex,
     reverse: bool = false,
     wrap: style.FlexWrap = .nowrap,
     line_gap: f32 = 0,
@@ -203,6 +207,7 @@ pub const Flexbox = struct {
     pub inline fn init(node: u32, box: style.Box) Flexbox {
         return .{
             .node = node,
+            .display = box.display,
             .reverse = box.reverse,
             .wrap = box.wrap,
             .line_gap = box.line_gap,
@@ -885,6 +890,9 @@ pub const LayoutScratch = struct {
     grid_items: std.ArrayList(grid.Item) = .empty,
     grid_nodes: std.ArrayList(u32) = .empty,
     grid_subgrids: std.ArrayList(grid.Subgrid) = .empty,
+    /// What layout keeps for block flow and for the elements whose
+    /// `display` makes no box.
+    block: block.Scratch = .{},
 
     pub fn deinit(scratch: *LayoutScratch) void {
         const gpa = scratch.gpa;
@@ -895,6 +903,7 @@ pub const LayoutScratch = struct {
         scratch.grid_items.deinit(gpa);
         scratch.grid_nodes.deinit(gpa);
         scratch.grid_subgrids.deinit(gpa);
+        scratch.block.deinit(gpa);
         scratch.* = undefined;
     }
 };

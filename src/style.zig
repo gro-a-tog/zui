@@ -27,6 +27,40 @@ pub const Sizing = union(enum) {
     pub const fill: Sizing = .{ .grow = 1 };
 };
 
+/// What box an element makes and how it lays out its children: CSS's
+/// `display`, from css-display-3. A box that declares a `grid` template is a
+/// grid container under `flex`, `block` and `flow_root` alike.
+pub const Display = enum(u3) {
+    /// zui's default, which is not CSS's: a flex container, whose children
+    /// are flex items, as rows and columns are.
+    flex,
+    /// A block container, whose children stack down its content box with
+    /// their vertical margins collapsed, as CSS 2.2 sections 9.4.1 and
+    /// 8.3.1 lay out a block formatting context. In such a container it is
+    /// a block-level box: a `fit` width fills the content box, and `auto`
+    /// margins center a narrower one. Its children's margins collapse with
+    /// its own unless something starts a formatting context between them.
+    block,
+    /// A block container that starts a block formatting context of its own,
+    /// so that no margin of its children collapses with its own: CSS's
+    /// `flow-root`.
+    flow_root,
+    /// No box of its own: layout takes its children for its parent's, a
+    /// flex or a grid container's included, and it paints no background,
+    /// border, shadow or opacity and clips nothing. Selectors still see it.
+    /// On the first element of a view it is `block`, as css-display-3
+    /// makes it on the root.
+    contents,
+    /// No box for it or anything inside it: they take no space, paint
+    /// nothing and take no pointer, and keep what they declared.
+    none,
+
+    /// Whether its children stack as blocks.
+    pub inline fn isBlock(display: Display) bool {
+        return display == .block or display == .flow_root;
+    }
+};
+
 /// The axis an element's children follow.
 pub const Direction = enum(u1) { column, row };
 
@@ -387,7 +421,7 @@ pub const Attribute = struct {
 };
 
 /// One element. Layout fields first, then paint, then input, then what
-/// selectors read.
+/// selectors read, then `display`.
 pub const Box = struct {
     /// Tells this element from its siblings across frames. A stateful
     /// element, a mounted view, and an element declared in a loop need one.
@@ -562,6 +596,12 @@ pub const Box = struct {
     /// unless it declares a `cursor`.
     states: Tape.Selectable.States = .empty,
 
+    /// What box it makes and how its children lay out: CSS's `display`.
+    /// It comes last, though layout reads it: among the layout fields it
+    /// moved the small fields beside it, and the text scene of the
+    /// benchmark cost 0.4% more instructions a frame for that.
+    display: Display = .flex,
+
     /// Whether the element asks for anything past layout and paint, which is
     /// whether the tape keeps a `Tape.Target` for it. A disabled element
     /// asks for no click, drag, focus or look.
@@ -569,7 +609,7 @@ pub const Box = struct {
         const takes_input = box.clickable or box.draggable or box.focusable or
             box.hover.isSet() or box.active.isSet() or box.focus.isSet();
         return (takes_input and !box.states.contains(.disabled)) or box.cursor != .default or box.scrollable or
-            box.key_context != .none or box.scroll != .none;
+            box.key_context != .none or (box.scroll != .none and box.display != .contents);
     }
 
     /// How far its content box is inside its edge on each side: its border
@@ -586,9 +626,10 @@ pub const Box = struct {
 
     /// Whether the element declares anything past rows and columns, which
     /// is whether the tape keeps a `Tape.Flexbox` for it. Baselines are
-    /// part of flexbox, though `align_cross` is in every layout.
+    /// part of flexbox, though `align_cross` is in every layout, and so is
+    /// a `display` other than zui's default.
     pub inline fn isFlexbox(box: Box) bool {
-        return box.align_cross == .baseline or box.align_cross == .last_baseline or box.reverse or box.wrap != .nowrap or box.line_gap != 0 or box.align_content != .stretch or
+        return box.display != .flex or box.align_cross == .baseline or box.align_cross == .last_baseline or box.reverse or box.wrap != .nowrap or box.line_gap != 0 or box.align_content != .stretch or
             box.align_self != .auto or box.flex.grow != 0 or box.flex.shrink != 0 or box.flex.basis != .auto or
             box.order != 0 or !box.margin.isZero() or box.min_width != .auto or box.max_width != .auto or
             box.min_height != .auto or box.max_height != .auto or box.aspect_ratio != 0 or box.box_sizing != .border_box;
@@ -604,24 +645,29 @@ pub const Box = struct {
 
     /// Whether the element paints a shadow, a gradient or an opacity, which
     /// is whether the tape keeps a `Tape.Decor` for it. A disabled element
-    /// whose `disabled` look sets a gradient paints one.
+    /// whose `disabled` look sets a gradient paints one, and one that makes
+    /// no box of its own paints none.
     pub inline fn hasDecor(box: Box) bool {
-        return box.shadow != null or box.gradient != null or box.opacity != 1 or
-            (box.states.contains(.disabled) and box.disabled.gradient != null);
+        return (box.shadow != null or box.gradient != null or box.opacity != 1 or
+            (box.states.contains(.disabled) and box.disabled.gradient != null)) and box.display != .contents;
     }
 
     /// Whether the element declares a transform, a 3D transform style, a
     /// perspective, a hidden back or a transition, which is whether the tape
-    /// keeps a `Tape.Transform` for it.
+    /// keeps a `Tape.Transform` for it. One that makes no box of its own has
+    /// nothing to transform.
     pub inline fn hasTransform(box: Box) bool {
-        return box.transform != null or box.transform_style != .flat or box.perspective != null or
-            box.backface_visibility != .visible or box.transition != null;
+        return (box.transform != null or box.transform_style != .flat or box.perspective != null or
+            box.backface_visibility != .visible or box.transition != null) and box.display != .contents;
     }
 
     /// Whether the element clips its children, which is whether the tape
-    /// keeps a `Tape.Clip` for it.
+    /// keeps a `Tape.Clip` for it. One that makes no box of its own clips
+    /// nothing and scrolls nothing. One whose `display` is `none` keeps a
+    /// clip that paint never opens, whose empty rectangle keeps the pointer
+    /// from everything inside it, a mounted view included.
     pub inline fn isClip(box: Box) bool {
-        return box.clip or box.scroll != .none;
+        return (box.clip or box.scroll != .none or box.display == .none) and box.display != .contents;
     }
 
     /// Whether the element declares anything that selectors read past its
