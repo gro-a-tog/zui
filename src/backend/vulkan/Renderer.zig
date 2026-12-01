@@ -3,14 +3,29 @@
 //! back.
 //!
 //! One draw copies the scene's atlas uploads into two array textures, clears
-//! the target, and then draws each item in order: its records go into a
-//! mapped instance buffer, its placement becomes the scissor and the push
-//! constants, and one call draws a four-vertex strip for each record. Colors
-//! are sRGB bytes blended as they are, premultiplied, on a `UNORM` target.
+//! the target, and then draws each item in order: its placement becomes the
+//! scissor and the push constants, and one call draws a four-vertex strip
+//! for each record of the item. Colors are sRGB bytes blended as they are,
+//! premultiplied, on a `UNORM` target.
+//!
+//! The records stay in a mapped instance buffer from one draw to the next,
+//! one run of the buffer for each segment, as `scene.Segment` invites. A draw
+//! copies a segment again only when its `generation` or its length differs
+//! from the copy, so a frame where nothing changed copies nothing.
+//!
+//! `shaders/record.vert` and `shaders/record.frag` turn a record into
+//! pixels, and say how. Two of their rules shape this file. The fragment
+//! stage measures in device pixels from the target's top-left corner, so the
+//! viewport covers the whole target and a record lands at its rectangle
+//! times the scene's scale. And a quad draws half a device pixel past its
+//! rectangle, where its edge is antialiased, so the scissor is what keeps a
+//! placement's clip.
 //!
 //! Two frames are in flight, so the CPU records one while the GPU draws the
-//! other. Each has its own command buffer and buffers, which keep their
-//! capacity, so a steady frame allocates nothing.
+//! other. Each has its own command buffer and buffers, and its own copy of
+//! the segments, which a draw may write only once the GPU has finished with
+//! that frame. Everything keeps its capacity, so a steady frame allocates
+//! nothing.
 //!
 //! Raw Vulkan stays in `ffi/`. This file is the policy over it. Its shape,
 //! a file that is a struct with `init` and `deinit`, follows
@@ -45,6 +60,18 @@ target: Target,
 frames: [frame_count]Frame,
 /// The frame the next draw records.
 next_frame: usize,
+/// Counts draws, so that a slot can say which draw last looked at it.
+draws: u32 = 0,
+/// What the last draw did.
+stats: Stats = .{},
+
+/// What one draw did, for a test or a benchmark to read.
+pub const Stats = struct {
+    /// The records the draw copied to memory the GPU reads. A segment that
+    /// changed is copied by the next draw into each frame in flight, so
+    /// twice in all.
+    records_uploaded: usize = 0,
+};
 
 const frame_count = 2;
 const atlas_count = @typeInfo(scene.AtlasFormat).@"enum".field_names.len;
@@ -63,9 +90,10 @@ const attributes = [_]vk.Pipeline.Attribute{
     .{ .location = 6, .format = .r16_uint, .offset = @offsetOf(scene.Record, "page") },
 };
 
-/// What both shader stages read for one draw item.
+/// What the vertex stage reads for one draw item, laid out as the `Frame`
+/// block of `shaders/record.vert`.
 const PushConstants = extern struct {
-    /// The window's size in logical pixels.
+    /// The target's size in logical pixels.
     viewport: geometry.Size,
     /// Added to every record's rectangle.
     offset: geometry.Point,
@@ -120,10 +148,29 @@ const Frame = struct {
     finished: vk.Fence,
     /// Signaled when the swapchain image the frame draws into may be written.
     acquired: vk.Semaphore,
-    /// The records of the frame's draw items, one item after another.
+    /// The records of every segment the frame holds a copy of, each in a run
+    /// of its own that `slots` says.
     instances: vk.Buffer,
+    /// Where each segment's copy is in `instances`, by the segment's index.
+    slots: std.ArrayList(Slot) = .empty,
+    /// The records `instances` holds runs for. Past it the buffer is free.
+    used: u32 = 0,
     /// Atlas texels on their way to the textures.
     staging: vk.Buffer,
+
+    /// The copy of one segment.
+    const Slot = struct {
+        /// The run of `instances` the copy occupies, in records.
+        first: u32 = 0,
+        capacity: u32 = 0,
+        /// What the segment held when it was copied.
+        len: u32 = 0,
+        generation: u32 = 0,
+        is_copied: bool = false,
+        /// The draw that last looked at the slot, so that a segment with
+        /// many items is looked at once.
+        draw: u32 = 0,
+    };
 
     const initial_record_capacity = 1024;
     const initial_staging_capacity = 64 * 1024;
@@ -146,7 +193,8 @@ const Frame = struct {
         };
     }
 
-    fn deinit(frame: *Frame, device: vk.Device) void {
+    fn deinit(frame: *Frame, gpa: Allocator, device: vk.Device) void {
+        frame.slots.deinit(gpa);
         frame.staging.deinit(device);
         frame.instances.deinit(device);
         device.destroySemaphore(frame.acquired);
@@ -314,7 +362,7 @@ pub fn init(gpa: Allocator, io: std.Io, surface: zui.backend.Surface, size: [2]u
 
     var frames: [frame_count]Frame = undefined;
     var frames_created: usize = 0;
-    errdefer for (frames[0..frames_created]) |*frame| frame.deinit(device);
+    errdefer for (frames[0..frames_created]) |*frame| frame.deinit(gpa, device);
     for (&frames) |*frame| {
         frame.* = try .init(device, pool);
         frames_created += 1;
@@ -339,7 +387,7 @@ pub fn init(gpa: Allocator, io: std.Io, surface: zui.backend.Surface, size: [2]u
 pub fn deinit(renderer: *Renderer) void {
     const device = renderer.device;
     device.waitIdle();
-    for (&renderer.frames) |*frame| frame.deinit(device);
+    for (&renderer.frames) |*frame| frame.deinit(renderer.gpa, device);
     renderer.pipeline.deinit(device);
     for (&renderer.atlases) |*atlas| atlas.deinit(device);
     device.destroySampler(renderer.sampler);
@@ -410,9 +458,7 @@ pub fn draw(renderer: *Renderer, drawn: *const scene.Scene) !void {
 
     // Everything that can fail for want of memory happens before an image
     // is acquired, since an acquired image has to be presented.
-    var record_count: usize = 0;
-    for (drawn.items.items) |item| record_count += item.len;
-    try ensureCapacity(&frame.instances, device, record_count * @sizeOf(scene.Record), .vertex);
+    try renderer.copySegments(frame, drawn);
     var staged_size: usize = 0;
     for (drawn.uploads.items) |upload| staged_size = stagedOffset(staged_size) + texelBytes(upload);
     try ensureCapacity(&frame.staging, device, staged_size, .transfer_source);
@@ -460,6 +506,78 @@ pub fn draw(renderer: *Renderer, drawn: *const scene.Scene) !void {
             }
         },
     }
+}
+
+/// Brings the frame's copy of every segment an item draws up to date. A
+/// segment whose generation and length match its copy costs nothing. One
+/// that changed is copied over its old run when it fits there, and to the
+/// end of the used part of the buffer when it does not. When the buffer has
+/// no room left, it starts over with only the segments this scene draws,
+/// and grows first when even those do not fit.
+fn copySegments(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !void {
+    const segments = drawn.segments.items;
+    if (frame.slots.items.len < segments.len) {
+        try frame.slots.appendNTimes(renderer.gpa, .{}, segments.len - frame.slots.items.len);
+    }
+    renderer.stats = .{};
+    if (renderer.copyChanged(frame, drawn)) return;
+
+    var needed: usize = 0;
+    renderer.nextDraw();
+    for (drawn.items.items) |item| {
+        const slot = &frame.slots.items[item.segment];
+        if (slot.draw == renderer.draws) continue;
+        slot.draw = renderer.draws;
+        needed += segments[item.segment].records.items.len;
+    }
+    try ensureCapacity(&frame.instances, renderer.device, needed * @sizeOf(scene.Record), .vertex);
+    for (frame.slots.items) |*slot| slot.is_copied = false;
+    frame.used = 0;
+    renderer.stats = .{};
+    const fits = renderer.copyChanged(frame, drawn);
+    assert(fits);
+}
+
+/// Copies what changed of the segments the items draw, and returns whether
+/// the buffer had room for all of it. The copies made before it ran out of
+/// room stay valid.
+fn copyChanged(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) bool {
+    renderer.nextDraw();
+    const capacity = frame.instances.bytes.len / @sizeOf(scene.Record);
+    const copies = std.mem.bytesAsSlice(scene.Record, frame.instances.bytes[0 .. capacity * @sizeOf(scene.Record)]);
+    for (drawn.items.items) |item| {
+        if (item.len == 0) continue;
+        const slot = &frame.slots.items[item.segment];
+        if (slot.draw == renderer.draws) continue;
+        slot.draw = renderer.draws;
+        const segment = &drawn.segments.items[item.segment];
+        const records = segment.records.items;
+        const len: u32 = @intCast(records.len);
+        if (slot.is_copied and slot.generation == segment.generation and slot.len == len) continue;
+        if (!slot.is_copied or len > slot.capacity) {
+            if (frame.used + len > capacity) return false;
+            slot.first = frame.used;
+            slot.capacity = len;
+            frame.used += len;
+        }
+        @memcpy(copies[slot.first..][0..len], records);
+        slot.len = len;
+        slot.generation = segment.generation;
+        slot.is_copied = true;
+        renderer.stats.records_uploaded += len;
+    }
+    return true;
+}
+
+/// Moves `draws` on. When it wraps, no slot may keep a count that a later
+/// draw will reach again.
+fn nextDraw(renderer: *Renderer) void {
+    renderer.draws +%= 1;
+    if (renderer.draws != 0) return;
+    for (&renderer.frames) |*frame| {
+        for (frame.slots.items) |*slot| slot.draw = 0;
+    }
+    renderer.draws = 1;
 }
 
 /// The number of bytes the texels of `upload` take in `Scene.upload_bytes`.
@@ -513,10 +631,17 @@ fn recordUploads(renderer: *const Renderer, commands: vk.CommandBuffer, frame: *
     }
 }
 
-/// Copies each visible item's records into the instance buffer and records
-/// its draw.
+/// Records the draw of each visible item, from its segment's copy in the
+/// instance buffer.
 fn recordItems(renderer: *const Renderer, commands: vk.CommandBuffer, frame: *Frame, drawn: *const scene.Scene, size: [2]u32) void {
-    var first_instance: u32 = 0;
+    // The target's size in logical pixels, and not the scene's viewport. The
+    // two differ when a window's size is not a whole number of device pixels,
+    // or when a scene laid out for one size is drawn on a target of another.
+    // Mapping by the target keeps one device pixel for each texel of a glyph.
+    const viewport: geometry.Size = .{
+        .w = @as(f32, @floatFromInt(size[0])) / drawn.scale,
+        .h = @as(f32, @floatFromInt(size[1])) / drawn.scale,
+    };
     // The placement whose scissor and constants are set, and whether
     // anything drawn with it can show.
     var placement_index: ?u32 = null;
@@ -531,7 +656,7 @@ fn recordItems(renderer: *const Renderer, commands: vk.CommandBuffer, frame: *Fr
             if (!is_visible) continue;
             commands.setScissor(area.?);
             const constants: PushConstants = .{
-                .viewport = drawn.viewport,
+                .viewport = viewport,
                 .offset = placement.offset,
                 .scale = drawn.scale,
                 .opacity = placement.opacity,
@@ -539,11 +664,7 @@ fn recordItems(renderer: *const Renderer, commands: vk.CommandBuffer, frame: *Fr
             commands.pushConstants(renderer.pipeline, std.mem.asBytes(&constants));
         }
         if (!is_visible) continue;
-        const records = drawn.segments.items[item.segment].records.items[item.first..][0..item.len];
-        const bytes = std.mem.sliceAsBytes(records);
-        @memcpy(frame.instances.bytes[@as(usize, first_instance) * @sizeOf(scene.Record) ..][0..bytes.len], bytes);
-        commands.draw(4, item.len, first_instance);
-        first_instance += item.len;
+        commands.draw(4, item.len, frame.slots.items[item.segment].first + item.first);
     }
 }
 
@@ -595,6 +716,25 @@ pub fn readPixels(renderer: *Renderer, gpa: Allocator) ![]u8 {
     return pixels;
 }
 
+/// Turns pixels that `readPixels` returned into pixels with straight alpha,
+/// in place. A picture file holds straight alpha, and so does what
+/// `zui.image` writes.
+pub fn unpremultiply(pixels: []u8) void {
+    assert(pixels.len % 4 == 0);
+    var index: usize = 0;
+    while (index < pixels.len) : (index += 4) {
+        const pixel = pixels[index..][0..4];
+        const alpha: u32 = pixel[3];
+        // Nothing shows through a pixel with no alpha, and an opaque one is
+        // already its own color.
+        if (alpha == 0 or alpha == 255) continue;
+        for (pixel[0..3]) |*channel| {
+            channel.* = @intCast(@min(255, (@as(u32, channel.*) * 255 + alpha / 2) / alpha));
+        }
+    }
+}
+
 test {
     _ = @import("test.zig");
+    _ = @import("software_test.zig");
 }

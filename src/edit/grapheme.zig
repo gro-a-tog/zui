@@ -5,18 +5,42 @@
 //! line ending of two bytes. A caret stands only on a boundary between two
 //! clusters, and the functions here find those boundaries.
 //!
-//! The rules and the data are those of Unicode `unicode_version`, and that
-//! version's `GraphemeBreakTest.txt` passes in full. An offset is a count of
-//! bytes from the start of the text. The text need not be well-formed UTF-8,
-//! and `utf8.zig` says what ill-formed bytes decode to.
+//! The rules are those of Unicode `unicode_version`, and that version's
+//! `GraphemeBreakTest.txt` passes in full. The properties of each code point
+//! come from uucode, which makes its tables from the Unicode Character
+//! Database when zui is built. `build/unicode.zig` names the fields. An
+//! offset is a count of bytes from the start of the text. The text need not
+//! be well-formed UTF-8, and `utf8.zig` says what ill-formed bytes decode to.
 
 const std = @import("std");
-const properties = @import("properties.zig");
-const Properties = properties.Properties;
+const uucode = @import("uucode");
 const utf8 = @import("utf8.zig");
 
-/// The version of Unicode whose rules and data these are.
-pub const unicode_version = properties.unicode_version;
+/// The version of Unicode whose rules and data these are. uucode does not
+/// say which version its tables hold, so the number is written here, and the
+/// test of `GraphemeBreakTest.txt` fails when the tables are of another.
+pub const unicode_version: std.SemanticVersion = .{ .major = 18, .minor = 0, .patch = 0 };
+
+/// What the rules read of one code point.
+const Properties = struct {
+    /// The Grapheme_Cluster_Break property.
+    grapheme_break: uucode.types.OriginalGraphemeBreak,
+    /// The Extended_Pictographic property.
+    is_pictographic: bool,
+    /// The Indic_Conjunct_Break property.
+    conjunct: uucode.types.IndicConjunctBreak,
+
+    fn of(code_point: u21) Properties {
+        // The three fields share one row of uucode's table, and reading the
+        // row once walks the stages once.
+        const row = uucode.getAll("0", code_point);
+        return .{
+            .grapheme_break = row.original_grapheme_break,
+            .is_pictographic = row.is_extended_pictographic,
+            .conjunct = row.indic_conjunct_break,
+        };
+    }
+};
 
 /// Iterates the grapheme clusters of text from first to last.
 pub const Iterator = struct {
@@ -50,8 +74,8 @@ pub fn isBoundary(bytes: []const u8, index: usize) bool {
     // GB1 and GB2 break at the start and the end of the text.
     if (index == 0 or index >= bytes.len) return index <= bytes.len;
     if (!utf8.isBoundary(bytes, index)) return false;
-    const before = properties.get(utf8.decodeLast(bytes[0..index]).value);
-    const after = properties.get(utf8.decodeFirst(bytes[index..]).value);
+    const before: Properties = .of(utf8.decodeLast(bytes[0..index]).value);
+    const after: Properties = .of(utf8.decodeFirst(bytes[index..]).value);
     return isBreak(before, after, .lookBehind(bytes[0..index], after));
 }
 
@@ -93,14 +117,14 @@ pub fn alignBackward(bytes: []const u8, index: usize) usize {
 /// Asserts that `start` is a boundary before the end of the text.
 fn clusterEnd(bytes: []const u8, start: usize) usize {
     var code_point = utf8.decodeFirst(bytes[start..]);
-    var before = properties.get(code_point.value);
+    var before: Properties = .of(code_point.value);
     // Nothing before a boundary reaches past it, so the cluster's first code
     // point is all the context there is.
     var context = Context.start.advance(before);
     var index = start + code_point.len;
     while (index < bytes.len) : (index += code_point.len) {
         code_point = utf8.decodeFirst(bytes[index..]);
-        const after = properties.get(code_point.value);
+        const after: Properties = .of(code_point.value);
         if (isBreak(before, after, context)) break;
         context = context.advance(after);
         before = after;
@@ -131,8 +155,7 @@ const Context = struct {
     /// Returns the context after one more code point.
     fn advance(context: Context, code_point: Properties) Context {
         return .{
-            .emoji = switch (code_point.grapheme_break) {
-                .extended_pictographic => .pictograph,
+            .emoji = if (code_point.is_pictographic) .pictograph else switch (code_point.grapheme_break) {
                 .extend => if (context.emoji == .pictograph) .pictograph else .none,
                 .zwj => if (context.emoji == .pictograph) .joiner else .none,
                 else => .none,
@@ -151,17 +174,16 @@ const Context = struct {
     /// follows, makes `isBreak` ask.
     fn lookBehind(prefix: []const u8, after: Properties) Context {
         var context: Context = .start;
-        if (after.grapheme_break == .extended_pictographic) {
+        if (after.is_pictographic) {
             var it: ReverseIterator = .{ .bytes = prefix };
             if (it.next().?.grapheme_break == .zwj) {
-                while (it.next()) |code_point| switch (code_point.grapheme_break) {
-                    .extend => continue,
-                    .extended_pictographic => {
+                while (it.next()) |code_point| {
+                    if (code_point.is_pictographic) {
                         context.emoji = .joiner;
                         break;
-                    },
-                    else => break,
-                };
+                    }
+                    if (code_point.grapheme_break != .extend) break;
+                }
             }
         }
         if (after.grapheme_break == .regional_indicator) {
@@ -195,7 +217,7 @@ const ReverseIterator = struct {
         if (it.bytes.len == 0) return null;
         const code_point = utf8.decodeLast(it.bytes);
         it.bytes.len -= code_point.len;
-        return properties.get(code_point.value);
+        return .of(code_point.value);
     }
 };
 
@@ -217,12 +239,12 @@ fn isBreak(before: Properties, after: Properties, context: Context) bool {
         .l, .lv, .lvt => if (b == .l) return false,
         .v => if (b == .l or b == .lv or b == .v) return false,
         .t => if (b == .lv or b == .v or b == .lvt or b == .t) return false,
-        // GB11 keeps an emoji joiner sequence together.
-        .extended_pictographic => if (context.emoji == .joiner) return false,
         // GB12 and GB13 pair regional indicators into flags.
         .regional_indicator => if (context.is_regional_odd) return false,
         else => {},
     }
+    // GB11 keeps an emoji joiner sequence together.
+    if (after.is_pictographic and context.emoji == .joiner) return false;
     // GB9b joins a prepended mark to what follows it.
     if (b == .prepend) return false;
     // GB9c keeps an Indic conjunct together.
@@ -231,7 +253,7 @@ fn isBreak(before: Properties, after: Properties, context: Context) bool {
     return true;
 }
 
-fn isControl(grapheme_break: properties.Break) bool {
+fn isControl(grapheme_break: uucode.types.OriginalGraphemeBreak) bool {
     return switch (grapheme_break) {
         .cr, .lf, .control => true,
         else => false,
@@ -282,7 +304,9 @@ test "every line of GraphemeBreakTest.txt" {
     defer boundaries.deinit(gpa);
 
     var count: usize = 0;
+    var declared: ?usize = null;
     while (lines.next()) |line| {
+        if (std.mem.cutPrefix(u8, line, "# Lines: ")) |text| declared = try std.fmt.parseInt(usize, text, 10);
         // A line reads `÷ 0061 × 0308 ÷ 0062 ÷ # comment`, where `÷` is a
         // boundary and `×` is none.
         const data, _ = std.mem.cutScalar(u8, line, '#') orelse .{ line, "" };
@@ -303,7 +327,8 @@ test "every line of GraphemeBreakTest.txt" {
         try expectBoundaries(boundaries.items, bytes.items);
         count += 1;
     }
-    try std.testing.expect(count > 0);
+    // The file counts its own tests, so a truncated copy cannot pass.
+    try std.testing.expectEqual(declared, count);
 }
 
 test "what a reader takes for one character is one cluster" {
