@@ -629,21 +629,22 @@ fn Leaf(comptime System: type) type {
 /// left.
 fn viewSize(core: *Self, system: anytype, views: Rows.Slice, index: u32, width: ?f32) @TypeOf(system.*).Error!geometry.Size {
     const marks = &views.items(.dirty)[index];
-    const unbounded = std.math.inf(f32);
+    const measured = &views.items(.measured)[index];
+    const measured_width = &views.items(.measured_width)[index];
+    const content = &views.items(.content)[index];
     if (width) |given| {
-        if (marks.has_measured and (!marks.takes_width or views.items(.measured_width)[index] == given)) {
-            return views.items(.measured)[index];
-        }
-        const size = try core.layoutView(system, views, index, given, unbounded);
-        views.items(.measured)[index] = size;
-        views.items(.measured_width)[index] = given;
+        if (marks.has_measured and (!marks.takes_width or measured_width.* == given)) return measured.*;
+    } else if (marks.has_content) return content.*;
+    const unbounded = std.math.inf(f32);
+    const size = try core.layoutView(system, views, index, width orelse unbounded, unbounded);
+    if (width) |given| {
+        measured.* = size;
+        measured_width.* = given;
         marks.has_measured = true;
-        return size;
+    } else {
+        content.* = size;
+        marks.has_content = true;
     }
-    if (marks.has_content) return views.items(.content)[index];
-    const size = try core.layoutView(system, views, index, unbounded, unbounded);
-    views.items(.content)[index] = size;
-    marks.has_content = true;
     return size;
 }
 
