@@ -153,6 +153,14 @@ No independent judge scored the candidates. The decision rests on their agreemen
 - Vector paths, images larger than an atlas page, gradients, accessibility, input methods, drag and drop, and a second platform are not designed here. Nothing in the shape rules them out, and none has been tried.
 - The installed Zig moved from `0.18.0-dev.1300` to `dev.1375` while this was written. The sketches compile on the newer one. Later moves will break things.
 
+## Deviations in the core as built
+
+- **The root's body is a second erased call.** A frame starts at the root, and `frame()` takes no type, so a window keeps one function pointer that runs its root view. It recovers the typed root with `@fieldParentPtr`, as destroying a view does. Every other body still runs typed, at its `mount`.
+- **The core does not count allocations.** Counting needs an allocator that wraps the app's, which is a runtime interface with `anyopaque`. The test that guards a warm frame wraps the allocator in `std.testing.FailingAllocator` and compares its counts across the frame. `FrameStats` has no `allocations`.
+- **A view is laid out in the content box of its slot.** The slot's padding and background belong to the parent. A view whose first element grows takes the slot's final height in a second layout, because a slot's height is known only after its parent's layout ends.
+- **`Ui.open` is inline.** A `Box` handed over in memory made `open` wait on the stores of its caller. Inline, the large `rebuild` frame took about 298 µs where it had taken about 390 µs, as the medians of three interleaved runs on a loaded machine.
+- **The naming rule takes a view with no state for a namespace.** `declaration_naming` wants snake_case for a struct with no fields, which a stateless view and `Props = struct {}` both are. zui's own tests and benchmark carry the disable comment. An app linted with the same rules would need it on every such view.
+
 ## Next implementation step
 
 Build the core without a window: the tape, `Ui`, views and `mount`, layout, paint into the scene, and the testing backend, then the grid scenes of `bench/scenes.md` against the gpui baseline.
