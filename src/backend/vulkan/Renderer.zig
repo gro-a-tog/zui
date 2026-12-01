@@ -111,6 +111,7 @@ const attributes = [_]vk.Pipeline.Attribute{
     .{ .location = 4, .format = .r8g8b8a8_unorm, .offset = @offsetOf(scene.Record, "border_color") },
     .{ .location = 5, .format = .r8_uint, .offset = @offsetOf(scene.Record, "kind") },
     .{ .location = 6, .format = .r16_uint, .offset = @offsetOf(scene.Record, "page") },
+    .{ .location = 7, .format = .r8g8b8a8_unorm, .offset = @offsetOf(scene.Record, "end_color") },
 };
 
 /// What the vertex stage reads for one draw item, laid out as the `Frame`

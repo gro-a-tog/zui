@@ -18,6 +18,12 @@
 //! says once more that it is ready, and from then on the loop sleeps until
 //! the next event.
 //!
+//! A view's timers wake the loop too. Each turn reads the awake clock and
+//! runs the views whose timers are due, the platform's `wait` sleeps no
+//! longer than the first deadline, and a view that asked for the next frame
+//! runs when the platform takes one. An app with no timer sleeps until an
+//! event, as before.
+//!
 //! Each window has a queue where workers post wakes for its views. A post
 //! makes the platform's `wait` return, and the loop drains every window's
 //! queue after each `wait`, because the platform does not say which window
@@ -76,6 +82,8 @@ pub fn App(comptime Backend: type) type {
             pace: Pace = .unsized,
             /// The shape the platform was last told to give the pointer.
             cursor: backend.Cursor = .default,
+            /// What the platform's input method was last told.
+            text_input: ?input.TextInput = null,
 
             /// Whether the platform takes a frame of this window now.
             const Pace = enum {
@@ -118,6 +126,21 @@ pub fn App(comptime Backend: type) type {
             fn drainWakes(window: *Window, io: Io) !void {
                 var tokens: [input.Wake.capacity]input.Wake.Token = undefined;
                 try window.content.wake(window.queue.drain(io, &tokens));
+            }
+
+            /// Hands the platform what the window's bodies asked of it since
+            /// the last call: text to put on a selection and pastes to fetch.
+            /// Tells the input method where the caret is when that changed.
+            fn flush(window: *Window) Allocator.Error!void {
+                const asked = &window.content.core.text_input;
+                for (std.enums.values(input.Selection)) |selection| {
+                    if (asked.takeCopy(selection)) |text| try window.platform.copy(selection, text);
+                    if (asked.takePasteRequest(selection)) window.platform.requestPaste(selection);
+                }
+                const wanted = asked.textInput();
+                if (std.meta.eql(wanted, window.text_input)) return;
+                window.platform.setTextInput(wanted);
+                window.text_input = wanted;
             }
         };
 
@@ -200,13 +223,17 @@ pub fn App(comptime Backend: type) type {
         pub fn poll(app: *Self, timeout: Io.Timeout) !void {
             // What the caller marked since the last turn must not wait for
             // an event.
+            try app.runTimers();
             try app.drawChanged();
+            for (app.windows.items) |window| try window.flush();
             var envelopes: [64]input.Envelope = undefined;
-            const count = try app.platform.wait(timeout, &envelopes);
+            const count = try app.platform.wait(app.untilTimer(timeout), &envelopes);
             app.stats.wakeups += 1;
+            try app.runTimers();
             for (envelopes[0..count]) |envelope| try app.deliver(envelope);
             for (app.windows.items) |window| try window.drainWakes(app.io);
             try app.drawChanged();
+            for (app.windows.items) |window| try window.flush();
         }
 
         /// Hands `envelope` to the window it names.
@@ -232,7 +259,9 @@ pub fn App(comptime Backend: type) type {
         /// next.
         fn drawChanged(app: *Self) !void {
             for (app.windows.items) |window| {
-                if (window.pace != .ready or !window.content.needsFrame()) continue;
+                if (window.pace != .ready) continue;
+                try window.content.runFrameTimers();
+                if (!window.content.needsFrame()) continue;
                 try window.content.frame();
                 window.showCursor();
                 const drawn = window.content.core.stats;
@@ -242,6 +271,26 @@ pub fn App(comptime Backend: type) type {
                 window.platform.requestFrame();
                 window.pace = .waiting;
             }
+        }
+
+        /// Reads the awake clock, and runs in each window the views whose
+        /// timers are due by then.
+        fn runTimers(app: *Self) !void {
+            const now = Io.Clock.awake.now(app.io);
+            for (app.windows.items) |window| try window.content.runTimers(now);
+        }
+
+        /// `timeout`, or the first deadline of a window's timers when that
+        /// comes sooner.
+        fn untilTimer(app: *const Self, timeout: Io.Timeout) Io.Timeout {
+            var first: ?Io.Timestamp = null;
+            for (app.windows.items) |window| {
+                const deadline = window.content.nextDeadline() orelse continue;
+                if (first == null or deadline.nanoseconds < first.?.nanoseconds) first = deadline;
+            }
+            const timer: Io.Clock.Timestamp = .{ .raw = first orelse return timeout, .clock = .awake };
+            const asked = timeout.toTimestamp(app.io) orelse return .{ .deadline = timer };
+            return if (asked.toClock(app.io, .awake).compare(.lt, timer)) timeout else .{ .deadline = timer };
         }
 
         fn find(app: *const Self, id: input.WindowId) ?*Window {
@@ -255,6 +304,7 @@ pub fn App(comptime Backend: type) type {
 
 const testing = std.testing;
 const geometry = @import("geometry.zig");
+const Tape = @import("Tape.zig");
 const Ui = @import("Ui.zig");
 
 /// A platform that reports what a test wrote ahead of time. Each `wait`
@@ -271,6 +321,8 @@ const Script = struct {
     /// The windows closed so far, oldest first.
     closed: [4]input.WindowId = undefined,
     closed_len: usize = 0,
+    /// The timeout of the last `wait`.
+    timeout: Io.Timeout = .none,
 
     pub const Options = struct {
         wakes: []const []const input.Envelope = &.{},
@@ -286,6 +338,14 @@ const Script = struct {
         /// The shapes `setCursor` gave the pointer, oldest first.
         cursors: [8]backend.Cursor = undefined,
         cursors_len: usize = 0,
+        /// What the app last put on each selection. It points into the
+        /// window's own copy, which holds until the next copy.
+        copied: std.EnumArray(input.Selection, ?[]const u8) = .initFill(null),
+        /// How many times the app asked for a paste of each selection.
+        paste_requests: std.EnumArray(input.Selection, u32) = .initFill(0),
+        text_input: ?input.TextInput = null,
+        /// How many times the app told the input method something.
+        text_input_calls: u32 = 0,
 
         pub fn id(window: *const Window) input.WindowId {
             return window.number;
@@ -317,6 +377,19 @@ const Script = struct {
             window.cursors[window.cursors_len] = shape;
             window.cursors_len += 1;
         }
+
+        pub fn copy(window: *Window, selection: input.Selection, text: []const u8) Allocator.Error!void {
+            window.copied.set(selection, text);
+        }
+
+        pub fn requestPaste(window: *Window, selection: input.Selection) void {
+            window.paste_requests.getPtr(selection).* += 1;
+        }
+
+        pub fn setTextInput(window: *Window, text_input: ?input.TextInput) void {
+            window.text_input = text_input;
+            window.text_input_calls += 1;
+        }
     };
 
     pub fn init(gpa: Allocator, io: Io, options: Options) !Script {
@@ -342,7 +415,7 @@ const Script = struct {
     }
 
     pub fn wait(platform: *Script, timeout: Io.Timeout, out: []input.Envelope) error{ScriptEnded}!usize {
-        _ = timeout;
+        platform.timeout = timeout;
         if (platform.wakes.len == 0) return error.ScriptEnded;
         const events = platform.wakes[0];
         platform.wakes = platform.wakes[1..];
@@ -472,6 +545,73 @@ fn closeRequested(window: u32) input.Envelope {
 
 fn pointerMoved(window: u32, x: f32, y: f32) input.Envelope {
     return .{ .window = windowId(window), .event = .{ .pointer_move = .{ .x = x, .y = y } } };
+}
+
+fn keyDown(window: u32, comptime spec: []const u8) input.Envelope {
+    const keystroke = comptime input.keymap(.{.{ spec, input.actions.activate }})[0].keystroke;
+    return .{ .window = windowId(window), .event = .{ .key = .{ .keystroke = keystroke, .pressed = true, .repeat = false } } };
+}
+
+/// A view with one field that takes text. It copies a line of its own on
+/// the copy action and asks for a paste on the paste action while the field
+/// has the focus, and keeps what a paste brings.
+const Paster = struct {
+    pub const Props = struct { log: *Log };
+
+    const Log = struct {
+        pasted: [64]u8 = undefined,
+        len: usize = 0,
+    };
+
+    pub fn render(_: *Paster, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(20) });
+        defer ui.close(page);
+        const node = ui.open(.{ .id = .named("field"), .width = .{ .fixed = 100 }, .height = .{ .fixed = 40 }, .focusable = true });
+        defer ui.close(node);
+        ui.reportCaret(node, .{ .x = 4, .y = 4, .w = 1, .h = 32 });
+        if (ui.isFocused(node)) {
+            if (ui.wasAction(input.actions.copy)) ui.copy(.clipboard, "from the app");
+            if (ui.wasAction(input.actions.paste)) ui.requestPaste(.clipboard);
+        }
+        if (ui.pastedText(node)) |text| {
+            @memcpy(props.log.pasted[props.log.len..][0..text.len], text);
+            props.log.len += text.len;
+        }
+    }
+};
+
+test "the app hands the platform what bodies copy and ask to paste, and where the caret is" {
+    var log: Paster.Log = .{};
+    var app: TestApp = try .init(testing.allocator, testing.io, .{});
+    defer app.deinit();
+    const window = try app.openWindow(Paster, .{ .log = &log }, .{});
+    const platform = window.platform;
+    try wake(&app, &.{resized(0, 400, 300)});
+    try testing.expectEqual(null, platform.text_input);
+    try testing.expectEqual(0, platform.text_input_calls);
+
+    // The focus turns the input method on once the frame has placed the
+    // caret, which is 4 into the field that the page pads by 20.
+    try wake(&app, &.{ leftButton(0, 50, 30, true), leftButton(0, 50, 30, false), frameReady(0) });
+    try testing.expectEqual(geometry.Rect{ .x = 24, .y = 24, .w = 1, .h = 32 }, platform.text_input.?.caret);
+    try testing.expectEqual(1, platform.text_input_calls);
+
+    try wake(&app, &.{keyDown(0, "ctrl+c")});
+    try testing.expectEqualStrings("from the app", platform.copied.get(.clipboard).?);
+    try testing.expectEqual(null, platform.copied.get(.primary));
+    try testing.expectEqual(0, platform.paste_requests.get(.clipboard));
+
+    try wake(&app, &.{keyDown(0, "ctrl+v")});
+    try testing.expectEqual(1, platform.paste_requests.get(.clipboard));
+    try wake(&app, &.{.{ .window = windowId(0), .event = .{ .paste = .{ .selection = .clipboard, .text = "from the platform" } } }});
+    try testing.expectEqualStrings("from the platform", log.pasted[0..log.len]);
+    try testing.expectEqual(1, platform.paste_requests.get(.clipboard));
+    // The caret stayed where it was, so the input method heard of it once.
+    try testing.expectEqual(1, platform.text_input_calls);
+
+    try wake(&app, &.{ leftButton(0, 300, 250, true), leftButton(0, 300, 250, false), frameReady(0) });
+    try testing.expectEqual(null, platform.text_input);
+    try testing.expectEqual(2, platform.text_input_calls);
 }
 
 /// Wakes `app` once with `events`.
@@ -806,4 +946,108 @@ fn openAndClose(gpa: Allocator) !void {
 
 test "a window that fails to open leaves nothing behind" {
     try testing.checkAllAllocationFailures(testing.allocator, openAndClose, .{});
+}
+
+/// A view that asks once to run after the delay its props give, and one
+/// that runs at each frame for three frames. Each counts what it heard.
+const Timed = struct {
+    done: bool = false,
+    frames: u32 = 0,
+
+    pub const Props = struct { log: *Log, delay: ?Io.Duration = null, animate: bool = false };
+
+    const Log = struct {
+        runs: u32 = 0,
+        heard: u32 = 0,
+    };
+
+    const due: Tape.Id = .named("due");
+
+    pub fn render(self: *Timed, ui: *Ui, props: Props) !void {
+        props.log.runs += 1;
+        if (ui.isDue(due)) {
+            props.log.heard += 1;
+            self.done = true;
+            self.frames += 1;
+        }
+        if (props.delay) |delay| {
+            if (!self.done) ui.runAfter(due, delay);
+        }
+        if (props.animate and self.frames < 3) ui.runNextFrame(due);
+        ui.close(ui.open(.{ .width = .fill, .height = .fill, .background = .rgb(0x336699) }));
+    }
+};
+
+test "an app whose views have no timer sleeps until an event" {
+    var log: Probe.Log = .{};
+    var app: TestApp = try .init(testing.allocator, testing.io, .{});
+    defer app.deinit();
+    _ = try app.openWindow(Probe, .{ .log = &log }, .{});
+    try wake(&app, &.{resized(0, 400, 300)});
+    try wake(&app, &.{frameReady(0)});
+    try testing.expectEqual(.none, std.meta.activeTag(app.platform.timeout));
+}
+
+test "the loop sleeps until the first timer, or until the caller's timeout when that is sooner" {
+    var log: Timed.Log = .{};
+    var app: TestApp = try .init(testing.allocator, testing.io, .{});
+    defer app.deinit();
+    _ = try app.openWindow(Timed, .{ .log = &log, .delay = .fromSeconds(3600) }, .{});
+    try wake(&app, &.{resized(0, 400, 300)});
+    try wake(&app, &.{frameReady(0)});
+
+    const deadline = app.platform.timeout.deadline;
+    try testing.expectEqual(.awake, deadline.clock);
+    const left = deadline.durationFromNow(testing.io).raw;
+    try testing.expect(left.toSeconds() > 3500 and left.toSeconds() <= 3600);
+
+    const soon: Io.Timeout = .{ .duration = .{ .raw = .fromMilliseconds(10), .clock = .awake } };
+    app.platform.wakes = &.{&.{}};
+    try app.poll(soon);
+    try testing.expectEqual(soon, app.platform.timeout);
+    try testing.expectEqual(0, log.heard);
+}
+
+test "a timer that is due runs its view, which the next frame the platform takes draws" {
+    var log: Timed.Log = .{};
+    var app: TestApp = try .init(testing.allocator, testing.io, .{});
+    defer app.deinit();
+    const window = try app.openWindow(Timed, .{ .log = &log, .delay = .zero }, .{});
+    try wake(&app, &.{resized(0, 400, 300)});
+    try testing.expectEqual(1, window.content.renderer.draws);
+
+    // The first frame is on its way, so the view runs and waits to draw.
+    try wake(&app, &.{});
+    try testing.expectEqual(1, log.heard);
+    try testing.expectEqual(1, window.content.renderer.draws);
+    try wake(&app, &.{frameReady(0)});
+    try testing.expectEqual(2, window.content.renderer.draws);
+    try testing.expectEqual(3, log.runs);
+
+    // It asked once, and nothing is left to wake for.
+    try wake(&app, &.{frameReady(0)});
+    try testing.expectEqual(1, log.heard);
+    try testing.expectEqual(.none, std.meta.activeTag(app.platform.timeout));
+}
+
+test "a view that asks for the next frame runs and draws once for each frame the platform takes" {
+    var log: Timed.Log = .{};
+    var app: TestApp = try .init(testing.allocator, testing.io, .{});
+    defer app.deinit();
+    const window = try app.openWindow(Timed, .{ .log = &log, .animate = true }, .{});
+    try wake(&app, &.{resized(0, 400, 300)});
+
+    for (1..4) |frame| {
+        // A frame timer is no reason to wake: the platform says when it
+        // takes the next frame.
+        try testing.expectEqual(.none, std.meta.activeTag(app.platform.timeout));
+        try wake(&app, &.{});
+        try testing.expectEqual(frame - 1, log.heard);
+        try wake(&app, &.{frameReady(0)});
+        try testing.expectEqual(frame, log.heard);
+        try testing.expectEqual(frame + 1, window.content.renderer.draws);
+    }
+    try wake(&app, &.{frameReady(0)});
+    try testing.expectEqual(3, log.heard);
+    try testing.expectEqual(4, window.content.renderer.draws);
 }

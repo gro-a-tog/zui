@@ -317,6 +317,26 @@ const scenes = struct {
         },
     };
 
+    pub const shadow: Scene = .{
+        .name = "shadow",
+        .records = &.{
+            // Its top edge passes through the centers of row 8, and the
+            // blur has a standard deviation of two pixels.
+            .shadow(.{ .rect = .{ .x = 8, .y = 8.5, .w = 48, .h = 20 }, .blur = 4, .color = .rgb(0xffffff) }),
+            .shadow(.{ .rect = .{ .x = 8, .y = 36, .w = 20, .h = 20 }, .corner_radii = .all(8), .color = yellow }),
+            .shadow(.{ .rect = .{ .x = 36, .y = 36, .w = 20, .h = 20 }, .corner_radii = .{ .top_left = 2, .bottom_right = 9 }, .blur = 3, .color = orange }),
+        },
+    };
+
+    pub const gradient: Scene = .{
+        .name = "gradient",
+        .records = &.{
+            .gradient(.{ .rect = .{ .x = 0, .y = 0, .w = 64, .h = 16 } }, .{ .angle = 90, .from = .rgb(0x000000), .to = .rgb(0xffffff) }),
+            .gradient(.{ .rect = .{ .x = 0, .y = 20, .w = 16, .h = 40 } }, .{ .angle = 0, .from = .rgb(0x000000), .to = .rgb(0xffffff) }),
+            .gradient(.{ .rect = .{ .x = 24, .y = 24, .w = 36, .h = 36 }, .border_color = yellow, .border_widths = .all(2), .corner_radii = .all(6) }, .{ .angle = 45, .from = .rgba(0x00000000), .to = .rgb(0xffffff) }),
+        },
+    };
+
     pub const opacity: Scene = .{
         .name = "opacity",
         .frame = .{ .opacity = 0.5 },
@@ -602,6 +622,47 @@ test "an image takes its texels from the rgba8 atlas and multiplies them by its 
         .{ 37, 10, .{ 0, 128, 0, 128 } },
         .{ 30, 17, .{ 0, 0, 255, 255 } },
         .{ 37, 17, nothing },
+    });
+}
+
+test "a shadow fades as a Gaussian does across a straight edge" {
+    const drawing: Drawing = try .init(scenes.shadow);
+    try drawing.expectPixels(&.{
+        // Far inside, the shadow is whole.
+        .{ 32, 18, .{ 255, 255, 255, 255 } },
+        // On the edge, half of the Gaussian lies inside.
+        .{ 32, 8, .{ 128, 128, 128, 128 } },
+        // Two standard deviations out, 2.3% of it does.
+        .{ 32, 4, .{ 6, 6, 6, 6 } },
+        // Past three standard deviations nothing is drawn.
+        .{ 32, 1, nothing },
+        // With no blur, a shadow is a quad with rounded corners.
+        .{ 18, 46, yellow_pixel },
+        .{ 8, 36, nothing },
+        // Past three standard deviations from a rounded corner, nothing.
+        .{ 59, 59, nothing },
+    });
+}
+
+test "a gradient mixes its colors along its line" {
+    const drawing: Drawing = try .init(scenes.gradient);
+    try drawing.expectPixels(&.{
+        // At 90 degrees the line runs from the left edge to the right, and
+        // the center of pixel 31 is 31.5 of its 64 pixels along.
+        .{ 0, 8, .{ 2, 2, 2, 255 } },
+        .{ 31, 8, .{ 126, 126, 126, 255 } },
+        .{ 63, 8, .{ 253, 253, 253, 255 } },
+        // At 0 it runs from the bottom up.
+        .{ 8, 59, .{ 3, 3, 3, 255 } },
+        .{ 8, 20, .{ 252, 252, 252, 255 } },
+        // At 45 it runs from the bottom-left corner to the top-right, and
+        // the colors mix with their alpha multiplied in.
+        .{ 41, 41, .{ 128, 128, 128, 128 } },
+        // Three quarters of the way along the line, 12.73 of its 50.91
+        // pixels past the center.
+        .{ 50, 32, .{ 191, 191, 191, 191 } },
+        // The border is drawn over it.
+        .{ 41, 24, yellow_pixel },
     });
 }
 

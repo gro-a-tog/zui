@@ -53,6 +53,8 @@ buffer_scale: u31 = 1,
 is_configured: bool = false,
 /// The shape the pointer takes over the window.
 cursor: zui.backend.Cursor = .default,
+/// What the window asks of the input method. Null keeps it off.
+text_input: ?input.TextInput = null,
 
 /// A size in whole pixels.
 pub const Extent = struct {
@@ -192,6 +194,27 @@ pub fn requestFrame(window: *Window) void {
 }
 
 /// Makes `wait` return. Any thread may call this.
+/// Puts a copy of `text` on `selection`, as of the last input event the
+/// seat reported. Nothing happens where the compositor lacks the selection.
+pub fn copy(window: *Window, selection: input.Selection, text: []const u8) Allocator.Error!void {
+    const connection = window.connection;
+    try connection.selections.copy(selection, text, connection.seat.serial);
+}
+
+/// Asks for the text on `selection`. A `paste` event for the window follows
+/// once the other client has written all of it, with empty text when the
+/// selection holds none or the compositor lacks it.
+pub fn requestPaste(window: *Window, selection: input.Selection) void {
+    window.connection.selections.requestPaste(window.number, selection);
+}
+
+/// Turns the input method on for the window, with its caret, or off with
+/// null. It is on only while the compositor has put it on this window.
+pub fn setTextInput(window: *Window, text_input: ?input.TextInput) void {
+    window.text_input = text_input;
+    if (window.connection.input_method.focus == window) window.connection.input_method.update();
+}
+
 pub fn wake(window: *Window) void {
     window.connection.wake.set();
 }

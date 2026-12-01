@@ -23,8 +23,9 @@ const palette = [_]Color{ .rgb(0xe06c75), .rgb(0xe5c07b), .rgb(0x98c379), .rgb(0
 ///
 /// Every segment gets `generation`. A renderer keeps a copy of a segment
 /// until its generation changes, so a caller that builds the picture again
-/// passes a new one.
-pub fn build(gpa: Allocator, drawn: *scene.Scene, size: Size, scale: f32, progress: f32, with_uploads: bool, generation: u32) !void {
+/// passes a new one. `io` runs the core that paints the part an app would
+/// declare.
+pub fn build(gpa: Allocator, io: std.Io, drawn: *scene.Scene, size: Size, scale: f32, progress: f32, with_uploads: bool, generation: u32) !void {
     drawn.deinit(gpa);
     drawn.* = .empty;
     drawn.viewport = size;
@@ -109,6 +110,19 @@ pub fn build(gpa: Allocator, drawn: *scene.Scene, size: Size, scale: f32, progre
         .quad(.{ .rect = .{ .x = 380.5, .y = 140.5, .w = 139, .h = 79 }, .background = .rgb(0xc678dd), .corner_radii = .all(8.5) }),
     });
 
+    // Shadows and gradients: a card on a soft shadow, a sharp shadow, a
+    // horizontal and a diagonal gradient, and a gradient pill with a border.
+    try add(gpa, drawn, .{ .offset = .{ .x = 400, .y = 330 }, .clip = window }, &.{
+        .shadow(.{ .rect = .{ .x = 0, .y = 6, .w = 80, .h = 60 }, .corner_radii = .all(10), .blur = 16, .color = .rgba(0x000000c0) }),
+        .quad(.{ .rect = .{ .w = 80, .h = 60 }, .background = .rgb(0xdcdfe4), .corner_radii = .all(8) }),
+        .shadow(.{ .rect = .{ .x = 104, .y = 4, .w = 56, .h = 56 }, .corner_radii = .all(28), .color = .rgb(0x000000) }),
+        .gradient(.{ .rect = .{ .x = 100, .y = 0, .w = 56, .h = 56 }, .corner_radii = .all(28) }, .{ .angle = 135, .from = .rgb(0xe5c07b), .to = .rgb(0xe06c75) }),
+        .gradient(.{ .rect = .{ .x = 180, .y = 0, .w = 110, .h = 26 }, .corner_radii = .all(4) }, .{ .angle = 90, .from = .rgb(0x61afef), .to = .rgb(0xc678dd) }),
+        .gradient(.{ .rect = .{ .x = 180, .y = 34, .w = 110, .h = 26 }, .border_color = ink, .border_widths = .all(2), .corner_radii = .all(13) }, .{ .from = .rgb(0x98c379), .to = .rgba(0x56b6c240) }),
+    });
+
+    try addDeclared(gpa, io, drawn, .{ .x = 40, .y = 570 }, window);
+
     // The part that moves: a pill that crosses the bottom of the window.
     try add(gpa, drawn, .{ .offset = .{ .x = progress * (size.w - 240), .y = size.h - 80 }, .clip = window }, &.{
         .quad(.{ .rect = .{ .w = 240, .h = 40 }, .background = .rgb(0x98c379), .border_color = ink, .border_widths = .all(2), .corner_radii = .all(20) }),
@@ -117,6 +131,68 @@ pub fn build(gpa: Allocator, drawn: *scene.Scene, size: Size, scale: f32, progre
     for (drawn.segments.items) |*segment| segment.generation = generation;
     // The picture moves as a whole, and is drawn whole.
     drawn.damageAll();
+}
+
+/// A row as an app declares it, which the core lays out and paints: cards
+/// on shadows of three blurs, a gradient button with a hover look, and a
+/// panel at half opacity that holds a gradient and a mounted view.
+const Declared = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Declared, ui: *zui.Ui, _: Props) !void {
+        const row = ui.open(.{ .direction = .row, .width = .fill, .height = .fill, .gap = 24, .align_cross = .center });
+        defer ui.close(row);
+        for ([_]f32{ 2, 8, 20 }, 0..) |blur, index| {
+            ui.close(ui.open(.{
+                .id = .index(index),
+                .width = .{ .fixed = 80 },
+                .height = .{ .fixed = 40 },
+                .background = .rgb(0x3b4252),
+                .radius = .all(6),
+                .shadow = .{ .offset = .{ .y = blur / 2 }, .blur = blur, .color = .rgba(0x000000d0) },
+            }));
+        }
+        ui.close(ui.open(.{
+            .width = .{ .fixed = 120 },
+            .height = .{ .fixed = 36 },
+            .radius = .all(18),
+            .border = .{ .widths = .all(1), .color = .rgba(0xffffff60) },
+            .gradient = .{ .angle = 180, .from = .rgb(0x61afef), .to = .rgb(0x3b6fd0) },
+            .shadow = .{ .offset = .{ .y = 3 }, .blur = 8, .color = .rgba(0x3b6fd0a0) },
+            .hover = .{ .gradient = .{ .angle = 180, .from = .rgb(0x7cc0f5), .to = .rgb(0x4a80e0) } },
+        }));
+        const panel = ui.open(.{ .direction = .row, .opacity = 0.5, .padding = .all(6), .gap = 6, .background = .rgb(0xabb2bf), .radius = .all(6) });
+        defer ui.close(panel);
+        ui.close(ui.open(.{ .width = .{ .fixed = 60 }, .height = .{ .fixed = 32 }, .radius = .all(4), .gradient = .{ .angle = 90, .from = .rgb(0xe06c75), .to = .rgb(0xe5c07b) } }));
+        _ = ui.mount(Swatch, .{}, .{});
+    }
+};
+
+/// A view of one green square, which takes the opacity of the panel that
+/// mounts it through its placement.
+const Swatch = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Swatch, ui: *zui.Ui, _: Props) !void {
+        ui.close(ui.open(.{ .width = .{ .fixed = 32 }, .height = .{ .fixed = 32 }, .radius = .all(4), .background = .rgb(0x98c379) }));
+    }
+};
+
+/// Lays out and paints `Declared` with the core, on the testing backend, and
+/// adds what it painted to `drawn` at `origin`, cut by `clip`.
+fn addDeclared(gpa: Allocator, io: std.Io, drawn: *scene.Scene, origin: zui.geometry.Point, clip: Rect) !void {
+    var window: zui.testing.Window = try .init(gpa, io, Declared, .{}, .{ .size = .{ .w = 960, .h = 60 } });
+    defer window.deinit();
+    try window.frame();
+    const painted = &window.core.scene;
+    for (painted.items.items) |item| {
+        const placement = painted.placements.items[item.placement];
+        try add(gpa, drawn, .{
+            .offset = .{ .x = origin.x + placement.offset.x, .y = origin.y + placement.offset.y },
+            .clip = clip,
+            .opacity = placement.opacity,
+        }, painted.segments.items[item.segment].records.items[item.first..][0..item.len]);
+    }
 }
 
 /// Adds a segment that holds `records` and an item that draws all of it with

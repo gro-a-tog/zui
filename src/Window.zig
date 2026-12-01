@@ -35,6 +35,8 @@ const focus = @import("focus.zig");
 const Tape = @import("Tape.zig");
 const text = @import("text.zig");
 const text_element = @import("text/element.zig");
+const TextInput = @import("TextInput.zig");
+const timer = @import("timer.zig");
 const Ui = @import("Ui.zig");
 const view = @import("view.zig");
 const Self = @This();
@@ -98,6 +100,16 @@ contexts: std.ArrayList(Tape.Id) = .empty,
 wake: ?*input.Wake,
 /// What zui keeps for each text field, by its element's key.
 text_fields: field.Store = .empty,
+/// The timers the views declared.
+timers: timer.Queue = .empty,
+/// The window's clock, as whoever drives the window last set it. Its
+/// natural alignment of 16 would raise the window's, and an app finds its
+/// window from the field of the wake queue, which has less.
+now: Io.Timestamp align(8) = .zero,
+/// The timer whose event pass is under way.
+firing: ?timer.Fired = null,
+/// The clipboard both ways, and what an input method composes.
+text_input: TextInput = .empty,
 /// The elements that could show a look at the last `update`.
 lit: Lit = .{},
 
@@ -185,6 +197,8 @@ pub fn deinit(core: *Self) void {
     core.scratch.deinit(gpa);
     core.contexts.deinit(gpa);
     core.text_fields.deinit(gpa);
+    core.timers.deinit(gpa);
+    core.text_input.deinit(gpa);
     core.* = undefined;
 }
 
@@ -408,8 +422,13 @@ fn damageLooks(core: *Self, patched: u32) void {
         const target = views.items(.tape)[at.view].targets.items[at.target];
         const index = views.items(.segment)[at.view];
         // `compose` compares a painted segment with what was drawn.
-        if (drawn[index].is_painted or !target.flags.hasAny(.looks) or target.record >= segments[index].records.items.len) continue;
-        core.scene.damageRect(shownRecord(&core.scene, index, target.record));
+        if (drawn[index].is_painted or !target.flags.hasAny(.looks)) continue;
+        // A look rewrites the element's record, and the shadow under it
+        // when it has one, which comes first.
+        const records = segments[index].records.items.len;
+        for (target.record..@min(target.record + 2, records)) |record| {
+            core.scene.damageRect(shownRecord(&core.scene, index, @intCast(record)));
+        }
     };
     for (touched[0..touched_len]) |index| drawn[index].generation = segments[index].generation;
 }
@@ -532,6 +551,7 @@ pub fn endRender(core: *Self, index: u32) void {
             _ = children.swapRemove(i);
         }
     }
+    if (core.timers.count() != 0) timer.sweep(core, index);
     if (core.removed_keys > core.by_key.capacity() / 2) {
         core.by_key.rehash(std.hash_map.AutoContext(Tape.Key){});
         core.removed_keys = 0;
@@ -777,6 +797,7 @@ fn destroyView(core: *Self, index: u32) void {
     for (children.items) |child| core.destroyView(child);
     children.clearRetainingCapacity();
 
+    if (core.timers.count() != 0) timer.drop(core, index);
     // The memory waits in the row for the next view of the same type.
     views.items(.header)[index].retire(core.io);
     views.items(.retired)[index] = views.items(.header)[index];
@@ -893,6 +914,9 @@ pub fn Window(comptime Backend: type) type {
                     core.key_took_action = try focus.keyDown(core, key.keystroke);
                 },
                 .text => |committed| if (!after_action) try focus.commitText(core, committed),
+                .commit => |committed| try TextInput.commit(core, committed),
+                .preedit => |preedit| try TextInput.setPreedit(core, preedit),
+                .paste => |pasted| try TextInput.paste(core, pasted),
                 .frame_ready, .close_requested => {},
             }
         }
@@ -910,6 +934,29 @@ pub fn Window(comptime Backend: type) type {
                 },
                 .everything => try event_pass.runAll(core, .{ .wake = null }),
             }
+        }
+
+        /// Sets the window's clock to `now`, a reading of the awake clock,
+        /// and runs the views whose timers are due by then.
+        pub fn runTimers(window: *@This(), now: Io.Timestamp) !void {
+            try timer.runDue(&window.core, now);
+        }
+
+        /// Runs the views that asked to run at the next frame. An app
+        /// calls this when the platform takes a frame, before `frame`.
+        pub fn runFrameTimers(window: *@This()) !void {
+            try timer.runFrame(&window.core);
+        }
+
+        /// When the first timer that has a time comes due, on the clock
+        /// `runTimers` reads. An app sleeps no longer than this.
+        pub fn nextDeadline(window: *const @This()) ?Io.Timestamp {
+            return timer.nextDeadline(&window.core);
+        }
+
+        /// Whether a view waits for the next frame.
+        pub fn hasFrameTimers(window: *@This()) bool {
+            return timer.hasFrame(&window.core);
         }
 
         /// Whether the next `frame` has anything to draw. An app asks the
@@ -1717,4 +1764,56 @@ test "a view that goes damages what it showed" {
     for (damage) |rect| covered = if (covered.isEmpty()) rect else covered.join(rect);
     try testing.expect(covered.contains(.{ .x = 10, .y = 0, .w = 20, .h = 5 }));
     try testing.expect(!covered.contains(.{ .w = 100, .h = 50 }));
+}
+
+test "an opacity that changes around a view damages the view" {
+    const Faded = struct {
+        pub const Props = struct { opacity: *const f32 };
+
+        pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
+            const page = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(10) });
+            defer ui.close(page);
+            const panel = ui.open(.{ .opacity = props.opacity.* });
+            defer ui.close(panel);
+            _ = ui.mount(Strip.Cell, .{ .color = 9 }, .{ .id = .named("cell") });
+        }
+    };
+
+    var opacity: f32 = 1;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Faded, .{ .opacity = &opacity }, .{ .size = .{ .w = 100, .h = 50 } });
+    defer window.deinit();
+    try window.frame();
+    opacity = 0.5;
+    window.invalidate();
+    try window.frame();
+    // The cell's own records stand. What its placement fades them by moved.
+    try testing.expectEqualSlices(PixelRect, &.{.{ .x = 10, .y = 10, .w = 20, .h = 10 }}, window.renderer.damage.rects());
+}
+
+test "the pointer on a button with a shadow damages all the shadow covers" {
+    const Raised = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const page = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(20) });
+            defer ui.close(page);
+            ui.close(ui.open(.{
+                .id = .named("raised"),
+                .width = .{ .fixed = 30 },
+                .height = .{ .fixed = 20 },
+                .background = .rgb(0x3e63dd),
+                .shadow = .{ .offset = .{ .y = 4 }, .blur = 8, .color = .rgba(0x00000080) },
+                .hover = .{ .shadow_color = .rgba(0xff000080) },
+                .clickable = true,
+            }));
+        }
+    };
+
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const raised = try harness.openWindow(Raised, .{}, .{ .size = .{ .w = 100, .h = 80 } });
+    try raised.hover(.{ .id = .named("raised") });
+    // The shadow is the button moved down by 4, and its blur of 8 reaches
+    // 12 past that on every side.
+    try expectDamage(&.{.{ .x = 8, .y = 12, .w = 54, .h = 44 }}, raised);
 }

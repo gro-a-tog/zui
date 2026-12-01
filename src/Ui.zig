@@ -24,6 +24,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const assert = std.debug.assert;
+const Io = std.Io;
 const edit = @import("edit.zig");
 const field = @import("field.zig");
 const geometry = @import("geometry.zig");
@@ -32,6 +33,8 @@ const input = @import("input.zig");
 const Pointer = @import("Pointer.zig");
 const style = @import("style.zig");
 const Tape = @import("Tape.zig");
+const TextInput = @import("TextInput.zig");
+const timer = @import("timer.zig");
 const view = @import("view.zig");
 const Core = @import("Window.zig");
 const Ui = @This();
@@ -676,8 +679,58 @@ pub fn typedText(ui: *const Ui, node: Node) ?[]const u8 {
     if (ui.mode != .event or ui.err != null) return null;
     return switch (ui.core.delivery.?) {
         .text => |*text| if (text.target == ui.keyOf(node)) text.text.slice() else null,
+        .action => TextInput.received(ui.core, .commit, ui.keyOf(node)),
         else => null,
     };
+}
+
+/// The text that a paste brought `node`, which asked for it with
+/// `requestPaste` and still has the focus. Null otherwise. The bytes are
+/// good while the body runs.
+pub fn pastedText(ui: *const Ui, node: Node) ?[]const u8 {
+    if (ui.mode != .event or ui.err != null) return null;
+    return TextInput.received(ui.core, .paste, ui.keyOf(node));
+}
+
+/// Puts a copy of `text` on `selection`, where other windows and other apps
+/// paste it from. Call it where an input query answered, as in
+/// `if (ui.wasAction(input.actions.copy)) ui.copy(.clipboard, selected)`.
+/// A body that runs to render copies nothing.
+pub fn copy(ui: *Ui, selection: input.Selection, text: []const u8) void {
+    if (ui.mode != .event or ui.err != null) return;
+    ui.core.text_input.copy(ui.core.gpa, selection, text) catch |err| {
+        ui.err = err;
+    };
+}
+
+/// Asks the platform for the text on `selection`, for the focused element.
+/// `pastedText` reports it in a later event pass, once it has arrived, if
+/// the element still has the focus. Call it where an input query answered,
+/// as `copy` is. Nothing happens while no element has the focus.
+pub fn requestPaste(ui: *Ui, selection: input.Selection) void {
+    if (ui.mode != .event or ui.err != null) return;
+    TextInput.requestPaste(ui.core, selection);
+}
+
+/// What an input method composes in `node`, which has the focus, or null.
+/// A body shows the text at the caret, apart from the element's own text,
+/// until the input method commits it or drops it. A change runs the body
+/// again. The text is good while the body runs.
+pub fn preedit(ui: *const Ui, node: Node) ?input.Preedit {
+    if (ui.err != null) return null;
+    return TextInput.preeditOf(ui.core, ui.keyOf(node));
+}
+
+/// Says that `node`, a focusable element, takes text, and where its caret
+/// is, in logical pixels from the element's top-left corner. While `node`
+/// has the focus, the platform's input method is on, and it shows what it
+/// offers beside the caret. A body reports the caret each time it renders,
+/// and runs again when the focus moves. A body that runs for an event
+/// reports nothing.
+pub fn reportCaret(ui: *Ui, node: Node, caret: geometry.Rect) void {
+    if (ui.mode != .render or ui.err != null) return;
+    ui.watch(.{ .focus = true });
+    TextInput.reportCaret(ui.core, ui.current, ui.keyOf(node), caret);
 }
 
 /// How far a wheel or a touchpad scrolled over `node`, in logical pixels,
@@ -771,6 +824,52 @@ pub fn wasWoken(ui: *const Ui) bool {
 pub fn invalidator(ui: *const Ui) input.Invalidator {
     const key = ui.core.views.items(.key)[ui.current];
     return .{ .wake = ui.core.wake.?, .token = @fromBackingInt(@backingInt(key)) };
+}
+
+/// Asks to run this view's body `delay` after now, in an event pass where
+/// `isDue(id)` is true, and then to render it. The timer lasts while each
+/// render of the view declares it again, and it keeps the deadline it got
+/// first, so a body declares it from its state every time it renders and
+/// is not put off by a render for another reason. It does nothing in an
+/// event pass, whose declarations are thrown away.
+pub fn runAfter(ui: *Ui, id: Tape.Id, delay: Io.Duration) void {
+    ui.declareTimer(id, .once, delay);
+}
+
+/// Asks to run this view's body every `period`, which is above zero, in an
+/// event pass where `isDue(id)` is true, and then to render it. It lasts as
+/// `runAfter` does. A loop that wakes late runs it once and keeps its beat.
+pub fn runEvery(ui: *Ui, id: Tape.Id, period: Io.Duration) void {
+    ui.declareTimer(id, .every, period);
+}
+
+/// Asks to run this view's body when the platform takes the next frame, in
+/// an event pass where `isDue(id)` is true, and then to render it. A body
+/// that declares it in every render runs once a frame for as long as it
+/// does, which is how an animation runs.
+pub fn runNextFrame(ui: *Ui, id: Tape.Id) void {
+    ui.declareTimer(id, .frame, .zero);
+}
+
+/// Whether the event this body runs for is its timer `id` coming due. The
+/// views above it run too, and their timers are not due.
+pub fn isDue(ui: *const Ui, id: Tape.Id) bool {
+    if (ui.mode != .event or ui.err != null) return false;
+    const fired = ui.core.firing orelse return false;
+    return fired.view == ui.current and fired.id == id;
+}
+
+/// The window's clock: a reading of the awake clock that the app took when
+/// it last woke, or the time of a test's harness. Timers count from it.
+pub fn now(ui: *const Ui) Io.Timestamp {
+    return ui.core.now;
+}
+
+fn declareTimer(ui: *Ui, id: Tape.Id, kind: timer.Kind, delay: Io.Duration) void {
+    if (ui.mode != .render or ui.err != null) return;
+    timer.declare(ui.core, ui.current, id, kind, delay) catch |err| {
+        ui.err = err;
+    };
 }
 
 /// Whether `node` has the keyboard's focus. A focus look needs no body. A
@@ -875,7 +974,16 @@ inline fn append(ui: *Ui, kind: Tape.Kind, box: style.Box) Allocator.Error!Appen
     });
     if (box.isTarget()) try ui.appendTarget(.init(index, box));
     if (box.isClip()) try ui.appendClip(index, key, box.scroll);
+    if (box.hasDecor()) try ui.appendDecor(.init(index, box));
     return .{ .index = index, .key = key };
+}
+
+/// Keeps the shadow, the gradient and the opacity of an element. Out of
+/// line for the reason `appendTarget` is.
+noinline fn appendDecor(ui: *Ui, decor: Tape.Decor) Allocator.Error!void {
+    // An event pass paints nothing.
+    if (ui.mode == .event) return;
+    try ui.tape.decors.append(ui.core.gpa, decor);
 }
 
 /// Keeps what an element declared past layout and paint. Out of line, so

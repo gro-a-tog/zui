@@ -806,7 +806,7 @@ const Ui = zui.Ui;
 /// A label over a button with looks, and a list that scrolls, whose rows
 /// have a hover look and every other one is a view of its own.
 const Panel = struct {
-    pub const Props = struct { cells: *const [4]u8, clicks: *u32 };
+    pub const Props = struct { cells: *const [4]u8, clicks: *u32, fade: *const f32 };
 
     pub fn render(_: *Panel, ui: *Ui, props: Props) !void {
         // A translucent page, so that drawing a pixel twice shows.
@@ -819,14 +819,15 @@ const Panel = struct {
             .background = .rgb(0x3e63dd),
             .border = .{ .widths = .all(2), .color = .rgb(0x3e63dd) },
             .radius = .all(4),
-            .hover = .{ .background = .rgb(0x30a46c) },
+            .shadow = .{ .offset = .{ .x = 1, .y = 2.5 }, .blur = 5, .spread = 0.5, .color = .rgba(0x000000a0) },
+            .hover = .{ .background = .rgb(0x30a46c), .shadow_color = .rgba(0x30a46c80) },
             .active = .{ .background = .rgb(0xe5484d) },
             .clickable = true,
         });
         ui.write("Add", .{ .size = 12, .color = .rgb(0xffffff) });
         if (ui.wasClicked(button)) props.clicks.* += 1;
         ui.close(button);
-        const strip = ui.open(.{ .direction = .row, .gap = 2 });
+        const strip = ui.open(.{ .direction = .row, .gap = 2, .opacity = props.fade.* });
         for (props.cells, 0..) |color, i| _ = ui.mount(Cell, .{ .color = color }, .{ .id = .index(i) });
         ui.close(strip);
         const list = ui.scroll(.{ .id = .named("list"), .width = .fill, .height = .fill, .padding = .all(2), .border = .{ .widths = .all(1), .color = .rgb(0x303030) }, .radius = .all(3) });
@@ -861,8 +862,9 @@ test "partial frames draw the picture a whole redraw draws, at scale 1 and 2" {
     for ([_]f32{ 1, 2 }) |scale| {
         var cells: [4]u8 = .{ 0x40, 0x60, 0x80, 0xa0 };
         var clicks: u32 = 0;
+        var fade: f32 = 1;
         var pair: Pair = undefined;
-        try pair.init(Panel, .{ .cells = &cells, .clicks = &clicks }, .{ .size = .{ .w = 120, .h = 110 }, .scale = scale });
+        try pair.init(Panel, .{ .cells = &cells, .clicks = &clicks, .fade = &fade }, .{ .size = .{ .w = 120, .h = 110 }, .scale = scale });
         defer pair.deinit();
         const size = pair.window.core.scene.pixelSize();
         try testing.expectEqual(@as(u64, size[0]) * size[1], pair.partial.stats.pixels_drawn);
@@ -872,7 +874,7 @@ test "partial frames draw the picture a whole redraw draws, at scale 1 and 2" {
         const button: zui.geometry.Point = .{ .x = 14, .y = 26 };
         try pair.act(.{ .pointer_move = button });
         try testing.expect(pair.partial.stats.pixels_drawn > 0);
-        try testing.expect(pair.partial.stats.pixels_drawn < @as(u64, size[0]) * size[1] / 8);
+        try testing.expect(pair.partial.stats.pixels_drawn < @as(u64, size[0]) * size[1] / 4);
         try pair.act(.{ .pointer_button = .{ .position = button, .button = .left, .pressed = true } });
         try pair.act(.{ .pointer_move = .{ .x = 100, .y = 5 } });
         try pair.act(.{ .pointer_move = button });
@@ -884,6 +886,10 @@ test "partial frames draw the picture a whole redraw draws, at scale 1 and 2" {
         pair.window.invalidate();
         while (pair.window.needsFrame()) try pair.frame();
         cells[3] = 0x10;
+        pair.window.invalidate();
+        while (pair.window.needsFrame()) try pair.frame();
+        // The cells fade as a whole, and their own records stand.
+        fade = 0.5;
         pair.window.invalidate();
         while (pair.window.needsFrame()) try pair.frame();
 
@@ -901,8 +907,9 @@ test "partial frames draw the picture a whole redraw draws, at scale 1 and 2" {
 test "a draw of a scene with no damage draws nothing" {
     var cells: [4]u8 = @splat(0x40);
     var clicks: u32 = 0;
+    var fade: f32 = 1;
     var pair: Pair = undefined;
-    try pair.init(Panel, .{ .cells = &cells, .clicks = &clicks }, .{ .size = .{ .w = 120, .h = 110 } });
+    try pair.init(Panel, .{ .cells = &cells, .clicks = &clicks, .fade = &fade }, .{ .size = .{ .w = 120, .h = 110 } });
     defer pair.deinit();
     const before = try pair.partial.readPixels(gpa);
     defer gpa.free(before);
