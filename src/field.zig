@@ -31,13 +31,17 @@
 //! selection that a click, a drag or a key settles goes on the primary
 //! selection too, and a click of the middle button pastes that at the
 //! pointer, while the field has the focus. Pasted text, and text an input
-//! method commits, go in as typed text does.
+//! method commits, go in as typed text does. What an input method composes
+//! shows at the caret, underlined, and is not the author's text until the
+//! input method commits it. The field tells the input method where its
+//! caret is each time it places the caret.
 //!
-//! A field declares four elements: a box that takes the focus, clicks and
+//! A field declares six elements: a box that takes the focus, clicks and
 //! drags, a box inside its padding that clips the text, and in that a
-//! selection, the text and a caret. The selection and the caret take no
-//! room in layout. Before a view paints, `place` puts them where the shaped
-//! text says, and moves the text sideways to keep the caret in view.
+//! selection, the text, the underline of a composition and a caret. The
+//! selection, the underline and the caret take no room in layout. Before a
+//! view paints, `place` puts them where the shaped text says, and moves the
+//! text sideways to keep the caret in view.
 //!
 //! The kept state is a struct of unmanaged lists with `empty` and
 //! `deinit(gpa)`, as std/zig/Ast.zig keeps its lists. `Options` is an
@@ -56,6 +60,7 @@ const input = @import("input.zig");
 const Pointer = @import("Pointer.zig");
 const style = @import("style.zig");
 const Tape = @import("Tape.zig");
+const TextInput = @import("TextInput.zig");
 const text = @import("text.zig");
 const caret = @import("text/caret.zig");
 const text_element = @import("text/element.zig");
@@ -188,10 +193,17 @@ pub const State = struct {
     area: u32,
     selection: u32,
     text: u32,
+    underline: u32,
     caret: u32,
-    /// The caret and the selection as the model had them.
+    /// The caret and the selection as the model had them, in offsets of the
+    /// text the field shows.
     caret_offset: usize,
     selected: Model.Range,
+    /// What an input method composes, in the text the field shows, where
+    /// the author's text has nothing. Empty while it composes nothing.
+    composed: Model.Range,
+    /// The input method hides the caret while it composes.
+    hides_caret: bool,
     caret_width: f32,
     /// The text is empty and the placeholder shows.
     is_placeholder: bool,
@@ -203,6 +215,16 @@ pub const State = struct {
     /// logical pixels from the text's origin.
     edges: std.ArrayList(caret.Edge) = .empty,
     clusters: std.ArrayList(caret.Cluster) = .empty,
+
+    /// The offset in the author's text of `offset` in the text the field
+    /// shows. An offset inside a composition stands where the composition
+    /// does.
+    fn authorOffset(state: *const State, offset: usize) usize {
+        const composed = state.composed;
+        if (offset <= composed.start) return offset;
+        if (offset < composed.end) return composed.start;
+        return offset - composed.len();
+    }
 
     fn deinit(state: *State, gpa: Allocator) void {
         state.edges.deinit(gpa);
@@ -249,25 +271,38 @@ pub fn declare(ui: *Ui, id: Tape.Id, model: *Model, options: Options) Result {
 
     const focused = ui.isFocused(box);
     const bytes = options.text.items;
-    const selected = model.selection(bytes);
-    const is_placeholder = bytes.len == 0;
+    const composing = ui.preedit(box);
+    const shown: Shown = .of(model.*, bytes, composing);
+    const is_placeholder = bytes.len == 0 and composing == null;
     const area = ui.open(.{ .direction = .row, .width = .{ .percent = 1 }, .clip = true });
     const selection = ui.open(.{
         .width = .{ .fixed = 0 },
         .height = .{ .fixed = 0 },
-        .background = if (focused and selected.len() != 0) look.selection else .transparent,
+        .background = if (focused and shown.selected.len() != 0) look.selection else .transparent,
     });
     ui.close(selection);
     const text_node: u32 = @intCast(ui.nodes.len);
-    ui.write(if (is_placeholder) options.placeholder else bytes, .{
+    const text_look: style.Text = .{
         .font = look.font,
         .size = look.size,
         .color = if (is_placeholder) look.placeholder else look.color,
+    };
+    if (composing) |preedit| {
+        const at = shown.composed.start;
+        ui.print("{s}{s}{s}", .{ bytes[0..at], preedit.text, bytes[at..] }, text_look);
+    } else {
+        ui.write(if (is_placeholder) options.placeholder else bytes, text_look);
+    }
+    const underline = ui.open(.{
+        .width = .{ .fixed = 0 },
+        .height = .{ .fixed = 0 },
+        .background = if (composing != null) look.color else .transparent,
     });
+    ui.close(underline);
     const caret_node = ui.open(.{
         .width = .{ .fixed = 0 },
         .height = .{ .fixed = 0 },
-        .background = if (focused) look.caret else .transparent,
+        .background = if (focused and !shown.hides_caret) look.caret else .transparent,
     });
     ui.close(caret_node);
     ui.close(area);
@@ -279,16 +314,48 @@ pub fn declare(ui: *Ui, id: Tape.Id, model: *Model, options: Options) Result {
         .area = @backingInt(area),
         .selection = @backingInt(selection),
         .text = text_node,
+        .underline = @backingInt(underline),
         .caret = @backingInt(caret_node),
-        // A command leaves the caret and the anchor in order and on
-        // boundaries, so the caret is the end of the selection it is past.
-        .caret_offset = if (model.caret >= model.anchor) selected.end else selected.start,
-        .selected = if (is_placeholder) .{ .start = 0, .end = 0 } else selected,
+        .caret_offset = shown.caret,
+        .selected = if (is_placeholder) .{ .start = 0, .end = 0 } else shown.selected,
+        .composed = shown.composed,
+        .hides_caret = shown.hides_caret,
         .caret_width = look.caret_width,
         .is_placeholder = is_placeholder,
     });
     return result;
 }
+
+/// The caret, the selection and what an input method composes, in offsets
+/// of the text a field shows, which holds the composition at the caret.
+const Shown = struct {
+    caret: usize,
+    selected: Model.Range,
+    composed: Model.Range,
+    hides_caret: bool = false,
+
+    fn of(model: Model, bytes: []const u8, composing: ?input.Preedit) Shown {
+        const selected = model.selection(bytes);
+        // A command leaves the caret and the anchor in order and on
+        // boundaries, so the caret is the end of the selection it is past.
+        const at = if (model.caret >= model.anchor) selected.end else selected.start;
+        const preedit = composing orelse return .{ .caret = at, .selected = selected, .composed = .{ .start = at, .end = at } };
+        const len = preedit.text.len;
+        const span = preedit.cursor orelse return .{
+            .caret = at + len,
+            .selected = .{ .start = at + len, .end = at + len },
+            .composed = .{ .start = at, .end = at + len },
+            .hides_caret = true,
+        };
+        const begin = at + @min(span.begin, len);
+        const end = at + @min(span.end, len);
+        return .{
+            .caret = end,
+            .selected = .{ .start = @min(begin, end), .end = @max(begin, end) },
+            .composed = .{ .start = at, .end = at + len },
+        };
+    }
+};
 
 /// Keeps what a render declared of a field, beside what zui kept for it
 /// before.
@@ -328,7 +395,7 @@ fn react(ui: *Ui, box: Ui.Node, model: *Model, options: Options) Result {
             const bytes = options.text.items;
             if (ui.clicked(box)) |click| {
                 if (click.button == .middle) {
-                    if (textX(core, key, state, click.position)) |x| model.moveTo(bytes, caret.nearest(state.edges.items, x), .collapse);
+                    if (textX(core, key, state, click.position)) |x| model.moveTo(bytes, state.authorOffset(caret.nearest(state.edges.items, x)), .collapse);
                     ui.requestPaste(.primary);
                     return .{};
                 }
@@ -449,14 +516,14 @@ fn clickAt(core: *const Core, key: Tape.Key, state: *const State, model: *Model,
     const x = textX(core, key, state, click.position) orelse return;
     const edges = state.edges.items;
     switch (click.count) {
-        0, 1 => model.moveTo(bytes, caret.nearest(edges, x), .collapse),
+        0, 1 => model.moveTo(bytes, state.authorOffset(caret.nearest(edges, x)), .collapse),
         2 => {
-            const range = wordAround(bytes, caret.clusterAt(edges, x));
+            const range = wordAround(bytes, state.authorOffset(caret.clusterAt(edges, x)));
             model.moveTo(bytes, range.start, .collapse);
             model.moveTo(bytes, range.end, .extend);
         },
         else => {
-            model.moveTo(bytes, caret.clusterAt(edges, x), .collapse);
+            model.moveTo(bytes, state.authorOffset(caret.clusterAt(edges, x)), .collapse);
             model.move(bytes, .line_start, .collapse);
             model.move(bytes, .line_end, .extend);
         },
@@ -472,10 +539,10 @@ fn dragAt(core: *const Core, key: Tape.Key, state: *const State, model: *Model, 
     const edges = state.edges.items;
     if (drag.phase == .start) {
         const from = textX(core, key, state, drag.start) orelse return;
-        model.moveTo(bytes, caret.nearest(edges, from), .collapse);
+        model.moveTo(bytes, state.authorOffset(caret.nearest(edges, from)), .collapse);
     }
     const to = textX(core, key, state, drag.position) orelse return;
-    model.moveTo(bytes, caret.nearest(edges, to), .extend);
+    model.moveTo(bytes, state.authorOffset(caret.nearest(edges, to)), .extend);
 }
 
 /// The run of grapheme clusters of one kind, as `edit.word` tells them
@@ -544,11 +611,12 @@ fn isDeclared(core: *const Core, views: Rows.Slice, key: Tape.Key, state: *const
     return state.box < keys.len and keys[state.box] == key;
 }
 
-/// Puts the selection, the text and the caret of every field whose view is
-/// about to paint where its text was shaped, scrolled to keep the caret in
-/// view, and forgets the fields that no view declares any more. `Window`
-/// calls this before it paints, with the `text.System` that laid the texts
-/// out.
+/// Puts the selection, the text, the underline and the caret of every field
+/// whose view is about to paint where its text was shaped, scrolled to keep
+/// the caret in view, tells the input method where the focused field's
+/// caret is, and forgets the fields that no view declares any more.
+/// `Window` calls this before it paints, with the `text.System` that laid
+/// the texts out.
 pub fn place(core: *Core, system: anytype) @TypeOf(system.*).Error!void {
     const states = &core.text_fields.states;
     if (states.count() == 0) return;
@@ -563,11 +631,12 @@ pub fn place(core: *Core, system: anytype) @TypeOf(system.*).Error!void {
             continue;
         }
         if (!views.items(.dirty)[state.view].paint) continue;
-        try placeOne(core, system, &views.items(.tape)[state.view], state);
+        try placeOne(core, system, states.keys()[i], state);
     }
 }
 
-fn placeOne(core: *Core, system: anytype, tape: *Tape, state: *State) @TypeOf(system.*).Error!void {
+fn placeOne(core: *Core, system: anytype, key: Tape.Key, state: *State) @TypeOf(system.*).Error!void {
+    const tape = &core.views.items(.tape)[state.view];
     const scale = core.scene.scale;
     const nodes = tape.nodes.slice();
     if (state.is_placeholder) {
@@ -599,9 +668,25 @@ fn placeOne(core: *Core, system: anytype, tape: *Tape, state: *State) @TypeOf(sy
     const line = &rects[state.text];
     line.x = origin;
     rects[state.caret] = .{ .x = snap(origin + caret_x, scale), .y = line.y, .w = width, .h = line.h };
-    const start = snap(caret.xOf(edges, state.selected.start), scale);
-    const end = snap(caret.xOf(edges, state.selected.end), scale);
-    rects[state.selection] = .{ .x = origin + @min(start, end), .y = line.y, .w = @abs(end - start), .h = line.h };
+    rects[state.selection] = rectOver(edges, state.selected, origin, line.*, scale);
+    var underline = rectOver(edges, state.composed, origin, line.*, scale);
+    underline.y = (line.y + line.h) - underline_width;
+    underline.h = underline_width;
+    rects[state.underline] = underline;
+    const box = rects[state.box];
+    const shown = rects[state.caret];
+    TextInput.reportCaret(core, state.view, key, .{ .x = shown.x - box.x, .y = shown.y - box.y, .w = shown.w, .h = shown.h });
+}
+
+/// How thick a composition's underline is, in logical pixels.
+const underline_width = 1;
+
+/// The rectangle over the part `range` of a line laid out at `line` and
+/// moved to `origin`, through the edges of its text.
+fn rectOver(edges: []const caret.Edge, range: Model.Range, origin: f32, line: geometry.Rect, scale: f32) geometry.Rect {
+    const start = snap(caret.xOf(edges, range.start), scale);
+    const end = snap(caret.xOf(edges, range.end), scale);
+    return .{ .x = origin + @min(start, end), .y = line.y, .w = @abs(end - start), .h = line.h };
 }
 
 /// `x` on the nearest device pixel.
@@ -1075,6 +1160,114 @@ test "a settled selection goes on the primary selection, and the middle button p
     });
     try window.paste(.primary, ",");
     try testing.expectEqualStrings("one, two three!", log.text.items);
+}
+
+/// The quads in the color of the field's text: the underline of a
+/// composition, which is one pixel tall, and the caret.
+const Marks = struct {
+    underline: ?Rect = null,
+    caret: ?Rect = null,
+
+    fn of(driver: *const Harness.Driver) !Marks {
+        const records = try driver.records(testing.allocator);
+        defer testing.allocator.free(records);
+        var marks: Marks = .{};
+        for (records) |record| {
+            if (record.kind != .quad or !std.meta.eql(record.color, (Look{}).color)) continue;
+            if (record.rect.h == underline_width) marks.underline = record.rect else marks.caret = record.rect;
+        }
+        return marks;
+    }
+};
+
+test "what an input method composes shows at the caret, underlined, and goes in only when it commits" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const window = try openForm(&harness, &log);
+    const look: Look = .{};
+
+    try window.click(name_field);
+    try window.typeText("ab");
+    try window.key("left");
+    try window.act(&.{.{ .preedit = .{ .text = "xyz", .cursor = .{ .begin = 3, .end = 3 } } }});
+    try window.expectText("axyzb");
+    try testing.expectEqualStrings("ab", log.text.items);
+    var marks: Marks = try .of(window);
+    try testing.expectEqual(text_x + 7, marks.underline.?.x);
+    try testing.expectEqual(3 * 7, marks.underline.?.w);
+    try testing.expectEqual(marks.caret.?.y + marks.caret.?.h - 1, marks.underline.?.y);
+    try testing.expectEqual(text_x + (4 * 7), marks.caret.?.x);
+
+    // The input method's cursor may stand inside what it composes, with a
+    // part highlighted, or not show at all.
+    try window.act(&.{.{ .preedit = .{ .text = "xyz", .cursor = .{ .begin = 0, .end = 2 } } }});
+    const highlighted = (try quadOf(window, look.selection)).?;
+    try testing.expectEqual(text_x + 7, highlighted.x);
+    try testing.expectEqual(2 * 7, highlighted.w);
+    try testing.expectEqual(text_x + (3 * 7), (try Marks.of(window)).caret.?.x);
+    try window.act(&.{.{ .preedit = .{ .text = "xyz", .cursor = null } }});
+    marks = try .of(window);
+    try testing.expectEqual(null, marks.caret);
+    try testing.expectEqual(3 * 7, marks.underline.?.w);
+
+    try window.act(&.{.{ .commit = "XY" }});
+    try testing.expectEqualStrings("aXYb", log.text.items);
+    try testing.expectEqual(3, log.model.caret);
+    try window.expectText("aXYb");
+    marks = try .of(window);
+    try testing.expectEqual(null, marks.underline);
+    try testing.expectEqual(text_x + (3 * 7), marks.caret.?.x);
+
+    // The composition ends with the focus.
+    try window.act(&.{.{ .preedit = .{ .text = "q" } }});
+    try window.expectText("aXYqb");
+    try window.click(.{ .id = .named("ok") });
+    try window.expectText("aXYb");
+}
+
+test "a click inside a composition finds its place in the author's text" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const window = try openForm(&harness, &log);
+
+    try window.click(name_field);
+    try window.typeText("ab");
+    try window.act(&.{.{ .preedit = .{ .text = "xyz" } }});
+    // With the caret after "a", "axyzb" shows. The boundaries inside "xyz"
+    // and after it stand where the composition does, and the one after "b"
+    // is the end of "ab".
+    for ([_]struct { f32, usize }{ .{ 5 * 7, 2 }, .{ 2 * 7, 1 }, .{ 4 * 7, 1 }, .{ 0, 0 } }) |click| {
+        try window.key("home");
+        try window.key("right");
+        try window.expectText("axyzb");
+        try harness.advance(.fromSeconds(1));
+        try window.clickAt(name_field, alongText(click[0]));
+        try testing.expectEqual(click[1], log.model.caret);
+    }
+}
+
+test "the input method hears where the focused field draws its caret" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const window = try openForm(&harness, &log);
+    const asked = &window.window.core.text_input;
+    try testing.expectEqual(null, asked.textInput());
+
+    try window.click(name_field);
+    try window.typeText("ab");
+    const drawn = (try Marks.of(window)).caret.?;
+    try testing.expectEqual(text_x + (2 * 7), drawn.x);
+    try testing.expectEqual(drawn, asked.textInput().?.caret);
+    try window.key("home");
+    try testing.expectEqual((try Marks.of(window)).caret.?, asked.textInput().?.caret);
+    try window.click(.{ .id = .named("ok") });
+    try testing.expectEqual(null, asked.textInput());
 }
 
 test "the pointer shows an I-beam over a field" {
