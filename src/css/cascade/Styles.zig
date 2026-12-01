@@ -116,9 +116,11 @@ pub const Saved = struct {
     paint: Tape.Paint,
     /// Its decor, or null when it declared none.
     decor: ?Tape.Decor,
+    /// Its flexbox, grid, 3D record and clip.
+    records: Style.Records = .{},
 
     fn style(saved: *const Saved) Style {
-        return .fromColumns(saved.layout, saved.paint, saved.decor);
+        return Style.fromColumns(saved.layout, saved.paint, saved.decor).withRecords(saved.records);
     }
 };
 
@@ -324,6 +326,7 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
                 .layout = nodes.items(.layout)[node],
                 .paint = nodes.items(.paint)[node],
                 .decor = if (found) |index| tape.decors.items[index] else null,
+                .records = .of(tape, node),
             };
             const declared_style = withAttached(declared.style(), attached);
             var computed = declared_style;
@@ -335,7 +338,7 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
                 const moves = try styles.motions.resolve(gpa, &styles.rules, entries);
                 if (moves.transition != null or moves.animation != null) try view.motions.append(gpa, .{ .node = node, .transition = moves.transition, .animation = moves.animation });
             }
-            if (try put(gpa, tape, view, &declared, &declared_style, found, &computed)) {
+            if (try put(gpa, &styles.rules, tape, view, &declared, &declared_style, found, &computed)) {
                 styles.stats.changed += 1;
                 change = .layout;
             }
@@ -418,6 +421,7 @@ pub const Parent = struct {
 /// Returns whether the columns or the decor changed.
 fn put(
     gpa: Allocator,
+    rules: *Rules,
     tape: *Tape,
     view: *View,
     declared: *const Saved,
@@ -436,8 +440,10 @@ fn put(
     const next_decor: ?Tape.Decor = if (is_decor_kept) declared.decor else .{ .node = node, .shadow = computed.shadow, .gradient = computed.gradient, .opacity = computed.opacity };
 
     const decor: ?Tape.Decor = if (found) |index| tape.decors.items[index] else null;
-    const is_changed = !std.meta.eql(next_layout, layout.*) or !std.meta.eql(next_paint, paint.*) or !eqlDecor(decor, next_decor);
-    const is_restyled = !std.meta.eql(next_layout, declared.layout) or !std.meta.eql(next_paint, declared.paint) or !eqlDecor(declared.decor, next_decor);
+    const current: Style.Records = .of(tape, node);
+    const next_records = try computed.nextRecords(gpa, rules, tape, node, declared.records, current);
+    const is_changed = !std.meta.eql(next_layout, layout.*) or !std.meta.eql(next_paint, paint.*) or !eqlDecor(decor, next_decor) or !next_records.eql(current);
+    const is_restyled = !std.meta.eql(next_layout, declared.layout) or !std.meta.eql(next_paint, declared.paint) or !eqlDecor(declared.decor, next_decor) or !next_records.eql(declared.records);
     if (is_restyled) try view.saved.ensureUnusedCapacity(gpa, 1);
     if (found == null and next_decor != null) try tape.decors.ensureUnusedCapacity(gpa, 1);
     if (is_restyled) view.saved.appendAssumeCapacity(declared.*);
@@ -455,6 +461,7 @@ fn put(
     } else if (found) |index| {
         _ = tape.decors.orderedRemove(index);
     }
+    try Style.writeRecords(tape, gpa, node, next_records, current);
     return true;
 }
 
@@ -483,6 +490,7 @@ fn restore(tape: *Tape, view: *View) bool {
         } else if (found) |index| {
             _ = tape.decors.orderedRemove(index);
         }
+        Style.restoreRecords(tape, saved.node, saved.records);
     }
     const had_any = view.saved.items.len != 0;
     view.saved.clearRetainingCapacity();
@@ -529,12 +537,6 @@ pub fn cascade(rules: *const Rules, entries: []const u32, declared: Style, paren
         const value = resolve(rules, entries, &winners, property, declared, parent, computed.color orelse parent.color) orelse continue;
         computed.set(property, value);
         from_sheet.insert(property);
-    }
-    // `flex-grow` grows each axis that no declaration sizes, as
-    // `css.compile` gives it to a class.
-    if (from_sheet.contains(.grow) and computed.grow > 0) {
-        if (!from_sheet.contains(.width) and isLeft(declared, .width)) computed.width = .{ .grow = computed.grow };
-        if (!from_sheet.contains(.height) and isLeft(declared, .height)) computed.height = .{ .grow = computed.grow };
     }
     return result;
 }
@@ -661,7 +663,7 @@ test "a new sheet restyles every view and runs no body" {
     try testing.expect(stats.layouts >= 4);
     try testing.expectEqual(geometry.Edges.all(10), firstStyle(&window, 1).padding);
     try testing.expectEqual(Color.rgb(0xff0000), firstStyle(&window, 3).background);
-    try testing.expectEqual(4, firstStyle(&window, 0).gap);
+    try testing.expectEqual(4, firstStyle(&window, 0).column_gap);
     // The card's layout took its new padding.
     try testing.expectEqual(width + 16, window.core.views.items(.size)[1].w);
 

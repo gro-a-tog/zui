@@ -103,7 +103,11 @@ pub const Mapping = struct {
 
 /// The properties zui maps, sorted by name.
 pub const mapped = [_]Mapping{
-    .{ .property = "align-items", .target = .box, .fields = &.{"align_cross"} },
+    .{ .property = "align-content", .target = .box, .fields = &.{ "align_content", "grid" } },
+    .{ .property = "align-items", .target = .box, .fields = &.{ "align_cross", "grid" } },
+    .{ .property = "align-self", .target = .box, .fields = &.{"align_self"} },
+    .{ .property = "aspect-ratio", .target = .box, .fields = &.{"aspect_ratio"} },
+    .{ .property = "backface-visibility", .target = .box, .fields = &.{"backface_visibility"} },
     .{ .property = "background", .target = .box, .fields = &.{ "background", "gradient" }, .in_look = true },
     .{ .property = "background-color", .target = .box, .fields = &.{"background"}, .in_look = true },
     .{ .property = "background-image", .target = .box, .fields = &.{"gradient"}, .in_look = true },
@@ -112,18 +116,71 @@ pub const mapped = [_]Mapping{
     .{ .property = "border-radius", .target = .box, .fields = &.{"radius"} },
     .{ .property = "border-width", .target = .box, .fields = &.{"border"} },
     .{ .property = "box-shadow", .target = .box, .fields = &.{"shadow"}, .in_look = true },
+    .{ .property = "box-sizing", .target = .box, .fields = &.{"box_sizing"} },
     .{ .property = "color", .target = .inherited, .fields = &.{"color"}, .in_look = true },
+    .{ .property = "column-gap", .target = .box, .fields = &.{ "gap", "line_gap", "grid" } },
     .{ .property = "cursor", .target = .box, .fields = &.{"cursor"} },
-    .{ .property = "flex-direction", .target = .box, .fields = &.{"direction"} },
-    .{ .property = "flex-grow", .target = .box, .fields = &.{ "width", "height" } },
+    .{ .property = "display", .target = .box, .fields = &.{ "display", "grid", "subgrid" } },
+    .{ .property = "flex", .target = .box, .fields = &.{"flex"} },
+    .{ .property = "flex-basis", .target = .box, .fields = &.{"flex"} },
+    .{ .property = "flex-direction", .target = .box, .fields = &.{ "direction", "reverse" } },
+    .{ .property = "flex-flow", .target = .box, .fields = &.{ "direction", "reverse", "wrap" } },
+    .{ .property = "flex-grow", .target = .box, .fields = &.{"flex"} },
+    .{ .property = "flex-shrink", .target = .box, .fields = &.{"flex"} },
+    .{ .property = "flex-wrap", .target = .box, .fields = &.{"wrap"} },
     .{ .property = "font-size", .target = .inherited, .fields = &.{"size"} },
     .{ .property = "font-weight", .target = .inherited, .fields = &.{"weight"} },
-    .{ .property = "gap", .target = .box, .fields = &.{"gap"} },
+    .{ .property = "gap", .target = .box, .fields = &.{ "gap", "line_gap", "grid" } },
+    .{ .property = "grid", .target = .box, .fields = &.{"grid"} },
+    .{ .property = "grid-area", .target = .box, .fields = &.{ "grid_row", "grid_column" } },
+    .{ .property = "grid-auto-columns", .target = .box, .fields = &.{"grid"} },
+    .{ .property = "grid-auto-flow", .target = .box, .fields = &.{"grid"} },
+    .{ .property = "grid-auto-rows", .target = .box, .fields = &.{"grid"} },
+    .{ .property = "grid-column", .target = .box, .fields = &.{"grid_column"} },
+    .{ .property = "grid-column-end", .target = .box, .fields = &.{"grid_column"} },
+    .{ .property = "grid-column-start", .target = .box, .fields = &.{"grid_column"} },
+    .{ .property = "grid-row", .target = .box, .fields = &.{"grid_row"} },
+    .{ .property = "grid-row-end", .target = .box, .fields = &.{"grid_row"} },
+    .{ .property = "grid-row-start", .target = .box, .fields = &.{"grid_row"} },
+    .{ .property = "grid-template", .target = .box, .fields = &.{ "grid", "subgrid" } },
+    .{ .property = "grid-template-areas", .target = .box, .fields = &.{"grid"} },
+    .{ .property = "grid-template-columns", .target = .box, .fields = &.{ "grid", "subgrid" } },
+    .{ .property = "grid-template-rows", .target = .box, .fields = &.{ "grid", "subgrid" } },
     .{ .property = "height", .target = .box, .fields = &.{"height"} },
-    .{ .property = "justify-content", .target = .box, .fields = &.{"align_main"} },
+    .{ .property = "justify-content", .target = .box, .fields = &.{ "align_main", "grid" } },
+    .{ .property = "justify-items", .target = .box, .fields = &.{"grid"} },
+    .{ .property = "justify-self", .target = .box, .fields = &.{"justify_self"} },
     .{ .property = "line-height", .target = .inherited, .fields = &.{"line_height"} },
+    .{ .property = "margin", .target = .box, .fields = &.{"margin"} },
+    .{ .property = "margin-block", .target = .box, .fields = &.{"margin"} },
+    .{ .property = "margin-block-end", .target = .box, .fields = &.{"margin"} },
+    .{ .property = "margin-block-start", .target = .box, .fields = &.{"margin"} },
+    .{ .property = "margin-bottom", .target = .box, .fields = &.{"margin"} },
+    .{ .property = "margin-inline", .target = .box, .fields = &.{"margin"} },
+    .{ .property = "margin-inline-end", .target = .box, .fields = &.{"margin"} },
+    .{ .property = "margin-inline-start", .target = .box, .fields = &.{"margin"} },
+    .{ .property = "margin-left", .target = .box, .fields = &.{"margin"} },
+    .{ .property = "margin-right", .target = .box, .fields = &.{"margin"} },
+    .{ .property = "margin-top", .target = .box, .fields = &.{"margin"} },
+    .{ .property = "max-height", .target = .box, .fields = &.{"max_height"} },
+    .{ .property = "max-width", .target = .box, .fields = &.{"max_width"} },
+    .{ .property = "min-height", .target = .box, .fields = &.{"min_height"} },
+    .{ .property = "min-width", .target = .box, .fields = &.{"min_width"} },
     .{ .property = "opacity", .target = .box, .fields = &.{"opacity"} },
+    .{ .property = "order", .target = .box, .fields = &.{"order"} },
+    .{ .property = "overflow", .target = .box, .fields = &.{ "clip", "scroll" } },
+    .{ .property = "overflow-x", .target = .box, .fields = &.{ "clip", "scroll" } },
+    .{ .property = "overflow-y", .target = .box, .fields = &.{ "clip", "scroll" } },
     .{ .property = "padding", .target = .box, .fields = &.{"padding"} },
+    .{ .property = "perspective", .target = .box, .fields = &.{"perspective"} },
+    .{ .property = "perspective-origin", .target = .box, .fields = &.{"perspective_origin"} },
+    .{ .property = "place-content", .target = .box, .fields = &.{ "align_content", "align_main", "grid" } },
+    .{ .property = "place-items", .target = .box, .fields = &.{ "align_cross", "grid" } },
+    .{ .property = "place-self", .target = .box, .fields = &.{ "align_self", "justify_self" } },
+    .{ .property = "row-gap", .target = .box, .fields = &.{ "gap", "line_gap", "grid" } },
+    .{ .property = "transform", .target = .box, .fields = &.{"transform"} },
+    .{ .property = "transform-origin", .target = .box, .fields = &.{"transform_origin"} },
+    .{ .property = "transform-style", .target = .box, .fields = &.{"transform_style"} },
     .{ .property = "width", .target = .box, .fields = &.{"width"} },
 };
 
@@ -138,7 +195,7 @@ pub fn mapping(name: Name) ?*const Mapping {
 
 /// The properties CSS defines that zui does not map yet, sorted.
 pub const unmapped: [names.len - mapped.len][]const u8 = list: {
-    @setEvalBranchQuota(100_000);
+    @setEvalBranchQuota(1_000_000);
     var result: [names.len - mapped.len][]const u8 = undefined;
     var len: usize = 0;
     for (names) |name| {
@@ -164,7 +221,8 @@ test lookup {
 test "every mapped property is a CSS property, and the lists split them" {
     for (mapped) |entry| try std.testing.expect(lookup(entry.property) != null);
     try std.testing.expectEqual(names.len, mapped.len + unmapped.len);
-    try std.testing.expect(mapping(lookup("display").?) == null);
+    try std.testing.expect(mapping(lookup("float").?) == null);
+    try std.testing.expectEqualStrings("display", mapping(lookup("display").?).?.fields[0]);
     try std.testing.expectEqualStrings("radius", mapping(lookup("border-radius").?).?.fields[0]);
     for (names[1..], names[0 .. names.len - 1]) |name, before| {
         try std.testing.expectEqual(.gt, std.mem.order(u8, name, before));
