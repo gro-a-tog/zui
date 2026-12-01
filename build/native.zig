@@ -12,6 +12,7 @@ const examples = [_][]const u8{
     "icons",
     "images",
     "paragraph",
+    "paths",
     "scroll",
     "sheet",
     "styled",
