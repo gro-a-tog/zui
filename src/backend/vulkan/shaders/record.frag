@@ -52,6 +52,12 @@ const uint kind_color = 18u;
 const uint kind_bake = 19u;
 const uint kind_composite = 20u;
 const uint kind_backdrop = 21u;
+const uint kind_drop = 22u;
+
+// A signed number of steps from 16 bits, as `record.vert` reads one.
+float signed16(uint bits) {
+    return float(int(bits) - (bits >= 32768u ? 65536 : 0));
+}
 
 // gpui's approximation of the error function, good to about one part in ten
 // thousand.
@@ -363,6 +369,12 @@ void main() {
                 vec3 mixed = vec3(blendChannel(mode, cb.r, cs.r), blendChannel(mode, cb.g, cs.g), blendChannel(mode, cb.b, cs.b));
                 pixel = vec4(source.a * ((1.0 - backdrop.a) * cs + backdrop.a * mixed), source.a);
             }
+        } else if (record_kind == kind_drop) {
+            // A drop shadow's first step: the source's alpha under the
+            // pixel the shadow moves to this one, by `b.xy`, signed device
+            // pixels, in the pass's color.
+            vec2 offset = vec2(signed16(uint(widths.x + 0.5)), signed16(uint(widths.y + 0.5)));
+            pixel = fill * sourceAt(at - offset).a;
         } else {
             // A backdrop filter's picture, in place of what is behind it
             // inside the element's rounded border box.

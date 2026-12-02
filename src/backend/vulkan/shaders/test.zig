@@ -74,7 +74,7 @@ const Pass = extern struct {
     page: u16 = 0,
     end_color: Color = .transparent,
 
-    const Kind = enum(u8) { blur_across = 16, blur_down = 17, color = 18, bake = 19, composite = 20, backdrop = 21 };
+    const Kind = enum(u8) { blur_across = 16, blur_down = 17, color = 18, bake = 19, composite = 20, backdrop = 21, drop = 22 };
 
     /// No shape in `b[1]`.
     const no_shape = std.math.maxInt(u16);
@@ -559,6 +559,18 @@ const scenes = struct {
         .frame = .{ .source = .rgba8 },
         .uploads = &effect_uploads,
         .passes = &composite_passes,
+    };
+
+    /// The first step of a drop shadow: the source's alpha, moved and
+    /// colored, at two offsets.
+    pub const drops: Scene = .{
+        .name = "drops",
+        .frame = .{ .source = .rgba8 },
+        .uploads = &effect_uploads,
+        .passes = &.{
+            .{ .rect = .{ .x = 0, .y = 0, .w = 24, .h = 24 }, .a = effect_source, .b = .{ 3, @bitCast(@as(i16, -2)), 0, 0 }, .color = .rgba(0x00000080), .kind = .drop },
+            .{ .rect = .{ .x = 32, .y = 32, .w = 24, .h = 24 }, .a = effect_source, .b = .{ @bitCast(@as(i16, -4)), 5, 0, 0 }, .color = blue, .kind = .drop },
+        },
     };
 
     /// A backdrop filter's picture, cut to a rounded border box.
@@ -1097,6 +1109,18 @@ test "a composite pass mixes the source with the backdrop by its blend mode" {
         // Red screened over red is red, and over blue magenta.
         .{ 25, 1, .{ 255, 0, 0, 255 } },
         .{ 29, 1, .{ 255, 0, 255, 255 } },
+    });
+}
+
+test "a drop pass takes the source's alpha from where its offset moves it, in its color" {
+    const drawing: Drawing = try .init(scenes.drops);
+    try drawing.expectPixels(&.{
+        // From 50, 4 of the atlas, opaque red, in half-transparent black.
+        .{ 5, 2, .{ 0, 0, 0, 128 } },
+        // From 46, 4, left of the source.
+        .{ 1, 2, nothing },
+        // From 58, 0 of the atlas, half-transparent green, in blue.
+        .{ 38, 37, .{ 16, 32, 96, 128 } },
     });
 }
 
