@@ -568,10 +568,18 @@ pub fn System(comptime Stack: type) type {
             target: *scene.Scene,
             out: *std.ArrayList(scene.Record),
         ) Error!bool {
-            assert(out.unusedCapacitySlice().len >= glyphs.len);
+            const room = out.unusedCapacitySlice();
+            assert(room.len >= glyphs.len);
             const generation = system.atlas.generation;
+            const base: u32 = @intCast(out.items.len);
+            // The records go into the room and `out` takes them at the end,
+            // as `addManyAsSliceAssumeCapacity` hands out room: appending
+            // each one loaded the list's length and pointer again after
+            // every record it stored, 14 instructions a glyph.
+            var count: u32 = 0;
+            defer out.items.len += count;
             for (glyphs, pens, firsts) |shaped, pen, *first| {
-                first.* = @intCast(out.items.len);
+                first.* = base + count;
                 const quarters: i32 = @round(pen.x * 4);
                 const glyph = try system.atlas.get(gpa, &system.stack, .{
                     .font = shaped.font,
@@ -581,7 +589,8 @@ pub fn System(comptime Stack: type) type {
                 }, target);
                 if (system.atlas.generation != generation) return false;
                 if (glyph.isEmpty()) continue;
-                out.appendAssumeCapacity(recordOf(glyph, quarters, pen.y + shaped.y, scale));
+                room[count] = recordOf(glyph, quarters, pen.y + shaped.y, scale);
+                count += 1;
             }
             return true;
         }

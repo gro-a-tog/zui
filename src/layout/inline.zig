@@ -1398,6 +1398,9 @@ pub const Kept = struct {
     /// the corner of the content box, and each unit's part of them.
     records: std.ArrayList(scene.Record) = .empty,
     unit_records: std.ArrayList([2]u32) = .empty,
+    /// The unit after the one whose records paint took last, where it
+    /// looks first for the next run's.
+    painted_unit: u32 = 0,
     /// For each glyph, and for the end, where its records start in
     /// `records`: the glyphs from `g` up to `h` have the records from
     /// `glyph_records[g]` up to `glyph_records[h]`. A glyph with no bitmap

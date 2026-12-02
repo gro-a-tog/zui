@@ -908,8 +908,7 @@ pub fn paintRun(
         try makeParagraphRecords(system, gpa, paragraphs.gpa, kept, target);
     }
     const element = n - paragraphs.declared.items[p].node;
-    const units = kept.shaped.units.items;
-    const u = std.sort.binarySearch(inline_layout.Unit, units, element, orderUnit) orelse return;
+    const u = paintedUnit(kept, element) orelse return;
     const range = kept.unit_records.items[u];
     const records = kept.records.items[range[0]..range[1]];
     // Neither `addManyAsSlice` nor `ensureUnusedCapacity`, which paint
@@ -918,6 +917,22 @@ pub fn paintRun(
     try out.ensureTotalCapacity(gpa, out.items.len + records.len);
     text_system.placeRecords(out.addManyAsSliceAssumeCapacity(records.len), records, origin, run.color);
     run.end_record = @intCast(out.items.len);
+}
+
+/// The unit of the paragraph whose element is `element`. Paint takes the
+/// runs in the order of the text, so it looks first from the unit after
+/// the one it found last, and searches all of them only when that fails, as
+/// it does for the first run of a frame. A search for every run cost a
+/// paragraph of 50 runs 3,800 instructions a frame.
+fn paintedUnit(kept: *inline_layout.Kept, element: u32) ?usize {
+    const units = kept.shaped.units.items;
+    var u: usize = kept.painted_unit;
+    while (u < units.len and units[u].element < element) u += 1;
+    if (u >= units.len or units[u].element != element) {
+        u = std.sort.binarySearch(inline_layout.Unit, units, element, orderUnit) orelse return null;
+    }
+    kept.painted_unit = @intCast(u + 1);
+    return u;
 }
 
 fn orderUnit(element: u32, unit: inline_layout.Unit) std.math.Order {
