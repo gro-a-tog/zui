@@ -7,8 +7,10 @@ const std = @import("std");
 const examples = [_][]const u8{
     "boxes",
     "cards",
+    "chat",
     "clock",
     "counter",
+    "drag",
     "field",
     "focus",
     "icons",
@@ -19,6 +21,7 @@ const examples = [_][]const u8{
     "panel",
     "paragraph",
     "paths",
+    "popup",
     "scroll",
     "sheet",
     "styled",

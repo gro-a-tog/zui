@@ -33,10 +33,18 @@ name: u32 = 0,
 /// The serial of the last input event, which a request to set a selection
 /// carries.
 serial: u32 = 0,
+/// The serial of the last press of a pointer button, which a drag that
+/// the press started carries.
+press_serial: u32 = 0,
 
 pointer: ?*wl.Pointer = null,
 /// The window under the pointer.
 pointer_focus: ?*Window = null,
+/// Where the surface under the pointer has its origin in that window: a
+/// pop-up's place, or nothing for the window's own surface.
+pointer_offset: geometry.Point = .{},
+/// The surface under the pointer, which may be a pop-up's.
+pointer_surface: ?*wl.Surface = null,
 pointer_position: geometry.Point = .{},
 /// The serial of the event in which the pointer last entered a window,
 /// which a request for its shape names.
@@ -93,6 +101,17 @@ pub fn bind(seat: *Seat, registry: *wl.Registry, name: u32, version: u32) Alloca
 /// Lets go of the seat if it is the global the registry numbers `name`.
 pub fn remove(seat: *Seat, name: u32) void {
     if (seat.proxy != null and seat.name == name) seat.unbind();
+}
+
+/// Drops what the seat knows about `surface`, a pop-up's that is closing.
+/// The pointer that was on it is on no window until it enters another.
+pub fn forgetSurface(seat: *Seat, surface: *wl.Surface) void {
+    if (seat.pointer_surface != surface) return;
+    seat.pointer_surface = null;
+    if (seat.pointer_focus) |window| {
+        seat.pointer_focus = null;
+        seat.connection.push(window, .pointer_leave);
+    }
 }
 
 /// Drops what the seat knows about `window`, which is closing.
@@ -217,10 +236,13 @@ fn onPointer(seat: *Seat, event: wl.Pointer.Event) void {
     switch (event) {
         .enter => |enter| {
             seat.serial = enter.serial;
-            const window = connection.windowOf(enter.surface) orelse return;
+            const target = connection.inputOf(enter.surface) orelse return;
+            const window = target.window;
             seat.pointer_focus = window;
+            seat.pointer_offset = target.offset;
+            seat.pointer_surface = enter.surface;
             seat.pointer_serial = enter.serial;
-            seat.pointer_position = .{ .x = pixels(enter.surface_x), .y = pixels(enter.surface_y) };
+            seat.pointer_position = .{ .x = target.offset.x + pixels(enter.surface_x), .y = target.offset.y + pixels(enter.surface_y) };
             // The compositor forgets the shape when the pointer leaves.
             seat.showCursor(window);
             connection.push(window, .{ .pointer_move = seat.pointer_position });
@@ -228,16 +250,18 @@ fn onPointer(seat: *Seat, event: wl.Pointer.Event) void {
         .leave => {
             const window = seat.pointer_focus orelse return;
             seat.pointer_focus = null;
+            seat.pointer_surface = null;
             seat.scroll = .{};
             connection.push(window, .pointer_leave);
         },
         .motion => |motion| {
             const window = seat.pointer_focus orelse return;
-            seat.pointer_position = .{ .x = pixels(motion.surface_x), .y = pixels(motion.surface_y) };
+            seat.pointer_position = .{ .x = seat.pointer_offset.x + pixels(motion.surface_x), .y = seat.pointer_offset.y + pixels(motion.surface_y) };
             connection.push(window, .{ .pointer_move = seat.pointer_position });
         },
         .button => |button| {
             seat.serial = button.serial;
+            if (button.state == .pressed) seat.press_serial = button.serial;
             const window = seat.pointer_focus orelse return;
             connection.push(window, .{ .pointer_button = .{
                 .position = seat.pointer_position,
@@ -318,7 +342,8 @@ fn onKeyboard(seat: *Seat, event: wl.Keyboard.Event) void {
         .keymap => |keymap| seat.setKeymap(keymap.format, keymap.fd, keymap.size),
         .enter => |enter| {
             seat.serial = enter.serial;
-            seat.setKeyboardFocus(seat.connection.windowOf(enter.surface));
+            const target = seat.connection.inputOf(enter.surface);
+            seat.setKeyboardFocus(if (target) |found| found.window else null);
         },
         .leave => {
             seat.repeating = null;

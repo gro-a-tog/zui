@@ -41,6 +41,7 @@ const input = @import("input.zig");
 const Layer = @import("overlay/Layer.zig");
 const layers = @import("scene/layers.zig");
 const looks = @import("looks.zig");
+const measured_list = @import("measured_list.zig");
 const paths = @import("path.zig");
 const Pointer = @import("Pointer.zig");
 const style = @import("style.zig");
@@ -48,6 +49,7 @@ const Tape = @import("Tape.zig");
 const text_element = @import("text/element.zig");
 const TextInput = @import("TextInput.zig");
 const timer = @import("timer.zig");
+const tooltips = @import("overlay/tooltip.zig");
 const view = @import("view.zig");
 const Core = @import("Window.zig");
 const Ui = @This();
@@ -204,14 +206,19 @@ pub const ListOptions = struct {
     box: style.Box = .{ .width = .fill, .height = .fill },
 };
 
-/// A virtual list that `scrollList` opened.
+/// A virtual list that `scrollList` or `measuredList` opened.
 pub const List = struct {
     /// The scroll container, which `close` closes.
     node: Node,
     /// The first row the body declares, and one past the last.
     first: usize,
     end: usize,
+    /// The height of every row, or zero for a list of rows of different
+    /// heights.
     row_height: f32,
+    /// The container's key, for a measured list, by which any body reaches
+    /// its rows with `replaceRows`.
+    key: Tape.Key = @fromBackingInt(0),
 };
 
 /// Opens a virtual list: a scroll container of `options.count` rows of
@@ -241,6 +248,51 @@ pub fn scrollList(ui: *Ui, id: Tape.Id, options: ListOptions) List {
     // Stands for the rows before the first one declared.
     ui.close(ui.open(.{ .height = .{ .fixed = @as(f32, @floatFromInt(rows.first)) * options.row_height } }));
     return .{ .node = node, .first = rows.first, .end = rows.end, .row_height = options.row_height };
+}
+
+/// What `measuredList` takes.
+pub const MeasuredListOptions = measured_list.Options;
+
+/// Opens a virtual list of `options.count` rows whose heights differ, as
+/// gpui's `list()` is: a chat, a log, a list of mail. The body declares
+/// only the rows from `first` up to `end` of the result, in order, one
+/// element to a row, inside it, before it closes `node` with `close`. Each
+/// row sizes itself, and its element's box, from the top of one row to the
+/// top of the next, is its height.
+///
+/// The list measures the rows it lays out, takes each row that no frame
+/// has laid out to be as tall as the mean of those it did, and keeps the
+/// row at its top in place as heights become known. A scroll that stays
+/// inside the rows declared runs no body, and one that leaves them runs
+/// the body of the list's view once. With `.alignment = .bottom`, rows that
+/// do not fill the list stand at its bottom and a new list shows its end.
+/// With `.follow = .end`, a list at its end stays there as rows arrive and
+/// grow, until a scroll up, and again from a scroll back down to the end.
+/// A row is best a mounted view, with a stable `id`, so that a row which
+/// stays declared and whose props did not change keeps its tape.
+///
+/// Rows that arrive or leave at the end need no word: the count says so.
+/// Rows replaced anywhere else are told with `replaceRows`, and
+/// `scrollToRow` brings a row whole into view. zui keeps the rows' heights
+/// and where the list is scrolled under `id`, as it keeps a scroll
+/// container's offset.
+pub fn measuredList(ui: *Ui, id: Tape.Id, options: MeasuredListOptions) List {
+    return measured_list.declare(ui, id, options);
+}
+
+/// Tells measured list `list` that the `len` rows from `start` were
+/// replaced with `count` new ones, as `std.ArrayList.replaceRange` replaces
+/// items: rows inserted where `len` is zero, rows removed where `count` is.
+/// The new rows are measured when they show, and the row at the top stays
+/// in place, under its new number. A body tells it where it changes the
+/// rows, in an event pass, from any view, since `list` carries the list's
+/// key. A render tells nothing, since it would tell again each time it
+/// rendered.
+pub fn replaceRows(ui: *Ui, list: List, start: usize, len: usize, count: usize) void {
+    if (ui.mode != .event or ui.err != null or list.row_height != 0) return;
+    measured_list.replaceRows(ui.core, list.key, start, len, count) catch |err| {
+        ui.err = err;
+    };
 }
 
 /// The rows a body declares in list `node`. To render, they are those
@@ -418,8 +470,11 @@ fn textStyle(ui: *Ui) style.Inherited.Resolved {
 /// group, as when its props change, where a view whose body did not read
 /// it is restyled with no body.
 ///
-/// What a sheet gives the elements of the running body itself is not in
-/// it, since a sheet applies once the bodies have run.
+/// Inside the running body's own elements, it holds what the last restyle
+/// gave the innermost open element, a sheet's values among them. A sheet
+/// applies once the bodies have run, so when the restyle of this frame
+/// gives that element other values, the body runs again in the same frame
+/// and reads them.
 pub fn inherited(ui: *Ui) style.Inherited.Resolved {
     if (ui.err != null) return .{};
     const core = ui.core;
@@ -434,7 +489,27 @@ pub fn inherited(ui: *Ui) style.Inherited.Resolved {
 fn inheritedGroup(ui: *Ui) Allocator.Error!inherit.Group {
     const core = ui.core;
     const declared: inherit.Group = if (ui.scope_depth != 0) ui.currentGroup() else .defaults;
-    if (core.styles == null) return declared;
+    const styles = core.styles orelse return declared;
+    const opened = core.open.items;
+    if (opened.len > ui.base) {
+        const node = opened[opened.len - 1].node;
+        if (styles.groupAt(ui.current, node)) |group| {
+            if (ui.mode == .render) try styles.noteRead(core, ui.current, node, group);
+            return group;
+        }
+        // No restyle reached the element yet: the restyle of this frame
+        // compares what the body reads below with what it computes.
+        const below = try ui.declaredGroup();
+        if (ui.mode == .render) try styles.noteRead(core, ui.current, node, below);
+        return below;
+    }
+    return ui.declaredGroup();
+}
+
+/// The group the slot of the running body's view hands it, with what the
+/// body's own elements declared with `styleText` over it.
+fn declaredGroup(ui: *Ui) Allocator.Error!inherit.Group {
+    const core = ui.core;
     // The slot's group holds a sheet's values, and this body's elements go
     // over it.
     var group = core.handed.items[ui.current].group;
@@ -1437,7 +1512,7 @@ pub fn wasClicked(ui: *const Ui, node: Node) bool {
         .click => |key| key == ui.keyOf(node),
         .pointer => |delivered| delivered.target == ui.keyOf(node) and switch (delivered.event) {
             .click => |click| click.button == .left,
-            .drag => false,
+            .drag, .drop => false,
         },
         else => false,
     };
@@ -1450,7 +1525,7 @@ pub fn clicked(ui: *const Ui, node: Node) ?Pointer.Click {
     const delivered = ui.pointerEvent(node) orelse return null;
     return switch (delivered) {
         .click => |click| click,
-        .drag => null,
+        .drag, .drop => null,
     };
 }
 
@@ -1462,7 +1537,105 @@ pub fn dragged(ui: *const Ui, node: Node) ?Pointer.Drag {
     const delivered = ui.pointerEvent(node) orelse return null;
     return switch (delivered) {
         .drag => |drag| drag,
-        .click => null,
+        .click, .drop => null,
+    };
+}
+
+/// Makes `node` droppable: a drag that carries a payload drops it on the
+/// innermost droppable element under the pointer, `isDragOver` says so
+/// while it is over it, and `dropped` hands its body the payload. A
+/// droppable element takes the pointer, as a clickable one does. It is a
+/// call and not a field of `style.Box`, since every element pays for each
+/// field of the box and few are droppable.
+pub fn acceptDrops(ui: *Ui, node: Node) void {
+    // An event pass tests nothing against what its bodies declare.
+    if (ui.mode != .render or ui.err != null) return;
+    const index = @backingInt(node);
+    const targets = &ui.tape.targets;
+    if (ui.tape.targetOf(index)) |found| {
+        targets.items[found].flags.droppable = true;
+        return;
+    }
+    const target: Tape.Target = .{ .node = index, .flags = .{ .droppable = true }, .hover = .{}, .active = .{}, .focus = .{}, .key_context = .none };
+    // Called before the element's children, as it most often is, the
+    // target goes after every other.
+    var at = targets.items.len;
+    while (at != 0 and targets.items[at - 1].node > index) at -= 1;
+    targets.insert(ui.core.gpa, at, target) catch |err| {
+        ui.err = err;
+    };
+}
+
+/// Gives the drag of `node` a payload: `value`, which a droppable element's
+/// body takes with `dropped`. Call it in an event of the drag, such as its
+/// start, which `dragged` reports. Text is a `[]const u8` and files are a
+/// `Pointer.Files`, and the window keeps a copy of what they point at, so a
+/// drag of either that leaves the window goes on to other programs. A value
+/// of any other type is copied as its bytes, so what it points at must stay
+/// alive until the drop. A later call takes the place of an earlier one.
+pub fn carry(ui: *Ui, node: Node, value: anytype) void {
+    if (ui.mode != .event or ui.err != null) return;
+    // A string literal is text.
+    const T: type = comptime if (isText(@TypeOf(value))) []const u8 else @TypeOf(value);
+    const kept: T = value;
+    Pointer.carry(ui.core, ui.keyOf(node), Pointer.kindOf(T), Pointer.bytesOf(T, &kept)) catch |err| {
+        ui.err = err;
+    };
+}
+
+/// Whether a value of type `T` is UTF-8 that `carry` takes as text: a slice
+/// of bytes, or a pointer to an array of them, as a string literal is.
+fn isText(comptime T: type) bool {
+    const info = @typeInfo(T);
+    if (info != .pointer) return false;
+    const child = info.pointer.child;
+    return switch (info.pointer.size) {
+        .slice => child == u8,
+        .one => @typeInfo(child) == .array and @typeInfo(child).array.child == u8,
+        else => false,
+    };
+}
+
+/// Names `node`, an anchored element this body declares while the drag of
+/// one of its elements carries a payload, as what shows the payload: it
+/// follows the pointer from where it was placed for the rest of the drag,
+/// with no body run, and takes no pointer, so that the pointer reaches the
+/// element a drop would land on under it.
+pub fn dragPreview(ui: *Ui, node: Node) void {
+    if (ui.mode != .render or ui.err != null) return;
+    Pointer.setPreview(ui.core, .{ .view = ui.core.views.items(.key)[ui.current], .element = ui.keyOf(node) });
+}
+
+/// Asks that `node`, an anchored element this body declares, show in a
+/// pop-up window of its own, which the system may place past the window's
+/// edges, where the platform opens pop-ups. An anchored element that fits
+/// on no side inside its window becomes one without asking. Its input
+/// reaches this body as the window's does.
+pub fn popOut(ui: *Ui, node: Node) void {
+    if (ui.mode != .render or ui.err != null) return;
+    Layer.askPopup(ui.core, ui.core.views.items(.key)[ui.current], ui.keyOf(node));
+}
+
+/// Whether a drag that carries a value of type `T` is over `node`, which
+/// `acceptDrops` made droppable, and a release now would drop it there. A
+/// body that asks this runs again when the answer may have changed, as
+/// `isHovered` does.
+pub fn isDragOver(ui: *Ui, node: Node, comptime T: type) bool {
+    if (ui.err != null) return false;
+    ui.watch(.{ .hover = true });
+    return ui.core.pointer.isDragOver(ui.keyOf(node), Pointer.kindOf(T));
+}
+
+/// The payload that the event this body runs for dropped on `node`, when
+/// it is a value of type `T`, as `carry` gave it or a drag from another
+/// program brought it. Text and files point into the window's copy, which
+/// holds until the event pass ends. Null for a payload of another type, for
+/// any other event, and whenever the body runs to render.
+pub fn dropped(ui: *const Ui, node: Node, comptime T: type) ?T {
+    const delivered = ui.pointerEvent(node) orelse return null;
+    return switch (delivered) {
+        .drop => |landed| if (landed.kind == Pointer.kindOf(T)) Pointer.payloadAs(&ui.core.pointer.payload, T) else null,
+        .click, .drag => null,
     };
 }
 
@@ -1615,7 +1788,11 @@ pub fn scrollTo(ui: *Ui, node: Node, offset: geometry.Point) void {
     const located = ui.locateClip(node) orelse return;
     switch (ui.mode) {
         // Paint keeps it within the content once layout has measured it.
-        .render => located.tape.clips.items[located.clip].offset = offset,
+        .render => {
+            const clip = &located.tape.clips.items[located.clip];
+            clip.offset = offset;
+            if (clip.list) |list| if (list.row_height == 0) measured_list.scrollTo(ui.core, clip.key, offset.y);
+        },
         .event => _ = ui.core.scrollTo(ui.current, located.clip, offset),
     }
 }
@@ -1626,6 +1803,7 @@ pub fn scrollTo(ui: *Ui, node: Node, offset: geometry.Point) void {
 /// row goes to its top.
 pub fn scrollToRow(ui: *Ui, list: List, row: usize) void {
     if (ui.err != null) return;
+    if (list.row_height == 0) return measured_list.revealRow(ui.core, list.key, row);
     const located = ui.locateClip(list.node) orelse return;
     const clip = located.tape.clips.items[located.clip];
     const rows = clip.list orelse return;
@@ -1743,6 +1921,31 @@ pub fn runEvery(ui: *Ui, id: Tape.Id, period: Io.Duration) void {
 /// does, which is how an animation runs.
 pub fn runNextFrame(ui: *Ui, id: Tape.Id) void {
     ui.declareTimer(id, .frame, .zero);
+}
+
+/// What `tooltip` and `openTooltip` take.
+pub const TooltipOptions = tooltips.Options;
+
+/// Declares a tooltip of `text` for element `trigger`, which the body
+/// declared before it and which takes the pointer: it is clickable,
+/// focusable, has a hover look or a pointer shape. The tooltip shows beside
+/// the element once the pointer has rested on it for `options.delay`, as
+/// gpui's `tooltip` does, and hides when the pointer leaves, a button goes
+/// down or Escape is pressed. zui waits with a timer of its own, so no body
+/// runs until the tooltip shows, and one runs when it hides. A body asks
+/// for it each time it renders, as it declares an element.
+pub fn tooltip(ui: *Ui, trigger: Node, text: []const u8, options: TooltipOptions) void {
+    const tip = ui.openTooltip(trigger, options) orelse return;
+    defer ui.close(tip);
+    ui.write(text, .{});
+}
+
+/// Declares a tooltip for element `trigger` as `tooltip` does, with what
+/// the body declares inside it: returns the tooltip, an open anchored
+/// element whose texts take the tooltip's look, while it shows, which the
+/// body closes with `close`, and null while it does not.
+pub fn openTooltip(ui: *Ui, trigger: Node, options: TooltipOptions) ?Node {
+    return tooltips.open(ui, trigger, options);
 }
 
 /// Whether the event this body runs for is its timer `id` coming due. The
@@ -2029,6 +2232,8 @@ inline fn append(ui: *Ui, kind: Tape.Kind, declared: style.Box) Allocator.Error!
         try ui.appendTarget(target);
     }
     if (box.isSelectable()) try ui.appendSelectable(index, box.tag, box.classes, box.attributes, box.states);
+    // A text and an icon put no fields over a box.
+    if (kind == .box or kind == .slot) if (!box.attached.eql(.empty)) try ui.appendAttached(index, box.attached);
     if (box.isClip()) try ui.appendClip(index, key, box.scroll);
     if (box.hasDecor()) try ui.appendDecor(.init(index, box));
     if (box.isFlexbox()) try ui.appendFlexbox(.init(index, box));
@@ -2036,6 +2241,14 @@ inline fn append(ui: *Ui, kind: Tape.Kind, declared: style.Box) Allocator.Error!
     if (box.hasTransform()) try ui.appendTransform(.init(index, box));
     if (box.isPositioned()) try ui.appendPosition(.init(index, box), box.dismiss, box.autofocus);
     return .{ .index = index, .key = key };
+}
+
+/// Keeps which fields an element put over its box with `style.Box.with`.
+/// Out of line for the reason `appendTarget` is.
+noinline fn appendAttached(ui: *Ui, index: u32, fields: style.Box.Attached) Allocator.Error!void {
+    // Only a sheet reads it, and an event pass restyles nothing.
+    if (ui.mode == .event) return;
+    try ui.tape.declareAttached(ui.core.gpa, index, fields);
 }
 
 /// Keeps what an element declared of flexbox. Out of line for the reason

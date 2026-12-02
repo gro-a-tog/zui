@@ -32,6 +32,7 @@ open: std.ArrayList(input.WindowId) = .empty,
 
 pub const Options = Wayland.Options;
 pub const Window = Wayland.Window;
+pub const Popup = Wayland.Popup;
 pub const InitError = Wayland.InitError;
 pub const WaitError = Wayland.WaitError;
 
@@ -59,6 +60,16 @@ pub fn openWindow(platform: *Platform, options: zui.backend.WindowOptions) Alloc
 /// The displays the compositor offers.
 pub fn displays(platform: *const Platform) zui.windowing.Displays {
     return platform.wayland.displays();
+}
+
+/// Opens a pop-up window of `parent`. The compositor's going away closes
+/// it with its window.
+pub fn openPopup(platform: *Platform, parent: *Window, placement: zui.backend.PopupPlacement) Allocator.Error!*Popup {
+    return platform.wayland.openPopup(parent, placement);
+}
+
+pub fn closePopup(platform: *Platform, popup: *Popup) void {
+    platform.wayland.closePopup(popup);
 }
 
 pub fn closeWindow(platform: *Platform, window: *Window) void {

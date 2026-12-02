@@ -298,6 +298,19 @@ const Builder = struct {
         if (complex.is_never) return;
         const target = b.keyOf(b.index.compounds[complex.compounds.end - 1]);
         try b.visitComplex(entry.selector, entry.rule, .self, target, .{ .is_entry = true, .key = null });
+        // A rule inside `@scope` matches under a scoping root and above its
+        // limits, each the subject or an ancestor of it (css-cascade-6
+        // §scope-limits), and the roots of an inner scope in the outer one.
+        var at = b.index.scopeOf(entry.rule);
+        while (at != Index.none) : (at = b.index.scopes[at].outer) {
+            const scoped = b.index.scopes[at];
+            for ([_]Sheet.Range{ scoped.start, scoped.limit }) |list| {
+                var part = list.start;
+                while (part < list.end) : (part = b.index.sheet.selectors[part].complex.end) {
+                    for ([_]Reach{ .self, .descendants }) |outer| try b.visitComplex(part, scoped.rule, outer, target, .{ .is_entry = false, .key = null });
+                }
+            }
+        }
     }
 
     /// How a complex selector is visited: whether it is an entry's own,

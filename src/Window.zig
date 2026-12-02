@@ -28,7 +28,9 @@ const image = @import("image.zig");
 const inherit = @import("inherit.zig");
 const input = @import("input.zig");
 const layout = @import("layout.zig");
+const measured_list = @import("measured_list.zig");
 const Layer = @import("overlay/Layer.zig");
+const tooltip = @import("overlay/tooltip.zig");
 const Pointer = @import("Pointer.zig");
 const query = @import("css/query.zig");
 const Scene = @import("scene.zig").Scene;
@@ -137,6 +139,8 @@ window_watches: view.Watches = .{},
 wake: ?*input.Wake,
 /// What zui keeps for each text field, by its element's key.
 text_fields: field.Store = .empty,
+/// What zui keeps for each list of rows of different heights.
+lists: measured_list.Store = .empty,
 /// The timers the views declared.
 timers: timer.Queue = .empty,
 /// The window's clock, as whoever drives the window last set it. Its
@@ -322,6 +326,7 @@ pub fn deinit(core: *Self) void {
     core.contexts.deinit(gpa);
     core.overlays.deinit(gpa);
     core.text_fields.deinit(gpa);
+    core.lists.deinit(gpa);
     core.timers.deinit(gpa);
     core.text_input.deinit(gpa);
     core.accessible.deinit(gpa);
@@ -997,6 +1002,7 @@ pub fn endRender(core: *Self, index: u32) void {
         }
     }
     if (core.timers.count() != 0) timer.sweep(core, index);
+    if (core.lists.states.count() != 0) measured_list.sweep(core, index);
     if (core.removed_keys > core.by_key.capacity() / 2) {
         core.by_key.rehash(std.hash_map.AutoContext(Tape.Key){});
         core.removed_keys = 0;
@@ -1384,10 +1390,12 @@ fn paint(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
 
 /// Marks view `index` to run when a virtual list of its tape, as paint just
 /// measured it, lacks some of the rows it shows: the list grew taller, or
-/// its body scrolled it, after the body chose the rows.
+/// its body scrolled it, after the body chose the rows. A list of rows of
+/// different heights first takes in what paint measured of them.
 fn checkLists(core: *Self, index: u32) void {
     for (core.views.items(.tape)[index].clips.items) |clip| {
         const list = clip.list orelse continue;
+        if (list.row_height == 0) return measured_list.settleAll(core, index);
         if (!list.covers(clip.offset.y, clip.rect.h)) return core.invalidate(index);
     }
 }
@@ -1761,16 +1769,26 @@ pub fn Window(comptime Backend: type) type {
             core.key_took_action = false;
             switch (event) {
                 .resize => |to| try window.resize(to.size, to.scale),
-                .pointer_move => |to| try Pointer.move(core, to),
-                .pointer_leave => try Pointer.leave(core),
-                .pointer_button => |button| if (button.pressed) {
-                    if (core.overlays.open.items.len == 0 or !try Layer.pressOutside(core, button.position)) try Pointer.press(core, button.position, button.button);
-                } else {
-                    try Pointer.release(core, button.position, button.button);
+                .pointer_move => |to| {
+                    try Pointer.move(core, to);
+                    try tooltip.follow(core, event);
+                },
+                .pointer_leave => {
+                    try Pointer.leave(core);
+                    try tooltip.follow(core, event);
+                },
+                .pointer_button => |button| {
+                    if (button.pressed) {
+                        if (core.overlays.open.items.len == 0 or !try Layer.pressOutside(core, button.position)) try Pointer.press(core, button.position, button.button);
+                    } else {
+                        try Pointer.release(core, button.position, button.button);
+                    }
+                    try tooltip.follow(core, event);
                 },
                 .scroll => |scroll| try Pointer.scroll(core, scroll.position, scroll.delta),
                 .key => |key| if (key.pressed) {
                     core.key_took_action = try focus.keyDown(core, key.keystroke);
+                    try tooltip.follow(core, event);
                 } else try focus.keyUp(core, key.keystroke),
                 .modifiers => |mods| focus.setModifiers(core, mods),
                 .text => |committed| if (!after_action) try focus.commitText(core, committed),
@@ -1780,6 +1798,9 @@ pub fn Window(comptime Backend: type) type {
                 .focus => |is_focused| focus.setWindowFocused(core, is_focused),
                 .state => |state| windowing.setState(core, state),
                 .displays => |on| windowing.setWindowDisplays(core, on),
+                .drag_over => |over| try Pointer.dragOver(core, over.position, over.offer),
+                .drag_leave => try Pointer.dragLeave(core),
+                .drop => |dropped| try Pointer.drop(core, dropped),
                 .frame_ready, .close_requested => {},
             }
         }
@@ -1894,8 +1915,12 @@ pub fn Window(comptime Backend: type) type {
                 return err;
             };
             if (comptime countsUploads(Backend.Renderer)) window.records_uploaded = @intCast(window.renderer.stats.records_uploaded);
-            core.scene.uploads.clearRetainingCapacity();
-            core.scene.upload_bytes.clearRetainingCapacity();
+            // While the window has pop-ups, their renderers take them after,
+            // and a backend that opens none tests nothing for them.
+            if (!(comptime backend.hasPopups(Backend.Platform)) or !core.overlays.keeps_uploads) {
+                core.scene.uploads.clearRetainingCapacity();
+                core.scene.upload_bytes.clearRetainingCapacity();
+            }
             // A renderer that draws all of every frame never reads the
             // damage, and a test that asks for it reads and empties it.
             if (comptime draws_damage) core.scene.damage.clear();

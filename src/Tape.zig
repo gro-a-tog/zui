@@ -452,6 +452,11 @@ pub const Inherited = struct {
     /// kept apart from `declared`, which the cascade compares for every
     /// element, and which it made 2% dearer in the benchmark's sheet scenes.
     direction: ?text.bidi.Direction = null,
+    /// The fields it put over its box with `style.Box.with`, which a sheet
+    /// read at run time takes as its own declarations even where they hold
+    /// zui's default. A list of its own cost every view that keeps its
+    /// tape, sheet or none, which the benchmark's text scene showed.
+    attached: style.Box.Attached = .empty,
 };
 
 /// An element that input can reach: what it declared past layout and paint.
@@ -551,10 +556,13 @@ pub const Target = struct {
         animates: bool = false,
         /// The element keeps the focus inside it, as `Ui.tabGroup` says.
         tab_group: bool = false,
-        _: u5 = 0,
+        /// A drag drops its payload on the element, as `Ui.acceptDrops`
+        /// says.
+        droppable: bool = false,
+        _: u4 = 0,
 
         /// What makes an element take the pointer.
-        pub const pointer: Flags = .{ .clickable = true, .hover = true, .focusable = true, .handle = true };
+        pub const pointer: Flags = .{ .clickable = true, .hover = true, .focusable = true, .handle = true, .droppable = true };
 
         /// The looks an element may have, and its motion, which rewrites
         /// its record as a look does.
@@ -941,7 +949,8 @@ pub const Clip = struct {
 pub const List = struct {
     /// How many rows the list has.
     count: u32,
-    /// The height of every row, in logical pixels.
+    /// The height of every row, in logical pixels, or zero for a list of
+    /// rows of different heights, which src/measured_list.zig measures.
     row_height: f32,
     /// How many rows the body declares on each side past those that show and
     /// the one beyond them.
@@ -951,6 +960,11 @@ pub const List = struct {
     lead: f32,
     /// The rows the body declared.
     rows: Rows = .{},
+    /// For rows of different heights: the least and the most offset at
+    /// which the rows declared hold those that show and the one past each
+    /// edge, in the clip's content, as the paint that measured them found.
+    reach_top: f32 = 0,
+    reach_bottom: f32 = 0,
 
     /// A run of rows by index: from `first` up to `end`, as
     /// `Ast.SubRange` in std/zig/Ast.zig names a run of `extra_data`.
@@ -985,6 +999,7 @@ pub const List = struct {
     /// `extent` high whose content is scrolled down by `offset`, and the row
     /// past each edge.
     pub fn covers(list: List, offset: f32, extent: f32) bool {
+        if (list.row_height == 0) return offset >= list.reach_top and offset + extent <= list.reach_bottom;
         const rows = list.shown(offset, extent);
         return list.rows.first <= rows.first -| 1 and @min(rows.end +| 1, list.count) <= list.rows.end;
     }
@@ -1479,6 +1494,9 @@ pub const LayoutScratch = struct {
     /// What layout and paint keep for the tables, or null for a tape that
     /// never laid one out.
     tables: ?*css_table.Scratch = null,
+    /// Written by layout: whether a flex or a grid container of the last
+    /// layout has items that their `order` moves, which paint follows too.
+    is_ordered: bool = false,
 
     pub fn deinit(scratch: *LayoutScratch) void {
         const gpa = scratch.gpa;
@@ -1932,6 +1950,13 @@ fn orderInherited(node: u32, record: Inherited) std.math.Order {
     return std.math.order(node, record.node);
 }
 
+/// Keeps the fields that element `node` put over its box with
+/// `style.Box.with`, in its record of what it hands down.
+pub fn declareAttached(tape: *Tape, gpa: Allocator, node: u32, fields: style.Box.Attached) Allocator.Error!void {
+    const record = try tape.inheritedRecord(gpa, node);
+    record.attached = fields;
+}
+
 /// The record of the element at `node`, as an index into `accessibles`, or
 /// null when the element described nothing.
 pub fn accessibleOf(tape: *const Tape, node: u32) ?u32 {
@@ -2165,4 +2190,83 @@ test Class {
 // rest of the style engine, whose `css/root.zig` does not reach them yet.
 test {
     _ = @import("css/tree.zig");
+}
+
+/// A value of `T` that differs from `value`, or null for a type that the
+/// test below does not change, such as a slice or a union. It walks the
+/// type as `std.meta.eql` does in std/meta.zig.
+fn otherValue(comptime T: type, comptime value: T) ?T {
+    return switch (@typeInfo(T)) {
+        .bool => !value,
+        .int, .float => if (value == 0) 1 else 0,
+        .@"enum" => |info| inline for (info.field_names) |name| {
+            if (@field(T, name) != value) break @field(T, name);
+        } else null,
+        .optional => |info| if (value == null) someValue(info.child) else null,
+        .@"struct" => |info| inline for (info.field_names, info.field_types) |name, Field| {
+            if (comptime otherValue(Field, @field(value, name))) |other| {
+                var changed = value;
+                @field(changed, name) = other;
+                break changed;
+            }
+        } else null,
+        else => null,
+    };
+}
+
+/// Some value of `T`, for an optional that holds none: a struct whose
+/// fields all have defaults, as `FieldAttributes.defaultValue` in
+/// std/lang.zig reads them, and a pointer to one.
+fn someValue(comptime T: type) ?T {
+    return switch (@typeInfo(T)) {
+        .bool => true,
+        .int, .float => 1,
+        .@"enum" => |info| @field(T, info.field_names[0]),
+        .@"struct" => |info| for (info.field_attrs) |attrs| {
+            if (attrs.default_value_ptr == null) break null;
+        } else @as(T, .{}),
+        .pointer => |info| if (info.size == .one and info.attrs.@"const") pointer: {
+            const pointee = comptime someValue(info.child) orelse break :pointer null;
+            break :pointer &struct {
+                const held = pointee;
+            }.held;
+        } else null,
+        else => null,
+    };
+}
+
+// `Ui.append` keeps a record beside an element only when the box's
+// predicate says so, and each predicate is a list of fields kept by hand
+// beside the record's `init`. A field that `init` reads and the predicate
+// leaves out is dropped: on 2026-12-02 a cell whose display a sheet set
+// lost the spans its body declared, since `isFlexbox` named no span. Each
+// field of `Box` here is changed from its default alone, and a record that
+// comes out different must be one its predicate keeps.
+test "a field that changes a box's record is one whose predicate keeps the record" {
+    const Box = style.Box;
+    const default: Box = .{};
+    const checks = .{
+        .{ "isTarget", Box.isTarget, Target, "Target" },
+        .{ "hasDecor", Box.hasDecor, Decor, "Decor" },
+        .{ "isFlexbox", Box.isFlexbox, Flexbox, "Flexbox" },
+        .{ "isGrid", Box.isGrid, Grid, "Grid" },
+        .{ "hasTransform", Box.hasTransform, Transform, "Transform" },
+        .{ "isPositioned", Box.isPositioned, Position, "Position" },
+    };
+    var misses: usize = 0;
+    const info = @typeInfo(Box).@"struct";
+    @setEvalBranchQuota(100_000);
+    inline for (info.field_names, info.field_types) |name, Field| {
+        if (comptime otherValue(Field, @field(default, name))) |value| {
+            var changed = default;
+            @field(changed, name) = value;
+            inline for (checks) |check| {
+                if (!std.meta.eql(check[2].init(0, changed), check[2].init(0, default)) and !check[1](changed)) {
+                    std.debug.print("Box.{s} changes Tape.{s}, and Box.{s} leaves the record out\n", .{ name, check[3], check[0] });
+                    misses += 1;
+                }
+            }
+        }
+    }
+    try std.testing.expectEqual(0, misses);
 }

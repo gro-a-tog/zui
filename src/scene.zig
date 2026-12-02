@@ -1147,13 +1147,13 @@ fn isHiding(tape: *const Tape) bool {
 }
 
 /// `isHiding`, or whether `tape` has no plane and an element declares a
-/// float: what takes a tape with no list of transforms out of the walk
-/// that `paint` inlines. A tape with no flexbox record pays what it paid
-/// for `isHiding` alone.
+/// float or an `order`: what takes a tape with no list of transforms out of
+/// the walk that `paint` inlines. A tape with no flexbox record pays what
+/// it paid for `isHiding` alone.
 fn isReordered(tape: *const Tape) bool {
     const scratch = tape.layout_scratch orelse return false;
     if (tape.flexboxes.items.len == 0 or tape.declaredTransforms().len != 0) return false;
-    return scratch.block.hidden.items.len != 0 or position.hasFloat(tape);
+    return scratch.block.hidden.items.len != 0 or position.hasFloat(tape) or position.isOrdered(tape);
 }
 
 /// `paint` for a tape that `isReordered` takes out of the walk that `paint`
@@ -1167,13 +1167,15 @@ noinline fn paintReordered(
     index: u32,
     segments: []const u32,
 ) @TypeOf(system.*).Error!void {
-    if (position.hasFloat(tape)) return paintFloated(scene, gpa, system, frame, tape, index, segments);
+    if (position.hasFloat(tape) or position.isOrdered(tape)) return paintFloated(scene, gpa, system, frame, tape, index, segments);
     return paintHidingTape(scene, gpa, system, frame, tape, index, segments);
 }
 
-/// `paint` for a tape with a float and nothing positioned, in the order of
-/// CSS 2.2 Appendix E, which paints a float above the backgrounds of the
-/// blocks in flow around it (step 5), by the steps of `position.plan`. The
+/// `paint` for a tape with a float or an `order` and nothing positioned, in
+/// the order of CSS 2.2 Appendix E, which paints a float above the
+/// backgrounds of the blocks in flow around it (step 5), and flex and grid
+/// items in the order their `order` gives (css-flexbox-1 section 5.4), by
+/// the steps of `position.plan`. The
 /// tape gets the scratch of positioning and an empty list of transforms, as
 /// a tape that positions an element has them, so that each later paint and
 /// hit test takes it to that order by the test it makes already.
@@ -1213,7 +1215,7 @@ fn forgetStacking(segment: *Segment) void {
 fn forgetTops(tape: *Tape) void {
     if (tape.positionScratch()) |scratch| {
         scratch.tops.clearRetainingCapacity();
-        scratch.is_floating = false;
+        scratch.is_planned = false;
     }
 }
 
@@ -1258,7 +1260,7 @@ inline fn paintPositionedTape(
 ) @TypeOf(system.*).Error!void {
     const tabled = try prepareTables(tape, scene.scale);
     if (tape.declaredPositions().len != 0) return paintStacked(scene, gpa, system, frame, tape, index, segments);
-    if (position.hasFloat(tape) or hasParagraphFloat(tape)) return paintFloated(scene, gpa, system, frame, tape, index, segments);
+    if (position.hasFloat(tape) or hasParagraphFloat(tape) or position.isOrdered(tape)) return paintFloated(scene, gpa, system, frame, tape, index, segments);
     forgetStacking(&scene.segments.items[index]);
     forgetTops(tape);
     if (tabled) return paintTabled(scene, gpa, system, frame, tape, index, segments);
@@ -3671,6 +3673,8 @@ noinline fn paintSpatial(
 ) @TypeOf(system.*).Error!void {
     // A scroll moves this segment's runs by their indices again.
     forgetStacking(&scene.segments.items[index]);
+    // What its contexts showed goes, wherever the paint puts them now.
+    if (scene.has_damage and index < scene.spatial.items.len) damageContexts(scene, index);
     _ = try prepareTables(tape, scene.scale);
     placePlanes(tape);
     if (scene.spatial.items.len <= index) try scene.spatial.appendNTimes(gpa, .{}, index + 1 - scene.spatial.items.len);
@@ -3697,6 +3701,7 @@ noinline fn paintSpatial(
     try paintPlanes(scene, gpa, system, frame, tape, index, segments);
     try animation.takeIn(scene, gpa, tape, index);
     try sortContexts(scene, index);
+    if (scene.has_damage) damageContexts(scene, index);
 }
 
 /// Works out which elements of `tape` that declare something of CSS's 3D
@@ -3708,14 +3713,25 @@ noinline fn paintSpatial(
 /// plane of its own. A transformed element in no context draws through its
 /// transform alone, and a context inside a plane it is not part of draws
 /// flat into that plane.
+///
+/// An element inside an element whose `display` is `none`, or that is one,
+/// has no plane, since paint passes over it (css-display-3 section 2.4).
 fn placePlanes(tape: *Tape) void {
     const transforms = tape.declaredTransforms();
     const parents = tape.nodes.items(.parent);
     const ends = tape.nodes.items(.end);
     const none = Tape.Transform.none;
+    var hidden = hiddenOf(tape);
     var innermost: u32 = none;
     for (transforms, 0..) |*declared, i| {
         while (innermost != none and ends[transforms[innermost].node] <= declared.node) innermost = transforms[innermost].outer;
+        while (hidden.len != 0 and ends[hidden[0]] <= declared.node) hidden = hidden[1..];
+        if (hidden.len != 0 and hidden[0] <= declared.node) {
+            declared.outer = innermost;
+            declared.plane = none;
+            declared.role = .none;
+            continue;
+        }
         const parent = parents[declared.node];
         const is_participant = parent != declared.node and if (tape.transformOf(parent)) |found|
             transforms[found].style == .preserve_3d
@@ -3735,6 +3751,15 @@ fn placePlanes(tape: *Tape) void {
             .none;
         if (declared.role != .none) innermost = @intCast(i);
     }
+}
+
+/// The elements of `tape` whose `display` is `none` and that are inside no
+/// other such element, by its last layout, which keeps the list only for a
+/// tape with a flexbox record.
+fn hiddenOf(tape: *const Tape) []const u32 {
+    const scratch = tape.layout_scratch orelse return &.{};
+    if (tape.flexboxes.items.len == 0) return &.{};
+    return scratch.block.hidden.items;
 }
 
 /// The walk of `paint` for a tape with planes: `paintTape`'s walk of a tape
@@ -3772,11 +3797,14 @@ fn paintPlanes(
     const kinds = nodes.items(.kind);
     const looks = nodes.items(.paint);
     const rects = nodes.items(.rect);
+    const hidden = hiddenOf(tape);
+    if (hidden.len != 0) forgetHidden(tape, hidden);
     var runs: PlaneRuns = .{
         .targets = tape.targets.items,
         .decors = tape.decors.items,
         .clips = tape.clips.items,
         .transforms = declared,
+        .hidden = hidden,
         .ends = nodes.items(.end),
         .len = nodes.len,
     };
@@ -3870,6 +3898,11 @@ fn paintPlanes(
                     low = @min(low, @Vector(2, f32){ rect.x, rect.y });
                     high = @max(high, @Vector(2, f32){ rect.x + rect.w, rect.y + rect.h });
                 }
+            },
+            .hidden => for (run.start..run.end) |_| {
+                const records_len: u32 = @intCast(view.records.items.len);
+                const children_len: u32 = @intCast(view.children.items.len);
+                view.clips.appendAssumeCapacity(.{ .first = records_len, .end = records_len, .first_child = children_len, .end_child = children_len, .end_clip = @intCast(view.clips.items.len + 1), .origin = .{}, .rect = .{} });
             },
             .open_plane => try openPlane(gpa, tape, view, held, spatial, &scene.animations, @intCast(run.start)),
             .close_plane => closePlane(tape, held, spatial, @intCast(run.start)),
@@ -4239,6 +4272,9 @@ const PlaneRuns = struct {
     clips: []const Tape.Clip,
     /// The 3D records, which `placePlanes` gave their roles.
     transforms: []const Tape.Transform,
+    /// The elements whose `display` is `none` that the walk has not passed
+    /// over yet, each with everything inside it.
+    hidden: []const u32 = &.{},
     ends: []const u32,
     len: usize,
     start: usize = 0,
@@ -4262,7 +4298,22 @@ const PlaneRuns = struct {
         has_look: bool = false,
     };
 
-    const Kind = enum { elements, look, decor, open, close, ungroup, open_plane, close_plane };
+    const Kind = enum { elements, look, decor, open, close, ungroup, open_plane, close_plane, hidden };
+
+    /// Passes over the element whose `display` is `none` where the walk
+    /// stands, with everything inside it: its clip, its decors, its targets and
+    /// its 3D records, which `placePlanes` gave no plane. The run it returns
+    /// names the clips it passed over, each of which keeps an empty run in
+    /// the view's segment, so that a run's index is still its clip's.
+    fn skipHidden(runs: *PlaneRuns) void {
+        const stop = runs.ends[runs.hidden[0]];
+        runs.hidden = runs.hidden[1..];
+        while (runs.next_clip < runs.clips.len and runs.clips[runs.next_clip].node < stop) runs.next_clip += 1;
+        while (runs.next_plane < runs.transforms.len and runs.transforms[runs.next_plane].node < stop) runs.next_plane += 1;
+        while (runs.next_decor < runs.decors.len and runs.decors[runs.next_decor].node < stop) runs.next_decor += 1;
+        while (runs.targets.len != 0 and runs.targets[0].node < stop) runs.targets = runs.targets[1..];
+        runs.start = stop;
+    }
 
     fn next(runs: *PlaneRuns, record: usize) ?Run {
         const start = runs.start;
@@ -4303,6 +4354,11 @@ const PlaneRuns = struct {
             runs.innermost = runs.clips[clip].parent;
             return .{ .kind = .close, .start = clip, .end = clip };
         }
+        if (runs.hidden.len != 0 and runs.hidden[0] == start) {
+            const first_clip = runs.next_clip;
+            runs.skipHidden();
+            return .{ .kind = .hidden, .start = first_clip, .end = runs.next_clip };
+        }
         if (plane_open == start) {
             const plane = runs.next_plane;
             runs.next_plane += 1;
@@ -4310,7 +4366,8 @@ const PlaneRuns = struct {
             return .{ .kind = .open_plane, .start = plane, .end = plane };
         }
         if (start == runs.len) return null;
-        const stop = @min(@min(end, group_end), @min(clip_open, plane_open));
+        const hidden_open: usize = if (runs.hidden.len != 0) runs.hidden[0] else unbounded;
+        const stop = @min(@min(@min(end, group_end), @min(clip_open, plane_open)), hidden_open);
         // From here as `Runs.next` walks a tape with decors.
         var opens = false;
         while (true) {
@@ -4725,6 +4782,70 @@ const gray: Color = .rgb(0x808080);
 
 /// A card with a shadow and a gradient, whose hover look darkens the shadow
 /// and turns the gradient green.
+/// A turned stage in a 3D context beside an element whose `display` is
+/// `none`, which holds a box, a turned box with a plane of its own, and a
+/// text.
+const HiddenInSpace = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *HiddenInSpace, ui: *Ui, _: Props) !void {
+        const stage = ui.open(.{ .width = .{ .fixed = 100 }, .height = .{ .fixed = 60 }, .transform_style = .preserve_3d, .transform = .rotationY(0.3), .background = gray });
+        defer ui.close(stage);
+        const hidden = ui.open(.{ .display = .none, .transform_style = .preserve_3d, .background = red });
+        defer ui.close(hidden);
+        ui.close(ui.open(.{ .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 }, .background = red }));
+        ui.close(ui.open(.{ .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 }, .background = blue, .transform = .rotationY(0.2), .clickable = true }));
+        ui.print("hidden", .{}, .{ .color = red });
+    }
+};
+
+test "a tape with a plane paints nothing of an element whose display is none, and gives what is inside it no plane" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, HiddenInSpace, .{}, .{ .size = .{ .w = 200, .h = 100 } });
+    defer window.deinit();
+    try window.frame();
+    var planes: usize = 0;
+    for (window.core.scene.spatial.items) |spatial| planes += spatial.planes.items.len;
+    // The stage alone has a plane.
+    try testing.expectEqual(1, planes);
+    for (window.core.scene.segments.items) |segment| {
+        for (segment.records.items) |record| {
+            try testing.expect(!std.meta.eql(record.color, red));
+            try testing.expect(!std.meta.eql(record.color, blue));
+        }
+    }
+}
+
+/// A panel 100 by 40 turned a quarter about its middle, with a box 20 by 20
+/// that `at` places along it.
+const TurnedBox = struct {
+    pub const Props = struct { at: *const f32 };
+
+    pub fn render(_: *TurnedBox, ui: *Ui, props: Props) !void {
+        const panel = ui.open(.{ .width = .{ .fixed = 100 }, .height = .{ .fixed = 40 }, .direction = .row, .transform = .rotationZ(std.math.pi / 2.0), .background = gray });
+        defer ui.close(panel);
+        ui.close(ui.open(.{ .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 }, .margin = .{ .left = .{ .fixed = props.at.* } }, .background = red }));
+    }
+};
+
+test "a view with a plane that paints again damages where its planes show, before and after" {
+    const Harness = @import("testing.zig").Harness;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var at: f32 = 40;
+    const driver = try harness.openWindow(TurnedBox, .{ .at = &at }, .{ .has_damage = true, .size = .{ .w = 200, .h = 200 } });
+    const scene = &driver.window.core.scene;
+    scene.damage.clear();
+    // Turned a quarter about (50, 20), the box at 60 along the panel shows
+    // from (50, 30) to (70, 50), where the panel's own coordinates would put
+    // it from (60, 0) to (80, 20).
+    at = 60;
+    driver.window.invalidate();
+    try driver.window.frame();
+    try testing.expect(scene.damage.holds(.of(.{ .x = 50, .y = 30, .w = 20, .h = 20 }, scene.scale, scene.pixelSize())));
+    // Where it showed before, from (50, 10) to (70, 30), is new too.
+    try testing.expect(scene.damage.holds(.of(.{ .x = 50, .y = 10, .w = 20, .h = 20 }, scene.scale, scene.pixelSize())));
+}
+
 const Card = struct {
     pub const Props = struct { runs: *u32 };
 
