@@ -193,8 +193,10 @@ pub const Watches = bitpack struct(u8) {
     /// It called `Ui.wasFocused` or `Ui.wasBlurred`, so a move of the focus
     /// onto or off an element of the view runs the body in an event pass.
     focus_move: bool = false,
-    /// It called `Ui.isWindowFocused` or `Ui.modifiers`, or read the
-    /// window's state, title or displays through `windowing`.
+    /// It called `Ui.isWindowFocused`, `Ui.modifiers` or `Ui.preferences`,
+    /// or read the window's state, title or displays through `windowing`,
+    /// which share this bit, since each changes for the whole window and
+    /// seldom, and a ninth bit would grow every view's watches.
     window: bool = false,
     /// It called `Ui.wasKeyReleased` or `Ui.releasedKey`, so the release of
     /// a key while an element of the view has the focus runs the body in an

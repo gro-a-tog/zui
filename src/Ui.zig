@@ -27,12 +27,14 @@ const assert = std.debug.assert;
 const Io = std.Io;
 const accessibility = @import("accessibility.zig");
 const animation = @import("animation.zig");
+const desktop = @import("desktop.zig");
 const edit = @import("edit.zig");
 const field = @import("field.zig");
 const geometry = @import("geometry.zig");
 const hit = @import("hit.zig");
 const Icon = @import("icon.zig").Icon;
 const paragraph = @import("layout/inline.zig");
+const query = @import("css/query.zig");
 const images = @import("image.zig");
 const inherit = @import("inherit.zig");
 const input = @import("input.zig");
@@ -1670,6 +1672,52 @@ pub fn wasWoken(ui: *const Ui) bool {
 pub fn invalidator(ui: *const Ui) input.Invalidator {
     const key = ui.core.views.items(.key)[ui.current];
     return .{ .wake = ui.core.wake.?, .token = @fromBackingInt(@backingInt(key)) };
+}
+
+/// What the user asked of every program, which the window follows: a color
+/// scheme, less motion, more contrast and an accent color. The desktop says
+/// it, and the app may choose over it with the window's `setPreferences`.
+/// A body that reads it runs again when it changes, and when the window's
+/// focus or the modifiers change, which share its bit in `view.Watches`. A
+/// sheet's media queries read it with no body run, so a body need not ask
+/// for what a sheet says.
+pub fn preferences(ui: *Ui) query.Preferences {
+    ui.watchWindow(.{ .window = true });
+    return ui.core.preferences;
+}
+
+/// Asks the desktop to show `dialog`, in an event pass such as that of a
+/// click. The answer comes back in an event pass of this view's own, as a
+/// wake does, where `fileChosen(id)` returns it. A render asks nothing,
+/// since a body renders whenever its props change. With no desktop the
+/// answer is `.failed`.
+pub fn chooseFile(ui: *Ui, id: Tape.Id, dialog: desktop.FileDialog) void {
+    ui.askDesktop(id, .{ .file = dialog });
+}
+
+/// How the dialog that `chooseFile(id)` showed ended, in the event pass that
+/// brings the answer, and null in every other. The paths are good until the
+/// pass ends, so a body that keeps one copies it.
+pub fn fileChosen(ui: *const Ui, id: Tape.Id) ?desktop.Answer {
+    if (ui.mode != .event or ui.err != null) return null;
+    const answered = ui.core.exchange.answer orelse return null;
+    if (answered.id != id or answered.view != ui.core.views.items(.key)[ui.current]) return null;
+    return answered.answer;
+}
+
+/// Asks the desktop to open `uri`, such as `https://ziglang.org/`, in the
+/// program the user picked for it, in an event pass, as `chooseFile` asks.
+/// Nothing answers.
+pub fn openLink(ui: *Ui, uri: []const u8) void {
+    ui.askDesktop(.none, .{ .link = uri });
+}
+
+fn askDesktop(ui: *Ui, id: Tape.Id, request: desktop.Request) void {
+    if (ui.mode != .event or ui.err != null) return;
+    const core = ui.core;
+    core.exchange.ask(core.gpa, .{ .view = core.views.items(.key)[ui.current], .id = id, .request = request }) catch |err| {
+        ui.err = err;
+    };
 }
 
 /// Asks to run this view's body `delay` after now, in an event pass where
