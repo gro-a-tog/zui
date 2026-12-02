@@ -136,6 +136,7 @@ pub const EmitOptions = struct {
 pub const System = @import("text/system.zig").System;
 pub const Atlas = @import("text/Atlas.zig");
 pub const LineCache = @import("text/LineCache.zig");
+pub const bidi = @import("text/bidi.zig");
 pub const line_break = @import("text/line_break.zig");
 pub const wrap = @import("text/wrap.zig");
 
@@ -153,6 +154,7 @@ test GlyphKey {
 test {
     _ = Atlas;
     _ = LineCache;
+    _ = bidi;
     _ = @import("text/element.zig");
     _ = @import("text/system.zig");
     _ = @import("text/test.zig");
