@@ -243,6 +243,13 @@ const parts = parts: {
                 .{ .rect = .{ .x = 34.25, .y = 4.25, .w = 26.5, .h = 26.5 }, .color = navy },
             },
         },
+        .{ .name = "cut images", .records = &.{
+            scene.Record.image(.{ .x = 4, .y = 4, .w = 13, .h = 13 }, image_source, image_page, white).cutBy(.{ .x = 4, .y = 4, .w = 26, .h = 26 }, .all(11)),
+            scene.Record.image(.{ .x = 17, .y = 4, .w = 13, .h = 13 }, image_source, image_page, white).cutBy(.{ .x = 4, .y = 4, .w = 26, .h = 26 }, .all(11)),
+            scene.Record.image(.{ .x = 4, .y = 17, .w = 13, .h = 13 }, image_source, image_page, white).cutBy(.{ .x = 4, .y = 4, .w = 26, .h = 26 }, .all(11)),
+            scene.Record.image(.{ .x = 17, .y = 17, .w = 13, .h = 13 }, image_source, image_page, white).cutBy(.{ .x = 4, .y = 4, .w = 26, .h = 26 }, .all(11)),
+            scene.Record.image(.{ .x = 38, .y = 6, .w = 12, .h = 12 }, image_source, image_page, white).cutBy(.{ .x = 36, .y = 4, .w = 24, .h = 40 }, .{ .top_left = 14, .bottom_right = 6 }),
+        } },
         .{ .name = "opacity", .opacity = 0.5, .records = &.{
             .quad(.{ .rect = .{ .x = 4, .y = 4, .w = 24, .h = 24 }, .background = blue, .border_color = yellow, .border_widths = .all(4), .corner_radii = .all(6) }),
             .glyph(.{ .x = 36, .y = 4, .w = 12, .h = 12 }, glyph_source, glyph_page, orange),
@@ -278,11 +285,22 @@ const parts = parts: {
                 .shadow(.{ .rect = .{ .x = 30, .y = 44, .w = 20, .h = 0 }, .blur = 3, .color = white }),
             },
         },
+        // Two records of one border overlap at its corners, so each box
+        // has its edges on whole device pixels at every scale, where the
+        // two renderers cover a pixel alike.
+        .{ .name = "blended corners", .records = &.{
+            blended(.styledQuad(.{ .rect = .{ .x = 4, .y = 4, .w = 26, .h = 18 }, .background = white, .border_color = orange, .border_widths = .all(4), .corner_radii = .all(8) }, .{ .top = .solid, .right = .hidden, .bottom = .solid, .left = .hidden }), 0x0f),
+            blended(.styledQuad(.{ .rect = .{ .x = 4, .y = 4, .w = 26, .h = 18 }, .border_color = blue, .border_widths = .all(4), .corner_radii = .all(8) }, .{ .top = .hidden, .right = .solid, .bottom = .hidden, .left = .solid }), 0xff),
+            blended(.styledQuad(.{ .rect = .{ .x = 34, .y = 4, .w = 26, .h = 18 }, .background = white, .border_color = blue, .border_widths = .{ .top = 2, .right = 6, .bottom = 4, .left = 2 }, .corner_radii = .all(9) }, .{ .top = .hidden, .right = .solid, .bottom = .dashed, .left = .solid }), 0x0f),
+            blended(.styledQuad(.{ .rect = .{ .x = 34, .y = 4, .w = 26, .h = 18 }, .border_color = yellow, .border_widths = .{ .top = 2, .right = 6, .bottom = 4, .left = 2 }, .corner_radii = .all(9) }, .{ .top = .solid, .right = .hidden, .bottom = .hidden, .left = .hidden }), 0x03),
+            blended(.styledQuad(.{ .rect = .{ .x = 3, .y = 26, .w = 26, .h = 19 }, .background = white, .border_color = orange, .border_widths = .all(5), .corner_radii = .all(8) }, .all(.inset)), 0x0a),
+            blended(.styledQuad(.{ .rect = .{ .x = 36, .y = 26, .w = 24, .h = 19 }, .background = white, .border_color = blue, .border_widths = .all(4) }, .{ .top = .dashed, .right = .solid, .bottom = .dotted, .left = .double }), 0x0f),
+        } },
         .{ .name = "inset shadow", .records = &.{
-            .insetShadow(.{ .rect = .{ .x = 4, .y = 4, .w = 26, .h = 24 }, .border_widths = .all(2), .offset = .{ .y = 5 }, .spread = 2, .color = yellow }),
-            .insetShadow(.{ .rect = .{ .x = 34.5, .y = 4.25, .w = 26, .h = 26 }, .corner_radii = .all(9), .border_widths = .{ .top = 1, .right = 3, .bottom = 2, .left = 4 }, .offset = .{ .x = -2, .y = 1 }, .blur = 5, .spread = -1, .color = .rgba(0xffffffc0) }),
-            .insetShadow(.{ .rect = .{ .x = 4, .y = 34, .w = 26, .h = 26 }, .corner_radii = .all(6), .offset = .{ .x = 3 }, .blur = 3, .spread = 3, .color = orange }),
-            .insetShadow(.{ .rect = .{ .x = 36, .y = 36, .w = 22, .h = 22 }, .corner_radii = .all(5), .spread = 20, .blur = 2, .color = white }),
+            .insetShadow(.{ .rect = .{ .x = 3, .y = 3, .w = 26, .h = 19 }, .border_widths = .all(2), .offset = .{ .y = 4 }, .spread = 2, .color = yellow }),
+            .insetShadow(.{ .rect = .{ .x = 34.5, .y = 3.25, .w = 26, .h = 19 }, .corner_radii = .all(8), .border_widths = .{ .top = 1, .right = 3, .bottom = 2, .left = 4 }, .offset = .{ .x = -2, .y = 1 }, .blur = 5, .spread = -1, .color = .rgba(0xffffffc0) }),
+            .insetShadow(.{ .rect = .{ .x = 3, .y = 26, .w = 26, .h = 19 }, .corner_radii = .all(6), .offset = .{ .x = 3 }, .blur = 3, .spread = 3, .color = orange }),
+            .insetShadow(.{ .rect = .{ .x = 36, .y = 26, .w = 22, .h = 19 }, .corner_radii = .all(5), .spread = 20, .blur = 2, .color = white }),
         } },
         .{ .name = "gradient", .records = &.{
             .gradient(.{ .rect = .{ .x = 4, .y = 4, .w = 26, .h = 18 } }, .{ .angle = 90, .from = orange, .to = blue }),
@@ -608,4 +626,12 @@ test "the software renderer draws every kind of record as this one does" {
         std.debug.print("{s}", .{report.written()});
         return error.TestExpectedEqual;
     }
+}
+
+/// `record` with `flags` as its corners to blend, as `scene.Record.corner_blend`
+/// and `corner_after` mark them.
+fn blended(record: scene.Record, flags: u8) scene.Record {
+    var result = record;
+    result.padding = flags;
+    return result;
 }

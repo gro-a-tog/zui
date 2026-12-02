@@ -7,8 +7,10 @@
 //! `scene.Record.Ramp` says, with its stops placed by css-images-3
 //! §color-stop-fixup. A tile cut by the box it paints in keeps the corners
 //! of that box where its own corners meet them. A picture's tiles are cut
-//! to that box's rectangle, and their corners are not rounded, as
-//! `image/element.zig` cuts a picture.
+//! to that box's rectangle, and each of its records holds that box and its
+//! radii, as `scene.Record.cutBy` says, so that the box's corners round
+//! every tile they reach, as css-backgrounds-3 §corner-clipping clips a
+//! background once and not each tile.
 //!
 //! A namespace of functions over the records list of a segment, as
 //! `image/element.zig` is.
@@ -201,7 +203,7 @@ pub fn appendLayer(gpa: Allocator, records: *std.ArrayList(Record), pictures: Pi
             };
             const shown = intersect(rect, painted) orelse continue;
             if (picture) |found| {
-                appendPicture(records, found, rect, shown);
+                appendPicture(records, found, rect, shown, painted, radii);
             } else {
                 appendGradient(records, layer.image, rect, shown, cornersAt(shown, painted, radii));
             }
@@ -500,8 +502,12 @@ fn radiiOf(gradient: style.Radial, c: geometry.Point, tile: Rect) [2]f32 {
 }
 
 /// Appends the image records of one tile of a picture, `rect`, cut to
-/// `shown`: one for each of its tiles in the atlas.
-fn appendPicture(records: *std.ArrayList(Record), picture: *const Store.Picture, rect: Rect, shown: Rect) void {
+/// `shown`: one for each of its tiles in the atlas. Each is cut by
+/// `painted`, the box the layer paints in, rounded by `radii`, as
+/// css-backgrounds-3 §corner-clipping clips a background, so that a corner
+/// rounder than the tile under it rounds the tiles it reaches.
+fn appendPicture(records: *std.ArrayList(Record), picture: *const Store.Picture, rect: Rect, shown: Rect, painted: Rect, radii: geometry.Corners) void {
+    const is_round = radii.top_left > 0 or radii.top_right > 0 or radii.bottom_right > 0 or radii.bottom_left > 0;
     const columns, const rows = picture.tileCounts();
     const scale_x = rect.w / @as(f32, @floatFromInt(picture.width));
     const scale_y = rect.h / @as(f32, @floatFromInt(picture.height));
@@ -510,12 +516,13 @@ fn appendPicture(records: *std.ArrayList(Record), picture: *const Store.Picture,
         for (0..columns) |column| {
             const across = cut(rect.x, rect.w, scale_x, column, picture.width, shown.x, shown.w) orelse continue;
             const cell = picture.tiles[row * columns + column];
-            records.appendAssumeCapacity(.image(
+            const record: Record = .image(
                 .{ .x = across.start, .y = down.start, .w = across.length, .h = down.length },
                 .{ .x = cell.rect.x + across.first, .y = cell.rect.y + down.first, .w = across.texels, .h = down.texels },
                 cell.page,
                 .rgb(0xffffff),
-            ));
+            );
+            records.appendAssumeCapacity(if (is_round) record.cutBy(painted, radii) else record);
         }
     }
 }

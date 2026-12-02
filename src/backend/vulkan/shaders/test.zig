@@ -355,6 +355,20 @@ const scenes = struct {
         },
     };
 
+    pub const cut_images: Scene = .{
+        .name = "cut images",
+        .uploads = &image_uploads,
+        .records = &.{
+            // Four tiles of a box rounded by 12, each cut by the box.
+            Record.image(.{ .x = 4, .y = 4, .w = 14, .h = 14 }, image_source, 1, .rgb(0xffffff)).cutBy(.{ .x = 4, .y = 4, .w = 28, .h = 28 }, .all(12)),
+            Record.image(.{ .x = 18, .y = 4, .w = 14, .h = 14 }, image_source, 1, .rgb(0xffffff)).cutBy(.{ .x = 4, .y = 4, .w = 28, .h = 28 }, .all(12)),
+            Record.image(.{ .x = 4, .y = 18, .w = 14, .h = 14 }, image_source, 1, .rgb(0xffffff)).cutBy(.{ .x = 4, .y = 4, .w = 28, .h = 28 }, .all(12)),
+            Record.image(.{ .x = 18, .y = 18, .w = 14, .h = 14 }, image_source, 1, .rgba(0x80ffff80)).cutBy(.{ .x = 4, .y = 4, .w = 28, .h = 28 }, .all(12)),
+            // A tile in the middle of a long box, cut by none of its corners.
+            Record.image(.{ .x = 40, .y = 20, .w = 8, .h = 8 }, image_source, 1, .rgb(0xffffff)).cutBy(.{ .x = 36.5, .y = 2.5, .w = 25, .h = 59 }, .all(10)),
+        },
+    };
+
     pub const shadow: Scene = .{
         .name = "shadow",
         .records = &.{
@@ -363,6 +377,16 @@ const scenes = struct {
             .shadow(.{ .rect = .{ .x = 8, .y = 8.5, .w = 48, .h = 20 }, .blur = 4, .color = .rgb(0xffffff) }),
             .shadow(.{ .rect = .{ .x = 8, .y = 36, .w = 20, .h = 20 }, .corner_radii = .all(8), .color = yellow }),
             .shadow(.{ .rect = .{ .x = 36, .y = 36, .w = 20, .h = 20 }, .corner_radii = .{ .top_left = 2, .bottom_right = 9 }, .blur = 3, .color = orange }),
+        },
+    };
+
+    pub const blended_corners: Scene = .{
+        .name = "blended corners",
+        .records = &.{
+            cornered(.styledQuad(.{ .rect = .{ .x = 2, .y = 2, .w = 28, .h = 28 }, .background = .rgb(0xffffff), .border_color = orange, .border_widths = .all(5), .corner_radii = .all(10) }, .{ .top = .solid, .right = .hidden, .bottom = .solid, .left = .hidden }), 0x0f),
+            cornered(.styledQuad(.{ .rect = .{ .x = 2, .y = 2, .w = 28, .h = 28 }, .border_color = yellow, .border_widths = .all(5), .corner_radii = .all(10) }, .{ .top = .hidden, .right = .solid, .bottom = .hidden, .left = .solid }), 0xff),
+            cornered(.styledQuad(.{ .rect = .{ .x = 34, .y = 2, .w = 28, .h = 28 }, .background = .rgb(0xffffff), .border_color = orange, .border_widths = .{ .top = 3, .right = 7, .bottom = 5, .left = 2 }, .corner_radii = .all(12) }, .all(.outset)), 0x0a),
+            cornered(.styledQuad(.{ .rect = .{ .x = 2, .y = 34, .w = 28, .h = 28 }, .background = .rgb(0xffffff), .border_color = yellow, .border_widths = .all(4) }, .{ .top = .dashed, .right = .solid, .bottom = .dotted, .left = .double }), 0x0f),
         },
     };
 
@@ -889,6 +913,19 @@ test "an image takes its texels from the rgba8 atlas and multiplies them by its 
     });
 }
 
+test "a box with rounded corners cuts each tile of a picture where its corners reach" {
+    const drawing: Drawing = try .init(scenes.cut_images);
+    try drawing.expectPixels(&.{
+        // Outside the box's top-left arc, in the first tile, nothing.
+        .{ 5, 5, nothing },
+        // Where two tiles meet at the box's edge, far from a corner, the
+        // picture.
+        .{ 17, 5, .{ 0, 128, 0, 128 } },
+        // The tile in the middle of the long box keeps every pixel.
+        .{ 40, 20, .{ 255, 0, 0, 255 } },
+    });
+}
+
 test "a shadow fades as a Gaussian does across a straight edge" {
     const drawing: Drawing = try .init(scenes.shadow);
     try drawing.expectPixels(&.{
@@ -1192,4 +1229,12 @@ test "the Zig shader draws every scene as the GLSL shader does" {
 
     // The owner decided that the two differ in no channel of any pixel.
     try std.testing.expectEqual(0, largest);
+}
+
+/// `record` with `flags` as its corners to blend, as `scene.Record.corner_blend`
+/// and `corner_after` mark them.
+fn cornered(record: Record, flags: u8) Record {
+    var result = record;
+    result.padding = flags;
+    return result;
 }

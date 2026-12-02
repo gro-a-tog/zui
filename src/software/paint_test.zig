@@ -428,3 +428,61 @@ test "of two outer shadows the first paints over the second" {
     try drawn.expect(27, 15, red);
     try drawn.expect(10, 10, white);
 }
+
+test "a rounded corner between two colors blends them along the line from its outer corner to its inner one" {
+    // WebKit's `BorderPainter` clips each side to its half of a rounded
+    // corner with an antialiased edge and draws the top before the right.
+    // The center of pixel (33, 6) lies on the line from the outer corner
+    // (40, 0) to the inner one (34, 6), so each side covers half of it:
+    // half of the top over white, then half of the right over that.
+    const blended: Color = .rgb(0x8040bf);
+    const own_top = sized(40, 40, .{ .background = white, .radius = .all(14), .border = .{ .widths = .all(6), .color = red, .colors = .{ .top = red, .right = blue, .bottom = red, .left = red } } });
+    var first = try draw(.{ .box = &own_top }, .{ .w = 40, .h = 40 });
+    defer first.deinit();
+    try first.expect(33, 6, blended);
+    try first.expect(20, 2, red);
+    try first.expect(37, 20, blue);
+    // With the right's color the border's own, the right's record draws
+    // first, and each side takes the share that gives the same pixel.
+    const own_right = sized(40, 40, .{ .background = white, .radius = .all(14), .border = .{ .widths = .all(6), .color = blue, .colors = .{ .top = red, .right = blue, .bottom = blue, .left = blue } } });
+    var second = try draw(.{ .box = &own_right }, .{ .w = 40, .h = 40 });
+    defer second.deinit();
+    try second.expect(33, 6, blended);
+    // A square corner between two colors stays hard, as WebKit draws it.
+    const square = sized(40, 40, .{ .background = white, .border = .{ .widths = .all(6), .color = red, .colors = .{ .top = red, .right = blue, .bottom = red, .left = red } } });
+    var third = try draw(.{ .box = &square }, .{ .w = 40, .h = 40 });
+    defer third.deinit();
+    try third.expect(37, 2, red);
+}
+
+/// A picture of `width` by `height` texels, every texel `color`, that a
+/// window takes.
+fn solidPicture(width: u32, height: u32, color: Color) !@import("../image.zig").Image {
+    const pixels = try testing.allocator.alloc(u8, @as(usize, width) * height * 4);
+    var i: usize = 0;
+    while (i < pixels.len) : (i += 4) pixels[i..][0..4].* = .{ color.r, color.g, color.b, color.a };
+    return .{ .width = width, .height = height, .pixels = pixels };
+}
+
+test "a background picture is cut by its box's rounded corners, whatever the size of its tiles" {
+    // css-backgrounds-3 §corner-clipping clips the background to the
+    // curve of the box it paints in. With tiles of 8 texels and corners of
+    // 18, a corner reaches past the tile under it.
+    var box = sized(60, 40, .{ .background = white, .radius = .all(18) });
+    var drawn = try draw(.{ .box = &box }, .{ .w = 60, .h = 40 });
+    defer drawn.deinit();
+    const handle = try drawn.window.addImage(try solidPicture(8, 8, red));
+    const layer = [_]style.Background{.{ .image = .{ .picture = handle } }};
+    box.backgrounds = &layer;
+    drawn.window.invalidate();
+    try drawn.window.frame();
+    try drawn.expect(30, 20, red);
+    try drawn.expect(4, 20, red);
+    // Outside each corner's arc, nothing of the picture.
+    try drawn.expect(1, 1, white);
+    try drawn.expect(58, 1, white);
+    try drawn.expect(58, 38, white);
+    try drawn.expect(2, 37, white);
+    // Inside the arc, all of it.
+    try drawn.expect(7, 7, red);
+}

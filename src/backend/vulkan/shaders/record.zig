@@ -44,6 +44,7 @@ const Vec4 = @Vector(4, f32);
 /// and the passes of an effect group.
 const kind_quad = 0;
 const kind_glyph = 1;
+const kind_image = 2;
 const kind_shadow = 3;
 const kind_gradient = 4;
 const kind_ramp = 5;
@@ -64,9 +65,10 @@ const angle_steps = 65536.0;
 /// has it.
 const fixed_steps = 64.0;
 
-/// The steps of an inset shadow's offset and spread, as `scene.Record` has
-/// them.
+/// The steps of an inset shadow's offset and spread, and of how far an
+/// image's cut reaches past it, as `scene.Record` has them.
 const inset_steps = 16.0;
+const cut_steps = 16.0;
 
 /// The steps of a ramp, as `scene.Record.Ramp` has them.
 const ramp_length_steps = 16.0;
@@ -250,6 +252,7 @@ export fn vertex() callconv(.spirv_vertex) void {
         corner += (unit * vec2(2.0) - vec2(1.0)) * vec2(0.5 / frame.scale);
 
         if (drawn_kind == kind_styled) {
+            texel_bounds = .{ @floatFromInt(flags), 0.0, 0.0, 0.0 };
             const dark = shade(record.border_color.*, true);
             const light = shade(record.border_color.*, false);
             fill_end = (premultiplied(dark) + tint * vec4(1.0 - dark[3])) * vec4(frame.opacity);
@@ -340,6 +343,24 @@ export fn vertex() callconv(.spirv_vertex) void {
         const first = source + inset;
         const last = source + extent - inset;
         texel_bounds = .{ first[0], first[1], last[0], last[1] };
+        const raw_b = record.b.*;
+        if (kind == kind_image and (raw_b[0] | raw_b[1] | raw_b[2] | raw_b[3]) != 0) {
+            const near: @Vector(4, u32) = @intFromFloat(@round(record.border_color.* * vec4(255.0)));
+            const far: @Vector(4, u32) = @intFromFloat(@round(record.end_color.* * vec4(255.0)));
+            const reach = Vec4{
+                @floatFromInt(near[0] | (near[1] << 8)),
+                @floatFromInt(near[2] | (near[3] << 8)),
+                @floatFromInt(far[0] | (far[1] << 8)),
+                @floatFromInt(far[2] | (far[3] << 8)),
+            } / vec4(cut_steps);
+            const cut_origin = origin - Vec2{ reach[0], reach[1] };
+            const cut_size = size + Vec2{ reach[0], reach[1] } + Vec2{ reach[2], reach[3] };
+            const half_size = cut_size * vec2(frame.scale * 0.5);
+            const center = (cut_origin + cut_size * vec2(0.5)) * vec2(frame.scale);
+            outer = .{ center[0], center[1], half_size[0], half_size[1] };
+            radii = @min(b * vec4(frame.scale / fixed_steps), vec4(@min(half_size[0], half_size[1])));
+            limits = .{ coverageLimit(half_size), 0.0 };
+        }
     }
 
     out.texel.* = texel;
@@ -525,7 +546,18 @@ export fn fragment() callconv(.{ .spirv_fragment = .{} }) void {
             pixel.* = fill * vec4(covered);
         } else {
             const straight = sample(rgba8, texel, in.layer.*);
-            pixel.* = fill * Vec4{ straight[0] * straight[3], straight[1] * straight[3], straight[2] * straight[3], straight[3] };
+            var image = fill * Vec4{ straight[0] * straight[3], straight[1] * straight[3], straight[2] * straight[3], straight[3] };
+            const radii = in.radii.*;
+            if (radii[0] != 0.0 or radii[1] != 0.0 or radii[2] != 0.0 or radii[3] != 0.0) {
+                const outer = in.outer.*;
+                const half_size: Vec2 = .{ outer[2], outer[3] };
+                const from_outer = at - Vec2{ outer[0], outer[1] };
+                image *= vec4(if (is_projective)
+                    coverageInPlane(from_outer, half_size, cornerRadius(from_outer, radii), dx, dy)
+                else
+                    coverage(@abs(from_outer) - half_size, vec2(cornerRadius(from_outer, radii)), half_size, in.limits.*[0]));
+            }
+            pixel.* = image;
         }
     }
 }
@@ -581,6 +613,34 @@ fn styledSide(at: Vec2, background: Vec4, from_outer: Vec2, from_inner: Vec2, wi
     const box_min = Vec2{ outer[0], outer[1] } - Vec2{ outer[2], outer[3] };
     const box_max = Vec2{ outer[0], outer[1] } + Vec2{ outer[2], outer[3] };
     const distances: Vec4 = .{ at[1] - box_min[1], box_max[0] - at[0], box_max[1] - at[1], at[0] - box_min[0] };
+    const into = -edgeDistance(@abs(from_outer) - Vec2{ outer[2], outer[3] }, vec2(cornerRadius(from_outer, radii)));
+    const out_of = edgeDistance(@abs(from_inner) - Vec2{ inner[2], inner[3] }, @max(vec2(cornerRadius(from_inner, radii)) - width_at, vec2(0)));
+    const corner: u32 = if (from_outer[0] < 0.0) (if (from_outer[1] < 0.0) 0 else 3) else (if (from_outer[1] < 0.0) 1 else 2);
+    const corner_flags: u32 = @intFromFloat(in.texel_bounds.*[0] + 0.5);
+    if ((corner_flags >> @intCast(corner)) & 1 != 0) {
+        const h: u32 = if (corner < 2) 0 else 2;
+        const v: u32 = if (corner == 0 or corner == 3) 3 else 1;
+        const width_h = component(widths, h);
+        const width_v = component(widths, v);
+        const s = if (width_v <= 0.0)
+            1.0
+        else if (width_h <= 0.0)
+            0.0
+        else
+            clamp(0.5 + (component(distances, v) / width_v - component(distances, h) / width_h) / @sqrt(1.0 / (width_h * width_h) + 1.0 / (width_v * width_v)), 0.0, 1.0);
+        const look_h = sideLook(h, at, into, out_of);
+        const look_v = sideLook(v, at, into, out_of);
+        const has_h = sideStyle(h) >= 2;
+        const has_v = sideStyle(v) >= 2;
+        const is_after = (corner_flags >> @intCast(4 + corner)) & 1 != 0;
+        if (has_h and has_v) return mix(mix(background, look_h.color, s * look_h.shown), look_v.color, (1.0 - s) * look_v.shown);
+        if (has_h) return mix(background, look_h.color, (if (is_after) s * s else s) * look_h.shown);
+        if (has_v) {
+            const y = (1.0 - s) * look_v.shown;
+            return mix(background, look_v.color, if (is_after) y else y / @max(1.0 - s * (1.0 - y), 1e-6));
+        }
+        return background;
+    }
     var side: u32 = 0;
     var best: f32 = 1e30;
     inline for (.{ 3, 0, 2, 1 }) |candidate| {
@@ -592,16 +652,31 @@ fn styledSide(at: Vec2, background: Vec4, from_outer: Vec2, from_inner: Vec2, wi
             }
         }
     }
-    const width = component(widths, side);
-    const into = -edgeDistance(@abs(from_outer) - Vec2{ outer[2], outer[3] }, vec2(cornerRadius(from_outer, radii)));
-    const out_of = edgeDistance(@abs(from_inner) - Vec2{ inner[2], inner[3] }, @max(vec2(cornerRadius(from_inner, radii)) - width_at, vec2(0)));
+    const look = sideLook(side, at, into, out_of);
+    return mix(background, look.color, look.shown);
+}
+
+/// The style of side `side` of a styled quad, as `record.frag`'s
+/// `sideStyle` numbers it.
+fn sideStyle(side: u32) u32 {
+    const code: u32 = @intFromFloat(in.layer.* + 0.5);
+    return ((code >> @intCast(4 * side)) & 15) -% 1;
+}
+
+/// What a side shows, as `record.frag`'s `sideLook` works it out: its color
+/// over the background, and how much of it covers the background.
+const Look = struct { color: Vec4, shown: f32 };
+
+fn sideLook(side: u32, at: Vec2, into: f32, out_of: f32) Look {
+    const outer = in.outer.*;
+    const box_min = Vec2{ outer[0], outer[1] } - Vec2{ outer[2], outer[3] };
+    const box_max = Vec2{ outer[0], outer[1] } + Vec2{ outer[2], outer[3] };
+    const width = component(in.widths.*, side);
     const across = if (into + out_of > 0.0) width * clamp(into / (into + out_of), 0.0, 1.0) else 0.0;
     const is_across = side == 0 or side == 2;
     const along = if (is_across) at[0] - box_min[0] else at[1] - box_min[1];
     const side_length = if (is_across) box_max[0] - box_min[0] else box_max[1] - box_min[1];
-    const code: u32 = @intFromFloat(in.layer.* + 0.5);
-    // One less than `style.BorderStyle`, as `record.frag` numbers them.
-    const style_index = ((code >> @intCast(4 * side)) & 15) -% 1;
+    const style_index = sideStyle(side);
     const is_top_left = side == 0 or side == 3;
     var shown: f32 = 1.0;
     var color = in.band.*;
@@ -621,7 +696,7 @@ fn styledSide(at: Vec2, background: Vec4, from_outer: Vec2, from_inner: Vec2, wi
         const inner_color = if (outer_darker) in.band_end.* else in.fill_end.*;
         color = mix(inner_color, outer_color, clamp(width / 2.0 - across + 0.5, 0.0, 1.0));
     }
-    return mix(background, color, shown);
+    return .{ .color = color, .shown = shown };
 }
 
 /// A pass of an effect group, as `record.frag` draws each: `record.vert`

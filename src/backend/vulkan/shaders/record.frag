@@ -350,6 +350,107 @@ float blendChannel(uint mode, float cb, float cs) {
     return cs;
 }
 
+// The style of side `side` of a styled quad, one less than
+// `style.BorderStyle`: 0 none, 1 hidden, 2 solid, 3 dashed, 4 dotted, 5
+// double, 6 groove, 7 ridge, 8 inset, 9 outset.
+uint sideStyle(int side) {
+    return ((uint(layer + 0.5) >> (4u * uint(side))) & 15u) - 1u;
+}
+
+// What side `side` of a styled quad shows at `p`: its color, over the
+// background, and in `shown` how much of it covers the background there.
+// `into` and `out_of` are how far into the border `p` is from the outer
+// shape and from the inner one.
+vec4 sideLook(int side, vec2 p, float into, float out_of, out float shown) {
+    vec2 box_min = outer.xy - outer.zw;
+    vec2 box_max = outer.xy + outer.zw;
+    float width = widths[side];
+    float across = into + out_of > 0.0 ? width * clamp(into / (into + out_of), 0.0, 1.0) : 0.0;
+    float along = (side == 0 || side == 2) ? p.x - box_min.x : p.y - box_min.y;
+    float side_length = (side == 0 || side == 2) ? box_max.x - box_min.x : box_max.y - box_min.y;
+    uint style = sideStyle(side);
+    bool is_top_left = side == 0 || side == 3;
+    shown = 1.0;
+    vec4 color = band;
+    if (style <= 1u) {
+        shown = 0.0;
+    } else if (style == 3u || style == 4u) {
+        shown = dashCoverage(along, side_length, width, style == 4u);
+    } else if (style == 5u && width >= 3.0) {
+        float outer_stripe = floor(width / 3.0);
+        float inner_start = ceil(width * 2.0 / 3.0);
+        shown = max(clamp(outer_stripe - across + 0.5, 0.0, 1.0), clamp(across - inner_start + 0.5, 0.0, 1.0));
+    } else if (style == 8u || style == 9u) {
+        color = (is_top_left == (style == 8u)) ? fill_end : band_end;
+    } else if (style == 6u || style == 7u) {
+        bool outer_darker = is_top_left == (style == 6u);
+        vec4 outer_color = outer_darker ? fill_end : band_end;
+        vec4 inner_color = outer_darker ? band_end : fill_end;
+        color = mix(inner_color, outer_color, clamp(width / 2.0 - across + 0.5, 0.0, 1.0));
+    }
+    return color;
+}
+
+// The border of a styled quad at `p`, over `background`, which reaches
+// under it. A pixel belongs to the side whose edge is nearest, as a share
+// of that side's width, the left, then the top and the bottom, on a tie, as
+// `software/Renderer.zig` says. At a corner that `record.vert` marks in
+// `texel_bounds.x`, the line between the two sides is antialiased instead,
+// as WebKit's `clipBorderSidePolygon` clips each side, and the two sides
+// are drawn one after the other: the top or the bottom first, as WebKit's
+// `paintBorderSides` draws them. A side that another record draws is drawn
+// as its share of that order, from the bit of the corner that says whether
+// this record comes after that one.
+vec4 styledBorder(vec2 p, vec4 background, vec2 from_outer, vec2 from_inner, vec2 width_at) {
+    vec2 box_min = outer.xy - outer.zw;
+    vec2 box_max = outer.xy + outer.zw;
+    vec4 distances = vec4(p.y - box_min.y, box_max.x - p.x, box_max.y - p.y, p.x - box_min.x);
+    // How far into the border the point is, along the way from the outer
+    // shape to the inner one.
+    float into = -edgeDistance(abs(from_outer) - outer.zw, vec2(cornerRadius(from_outer)));
+    float out_of = edgeDistance(abs(from_inner) - inner.zw, max(cornerRadius(from_inner) - width_at, 0.0));
+    int corner = from_outer.x < 0.0 ? (from_outer.y < 0.0 ? 0 : 3) : (from_outer.y < 0.0 ? 1 : 2);
+    uint corner_flags = uint(texel_bounds.x + 0.5);
+    if (((corner_flags >> uint(corner)) & 1u) != 0u) {
+        int h = corner < 2 ? 0 : 2;
+        int v = (corner == 0 || corner == 3) ? 3 : 1;
+        // The share of the pixel on the top's or the bottom's side of the
+        // line from the outer corner to the inner one.
+        float s = widths[v] <= 0.0 ? 1.0 : (widths[h] <= 0.0 ? 0.0 : clamp(0.5 + (distances[v] / widths[v] - distances[h] / widths[h]) / sqrt(1.0 / (widths[h] * widths[h]) + 1.0 / (widths[v] * widths[v])), 0.0, 1.0));
+        float shown_h;
+        float shown_v;
+        vec4 color_h = sideLook(h, p, into, out_of, shown_h);
+        vec4 color_v = sideLook(v, p, into, out_of, shown_v);
+        bool has_h = sideStyle(h) >= 2u;
+        bool has_v = sideStyle(v) >= 2u;
+        bool is_after = ((corner_flags >> uint(4 + corner)) & 1u) != 0u;
+        if (has_h && has_v) return mix(mix(background, color_h, s * shown_h), color_v, (1.0 - s) * shown_v);
+        if (has_h) return mix(background, color_h, (is_after ? s * s : s) * shown_h);
+        if (has_v) {
+            float y = (1.0 - s) * shown_v;
+            return mix(background, color_v, is_after ? y : y / max(1.0 - s * (1.0 - y), 1e-6));
+        }
+        return background;
+    }
+    int side = 0;
+    float best = 1e30;
+    int order[4] = int[4](3, 0, 2, 1);
+    for (int i = 0; i < 4; i++) {
+        int candidate = order[i];
+        if (widths[candidate] <= 0.0) continue;
+        float share = distances[candidate] / widths[candidate];
+        if (share < best) {
+            best = share;
+            side = candidate;
+        }
+    }
+    float shown;
+    vec4 color = sideLook(side, p, into, out_of, shown);
+    // The background reaches under the border, and the side's color shows
+    // over it where its style says.
+    return mix(background, color, shown);
+}
+
 void main() {
     vec2 at_pixel = gl_FragCoord.xy;
     if (record_kind >= kind_blur_across) {
@@ -490,59 +591,7 @@ void main() {
         vec4 background = fill;
         vec4 border = band;
         if (record_kind == kind_styled && outer_coverage > inner_coverage) {
-            // The side whose edge is nearest, as a share of its width, the
-            // left, then the top and the bottom, on a tie, as
-            // `software/Renderer.zig` says.
-            vec2 box_min = outer.xy - outer.zw;
-            vec2 box_max = outer.xy + outer.zw;
-            vec4 distances = vec4(at_pixel.y - box_min.y, box_max.x - at_pixel.x, box_max.y - at_pixel.y, at_pixel.x - box_min.x);
-            int side = 0;
-            float best = 1e30;
-            int order[4] = int[4](3, 0, 2, 1);
-            for (int i = 0; i < 4; i++) {
-                int candidate = order[i];
-                if (widths[candidate] <= 0.0) continue;
-                float share = distances[candidate] / widths[candidate];
-                if (share < best) {
-                    best = share;
-                    side = candidate;
-                }
-            }
-            float width = widths[side];
-            // How far into the border the point is, along the way from the
-            // outer shape to the inner one.
-            float into = -edgeDistance(abs(from_outer) - outer.zw, vec2(cornerRadius(from_outer)));
-            float out_of = edgeDistance(abs(from_inner) - inner.zw, max(cornerRadius(from_inner) - width_at, 0.0));
-            float across = into + out_of > 0.0 ? width * clamp(into / (into + out_of), 0.0, 1.0) : 0.0;
-            float along = (side == 0 || side == 2) ? at_pixel.x - box_min.x : at_pixel.y - box_min.y;
-            float side_length = (side == 0 || side == 2) ? box_max.x - box_min.x : box_max.y - box_min.y;
-            uint style = (uint(layer + 0.5) >> (4u * uint(side))) & 15u;
-            // One less than `style.BorderStyle`: 0 none, 1 hidden, 2 solid,
-            // 3 dashed, 4 dotted, 5 double, 6 groove, 7 ridge, 8 inset, 9
-            // outset.
-            style -= 1u;
-            bool is_top_left = side == 0 || side == 3;
-            float shown = 1.0;
-            vec4 color = band;
-            if (style <= 1u) {
-                shown = 0.0;
-            } else if (style == 3u || style == 4u) {
-                shown = dashCoverage(along, side_length, width, style == 4u);
-            } else if (style == 5u && width >= 3.0) {
-                float outer_stripe = floor(width / 3.0);
-                float inner_start = ceil(width * 2.0 / 3.0);
-                shown = max(clamp(outer_stripe - across + 0.5, 0.0, 1.0), clamp(across - inner_start + 0.5, 0.0, 1.0));
-            } else if (style == 8u || style == 9u) {
-                color = (is_top_left == (style == 8u)) ? fill_end : band_end;
-            } else if (style == 6u || style == 7u) {
-                bool outer_darker = is_top_left == (style == 6u);
-                vec4 outer_color = outer_darker ? fill_end : band_end;
-                vec4 inner_color = outer_darker ? band_end : fill_end;
-                color = mix(inner_color, outer_color, clamp(width / 2.0 - across + 0.5, 0.0, 1.0));
-            }
-            // The background reaches under the border, and the side's color
-            // shows over it where its style says.
-            border = mix(background, color, shown);
+            border = styledBorder(at_pixel, background, from_outer, from_inner, width_at);
         }
         if (record_kind == kind_gradient) {
             // The border over a mix of two colors is the mix of the border
@@ -599,11 +648,12 @@ void main() {
             vec4 straight = textureLod(rgba8, uv, 0.0);
             pixel = fill * vec4(straight.rgb * straight.a, straight.a);
             // `record.vert` gives an image cut by rounded corners their
-            // radii, and the rest none. In a plane the corners stay square,
-            // as the software renderer leaves them.
-            if (radii != vec4(0.0) && !is_projective) {
+            // radii and the box they round, and the rest none.
+            if (radii != vec4(0.0)) {
                 vec2 from_outer = at_pixel - outer.xy;
-                pixel *= coverage(abs(from_outer) - outer.zw, vec2(cornerRadius(from_outer)), outer.zw, limits.x);
+                pixel *= is_projective
+                    ? coverageInPlane(from_outer, outer.zw, cornerRadius(from_outer), dx, dy)
+                    : coverage(abs(from_outer) - outer.zw, vec2(cornerRadius(from_outer)), outer.zw, limits.x);
             }
         }
     }

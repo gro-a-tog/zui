@@ -70,9 +70,13 @@ pub const Record = extern struct {
     /// starts. For a shadow, its color. For a glyph, the color of the text.
     /// For an image, a tint that multiplies every texel.
     color: Color,
-    /// For a quad or a gradient, the color of its border.
+    /// For a quad or a gradient, the color of its border. For an image cut
+    /// by a box, how far the box reaches past it, as `cutBy` says.
     border_color: Color = .transparent,
     kind: Kind,
+    /// For a shadow, `inset_flag` and `later_flag`. For a styled quad, the
+    /// corners whose two sides blend, as `corner_blend` says. For a ramp,
+    /// its shape and flags.
     padding: u8 = 0,
     /// For a glyph or an image, the atlas page. For a gradient, where its
     /// line points, in steps of `angle_steps` to a turn clockwise from up.
@@ -260,10 +264,10 @@ pub const Record = extern struct {
             const color = &@field(result, name);
             color.a = @round(@as(f32, @floatFromInt(color.a)) * alpha);
         }
-        // A ramp keeps its range where a border's color would be, and an
-        // inset shadow its offset and spread.
-        if (record.isRamp() or record.isInset()) result.border_color = record.border_color;
-        if (record.isInset()) result.end_color = record.end_color;
+        // A ramp keeps its range where a border's color would be, an inset
+        // shadow its offset and spread, and an image its cut.
+        if (record.isRamp() or record.isInset() or record.kind == .image) result.border_color = record.border_color;
+        if (record.isInset() or record.kind == .image) result.end_color = record.end_color;
         return result;
     }
 
@@ -275,6 +279,43 @@ pub const Record = extern struct {
     /// A bitmap from the `rgba8` atlas, multiplied by `tint`.
     pub fn image(rect: Rect, source: AtlasRect, page: u16, tint: Color) Record {
         return .{ .rect = rect, .a = .{ source.x, source.y, source.w, source.h }, .color = tint, .kind = .image, .page = page };
+    }
+
+    /// Steps of a logical pixel in how far an image's cut reaches past its
+    /// rectangle.
+    pub const cut_steps = 16;
+
+    /// The image record `record` cut by `box`, which holds its rectangle,
+    /// rounded by `radii`, as css-backgrounds-3 §corner-clipping cuts a
+    /// background picture's tiles by the box it paints in: `b` holds the
+    /// radii, and `border_color` and `end_color` how far the box reaches
+    /// past the rectangle to the left, up, to the right and down, two bytes
+    /// each from the lowest, in steps of `cut_steps`. A reach past what two
+    /// bytes hold is cut short, which moves only an edge too far away to
+    /// touch the record and keeps a corner whose radius is under half of
+    /// that.
+    pub fn cutBy(record: Record, box: Rect, radii: geometry.Corners) Record {
+        var result = record;
+        result.b = .{ fixed(radii.top_left), fixed(radii.top_right), fixed(radii.bottom_right), fixed(radii.bottom_left) };
+        const left = unsignedSteps((record.rect.x - box.x) * cut_steps);
+        const top = unsignedSteps((record.rect.y - box.y) * cut_steps);
+        const right = unsignedSteps((box.x + box.w - record.rect.x - record.rect.w) * cut_steps);
+        const bottom = unsignedSteps((box.y + box.h - record.rect.y - record.rect.h) * cut_steps);
+        result.border_color = .{ .r = @truncate(left), .g = @truncate(left >> 8), .b = @truncate(top), .a = @truncate(top >> 8) };
+        result.end_color = .{ .r = @truncate(right), .g = @truncate(right >> 8), .b = @truncate(bottom), .a = @truncate(bottom >> 8) };
+        return result;
+    }
+
+    /// The box an image record is cut by, as `cutBy` holds it: its own
+    /// rectangle when it reaches no further.
+    pub fn cutOf(record: Record) Rect {
+        const steps: f32 = cut_steps;
+        const left: f32 = @floatFromInt(@as(u16, record.border_color.r) | (@as(u16, record.border_color.g) << 8));
+        const top: f32 = @floatFromInt(@as(u16, record.border_color.b) | (@as(u16, record.border_color.a) << 8));
+        const right: f32 = @floatFromInt(@as(u16, record.end_color.r) | (@as(u16, record.end_color.g) << 8));
+        const bottom: f32 = @floatFromInt(@as(u16, record.end_color.b) | (@as(u16, record.end_color.a) << 8));
+        const rect = record.rect;
+        return .{ .x = rect.x - left / steps, .y = rect.y - top / steps, .w = rect.w + (left + right) / steps, .h = rect.h + (top + bottom) / steps };
     }
 
     /// The record that stands where 3D context `index` of its segment
@@ -316,6 +357,14 @@ pub const Record = extern struct {
         record.page = styleCode(styles);
         return record;
     }
+
+    /// The bits of a styled quad's `padding` that mark the corners where the
+    /// line between its two sides is antialiased and the two are drawn one
+    /// after the other, top-left, top-right, bottom-right and bottom-left
+    /// from the lowest. The four bits above them mark each such corner whose
+    /// other side another record draws before this one.
+    pub const corner_blend: u8 = 0x0f;
+    pub const corner_after: u8 = 0xf0;
 
     /// The styles as the `page` of a quad: a side in each four bits from
     /// the lowest, top, right, bottom and left, each one more than its
@@ -1951,7 +2000,11 @@ fn appendEffect(
             .border_widths = if (has_layers) .{} else look.border_widths,
             .corner_radii = look.radius,
         };
-        records.appendAssumeCapacity(if (decor.gradient) |linear| .gradient(quad, linear) else .styledQuad(quad, ownStyles(effect, look.border_color)));
+        var record: Record = if (decor.gradient) |linear| .gradient(quad, linear) else .styledQuad(quad, ownStyles(effect, look.border_color));
+        if (record.kind == .quad and record.page != 0 and has_border and !border_apart) {
+            record.padding = cornerFlags(sideOwners(look, effect, true), 0, effect.border_styles, look.radius);
+        }
+        records.appendAssumeCapacity(record);
         drawn = if (drawn) |inside| hull(inside, rect) else rect;
     }
     if (has_border and !border_apart and effect.border_colors != null) {
@@ -2024,10 +2077,13 @@ fn hasColor(color: Color, colors: ?style.BorderColors) bool {
 /// Appends a styled quad with no background for each color of the sides
 /// of an element's border, which has room for four, that draws the sides
 /// of that color in their styles and hides the rest, and leaves out the
-/// sides whose color is the border's own unless `with_own` is true.
+/// sides whose color is the border's own unless `with_own` is true. Each
+/// marks the corners it blends, as `cornerFlags` says.
 fn appendSides(out: *std.ArrayList(Record), rect: Rect, look: Tape.Paint, effect: Tape.Effect, with_own: bool) void {
     const colors = (effect.border_colors orelse style.BorderColors.all(look.border_color)).sides();
     const styles: [4]style.BorderStyle = .{ effect.border_styles.top, effect.border_styles.right, effect.border_styles.bottom, effect.border_styles.left };
+    const owners = sideOwners(look, effect, !with_own);
+    var index: u8 = if (with_own) 0 else 1;
     var done: [4]bool = @splat(false);
     for (colors, 0..) |color, side| {
         if (done[side]) continue;
@@ -2038,13 +2094,95 @@ fn appendSides(out: *std.ArrayList(Record), rect: Rect, look: Tape.Paint, effect
             picked[at] = styles[at];
         }
         if (color.a == 0 or (!with_own and std.meta.eql(color, look.border_color))) continue;
-        out.appendAssumeCapacity(.styledQuad(.{
+        var record: Record = .styledQuad(.{
             .rect = rect,
             .border_color = color,
             .border_widths = look.border_widths,
             .corner_radii = look.radius,
-        }, .{ .top = picked[0], .right = picked[1], .bottom = picked[2], .left = picked[3] }));
+        }, .{ .top = picked[0], .right = picked[1], .bottom = picked[2], .left = picked[3] });
+        record.padding = cornerFlags(owners, index, effect.border_styles, look.radius);
+        out.appendAssumeCapacity(record);
+        index += 1;
     }
+}
+
+/// A side that no record of its border draws.
+const no_owner = std.math.maxInt(u8);
+
+/// Which record of an element's border draws each side, top, right, bottom
+/// and left, numbered in the order they paint, or `no_owner` for a side
+/// that shows nothing. With `in_quad`, the element's quad draws the sides
+/// of the border's own color, as record 0, and `appendSides` the other
+/// colors after it, in the order it meets them.
+fn sideOwners(look: Tape.Paint, effect: Tape.Effect, in_quad: bool) [4]u8 {
+    const colors = (effect.border_colors orelse style.BorderColors.all(look.border_color)).sides();
+    const styles: [4]style.BorderStyle = .{ effect.border_styles.top, effect.border_styles.right, effect.border_styles.bottom, effect.border_styles.left };
+    const widths: [4]f32 = .{ look.border_widths.top, look.border_widths.right, look.border_widths.bottom, look.border_widths.left };
+    var owners: [4]u8 = @splat(no_owner);
+    var next: u8 = if (in_quad) 1 else 0;
+    var done: [4]bool = @splat(false);
+    for (colors, 0..) |color, side| {
+        if (done[side]) continue;
+        if (color.a == 0) continue;
+        const owner = if (in_quad and std.meta.eql(color, look.border_color)) 0 else owner: {
+            next += 1;
+            break :owner next - 1;
+        };
+        for (colors, 0..) |other, at| {
+            if (!std.meta.eql(other, color)) continue;
+            done[at] = true;
+            if (!styles[at].isNone() and widths[at] > 0) owners[at] = owner;
+        }
+    }
+    return owners;
+}
+
+/// The bits of `Record.corner_blend` and `Record.corner_after` for record
+/// `record` of a border whose sides `owners` draw, as WebKit's
+/// `BorderPainter` draws its corners. At a rounded corner, the line between
+/// two sides is antialiased where their colors there differ: two colors,
+/// or the two shades of a groove, a ridge, an inset or an outset at its
+/// top-right and bottom-left corners. At a square corner it is antialiased
+/// where a dashed or dotted side meets a side of another color or style,
+/// and elsewhere it is hard, as `sideAt` gives each pixel to one side.
+fn cornerFlags(owners: [4]u8, record: u8, styles: style.BorderStyles, radii: geometry.Corners) u8 {
+    const sides: [4]style.BorderStyle = .{ styles.top, styles.right, styles.bottom, styles.left };
+    const rounded: [4]bool = .{ radii.top_left > 0, radii.top_right > 0, radii.bottom_right > 0, radii.bottom_left > 0 };
+    // The two sides at each corner: the top or the bottom, and the left or
+    // the right.
+    const pairs: [4][2]usize = .{ .{ 0, 3 }, .{ 0, 1 }, .{ 2, 1 }, .{ 2, 3 } };
+    var flags: u8 = 0;
+    for (pairs, 0..) |pair, corner| {
+        const h, const v = pair;
+        const owner_h = owners[h];
+        const owner_v = owners[v];
+        if (owner_h == no_owner or owner_v == no_owner) continue;
+        if (owner_h != record and owner_v != record) continue;
+        const is_apart = owner_h != owner_v;
+        const shades_differ = !is_apart and sides[h] == sides[v] and isShaded(sides[h]) and corner % 2 == 1;
+        const is_broken = isBroken(sides[h]) or isBroken(sides[v]);
+        const blends = if (rounded[corner]) is_apart or shades_differ else is_broken and (is_apart or sides[h] != sides[v]);
+        if (!blends) continue;
+        const bit = @as(u8, 1) << @intCast(corner);
+        flags |= bit;
+        const other = if (owner_h == record) owner_v else owner_h;
+        if (is_apart and other < record) flags |= bit << 4;
+    }
+    return flags;
+}
+
+/// Whether a side of this style is shaded darker on one side of the box
+/// and lighter on the other.
+fn isShaded(border_style: style.BorderStyle) bool {
+    return switch (border_style) {
+        .groove, .ridge, .inset, .outset => true,
+        else => false,
+    };
+}
+
+/// Whether a side of this style breaks into pieces.
+fn isBroken(border_style: style.BorderStyle) bool {
+    return border_style == .dashed or border_style == .dotted;
 }
 
 fn allNone(styles: style.BorderStyles) bool {
@@ -2217,8 +2355,12 @@ pub fn repaint(
         }
         const record = &all[at];
         var faded = painted.faded(alpha);
-        // A look never changes the styles of a border's sides.
-        if (record.kind == .quad and faded.kind == .quad) faded.page = record.page;
+        // A look never changes the styles of a border's sides, nor the
+        // corners they blend.
+        if (record.kind == .quad and faded.kind == .quad) {
+            faded.page = record.page;
+            faded.padding = record.padding;
+        }
         if (std.meta.eql(record.*, faded)) continue;
         record.* = faded;
         is_changed = true;

@@ -76,7 +76,8 @@ layout(std430, set = 0, binding = 4) readonly buffer Planes {
 // Sprites: the atlas texel under the pixel.
 layout(location = 0) out vec2 texel;
 // Sprites: the centers of the first and the last texel of the source.
-// Inset shadows: the center and the half size of the border box.
+// Inset shadows: the center and the half size of the border box. Styled
+// quads: the record's flags, which mark the corners to blend.
 layout(location = 1) flat out vec4 texel_bounds;
 // Quads: the center and the half size of the shape. Shadows: the center
 // and the half size, with the longer side pulled in.
@@ -145,9 +146,10 @@ const float angle_steps = 65536.0;
 // has it.
 const float fixed_steps = 64.0;
 
-// The steps of an inset shadow's offset and spread, as `scene.Record` has
-// them.
+// The steps of an inset shadow's offset and spread, and of how far an
+// image's cut reaches past it, as `scene.Record` has them.
 const float inset_steps = 16.0;
+const float cut_steps = 16.0;
 
 // The steps of a ramp, as `scene.Record.Ramp` has them.
 const float ramp_length_steps = 16.0;
@@ -293,6 +295,9 @@ void main() {
         corner += (unit * 2.0 - 1.0) * (0.5 / frame.scale);
 
         if (record_kind == kind_styled) {
+            // The corners whose two sides `record.frag` blends, from the
+            // record's flags, as `scene.Record.corner_blend` marks them.
+            texel_bounds = vec4(float(flags), 0.0, 0.0, 0.0);
             // The border's color as each side's style shades it, over the
             // background: darker in `fill_end` and lighter in `band_end`.
             vec4 dark = shade(border_color, true);
@@ -380,10 +385,16 @@ void main() {
         vec2 inset = min(extent * 0.5, 0.5);
         texel_bounds = vec4(source + inset, source + extent - inset);
         // An image cut by rounded corners holds their radii in `b`, which
-        // its pixels then take a quad's coverage from.
+        // its pixels then take a quad's coverage from, of the box that
+        // `scene.Record.cutBy` puts around it.
         if (kind == kind_image && b != uvec4(0u)) {
-            vec2 half_size = size * (frame.scale * 0.5);
-            outer = vec4((origin + size * 0.5) * frame.scale, half_size);
+            uvec4 near = uvec4(round(border_color * 255.0));
+            uvec4 far = uvec4(round(end_color * 255.0));
+            vec4 reach = vec4(float(near.x | (near.y << 8)), float(near.z | (near.w << 8)), float(far.x | (far.y << 8)), float(far.z | (far.w << 8))) / cut_steps;
+            vec2 cut_origin = origin - reach.xy;
+            vec2 cut_size = size + reach.xy + reach.zw;
+            vec2 half_size = cut_size * (frame.scale * 0.5);
+            outer = vec4((cut_origin + cut_size * 0.5) * frame.scale, half_size);
             radii = min(vec4(b) * (frame.scale / fixed_steps), min(half_size.x, half_size.y));
             limits = vec2(coverageLimit(half_size), 0.0);
         }
