@@ -67,6 +67,11 @@ zui exists to build a frame faster than gpui. Three rules keep it so.
   bench-check -Dupdate`, in the commit that causes it, with the reason. A
   gain goes in with `-Dgains`, which writes each scene's lower count and so
   no cost that crept in under the tolerance beside it.
+- **Speed is how the program runs.** The measures are what a built zui
+  program does: the instructions and time of a frame, start-up, memory and
+  idle. Build and compile times are no measure and no goal, and no tool
+  times a build: `bench/run.sh` and `bench/run-web.sh` build every binary
+  before their rounds, and `bench-check` counts inside the frames.
 - **A number needs its evidence.** A change on the frame path, which is
   declare, lay out, paint and compose, runs the benchmark in `bench/` before
   and after. Report the median, the range, the number of runs, and what
@@ -158,6 +163,7 @@ A directory that would need a list of its files keeps none: `docs/research/`, `.
 | Study std before a write, and name the std file you followed. | Only a reader can tell a model from a guess. |
 | Take a library from the owner's forge before writing its job by hand. | No check knows that a library exists. |
 | Work follows what changed. | Tests read the frame counters for the cases someone thought of. A new path that runs app code needs a new test. |
+| Speed means how a built zui program runs, never how long it takes to compile. | The tools time only built programs, but what a lane chooses to measure and optimize is a judgment. On 2026-12-02 the owner saw lane speed-reclaim weigh build times and said that only how the program runs counts. |
 | A number in a report needs its evidence. | Instruction counts are checked, but a timing claim is run only when someone runs it, and a loaded machine makes a threshold on time lie. A lane reported its cost on one scene while it slowed another by 5.8%, which the speed guard found. |
 | A window proof runs inside the isolated compositor, never on the owner's desktop. | `capture.sh` keeps what it runs off the desktop, but nothing checks a program started without it. A runner that took a path in a recipe for a command opened four windows on the owner's desktop on 2026-12-01. |
 | A commit message says why, in whole sentences. | The owner's own commit hook checks style, outside this repository. |
