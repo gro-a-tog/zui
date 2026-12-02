@@ -422,7 +422,9 @@ pub const Lines = struct {
     /// the room that the floats of `around` leave beside its top, as tall as
     /// the strut, and placed and aligned within that room. A line that does
     /// not fit its room moves down to where the next float beside it ends,
-    /// as CSS 2.2 §9.5 moves a line box with no room for its content.
+    /// as CSS 2.2 §9.5 moves a line box with no room for its content, and a
+    /// line taller than the strut is cut again in the room beside its whole
+    /// height.
     fn layOutAround(lines: *Lines, gpa: Allocator, content: Content, limit: f32, text_align: TextAlign) Allocator.Error!void {
         if (lines.float_sizes.items.len != 0) return layOutFloating(lines, gpa, content, limit, text_align);
         lines.lines.clearRetainingCapacity();
@@ -433,14 +435,16 @@ pub const Lines = struct {
         var top: f32 = 0;
         var widest: f32 = 0;
         var on: OnLine = .start;
+        var height = strut;
         while (true) {
             const before = cutter;
-            var band = float.room(around, top, top + strut, 0, limit);
+            const on_before = on;
+            var band = float.room(around, top, top + height, 0, limit);
             var made = cutter.next(band.width()) orelse break;
             while (made.width > band.width() + wrap.tolerance and band.has_beside) {
-                top = float.below(around, top, top + strut) orelse break;
+                top = float.below(around, top, top + height) orelse break;
                 cutter = before;
-                band = float.room(around, top, top + strut, 0, limit);
+                band = float.room(around, top, top + height, 0, limit);
                 made = cutter.next(band.width()).?;
             }
             const is_last = cutter.isDone();
@@ -449,6 +453,14 @@ pub const Lines = struct {
             line.top = top;
             on.advance(content.units, line.*);
             lines.stack(content, line, on);
+            if (isNarrowerBelow(around, band, top, height, line.height, limit)) {
+                lines.lines.items.len -= 1;
+                cutter = before;
+                on = on_before;
+                height = line.height;
+                continue;
+            }
+            height = strut;
             alignLine(content, line, band.width(), text_align, is_last);
             line.offset += band.left;
             if (content.levels.len != 0) try lines.placeReordered(gpa, content, line.*, is_last, on) else try lines.place(gpa, content, line.*, is_last, on);
@@ -482,14 +494,16 @@ pub const Lines = struct {
         var top: f32 = 0;
         var widest: f32 = 0;
         var on: OnLine = .start;
+        var height = strut;
         while (true) {
             const before = cutter;
-            var band = float.room(lines.areas.items, top, top + strut, 0, limit);
+            const on_before = on;
+            var band = float.room(lines.areas.items, top, top + height, 0, limit);
             var made = cutter.next(band.width()) orelse break;
             while (made.width > band.width() + wrap.tolerance and band.has_beside) {
-                top = float.below(lines.areas.items, top, top + strut) orelse break;
+                top = float.below(lines.areas.items, top, top + height) orelse break;
                 cutter = before;
-                band = float.room(lines.areas.items, top, top + strut, 0, limit);
+                band = float.room(lines.areas.items, top, top + height, 0, limit);
                 made = cutter.next(band.width()).?;
             }
             // The floats on the line that fit beside the content before
@@ -514,6 +528,14 @@ pub const Lines = struct {
             line.top = top;
             @call(.always_inline, OnLine.advance, .{ &on, content.units, line.* });
             @call(.always_inline, stack, .{ lines, content, line, on });
+            if (isNarrowerBelow(lines.areas.items, band, top, height, line.height, limit)) {
+                lines.lines.items.len -= 1;
+                cutter = before;
+                on = on_before;
+                height = line.height;
+                continue;
+            }
+            height = strut;
             @call(.always_inline, alignLine, .{ content, line, band.width(), text_align, is_last });
             line.offset += band.left;
             if (content.levels.len != 0) {
@@ -530,8 +552,8 @@ pub const Lines = struct {
                 floats.advance();
             }
         }
-        const height = if (lines.is_asked) top else @max(top, float.lowest(lines.own.items));
-        lines.size = .{ .w = @ceil(widest - wrap.tolerance), .h = height };
+        const total = if (lines.is_asked) top else @max(top, float.lowest(lines.own.items));
+        lines.size = .{ .w = @ceil(widest - wrap.tolerance), .h = total };
     }
 
     /// Places a float of the paragraph whose margin box is `size`, where the
@@ -867,6 +889,17 @@ pub const Lines = struct {
 };
 
 const empty_rect: geometry.Rect = .{ .x = 0, .y = 0, .w = -1, .h = -1 };
+
+/// Whether a line `line_height` tall at `top`, cut in `band`, the room the
+/// floats of `areas` leave beside a stretch `height` tall, reaches floats
+/// past that stretch that leave it less room, as a line taller than the
+/// strut does: CSS 2.2 §9.5 shortens a line box beside every float its
+/// height reaches.
+fn isNarrowerBelow(areas: []const float.Area, band: float.Room, top: f32, height: f32, line_height: f32, limit: f32) bool {
+    if (line_height <= height + wrap.tolerance) return false;
+    const tall = float.room(areas, top, top + line_height, 0, limit);
+    return tall.left > band.left + wrap.tolerance or tall.right < band.right - wrap.tolerance;
+}
 
 /// The leftmost and the rightmost edge of the glyphs from `first` up to
 /// `end` where they are placed.

@@ -523,6 +523,32 @@ test "a float among a paragraph's runs shrinks to fit the paragraph's width, and
     try testing.expectEqual(Rect{ .y = 16, .w = 100, .h = 32 }, rectsOf(&window)[4]);
 }
 
+/// An icon as wide as it is tall, which the testing stack draws as solid
+/// coverage.
+const square_icon: @import("../icon.zig").Icon = .{ .tvg = "", .width = 24, .height = 24, .id = 0x5a };
+
+fn declareTallLine(ui: *Ui) void {
+    ui.close(ui.open(box(20, 40, .{ .float = .left })));
+    ui.close(ui.open(box(20, 10, .{ .float = .right, .clear = .left })));
+    const p = ui.openParagraph(.{}, .{ .text_align = .right });
+    defer ui.closeParagraph(p);
+    ui.write("aaaaaaaaa", .{});
+    ui.icon(square_icon, .{ .size = 40 });
+}
+
+test "a line taller than the strut is shortened beside every float its height reaches (CSS 2.2 9.5)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Flow(declareTallLine), .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    const rects = rectsOf(&window);
+    // The right float clears the left one, from 40 to 50. The icon goes to
+    // the second line, from 16 to 60 with its 40 above the baseline, which
+    // reaches the right float: its room is from 20 to 80, where the strut
+    // alone would reach 100.
+    try testing.expectEqual(Rect{ .y = 40, .x = 80, .w = 20, .h = 10 }, rects[2]);
+    try testing.expectEqual(Rect{ .x = 40, .y = 16, .w = 40, .h = 40 }, rects[6]);
+}
+
 const float_blue: geometry.Color = .rgb(0x3b82f6);
 const block_green: geometry.Color = .rgb(0x86efac);
 
