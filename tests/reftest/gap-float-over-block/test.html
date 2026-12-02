@@ -1,0 +1,16 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+@font-face { font-family: Inter; font-style: italic; font-weight: 100 900; src: url("InterVariable-Italic.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+div { display: block; box-sizing: border-box; flex-shrink: 0; }
+p { display: block; margin: 0; box-sizing: border-box; }
+</style>
+<div style="display: flow-root; width: 300px; padding: 10px; background: #f1f5f9">
+  <div style="float: left; width: 80px; height: 60px; margin-right: 10px; background: #3b82f6"></div>
+  <div style="height: 25px; background: #86efac"></div>
+  <div style="height: 20px; background: #fca5a5"></div>
+  <p>The two blocks above run under the float, which covers their backgrounds, and these lines start beside it.</p>
+</div>

@@ -2347,6 +2347,100 @@ fn runCopy(
     return runAs(false, false, Error, copy, space, leaf, leafSize);
 }
 
+/// The least width the root of `tape` and its padding can take without its
+/// content running out, CSS's min-content size, which a width that shrinks
+/// to fit is never narrower than (CSS 2.2 sections 10.3.5 and 10.3.7). It
+/// takes the tape as `run` laid it out last in `space`, and leaves its
+/// rectangles half written, so `run` lays it out again after it.
+pub fn leastWidth(
+    comptime Error: type,
+    tape: *Tape,
+    space: Space,
+    context: anytype,
+    comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
+) Error!f32 {
+    if (tape.nodes.len == 0) return 0;
+    if (tape.declaredParagraphs().len == 0) return leastOfBoxes(Error, tape, space, context, leafSize);
+    const paragraphs = tape.paragraphScratch().?;
+    try gatherParagraphs(paragraphs, tape);
+    const Leaf = ParagraphLeaf(Error, @TypeOf(context), leafSize);
+    const leaf: Leaf = .{ .context = context, .nodes = paragraphs.copy_nodes.items, .kinds = tape.nodes.items(.kind), .scratch = tape.layout_scratch.? };
+    const copy = &paragraphs.copy;
+    copy.layout_scratch = tape.layout_scratch;
+    defer copy.layout_scratch = null;
+    return leastOfBoxes(Error, copy, space, leaf, Leaf.size);
+}
+
+/// `leastWidth` for a tape with no paragraph, through the tape of boxes
+/// where an element makes none.
+fn leastOfBoxes(
+    comptime Error: type,
+    tape: *Tape,
+    space: Space,
+    context: anytype,
+    comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
+) Error!f32 {
+    const scratch = tape.layout_scratch orelse return leastOf(false, false, Error, tape, space, context, leafSize);
+    if (!hasBoxless(tape.flexboxes.items)) {
+        if (tape.grids.items.len != 0) return leastOf(true, true, Error, tape, space, context, leafSize);
+        return leastOf(true, false, Error, tape, space, context, leafSize);
+    }
+    try gatherBoxes(scratch, tape);
+    const boxes = &scratch.block.boxes;
+    if (boxes.nodes.len == 0) return 0;
+    const Leaf = BoxLeaf(Error, @TypeOf(context), leafSize);
+    const leaf: Leaf = .{ .context = context, .nodes = scratch.block.nodes.items };
+    boxes.layout_scratch = scratch;
+    defer boxes.layout_scratch = null;
+    if (boxes.grids.items.len != 0) return leastOf(true, true, Error, boxes, space, leaf, Leaf.size);
+    return leastOf(true, false, Error, boxes, space, leaf, Leaf.size);
+}
+
+/// `leastWidth` over the passes that `runAs` would lay `tape` out by.
+fn leastOf(
+    comptime flexible: bool,
+    comptime gridded: bool,
+    comptime Error: type,
+    tape: *Tape,
+    space: Space,
+    context: anytype,
+    comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
+) Error!f32 {
+    const nodes = tape.nodes.slice();
+    if (nodes.len == 0) return 0;
+    const scratch: *Tape.LayoutScratch = if (flexible) tape.layout_scratch.? else undefined;
+    if (flexible) {
+        const index = &scratch.flexbox_index;
+        try index.resize(scratch.gpa, nodes.len);
+        @memset(index.items, Tape.Flexbox.none);
+        for (tape.flexboxes.items, 0..) |flexbox, i| index.items[flexbox.node] = @intCast(i);
+    }
+    if (gridded) {
+        const index = &scratch.grid_index;
+        try index.resize(scratch.gpa, nodes.len);
+        @memset(index.items, Tape.Grid.none);
+        for (tape.grids.items, 0..) |record, i| index.items[record.node] = @intCast(i);
+    }
+    const P = Pass(flexible, gridded, Error, @TypeOf(context), leafSize);
+    const pass: P = .{
+        .columns = .{
+            .kind = nodes.items(.kind),
+            .end = nodes.items(.end),
+            .layout = nodes.items(.layout),
+            .flexbox = if (flexible) scratch.flexbox_index.items else &.{},
+            .flexboxes = if (flexible) tape.flexboxes.items else &.{},
+            .grid = if (gridded) scratch.grid_index.items else &.{},
+            .grids = if (gridded) tape.grids.items else &.{},
+            .rect = nodes.items(.rect),
+        },
+        .context = context,
+        .scale = space.scale,
+        .scratch = scratch,
+    };
+    if (gridded) try prepareGrids(scratch, tape.grids.items, pass.columns);
+    return pass.minContent(0);
+}
+
 /// Gives the lines of the paragraph at element `node` the floats that the
 /// walk of its block formatting context asks it to lay out around, and has
 /// it laid out again when they changed. Asked by anything else, the

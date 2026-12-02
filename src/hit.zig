@@ -30,11 +30,11 @@
 //! neither drawn nor hit. A transformed element outside a 3D context is a
 //! context of its own, hit the same way.
 //!
-//! A view whose elements position themselves or declare a `z-index` paints
-//! in the order of its stacking contexts, and is hit in the same order: the
-//! element that the last paint drew last at a point takes it, each element
-//! moved as paint placed it, through the clips that apply to it and the
-//! offsets of the sticky elements around it.
+//! A view whose elements position themselves, declare a `z-index` or float
+//! paints in the order of its stacking contexts, and is hit in the same
+//! order: the element that the last paint drew last at a point takes it,
+//! each element moved as paint placed it, through the clips that apply to
+//! it and the offsets of the sticky elements around it.
 //!
 //! The top layer comes before all of it. An open anchored element, with what
 //! is inside it, draws above every view, so `find` tries the open elements
@@ -345,10 +345,11 @@ noinline fn findStacked(views: *const Views, drawn: *const scene.Scene, index: u
     return if (own) |target| .{ .view = index, .target = target } else null;
 }
 
-/// Whether the last paint of `tape` followed its stacking contexts.
+/// Whether the last paint of `tape` followed its stacking contexts, as it
+/// does for a tape that positions an element or floats one.
 fn isStacked(tape: *const Tape) bool {
     const positions = tape.positionScratch() orelse return false;
-    return positions.records.items.len != 0 and positions.rank.items.len == tape.nodes.len;
+    return (positions.records.items.len != 0 or positions.is_floating) and positions.rank.items.len == tape.nodes.len;
 }
 
 /// `findIn` for a view whose last paint gave it planes. Its elements that
