@@ -53,6 +53,10 @@ pub fn add(b: *std.Build, lint_step: *std.Build.Step) void {
     // build was configured, which may be the desktop's, so every such run
     // goes through build/tests.zig, which points it at dead ones first.
     lint_step.dependOn(&script(b, "lint/checks/run-env.sh").step);
+
+    // A patch of prints stops applying when its files move, so a probe
+    // marks the stages it times with zui.trace in the source instead.
+    lint_step.dependOn(&script(b, "lint/checks/probe-patches.sh").step);
 }
 
 /// Runs a shell script from the repository root.
