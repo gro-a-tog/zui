@@ -72,6 +72,10 @@ pub const Longhand = enum(u4) {
     animation_direction,
     animation_fill_mode,
     animation_play_state,
+    /// `transform` itself, whose functions as declared a transition of the
+    /// transform moves one by one. Read only in a sheet that declares a
+    /// transition.
+    transform,
 };
 
 const longhand_count = @typeInfo(Longhand).@"enum".field_names.len;
@@ -96,6 +100,9 @@ pub const Item = union(enum) {
     direction: motion.css.Direction,
     fill: motion.css.Fill,
     play_state: style.Animation.PlayState,
+    /// The functions of a `transform`, or null for a value no
+    /// `style.TransformList` holds, such as `matrix()`.
+    transform: ?*const style.TransformList,
 };
 
 /// For each longhand, the index into `reads` of its winning declaration,
@@ -108,6 +115,10 @@ pub const none = std.math.maxInt(u32);
 pub const Built = struct {
     transition: ?*const style.Transition = null,
     animation: ?*const style.Animation = null,
+    /// The functions of the element's `transform` as declared, when its
+    /// transition moves the transform and the winning value is a list
+    /// `style.TransformList` holds.
+    transform: ?*const style.TransformList = null,
 };
 
 /// Reads the keyframes and the motion declarations of `rules`, whose sheet
@@ -172,6 +183,9 @@ pub fn resolve(motions: *Motions, gpa: Allocator, rules: *const Rules, entries: 
             }
         }
     }
+    // Only a transition moves the functions of a transform, so an element
+    // with none builds what its other winners make.
+    if (!hasTransition(winners)) winners[@backingInt(Longhand.transform)] = none;
     const found = try motions.built.getOrPut(gpa, winners);
     if (!found.found_existing) {
         errdefer _ = motions.built.remove(winners);
@@ -188,14 +202,19 @@ fn listOf(motions: *const Motions, winners: Winners, longhand: Longhand, initial
     return motions.items[range.start..range.end];
 }
 
+/// Whether a longhand of `transition` has a winner.
+fn hasTransition(winners: Winners) bool {
+    for (winners[0..4]) |winner| {
+        if (winner != none) return true;
+    }
+    return false;
+}
+
 /// Builds what `winners` make, in the arena.
 fn build(motions: *Motions, winners: Winners) Allocator.Error!Built {
     const arena = motions.arena.allocator();
     var built: Built = .{};
-    const has_transition = for (winners[0..4]) |winner| {
-        if (winner != none) break true;
-    } else false;
-    if (has_transition) {
+    if (hasTransition(winners)) {
         const names = motions.listOf(winners, .transition_property, &.{.{ .properties = .full }});
         const durations = motions.listOf(winners, .transition_duration, &.{.{ .time = .zero }});
         const easings = motions.listOf(winners, .transition_timing_function, &.{.{ .easing = .ease }});
@@ -208,6 +227,10 @@ fn build(motions: *Motions, winners: Winners) Allocator.Error!Built {
             .next = if (i + 1 < list.len) &list[i + 1] else null,
         };
         if (list.len != 0) built.transition = &list[0];
+        const moves_transform = for (list) |item| {
+            if (item.properties.contains(.transform)) break true;
+        } else false;
+        if (moves_transform) built.transform = motions.listOf(winners, .transform, &.{.{ .transform = null }})[0].transform;
     }
     const has_animation = winners[@backingInt(Longhand.animation_name)] != none;
     if (has_animation) {
@@ -501,6 +524,9 @@ const Builder = struct {
     layers: []const u16,
     /// What `Motions` keeps in its own arena.
     arena: std.heap.ArenaAllocator,
+    /// Whether the sheet declares a transition, without which no
+    /// declaration of `transform` is read.
+    reads_transforms: bool = false,
     keyframes: std.ArrayList(style.Keyframes) = .empty,
     /// For each of `keyframes`, its rule's layer's place.
     keyframe_layers: std.ArrayList(u16) = .empty,
@@ -704,6 +730,10 @@ const Builder = struct {
         const sheet = b.sheet;
         b.runs = try b.gpa.alloc(Sheet.Range, sheet.rules.len);
         @memset(b.runs, .empty);
+        b.reads_transforms = for (sheet.declarations) |declaration| {
+            const name = sheet.propertyName(declaration);
+            if (std.ascii.startsWithIgnoreCase(name, "transition")) break true;
+        } else false;
         for (sheet.rules, 0..) |rule, r| {
             if (!b.index.hasDeclarations(@intCast(r))) continue;
             const start: u32 = @intCast(b.reads.items.len);
@@ -746,7 +776,10 @@ const Builder = struct {
         const ok = switch (kind) {
             .transition => try b.readTransition(declaration.value, &read),
             .animation => try b.readAnimation(declaration.value, &read),
-            .longhand => |longhand| try b.readLonghand(declaration.value, longhand, &read),
+            .longhand => |longhand| if (longhand == .transform)
+                try b.readTransform(d, &read)
+            else
+                try b.readLonghand(declaration.value, longhand, &read),
         };
         if (!ok) {
             b.items.shrinkRetainingCapacity(mark);
@@ -800,6 +833,7 @@ const Builder = struct {
             .animation_direction => .{ .direction = .normal },
             .animation_fill_mode => .{ .fill = .none },
             .animation_play_state => .{ .play_state = .running },
+            .transform => .{ .transform = null },
         };
     }
 
@@ -842,6 +876,7 @@ const Builder = struct {
                     .animation_direction => .{ .direction = keywordOf(motion.css.Direction, cursor, part, &direction_names) orelse return false },
                     .animation_fill_mode => .{ .fill = keywordOf(motion.css.Fill, cursor, part, &fill_names) orelse return false },
                     .animation_play_state => .{ .play_state = keywordOf(style.Animation.PlayState, cursor, part, &play_state_names) orelse return false },
+                    .transform => unreachable,
                 };
                 if (item == .time and item.time.nanoseconds < 0 and (longhand == .transition_duration or longhand == .animation_duration)) return false;
                 if (cursor.next() != null) return false;
@@ -872,6 +907,38 @@ const Builder = struct {
             found = @intCast(i);
         }
         return found;
+    }
+
+    /// Reads a declaration of `transform` as its list of functions, in a
+    /// sheet that declares a transition and when the cascade applies it.
+    /// A value the cascade applies that no `style.TransformList` holds,
+    /// such as `matrix()`, or a list with two scales, which the list would
+    /// merge, still wins over the declarations below it, with no list.
+    /// Returns whether it is read.
+    fn readTransform(b: *Builder, d: u32, read: *Read) Allocator.Error!bool {
+        if (!b.reads_transforms or b.isSkipped(d)) return false;
+        const value = b.sheet.declarations[d].value;
+        var list: ?*const style.TransformList = null;
+        if (!b.isWideKeyword(value)) {
+            var cursor: Cursor = .{ .sheet = b.sheet, .at = value.start, .end = value.end };
+            if (transformListOf(&cursor)) |found| {
+                if (std.mem.count(style.TransformList.Kind, found.kindsOf(), &.{.scale}) < 2) {
+                    const kept = try b.arena.allocator().create(style.TransformList);
+                    kept.* = found;
+                    list = kept;
+                }
+            }
+        }
+        const start: u32 = @intCast(b.items.items.len);
+        try b.items.append(b.gpa, .{ .transform = list });
+        read.sets.insert(.transform);
+        read.lists.set(.transform, .{ .start = start, .end = start + 1 });
+        return true;
+    }
+
+    /// Whether `Rules` skipped declaration `d`, for any reason.
+    fn isSkipped(b: *const Builder, d: u32) bool {
+        return std.sort.binarySearch(Rules.Skipped, b.skipped, d, orderSkipped) != null;
     }
 
     /// Reads the `transition` shorthand, whose items each hold a property,
@@ -996,12 +1063,13 @@ fn merge(earlier: *style.Keyframe, later: style.Keyframe) void {
 }
 
 /// A transform of functions in the order `style.Transforms` holds them:
-/// translations, then rotations about x, y and z, then scales, each at
-/// most once, in pixels and in angles, and a translation along x or y in
-/// percentages of the border box too (css-transforms-1 §7.1, `translate()`).
-/// `none` is no transform. Null for a list that does not fit.
-fn transformsOf(cursor: *Cursor) ?style.Transforms {
-    var transforms: style.Transforms = .identity;
+/// translations, then rotations about x, y and z, then scales, each
+/// rotation at most once, in pixels and in angles, and a translation along
+/// x or y in percentages of the border box too (css-transforms-1 §7.1,
+/// `translate()`), with the kind of each function in its order. `none` is
+/// the list of no function. Null for a list that does not fit.
+fn transformListOf(cursor: *Cursor) ?style.TransformList {
+    var list: style.TransformList = .none;
     // How far along the order the list has come.
     var stage: u8 = 0;
     var parts: u32 = 0;
@@ -1038,10 +1106,16 @@ fn transformsOf(cursor: *Cursor) ?style.Transforms {
         if (entry.order <= stage and entry.order != 1 and entry.order != 5) return null;
         if (entry.order < stage) return null;
         stage = entry.order;
-        if (!entry.apply(&transforms, args)) return null;
+        if (!entry.apply(&list.functions, args)) return null;
+        if (!list.append(@fromBackingInt(entry.order - 1))) return null;
     }
     if (parts == 0) return null;
-    return transforms;
+    return list;
+}
+
+/// The functions of a transform as `transformListOf` reads them.
+fn transformsOf(cursor: *Cursor) ?style.Transforms {
+    return (transformListOf(cursor) orelse return null).functions;
 }
 
 fn pixels(numeric: values.Numeric) ?f32 {
@@ -1345,4 +1419,33 @@ test "a transition straight inside a group rule nested in a style rule is read b
     }
     const built = try motions.resolve(testing.allocator, &rules, entries[0..len]);
     try testing.expectEqual(std.Io.Duration.fromSeconds(2), built.transition.?.timing.eased.duration);
+}
+
+test "a transform is read as its functions only in a sheet that declares a transition, and a value of no list wins with none" {
+    {
+        var rules: Rules = undefined;
+        var motions = try motionsOf(".a { transform: rotate(10deg); }", &rules);
+        defer rules.deinit(testing.allocator);
+        defer motions.deinit(testing.allocator);
+        try testing.expectEqual(0, motions.reads.len);
+    }
+    var rules: Rules = undefined;
+    var motions = try motionsOf(
+        \\.a { transition: transform 1s; transform: translateX(5px) rotate(360deg); }
+        \\.a.b { transform: matrix(1, 0, 0, 1, 0, 0); }
+        \\.c { transition: opacity 1s; transform: rotate(90deg); }
+    , &rules);
+    defer rules.deinit(testing.allocator);
+    defer motions.deinit(testing.allocator);
+    var of_rule: [3]u32 = undefined;
+    for (rules.index.entries, 0..) |entry, i| of_rule[entry.rule] = @intCast(i);
+    const a = try motions.resolve(testing.allocator, &rules, of_rule[0..1]);
+    const list = a.transform.?;
+    try testing.expectEqualSlices(style.TransformList.Kind, &.{ .translate, .rotate_z }, list.kindsOf());
+    try testing.expectEqual(@as(f32, 5), list.functions.translate.x);
+    try testing.expectEqual(@as(f32, 360), list.functions.rotate.z);
+    // `matrix()` wins over the rule below it, and gives no list.
+    try testing.expectEqual(null, (try motions.resolve(testing.allocator, &rules, of_rule[0..2])).transform);
+    // A transition that does not move the transform hands no list.
+    try testing.expectEqual(null, (try motions.resolve(testing.allocator, &rules, of_rule[2..3])).transform);
 }

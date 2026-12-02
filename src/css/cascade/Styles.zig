@@ -1414,7 +1414,7 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
                 }
                 own = ownOf(attached, computed);
                 const moves = try styles.motions.resolve(gpa, &styles.rules, shared.applicable.items);
-                if (moves.transition != null or moves.animation != null) try view.motions.append(gpa, .{ .node = node, .transition = moves.transition, .animation = moves.animation });
+                if (moves.transition != null or moves.animation != null) try view.motions.append(gpa, .{ .node = node, .transition = moves.transition, .animation = moves.animation, .transform = moves.transform });
             }
             const directions = tape.inherited.items.len;
             if (try put(gpa, styles.rare.allocator(), &styles.rules, tape, view, declared, !was_saved, shared, computed, found, contain, &has_new_direction)) {
@@ -1948,7 +1948,7 @@ fn setMotions(styles: *Styles, core: *Core, row: u32, node: u32, moves: Motions.
         if (!was) return;
         _ = list.orderedRemove(at);
     } else {
-        const declared: animation.Declared = .{ .node = node, .transition = moves.transition, .animation = moves.animation };
+        const declared: animation.Declared = .{ .node = node, .transition = moves.transition, .animation = moves.animation, .transform = moves.transform };
         if (was) {
             list.items[at] = declared;
         } else {

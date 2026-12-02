@@ -102,9 +102,37 @@ pub const Transform = struct {
     /// The transform the body declared last, where the element comes to
     /// rest.
     target: Mat4,
+    /// The functions a sheet declared `target` with, when it gave a list
+    /// and its matrix is `target`.
+    functions: ?*const style.TransformList = null,
+    /// The functions the sheet declares at the last take-in, which the
+    /// paint after it finds the matrix of.
+    declared: ?*const style.TransformList = null,
     /// The transition under way, or null when the element rests at
     /// `target`.
-    running: ?motion.matrix.Transition = null,
+    running: ?Running = null,
+};
+
+/// A transform on its way: function by function between two lists whose
+/// functions pair up, as css-transforms-1 §interpolation-of-transforms
+/// moves them, and as matrices otherwise.
+pub const Running = union(enum) {
+    matrix: motion.matrix.Transition,
+    functions: motion.functions.Transition,
+
+    /// The matrix at `now`.
+    pub fn at(running: Running, now: Io.Timestamp) Mat4 {
+        return switch (running) {
+            inline else => |moving| moving.at(now),
+        };
+    }
+
+    /// Whether the transform has arrived by `now`.
+    pub fn isDone(running: Running, now: Io.Timestamp) bool {
+        return switch (running) {
+            inline else => |moving| moving.isDone(now),
+        };
+    }
 };
 
 /// A value of a property as the motion math moves it: its numbers, and what
@@ -266,6 +294,9 @@ pub const Declared = struct {
     node: u32,
     transition: ?*const style.Transition = null,
     animation: ?*const style.Animation = null,
+    /// The functions of its `transform` as the sheet declares them, when
+    /// its transition moves the transform.
+    transform: ?*const style.TransformList = null,
 };
 
 /// Notes that the element of `declared` in `tape`, of the view at row
@@ -345,6 +376,7 @@ fn takeInView(core: *Core, row: u32) Allocator.Error!void {
         const node = @min(if (r < records.len) records[r].node else std.math.maxInt(u32), if (s < sheet.len) sheet[s].node else std.math.maxInt(u32));
         var transition: ?*const style.Transition = null;
         var animated: ?*const style.Animation = null;
+        var functions: ?*const style.TransformList = null;
         if (r < records.len and records[r].node == node) {
             transition = records[r].transition;
             animated = records[r].animation;
@@ -355,10 +387,11 @@ fn takeInView(core: *Core, row: u32) Allocator.Error!void {
             // style attribute does (css-cascade-5 §style-attr).
             transition = transition orelse sheet[s].transition;
             animated = animated orelse sheet[s].animation;
+            functions = sheet[s].transform;
             s += 1;
         }
         if (transition == null and animated == null) continue;
-        try takeInElement(core, row, node, transition, animated);
+        try takeInElement(core, row, node, transition, animated, functions);
         // A record given to an element that a sheet moves the transform of
         // goes where the walk stands.
         if (tape.declaredTransforms().len != records.len) {
@@ -388,8 +421,10 @@ fn sheetOf(core: *const Core, row: u32) []const Declared {
 }
 
 /// Takes in element `node` of the view at row `row`, which declares
-/// `transition` and `animated`, and writes what moves into its columns.
-fn takeInElement(core: *Core, row: u32, node: u32, transition: ?*const style.Transition, animated: ?*const style.Animation) Allocator.Error!void {
+/// `transition` and `animated`, and its transform as the functions
+/// `functions` when a sheet gives them, and writes what moves into its
+/// columns.
+fn takeInElement(core: *Core, row: u32, node: u32, transition: ?*const style.Transition, animated: ?*const style.Animation, functions: ?*const style.TransformList) Allocator.Error!void {
     const table = &core.scene.animations;
     const gpa = core.gpa;
     const views = core.views.slice();
@@ -415,6 +450,7 @@ fn takeInElement(core: *Core, row: u32, node: u32, transition: ?*const style.Tra
     const moves_transform = (if (transition) |list| list.moves(.transform) else false) or
         (if (animated) |list| list.sets(.transform) else false);
     if (moves_transform) try giveMotion(tape, gpa, node, transition, animated);
+    if (transition) |list| if (list.moves(.transform)) try declareFunctions(core, key, segment, ownTransform(tape, node), functions);
     var fresh: [property_count]Shown = undefined;
     for (std.enums.values(Property)) |property| {
         if (property != .transform and property != .color) fresh[@backingInt(property)] = read(tape, node, property);
@@ -533,6 +569,29 @@ fn giveMotion(tape: *Tape, gpa: Allocator, node: u32, transition: ?*const style.
     };
     const list = tape.transforms orelse return tape.appendTransform(gpa, record);
     try list.insert(gpa, std.sort.lowerBound(Tape.Transform, list.items, node, orderTransform), record);
+}
+
+/// Notes the functions `functions` that the element with `key`, of the
+/// view whose segment is `segment`, declares its transform with, for the
+/// paint after the take-in, which starts its transition. An element that
+/// has no transition of its transform yet rests at `own`, its first
+/// transform, as `takeIn` would rest it.
+fn declareFunctions(core: *Core, key: Tape.Key, segment: u32, own: Mat4, functions: ?*const style.TransformList) Allocator.Error!void {
+    const table = &core.scene.animations;
+    const found = try table.entries.getOrPut(core.gpa, .{ .element = key, .property = .transform });
+    if (found.found_existing and found.value_ptr.value == .transform) {
+        found.value_ptr.value.transform.declared = functions;
+        return;
+    }
+    // The paint after this take-in finds it and gives it its plane, and
+    // `sweep` drops it from a paint that does not.
+    const generation = if (segment < core.scene.segments.items.len) core.scene.segments.items[segment].generation else 0;
+    found.value_ptr.* = .{ .segment = segment, .seen = generation, .value = .{ .transform = .{
+        .plane = scene.Plane.none,
+        .target = own,
+        .functions = functions,
+        .declared = functions,
+    } } };
 }
 
 fn orderTransform(node: u32, transform: Tape.Transform) std.math.Order {
@@ -749,6 +808,7 @@ pub fn takeIn(drawn: *scene.Scene, gpa: Allocator, tape: *const Tape, index: u32
     const table = &drawn.animations;
     const stamp = drawn.segments.items[index].generation;
     const keys = tape.nodes.items(.key);
+    const rects = tape.nodes.items(.rect);
     for (tape.declaredTransforms()) |declared| {
         if (table.entries.count() != 0) givePlane(table, keys[declared.node], index, declared.plane);
         const list = declared.transition orelse continue;
@@ -766,8 +826,16 @@ pub fn takeIn(drawn: *scene.Scene, gpa: Allocator, tape: *const Tape, index: u32
         entry.seen = stamp;
         const transform = &entry.value.transform;
         transform.plane = declared.plane;
-        if (std.meta.eql(target, transform.target)) continue;
-        change(table, transform, target, declared_transition.*);
+        const rect = rects[declared.node];
+        const size: geometry.Size = .{ .w = rect.w, .h = rect.h };
+        // A list whose matrix is not the one declared, as when the body sets
+        // the transform over the sheet's, says nothing of it.
+        const functions = if (transform.declared) |functions| (if (isListOf(functions, target, size)) functions else null) else null;
+        if (!isChanged(transform, target, functions)) {
+            transform.functions = functions;
+            continue;
+        }
+        change(table, transform, target, functions, declared_transition.*, size);
         // A change that starts no transition jumps, and the paint drew the
         // plane where it was.
         if (transform.running == null) _ = scene.setPlane(drawn, index, declared.plane, target);
@@ -787,19 +855,75 @@ fn givePlane(table: *Table, key: Tape.Key, index: u32, plane: u32) void {
     }
 }
 
-/// Sends `transform` toward `target`, which its body declared at the
-/// table's clock: from where it shows and how fast it moves when it is
-/// running, and from rest otherwise. A transition with a delay waits where
-/// the element shows, at rest. A transform that cannot be decomposed, or a
-/// transition with no time, jumps, as CSS starts no transition between
-/// values it cannot interpolate.
-fn change(table: *Table, transform: *Transform, target: Mat4, declared: style.Transition) void {
+/// Whether `list`, resolved for a border box of `size`, is a list of the
+/// matrix `matrix`, within what rounding leaves between the cascade's
+/// product of the functions and theirs.
+fn isListOf(list: *const style.TransformList, matrix: Mat4, size: geometry.Size) bool {
+    const made = inBox(list.functions, size).matrix();
+    const rows = [_][2]space.Vec4{ .{ made.r0, matrix.r0 }, .{ made.r1, matrix.r1 }, .{ made.r2, matrix.r2 }, .{ made.r3, matrix.r3 } };
+    for (rows) |pair| {
+        const a: [4]f32 = .{ pair[0].x, pair[0].y, pair[0].z, pair[0].w };
+        const b: [4]f32 = .{ pair[1].x, pair[1].y, pair[1].z, pair[1].w };
+        for (a, b) |x, y| {
+            if (@abs(x - y) > 1e-3 * @max(1, @abs(y))) return false;
+        }
+    }
+    return true;
+}
+
+/// The list of functions that `transform` rests at, or would rest at with
+/// `target` and `functions`: the list the sheet gave, `none` for no
+/// transform, or null for a matrix of no list.
+fn restingList(target: Mat4, functions: ?*const style.TransformList) ?*const style.TransformList {
+    if (functions) |list| return list;
+    if (std.meta.eql(target, Mat4.identity)) return &style.TransformList.none;
+    return null;
+}
+
+/// Whether `target` with `functions` is another transform than the one
+/// `transform` goes to: other functions where both are lists, since two
+/// lists of one matrix, as `rotate(0deg)` and `rotate(360deg)`, are other
+/// values to CSS, and another matrix otherwise.
+fn isChanged(transform: *const Transform, target: Mat4, functions: ?*const style.TransformList) bool {
+    const was = restingList(transform.target, transform.functions);
+    const next = restingList(target, functions);
+    if (was != null and next != null) return !was.?.eql(next.?);
+    return !std.meta.eql(target, transform.target);
+}
+
+/// The numbers of the functions of `list` for a border box of `size`.
+fn partsOf(list: *const style.TransformList, size: geometry.Size) motion.functions.Parts {
+    const resolved = inBox(list.functions, size);
+    return .{ .translate = resolved.translate, .rotate = resolved.rotate, .scale = resolved.scale };
+}
+
+/// Sends `transform` toward `target`, which its body or its sheet declared
+/// at the table's clock, as the functions `functions` when a sheet gave a
+/// list of `target`: from where it shows and how fast it moves when it is
+/// running, and from rest otherwise. Between two lists whose functions pair
+/// up it moves them one by one, and otherwise their matrices
+/// (css-transforms-1 §interpolation-of-transforms). A transition with a
+/// delay waits where the element shows, at rest. A transform that cannot be
+/// decomposed, or a transition with no time, jumps, as CSS starts no
+/// transition between values it cannot interpolate.
+fn change(table: *Table, transform: *Transform, target: Mat4, functions: ?*const style.TransformList, declared: style.Transition, size: geometry.Size) void {
     const now = table.now;
-    const next: ?motion.matrix.Transition = if (transform.running) |running|
-        (if (declared.delay.nanoseconds == 0) running.retarget(target, now, declared.timing) else .init(running.at(now), target, now.addDuration(declared.delay), declared.timing))
-    else
-        .init(transform.target, target, now.addDuration(declared.delay), declared.timing);
+    const start = now.addDuration(declared.delay);
+    const was = restingList(transform.target, transform.functions);
+    const next_list = restingList(target, functions);
+    const is_paired = was != null and next_list != null and was.?.isPaired(next_list.?);
+    const next: ?Running = if (transform.running) |running| switch (running) {
+        .functions => |moving| if (is_paired)
+            (if (declared.delay.nanoseconds == 0) .{ .functions = moving.retarget(partsOf(next_list.?, size), now, declared.timing) } else .{ .functions = .init(moving.partsAt(now), partsOf(next_list.?, size), start, declared.timing) })
+        else if (motion.matrix.Transition.init(moving.at(now), target, start, declared.timing)) |matrix| .{ .matrix = matrix } else null,
+        .matrix => |moving| if (declared.delay.nanoseconds == 0)
+            (if (moving.retarget(target, now, declared.timing)) |matrix| .{ .matrix = matrix } else null)
+        else if (motion.matrix.Transition.init(moving.at(now), target, start, declared.timing)) |matrix| .{ .matrix = matrix } else null,
+    } else if (is_paired)
+        .{ .functions = .init(partsOf(was.?, size), partsOf(next_list.?, size), start, declared.timing) }
+    else if (motion.matrix.Transition.init(transform.target, target, start, declared.timing)) |matrix| .{ .matrix = matrix } else null;
     transform.target = target;
+    transform.functions = functions;
     transform.running = if (next) |moving| (if (moving.isDone(now)) null else moving) else null;
 }
 
@@ -2408,4 +2532,50 @@ test "a transition written straight inside a nested @media rule moves what a sta
     try harness.advance(.fromMilliseconds(750));
     try testing.expectEqual(@as(f32, 200), (try sheetedSwatch(driver)).rect.w);
     try testing.expect(!driver.window.hasFrameTimers());
+}
+
+test "a sheet's transition between lists of the same transform functions moves them one by one, so a full turn turns (css-transforms-1 §interpolation-of-transforms)" {
+    var on = false;
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Sheeted, .{ .on = &on, .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet =
+        \\.swatch { width: 100px; height: 50px; background-color: #ff0000; transition: transform 1s linear; }
+        \\.swatch:open { transform: rotate(360deg); }
+    });
+    on = true;
+    driver.window.invalidate();
+    try harness.advance(.zero);
+    for ([_]f32{ 0.25, 0.5, 0.75 }) |fraction| {
+        try harness.advance(.fromMilliseconds(250));
+        try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
+        try expectNear(.rotationZ(fraction * 2 * pi), try swatchPlane(driver));
+    }
+    try harness.advance(.fromMilliseconds(250));
+    try expectNear(.identity, try swatchPlane(driver));
+    try testing.expect(!driver.window.hasFrameTimers());
+    // Back to no transform, which moves as a list of the same functions at
+    // no turn, a full turn the other way.
+    on = false;
+    driver.window.invalidate();
+    try harness.advance(.zero);
+    try harness.advance(.fromMilliseconds(250));
+    try expectNear(.rotationZ(0.75 * 2 * pi), try swatchPlane(driver));
+}
+
+test "a sheet's transition between lists whose functions differ moves their matrices, as css-transforms-1 §interpolation-of-transforms does past the first pair that differs" {
+    var on = false;
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Sheeted, .{ .on = &on, .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet =
+        \\.swatch { width: 100px; height: 50px; background-color: #ff0000; transition: transform 1s linear; transform: rotate(0deg); }
+        \\.swatch:open { transform: translateX(100px) rotate(360deg); }
+    });
+    on = true;
+    driver.window.invalidate();
+    try harness.advance(.zero);
+    try harness.advance(.fromMilliseconds(500));
+    // The example of the section: the turn is lost to the matrices.
+    try expectNear(.translation(.{ .x = 50, .y = 0, .z = 0 }), try swatchPlane(driver));
 }

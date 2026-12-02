@@ -701,6 +701,66 @@ pub const Transforms = struct {
     }
 };
 
+/// A transform as a sheet declares it, a list of transform functions, which
+/// `Box.transform` holds only as their matrix: the functions as `Transforms`
+/// holds them, and the kind of each function of the list in its order. A
+/// transition between two lists whose kinds pair up moves the functions one
+/// by one, as css-transforms-1 §interpolation-of-transforms does, so that
+/// from `rotate(0deg)` to `rotate(360deg)` turns once. A sheet keeps each
+/// list out of line, as long as it stands, and hands one only to an element
+/// whose transition moves its transform, so that no other element pays for
+/// it.
+///
+/// A fixed buffer and its length, as `std.Io.Writer` keeps `buffer` and
+/// `end`.
+pub const TransformList = struct {
+    functions: Transforms = .identity,
+    kinds: [max_len]Kind = undefined,
+    len: u8 = 0,
+
+    /// The kind of a transform function, by the primitive it derives from
+    /// (css-transforms-1 §transform-primitives), in the order `Transforms`
+    /// applies them. A rotation keeps its axis, since two rotations about
+    /// different axes move along an arc and not angle by angle.
+    pub const Kind = enum(u8) { translate, rotate_x, rotate_y, rotate_z, scale };
+
+    /// The most functions a list holds. A longer one is no list, and its
+    /// transitions move matrices.
+    pub const max_len = 8;
+
+    /// `none`, a list of no function.
+    pub const none: TransformList = .{};
+
+    /// Adds a function of `kind` at the end, or returns false when the list
+    /// is full.
+    pub fn append(list: *TransformList, kind: Kind) bool {
+        if (list.len == max_len) return false;
+        list.kinds[list.len] = kind;
+        list.len += 1;
+        return true;
+    }
+
+    /// The kinds of the functions, in order.
+    pub fn kindsOf(list: *const TransformList) []const Kind {
+        return list.kinds[0..list.len];
+    }
+
+    /// Whether a transition between `a` and `b` moves their functions one
+    /// by one: the shorter list is the start of the longer, kind by kind.
+    /// css-transforms-1 §interpolation-of-transforms pads the shorter list
+    /// with the identity functions of the longer and pairs the functions
+    /// from the start, and lists that differ in a pair move as matrices.
+    pub fn isPaired(a: *const TransformList, b: *const TransformList) bool {
+        const len = @min(a.len, b.len);
+        return std.mem.eql(Kind, a.kinds[0..len], b.kinds[0..len]);
+    }
+
+    /// Whether the two lists name the same functions with the same values.
+    pub fn eql(a: *const TransformList, b: *const TransformList) bool {
+        return std.mem.eql(Kind, a.kindsOf(), b.kindsOf()) and std.meta.eql(a.functions, b.functions);
+    }
+};
+
 /// One keyframe of `Keyframes`: where it stands in an iteration, the easing
 /// that leads from it to the next keyframe, and the values it sets, null
 /// where it sets none, as a block of CSS's `@keyframes` does
