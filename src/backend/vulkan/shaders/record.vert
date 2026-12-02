@@ -114,6 +114,7 @@ layout(location = 14) flat out uvec2 cuts;
 layout(location = 15) out vec2 plane;
 
 const uint kind_quad = 0;
+const uint kind_image = 2;
 const uint kind_shadow = 3;
 const uint kind_gradient = 4;
 // A gradient record that is a ramp, a span of a gradient of many stops,
@@ -304,6 +305,14 @@ void main() {
         // the source in the atlas.
         vec2 inset = min(extent * 0.5, 0.5);
         texel_bounds = vec4(source + inset, source + extent - inset);
+        // An image cut by rounded corners holds their radii in `b`, which
+        // its pixels then take a quad's coverage from.
+        if (kind == kind_image && b != uvec4(0u)) {
+            vec2 half_size = size * (frame.scale * 0.5);
+            outer = vec4((origin + size * 0.5) * frame.scale, half_size);
+            radii = min(vec4(b) * (frame.scale / fixed_steps), min(half_size.x, half_size.y));
+            limits = vec2(coverageLimit(half_size), 0.0);
+        }
     }
 
     if (kind >= kind_pass) {

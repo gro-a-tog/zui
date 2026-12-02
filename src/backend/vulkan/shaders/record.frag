@@ -553,6 +553,13 @@ void main() {
             vec3 uv = vec3(at / vec2(textureSize(rgba8, 0).xy), layer);
             vec4 straight = textureLod(rgba8, uv, 0.0);
             pixel = fill * vec4(straight.rgb * straight.a, straight.a);
+            // `record.vert` gives an image cut by rounded corners their
+            // radii, and the rest none. In a plane the corners stay square,
+            // as the software renderer leaves them.
+            if (radii != vec4(0.0) && !is_projective) {
+                vec2 from_outer = at_pixel - outer.xy;
+                pixel *= coverage(abs(from_outer) - outer.zw, vec2(cornerRadius(from_outer)), outer.zw, limits.x);
+            }
         }
     }
 }

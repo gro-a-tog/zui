@@ -1,0 +1,27 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* text-align from a sheet read at run time: lines at the start, in the
+   middle, at the end, and justified, with the last line at the start. */
+.column { padding: 10px; gap: 6px }
+.para { width: 200px; padding: 4px; background-color: #f1f5f9 }
+.start { text-align: left }
+.center { text-align: center }
+.end { text-align: right }
+.justify { text-align: justify; background-color: #fef3c7 }
+</style>
+<div class="column">
+<p class="para start">Lines of a paragraph sit at the start, the middle or the end of its width.</p>
+<p class="para center">Lines of a paragraph sit at the start, the middle or the end of its width.</p>
+<p class="para end">Lines of a paragraph sit at the start, the middle or the end of its width.</p>
+<p class="para justify">Justified lines share the room each one leaves among its spaces, and the last stays at the start.</p>
+</div>

@@ -1019,6 +1019,17 @@ pub const Box = struct {
     /// The floats before it that it goes below: CSS's `clear`.
     clear: Clear = .none,
 
+    /// The length, in logical pixels, that a `percent` width adds to its
+    /// fraction of the parent's content box, as CSS computes
+    /// `calc(50% - 20px)`: css-values-4 §calc-computed-value keeps such a
+    /// length-percentage as both, and layout adds them once it knows the
+    /// box, never giving a size below zero. A width that is not a percent
+    /// ignores it. The two come last, so that the fields before them keep
+    /// their places.
+    width_offset: f32 = 0,
+    /// The same for a `percent` height.
+    height_offset: f32 = 0,
+
     /// Whether the element declares a position or a level, which is whether
     /// the tape keeps a `Tape.Position` for it.
     pub inline fn isPositioned(box: Box) bool {
@@ -1050,13 +1061,14 @@ pub const Box = struct {
     /// Whether the element declares anything past rows and columns, which
     /// is whether the tape keeps a `Tape.Flexbox` for it. Baselines are
     /// part of flexbox, though `align_cross` is in every layout, and so are
-    /// a `display` other than zui's default, a float and a clear.
+    /// a `display` other than zui's default, a float, a clear, and the
+    /// length a percent size adds.
     pub inline fn isFlexbox(box: Box) bool {
         return box.display != .flex or box.align_cross == .baseline or box.align_cross == .last_baseline or box.reverse or box.wrap != .nowrap or box.line_gap != 0 or box.align_content != .stretch or
             box.align_self != .auto or box.flex.grow != 0 or box.flex.shrink != 0 or box.flex.basis != .auto or
             box.order != 0 or !box.margin.isZero() or box.min_width != .auto or box.max_width != .auto or
             box.min_height != .auto or box.max_height != .auto or box.aspect_ratio != 0 or box.box_sizing != .border_box or
-            box.float != .none or box.clear != .none;
+            box.float != .none or box.clear != .none or box.width_offset != 0 or box.height_offset != 0;
     }
 
     /// Whether the element declares any of CSS grid, which is whether the

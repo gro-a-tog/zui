@@ -30,6 +30,8 @@ const classes = @import("../classes.zig");
 const properties = @import("../properties.zig");
 const geometry = @import("../../geometry.zig");
 const grid = @import("../../layout/grid.zig");
+const hit = @import("../../hit.zig");
+const inline_layout = @import("../../layout/inline.zig");
 const space = @import("../../space.zig");
 const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
@@ -41,8 +43,8 @@ const Style = @This();
 direction: style.Direction = .column,
 align_main: style.AlignMain = .start,
 align_cross: style.AlignCross = .start,
-width: style.Sizing = .auto,
-height: style.Sizing = .auto,
+width: Size = .{},
+height: Size = .{},
 /// The padding alone, inside the border.
 padding: geometry.Edges = .{},
 /// CSS's `row-gap` and `column-gap`, which a flex container's direction
@@ -146,6 +148,23 @@ mask_size: []const style.paint.LayerSize = &.{},
 mask_position: []const style.paint.Position = &.{},
 mask_repeat: []const classes.Repeats = &.{},
 blend: style.Blend = .normal,
+float: style.Float = .none,
+clear: style.Clear = .none,
+/// The shape of the pointer over the element, which its target and its
+/// element's payload hold.
+cursor: style.Cursor = .default,
+/// Where a paragraph puts its lines, which only an element that
+/// `Ui.openParagraph` opened reads, and where an element inside a
+/// paragraph stands on its line.
+text_align: inline_layout.TextAlign = .start,
+vertical_align: inline_layout.VerticalAlign = .baseline,
+/// A width or a height as the cascade holds it: its sizing, and what a
+/// `percent` adds, as `style.Box.width_offset` says, which one declaration
+/// sets together, as `calc(50% - 20px)` computes to both.
+pub const Size = struct {
+    sizing: style.Sizing = .auto,
+    offset: f32 = 0,
+};
 
 /// A property the cascade sets, one for each field.
 pub const Property = enum(u8) {
@@ -244,8 +263,48 @@ pub const Property = enum(u8) {
     mask_position,
     mask_repeat,
     blend,
+    float,
+    clear,
+    cursor,
+    text_align,
+    vertical_align,
+    // The parts of a field that a longhand sets on its own, one side of
+    // the padding or of a border's widths, after the fields. A part
+    // cascades on its own, and goes over its field only where it ranks
+    // above the declaration that set the field whole, so that `border`
+    // and `padding` set one property each, as they did before the sides
+    // could be set.
+    padding_top,
+    padding_right,
+    padding_bottom,
+    padding_left,
+    border_top_width,
+    border_right_width,
+    border_bottom_width,
+    border_left_width,
 
     pub const count = @typeInfo(Property).@"enum".field_names.len;
+
+    /// The property that sets this one whole, of which it is a part, or
+    /// null for a property of a field of its own.
+    pub fn whole(property: Property) ?Property {
+        return switch (property) {
+            .padding_top, .padding_right, .padding_bottom, .padding_left => .padding,
+            .border_top_width, .border_right_width, .border_bottom_width, .border_left_width => .border_widths,
+            else => null,
+        };
+    }
+
+    /// The side of its field that a part sets.
+    fn side(property: Property) enum { top, right, bottom, left } {
+        return switch (property) {
+            .padding_top, .border_top_width => .top,
+            .padding_right, .border_right_width => .right,
+            .padding_bottom, .border_bottom_width => .bottom,
+            .padding_left, .border_left_width => .left,
+            else => unreachable,
+        };
+    }
 
     /// Whether CSS inherits it: whether `unset` means `inherit`
     /// (css-cascade-5 §inherit-initial).
@@ -287,16 +346,42 @@ pub const Property = enum(u8) {
 };
 
 comptime {
-    for (@typeInfo(Property).@"enum".field_names, @typeInfo(Style).@"struct".field_names) |property, field| {
+    const fields = @typeInfo(Style).@"struct".field_names;
+    for (@typeInfo(Property).@"enum".field_names[0..fields.len], fields) |property, field| {
         std.debug.assert(std.mem.eql(u8, property, field));
+    }
+    for (@typeInfo(Property).@"enum".field_names[fields.len..]) |part| {
+        std.debug.assert(@field(Property, part).whole() != null);
     }
 }
 
 /// The properties each mapped CSS property sets, by its name as
-/// `css.properties.mapped` has it. `cursor` sets the tape's targets, which
-/// a restyle does not rebuild, so it sets none.
+/// `css.properties.mapped` has it.
 pub fn propertiesOf(name: []const u8) []const Property {
     const table = [_]struct { []const u8, []const Property }{
+        .{ "border-top", &.{ .border_top_width, .border_top_style, .border_top_color } },
+        .{ "border-right", &.{ .border_right_width, .border_right_style, .border_right_color } },
+        .{ "border-bottom", &.{ .border_bottom_width, .border_bottom_style, .border_bottom_color } },
+        .{ "border-left", &.{ .border_left_width, .border_left_style, .border_left_color } },
+        .{ "border-top-width", &.{.border_top_width} },
+        .{ "border-right-width", &.{.border_right_width} },
+        .{ "border-bottom-width", &.{.border_bottom_width} },
+        .{ "border-left-width", &.{.border_left_width} },
+        .{ "clear", &.{.clear} },
+        .{ "cursor", &.{.cursor} },
+        .{ "float", &.{.float} },
+        .{ "padding-top", &.{.padding_top} },
+        .{ "padding-right", &.{.padding_right} },
+        .{ "padding-bottom", &.{.padding_bottom} },
+        .{ "padding-left", &.{.padding_left} },
+        .{ "padding-block-start", &.{.padding_top} },
+        .{ "padding-inline-end", &.{.padding_right} },
+        .{ "padding-block-end", &.{.padding_bottom} },
+        .{ "padding-inline-start", &.{.padding_left} },
+        .{ "padding-block", &.{ .padding_top, .padding_bottom } },
+        .{ "padding-inline", &.{ .padding_left, .padding_right } },
+        .{ "text-align", &.{.text_align} },
+        .{ "vertical-align", &.{.vertical_align} },
         .{ "align-content", &.{ .align_content, .grid_align_content } },
         .{ "align-items", &.{ .align_cross, .grid_align_items } },
         .{ "align-self", &.{.align_self} },
@@ -435,6 +520,12 @@ pub const Value = union(enum) {
     filters: []const style.Filter,
     mask: ?*const style.Background,
     blend: style.Blend,
+    float: style.Float,
+    clear: style.Clear,
+    cursor: style.Cursor,
+    text_align: inline_layout.TextAlign,
+    vertical_align: inline_layout.VerticalAlign,
+    extent: Size,
 
     /// The CSS-wide keyword `name` is, compared as CSS compares keywords,
     /// or null for any other value.
@@ -476,29 +567,32 @@ pub const Value = union(enum) {
     /// The kind of value that a field of type `T` takes.
     fn kindOf(comptime T: type) std.meta.Tag(Value) {
         const kinds = .{
-            .{ style.Direction, .direction },                 .{ style.AlignMain, .align_main },
-            .{ style.AlignCross, .align_cross },              .{ style.Sizing, .sizing },
-            .{ geometry.Edges, .edges },                      .{ f32, .length },
-            .{ Color, .color },                               .{ ?style.Gradient, .gradient },
-            .{ geometry.Corners, .corners },                  .{ ?style.Shadow, .shadow },
-            .{ classes.Display, .display },                   .{ bool, .flag },
-            .{ style.FlexWrap, .wrap },                       .{ style.AlignContent, .align_content },
-            .{ style.AlignSelf, .align_self },                .{ style.Basis, .basis },
-            .{ i32, .integer },                               .{ style.Length, .size },
-            .{ style.BoxSizing, .box_sizing },                .{ classes.Tracks, .tracks },
-            .{ []const []const u8, .areas },                  .{ []const grid.TrackSize, .track_sizes },
-            .{ classes.AutoFlow, .auto_flow },                .{ grid.SelfAlignment, .self_alignment },
-            .{ grid.ContentAlignment, .content_alignment },   .{ grid.Line, .line },
-            .{ ?space.Mat4, .matrix },                        .{ style.Origin, .origin },
-            .{ style.TransformStyle, .transform_style },      .{ ?f32, .distance },
-            .{ style.BackfaceVisibility, .backface },         .{ classes.Overflow, .overflow },
-            .{ style.Position, .position },                   .{ ?i32, .level },
-            .{ style.BorderStyle, .border_style },            .{ ?Color, .side_color },
-            .{ []const style.Background, .layers },           .{ []const style.paint.Image, .images },
-            .{ []const style.paint.LayerSize, .layer_sizes }, .{ []const style.paint.Position, .positions },
-            .{ []const classes.Repeats, .repeats },           .{ []const style.paint.BoxEdge, .box_edges },
-            .{ ?*const style.ClipPath, .clip_path },          .{ []const style.Filter, .filters },
-            .{ ?*const style.Background, .mask },             .{ style.Blend, .blend },
+            .{ style.Direction, .direction },                  .{ style.AlignMain, .align_main },
+            .{ style.AlignCross, .align_cross },               .{ style.Sizing, .sizing },
+            .{ geometry.Edges, .edges },                       .{ f32, .length },
+            .{ Color, .color },                                .{ ?style.Gradient, .gradient },
+            .{ geometry.Corners, .corners },                   .{ ?style.Shadow, .shadow },
+            .{ classes.Display, .display },                    .{ bool, .flag },
+            .{ style.FlexWrap, .wrap },                        .{ style.AlignContent, .align_content },
+            .{ style.AlignSelf, .align_self },                 .{ style.Basis, .basis },
+            .{ i32, .integer },                                .{ style.Length, .size },
+            .{ style.BoxSizing, .box_sizing },                 .{ classes.Tracks, .tracks },
+            .{ []const []const u8, .areas },                   .{ []const grid.TrackSize, .track_sizes },
+            .{ classes.AutoFlow, .auto_flow },                 .{ grid.SelfAlignment, .self_alignment },
+            .{ grid.ContentAlignment, .content_alignment },    .{ grid.Line, .line },
+            .{ ?space.Mat4, .matrix },                         .{ style.Origin, .origin },
+            .{ style.TransformStyle, .transform_style },       .{ ?f32, .distance },
+            .{ style.BackfaceVisibility, .backface },          .{ classes.Overflow, .overflow },
+            .{ style.Position, .position },                    .{ ?i32, .level },
+            .{ style.BorderStyle, .border_style },             .{ ?Color, .side_color },
+            .{ []const style.Background, .layers },            .{ []const style.paint.Image, .images },
+            .{ []const style.paint.LayerSize, .layer_sizes },  .{ []const style.paint.Position, .positions },
+            .{ []const classes.Repeats, .repeats },            .{ []const style.paint.BoxEdge, .box_edges },
+            .{ ?*const style.ClipPath, .clip_path },           .{ []const style.Filter, .filters },
+            .{ ?*const style.Background, .mask },              .{ style.Blend, .blend },
+            .{ style.Float, .float },                          .{ style.Clear, .clear },
+            .{ style.Cursor, .cursor },                        .{ inline_layout.TextAlign, .text_align },
+            .{ inline_layout.VerticalAlign, .vertical_align }, .{ Size, .extent },
         };
         inline for (kinds) |kind| {
             if (kind[0] == T) return kind[1];
@@ -543,7 +637,9 @@ pub const initial: Style = .{
 pub fn declared(tape: *const Tape, node: u32) Style {
     const nodes = tape.nodes.slice();
     const decor: ?Tape.Decor = if (tape.decorOf(node)) |found| tape.decors.items[found] else null;
-    return fromColumns(nodes.items(.layout)[node], nodes.items(.paint)[node], decor).withRecords(.of(tape, node));
+    var result = fromColumns(nodes.items(.layout)[node], nodes.items(.paint)[node], decor).withRecords(.of(tape, node));
+    result.cursor = hit.handleOf(tape, node).cursor;
+    return result;
 }
 
 /// The style that an element's layout and paint columns and its decor, or
@@ -553,8 +649,8 @@ pub fn fromColumns(layout: Tape.Layout, paint: Tape.Paint, decor: ?Tape.Decor) S
         .direction = layout.direction,
         .align_main = layout.align_main,
         .align_cross = layout.align_cross,
-        .width = layout.width,
-        .height = layout.height,
+        .width = .{ .sizing = layout.width },
+        .height = .{ .sizing = layout.height },
         .padding = inside(layout.padding, paint.border_widths),
         .background = paint.background,
         .border_widths = paint.border_widths,
@@ -711,22 +807,34 @@ fn inside(insets: geometry.Edges, border: geometry.Edges) geometry.Edges {
 }
 
 /// What an element's records hold past its columns and decor: its flexbox,
-/// its grid, its 3D record and its clip, each one or none.
+/// its grid, its 3D record, its clip and its position, each one or none,
+/// and the alignment of the paragraph it opens and of its place on a line,
+/// or none. Of the paragraph and the place it keeps the alignment alone,
+/// so that every element restyled copies and compares two bytes more and
+/// not two records.
 pub const Records = struct {
     flexbox: ?Tape.Flexbox = null,
     grid: ?Tape.Grid = null,
     transform: ?Tape.Transform = null,
     clip: ?Tape.Clip = null,
     position: ?Tape.Position = null,
+    text_align: ?inline_layout.TextAlign = null,
+    vertical_align: ?inline_layout.VerticalAlign = null,
 
     /// The records of the element at `node`.
     pub fn of(tape: *const Tape, node: u32) Records {
+        // Written in place, so that the records go straight to where the
+        // caller keeps them: a result that `of` wrote first and returned
+        // took a copy of all of them, which every element restyled paid.
+        const paragraphs = tape.paragraphScratch();
         return .{
             .flexbox = if (find(Tape.Flexbox, tape.flexboxes.items, node)) |i| tape.flexboxes.items[i] else null,
             .grid = if (find(Tape.Grid, tape.grids.items, node)) |i| tape.grids.items[i] else null,
             .transform = if (tape.transformOf(node)) |i| tape.declaredTransforms()[i] else null,
             .clip = if (tape.clipOf(node)) |i| tape.clips.items[i] else null,
             .position = if (find(Tape.Position, tape.declaredPositions(), node)) |i| tape.declaredPositions()[i] else null,
+            .text_align = if (paragraphs) |found| (if (find(Tape.Paragraph, found.declared.items, node)) |i| found.declared.items[i].text_align else null) else null,
+            .vertical_align = if (paragraphs) |found| (if (find(Tape.InlineAlign, found.alignments.items, node)) |i| found.alignments.items[i].vertical_align else null) else null,
         };
     }
 
@@ -734,7 +842,8 @@ pub const Records = struct {
     /// paint wrote in them since.
     pub fn eql(a: Records, b: Records) bool {
         return std.meta.eql(a.flexbox, b.flexbox) and eqlGrid(a.grid, b.grid) and
-            eqlTransform(a.transform, b.transform) and eqlClip(a.clip, b.clip) and std.meta.eql(a.position, b.position);
+            eqlTransform(a.transform, b.transform) and eqlClip(a.clip, b.clip) and std.meta.eql(a.position, b.position) and
+            a.text_align == b.text_align and a.vertical_align == b.vertical_align;
     }
 
     fn eqlGrid(a: ?Tape.Grid, b: ?Tape.Grid) bool {
@@ -794,6 +903,10 @@ pub fn withRecords(s: Style, records: Records) Style {
         result.max_height = flexbox.max_height;
         result.aspect_ratio = flexbox.aspect_ratio;
         result.box_sizing = flexbox.box_sizing;
+        result.float = flexbox.float;
+        result.clear = flexbox.clear;
+        result.width.offset = flexbox.width_offset;
+        result.height.offset = flexbox.height_offset;
         if (flexbox.line_gap != 0) {
             const along = if (s.direction == .row) s.column_gap else s.row_gap;
             result.setGaps(along, flexbox.line_gap);
@@ -843,6 +956,8 @@ pub fn withRecords(s: Style, records: Records) Style {
         result.overflow_x = .hidden;
         result.overflow_y = .hidden;
     };
+    if (records.text_align) |text_align| result.text_align = text_align;
+    if (records.vertical_align) |vertical_align| result.vertical_align = vertical_align;
     return result;
 }
 
@@ -863,7 +978,12 @@ pub fn get(s: *const Style, property: Property) Value {
         .font_size => if (s.font_size) |size| .{ .length = size } else .inherit,
         .font_weight => if (s.font_weight) |weight| .{ .weight = weight } else .inherit,
         .line_height => if (s.line_height) |height| .{ .length = height } else .inherit,
-        inline else => |tag| .of(@FieldType(Style, @tagName(tag)), @field(s, @tagName(tag))),
+        // A part is known here, so that it reads its side as directly as a
+        // field is read and `get` stays small enough to be inlined.
+        inline else => |tag| if (comptime tag.whole() != null)
+            .{ .length = @field(@field(s, @tagName(tag.whole().?)), @tagName(tag.side())) }
+        else
+            .of(@FieldType(Style, @tagName(tag)), @field(s, @tagName(tag))),
     };
 }
 
@@ -876,7 +996,11 @@ pub fn set(s: *Style, property: Property, value: Value) void {
         .font_size => s.font_size = if (value == .inherit) null else value.length,
         .font_weight => s.font_weight = if (value == .inherit) null else value.weight,
         .line_height => s.line_height = if (value == .inherit) null else value.length,
-        inline else => |tag| @field(s, @tagName(tag)) = value.as(@FieldType(Style, @tagName(tag))),
+        inline else => |tag| if (comptime tag.whole() != null) {
+            @field(@field(s, @tagName(tag.whole().?)), @tagName(tag.side())) = value.length;
+        } else {
+            @field(s, @tagName(tag)) = value.as(@FieldType(Style, @tagName(tag)));
+        },
     }
 }
 
@@ -926,8 +1050,8 @@ pub fn layoutColumn(s: *const Style, base: Tape.Layout) Tape.Layout {
     column.direction = s.direction;
     column.align_main = s.align_main;
     column.align_cross = s.align_cross;
-    column.width = s.width;
-    column.height = s.height;
+    column.width = s.width.sizing;
+    column.height = s.height.sizing;
     column.padding = .{
         .top = s.border_widths.top + s.padding.top,
         .right = s.border_widths.right + s.padding.right,
@@ -1027,6 +1151,10 @@ pub fn nextRecords(
         .max_height = s.max_height,
         .aspect_ratio = s.aspect_ratio,
         .box_sizing = s.box_sizing,
+        .float = s.float,
+        .clear = s.clear,
+        .width_offset = s.width.offset,
+        .height_offset = s.height.offset,
     };
     if (declared_records.flexbox != null or !std.meta.eql(flexbox, Tape.Flexbox{ .node = node })) result.flexbox = flexbox;
 
@@ -1102,6 +1230,11 @@ pub fn nextRecords(
         .z_index = s.z_index,
     };
     if (declared_records.position != null or s.position != .static or s.z_index != null) result.position = placed;
+
+    // Only an element that its body opened as a paragraph has lines to put
+    // in place, and the body keeps the paragraph's record.
+    if (current.text_align != null) result.text_align = s.text_align;
+    if (declared_records.vertical_align != null or s.vertical_align != .baseline) result.vertical_align = s.vertical_align;
     return result;
 }
 
@@ -1139,6 +1272,23 @@ pub fn writeRecords(tape: *Tape, gpa: Allocator, node: u32, next: Records, curre
     } else if (current.position != null) {
         const placed = &tape.positionScratch().?.records;
         _ = placed.orderedRemove(find(Tape.Position, placed.items, node).?);
+    }
+
+    if (next.text_align) |text_align| {
+        const paragraphs = tape.paragraphScratch().?;
+        paragraphs.declared.items[find(Tape.Paragraph, paragraphs.declared.items, node).?].text_align = text_align;
+    }
+
+    if (next.vertical_align) |vertical_align| {
+        const record: Tape.InlineAlign = .{ .node = node, .vertical_align = vertical_align };
+        const found = if (tape.paragraphScratch()) |paragraphs| find(Tape.InlineAlign, paragraphs.alignments.items, node) else null;
+        if (found) |i| tape.paragraphScratch().?.alignments.items[i] = record else {
+            try tape.appendInlineAlign(gpa, record);
+            moveIntoPlace(Tape.InlineAlign, tape.paragraphScratch().?.alignments.items);
+        }
+    } else if (current.vertical_align != null) {
+        const alignments = &tape.paragraphScratch().?.alignments;
+        _ = alignments.orderedRemove(find(Tape.InlineAlign, alignments.items, node).?);
     }
 
     if (next.clip) |record| {
@@ -1531,4 +1681,165 @@ test "a gap the body declares stays between the children when a sheet turns the 
     try testing.expectEqual(30, tape.nodes.items(.layout)[4].gap);
     try testing.expectEqual(0, Records.of(tape, 1).flexbox.?.line_gap);
     try testing.expectEqual(0, Records.of(tape, 4).flexbox.?.line_gap);
+}
+
+test "every property a class maps sets a property of the cascade, so that a run-time sheet takes it too" {
+    for (properties.mapped) |entry| {
+        if (propertiesOf(entry.property).len == 0) {
+            std.debug.print("{s} sets nothing at run time\n", .{entry.property});
+            return error.TestExpectedEqual;
+        }
+    }
+}
+
+/// A sheet of the properties a run-time sheet missed before lane
+/// sheet-coverage: a side of the padding and of a border, a float and a
+/// clear, the alignments of a paragraph and of a box on its line, and a
+/// shape of the pointer, each class composable alone.
+const coverage_sheet =
+    \\.page { width: 300px; display: block }
+    \\.sides { padding: 4px; padding-left: 12px; border: 1px solid #000000; border-top: 3px dashed #ff0000; border-right-width: 6px; width: 40px; height: 20px }
+    \\.float { float: left; width: 30px; height: 30px; cursor: pointer }
+    \\.clear { clear: both; height: 10px; padding-block: 2px 3px; padding-inline: 1px }
+    \\.para { width: 200px; text-align: center }
+    \\.inline { vertical-align: middle; width: 10px; height: 10px }
+;
+
+const coverage_classes = classes.sheet(coverage_sheet);
+
+/// The page of `coverage_sheet` both ways, as `MappedPage` lays out its
+/// own: a paragraph takes its class's look and a box on its line its
+/// class's alignment when `compiled`.
+fn CoveragePage(comptime compiled: bool) type {
+    return struct {
+        pub const Props = struct {};
+
+        fn boxOf(comptime name: []const u8) style.Box {
+            if (compiled) return (style.Box{}).with(comptime coverage_classes.class(name).box);
+            const atoms = comptime &[_]Tape.Class{.named(name)};
+            return .{ .classes = atoms };
+        }
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const page = ui.open(boxOf("page"));
+            defer ui.close(page);
+            ui.close(ui.open(boxOf("sides")));
+            ui.close(ui.open(boxOf("float")));
+            ui.close(ui.open(boxOf("clear")));
+            const line = comptime coverage_classes.class("para").line;
+            const paragraph = ui.openParagraph(boxOf("para"), if (compiled) line.look() else .{});
+            defer ui.closeParagraph(paragraph);
+            ui.write("one two", .{});
+            ui.close(ui.open(boxOf("inline")));
+            if (compiled) ui.alignInline(comptime coverage_classes.class("inline").line.vertical_align.?);
+            ui.write("three", .{});
+        }
+    };
+}
+
+test "a run-time sheet sets a side's padding and border, a float, the alignments and a cursor as the classes compiled from it" {
+    try testing.expectEqual(0, coverage_classes.unmapped.len);
+    var compiled: TestWindow = try .init(testing.allocator, testing.io, CoveragePage(true), .{}, .{});
+    defer compiled.deinit();
+    try compiled.frame();
+    var cascaded: TestWindow = try .init(testing.allocator, testing.io, CoveragePage(false), .{}, .{ .sheet = coverage_sheet });
+    defer cascaded.deinit();
+    try cascaded.frame();
+    const expected = &compiled.core.views.items(.tape)[0];
+    const actual = &cascaded.core.views.items(.tape)[0];
+    try testing.expectEqual(expected.nodes.len, actual.nodes.len);
+    for (0..expected.nodes.len) |i| {
+        const node: u32 = @intCast(i);
+        const want = declared(expected, node);
+        const got = declared(actual, node);
+        inline for (@typeInfo(Style).@"struct".field_names) |name| {
+            if (!eqlDeep(@field(want, name), @field(got, name))) {
+                std.debug.print("element {d}: {s} differs\n", .{ node, name });
+                return error.TestExpectedEqual;
+            }
+        }
+        try testing.expectEqual(expected.nodes.items(.rect)[node], actual.nodes.items(.rect)[node]);
+    }
+    const nodes = actual.nodes.slice();
+    const sides = declared(actual, 1);
+    try testing.expectEqual(geometry.Edges{ .top = 4, .right = 4, .bottom = 4, .left = 12 }, sides.padding);
+    try testing.expectEqual(geometry.Edges{ .top = 3, .right = 6, .bottom = 1, .left = 1 }, sides.border_widths);
+    try testing.expectEqual(style.BorderStyle.dashed, sides.border_top_style);
+    try testing.expectEqual(Color.rgb(0xff0000), actual.decors.items[0].effect.border_colors.?.top);
+    // The content box starts inside the border and the padding of each side.
+    try testing.expectEqual(geometry.Edges{ .top = 7, .right = 10, .bottom = 5, .left = 13 }, nodes.items(.layout)[1].padding);
+    // The float stands at the left, the clear goes below it.
+    try testing.expectEqual(style.Float.left, declared(actual, 2).float);
+    try testing.expectEqual(nodes.items(.rect)[2].y + 30, nodes.items(.rect)[3].y);
+    try testing.expectEqual(hit.Handle{ .cursor = .pointer }, hit.handleOf(actual, 2));
+    try testing.expect(actual.targets.items[actual.targetOf(2).?].flags.handle);
+    try testing.expectEqual(inline_layout.TextAlign.center, actual.declaredParagraphs()[0].text_align);
+    try testing.expectEqual(inline_layout.VerticalAlign.middle, Records.of(actual, 7).vertical_align.?);
+}
+
+test "a part goes over its field only where it ranks above the declaration that set the field whole" {
+    const sheet =
+        \\.a { padding-left: 9px; border-top-width: 5px }
+        \\.b.c { padding: 2px; border-width: 1px }
+        \\.d { padding: 2px; border: 1px solid #000000 }
+        \\.d.e { padding-right: 7px; border-bottom: 4px solid #000000 }
+    ;
+    const Page = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const root = ui.open(.{});
+            defer ui.close(root);
+            ui.close(ui.open(.{ .classes = &.{ .named("a"), .named("b"), .named("c") } }));
+            ui.close(ui.open(.{ .classes = &.{ .named("d"), .named("e") } }));
+        }
+    };
+    var window: TestWindow = try .init(testing.allocator, testing.io, Page, .{}, .{ .sheet = sheet });
+    defer window.deinit();
+    try window.frame();
+    const tape = &window.core.views.items(.tape)[0];
+    // The whole of `.b.c` outranks the sides of `.a`.
+    try testing.expectEqual(geometry.Edges.all(2), declared(tape, 1).padding);
+    try testing.expectEqual(geometry.Edges.all(1), declared(tape, 1).border_widths);
+    // The sides of `.d.e` outrank the whole of `.d`.
+    try testing.expectEqual(geometry.Edges{ .top = 2, .right = 7, .bottom = 2, .left = 2 }, declared(tape, 2).padding);
+    try testing.expectEqual(geometry.Edges{ .top = 1, .right = 1, .bottom = 4, .left = 1 }, declared(tape, 2).border_widths);
+}
+
+/// A list whose sheet makes it a scroll container with a pointer's shape,
+/// in a window 100 by 100: five rows 20 high in a list 50 high.
+const SheetList = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *SheetList, ui: *Ui, _: Props) !void {
+        const list = ui.open(.{ .id = .named("list"), .classes = &.{.named("list")} });
+        defer ui.close(list);
+        for (0..5) |i| ui.close(ui.open(.{ .id = .index(i), .classes = &.{.named("row")} }));
+    }
+};
+
+test "a sheet's overflow makes a scroll container that the wheel scrolls, and its cursor shapes the pointer over it" {
+    const Harness = @import("../../testing/Harness.zig");
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const window = try harness.openWindow(SheetList, .{}, .{
+        .size = .{ .w = 100, .h = 100 },
+        .sheet = ".list { overflow: auto; height: 50px; width: 100px; cursor: pointer } .row { height: 20px; width: 100px; flex-shrink: 0 }",
+    });
+    const list: Harness.Target = .{ .id = .named("list") };
+    try window.scroll(list, .{ .y = 30 });
+    try testing.expectEqual(geometry.Point{ .y = 30 }, try window.scrollOffset(list));
+    try window.scroll(list, .{ .y = 100 });
+    try testing.expectEqual(geometry.Point{ .y = 50 }, try window.scrollOffset(list));
+    try window.hover(list);
+    try testing.expectEqual(.pointer, window.cursor());
+    // Without the sheet, the list neither scrolls nor shapes the pointer.
+    try window.window.setSheet(null, null);
+    try window.settle();
+    try window.moveTo(.{ .x = 1, .y = 1 });
+    try window.hover(list);
+    try testing.expectEqual(.default, window.cursor());
+    const tape = &window.window.core.views.items(.tape)[0];
+    try testing.expectEqual(null, tape.targetOf(0));
+    try testing.expectEqual(0, tape.nodes.items(.payload)[0]);
 }

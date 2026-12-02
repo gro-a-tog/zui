@@ -722,6 +722,20 @@ fn drawRecord(renderer: *Renderer, record: Record, placement: Placement, scale: 
             const source = Source.init(record, box) orelse return;
             const tint = unit(.{ record.color.r, record.color.g, record.color.b, record.color.a });
             var it = renderer.pixelsInside(box, clip);
+            if (!std.mem.allEqual(u16, &record.b, 0)) {
+                // Cut by the rounded corners that `b` holds, as a quad of
+                // those radii covers its pixels.
+                var shape = record;
+                shape.a = record.b;
+                shape.b = @splat(0);
+                const corners: Quad = .init(shape, box, scale);
+                while (it.next()) |pixel| {
+                    const covered, _ = corners.coverageAt(pixel.center);
+                    const straight = renderer.sample(.rgba8, record.page, source.positionUnder(pixel.center));
+                    renderer.blend(pixel, premultiplyUnit(straight * tint) * splat4(covered) * opacity);
+                }
+                return;
+            }
             while (it.next()) |pixel| {
                 const straight = renderer.sample(.rgba8, record.page, source.positionUnder(pixel.center));
                 renderer.blend(pixel, premultiplyUnit(straight * tint) * opacity);
