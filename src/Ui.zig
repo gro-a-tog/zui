@@ -37,6 +37,7 @@ const images = @import("image.zig");
 const inherit = @import("inherit.zig");
 const input = @import("input.zig");
 const Layer = @import("overlay/Layer.zig");
+const layers = @import("scene/layers.zig");
 const looks = @import("looks.zig");
 const paths = @import("path.zig");
 const Pointer = @import("Pointer.zig");
@@ -590,6 +591,104 @@ test "a text with no element around it that sets a style keeps the defaults" {
     try testing.expectEqualSlices([2]u32, &.{.{ 0x000000, 14 }}, try paintedText(&window, &buffer));
 }
 
+/// Declares each look of `all` as a constant and again as a value known only
+/// at run time, with `write` and with `print`, at the root of the body and
+/// inside an element that sets a text style.
+const Looks = struct {
+    const all = [_]style.Text{
+        .{},
+        .{ .size = 18, .line_height = 24 },
+        .{ .font = .{ .family = .mono }, .weight = .bold, .color = .rgb(0x102030), .wrap = .words, .overflow = .ellipsis, .max_lines = 2, .width = .fill },
+    };
+    /// The texts that `declare` writes for each look.
+    const per_look = 4;
+
+    pub const Props = struct { all: []const style.Text };
+
+    pub fn render(_: *Looks, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{});
+        defer ui.close(page);
+        declare(ui, props.all);
+        const styled = ui.open(.{});
+        defer ui.close(styled);
+        ui.styleText(.{ .font = .{ .family = .serif }, .size = 20, .color = .rgb(0xff0000) });
+        declare(ui, props.all);
+    }
+
+    fn declare(ui: *Ui, runtime: []const style.Text) void {
+        inline for (all, 0..) |look, index| {
+            ui.write("ab", look);
+            ui.write("ab", runtime[index]);
+            ui.print("{d}", .{index}, look);
+            ui.print("{d}", .{index}, runtime[index]);
+        }
+    }
+};
+
+test "a look known at compile time declares the text that the same look known at run time does" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Looks, .{ .all = &Looks.all }, .{});
+    defer window.deinit();
+    try window.frame();
+
+    const tape = window.core.tapeOf(Core.root);
+    const texts = tape.texts.items;
+    try testing.expectEqual(2 * Looks.per_look * Looks.all.len, texts.len);
+    var text_nodes: [2 * Looks.per_look * Looks.all.len]u32 = undefined;
+    var found: usize = 0;
+    for (tape.nodes.items(.kind), 0..) |kind, node| {
+        if (kind != .text) continue;
+        text_nodes[found] = @intCast(node);
+        found += 1;
+    }
+    const rects = tape.nodes.items(.rect);
+    var known: usize = 0;
+    while (known < texts.len) : (known += 2) {
+        const constant = texts[known];
+        const runtime = texts[known + 1];
+        try testing.expectEqualStrings(tape.textBytes(constant), tape.textBytes(runtime));
+        try testing.expectEqual(constant.font, runtime.font);
+        try testing.expectEqual(constant.size, runtime.size);
+        try testing.expectEqual(constant.line_height, runtime.line_height);
+        try testing.expectEqual(constant.color, runtime.color);
+        try testing.expectEqual(constant.color_source, runtime.color_source);
+        try testing.expectEqual(constant.own, runtime.own);
+        try testing.expectEqual(constant.wrap, runtime.wrap);
+        try testing.expectEqual(constant.overflow, runtime.overflow);
+        try testing.expectEqual(constant.max_lines, runtime.max_lines);
+        const constant_rect = rects[text_nodes[known]];
+        const runtime_rect = rects[text_nodes[known + 1]];
+        try testing.expectEqual([2]f32{ constant_rect.w, constant_rect.h }, [2]f32{ runtime_rect.w, runtime_rect.h });
+    }
+
+    // Both resolved what they should, and not the same wrong thing.
+    const Font = @FieldType(Tape.Text, "font");
+    const styled = Looks.per_look * Looks.all.len;
+    try testing.expectEqual(14, texts[0].size);
+    try testing.expectEqual(0, texts[0].color_source);
+    try testing.expectEqual(Font{ .family = .serif }, texts[styled].font);
+    try testing.expectEqual(20, texts[styled].size);
+    try testing.expectEqual(geometry.Color.rgb(0xff0000), texts[styled].color);
+    try testing.expectEqual(Tape.Own{}, texts[styled].own);
+    try testing.expectEqual(18, texts[styled + Looks.per_look].size);
+    try testing.expectEqual(24, texts[styled + Looks.per_look].line_height);
+    try testing.expectEqual(Tape.Own{ .size = true, .line_height = true }, texts[styled + Looks.per_look].own);
+    const own = texts[styled + 2 * Looks.per_look];
+    try testing.expectEqual(Font{ .family = .mono, .weight = .bold }, own.font);
+    try testing.expectEqual(geometry.Color.rgb(0x102030), own.color);
+    try testing.expectEqual(Tape.own_color, own.color_source);
+    try testing.expectEqual(style.Wrap.words, own.wrap);
+    try testing.expectEqual(2, own.max_lines);
+
+    var buffer: [2 * Looks.all.len * 6][2]u32 = undefined;
+    const painted = try paintedText(&window, &buffer);
+    try testing.expectEqual(buffer.len, painted.len);
+    var look: usize = 0;
+    while (look < painted.len) : (look += 6) {
+        try testing.expectEqualSlices([2]u32, painted[look..][0..2], painted[look + 2 ..][0..2]);
+        try testing.expectEqual(painted[look + 4], painted[look + 5]);
+    }
+}
+
 test "a second text style on the same element goes over the first, and both end at its close" {
     const Twice = struct {
         pub const Props = struct {};
@@ -821,7 +920,35 @@ fn hashMount(ui: *Ui, props: anytype) u64 {
 /// element around it that set it gave, with `styleText` or by a sheet.
 ///
 /// Named for `std.Io.Writer.writeAll`, as `print` is for the writer's.
-pub fn write(ui: *Ui, bytes: []const u8, look: style.Text) void {
+///
+/// Each call spends a branch of the compile-time quota of the function it
+/// stands in, as an inline call does, so a function that calls `write` and
+/// `print` more than a thousand times raises its quota with
+/// `@setEvalBranchQuota`.
+pub inline fn write(ui: *Ui, bytes: []const u8, look: style.Text) void {
+    // Inline only to learn whether the caller knows `look` and hand that to
+    // the body, as `std.mem.Allocator.allocAdvancedWithRetAddr` hands its
+    // body the size of a type. A tuple holds a value known at compile time
+    // in a field of its type. Written here and not in a function, since a
+    // call, even at compile time, spends a second branch of the quota.
+    if (@typeInfo(@TypeOf(.{look})).@"struct".field_attrs[0].@"comptime") return ui.writeKnown(bytes, look);
+    ui.writeAny(bytes, look);
+}
+
+/// `write` for a `look` the compiler knows, with a copy for each look in
+/// which the look resolves to constants. Out of line, so that a look costs
+/// the same however many places write it: the benchmark's grid of labels
+/// took 5.7 instructions a label fewer than with this copy inlined into its
+/// one caller.
+noinline fn writeKnown(ui: *Ui, bytes: []const u8, comptime look: style.Text) void {
+    if (ui.err != null) return;
+    const start = ui.tape.bytes.items.len;
+    ui.tape.bytes.appendSlice(ui.core.gpa, bytes) catch |err| return ui.failText(err);
+    ui.appendKnown(start, look) catch |err| return ui.failText(err);
+}
+
+/// `write` for a `look` known only at run time.
+fn writeAny(ui: *Ui, bytes: []const u8, look: style.Text) void {
     if (ui.err != null) return;
     const start = ui.tape.bytes.items.len;
     ui.tape.bytes.appendSlice(ui.core.gpa, bytes) catch |err| return ui.failText(err);
@@ -830,7 +957,24 @@ pub fn write(ui: *Ui, bytes: []const u8, look: style.Text) void {
 
 /// Declares a text element that shows `args` formatted by `fmt`, as
 /// `std.Io.Writer.print` formats them. The text goes straight into the tape.
-pub fn print(ui: *Ui, comptime fmt: []const u8, args: anytype, look: style.Text) void {
+/// Each call spends a branch of the compile-time quota, as `write` does.
+pub inline fn print(ui: *Ui, comptime fmt: []const u8, args: anytype, look: style.Text) void {
+    // Inline for the reason `write` is.
+    if (@typeInfo(@TypeOf(.{look})).@"struct".field_attrs[0].@"comptime") return ui.printKnown(fmt, args, look);
+    ui.printAny(fmt, args, look);
+}
+
+/// `print` for a `look` the compiler knows, with a copy for each format and
+/// look, which shares the copy of `appendKnown` for its look.
+fn printKnown(ui: *Ui, comptime fmt: []const u8, args: anytype, comptime look: style.Text) void {
+    if (ui.err != null) return;
+    const start = ui.tape.bytes.items.len;
+    ui.tape.bytes.print(ui.core.gpa, fmt, args) catch |err| return ui.failText(err);
+    ui.appendKnown(start, look) catch |err| return ui.failText(err);
+}
+
+/// `print` for a `look` known only at run time.
+fn printAny(ui: *Ui, comptime fmt: []const u8, args: anytype, look: style.Text) void {
     if (ui.err != null) return;
     const start = ui.tape.bytes.items.len;
     ui.tape.bytes.print(ui.core.gpa, fmt, args) catch |err| return ui.failText(err);
@@ -842,6 +986,16 @@ pub fn print(ui: *Ui, comptime fmt: []const u8, args: anytype, look: style.Text)
 /// 2 KiB in a release build.
 noinline fn appendPrinted(ui: *Ui, start: usize, look: style.Text) Allocator.Error!void {
     return ui.appendText(start, look);
+}
+
+/// `appendText` for a `look` the compiler knows, with a copy for each look,
+/// as `std.mem.Allocator.allocWithSizeAndAlignment` has one for each size,
+/// in which the look resolves to constants. The copy spends the quota of
+/// its inline calls once, and not in the function that writes the text,
+/// where an inline `write` that inlined `appendText` stopped the reference
+/// pages from compiling.
+fn appendKnown(ui: *Ui, start: usize, comptime look: style.Text) Allocator.Error!void {
+    return @call(.always_inline, appendText, .{ ui, start, look });
 }
 
 /// Opens a paragraph: an element that `box` sizes and paints, whose
@@ -918,11 +1072,10 @@ pub fn alignInline(ui: *Ui, value: paragraph.VerticalAlign) void {
 /// other case out of line, a call that never ran cost the benchmark's grid
 /// of labels 17 instructions a text in spills.
 ///
-/// A program that writes text in more than one place keeps `write` out of
-/// line, as every app does, and then resolves a `look` known at compile
-/// time at run time, about 110 instructions a label of the benchmark's
-/// grid. Making this function inline helps only a caller that inlines
-/// `write`, and made the out-of-line case cost more, so it stays a call.
+/// A `look` the compiler knows reaches it through `appendKnown`, which
+/// inlines it, whether or not `write` is inlined into its caller. Called
+/// out of line with such a look, it resolved the look at run time, about
+/// 110 instructions a label of the benchmark's grid.
 fn appendText(ui: *Ui, start: usize, look: style.Text) Allocator.Error!void {
     if (ui.scope_depth != 0) {
         const outer = ui.textStyle();
@@ -1671,6 +1824,9 @@ noinline fn appendDecor(ui: *Ui, decor: Tape.Decor) Allocator.Error!void {
     // An event pass paints nothing.
     if (ui.mode == .event) return;
     try ui.tape.decors.append(ui.core.gpa, decor);
+    if (decor.effect.backgrounds.len != 0 or decor.effect.mask != null) {
+        try layers.waitForPictures(&ui.core.scene.images, ui.core.gpa, decor.effect, ui.core.views.items(.key)[ui.current]);
+    }
 }
 
 /// Keeps what an element declared past layout and paint. Out of line, so

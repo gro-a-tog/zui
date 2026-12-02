@@ -14,6 +14,7 @@ const Color = geometry.Color;
 
 pub const BorderStyle = paint.BorderStyle;
 pub const BorderStyles = paint.BorderStyles;
+pub const BorderColors = paint.BorderColors;
 pub const Outline = paint.Outline;
 pub const Distance = paint.Distance;
 pub const Stop = paint.Stop;
@@ -424,6 +425,10 @@ pub const Border = struct {
     /// still takes its width in layout, unlike CSS's, which computes it to
     /// 0, so that a style alone never moves a box.
     styles: BorderStyles = .solid,
+    /// A color for each side, in place of `color`, or null when every side
+    /// takes `color`. A look that sets a border's color recolors the sides
+    /// whose color is `color`.
+    colors: ?BorderColors = null,
 };
 
 /// A shadow under an element: the element's rounded rectangle, moved, grown
@@ -1074,7 +1079,7 @@ pub const Box = struct {
     /// Whether the element paints anything of `style/paint.zig`: a border
     /// that is not solid, an outline, background layers, or an effect.
     pub inline fn hasEffect(box: Box) bool {
-        return !box.border.styles.isSolid() or box.outline != null or box.backgrounds.len != 0 or box.isGroup();
+        return !box.border.styles.isSolid() or box.border.colors != null or box.outline != null or box.backgrounds.len != 0 or box.isGroup();
     }
 
     /// Whether what the element and everything inside it paint draws into a

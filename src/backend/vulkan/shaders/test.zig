@@ -48,7 +48,9 @@ const Scene = struct {
     name: []const u8,
     frame: Host.Frame = .{},
     uploads: []const Upload = &.{},
-    records: []const Record,
+    records: []const Record = &.{},
+    /// The passes of an effect group, drawn in place of `records`.
+    passes: []const Pass = &.{},
 
     const Upload = struct {
         format: zui.scene.AtlasFormat,
@@ -57,6 +59,40 @@ const Scene = struct {
         texels: []const u8,
     };
 };
+
+/// A pass of an effect group, laid out as `scene.Record` is, as
+/// `Effects.zig` writes one: `record.frag` says what each kind reads of
+/// `a`, `b` and `flags`. Its kind is past those `scene.Record.Kind` names.
+const Pass = extern struct {
+    rect: zui.geometry.Rect,
+    a: [4]u16,
+    b: [4]u16 = @splat(0),
+    color: Color = .transparent,
+    border_color: Color = .transparent,
+    kind: Kind,
+    flags: u8 = 0,
+    page: u16 = 0,
+    end_color: Color = .transparent,
+
+    const Kind = enum(u8) { blur_across = 16, blur_down = 17, color = 18, bake = 19, composite = 20, backdrop = 21, drop = 22 };
+
+    /// No shape in `b[1]`.
+    const no_shape = std.math.maxInt(u16);
+
+    /// The pass of color function `function` with `amount`, as
+    /// `Effects.zig` packs one.
+    fn colorFunction(rect: zui.geometry.Rect, source: [4]u16, function: u16, amount: f32) Pass {
+        const bits: u32 = @bitCast(amount);
+        return .{ .rect = rect, .a = source, .b = .{ @truncate(bits), @truncate(bits >> 16), function, 0 }, .kind = .color };
+    }
+};
+
+comptime {
+    std.debug.assert(@sizeOf(Pass) == @sizeOf(Record));
+    std.debug.assert(@offsetOf(Pass, "kind") == @offsetOf(Record, "kind"));
+    std.debug.assert(@offsetOf(Pass, "flags") == @offsetOf(Record, "padding"));
+    std.debug.assert(@offsetOf(Pass, "b") == @offsetOf(Record, "b"));
+}
 
 /// A pixel a test expects: x, y, then red, green, blue and alpha as the
 /// target holds them, premultiplied.
@@ -91,7 +127,8 @@ const Drawing = struct {
         for (programs, &drawing.pixels) |program, *pixels| {
             var compiled: Host.Program = try .init(host, program.shaders);
             defer compiled.deinit(host);
-            try host.draw(compiled, scene.frame, scene.records, pixels);
+            const bytes = if (scene.passes.len != 0) std.mem.sliceAsBytes(scene.passes) else std.mem.sliceAsBytes(scene.records);
+            try host.draw(compiled, scene.frame, bytes, pixels);
             try save(scene.name, program.name, pixels);
         }
         return drawing;
@@ -438,6 +475,163 @@ const scenes = struct {
             .quad(.{ .rect = .{ .x = 40.5, .y = 30, .w = 0.5, .h = 12 }, .background = .rgb(0xffffff) }),
         },
     };
+
+    /// A border in each style: dashed, dotted, a side of each of double,
+    /// groove, ridge and inset, and outset beside a hidden side and none.
+    pub const styled: Scene = .{
+        .name = "styled",
+        .frame = .{ .background = .rgb(0x202020) },
+        .records = &.{
+            .styledQuad(.{ .rect = .{ .x = 2, .y = 2, .w = 28, .h = 28 }, .background = blue, .border_color = yellow, .border_widths = .all(3) }, .all(.dashed)),
+            .styledQuad(.{ .rect = .{ .x = 34, .y = 2, .w = 28, .h = 28 }, .border_color = orange, .border_widths = .all(4), .corner_radii = .all(6) }, .all(.dotted)),
+            .styledQuad(.{ .rect = .{ .x = 2, .y = 34, .w = 28, .h = 28 }, .background = .rgb(0xe0e0e0), .border_color = .rgb(0x8040c0), .border_widths = .all(6) }, .{ .top = .double, .right = .groove, .bottom = .ridge, .left = .inset }),
+            .styledQuad(.{ .rect = .{ .x = 34, .y = 34, .w = 28, .h = 28 }, .background = blue, .border_color = .rgb(0x808080), .border_widths = .{ .top = 5, .right = 5, .bottom = 3, .left = 3 } }, .{ .top = .outset, .right = .outset, .bottom = .hidden, .left = .none }),
+        },
+    };
+
+    /// Ramps, the spans of gradients of many stops: a line of three stops,
+    /// a repeating line, a radial and a conic gradient.
+    pub const ramps: Scene = .{
+        .name = "ramps",
+        .records = &.{
+            .ramp(.{ .x = 0, .y = 2, .w = 64, .h = 12 }, .{}, .{ .shape = .linear, .origin = .{}, .size = .{ 64, 12 }, .angle = 90, .range = .{ 0, 0.5 }, .from = .rgb(0xff0000), .to = .rgb(0x00ff00), .extends_before = true }),
+            .ramp(.{ .x = 0, .y = 2, .w = 64, .h = 12 }, .{}, .{ .shape = .linear, .origin = .{}, .size = .{ 64, 12 }, .angle = 90, .range = .{ 0.5, 1 }, .from = .rgb(0x00ff00), .to = .rgb(0x0000ff), .extends_after = true }),
+            .ramp(.{ .x = 0, .y = 16, .w = 64, .h = 8 }, .{}, .{ .shape = .linear, .repeating = true, .origin = .{}, .size = .{ 8, 8 }, .angle = 90, .range = .{ 0, 1 }, .from = .rgb(0xffffff), .to = .rgb(0x000000), .extends_before = true, .extends_after = true }),
+            .ramp(.{ .x = 0, .y = 26, .w = 30, .h = 36 }, .all(6), .{ .shape = .radial, .origin = .{ .x = 15, .y = 18 }, .size = .{ 14, 18 }, .range = .{ 0, 1 }, .from = .rgb(0xffcc00), .to = .rgba(0x2040c080), .extends_before = true, .extends_after = true }),
+            .ramp(.{ .x = 32, .y = 26, .w = 32, .h = 36 }, .{}, .{ .shape = .conic, .origin = .{ .x = 16, .y = 18 }, .size = .{ 1, 0 }, .angle = 30, .range = .{ 0, 1 }, .from = .rgb(0xff0000), .to = .rgb(0x0000ff), .extends_before = true, .extends_after = true }),
+        },
+    };
+
+    /// Steps of a blur across and down, wide and narrow, over the source
+    /// of four colors.
+    pub const blurs: Scene = .{
+        .name = "blurs",
+        .frame = .{ .source = .rgba8 },
+        .uploads = &effect_uploads,
+        .passes = &.{
+            .{ .rect = .{ .x = 0, .y = 0, .w = 32, .h = 32 }, .a = effect_source, .b = .{ 128, 0, 0, 0 }, .kind = .blur_across },
+            .{ .rect = .{ .x = 32, .y = 0, .w = 32, .h = 32 }, .a = effect_source, .b = .{ 128, 0, 0, 0 }, .kind = .blur_down },
+            .{ .rect = .{ .x = 0, .y = 32, .w = 32, .h = 32 }, .a = effect_source, .b = .{ 32, 0, 0, 0 }, .kind = .blur_across },
+        },
+    };
+
+    /// Each color function of filter-effects-1 on the source of four
+    /// colors, and three of them at amounts between their ends.
+    pub const colors: Scene = .{
+        .name = "colors",
+        .frame = .{ .source = .rgba8 },
+        .uploads = &effect_uploads,
+        .passes = &.{
+            .colorFunction(.{ .x = 0, .y = 0, .w = 16, .h = 16 }, effect_source, 1, 1.5),
+            .colorFunction(.{ .x = 16, .y = 0, .w = 16, .h = 16 }, effect_source, 2, 0.5),
+            .colorFunction(.{ .x = 32, .y = 0, .w = 16, .h = 16 }, effect_source, 3, 1),
+            .colorFunction(.{ .x = 48, .y = 0, .w = 16, .h = 16 }, effect_source, 4, 90),
+            .colorFunction(.{ .x = 0, .y = 16, .w = 16, .h = 16 }, effect_source, 5, 1),
+            .colorFunction(.{ .x = 16, .y = 16, .w = 16, .h = 16 }, effect_source, 6, 0.5),
+            .colorFunction(.{ .x = 32, .y = 16, .w = 16, .h = 16 }, effect_source, 7, 2),
+            .colorFunction(.{ .x = 48, .y = 16, .w = 16, .h = 16 }, effect_source, 8, 1),
+            .colorFunction(.{ .x = 0, .y = 32, .w = 16, .h = 16 }, effect_source, 3, 0.5),
+            .colorFunction(.{ .x = 16, .y = 32, .w = 16, .h = 16 }, effect_source, 5, 0.3),
+            .colorFunction(.{ .x = 32, .y = 32, .w = 16, .h = 16 }, effect_source, 8, 0.4),
+        },
+    };
+
+    /// The pass that multiplies a group by its mask and cuts it to its
+    /// clip path: by the mask, by each shape of css-shapes-1, and by both.
+    pub const bakes: Scene = .{
+        .name = "bakes",
+        .frame = .{ .source = .rgba8, .shapes = &bake_shapes },
+        .uploads = &effect_uploads,
+        .passes = &.{
+            .{ .rect = .{ .x = 0, .y = 0, .w = 16, .h = 16 }, .a = effect_source, .b = .{ 48, Pass.no_shape, 0, 0 }, .flags = 1, .kind = .bake },
+            .{ .rect = .{ .x = 16, .y = 0, .w = 16, .h = 16 }, .a = effect_source, .b = .{ 0, 0, 0, 0 }, .kind = .bake },
+            .{ .rect = .{ .x = 32, .y = 0, .w = 16, .h = 16 }, .a = effect_source, .b = .{ 0, 3, 0, 0 }, .kind = .bake },
+            .{ .rect = .{ .x = 48, .y = 0, .w = 16, .h = 16 }, .a = effect_source, .b = .{ 0, 5, 0, 0 }, .kind = .bake },
+            .{ .rect = .{ .x = 0, .y = 16, .w = 16, .h = 16 }, .a = effect_source, .b = .{ 0, 9, 0, 0 }, .kind = .bake },
+            .{ .rect = .{ .x = 16, .y = 16, .w = 16, .h = 16 }, .a = effect_source, .b = .{ 32, 11, 0, 0 }, .flags = 1, .kind = .bake },
+        },
+    };
+
+    /// The source composited over the stripes with each blend mode of
+    /// compositing-1, `normal` first.
+    pub const composites: Scene = .{
+        .name = "composites",
+        .frame = .{ .source = .rgba8 },
+        .uploads = &effect_uploads,
+        .passes = &composite_passes,
+    };
+
+    /// The first step of a drop shadow: the source's alpha, moved and
+    /// colored, at two offsets.
+    pub const drops: Scene = .{
+        .name = "drops",
+        .frame = .{ .source = .rgba8 },
+        .uploads = &effect_uploads,
+        .passes = &.{
+            .{ .rect = .{ .x = 0, .y = 0, .w = 24, .h = 24 }, .a = effect_source, .b = .{ 3, @bitCast(@as(i16, -2)), 0, 0 }, .color = .rgba(0x00000080), .kind = .drop },
+            .{ .rect = .{ .x = 32, .y = 32, .w = 24, .h = 24 }, .a = effect_source, .b = .{ @bitCast(@as(i16, -4)), 5, 0, 0 }, .color = blue, .kind = .drop },
+        },
+    };
+
+    /// A backdrop filter's picture, cut to a rounded border box.
+    pub const backdrop: Scene = .{
+        .name = "backdrop",
+        .frame = .{ .source = .rgba8, .shapes = &.{ .{ 5, 0, 0, 0 }, .{ 4.5, 4, 40, 39.5 }, .{ 10, 4, 14, 0 } } },
+        .uploads = &effect_uploads,
+        .passes = &.{
+            .{ .rect = .{ .x = 4, .y = 4, .w = 41, .h = 40 }, .a = .{ 4, 4, 41, 40 }, .b = .{ 0, 0, 0, 0 }, .kind = .backdrop },
+        },
+    };
+};
+
+/// Page 0 of the `rgba8` atlas for the passes, premultiplied as the layers
+/// of an effect group hold colors: stripes of red and blue four texels
+/// wide in the top-left 48 by 48, the passes' backdrop; the source of four
+/// colors, 16 by 16 at 48, 0: red, half-transparent green, blue and grey;
+/// and a mask whose alpha rises to the right along the bottom.
+const effect_page: [64 * 64 * 4]u8 = page: {
+    @setEvalBranchQuota(100_000);
+    var texels: [64 * 64 * 4]u8 = @splat(0);
+    for (0..64) |y| for (0..64) |x| {
+        const texel: [4]u8 = if (x < 48 and y < 48)
+            (if ((x / 4) % 2 == 0) .{ 255, 0, 0, 255 } else .{ 0, 0, 255, 255 })
+        else if (x >= 48 and y < 16)
+            (if (y < 8) (if (x < 56) .{ 255, 0, 0, 255 } else .{ 0, 128, 0, 128 }) else (if (x < 56) .{ 0, 0, 255, 255 } else .{ 128, 128, 128, 255 }))
+        else if (y >= 48 and x < 48)
+            @splat(@intCast(x * 5))
+        else
+            @splat(0);
+        texels[(y * 64 + x) * 4 ..][0..4].* = texel;
+    };
+    break :page texels;
+};
+const effect_uploads = [_]Scene.Upload{
+    .{ .format = .rgba8, .page = 0, .rect = .{ .x = 0, .y = 0, .w = 64, .h = 64 }, .texels = &effect_page },
+};
+/// The source of four colors, as a pass reads it.
+const effect_source: [4]u16 = .{ 48, 0, 16, 16 };
+
+/// The shapes of `scenes.bakes`, in device pixels of the target: an inset
+/// with rounded corners at 0, an ellipse at 3, a triangle at 5, a circle
+/// at 9, and a circle at 11 that the last pass cuts its masked source to.
+const bake_shapes = [_][4]f32{
+    .{ 1, 0, 0, 0 },   .{ 18, 2, 12, 12 }, .{ 4, 2, 4, 0 },
+    .{ 2, 0, 0, 0 },   .{ 40, 8, 7, 4.5 }, .{ 3, 3, 0, 0 },
+    .{ 56, 1, 0, 0 },  .{ 63, 15, 0, 0 },  .{ 49, 15, 0, 0 },
+    .{ 4, 0, 0, 0 },   .{ 8, 24, 6.5, 0 }, .{ 4, 0, 0, 0 },
+    .{ 24, 24, 7, 0 },
+};
+
+/// The source composited with each blend mode, in cells of 12 by 12, four
+/// across, `normal` first.
+const composite_passes: [12]Pass = passes: {
+    var made: [12]Pass = undefined;
+    for (&made, 0..) |*pass, mode| {
+        const x: f32 = @floatFromInt((mode % 4) * 12);
+        const y: f32 = @floatFromInt((mode / 4) * 12);
+        pass.* = .{ .rect = .{ .x = x, .y = y, .w = 12, .h = 12 }, .a = .{ 50, 2, 12, 12 }, .b = .{ mode, 0, 0, 0 }, .kind = .composite };
+    }
+    break :passes made;
 };
 
 test "a quad shows its background inside its rectangle and nothing outside" {
@@ -840,6 +1034,104 @@ test "four half-planes cut a quad hard to their common part" {
     });
 }
 
+test "a styled border draws each side in its style over the background" {
+    const drawing: Drawing = try .init(scenes.styled);
+    try drawing.expectPixels(&.{
+        // A dashed side ends in a whole dash at each corner.
+        .{ 3, 3, yellow_pixel },
+        .{ 15, 15, blue_pixel },
+        // An outset side at the top rises: WebKit's lighter grey.
+        .{ 48, 35, .{ 212, 212, 212, 255 } },
+        // A hidden side and a side of no style show the background.
+        .{ 48, 61, blue_pixel },
+        .{ 35, 48, blue_pixel },
+    });
+}
+
+test "a ramp draws its span of a gradient and leaves the rest to the next" {
+    const drawing: Drawing = try .init(scenes.ramps);
+    try drawing.expectPixels(&.{
+        // Three stops along 64 pixels: red, green at the middle, blue.
+        .{ 0, 8, .{ 251, 4, 0, 255 } },
+        .{ 31, 8, .{ 4, 251, 0, 255 } },
+        .{ 63, 8, .{ 0, 4, 251, 255 } },
+        // A line that repeats every 8 pixels, from white to black.
+        .{ 0, 20, .{ 239, 239, 239, 255 } },
+        .{ 4, 20, .{ 112, 112, 112, 255 } },
+        .{ 8, 20, .{ 239, 239, 239, 255 } },
+    });
+}
+
+test "a blur pass mixes the source along its axis and reads nothing past it" {
+    const drawing: Drawing = try .init(scenes.blurs);
+    try drawing.expectPixels(&.{
+        .{ 30, 2, nothing },
+        // Within two texels of red on every side, a narrow blur is red.
+        .{ 2, 34, .{ 255, 0, 0, 255 } },
+    });
+}
+
+test "a color pass applies its function to the premultiplied source" {
+    const drawing: Drawing = try .init(scenes.colors);
+    try drawing.expectPixels(&.{
+        // Brightness 1.5 keeps red and lightens grey.
+        .{ 2, 2, .{ 255, 0, 0, 255 } },
+        .{ 10, 10, .{ 192, 192, 192, 255 } },
+        // Half-transparent green stays half transparent.
+        .{ 10, 2, .{ 0, 128, 0, 128 } },
+        // Grayscale makes red its luminance.
+        .{ 34, 2, .{ 54, 54, 54, 255 } },
+        // Invert makes blue yellow.
+        .{ 2, 26, .{ 255, 255, 0, 255 } },
+        // Opacity halves red.
+        .{ 18, 18, .{ 128, 0, 0, 128 } },
+    });
+}
+
+test "a bake pass multiplies the source by the mask and cuts it to its shape" {
+    const drawing: Drawing = try .init(scenes.bakes);
+    try drawing.expectPixels(&.{
+        // The mask's alpha under the pixel is 10 of 255.
+        .{ 2, 2, .{ 10, 0, 0, 10 } },
+        .{ 16, 0, nothing },
+        .{ 23, 7, .{ 255, 0, 0, 255 } },
+        .{ 8, 24, .{ 128, 128, 128, 255 } },
+        .{ 0, 16, nothing },
+    });
+}
+
+test "a composite pass mixes the source with the backdrop by its blend mode" {
+    const drawing: Drawing = try .init(scenes.composites);
+    try drawing.expectPixels(&.{
+        .{ 1, 1, .{ 255, 0, 0, 255 } },
+        // Red multiplied by blue is black.
+        .{ 13, 1, .{ 0, 0, 0, 255 } },
+        // Red screened over red is red, and over blue magenta.
+        .{ 25, 1, .{ 255, 0, 0, 255 } },
+        .{ 29, 1, .{ 255, 0, 255, 255 } },
+    });
+}
+
+test "a drop pass takes the source's alpha from where its offset moves it, in its color" {
+    const drawing: Drawing = try .init(scenes.drops);
+    try drawing.expectPixels(&.{
+        // From 50, 4 of the atlas, opaque red, in half-transparent black.
+        .{ 5, 2, .{ 0, 0, 0, 128 } },
+        // From 46, 4, left of the source.
+        .{ 1, 2, nothing },
+        // From 58, 0 of the atlas, half-transparent green, in blue.
+        .{ 38, 37, .{ 16, 32, 96, 128 } },
+    });
+}
+
+test "a backdrop pass shows the filtered picture inside the rounded box" {
+    const drawing: Drawing = try .init(scenes.backdrop);
+    try drawing.expectPixels(&.{
+        .{ 20, 20, .{ 0, 0, 255, 255 } },
+        .{ 4, 4, nothing },
+    });
+}
+
 test "the Zig shader draws every scene as the GLSL shader does" {
     const gpa = std.testing.allocator;
     const io = std.testing.io;
@@ -862,5 +1154,6 @@ test "the Zig shader draws every scene as the GLSL shader does" {
     const path = try std.mem.print(&path_buffer, "{s}/zig-vs-glsl.txt", .{build_options.images_dir});
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = report.written() });
 
-    try std.testing.expect(largest <= tolerance);
+    // The owner decided that the two differ in no channel of any pixel.
+    try std.testing.expectEqual(0, largest);
 }

@@ -588,6 +588,7 @@ pub const Decor = struct {
 /// names them.
 pub const Effect = struct {
     border_styles: style.BorderStyles = .solid,
+    border_colors: ?style.BorderColors = null,
     outline: ?style.Outline = null,
     backgrounds: []const style.Background = &.{},
     clip_path: ?*const style.ClipPath = null,
@@ -599,6 +600,7 @@ pub const Effect = struct {
     pub fn init(box: style.Box) Effect {
         return .{
             .border_styles = box.border.styles,
+            .border_colors = box.border.colors,
             .outline = box.outline,
             .backgrounds = box.backgrounds,
             .clip_path = box.clip_path,

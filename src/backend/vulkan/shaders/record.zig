@@ -15,6 +15,14 @@
 //! storage buffer on `test/compiler/storage_buffer_opengl`. std has no
 //! shader, and gives the specialization constant, `std.spirv.specConst`.
 //!
+//! It draws everything the GLSL shader draws: quads, glyphs, images,
+//! shadows and gradients, the ramps of gradients of many stops, borders
+//! whose sides have styles, and the passes of an effect group, which
+//! `Effects.zig` writes. Where GLSL compiles a function to an instruction
+//! of GLSL.std.450 that no Zig builtin becomes, such as `atan`, `mix` and
+//! `length`, or to `OpFMod`, which `@mod` spells out in other steps, inline
+//! assembly emits that instruction, so that the driver rounds both alike.
+//!
 //! One step of the projective path differs in form from the GLSL shader
 //! and not in what it draws. The backend has no way to end an invocation,
 //! so a pixel outside a half-plane ends with `OpKill` from inline assembly
@@ -30,11 +38,22 @@ const Vec2 = @Vector(2, f32);
 const Vec3 = @Vector(3, f32);
 const Vec4 = @Vector(4, f32);
 
-/// The values of `scene.Record.Kind` the stages tell apart.
+/// The values of `scene.Record.Kind` the stages tell apart, and the kinds
+/// past them that only the stages and `Effects.zig` know: a ramp and a
+/// styled quad, which `record.vert` tells apart from a gradient and a quad,
+/// and the passes of an effect group.
 const kind_quad = 0;
 const kind_glyph = 1;
 const kind_shadow = 3;
 const kind_gradient = 4;
+const kind_ramp = 5;
+const kind_styled = 6;
+const kind_blur_across = 16;
+const kind_blur_down = 17;
+const kind_color = 18;
+const kind_bake = 19;
+const kind_composite = 20;
+const kind_drop = 22;
 
 /// The number of steps in a turn of a gradient's angle, as `scene.Record`
 /// has it.
@@ -43,6 +62,11 @@ const angle_steps = 65536.0;
 /// The number of fixed-point steps in one logical pixel, as `scene.Record`
 /// has it.
 const fixed_steps = 64.0;
+
+/// The steps of a ramp, as `scene.Record.Ramp` has them.
+const ramp_length_steps = 16.0;
+const ramp_range_steps = 4096.0;
+const ramp_turn_steps = 32768.0;
 
 const Frame = extern struct {
     /// The size of the target, in logical pixels.
@@ -96,6 +120,16 @@ const rgba8 = @extern(*addrspace(.constant) const SampledAtlas, .{
     .name = "rgba8",
     .decoration = .{ .descriptor = .{ .set = 0, .binding = 1 } },
 });
+/// An effect group's mask and its copy of what is behind it, which only its
+/// passes read, as `record.frag` says.
+const layer_mask = @extern(*addrspace(.constant) const SampledAtlas, .{
+    .name = "layer_mask",
+    .decoration = .{ .descriptor = .{ .set = 0, .binding = 2 } },
+});
+const layer_backdrop = @extern(*addrspace(.constant) const SampledAtlas, .{
+    .name = "layer_backdrop",
+    .decoration = .{ .descriptor = .{ .set = 0, .binding = 3 } },
+});
 
 /// The fields of a `scene.Record`, as the vertex stage receives them.
 const record = struct {
@@ -107,6 +141,9 @@ const record = struct {
     const kind = @extern(*addrspace(.input) const u32, .{ .name = "kind", .decoration = .{ .location = 5 } });
     const page = @extern(*addrspace(.input) const u32, .{ .name = "page", .decoration = .{ .location = 6 } });
     const end_color = @extern(*addrspace(.input) const Vec4, .{ .name = "end_color", .decoration = .{ .location = 7 } });
+    /// The record's `padding`, which marks a ramp and holds its shape and
+    /// flags.
+    const flags = @extern(*addrspace(.input) const u32, .{ .name = "flags", .decoration = .{ .location = 8 } });
 };
 
 const vertex_index = @extern(*addrspace(.input) const u32, .{ .name = "vertex_index" });
@@ -164,11 +201,14 @@ export fn vertex() callconv(.spirv_vertex) void {
 
     const tint = premultiplied(record.color.*);
     out.fill.* = tint * vec4(frame.opacity);
-    out.layer.* = @floatFromInt(record.page.*);
+    const page = record.page.*;
+    out.layer.* = @floatFromInt(page);
     const kind = record.kind.*;
+    const flags = record.flags.*;
     const is_blurred = kind == kind_shadow and record.b.*[0] != 0 and @min(size[0], size[1]) > 0.0;
-    const drawn_kind: u32 = if (kind == kind_shadow and !is_blurred) kind_quad else kind;
-    out.kind.* = drawn_kind;
+    var drawn_kind: u32 = if (kind == kind_shadow and !is_blurred) kind_quad else kind;
+    if (kind == kind_gradient and flags != 0) drawn_kind = kind_ramp;
+    if (kind == kind_quad and page != 0) drawn_kind = kind_styled;
 
     var texel = vec2(0);
     var texel_bounds = vec4(0);
@@ -184,7 +224,7 @@ export fn vertex() callconv(.spirv_vertex) void {
 
     const a: Vec4 = @floatFromInt(record.a.*);
     const b: Vec4 = @floatFromInt(record.b.*);
-    if (drawn_kind == kind_quad or drawn_kind == kind_gradient) {
+    if (drawn_kind == kind_quad or drawn_kind == kind_gradient or drawn_kind == kind_ramp or drawn_kind == kind_styled) {
         const half_size = size * vec2(frame.scale * 0.5);
         const center = (origin + size * vec2(0.5)) * vec2(frame.scale);
         const to_device = frame.scale / fixed_steps;
@@ -202,8 +242,28 @@ export fn vertex() callconv(.spirv_vertex) void {
 
         corner += (unit * vec2(2.0) - vec2(1.0)) * vec2(0.5 / frame.scale);
 
+        if (drawn_kind == kind_styled) {
+            const dark = shade(record.border_color.*, true);
+            const light = shade(record.border_color.*, false);
+            fill_end = (premultiplied(dark) + tint * vec4(1.0 - dark[3])) * vec4(frame.opacity);
+            band_end = (premultiplied(light) + tint * vec4(1.0 - light[3])) * vec4(frame.opacity);
+        }
+        if (drawn_kind == kind_ramp) {
+            const shape = flags & 3;
+            const raw = record.b.*;
+            const ramp_origin = (origin + Vec2{ signed16(raw[0]), signed16(raw[1]) } / vec2(ramp_length_steps)) * vec2(frame.scale);
+            const ramp_size: Vec2 = if (shape == 2) .{ b[2] / ramp_turn_steps, 0.0 } else Vec2{ b[2], b[3] } / vec2(ramp_length_steps) * vec2(frame.scale);
+            texel_bounds = .{ ramp_origin[0], ramp_origin[1], ramp_size[0], ramp_size[1] };
+            const range_bytes: @Vector(4, u32) = @intFromFloat(@round(record.border_color.* * vec4(255.0)));
+            const t0 = signed16(range_bytes[0] | (range_bytes[1] << 8)) / ramp_range_steps;
+            const t1 = signed16(range_bytes[2] | (range_bytes[3] << 8)) / ramp_range_steps;
+            const turn = @as(f32, @floatFromInt(page)) / angle_steps;
+            inner = .{ t0, t1, if (shape == 1) turn else (if (shape == 0) turn * 6.28318530717959 else turn), @floatFromInt(flags & 31) };
+            fill_end = premultiplied(record.end_color.*) * vec4(frame.opacity);
+            band = vec4(0);
+        }
         if (drawn_kind == kind_gradient) {
-            const angle = @as(f32, @floatFromInt(record.page.*)) * (6.28318530717959 / angle_steps);
+            const angle = @as(f32, @floatFromInt(page)) * (6.28318530717959 / angle_steps);
             const direction: Vec2 = .{ @sin(angle), -@cos(angle) };
             const line = @max(@abs(2.0 * half_size[0] * direction[0]) + @abs(2.0 * half_size[1] * direction[1]), 1e-6);
             const from_center = corner * vec2(frame.scale) - center;
@@ -252,11 +312,7 @@ export fn vertex() callconv(.spirv_vertex) void {
     }
 
     out.texel.* = texel;
-    out.texel_bounds.* = texel_bounds;
-    out.outer.* = outer;
-    out.inner.* = inner;
     out.radii.* = radii;
-    out.widths.* = widths;
     out.limits.* = limits;
     out.band.* = band;
     out.along.* = along;
@@ -264,6 +320,24 @@ export fn vertex() callconv(.spirv_vertex) void {
     out.band_end.* = band_end;
     out.cuts.* = .{ 0, 0 };
     out.plane.* = vec2(0);
+
+    if (kind >= kind_blur_across) {
+        // A pass of an effect group, as `record.vert` lays one out.
+        out.kind.* = kind;
+        const placed = Vec2{ rect[0], rect[1] } + unit * size;
+        out.texel_bounds.* = a;
+        out.outer.* = .{ rect[0] * frame.scale, rect[1] * frame.scale, size[0] * frame.scale, size[1] * frame.scale };
+        out.widths.* = b;
+        out.inner.* = .{ @floatFromInt(flags), 0.0, 0.0, 0.0 };
+        const clip = placed / frame.viewport * vec2(2.0) - vec2(1.0);
+        position.* = .{ clip[0], clip[1], 0.0, 1.0 };
+        return;
+    }
+    out.kind.* = drawn_kind;
+    out.texel_bounds.* = texel_bounds;
+    out.outer.* = outer;
+    out.inner.* = inner;
+    out.widths.* = widths;
 
     if (!isProjective()) {
         const clip = corner / frame.viewport * vec2(2.0) - vec2(1.0);
@@ -277,7 +351,7 @@ export fn vertex() callconv(.spirv_vertex) void {
     const exact = origin + unit * size;
     var grown = exact;
     const at = mapPoint(map_x, map_y, map_w, exact);
-    const is_grown = drawn_kind == kind_quad or drawn_kind == kind_gradient or is_blurred;
+    const is_grown = drawn_kind == kind_quad or drawn_kind == kind_gradient or drawn_kind == kind_ramp or drawn_kind == kind_styled or is_blurred;
     if (is_grown and at[2] > 0.0) {
         const at_xy: Vec2 = .{ at[0], at[1] };
         const along_x = (Vec2{ map_x[0], map_y[0] } * vec2(at[2]) - at_xy * vec2(map_w[0])) / vec2(at[2] * at[2]);
@@ -288,7 +362,7 @@ export fn vertex() callconv(.spirv_vertex) void {
         grown = exact + (unit * vec2(2.0) - vec2(1.0)) * (vec2(blur) + vec2(0.5) * reach);
     }
     if (drawn_kind == kind_gradient) {
-        const angle = @as(f32, @floatFromInt(record.page.*)) * (6.28318530717959 / angle_steps);
+        const angle = @as(f32, @floatFromInt(page)) * (6.28318530717959 / angle_steps);
         const direction: Vec2 = .{ @sin(angle), -@cos(angle) };
         const line = @max(@abs(2.0 * outer[2] * direction[0]) + @abs(2.0 * outer[3] * direction[1]), 1e-6);
         const from_center = grown * vec2(frame.scale) - Vec2{ outer[0], outer[1] };
@@ -305,6 +379,10 @@ export fn vertex() callconv(.spirv_vertex) void {
 export fn fragment() callconv(.{ .spirv_fragment = .{} }) void {
     const fill = in.fill.*;
     const kind = in.kind.*;
+    if (kind >= kind_blur_across) {
+        pixel.* = pass(kind);
+        return;
+    }
     const is_projective = isProjective();
     var at: Vec2 = .{ frag_coord.*[0], frag_coord.*[1] };
     var dx = vec2(0);
@@ -323,7 +401,9 @@ export fn fragment() callconv(.{ .spirv_fragment = .{} }) void {
         if (is_outside) asm volatile ("OpKill");
         at = point;
     }
-    if (kind == kind_quad or kind == kind_gradient) {
+    if (kind == kind_ramp) {
+        pixel.* = ramp(at, is_projective, dx, dy);
+    } else if (kind == kind_quad or kind == kind_gradient or kind == kind_styled) {
         const radii = in.radii.*;
         const widths = in.widths.*;
         const limits = in.limits.*;
@@ -360,6 +440,9 @@ export fn fragment() callconv(.{ .spirv_fragment = .{} }) void {
 
         var background = fill;
         var border = in.band.*;
+        if (kind == kind_styled and outer_coverage > inner_coverage) {
+            border = styledSide(at, background, from_outer, from_inner, width);
+        }
         if (kind == kind_gradient) {
             const t = vec4(clamp(in.along.*, 0.0, 1.0));
             background = fill + (in.fill_end.* - fill) * t;
@@ -393,6 +476,162 @@ export fn fragment() callconv(.{ .spirv_fragment = .{} }) void {
             pixel.* = fill * Vec4{ straight[0] * straight[3], straight[1] * straight[3], straight[2] * straight[3], straight[3] };
         }
     }
+}
+
+/// The color of a ramp at `at`, as `record.frag` draws it: `record.vert`
+/// puts its origin and sizes in `texel_bounds`, and its range, its angle
+/// and its flags in `inner`.
+fn ramp(at: Vec2, is_projective: bool, dx: Vec2, dy: Vec2) Vec4 {
+    const outer = in.outer.*;
+    const inner = in.inner.*;
+    const bounds = in.texel_bounds.*;
+    const radii = in.radii.*;
+    const from_outer = at - Vec2{ outer[0], outer[1] };
+    const outer_half_size: Vec2 = .{ outer[2], outer[3] };
+    const covered = if (is_projective)
+        coverageInPlane(from_outer, outer_half_size, cornerRadius(from_outer, radii), dx, dy)
+    else
+        coverage(@abs(from_outer) - outer_half_size, vec2(cornerRadius(from_outer, radii)), outer_half_size, in.limits.*[0]);
+    const flags: u32 = @intFromFloat(inner[3] + 0.5);
+    const shape = flags & 3;
+    const repeating = flags & 4 != 0;
+    const from_origin = at - Vec2{ bounds[0], bounds[1] };
+    var t: f32 = undefined;
+    if (shape == 0) {
+        const direction: Vec2 = .{ @sin(inner[2]), -@cos(inner[2]) };
+        if (repeating) {
+            t = std.spirv.dot(from_origin, direction) / @max(bounds[2], 1e-6);
+        } else {
+            const box_size: Vec2 = .{ bounds[2], bounds[3] };
+            const line = @max(@abs(box_size[0] * direction[0]) + @abs(box_size[1] * direction[1]), 1e-6);
+            t = std.spirv.dot(from_origin - box_size * vec2(0.5), direction) / line + 0.5;
+        }
+    } else if (shape == 1) {
+        t = glslLength(from_origin / @max(Vec2{ bounds[2], bounds[3] }, vec2(1e-6))) - inner[2];
+    } else {
+        const turn = atan2(from_origin[0], -from_origin[1]) / 6.28318530717959;
+        t = fmod(turn - inner[2], 1.0) / @max(bounds[2], 1e-6);
+    }
+    if (repeating) t -= @floor(t);
+    const is_inside = (flags & 8 != 0 or t >= inner[0]) and (flags & 16 != 0 or t < inner[1]);
+    const share = if (inner[1] > inner[0]) clamp((t - inner[0]) / (inner[1] - inner[0]), 0.0, 1.0) else (if (t >= inner[1]) @as(f32, 1.0) else 0.0);
+    return if (is_inside) mix(in.fill.*, in.fill_end.*, share) * vec4(covered) else vec4(0);
+}
+
+/// What a styled border shows at `at`, over `background`: the side whose
+/// edge is nearest as a share of its width, the left, then the top and the
+/// bottom, on a tie, in its style, as `record.frag` draws it.
+fn styledSide(at: Vec2, background: Vec4, from_outer: Vec2, from_inner: Vec2, width_at: Vec2) Vec4 {
+    const outer = in.outer.*;
+    const inner = in.inner.*;
+    const widths = in.widths.*;
+    const radii = in.radii.*;
+    const box_min = Vec2{ outer[0], outer[1] } - Vec2{ outer[2], outer[3] };
+    const box_max = Vec2{ outer[0], outer[1] } + Vec2{ outer[2], outer[3] };
+    const distances: Vec4 = .{ at[1] - box_min[1], box_max[0] - at[0], box_max[1] - at[1], at[0] - box_min[0] };
+    var side: u32 = 0;
+    var best: f32 = 1e30;
+    inline for (.{ 3, 0, 2, 1 }) |candidate| {
+        if (widths[candidate] > 0.0) {
+            const share = distances[candidate] / widths[candidate];
+            if (share < best) {
+                best = share;
+                side = candidate;
+            }
+        }
+    }
+    const width = component(widths, side);
+    const into = -edgeDistance(@abs(from_outer) - Vec2{ outer[2], outer[3] }, vec2(cornerRadius(from_outer, radii)));
+    const out_of = edgeDistance(@abs(from_inner) - Vec2{ inner[2], inner[3] }, @max(vec2(cornerRadius(from_inner, radii)) - width_at, vec2(0)));
+    const across = if (into + out_of > 0.0) width * clamp(into / (into + out_of), 0.0, 1.0) else 0.0;
+    const is_across = side == 0 or side == 2;
+    const along = if (is_across) at[0] - box_min[0] else at[1] - box_min[1];
+    const side_length = if (is_across) box_max[0] - box_min[0] else box_max[1] - box_min[1];
+    const code: u32 = @intFromFloat(in.layer.* + 0.5);
+    // One less than `style.BorderStyle`, as `record.frag` numbers them.
+    const style_index = ((code >> @intCast(4 * side)) & 15) -% 1;
+    const is_top_left = side == 0 or side == 3;
+    var shown: f32 = 1.0;
+    var color = in.band.*;
+    if (style_index <= 1) {
+        shown = 0.0;
+    } else if (style_index == 3 or style_index == 4) {
+        shown = dashCoverage(along, side_length, width, style_index == 4);
+    } else if (style_index == 5 and width >= 3.0) {
+        const outer_stripe = @floor(width / 3.0);
+        const inner_start = @ceil(width * 2.0 / 3.0);
+        shown = @max(clamp(outer_stripe - across + 0.5, 0.0, 1.0), clamp(across - inner_start + 0.5, 0.0, 1.0));
+    } else if (style_index == 8 or style_index == 9) {
+        color = if (is_top_left == (style_index == 8)) in.fill_end.* else in.band_end.*;
+    } else if (style_index == 6 or style_index == 7) {
+        const outer_darker = is_top_left == (style_index == 6);
+        const outer_color = if (outer_darker) in.fill_end.* else in.band_end.*;
+        const inner_color = if (outer_darker) in.band_end.* else in.fill_end.*;
+        color = mix(inner_color, outer_color, clamp(width / 2.0 - across + 0.5, 0.0, 1.0));
+    }
+    return mix(background, color, shown);
+}
+
+/// A pass of an effect group, as `record.frag` draws each: `record.vert`
+/// gives it its source's rectangle in `texel_bounds`, where it draws in
+/// `outer`, and its `b` in `widths`.
+fn pass(kind: u32) Vec4 {
+    const bounds = in.texel_bounds.*;
+    const outer = in.outer.*;
+    const widths = in.widths.*;
+    const here: Vec2 = .{ frag_coord.*[0], frag_coord.*[1] };
+    const at = Vec2{ bounds[0], bounds[1] } + (here - Vec2{ outer[0], outer[1] });
+    if (kind == kind_blur_across or kind == kind_blur_down) {
+        const deviation = widths[0] / 64.0;
+        const radius: i32 = @intFromFloat(@ceil(3.0 * deviation));
+        const step_by: Vec2 = if (kind == kind_blur_across) .{ 1.0, 0.0 } else .{ 0.0, 1.0 };
+        var sum = vec4(0);
+        var total: f32 = 0;
+        var i: i32 = -radius;
+        while (i <= radius) : (i += 1) {
+            const x: f32 = @floatFromInt(i);
+            const weight = @exp(-(x * x) / (2.0 * deviation * deviation));
+            total += weight;
+            sum += sourceAt(at + step_by * vec2(x)) * vec4(weight);
+        }
+        return sum / vec4(total);
+    }
+    if (kind == kind_color) {
+        const low: u32 = @intFromFloat(widths[0] + 0.5);
+        const high: u32 = @intFromFloat(widths[1] + 0.5);
+        const amount: f32 = @bitCast(low | (high << 16));
+        return colorFunction(@intFromFloat(widths[2] + 0.5), amount, sourceAt(at));
+    }
+    if (kind == kind_bake) {
+        var color = sourceAt(at);
+        const flags: u32 = @intFromFloat(in.inner.*[0] + 0.5);
+        if (flags & 1 != 0) {
+            const mask_at = here + Vec2{ 0.0, widths[0] };
+            color *= vec4(sample(layer_mask, mask_at, 0.0)[3]);
+        }
+        if (widths[1] < 65535.0) color *= vec4(shapeCoverage(@intFromFloat(widths[1] + 0.5), here));
+        return color;
+    }
+    if (kind == kind_drop) {
+        const offset: Vec2 = .{ signed16(@intFromFloat(widths[0] + 0.5)), signed16(@intFromFloat(widths[1] + 0.5)) };
+        return in.fill.* * vec4(sourceAt(at - offset)[3]);
+    }
+    if (kind == kind_composite) {
+        const source = sourceAt(at);
+        const mode: u32 = @intFromFloat(widths[0] + 0.5);
+        if (mode == 0 or source[3] <= 0.0) return source;
+        const backdrop = sample(layer_backdrop, here, 0.0);
+        const cs = Vec3{ source[0], source[1], source[2] } / @as(Vec3, @splat(source[3]));
+        const cb: Vec3 = if (backdrop[3] > 0.0) Vec3{ backdrop[0], backdrop[1], backdrop[2] } / @as(Vec3, @splat(backdrop[3])) else @splat(0.0);
+        const mixed: Vec3 = .{ blendChannel(mode, cb[0], cs[0]), blendChannel(mode, cb[1], cs[1]), blendChannel(mode, cb[2], cs[2]) };
+        const result = @as(Vec3, @splat(source[3])) * (@as(Vec3, @splat(1.0 - backdrop[3])) * cs + @as(Vec3, @splat(backdrop[3])) * mixed);
+        return .{ result[0], result[1], result[2], source[3] };
+    }
+    // A backdrop filter's picture, in place of what is behind it inside the
+    // element's rounded border box.
+    const covered = shapeCoverage(@intFromFloat(widths[1] + 0.5), here);
+    const behind = sourceAt(at);
+    return .{ behind[0] * covered, behind[1] * covered, behind[2] * covered, covered };
 }
 
 fn vec2(value: f32) Vec2 {
@@ -539,4 +778,304 @@ fn sample(atlas: *addrspace(.constant) const SampledAtlas, at: Vec2, layer: f32)
           [uv] "" (uv),
           [level] "" (@as(f32, 0.0)),
     );
+}
+
+/// Component `index` of `vector`, for an index known only at run time.
+fn component(vector: Vec4, index: u32) f32 {
+    return switch (index) {
+        0 => vector[0],
+        1 => vector[1],
+        2 => vector[2],
+        else => vector[3],
+    };
+}
+
+/// GLSL's `mix` of two colors by one share, the `FMix` of GLSL.std.450
+/// that `record.frag` compiles to, so that the two round alike.
+fn mix(from: Vec4, to: Vec4, share: f32) Vec4 {
+    return asm (
+        \\%glsl = OpExtInstImport "GLSL.std.450"
+        \\%ret  = OpExtInst %Vec4 %glsl 46 %from %to %share
+        : [ret] "" (-> Vec4),
+        : [Vec4] "t" (Vec4),
+          [from] "" (from),
+          [to] "" (to),
+          [share] "" (vec4(share)),
+    );
+}
+
+/// GLSL's `length`, the `Length` of GLSL.std.450.
+fn glslLength(vector: Vec2) f32 {
+    return asm (
+        \\%glsl = OpExtInstImport "GLSL.std.450"
+        \\%ret  = OpExtInst %f32 %glsl 66 %vector
+        : [ret] "" (-> f32),
+        : [f32] "t" (f32),
+          [vector] "" (vector),
+    );
+}
+
+/// GLSL's `atan(y, x)`, the `Atan2` of GLSL.std.450, which std has no
+/// builtin for.
+fn atan2(y: f32, x: f32) f32 {
+    return asm (
+        \\%glsl = OpExtInstImport "GLSL.std.450"
+        \\%ret  = OpExtInst %f32 %glsl 25 %y %x
+        : [ret] "" (-> f32),
+        : [f32] "t" (f32),
+          [y] "" (y),
+          [x] "" (x),
+    );
+}
+
+/// GLSL's `mod` of floats, `OpFMod`, which `@mod` spells out in other
+/// steps.
+fn fmod(x: f32, y: f32) f32 {
+    return asm (
+        \\%ret = OpFMod %f32 %x %y
+        : [ret] "" (-> f32),
+        : [f32] "t" (f32),
+          [x] "" (x),
+          [y] "" (y),
+    );
+}
+
+/// A signed number of steps from 16 bits as the record holds them.
+fn signed16(bits: u32) f32 {
+    const value: i32 = @bitCast(bits);
+    return @floatFromInt(value - (if (bits >= 32768) @as(i32, 65536) else 0));
+}
+
+/// The relative luminance of WCAG 2, of a color with straight alpha.
+fn luminance(color: Vec3) f32 {
+    var linear: Vec3 = undefined;
+    inline for (0..3) |i| {
+        const c = color[i];
+        const low = c / 12.92;
+        const high = pow((c + 0.055) / 1.055, 2.4);
+        linear[i] = low + (high - low) * (if (c < 0.04045) @as(f32, 0.0) else 1.0);
+    }
+    return std.spirv.dot(linear, Vec3{ 0.2126, 0.7152, 0.0722 });
+}
+
+/// WebKit's `Color::lightened` and `Color::darkened`, as `record.vert` has
+/// them.
+fn lightened(c: Vec4) Vec4 {
+    if (c[0] == 0.0 and c[1] == 0.0 and c[2] == 0.0) return .{ 84.0 / 255.0, 84.0 / 255.0, 84.0 / 255.0, c[3] };
+    const v = @max(c[0], @max(c[1], c[2]));
+    const by = @min(1.0, v + 0.33) / v;
+    return .{ c[0] * by, c[1] * by, c[2] * by, c[3] };
+}
+
+fn darkened(c: Vec4) Vec4 {
+    if (c[0] == 1.0 and c[1] == 1.0 and c[2] == 1.0 and c[3] == 1.0) return .{ 171.0 / 255.0, 171.0 / 255.0, 171.0 / 255.0, 1.0 };
+    const v = @max(c[0], @max(c[1], c[2]));
+    const by = @max(0.0, (v - 0.33) / v);
+    return .{ c[0] * by, c[1] * by, c[2] * by, c[3] };
+}
+
+/// The color an inset, outset, groove or ridge border shows on a side that
+/// sinks, or rises when `darker` is false, as `record.vert` shades it.
+fn shade(c: Vec4, darker: bool) Vec4 {
+    const l = luminance(.{ c[0], c[1], c[2] });
+    if (l <= 0.014443844) return if (darker) lightened(c) else lightened(lightened(c));
+    if (darker) return darkened(c);
+    return if (l > 0.83077) c else lightened(c);
+}
+
+/// The signed distance from a pixel's center to the edge of a rectangle
+/// with rounded corners, negative inside, as `record.frag` measures it.
+fn edgeDistance(from_corner: Vec2, corner_radii: Vec2) f32 {
+    const from_center = from_corner + corner_radii;
+    if (@min(corner_radii[0], corner_radii[1]) > 0.0 and @min(from_center[0], from_center[1]) > 0.0) {
+        const k0 = length(from_center / corner_radii);
+        const k1 = length(from_center / (corner_radii * corner_radii));
+        return @max(k0 * (k0 - 1.0) / k1, @max(from_corner[0], from_corner[1]));
+    }
+    return @max(from_corner[0], from_corner[1]);
+}
+
+/// Where the dashes of a line start within their pattern, as `record.frag`
+/// says.
+fn patternOffset(pattern_length: f32, line: f32) f32 {
+    var offset = pattern_length;
+    const segments = @floor(line / pattern_length);
+    const remainder = line - segments * pattern_length;
+    const is_odd = fmod(segments, 2.0) == 1.0;
+    if (is_odd and remainder != 0.0) {
+        offset -= remainder / 2.0;
+    } else if (!is_odd) {
+        offset += if (remainder != 0.0) offset - (pattern_length + remainder) / 2.0 else pattern_length / 2.0;
+    }
+    return offset;
+}
+
+/// How much of a pixel `along` a dashed or dotted side covers, as
+/// `record.frag` lays the dashes out.
+fn dashCoverage(along: f32, side_length: f32, width: f32, dotted: bool) f32 {
+    const corner = if (dotted) width else @min(2.0 * width, @max(width, side_length / 3.0));
+    const ends = @max(clamp(corner - along + 0.5, 0.0, 1.0), clamp(along - (side_length - corner) + 0.5, 0.0, 1.0));
+    const between = side_length - 2.0 * corner;
+    const pattern_length = if (dotted) width else @min(3.0 * width, @max(width, between / 3.0));
+    if (between <= pattern_length + 1.0) return ends;
+    if (along < corner or along > side_length - corner) return ends;
+    const phase = fmod(along - corner + patternOffset(pattern_length, between), 2.0 * pattern_length);
+    const inside = if (phase < pattern_length) @min(phase, pattern_length - phase) else -@min(phase - pattern_length, 2.0 * pattern_length - phase);
+    return @max(ends, clamp(inside + 0.5, 0.0, 1.0));
+}
+
+/// A texel of a pass's source at the center `at`, in texels, or nothing
+/// outside the source's rectangle.
+fn sourceAt(at: Vec2) Vec4 {
+    const bounds = in.texel_bounds.*;
+    if (at[0] < bounds[0] or at[1] < bounds[1] or at[0] >= bounds[0] + bounds[2] or at[1] >= bounds[1] + bounds[3]) return vec4(0);
+    return sample(a8, at, 0.0);
+}
+
+/// An estimate of the signed distance from a point to an ellipse.
+fn ellipseDistance(from_center: Vec2, radii: Vec2) f32 {
+    const k0 = glslLength(from_center / radii);
+    const k1 = glslLength(from_center / (radii * radii));
+    if (k1 == 0.0) return -@min(radii[0], radii[1]);
+    return k0 * (k0 - 1.0) / k1;
+}
+
+/// How much of the pixel centered on `p` the shape at `index` in `planes`
+/// covers, as `record.frag` measures a clip path's shapes.
+fn shapeCoverage(index: u32, p: Vec2) f32 {
+    const head = planes.data[index];
+    const shape: u32 = @intFromFloat(head[0] + 0.5);
+    if (shape == 1 or shape == 5) {
+        const r = planes.data[index + 1];
+        const corners = planes.data[index + 2];
+        const half_size = Vec2{ r[2], r[3] } * vec2(0.5);
+        if (@min(half_size[0], half_size[1]) <= 0.0) return 0.0;
+        const from_center = p - (Vec2{ r[0], r[1] } + half_size);
+        const radius = @min(cornerRadius(from_center, corners), @min(half_size[0], half_size[1]));
+        if (shape == 5) return coverage(@abs(from_center) - half_size, vec2(radius), half_size, 1.0);
+        const q = @abs(from_center) - half_size + vec2(radius);
+        const d = glslLength(@max(q, vec2(0.0))) + @min(@max(q[0], q[1]), 0.0) - radius;
+        return clamp(0.5 - d, 0.0, 1.0);
+    }
+    if (shape == 2) {
+        const e = planes.data[index + 1];
+        if (!(e[2] > 0.0 and e[3] > 0.0)) return 0.0;
+        return clamp(0.5 - ellipseDistance(p - Vec2{ e[0], e[1] }, .{ e[2], e[3] }), 0.0, 1.0);
+    }
+    if (shape == 4) {
+        const c = planes.data[index + 1];
+        return clamp(c[2] - glslLength(p - Vec2{ c[0], c[1] }) + 0.5, 0.0, 1.0);
+    }
+    if (shape == 3) {
+        const n: u32 = @intFromFloat(head[1] + 0.5);
+        var winding: i32 = 0;
+        var nearest: f32 = 1e30;
+        var i: u32 = 0;
+        while (i < n) : (i += 1) {
+            const from = planes.data[index + 1 + i];
+            const to = planes.data[index + 1 + (i + 1) % n];
+            const a: Vec2 = .{ from[0], from[1] };
+            const b: Vec2 = .{ to[0], to[1] };
+            const edge = b - a;
+            const t = clamp(std.spirv.dot(p - a, edge) / @max(std.spirv.dot(edge, edge), 1e-12), 0.0, 1.0);
+            nearest = @min(nearest, glslLength(p - (a + edge * vec2(t))));
+            const cross_z = edge[0] * (p[1] - a[1]) - edge[1] * (p[0] - a[0]);
+            if (a[1] <= p[1]) {
+                if (b[1] > p[1] and cross_z > 0.0) winding += 1;
+            } else if (b[1] <= p[1] and cross_z < 0.0) {
+                winding -= 1;
+            }
+        }
+        return clamp(0.5 + (if (winding != 0) nearest else -nearest), 0.0, 1.0);
+    }
+    return 1.0;
+}
+
+/// A color function of filter-effects-1 on a premultiplied color, as
+/// `record.frag` applies it: 1 brightness, 2 contrast, 3 grayscale, 4
+/// hue-rotate, 5 invert, 6 opacity, 7 saturate, 8 sepia. A matrix is three
+/// rows, and multiplies a color column by column, as GLSL's does.
+fn colorFunction(function: u32, amount: f32, color: Vec4) Vec4 {
+    if (color[3] <= 0.0) return vec4(0);
+    const c = Vec3{ color[0], color[1], color[2] } / @as(Vec3, @splat(color[3]));
+    var alpha = color[3];
+    var m: [3]Vec3 = .{ .{ 1, 0, 0 }, .{ 0, 1, 0 }, .{ 0, 0, 1 } };
+    var add: Vec3 = @splat(0.0);
+    if (function == 1) {
+        m = diagonal(@max(amount, 0.0));
+    } else if (function == 2) {
+        const a = @max(amount, 0.0);
+        m = diagonal(a);
+        add = @splat(0.5 - 0.5 * a);
+    } else if (function == 3) {
+        const g = 1.0 - clamp(amount, 0.0, 1.0);
+        m = .{
+            .{ 0.2126 + 0.7874 * g, 0.7152 - 0.7152 * g, 0.0722 - 0.0722 * g },
+            .{ 0.2126 - 0.2126 * g, 0.7152 + 0.2848 * g, 0.0722 - 0.0722 * g },
+            .{ 0.2126 - 0.2126 * g, 0.7152 - 0.7152 * g, 0.0722 + 0.9278 * g },
+        };
+    } else if (function == 4) {
+        const r = amount * (6.28318530717959 / 360.0);
+        const co = @cos(r);
+        const si = @sin(r);
+        m = .{
+            .{ 0.213 + co * 0.787 - si * 0.213, 0.715 - co * 0.715 - si * 0.715, 0.072 - co * 0.072 + si * 0.928 },
+            .{ 0.213 - co * 0.213 + si * 0.143, 0.715 + co * 0.285 + si * 0.140, 0.072 - co * 0.072 - si * 0.283 },
+            .{ 0.213 - co * 0.213 - si * 0.787, 0.715 - co * 0.715 + si * 0.715, 0.072 + co * 0.928 + si * 0.072 },
+        };
+    } else if (function == 5) {
+        const a = clamp(amount, 0.0, 1.0);
+        m = diagonal(1.0 - 2.0 * a);
+        add = @splat(a);
+    } else if (function == 6) {
+        alpha *= clamp(amount, 0.0, 1.0);
+    } else if (function == 7) {
+        const a = @max(amount, 0.0);
+        m = .{
+            .{ 0.213 + 0.787 * a, 0.715 - 0.715 * a, 0.072 - 0.072 * a },
+            .{ 0.213 - 0.213 * a, 0.715 + 0.285 * a, 0.072 - 0.072 * a },
+            .{ 0.213 - 0.213 * a, 0.715 - 0.715 * a, 0.072 + 0.928 * a },
+        };
+    } else if (function == 8) {
+        const a = 1.0 - clamp(amount, 0.0, 1.0);
+        m = .{
+            .{ 0.393 + 0.607 * a, 0.769 - 0.769 * a, 0.189 - 0.189 * a },
+            .{ 0.349 - 0.349 * a, 0.686 + 0.314 * a, 0.168 - 0.168 * a },
+            .{ 0.272 - 0.272 * a, 0.534 - 0.534 * a, 0.131 + 0.869 * a },
+        };
+    }
+    const columns: [3]Vec3 = .{ .{ m[0][0], m[1][0], m[2][0] }, .{ m[0][1], m[1][1], m[2][1] }, .{ m[0][2], m[1][2], m[2][2] } };
+    const product = columns[0] * @as(Vec3, @splat(c[0])) + columns[1] * @as(Vec3, @splat(c[1])) + columns[2] * @as(Vec3, @splat(c[2]));
+    const result = @min(@max(product + add, @as(Vec3, @splat(0.0))), @as(Vec3, @splat(1.0)));
+    alpha = clamp(alpha, 0.0, 1.0);
+    return .{ result[0] * alpha, result[1] * alpha, result[2] * alpha, alpha };
+}
+
+/// The rows of a matrix with `value` on its diagonal, as GLSL's `mat3` of
+/// one number.
+fn diagonal(value: f32) [3]Vec3 {
+    return .{ .{ value, 0, 0 }, .{ 0, value, 0 }, .{ 0, 0, value } };
+}
+
+/// The separable blend function B(cb, cs) of compositing-1, for one
+/// channel.
+fn blendChannel(mode: u32, cb: f32, cs: f32) f32 {
+    return switch (mode) {
+        1 => cb * cs,
+        2 => cb + cs - cb * cs,
+        3 => if (cb <= 0.5) cs * 2.0 * cb else cs + (2.0 * cb - 1.0) - cs * (2.0 * cb - 1.0),
+        4 => @min(cb, cs),
+        5 => @max(cb, cs),
+        6 => if (cb == 0.0) 0.0 else (if (cs >= 1.0) 1.0 else @min(1.0, cb / (1.0 - cs))),
+        7 => if (cb >= 1.0) 1.0 else (if (cs <= 0.0) 0.0 else 1.0 - @min(1.0, (1.0 - cb) / cs)),
+        8 => if (cs <= 0.5) cb * 2.0 * cs else cb + (2.0 * cs - 1.0) - cb * (2.0 * cs - 1.0),
+        9 => soft: {
+            if (cs <= 0.5) break :soft cb - (1.0 - 2.0 * cs) * cb * (1.0 - cb);
+            const d = if (cb <= 0.25) ((16.0 * cb - 12.0) * cb + 4.0) * cb else @sqrt(cb);
+            break :soft cb + (2.0 * cs - 1.0) * (d - cb);
+        },
+        10 => @abs(cb - cs),
+        11 => cb + cs - 2.0 * cb * cs,
+        else => cs,
+    };
 }

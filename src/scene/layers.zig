@@ -20,6 +20,7 @@ const scene = @import("../scene.zig");
 const style = @import("../style.zig");
 const Atlas = @import("../text/Atlas.zig");
 const Store = @import("../image/Store.zig");
+const Tape = @import("../Tape.zig");
 const Rect = geometry.Rect;
 const Record = scene.Record;
 const Background = style.Background;
@@ -123,6 +124,23 @@ pub fn append(gpa: Allocator, records: *std.ArrayList(Record), pictures: Picture
         }
     }
     return drawn;
+}
+
+/// Asks `store` to tell the view with `key` when a picture that `effect`'s
+/// layers or mask names arrives, for each one that is loading, so that the
+/// view runs again and paints it, as `Ui.image` asks for its own picture.
+pub fn waitForPictures(store: *Store, gpa: Allocator, effect: Tape.Effect, key: Tape.Key) Allocator.Error!void {
+    for (effect.backgrounds) |layer| try waitFor(store, gpa, layer, key);
+    if (effect.mask) |mask| try waitFor(store, gpa, mask.*, key);
+}
+
+fn waitFor(store: *Store, gpa: Allocator, layer: Background, key: Tape.Key) Allocator.Error!void {
+    const handle = switch (layer.image) {
+        .picture => |picture| picture,
+        else => return,
+    };
+    const index = store.find(handle) orelse return;
+    if (store.at(index).state == .loading) try store.wait(gpa, index, key);
 }
 
 /// Appends the records of one layer.
@@ -565,4 +583,68 @@ test tileSize {
     try testing.expectEqual(geometry.Size{ .w = 100, .h = 100 }, tileSize(.contain, .{ .w = 50, .h = 50 }, area).?);
     try testing.expectEqual(geometry.Size{ .w = 200, .h = 200 }, tileSize(.cover, .{ .w = 50, .h = 50 }, area).?);
     try testing.expectEqual(geometry.Size{ .w = 40, .h = 20 }, tileSize(.{ .size = .{ .width = .{ .length = .pixels(40) } } }, .{ .w = 80, .h = 40 }, area).?);
+}
+
+/// A window's wake queue whose loop is an event that a test waits on, as
+/// `image/test.zig` has one.
+const Inbox = struct {
+    wake: @import("../input.zig").Wake = .init(notify),
+    woken: std.Io.Event = .unset,
+
+    fn notify(wake: *@import("../input.zig").Wake, io: std.Io) void {
+        const inbox: *Inbox = @fieldParentPtr("wake", wake);
+        inbox.woken.set(io);
+    }
+
+    fn deliver(inbox: *Inbox, window: anytype) !void {
+        try inbox.woken.wait(testing.io);
+        inbox.woken.reset();
+        var buffer: [@import("../input.zig").Wake.capacity]@import("../input.zig").Wake.Token = undefined;
+        try window.wake(inbox.wake.drain(testing.io, &buffer));
+    }
+};
+
+/// A view of one element whose background layers are `layers`.
+const Layered = struct {
+    pub const Props = struct { layers: *const []const Background, runs: *u32 };
+
+    pub fn render(_: *Layered, ui: *@import("../Ui.zig"), props: Props) !void {
+        props.runs.* += 1;
+        ui.close(ui.open(.{ .width = .{ .fixed = 4 }, .height = .{ .fixed = 4 }, .backgrounds = props.layers.* }));
+    }
+};
+
+test "a picture in a background layer wakes its view when it arrives" {
+    const gpa = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const pattern: [2 * 2 * 4]u8 = @splat(0xff);
+    const encoded = try @import("../image.zig").encodePng(gpa, 2, 2, &pattern);
+    defer gpa.free(encoded);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "tile.png", .data = encoded });
+
+    var inbox: Inbox = .{};
+    var runs: u32 = 0;
+    var shown: []const Background = &.{};
+    var window: @import("../testing.zig").Window = try .init(gpa, testing.io, Layered, .{ .layers = &shown, .runs = &runs }, .{ .wake = &inbox.wake });
+    defer window.deinit();
+    const layer = [_]Background{.{ .image = .{ .picture = try window.loadImage(tmp.dir, "tile.png") } }};
+    shown = &layer;
+    try window.frame();
+    try testing.expectEqual(1, runs);
+    try testing.expectEqual(0, imageRecords(&window.core.scene));
+    // The load ends off the frame, and the view runs again and paints it.
+    try inbox.deliver(&window);
+    try testing.expect(window.needsFrame());
+    try window.frame();
+    try testing.expectEqual(2, runs);
+    try testing.expect(imageRecords(&window.core.scene) > 0);
+}
+
+fn imageRecords(drawn: *const scene.Scene) usize {
+    var count: usize = 0;
+    for (drawn.segments.items) |segment| {
+        for (segment.records.items) |record| count += @intFromBool(record.kind == .image);
+    }
+    return count;
 }
