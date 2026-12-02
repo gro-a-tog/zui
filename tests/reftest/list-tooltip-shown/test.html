@@ -1,0 +1,15 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="input" content="move 30 10; wait 500">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+@font-face { font-family: Inter; font-style: italic; font-weight: 100 900; src: url("InterVariable-Italic.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+div { display: block; box-sizing: border-box; flex-shrink: 0; }
+.trigger { width: 60px; height: 20px; background: #3b82f6; }
+.tip { position: absolute; left: 0; top: 24px; width: 80px; height: 16px; background: #111827; visibility: hidden; }
+.trigger:hover + .tip { visibility: visible; transition: visibility 0s 450ms; }
+</style>
+<div class="trigger"></div>
+<div class="tip"></div>

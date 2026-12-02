@@ -15,6 +15,8 @@ pub const Layer = @import("Layer.zig");
 
 pub const anchor = @import("anchor.zig");
 
+pub const tooltip = @import("tooltip.zig");
+
 test {
     std.testing.refAllDecls(@This());
 }

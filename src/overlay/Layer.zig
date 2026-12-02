@@ -34,6 +34,7 @@ const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
 const Core = @import("../Window.zig");
 const anchor = @import("anchor.zig");
+const tooltip = @import("tooltip.zig");
 const Point = geometry.Point;
 const Rect = geometry.Rect;
 const Layer = @This();
@@ -48,12 +49,16 @@ dismissing: ?Tape.Key = null,
 /// Whether `sync` has anything to do: a body declared an anchored element
 /// since, or one is open.
 is_active: bool = false,
+/// The tooltips that bodies ask for, which src/overlay/tooltip.zig shows
+/// and hides.
+tooltips: tooltip.Store = .empty,
 
 pub const empty: Layer = .{};
 
 pub fn deinit(layer: *Layer, gpa: Allocator) void {
     layer.open.deinit(gpa);
     layer.declared.deinit(gpa);
+    layer.tooltips.deinit(gpa);
     layer.* = undefined;
 }
 
