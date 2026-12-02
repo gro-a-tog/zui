@@ -29,7 +29,7 @@ pub fn System(comptime Stack: type) type {
     return struct {
         stack: Stack,
         /// The face the stack matched for each font that was asked for.
-        fonts: std.AutoHashMapUnmanaged(text.Font, text.FontId) = .empty,
+        fonts: std.HashMapUnmanaged(text.Font, text.FontId, FontContext, std.hash_map.default_max_load_percentage) = .empty,
         lines: LineCache,
         /// One atlas feeds one renderer: see `Atlas`.
         atlas: Atlas = .empty,
@@ -158,13 +158,15 @@ pub fn System(comptime Stack: type) type {
 
         /// Finds or shapes a stretch of a paragraph's text, `bytes`, in a
         /// font at a size of `px` device pixels, as `line` does a text, with
-        /// the places a line may break in it that the paragraph found:
+        /// the places a line may break that the paragraph found:
         /// `opportunities`, what `line_break.opportunities` gave for the
         /// paragraph's text, in which the stretch starts at byte `start`. A
-        /// paragraph's breaks follow from all of its text, so the stretch
-        /// takes them, and line breaking reads the text once. Its line has
-        /// a key of its own, so a text with the same bytes finds its own
-        /// line, with its own breaks.
+        /// paragraph's breaks follow from all of its text, so line breaking
+        /// reads the text once. The paragraph cuts its lines from them and
+        /// reads only the glyphs of the stretch's line, so the line keeps
+        /// the mandatory ones alone, where its segments end. Its line has a
+        /// key of its own, so a text with the same bytes finds its own line,
+        /// with its own breaks.
         ///
         /// `levels` are the embedding levels UAX #9 gave each byte of the
         /// stretch in its paragraph, or empty when all of the paragraph's
@@ -193,7 +195,8 @@ pub fn System(comptime Stack: type) type {
             const first = std.sort.lowerBound(line_break.Break, opportunities, start + 1, orderBreak);
             for (opportunities[first..]) |opportunity| {
                 if (opportunity.offset > end) break;
-                try system.opportunities.append(gpa, .{ .offset = opportunity.offset - start, .mandatory = opportunity.mandatory });
+                if (!opportunity.mandatory) continue;
+                try system.opportunities.append(gpa, .{ .offset = opportunity.offset - start, .mandatory = true });
             }
             if (levels.len == 0) {
                 try system.shapeSegments(gpa, bytes, face, shaped_px, .left_to_right);
@@ -620,6 +623,21 @@ inline fn recordOf(glyph: Atlas.Glyph, quarters: i32, baseline: f32, scale: f32)
         .page = glyph.page,
     };
 }
+
+/// Hashes a font as one integer, as `Atlas.GlyphContext` hashes a glyph's
+/// key, where `std.hash_map.AutoContext` feeds each field to Wyhash on its
+/// own, since the font's padding leaves it no unique bytes. A paragraph
+/// asks for the face of each run three times as it is built, and the
+/// field-by-field hash cost 200 instructions an ask.
+const FontContext = struct {
+    pub fn hash(_: FontContext, font: text.Font) u64 {
+        return std.hash.int(@as(u64, @backingInt(font.family)) | (@as(u64, @backingInt(font.weight)) << 32) | (@as(u64, @intFromBool(font.italic)) << 40));
+    }
+
+    pub fn eql(_: FontContext, a: text.Font, b: text.Font) bool {
+        return a.family == b.family and a.weight == b.weight and a.italic == b.italic;
+    }
+};
 
 /// The errors a function of a text stack returns, as std/Io.zig reads the
 /// result type of the function it is handed.

@@ -1225,42 +1225,90 @@ pub const Builder = struct {
     /// text, as the stack shaped them.
     pub fn addItem(builder: *Builder, gpa: Allocator, offset: u32, glyphs: []const text.ShapedGlyph) Allocator.Error!void {
         const shaped = builder.shaped;
-        try shaped.glyphs.ensureUnusedCapacity(gpa, glyphs.len);
-        try shaped.owners.ensureUnusedCapacity(gpa, glyphs.len);
+        const first: u32 = @intCast(shaped.glyphs.items.len);
+        const placed = try shaped.glyphs.addManyAsSlice(gpa, glyphs.len);
+        const owners = try shaped.owners.addManyAsSlice(gpa, glyphs.len);
+        const units = shaped.units.items;
+        const bytes = shaped.text.items;
+        // `reach` and the walk over the units do nothing for a glyph before
+        // the next edge, opportunity or end of a unit, which most glyphs
+        // are, so each glyph compares its cluster with the nearest of them,
+        // and the pens live in locals that `reach` sees only when it runs.
+        var stop = builder.nextStop();
+        var unit_end = builder.unitEnd();
+        var unit_first = first;
         var start = builder.pen;
         var item_pen: f32 = 0;
-        for (glyphs) |glyph| {
+        var pen = builder.pen;
+        var content_end = builder.content_end;
+        var open_pen = builder.open_pen;
+        for (glyphs, placed, owners, first..) |glyph, *to, *owner, index| {
             const cluster = offset + glyph.cluster;
-            const before = builder.next_edge;
-            try builder.reach(gpa, cluster);
-            // An edge inside an item moves what follows it.
-            if (builder.next_edge != before) {
-                start = builder.pen - item_pen;
+            if (cluster >= stop) {
+                const before = builder.next_edge;
+                builder.pen = pen;
+                builder.content_end = content_end;
+                builder.open_pen = open_pen;
+                try builder.reach(gpa, cluster, @intCast(index));
+                pen = builder.pen;
+                content_end = builder.content_end;
+                open_pen = builder.open_pen;
+                // An edge inside an item moves what follows it.
+                if (builder.next_edge != before) {
+                    start = pen - item_pen;
+                }
+                stop = builder.nextStop();
             }
-            const index: u32 = @intCast(shaped.glyphs.items.len);
-            const units = shaped.units.items;
-            while (builder.next_unit + 1 < units.len and units[builder.next_unit].text_end <= cluster) builder.next_unit += 1;
-            const unit = &units[builder.next_unit];
-            if (unit.first == unit.end) unit.first = index;
-            unit.end = index + 1;
-            var placed = glyph;
-            placed.cluster = cluster;
-            placed.x = start + glyph.x;
-            shaped.glyphs.appendAssumeCapacity(placed);
-            shaped.owners.appendAssumeCapacity(builder.next_unit);
+            if (cluster >= unit_end) {
+                claim(&units[builder.next_unit], unit_first, @intCast(index));
+                unit_first = @intCast(index);
+                while (builder.next_unit + 1 < units.len and units[builder.next_unit].text_end <= cluster) builder.next_unit += 1;
+                unit_end = builder.unitEnd();
+            }
+            to.* = glyph;
+            to.cluster = cluster;
+            to.x = start + glyph.x;
+            owner.* = builder.next_unit;
             item_pen += glyph.advance;
-            builder.pen = start + item_pen;
-            builder.open_pen = null;
-            const is_blank = cluster < shaped.text.items.len and isBlank(shaped.text.items[cluster]);
-            if (!is_blank) builder.content_end = builder.pen;
+            pen = start + item_pen;
+            open_pen = null;
+            const is_blank = cluster < bytes.len and isBlank(bytes[cluster]);
+            if (!is_blank) content_end = pen;
         }
+        claim(&units[builder.next_unit], unit_first, first + @as(u32, @intCast(glyphs.len)));
+        builder.pen = pen;
+        builder.content_end = content_end;
+        builder.open_pen = open_pen;
+    }
+
+    /// Gives `unit` the glyphs from `glyph_first` to `glyph_end`, which
+    /// follow any it has.
+    fn claim(unit: *Unit, glyph_first: u32, glyph_end: u32) void {
+        if (glyph_first == glyph_end) return;
+        if (unit.first == unit.end) unit.first = glyph_first;
+        unit.end = glyph_end;
+    }
+
+    /// The offset of the next edge or opportunity, whichever comes first,
+    /// which is where `reach` next has work.
+    fn nextStop(builder: *const Builder) u32 {
+        const edge_offset = if (builder.next_edge < builder.edges.len) builder.edges[builder.next_edge].offset else std.math.maxInt(u32);
+        const opportunity_offset = if (builder.next_opportunity < builder.opportunities.len) builder.opportunities[builder.next_opportunity].offset else std.math.maxInt(u32);
+        return @min(edge_offset, opportunity_offset);
+    }
+
+    /// The offset at which a glyph belongs to a unit after the current one,
+    /// which the last unit has none of.
+    fn unitEnd(builder: *const Builder) u32 {
+        const units = builder.shaped.units.items;
+        return if (builder.next_unit + 1 < units.len) units[builder.next_unit].text_end else std.math.maxInt(u32);
     }
 
     /// Takes the edges and the opportunities up to the end of the text, and
     /// appends the break that ends it.
     pub fn finish(builder: *Builder, gpa: Allocator) Allocator.Error!void {
         const shaped = builder.shaped;
-        try builder.reach(gpa, @intCast(shaped.text.items.len));
+        try builder.reach(gpa, @intCast(shaped.text.items.len), @intCast(shaped.glyphs.items.len));
         try shaped.breaks.append(gpa, .{
             .glyph = @intCast(shaped.glyphs.items.len),
             .x = builder.pen,
@@ -1270,10 +1318,10 @@ pub const Builder = struct {
     }
 
     /// Takes every edge and opportunity before byte `offset`, and those at
-    /// it: the end edges, then the opportunity, then the start edges.
-    fn reach(builder: *Builder, gpa: Allocator, offset: u32) Allocator.Error!void {
+    /// it: the end edges, then the opportunity, then the start edges, at
+    /// glyph `glyph`, the one that starts there.
+    fn reach(builder: *Builder, gpa: Allocator, offset: u32, glyph: u32) Allocator.Error!void {
         const shaped = builder.shaped;
-        const glyph: u32 = @intCast(shaped.glyphs.items.len);
         while (true) {
             const edge_offset = if (builder.next_edge < builder.edges.len) builder.edges[builder.next_edge].offset else std.math.maxInt(u32);
             const opportunity_offset = if (builder.next_opportunity < builder.opportunities.len) builder.opportunities[builder.next_opportunity].offset else std.math.maxInt(u32);
