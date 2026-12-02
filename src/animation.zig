@@ -796,8 +796,10 @@ fn isHiddenAmong(hidden: []const u32, tape: *const Tape, node: u32) bool {
 /// restyle with no body writes the element's new style, so that the
 /// take-in after it starts each transition from there (css-transitions-1
 /// §starting). The sheet's restyle calls it for each element it gives a
-/// transition, before it writes the element.
-pub fn keepBefore(core: *Core, row: u32, node: u32, list: *const style.Transition) Allocator.Error!void {
+/// transition, before it writes the element. Out of line, as `drop` is, so
+/// that the restyle of an element with no transition pays for the test
+/// before the call alone.
+pub noinline fn keepBefore(core: *Core, row: u32, node: u32, list: *const style.Transition) Allocator.Error!void {
     const table = &core.scene.animations;
     const tape = &core.views.items(.tape)[row];
     const key = tape.nodes.items(.key)[node];

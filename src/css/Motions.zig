@@ -40,6 +40,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const classes = @import("classes.zig");
 const Index = @import("match/Index.zig");
+const properties = @import("properties.zig");
 const Rules = @import("cascade/Rules.zig");
 const Style = @import("cascade/Style.zig");
 const Sheet = @import("Sheet.zig");
@@ -211,9 +212,15 @@ pub fn deinit(motions: *Motions, gpa: Allocator) void {
 }
 
 /// The transition and the animation that the rules of `rules` whose index
-/// entries are `entries` give the element they match.
-pub fn resolve(motions: *Motions, gpa: Allocator, rules: *const Rules, entries: []const u32) Allocator.Error!Built {
+/// entries are `entries` give the element they match. Inline, so that in a
+/// sheet that declares no motion an element pays the test alone, as
+/// `Window.beginRender` keeps its common path inline.
+pub inline fn resolve(motions: *Motions, gpa: Allocator, rules: *const Rules, entries: []const u32) Allocator.Error!Built {
     if (motions.reads.len == 0) return .{};
+    return motions.resolveReads(gpa, rules, entries);
+}
+
+noinline fn resolveReads(motions: *Motions, gpa: Allocator, rules: *const Rules, entries: []const u32) Allocator.Error!Built {
     var key: Key = .{ .winners = @splat(none), .starting = @splat(none) };
     const winners = &key.winners;
     var ranks: [longhand_count]Rules.Rank = undefined;
@@ -864,9 +871,13 @@ const Builder = struct {
         const sheet = b.sheet;
         b.runs = try b.gpa.alloc(Sheet.Range, sheet.rules.len);
         @memset(b.runs, .empty);
+        // The names of `transition` and its longhands lie side by side in
+        // the sorted list of names.
+        const first = comptime @backingInt(properties.lookup("transition").?);
+        const last = comptime @backingInt(properties.lookup("transition-timing-function").?);
         b.reads_transforms = for (sheet.declarations) |declaration| {
-            const name = sheet.propertyName(declaration);
-            if (std.ascii.startsWithIgnoreCase(name, "transition")) break true;
+            const at = @backingInt(declaration.property);
+            if (at >= first and at <= last) break true;
         } else false;
         for (sheet.rules, 0..) |rule, r| {
             if (!b.index.hasDeclarations(@intCast(r)) or b.starting_rules.isSet(r)) continue;
