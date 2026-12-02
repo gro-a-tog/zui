@@ -52,6 +52,7 @@ pub const text = @import("text.zig");
 pub const theme = @import("theme.zig");
 pub const timer = @import("timer.zig");
 pub const view = @import("view.zig");
+pub const windowing = @import("windowing.zig");
 
 test {
     std.testing.refAllDecls(@This());

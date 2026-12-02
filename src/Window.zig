@@ -47,6 +47,7 @@ const TextInput = @import("TextInput.zig");
 const timer = @import("timer.zig");
 const Ui = @import("Ui.zig");
 const view = @import("view.zig");
+const windowing = @import("windowing.zig");
 const Mat4 = @import("space.zig").Mat4;
 const Self = @This();
 const Rows = std.MultiArrayList(view.Record);
@@ -151,6 +152,9 @@ preferences: query.Preferences = .{},
 /// crosses one of its conditions. A record a later run or a destroyed view
 /// left stale takes the next pick.
 picked: std.ArrayList(Picked) = .empty,
+/// The window's place on the desktop: its state, its displays, and what
+/// its bodies asked of the platform, as `windowing` keeps them.
+shell: windowing.Status = .{},
 
 /// By view, as an index into `views`: the spare tape that keeps what the
 /// view's tape held while its body runs again, which only a view that an
@@ -1675,6 +1679,8 @@ pub fn Window(comptime Backend: type) type {
                 .preedit => |preedit| try TextInput.setPreedit(core, preedit),
                 .paste => |pasted| try TextInput.paste(core, pasted),
                 .focus => |is_focused| accessibility.setWindowFocused(core, is_focused),
+                .state => |state| windowing.setState(core, state),
+                .displays => |on| windowing.setWindowDisplays(core, on),
                 .frame_ready, .close_requested => {},
             }
         }

@@ -57,6 +57,16 @@
 //! queue after each `wait`, because the platform does not say which window
 //! was woken.
 //!
+//! A request to close a window runs its root view's body with
+//! `windowing.wasCloseRequested`, which may keep the window open with
+//! `windowing.keepOpen`. A window that nothing keeps open closes. What
+//! bodies ask of the platform's window, a title or fullscreen among them,
+//! reaches the platform after each event and each frame, with the text to
+//! copy and the caret. The root view of every window runs inside
+//! `windowing.Framed`, which draws zui's title bar while the window's
+//! decorations are its own and declares nothing more while the
+//! compositor's are.
+//!
 //! A renderer may draw a window's first frames on a stand-in while its own
 //! device starts, as the native one draws on the CPU while the GPU's driver
 //! loads. Such a renderer declares
@@ -78,6 +88,8 @@ const backend = @import("backend.zig");
 const geometry = @import("geometry.zig");
 const input = @import("input.zig");
 const TextSystem = @import("text.zig").System;
+const Theme = @import("theme.zig").Theme;
+const windowing = @import("windowing.zig");
 const Core = @import("Window.zig");
 
 /// What `App.run` has done since `init`.
@@ -124,6 +136,9 @@ pub fn App(comptime Backend: type) type {
         /// The open windows, oldest first.
         windows: std.ArrayList(*Window) = .empty,
         stats: Stats = .{},
+        /// The number of the platform's list of displays that the windows
+        /// were last given.
+        displays_generation: u32 = 0,
         /// The time that the timers of every window count on. Null reads
         /// `Io.Clock.awake` at each turn of the loop. A caller whose loop
         /// keeps its own time, as a test does, sets it and moves it, and
@@ -143,6 +158,25 @@ pub fn App(comptime Backend: type) type {
             title: []const u8 = "zui",
             /// The size to ask for, in logical pixels.
             size: geometry.Size = .{ .w = 800, .h = 600 },
+            /// The name that groups the window with the app's desktop
+            /// entry, or null for the one the platform was opened with.
+            app_id: ?[]const u8 = null,
+            /// The smallest and the largest size the user may give the
+            /// window, in logical pixels, or null to leave it to the
+            /// compositor.
+            min_size: ?geometry.Size = null,
+            max_size: ?geometry.Size = null,
+            /// Whether the user may resize the window. One that may not
+            /// keeps `size`, and its title bar offers no maximize.
+            is_resizable: bool = true,
+            /// Who the app asks to draw the title bar: the compositor, or
+            /// zui. zui draws it too when the compositor answers that it
+            /// draws none, or has no say.
+            decorations: windowing.Decorations = .server,
+            maximized: bool = false,
+            fullscreen: bool = false,
+            /// What zui's title bar is drawn in.
+            theme: Theme = .light,
             /// The window keeps the slice, so it lives as long as the
             /// window.
             keymap: []const input.Binding = &input.default_keymap,
@@ -186,6 +220,47 @@ pub fn App(comptime Backend: type) type {
             /// the thread that runs the loop.
             pub fn invalidate(window: *Window) void {
                 window.content.invalidate();
+            }
+
+            /// The window's state as the compositor last configured it.
+            pub fn state(window: *const Window) windowing.State {
+                return window.content.core.shell.state;
+            }
+
+            /// The displays the window is on.
+            pub fn displays(window: *const Window) windowing.DisplaySet {
+                return window.content.core.shell.on;
+            }
+
+            /// Gives the window the title `text`, of which it keeps a copy,
+            /// as `windowing.setTitle` does from a body.
+            pub fn setTitle(window: *Window, text: []const u8) Allocator.Error!void {
+                try windowing.setTitleOf(&window.content.core, text);
+            }
+
+            pub fn setFullscreen(window: *Window, is_fullscreen: bool) void {
+                window.content.core.shell.asked.fullscreen = is_fullscreen;
+            }
+
+            pub fn setMaximized(window: *Window, is_maximized: bool) void {
+                window.content.core.shell.asked.maximized = is_maximized;
+            }
+
+            pub fn minimize(window: *Window) void {
+                window.content.core.shell.asked.minimize = true;
+            }
+
+            /// Asks the compositor to show the user that the window wants
+            /// attention.
+            pub fn requestAttention(window: *Window) void {
+                window.content.core.shell.asked.attention = true;
+            }
+
+            /// Asks to close the window as the compositor asks, so that its
+            /// root view may keep it open.
+            pub fn requestClose(window: *Window) void {
+                const shell = &window.content.core.shell;
+                if (shell.closing == .open) shell.closing = .asked;
             }
 
             /// Makes the platform's `wait` return, from the worker's thread.
@@ -237,9 +312,28 @@ pub fn App(comptime Backend: type) type {
                     if (asked.takePasteRequest(selection)) window.platform.requestPaste(selection);
                 }
                 const wanted = asked.textInput();
-                if (std.meta.eql(wanted, window.text_input)) return;
-                window.platform.setTextInput(wanted);
-                window.text_input = wanted;
+                if (!std.meta.eql(wanted, window.text_input)) {
+                    window.platform.setTextInput(wanted);
+                    window.text_input = wanted;
+                }
+                if (!window.content.core.shell.asked.isEmpty()) try window.control();
+            }
+
+            /// Hands the platform what bodies asked of the window since the
+            /// last flush, each kind once.
+            fn control(window: *Window) Allocator.Error!void {
+                const core = &window.content.core;
+                const asked = core.shell.asked;
+                core.shell.asked = .{};
+                const platform = window.platform;
+                if (asked.title) try backend.control(platform, .{ .title = core.accessible.window_name.items });
+                if (asked.maximized) |is_maximized| try backend.control(platform, .{ .maximized = is_maximized });
+                if (asked.fullscreen) |is_fullscreen| try backend.control(platform, .{ .fullscreen = is_fullscreen });
+                if (asked.minimize) try backend.control(platform, .minimize);
+                if (asked.attention) try backend.control(platform, .attention);
+                if (asked.move) try backend.control(platform, .move);
+                if (asked.resize) |edge| try backend.control(platform, .{ .resize = edge });
+                if (asked.menu) |at| try backend.control(platform, .{ .menu = at });
             }
         };
 
@@ -283,10 +377,20 @@ pub fn App(comptime Backend: type) type {
             try app.windows.ensureUnusedCapacity(gpa, 1);
             const window = try gpa.create(Window);
             errdefer gpa.destroy(window);
-            const platform_window = try app.platform.openWindow(.{ .title = options.title, .size = options.size });
+            const platform_window = try app.platform.openWindow(.{
+                .title = options.title,
+                .size = options.size,
+                .app_id = options.app_id,
+                .min_size = options.min_size,
+                .max_size = options.max_size,
+                .is_resizable = options.is_resizable,
+                .decorations = options.decorations,
+                .maximized = options.maximized,
+                .fullscreen = options.fullscreen,
+            });
             errdefer app.platform.closeWindow(platform_window);
             window.* = .{ .platform = platform_window, .content = undefined };
-            window.content = try .initContexts(gpa, app.io, .{ .renderer = &app.renderers, .accessibility = &app.providers }, Root, props, .{
+            window.content = try .initContexts(gpa, app.io, .{ .renderer = &app.renderers, .accessibility = &app.providers }, windowing.Framed(Root), props, .{
                 .title = options.title,
                 .size = platform_window.size(),
                 .scale = platform_window.scale(),
@@ -295,6 +399,14 @@ pub fn App(comptime Backend: type) type {
                 .wake = &window.queue,
             }, options.text);
             if (comptime std.meta.hasFn(Backend.Renderer, "setWake")) window.content.renderer.setWake(&window.queue);
+            const shell = &window.content.core.shell;
+            shell.theme = options.theme;
+            shell.is_resizable = options.is_resizable;
+            // The title went to the platform with the window.
+            shell.asked = .{};
+            const known = backend.displays(&app.platform);
+            windowing.setDisplays(&window.content.core, known.list);
+            app.displays_generation = known.generation;
             app.windows.appendAssumeCapacity(window);
             return window;
         }
@@ -311,7 +423,7 @@ pub fn App(comptime Backend: type) type {
         }
 
         /// Runs the app until its last window closes. A request to close a
-        /// window closes it.
+        /// window closes it, unless its root view keeps it open.
         ///
         /// An app with nothing marked and no event does not wake. An error
         /// from the platform, from a view or from a renderer ends the run,
@@ -330,15 +442,51 @@ pub fn App(comptime Backend: type) type {
             // an event.
             try app.runTimers();
             try app.drawChanged();
-            for (app.windows.items) |window| try window.flush();
+            // A body may have closed the last window, and nothing is left
+            // to wait for.
+            if (try app.flushAll() and app.windows.items.len == 0) return;
             var envelopes: [64]input.Envelope = undefined;
             const count = try app.platform.wait(app.untilTimer(timeout), &envelopes);
             app.stats.wakeups += 1;
+            app.syncDisplays();
             try app.runTimers();
             for (envelopes[0..count]) |envelope| try app.deliver(envelope);
             for (app.windows.items) |window| try window.drainWakes(app.io);
             try app.drawChanged();
+            _ = try app.flushAll();
+        }
+
+        /// Hands each window's requests to the platform, then closes the
+        /// windows that bodies closed, and runs the close requests that
+        /// bodies made. Returns whether a window closed.
+        fn flushAll(app: *Self) !bool {
             for (app.windows.items) |window| try window.flush();
+            var closed = false;
+            var i = app.windows.items.len;
+            while (i != 0) {
+                i -= 1;
+                const window = app.windows.items[i];
+                const core = &window.content.core;
+                const closes = switch (core.shell.closing) {
+                    .open, .kept => false,
+                    .closing => true,
+                    .asked => try windowing.runCloseRequest(core),
+                };
+                if (!closes) continue;
+                app.closeWindow(window);
+                closed = true;
+            }
+            return closed;
+        }
+
+        /// Gives every window the platform's list of displays when it
+        /// changed since the windows were last given it. The platform
+        /// changes it only in `wait`, so no body reads a list it freed.
+        fn syncDisplays(app: *Self) void {
+            const known = backend.displays(&app.platform);
+            if (known.generation == app.displays_generation) return;
+            app.displays_generation = known.generation;
+            for (app.windows.items) |window| windowing.setDisplays(&window.content.core, known.list);
         }
 
         /// Hands `envelope` to the window it names.
@@ -351,7 +499,7 @@ pub fn App(comptime Backend: type) type {
             window.showCursor();
             switch (envelope.event) {
                 .frame_ready => window.pace = .ready,
-                .close_requested => app.closeWindow(window),
+                .close_requested => if (try windowing.runCloseRequest(&window.content.core)) app.closeWindow(window),
                 .resize => if (window.pace == .unsized) {
                     window.pace = .ready;
                 },
@@ -462,6 +610,7 @@ const Script = struct {
     closed_len: usize = 0,
     /// The timeout of the last `wait`.
     timeout: Io.Timeout = .none,
+    known: windowing.Displays = .{},
 
     pub const Options = struct {
         wakes: []const []const input.Envelope = &.{},
@@ -493,6 +642,13 @@ const Script = struct {
         /// it, and wakes the app with no event when it clears it, as a
         /// platform's `wait` returns when it shows a window again.
         is_suspended: bool = false,
+        /// What the app opened the window with.
+        options: backend.WindowOptions = .{},
+        /// What `control` was handed, oldest first. A title points into
+        /// `title`, which keeps the last one.
+        requests: [16]windowing.Request = undefined,
+        requests_len: usize = 0,
+        title: [64]u8 = undefined,
 
         pub fn id(window: *const Window) input.WindowId {
             return window.number;
@@ -545,7 +701,31 @@ const Script = struct {
             window.text_input = text_input;
             window.text_input_calls += 1;
         }
+
+        pub fn control(window: *Window, request: windowing.Request) Allocator.Error!void {
+            var kept = request;
+            switch (request) {
+                .title => |text| {
+                    @memcpy(window.title[0..text.len], text);
+                    kept = .{ .title = window.title[0..text.len] };
+                },
+                else => {},
+            }
+            window.requests[window.requests_len] = kept;
+            window.requests_len += 1;
+        }
+
+        /// What `control` was handed since the last call, oldest first.
+        fn takeRequests(window: *Window) []const windowing.Request {
+            defer window.requests_len = 0;
+            return window.requests[0..window.requests_len];
+        }
     };
+
+    /// The displays a test says the platform knows.
+    pub fn displays(platform: *const Script) windowing.Displays {
+        return platform.known;
+    }
 
     pub fn init(gpa: Allocator, io: Io, options: Options) !Script {
         _ = io;
@@ -558,7 +738,7 @@ const Script = struct {
 
     pub fn openWindow(platform: *Script, options: backend.WindowOptions) !*Window {
         const window = try platform.gpa.create(Window);
-        window.* = .{ .number = @fromBackingInt(platform.opened), .logical_size = options.size };
+        window.* = .{ .number = @fromBackingInt(platform.opened), .logical_size = options.size, .options = options };
         platform.opened += 1;
         return window;
     }
@@ -766,6 +946,10 @@ fn frameReady(window: u32) input.Envelope {
 
 fn leftButton(window: u32, x: f32, y: f32, pressed: bool) input.Envelope {
     return .{ .window = windowId(window), .event = .{ .pointer_button = .{ .position = .{ .x = x, .y = y }, .button = .left, .pressed = pressed } } };
+}
+
+fn rightButton(window: u32, x: f32, y: f32, pressed: bool) input.Envelope {
+    return .{ .window = windowId(window), .event = .{ .pointer_button = .{ .position = .{ .x = x, .y = y }, .button = .right, .pressed = pressed } } };
 }
 
 fn closeRequested(window: u32) input.Envelope {
@@ -1875,4 +2059,366 @@ test "a worker's post runs the view of a suspended window, which draws it once i
     try wake(&app, &.{});
     try testing.expectEqual(2, window.content.renderer.draws);
     try testing.expectEqual(1, log.woken);
+}
+
+/// A root view that guards a close while its document has unsaved changes,
+/// and offers a button that closes the window and one that asks to close it
+/// as the compositor does.
+const Guarded = struct {
+    pub const Props = struct { log: *Log };
+
+    const Log = struct {
+        is_dirty: bool = false,
+        /// How many close requests the body saw.
+        asked: u32 = 0,
+    };
+
+    pub fn render(_: *Guarded, ui: *Ui, props: Props) !void {
+        const log = props.log;
+        if (windowing.wasCloseRequested(ui)) {
+            log.asked += 1;
+            if (log.is_dirty) {
+                // The first request shows the warning, and the next one
+                // goes through.
+                windowing.keepOpen(ui);
+                log.is_dirty = false;
+            }
+        }
+        const root = ui.open(.{ .direction = .row, .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const quit = ui.open(.{ .id = .named("quit"), .width = .{ .fixed = 100 }, .height = .{ .fixed = 50 }, .clickable = true });
+        ui.close(quit);
+        if (ui.wasClicked(quit)) windowing.close(ui);
+        const ask = ui.open(.{ .id = .named("ask"), .width = .{ .fixed = 100 }, .height = .{ .fixed = 50 }, .clickable = true });
+        ui.close(ask);
+        if (ui.wasClicked(ask)) windowing.requestClose(ui);
+    }
+};
+
+fn click(window: u32, x: f32, y: f32) [3]input.Envelope {
+    return .{ pointerMoved(window, x, y), leftButton(window, x, y, true), leftButton(window, x, y, false) };
+}
+
+test "a close that the root view keeps open leaves the window, and the next one closes it" {
+    var log: Guarded.Log = .{ .is_dirty = true };
+    var app: TestApp = try .init(testing.allocator, testing.io, .{});
+    defer app.deinit();
+    _ = try app.openWindow(Guarded, .{ .log = &log }, .{});
+    try wake(&app, &.{resized(0, 400, 300)});
+
+    try wake(&app, &.{closeRequested(0)});
+    try testing.expectEqual(1, log.asked);
+    try testing.expectEqual(1, app.windows.items.len);
+    try testing.expectEqual(0, app.platform.closed_len);
+
+    try wake(&app, &.{closeRequested(0)});
+    try testing.expectEqual(2, log.asked);
+    try testing.expectEqual(0, app.windows.items.len);
+    try testing.expectEqualSlices(input.WindowId, &.{windowId(0)}, app.platform.closed[0..app.platform.closed_len]);
+}
+
+test "a body closes its window, and asks to close it as the compositor does" {
+    var log: Guarded.Log = .{ .is_dirty = true };
+    var app: TestApp = try .init(testing.allocator, testing.io, .{});
+    defer app.deinit();
+    _ = try app.openWindow(Guarded, .{ .log = &log }, .{});
+    _ = try app.openWindow(Guarded, .{ .log = &log }, .{});
+    try wake(&app, &.{ resized(0, 400, 300), resized(1, 400, 300) });
+
+    // The button that asks runs the root's body as a close request would,
+    // and the body keeps the window open the first time.
+    try wake(&app, &click(0, 150, 25));
+    try testing.expectEqual(1, log.asked);
+    try testing.expectEqual(2, app.windows.items.len);
+    try wake(&app, &click(0, 150, 25));
+    try testing.expectEqual(2, log.asked);
+    try testing.expectEqual(1, app.windows.items.len);
+
+    // The button that closes asks nobody.
+    try wake(&app, &click(1, 50, 25));
+    try testing.expectEqual(2, log.asked);
+    try testing.expectEqual(0, app.windows.items.len);
+    try testing.expectEqualSlices(input.WindowId, &.{ windowId(0), windowId(1) }, app.platform.closed[0..app.platform.closed_len]);
+}
+
+/// A root view with buttons that ask the platform's window for things, and
+/// a child view that shows the window's state and one that shows the
+/// displays.
+const Controller = struct {
+    pub const Props = struct { log: *Log };
+
+    const Log = struct {
+        runs: u32 = 0,
+        state_runs: u32 = 0,
+        display_runs: u32 = 0,
+        quiet_runs: u32 = 0,
+        state: windowing.State = .{},
+        displays: usize = 0,
+        on: windowing.DisplaySet = .empty,
+    };
+
+    pub fn render(_: *Controller, ui: *Ui, props: Props) !void {
+        if (ui.mode == .render) props.log.runs += 1;
+        const root = ui.open(.{ .direction = .row, .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const full = ui.open(.{ .id = .named("full"), .width = .{ .fixed = 50 }, .height = .{ .fixed = 50 }, .clickable = true });
+        ui.close(full);
+        if (ui.wasClicked(full)) {
+            windowing.setFullscreen(ui, true);
+            windowing.setTitle(ui, "Full");
+            // The later of two requests of a kind wins.
+            windowing.setFullscreen(ui, false);
+            windowing.setFullscreen(ui, true);
+        }
+        const rest = ui.open(.{ .id = .named("rest"), .width = .{ .fixed = 50 }, .height = .{ .fixed = 50 }, .clickable = true });
+        ui.close(rest);
+        if (ui.wasClicked(rest)) {
+            windowing.setMaximized(ui, true);
+            windowing.minimize(ui);
+            windowing.requestAttention(ui);
+            windowing.showMenu(ui, .{ .x = 75, .y = 25 });
+        }
+        _ = ui.mount(StateView, .{ .log = props.log }, .{ .width = .{ .fixed = 50 } });
+        _ = ui.mount(DisplayView, .{ .log = props.log }, .{ .width = .{ .fixed = 50 } });
+        _ = ui.mount(QuietView, .{ .log = props.log }, .{ .width = .{ .fixed = 50 } });
+    }
+
+    /// Reads nothing of the window.
+    const QuietView = struct {
+        pub const Props = struct { log: *Log };
+        pub fn render(_: *QuietView, ui: *Ui, props: QuietView.Props) !void {
+            props.log.quiet_runs += 1;
+            ui.close(ui.open(.{ .height = .{ .fixed = 10 } }));
+        }
+    };
+
+    const StateView = struct {
+        pub const Props = struct { log: *Log };
+        pub fn render(_: *StateView, ui: *Ui, props: StateView.Props) !void {
+            props.log.state_runs += 1;
+            props.log.state = windowing.state(ui);
+            ui.close(ui.open(.{ .height = .{ .fixed = 10 } }));
+        }
+    };
+
+    const DisplayView = struct {
+        pub const Props = struct { log: *Log };
+        pub fn render(_: *DisplayView, ui: *Ui, props: DisplayView.Props) !void {
+            props.log.display_runs += 1;
+            props.log.displays = windowing.displays(ui).len;
+            props.log.on = windowing.windowDisplays(ui);
+            ui.close(ui.open(.{ .height = .{ .fixed = 10 } }));
+        }
+    };
+};
+
+test "the platform hears what a body asks of its window once, after the event" {
+    var log: Controller.Log = .{};
+    var app: TestApp = try .init(testing.allocator, testing.io, .{});
+    defer app.deinit();
+    const window = try app.openWindow(Controller, .{ .log = &log }, .{
+        .title = "Start",
+        .app_id = "dev.zui.test",
+        .min_size = .{ .w = 200, .h = 100 },
+        .is_resizable = false,
+        .decorations = .client,
+    });
+    const platform = window.platform;
+    try testing.expectEqualStrings("dev.zui.test", platform.options.app_id.?);
+    try testing.expectEqual(geometry.Size{ .w = 200, .h = 100 }, platform.options.min_size.?);
+    try testing.expect(!platform.options.is_resizable);
+    try testing.expectEqual(.client, platform.options.decorations);
+    try wake(&app, &.{resized(0, 400, 300)});
+    // The title went with the window, and nothing was asked since.
+    try testing.expectEqual(0, platform.takeRequests().len);
+
+    try wake(&app, &click(0, 25, 25));
+    const asked = platform.takeRequests();
+    try testing.expectEqual(2, asked.len);
+    try testing.expectEqualStrings("Full", asked[0].title);
+    try testing.expectEqual(true, asked[1].fullscreen);
+    try wake(&app, &.{frameReady(0)});
+    try testing.expectEqual(0, platform.takeRequests().len);
+
+    try wake(&app, &click(0, 75, 25));
+    const more = platform.takeRequests();
+    try testing.expectEqual(4, more.len);
+    try testing.expectEqual(true, more[0].maximized);
+    try testing.expectEqual(.minimize, std.meta.activeTag(more[1]));
+    try testing.expectEqual(.attention, std.meta.activeTag(more[2]));
+    try testing.expectEqual(geometry.Point{ .x = 75, .y = 25 }, more[3].menu);
+
+    // The app asks outside any body, and the platform hears it at the next
+    // turn of the loop.
+    try window.setTitle("From the app");
+    window.setMaximized(false);
+    try wake(&app, &.{});
+    const outside = platform.takeRequests();
+    try testing.expectEqual(2, outside.len);
+    try testing.expectEqualStrings("From the app", outside[0].title);
+    try testing.expectEqual(false, outside[1].maximized);
+}
+
+fn stateChanged(window: u32, state: windowing.State) input.Envelope {
+    return .{ .window = windowId(window), .event = .{ .state = state } };
+}
+
+fn displaysChanged(window: u32, ids: []const u32) input.Envelope {
+    var on: windowing.DisplaySet = .empty;
+    for (ids) |each| _ = on.add(@fromBackingInt(each));
+    return .{ .window = windowId(window), .event = .{ .displays = on } };
+}
+
+test "the state the compositor sets runs the bodies that read the window, and no other" {
+    var log: Controller.Log = .{};
+    var app: TestApp = try .init(testing.allocator, testing.io, .{});
+    defer app.deinit();
+    const window = try app.openWindow(Controller, .{ .log = &log }, .{});
+    try wake(&app, &.{resized(0, 400, 300)});
+    try testing.expectEqual(.{ 1, 1, 1, 1 }, .{ log.runs, log.state_runs, log.display_runs, log.quiet_runs });
+
+    // The root's body runs on the way to the views that read the window,
+    // and the view beside them, which reads nothing of it, stays as it
+    // was.
+    try wake(&app, &.{ frameReady(0), stateChanged(0, .{ .fullscreen = true, .activated = true }) });
+    try testing.expectEqual(.{ 2, 2, 2, 1 }, .{ log.runs, log.state_runs, log.display_runs, log.quiet_runs });
+    try testing.expect(log.state.fullscreen and log.state.activated);
+    try testing.expectEqual(log.state, window.state());
+
+    // The same state again is no news.
+    try wake(&app, &.{ frameReady(0), stateChanged(0, .{ .fullscreen = true, .activated = true }) });
+    try testing.expectEqual(.{ 2, 2, 2, 1 }, .{ log.runs, log.state_runs, log.display_runs, log.quiet_runs });
+
+    try wake(&app, &.{stateChanged(0, .{ .activated = true })});
+    try testing.expectEqual(3, log.state_runs);
+    try testing.expect(!log.state.fullscreen);
+}
+
+test "the displays reach a body, and a change of them runs it again" {
+    var log: Controller.Log = .{};
+    var app: TestApp = try .init(testing.allocator, testing.io, .{});
+    defer app.deinit();
+    const first: windowing.Display = .{ .id = @fromBackingInt(26), .name = "HEADLESS-1", .pixel_width = 1280, .pixel_height = 720 };
+    const second: windowing.Display = .{ .id = @fromBackingInt(31), .name = "HEADLESS-2", .scale = 2 };
+    app.platform.known = .{ .list = &.{first}, .generation = 1 };
+    const window = try app.openWindow(Controller, .{ .log = &log }, .{});
+    try wake(&app, &.{resized(0, 400, 300)});
+    try testing.expectEqual(1, log.displays);
+    try testing.expectEqual(0, log.on.len);
+
+    try wake(&app, &.{ frameReady(0), displaysChanged(0, &.{26}) });
+    try testing.expectEqual(.{ 2, 2, 1 }, .{ log.runs, log.display_runs, log.quiet_runs });
+    try testing.expectEqualSlices(windowing.DisplayId, &.{@fromBackingInt(26)}, log.on.slice());
+    try testing.expect(window.displays().contains(@fromBackingInt(26)));
+
+    // A display comes, which changes the platform's list and nothing else.
+    app.platform.known = .{ .list = &.{ first, second }, .generation = 2 };
+    try wake(&app, &.{frameReady(0)});
+    try testing.expectEqual(2, log.displays);
+    try testing.expectEqual(3, log.display_runs);
+    // The same list is no news.
+    try wake(&app, &.{frameReady(0)});
+    try wake(&app, &.{frameReady(0)});
+    try testing.expectEqual(3, log.display_runs);
+
+    try wake(&app, &.{ frameReady(0), displaysChanged(0, &.{ 26, 31 }) });
+    try testing.expectEqual(2, log.on.len);
+    try testing.expectEqual(.{ 4, 4, 1 }, .{ log.runs, log.display_runs, log.quiet_runs });
+}
+
+/// The child of the root that every test window shows under zui's title
+/// bar: a box that fills what is left.
+const Content = struct {
+    pub const Props = struct { log: *Log };
+
+    const Log = struct {
+        runs: u32 = 0,
+        clicks: u32 = 0,
+        asked: u32 = 0,
+    };
+
+    pub fn render(_: *Content, ui: *Ui, props: Props) !void {
+        if (ui.mode == .render) props.log.runs += 1;
+        if (windowing.wasCloseRequested(ui)) props.log.asked += 1;
+        const body = ui.open(.{ .id = .named("body"), .width = .fill, .height = .fill, .clickable = true });
+        defer ui.close(body);
+        if (ui.wasClicked(body)) props.log.clicks += 1;
+    }
+};
+
+test "zui draws the title bar while the decorations are its own, and its bar and buttons drive the window" {
+    var log: Content.Log = .{};
+    var app: TestApp = try .init(testing.allocator, testing.io, .{});
+    defer app.deinit();
+    const window = try app.openWindow(Content, .{ .log = &log }, .{ .title = "Notes" });
+    const platform = window.platform;
+    try wake(&app, &.{resized(0, 400, 300)});
+    const plain = try window.content.renderer.records(testing.allocator);
+    testing.allocator.free(plain);
+
+    // The compositor answers that it draws no decorations.
+    const client: windowing.State = .{ .decorations = .client, .activated = true };
+    try wake(&app, &.{ frameReady(0), stateChanged(0, client) });
+    try testing.expectEqual(2, log.runs);
+    const height = windowing.TitleBar.height;
+    // The root's elements are under the bar: a click on the bar does not
+    // reach them, and one under it does.
+    try wake(&app, &click(0, 100, height / 2));
+    try testing.expectEqual(0, log.clicks);
+    try wake(&app, &click(0, 100, height + 20));
+    try testing.expectEqual(1, log.clicks);
+    _ = platform.takeRequests();
+
+    // A drag of the bar starts a move once it has gone far enough.
+    try wake(&app, &.{ frameReady(0), pointerMoved(0, 100, 10), leftButton(0, 100, 10, true), pointerMoved(0, 140, 30) });
+    try testing.expectEqual(.move, std.meta.activeTag(platform.takeRequests()[0]));
+    try wake(&app, &.{ leftButton(0, 140, 30, false), frameReady(0) });
+    _ = platform.takeRequests();
+
+    // A double click maximizes, and a right click opens the window menu.
+    try wake(&app, &(click(0, 100, 10) ++ click(0, 100, 10)));
+    try testing.expectEqual(true, platform.takeRequests()[0].maximized);
+    try wake(&app, &.{ pointerMoved(0, 120, 12), rightButton(0, 120, 12, true), rightButton(0, 120, 12, false) });
+    try testing.expectEqual(geometry.Point{ .x = 120, .y = 12 }, platform.takeRequests()[0].menu);
+
+    // The close button asks the root's body, which lets the window close.
+    try wake(&app, &.{frameReady(0)});
+    try wake(&app, &click(0, 400 - 4 - 15, height / 2));
+    try testing.expectEqual(1, log.asked);
+    try testing.expectEqual(0, app.windows.items.len);
+}
+
+test "a drag of an edge resizes a window whose decorations are zui's, unless it is maximized" {
+    var log: Content.Log = .{};
+    var app: TestApp = try .init(testing.allocator, testing.io, .{});
+    defer app.deinit();
+    const window = try app.openWindow(Content, .{ .log = &log }, .{ .decorations = .client });
+    const platform = window.platform;
+    try wake(&app, &.{ resized(0, 400, 300), stateChanged(0, .{ .decorations = .client }) });
+    try wake(&app, &.{frameReady(0)});
+    try wake(&app, &.{ pointerMoved(0, 399, 150), leftButton(0, 399, 150, true), pointerMoved(0, 420, 150) });
+    try testing.expectEqual(windowing.ResizeEdge.right, platform.takeRequests()[0].resize);
+    try testing.expectEqual(.e_resize, window.cursor);
+    try wake(&app, &.{ leftButton(0, 420, 150, false), frameReady(0) });
+    try wake(&app, &.{ pointerMoved(0, 399, 299), leftButton(0, 399, 299, true), pointerMoved(0, 420, 320) });
+    try testing.expectEqual(windowing.ResizeEdge.bottom_right, platform.takeRequests()[0].resize);
+    try wake(&app, &.{ leftButton(0, 420, 320, false), frameReady(0) });
+
+    try wake(&app, &.{stateChanged(0, .{ .decorations = .client, .maximized = true })});
+    try wake(&app, &.{ frameReady(0), pointerMoved(0, 399, 150), leftButton(0, 399, 150, true), pointerMoved(0, 420, 150) });
+    try testing.expectEqual(0, platform.takeRequests().len);
+}
+
+test "a window the compositor decorates declares what its root declares" {
+    var logs: [2]Content.Log = @splat(.{});
+    var app: TestApp = try .init(testing.allocator, testing.io, .{});
+    defer app.deinit();
+    const server = try app.openWindow(Content, .{ .log = &logs[0] }, .{});
+    const client = try app.openWindow(Content, .{ .log = &logs[1] }, .{});
+    try wake(&app, &.{ resized(0, 400, 300), resized(1, 400, 300), stateChanged(1, .{ .decorations = .client }) });
+    const tape = server.content.core.tapeOf(Core.root);
+    try testing.expectEqual(1, tape.nodes.len);
+    try testing.expectEqual(1, server.content.core.views.len);
+    try testing.expect(client.content.core.tapeOf(Core.root).nodes.len > 1);
+    try testing.expectEqual(2, client.content.core.views.len);
 }

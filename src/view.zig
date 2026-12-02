@@ -185,7 +185,9 @@ pub const Watches = bitpack struct(u8) {
     scroll: bool = false,
     /// It called `Ui.isDragging`.
     drag: bool = false,
-    _: u3 = 0,
+    /// It read the window's state, title or displays through `windowing`.
+    window: bool = false,
+    _: u2 = 0,
 
     /// Whether any state of `what` is watched.
     pub fn hasAny(watches: Watches, what: Watches) bool {

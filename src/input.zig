@@ -5,6 +5,7 @@ const std = @import("std");
 const geometry = @import("geometry.zig");
 const Tape = @import("Tape.zig");
 const keystroke = @import("input/keystroke.zig");
+const windowing = @import("windowing.zig");
 
 /// A key, apart from the modifiers held with it.
 ///
@@ -105,6 +106,13 @@ pub const Event = union(enum) {
     /// The compositor is ready to take another frame.
     frame_ready,
     close_requested,
+    /// The compositor changed the window's state, as `xdg_toplevel`'s
+    /// configure says it: maximized, fullscreen, activated, tiled, who
+    /// draws its decorations, and what it may ask for. A platform reports
+    /// it once it knows it, and again after each change.
+    state: windowing.State,
+    /// The displays the window is on changed, or one of them did.
+    displays: windowing.DisplaySet,
 
     pub const Button = enum { left, middle, right };
 

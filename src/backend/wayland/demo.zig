@@ -130,6 +130,18 @@ const Board = struct {
 };
 
 fn printEnvelope(out: *Io.Writer, envelope: input.Envelope) Io.Writer.Error!void {
+    // What the compositor says of the window's state and displays prints on
+    // lines of their own, which the recipes that read the `window` lines
+    // leave out.
+    switch (envelope.event) {
+        .state => |state| return printState(out, envelope.window, state),
+        .displays => |on| {
+            try out.print("displays {d}:", .{@backingInt(envelope.window)});
+            for (on.slice()) |display| try out.print(" {d}", .{@backingInt(display)});
+            return out.writeByte('\n');
+        },
+        else => {},
+    }
     try out.print("window {d}: ", .{@backingInt(envelope.window)});
     switch (envelope.event) {
         .pointer_move => |position| try out.print("pointer_move {d},{d}", .{ position.x, position.y }),
@@ -185,6 +197,22 @@ fn printEnvelope(out: *Io.Writer, envelope: input.Envelope) Io.Writer.Error!void
         .focus => |is_focused| try out.writeAll(if (is_focused) "focus in" else "focus out"),
         .frame_ready => try out.writeAll("frame_ready"),
         .close_requested => try out.writeAll("close_requested"),
+        .state, .displays => unreachable,
+    }
+    try out.writeByte('\n');
+}
+
+/// Prints `state <window>:` and the states that hold, the decorations, and
+/// the controls the compositor allows.
+fn printState(out: *Io.Writer, window: input.WindowId, state: zui.windowing.State) Io.Writer.Error!void {
+    try out.print("state {d}:", .{@backingInt(window)});
+    inline for (.{ "maximized", "fullscreen", "activated", "resizing", "suspended", "tiled_left", "tiled_right", "tiled_top", "tiled_bottom" }) |name| {
+        if (@field(state, name)) try out.writeAll(" " ++ name);
+    }
+    try out.print(" decorations={t} controls=", .{state.decorations});
+    inline for (.{ "window_menu", "maximize", "fullscreen", "minimize" }, 0..) |name, i| {
+        if (i != 0) try out.writeByte(',');
+        try out.writeAll(if (@field(state.controls, name)) name else "-");
     }
     try out.writeByte('\n');
 }
@@ -222,6 +250,11 @@ test printEnvelope {
     try printEnvelope(&out, .{ .window = window, .event = .{ .preedit = .{} } });
     try printEnvelope(&out, .{ .window = window, .event = .{ .paste = .{ .selection = .primary, .text = "hi" } } });
     try printEnvelope(&out, .{ .window = window, .event = .{ .paste = .{ .selection = .clipboard, .text = "a\nb" } } });
+    try printEnvelope(&out, .{ .window = window, .event = .{ .state = .{ .maximized = true, .activated = true, .decorations = .client, .controls = .{ .minimize = false } } } });
+    var on: zui.windowing.DisplaySet = .empty;
+    _ = on.add(@fromBackingInt(26));
+    _ = on.add(@fromBackingInt(31));
+    try printEnvelope(&out, .{ .window = window, .event = .{ .displays = on } });
     try std.testing.expectEqualStrings(
         \\window 3: resize 1280x720 scale 1.5
         \\window 3: focus in
@@ -236,6 +269,8 @@ test printEnvelope {
         \\window 3: preedit ""
         \\window 3: paste primary "hi"
         \\window 3: paste clipboard 3 bytes sha256 7e18f737311b2dc3b2f269dd78396b0351f14fb66efa879f768cb23181883c78
+        \\state 3: maximized activated decorations=client controls=window_menu,maximize,fullscreen,-
+        \\displays 3: 26 31
         \\
     , out.buffered());
 }
