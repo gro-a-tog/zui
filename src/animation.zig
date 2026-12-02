@@ -2167,13 +2167,14 @@ fn sheetedLabel(driver: *const Harness.Driver) !scene.Record {
     return error.TestUnexpectedResult;
 }
 
-/// The plane of the swatch of `driver`'s window, the first of its view.
-fn swatchPlane(driver: *const Harness.Driver) ?Mat4 {
+/// The plane of the swatch of `driver`'s window, the first of its view, or
+/// an error when the view has none.
+fn swatchPlane(driver: *const Harness.Driver) !Mat4 {
     const core = &driver.window.core;
     const segment = core.views.items(.segment)[0];
-    if (segment >= core.scene.spatial.items.len) return null;
+    if (segment >= core.scene.spatial.items.len) return error.TestExpectedPlane;
     const planes = core.scene.spatial.items[segment].planes.items;
-    if (planes.len == 0) return null;
+    if (planes.len == 0) return error.TestExpectedPlane;
     return planes[0].transform;
 }
 
@@ -2187,29 +2188,29 @@ test "a sheet's transition of the transform moves the plane it gives the element
         \\.swatch:open { transform: translateX(100px); }
     });
     // At rest it has a plane already, at no transform.
-    try expectNear(.identity, swatchPlane(driver).?);
+    try expectNear(.identity, try swatchPlane(driver));
     on = true;
     driver.window.invalidate();
     try harness.advance(.zero);
     try testing.expectEqual(1, driver.lastFrame().stats.views_rendered);
-    try expectNear(.identity, swatchPlane(driver).?);
+    try expectNear(.identity, try swatchPlane(driver));
     for ([_]f32{ 25, 50, 75 }) |x| {
         try harness.advance(.fromMilliseconds(250));
         const frame = driver.lastFrame();
         try testing.expectEqual(0, frame.stats.views_rendered);
         try testing.expectEqual(0, frame.stats.layouts);
         try testing.expectEqual(0, frame.stats.segments_painted);
-        try expectNear(.translation(.{ .x = x, .y = 0, .z = 0 }), swatchPlane(driver).?);
+        try expectNear(.translation(.{ .x = x, .y = 0, .z = 0 }), try swatchPlane(driver));
     }
     try harness.advance(.fromMilliseconds(250));
-    try expectNear(.translation(.{ .x = 100, .y = 0, .z = 0 }), swatchPlane(driver).?);
+    try expectNear(.translation(.{ .x = 100, .y = 0, .z = 0 }), try swatchPlane(driver));
     try testing.expect(!driver.window.hasFrameTimers());
     // Back, from where it rests.
     on = false;
     driver.window.invalidate();
     try harness.advance(.zero);
     try harness.advance(.fromMilliseconds(500));
-    try expectNear(.translation(.{ .x = 50, .y = 0, .z = 0 }), swatchPlane(driver).?);
+    try expectNear(.translation(.{ .x = 50, .y = 0, .z = 0 }), try swatchPlane(driver));
     try testing.expectEqual(3, renders);
 }
 
@@ -2222,14 +2223,14 @@ test "a sheet's animation of the transform gives an element with none a plane, a
         \\@keyframes slide { from { transform: translateX(0); } to { transform: translate(50%, 10px); } }
         \\.swatch { width: 100px; height: 50px; background-color: #ff0000; animation: slide 1s linear; }
     });
-    try expectNear(.identity, swatchPlane(driver).?);
+    try expectNear(.identity, try swatchPlane(driver));
     try harness.advance(.fromMilliseconds(500));
     try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
     try testing.expectEqual(0, driver.lastFrame().stats.segments_painted);
     // Half way to half of its width, and to 10 down.
-    try expectNear(.translation(.{ .x = 25, .y = 5, .z = 0 }), swatchPlane(driver).?);
+    try expectNear(.translation(.{ .x = 25, .y = 5, .z = 0 }), try swatchPlane(driver));
     try harness.advance(.fromMilliseconds(250));
-    try expectNear(.translation(.{ .x = 37.5, .y = 7.5, .z = 0 }), swatchPlane(driver).?);
+    try expectNear(.translation(.{ .x = 37.5, .y = 7.5, .z = 0 }), try swatchPlane(driver));
     try testing.expectEqual(1, renders);
 }
 
