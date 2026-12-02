@@ -274,6 +274,7 @@ fn runAs(
         const index = &scratch.flexbox_index;
         try index.resize(scratch.gpa, nodes.len);
         @memset(index.items, Tape.Flexbox.none);
+        scratch.is_ordered = false;
         for (tape.flexboxes.items, 0..) |flexbox, i| {
             index.items[flexbox.node] = @intCast(i);
             has_block = has_block or flexbox.display != .flex;
@@ -1854,6 +1855,7 @@ fn Pass(
             const flexbox = columns.flexboxOf(n);
             const basis = pass.marginBasis(axis, n, inner);
             const items: Items = .init(columns, n);
+            if (items.is_ordered) pass.scratch.is_ordered = true;
             var each = items;
             while (each.next()) |c| try pass.prepare(axis, c, inner);
             if (axis == .vertical) pass.markDefiniteItems(n, items);
@@ -3717,6 +3719,7 @@ fn appendGridItems(scratch: *Tape.LayoutScratch, columns: Columns, n: usize) All
     while (c < columns.end[n]) : (c = columns.end[c]) {
         const index = scratch.grid_items.items.len;
         try scratch.grid_items.append(gpa, gridItem(columns, c));
+        if (scratch.grid_items.items[index].order != 0) scratch.is_ordered = true;
         try scratch.grid_nodes.append(gpa, @intCast(c));
         if (!columns.isSubgrid(c)) continue;
         try appendGridItems(scratch, columns, c);

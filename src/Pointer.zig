@@ -168,6 +168,20 @@ pub const Drag = struct {
     position: Point,
     /// Where it was at the step before, or `start` at the first.
     previous: Point,
+    /// The same three points in the dragged element's own coordinates.
+    local: Local = .{},
+
+    /// Points of a drag in the coordinates of the dragged element: from the
+    /// top-left corner of its border box as layout placed it, through the
+    /// views it is mounted in, the scroll containers and sticky elements
+    /// that move it and the transforms that draw it, as the frame before
+    /// the step drew them. A point that a plane would take from behind the
+    /// viewer keeps the step before's.
+    pub const Local = struct {
+        start: Point = .{},
+        position: Point = .{},
+        previous: Point = .{},
+    };
 
     pub const Phase = enum {
         /// The pointer moved far enough from `start` to make the press a
@@ -189,6 +203,12 @@ pub const Drag = struct {
     /// How far the pointer moved since the step before.
     pub fn step(drag: Drag) Point {
         return .{ .x = drag.position.x - drag.previous.x, .y = drag.position.y - drag.previous.y };
+    }
+
+    /// How far the pointer is from where the drag started, in the dragged
+    /// element's coordinates: along its own axes, as it is turned.
+    pub fn localDelta(drag: Drag) Point {
+        return .{ .x = drag.local.position.x - drag.local.start.x, .y = drag.local.position.y - drag.local.start.y };
     }
 };
 
@@ -385,9 +405,14 @@ fn follow(core: *Core, point: Point) Allocator.Error!void {
 
 fn deliverDrag(core: *Core, held: Held, phase: Drag.Phase, previous: Point) Allocator.Error!void {
     const target = locate(core, held.over.ref) orelse return;
+    var drag: Drag = .{ .button = held.button, .phase = phase, .start = held.start, .position = held.dragged.?, .previous = previous };
+    const node = core.views.items(.tape)[target.view].targets.items[target.target].node;
+    drag.local.start = hit.pointInElement(core, target.view, node, drag.start) orelse drag.local.start;
+    drag.local.previous = hit.pointInElement(core, target.view, node, drag.previous) orelse drag.local.start;
+    drag.local.position = hit.pointInElement(core, target.view, node, drag.position) orelse drag.local.previous;
     try event_pass.run(core, target.view, .{ .pointer = .{
         .target = held.over.ref.element,
-        .event = .{ .drag = .{ .button = held.button, .phase = phase, .start = held.start, .position = held.dragged.?, .previous = previous } },
+        .event = .{ .drag = drag },
     } });
 }
 
@@ -961,6 +986,7 @@ test "a warm frame after a hover allocates nothing" {
 }
 
 const Harness = @import("testing.zig").Harness;
+const Mat4 = @import("space.zig").Mat4;
 const Rect = geometry.Rect;
 
 /// A bar 20 high over a list that takes the rest of a window 100 by 120:
@@ -1633,7 +1659,18 @@ test "a press on a draggable element becomes a drag past a few pixels, and every
     const start: Point = .{ .x = 180, .y = 40 };
     const drags = heard.heardDrags();
     try testing.expectEqual(5, drags.len);
-    try testing.expectEqual(Drag{ .button = .left, .phase = .start, .start = start, .position = .{ .x = 130, .y = 55 }, .previous = start }, drags[0]);
+    // The handle has not moved, so its own points are the window's less
+    // its corner.
+    const handle = (try driver.find(.{ .id = .named("handle") })).rect;
+    const local_start: Point = .{ .x = start.x - handle.x, .y = start.y - handle.y };
+    try testing.expectEqual(Drag{
+        .button = .left,
+        .phase = .start,
+        .start = start,
+        .position = .{ .x = 130, .y = 55 },
+        .previous = start,
+        .local = .{ .start = local_start, .position = .{ .x = 130 - handle.x, .y = 55 - handle.y }, .previous = local_start },
+    }, drags[0]);
     try testing.expectEqual(Drag.Phase.move, drags[1].phase);
     try testing.expectEqual(Point{ .x = -50, .y = 15 }, drags[1].step());
     try testing.expectEqual(Drag.Phase.move, drags[3].phase);
@@ -1650,6 +1687,68 @@ test "a press on a draggable element becomes a drag past a few pixels, and every
     try driver.clickWith(.{ .id = .named("handle") }, .left);
     try testing.expectEqual(2, heard.handle_clicks);
     try testing.expectEqual(1, heard.handle_last_count);
+}
+
+/// A draggable handle 40 by 20 inside a panel that `turn` turns about its
+/// middle, and a list scrolled under a draggable sticky header. A tape with
+/// a plane paints no sticky offset, so the tests turn one or use the other.
+const Turned = struct {
+    pub const Props = struct { drags: *std.ArrayList(Drag), turn: ?Mat4 };
+
+    pub fn render(_: *Turned, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill, .direction = .row });
+        defer ui.close(page);
+        {
+            const panel = ui.open(.{ .width = .{ .fixed = 100 }, .height = .{ .fixed = 100 }, .align_main = .center, .align_cross = .center, .transform = props.turn });
+            defer ui.close(panel);
+            const handle = ui.open(.{ .id = .named("handle"), .width = .{ .fixed = 40 }, .height = .{ .fixed = 20 }, .draggable = true, .background = .rgb(0x808080) });
+            ui.close(handle);
+            if (ui.dragged(handle)) |drag| props.drags.append(testing.allocator, drag) catch {};
+        }
+        const list = ui.open(.{ .id = .named("list"), .width = .{ .fixed = 100 }, .height = .{ .fixed = 60 }, .scroll = .vertical });
+        defer ui.close(list);
+        ui.close(ui.open(.{ .width = .fill, .height = .{ .fixed = 30 } }));
+        const header = ui.open(.{ .id = .named("header"), .width = .fill, .height = .{ .fixed = 20 }, .position = .sticky, .inset = &.{ .top = .{ .fixed = 0 } }, .draggable = true, .background = .rgb(0x404040) });
+        ui.close(header);
+        if (ui.dragged(header)) |drag| props.drags.append(testing.allocator, drag) catch {};
+        ui.close(ui.open(.{ .width = .fill, .height = .{ .fixed = 300 } }));
+    }
+};
+
+test "a drag on a turned element reports where the pointer is along the element's own axes" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var drags: std.ArrayList(Drag) = .empty;
+    defer drags.deinit(testing.allocator);
+    // A quarter turn takes the handle's x to the screen's y, so a move 20
+    // to the right on the screen is 20 up the handle.
+    const driver = try harness.openWindow(Turned, .{ .drags = &drags, .turn = .rotationZ(std.math.pi / 2.0) }, .{ .size = .{ .w = 200, .h = 100 } });
+    try driver.drag(.{ .id = .named("handle") }, .{ .x = 20, .y = 0 }, 2);
+    try testing.expect(drags.items.len != 0);
+    const last = drags.items[drags.items.len - 1];
+    try testing.expectEqual(Point{ .x = 20, .y = 0 }, last.delta());
+    try testing.expectApproxEqAbs(@as(f32, 0), last.localDelta().x, 1e-3);
+    try testing.expectApproxEqAbs(@as(f32, -20), last.localDelta().y, 1e-3);
+    // The press was at the handle's middle, wherever it is turned.
+    try testing.expectApproxEqAbs(@as(f32, 20), last.local.start.x, 1e-3);
+    try testing.expectApproxEqAbs(@as(f32, 10), last.local.start.y, 1e-3);
+}
+
+test "a drag on a sticky element reports its points from where the element shows" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var drags: std.ArrayList(Drag) = .empty;
+    defer drags.deinit(testing.allocator);
+    const driver = try harness.openWindow(Turned, .{ .drags = &drags, .turn = null }, .{ .size = .{ .w = 200, .h = 100 } });
+    // Scrolled by 50, the header that lies 30 down holds at the top.
+    try driver.scroll(.{ .id = .named("list") }, .{ .y = 50 });
+    try driver.drag(.{ .id = .named("header") }, .{ .x = 0, .y = 10 }, 2);
+    try testing.expect(drags.items.len != 0);
+    const last = drags.items[drags.items.len - 1];
+    // The press was at the header's middle where it shows: 50 across and
+    // 10 down it.
+    try testing.expectEqual(Point{ .x = 50, .y = 10 }, last.local.start);
+    try testing.expectEqual(Point{ .x = 0, .y = 10 }, last.localDelta());
 }
 
 test "while a drag lasts, the dragged element's body knows, and its shape holds wherever the pointer goes" {

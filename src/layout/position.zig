@@ -1199,12 +1199,24 @@ fn lessOrderedStacked(sorting: OrderedStacked, a: u32, b: u32) bool {
 }
 
 /// Whether some element of `tape` declares an `order`, which paint then
-/// follows for the items of flex and grid containers by `plan`.
-pub fn hasOrder(tape: *const Tape) bool {
+/// follows for the items of flex and grid containers by `plan`. A tape
+/// that positions an element lays out in parts, each of which the flag of
+/// its layout scratch holds alone, so its records are read.
+fn hasOrder(tape: *const Tape) bool {
+    const scratch = tape.positionScratch() orelse return isOrdered(tape);
+    if (scratch.records.items.len == 0) return isOrdered(tape);
     for (tape.flexboxes.items) |flexbox| {
         if (flexbox.order != 0) return true;
     }
     return false;
+}
+
+/// Whether the last layout of `tape` found a flex or a grid container
+/// whose `order` moves its items. A tape with no flexbox record has none,
+/// and its layout leaves the flag as it was.
+pub fn isOrdered(tape: *const Tape) bool {
+    const scratch = tape.layout_scratch orelse return false;
+    return tape.flexboxes.items.len != 0 and scratch.is_ordered;
 }
 
 /// Whether the children of element `n` go in the order their `order`
