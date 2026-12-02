@@ -2862,7 +2862,7 @@ noinline fn offerScoped(rules: *const Rules, entries: []const u32, parent: *cons
 /// a rule inside `@scope` (css-cascade-6 §cascade-proximity).
 fn ranksFor(rules: *const Rules, entry: u32, parent: *const Parent) Rules.Ranks {
     const ranks = rules.ranks[entry];
-    if (rules.index.entries[entry].scope == Index.none) return ranks;
+    if (rules.index.scopes.len == 0 or rules.index.scopeOf(rules.index.entries[entry].rule) == Index.none) return ranks;
     var context: check.Context = .init(parent.core, &rules.index);
     const steps = context.proximityOf(entry, parent.element) orelse return ranks;
     return ranks.near(steps);

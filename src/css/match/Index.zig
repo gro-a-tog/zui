@@ -71,9 +71,12 @@ parents: []const u32,
 /// The group rules nested in a style rule that hold declarations of their
 /// own, each of which has entries.
 nested_groups: std.bit_set.Dynamic,
-/// The `@scope` rules of the sheet, which entries of the rules inside them
-/// name.
+/// The `@scope` rules of the sheet.
 scopes: []const scope.Scope = &.{},
+/// For each rule, the innermost `@scope` around it, as an index into
+/// `scopes`, or `none`. Empty when the sheet has no scope, so that an entry
+/// stays as small as it was and matching tests one length.
+rule_scopes: []const u32 = &.{},
 /// The entries of every bucket, each bucket's in one run.
 order: []const u32,
 ids: Buckets,
@@ -136,9 +139,6 @@ pub const Entry = struct {
     /// while the element matches them all, so that a change of them
     /// matches nothing again.
     requires: Input.States = .empty,
-    /// The innermost `@scope` around its rule, as an index into `scopes`,
-    /// or `none`.
-    scope: u32 = none,
 };
 
 /// The compounds of a complex selector, left to right, and what stands left
@@ -255,6 +255,7 @@ pub fn deinit(index: *Index, gpa: Allocator) void {
     gpa.free(index.parents);
     index.nested_groups.deinit(gpa);
     gpa.free(index.scopes);
+    gpa.free(index.rule_scopes);
     gpa.free(index.order);
     index.ids.deinit(gpa);
     index.classes.deinit(gpa);
@@ -278,6 +279,12 @@ pub fn stateBucket(index: *const Index, state: Tape.Selectable.State) []const u3
 /// The entries that every element checks.
 pub fn universalBucket(index: *const Index) []const u32 {
     return index.order[index.universal.start..index.universal.end];
+}
+
+/// The innermost `@scope` around rule `rule`, as an index into `scopes`,
+/// or `none`.
+pub fn scopeOf(index: *const Index, rule: u32) u32 {
+    return if (index.rule_scopes.len == 0) none else index.rule_scopes[rule];
 }
 
 /// Whether rule `rule` of the sheet applies declarations to the elements its
@@ -403,12 +410,13 @@ const Builder = struct {
     fn deinitScratch(b: *Builder) void {
         b.gpa.free(b.owners);
         b.is_scoped.deinit(b.gpa);
-        b.gpa.free(b.scope_of);
+        if (b.scopes.len == 0) b.gpa.free(b.scope_of);
         b.filings.deinit(b.gpa);
         b.name.deinit(b.gpa);
     }
 
     fn deinitOutput(b: *Builder) void {
+        if (b.scopes.len != 0) b.gpa.free(b.scope_of);
         b.entries.deinit(b.gpa);
         b.gpa.free(b.complexes);
         b.compounds.deinit(b.gpa);
@@ -647,8 +655,8 @@ const Builder = struct {
                 const index: u32 = @intCast(b.entries.items.len);
                 var entry: Entry = .{ .rule = @intCast(i), .selector = at };
                 const complex = b.complexes[at];
-                if (b.is_scoped.isSet(i)) entry.scope = b.scope_of[i];
-                const is_out_of_scope = b.is_scoped.isSet(i) and (entry.scope == none or b.scopes[entry.scope].is_invalid);
+                const in_scope = b.scope_of[i];
+                const is_out_of_scope = b.is_scoped.isSet(i) and (in_scope == none or b.scopes[in_scope].is_invalid);
                 if (is_out_of_scope or complex.is_never) {
                     try b.entries.append(b.gpa, entry);
                     continue;
@@ -657,7 +665,7 @@ const Builder = struct {
                 const key = b.keyOf(subject);
                 // A scoped entry is checked whole, and a sibling that is a
                 // scoping root matches it where another does not.
-                const is_scoped = entry.scope != none;
+                const is_scoped = in_scope != none;
                 entry.is_full = !is_scoped and complex.lead == .none and complex.compounds.len() == 1 and b.isOnlyKey(subject, key);
                 entry.is_shareable = !is_scoped and b.isShareable(complex, 0);
                 entry.requires = b.userStatesOf(subject);
@@ -796,6 +804,7 @@ const Builder = struct {
             .parents = b.parents,
             .nested_groups = b.nested_groups,
             .scopes = b.scopes,
+            .rule_scopes = if (b.scopes.len == 0) &.{} else b.scope_of,
             .order = order,
             .ids = .empty,
             .classes = .empty,

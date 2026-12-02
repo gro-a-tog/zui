@@ -301,7 +301,7 @@ const Builder = struct {
         // A rule inside `@scope` matches under a scoping root and above its
         // limits, each the subject or an ancestor of it (css-cascade-6
         // §scope-limits), and the roots of an inner scope in the outer one.
-        var at = entry.scope;
+        var at = b.index.scopeOf(entry.rule);
         while (at != Index.none) : (at = b.index.scopes[at].outer) {
             const scoped = b.index.scopes[at];
             for ([_]Sheet.Range{ scoped.start, scoped.limit }) |list| {

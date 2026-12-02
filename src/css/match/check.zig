@@ -62,6 +62,11 @@ pub const Context = struct {
     /// the cascade while an entry is checked, and the element it is
     /// checked against.
     deferred: ?Deferred = null,
+    /// The scoping root of the rule inside `@scope` being matched, which
+    /// `:scope` and the `&` of such a rule name, or null for the root
+    /// element. Kept here rather than in each `Scope`, which every step of
+    /// a match passes on.
+    scope_root: ?tree.Element = null,
 
     const Deferred = struct { element: tree.Element, compound: u32 };
 
@@ -75,22 +80,38 @@ pub const Context = struct {
     /// holds whatever the pointer and the keyboard do to `element` itself.
     /// Whether the entry is full is not read.
     pub fn matchesEntry(context: *Context, entry: u32, element: tree.Element) bool {
+        if (context.index.scopes.len != 0) return context.matchesEntryWithScopes(entry, element, true);
         const filed = context.index.entries[entry];
         const complex = context.index.complexes[filed.selector];
-        if (filed.requires.count() == 0 or complex.is_never) return context.matchesFiled(filed, element);
+        if (filed.requires.count() == 0 or complex.is_never) return context.matchesComplex(filed.selector, element, .{ .rule = filed.rule, .anchor = null });
         context.deferred = .{ .element = element, .compound = context.index.compounds[complex.compounds.end - 1].start };
         defer context.deferred = null;
-        return context.matchesFiled(filed, element);
+        return context.matchesComplex(filed.selector, element, .{ .rule = filed.rule, .anchor = null });
     }
 
     /// Whether entry `entry` matches `element` as the pointer and the
     /// keyboard stand now, every part of it checked.
     pub fn matchesEntryNow(context: *Context, entry: u32, element: tree.Element) bool {
-        return context.matchesFiled(context.index.entries[entry], element);
+        if (context.index.scopes.len != 0) return context.matchesEntryWithScopes(entry, element, false);
+        const filed = context.index.entries[entry];
+        return context.matchesComplex(filed.selector, element, .{ .rule = filed.rule, .anchor = null });
     }
 
-    fn matchesFiled(context: *Context, filed: Index.Entry, element: tree.Element) bool {
-        if (filed.scope != Index.none) return context.scopedMatch(filed, element) != null;
+    /// `matchesEntry`, with its subject's user action pseudo-classes left
+    /// to the cascade where `defers` holds, or `matchesEntryNow`, in a
+    /// sheet that holds `@scope`. Out of line, so that matching in a sheet
+    /// without one inlines what it did before.
+    noinline fn matchesEntryWithScopes(context: *Context, entry: u32, element: tree.Element, defers: bool) bool {
+        const filed = context.index.entries[entry];
+        const complex = context.index.complexes[filed.selector];
+        if (defers and filed.requires.count() != 0 and !complex.is_never) {
+            context.deferred = .{ .element = element, .compound = context.index.compounds[complex.compounds.end - 1].start };
+        }
+        defer if (defers) {
+            context.deferred = null;
+        };
+        const in_scope = context.index.scopeOf(filed.rule);
+        if (in_scope != Index.none) return context.scopedMatch(filed, in_scope, element) != null;
         return context.matchesComplex(filed.selector, element, .{ .rule = filed.rule, .anchor = null });
     }
 
@@ -102,25 +123,31 @@ pub const Context = struct {
     /// `matchesEntry`.
     pub fn proximityOf(context: *Context, entry: u32, element: tree.Element) ?u32 {
         const filed = context.index.entries[entry];
+        const in_scope = context.index.scopeOf(filed.rule);
+        if (in_scope == Index.none) return null;
         const complex = context.index.complexes[filed.selector];
-        if (filed.requires.count() == 0 or complex.is_never) return context.scopedMatch(filed, element);
+        if (filed.requires.count() == 0 or complex.is_never) return context.scopedMatch(filed, in_scope, element);
         context.deferred = .{ .element = element, .compound = context.index.compounds[complex.compounds.end - 1].start };
         defer context.deferred = null;
-        return context.scopedMatch(filed, element);
+        return context.scopedMatch(filed, in_scope, element);
     }
 
-    /// Matches scoped entry `filed` against `element` under each scoping
-    /// root of its scope that `element` is in, nearest first, and returns
-    /// how far up the first it matches under stands.
-    fn scopedMatch(context: *Context, filed: Index.Entry, element: tree.Element) ?u32 {
+    /// Matches entry `filed` of the `@scope` at `in_scope` against
+    /// `element` under each scoping root that `element` is in the scope
+    /// of, nearest first, and returns how far up the first it matches
+    /// under stands.
+    fn scopedMatch(context: *Context, filed: Index.Entry, in_scope: u32, element: tree.Element) ?u32 {
+        const around = context.scope_root;
+        defer context.scope_root = around;
         var steps: u32 = 0;
         var at: ?tree.Element = element;
         while (at) |root| : ({
             at = context.parentOf(root);
             steps += 1;
         }) {
-            if (!context.isInScope(filed.scope, root, element)) continue;
-            if (context.matchesComplex(filed.selector, element, .{ .rule = filed.rule, .anchor = null, .root = root })) return steps;
+            if (!context.isInScope(in_scope, root, element)) continue;
+            context.scope_root = root;
+            if (context.matchesComplex(filed.selector, element, .{ .rule = filed.rule, .anchor = null })) return steps;
         }
         return null;
     }
@@ -134,12 +161,16 @@ pub const Context = struct {
         const scoped = context.index.scopes[index];
         // The roots of a scope inside another are those in the outer scope.
         const outer: ?tree.Element = if (scoped.outer == Index.none) null else context.outerRoot(scoped.outer, root) orelse return false;
-        const is_root = if (scoped.start.len() == 0) context.parentOf(root) == null else context.matchesList(scoped.start, root, .{ .rule = scoped.rule, .anchor = null, .root = outer });
+        const around = context.scope_root;
+        defer context.scope_root = around;
+        context.scope_root = outer;
+        const is_root = if (scoped.start.len() == 0) context.parentOf(root) == null else context.matchesList(scoped.start, root, .{ .rule = scoped.rule, .anchor = null });
         if (!is_root) return false;
         if (scoped.limit.len() == 0) return true;
+        context.scope_root = root;
         var at = element;
         while (!std.meta.eql(at, root)) : (at = context.parentOf(at).?) {
-            if (context.matchesList(scoped.limit, at, .{ .rule = scoped.rule, .anchor = null, .root = root })) return false;
+            if (context.matchesList(scoped.limit, at, .{ .rule = scoped.rule, .anchor = null })) return false;
         }
         return true;
     }
@@ -206,14 +237,13 @@ pub const Context = struct {
         return .{ .view = context.views.items(.parent)[element.view], .node = context.views.items(.slot)[element.view] };
     }
 
-    /// Where `&`, `:has()` and `:scope` point while a selector is matched:
-    /// the style rule whose selector holds it, the element that the
-    /// argument of the innermost `:has()` is anchored at, and the scoping
-    /// root of a rule inside `@scope`, or null for the root element.
+    /// Where `&` and `:has()` point while a selector is matched: the style
+    /// rule whose selector holds it, and the element that the argument of
+    /// the innermost `:has()` is anchored at. `scope_root` holds where
+    /// `:scope` points.
     const Scope = struct {
         rule: u32,
         anchor: ?tree.Element,
-        root: ?tree.Element = null,
     };
 
     /// How a match failed, as Stylo's `SelectorMatchingResult` names it:
@@ -289,14 +319,14 @@ pub const Context = struct {
     /// `@scope`, `:scope`.
     fn matchesNesting(context: *Context, element: tree.Element, scope: Scope) bool {
         const parent = context.index.parents[scope.rule];
-        if (parent == Index.none) return context.isScopeRoot(element, scope);
-        return context.matchesList(context.index.sheet.rules[parent].selectors, element, .{ .rule = parent, .anchor = scope.anchor, .root = scope.root });
+        if (parent == Index.none) return context.isScopeRoot(element);
+        return context.matchesList(context.index.sheet.rules[parent].selectors, element, .{ .rule = parent, .anchor = scope.anchor });
     }
 
-    /// Whether `element` is what `:scope` names in `scope`: its scoping
-    /// root, or the root element where it has none.
-    fn isScopeRoot(context: *const Context, element: tree.Element, scope: Scope) bool {
-        const root = scope.root orelse return context.parentOf(element) == null;
+    /// Whether `element` is what `:scope` names: the scoping root of the
+    /// rule inside `@scope` being matched, or else the root element.
+    fn isScopeRoot(context: *const Context, element: tree.Element) bool {
+        const root = context.scope_root orelse return context.parentOf(element) == null;
         return std.meta.eql(element, root);
     }
 
@@ -377,7 +407,7 @@ pub const Context = struct {
             .not => !context.matchesList(arguments, element, scope),
             .has => context.matchesHas(arguments, element, scope),
             .root => context.parentOf(element) == null,
-            .scope => context.isScopeRoot(element, scope),
+            .scope => context.isScopeRoot(element),
             .empty => context.isEmpty(element),
             .defined => true,
             .first_child => tree.previousSibling(context.core, element) == null,
@@ -476,7 +506,7 @@ pub const Context = struct {
     /// one that starts with a sibling combinator.
     fn matchesHas(context: *Context, arguments: Sheet.Range, element: tree.Element, scope: Scope) bool {
         const parts = context.index.sheet.selectors;
-        const inner: Scope = .{ .rule = scope.rule, .anchor = element, .root = scope.root };
+        const inner: Scope = .{ .rule = scope.rule, .anchor = element };
         var at = arguments.start;
         while (at < arguments.end) : (at = parts[at].complex.end) {
             const complex = context.index.complexes[at];
