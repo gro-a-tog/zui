@@ -13,6 +13,7 @@ const examples = [_][]const u8{
     "images",
     "inspector",
     "menu",
+    "notes",
     "panel",
     "paragraph",
     "paths",
