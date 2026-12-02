@@ -130,12 +130,22 @@ pub const Line = struct {
 /// What box a rule asks for, as CSS's `display` names it: the values of
 /// `style.Display`, and `grid`, which zui makes as a box of its default
 /// display with a grid template (css-display-3 §the-display-properties).
-pub const Display = enum(u3) {
+pub const Display = enum(u4) {
     flex,
     block,
     flow_root,
+    table_cell,
+    table_caption,
     contents,
     none,
+    table,
+    inline_table,
+    table_row_group,
+    table_header_group,
+    table_footer_group,
+    table_row,
+    table_column_group,
+    table_column,
     grid,
 
     /// The `display` of a box of this display.
@@ -1305,10 +1315,13 @@ const Builder = struct {
                 .{ "right", .end },   .{ "center", .center }, .{ "justify", .justify },
             }) orelse return false;
         } else if (eql(u8, property, "vertical-align")) {
-            entry.class.line.vertical_align = values.keyword(inline_layout.VerticalAlign, &.{
+            const vertical_align = values.keyword(inline_layout.VerticalAlign, &.{
                 .{ "baseline", .baseline }, .{ "middle", .middle }, .{ "top", .top },
                 .{ "bottom", .bottom },     .{ "text-top", .top },  .{ "text-bottom", .bottom },
             }) orelse return false;
+            entry.class.line.vertical_align = vertical_align;
+            // A table cell reads it as where its content sits.
+            box.vertical_align = cellAlignOf(vertical_align);
         } else if (eql(u8, property, "cursor")) {
             box.cursor = values.cursor() orelse return false;
         } else if (eql(u8, property, "color")) {
@@ -1677,6 +1690,14 @@ const Builder = struct {
                 .{ "none", .none }, .{ "left", .left },         .{ "right", .right },
                 .{ "both", .both }, .{ "inline-start", .left }, .{ "inline-end", .right },
             }) orelse return false,
+            .@"table-layout" => box.table_layout = values.keyword(style.TableLayout, &.{ .{ "auto", .auto }, .{ "fixed", .fixed } }) orelse return false,
+            .@"border-collapse" => box.border_collapse = values.keyword(style.BorderCollapse, &.{ .{ "separate", .separate }, .{ "collapse", .collapse } }) orelse return false,
+            .@"border-spacing" => box.border_spacing = values.borderSpacing() orelse return false,
+            .@"caption-side" => box.caption_side = values.keyword(style.CaptionSide, &.{
+                .{ "top", .top },         .{ "bottom", .bottom },
+                .{ "block-start", .top }, .{ "block-end", .bottom },
+            }) orelse return false,
+            .@"empty-cells" => box.empty_cells = values.keyword(style.EmptyCells, &.{ .{ "show", .show }, .{ "hide", .hide } }) orelse return false,
             .top, .@"inset-block-start" => setLonghand(entry, .inset_top, values.insetLength() orelse return false, at),
             .right, .@"inset-inline-end" => setLonghand(entry, .inset_right, values.insetLength() orelse return false, at),
             .bottom, .@"inset-block-end" => setLonghand(entry, .inset_bottom, values.insetLength() orelse return false, at),
@@ -1987,7 +2008,23 @@ const Layout = enum {
     @"z-index",
     float,
     clear,
+    @"table-layout",
+    @"border-collapse",
+    @"border-spacing",
+    @"caption-side",
+    @"empty-cells",
 };
+
+/// Where a table cell's content sits for a `vertical-align` that places an
+/// element on its line.
+pub fn cellAlignOf(vertical_align: inline_layout.VerticalAlign) style.VerticalAlign {
+    return switch (vertical_align) {
+        .baseline => .baseline,
+        .middle => .middle,
+        .top => .top,
+        .bottom => .bottom,
+    };
+}
 
 /// The longhands each property sets, by its name as
 /// `properties.mapped` has it, or none for a property that sets fields of
@@ -3260,7 +3297,8 @@ const Values = struct {
 
     /// A value of `display` zui lays out: one keyword, or the two of
     /// css-display-3 §the-display-properties whose outer display is
-    /// `block`. An inline display, a table and a list item read as null.
+    /// `block`, or `inline table`. Any other inline display and a list
+    /// item read as null.
     fn display(v: *Values) ?Display {
         const outer = v.next() orelse return null;
         if (outer.tag != .ident) return null;
@@ -3273,21 +3311,53 @@ const Values = struct {
             .contents => .contents,
             .none => .none,
             .flow => .block,
+            .@"inline" => null,
+            inline .table, .inline_table, .table_row_group, .table_header_group, .table_footer_group, .table_row, .table_column_group, .table_column, .table_cell, .table_caption => |tag| @field(Display, @tagName(tag)),
         };
         const inner = v.next() orelse return null;
         if (inner.tag != .ident) return null;
         const second = keywordEnum(DisplayKeyword, v.textOf(inner)) orelse return null;
+        if ((first == .@"inline" and second == .table) or (first == .table and second == .@"inline")) return .inline_table;
         const inside = if (first == .block) second else if (second == .block) first else return null;
         return switch (inside) {
             .flex => .flex,
             .flow, .block => .block,
             .flow_root => .flow_root,
             .grid => .grid,
-            .contents, .none => null,
+            .table => .table,
+            else => null,
         };
     }
 
-    const DisplayKeyword = enum { flex, block, flow, flow_root, grid, contents, none };
+    const DisplayKeyword = enum {
+        flex,
+        block,
+        flow,
+        flow_root,
+        grid,
+        contents,
+        none,
+        @"inline",
+        table,
+        inline_table,
+        table_row_group,
+        table_header_group,
+        table_footer_group,
+        table_row,
+        table_column_group,
+        table_column,
+        table_cell,
+        table_caption,
+    };
+
+    /// A value of `border-spacing`: one length for both directions, or the
+    /// horizontal and then the vertical.
+    fn borderSpacing(v: *Values) ?style.BorderSpacing {
+        const horizontal = v.length() orelse return null;
+        if (v.isEnd()) return .all(horizontal);
+        const vertical = v.length() orelse return null;
+        return .{ .horizontal = horizontal, .vertical = vertical };
+    }
 
     fn flexDirection(v: *Values) ?FlexDirection {
         return v.keyword(FlexDirection, &.{
@@ -4109,14 +4179,14 @@ test "flex and its longhands set how an item grows and shrinks" {
 
 test "what zui does not map stays in the sheet and is listed" {
     const app = comptime sheet(
-        \\.a { table-layout: fixed; padding: 1em; width: max-content; gap: 4px; }
+        \\.a { column-count: 2; padding: 1em; width: max-content; gap: 4px; }
         \\.a:hover { padding: 2px }
         \\.list > .item { color: red }
         \\@media (width > 600px) { .a { gap: 8px } }
     );
     // `1em` waits for the font size, which the class does not set.
     try expectReasons(app, &.{ .property, .context, .value, .look });
-    try std.testing.expectEqualStrings("table-layout", app.sheet.propertyName(app.sheet.declarations[app.unmapped[0].declaration]));
+    try std.testing.expectEqualStrings("column-count", app.sheet.propertyName(app.sheet.declarations[app.unmapped[0].declaration]));
     try std.testing.expectEqual(4, app.class("a").box.gap.?);
     try std.testing.expectEqual(1, app.classes.len);
     try std.testing.expectEqual(5, app.sheet.rules.len);
@@ -4590,9 +4660,9 @@ test "display maps each box zui lays out, and lists an inline one" {
         \\.i { display: inline } .j { display: inline-block } .k { display: table } .l { display: list-item }
         \\.m { display: block; display: grid } .n { display: grid; display: block }
     );
-    const expected = [_]style.Display{ .flex, .block, .flow_root, .contents, .none, .flex, .flow_root, .block };
-    inline for (expected, "abcdefgh") |display, name| try expectSome(style.Display, display, app.class(&.{name}).box.display);
-    try expectReasons(app, &.{ .value, .value, .value, .value });
+    const expected = [_]style.Display{ .flex, .block, .flow_root, .contents, .none, .flex, .flow_root, .block, .table };
+    inline for (expected, "abcdefghk") |display, name| try expectSome(style.Display, display, app.class(&.{name}).box.display);
+    try expectReasons(app, &.{ .value, .value, .value });
     // `grid` is a flex box with a template, and a later display takes the
     // template away from a class under it.
     try expectSome(style.Display, .flex, app.class("m").box.display);

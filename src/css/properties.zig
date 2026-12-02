@@ -125,6 +125,7 @@ pub const mapped = [_]Mapping{
     .{ .property = "border-bottom-color", .target = .box, .fields = &.{"border"} },
     .{ .property = "border-bottom-style", .target = .box, .fields = &.{"border"} },
     .{ .property = "border-bottom-width", .target = .box, .fields = &.{"border"} },
+    .{ .property = "border-collapse", .target = .box, .fields = &.{"border_collapse"} },
     .{ .property = "border-color", .target = .box, .fields = &.{"border"}, .in_look = true },
     .{ .property = "border-left", .target = .box, .fields = &.{"border"} },
     .{ .property = "border-left-color", .target = .box, .fields = &.{"border"} },
@@ -135,6 +136,7 @@ pub const mapped = [_]Mapping{
     .{ .property = "border-right-color", .target = .box, .fields = &.{"border"} },
     .{ .property = "border-right-style", .target = .box, .fields = &.{"border"} },
     .{ .property = "border-right-width", .target = .box, .fields = &.{"border"} },
+    .{ .property = "border-spacing", .target = .box, .fields = &.{"border_spacing"} },
     .{ .property = "border-style", .target = .box, .fields = &.{"border"} },
     .{ .property = "border-top", .target = .box, .fields = &.{"border"} },
     .{ .property = "border-top-color", .target = .box, .fields = &.{"border"} },
@@ -144,12 +146,14 @@ pub const mapped = [_]Mapping{
     .{ .property = "bottom", .target = .box, .fields = &.{"inset"} },
     .{ .property = "box-shadow", .target = .box, .fields = &.{"shadow"}, .in_look = true },
     .{ .property = "box-sizing", .target = .box, .fields = &.{"box_sizing"} },
+    .{ .property = "caption-side", .target = .box, .fields = &.{"caption_side"} },
     .{ .property = "clear", .target = .box, .fields = &.{"clear"} },
     .{ .property = "clip-path", .target = .box, .fields = &.{"clip_path"} },
     .{ .property = "color", .target = .inherited, .fields = &.{"color"}, .in_look = true },
     .{ .property = "column-gap", .target = .box, .fields = &.{ "gap", "line_gap", "grid" } },
     .{ .property = "cursor", .target = .box, .fields = &.{"cursor"} },
     .{ .property = "display", .target = .box, .fields = &.{ "display", "grid", "subgrid" } },
+    .{ .property = "empty-cells", .target = .box, .fields = &.{"empty_cells"} },
     .{ .property = "filter", .target = .box, .fields = &.{"filter"} },
     .{ .property = "flex", .target = .box, .fields = &.{"flex"} },
     .{ .property = "flex-basis", .target = .box, .fields = &.{"flex"} },
@@ -239,6 +243,7 @@ pub const mapped = [_]Mapping{
     .{ .property = "position", .target = .box, .fields = &.{"position"} },
     .{ .property = "right", .target = .box, .fields = &.{"inset"} },
     .{ .property = "row-gap", .target = .box, .fields = &.{ "gap", "line_gap", "grid" } },
+    .{ .property = "table-layout", .target = .box, .fields = &.{"table_layout"} },
     .{ .property = "text-align", .target = .line, .fields = &.{"text_align"} },
     .{ .property = "top", .target = .box, .fields = &.{"inset"} },
     .{ .property = "transform", .target = .box, .fields = &.{"transform"} },
@@ -286,7 +291,8 @@ test lookup {
 test "every mapped property is a CSS property, and the lists split them" {
     for (mapped) |entry| try std.testing.expect(lookup(entry.property) != null);
     try std.testing.expectEqual(names.len, mapped.len + unmapped.len);
-    try std.testing.expect(mapping(lookup("table-layout").?) == null);
+    try std.testing.expect(mapping(lookup("column-count").?) == null);
+    try std.testing.expectEqualStrings("table_layout", mapping(lookup("table-layout").?).?.fields[0]);
     try std.testing.expectEqualStrings("float", mapping(lookup("float").?).?.fields[0]);
     try std.testing.expectEqualStrings("display", mapping(lookup("display").?).?.fields[0]);
     try std.testing.expectEqualStrings("radius", mapping(lookup("border-radius").?).?.fields[0]);

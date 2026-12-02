@@ -1,0 +1,32 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Groups of rows and of columns from a sheet read at run time: the footer
+   is declared first and goes last, the header is declared after the body
+   and goes first, and a column group, a column, the groups and a row paint
+   their backgrounds under the cells, in the order CSS 2.2 section 17.5.1
+   layers them. The cells in the middle column paint none of their own. */
+.page { padding: 10px }
+.table { display: table; background-color: #f1f5f9 }
+.cols { display: table-column-group; background-color: #fde68a }
+.col { display: table-column }
+.mid { background-color: #bbf7d0 }
+.head { display: table-header-group; background-color: #bfdbfe }
+.body { display: table-row-group }
+.foot { display: table-footer-group; background-color: #fecaca }
+.row { display: table-row }
+.odd { background-color: #e9d5ff }
+.cell { display: table-cell; padding: 5px; vertical-align: top }
+.box { width: 30px; height: 10px; background-color: #6366f1 }
+</style>
+<div class="page">
+<div class="table"><div class="cols"><div class="col"></div><div class="col mid"></div></div><div class="foot"><div class="row"><div class="cell"><div class="box"></div></div><div class="cell"><div class="box"></div></div><div class="cell"><div class="box"></div></div></div></div><div class="body"><div class="row odd"><div class="cell"><div class="box"></div></div><div class="cell"><div class="box"></div></div><div class="cell"><div class="box"></div></div></div><div class="row"><div class="cell"><div class="box"></div></div><div class="cell"><div class="box"></div></div><div class="cell"><div class="box"></div></div></div></div><div class="head"><div class="row"><div class="cell"><div class="box"></div></div><div class="cell"><div class="box"></div></div><div class="cell"><div class="box"></div></div></div></div></div>
+</div>
