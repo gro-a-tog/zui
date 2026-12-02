@@ -1191,7 +1191,7 @@ fn Pass(
                 var probe = stack;
                 var at = probe.place(collapsing, 0);
                 const floor = css_float.clearance(floats.current(), flexbox.clear) - top;
-                const is_cleared = floor > at;
+                var is_cleared = floor > at;
                 if (is_cleared) at = floor;
                 const inner_top = top + at + columns.layout[c].padding.top;
                 if (pass.continuesContext(c)) {
@@ -1199,6 +1199,12 @@ fn Pass(
                     if (columns.layout[c].height != .percent) columns.rect[c].h = pass.flowExtent(c, content);
                 } else if (columns.kind[c] == .text) {
                     columns.rect[c].h = pass.flowExtent(c, try pass.linesAround(c, inner_top, floats));
+                } else if (columns.kind[c] == .box) {
+                    const beside = try pass.besideFloats(c, top + at, left, width, floats) - top;
+                    if (beside > at) {
+                        at = beside;
+                        is_cleared = true;
+                    }
                 }
                 if (is_cleared) css_float.placeCleared(&stack, collapsing, columns.rect[c].h, at) else _ = stack.place(collapsing, columns.rect[c].h);
                 floats.offsets.items[c] = at;
@@ -1232,6 +1238,42 @@ fn Pass(
                 for (columns.rect[c..columns.end[c]]) |*inside| inside.x += moved;
             }
             floats.offsets.items[c] = area.top + margin_top - top;
+        }
+
+        /// Places box `c`, which starts a block formatting context of its
+        /// own and whose top border edge the flow puts at `flow`, so that its
+        /// border box stands clear of the margin boxes of the floats of the
+        /// walk, as CSS 2.2 section 9.5 has it, in a containing block that
+        /// starts `left` from the view's edge and is `width` wide. One whose
+        /// width is `auto` narrows to the room between the floats beside it,
+        /// and one with a width of its own moves down until that room holds
+        /// it, as WebKit places them. What is inside it is laid out again
+        /// for its new place and width. Returns where its top border edge
+        /// goes, from the top of the root's content box.
+        fn besideFloats(pass: Self, c: usize, flow: f32, left: f32, width: f32, floats: *css_float.Scratch) Error!f32 {
+            const columns = pass.columns;
+            const margin = columns.flexboxOf(c).margin;
+            const start = left + resolveMargin(margin.left, width, 0);
+            const end = left + width - resolveMargin(margin.right, width, 0);
+            const is_auto = switch (columns.layout[c].width) {
+                .fit, .grow => true,
+                .fixed, .percent => false,
+            };
+            var y = flow;
+            var band = css_float.room(floats.current(), y, y + columns.rect[c].h, start, end);
+            if (!band.has_beside) return flow;
+            while (!is_auto and band.has_beside and band.width() + css_float.tolerance < columns.rect[c].w) {
+                y = css_float.below(floats.current(), y, y + columns.rect[c].h).?;
+                band = css_float.room(floats.current(), y, y + columns.rect[c].h, start, end);
+            }
+            const placed = if (is_auto) @max(band.width(), 0) else columns.rect[c].w;
+            if (band.left == columns.rect[c].x and placed == columns.rect[c].w) return y;
+            _ = try pass.measure(.horizontal, c, columns.end[c], pass.context);
+            columns.rect[c].x = band.left;
+            columns.rect[c].w = placed;
+            try pass.arrange(.horizontal, c, columns.end[c]);
+            _ = try pass.measure(.vertical, c, columns.end[c], pass.context);
+            return y;
         }
 
         /// The height of the content of leaf `c` laid out around the floats

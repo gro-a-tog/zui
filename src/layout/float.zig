@@ -559,3 +559,27 @@ test "a frame in which nothing moved lays no line out again, and a paragraph who
     try testing.expectEqual([2]f32{ 0, 16 }, corners[9]);
     try testing.expectEqual(32, rectsOf(&window)[0].h);
 }
+
+fn declareAvoiding(ui: *Ui) void {
+    ui.close(ui.open(box(30, 20, .{ .float = .left })));
+    {
+        const narrowed = ui.open(.{ .display = .flow_root });
+        defer ui.close(narrowed);
+        ui.close(ui.open(.{ .height = .{ .fixed = 10 }, .width = .fill }));
+    }
+    ui.close(ui.open(box(80, 5, .{ .display = .flow_root })));
+}
+
+test "a box that starts a block formatting context stands clear of the floats beside it (CSS 2.2 9.5)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Flow(declareAvoiding), .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    const rects = rectsOf(&window);
+    // Its width is `auto`, so it narrows to the 70 beside the float, and
+    // what is inside it with it.
+    try testing.expectEqual(Rect{ .x = 30, .w = 70, .h = 10 }, rects[2]);
+    try testing.expectEqual(Rect{ .x = 30, .w = 70, .h = 10 }, rects[3]);
+    // 80 does not fit beside the float, so it goes below it.
+    try testing.expectEqual(Rect{ .y = 20, .w = 80, .h = 5 }, rects[4]);
+    try testing.expectEqual(25, rects[0].h);
+}
