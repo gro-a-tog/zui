@@ -1916,8 +1916,10 @@ pub fn Window(comptime Backend: type) type {
             };
             if (comptime countsUploads(Backend.Renderer)) window.records_uploaded = @intCast(window.renderer.stats.records_uploaded);
             // While the window has pop-ups, their renderers take them after,
-            // and a backend that opens none tests nothing for them.
-            if (!(comptime backend.hasPopups(Backend.Platform)) or !core.overlays.keeps_uploads) {
+            // and a backend that opens none tests nothing for them. A
+            // backend with no platform, as the reference harness's has only
+            // a renderer and a text stack, opens none.
+            if (!(comptime @hasDecl(Backend, "Platform") and backend.hasPopups(Backend.Platform)) or !core.overlays.keeps_uploads) {
                 core.scene.uploads.clearRetainingCapacity();
                 core.scene.upload_bytes.clearRetainingCapacity();
             }
