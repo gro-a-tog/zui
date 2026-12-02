@@ -68,7 +68,7 @@ const Planes = extern struct {
 
 const planes = @extern(*addrspace(.storage_buffer) const Planes, .{
     .name = "planes",
-    .decoration = .{ .descriptor = .{ .set = 0, .binding = 2 } },
+    .decoration = .{ .descriptor = .{ .set = 0, .binding = 4 } },
 });
 
 /// Whether the records are a piece of a plane, which a pipeline sets as

@@ -1,0 +1,322 @@
+//! Tests of what `style/paint.zig` draws, against the specifications, from
+//! a window on the software renderer: each declares one element and reads
+//! the pixels of the picture the renderer drew.
+//!
+//! Each test's comment names the rule it checks. The numbers come from the
+//! rules, worked out by hand.
+
+const std = @import("std");
+const testing = std.testing;
+const geometry = @import("../geometry.zig");
+const style = @import("../style.zig");
+const Ui = @import("../Ui.zig");
+const Color = geometry.Color;
+
+const Software = struct {
+    pub const Platform = @import("../testing/Platform.zig");
+    pub const Renderer = @import("Renderer.zig");
+    pub const Text = @import("../testing/Text.zig");
+};
+const Window = @import("../Window.zig").Window(Software);
+
+/// A view of one element, declared from `box`, over a background of
+/// `under` the window's size, with `child` inside it when it has one.
+const One = struct {
+    pub const Props = struct {
+        box: *const style.Box,
+        under: ?*const style.Box = null,
+        child: ?*const style.Box = null,
+    };
+
+    pub fn render(_: *One, ui: *Ui, props: Props) !void {
+        const root = ui.open(if (props.under) |under| under.* else .{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const node = ui.open(props.box.*);
+        defer ui.close(node);
+        if (props.child) |child| ui.close(ui.open(child.*));
+    }
+};
+
+const Drawn = struct {
+    window: Window,
+
+    fn deinit(drawn: *Drawn) void {
+        drawn.window.deinit();
+    }
+
+    fn at(drawn: *const Drawn, x: usize, y: usize) Color {
+        const renderer = &drawn.window.renderer;
+        const bytes = renderer.pixels()[(y * renderer.size[0] + x) * 4 ..][0..4];
+        return .{ .r = bytes[0], .g = bytes[1], .b = bytes[2], .a = bytes[3] };
+    }
+
+    fn expect(drawn: *const Drawn, x: usize, y: usize, expected: Color) !void {
+        try expectNear(expected, drawn.at(x, y), 2);
+    }
+};
+
+fn draw(props: One.Props, size: geometry.Size) !Drawn {
+    var drawn: Drawn = .{ .window = try .init(testing.allocator, testing.io, One, props, .{ .size = size }) };
+    errdefer drawn.window.deinit();
+    drawn.window.core.scene.background = .rgb(0xffffff);
+    try drawn.window.frame();
+    return drawn;
+}
+
+fn expectNear(expected: Color, actual: Color, tolerance: u8) !void {
+    const pairs = [_][2]u8{ .{ expected.r, actual.r }, .{ expected.g, actual.g }, .{ expected.b, actual.b }, .{ expected.a, actual.a } };
+    for (pairs) |pair| {
+        const difference = @max(pair[0], pair[1]) - @min(pair[0], pair[1]);
+        if (difference > tolerance) {
+            std.debug.print("expected {any}, found {any}\n", .{ expected, actual });
+            return error.TestExpectedEqual;
+        }
+    }
+}
+
+const white: Color = .rgb(0xffffff);
+const red: Color = .rgb(0xff0000);
+const blue: Color = .rgb(0x0000ff);
+const green: Color = .rgb(0x00ff00);
+const black: Color = .rgb(0x000000);
+
+fn sized(w: f32, h: f32, box: style.Box) style.Box {
+    var result = box;
+    result.width = .{ .fixed = w };
+    result.height = .{ .fixed = h };
+    return result;
+}
+
+test "a dashed side lays whole dashes at its corners and dashes and gaps three widths long between them" {
+    // A top side 100 long and 4 wide: corners of 8, then 84 of pattern 12,
+    // seven pieces, which start with a gap after each corner.
+    const box = sized(100, 40, .{ .background = white, .border = .{ .widths = .all(4), .color = red, .styles = .all(.dashed) } });
+    var drawn = try draw(.{ .box = &box }, .{ .w = 100, .h = 40 });
+    defer drawn.deinit();
+    try drawn.expect(4, 1, red);
+    try drawn.expect(14, 1, white);
+    try drawn.expect(26, 1, red);
+    try drawn.expect(38, 1, white);
+    try drawn.expect(86, 1, white);
+    try drawn.expect(96, 1, red);
+    // Inside the border, the background.
+    try drawn.expect(14, 10, white);
+}
+
+test "a dotted side lays dots as long as it is wide, a dot at each corner" {
+    const box = sized(40, 20, .{ .background = white, .border = .{ .widths = .all(2), .color = blue, .styles = .all(.dotted) } });
+    var drawn = try draw(.{ .box = &box }, .{ .w = 40, .h = 20 });
+    defer drawn.deinit();
+    try drawn.expect(0, 0, blue);
+    try drawn.expect(39, 0, blue);
+    // 36 between the corner dots holds 18 pieces of 2, balanced: the dots
+    // and the gaps alternate from a gap after the corner.
+    try drawn.expect(2, 0, white);
+    try drawn.expect(4, 0, blue);
+    try drawn.expect(6, 0, white);
+}
+
+test "a double side draws two lines, a third of its width each, the outer one rounded down and the gap rounded up" {
+    // Nine wide: lines 0 to 3 and 6 to 9 from the edge.
+    const box = sized(60, 40, .{ .background = white, .border = .{ .widths = .all(9), .color = black, .styles = .all(.double) } });
+    var drawn = try draw(.{ .box = &box }, .{ .w = 60, .h = 40 });
+    defer drawn.deinit();
+    try drawn.expect(30, 1, black);
+    try drawn.expect(30, 4, white);
+    try drawn.expect(30, 7, black);
+    try drawn.expect(30, 10, white);
+}
+
+test "an inset border darkens its top and left and lightens its bottom and right, as WebKit shades them" {
+    // WebKit's `Color::darkened` scales #808080 by (0.502 - 0.33) / 0.502,
+    // and `lightened` by (0.502 + 0.33) / 0.502.
+    const gray: Color = .rgb(0x808080);
+    const box = sized(40, 40, .{ .background = white, .border = .{ .widths = .all(4), .color = gray, .styles = .all(.inset) } });
+    var drawn = try draw(.{ .box = &box }, .{ .w = 40, .h = 40 });
+    defer drawn.deinit();
+    try drawn.expect(20, 1, .rgb(0x2c2c2c));
+    try drawn.expect(1, 20, .rgb(0x2c2c2c));
+    try drawn.expect(20, 38, .rgb(0xd4d4d4));
+    try drawn.expect(38, 20, .rgb(0xd4d4d4));
+}
+
+test "a groove draws its outer half as inset and its inner half as outset" {
+    const gray: Color = .rgb(0x808080);
+    const box = sized(40, 40, .{ .background = white, .border = .{ .widths = .all(8), .color = gray, .styles = .all(.groove) } });
+    var drawn = try draw(.{ .box = &box }, .{ .w = 40, .h = 40 });
+    defer drawn.deinit();
+    try drawn.expect(20, 1, .rgb(0x2c2c2c));
+    try drawn.expect(20, 6, .rgb(0xd4d4d4));
+    try drawn.expect(20, 38, .rgb(0xd4d4d4));
+    try drawn.expect(20, 33, .rgb(0x2c2c2c));
+}
+
+test "an outline draws outside the border box by its offset and takes no space" {
+    const outline: style.Box = sized(20, 20, .{ .background = blue, .outline = .{ .width = 2, .color = red, .offset = 3 } });
+    const under: style.Box = .{ .width = .fill, .height = .fill, .padding = .all(10) };
+    var drawn = try draw(.{ .box = &outline, .under = &under }, .{ .w = 40, .h = 40 });
+    defer drawn.deinit();
+    // The box is at 10 to 30. The outline is 3 out, 2 wide: 5 to 7.
+    try drawn.expect(20, 15, blue);
+    try drawn.expect(20, 8, white);
+    try drawn.expect(20, 6, red);
+    try drawn.expect(20, 4, white);
+}
+
+test "a linear gradient of three stops takes each stop's color at its place" {
+    const layers = [_]style.Background{.{ .image = .{ .linear = .{ .angle = 90, .stops = &.{ .{ .color = red }, .{ .color = green }, .{ .color = blue } } } } }};
+    const box = sized(101, 10, .{ .backgrounds = &layers });
+    var drawn = try draw(.{ .box = &box }, .{ .w = 101, .h = 10 });
+    defer drawn.deinit();
+    try drawn.expect(0, 5, .rgb(0xfc0300));
+    try drawn.expect(50, 5, .rgb(0x00ff00));
+    // A quarter along, half way from red to green.
+    try expectNear(.rgb(0x808000), drawn.at(25, 5), 3);
+    try drawn.expect(100, 5, .rgb(0x0003fc));
+}
+
+test "a radial gradient goes from its center to its farthest corner by default" {
+    const layers = [_]style.Background{.{ .image = .{ .radial = .{ .circle = true, .stops = &.{ .{ .color = white }, .{ .color = black } } } } }};
+    const box = sized(60, 60, .{ .backgrounds = &layers });
+    var drawn = try draw(.{ .box = &box }, .{ .w = 60, .h = 60 });
+    defer drawn.deinit();
+    try expectNear(white, drawn.at(29, 29), 6);
+    try expectNear(black, drawn.at(0, 0), 6);
+    // Half way to a corner, which is 42.4 away.
+    const mid = drawn.at(15, 15);
+    try testing.expect(mid.r > 0x68 and mid.r < 0x98);
+}
+
+test "a conic gradient turns clockwise from up" {
+    const layers = [_]style.Background{.{ .image = .{ .conic = .{ .stops = &.{ .{ .color = red }, .{ .color = blue } } } } }};
+    const box = sized(40, 40, .{ .backgrounds = &layers });
+    var drawn = try draw(.{ .box = &box }, .{ .w = 40, .h = 40 });
+    defer drawn.deinit();
+    // Just right of up is the start, a quarter turn is a quarter of the
+    // way, and just left of up is the end.
+    try expectNear(red, drawn.at(21, 2), 12);
+    try expectNear(.rgb(0xbf0040), drawn.at(38, 20), 8);
+    try expectNear(blue, drawn.at(18, 2), 12);
+}
+
+test "a repeating gradient takes its stops again past its last" {
+    const layers = [_]style.Background{.{ .image = .{ .linear = .{ .angle = 90, .repeating = true, .stops = &.{
+        .{ .color = red, .at = .pixels(0) },
+        .{ .color = red, .at = .pixels(10) },
+        .{ .color = blue, .at = .pixels(10) },
+        .{ .color = blue, .at = .pixels(20) },
+    } } } }};
+    const box = sized(80, 10, .{ .backgrounds = &layers });
+    var drawn = try draw(.{ .box = &box }, .{ .w = 80, .h = 10 });
+    defer drawn.deinit();
+    try drawn.expect(5, 5, red);
+    try drawn.expect(15, 5, blue);
+    try drawn.expect(45, 5, red);
+    try drawn.expect(75, 5, blue);
+}
+
+test "a layer sized and placed tiles from its position, and layers paint the first on top" {
+    const layers = [_]style.Background{
+        .{ .image = .{ .linear = .{ .stops = &.{ .{ .color = red }, .{ .color = red } } } }, .size = .{ .size = .{ .width = .{ .length = .pixels(10) }, .height = .{ .length = .pixels(10) } } }, .position = .{ .x = .pixels(5), .y = .pixels(5) }, .repeat_x = .repeat, .repeat_y = .no_repeat },
+        .{ .image = .{ .linear = .{ .stops = &.{ .{ .color = blue }, .{ .color = blue } } } } },
+    };
+    const box = sized(40, 30, .{ .backgrounds = &layers });
+    var drawn = try draw(.{ .box = &box }, .{ .w = 40, .h = 30 });
+    defer drawn.deinit();
+    // Red tiles across rows 5 to 15 at every 10 pixels, over the blue.
+    try drawn.expect(1, 8, red);
+    try drawn.expect(37, 8, red);
+    try drawn.expect(20, 20, blue);
+    try drawn.expect(20, 2, blue);
+}
+
+test "a blur spreads an element past its edges as a Gaussian" {
+    const filters = [_]style.Filter{.{ .blur = 3 }};
+    const under: style.Box = .{ .width = .fill, .height = .fill, .padding = .all(20) };
+    const box = sized(40, 40, .{ .background = black, .filter = &filters });
+    var drawn = try draw(.{ .box = &box, .under = &under }, .{ .w = 80, .h = 80 });
+    defer drawn.deinit();
+    try drawn.expect(40, 40, black);
+    // Half a pixel outside the edge, a Gaussian of deviation 3 covers
+    // Φ(-0.5 / 3), 0.434, of the pixel.
+    try expectNear(.rgb(0x909090), drawn.at(19, 40), 3);
+    try drawn.expect(2, 40, white);
+}
+
+test "grayscale, sepia and the other color filters change each pixel as their matrices say" {
+    const filters = [_]style.Filter{.{ .grayscale = 1 }};
+    const box = sized(10, 10, .{ .background = red, .filter = &filters });
+    var drawn = try draw(.{ .box = &box }, .{ .w = 10, .h = 10 });
+    defer drawn.deinit();
+    // Red's share of the luminance, 0.2126 of 255.
+    try drawn.expect(5, 5, .rgb(0x363636));
+}
+
+test "a backdrop blur filters what is behind the element inside its rounded border box" {
+    // Stripes of red and blue a pixel wide behind a box with a backdrop
+    // blur: inside the box they mix to purple, outside they stay.
+    const stripes = [_]style.Background{.{ .image = .{ .linear = .{ .angle = 90, .repeating = true, .stops = &.{
+        .{ .color = red, .at = .pixels(0) },
+        .{ .color = red, .at = .pixels(1) },
+        .{ .color = blue, .at = .pixels(1) },
+        .{ .color = blue, .at = .pixels(2) },
+    } } } }};
+    const filters = [_]style.Filter{.{ .blur = 2 }};
+    const under: style.Box = .{ .width = .fill, .height = .fill, .padding = .all(10), .backgrounds = &stripes };
+    const box = sized(30, 30, .{ .backdrop_filter = &filters });
+    var drawn = try draw(.{ .box = &box, .under = &under }, .{ .w = 50, .h = 50 });
+    defer drawn.deinit();
+    try expectNear(.rgb(0x800080), drawn.at(25, 25), 10);
+    try drawn.expect(4, 25, red);
+    try drawn.expect(5, 25, blue);
+}
+
+test "a mask's alpha multiplies what the element draws" {
+    const mask: style.Background = .{ .image = .{ .linear = .{ .angle = 90, .stops = &.{ .{ .color = .rgba(0x000000ff) }, .{ .color = .rgba(0x00000000) } } } } };
+    const box = sized(101, 10, .{ .background = blue, .mask = &mask });
+    var drawn = try draw(.{ .box = &box }, .{ .w = 101, .h = 10 });
+    defer drawn.deinit();
+    try drawn.expect(0, 5, .rgb(0x0303ff));
+    try expectNear(.rgb(0x8080ff), drawn.at(50, 5), 3);
+    try drawn.expect(100, 5, .rgb(0xfcfcff));
+}
+
+test "multiply and screen mix an element with what is under it as compositing-1 defines them" {
+    const under: style.Box = .{ .width = .fill, .height = .fill, .background = .rgb(0x8040c0) };
+    const multiply = sized(10, 10, .{ .background = .rgb(0x808080), .blend = .multiply });
+    var drawn = try draw(.{ .box = &multiply, .under = &under }, .{ .w = 20, .h = 10 });
+    defer drawn.deinit();
+    try drawn.expect(5, 5, .rgb(0x402060));
+    try drawn.expect(15, 5, .rgb(0x8040c0));
+    const screen = sized(10, 10, .{ .background = .rgb(0x808080), .blend = .screen });
+    var screened = try draw(.{ .box = &screen, .under = &under }, .{ .w = 20, .h = 10 });
+    defer screened.deinit();
+    try screened.expect(5, 5, .rgb(0xc0a0e0));
+}
+
+test "a clip path cuts the element and what is inside it to its shape" {
+    const circle: style.ClipPath = .{ .circle = .{} };
+    const child: style.Box = sized(60, 60, .{ .background = red });
+    const box = sized(40, 40, .{ .background = blue, .clip_path = &circle });
+    var drawn = try draw(.{ .box = &box, .child = &child }, .{ .w = 60, .h = 60 });
+    defer drawn.deinit();
+    // The child is red over the element, cut to a circle of radius 20: 14
+    // from the center it shows.
+    try drawn.expect(20, 20, red);
+    try drawn.expect(34, 20, red);
+    try drawn.expect(2, 2, white);
+    try drawn.expect(45, 20, white);
+}
+
+test "a group whose records did not change composites its kept texture" {
+    const filters = [_]style.Filter{.{ .blur = 2 }};
+    const box = sized(20, 20, .{ .background = black, .filter = &filters });
+    var drawn = try draw(.{ .box = &box }, .{ .w = 40, .h = 40 });
+    defer drawn.deinit();
+    try testing.expectEqual(1, drawn.window.renderer.groups_drawn);
+    drawn.window.core.scene.damageAll();
+    try drawn.window.renderer.draw(&drawn.window.core.scene);
+    try testing.expectEqual(0, drawn.window.renderer.groups_drawn);
+    try testing.expectEqual(1, drawn.window.renderer.groups_kept);
+    try drawn.expect(10, 10, black);
+}

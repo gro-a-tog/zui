@@ -12,7 +12,8 @@
 //! a list beside `nodes`, as `extra_data` does in Ast.zig, so that an
 //! element which lacks it pays nothing for it: `targets` for input,
 //! `selectables` for what selectors read, `clips` for clipping and
-//! scrolling, `decors` for shadows, gradients, opacity and pictures,
+//! scrolling, `decors` for shadows, gradients, opacity, pictures and
+//! what `style/paint.zig` holds,
 //! `transforms` for 3D transforms, `accessibles` for what a tool that reads
 //! the window sees, `flexboxes` and `grids` for flexbox, `display` and CSS
 //! grid, and `inherited` for what an element hands down to its descendants.
@@ -552,16 +553,59 @@ pub const Decor = struct {
     /// Written by paint, for a decor whose opacity is under one: the
     /// product of its opacity and the opacity of every element around it.
     alpha: f32 = 1,
-    /// Written by paint, for a decor whose opacity is under one: the
-    /// innermost element around this one whose opacity is under one too, as
-    /// an index into `decors`, or `none`.
+    /// Written by paint, for a decor whose opacity is under one or that is
+    /// a group: the innermost element around this one whose opacity is
+    /// under one too or that is a group, as an index into `decors`, or
+    /// `none`.
     parent: u32 = none,
+    /// Written by paint, for a decor that is a group: the group, as an
+    /// index into its segment's `scene.Effects.groups`, or `none`.
+    group: u32 = none,
+    /// What it paints of `style/paint.zig`, which `style.Box.hasEffect`
+    /// says it has.
+    effect: Effect = .{},
 
     pub const none = std.math.maxInt(u32);
 
     /// What `box` declares for the element at `node`.
     pub fn init(node: u32, box: style.Box) Decor {
-        return .{ .node = node, .shadow = box.shadow, .gradient = box.gradient, .opacity = box.opacity };
+        return .{ .node = node, .shadow = box.shadow, .gradient = box.gradient, .opacity = box.opacity, .effect = .init(box) };
+    }
+
+    /// Whether what the element and its descendants paint goes into a
+    /// texture first, as `style.Box.isGroup` says.
+    pub fn isGroup(decor: *const Decor) bool {
+        return decor.effect.isGroup();
+    }
+};
+
+/// What an element paints of `style/paint.zig`, its fields as `style.Box`
+/// names them.
+pub const Effect = struct {
+    border_styles: style.BorderStyles = .solid,
+    outline: ?style.Outline = null,
+    backgrounds: []const style.Background = &.{},
+    clip_path: ?*const style.ClipPath = null,
+    filter: []const style.Filter = &.{},
+    backdrop_filter: []const style.Filter = &.{},
+    mask: ?*const style.Background = null,
+    blend: style.Blend = .normal,
+
+    pub fn init(box: style.Box) Effect {
+        return .{
+            .border_styles = box.border.styles,
+            .outline = box.outline,
+            .backgrounds = box.backgrounds,
+            .clip_path = box.clip_path,
+            .filter = box.filter,
+            .backdrop_filter = box.backdrop_filter,
+            .mask = box.mask,
+            .blend = box.blend,
+        };
+    }
+
+    pub fn isGroup(effect: Effect) bool {
+        return effect.clip_path != null or effect.filter.len != 0 or effect.backdrop_filter.len != 0 or effect.mask != null or effect.blend != .normal;
     }
 };
 
