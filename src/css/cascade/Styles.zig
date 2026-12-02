@@ -152,6 +152,9 @@ flipped: u64 = 0,
 /// Whether a query container changed its size, its type or its names
 /// since the elements that query one were last checked.
 has_container_change: bool = false,
+/// Whether a media gate that opened or shut moved a layer, which ranks
+/// every entry again, since the views were last restyled.
+is_reordered: bool = false,
 /// The entries of the element being restyled whose gates are open.
 open: std.ArrayList(u32) = .empty,
 
@@ -474,7 +477,9 @@ fn followEnvironment(styles: *Styles, core: *const Core) u64 {
         if (was.eql(environment)) return 0;
     }
     styles.environment = environment;
-    return styles.rules.gates.evaluateMedia(environment, styles.media_open);
+    const flipped = styles.rules.gates.evaluateMedia(environment, styles.media_open);
+    if (flipped & styles.rules.layer_order.reach != 0 and styles.rules.placeLayers(styles.media_open)) styles.is_reordered = true;
+    return flipped;
 }
 
 /// Follows a change of the window's size, scale or preferences, which the
@@ -492,8 +497,16 @@ pub fn noteEnvironment(styles: *Styles, core: *Core) void {
 
 /// Restyles alone each element with an entry behind a gate of `flipped`,
 /// in the views that this pass has not restyled whole and whose bodies did
-/// not run since their last restyle, which restyles them all next.
+/// not run since their last restyle, which restyles them all next. When
+/// the gates moved a layer, every entry ranks anew, and each such view is
+/// restyled whole.
 fn restyleReached(styles: *Styles, core: *Core) Allocator.Error!void {
+    if (styles.is_reordered) {
+        styles.is_reordered = false;
+        styles.flipped = 0;
+        try styles.restyleStale(core, Core.root);
+        return styles.restyleQueued(core);
+    }
     const flipped = styles.flipped;
     const renders = core.views.items(.renders);
     for (0..styles.views.items.len) |i| {
@@ -709,6 +722,18 @@ pub fn restyleAll(styles: *Styles, core: *Core) Allocator.Error!void {
     core.handed.items[Core.root].group = .defaults;
     try styles.restyleTree(core, Core.root);
     core.restyles.queue.clearRetainingCapacity();
+}
+
+/// Restyles view `row` and the views under it that this pass has not, each
+/// before the views under it, with no body. A view whose body ran since its
+/// last restyle is restyled whole by the restyle that follows its body.
+fn restyleStale(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
+    if (row < styles.views.items.len and !styles.hasRun(core, row) and !styles.isRestyled(row) and
+        row < styles.matched.views.items.len and styles.matched.views.items[row].stamp != null)
+    {
+        try styles.restyleView(core, row);
+    }
+    for (core.views.items(.children)[row].items) |child| try styles.restyleStale(core, child);
 }
 
 fn restyleTree(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {

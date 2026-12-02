@@ -21,6 +21,15 @@
 //! `nested_declarations` rule has no selector of its own and applies to
 //! what the style rule around it matches.
 //!
+//! A `@media`, `@supports`, `@container` or `@layer` rule nested in a style
+//! rule applies the declarations directly inside it to what that style rule
+//! matches, as CSS Nesting §nested-group-rules has it. Such a rule is
+//! filed with entries of its own, one for each complex selector of the
+//! style rule around it and filed as those are, so that the cascade gives
+//! its declarations the gate and the layer of the group rule. Its `parents`
+//! is what `&` stands for in those selectors, the style rule around that
+//! style rule.
+//!
 //! Modelled on std/zig/Ast.zig, as `Sheet` is: lists that index each other,
 //! built by `init` and freed by `deinit`. The buckets are runs of one list,
 //! sorted into it by their key, as std/zig/Ast.zig keeps variable-sized data
@@ -52,8 +61,12 @@ prepared: []const Prepared,
 /// their escapes decoded.
 values: []const u8,
 /// For each rule of the sheet, the style rule it is nested in, which its
-/// `&` stands for, or `none`.
+/// `&` stands for, or `none`. For a group rule in `nested_groups`, it is
+/// what `&` stands for in the selectors of the style rule around it.
 parents: []const u32,
+/// The group rules nested in a style rule that hold declarations of their
+/// own, each of which has entries.
+nested_groups: std.bit_set.Dynamic,
 /// The entries of every bucket, each bucket's in one run.
 order: []const u32,
 ids: Buckets,
@@ -215,6 +228,7 @@ pub fn deinit(index: *Index, gpa: Allocator) void {
     gpa.free(index.prepared);
     gpa.free(index.values);
     gpa.free(index.parents);
+    index.nested_groups.deinit(gpa);
     gpa.free(index.order);
     index.ids.deinit(gpa);
     index.classes.deinit(gpa);
@@ -238,6 +252,23 @@ pub fn stateBucket(index: *const Index, state: Tape.Selectable.State) []const u3
 /// The entries that every element checks.
 pub fn universalBucket(index: *const Index) []const u32 {
     return index.order[index.universal.start..index.universal.end];
+}
+
+/// Whether rule `rule` of the sheet applies declarations to the elements its
+/// entries match: a style rule, or a group rule in `nested_groups`.
+pub fn hasDeclarations(index: *const Index, rule: u32) bool {
+    return index.sheet.rules[rule].kind == .style or index.nested_groups.isSet(rule);
+}
+
+/// Whether a group rule nested in a style rule hands the declarations
+/// directly inside it to what that style rule matches. Every other group
+/// rule there waits for the lanes that decide it, and `@scope` is not
+/// filed.
+fn isNestingGroup(at: Sheet.AtRule) bool {
+    return switch (at) {
+        .media, .supports, .container, .layer => true,
+        else => false,
+    };
 }
 
 /// The atom of an id as a `#` selector names it, the value `Tape.Id.named`
@@ -305,6 +336,10 @@ const Builder = struct {
     prepared: []Prepared = &.{},
     values: std.ArrayList(u8) = .empty,
     parents: []u32 = &.{},
+    nested_groups: std.bit_set.Dynamic = .{},
+    /// For each group rule in `nested_groups`, the style rule around it,
+    /// whose selectors its entries take.
+    owners: []u32 = &.{},
     /// Rules inside `@scope`, which are not filed.
     is_scoped: std.bit_set.Dynamic = .{},
     /// Each filed entry with its key, sorted by the key into `order`.
@@ -315,6 +350,7 @@ const Builder = struct {
     const Filing = struct { key: Key, entry: u32 };
 
     fn deinitScratch(b: *Builder) void {
+        b.gpa.free(b.owners);
         b.is_scoped.deinit(b.gpa);
         b.filings.deinit(b.gpa);
         b.name.deinit(b.gpa);
@@ -327,6 +363,7 @@ const Builder = struct {
         b.gpa.free(b.prepared);
         b.values.deinit(b.gpa);
         b.gpa.free(b.parents);
+        b.nested_groups.deinit(b.gpa);
     }
 
     /// Works out the atoms and values of every part.
@@ -394,12 +431,16 @@ const Builder = struct {
         return b.name.items;
     }
 
-    /// Finds the style rule each rule is nested in, and the rules inside
-    /// `@scope`.
+    /// Finds the style rule each rule is nested in, the rules inside
+    /// `@scope`, and the group rules nested in a style rule that hold
+    /// declarations.
     fn findParents(b: *Builder) Allocator.Error!void {
         const rules = b.sheet.rules;
         b.parents = try b.gpa.alloc(u32, rules.len);
+        b.owners = try b.gpa.alloc(u32, rules.len);
+        @memset(b.owners, none);
         b.is_scoped = try .initEmpty(b.gpa, rules.len);
+        b.nested_groups = try .initEmpty(b.gpa, rules.len);
         var open: std.ArrayList(u32) = .empty;
         defer open.deinit(b.gpa);
         for (rules, 0..) |rule, i| {
@@ -414,6 +455,26 @@ const Builder = struct {
             }
             if (rule.end > i + 1) try open.append(b.gpa, @intCast(i));
         }
+        // A rule comes after the style rule around it, whose own `parents`
+        // is final by then.
+        for (rules, 0..) |rule, i| {
+            if (rule.kind != .at or !isNestingGroup(rule.at) or b.parents[i] == none) continue;
+            if (!b.holdsDeclarations(@intCast(i))) continue;
+            b.nested_groups.set(i);
+            b.owners[i] = b.parents[i];
+            b.parents[i] = b.parents[b.parents[i]];
+        }
+    }
+
+    /// Whether rule `r` holds declarations directly inside it: at the start
+    /// of its block, or after a rule there.
+    fn holdsDeclarations(b: *const Builder, r: u32) bool {
+        if (b.sheet.rules[r].declarations.len() != 0) return true;
+        var inside = b.sheet.children(r);
+        while (inside.next()) |child| {
+            if (b.sheet.rules[child].kind == .nested_declarations) return true;
+        }
+        return false;
     }
 
     /// Splits every complex selector of the sheet into its compounds.
@@ -503,14 +564,20 @@ const Builder = struct {
         return false;
     }
 
-    /// Adds an entry for each complex selector of each style rule, and
-    /// files those that can match.
+    /// Adds an entry for each complex selector of each style rule, and of
+    /// the style rule around each nested group rule, and files those that
+    /// can match.
     fn addEntries(b: *Builder) Allocator.Error!void {
         const parts = b.sheet.selectors;
         for (b.sheet.rules, 0..) |rule, i| {
-            if (rule.kind != .style) continue;
-            var at = rule.selectors.start;
-            while (at < rule.selectors.end) : (at = parts[at].complex.end) {
+            const selectors = if (rule.kind == .style)
+                rule.selectors
+            else if (b.nested_groups.isSet(i))
+                b.sheet.rules[b.owners[i]].selectors
+            else
+                continue;
+            var at = selectors.start;
+            while (at < selectors.end) : (at = parts[at].complex.end) {
                 const index: u32 = @intCast(b.entries.items.len);
                 var entry: Entry = .{ .rule = @intCast(i), .selector = at };
                 const complex = b.complexes[at];
@@ -624,6 +691,7 @@ const Builder = struct {
             .prepared = b.prepared,
             .values = &.{},
             .parents = b.parents,
+            .nested_groups = b.nested_groups,
             .order = order,
             .ids = .empty,
             .classes = .empty,
@@ -829,6 +897,40 @@ test "nested rules know the rule around them, and rules in @scope are not filed"
     try testing.expectEqual(Lead.none, index.complexes[index.entries[3].selector].lead);
     try testing.expectEqualSlices(u32, &.{}, index.bucket(&index.classes, @backingInt(Tape.Class.named("title"))));
     try testing.expectEqualSlices(u32, &.{5}, index.bucket(&index.classes, @backingInt(Tape.Class.named("e"))));
+}
+
+test "a group rule nested in a style rule is filed with that rule's selectors, CSS Nesting §nested-group-rules" {
+    const source =
+        \\.a, .b > .c { color: red; @media (width > 1px) { color: blue; .d { } gap: 1px } }
+        \\.e { @supports (display: grid) { .f { } } @layer x { padding: 1px } }
+        \\@media (width > 2px) { .g { } }
+    ;
+    var sheet = try Sheet.parse(testing.allocator, source, null);
+    defer sheet.deinit(testing.allocator);
+    var index: Index = try .init(testing.allocator, &sheet);
+    defer index.deinit(testing.allocator);
+    // `.a`, `.b > .c`, the `@media` rule as `.a` and as `.b > .c`, `.d`,
+    // `.e`, `.f`, the `@layer` rule as `.e`, and `.g`. The `@supports`
+    // rule holds no declaration of its own, and the `@media` rule at the
+    // top is no style rule's.
+    try testing.expectEqual(9, index.entries.len);
+    const media = index.entries[2].rule;
+    try testing.expectEqual(Sheet.AtRule.media, sheet.rules[media].at);
+    try testing.expectEqual(media, index.entries[3].rule);
+    try testing.expectEqual(index.entries[0].selector, index.entries[2].selector);
+    try testing.expectEqual(index.entries[1].selector, index.entries[3].selector);
+    try testing.expect(index.nested_groups.isSet(media));
+    try testing.expect(index.hasDeclarations(media));
+    // What `&` stands for in `.a`, which is at the top.
+    try testing.expectEqual(none, index.parents[media]);
+    // `.d` is still nested in `.a, .b > .c`.
+    try testing.expectEqual(index.entries[0].rule, index.parents[index.entries[4].rule]);
+    const layer = index.entries[7].rule;
+    try testing.expectEqual(Sheet.AtRule.layer, sheet.rules[layer].at);
+    try testing.expect(!index.hasDeclarations(layer - 2));
+    // Filed under `.c` and `.a` as the style rule's entries are.
+    try testing.expectEqualSlices(u32, &.{ 1, 3 }, index.bucket(&index.classes, @backingInt(Tape.Class.named("c"))));
+    try testing.expectEqualSlices(u32, &.{ 0, 2 }, index.bucket(&index.classes, @backingInt(Tape.Class.named("a"))));
 }
 
 test "names and values are read with their escapes decoded" {

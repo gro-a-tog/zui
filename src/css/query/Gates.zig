@@ -29,7 +29,10 @@ const Gates = @This();
 /// The nodes of every gate's condition.
 nodes: []const Node = &.{},
 gates: []const Gate = &.{},
-/// For each rule of the sheet, the innermost gate around it, or `none`.
+/// For each rule of the sheet, the innermost gate its declarations sit
+/// behind, or `none`: the one around it, or for a `@media` or `@container`
+/// rule nested in a style rule, which applies the declarations directly
+/// inside it, its own.
 of_rule: []const u32 = &.{},
 has_media: bool = false,
 has_container: bool = false,

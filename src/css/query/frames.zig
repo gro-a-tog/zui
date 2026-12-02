@@ -104,6 +104,36 @@ test "a body that runs after a breakpoint was crossed applies the rules of the n
     try testing.expectEqual(geometry.Rect{ .x = 0, .y = 24, .w = 50, .h = 20 }, slotRect(&window, 2));
 }
 
+test "declarations directly inside a @media nested in a style rule apply from a sheet read at run time, and a crossing restyles them alone" {
+    var runs: u32 = 0;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Cards, .{ .runs = &runs }, .{
+        .size = .{ .w = 400, .h = 300 },
+        .sheet =
+        \\.cards { flex-direction: column; gap: 4px }
+        \\.card {
+        \\  width: 50px; height: 20px;
+        \\  @media (width >= 600px) {
+        \\    width: 120px;
+        \\    @supports (display: flex) { height: 30px }
+        \\  }
+        \\}
+        ,
+    });
+    defer window.deinit();
+    try window.frame();
+    try testing.expectEqual(geometry.Rect{ .x = 0, .y = 24, .w = 50, .h = 20 }, slotRect(&window, 2));
+
+    try resize(&window, 700, 300, 1);
+    try testing.expectEqual(0, window.core.stats.views_rendered);
+    // The three cards, each alone.
+    try testing.expectEqual(3, window.core.styles.?.stats.conditioned);
+    try testing.expectEqual(geometry.Rect{ .x = 0, .y = 34, .w = 120, .h = 30 }, slotRect(&window, 2));
+
+    try resize(&window, 500, 300, 1);
+    try testing.expectEqual(geometry.Rect{ .x = 0, .y = 24, .w = 50, .h = 20 }, slotRect(&window, 2));
+    try testing.expectEqual(4, runs);
+}
+
 /// One box whose color the sheet gives.
 const Swatch = struct {
     pub const Props = struct {};
@@ -115,6 +145,31 @@ const Swatch = struct {
 
 fn swatchColor(window: *const TestWindow) Color {
     return window.core.views.items(.tape)[0].nodes.items(.paint)[0].background;
+}
+
+test "a layer first named inside @media moves in the layer order as the window crosses the condition, with no body" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Swatch, .{}, .{
+        .size = .{ .w = 400, .h = 300 },
+        .sheet =
+        \\@media (width >= 600px) { @layer late { .swatch { background-color: #ff0000 } } }
+        \\@layer first { .swatch { width: 10px; height: 10px; background-color: #0000ff } }
+        \\@layer late { .swatch { background-color: #00ff00 } }
+        ,
+    });
+    defer window.deinit();
+    try window.frame();
+    // `first`, then `late`, which wins.
+    try testing.expectEqual(Color.rgb(0x00ff00), swatchColor(&window));
+    try resize(&window, 700, 300, 1);
+    // `late`, named first now, then `first`, which wins over both of
+    // `late`'s rules.
+    try testing.expectEqual(Color.rgb(0x0000ff), swatchColor(&window));
+    try testing.expectEqual(0, window.core.stats.views_rendered);
+    try testing.expectEqual(1, window.core.styles.?.stats.views);
+    try resize(&window, 650, 300, 1);
+    try testing.expectEqual(0, window.core.styles.?.stats.views);
+    try resize(&window, 500, 300, 1);
+    try testing.expectEqual(Color.rgb(0x00ff00), swatchColor(&window));
 }
 
 test "a dark preference, less motion and a new scale restyle what their queries reach" {
