@@ -10,6 +10,7 @@ const examples = [_][]const u8{
     "clock",
     "counter",
     "field",
+    "focus",
     "icons",
     "images",
     "inspector",
