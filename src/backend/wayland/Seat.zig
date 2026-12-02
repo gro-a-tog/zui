@@ -599,3 +599,32 @@ test "a key stops repeating when the keyboard leaves the window" {
     try display_test.drain(&platform);
     try display_test.expectNoEvent(&platform, window, .key);
 }
+
+/// What a keyboard reports when the modifiers in `depressed`, a mask of the
+/// keymap's modifier indices, are held.
+fn modifiersEvent(depressed: u32) wl.Keyboard.Event {
+    return .{ .modifiers = .{ .serial = 0, .mods_depressed = depressed, .mods_latched = 0, .mods_locked = 0, .group = 0 } };
+}
+
+test "a change of the modifiers reaches the window once, and the window the keyboard leaves holds none" {
+    var platform = try display_test.connect();
+    defer platform.deinit();
+    const window = try platform.openWindow(.{ .title = "modifiers" });
+    defer platform.closeWindow(window);
+    _ = try display_test.expectEvent(&platform, window, .resize);
+    const seat = try seatWithKeys(&platform, window);
+    const layout = seat.keys.?.layout.?;
+    const shift = @as(u32, 1) << @intCast(layout.shift);
+    const ctrl = @as(u32, 1) << @intCast(layout.ctrl);
+
+    onKeyboard(seat, modifiersEvent(shift | ctrl));
+    try std.testing.expectEqual(input.Mods{ .ctrl = true, .shift = true }, try display_test.expectEvent(&platform, window, .modifiers));
+    // The same modifiers again are no change.
+    onKeyboard(seat, modifiersEvent(shift | ctrl));
+    try display_test.expectNoEvent(&platform, window, .modifiers);
+    onKeyboard(seat, modifiersEvent(shift));
+    try std.testing.expectEqual(input.Mods{ .shift = true }, try display_test.expectEvent(&platform, window, .modifiers));
+
+    onKeyboard(seat, .{ .leave = .{ .serial = 0, .surface = window.wl_surface } });
+    try std.testing.expectEqual(input.Mods{}, try display_test.expectEvent(&platform, window, .modifiers));
+}
