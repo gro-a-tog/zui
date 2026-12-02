@@ -80,6 +80,7 @@ const classes = @import("../classes.zig");
 const Diagnostics = @import("../Diagnostics.zig");
 const grid = @import("../../layout/grid.zig");
 const Index = @import("../match/Index.zig");
+const scope = @import("../match/scope.zig");
 const properties = @import("../properties.zig");
 const query = @import("../query.zig");
 const selector = @import("../selector.zig");
@@ -206,12 +207,18 @@ pub const OneClass = struct {
 pub const Rank = bitpack struct(u64) {
     /// Its declaration's index in the sheet.
     order: u22 = 0,
+    /// For a declaration of a rule inside `@scope`, how near the scoping
+    /// root stands, larger for nearer, which the cascade sorts by after
+    /// specificity (css-cascade-6 §cascade-proximity). 0 for any other,
+    /// whose proximity is infinite. A matched element gives it with `near`.
+    proximity: u6 = 0,
     /// The specificity of the selector that matched, eight bits for each
     /// of its three parts, each held at 255 at most.
     specificity: u24 = 0,
     /// For a normal declaration, its layer's place in the layer order. For
-    /// an important one, the inverse of that place.
-    layer: u16 = 0,
+    /// an important one, the inverse of that place. Layers past the last
+    /// place share it.
+    layer: u10 = 0,
     band: Band = .agent,
 
     /// The origin and importance, and the element-attached declarations
@@ -233,7 +240,18 @@ pub const Rank = bitpack struct(u64) {
     /// The lowest rank of a normal declaration in the layer at `layer`.
     /// `revert-layer` rolls back to what ranks below it.
     pub fn layerStart(layer: u16) Rank {
-        return .{ .band = .author, .layer = layer };
+        return .{ .band = .author, .layer = placeOf(layer) };
+    }
+
+    /// The field `layer` that the layer at place `layer` takes.
+    pub fn placeOf(layer: u16) u10 {
+        return @intCast(@min(layer, std.math.maxInt(u10)));
+    }
+
+    /// The field `layer` of an important declaration of the layer at place
+    /// `layer`.
+    pub fn importantPlaceOf(layer: u16) u10 {
+        return std.math.maxInt(u10) - placeOf(layer);
     }
 
     pub fn isBelow(rank: Rank, other: Rank) bool {
@@ -243,7 +261,7 @@ pub const Rank = bitpack struct(u64) {
     /// The normal declaration's layer, for a rank of either importance.
     pub fn normalLayer(rank: Rank) u16 {
         return switch (rank.band) {
-            .important => std.math.maxInt(u16) - rank.layer,
+            .important => std.math.maxInt(u10) - rank.layer,
             else => rank.layer,
         };
     }
@@ -253,6 +271,18 @@ pub const Rank = bitpack struct(u64) {
 pub const Ranks = struct {
     normal: Rank,
     important: Rank,
+
+    /// The ranks of a scoped entry whose scoping root stands `steps` steps
+    /// up the tree from the element it matched. A root further than the
+    /// field holds is as near as the furthest it holds, and nearer than no
+    /// scope.
+    pub fn near(ranks: Ranks, steps: u32) Ranks {
+        const proximity: u6 = @intCast(std.math.maxInt(u6) - @min(steps, std.math.maxInt(u6) - 1));
+        var result = ranks;
+        result.normal.proximity = proximity;
+        result.important.proximity = proximity;
+        return result;
+    }
 
     /// The rank of `application` when this entry matches.
     pub fn of(ranks: Ranks, application: Application) Rank {
@@ -390,7 +420,11 @@ pub fn init(rules: *Rules, gpa: Allocator, source: []const u8, diagnostics: ?*Di
         .skipped = &.{},
         .layers = &.{},
     };
-    rules.index = try .init(gpa, &rules.sheet);
+    const scopes = try scope.parse(gpa, &rules.sheet);
+    rules.index = Index.initScoped(gpa, &rules.sheet, scopes) catch |err| {
+        gpa.free(scopes);
+        return err;
+    };
     errdefer rules.index.deinit(gpa);
 
     var builder: Builder = .{ .gpa = gpa, .sheet = &rules.sheet, .index = &rules.index, .gates = .{ .gpa = gpa } };
@@ -582,8 +616,8 @@ pub fn placeLayers(rules: *Rules, media_open: []const bool) bool {
     if (!rules.layer_order.place(open)) return false;
     rules.layer_order.writePlaces(rules.layers);
     for (rules.index.entries, rules.ranks) |entry, *ranks| {
-        ranks.normal.layer = rules.layers[entry.rule];
-        ranks.important.layer = std.math.maxInt(u16) - rules.layers[entry.rule];
+        ranks.normal.layer = Rank.placeOf(rules.layers[entry.rule]);
+        ranks.important.layer = Rank.importantPlaceOf(rules.layers[entry.rule]);
     }
     return true;
 }
@@ -838,6 +872,9 @@ const Builder = struct {
                 // What is inside applies, to the style an element's
                 // transitions start from alone.
                 .starting_style => inner_starting = true,
+                // What is inside applies in its scope, which matching
+                // decides, unless the prelude does not parse.
+                .scope => inner_live = is_live and isValidScope(b.index, @intCast(i)),
                 else => inner_live = false,
             };
             // A group rule nested in a style rule applies the declarations
@@ -858,6 +895,14 @@ const Builder = struct {
             }
         }
         try b.orderLayers();
+    }
+
+    /// Whether `@scope` rule `rule` has a prelude that parsed.
+    fn isValidScope(index: *const Index, rule: u32) bool {
+        for (index.scopes) |known| {
+            if (known.rule == rule) return !known.is_invalid;
+        }
+        return false;
     }
 
     /// Takes the layers and their namings as a `LayerOrder`, and places
@@ -947,8 +992,8 @@ const Builder = struct {
             const specificity = packSpecificity(b.specificityOf(entry.rule, entry.selector));
             const layer = b.layers[entry.rule];
             ranks.* = .{
-                .normal = .{ .band = .author, .layer = layer, .specificity = specificity },
-                .important = .{ .band = .important, .layer = std.math.maxInt(u16) - layer, .specificity = specificity },
+                .normal = .{ .band = .author, .layer = Rank.placeOf(layer), .specificity = specificity },
+                .important = .{ .band = .important, .layer = Rank.importantPlaceOf(layer), .specificity = specificity },
             };
         }
     }
@@ -1683,17 +1728,17 @@ test "rules inside @media and @container apply behind gates, and @supports is de
     try testing.expectEqual(1, rules.gateOf(2));
     try testing.expectEqual(0, gates.gates[1].parent);
     try testing.expectEqual(query.Gates.bit(0) | query.Gates.bit(1), gates.gates[1].chain);
-    // Every rule but the one inside the false `@supports` and the one
-    // inside `@scope` applies its padding.
+    // Every rule but the one inside the false `@supports` applies its
+    // padding, the one inside `@scope` in its scope.
     for (0..rules.index.entries.len) |entry| {
         const apps = rules.applicationsOf(@intCast(entry));
         const letter = rules.sheet.rangeText(rules.sheet.rules[rules.index.entries[entry].rule].prelude)[1];
-        try testing.expectEqual(letter != 'e' and letter != 'g', apps.len == 1);
+        try testing.expectEqual(letter != 'e', apps.len == 1);
     }
     var conditions: u32 = 0;
     for (rules.skipped) |skipped| conditions += @intFromBool(skipped.reason == .condition);
-    // `.e` and `.g`, which the index does not file.
-    try testing.expectEqual(2, conditions);
+    // `.e`.
+    try testing.expectEqual(1, conditions);
 }
 
 test "declarations directly inside a group rule nested in a style rule apply behind its gate and in its layer, CSS Nesting §nested-group-rules" {

@@ -195,3 +195,90 @@ test "a style() query compares a custom property's computed value, its var() sub
     defer window.deinit();
     try testing.expectEqual(Edges.all(7), examples.computed(&window, .named("inner")).padding);
 }
+
+/// Two cards, the second holding a content element, each with a title
+/// inside, and a title outside any card.
+const scoped_root: Element = .{ .children = &.{
+    .{ .box = .{ .id = .named("card"), .classes = examples.classes(&.{"card"}) }, .children = &.{
+        .{ .box = .{ .id = .named("title"), .classes = examples.classes(&.{"title"}) } },
+        .{ .box = .{ .id = .named("content"), .classes = examples.classes(&.{"content"}) }, .children = &.{
+            .{ .box = .{ .id = .named("inner"), .classes = examples.classes(&.{"title"}) } },
+        } },
+    } },
+    .{ .box = .{ .id = .named("outside"), .classes = examples.classes(&.{"title"}) } },
+} };
+
+test "a rule inside @scope applies to the elements in its scope, its root among them, and not past a limit (css-cascade-6 §scope-atrule)" {
+    var window = try examples.open(&scoped_root,
+        \\@scope (.card) to (.content) {
+        \\  .title { padding: 4px }
+        \\  :scope { margin: 2px }
+        \\  & .content { gap: 3px }
+        \\}
+    );
+    defer window.deinit();
+    try testing.expectEqual(Edges.all(4), examples.computed(&window, .named("title")).padding);
+    // A limit and what is inside it are out of scope, and an element in
+    // no scope matches nothing.
+    try testing.expectEqual(Edges.all(0), examples.computed(&window, .named("inner")).padding);
+    try testing.expectEqual(Edges.all(0), examples.computed(&window, .named("outside")).padding);
+    try testing.expectEqual(style.Length{ .fixed = 2 }, examples.computed(&window, .named("card")).margin_top);
+    try testing.expectEqual(style.Length.zero, examples.computed(&window, .named("title")).margin_top);
+    // `&` stands for `:where(:scope)`, and the limit itself is out of
+    // scope only as a subject.
+    try testing.expectEqual(0, examples.computed(&window, .named("content")).row_gap.px);
+}
+
+test "the nearer scoping root wins over the order of appearance, and specificity over both (css-cascade-6 §cascade-proximity)" {
+    const root: Element = .{ .children = &.{
+        .{ .box = .{ .id = .named("light"), .classes = examples.classes(&.{"light"}) }, .children = &.{
+            .{ .box = .{ .id = .named("dark"), .classes = examples.classes(&.{"dark"}) }, .children = &.{
+                .{ .box = .{ .id = .named("near"), .classes = examples.classes(&.{"t"}) } },
+                .{ .box = .{ .id = .named("strong"), .classes = examples.classes(&.{ "t", "strong" }) } },
+            } },
+        } },
+        .{ .box = .{ .id = .named("bare"), .classes = examples.classes(&.{"t"}) } },
+    } };
+    var window = try examples.open(&root,
+        \\@scope (.dark) { .t { padding: 1px } }
+        \\@scope (.light) { .t { padding: 2px } .t.strong { padding: 3px } }
+        \\.t { padding: 9px }
+    );
+    defer window.deinit();
+    try testing.expectEqual(Edges.all(1), examples.computed(&window, .named("near")).padding);
+    try testing.expectEqual(Edges.all(3), examples.computed(&window, .named("strong")).padding);
+    try testing.expectEqual(Edges.all(9), examples.computed(&window, .named("bare")).padding);
+}
+
+/// A page whose element is a card while `is_card` holds, with a view of a
+/// title mounted inside it.
+const ScopedPage = struct {
+    pub const Props = struct { is_card: *const bool };
+
+    pub fn render(_: *ScopedPage, ui: *Ui, props: Props) !void {
+        const box = ui.open(.{ .classes = if (props.is_card.*) examples.classes(&.{"card"}) else &.{} });
+        defer ui.close(box);
+        _ = ui.mount(Titled, .{}, .{});
+    }
+};
+
+const Titled = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Titled, ui: *Ui, _: Props) !void {
+        ui.close(ui.open(.{ .classes = examples.classes(&.{"title"}) }));
+    }
+};
+
+test "an element that becomes a scoping root restyles what its scope holds in the views mounted inside it" {
+    var is_card = false;
+    var window: TestWindow = try .init(testing.allocator, testing.io, ScopedPage, .{ .is_card = &is_card }, .{ .sheet = "@scope (.card) { .title { padding: 4px } }" });
+    defer window.deinit();
+    try window.frame();
+    const titled = window.core.views.items(.children)[Core.root].items[0];
+    try testing.expectEqual(Edges.all(0), window.core.views.items(.tape)[titled].nodes.items(.layout)[0].padding);
+    is_card = true;
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(Edges.all(4), window.core.views.items(.tape)[titled].nodes.items(.layout)[0].padding);
+}

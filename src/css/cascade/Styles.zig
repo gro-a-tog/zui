@@ -105,6 +105,7 @@ const animation = @import("../../animation.zig");
 const layers = @import("../../scene/layers.zig");
 const Diagnostics = @import("../Diagnostics.zig");
 const Index = @import("../match/Index.zig");
+const check = @import("../match/check.zig");
 const Input = @import("../match/Input.zig");
 const Matched = @import("../match/Matched.zig");
 const Declared = @import("../invalidate/Declared.zig");
@@ -2806,10 +2807,12 @@ fn restoreAll(styles: *Styles, core: *Core) void {
 /// computed ones are written.
 pub fn cascade(rules: *const Rules, entries: []const u32, declared: *const Style, parent: *Parent, computed: *Style) Allocator.Error!void {
     var winners: Winners = .{};
-    for (entries) |entry| {
-        const ranks = rules.ranks[entry];
-        for (rules.applicationsOf(entry)) |application| winners.offer(application.property, ranks.of(application), application.value);
-    }
+    if (rules.index.scopes.len == 0) {
+        for (entries) |entry| {
+            const ranks = rules.ranks[entry];
+            for (rules.applicationsOf(entry)) |application| winners.offer(application.property, ranks.of(application), application.value);
+        }
+    } else offerScoped(rules, entries, parent, &winners);
     // What the element put over its box holds over every normal rule, so
     // such a rule wins nothing there.
     if (parent.own) |own| winners.dropBelowAttached(&own.attached);
@@ -2842,6 +2845,27 @@ pub fn cascade(rules: *const Rules, entries: []const u32, declared: *const Style
     if (!winners.set.contains(.border_color) and isLeft(declared, .border_color) and !isAttached(parent, .border_color) and !std.meta.eql(computed.border_widths, geometry.Edges{})) {
         computed.border_color = computed.color orelse parent.color;
     }
+}
+
+/// Offers the declarations of `entries` to `winners`, those of a rule
+/// inside `@scope` with the proximity of the scoping root that the element
+/// of `parent` matched it under. Out of line, as few sheets hold `@scope`.
+noinline fn offerScoped(rules: *const Rules, entries: []const u32, parent: *const Parent, winners: *Winners) void {
+    for (entries) |entry| {
+        const ranks = ranksFor(rules, entry, parent);
+        for (rules.applicationsOf(entry)) |application| winners.offer(application.property, ranks.of(application), application.value);
+    }
+}
+
+/// The ranks of `entry` where it matches the element of `parent`: those
+/// `rules` keeps, with the proximity of the scoping root for an entry of
+/// a rule inside `@scope` (css-cascade-6 §cascade-proximity).
+fn ranksFor(rules: *const Rules, entry: u32, parent: *const Parent) Rules.Ranks {
+    const ranks = rules.ranks[entry];
+    if (rules.index.entries[entry].scope == Index.none) return ranks;
+    var context: check.Context = .init(parent.core, &rules.index);
+    const steps = context.proximityOf(entry, parent.element) orelse return ranks;
+    return ranks.near(steps);
 }
 
 /// Finishes the cascade of an element that asked `own` of it: puts back
@@ -2918,7 +2942,7 @@ fn resolve(
     if (rank.isBelow(Rules.Rank.attached) and !isLeft(declared, property)) return null;
     while (true) {
         const value = valueAt(rules, at, parent) orelse {
-            const below = winnerBelow(rules, entries, property, rank, null) orelse return null;
+            const below = winnerBelow(rules, entries, property, rank, null, parent) orelse return null;
             rank = below.rank;
             at = below.value;
             if (rank.isBelow(Rules.Rank.attached) and !isLeftWith(declared, parent, property)) return null;
@@ -2935,15 +2959,15 @@ fn resolve(
             .revert_layer => {
                 // What the layers below the declaration's own say, or else
                 // the user agent origin (css-cascade-5 §revert-layer).
-                const below = winnerBelow(rules, entries, property, Rules.Rank.layerStart(rank.normalLayer()), null) orelse return Style.agent.get(property);
+                const below = winnerBelow(rules, entries, property, Rules.Rank.layerStart(rank.normalLayer()), null, parent) orelse return Style.agent.get(property);
                 rank = below.rank;
                 at = below.value;
             },
             .revert_rule => {
                 // What the declarations would give with the declaration's
                 // style rule not there (css-cascade-5 §revert-rule-keyword).
-                const rule = ruleOf(rules, entries, property, rank);
-                const below = winnerBelow(rules, entries, property, rank, rule) orelse return null;
+                const rule = ruleOf(rules, entries, property, rank, parent);
+                const below = winnerBelow(rules, entries, property, rank, rule, parent) orelse return null;
                 rank = below.rank;
                 at = below.value;
                 if (rank.isBelow(Rules.Rank.attached) and !isLeftWith(declared, parent, property)) return null;
@@ -2956,11 +2980,11 @@ fn resolve(
 /// The application of `property` of the largest rank below `ceiling`
 /// among `entries`, leaving out those of the style rule `outside`, and
 /// that rank.
-fn winnerBelow(rules: *const Rules, entries: []const u32, property: Style.Property, ceiling: Rules.Rank, outside: ?u32) ?struct { rank: Rules.Rank, value: u32 } {
+fn winnerBelow(rules: *const Rules, entries: []const u32, property: Style.Property, ceiling: Rules.Rank, outside: ?u32, parent: *const Parent) ?struct { rank: Rules.Rank, value: u32 } {
     var below: Winners = .{};
     for (entries) |entry| {
         if (outside) |rule| if (rules.index.entries[entry].rule == rule) continue;
-        const ranks = rules.ranks[entry];
+        const ranks = ranksFor(rules, entry, parent);
         for (rules.applicationsOf(entry)) |application| {
             if (application.property != property) continue;
             const candidate = ranks.of(application);
@@ -2974,9 +2998,9 @@ fn winnerBelow(rules: *const Rules, entries: []const u32, property: Style.Proper
 
 /// The style rule of the application of `property` of rank `rank` among
 /// `entries`.
-fn ruleOf(rules: *const Rules, entries: []const u32, property: Style.Property, rank: Rules.Rank) ?u32 {
+fn ruleOf(rules: *const Rules, entries: []const u32, property: Style.Property, rank: Rules.Rank, parent: *const Parent) ?u32 {
     for (entries) |entry| {
-        const ranks = rules.ranks[entry];
+        const ranks = ranksFor(rules, entry, parent);
         for (rules.applicationsOf(entry)) |application| {
             if (application.property == property and @backingInt(ranks.of(application)) == @backingInt(rank)) return rules.index.entries[entry].rule;
         }
