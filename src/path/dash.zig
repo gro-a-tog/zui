@@ -3,7 +3,11 @@
 //! FreeType's does not.
 //!
 //! Curves become runs of lines first, within a tolerance. Each dash is an
-//! open contour, so the stroker gives it a cap at each end.
+//! open contour, so the stroker gives it a cap at each end. On a closed
+//! contour, a dash that runs through the contour's start is one dash, which
+//! turns there with a join, as SVG 2 §stroke-dashing joins the last dash of
+//! a closed subpath to its first: the first dash is moved onto the end of
+//! the last, and a dash that runs all the way round is closed.
 //!
 //! It appends to a builder that the caller keeps, as `std.ArrayList.print`
 //! appends to its list, so that a builder kept between calls allocates
@@ -77,7 +81,7 @@ const Length = struct {
 
     fn step(length: *Length, s: Step) Allocator.Error!void {
         switch (s) {
-            .start => {},
+            .start, .close => {},
             .line => |line| length.total += distance(line.from, line.to),
         }
     }
@@ -87,11 +91,13 @@ fn distance(a: Point, b: Point) f32 {
     return std.math.hypot(b.x - a.x, b.y - a.y);
 }
 
-/// What `walkLines` hands its visitor: the start of each contour, and each
-/// line along it.
+/// What `walkLines` hands its visitor: the start of each contour, each
+/// line along it, and the end of a contour that closes, after its closing
+/// line.
 const Step = union(enum) {
     start: Point,
     line: struct { from: Point, to: Point },
+    close,
 };
 
 /// Hands `visitor`, a pointer to a type that declares
@@ -137,6 +143,7 @@ fn walkLines(drawn: path.Path, tolerance: f32, visitor: anytype) Allocator.Error
         },
         .close => {
             try visitor.step(.{ .line = .{ .from = at, .to = start } });
+            try visitor.step(.close);
             at = start;
         },
     };
@@ -191,6 +198,12 @@ const Cutter = struct {
     /// Where the dash being drawn starts in `out`, or null between dashes.
     dash_verb: ?usize = null,
     dash_length: f32 = 0,
+    /// Where the contour's first dash is in `out`, when it starts at the
+    /// contour's start: its first verb and point, and, once it ends, one
+    /// past its last.
+    first_verb: ?usize = null,
+    first_point: usize = 0,
+    first_end: ?struct { verb: usize, point: usize } = null,
 
     fn isOn(cutter: *const Cutter) bool {
         return cutter.index % 2 == 0;
@@ -202,8 +215,15 @@ const Cutter = struct {
                 try cutter.endDash();
                 cutter.index = cutter.first;
                 cutter.left = cutter.first_left;
-                if (cutter.isOn()) try cutter.startDash(at);
+                cutter.first_verb = null;
+                cutter.first_end = null;
+                if (cutter.isOn()) {
+                    cutter.first_verb = cutter.out.verbs.items.len;
+                    cutter.first_point = cutter.out.points.items.len;
+                    try cutter.startDash(at);
+                }
             },
+            .close => try cutter.join(),
             .line => |line| {
                 const length = distance(line.from, line.to);
                 var done: f32 = 0;
@@ -237,6 +257,37 @@ const Cutter = struct {
         try cutter.out.lineTo(cutter.gpa, to);
     }
 
+    /// Joins the dash being drawn, at the end of a closed contour, to the
+    /// contour's first dash, when that one starts at the contour's start:
+    /// the first dash's lines go onto the end of this one, and the first
+    /// dash comes out. A dash that is the first one goes all the way round,
+    /// and closes.
+    fn join(cutter: *Cutter) Allocator.Error!void {
+        const verb = cutter.dash_verb orelse return;
+        const first = cutter.first_verb orelse return;
+        const out = cutter.out;
+        if (verb == first) {
+            if (cutter.dash_length > 0) try out.close(cutter.gpa);
+            cutter.dash_verb = null;
+            return;
+        }
+        const end = cutter.first_end orelse return;
+        // The first dash is a move and lines, so its points after the move
+        // are the ends of its lines.
+        const lines = end.point - cutter.first_point - 1;
+        try out.points.ensureUnusedCapacity(cutter.gpa, lines);
+        try out.verbs.ensureUnusedCapacity(cutter.gpa, lines);
+        for (cutter.first_point + 1..end.point) |at| {
+            out.points.appendAssumeCapacity(out.points.items[at]);
+            out.verbs.appendAssumeCapacity(.line);
+        }
+        out.points.replaceRangeAssumeCapacity(cutter.first_point, end.point - cutter.first_point, &.{});
+        out.verbs.replaceRangeAssumeCapacity(first, end.verb - first, &.{});
+        cutter.dash_verb = verb - (end.verb - first);
+        cutter.first_verb = null;
+        cutter.first_end = null;
+    }
+
     /// Ends the dash being drawn, and takes it back out when it has no
     /// length, which would draw nothing but a stroker's caps.
     fn endDash(cutter: *Cutter) Allocator.Error!void {
@@ -245,8 +296,10 @@ const Cutter = struct {
         const out = cutter.out;
         if (cutter.dash_length > 0) {
             out.is_open = false;
+            if (cutter.first_verb == verb) cutter.first_end = .{ .verb = out.verbs.items.len, .point = out.points.items.len };
             return;
         }
+        if (cutter.first_verb == verb) cutter.first_verb = null;
         var points: usize = 0;
         for (out.verbs.items[verb..]) |taken| points += taken.pointCount();
         out.verbs.shrinkRetainingCapacity(verb);
@@ -317,12 +370,14 @@ test "a closed contour dashes along its closing line, and a curve as lines" {
     try source.lineTo(gpa, .{ .x = 10, .y = 10 });
     try source.close(gpa);
     try testing.expect(try dash(gpa, source.path(), &.{ 1, 1 }, 0, 0.1, &out));
-    // The perimeter is 34.1, so 18 dashes, the last along the closing line.
+    // The perimeter is 34.1, so 18 dashes, the last along the closing line,
+    // which runs on through the start into the first, as one dash that
+    // ends where the first did.
     var dashes: usize = 0;
     for (out.path().verbs) |verb| dashes += @intFromBool(verb == .move);
-    try testing.expectEqual(18, dashes);
+    try testing.expectEqual(17, dashes);
     const last = out.path().points[out.path().points.len - 1];
-    try testing.expectApproxEqAbs(last.x, last.y, 1e-3);
+    try testing.expectEqual(Point{ .x = 1, .y = 0 }, last);
 
     // A half circle of radius 10 is 31.4 long: 16 dashes of 1 and gaps of 1,
     // each on the circle.
@@ -334,6 +389,41 @@ test "a closed contour dashes along its closing line, and a curve as lines" {
     for (out.path().verbs) |verb| dashes += @intFromBool(verb == .move);
     try testing.expectEqual(16, dashes);
     for (out.path().points) |point| try testing.expectApproxEqAbs(10, std.math.hypot(point.x, point.y), 0.02);
+}
+
+test "the dashes of a closed contour meet at its start with a join, as one dash" {
+    const gpa = testing.allocator;
+    var source: path.Builder = .empty;
+    defer source.deinit(gpa);
+    var out: path.Builder = .empty;
+    defer out.deinit(gpa);
+    // A square of side 10 from its top-left corner, 40 long, in dashes of
+    // 6 and gaps of 4 from 4 into the pattern: dashes from 36 through the
+    // corner to 2, and at 6, 16 and 26.
+    try source.moveTo(gpa, .{ .x = 0, .y = 0 });
+    try source.lineTo(gpa, .{ .x = 10, .y = 0 });
+    try source.lineTo(gpa, .{ .x = 10, .y = 10 });
+    try source.lineTo(gpa, .{ .x = 0, .y = 10 });
+    try source.close(gpa);
+    try testing.expect(try dash(gpa, source.path(), &.{ 6, 4 }, 4, 0.1, &out));
+    const dashes = out.path();
+    var moves: usize = 0;
+    for (dashes.verbs) |verb| moves += @intFromBool(verb == .move);
+    try testing.expectEqual(4, moves);
+    // The last dash starts on the left side and turns the corner at 0, 0,
+    // which it holds as a point between its lines, onto the top.
+    const last_move = std.mem.findScalarLast(path.Verb, dashes.verbs, .move).?;
+    var point: usize = 0;
+    for (dashes.verbs[0..last_move]) |verb| point += verb.pointCount();
+    try testing.expectEqual(Point{ .x = 0, .y = 4 }, dashes.points[point]);
+    try testing.expectEqual(Point{ .x = 0, .y = 0 }, dashes.points[point + 1]);
+    try testing.expectEqual(Point{ .x = 2, .y = 0 }, dashes.points[point + 2]);
+    try testing.expectEqual(point + 3, dashes.points.len);
+
+    // A dash longer than the contour goes round and closes.
+    out.clearRetainingCapacity();
+    try testing.expect(try dash(gpa, source.path(), &.{ 50, 10 }, 0, 0.1, &out));
+    try testing.expectEqual(path.Verb.close, out.path().verbs[out.path().verbs.len - 1]);
 }
 
 test "a pattern that draws solid lines cuts nothing" {

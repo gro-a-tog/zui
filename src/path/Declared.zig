@@ -72,6 +72,17 @@ pub fn forgetStale(declared: *Declared, decors: []const Tape.Decor) void {
     declared.clearRetainingCapacity();
 }
 
+/// Whether a tape whose paths are `held`, as `Tape.paths` holds them, and
+/// whose decors are `decors`, declared a path in its last render: paths an
+/// earlier render left, which `forgetStale` would empty, are none.
+pub fn drawsAny(held: ?*const Declared, decors: []const Tape.Decor) bool {
+    const declared = held orelse return false;
+    const count = declared.entries.items.len;
+    if (count == 0) return false;
+    const last = declared.last_decor;
+    return last < decors.len and decors[last].path == count - 1;
+}
+
 /// Says that the decor at `decor` in the tape's decors draws the path that
 /// `append` last returned.
 pub fn drawnBy(declared: *Declared, decor: u32) void {

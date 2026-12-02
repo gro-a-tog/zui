@@ -218,7 +218,7 @@ const Pair = struct {
     }
 };
 
-test "a view that stops drawing paths gives their room back when another path finds none" {
+test "a view that stops drawing paths gives their room back at its next paint" {
     const gpa = testing.allocator;
     // Rasters so large that each takes an atlas page of its own.
     const side = 1500;
@@ -240,16 +240,16 @@ test "a view that stops drawing paths gives their room back when another path fi
     try window.frame();
     try testing.expectEqual(4, window.core.scene.paths.rasters.count());
 
-    // The first view draws no path now, and keeps its four rasters.
+    // The first view draws no path now, and gives back its four rasters.
     first = &.{};
     version += 1;
     window.invalidate();
     try window.frame();
-    try testing.expectEqual(4, window.core.scene.paths.rasters.count());
-    try testing.expectEqual(0, window.core.scene.paths.given_back);
+    try testing.expectEqual(0, window.core.scene.paths.rasters.count());
+    try testing.expectEqual(4, window.core.scene.paths.given_back);
 
-    // A fifth finds no page with room, and takes the room they gave back,
-    // and the atlas does not start over.
+    // A fifth takes the room they gave back, and the atlas does not start
+    // over.
     second = big[4..5];
     version += 1;
     window.invalidate();
@@ -258,6 +258,31 @@ test "a view that stops drawing paths gives their room back when another path fi
     try testing.expectEqual(1, window.core.scene.paths.rasters.count());
     try testing.expectEqual(0, window.text.atlas.generation);
     try testing.expectEqual(5, window.text.stack.rasterize_path_calls);
+}
+
+test "a path larger than an atlas page draws from a coarser raster stretched over its box" {
+    const gpa = testing.allocator;
+    var builder: path.Builder = .empty;
+    defer builder.deinit(gpa);
+    try builder.moveTo(gpa, .{});
+    try builder.lineTo(gpa, .{ .x = 3000 });
+    try builder.lineTo(gpa, .{ .x = 3000, .y = 300 });
+    try builder.close(gpa);
+    var shapes: []const Shape = &.{};
+    var window: TestWindow = try .init(gpa, testing.io, Shapes, .{ .shapes = &shapes }, .{ .size = .{ .w = 3000, .h = 300 } });
+    defer window.deinit();
+    const one = [_]Shape{.{ .path = builder.path(), .box = fixed(3000, 300), .look = .{ .fill = red } }};
+    shapes = &one;
+    try window.frame();
+    var glyphs: usize = 0;
+    for (window.core.scene.segments.items[0].records.items) |record| {
+        if (record.kind != .glyph) continue;
+        glyphs += 1;
+        // Half as many texels as pixels on each side, over the whole box.
+        try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 3000, .h = 300 }, record.rect);
+        try testing.expectEqual([2]u16{ 1500, 150 }, record.a[2..4].*);
+    }
+    try testing.expectEqual(1, glyphs);
 }
 
 test "a warm frame with paths allocates nothing" {
