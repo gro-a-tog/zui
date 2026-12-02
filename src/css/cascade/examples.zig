@@ -170,6 +170,7 @@ test "layers: unlayered wins for normal declarations, the earliest layer for imp
 test "specificity and order of appearance decide within a layer" {
     const root: Element = .{ .children = &.{
         .{ .box = .{ .id = .named("x"), .tag = .named("div"), .classes = classes(&.{ "a", "b" }) } },
+        .{ .box = .{ .id = .named("tie"), .classes = classes(&.{ "c", "d" }) } },
     } };
     var window = try open(&root,
         \\#x { gap: 9px }
@@ -177,6 +178,9 @@ test "specificity and order of appearance decide within a layer" {
         \\div.a { padding: 1px }
         \\.b { background-color: #000003 }
         \\.a { background-color: #000004 }
+        \\.d { padding: 1px; background-color: #000005 }
+        \\.c { padding: 3px }
+        \\.d { background-color: #000006 }
     );
     defer window.deinit();
     const x = computed(&window, .named("x"));
@@ -184,6 +188,11 @@ test "specificity and order of appearance decide within a layer" {
     try testing.expectEqual(Edges.all(2), x.padding);
     // Two classes beat one, whatever comes later.
     try testing.expectEqual(Color.rgb(0x000002), x.background);
+    // Of one specificity, the later declaration wins, across rules and
+    // within a rule's own.
+    const tie = computed(&window, .named("tie"));
+    try testing.expectEqual(Edges.all(3), tie.padding);
+    try testing.expectEqual(Color.rgb(0x000006), tie.background);
 }
 
 test "initial is CSS's initial value and revert is zui's default" {
