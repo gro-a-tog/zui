@@ -20,6 +20,7 @@ const examples = [_][]const u8{
     "panel",
     "paragraph",
     "paths",
+    "popup",
     "scroll",
     "sheet",
     "styled",
