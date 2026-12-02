@@ -282,3 +282,33 @@ test "an element that becomes a scoping root restyles what its scope holds in th
     try window.frame();
     try testing.expectEqual(Edges.all(4), window.core.views.items(.tape)[titled].nodes.items(.layout)[0].padding);
 }
+
+/// A page whose element is dark while `is_dark` holds, with a view of a
+/// title mounted inside it, whose body the change does not run.
+const ModedPage = struct {
+    pub const Props = struct { is_dark: *const bool };
+
+    pub fn render(_: *ModedPage, ui: *Ui, props: Props) !void {
+        const box = ui.open(.{ .classes = if (props.is_dark.*) examples.classes(&.{"dark"}) else &.{} });
+        defer ui.close(box);
+        _ = ui.mount(Titled, .{}, .{});
+    }
+};
+
+test "a style() query in a view whose body does not run is asked again when a custom property of a container in the view around it changes" {
+    var is_dark = false;
+    var window: TestWindow = try .init(testing.allocator, testing.io, ModedPage, .{ .is_dark = &is_dark }, .{ .sheet =
+        \\.dark { --mode: dark }
+        \\@container style(--mode: dark) { .title { padding: 5px } }
+    });
+    defer window.deinit();
+    try window.frame();
+    const titled = window.core.views.items(.children)[Core.root].items[0];
+    const renders = window.core.views.items(.renders)[titled];
+    try testing.expectEqual(Edges.all(0), window.core.views.items(.tape)[titled].nodes.items(.layout)[0].padding);
+    is_dark = true;
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(Edges.all(5), window.core.views.items(.tape)[titled].nodes.items(.layout)[0].padding);
+    try testing.expectEqual(renders, window.core.views.items(.renders)[titled]);
+}

@@ -447,8 +447,13 @@ pub fn init(rules: *Rules, gpa: Allocator, source: []const u8, diagnostics: ?*Di
     errdefer gpa.free(rules.applications);
     rules.values = try builder.values.toOwnedSlice(gpa);
     errdefer gpa.free(rules.values);
-    rules.scaled = try builder.scaled.toOwnedSlice(gpa);
-    errdefer gpa.free(rules.scaled);
+    const scaled = try builder.scaled.toOwnedSlice(gpa);
+    errdefer gpa.free(scaled);
+    // A `min()` or `max()` stands before its arguments.
+    for (scaled, 0..) |*value, at| {
+        if (value.choice) |*choice| choice.args = scaled[at + 1 ..][0..choice.count];
+    }
+    rules.scaled = scaled;
     rules.scaled_rules = builder.scaled_rules;
     builder.scaled_rules = .{};
     errdefer rules.scaled_rules.deinit(gpa);
@@ -765,6 +770,9 @@ const Builder = struct {
     values: std.ArrayList(Style.Value) = .empty,
     scaled: std.ArrayList(query.Units.Scaled) = .empty,
     scaled_rules: std.bit_set.Dynamic = .{},
+    /// The plan of each argument of each `min()` and `max()` of container
+    /// query units, which a `ChoicePlan` names a run of.
+    choice_args: std.ArrayList(ScaledPlan) = .empty,
     contextual: std.ArrayList(Contextual) = .empty,
     viewport_rules: std.bit_set.Dynamic = .{},
     /// Whether a custom property's value holds a viewport length, which a
@@ -782,6 +790,7 @@ const Builder = struct {
     custom_runs: []Sheet.Range = &.{},
 
     fn deinitScratch(b: *Builder) void {
+        b.choice_args.deinit(b.gpa);
         b.gpa.free(b.is_live);
         b.gpa.free(b.layer_nodes);
         b.gpa.free(b.rule_specificity);
@@ -1068,6 +1077,10 @@ const Builder = struct {
         container: ContainerApplication,
         /// A value in container query units, read by these classes.
         scaled: ScaledPlan,
+        /// A value of `min()` or `max()` of values in container query
+        /// units, each argument read by the classes at its place in
+        /// `choice_args`.
+        choice: ChoicePlan,
         /// A value with a `var()`, which only the element can substitute.
         contextual,
         /// `all` with a CSS-wide keyword, which every property takes.
@@ -1080,6 +1093,11 @@ const Builder = struct {
     const ScaledPlan = struct {
         base: u32,
         probes: [4]?u32,
+    };
+
+    const ChoicePlan = struct {
+        op: @FieldType(query.Units.Scaled.Choice, "op"),
+        args: Sheet.Range,
     };
 
     /// Reads every declaration of a rule that applies into applications,
@@ -1209,9 +1227,9 @@ const Builder = struct {
         }
         if (css_values.hasVar(value, b.sheet.source)) return .contextual;
         if (query.Units.find(b.sheet, d.value)) |found| {
-            // `min()` and its kin of a container's size are no blend of
-            // its sizes.
-            if (!found.is_affine) return .{ .skip = .context };
+            // `min()` and `max()` of a container's size are no blend of
+            // its sizes, but each of their arguments may be one.
+            if (!found.is_affine) return if (try b.planChoice(d, text, classes_len)) |choice| .{ .choice = choice } else .{ .skip = .context };
             var scaled: ScaledPlan = .{ .base = try b.writeClass(d, null, text, classes_len), .probes = @splat(null) };
             var bases = found.bases.iterator();
             while (bases.next()) |basis| scaled.probes[@backingInt(basis)] = try b.writeClass(d, basis, text, classes_len);
@@ -1224,10 +1242,66 @@ const Builder = struct {
     /// container query units in pixels as `query.Units.writeValue` writes
     /// them for `probe`, and returns the class's index.
     fn writeClass(b: *Builder, d: Sheet.Declaration, probe: ?query.Units.Basis, text: *std.Io.Writer, classes_len: *u32) Allocator.Error!u32 {
+        return b.writeClassOf(d, d.value, probe, text, classes_len);
+    }
+
+    /// Plans declaration `d` whose value is one `min()` or `max()` whose
+    /// arguments are each a blend of container query units: a class of
+    /// each argument for each of its sizes, as `ScaledPlan` has for a
+    /// whole value. Null for a value of another shape.
+    fn planChoice(b: *Builder, d: Sheet.Declaration, text: *std.Io.Writer, classes_len: *u32) Allocator.Error!?ChoicePlan {
+        const tokens = b.sheet.tokens;
+        var at = d.value.start;
+        var end = d.value.end;
+        while (at < end and tokens[at].tag == .whitespace) at += 1;
+        while (end > at and tokens[end - 1].tag == .whitespace) end -= 1;
+        if (at >= end or tokens[at].tag != .function or tokens[end - 1].tag != .r_paren) return null;
+        const name = b.sheet.tokenText(at);
+        const op: @FieldType(query.Units.Scaled.Choice, "op") = if (std.ascii.eqlIgnoreCase(name, "min(")) .min else if (std.ascii.eqlIgnoreCase(name, "max(")) .max else return null;
+        const first: u32 = @intCast(b.choice_args.items.len);
+        var depth: u32 = 0;
+        var start = at + 1;
+        var i = at + 1;
+        while (i < end) : (i += 1) {
+            switch (tokens[i].tag) {
+                .function, .l_paren => depth += 1,
+                .r_paren => if (depth == 0) {
+                    // The function closes before the end of the value.
+                    if (i != end - 1) return null;
+                    if (!try b.planArgument(d, .{ .start = start, .end = i }, text, classes_len)) return null;
+                } else {
+                    depth -= 1;
+                },
+                .comma => if (depth == 0) {
+                    if (!try b.planArgument(d, .{ .start = start, .end = i }, text, classes_len)) return null;
+                    start = i + 1;
+                },
+                else => {},
+            }
+        }
+        const count: u32 = @intCast(b.choice_args.items.len - first);
+        if (count == 0 or count > std.math.maxInt(u8)) return null;
+        return .{ .op = op, .args = .{ .start = first, .end = first + count } };
+    }
+
+    /// Plans one argument of a `min()` or `max()`, at `value`, into
+    /// `choice_args`, and returns whether it is a blend.
+    fn planArgument(b: *Builder, d: Sheet.Declaration, value: Sheet.Range, text: *std.Io.Writer, classes_len: *u32) Allocator.Error!bool {
+        const found = query.Units.find(b.sheet, value) orelse query.Units.Found{};
+        if (!found.is_affine) return false;
+        var scaled: ScaledPlan = .{ .base = try b.writeClassOf(d, value, null, text, classes_len), .probes = @splat(null) };
+        var bases = found.bases.iterator();
+        while (bases.next()) |basis| scaled.probes[@backingInt(basis)] = try b.writeClassOf(d, value, basis, text, classes_len);
+        try b.choice_args.append(b.gpa, scaled);
+        return true;
+    }
+
+    /// `writeClass` with the tokens `value` for the declaration's value.
+    fn writeClassOf(b: *Builder, d: Sheet.Declaration, value: Sheet.Range, probe: ?query.Units.Basis, text: *std.Io.Writer, classes_len: *u32) Allocator.Error!u32 {
         const class = classes_len.*;
         classes_len.* += 1;
         text.print(".d{d} {{ {s}: ", .{ class, b.sheet.propertyName(d) }) catch return error.OutOfMemory;
-        query.Units.writeValue(text, b.sheet, d.value, probe) catch return error.OutOfMemory;
+        query.Units.writeValue(text, b.sheet, value, probe) catch return error.OutOfMemory;
         text.writeAll(" }\n") catch return error.OutOfMemory;
         return class;
     }
@@ -1290,6 +1364,14 @@ const Builder = struct {
                     const longhands = Style.propertiesOf(name);
                     for (longhands) |property| try b.addContextual(property, declaration.important, order, @intCast(d), needsOf(tokens, b.sheet.source, property), longhands.len > 1);
                 },
+                .choice => |choice| {
+                    const name = properties.mapping(declaration.property).?.property;
+                    var applied = false;
+                    if (compiled) |c| for (Style.propertiesOf(name)) |property| {
+                        if (try b.addChoice(c, reasons, choice, property, declaration.important, order)) applied = true;
+                    };
+                    if (!applied) try b.skipped.append(b.gpa, .{ .declaration = @intCast(d), .reason = .context });
+                },
                 .scaled => |scaled| {
                     const name = properties.mapping(declaration.property).?.property;
                     var applied = false;
@@ -1308,6 +1390,34 @@ const Builder = struct {
                 },
             }
         }
+    }
+
+    /// Appends the application of `property` that `choice` plans, with a
+    /// head in `scaled` and the blend of each argument after it, and
+    /// returns whether every argument's classes read it as a length that
+    /// `query.Units.Scaled.choose` compares.
+    fn addChoice(b: *Builder, compiled: classes.Compiled, reasons: []const ?Skipped.Reason, choice: ChoicePlan, property: Style.Property, is_important: bool, order: u22) Allocator.Error!bool {
+        const head: u32 = @intCast(b.scaled.items.len);
+        const args = b.choice_args.items[choice.args.start..choice.args.end];
+        try b.scaled.ensureUnusedCapacity(b.gpa, args.len + 1);
+        b.scaled.appendAssumeCapacity(undefined);
+        for (args) |arg| {
+            const value = readScaled(compiled, reasons, arg, property) orelse {
+                b.scaled.items.len = head;
+                return false;
+            };
+            b.scaled.appendAssumeCapacity(value);
+        }
+        if (!query.Units.Scaled.canChoose(b.scaled.items[head + 1 ..])) {
+            b.scaled.items.len = head;
+            return false;
+        }
+        // The arguments follow the head, which `init` points at them once
+        // the list is final.
+        b.scaled.items[head] = b.scaled.items[head + 1];
+        b.scaled.items[head].choice = .{ .op = choice.op, .count = @intCast(args.len) };
+        try b.applications.append(b.gpa, .{ .property = property, .is_important = is_important, .order = order, .value = scaled_value | head });
+        return true;
     }
 
     /// What the classes of `plan` say of `property`, as a value in
