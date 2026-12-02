@@ -13,29 +13,33 @@
 //! (`src/backend/vulkan/software_test.zig`), so the picture does not change
 //! when the GPU takes over.
 //!
-//! The Vulkan renderer is built on a task of the window's own, which starts
-//! with the first frame drawn on the CPU and waits for the context. Its
+//! The thread that makes the context then builds the Vulkan renderer of
+//! each window whose first frame came before the context was up. Its
 //! pipelines need the swapchain's format, which the surface gives, and on
 //! the first launch of a program whose shaders the driver has not compiled
 //! they took 400 ms to make, which the window's loop spent unable to take a
-//! click, a key or a resize (`.audit/probes/startup-stall/`). The task makes
-//! them where the loop does not wait, and the context's pipeline cache,
-//! which every zui program shares, spares a program the compile that
-//! another program already did.
+//! click, a key or a resize (`.audit/probes/startup-stall/`). The context's
+//! thread makes them where the loop does not wait, and the context's
+//! pipeline cache, which every zui program shares, spares a program the
+//! compile that another program already did. A thread of the window's own
+//! would cost the window 0.6 MiB more, since the driver's allocations from
+//! a new thread go to a new arena of glibc's. A window whose first frame
+//! comes after the context is up makes its Vulkan renderer on its loop, as
+//! a window opened then does, which the pipeline cache makes quick.
 //!
-//! The GPU takes over at the first frame after the task has built the
-//! renderer. When nothing changes, the app's loop asks for that frame
-//! itself: the task wakes the window's loop through the wake that `setWake`
-//! handed over, and `needsRedraw` says that the last frame should be drawn
-//! again. The Vulkan renderer then takes every texel the atlases gained so
-//! far and draws the whole scene, and the CPU's renderer and its buffer go.
+//! The GPU takes over at the first frame after the renderer is built. When
+//! nothing changes, the app's loop asks for that frame itself: the context's
+//! thread wakes the window's loop through the wake that `setWake` handed
+//! over, and `needsRedraw` says that the last frame should be drawn again.
+//! The Vulkan renderer then takes every texel the atlases gained so far and
+//! draws the whole scene, and the CPU's renderer and its buffer go.
 //!
 //! A wrapper that forwards to the renderer it holds once there is one, as
 //! `std.testing.FailingAllocator` forwards to its `internal_allocator`
-//! (std/testing/FailingAllocator.zig). The tasks are started with
-//! `io.async` and their results handed over through an `Io.Event`, as
-//! `std.Io.Event` (std/Io.zig) releases what was written before its `set`
-//! to the thread its `wait` returns on.
+//! (std/testing/FailingAllocator.zig). A renderer built on the context's
+//! thread is handed over through an `Io.Event`, as `std.Io.Event`
+//! (std/Io.zig) releases what was written before its `set` to the thread
+//! its `wait` returns on.
 
 const Renderer = @This();
 
@@ -64,10 +68,10 @@ vulkan: ?Vulkan = null,
 /// What draws the frames before that, or null once the Vulkan renderer has
 /// taken over or when there is none, as on a headless surface.
 stand_in: ?StandIn,
-/// The task that builds the Vulkan renderer, from the first frame drawn on
-/// the CPU until `deinit`.
-build: ?Io.Future(Io.Cancelable!void) = null,
-/// What the task built.
+/// Where the Vulkan renderer comes from, once the first frame drawn on the
+/// CPU has asked for it. Only the loop's thread reads and writes it.
+build: Build = .unstarted,
+/// What the context's thread built, when `build` is `queued`.
 built: Built = .{},
 /// The Vulkan renderer's statistics of the last draw. A draw on the CPU
 /// uploads no record.
@@ -105,14 +109,20 @@ pub const Context = struct {
 
     pub const MakeError = @typeInfo(@typeInfo(@TypeOf(Vulkan.Context.initOptions)).@"fn".return_type.?).error_union.error_set;
 
-    /// What the task that makes the Vulkan context hands the windows. It
-    /// stays at one address, since the app moves its context and the
+    /// What the task that makes the Vulkan context shares with the windows.
+    /// It stays at one address, since the app moves its context and the
     /// renderers point at the Vulkan context.
     const Shared = struct {
+        /// Guards `builds`, the `is_queued` of each build in it, and the
+        /// setting of `is_made`.
+        mutex: Io.Mutex = .init,
         /// Set once `vulkan` holds the Vulkan context, or the error that
         /// making it met.
         is_made: Io.Event = .unset,
         vulkan: MakeError!Vulkan.Context = undefined,
+        /// The windows whose Vulkan renderer the task builds once the
+        /// context is made.
+        builds: std.DoublyLinkedList = .{},
     };
 
     pub fn init(gpa: Allocator, io: Io) Allocator.Error!Context {
@@ -154,13 +164,45 @@ pub const Context = struct {
         return context.future != null and context.shared.is_made.isSet();
     }
 
+    /// Makes the Vulkan context, then the Vulkan renderer of each window
+    /// that queued its build before, and then saves the pipelines it
+    /// compiled to the pipeline cache's file.
     fn make(gpa: Allocator, io: Io, shared: *Shared) void {
         // Without the directory, which only memory running out takes away,
         // the cache lives in memory.
         const dir = Vulkan.PipelineCache.userDir(gpa) catch null;
         defer if (dir) |owned| gpa.free(owned);
         shared.vulkan = Vulkan.Context.initOptions(gpa, io, .{ .pipeline_cache_dir = dir });
-        shared.is_made.set(io);
+        var queued: std.DoublyLinkedList = undefined;
+        {
+            shared.mutex.lockUncancelable(io);
+            defer shared.mutex.unlock(io);
+            shared.is_made.set(io);
+            queued = shared.builds;
+            shared.builds = .{};
+            var node = queued.first;
+            while (node) |queued_node| : (node = queued_node.next) {
+                const built: *Built = @fieldParentPtr("node", queued_node);
+                built.is_queued = false;
+            }
+        }
+        var is_any_built = false;
+        while (queued.popFirst()) |node| {
+            const built: *Built = @fieldParentPtr("node", node);
+            built.vulkan = if (shared.vulkan) |*made| Vulkan.init(gpa, io, made, built.surface, built.size) else |err| err;
+            if (built.vulkan) |_| {
+                is_any_built = true;
+            } else |_| {}
+            // The window may go once `is_done` is set, and waits for the
+            // mutex before it does, so the wake is still there.
+            shared.mutex.lockUncancelable(io);
+            defer shared.mutex.unlock(io);
+            built.is_done.set(io);
+            built.wake.notifyFn(built.wake, io);
+        }
+        if (!is_any_built) return;
+        const context = if (shared.vulkan) |*made| made else |_| unreachable;
+        context.savePipelineCache(io) catch |err| log.info("the pipeline cache is not saved: {t}", .{err});
     }
 };
 
@@ -205,8 +247,26 @@ const StandIn = struct {
     }
 };
 
-/// What the task that builds the Vulkan renderer hands the window.
+/// Where a renderer's Vulkan renderer comes from.
+const Build = enum {
+    /// No frame has been drawn on the CPU yet.
+    unstarted,
+    /// The context's thread builds it once the context is made, in `built`.
+    queued,
+    /// The loop makes it in `takeOver`, once the context is made.
+    here,
+};
+
+/// A window's Vulkan renderer, as the context's thread builds it.
 const Built = struct {
+    /// In `Context.Shared.builds` while `is_queued`. Both are the shared
+    /// mutex's.
+    node: std.DoublyLinkedList.Node = .{},
+    is_queued: bool = false,
+    /// What the renderer is built with, set when it is queued.
+    surface: zui.backend.Surface = .headless,
+    size: [2]u32 = .{ 0, 0 },
+    wake: *zui.input.Wake = undefined,
     /// Set once `vulkan` holds the renderer, or the error that making it or
     /// the context met.
     is_done: Io.Event = .unset,
@@ -217,8 +277,7 @@ const Built = struct {
 
 /// Makes the Vulkan renderer at once on a headless surface, or when the
 /// context is already up. Otherwise draws on the CPU until it is built,
-/// from the first frame after `setWake`, which starts the context and the
-/// task that builds it.
+/// from the first frame after `setWake`, which starts the context.
 pub fn init(gpa: Allocator, io: Io, context: *Context, surface: zui.backend.Surface, size: [2]u32) !Renderer {
     var renderer: Renderer = .{ .gpa = gpa, .io = io, .context = context, .surface = surface, .size = size, .stand_in = null };
     switch (surface) {
@@ -232,15 +291,25 @@ pub fn init(gpa: Allocator, io: Io, context: *Context, surface: zui.backend.Surf
     return renderer;
 }
 
-/// Stops the task that builds the Vulkan renderer, waiting for it when it
-/// is past the point where it can stop.
+/// Takes the window's build out of the context's queue, or waits for the
+/// context's thread to finish it when it has started.
 pub fn deinit(renderer: *Renderer) void {
-    if (renderer.build) |*task| {
-        // It returns `error.Canceled` when it stopped, which was asked.
-        task.cancel(renderer.io) catch {};
+    if (renderer.build == .queued) {
         const built = &renderer.built;
-        if (!built.is_taken and built.is_done.isSet()) {
-            if (built.vulkan) |*vulkan| vulkan.deinit() else |_| {}
+        const shared = renderer.context.shared;
+        shared.mutex.lockUncancelable(renderer.io);
+        const was_queued = built.is_queued;
+        if (was_queued) shared.builds.remove(&built.node);
+        shared.mutex.unlock(renderer.io);
+        if (!was_queued) {
+            built.is_done.waitUncancelable(renderer.io);
+            // The context's thread wakes the window under the mutex after
+            // it set `is_done`.
+            shared.mutex.lockUncancelable(renderer.io);
+            shared.mutex.unlock(renderer.io);
+            if (!built.is_taken) {
+                if (built.vulkan) |*vulkan| vulkan.deinit() else |_| {}
+            }
         }
     }
     if (renderer.stand_in) |*stand_in| stand_in.deinit(renderer.gpa);
@@ -249,8 +318,8 @@ pub fn deinit(renderer: *Renderer) void {
 }
 
 /// Hands the renderer the wake of its window's loop, so that frames before
-/// the Vulkan renderer is built are drawn on the CPU, and the task that
-/// builds it can ask for the frame that the GPU draws. The app calls it
+/// the Vulkan renderer is built are drawn on the CPU, and the context's
+/// thread can ask for the frame that the GPU draws. The app calls it
 /// once the renderer is at the address it keeps, before the window's first
 /// frame. `wake` outlives the renderer.
 pub fn setWake(renderer: *Renderer, wake: *zui.input.Wake) void {
@@ -267,8 +336,8 @@ pub fn resize(renderer: *Renderer, size: [2]u32) !void {
     }
 }
 
-/// Draws `drawn` with the Vulkan renderer, taking it over first when the
-/// task has built it since the last frame. Before that, draws it on the CPU
+/// Draws `drawn` with the Vulkan renderer, taking it over first when it has
+/// been built since the last frame. Before that, draws it on the CPU
 /// and shows it in the window.
 pub fn draw(renderer: *Renderer, drawn: *const Scene) !void {
     if (renderer.vulkan) |*vulkan| {
@@ -310,47 +379,42 @@ pub fn redraw(renderer: *Renderer) !void {
     return renderer.takeOver(renderer.stand_in.?.last.?);
 }
 
-/// Starts the context, and the task that builds the Vulkan renderer at the
-/// renderer's size, unless they have started.
+/// Queues the build of the Vulkan renderer at the renderer's size for the
+/// context's thread, unless the context is made, and starts the context,
+/// unless they have started.
 fn startBuild(renderer: *Renderer) void {
-    if (renderer.build != null) return;
+    if (renderer.build != .unstarted) return;
+    const shared = renderer.context.shared;
+    const built = &renderer.built;
+    shared.mutex.lockUncancelable(renderer.io);
+    if (shared.is_made.isSet()) {
+        renderer.build = .here;
+    } else {
+        renderer.build = .queued;
+        built.surface = renderer.surface;
+        built.size = renderer.size;
+        built.wake = renderer.stand_in.?.wake.?;
+        built.is_queued = true;
+        shared.builds.append(&built.node);
+    }
+    shared.mutex.unlock(renderer.io);
     renderer.context.start();
-    renderer.build = renderer.io.async(buildVulkan, .{ renderer.gpa, renderer.io, renderer.context.shared, renderer.surface, renderer.size, &renderer.built, renderer.stand_in.?.wake.? });
 }
 
-/// Whether the task has built the Vulkan renderer, or failed to, so that
-/// `takeOver` takes what it built at once.
+/// Whether the Vulkan renderer is built, or failed to be, or can be made
+/// here, so that `takeOver` takes over at once.
 fn isBuilt(renderer: *const Renderer) bool {
-    return renderer.build != null and !renderer.built.is_taken and renderer.built.is_done.isSet();
-}
-
-/// The task that builds the Vulkan renderer: it waits for the Vulkan
-/// context, makes the renderer, hands it over in `built` and wakes the
-/// window's loop. The pipelines it compiled then go to the pipeline cache's
-/// file, while the GPU takes over.
-fn buildVulkan(gpa: Allocator, io: Io, shared: *Context.Shared, surface: zui.backend.Surface, size: [2]u32, built: *Built, wake: *zui.input.Wake) Io.Cancelable!void {
-    try shared.is_made.wait(io);
-    const context = if (shared.vulkan) |*made| made else |err| {
-        built.vulkan = err;
-        built.is_done.set(io);
-        wake.notifyFn(wake, io);
-        return;
-    };
-    built.vulkan = Vulkan.init(gpa, io, context, surface, size);
-    const is_made = if (built.vulkan) |_| true else |_| false;
-    built.is_done.set(io);
-    wake.notifyFn(wake, io);
-    if (!is_made) return;
-    context.savePipelineCache(io) catch |err| switch (err) {
-        error.Canceled => return error.Canceled,
-        else => log.info("the pipeline cache is not saved: {t}", .{err}),
+    return switch (renderer.build) {
+        .unstarted => false,
+        .queued => !renderer.built.is_taken and renderer.built.is_done.isSet(),
+        .here => renderer.context.isDone(),
     };
 }
 
-/// Takes over from the CPU with the Vulkan renderer that the task built,
-/// waiting for it, or makes one here when no task is building one, and
-/// draws all of `drawn` with it, after every texel the atlases gained in
-/// the frames drawn on the CPU. The CPU's renderer and its buffer go.
+/// Takes over from the CPU with the Vulkan renderer that the context's
+/// thread built, waiting for it, or makes one here, and draws all of
+/// `drawn` with it, after every texel the atlases gained in the frames
+/// drawn on the CPU. The CPU's renderer and its buffer go.
 fn takeOver(renderer: *Renderer, drawn: *const Scene) !void {
     const gpa = renderer.gpa;
     const stand_in = &renderer.stand_in.?;
@@ -360,7 +424,8 @@ fn takeOver(renderer: *Renderer, drawn: *const Scene) !void {
     stand_in.software = null;
     renderer.vulkan = try renderer.takeBuilt();
     const vulkan = &renderer.vulkan.?;
-    // The window may have changed its size while the task built it.
+    // The window may have changed its size while the context's thread
+    // built it.
     try vulkan.resize(renderer.size);
     if (stand_in.uploads.items.len == 0) {
         try vulkan.draw(drawn);
@@ -376,11 +441,12 @@ fn takeOver(renderer: *Renderer, drawn: *const Scene) !void {
     renderer.stand_in = null;
 }
 
-/// The Vulkan renderer the task built, or one made here when no task
-/// builds one, or what the task built failed and this is another try.
+/// The Vulkan renderer the context's thread built, or one made here when
+/// that thread builds none, or when what it built failed and this is
+/// another try.
 fn takeBuilt(renderer: *Renderer) !Vulkan {
     const built = &renderer.built;
-    if (renderer.build == null or built.is_taken) {
+    if (renderer.build != .queued or built.is_taken) {
         return .init(renderer.gpa, renderer.io, try renderer.context.get(), renderer.surface, renderer.size);
     }
     built.is_done.waitUncancelable(renderer.io);
