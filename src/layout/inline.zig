@@ -1872,6 +1872,24 @@ test "runs in several styles wrap as one paragraph, and each run takes its part 
     for (glyphs, expected) |glyph, at| try testing.expectEqual(Rect{ .x = at[0], .y = at[1], .w = 8, .h = 12 }, glyph);
 }
 
+fn declareHardBreak(ui: *Ui, _: TestProps) void {
+    ui.write("aa\nbb", .{});
+}
+
+test "a hard line break in a run ends its line, and shapes no glyph of its own" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareHardBreak), .{ .width = 200 }, .{});
+    defer window.deinit();
+    try window.frame();
+
+    // The run stands on two lines, each two glyphs wide.
+    try testing.expectEqual(Rect{ .w = 16, .h = 32 }, rectsOf(&window)[3]);
+    const glyphs = try glyphRects(&window, testing.allocator);
+    defer testing.allocator.free(glyphs);
+    const expected = [_][2]f32{ .{ 0, 0 }, .{ 8, 0 }, .{ 0, 16 }, .{ 8, 16 } };
+    try testing.expectEqual(expected.len, glyphs.len);
+    for (glyphs, expected) |glyph, at| try testing.expectEqual(Rect{ .x = at[0], .y = at[1], .w = 8, .h = 12 }, glyph);
+}
+
 const red: geometry.Color = .rgb(0xff0000);
 const blue: geometry.Color = .rgb(0x0000ff);
 

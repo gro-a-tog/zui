@@ -706,6 +706,22 @@ test "a line shapes once, and a second lookup hits" {
     try std.testing.expectEqual(4, system.stack.shape_calls);
 }
 
+test "each font shapes in the face the stack matched for it" {
+    const gpa = std.testing.allocator;
+    var system: TestSystem = try .init(gpa, std.testing.io, .{});
+    defer system.deinit(gpa);
+
+    // Fonts of one family that differ only in weight or slant must each
+    // find their own face, however the system keeps the faces it matched.
+    const fonts = [_]text.Font{ .{}, .{ .weight = .bold }, .{ .italic = true }, .{ .weight = .bold, .italic = true }, .{ .weight = .medium } };
+    for (0..2) |_| {
+        for (fonts) |font| {
+            const ref = try system.line(gpa, .none, "a", font, 16, null, .{});
+            try std.testing.expectEqual(try system.stack.matchFont(font), system.lines.at(ref).glyphs[0].font);
+        }
+    }
+}
+
 test "a stale reference misses and the line is shaped again" {
     const gpa = std.testing.allocator;
     // No two lines fit this budget, so each new line evicts the last.
