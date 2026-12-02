@@ -1344,14 +1344,17 @@ const Styled = struct {
 
 /// The side of a border box a point of its border belongs to, 0 to 3 for
 /// top, right, bottom and left: the one whose edge is nearest, as a share
-/// of that side's width. A side with no width is never nearest.
+/// of that side's width. A side with no width is never nearest. A point as
+/// near to two sides belongs to the top or the left, as the aliased mitres
+/// of WebKit's `clipBorderSidePolygon` give it.
 fn sideAt(box: Box, widths: [4]f32, point: Vec2) usize {
     const distances: [4]f32 = .{ point[1] - box.min[1], box.max[0] - point[0], box.max[1] - point[1], point[0] - box.min[0] };
     var best: usize = 0;
     var best_share = std.math.inf(f32);
-    for (distances, widths, 0..) |distance, width, side| {
+    for ([4]usize{ 0, 3, 1, 2 }) |side| {
+        const width = widths[side];
         if (width <= 0) continue;
-        const share = distance / width;
+        const share = distances[side] / width;
         if (share < best_share) {
             best_share = share;
             best = side;
@@ -1548,7 +1551,14 @@ const RampFill = struct {
             .linear => linear: {
                 const angle = span.angle * (std.math.tau / 360.0);
                 const direction: Vec2 = .{ @sin(angle), -@cos(angle) };
-                break :linear @reduce(.Add, from_origin * direction) / @max(span.size[0] * ramp.scale, 1e-6);
+                if (span.repeating) break :linear @reduce(.Add, from_origin * direction) / @max(span.size[0] * ramp.scale, 1e-6);
+                // css-images-3: the line goes through the box's center, and
+                // its ends are where lines across it through the corners
+                // farthest along it cross it.
+                const size = @as(Vec2, .{ span.size[0], span.size[1] }) * @as(Vec2, @splat(ramp.scale));
+                const line = @max(@abs(size[0] * direction[0]) + @abs(size[1] * direction[1]), 1e-6);
+                const from_center = from_origin - size * @as(Vec2, @splat(0.5));
+                break :linear @reduce(.Add, from_center * direction) / line + 0.5;
             },
             .radial => radial: {
                 const radii = @max(@as(Vec2, .{ span.size[0], span.size[1] }) * @as(Vec2, @splat(ramp.scale)), @as(Vec2, @splat(1e-6)));

@@ -347,8 +347,16 @@ fn appendGradient(records: *std.ArrayList(Record), image: style.paint.Image, til
             const line = @max(@abs(tile.w * direction.x) + @abs(tile.h * direction.y), 1e-3);
             placed = place(stops, line, &positions);
             const first, const period = periodOf(placed, repeating);
-            origin = .{ .x = center.x - direction.x * line / 2 + direction.x * first * line, .y = center.y - direction.y * line / 2 + direction.y * first * line };
-            size = .{ line * period, 0 };
+            if (repeating) {
+                // A repeating line holds where its period starts and how
+                // long it is, which whole pixels of stripes keep exact.
+                const start = first - 0.5;
+                origin = .{ .x = center.x + direction.x * start * line, .y = center.y + direction.y * start * line };
+                size = .{ line * period, 0 };
+            } else {
+                origin = .{ .x = tile.x, .y = tile.y };
+                size = .{ tile.w, tile.h };
+            }
             angle = g.angle;
         },
         .radial => |g| {

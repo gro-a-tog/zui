@@ -269,19 +269,28 @@ pub const Record = extern struct {
         /// as the first and the last span of a gradient do.
         extends_before: bool = false,
         extends_after: bool = false,
-        /// For a line, its start, and for a radial or a conic gradient, its
-        /// center, from the rectangle's top-left corner, in logical pixels.
+        /// For a line, the top-left corner of the box it runs across, or,
+        /// when it repeats, where its period starts. For a radial or a
+        /// conic gradient, its center. From the rectangle's top-left
+        /// corner, in logical pixels.
         origin: Point,
-        /// For a line, its length. For a radial gradient, the radii of its
-        /// ending shape across and down. For a conic gradient, the share of
-        /// a turn that `t` goes from 0 to 1 over. Logical pixels.
+        /// For a line, the size of the box it runs across, whose center the
+        /// line goes through and whose farthest corners along it take 0 and
+        /// 1, as css-images-3 §linear-gradient-syntax draws one, or, when it
+        /// repeats, the length of its period first. For a radial gradient,
+        /// the radii of its ending shape across and down. For a conic
+        /// gradient, the share of a turn that `t` goes from 0 to 1 over.
+        /// Logical pixels.
         size: [2]f32,
         /// For a line, where it points, and for a conic gradient, where
         /// `t` is 0, in degrees clockwise from up. For a radial gradient,
         /// what comes off `t` before a repeating one takes it from 0 to 1
         /// again, from 0 to 1.
         angle: f32 = 0,
-        /// Where along the gradient the two stops are. A repeating span is
+        /// Where along the gradient the two stops are. The span holds what
+        /// is from the first up to the second, so a point on a stop shared
+        /// by two spans takes the later, the color after a sharp change, as
+        /// css-images-3 §coloring-gradient-line has it. A repeating span is
         /// within one period, from 0 to 1.
         range: [2]f32,
         from: Color,
@@ -290,7 +299,7 @@ pub const Record = extern struct {
         pub const Shape = enum(u2) { linear, radial, conic };
 
         /// Steps of a logical pixel in `origin` and `size`.
-        pub const length_steps = 8;
+        pub const length_steps = 16;
         /// Steps of 1 in `range`.
         pub const range_steps = 4096;
         /// Steps of a turn in the period of a conic gradient.
