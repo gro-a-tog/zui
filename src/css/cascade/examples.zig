@@ -141,7 +141,7 @@ test "element-attached declarations: an element's own fields win over every norm
     // An important declaration wins over it.
     try testing.expectEqual(Color.rgb(0xff0000), own.background);
     // A field the element left at its default is the rule's to set.
-    try testing.expectEqual(4, own.row_gap);
+    try testing.expectEqual(4, own.row_gap.px);
     try testing.expectEqual(Edges.all(2), computed(&window, .named("left")).padding);
 }
 
@@ -163,7 +163,7 @@ test "layers: unlayered wins for normal declarations, the earliest layer for imp
     defer window.deinit();
     const audio = computed(&window, .named("audio"));
     try testing.expectEqual(style.Direction.row, audio.direction);
-    try testing.expectEqual(3, audio.row_gap);
+    try testing.expectEqual(3, audio.row_gap.px);
     try testing.expectEqual(Edges.all(1), audio.padding);
 }
 
@@ -184,7 +184,7 @@ test "specificity and order of appearance decide within a layer" {
     );
     defer window.deinit();
     const x = computed(&window, .named("x"));
-    try testing.expectEqual(9, x.row_gap);
+    try testing.expectEqual(9, x.row_gap.px);
     try testing.expectEqual(Edges.all(2), x.padding);
     // Two classes beat one, whatever comes later.
     try testing.expectEqual(Color.rgb(0x000002), x.background);
@@ -250,7 +250,7 @@ test "revert-layer rolls back to the layers before, and past them to zui's defau
     const div = computed(&window, .named("div"));
     try testing.expectEqual(style.Sizing{ .fixed = 100 }, div.width.sizing);
     // No layer below sets `gap`, so it falls to the user agent origin.
-    try testing.expectEqual(0, div.row_gap);
+    try testing.expectEqual(0, div.row_gap.px);
     // From the outer layer, every explicit layer is below: two's wins.
     try testing.expectEqual(Edges.all(5), div.padding);
 }
@@ -267,7 +267,7 @@ test "revert-layer from an important declaration reverts every layer from its ow
     defer window.deinit();
     // The element's own 8, the unlayered 3 and top's own level all go, and
     // base's normal declaration is left.
-    try testing.expectEqual(1, computed(&window, .named("y")).row_gap);
+    try testing.expectEqual(1, computed(&window, .named("y")).row_gap.px);
 }
 
 test "color reaches the texts inside the element, and loses to what is nearer to them" {
@@ -299,7 +299,7 @@ test "rules inside a condition no lane decides apply nothing" {
     var window = try open(&root, "@scope (.a) { .a { gap: 3px } } @starting-style { .a { gap: 4px } } .a { padding: 1px }");
     defer window.deinit();
     const a = computed(&window, .named("a"));
-    try testing.expectEqual(0, a.row_gap);
+    try testing.expectEqual(0, a.row_gap.px);
     try testing.expectEqual(Edges.all(1), a.padding);
 }
 
@@ -479,7 +479,7 @@ test "all resets every property but custom ones, and blocks inheritance (css-cas
     // its style attribute.
     try testing.expectEqual(Edges.all(4), widget.padding);
     try testing.expectEqual(Color.transparent, widget.background);
-    try testing.expectEqual(0, widget.row_gap);
+    try testing.expectEqual(0, widget.row_gap.px);
     // The custom property still inherits.
     try testing.expectEqual(Color.rgb(0x00ff00), widget.border_color);
     try testing.expectEqual(Color.rgb(0x000000), textColor(&window, .named("widget")));
@@ -531,7 +531,7 @@ test "layers of one name are one layer, and a nested layer is its own (css-casca
     // `framework.base` comes after the top-level `base`, and a later
     // `framework.base` block joins it, before `framework.theme` (examples
     // 24 and 25).
-    try testing.expectEqual(2, p.row_gap);
+    try testing.expectEqual(2, p.row_gap.px);
     try testing.expectEqual(style.Length{ .fixed = 3 }, p.margin_top);
     // Each anonymous layer is its own (example 26): the later wins, two
     // `foo` inside one anonymous layer are one, and two inside two are two.
@@ -642,7 +642,7 @@ test "the specificity of :is(), :where(), :nth-child(of) and :not() orders rules
     // (1,0,0) over (0,3,0), though `#foo` is not what matched.
     try testing.expectEqual(Edges.all(1), em.padding);
     // (0,1,1) over (0,1,0), though the second comes later.
-    try testing.expectEqual(1, em.row_gap);
+    try testing.expectEqual(1, em.row_gap.px);
     // (0,2,0) over (0,1,1).
     try testing.expectEqual(style.Length{ .fixed = 1 }, computed(&window, .named("li")).margin_top);
     // (1,0,1) over (0,4,0).

@@ -150,7 +150,7 @@ test "viewport lengths are of the window, and a resize computes them again with 
     try testing.expectEqual(style.Sizing{ .fixed = 80 }, vw.width.sizing);
     try testing.expectEqual(style.Length{ .fixed = 80 }, vw.min_width);
     try testing.expectEqual(Edges.symmetric(6, 70), vw.padding);
-    try expectNear(70, vw.row_gap);
+    try expectNear(70, vw.row_gap.px);
     // `none` leaves the clamp no maximum.
     try testing.expectEqual(style.Length{ .fixed = 70 }, vw.min_height);
     try testing.expectEqual(1, runs);
@@ -161,14 +161,14 @@ test "viewport lengths are of the window, and a resize computes them again with 
     try expectNear(8, inherited(&window, .named("vw")).size);
     // The responsive type of examples 35 and 36 stops at 12 pixels.
     try testing.expectEqual(Edges.symmetric(1, 12), vw.padding);
-    try expectNear(12, vw.row_gap);
+    try expectNear(12, vw.row_gap.px);
     try testing.expectEqual(1, runs);
     try testing.expect(window.core.styles.?.stats.requeried >= 1);
 
     try window.resize(.{ .w = 2000, .h = 1500 }, 1);
     try window.frame();
     vw = try window.core.styles.?.declaredOf(&window.core.views.items(.tape)[0], at);
-    try expectNear(100, vw.row_gap);
+    try expectNear(100, vw.row_gap.px);
 }
 
 test "the root's font size of 100vw / 35 fits 35em across the window (css-values-4 example 33)" {
