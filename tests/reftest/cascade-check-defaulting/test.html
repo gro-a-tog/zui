@@ -1,0 +1,53 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* css-cascade-5: all rolls every property back (example 11), a shorthand
+   gives the longhands it omits their initial values (example 8), inherit
+   takes the parent's computed value (stage (b)), layers of one name are
+   one layer, a nested layer is its own and anonymous layers are each
+   their own (examples 23 to 26 and 31). */
+@layer default, theme;
+.page { padding: 20px; gap: 10px; }
+.row { flex-direction: row; gap: 10px; }
+.box { width: 50px; height: 40px; background-color: #3b82f6; border: 6px solid #111827; padding: 4px; }
+.widget { all: revert-layer; }
+.fill { width: 30px; height: 30px; background-color: #22c55e; }
+.reset { color: #8b5cf6; border-color: #000000; border: 6px solid; width: 40px; height: 40px; }
+.parent { border: 4px solid #f59e0b; padding: 4px; }
+.child { border: inherit; width: 30px; height: 30px; }
+.tile { width: 40px; height: 40px; }
+@layer default { .l1 { background-color: #ef4444; } }
+@layer theme { .l1 { background-color: #22c55e; } }
+@layer default { .l1 { background-color: #000000; } }
+@layer base { .l2 { background-color: #ef4444; } }
+@layer framework {
+  @layer base { .l2 { background-color: #3b82f6; } .l3 { background-color: #000000; } }
+  @layer theme { .l3 { background-color: #f59e0b; } }
+}
+@layer framework.base { .l3 { background-color: #ef4444; } }
+@layer { .l4 { background-color: #ef4444; } }
+@layer { .l4 { background-color: #8b5cf6; } }
+@layer { @layer foo { .l5 { background-color: #ef4444; } } @layer bar { .l5 { background-color: #14b8a6; } } @layer foo { .l5 { background-color: #000000; } } }
+</style>
+<div class="page">
+  <div class="row">
+    <div class="box"></div>
+    <div class="box widget fill"></div>
+    <div class="reset"></div>
+    <div class="parent"><div class="child"></div></div>
+  </div>
+  <div class="row">
+    <div class="tile l1"></div>
+    <div class="tile l2"></div>
+    <div class="tile l3"></div>
+    <div class="tile l4"></div>
+    <div class="tile l5"></div>
+  </div>
+</div>
