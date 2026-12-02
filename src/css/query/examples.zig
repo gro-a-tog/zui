@@ -270,6 +270,25 @@ test "container-type, container-name and container, css-conditional-5 §containe
     try testing.expectEqual(Container.Kind.normal, Container.parseShorthand(&sheet, d[7].value).?.kind);
 }
 
+test "the size containment of contain and of a container's type, css-contain-3 §contain-property and css-conditional-5 §container-type" {
+    var sheet = try Sheet.parse(testing.allocator,
+        \\.a { contain: size; contain: inline-size layout; contain: strict; contain: content;
+        \\  contain: none; contain: paint style; contain: size inline-size; contain: layout layout;
+        \\  contain: none size; contain: 4px }
+    , null);
+    defer sheet.deinit(testing.allocator);
+    const d = sheet.declarations;
+    const expected = [_]?@import("../../Tape.zig").Flexbox.Contain{ .size, .inline_size, .size, .none, .none, .none, null, null, null, null };
+    for (d, expected) |declaration, contain| try testing.expectEqual(contain, Container.parseContain(&sheet, declaration.value));
+    // The more of the two: a container of size type has size containment
+    // whatever `contain` says, and one of inline-size type with `contain:
+    // size` has size containment.
+    try testing.expectEqual(.size, Container.containment(.none, .size));
+    try testing.expectEqual(.size, Container.containment(.size, .inline_size));
+    try testing.expectEqual(.inline_size, Container.containment(.none, .inline_size));
+    try testing.expectEqual(.none, Container.containment(.none, .normal));
+}
+
 /// Supports the properties named in `supported`, and every selector.
 const Decider = struct {
     supported: []const []const u8,

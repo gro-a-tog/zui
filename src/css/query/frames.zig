@@ -277,6 +277,42 @@ test "a container's size, known after its layout, styles its descendants before 
     try testing.expectEqual(2, runs);
 }
 
+test "a query container and an element that declares contain are sized as if they had no content, css-contain-3 §containment-size" {
+    var runs: u32 = 0;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Panel, .{ .runs = &runs }, .{
+        .size = .{ .w = 400, .h = 300 },
+        .sheet =
+        \\.panel { container-type: inline-size; padding: 5px; flex-direction: column }
+        \\.item { width: 40px; height: 10px }
+        \\@container (width > 0px) { .item { height: 20px } }
+        ,
+    });
+    defer window.deinit();
+    try window.frame();
+    // The panel's width is its padding alone, and its height its content,
+    // which is laid out past its edge. Its content box is 0 wide, so the
+    // query is false.
+    try testing.expectEqual(geometry.Rect{ .x = 0, .y = 0, .w = 10, .h = 40 }, itemRect(&window, 1));
+    try testing.expectEqual(geometry.Rect{ .x = 5, .y = 5, .w = 40, .h = 10 }, itemRect(&window, 2));
+
+    try window.setSheet(
+        \\.panel { contain: strict; padding: 5px; flex-direction: column }
+        \\.item { width: 40px; height: 10px }
+        \\@container (width >= 0px) { .item { height: 20px } }
+    , null);
+    try window.frame();
+    // Size containment along both axes, and no query container.
+    try testing.expectEqual(geometry.Rect{ .x = 0, .y = 0, .w = 10, .h = 10 }, itemRect(&window, 1));
+    try testing.expectEqual(10, itemRect(&window, 2).h);
+
+    // Taking it away sizes the panel by its content again.
+    try window.setSheet(".panel { padding: 5px; flex-direction: column } .item { width: 40px; height: 10px }", null);
+    try window.frame();
+    try testing.expectEqual(geometry.Rect{ .x = 0, .y = 0, .w = 50, .h = 40 }, itemRect(&window, 1));
+    // The panel's body and its item's, once each.
+    try testing.expectEqual(2, runs);
+}
+
 test "a container is found by its name and by its containment, nearest first" {
     var runs: u32 = 0;
     var window: TestWindow = try .init(testing.allocator, testing.io, Panel, .{ .runs = &runs }, .{

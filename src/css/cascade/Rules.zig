@@ -71,6 +71,7 @@ const query = @import("../query.zig");
 const selector = @import("../selector.zig");
 const Sheet = @import("../Sheet.zig");
 const Style = @import("Style.zig");
+const Tape = @import("../../Tape.zig");
 const Rules = @This();
 
 /// The sheet's text, which the window keeps a copy of.
@@ -108,16 +109,19 @@ gates: query.Gates = .{},
 container_applications: []const ContainerApplication = &.{},
 container_runs: []const Sheet.Range = &.{},
 
-/// What one declaration of `container-type`, `container-name` or
-/// `container` says.
+/// What one declaration of `container-type`, `container-name`,
+/// `container` or `contain` says.
 pub const ContainerApplication = struct {
     is_important: bool,
     /// Its declaration's index in the sheet.
     order: u22,
-    /// Whether it sets the type, the names, or both, as the shorthand does.
+    /// Whether it sets the type, the names, or both, as the shorthand does,
+    /// or the size containment of `contain`.
     sets_kind: bool,
     sets_names: bool,
+    sets_contain: bool = false,
     value: query.Container,
+    contain: Tape.Flexbox.Contain = .none,
 };
 
 /// The sheet that `css.compile` read the values from, its text, and what
@@ -846,15 +850,22 @@ const Builder = struct {
     }
 };
 
-/// What a declaration of `container-type`, `container-name` or
-/// `container` says, or null for a declaration of another property. A
+/// What a declaration of `container-type`, `container-name`, `container`
+/// or `contain` says, or null for a declaration of another property. A
 /// value that is not valid, or a CSS-wide keyword other than one that
 /// gives the initial value, applies nothing.
 fn containerOf(sheet: *const Sheet, d: Sheet.Declaration) ?Builder.Plan {
     const name = d.property.text() orelse return null;
-    const Which = enum { kind, names, both };
-    const which: Which = if (std.mem.eql(u8, name, "container-type")) .kind else if (std.mem.eql(u8, name, "container-name")) .names else if (std.mem.eql(u8, name, "container")) .both else return null;
-    var application: ContainerApplication = .{ .is_important = d.important, .order = 0, .sets_kind = which != .names, .sets_names = which != .kind, .value = .{} };
+    const Which = enum { kind, names, both, contain };
+    const which: Which = if (std.mem.eql(u8, name, "container-type")) .kind else if (std.mem.eql(u8, name, "container-name")) .names else if (std.mem.eql(u8, name, "container")) .both else if (std.mem.eql(u8, name, "contain")) .contain else return null;
+    var application: ContainerApplication = .{
+        .is_important = d.important,
+        .order = 0,
+        .sets_kind = which == .kind or which == .both,
+        .sets_names = which == .names or which == .both,
+        .sets_contain = which == .contain,
+        .value = .{},
+    };
     const value = sheet.tokens[d.value.start..d.value.end];
     if (value.len == 1 and value[0].tag == .ident) {
         const word = value[0].loc.slice(sheet.source);
@@ -867,6 +878,7 @@ fn containerOf(sheet: *const Sheet, d: Sheet.Declaration) ?Builder.Plan {
         .kind => application.value.kind = query.Container.parseKind(sheet, d.value) orelse return .{ .skip = .value },
         .names => application.value = query.Container.parseNames(sheet, d.value) orelse return .{ .skip = .value },
         .both => application.value = query.Container.parseShorthand(sheet, d.value) orelse return .{ .skip = .value },
+        .contain => application.contain = query.Container.parseContain(sheet, d.value) orelse return .{ .skip = .value },
     }
     return .{ .container = application };
 }

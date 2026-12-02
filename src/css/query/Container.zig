@@ -8,6 +8,11 @@
 //! for no size query at `normal`, and `@container name` alone, with no
 //! query, finds one by its name whatever its type.
 //!
+//! `contain` gives an element size containment without making it a query
+//! container (css-contain-3 §contain-property), and `containment` is what
+//! layout reads of both: the size containment of `contain` and that which
+//! `container-type` implies.
+//!
 //! Each `parse` function reads the tokens of one declaration's value, and
 //! returns null for a value that is not valid, as `values.zig` reads one.
 
@@ -15,6 +20,7 @@ const std = @import("std");
 const Node = @import("Node.zig");
 const parse_query = @import("parse.zig");
 const Sheet = @import("../Sheet.zig");
+const Tape = @import("../../Tape.zig");
 const Container = @This();
 
 kind: Kind = .normal,
@@ -38,7 +44,56 @@ pub const Kind = enum(u2) {
             .size => true,
         };
     }
+
+    /// The size containment a container of this kind applies
+    /// (css-conditional-5 §container-type).
+    pub fn containment(kind: Kind) Tape.Flexbox.Contain {
+        return switch (kind) {
+            .normal => .none,
+            .inline_size => .inline_size,
+            .size => .size,
+        };
+    }
 };
+
+/// The size containment of both `contain` and a container's kind: the
+/// more of the two, since `size` covers `inline-size`.
+pub fn containment(contain: Tape.Flexbox.Contain, kind: Kind) Tape.Flexbox.Contain {
+    const implied = kind.containment();
+    return if (@backingInt(implied) > @backingInt(contain)) implied else contain;
+}
+
+/// The size containment of a value of `contain`: `none`, `strict`,
+/// `content`, or one of `size` and `inline-size` with any of `layout`,
+/// `style` and `paint`. `strict` holds `size`, and zui contains nothing
+/// else that layout reads.
+pub fn parseContain(sheet: *const Sheet, value: Sheet.Range) ?Tape.Flexbox.Contain {
+    var words = Words{ .sheet = sheet, .at = value.start, .end = value.end };
+    var contain: ?Tape.Flexbox.Contain = null;
+    var count: u32 = 0;
+    var others: [3]bool = @splat(false);
+    while (words.next()) |word| : (count += 1) {
+        const alone = for ([_][]const u8{ "none", "strict", "content" }) |keyword| {
+            if (std.ascii.eqlIgnoreCase(word, keyword)) break true;
+        } else false;
+        if (alone) {
+            if (count != 0 or words.next() != null or words.is_bad) return null;
+            return if (std.ascii.eqlIgnoreCase(word, "strict")) .size else .none;
+        }
+        if (std.ascii.eqlIgnoreCase(word, "size") or std.ascii.eqlIgnoreCase(word, "inline-size")) {
+            if (contain != null) return null;
+            contain = if (word.len == 4) .size else .inline_size;
+            continue;
+        }
+        const other = for ([_][]const u8{ "layout", "style", "paint" }, 0..) |keyword, i| {
+            if (std.ascii.eqlIgnoreCase(word, keyword)) break i;
+        } else return null;
+        if (others[other]) return null;
+        others[other] = true;
+    }
+    if (words.is_bad or count == 0) return null;
+    return contain orelse .none;
+}
 
 /// Whether it is a container that a query along `axes` for the container
 /// `name`, or any name for 0, can be answered by.
