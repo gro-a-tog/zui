@@ -20,11 +20,13 @@ const Counter = @import("Counter.zig");
 const Samples = @import("Samples.zig");
 const grid = @import("grid.zig");
 const paragraph = @import("paragraph.zig");
+const sheet = @import("sheet.zig");
 const table = @import("table.zig");
 
 const usage = "usage: zui-bench <small|large> <rebuild|one-cell|text|scroll> <frames> <warmup> [styled|plain]\n" ++
     "       zui-bench table <frames> <warmup>\n" ++
     "       zui-bench paragraph <cold|warm|unchanged> <frames> <warmup>\n" ++
+    "       zui-bench sheet <apply|class|hover> <frames> <warmup>\n" ++
     "       zui-bench check <baseline> [<new baseline>]";
 
 /// The exit code for a variant this program knows of and does not run.
@@ -96,6 +98,14 @@ pub fn main(init: std.process.Init) !void {
         const warmup = std.fmt.parseInt(usize, argv[4], 10) catch fail("{s}", .{usage});
         if (frames == 0) fail("{s}", .{usage});
         return paragraph.run(gpa, io, variant, frames, warmup, counter);
+    }
+    if (argv.len > 1 and std.mem.eql(u8, argv[1], "sheet")) {
+        if (argv.len != 5) fail("{s}", .{usage});
+        const variant = std.meta.stringToEnum(sheet.Variant, argv[2]) orelse fail("{s}", .{usage});
+        const frames = std.fmt.parseInt(usize, argv[3], 10) catch fail("{s}", .{usage});
+        const warmup = std.fmt.parseInt(usize, argv[4], 10) catch fail("{s}", .{usage});
+        if (frames == 0) fail("{s}", .{usage});
+        return sheet.run(gpa, io, variant, frames, warmup, counter);
     }
     const args = Args.parse(argv[1..]) catch |err| switch (err) {
         error.Usage => fail("{s}", .{usage}),
@@ -280,6 +290,14 @@ fn check(gpa: std.mem.Allocator, io: Io, baseline_path: []const u8, update_path:
             .instructions_per_frame = measured.instructions.?.median,
         });
     }
+    for ([_]sheet.Variant{ .apply, .class, .hover }) |variant| {
+        const frames = sheet.checkFrames(variant);
+        const measured = try sheet.measure(gpa, io, variant, frames, frames / 10, meter);
+        try scenes.append(arena, .{
+            .name = try arena.print("sheet {t}", .{variant}),
+            .instructions_per_frame = measured.instructions.?.median,
+        });
+    }
     const now: Baseline = .{ .zig_version = builtin.zig_version_string, .cpu = builtin.cpu.model.name, .scenes = scenes.items };
 
     const baseline = try loadBaseline(gpa, io, arena, baseline_path);
@@ -349,6 +367,7 @@ test {
     _ = Samples;
     _ = grid;
     _ = paragraph;
+    _ = sheet;
     _ = table;
 }
 

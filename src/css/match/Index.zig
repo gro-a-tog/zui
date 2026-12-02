@@ -111,6 +111,14 @@ pub const Entry = struct {
     selector: u32,
     /// Whether every element that reaches its bucket matches it.
     is_full: bool = false,
+    /// Whether two siblings that declare the same match it alike: its
+    /// subject tests only what an element declares, and relates to the
+    /// rest of the selector through a descendant or a child combinator, so
+    /// that it reads nothing else of the element but its ancestors, which
+    /// siblings share. Stylo's style sharing shares such matches, and
+    /// checks again only what it calls revalidation selectors
+    /// (`style/sharing/mod.rs`).
+    is_shareable: bool = false,
     /// How many of `ancestors` hold a key.
     ancestor_len: u8 = 0,
     /// The filter bits of keys that the ancestors of its subject must have.
@@ -588,6 +596,7 @@ const Builder = struct {
                 const subject = b.compounds.items[complex.compounds.end - 1];
                 const key = b.keyOf(subject);
                 entry.is_full = complex.lead == .none and complex.compounds.len() == 1 and b.isOnlyKey(subject, key);
+                entry.is_shareable = b.isShareable(complex, 0);
                 entry.requires = b.userStatesOf(subject);
                 b.noteAncestors(&entry, complex);
                 try b.entries.append(b.gpa, entry);
@@ -617,6 +626,37 @@ const Builder = struct {
             i = partEnd(b.sheet.selectors, i);
         }
         return best;
+    }
+
+    /// Whether two siblings that declare the same match `complex` alike, as
+    /// `Entry.is_shareable` has it. `depth` is how many arguments of
+    /// `:is()`, `:where()` and `:not()` it sits in, past which it gives up.
+    fn isShareable(b: *const Builder, complex: Complex, depth: u8) bool {
+        if (complex.is_never) return true;
+        if (complex.lead != .none or depth > 4) return false;
+        const subject = b.compounds.items[complex.compounds.end - 1];
+        if (complex.compounds.len() > 1) switch (subject.combinator) {
+            .descendant, .child => {},
+            .next_sibling, .subsequent_sibling, .column => return false,
+        };
+        const parts = b.sheet.selectors;
+        var i = subject.start;
+        while (i < subject.end) : (i = b.prepared[i].next) {
+            switch (b.prepared[i].kind) {
+                .any, .never, .tag, .id, .class, .attribute, .state, .not_state => {},
+                .user_state, .nesting => return false,
+                .pseudo => switch (parts[i].pseudo_class.kind) {
+                    .is, .where, .not => {
+                        var at = i + 1;
+                        while (at < parts[i].pseudo_class.end) : (at = parts[at].complex.end) {
+                            if (!b.isShareable(b.complexes[at], depth + 1)) return false;
+                        }
+                    },
+                    else => return false,
+                },
+            }
+        }
+        return true;
     }
 
     /// The user action pseudo-classes a compound holds outside any argument.
