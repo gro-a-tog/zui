@@ -2150,14 +2150,12 @@ noinline fn paintInlineText(
         anchor.end_record = anchor.first_record;
         const kept = &tape.paragraphScratch().?.kept.items[p];
         kept.is_line_painted = false;
-        if (kept.lines.is_overlapping) try paintParagraphLines(scene, gpa, system, tape, segment, p);
+        if (kept.lines.fragments.items.len != 0) try paintParagraphLines(scene, gpa, system, tape, segment, p);
         return rect;
     }
     const box = nodes.items(.rect)[paragraph];
     const padding = nodes.items(.layout)[paragraph].padding;
     const origin: Point = .{ .x = box.x + padding.left, .y = box.y + padding.top };
-    // A paragraph painted line by line painted its runs at its anchor.
-    if (tape.paragraphScratch().?.kept.items[p].is_line_painted) return rect;
     try text_element.paintRun(system, gpa, tape, p, @intCast(n), origin, scene, &segment.records);
     // Not `ensureUnusedCapacity`, which `paintText` calls for every text: a
     // second caller kept LLVM from inlining it there.
@@ -2171,7 +2169,9 @@ noinline fn paintInlineText(
 /// fragment that reaches into the line before paints over that line's
 /// glyphs. The paragraph keeps where each fragment's quad is, and a box's
 /// look and a run learn where their records are. Their own turns in the
-/// walk paint nothing more. Called at the paragraph's anchor, before them.
+/// walk paint nothing more. Called at the paragraph's anchor, before them,
+/// for a paragraph with a fragment, and paints nothing where no fragment
+/// reaches into the line before its own, as `Lines.isOverlapping` asks.
 noinline fn paintParagraphLines(
     scene: *Scene,
     gpa: Allocator,
@@ -2182,7 +2182,7 @@ noinline fn paintParagraphLines(
 ) @TypeOf(system.*).Error!void {
     const paragraphs = tape.paragraphScratch().?;
     const kept = &paragraphs.kept.items[p];
-    if (!kept.is_shaped or std.math.isNan(kept.limit)) return;
+    if (!kept.is_shaped or std.math.isNan(kept.limit) or !kept.lines.isOverlapping(kept.shaped.boxes.items)) return;
     const paragraph = paragraphs.declared.items[p].node;
     const nodes = tape.nodes.slice();
     const box = nodes.items(.rect)[paragraph];

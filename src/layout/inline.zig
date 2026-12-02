@@ -326,10 +326,6 @@ pub const Lines = struct {
     own: std.ArrayList(float.Area) = .empty,
     /// Scratch of `layOutFloating`: the floats of `around` and of `own`.
     areas: std.ArrayList(float.Area) = .empty,
-    /// Whether a fragment reaches above the top of its line into the line
-    /// before, where the order paint takes the lines in shows, and paint
-    /// then draws the paragraph line by line (CSS 2.2 Appendix E, step 7.2).
-    is_overlapping: bool = false,
 
     pub const empty: Lines = .{};
 
@@ -376,7 +372,6 @@ pub const Lines = struct {
         @memset(lines.unit_rects.items, empty_rect);
         @memset(lines.box_rects.items, empty_rect);
         lines.fragments.clearRetainingCapacity();
-        lines.is_overlapping = false;
         const side = text_align.physical(content.isRightToLeft());
         if (lines.around.items.len != 0 or lines.float_sizes.items.len != 0) return @call(.never_inline, layOutAround, .{ lines, gpa, content, limit, side });
         if (content.levels.len != 0) return @call(.never_inline, layOutReordered, .{ lines, gpa, content, limit, side });
@@ -794,7 +789,6 @@ pub const Lines = struct {
             };
             try lines.fragments.append(gpa, .{ .box = @intCast(b), .rect = rect });
             if (lines.box_rects.items[b].w < 0) lines.box_rects.items[b] = rect;
-            if (rect.y < line.top - wrap.tolerance and line.top > 0) lines.is_overlapping = true;
         }
     }
 
@@ -879,8 +873,26 @@ pub const Lines = struct {
             };
             try lines.fragments.append(gpa, .{ .box = @intCast(b), .rect = rect });
             if (lines.box_rects.items[b].w < 0) lines.box_rects.items[b] = rect;
-            if (rect.y < line.top - wrap.tolerance and line.top > 0) lines.is_overlapping = true;
         }
+    }
+
+    /// Whether a fragment of a box in `boxes` reaches above the top of its
+    /// line into the line before, where the order paint takes the lines in
+    /// shows, and paint then draws the paragraph line by line (CSS 2.2
+    /// Appendix E, step 7.2). Each line's fragments come before the next
+    /// line's, and a fragment's content area lies within its line box. Paint
+    /// asks it, where layout would pay for it on every line it places.
+    pub fn isOverlapping(lines: *const Lines, boxes: []const Box) bool {
+        const fragments = lines.fragments.items;
+        var f: usize = 0;
+        for (lines.lines.items) |line| {
+            while (f < fragments.len) : (f += 1) {
+                const fragment = fragments[f];
+                if (fragment.rect.y + boxes[fragment.box].padding.top >= line.top + line.height) break;
+                if (line.top > 0 and fragment.rect.y < line.top - wrap.tolerance) return true;
+            }
+        }
+        return false;
     }
 
     /// Where the pen at glyph `g` of `line`, which stood at `x` on the long
@@ -1364,7 +1376,7 @@ pub const Kept = struct {
     /// notes.
     atomics: std.ArrayList(u32) = .empty,
     /// Whether the last paint drew the paragraph line by line, as it does
-    /// when `lines.is_overlapping`, and then for each fragment of
+    /// when `Lines.isOverlapping`, and then for each fragment of
     /// `lines.fragments`, where its quad is among the records of the
     /// paragraph's segment.
     is_line_painted: bool = false,

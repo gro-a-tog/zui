@@ -862,6 +862,8 @@ pub fn paintRun(
 ) @TypeOf(system.*).Error!void {
     const paragraphs = tape.paragraphScratch().?;
     const kept = &paragraphs.kept.items[p];
+    // A paragraph painted line by line painted its runs at its anchor.
+    if (kept.is_line_painted) return;
     const run = &tape.texts.items[tape.nodes.items(.payload)[n]];
     const first = out.items.len;
     run.first_record = @intCast(first);
