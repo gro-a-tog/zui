@@ -129,6 +129,7 @@ const css_float = @import("layout/float.zig");
 const css_grid = @import("layout/grid.zig");
 const css_position = @import("layout/position.zig");
 const inline_layout = @import("layout/inline.zig");
+const wrap = @import("text/wrap.zig");
 
 /// What a tape is laid out in.
 pub const Space = struct {
@@ -897,6 +898,7 @@ fn Pass(
             while (c < columns.end[n]) : (c = columns.end[c]) {
                 if (floats != null and pass.isFloat(c)) continue;
                 if (columns.layout[c].height == .percent) columns.rect[c].h = try pass.percentHeight(c, definite);
+                if (columns.kind[c] == .text) try pass.cutExactly(c);
                 _ = stack.place(pass.marginsOf(c, width), columns.rect[c].h);
             }
             if (floats) |found| {
@@ -933,6 +935,39 @@ fn Pass(
             return clampLimits(.vertical, flexbox, extra, definite, height);
         }
 
+        /// Cuts text `c`, a block-level box of a block container, as CSS
+        /// cuts a line no wider than its box, which the pass across left
+        /// `width` wide before its edges moved to device pixels, in its
+        /// entry. The line cache holds a whole line in a box less than a
+        /// device pixel narrower than the line, which snapping can make a
+        /// box that fits it, so a box that was narrower than the line before
+        /// snapping, and holds it whole after, is cut again at that width,
+        /// or just under what the cache holds whole, and takes the width it
+        /// was cut at, so that paint cuts it alike. Only block flow does
+        /// this, where a text fills its container whatever its content.
+        fn cutExactly(pass: Self, c: usize) Error!void {
+            const columns = pass.columns;
+            const rect = &columns.rect[c];
+            const padding = columns.layout[c].padding;
+            const extra = padding.left + padding.right;
+            const exact = pass.scratch.block.entries.items[c].width - extra;
+            const node: Tape.Node = @fromBackingInt(@intCast(c));
+            // A paragraph cuts its lines exactly already, and says so when
+            // asked. A text whose widest row fits in `exact` is cut as CSS
+            // cuts it.
+            const blocks = &pass.scratch.block;
+            blocks.is_paragraph_heard = false;
+            const held = try leafSize(pass.context, node, @max(rect.w - extra, 0));
+            if (blocks.is_paragraph_heard or held.w <= exact + wrap.tolerance) return;
+            const whole = (try leafSize(pass.context, node, null)).w;
+            if (exact + wrap.tolerance >= whole) return;
+            const cut = @max(@min(exact, whole - (wrap.snap + wrap.tolerance) / pass.scale), 0);
+            const height = pass.flowExtent(c, (try leafSize(pass.context, node, cut)).h);
+            if (height == rect.h) return;
+            rect.w = cut + extra;
+            rect.h = height;
+        }
+
         /// The margins that child `c` of a block container offers the
         /// children around it, with a percent of `width`, the width of the
         /// container's content box, and `auto` as zero: its own, and those
@@ -962,11 +997,13 @@ fn Pass(
             if (pass.floatScratch()) |floats| return pass.floatsArrange(axis, n, start, inner, floats);
             switch (axis) {
                 .horizontal => {
+                    const entries = pass.scratch.block.entries.items;
                     var c = n + 1;
                     while (c < columns.end[n]) : (c = columns.end[c]) {
                         const used = block.widths(inner, pass.declaredAcross(c, inner));
                         columns.rect[c].x = start + used.margin_left;
                         columns.rect[c].w = used.width;
+                        entries[c].width = used.width;
                     }
                 },
                 .vertical => {
@@ -1080,6 +1117,7 @@ fn Pass(
                             const used = block.widths(inner, pass.declaredAcross(c, inner));
                             columns.rect[c].x = start + used.margin_left;
                             columns.rect[c].w = used.width;
+                            pass.scratch.block.entries.items[c].width = used.width;
                             continue;
                         }
                         const flexbox = columns.flexboxOf(c);
@@ -1336,6 +1374,7 @@ fn Pass(
             var band = css_float.room(floats.current(), y + above, y + above + height, start, end);
             if (!band.has_beside) {
                 rect.h = pass.flowExtent(c, content);
+                try pass.cutExactly(c);
                 return flow;
             }
             const least = (try leafSize(pass.context, node, 0)).w;
@@ -2420,6 +2459,7 @@ fn ParagraphLeaf(
             const at = leaf.nodes[@backingInt(node)];
             // A box is a leaf of the copy only when it is a paragraph.
             if (leaf.kinds[at] != .box) return leafSize(leaf.context, @fromBackingInt(at), width);
+            leaf.scratch.block.is_paragraph_heard = true;
             if (leaf.scratch.floats) |floats| try aroundFloats(leaf.scratch.paragraphs.?, floats, at);
             return leafSize(leaf.context, @fromBackingInt(at + 1), width);
         }

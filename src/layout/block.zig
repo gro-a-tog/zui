@@ -261,6 +261,9 @@ pub const Entry = struct {
     /// For a block container, the margins of its children that collapse
     /// through its edges, which its parent joins with its own.
     margins: Margins = .{},
+    /// The width its parent gave it before its edges moved to device
+    /// pixels, which a text cuts its lines at.
+    width: f32 = 0,
 };
 
 /// What layout keeps for block flow and for the elements that make no box
@@ -285,6 +288,10 @@ pub const Scratch = struct {
     /// such element, in declaration order, which paint passes over with
     /// everything inside them.
     hidden: std.ArrayList(u32) = .empty,
+    /// Whether the leaf that layout asked last was a paragraph, which the
+    /// leaf of a tape with paragraphs says, so that a text cut as block
+    /// flow cuts it is told from a paragraph, which cuts its own lines.
+    is_paragraph_heard: bool = false,
 
     pub fn deinit(scratch: *Scratch, gpa: Allocator) void {
         scratch.entries.deinit(gpa);
@@ -860,4 +867,30 @@ test "a view mounted inside an element whose display is none draws nothing and t
     const records = try window.renderer.records(testing.allocator);
     defer testing.allocator.free(records);
     try testing.expectEqual(0, records.len);
+}
+
+/// A flow root `width` wide holding a text that wraps, at a size whose
+/// glyphs the testing stack makes 6.5 wide, so that "aaa bb" is 39.
+const Snapped = struct {
+    pub const Props = struct { width: f32 };
+
+    pub fn render(_: *Snapped, ui: *Hiding.Ui, props: Props) !void {
+        const root = ui.open(.{ .display = .flow_root, .width = .{ .fixed = props.width } });
+        defer ui.close(root);
+        ui.write("aaa bb", .{ .wrap = .words, .size = 13 });
+    }
+};
+
+test "a text cuts its line in a box narrower than the line by less than a device pixel, and holds it in one as wide" {
+    var heights: [2]f32 = undefined;
+    for ([_]f32{ 39, 38.6 }, &heights) |width, *height| {
+        var window: TestWindow = try .init(testing.allocator, testing.io, Snapped, .{ .width = width }, .{ .size = .{ .w = 200, .h = 100 } });
+        defer window.deinit();
+        try window.frame();
+        height.* = window.core.tapeOf(0).nodes.items(.rect)[1].h;
+    }
+    // A box of 38.6 snaps to 39 device pixels, which holds the line whole,
+    // but CSS cuts a line of 39 in a box of 38.6, so "bb" takes a row of
+    // its own.
+    try testing.expectEqual(heights[0] * 2, heights[1]);
 }
