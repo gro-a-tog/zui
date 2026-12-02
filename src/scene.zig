@@ -1653,7 +1653,7 @@ fn paintOwn(
         }
     }
     if (has_look) {
-        target.?.record = @intCast(first);
+        target.?.record = @intCast(first + laterShadows(segment.records.items[first..]));
         target.?.alpha = alpha;
     }
     if (alpha != 1) {
@@ -1880,6 +1880,7 @@ noinline fn paintDecorated(
     if (hasOwnEffect(decor.effect)) {
         drawn = try appendEffect(scene, gpa, &system.atlas, segment, rect, nodes.items(.paint)[n], nodes.items(.layout)[n].padding, decor, run.has_look);
         try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + nodes.len - n + tape.decors.items.len);
+        if (run.has_look and decor.effect.more_shadows_len != 0) passLaterShadows(tape, n, decor.effect);
     } else {
         drawn = appendDecorated(&segment.records, rect, nodes.items(.paint)[n], decor.shadow, decor.gradient, run.has_look);
     }
@@ -1961,7 +1962,7 @@ noinline fn appendInsetDecorated(out: *std.ArrayList(Record), rect: Rect, look: 
 /// and its quad: a border that is not solid or has a color for each side,
 /// an outline, background layers, or more shadows.
 fn hasOwnEffect(effect: Tape.Effect) bool {
-    return !effect.border_styles.isSolid() or effect.border_colors != null or effect.outline != null or effect.backgrounds.len != 0 or effect.more_shadows.len != 0;
+    return !effect.border_styles.isSolid() or effect.border_colors != null or effect.outline != null or effect.backgrounds.len != 0 or effect.more_shadows_len != 0;
 }
 
 /// Appends the records of an element with a decor whose effect paints
@@ -1993,7 +1994,7 @@ fn appendEffect(
 ) Allocator.Error!?Rect {
     const effect = decor.effect;
     const records = &segment.records;
-    const more = effect.more_shadows;
+    const more = effect.moreShadows();
     try records.ensureTotalCapacity(gpa, records.items.len + 4 + more.len);
     var drawn: ?Rect = null;
     var has_inset = false;
@@ -2353,6 +2354,26 @@ fn hull(a: Rect, b: Rect) Rect {
     return .{ .x = x, .y = y, .w = @max(a.x + a.w, b.x + b.w) - x, .h = @max(a.y + a.h, b.y + b.h) - y };
 }
 
+/// Moves the record of element `n`'s look past the outer shadows after the
+/// first of its list, which paint before its own records and which a look
+/// does not rewrite, so that `repaint` finds the element's own records at
+/// it.
+noinline fn passLaterShadows(tape: *Tape, n: usize, effect: Tape.Effect) void {
+    @branchHint(.cold);
+    const found = tape.targetOf(@intCast(n)) orelse return;
+    var outer: u32 = 0;
+    for (effect.moreShadows()) |cast| outer += @intFromBool(!cast.inset);
+    tape.targets.items[found].record += outer;
+}
+
+/// How many of `records` from the first are outer shadows after the first
+/// of their element's list, as `passLaterShadows` counts them.
+fn laterShadows(records: []const Record) usize {
+    var count: usize = 0;
+    while (count < records.len and records[count].kind == .shadow and records[count].padding & Record.later_flag != 0) count += 1;
+    return count;
+}
+
 /// Rewrites the records of an element with a look, which start at `first`
 /// in `segment`, to what `look`, `shadow` and `gradient` paint, faded by
 /// `alpha`, and returns whether that changed them. An element whose records
@@ -2371,11 +2392,7 @@ pub fn repaint(
     var next: std.ArrayList(Record) = .initBuffer(&buffer);
     _ = appendDecorated(&next, rect, look, shadow, gradient, true);
     if (first >= segment.records.items.len or segment.records.items.len - first < next.items.len) return false;
-    const head = &segment.records.items[first];
-    const is_inset = if (shadow) |cast| cast.inset else false;
-    if (is_inset or (head.kind == .shadow and head.padding & Record.later_flag != 0)) {
-        return repaintApart(segment, first, next.items, alpha);
-    }
+    if (shadow) |cast| if (cast.inset) return repaintApart(segment, first, next.items, alpha);
     const records = segment.records.items[first..][0..next.items.len];
     var is_changed = false;
     for (records, next.items) |*record, painted| {
@@ -2399,20 +2416,16 @@ inline fn rewrite(record: *Record, painted: Record, alpha: f32) bool {
     return true;
 }
 
-/// `repaint` for an element whose own records do not follow one another:
-/// the shadows past the first of its list paint before them, and a look
-/// rewrites none of them, and an inset shadow paints after its background
-/// layers and its later inset shadows. Out of line, so that an element
-/// with neither pays nothing for it.
+/// `repaint` for an element whose shadow is an inset one, which paints
+/// after its background layers and its later inset shadows, so that its
+/// records do not follow one another. Out of line, so that an element with
+/// an outer shadow or none pays nothing for it.
 noinline fn repaintApart(segment: *Segment, first: u32, next: []const Record, alpha: f32) bool {
     @branchHint(.cold);
     const all = segment.records.items;
-    var start: usize = first;
-    while (start < all.len and all[start].kind == .shadow and all[start].padding & Record.later_flag != 0) start += 1;
-    if (start >= all.len or all.len - start < next.len) return false;
     var is_changed = false;
     for (next, 0..) |painted, i| {
-        var at = start + i;
+        var at = first + i;
         if (painted.isInset()) {
             while (at < all.len and !(all[at].isInset() and all[at].padding & Record.later_flag == 0)) at += 1;
             if (at == all.len) break;

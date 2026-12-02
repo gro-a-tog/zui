@@ -878,10 +878,10 @@ fn setEffect(s: *Style, arena: Allocator, effect: Tape.Effect) Allocator.Error!v
         s.outline_color = outline.color;
         s.outline_offset = outline.offset;
     }
-    if (effect.backgrounds.len == 0 and effect.more_shadows.len == 0 and !effect.isGroup()) return;
+    if (effect.backgrounds.len == 0 and effect.more_shadows_len == 0 and !effect.isGroup()) return;
     var layers = s.rare(.layers).*;
     layers.backgrounds = effect.backgrounds;
-    layers.more_shadows = effect.more_shadows;
+    layers.more_shadows = effect.moreShadows();
     layers.clip_path = effect.clip_path;
     layers.filter = effect.filter;
     layers.backdrop_filter = effect.backdrop_filter;
@@ -912,7 +912,8 @@ pub fn nextDecor(computed: *const Style, gpa: Allocator, rules: *Rules, declared
         .border_colors = classes.sideColors(s.border_color, .{ s.border_top_color, s.border_right_color, s.border_bottom_color, s.border_left_color }),
         .outline = if (s.outline_style.isNone()) null else .{ .width = s.outline_width, .style = s.outline_style, .color = s.outline_color, .offset = s.outline_offset },
         .backgrounds = l.backgrounds,
-        .more_shadows = l.more_shadows,
+        .more_shadows_ptr = l.more_shadows.ptr,
+        .more_shadows_len = @intCast(l.more_shadows.len),
         .clip_path = l.clip_path,
         .filter = l.filter,
         .backdrop_filter = l.backdrop_filter,
