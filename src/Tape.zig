@@ -939,7 +939,8 @@ pub const Clip = struct {
 pub const List = struct {
     /// How many rows the list has.
     count: u32,
-    /// The height of every row, in logical pixels.
+    /// The height of every row, in logical pixels, or zero for a list of
+    /// rows of different heights, which src/measured_list.zig measures.
     row_height: f32,
     /// How many rows the body declares on each side past those that show and
     /// the one beyond them.
@@ -949,6 +950,11 @@ pub const List = struct {
     lead: f32,
     /// The rows the body declared.
     rows: Rows = .{},
+    /// For rows of different heights: the least and the most offset at
+    /// which the rows declared hold those that show and the one past each
+    /// edge, in the clip's content, as the paint that measured them found.
+    reach_top: f32 = 0,
+    reach_bottom: f32 = 0,
 
     /// A run of rows by index: from `first` up to `end`, as
     /// `Ast.SubRange` in std/zig/Ast.zig names a run of `extra_data`.
@@ -983,6 +989,7 @@ pub const List = struct {
     /// `extent` high whose content is scrolled down by `offset`, and the row
     /// past each edge.
     pub fn covers(list: List, offset: f32, extent: f32) bool {
+        if (list.row_height == 0) return offset >= list.reach_top and offset + extent <= list.reach_bottom;
         const rows = list.shown(offset, extent);
         return list.rows.first <= rows.first -| 1 and @min(rows.end +| 1, list.count) <= list.rows.end;
     }

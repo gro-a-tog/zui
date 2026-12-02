@@ -38,6 +38,7 @@ pub const input = @import("input.zig");
 pub const inspect = @import("inspect.zig");
 pub const layout = @import("layout.zig");
 pub const looks = @import("looks.zig");
+pub const measured_list = @import("measured_list.zig");
 pub const motion = @import("motion.zig");
 pub const overlay = @import("overlay/root.zig");
 pub const paragraph = @import("layout/inline.zig");
