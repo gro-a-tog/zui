@@ -98,6 +98,10 @@ values: []const Style.Value,
 scaled: []const query.Units.Scaled = &.{},
 /// The rules with an application in container query units.
 scaled_rules: std.bit_set.Dynamic = .{},
+/// The rules with an application that a record of the element holds, such
+/// as a margin, a flex field or a containment, which a restyle of one
+/// element writes only through a restyle of its view.
+record_rules: std.bit_set.Dynamic = .{},
 /// The declarations that apply nothing, in the sheet's order.
 skipped: []const Skipped,
 /// For each rule of the sheet, the place of its layer in the layer order:
@@ -311,6 +315,9 @@ pub fn init(rules: *Rules, gpa: Allocator, source: []const u8, diagnostics: ?*Di
     rules.scaled_rules = builder.scaled_rules;
     builder.scaled_rules = .{};
     errdefer rules.scaled_rules.deinit(gpa);
+    rules.record_rules = builder.record_rules;
+    builder.record_rules = .{};
+    errdefer rules.record_rules.deinit(gpa);
     rules.container_applications = try builder.containers.toOwnedSlice(gpa);
     errdefer gpa.free(rules.container_applications);
     rules.custom_applications = try builder.customs.toOwnedSlice(gpa);
@@ -328,6 +335,7 @@ pub fn deinit(rules: *Rules, gpa: Allocator) void {
     gpa.free(rules.values);
     gpa.free(rules.scaled);
     rules.scaled_rules.deinit(gpa);
+    rules.record_rules.deinit(gpa);
     gpa.free(rules.skipped);
     gpa.free(rules.layers);
     rules.layer_order.deinit(gpa);
@@ -367,6 +375,24 @@ pub fn applicationsOf(rules: *const Rules, entry: u32) []const Application {
 /// which resolves per element.
 pub fn hasScaled(rules: *const Rules, entry: u32) bool {
     return rules.scaled.len != 0 and rules.scaled_rules.isSet(rules.index.entries[entry].rule);
+}
+
+/// Whether entry `entry` sets what a record of the element holds.
+pub fn setsRecords(rules: *const Rules, entry: u32) bool {
+    return rules.record_rules.isSet(rules.index.entries[entry].rule);
+}
+
+/// Whether `property` lives outside the element's columns and decor, in a
+/// record: every property but those of the layout and paint columns that
+/// no record reads, and the inherited ones. A property this list does not
+/// know counts as one, which costs a restyle and errs on the safe side.
+fn isRecordProperty(property: Style.Property) bool {
+    return switch (property) {
+        .align_main, .align_cross, .width, .height, .padding => false,
+        .background, .gradient, .border_widths, .border_color, .radius, .shadow => false,
+        .color, .font_size, .font_weight, .line_height => false,
+        else => true,
+    };
 }
 
 /// The value in container query units that an application's `value`
@@ -543,6 +569,7 @@ const Builder = struct {
     values: std.ArrayList(Style.Value) = .empty,
     scaled: std.ArrayList(query.Units.Scaled) = .empty,
     scaled_rules: std.bit_set.Dynamic = .{},
+    record_rules: std.bit_set.Dynamic = .{},
     skipped: std.ArrayList(Skipped) = .empty,
     one_class: ?OneClass = null,
     gates: query.Gates.Builder,
@@ -576,6 +603,7 @@ const Builder = struct {
         b.values.deinit(b.gpa);
         b.scaled.deinit(b.gpa);
         b.scaled_rules.deinit(b.gpa);
+        b.record_rules.deinit(b.gpa);
         b.skipped.deinit(b.gpa);
         b.containers.deinit(b.gpa);
         if (b.one_class) |*one| one.deinit(b.gpa);
@@ -841,6 +869,7 @@ const Builder = struct {
         b.custom_runs = try b.gpa.alloc(Sheet.Range, sheet.rules.len);
         @memset(b.custom_runs, .empty);
         b.scaled_rules = try .initEmpty(b.gpa, sheet.rules.len);
+        b.record_rules = try .initEmpty(b.gpa, sheet.rules.len);
         for (sheet.rules, 0..) |rule, r| {
             if (b.index.hasDeclarations(@intCast(r))) {
                 const start: u32 = @intCast(b.applications.items.len);
@@ -853,6 +882,12 @@ const Builder = struct {
                     if (sheet.rules[child].kind == .nested_declarations) try b.apply(plans, reasons, compiled, sheet.rules[child].declarations);
                 }
                 if (b.scaled.items.len != scaled_start) b.scaled_rules.set(r);
+                for (b.applications.items[start..]) |application| {
+                    if (isRecordProperty(application.property)) b.record_rules.set(r);
+                }
+                for (b.containers.items[containers_start..]) |application| {
+                    if (application.sets_kind or application.sets_contain) b.record_rules.set(r);
+                }
                 b.runs[r] = .{ .start = start, .end = @intCast(b.applications.items.len) };
                 b.container_runs[r] = .{ .start = containers_start, .end = @intCast(b.containers.items.len) };
                 b.custom_runs[r] = .{ .start = customs_start, .end = @intCast(b.customs.items.len) };

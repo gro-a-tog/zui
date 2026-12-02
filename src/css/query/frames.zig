@@ -159,6 +159,36 @@ test "crossing a breakpoint that changes what an element's records hold, such as
     try testing.expectEqual(4, runs);
 }
 
+/// A box that declares a margin of its own.
+const Margined = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Margined, ui: *Ui, _: Props) !void {
+        ui.close(ui.open(.{ .classes = &.{.named("card")}, .margin = .{ .left = .{ .fixed = 5 } } }));
+    }
+};
+
+test "an element restyled alone across a breakpoint keeps the records it declared, and gets them back without the sheet" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Margined, .{}, .{
+        .size = .{ .w = 400, .h = 300 },
+        .sheet = ".card { width: 50px; height: 20px } @media (width >= 600px) { .card { width: 80px } }",
+    });
+    defer window.deinit();
+    try window.frame();
+    const rect = struct {
+        fn of(w: *const TestWindow) geometry.Rect {
+            return w.core.views.items(.tape)[0].nodes.items(.rect)[0];
+        }
+    }.of;
+    try testing.expectEqual(geometry.Rect{ .x = 5, .y = 0, .w = 50, .h = 20 }, rect(&window));
+    try resize(&window, 700, 300, 1);
+    try testing.expectEqual(1, window.core.styles.?.stats.alone);
+    try testing.expectEqual(geometry.Rect{ .x = 5, .y = 0, .w = 80, .h = 20 }, rect(&window));
+    try window.setSheet(null, null);
+    try window.frame();
+    try testing.expectEqual(5, rect(&window).x);
+}
+
 /// One box whose color the sheet gives.
 const Swatch = struct {
     pub const Props = struct {};

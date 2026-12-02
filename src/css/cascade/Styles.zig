@@ -880,6 +880,15 @@ fn containmentOf(rules: *const Rules, entries: []const u32, container: ?query.Co
     return query.Container.containment(if (contain) |found| found[1] else .none, kind);
 }
 
+/// Whether a rule that matches `element`, its gates open or shut, sets
+/// what a record holds.
+fn setsRecords(styles: *const Styles, element: tree.Element) bool {
+    for (styles.matched.rulesOf(element)) |entry| {
+        if (styles.rules.setsRecords(entry)) return true;
+    }
+    return false;
+}
+
 /// `records` of element `node` with the size containment `contain` in its
 /// flexbox record, which it gains for a containment.
 fn withContain(records: Style.Records, node: u32, contain: Tape.Flexbox.Contain) Style.Records {
@@ -1348,6 +1357,7 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
         .layout = nodes.items(.layout)[node],
         .paint = nodes.items(.paint)[node],
         .decor = if (found) |i| tape.decors.items[i] else null,
+        .records = .of(tape, node),
     };
     const attached: style.Inherited = if (std.sort.binarySearch(Tape.Inherited, tape.inherited.items, node, orderInherited)) |i| tape.inherited.items[i].declared else .{};
     const declared_style = withAttached(declared.style(), attached);
@@ -1371,16 +1381,22 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
     }
     const group = if (std.meta.eql(own, style.Inherited{})) outer else try core.groups.step(gpa, outer, own);
     if (group != view.groups.items[node]) return styles.restyleView(core, row);
-    // A restyle of one element writes its columns alone. One that gives it
-    // other records, such as a margin or a containment, restyles its view,
-    // which writes them and keeps what the element declared of them.
-    const current: Style.Records = .of(tape, node);
-    const declared_records = if (saved_at) |i| view.saved.items[i].records else current;
-    const next_records = withContain(try styled.computed.nextRecords(gpa, &styles.rules, tape, node, &declared_style, declared_records, current), node, contain);
-    if (!next_records.eql(current)) return styles.restyleView(core, row);
+    // Only a rule that sets a margin, a flex field, a containment or
+    // another field of a record can change the element's records.
+    var is_records_restyled = false;
+    var has_new_records = false;
+    if (styles.setsRecords(element)) {
+        const current: Style.Records = .of(tape, node);
+        const next_records = withContain(try styled.computed.nextRecords(gpa, &styles.rules, tape, node, &declared_style, declared.records, current), node, contain);
+        is_records_restyled = !next_records.eql(declared.records);
+        if (!next_records.eql(current)) {
+            try Style.writeRecords(tape, gpa, node, next_records, current);
+            has_new_records = true;
+        }
+    }
 
-    var change = try putAlone(gpa, tape, view, &declared, saved_at, &declared_style, found, &styled.computed);
-    if (has_new_container) change = .layout;
+    var change = try putAlone(gpa, tape, view, &declared, saved_at, &declared_style, found, &styled.computed, is_records_restyled);
+    if (has_new_container or has_new_records) change = .layout;
     if (try styles.retarget(gpa, core, tape, view, element, styled.looks)) change = change.max(.paint);
     try setFollower(gpa, view, node, styled.follows);
     if (styled.follows.count() != 0) styles.has_followers = true;
@@ -1577,8 +1593,9 @@ fn put(
 
 /// Writes `computed` into the columns and decor of one element restyled
 /// alone, whose declared values `declared` holds, kept in `view.saved` at
-/// `saved_at` or not kept, and keeps them there when the two differ.
-/// Returns what changed.
+/// `saved_at` or not kept, and keeps them there when the two differ or
+/// `is_records_restyled` says its records differ from what it declared.
+/// Returns what changed of the columns and decor.
 fn putAlone(
     gpa: Allocator,
     tape: *Tape,
@@ -1588,6 +1605,7 @@ fn putAlone(
     declared_style: *const Style,
     found: ?u32,
     computed: *const Style,
+    is_records_restyled: bool,
 ) Allocator.Error!inherit.Change {
     const node = declared.node;
     const nodes = tape.nodes.slice();
@@ -1600,7 +1618,7 @@ fn putAlone(
     const next_decor: ?Tape.Decor = if (is_decor_kept) declared.decor else .{ .node = node, .shadow = computed.shadow, .gradient = computed.gradient, .opacity = computed.opacity };
 
     const decor: ?Tape.Decor = if (found) |index| tape.decors.items[index] else null;
-    const is_restyled = !std.meta.eql(next_layout, declared.layout) or !std.meta.eql(next_paint, declared.paint) or !eqlDecor(declared.decor, next_decor);
+    const is_restyled = is_records_restyled or !std.meta.eql(next_layout, declared.layout) or !std.meta.eql(next_paint, declared.paint) or !eqlDecor(declared.decor, next_decor);
     if (is_restyled and saved_at == null) {
         try view.saved.insert(gpa, std.sort.lowerBound(Saved, view.saved.items, node, orderSaved), declared.*);
     } else if (!is_restyled) {
