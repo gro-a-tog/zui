@@ -3,7 +3,9 @@
 //! Each code point is one glyph whose advance is half the font size, so a
 //! test can work out every position by hand. The one exception is "<=",
 //! which is one glyph, U+2264, as a programming font ligates the two, so
-//! that a test can tell what was shaped as one text from what was not. A rasterized glyph is a solid
+//! that a test can tell what was shaped as one text from what was not. A
+//! run that reads right to left comes out reversed, with its brackets
+//! mirrored, as a real stack shapes one. A rasterized glyph is a solid
 //! box, and white space has no bitmap. An icon covers its whole raster, as
 //! `zui.icon.record` asks of a backend, and so does a path. The stack counts the calls made to it,
 //! as `std.testing.FailingAllocator` counts allocations, so that a test can
@@ -67,7 +69,9 @@ pub fn xHeight(stack: *Text, font: text.FontId, px: f32) f32 {
     return px / 2;
 }
 
-/// One glyph for each code point, left to right. The glyph is the code
+/// One glyph for each code point, in visual order: left to right, or right
+/// to left for a run in that direction, where each character with a
+/// Bidi_Mirroring_Glyph is drawn as that glyph. The glyph is the code
 /// point, and a byte that is not UTF-8 becomes the replacement character.
 /// "<=" is one glyph, U+2264, whose cluster is that of "<".
 pub fn shape(
@@ -76,10 +80,12 @@ pub fn shape(
     line: []const u8,
     font: text.FontId,
     px: f32,
+    direction: text.Direction,
     out: *std.ArrayList(text.ShapedGlyph),
 ) Allocator.Error!void {
     stack.shape_calls += 1;
     const advance = px / 2;
+    const first = out.items.len;
     var x: f32 = 0;
     var offset: usize = 0;
     while (offset < line.len) {
@@ -100,6 +106,17 @@ pub fn shape(
         });
         x += advance;
         offset += decoded.len;
+    }
+    if (direction == .right_to_left) reverseRun(out.items[first..]);
+}
+
+/// Puts the glyphs of a run that reads right to left in visual order, with
+/// each mirrored where it has a Bidi_Mirroring_Glyph.
+fn reverseRun(glyphs: []text.ShapedGlyph) void {
+    std.mem.reverse(text.ShapedGlyph, glyphs);
+    for (glyphs, 0..) |*glyph, index| {
+        glyph.x = glyph.advance * @as(f32, @floatFromInt(index));
+        glyph.glyph = text.bidi.mirror(@intCast(glyph.glyph)) orelse glyph.glyph;
     }
 }
 
@@ -196,7 +213,7 @@ test "a code point is one glyph that advances by half the font size" {
     defer glyphs.deinit(gpa);
 
     const font = try stack.matchFont(.{});
-    try stack.shape(gpa, "a\u{e9}\u{4e2d}!", font, 16, &glyphs);
+    try stack.shape(gpa, "a\u{e9}\u{4e2d}!", font, 16, .left_to_right, &glyphs);
 
     try std.testing.expectEqual(4, glyphs.items.len);
     try std.testing.expectEqual(1, stack.shape_calls);
@@ -212,6 +229,23 @@ test "a code point is one glyph that advances by half the font size" {
     }
 }
 
+test "a run that reads right to left comes reversed, with its brackets mirrored" {
+    const gpa = std.testing.allocator;
+    var stack: Text = try .init(gpa, std.testing.io, .{});
+    defer stack.deinit();
+    var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+
+    try stack.shape(gpa, "\u{5d0}(\u{5d1}", try stack.matchFont(.{}), 16, .right_to_left, &glyphs);
+    const code_points = [_]u32{ 0x5d1, ')', 0x5d0 };
+    const clusters = [_]u32{ 3, 2, 0 };
+    for (glyphs.items, code_points, clusters, 0..) |glyph, code_point, cluster, index| {
+        try std.testing.expectEqual(code_point, glyph.glyph);
+        try std.testing.expectEqual(cluster, glyph.cluster);
+        try std.testing.expectEqual(8 * @as(f32, @floatFromInt(index)), glyph.x);
+    }
+}
+
 test "a byte that is not UTF-8 shapes as the replacement character" {
     const gpa = std.testing.allocator;
     var stack: Text = try .init(gpa, std.testing.io, .{});
@@ -219,7 +253,7 @@ test "a byte that is not UTF-8 shapes as the replacement character" {
     var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
     defer glyphs.deinit(gpa);
 
-    try stack.shape(gpa, "a\xffb\xe4", try stack.matchFont(.{}), 10, &glyphs);
+    try stack.shape(gpa, "a\xffb\xe4", try stack.matchFont(.{}), 10, .left_to_right, &glyphs);
 
     const code_points = [_]u32{ 'a', 0xfffd, 'b', 0xfffd };
     try std.testing.expectEqual(code_points.len, glyphs.items.len);

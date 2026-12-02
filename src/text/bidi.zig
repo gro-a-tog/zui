@@ -53,6 +53,90 @@ pub const Direction = enum(u1) {
     }
 };
 
+/// What CSS's `unicode-bidi` asks of a box (css-writing-modes-4 §2.2).
+pub const UnicodeBidi = enum(u3) {
+    normal,
+    embed,
+    isolate,
+    bidi_override,
+    isolate_override,
+    plaintext,
+};
+
+/// The two properties of css-writing-modes-4 that steer the algorithm, as
+/// a box declares them: `direction`, which CSS inherits, and
+/// `unicode-bidi`, which it does not.
+pub const Properties = bitpack struct(u8) {
+    direction: Direction = .left_to_right,
+    unicode_bidi: UnicodeBidi = .normal,
+    _: u4 = 0,
+
+    /// How the paragraph of a block container with these properties takes
+    /// its level: by rules P2 and P3 for `plaintext`, and from `direction`
+    /// otherwise (§2.4.1).
+    pub fn base(properties: Properties) Base {
+        if (properties.unicode_bidi == .plaintext) return .auto;
+        return switch (properties.direction) {
+            .left_to_right => .left_to_right,
+            .right_to_left => .right_to_left,
+        };
+    }
+
+    /// Whether a block container with these properties overrides the
+    /// direction of every character of its inline content, as
+    /// `bidi-override` and `isolate-override` do (§2.2).
+    pub fn isOverride(properties: Properties) bool {
+        return properties.unicode_bidi == .bidi_override or properties.unicode_bidi == .isolate_override;
+    }
+
+    /// The controls an inline box with these properties puts before its
+    /// content, as the table of §2.4.2 has them: at most two, outermost
+    /// first, in `out`.
+    pub fn inlineStart(properties: Properties, out: *[2]Class) []const Class {
+        const rtl = properties.direction == .right_to_left;
+        switch (properties.unicode_bidi) {
+            .normal => return out[0..0],
+            .embed => out[0] = if (rtl) .right_to_left_embedding else .left_to_right_embedding,
+            .isolate => out[0] = if (rtl) .right_to_left_isolate else .left_to_right_isolate,
+            .bidi_override => out[0] = if (rtl) .right_to_left_override else .left_to_right_override,
+            .plaintext => out[0] = .first_strong_isolate,
+            .isolate_override => {
+                out.* = if (rtl) .{ .right_to_left_isolate, .right_to_left_override } else .{ .left_to_right_isolate, .left_to_right_override };
+                return out;
+            },
+        }
+        return out[0..1];
+    }
+
+    /// The controls an inline box with these properties puts after its
+    /// content, innermost first, in `out`.
+    pub fn inlineEnd(properties: Properties, out: *[2]Class) []const Class {
+        switch (properties.unicode_bidi) {
+            .normal => return out[0..0],
+            .embed, .bidi_override => out[0] = .pop_directional_format,
+            .isolate, .plaintext => out[0] = .pop_directional_isolate,
+            .isolate_override => {
+                out.* = .{ .pop_directional_format, .pop_directional_isolate };
+                return out;
+            },
+        }
+        return out[0..1];
+    }
+
+    /// The controls a block container with these properties puts around
+    /// all of its inline content, with `start` and `end` as the offsets of
+    /// its first byte and one past its last, in `out`: an override, or
+    /// nothing.
+    pub fn blockControls(properties: Properties, start: u32, end: u32, out: *[2]Control) []const Control {
+        if (!properties.isOverride()) return out[0..0];
+        out.* = .{
+            .{ .offset = start, .class = if (properties.direction == .right_to_left) .right_to_left_override else .left_to_right_override },
+            .{ .offset = end, .class = .pop_directional_format },
+        };
+        return out;
+    }
+};
+
 /// How a paragraph's level is chosen.
 pub const Base = enum(u2) {
     left_to_right,

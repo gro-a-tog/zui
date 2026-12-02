@@ -28,6 +28,7 @@ const inline_layout = @import("../layout/inline.zig");
 const scene = @import("../scene.zig");
 const text = @import("../text.zig");
 const Tape = @import("../Tape.zig");
+const bidi = @import("bidi.zig");
 const caret = @import("caret.zig");
 const line_break = @import("line_break.zig");
 const wrap = @import("wrap.zig");
@@ -150,7 +151,7 @@ fn find(
     // In line: a paragraph shapes its items through `line` too, and with a
     // second caller LLVM kept it out of line here, on the path of every
     // text.
-    run.line = try @call(.always_inline, @TypeOf(system.*).line, .{ system, gpa, run.line, tape.textBytes(run.*), run.font, run.size * scale, line_height });
+    run.line = try @call(.always_inline, @TypeOf(system.*).line, .{ system, gpa, run.line, tape.textBytes(run.*), run.font, run.size * scale, line_height, bidi.Properties{} });
     if (run.overflow == .ellipsis) try system.shapeEllipsis(gpa, run.line);
     run.used = frame;
 }
@@ -516,7 +517,7 @@ fn buildParagraph(
             item_end = shaped.units.items[end].text_end;
         }
         if (item_end > unit.text_start) {
-            const ref = try system.item(gpa, shaped.text.items[unit.text_start..item_end], run.font, run.size * scale, opportunities.items, unit.text_start);
+            const ref = try system.item(gpa, shaped.text.items[unit.text_start..item_end], run.font, run.size * scale, opportunities.items, unit.text_start, &.{});
             try builder.addItem(own_gpa, unit.text_start, system.lines.at(ref).glyphs);
         }
         u = end;
