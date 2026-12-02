@@ -1499,9 +1499,9 @@ const Relative = struct {
         const root = ui.open(.{ .direction = .row, .width = .fill, .height = .fill, .padding = .all(10) });
         defer ui.close(root);
         declare(ui, sized(50, 20, red, .{}));
-        declare(ui, sized(50, 20, green, .{ .position = .relative, .inset = .{ .top = fixed(5), .left = fixed(7) } }));
-        declare(ui, sized(50, 20, blue, .{ .position = .relative, .inset = .{ .bottom = .{ .percent = 0.1 }, .right = fixed(3) } }));
-        declare(ui, sized(30, 20, yellow, .{ .position = .relative, .inset = .{ .left = fixed(4), .right = fixed(50) } }));
+        declare(ui, sized(50, 20, green, .{ .position = .relative, .inset = &.{ .top = fixed(5), .left = fixed(7) } }));
+        declare(ui, sized(50, 20, blue, .{ .position = .relative, .inset = &.{ .bottom = .{ .percent = 0.1 }, .right = fixed(3) } }));
+        declare(ui, sized(30, 20, yellow, .{ .position = .relative, .inset = &.{ .left = fixed(4), .right = fixed(50) } }));
     }
 };
 
@@ -1564,9 +1564,9 @@ const Contained = struct {
         defer ui.close(outer);
         const wrapper = ui.open(.{ .padding = .all(7) });
         defer ui.close(wrapper);
-        declare(ui, sized(30, 30, red, .{ .position = .absolute, .inset = .{ .top = fixed(0), .left = fixed(0) } }));
-        declare(ui, sized(30, 30, green, .{ .position = .absolute, .inset = .{ .bottom = fixed(0), .right = fixed(0) } }));
-        declare(ui, sized(20, 20, blue, .{ .position = .absolute, .inset = .{ .left = .{ .percent = 0.5 }, .top = .{ .percent = 0.2 } } }));
+        declare(ui, sized(30, 30, red, .{ .position = .absolute, .inset = &.{ .top = fixed(0), .left = fixed(0) } }));
+        declare(ui, sized(30, 30, green, .{ .position = .absolute, .inset = &.{ .bottom = fixed(0), .right = fixed(0) } }));
+        declare(ui, sized(20, 20, blue, .{ .position = .absolute, .inset = &.{ .left = .{ .percent = 0.5 }, .top = .{ .percent = 0.2 } } }));
     }
 };
 
@@ -1592,9 +1592,9 @@ const Stretched = struct {
     pub fn render(_: *Stretched, ui: *Ui, _: Props) !void {
         const root = ui.open(.{ .width = .fill, .height = .fill });
         defer ui.close(root);
-        declare(ui, .{ .position = .absolute, .inset = .{ .left = fixed(10), .right = fixed(30), .top = fixed(5) }, .height = .{ .fixed = 10 }, .background = red });
-        declare(ui, sized(60, 40, green, .{ .position = .absolute, .inset = .zero, .margin = .auto }));
-        const fitted = ui.open(.{ .position = .absolute, .inset = .{ .right = fixed(0), .bottom = fixed(0) }, .padding = .all(5), .background = blue });
+        declare(ui, .{ .position = .absolute, .inset = &.{ .left = fixed(10), .right = fixed(30), .top = fixed(5) }, .height = .{ .fixed = 10 }, .background = red });
+        declare(ui, sized(60, 40, green, .{ .position = .absolute, .inset = &.zero, .margin = .auto }));
+        const fitted = ui.open(.{ .position = .absolute, .inset = &.{ .right = fixed(0), .bottom = fixed(0) }, .padding = .all(5), .background = blue });
         defer ui.close(fitted);
         declare(ui, sized(25, 15, yellow, .{}));
     }
@@ -1623,11 +1623,11 @@ const Shrunk = struct {
         const holder = ui.open(sized(100, 60, gray, .{ .position = .relative }));
         defer ui.close(holder);
         {
-            const fitted = ui.open(.{ .position = .absolute, .inset = .{ .left = fixed(60), .top = fixed(0) }, .padding = .all(5), .background = blue });
+            const fitted = ui.open(.{ .position = .absolute, .inset = &.{ .left = fixed(60), .top = fixed(0) }, .padding = .all(5), .background = blue });
             defer ui.close(fitted);
             declare(ui, sized(70, 10, yellow, .{}));
         }
-        declare(ui, .{ .position = .absolute, .inset = .{ .left = fixed(70), .top = fixed(40) }, .padding = .symmetric(30, 5), .background = red });
+        declare(ui, .{ .position = .absolute, .inset = &.{ .left = fixed(70), .top = fixed(40) }, .padding = .symmetric(30, 5), .background = red });
     }
 };
 
@@ -1761,10 +1761,10 @@ const Overlap = struct {
     pub fn render(_: *Overlap, ui: *Ui, props: Props) !void {
         const root = ui.open(.{ .width = .fill, .height = .fill });
         defer ui.close(root);
-        const raised = ui.open(sized(100, 60, red, .{ .id = .named("raised"), .position = .absolute, .inset = .{ .left = fixed(10), .top = fixed(10) }, .z_index = 2, .clickable = true }));
+        const raised = ui.open(sized(100, 60, red, .{ .id = .named("raised"), .position = .absolute, .inset = &.{ .left = fixed(10), .top = fixed(10) }, .z_index = 2, .clickable = true }));
         ui.close(raised);
         if (ui.wasClicked(raised)) props.state.clicked = .raised;
-        const later = ui.open(sized(100, 60, blue, .{ .id = .named("later"), .position = .absolute, .inset = .{ .left = fixed(60), .top = fixed(30) }, .clickable = true }));
+        const later = ui.open(sized(100, 60, blue, .{ .id = .named("later"), .position = .absolute, .inset = &.{ .left = fixed(60), .top = fixed(30) }, .clickable = true }));
         ui.close(later);
         if (ui.wasClicked(later)) props.state.clicked = .later;
     }
@@ -1803,7 +1803,7 @@ const Headed = struct {
         defer ui.close(root);
         const list = ui.open(.{ .id = .named("list"), .width = .fill, .height = .{ .fixed = 100 }, .scroll = .vertical });
         defer ui.close(list);
-        const header = ui.open(.{ .id = .named("header"), .width = .fill, .height = .{ .fixed = 20 }, .position = .sticky, .inset = .{ .top = fixed(0) }, .background = red, .clickable = true });
+        const header = ui.open(.{ .id = .named("header"), .width = .fill, .height = .{ .fixed = 20 }, .position = .sticky, .inset = &.{ .top = fixed(0) }, .background = red, .clickable = true });
         ui.close(header);
         if (ui.wasClicked(header)) props.state.header_clicks += 1;
         for (0..10) |i| declare(ui, .{ .id = .index(i), .width = .fill, .height = .{ .fixed = 30 }, .background = if (i % 2 == 0) blue else green, .clickable = true });
@@ -1866,8 +1866,8 @@ const Escaping = struct {
         defer ui.close(root);
         const clipped = ui.open(sized(50, 50, gray, .{ .clip = true, .margin = .{ .left = fixed(10), .top = fixed(10) } }));
         defer ui.close(clipped);
-        declare(ui, sized(80, 20, red, .{ .position = .relative, .inset = .{ .left = fixed(5) }, .clickable = true }));
-        declare(ui, sized(80, 20, green, .{ .position = .absolute, .inset = .{ .left = fixed(30), .top = fixed(60) }, .clickable = true }));
+        declare(ui, sized(80, 20, red, .{ .position = .relative, .inset = &.{ .left = fixed(5) }, .clickable = true }));
+        declare(ui, sized(80, 20, green, .{ .position = .absolute, .inset = &.{ .left = fixed(30), .top = fixed(60) }, .clickable = true }));
     }
 };
 
@@ -1957,7 +1957,7 @@ const Reaching = struct {
             declare(ui, sized(50, 60, blue, .{}));
             const wrapper = ui.open(.{});
             defer ui.close(wrapper);
-            declare(ui, sized(30, 40, green, .{ .position = .absolute, .inset = .{ .top = fixed(150), .left = fixed(10) } }));
+            declare(ui, sized(30, 40, green, .{ .position = .absolute, .inset = &.{ .top = fixed(150), .left = fixed(10) } }));
         }
     }
 };
@@ -1984,9 +1984,9 @@ const Hidden = struct {
         {
             const none_box = ui.open(.{ .display = .none });
             defer ui.close(none_box);
-            declare(ui, sized(50, 50, red, .{ .position = .absolute, .inset = .zero, .z_index = 3, .clickable = true }));
+            declare(ui, sized(50, 50, red, .{ .position = .absolute, .inset = &.zero, .z_index = 3, .clickable = true }));
         }
-        declare(ui, sized(50, 50, blue, .{ .position = .relative, .inset = .{ .left = fixed(10) } }));
+        declare(ui, sized(50, 50, blue, .{ .position = .relative, .inset = &.{ .left = fixed(10) } }));
     }
 };
 

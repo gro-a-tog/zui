@@ -29,11 +29,11 @@ pub fn declare(ui: *zui.Ui) void {
         const list = ui.open(.{ .display = .block, .width = .{ .fixed = 200 }, .height = .{ .fixed = 120 }, .scroll = .vertical, .background = .rgb(0xe5e7eb) });
         defer ui.close(list);
         leaf(ui, high(30, 0xfca5a5, .{}));
-        leaf(ui, high(20, 0xfdba74, .{ .position = .sticky, .inset = .{ .top = px(10) } }));
+        leaf(ui, high(20, 0xfdba74, .{ .position = .sticky, .inset = &.{ .top = px(10) } }));
         leaf(ui, high(150, 0x86efac, .{}));
-        leaf(ui, high(20, 0x93c5fd, .{ .position = .sticky, .inset = .{ .bottom = px(5) } }));
+        leaf(ui, high(20, 0x93c5fd, .{ .position = .sticky, .inset = &.{ .bottom = px(5) } }));
     }
     const frame = ui.open(.{ .display = .block, .width = .{ .fixed = 200 }, .height = .{ .fixed = 100 }, .margin = .{ .top = px(10) }, .background = .rgb(0xe5e7eb) });
     defer ui.close(frame);
-    leaf(ui, high(20, 0xc4b5fd, .{ .position = .sticky, .inset = .{ .top = px(140) } }));
+    leaf(ui, high(20, 0xc4b5fd, .{ .position = .sticky, .inset = &.{ .top = px(140) } }));
 }

@@ -936,9 +936,14 @@ pub const Box = struct {
     /// parent: CSS's `subgrid`.
     subgrid: grid.Axes = .{},
     /// Where the element goes in the grid of its parent: CSS's
-    /// `grid-column` and `grid-row`.
-    grid_column: grid.Placement = .{},
-    grid_row: grid.Placement = .{},
+    /// `grid-column` and `grid-row`, or null for `auto` at both lines. Each
+    /// points at its placement, so that an element in no grid does not
+    /// carry two placements: `&.lines(1, 3)` points at a constant, and a
+    /// placement known only at run time is a variable of the body's,
+    /// `&placement`, which needs to live only until `Ui.open` returns, since
+    /// the tape keeps a copy.
+    grid_column: ?*const grid.Placement = null,
+    grid_row: ?*const grid.Placement = null,
     /// Where the element goes across the width of its grid area: CSS's
     /// `justify-self`. `align_self` places it down the area's height.
     justify_self: grid.SelfAlignment = .auto,
@@ -956,7 +961,8 @@ pub const Box = struct {
     /// the one below shows through the one above.
     opacity: f32 = 1,
     /// A line around its border box that takes no space: CSS's `outline`.
-    outline: ?Outline = null,
+    /// A pointer, as `grid_column` is.
+    outline: ?*const Outline = null,
     /// Layers of gradients and pictures over `background`, the first on
     /// top, as CSS's `background-image` lists them with their sizes,
     /// positions and tiling. The slice must outlive the frame's paint.
@@ -1091,8 +1097,9 @@ pub const Box = struct {
     /// that the fields every element sets keep their places.
     position: Position = .static,
     /// How far its edges stand inside its containing block's, for a
-    /// `position` other than `static`.
-    inset: Inset = .{},
+    /// `position` other than `static`, or null for `auto` on every side:
+    /// `&.zero`, or a pointer as `grid_column` is.
+    inset: ?*const Inset = null,
     /// Its level among the elements of its stacking context, which paint in
     /// ascending order and, within one level, in declaration order: CSS's
     /// `z-index`, with null for `auto`. A level makes the element a
@@ -1204,8 +1211,13 @@ pub const Box = struct {
     /// tape keeps a `Tape.Grid` for it.
     pub inline fn isGrid(box: Box) bool {
         return box.grid != null or box.subgrid.isAny() or box.justify_self != .auto or
-            box.grid_column.start != .auto or box.grid_column.end != .auto or
-            box.grid_row.start != .auto or box.grid_row.end != .auto;
+            isPlaced(box.grid_column) or isPlaced(box.grid_row);
+    }
+
+    /// Whether a placement names a line other than `auto`.
+    inline fn isPlaced(placement: ?*const grid.Placement) bool {
+        const found = placement orelse return false;
+        return found.start != .auto or found.end != .auto;
     }
 
     /// Whether the element paints a shadow, a gradient or an opacity, which

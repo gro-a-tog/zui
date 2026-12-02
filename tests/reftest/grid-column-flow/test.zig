@@ -30,7 +30,7 @@ pub fn declare(ui: *zui.Ui) void {
         words(ui, 1);
     }
     {
-        const item = ui.open(.{ .id = .index(1), .background = .rgb(0x3cb44b), .direction = .row, .wrap = .wrap, .grid_row = .{ .start = .{ .span = .{ .count = 2 } }, .end = .auto } });
+        const item = ui.open(.{ .id = .index(1), .background = .rgb(0x3cb44b), .direction = .row, .wrap = .wrap, .grid_row = &.{ .start = .{ .span = .{ .count = 2 } }, .end = .auto } });
         defer ui.close(item);
         words(ui, 2);
     }
