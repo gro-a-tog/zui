@@ -38,6 +38,9 @@
 //!   children unless it fits its content. One that grows is then as large
 //!   as its share and its padding, its children are laid out as they would
 //!   be anywhere and run past its far edge, and paint measures how far.
+//! - The space a tape lays out in is the content box of its view's slot, a
+//!   column whose one item is the root, so a root whose flexbox grows or
+//!   shrinks it takes its share of the space's height by section 9.7.
 //! - Every edge moves to the nearest device pixel by itself, and a size is
 //!   the distance between two snapped edges. Children are placed from their
 //!   parent's edges as they were before snapping, so edges that coincide
@@ -127,6 +130,7 @@ const css_grid = @import("layout/grid.zig");
 const css_position = @import("layout/position.zig");
 const css_table = @import("layout/table.zig");
 const inline_layout = @import("layout/inline.zig");
+const wrap = @import("text/wrap.zig");
 
 /// What a tape is laid out in.
 pub const Space = struct {
@@ -915,6 +919,7 @@ fn Pass(
             while (c < columns.end[n]) : (c = columns.end[c]) {
                 if (floats != null and pass.isFloat(c)) continue;
                 if (columns.layout[c].height == .percent) columns.rect[c].h = try pass.percentHeight(c, definite);
+                if (columns.kind[c] == .text) try pass.cutExactly(c);
                 _ = stack.place(pass.marginsOf(c, width), columns.rect[c].h);
             }
             if (floats) |found| {
@@ -951,6 +956,39 @@ fn Pass(
             return clampLimits(.vertical, flexbox, extra, definite, height);
         }
 
+        /// Cuts text `c`, a block-level box of a block container, as CSS
+        /// cuts a line no wider than its box, which the pass across left
+        /// `width` wide before its edges moved to device pixels, in its
+        /// entry. The line cache holds a whole line in a box less than a
+        /// device pixel narrower than the line, which snapping can make a
+        /// box that fits it, so a box that was narrower than the line before
+        /// snapping, and holds it whole after, is cut again at that width,
+        /// or just under what the cache holds whole, and takes the width it
+        /// was cut at, so that paint cuts it alike. Only block flow does
+        /// this, where a text fills its container whatever its content.
+        fn cutExactly(pass: Self, c: usize) Error!void {
+            const columns = pass.columns;
+            const rect = &columns.rect[c];
+            const padding = columns.layout[c].padding;
+            const extra = padding.left + padding.right;
+            const exact = pass.scratch.block.entries.items[c].width - extra;
+            const node: Tape.Node = @fromBackingInt(@intCast(c));
+            // A paragraph cuts its lines exactly already, and says so when
+            // asked. A text whose widest row fits in `exact` is cut as CSS
+            // cuts it.
+            const blocks = &pass.scratch.block;
+            blocks.is_paragraph_heard = false;
+            const held = try leafSize(pass.context, node, @max(rect.w - extra, 0));
+            if (blocks.is_paragraph_heard or held.w <= exact + wrap.tolerance) return;
+            const whole = (try leafSize(pass.context, node, null)).w;
+            if (exact + wrap.tolerance >= whole) return;
+            const cut = @max(@min(exact, whole - (wrap.snap + wrap.tolerance) / pass.scale), 0);
+            const height = pass.flowExtent(c, (try leafSize(pass.context, node, cut)).h);
+            if (height == rect.h) return;
+            rect.w = cut + extra;
+            rect.h = height;
+        }
+
         /// The margins that child `c` of a block container offers the
         /// children around it, with a percent of `width`, the width of the
         /// container's content box, and `auto` as zero: its own, and those
@@ -980,11 +1018,13 @@ fn Pass(
             if (pass.floatScratch()) |floats| return pass.floatsArrange(axis, n, start, inner, floats);
             switch (axis) {
                 .horizontal => {
+                    const entries = pass.scratch.block.entries.items;
                     var c = n + 1;
                     while (c < columns.end[n]) : (c = columns.end[c]) {
                         const used = block.widths(inner, pass.declaredAcross(c, inner));
                         columns.rect[c].x = start + used.margin_left;
                         columns.rect[c].w = used.width;
+                        entries[c].width = used.width;
                     }
                 },
                 .vertical => {
@@ -1099,6 +1139,7 @@ fn Pass(
                             const used = block.widths(inner, pass.declaredAcross(c, inner));
                             columns.rect[c].x = start + used.margin_left;
                             columns.rect[c].w = used.width;
+                            pass.scratch.block.entries.items[c].width = used.width;
                             continue;
                         }
                         const flexbox = columns.flexboxOf(c);
@@ -1220,7 +1261,17 @@ fn Pass(
                     const content = try pass.walkBlocks(c, inner_top, floats);
                     if (columns.layout[c].height != .percent) columns.rect[c].h = pass.flowExtent(c, content);
                 } else if (columns.kind[c] == .text) {
-                    columns.rect[c].h = pass.flowExtent(c, try pass.linesAround(c, inner_top, floats));
+                    const lines = try pass.linesAround(c, inner_top, floats);
+                    if (floats.is_heard) {
+                        columns.rect[c].h = pass.flowExtent(c, lines);
+                        try pass.joinOwnFloats(c, inner_top, floats);
+                    } else {
+                        const beside = try pass.textBesideFloats(c, top + at, lines, floats) - top;
+                        if (beside > at) {
+                            at = beside;
+                            is_cleared = true;
+                        }
+                    }
                 } else if (columns.kind[c] == .box) {
                     const beside = try pass.besideFloats(c, top + at, left, width, floats) - top;
                     if (beside > at) {
@@ -1301,7 +1352,8 @@ fn Pass(
         /// The height of the content of leaf `c` laid out around the floats
         /// of the walk, with its content box starting `top` below the root's,
         /// which the leaf callback hands to a paragraph through the float
-        /// scratch. A text that is no paragraph takes no notice.
+        /// scratch. A text that is no paragraph takes no notice, and the
+        /// scratch says so in `is_heard`.
         fn linesAround(pass: Self, c: usize, top: f32, floats: *css_float.Scratch) Error!f32 {
             const columns = pass.columns;
             const layout = &columns.layout[c];
@@ -1312,8 +1364,88 @@ fn Pass(
                 if (area.bottom > top) try floats.asked.append(pass.scratch.gpa, area.seenFrom(x, top, pass.scale));
             }
             floats.is_asking = true;
+            floats.is_heard = false;
             defer floats.is_asking = false;
             return (try leafSize(pass.context, @fromBackingInt(@intCast(c)), width)).h;
+        }
+
+        /// Adds to the floats of the walk those that paragraph `c`, whose
+        /// content box starts `top` below the root's, declares among its
+        /// runs and placed as it laid its lines out, so that what comes
+        /// after it stands clear of them and the root holds them, as CSS 2.2
+        /// section 9.5 has a float in a paragraph float in the paragraph's
+        /// block formatting context.
+        fn joinOwnFloats(pass: Self, c: usize, top: f32, floats: *css_float.Scratch) Allocator.Error!void {
+            const paragraphs = pass.scratch.paragraphs orelse return;
+            const own = paragraphs.kept.items[floats.heard].lines.own.items;
+            if (own.len == 0) return;
+            const columns = pass.columns;
+            const x = columns.rect[c].x + columns.layout[c].padding.left;
+            const scale = pass.scale;
+            for (own) |area| {
+                try floats.areas.append(pass.scratch.gpa, .{
+                    .left = x + area.left / scale,
+                    .right = x + area.right / scale,
+                    .top = top + area.top / scale,
+                    .bottom = top + area.bottom / scale,
+                    .side = area.side,
+                });
+            }
+        }
+
+        /// Places text `c`, a leaf that is no paragraph, whose top border
+        /// edge the flow puts at `flow` and whose content is `content` high
+        /// at the width of its content box. A text cuts all its lines at one
+        /// width, so where a float stands beside it, its content box narrows
+        /// to the room the floats beside all its lines leave, which CSS 2.2
+        /// section 9.5 leaves each line box beside a float, and the text is
+        /// cut again for that room. Where the room holds no line of it, it
+        /// moves down past the floats beside it, as a line box with no room
+        /// for its content does. Returns where its top border edge goes,
+        /// from the top of the root's content box, and leaves its new
+        /// width and height in its rectangle.
+        ///
+        /// Where zui departs from CSS: the lines below the floats keep the
+        /// width of those beside them, where CSS widens each line box that
+        /// no float stands beside.
+        fn textBesideFloats(pass: Self, c: usize, flow: f32, content: f32, floats: *css_float.Scratch) Error!f32 {
+            const columns = pass.columns;
+            const rect = &columns.rect[c];
+            const padding = columns.layout[c].padding;
+            const node: Tape.Node = @fromBackingInt(@intCast(c));
+            const start = rect.x + padding.left;
+            const end = rect.x + rect.w - padding.right;
+            const above = padding.top;
+            var y = flow;
+            var height = content;
+            var band = css_float.room(floats.current(), y + above, y + above + height, start, end);
+            if (!band.has_beside) {
+                rect.h = pass.flowExtent(c, content);
+                try pass.cutExactly(c);
+                return flow;
+            }
+            const least = (try leafSize(pass.context, node, 0)).w;
+            // Each turn narrows the room or moves past a float, so a few
+            // turns settle it; the last stands where floats keep narrowing.
+            for (0..8) |_| {
+                if (band.has_beside and band.width() + css_float.tolerance < least) {
+                    y = (css_float.below(floats.current(), y + above, y + above + height) orelse break) - above;
+                } else {
+                    const cut = @max(band.width(), 0);
+                    height = (try leafSize(pass.context, node, cut)).h;
+                }
+                const next = css_float.room(floats.current(), y + above, y + above + height, start, end);
+                if (next.left == band.left and next.right == band.right and next.has_beside == band.has_beside) break;
+                band = next;
+            }
+            const scale = pass.scale;
+            const left = @round(band.left * scale) / scale;
+            const right = @max(@round(band.right * scale) / scale, left);
+            height = (try leafSize(pass.context, node, right - left)).h;
+            rect.x = left - padding.left;
+            rect.w = right - left + padding.left + padding.right;
+            rect.h = pass.flowExtent(c, height);
+            return y;
         }
 
         /// The extent down of element `c` whose content is `content` high,
@@ -1505,11 +1637,35 @@ fn Pass(
                 .percent => available,
                 .fit, .grow, .fixed => available - before - after,
             };
-            const extent = rootExtent(axis.sizing(layout), axis.offset(flexbox), room, axis.extent(root).*, content);
+            var extent = rootExtent(axis.sizing(layout), axis.offset(flexbox), room, axis.extent(root).*, content);
+            if (axis == .vertical and std.math.isFinite(room)) extent = flexDown(layout, flexbox, extent, room);
             const extra = boxExtra(flexbox, axis.leading(layout.padding) + axis.trailing(layout.padding));
             const bound: ?f32 = if (std.math.isFinite(available)) available else null;
             axis.position(root).* = before;
             axis.extent(root).* = clampLimits(axis, flexbox, extra, bound, extent);
+        }
+
+        /// The height of a root `extent` high in a space `room` high, which
+        /// is the content box of the slot of the root's view: a column whose
+        /// one item is the root. By CSS Flexible Box Layout section 9.7, a
+        /// root that grows takes its share of the room its height leaves,
+        /// all of it with a factor of one or more, and one that shrinks
+        /// gives back what the room lacks, down to its automatic minimum,
+        /// which is its content unless it scrolls or declares a minimum
+        /// (section 4.5).
+        fn flexDown(layout: *const Tape.Layout, flexbox: *const Tape.Flexbox, extent: f32, room: f32) f32 {
+            const flex = flexbox.flex;
+            const base = switch (flex.basis) {
+                .auto, .content => extent,
+                .fixed => |length| @max(length, 0),
+                .percent => |fraction| @max(fraction * room, 0),
+            };
+            if (base < room and flex.grow > 0) return base + (room - base) * @min(flex.grow, 1);
+            if (base > room and flex.shrink > 0) {
+                const least = if (flexbox.min_height == .auto and layout.scroll == .none) base else 0;
+                return @max(room, least);
+            }
+            return base;
         }
 
         /// The root's size with its margins.
@@ -2545,6 +2701,11 @@ fn runParagraphs(
 ) Error!geometry.Size {
     if (positioned and tape.declaredPositions().len != 0) return css_position.run(Error, tape, space, context, leafSize);
     const paragraphs = tape.paragraphScratch().?;
+    if (hasFloatRecord(tape.flexboxes.items)) {
+        try sizeFloats(Error, paragraphs, tape, space.scale, context, leafSize);
+    } else {
+        forgetFloats(paragraphs);
+    }
     try gatherParagraphs(paragraphs, tape);
     const nodes = tape.nodes.slice();
     if (nodes.len == 0) return .{};
@@ -2581,6 +2742,171 @@ fn runParagraphs(
     for (paragraphs.copy_nodes.items, copy.nodes.items(.rect)) |n, rect| rects[n] = rect;
     try placeParagraphs(Error, paragraphs, tape, space.scale, context, leafSize);
     return size;
+}
+
+/// Whether a record of `flexboxes` declares a float.
+fn hasFloatRecord(flexboxes: []const Tape.Flexbox) bool {
+    for (flexboxes) |flexbox| {
+        if (flexbox.float != .none) return true;
+    }
+    return false;
+}
+
+/// Sizes each float that a paragraph of `tape` declares among its runs, as
+/// `inline_layout.floatOf` names them, before any paragraph is laid out:
+/// its elements lay out as a part of their own in a space with no bound,
+/// where a width that fits its content is that content (CSS 2.2 section
+/// 10.3.5 with no room to bound it), and the paragraph keeps the size of
+/// its margin box and the rectangle of each element from that box's
+/// corner, for its lines to place it. It runs before the passes, since the
+/// part shares the layout scratch of the tape, which they use.
+fn sizeFloats(
+    comptime Error: type,
+    paragraphs: *inline_layout.Scratch,
+    tape: *Tape,
+    scale: f32,
+    context: anytype,
+    comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
+) Error!void {
+    const nodes = tape.nodes.slice();
+    const kinds = nodes.items(.kind);
+    const ends = nodes.items(.end);
+    const parents = nodes.items(.parent);
+    const payloads = nodes.items(.payload);
+    const keys = nodes.items(.key);
+    var reset: u32 = std.math.maxInt(u32);
+    // The paragraph being sized, and how many of the floats it had when its
+    // content was built it has met in order.
+    var current: ?*inline_layout.Kept = null;
+    var met: usize = 0;
+    for (paragraphs.kept.items[0..paragraphs.declared.items.len]) |*kept| kept.is_float_met = false;
+    var f: usize = 0;
+    while (f < tape.flexboxes.items.len) : (f += 1) {
+        const n = tape.flexboxes.items[f].node;
+        if (tape.flexboxes.items[f].float == .none or n == 0) continue;
+        // The paragraph it is a float of: the nearest around it, with no
+        // float between them.
+        var at = parents[n];
+        const paragraph: ?u32 = while (true) : (at = parents[at]) {
+            if (kinds[at] == .box and at + 1 < ends[at] and kinds[at + 1] == .text) {
+                if (paragraphs.paragraphOfAnchor(payloads[at + 1])) |p| {
+                    if (paragraphs.declared.items[p].key == keys[at]) break p;
+                }
+            }
+            if (at == 0 or inline_layout.floatOf(tape, at) != .none) break null;
+        };
+        const p = paragraph orelse continue;
+        if (inline_layout.floatOf(tape, n) == .none) continue;
+        const kept = &paragraphs.kept.items[p];
+        if (reset != at) {
+            if (current) |done| {
+                if (met != done.floats.items.len) done.is_shaped = false;
+            }
+            current = kept;
+            kept.is_float_met = true;
+            met = 0;
+            reset = at;
+            const count = ends[at] - at - 1;
+            try kept.float_rects.resize(paragraphs.gpa, count);
+            try kept.float_extents.resize(paragraphs.gpa, count);
+        }
+        const offset = n - at;
+        // A float its content does not hold where it stands, or one whose
+        // size changed, has the paragraph built again.
+        const had = kept.float_extents.items[offset - 1];
+        if (met >= kept.floats.items.len or kept.floats.items[met] != offset) kept.is_shaped = false;
+        met += 1;
+        try sizeFloat(Error, paragraphs, tape, n, at, kept, scale, context, leafSize);
+        if (!std.meta.eql(had, kept.float_extents.items[offset - 1])) kept.is_shaped = false;
+    }
+    if (current) |done| {
+        if (met != done.floats.items.len) done.is_shaped = false;
+    }
+    // A paragraph whose floats the walk met none of has lost them all.
+    for (paragraphs.kept.items[0..paragraphs.declared.items.len]) |*kept| {
+        if (kept.floats.items.len != 0 and !kept.is_float_met) kept.is_shaped = false;
+    }
+}
+
+/// Has each paragraph whose content holds floats built again, for a tape
+/// that declares none any more. A paragraph builds its content from what
+/// it notes of its elements, which a float's side is not part of, so a
+/// float that goes is told here.
+fn forgetFloats(paragraphs: *inline_layout.Scratch) void {
+    for (paragraphs.kept.items[0..paragraphs.declared.items.len]) |*kept| {
+        if (kept.floats.items.len != 0) kept.is_shaped = false;
+    }
+}
+
+/// Lays out float `n` of the paragraph at element `paragraph` as a part of
+/// its own, for `sizeFloats`.
+fn sizeFloat(
+    comptime Error: type,
+    paragraphs: *inline_layout.Scratch,
+    tape: *Tape,
+    n: u32,
+    paragraph: u32,
+    kept: *inline_layout.Kept,
+    scale: f32,
+    context: anytype,
+    comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
+) Error!void {
+    const gpa = paragraphs.gpa;
+    const nodes = tape.nodes.slice();
+    const end = nodes.items(.end)[n];
+    const part = &paragraphs.float_part;
+    part.nodes.clearRetainingCapacity();
+    part.flexboxes.clearRetainingCapacity();
+    part.grids.clearRetainingCapacity();
+    try part.nodes.ensureTotalCapacity(gpa, end - n);
+    for (n..end) |at| {
+        var element = nodes.get(at);
+        element.end -= n;
+        element.parent = if (at == n) 0 else element.parent - n;
+        part.nodes.appendAssumeCapacity(element);
+    }
+    for (tape.flexboxes.items) |flexbox| {
+        if (flexbox.node < n or flexbox.node >= end) continue;
+        var record = flexbox;
+        record.node -= n;
+        // The paragraph's lines place it, and inside the part it is the
+        // root, which floats nowhere.
+        if (record.node == 0) record.float = .none;
+        try part.flexboxes.append(gpa, record);
+    }
+    for (tape.grids.items) |grid| {
+        if (grid.node < n or grid.node >= end) continue;
+        var record = grid;
+        record.node -= n;
+        try part.grids.append(gpa, record);
+    }
+    const Leaf = FloatLeaf(Error, @TypeOf(context), leafSize);
+    part.layout_scratch = tape.layout_scratch;
+    defer part.layout_scratch = null;
+    const unbounded = std.math.inf(f32);
+    // `inline_layout.floatOf` leaves out a float that holds a paragraph, so
+    // the part lays out by the passes alone, which keeps its leaf type from
+    // coming back here inside another.
+    const size = try runCopy(Error, part, .{ .width = unbounded, .height = unbounded, .scale = scale }, Leaf{ .context = context, .first = n }, Leaf.size);
+    kept.float_extents.items[n - paragraph - 1] = size;
+    for (part.nodes.items(.rect), n - paragraph - 1..) |rect, offset| kept.float_rects.items[offset] = rect;
+}
+
+/// The leaf callback of the part that `sizeFloat` lays out, which hands
+/// each leaf to `leafSize` by its index on the tape, `first` past its own.
+fn FloatLeaf(
+    comptime Error: type,
+    comptime Context: type,
+    comptime leafSize: fn (Context, node: Tape.Node, width: ?f32) Error!geometry.Size,
+) type {
+    return struct {
+        context: Context,
+        first: u32,
+
+        fn size(leaf: @This(), node: Tape.Node, width: ?f32) Error!geometry.Size {
+            return leafSize(leaf.context, @fromBackingInt(leaf.first + @backingInt(node)), width);
+        }
+    };
 }
 
 /// Gathers into the paragraph scratch a copy of `tape` in which each
@@ -2665,6 +2991,7 @@ fn ParagraphLeaf(
             const at = leaf.nodes[@backingInt(node)];
             // A box is a leaf of the copy only when it is a paragraph.
             if (leaf.kinds[at] != .box) return leafSize(leaf.context, @fromBackingInt(at), width);
+            leaf.scratch.block.is_paragraph_heard = true;
             if (leaf.scratch.floats) |floats| try aroundFloats(leaf.scratch.paragraphs.?, floats, at);
             return leafSize(leaf.context, @fromBackingInt(at + 1), width);
         }
@@ -2684,6 +3011,106 @@ fn runCopy(
     return runAs(false, false, Error, copy, space, leaf, leafSize);
 }
 
+/// The least width the root of `tape` and its padding can take without its
+/// content running out, CSS's min-content size, which a width that shrinks
+/// to fit is never narrower than (CSS 2.2 sections 10.3.5 and 10.3.7). It
+/// takes the tape as `run` laid it out last in `space`, and leaves its
+/// rectangles half written, so `run` lays it out again after it.
+pub fn leastWidth(
+    comptime Error: type,
+    tape: *Tape,
+    space: Space,
+    context: anytype,
+    comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
+) Error!f32 {
+    if (tape.nodes.len == 0) return 0;
+    if (tape.declaredParagraphs().len == 0) return leastOfBoxes(Error, tape, space, context, leafSize);
+    const paragraphs = tape.paragraphScratch().?;
+    try gatherParagraphs(paragraphs, tape);
+    const Leaf = ParagraphLeaf(Error, @TypeOf(context), leafSize);
+    const leaf: Leaf = .{ .context = context, .nodes = paragraphs.copy_nodes.items, .kinds = tape.nodes.items(.kind), .scratch = tape.layout_scratch.? };
+    const copy = &paragraphs.copy;
+    copy.layout_scratch = tape.layout_scratch;
+    defer copy.layout_scratch = null;
+    return leastOfBoxes(Error, copy, space, leaf, Leaf.size);
+}
+
+/// `leastWidth` for a tape with no paragraph, through the tape of boxes
+/// where an element makes none.
+fn leastOfBoxes(
+    comptime Error: type,
+    tape: *Tape,
+    space: Space,
+    context: anytype,
+    comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
+) Error!f32 {
+    const scratch = tape.layout_scratch orelse return leastOf(false, false, Error, tape, space, context, leafSize);
+    if (!hasBoxless(tape.flexboxes.items)) {
+        if (tape.grids.items.len != 0) return leastOf(true, true, Error, tape, space, context, leafSize);
+        return leastOf(true, false, Error, tape, space, context, leafSize);
+    }
+    try gatherBoxes(scratch, tape);
+    const boxes = &scratch.block.boxes;
+    if (boxes.nodes.len == 0) return 0;
+    const Leaf = BoxLeaf(Error, @TypeOf(context), leafSize);
+    const leaf: Leaf = .{ .context = context, .nodes = scratch.block.nodes.items };
+    boxes.layout_scratch = scratch;
+    defer boxes.layout_scratch = null;
+    if (boxes.grids.items.len != 0) return leastOf(true, true, Error, boxes, space, leaf, Leaf.size);
+    return leastOf(true, false, Error, boxes, space, leaf, Leaf.size);
+}
+
+/// `leastWidth` over the passes that `runAs` would lay `tape` out by.
+fn leastOf(
+    comptime flexible: bool,
+    comptime gridded: bool,
+    comptime Error: type,
+    tape: *Tape,
+    space: Space,
+    context: anytype,
+    comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
+) Error!f32 {
+    const nodes = tape.nodes.slice();
+    if (nodes.len == 0) return 0;
+    const scratch: *Tape.LayoutScratch = if (flexible) tape.layout_scratch.? else undefined;
+    var has_table = false;
+    if (flexible) {
+        const index = &scratch.flexbox_index;
+        try index.resize(scratch.gpa, nodes.len);
+        @memset(index.items, Tape.Flexbox.none);
+        for (tape.flexboxes.items, 0..) |flexbox, i| {
+            index.items[flexbox.node] = @intCast(i);
+            has_table = has_table or flexbox.display.isTableKind();
+        }
+    }
+    if (gridded) {
+        const index = &scratch.grid_index;
+        try index.resize(scratch.gpa, nodes.len);
+        @memset(index.items, Tape.Grid.none);
+        for (tape.grids.items, 0..) |record, i| index.items[record.node] = @intCast(i);
+    }
+    const P = Pass(flexible, gridded, Error, @TypeOf(context), leafSize);
+    var pass: P = .{
+        .columns = .{
+            .kind = nodes.items(.kind),
+            .end = nodes.items(.end),
+            .layout = nodes.items(.layout),
+            .flexbox = if (flexible) scratch.flexbox_index.items else &.{},
+            .flexboxes = if (flexible) tape.flexboxes.items else &.{},
+            .grid = if (gridded) scratch.grid_index.items else &.{},
+            .grids = if (gridded) tape.grids.items else &.{},
+            .rect = nodes.items(.rect),
+        },
+        .context = context,
+        .scale = space.scale,
+        .scratch = scratch,
+        .tables = if (flexible) null else {},
+    };
+    if (flexible and has_table) pass.tables = try prepareTables(scratch, tape, pass.columns, space.scale);
+    if (gridded) try prepareGrids(scratch, tape.grids.items, pass.columns);
+    return pass.minContent(0);
+}
+
 /// Gives the lines of the paragraph at element `node` the floats that the
 /// walk of its block formatting context asks it to lay out around, and has
 /// it laid out again when they changed. Asked by anything else, the
@@ -2691,9 +3118,11 @@ fn runCopy(
 /// moved lays no line out again: the pass going up, which measures each
 /// paragraph as if no float were there, has its heights replaced by the
 /// walk's wherever a float stands.
-fn aroundFloats(paragraphs: *inline_layout.Scratch, floats: *const css_float.Scratch, node: u32) Allocator.Error!void {
+fn aroundFloats(paragraphs: *inline_layout.Scratch, floats: *css_float.Scratch, node: u32) Allocator.Error!void {
     if (!floats.is_asking) return;
     const index = std.sort.binarySearch(inline_layout.Found, paragraphs.found.items, node, orderFound) orelse return;
+    floats.is_heard = true;
+    floats.heard = paragraphs.found.items[index].paragraph;
     const lines = &paragraphs.kept.items[paragraphs.found.items[index].paragraph].lines;
     lines.is_asked = true;
     const asked = floats.asked.items;
@@ -2895,6 +3324,7 @@ fn gatherBoxes(scratch: *Tape.LayoutScratch, tape: *Tape) Allocator.Error!void {
     const ends = nodes.items(.end);
     const parents = nodes.items(.parent);
     const rects = nodes.items(.rect);
+    const kinds = nodes.items(.kind);
     // A tape's records need not follow its elements, so each element finds
     // its own through an index.
     const index = &scratch.flexbox_index;
@@ -2913,7 +3343,9 @@ fn gatherBoxes(scratch: *Tape.LayoutScratch, tape: *Tape) Allocator.Error!void {
             hidden_end = ends[i];
             try kept.hidden.append(gpa, @intCast(i));
         }
-        if (i < hidden_end or (display == .contents and i != 0)) {
+        // A slot whose `display` is `contents` stays, as the leaf that the
+        // first element of its view stands in for.
+        if (i < hidden_end or (display == .contents and i != 0 and kinds[i] != .slot)) {
             rects[i] = .{};
             continue;
         }

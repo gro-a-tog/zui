@@ -961,7 +961,10 @@ pub fn endRender(core: *Self, index: u32) void {
 /// The context `layout.run` hands back with each leaf it sizes: the rows,
 /// which do not move during layout, the tape being laid out, and the text
 /// system, a `System`, that sizes the tape's texts.
-fn Leaf(comptime System: type) type {
+///
+/// With `standing_in`, a slot of the tape may have a `display` of
+/// `contents`, and the view it mounts is sized as `standIn` has it.
+fn Leaf(comptime System: type, comptime standing_in: bool) type {
     return struct {
         core: *Self,
         system: *System,
@@ -978,7 +981,10 @@ fn Leaf(comptime System: type) type {
             const payload = leaf.payloads[@backingInt(node)];
             return switch (leaf.kinds[@backingInt(node)]) {
                 .box, .icon => unreachable,
-                .slot => core.viewSize(leaf.system, leaf.views, payload, width),
+                .slot => if (standing_in and isStandIn(leaf.tape, @backingInt(node)))
+                    core.viewSizeFilling(leaf.system, leaf.views, payload, width)
+                else
+                    core.viewSize(leaf.system, leaf.views, payload, width),
                 .text => text_element.measure(leaf.system, core.gpa, leaf.tape, payload, core.scene.scale, core.frame, width),
             };
         }
@@ -1023,7 +1029,13 @@ fn isLaidOut(views: *const Rows.Slice, index: u32, width: f32, height: f32) bool
 
 /// Lays out the tape of view `index` in `width` by `height`, and then the
 /// views it mounts in the content boxes of their slots. Returns the size of
-/// the view. Nothing runs for a view that `isLaidOut`.
+/// the view. Nothing runs for a view that `isLaidOut`. A tape with a
+/// flexbox record is readied first by `prepareFlexboxView`.
+///
+/// A second body with the code of this one, made generic over the leaf
+/// that `layoutStandingIn` uses, cost a frame of the benchmark's table that
+/// scrolls past its rows 206 instructions more, as `zig build bench-check`
+/// counted them, so `layoutStandingIn` repeats it.
 ///
 /// The rows come by pointer, as they do to `viewSize`. Handed over as one
 /// value, each layout of a view copied all of them twice, once for its
@@ -1041,8 +1053,12 @@ fn layoutView(core: *Self, system: anytype, noalias views: *const Rows.Slice, in
         marks.paint = true;
     }
     const tape = &views.items(.tape)[index];
+    if (tape.flexboxes.items.len != 0) {
+        @branchHint(.unlikely);
+        if (prepareFlexboxView(views, index)) return core.layoutStandingIn(system, views, index, width, height);
+    }
     const nodes = tape.nodes.slice();
-    const leaf: Leaf(System) = .{
+    const leaf: Leaf(System, false) = .{
         .core = core,
         .system = system,
         .views = views,
@@ -1050,7 +1066,7 @@ fn layoutView(core: *Self, system: anytype, noalias views: *const Rows.Slice, in
         .kinds = nodes.items(.kind),
         .payloads = nodes.items(.payload),
     };
-    const size = try layout.run(System.Error, tape, .{ .width = width, .height = height, .scale = core.scene.scale }, leaf, Leaf(System).size);
+    const size = try layout.run(System.Error, tape, .{ .width = width, .height = height, .scale = core.scene.scale }, leaf, Leaf(System, false).size);
     marks.layout = false;
     views.items(.space)[index] = .{ .width = width, .height = height };
     views.items(.size)[index] = size;
@@ -1070,6 +1086,163 @@ fn layoutView(core: *Self, system: anytype, noalias views: *const Rows.Slice, in
         _ = try core.layoutView(system, views, child, child_width, child_height);
     }
     return size;
+}
+
+/// Readies view `index`, whose tape declares a flexbox record, for its
+/// layout, and returns whether a slot of its tape has a `display` of
+/// `contents`, which `standIn` readied. A root whose flexbox grows or
+/// shrinks it takes the height of the space it lays out in, as the one item
+/// of its slot's column (`layout.run` sizes it so), and so lays out again
+/// when that height changes. Out of line, so that a view with no flexbox
+/// record pays one test for both.
+noinline fn prepareFlexboxView(views: *const Rows.Slice, index: u32) bool {
+    const tape = &views.items(.tape)[index];
+    const flexboxes = tape.flexboxes.items;
+    if (flexboxes[0].node == 0 and (flexboxes[0].flex.grow > 0 or flexboxes[0].flex.shrink > 0)) {
+        views.items(.dirty)[index].takes_height = true;
+    }
+    return standIn(views, tape);
+}
+
+/// The rest of `layoutView` for a view with a slot whose `display` is
+/// `contents`: the view mounted in such a slot is sized and laid out as
+/// `Filling` has it. Out of line, and through a leaf of a type of its own,
+/// so that the passes that `layoutView` runs keep the one caller that LLVM
+/// inlines them into.
+noinline fn layoutStandingIn(core: *Self, system: anytype, noalias views: *const Rows.Slice, index: u32, width: f32, height: f32) @TypeOf(system.*).Error!geometry.Size {
+    const System = @TypeOf(system.*);
+    const tape = &views.items(.tape)[index];
+    const nodes = tape.nodes.slice();
+    const leaf: Leaf(System, true) = .{
+        .core = core,
+        .system = system,
+        .views = views,
+        .tape = tape,
+        .kinds = nodes.items(.kind),
+        .payloads = nodes.items(.payload),
+    };
+    const size = try layout.run(System.Error, tape, .{ .width = width, .height = height, .scale = core.scene.scale }, leaf, Leaf(System, true).size);
+    views.items(.dirty)[index].layout = false;
+    views.items(.space)[index] = .{ .width = width, .height = height };
+    views.items(.size)[index] = size;
+    core.stats.layouts += 1;
+
+    const rects = nodes.items(.rect);
+    const layouts = nodes.items(.layout);
+    const slots = views.items(.slot);
+    for (views.items(.children)[index].items) |child| {
+        const slot = slots[child];
+        const rect = rects[slot];
+        const padding = layouts[slot].padding;
+        const child_width = @max(rect.w - padding.left - padding.right, 0);
+        const child_height = @max(rect.h - padding.top - padding.bottom, 0);
+        if (isLaidOut(views, child, child_width, child_height)) continue;
+        if (isStandIn(tape, slot)) {
+            _ = try core.layoutFilling(system, views, child, child_width, child_height);
+        } else {
+            _ = try core.layoutView(system, views, child, child_width, child_height);
+        }
+    }
+    return size;
+}
+
+/// Gives each slot of `tape` whose `display` is `contents` what the first
+/// element of the view it mounts declares of its size and its place among
+/// its siblings: its width, its height, its margins and its flexbox, with
+/// no padding, no border and nothing painted. css-display-3 section 2.5
+/// has such a slot make no box, and puts its contents in its place, so the
+/// view's first element stands in the slot's parent's layout as the slot.
+/// The view then fills the slot, as `Filling` lays it out, and lays out
+/// again whenever the slot's size changes. Returns whether there was such
+/// a slot.
+///
+/// A body declares the slot again each time its parent runs, and a sheet
+/// may restyle it, so this runs before each layout of the parent.
+///
+/// Where zui departs from CSS: a slot that grows is a leaf that grows, and
+/// gives its parent none of its view's content, where the element in its
+/// place would.
+fn standIn(views: *const Rows.Slice, tape: *Tape) bool {
+    const nodes = tape.nodes.slice();
+    const kinds = nodes.items(.kind);
+    var found = false;
+    for (tape.flexboxes.items) |*record| {
+        if (record.display != .contents or kinds[record.node] != .slot) continue;
+        found = true;
+        const slot = record.node;
+        const child = nodes.items(.payload)[slot];
+        const view_tape = &views.items(.tape)[child];
+        if (view_tape.nodes.len == 0) continue;
+        const first = view_tape.nodes.items(.layout)[0];
+        const layouts = &nodes.items(.layout)[slot];
+        layouts.width = first.width;
+        layouts.height = first.height;
+        layouts.padding = .{};
+        layouts.scroll = .none;
+        nodes.items(.paint)[slot] = .{ .background = .transparent, .border_color = .transparent, .border_widths = .{}, .radius = .{} };
+        var stand: Tape.Flexbox = if (view_tape.flexboxes.items.len != 0 and view_tape.flexboxes.items[0].node == 0) view_tape.flexboxes.items[0] else .{ .node = 0 };
+        stand.node = slot;
+        stand.display = .contents;
+        record.* = stand;
+        const marks = &views.items(.dirty)[child];
+        marks.takes_width = true;
+        marks.takes_height = true;
+    }
+    return found;
+}
+
+/// Whether slot `slot` of `tape` has a `display` of `contents`.
+fn isStandIn(tape: *const Tape, slot: u32) bool {
+    const found = std.sort.binarySearch(Tape.Flexbox, tape.flexboxes.items, slot, orderFlexbox) orelse return false;
+    return tape.flexboxes.items[found].display == .contents;
+}
+
+fn orderFlexbox(node: u32, record: Tape.Flexbox) std.math.Order {
+    return std.math.order(node, record.node);
+}
+
+/// The first element of a view whose slot's `display` is `contents`, which
+/// fills the slot while the view lays out: the slot took what the element
+/// declares of its size and its place, as `standIn` gave it, so the element
+/// grows both ways, with no margin and no limit of its own. `begin` keeps
+/// what the element declared, and `end` puts it back.
+const Filling = struct {
+    layout: Tape.Layout,
+    flexbox: ?Tape.Flexbox,
+
+    fn begin(tape: *Tape) Filling {
+        const first = &tape.nodes.items(.layout)[0];
+        const flexboxes = tape.flexboxes.items;
+        const record: ?*Tape.Flexbox = if (flexboxes.len != 0 and flexboxes[0].node == 0) &flexboxes[0] else null;
+        const kept: Filling = .{ .layout = first.*, .flexbox = if (record) |found| found.* else null };
+        first.width = .fill;
+        first.height = .fill;
+        if (record) |found| found.* = .{ .node = 0, .display = found.display, .reverse = found.reverse, .wrap = found.wrap, .line_gap = found.line_gap, .align_content = found.align_content, .contain = found.contain };
+        return kept;
+    }
+
+    fn end(kept: Filling, tape: *Tape) void {
+        tape.nodes.items(.layout)[0] = kept.layout;
+        if (kept.flexbox) |record| tape.flexboxes.items[0] = record;
+    }
+};
+
+/// `viewSize` for view `index`, whose slot's `display` is `contents`, as
+/// `Filling` lays it out. It keeps no size of its own past the layout's,
+/// so that `viewSize` keeps the one caller that LLVM inlines it into.
+fn viewSizeFilling(core: *Self, system: anytype, noalias views: *const Rows.Slice, index: u32, width: ?f32) @TypeOf(system.*).Error!geometry.Size {
+    const unbounded = std.math.inf(f32);
+    return core.layoutFilling(system, views, index, width orelse unbounded, unbounded);
+}
+
+/// `layoutView` for view `index`, whose slot's `display` is `contents`, as
+/// `Filling` lays it out.
+fn layoutFilling(core: *Self, system: anytype, noalias views: *const Rows.Slice, index: u32, width: f32, height: f32) @TypeOf(system.*).Error!geometry.Size {
+    const tape = &views.items(.tape)[index];
+    if (tape.nodes.len == 0) return core.layoutView(system, views, index, width, height);
+    const kept: Filling = .begin(tape);
+    defer kept.end(tape);
+    return core.layoutView(system, views, index, width, height);
 }
 
 /// Makes room for one more view to paint. Out of line, so that
@@ -2166,6 +2339,107 @@ test "a view whose first element fills takes the height its slot ends up with" {
     window.invalidate();
     try window.frame();
     try testing.expectEqual(FrameStats{ .views_rendered = 1, .layouts = 1, .segments_painted = 1, .placements = 2 }, window.core.stats);
+}
+
+/// A view in a slot that takes the height its column leaves, whose root
+/// holds a list that scrolls and a foot, both sized by flexbox as a sheet's
+/// `flex: auto` and `min-height: 0` size them.
+const Held = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Held, ui: *Ui, _: Props) !void {
+        const column = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(column);
+        ui.close(ui.open(.{ .width = .fill, .height = .{ .fixed = 20 }, .background = .rgb(0xa) }));
+        _ = ui.mount(List, .{}, .{ .width = .fill, .flex = .auto, .min_height = .zero });
+        ui.close(ui.open(.{ .width = .fill, .height = .{ .fixed = 20 }, .background = .rgb(0xc) }));
+    }
+
+    const List = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *List, ui: *Ui, _: List.Props) !void {
+            const top = ui.open(.{ .width = .fill, .flex = .auto, .min_height = .zero });
+            defer ui.close(top);
+            {
+                const rows = ui.open(.{ .width = .fill, .flex = .auto, .scroll = .vertical, .background = .rgb(0xb) });
+                defer ui.close(rows);
+                for (0..20) |_| ui.close(ui.open(.{ .width = .fill, .height = .{ .fixed = 30 } }));
+            }
+            ui.close(ui.open(.{ .width = .fill, .height = .{ .fixed = 20 }, .background = .rgb(0xe) }));
+        }
+    };
+};
+
+test "a view whose root shrinks by flexbox is held to the height its slot ends up with" {
+    const gpa = testing.allocator;
+    var window: TestWindow = try .init(gpa, testing.io, Held, .{}, .{ .size = .{ .w = 100, .h = 200 } });
+    defer window.deinit();
+    try window.frame();
+    // The slot takes the 160 between the parent's two bars. The view's root
+    // asks for its rows, 600, and the foot, and shrinks to the slot, as the
+    // one item of a column 160 high, and the list gives up what the foot
+    // needs (css-flexbox-1 section 9.7).
+    const records = try window.renderer.records(gpa);
+    defer gpa.free(records);
+    try testing.expectEqualSlices(Rect, &.{
+        .{ .w = 100, .h = 20 },
+        .{ .y = 20, .w = 100, .h = 140 },
+        .{ .y = 160, .w = 100, .h = 20 },
+        .{ .y = 180, .w = 100, .h = 20 },
+    }, &.{ records[0].rect, records[1].rect, records[2].rect, records[3].rect });
+}
+
+/// A sidebar and a pane in a row, and in the pane a bar and a slot whose
+/// `display` is `contents`, mounting a view whose first element fills the
+/// pane by flexbox and has a margin.
+const Contents = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Contents, ui: *Ui, _: Props) !void {
+        const row = ui.open(.{ .direction = .row, .width = .fill, .height = .fill });
+        defer ui.close(row);
+        ui.close(ui.open(.{ .width = .{ .fixed = 40 }, .height = .fill, .background = .rgb(0xa) }));
+        const pane = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(pane);
+        ui.close(ui.open(.{ .width = .fill, .height = .{ .fixed = 20 }, .background = .rgb(0xb) }));
+        _ = ui.mount(Note, .{}, .{ .display = .contents, .padding = .all(7), .background = .rgb(0xf) });
+    }
+
+    const Note = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Note, ui: *Ui, _: Note.Props) !void {
+            const page = ui.open(.{ .width = .fill, .flex = .{ .grow = 1 }, .margin = .all(5), .background = .rgb(0xc) });
+            defer ui.close(page);
+            ui.close(ui.open(.{ .width = .{ .fixed = 30 }, .height = .{ .fixed = 10 }, .background = .rgb(0xd) }));
+        }
+    };
+};
+
+test "a slot whose display is contents makes no box, and the first element of its view stands in its place (css-display-3 2.5)" {
+    const gpa = testing.allocator;
+    var window: TestWindow = try .init(gpa, testing.io, Contents, .{}, .{ .size = .{ .w = 200, .h = 100 } });
+    defer window.deinit();
+    try window.frame();
+    // The slot paints nothing of its own, and its padding takes no room.
+    // The view's element is an item of the pane: it fills its width less
+    // its margins, and grows down the 80 the bar leaves, less its margins.
+    const records = try window.renderer.records(gpa);
+    defer gpa.free(records);
+    try testing.expectEqualSlices(Record, &.{
+        .quad(.{ .rect = .{ .w = 40, .h = 100 }, .background = .rgb(0xa) }),
+        .quad(.{ .rect = .{ .x = 40, .w = 160, .h = 20 }, .background = .rgb(0xb) }),
+        .quad(.{ .rect = .{ .x = 45, .y = 25, .w = 150, .h = 70 }, .background = .rgb(0xc) }),
+        .quad(.{ .rect = .{ .x = 45, .y = 25, .w = 30, .h = 10 }, .background = .rgb(0xd) }),
+    }, records);
+
+    // A wider window lays the view out again in its new place.
+    try window.dispatch(.{ .resize = .{ .size = .{ .w = 300, .h = 120 }, .scale = 1 } });
+    try window.frame();
+    const wider = try window.renderer.records(gpa);
+    defer gpa.free(wider);
+    try testing.expectEqual(Rect{ .x = 45, .y = 25, .w = 250, .h = 90 }, wider[2].rect);
 }
 
 test "a resize lays out what takes its size from the window, and the renderer hears the size in device pixels" {
