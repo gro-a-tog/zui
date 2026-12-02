@@ -66,6 +66,10 @@ viewporter: ?*wp.Viewporter = null,
 cursor_shape_manager: ?*wp.CursorShapeManagerV1 = null,
 /// Lets a window ask for attention. Without it the request does nothing.
 activation: ?*xdg.ActivationV1 = null,
+/// Gives each window a handle that another client, such as the desktop
+/// portal, names it by to put a dialog above it. Without it a window has
+/// no handle.
+exporter: ?*zxdg.ExporterV2 = null,
 /// The displays.
 outputs: Outputs,
 /// The generation of the displays when `wait` last returned.
@@ -203,6 +207,7 @@ fn destroyGlobals(connection: *Connection) void {
     connection.input_method.deinit(connection.gpa);
     connection.seat.deinit();
     connection.outputs.deinit();
+    if (connection.exporter) |exporter| exporter.destroy();
     if (connection.activation) |activation| activation.destroy();
     if (connection.cursor_shape_manager) |manager| manager.destroy();
     if (connection.viewporter) |viewporter| viewporter.destroy();
@@ -458,6 +463,8 @@ fn bind(connection: *Connection, global: Global) Allocator.Error!void {
         if (connection.cursor_shape_manager == null) connection.cursor_shape_manager = try registry.bind(global.name, wp.CursorShapeManagerV1, global.version);
     } else if (offers(global, xdg.ActivationV1)) {
         if (connection.activation == null) connection.activation = try registry.bind(global.name, xdg.ActivationV1, global.version);
+    } else if (offers(global, zxdg.ExporterV2)) {
+        if (connection.exporter == null) connection.exporter = try registry.bind(global.name, zxdg.ExporterV2, global.version);
     } else if (offers(global, wl.Output)) {
         try connection.outputs.add(registry, global.name, global.version);
     } else if (offers(global, zxdg.OutputManagerV1)) {
@@ -521,6 +528,7 @@ test offers {
     try std.testing.expect(offers(.{ .name = 26, .interface = "wl_output", .version = 4 }, wl.Output));
     try std.testing.expect(offers(.{ .name = 18, .interface = "zxdg_output_manager_v1", .version = 3 }, zxdg.OutputManagerV1));
     try std.testing.expect(offers(.{ .name = 30, .interface = "xdg_activation_v1", .version = 1 }, xdg.ActivationV1));
+    try std.testing.expect(offers(.{ .name = 31, .interface = "zxdg_exporter_v2", .version = 1 }, zxdg.ExporterV2));
 }
 
 test "a display that goes away leaves the windows that were on it" {
