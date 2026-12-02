@@ -516,7 +516,7 @@ fn buildParagraph(
             item_end = shaped.units.items[end].text_end;
         }
         if (item_end > unit.text_start) {
-            const ref = try system.line(gpa, .none, shaped.text.items[unit.text_start..item_end], run.font, run.size * scale, null);
+            const ref = try system.item(gpa, shaped.text.items[unit.text_start..item_end], run.font, run.size * scale, opportunities.items, unit.text_start);
             try builder.addItem(own_gpa, unit.text_start, system.lines.at(ref).glyphs);
         }
         u = end;

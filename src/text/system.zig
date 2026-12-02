@@ -127,6 +127,49 @@ pub fn System(comptime Stack: type) type {
             });
         }
 
+        /// Finds or shapes a stretch of a paragraph's text, `bytes`, in a
+        /// font at a size of `px` device pixels, as `line` does a text, with
+        /// the places a line may break in it that the paragraph found:
+        /// `opportunities`, what `line_break.opportunities` gave for the
+        /// paragraph's text, in which the stretch starts at byte `start`. A
+        /// paragraph's breaks follow from all of its text, so the stretch
+        /// takes them, and line breaking reads the text once. Its line has
+        /// a key of its own, so a text with the same bytes finds its own
+        /// line, with its own breaks.
+        pub fn item(
+            system: *Self,
+            gpa: Allocator,
+            bytes: []const u8,
+            font: text.Font,
+            px: f32,
+            opportunities: []const line_break.Break,
+            start: u32,
+        ) Error!text.LineRef {
+            const size = text.GlyphKey.sizeFromPixels(px);
+            const key: LineCache.Key = .init(bytes, font, size, LineCache.paragraph_item);
+            if (system.lines.find(key, bytes)) |found| return found;
+
+            const face = try system.matchFont(gpa, font);
+            const shaped_px = @as(f32, @floatFromInt(size)) / 64;
+            system.opportunities.clearRetainingCapacity();
+            const end = start + @as(u32, @intCast(bytes.len));
+            const first = std.sort.lowerBound(line_break.Break, opportunities, start + 1, orderBreak);
+            for (opportunities[first..]) |opportunity| {
+                if (opportunity.offset > end) break;
+                try system.opportunities.append(gpa, .{ .offset = opportunity.offset - start, .mandatory = opportunity.mandatory });
+            }
+            try system.shapeSegments(gpa, bytes, face, shaped_px);
+            return system.lines.insert(gpa, key, bytes, .{
+                .glyphs = system.glyphs.items,
+                .breaks = system.breaks.items,
+                .metrics = system.stack.metrics(face, shaped_px),
+            });
+        }
+
+        fn orderBreak(offset: u32, opportunity: line_break.Break) std.math.Order {
+            return std.math.order(offset, opportunity.offset);
+        }
+
         /// Gives a line the ellipsis of its font at its size, which a cut
         /// with `ellipsis` needs. The first line of a font and a size shapes
         /// it, and every later one copies what that shaped.
@@ -254,10 +297,20 @@ pub fn System(comptime Stack: type) type {
 
         /// Shapes a text into `glyphs` and `breaks`.
         fn shape(system: *Self, gpa: Allocator, bytes: []const u8, face: text.FontId, px: f32) !void {
-            system.glyphs.clearRetainingCapacity();
             system.opportunities.clearRetainingCapacity();
-            system.breaks.clearRetainingCapacity();
             try line_break.opportunities(gpa, bytes, &system.opportunities);
+            try system.shapeSegments(gpa, bytes, face, px);
+        }
+
+        /// Shapes a text into `glyphs` and `breaks`, with the places a line
+        /// may break in it that `opportunities` holds. Inline, so that
+        /// `shape` compiles as it did before `item` shared this with it:
+        /// out of line, a frame of the benchmark's text scene, which shapes
+        /// nothing, cost 4,000 instructions more, as `zig build bench-check`
+        /// counted them.
+        inline fn shapeSegments(system: *Self, gpa: Allocator, bytes: []const u8, face: text.FontId, px: f32) !void {
+            system.glyphs.clearRetainingCapacity();
+            system.breaks.clearRetainingCapacity();
             var segments: wrap.SegmentIterator = .{ .bytes = bytes, .opportunities = system.opportunities.items };
             var pen: f32 = 0;
             while (segments.next()) |segment| {

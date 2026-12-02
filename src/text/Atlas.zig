@@ -52,12 +52,14 @@ bitmap: std.ArrayList(u8) = .empty,
 generation: u32 = 0,
 /// How many times `get` and `getIcon` ran.
 lookups: u64 = 0,
-/// The glyphs `get` found last, each in the slot that a hash of its key
-/// picks, which it reads before `glyphs`: one compare of one integer, where
-/// the map probes and compares each field of a key. A key that a later one
-/// shares a slot with is found in `glyphs` again. Empty until the first
-/// `get`.
+/// The glyphs `get` found last, each in one of the two slots of the set
+/// that a hash of its key picks, which it reads before `glyphs`: a compare
+/// of one integer for each slot, where the map probes and compares each
+/// field of a key. A key that two later ones share a set with is found in
+/// `glyphs` again. Empty until the first `get`.
 recent: []Recent = &.{},
+/// The last glyph `get` found whose key does not pack.
+wide: Glyph = undefined,
 /// How many cells of pictures `addImage` uploaded.
 images_uploaded: u64 = 0,
 
@@ -86,10 +88,11 @@ const Recent = struct {
     glyph: Glyph = undefined,
 };
 
-/// The slots of `recent` as a power of two: room for the glyphs of a few
-/// faces at a few sizes, at each of the four places within a pixel, in 48
-/// KiB.
-const recent_bits = 11;
+/// The sets of two slots of `recent` as a power of two: room for the glyphs
+/// of a few faces at a few sizes, at each of the four places within a
+/// pixel, in 48 KiB. With one slot to a hash, the 324 glyphs of a paragraph
+/// in three faces met often enough in a slot to miss 500 times a frame.
+const recent_bits = 10;
 
 /// A glyph's key in one integer that is never 0, or null when its glyph or
 /// its size is too large to fit, and only `glyphs` holds it.
@@ -98,8 +101,11 @@ fn packKey(key: text.GlyphKey) ?u64 {
     return @as(u64, key.glyph) | (@as(u64, @backingInt(key.font)) << 24) | (@as(u64, key.subpixel_x) << 40) | ((@as(u64, key.size) + 1) << 42);
 }
 
-fn recentIndex(tag: u64) usize {
-    return @intCast((tag *% 0x9e3779b97f4a7c15) >> (64 - recent_bits));
+/// The two slots of `recent` that may hold the key packed in `tag`, the one
+/// found last first.
+fn recentSet(atlas: *Atlas, tag: u64) *[2]Recent {
+    const index: usize = @intCast((tag *% 0x9e3779b97f4a7c15) >> (64 - recent_bits));
+    return atlas.recent[2 * index ..][0..2];
 }
 
 /// The clear texels on each side of a glyph's bitmap.
@@ -405,28 +411,42 @@ pub fn clear(atlas: *Atlas) void {
 /// A glyph larger than `max_glyph_size` is kept as an empty one.
 pub inline fn get(atlas: *Atlas, gpa: Allocator, stack: anytype, key: text.GlyphKey, target: *scene.Scene) !Glyph {
     atlas.lookups += 1;
-    const tag = packKey(key) orelse return atlas.find(gpa, stack, key, target);
-    if (atlas.recent.len != 0) {
-        const slot = atlas.recent[recentIndex(tag)];
-        if (slot.tag == tag) return slot.glyph;
-    }
-    return atlas.findRecent(gpa, stack, key, tag, target);
+    // Both ways end in one pointer, so that a caller that inlines this
+    // reads the glyph through it, not through a pointer to each field.
+    const found: *const Glyph = found: {
+        if (packKey(key)) |tag| {
+            if (atlas.recent.len != 0) {
+                const set = atlas.recentSet(tag);
+                if (set[0].tag == tag) break :found &set[0].glyph;
+                if (set[1].tag == tag) break :found &set[1].glyph;
+            }
+        }
+        break :found try atlas.findRecent(gpa, stack, key, target);
+    };
+    return found.*;
 }
 
 /// `get` for a key that `recent` does not hold: finds it in `glyphs` or
-/// rasterizes it, and puts it in its slot of `recent`. Out of line, so that
-/// a lookup that finds its glyph in `recent` is a few instructions where it
-/// is called.
-noinline fn findRecent(atlas: *Atlas, gpa: Allocator, stack: anytype, key: text.GlyphKey, tag: u64, target: *scene.Scene) !Glyph {
+/// rasterizes it, and puts it in its slot of `recent`, or in `wide` for a
+/// key too large to pack. Out of line, so that a lookup that finds its
+/// glyph in `recent` is a few instructions where it is called.
+noinline fn findRecent(atlas: *Atlas, gpa: Allocator, stack: anytype, key: text.GlyphKey, target: *scene.Scene) !*const Glyph {
     if (atlas.recent.len == 0) {
-        atlas.recent = try gpa.alloc(Recent, 1 << recent_bits);
+        atlas.recent = try gpa.alloc(Recent, 2 << recent_bits);
         @memset(atlas.recent, .{});
     }
     const glyph = try atlas.find(gpa, stack, key, target);
+    const tag = packKey(key) orelse {
+        atlas.wide = glyph;
+        return &atlas.wide;
+    };
     // `find` may have cleared the slots, and this glyph is of the new
-    // generation.
-    atlas.recent[recentIndex(tag)] = .{ .tag = tag, .glyph = glyph };
-    return glyph;
+    // generation. The glyph found before it in the set moves over, and the
+    // one found before that goes.
+    const set = atlas.recentSet(tag);
+    set[1] = set[0];
+    set[0] = .{ .tag = tag, .glyph = glyph };
+    return &set[0].glyph;
 }
 
 /// `get` with no look at `recent`.
