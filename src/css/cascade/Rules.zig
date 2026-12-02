@@ -342,9 +342,6 @@ pub const Skipped = struct {
         /// The value needs what only an element knows, such as its font
         /// size for `em`, or a custom property that another rule sets.
         context,
-        /// The property sets what input reaches, such as `cursor`, which a
-        /// restyle leaves as the body declared it.
-        input,
         /// A custom property, which only a `var()` of a `:root` rule's
         /// reads, and a `style()` query, from `custom_applications`.
         custom,
@@ -509,7 +506,9 @@ pub fn setsRecords(rules: *const Rules, entry: u32) bool {
 fn isRecordProperty(property: Style.Property) bool {
     return switch (property) {
         .align_main, .align_cross, .width, .height, .padding => false,
+        .padding_top, .padding_right, .padding_bottom, .padding_left => false,
         .background, .gradient, .border_widths, .border_color, .radius, .shadow => false,
+        .border_top_width, .border_right_width, .border_bottom_width, .border_left_width => false,
         .color, .font_size, .font_weight, .line_height => false,
         else => true,
     };
@@ -1054,7 +1053,6 @@ const Builder = struct {
             return .{ .skip = if (css_values.hasVar(value, b.sheet.source)) .context else .value };
         };
         const mapping = properties.mapping(d.property) orelse return .{ .skip = .property };
-        if (Style.propertiesOf(mapping.property).len == 0) return .{ .skip = .input };
         const value = b.sheet.tokens[d.value.start..d.value.end];
         if (value.len == 1 and value[0].tag == .ident) {
             const word = value[0].loc.slice(b.sheet.source);
@@ -1336,6 +1334,16 @@ pub fn valueOf(property: Style.Property, named: classes.Compiled.Named) ?Style.V
         .font_size => .{ .length = text.size orelse return null },
         .font_weight => .{ .weight = text.weight orelse return null },
         .line_height => .{ .length = text.line_height orelse return null },
+        .text_align => .{ .text_align = named.class.line.text_align orelse return null },
+        .vertical_align => .{ .vertical_align = named.class.line.vertical_align orelse return null },
+        .padding_top => .{ .length = (box.padding orelse return null).top },
+        .padding_right => .{ .length = (box.padding orelse return null).right },
+        .padding_bottom => .{ .length = (box.padding orelse return null).bottom },
+        .padding_left => .{ .length = (box.padding orelse return null).left },
+        .border_top_width => .{ .length = (box.border.widths orelse return null).top },
+        .border_right_width => .{ .length = (box.border.widths orelse return null).right },
+        .border_bottom_width => .{ .length = (box.border.widths orelse return null).bottom },
+        .border_left_width => .{ .length = (box.border.widths orelse return null).left },
         inline else => |tag| {
             const name = @tagName(tag);
             const T = @FieldType(Style, name);
@@ -1346,10 +1354,11 @@ pub fn valueOf(property: Style.Property, named: classes.Compiled.Named) ?Style.V
 }
 
 /// Whether `property` is a longhand of `css.Longhands`, which the cascade
-/// composes where a class alone cannot.
+/// composes where a class alone cannot, or a side of a field, which a
+/// class reads whatever another side of the declaration waits for.
 pub fn isLonghand(property: Style.Property) bool {
     return switch (property) {
-        inline else => |tag| comptime @hasField(classes.Longhands, @tagName(tag)),
+        inline else => |tag| comptime @hasField(classes.Longhands, @tagName(tag)) or tag.whole() != null,
     };
 }
 
@@ -1502,25 +1511,26 @@ test "declarations read into values, keywords stay keywords, values that need th
     try rules.init(testing.allocator, source, null);
     defer rules.deinit(testing.allocator);
     const apps = rules.applicationsOf(1);
-    var found: [17]Style.Property = undefined;
+    var found: [18]Style.Property = undefined;
     for (apps, &found) |app, *property| property.* = app.property;
     // `background` names a color alone, and sets the lists of its layers
     // to their initial values.
     try testing.expectEqualSlices(Style.Property, &.{
         .padding,         .row_gap,             .column_gap,        .background,      .gradient,          .background_image,
         .background_size, .background_position, .background_repeat, .background_clip, .background_origin, .color,
-        .display,         .margin_top,          .margin_right,      .margin_bottom,   .margin_left,
+        .cursor,          .display,             .margin_top,        .margin_right,    .margin_bottom,     .margin_left,
     }, &found);
     try testing.expectEqual(Style.Value{ .edges = .symmetric(4, 2) }, rules.values[apps[0].value]);
     try testing.expectEqual(Style.Value{ .gradient = null }, rules.values[apps[4].value]);
     try testing.expectEqual(Style.Value.initial, rules.values[apps[5].value]);
     try testing.expectEqual(Style.Value.revert_layer, rules.values[apps[11].value]);
-    try testing.expectEqual(Style.Value{ .display = .grid }, rules.values[apps[12].value]);
+    try testing.expectEqual(Style.Value{ .cursor = .pointer }, rules.values[apps[12].value]);
+    try testing.expectEqual(Style.Value{ .display = .grid }, rules.values[apps[13].value]);
     // Any element may declare `--gap` itself, so `var()` waits for it, and
     // `1em` for its font size.
     try testing.expect(rules.contextualOf(apps[1].value).needs.contains(.customs));
     try testing.expectEqual(Style.Property.column_gap, rules.contextualOf(apps[2].value).property);
-    try testing.expect(rules.contextualOf(apps[13].value).needs.contains(.font));
+    try testing.expect(rules.contextualOf(apps[14].value).needs.contains(.font));
     const c = rules.applicationsOf(3);
     // `border-color` sets the color of each side too.
     try testing.expectEqual(8, c.len);
@@ -1533,7 +1543,7 @@ test "declarations read into values, keywords stay keywords, values that need th
     defer reasons.deinit(testing.allocator);
     for (rules.skipped) |skipped| try reasons.append(testing.allocator, skipped.reason);
     // A percentage of padding waits for layout, which zui's field cannot.
-    try testing.expectEqualSlices(Skipped.Reason, &.{ .custom, .input, .context }, reasons.items);
+    try testing.expectEqualSlices(Skipped.Reason, &.{ .custom, .context }, reasons.items);
 }
 
 test "rules inside @media and @container apply behind gates, and @supports is decided as the sheet is read" {

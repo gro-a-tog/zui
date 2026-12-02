@@ -120,7 +120,9 @@ const Customs = @import("Customs.zig");
 const Resolver = @import("Resolver.zig");
 const Rules = @import("Rules.zig");
 const Style = @import("Style.zig");
+const classes = @import("../classes.zig");
 const geometry = @import("../../geometry.zig");
+const hit = @import("../../hit.zig");
 const inherit = @import("../../inherit.zig");
 const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
@@ -348,7 +350,8 @@ pub const Saved = struct {
 };
 
 fn hasNoRecord(records: Style.Records) bool {
-    return records.flexbox == null and records.grid == null and records.transform == null and records.clip == null and records.position == null;
+    return records.flexbox == null and records.grid == null and records.transform == null and records.clip == null and records.position == null and
+        records.paragraph == null and records.inline_align == null;
 }
 
 /// The styles the cascade computed for the last elements of one view, for
@@ -402,6 +405,9 @@ const Sharing = struct {
         /// Whether its style wrote no record to an element that declared
         /// none and held none, which a sibling's then need not either.
         writes_no_record: bool = false,
+        /// What its style asks of its target past the looks, or null for
+        /// what it declared.
+        pointer: ?Pointer = null,
 
         const never = std.math.maxInt(u64);
 
@@ -483,10 +489,32 @@ pub const Queried = struct {
     open: u64,
 };
 
-/// A target the sheet changed, or added where `original` is null.
+/// A target the sheet changed, or added where `original` is null, and the
+/// payload of its element, which holds a box's shape of the pointer.
 pub const SavedTarget = struct {
     node: u32,
     original: ?Tape.Target,
+    payload: u32 = 0,
+};
+
+/// What the sheet gives an element's target past its looks: whether the
+/// element is a scroll container, which the wheel then finds, and the
+/// shape of the pointer over it, which its payload holds.
+pub const Pointer = struct {
+    scrolls: bool,
+    cursor: style.Cursor,
+
+    /// What `computed` asks of the target of an element that declared
+    /// `declared`, or null when that is what it declared.
+    fn of(declared: *const Style, computed: *const Style) ?Pointer {
+        const scrolls = scrollsOf(computed);
+        if (computed.cursor == declared.cursor and scrolls == scrollsOf(declared)) return null;
+        return .{ .scrolls = scrolls, .cursor = computed.cursor };
+    }
+
+    fn scrollsOf(s: *const Style) bool {
+        return classes.overflowOf(s.overflow_x, s.overflow_y).scroll != .none and s.display != .contents;
+    }
 };
 
 /// An element whose columns follow the user action states `states`.
@@ -1344,6 +1372,7 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
         }
         const contain = containmentOf(&styles.rules, entries, container);
         var looks: ?state_looks.Looks = null;
+        var pointer: ?Pointer = null;
         if (entries.len != 0 or was_saved) {
             // The decor the element has now: what the last sheet gave it, or
             // what it declared.
@@ -1358,10 +1387,12 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
             const shared = if (entries.len == 0) shared: {
                 const slot = styles.sharing.alone();
                 slot.declared = declared.style();
+                slot.pointer = null;
                 attach(&slot.declared, attached);
                 break :shared slot;
             } else try styles.shareOrCascade(core, element, parent, outer, entries, own_customs, declared, attached);
             const computed = if (entries.len == 0) &shared.declared else &shared.styled.computed;
+            pointer = shared.pointer;
             if (entries.len != 0) {
                 looks = shared.styled.looks;
                 if (shared.styled.follows.count() != 0) {
@@ -1378,7 +1409,7 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
             }
         }
         const needed = styles.neededFlags(core, tape, element);
-        if (looks != null or @backingInt(needed) != 0) try applyTarget(gpa, tape, view, node, looks, needed);
+        if (looks != null or @backingInt(needed) != 0 or pointer != null) try applyTarget(gpa, tape, view, node, looks, needed, pointer);
         groups[node] = outer;
         sources[node] = outer_source;
         if (!std.meta.eql(own, style.Inherited{})) {
@@ -1448,6 +1479,7 @@ fn shareOrCascade(
     var up: Parent = .init(styles, core, element, core.groups.get(outer), customs);
     const applicable = try styles.styleOne(core, entries, conditional, now, has_view_inside, &slot.declared, &up, &slot.styled);
     if (up.failure) |err| return err;
+    slot.pointer = .of(&slot.declared, &slot.styled.computed);
     slot.applicable.clearRetainingCapacity();
     try slot.applicable.appendSlice(gpa, applicable);
     if (is_shareable) {
@@ -1541,9 +1573,11 @@ fn neededFlags(styles: *const Styles, core: *const Core, tape: *const Tape, elem
 }
 
 /// Gives the target of element `node`, or a new one, the looks `looks`
-/// where its body set none, and the flags `needed`, and keeps what it held
-/// before.
-fn applyTarget(gpa: Allocator, tape: *Tape, view: *View, node: u32, looks: ?state_looks.Looks, needed: Tape.Target.Flags) Allocator.Error!void {
+/// where its body set none, the flags `needed`, and what `pointer` asks,
+/// and keeps what it held before. A box's own shape of the pointer wins
+/// over the sheet's, as its other fields do over a normal rule's, and a
+/// slot neither scrolls nor has a shape of its own.
+fn applyTarget(gpa: Allocator, tape: *Tape, view: *View, node: u32, looks: ?state_looks.Looks, needed: Tape.Target.Flags, pointer: ?Pointer) Allocator.Error!void {
     const found = tape.targetOf(node);
     const original: ?Tape.Target = if (found) |i| tape.targets.items[i] else null;
     var target: Tape.Target = original orelse .{ .node = node, .flags = .{}, .hover = .{}, .active = .{}, .focus = .{}, .key_context = .none };
@@ -1555,12 +1589,23 @@ fn applyTarget(gpa: Allocator, tape: *Tape, view: *View, node: u32, looks: ?stat
         target.flags.tints = target.flags.tints or sheet.tints();
     }
     target.flags = @fromBackingInt(@backingInt(target.flags) | @backingInt(needed));
+    const payloads = tape.nodes.items(.payload);
+    const payload = payloads[node];
+    var next_payload = payload;
+    if (pointer) |asked| if (tape.nodes.items(.kind)[node] == .box) {
+        target.flags.scrolls = asked.scrolls;
+        var handle = hit.handleOf(tape, node);
+        if (handle.cursor == .default) handle.cursor = asked.cursor;
+        target.flags.handle = handle.cursor != .default or handle.draggable;
+        next_payload = @backingInt(handle);
+    };
     if (original) |was| {
-        if (TargetLooks.of(was).eql(.of(target))) return;
+        if (TargetLooks.of(was).eql(.of(target)) and next_payload == payload) return;
     }
     try view.targets.ensureUnusedCapacity(gpa, 1);
     if (found == null) try tape.targets.ensureUnusedCapacity(gpa, 1);
-    view.targets.insertAssumeCapacity(std.sort.lowerBound(SavedTarget, view.targets.items, node, orderSavedTarget), .{ .node = node, .original = original });
+    view.targets.insertAssumeCapacity(std.sort.lowerBound(SavedTarget, view.targets.items, node, orderSavedTarget), .{ .node = node, .original = original, .payload = payload });
+    payloads[node] = next_payload;
     if (found) |i| {
         tape.targets.items[i] = target;
     } else {
@@ -1578,8 +1623,16 @@ fn restoreTargets(styles: *Styles, gpa: Allocator, tape: *Tape, view: *View) All
 
 fn restoreTarget(styles: *Styles, tape: *Tape, saved: SavedTarget) void {
     const i = tape.targetOf(saved.node) orelse return;
+    styles.targets_before.appendAssumeCapacity(.of(tape.targets.items[i]));
+    putBackTarget(tape, saved);
+}
+
+/// Puts back what the target `saved` names held before the sheet changed
+/// it, and the payload of its element.
+fn putBackTarget(tape: *Tape, saved: SavedTarget) void {
+    tape.nodes.items(.payload)[saved.node] = saved.payload;
+    const i = tape.targetOf(saved.node) orelse return;
     const now = tape.targets.items[i];
-    styles.targets_before.appendAssumeCapacity(.of(now));
     if (saved.original) |original| {
         var back = original;
         // Paint wrote these since.
@@ -1796,7 +1849,7 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
 
     var change = try putAlone(gpa, &styles.rules, tape, view, &declared, saved_at, &declared_style, found, &styled.computed, is_records_restyled);
     if (has_new_container or has_new_records) change = .layout;
-    if (try styles.retarget(gpa, core, tape, view, element, styled.looks)) change = change.max(.paint);
+    if (try styles.retarget(gpa, core, tape, view, element, styled.looks, .of(&declared_style, &styled.computed))) change = change.max(.paint);
     try setFollower(gpa, view, node, styled.follows);
     if (styled.follows.count() != 0) styles.has_followers = true;
     try inherit.mark(core, row, change);
@@ -1831,7 +1884,7 @@ fn orderMotion(node: u32, declared: animation.Declared) std.math.Order {
 
 /// Puts back what the sheet gave the target of `element`, gives it `looks`
 /// again, and returns whether the target changed.
-fn retarget(styles: *Styles, gpa: Allocator, core: *const Core, tape: *Tape, view: *View, element: tree.Element, looks: ?state_looks.Looks) Allocator.Error!bool {
+fn retarget(styles: *Styles, gpa: Allocator, core: *const Core, tape: *Tape, view: *View, element: tree.Element, looks: ?state_looks.Looks, pointer: ?Pointer) Allocator.Error!bool {
     const node = element.node;
     const before: ?TargetLooks = if (tape.targetOf(node)) |i| .of(tape.targets.items[i]) else null;
     if (std.sort.binarySearch(SavedTarget, view.targets.items, node, orderSavedTarget)) |k| {
@@ -1839,7 +1892,7 @@ fn retarget(styles: *Styles, gpa: Allocator, core: *const Core, tape: *Tape, vie
         restoreTarget(styles, tape, view.targets.orderedRemove(k));
     }
     const needed = styles.neededFlags(core, tape, element);
-    if (looks != null or @backingInt(needed) != 0) try applyTarget(gpa, tape, view, node, looks, needed);
+    if (looks != null or @backingInt(needed) != 0 or pointer != null) try applyTarget(gpa, tape, view, node, looks, needed, pointer);
     const after: ?TargetLooks = if (tape.targetOf(node)) |i| .of(tape.targets.items[i]) else null;
     if (before == null or after == null) return before != null or after != null;
     return !before.?.eql(after.?);
@@ -2332,7 +2385,11 @@ fn restoreAll(styles: *Styles, core: *Core) void {
         if (view.renders == null or row >= views.len) continue;
         // A view whose body ran since was declared anew and holds no style.
         if (view.renders != views.items(.renders)[row]) continue;
-        if (restore(&views.items(.tape)[row], view)) inherit.markLayout(core, @intCast(row));
+        const tape = &views.items(.tape)[row];
+        const had_targets = view.targets.items.len != 0;
+        for (view.targets.items) |saved| putBackTarget(tape, saved);
+        view.targets.clearRetainingCapacity();
+        if (restore(tape, view) or had_targets) inherit.markLayout(core, @intCast(row));
     }
 }
 
@@ -2362,6 +2419,11 @@ pub fn cascade(rules: *const Rules, entries: []const u32, declared: *const Style
     }
     var properties = order.iterator();
     while (properties.next()) |property| {
+        // A part goes over its field only where it ranks above the
+        // declaration that set the field whole, which came before it.
+        if (property.whole()) |whole| {
+            if (winners.set.contains(whole) and !winners.ranks[@backingInt(whole)].isBelow(winners.ranks[@backingInt(property)])) continue;
+        }
         const value = resolve(rules, entries, &winners, property, declared, parent, computed.color orelse parent.color) orelse continue;
         computed.set(property, value);
     }

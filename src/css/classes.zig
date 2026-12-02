@@ -79,6 +79,7 @@ const grid = @import("../layout/grid.zig");
 const space = @import("../space.zig");
 const style = @import("../style.zig");
 const text = @import("../text.zig");
+const inline_layout = @import("../layout/inline.zig");
 const colors = @import("color.zig");
 const properties = @import("properties.zig");
 const query = @import("query.zig");
@@ -89,20 +90,40 @@ const css_values = @import("values.zig");
 const Color = geometry.Color;
 const Token = tokenizer.Token;
 
-/// What one class sets: the fields of an element's box, and the text
-/// properties the texts inside it inherit.
+/// What one class sets: the fields of an element's box, the text
+/// properties the texts inside it inherit, and where it puts its lines or
+/// stands on one.
 pub const Class = struct {
     box: style.Partial(style.Box) = .{},
     text: style.Inherited = .{},
+    line: Line = .{},
 
     /// The class with `over` put over it, field by field, as `style.merge`
     /// puts one partial over another.
     pub inline fn with(class: Class, over: Class) Class {
-        var result: Class = .{ .box = style.merge(style.Box, class.box, over.box), .text = class.text };
+        var result: Class = .{ .box = style.merge(style.Box, class.box, over.box), .text = class.text, .line = class.line };
         inline for (@typeInfo(style.Inherited).@"struct".field_names) |name| {
             if (@field(over.text, name)) |value| @field(result.text, name) = value;
         }
+        inline for (@typeInfo(Line).@"struct".field_names) |name| {
+            if (@field(over.line, name)) |value| @field(result.line, name) = value;
+        }
         return result;
+    }
+};
+
+/// What a class says of lines, null where it says nothing: where a
+/// paragraph puts each of its lines, which `Ui.openParagraph` takes in its
+/// look, and where an element inside a paragraph stands on its line, which
+/// `Ui.alignInline` takes (css-text-3 §text-align-property, css-inline-3
+/// §transverse-alignment).
+pub const Line = struct {
+    text_align: ?inline_layout.TextAlign = null,
+    vertical_align: ?inline_layout.VerticalAlign = null,
+
+    /// The look of a paragraph that this class styles.
+    pub fn look(line: Line) inline_layout.Look {
+        return .{ .text_align = line.text_align orelse .start };
     }
 };
 
@@ -1048,10 +1069,12 @@ const Builder = struct {
             box.border.color = null;
             return;
         }
-        // The style or the color of sides leaves the rest of the border
-        // alone.
+        // The style, the color or the width of sides, and a side of the
+        // padding, leave the rest of the border and of the padding alone.
         if (std.mem.startsWith(u8, mapping.property, "border-") and
-            (std.mem.endsWith(u8, mapping.property, "-style") or std.mem.endsWith(u8, mapping.property, "-color"))) return;
+            (std.mem.endsWith(u8, mapping.property, "-style") or std.mem.endsWith(u8, mapping.property, "-color") or
+                std.mem.endsWith(u8, mapping.property, "-width") or sideOf(mapping.property["border-".len..]) != null)) return;
+        if (std.mem.startsWith(u8, mapping.property, "padding-")) return;
         for (mapping.fields) |name| switch (mapping.target) {
             .box => inline for (@typeInfo(style.Box).@"struct".field_names) |field| {
                 if (eql(u8, name, field)) {
@@ -1065,6 +1088,9 @@ const Builder = struct {
             },
             .inherited => inline for (@typeInfo(style.Inherited).@"struct".field_names) |field| {
                 if (eql(u8, name, field)) @field(entry.class.text, field) = null;
+            },
+            .line => inline for (@typeInfo(Line).@"struct".field_names) |field| {
+                if (eql(u8, name, field)) @field(entry.class.line, field) = null;
             },
         };
     }
@@ -1123,6 +1149,7 @@ const Builder = struct {
         for ([_][]const u8{ "padding", "gap", "row-gap", "column-gap", "border-radius", "font-size" }) |name| {
             if (eql(u8, property, name)) values.percentages = true;
         }
+        if (std.mem.startsWith(u8, property, "padding-")) values.percentages = true;
     }
 
     /// Reads the value of `property` in a state's rule and sets what it maps
@@ -1238,6 +1265,40 @@ const Builder = struct {
         } else if (eql(u8, property, "border-radius")) {
             const l = values.lengths() orelse return false;
             box.radius = .{ .top_left = l[0], .top_right = l[1], .bottom_right = l[2], .bottom_left = l[3] };
+        } else if (std.mem.startsWith(u8, property, "padding-")) {
+            box.padding = values.paddingSides(box.padding orelse .{}, property["padding-".len..]) orelse return false;
+        } else if (std.mem.startsWith(u8, property, "border-") and std.mem.endsWith(u8, property, "-width")) {
+            const side = sideOf(property["border-".len .. property.len - "-width".len]).?;
+            var widths = box.border.widths orelse geometry.Edges{};
+            side.set(&widths, values.length() orelse return false);
+            box.border.widths = widths;
+        } else if (std.mem.startsWith(u8, property, "border-") and sideOf(property["border-".len..]) != null) {
+            // A side's shorthand gives what it leaves out its initial value,
+            // as `border` does: no width, `solid`, zui's default, and the
+            // border's own color.
+            const side = sideOf(property["border-".len..]).?;
+            const parts = values.border() orelse return false;
+            var widths = box.border.widths orelse geometry.Edges{};
+            side.set(&widths, parts.width orelse 0);
+            box.border.widths = widths;
+            const at = values.declaration;
+            const named = parts.border_style orelse .solid;
+            switch (side) {
+                inline else => |tag| {
+                    setLonghand(entry, @field(Longhands.Name, "border_" ++ @tagName(tag) ++ "_style"), named, at);
+                    setLonghand(entry, @field(Longhands.Name, "border_" ++ @tagName(tag) ++ "_color"), @as(?Color, parts.color), at);
+                },
+            }
+        } else if (eql(u8, property, "text-align")) {
+            entry.class.line.text_align = values.keyword(inline_layout.TextAlign, &.{
+                .{ "start", .start }, .{ "left", .start },    .{ "end", .end },
+                .{ "right", .end },   .{ "center", .center }, .{ "justify", .justify },
+            }) orelse return false;
+        } else if (eql(u8, property, "vertical-align")) {
+            entry.class.line.vertical_align = values.keyword(inline_layout.VerticalAlign, &.{
+                .{ "baseline", .baseline }, .{ "middle", .middle }, .{ "top", .top },
+                .{ "bottom", .bottom },     .{ "text-top", .top },  .{ "text-bottom", .bottom },
+            }) orelse return false;
         } else if (eql(u8, property, "cursor")) {
             box.cursor = values.cursor() orelse return false;
         } else if (eql(u8, property, "color")) {
@@ -1980,6 +2041,10 @@ pub fn longhandsOf(property: []const u8) []const Longhands.Name {
 const paint_longhands = std.StaticStringMap([]const Longhands.Name).initComptime(.{
     .{ "border", &[_]Longhands.Name{ .border_top_style, .border_right_style, .border_bottom_style, .border_left_style, .border_top_color, .border_right_color, .border_bottom_color, .border_left_color } },
     .{ "border-style", &[_]Longhands.Name{ .border_top_style, .border_right_style, .border_bottom_style, .border_left_style } },
+    .{ "border-top", &[_]Longhands.Name{ .border_top_style, .border_top_color } },
+    .{ "border-right", &[_]Longhands.Name{ .border_right_style, .border_right_color } },
+    .{ "border-bottom", &[_]Longhands.Name{ .border_bottom_style, .border_bottom_color } },
+    .{ "border-left", &[_]Longhands.Name{ .border_left_style, .border_left_color } },
     .{ "border-top-style", &[_]Longhands.Name{.border_top_style} },
     .{ "border-right-style", &[_]Longhands.Name{.border_right_style} },
     .{ "border-bottom-style", &[_]Longhands.Name{.border_bottom_style} },
@@ -2113,6 +2178,33 @@ fn alignContent(alignment: Alignment) ?struct { flex: style.AlignContent, grid: 
 /// The enum field that a CSS keyword names, with `_` for `-`, compared as
 /// CSS compares keywords.
 /// The border style a keyword names, or null.
+/// A side of a box, as the longhands of `padding` and of a border name it.
+const Side = enum {
+    top,
+    right,
+    bottom,
+    left,
+
+    fn set(side: Side, edges: *geometry.Edges, length: f32) void {
+        switch (side) {
+            inline else => |tag| @field(edges, @tagName(tag)) = length,
+        }
+    }
+};
+
+/// The side that `name` names, physically or as the start or the end of a
+/// line or of the block, or null for any other name.
+fn sideOf(name: []const u8) ?Side {
+    const names = [_]struct { []const u8, Side }{
+        .{ "top", .top },         .{ "right", .right },      .{ "bottom", .bottom },    .{ "left", .left },
+        .{ "block-start", .top }, .{ "inline-end", .right }, .{ "block-end", .bottom }, .{ "inline-start", .left },
+    };
+    for (names) |entry| {
+        if (std.mem.eql(u8, name, entry[0])) return entry[1];
+    }
+    return null;
+}
+
 fn borderStyleOf(raw: []const u8) ?style.BorderStyle {
     const names = [_]struct { []const u8, style.BorderStyle }{
         .{ "none", .none },     .{ "hidden", .hidden }, .{ "solid", .solid },   .{ "dashed", .dashed },
@@ -2365,6 +2457,29 @@ const Values = struct {
     fn edges(v: *Values) ?geometry.Edges {
         const l = v.lengths() orelse return null;
         return .{ .top = l[0], .right = l[1], .bottom = l[2], .left = l[3] };
+    }
+
+    /// `padding` with the sides that the longhand `padding-<name>` sets put
+    /// over it: one side, or the two of `block` or `inline`, which take one
+    /// length for both or one each. Text runs from left to right and lines
+    /// from top to bottom, so the start of a line is its left.
+    fn paddingSides(v: *Values, padding: geometry.Edges, name: []const u8) ?geometry.Edges {
+        var result = padding;
+        if (std.mem.eql(u8, name, "block") or std.mem.eql(u8, name, "inline")) {
+            const first = v.length() orelse return null;
+            const second = if (v.isEnd()) first else v.length() orelse return null;
+            if (std.mem.eql(u8, name, "block")) {
+                result.top = first;
+                result.bottom = second;
+            } else {
+                result.left = first;
+                result.right = second;
+            }
+            return result;
+        }
+        const side = sideOf(name) orelse return null;
+        side.set(&result, v.length() orelse return null);
+        return result;
     }
 
     fn sizing(v: *Values) ?style.Sizing {
@@ -4500,6 +4615,56 @@ test "margin and its longhands, physical and logical" {
     try expectSome(style.Margin, .{ .left = .auto, .right = .auto }, app.class("inline").box.margin);
     try expectSome(style.Margin, .{ .left = .{ .fixed = 7 }, .bottom = .{ .fixed = 8 } }, app.class("start").box.margin);
     try expectReasons(app, &.{});
+}
+
+test "padding's longhands, physical and logical, go over the sides the class set before them" {
+    const app = comptime sheet(
+        \\.left { padding-left: 7px } .late { padding: 4px; padding-left: 10px } .early { padding-left: 10px; padding: 4px }
+        \\.block { padding-block: 2px 3px } .inline { padding-inline: 5px } .ends { padding-inline-start: 1px; padding-block-end: 2px; padding-top: 3px; padding-right: 4px }
+        \\.share { padding-bottom: 10% }
+    );
+    try expectSome(geometry.Edges, .{ .left = 7 }, app.class("left").box.padding);
+    try expectSome(geometry.Edges, .{ .top = 4, .right = 4, .bottom = 4, .left = 10 }, app.class("late").box.padding);
+    try expectSome(geometry.Edges, .all(4), app.class("early").box.padding);
+    try expectSome(geometry.Edges, .{ .top = 2, .bottom = 3 }, app.class("block").box.padding);
+    try expectSome(geometry.Edges, .{ .left = 5, .right = 5 }, app.class("inline").box.padding);
+    try expectSome(geometry.Edges, .{ .top = 3, .right = 4, .bottom = 2, .left = 1 }, app.class("ends").box.padding);
+    // A percentage is of a size that only layout knows.
+    try expectReasons(app, &.{.context});
+}
+
+test "a border's sides and their widths, with each side's style and color" {
+    const app = comptime sheet(
+        \\.top { border-top: 2px dashed #ff0000 } .right { border: 1px solid #000000; border-right-width: 5px }
+        \\.bottom { border-bottom: 3px } .left { border-left-width: 4px; border-left: solid #00ff00 }
+    );
+    const top = app.class("top").box;
+    try expectSome(geometry.Edges, .{ .top = 2 }, top.border.widths);
+    try std.testing.expectEqual(style.BorderStyle.dashed, top.border.styles.?.top);
+    try std.testing.expectEqual(style.BorderStyle.solid, top.border.styles.?.left);
+    try expectSome(geometry.Edges, .{ .top = 1, .right = 5, .bottom = 1, .left = 1 }, app.class("right").box.border.widths);
+    try expectSome(geometry.Edges, .{ .bottom = 3 }, app.class("bottom").box.border.widths);
+    // The side's shorthand gives what it leaves out its initial value.
+    try expectSome(geometry.Edges, .{}, app.class("left").box.border.widths);
+    // A side's own color over a border that the class gives none waits
+    // for the cascade, as `border-top-color` does.
+    try expectReasons(app, &.{ .context, .context });
+}
+
+test "text-align and vertical-align set where a paragraph puts its lines and where an element stands on one" {
+    const app = comptime sheet(
+        \\.a { text-align: center; vertical-align: middle } .b { text-align: right; vertical-align: text-bottom } .c { text-align: justify }
+        \\.d { text-align: start; vertical-align: top } .e { text-align: match-parent; vertical-align: 3px }
+    );
+    try std.testing.expectEqual(inline_layout.TextAlign.center, app.class("a").line.text_align.?);
+    try std.testing.expectEqual(inline_layout.VerticalAlign.middle, app.class("a").line.vertical_align.?);
+    try std.testing.expectEqual(inline_layout.TextAlign.end, app.class("b").line.text_align.?);
+    try std.testing.expectEqual(inline_layout.VerticalAlign.bottom, app.class("b").line.vertical_align.?);
+    try std.testing.expectEqual(inline_layout.Look{ .text_align = .justify }, app.class("c").line.look());
+    try std.testing.expectEqual(inline_layout.Look{}, app.class("d").line.look());
+    try std.testing.expectEqual(inline_layout.VerticalAlign.top, app.class("a").with(app.class("d")).line.vertical_align.?);
+    try std.testing.expectEqual(inline_layout.TextAlign.center, app.class("a").with(app.class("e")).line.text_align.?);
+    try expectReasons(app, &.{ .value, .value });
 }
 
 test "minimums, maximums, aspect-ratio and box-sizing" {
