@@ -18,7 +18,7 @@ const Color = geometry.Color;
 const Edges = geometry.Edges;
 
 /// One element of a test page, and what is declared inside it.
-const Element = struct {
+pub const Element = struct {
     box: style.Box = .{},
     children: []const Element = &.{},
     /// A text declared inside it, after its children.
@@ -46,7 +46,7 @@ fn declare(ui: *Ui, element: *const Element) void {
 }
 
 /// A window of `root`, styled by `sheet`, after its first frame.
-fn open(root: *const Element, sheet: []const u8) !TestWindow {
+pub fn open(root: *const Element, sheet: []const u8) !TestWindow {
     var window: TestWindow = try .init(testing.allocator, testing.io, Page, .{ .root = root }, .{ .sheet = sheet });
     errdefer window.deinit();
     try window.frame();
@@ -54,7 +54,7 @@ fn open(root: *const Element, sheet: []const u8) !TestWindow {
 }
 
 /// The element named `id` in the window's root view.
-fn find(window: *const TestWindow, id: Tape.Id) u32 {
+pub fn find(window: *const TestWindow, id: Tape.Id) u32 {
     const core = &window.core;
     const nodes = core.views.items(.tape)[Core.root].nodes.slice();
     for (nodes.items(.key), nodes.items(.parent), 0..) |key, parent, n| {
@@ -65,12 +65,23 @@ fn find(window: *const TestWindow, id: Tape.Id) u32 {
 }
 
 /// What the cascade computed for the element named `id`.
-fn computed(window: *const TestWindow, id: Tape.Id) Style {
+pub fn computed(window: *const TestWindow, id: Tape.Id) Style {
     return Style.declared(&window.core.views.items(.tape)[Core.root], find(window, id));
 }
 
+/// The inherited values the element named `id` computed and hands down.
+pub fn inherited(window: *const TestWindow, id: Tape.Id) style.Inherited.Resolved {
+    const group = window.core.styles.?.views.items[Core.root].groups.items[find(window, id)];
+    return window.core.groups.get(group);
+}
+
+/// Where layout put the element named `id`, in the window's root view.
+pub fn rect(window: *const TestWindow, id: Tape.Id) geometry.Rect {
+    return window.core.views.items(.tape)[Core.root].nodes.items(.rect)[find(window, id)];
+}
+
 /// The color of the text declared inside the element named `id`.
-fn textColor(window: *const TestWindow, id: Tape.Id) Color {
+pub fn textColor(window: *const TestWindow, id: Tape.Id) Color {
     const tape = &window.core.views.items(.tape)[Core.root];
     const node = find(window, id);
     const nodes = tape.nodes.slice();
@@ -81,7 +92,7 @@ fn textColor(window: *const TestWindow, id: Tape.Id) Color {
     @panic("the element holds no text");
 }
 
-fn classes(comptime names: []const []const u8) []const Tape.Class {
+pub fn classes(comptime names: []const []const u8) []const Tape.Class {
     return comptime list: {
         var atoms: [names.len]Tape.Class = undefined;
         for (names, &atoms) |name, *atom| atom.* = .fromName(name);
@@ -285,7 +296,7 @@ test "rules inside a condition no lane decides apply nothing" {
 
 /// The color and the font size of each glyph `window` painted, in order.
 /// The testing text stack makes a glyph half as wide as its size.
-fn glyphs(window: *const TestWindow, out: [][2]u32) ![]const [2]u32 {
+pub fn glyphs(window: *const TestWindow, out: [][2]u32) ![]const [2]u32 {
     const records = try window.renderer.records(testing.allocator);
     defer testing.allocator.free(records);
     var len: usize = 0;
@@ -413,4 +424,245 @@ test "a view that reads what it inherits sees a sheet's value, in the frame the 
     try window.frame();
     const after = &window.core.views.items(.tape)[1];
     try testing.expectEqualStrings("abcdef", after.textBytes(after.texts.items[0]));
+}
+
+test "a shorthand sets each of its longhands, and gives those it does not name their initial values (css-cascade-5 example 8)" {
+    // §shorthand's example is `font`, which zui does not map: `margin`
+    // and `border` stand in.
+    const root: Element = .{ .children = &.{
+        .{ .box = .{ .id = .named("long"), .classes = classes(&.{"long"}) } },
+        .{ .box = .{ .id = .named("short"), .classes = classes(&.{"short"}) } },
+        .{ .box = .{ .id = .named("reset"), .classes = classes(&.{"reset"}) } },
+    } };
+    var window = try open(&root,
+        \\.long { margin-top: 1px; margin-right: 2px; margin-bottom: 3px; margin-left: 4px; border-width: 5px; border-color: #ff0000 }
+        \\.short { margin: 1px 2px 3px 4px; border: 5px solid #ff0000 }
+        \\.reset { color: #0000ff; border-color: #ff0000; margin-top: 9px; margin: 1px; border: 5px solid }
+    );
+    defer window.deinit();
+    const long = computed(&window, .named("long"));
+    const short = computed(&window, .named("short"));
+    inline for (.{ "margin_top", "margin_right", "margin_bottom", "margin_left", "border_widths", "border_color" }) |field| {
+        try testing.expectEqual(@field(long, field), @field(short, field));
+    }
+    const reset = computed(&window, .named("reset"));
+    try testing.expectEqual(style.Length{ .fixed = 1 }, reset.margin_top);
+    // `border` names no color, so its `border-color` is the initial
+    // `currentcolor`.
+    try testing.expectEqual(Color.rgb(0x0000ff), reset.border_color);
+}
+
+test "all resets every property but custom ones, and blocks inheritance (css-cascade-5 example 11)" {
+    const root: Element = .{ .box = .{ .classes = classes(&.{"page"}) }, .children = &.{
+        .{ .box = .{ .id = .named("widget"), .classes = classes(&.{ "row", "widget" }), .padding = .all(4) }, .text = "widget" },
+        .{ .box = .{ .id = .named("kept"), .classes = classes(&.{"row"}) }, .text = "kept" },
+    } };
+    var window = try open(&root,
+        \\.page { color: #ff0000; font-size: 20px; --tone: #00ff00 }
+        \\.row { flex-direction: row-reverse; padding: 3px; background-color: #123456; gap: 2px }
+        \\.widget { all: initial; border-color: var(--tone); border-width: 1px }
+    );
+    defer window.deinit();
+    const widget = computed(&window, .named("widget"));
+    try testing.expectEqual(style.Direction.row, widget.direction);
+    try testing.expect(!widget.reverse);
+    // The element's own padding goes with the rest, as an author rule over
+    // its style attribute.
+    try testing.expectEqual(Edges.all(4), widget.padding);
+    try testing.expectEqual(Color.transparent, widget.background);
+    try testing.expectEqual(0, widget.row_gap);
+    // The custom property still inherits.
+    try testing.expectEqual(Color.rgb(0x00ff00), widget.border_color);
+    try testing.expectEqual(Color.rgb(0x000000), textColor(&window, .named("widget")));
+    try testing.expectEqual(16, inherited(&window, .named("widget")).size);
+    try testing.expectEqual(Color.rgb(0xff0000), textColor(&window, .named("kept")));
+}
+
+test "an important declaration in the author origin wins over every normal one, whatever the selector (css-cascade-5 example 19)" {
+    const root: Element = .{ .children = &.{
+        .{ .box = .{ .id = .named("hidden"), .attributes = &.{.{ .name = .named("hidden") }}, .classes = classes(&.{"shown"}) } },
+        .{ .box = .{ .id = .named("shown"), .classes = classes(&.{"shown"}) } },
+    } };
+    var window = try open(&root,
+        \\[hidden] { display: none !important; }
+        \\#hidden.shown.shown { display: block }
+        \\.shown { display: grid }
+    );
+    defer window.deinit();
+    try testing.expectEqual(@import("../classes.zig").Display.none, computed(&window, .named("hidden")).display);
+    try testing.expectEqual(@import("../classes.zig").Display.grid, computed(&window, .named("shown")).display);
+}
+
+test "layers of one name are one layer, and a nested layer is its own (css-cascade-5 examples 23 to 26 and 31)" {
+    const root: Element = .{ .children = &.{
+        .{ .box = .{ .id = .named("p"), .tag = .named("p"), .classes = classes(&.{ "a", "b", "c", "d" }) } },
+    } };
+    var window = try open(&root,
+        \\@layer default, theme, components;
+        \\@layer default { .a { padding: 1px } }
+        \\@layer theme { .a { padding: 2px } }
+        \\@layer default { .a { padding: 3px } }
+        \\@layer base { p { gap: 1px } }
+        \\@layer framework {
+        \\  @layer base { p { gap: 2px; margin-top: 2px } }
+        \\  @layer theme { p { margin-top: 3px } }
+        \\}
+        \\@layer framework.base { p { margin-top: 4px } }
+        \\@layer { .b { margin-left: 1px } }
+        \\@layer { .b { margin-left: 2px } }
+        \\@layer { @layer foo { .c { margin-right: 1px } } @layer bar { .c { margin-right: 2px } } @layer foo { .c { margin-right: 3px } } }
+        \\@layer { @layer foo { .d { margin-bottom: 1px } } }
+        \\@layer { @layer bar { .d { margin-bottom: 2px } } @layer foo { .d { margin-bottom: 3px } } }
+    );
+    defer window.deinit();
+    const p = computed(&window, .named("p"));
+    // The statement put `theme` after `default`, and the second `default`
+    // block joins the first (examples 23 and 31).
+    try testing.expectEqual(Edges.all(2), p.padding);
+    // `framework.base` comes after the top-level `base`, and a later
+    // `framework.base` block joins it, before `framework.theme` (examples
+    // 24 and 25).
+    try testing.expectEqual(2, p.row_gap);
+    try testing.expectEqual(style.Length{ .fixed = 3 }, p.margin_top);
+    // Each anonymous layer is its own (example 26): the later wins, two
+    // `foo` inside one anonymous layer are one, and two inside two are two.
+    try testing.expectEqual(style.Length{ .fixed = 2 }, p.margin_left);
+    try testing.expectEqual(style.Length{ .fixed = 2 }, p.margin_right);
+    try testing.expectEqual(style.Length{ .fixed = 3 }, p.margin_bottom);
+}
+
+test "@layer and @media mix, the rules inside each applying in its layer (css-cascade-5 example 30)" {
+    const root: Element = .{ .children = &.{
+        .{ .box = .{ .id = .named("h1"), .tag = .named("h1") }, .text = "Title" },
+    } };
+    const sheet =
+        \\@layer framework {
+        \\  h1, h2 { color: maroon; background: white;}
+        \\  @media (prefers-color-scheme: dark) {
+        \\    h1, h2 { color: red; background: black; }
+        \\  }
+        \\}
+    ;
+    var window = try open(&root, sheet);
+    defer window.deinit();
+    try testing.expectEqual(Color.rgb(0x800000), textColor(&window, .named("h1")));
+    try testing.expectEqual(Color.rgb(0xffffff), computed(&window, .named("h1")).background);
+    window.setPreferences(.{ .color_scheme = .dark });
+    try window.frame();
+    try testing.expectEqual(Color.rgb(0xff0000), textColor(&window, .named("h1")));
+    try testing.expectEqual(Color.rgb(0x000000), computed(&window, .named("h1")).background);
+}
+
+test "revert-rule rolls back as if its style rule were not there (css-cascade-5 example 33)" {
+    // zui has no `if()`, so the example's `else` branch is written alone.
+    const root: Element = .{ .children = &.{
+        .{ .box = .{ .id = .named("div"), .tag = .named("div"), .classes = classes(&.{"apply-sharp"}) } },
+        .{ .box = .{ .id = .named("same"), .tag = .named("div"), .classes = classes(&.{"same"}) } },
+        .{ .box = .{ .id = .named("custom"), .tag = .named("div"), .classes = classes(&.{"custom"}) } },
+    } };
+    var window = try open(&root,
+        \\div { border-radius: 5px; --mode: round; }
+        \\.apply-sharp { border-radius: revert-rule; }
+        \\.same { border-radius: 2px; border-radius: revert-rule; padding: revert-rule }
+        \\.custom { --mode: sharp; --mode: revert-rule; padding: 2px }
+        \\.custom { padding: var(--mode, 9px) }
+    );
+    defer window.deinit();
+    try testing.expectEqual(geometry.Corners.all(5), computed(&window, .named("div")).radius);
+    // The rule's own earlier declaration goes with it, and with no other
+    // rule `padding` is zui's default.
+    try testing.expectEqual(geometry.Corners.all(5), computed(&window, .named("same")).radius);
+    try testing.expectEqual(Edges.all(0), computed(&window, .named("same")).padding);
+    // A custom property rolls back to `div`'s `round`, which no padding
+    // takes, so the padding is unset.
+    try testing.expectEqual(Edges.all(0), computed(&window, .named("custom")).padding);
+}
+
+test "border-width: inherit takes the parent's computed widths, and an unset width is the initial one (css-cascade-5 stages (b) and (c))" {
+    const root: Element = .{ .box = .{ .classes = classes(&.{"outer"}) }, .children = &.{
+        .{ .box = .{ .id = .named("b"), .classes = classes(&.{"b"}) } },
+        .{ .box = .{ .id = .named("c"), .classes = classes(&.{"c"}) } },
+    } };
+    var window = try open(&root, ".outer { border-width: 4.2px } .b { border-width: inherit } .c { padding: 1px }");
+    defer window.deinit();
+    try testing.expectEqual(Edges.all(4.2), computed(&window, .named("b")).border_widths);
+    try testing.expectEqual(Edges.all(0), computed(&window, .named("c")).border_widths);
+    try testing.expectEqual(style.Sizing.auto, computed(&window, .named("c")).width);
+}
+
+test "an inherited property takes the parent's computed value, not its specified one (css-cascade-4 §inheriting)" {
+    const root: Element = .{ .box = .{ .id = .named("outer"), .classes = classes(&.{"outer"}) }, .children = &.{
+        .{ .box = .{ .id = .named("inner"), .classes = classes(&.{"inner"}) }, .text = "a" },
+    } };
+    var window = try open(&root, ".outer { font-size: 10px; line-height: 2em } .inner { font-size: 30px }");
+    defer window.deinit();
+    // `2em` computes to 20 pixels on the outer element, and the inner one
+    // inherits 20 pixels, not twice its own 30.
+    try testing.expectEqual(20, inherited(&window, .named("outer")).line_height);
+    try testing.expectEqual(20, inherited(&window, .named("inner")).line_height);
+}
+
+test "the root inherits the initial values (css-cascade-4 §inheriting)" {
+    const root: Element = .{ .box = .{ .id = .named("root"), .classes = classes(&.{"root"}) }, .text = "a" };
+    var window = try open(&root, ".root { font-size: inherit; color: unset; padding: inherit }");
+    defer window.deinit();
+    try testing.expectEqual(16, inherited(&window, .named("root")).size);
+    try testing.expectEqual(Color.rgb(0x000000), textColor(&window, .named("root")));
+    try testing.expectEqual(Edges.all(0), computed(&window, .named("root")).padding);
+}
+
+test "the specificity of :is(), :where(), :nth-child(of) and :not() orders rules as Selectors 4 §specificity-rules says" {
+    const root: Element = .{ .children = &.{
+        .{ .box = .{ .id = .named("em"), .tag = .named("em"), .classes = classes(&.{ "a", "b", "c", "qux" }) } },
+        .{ .box = .{ .tag = .named("li"), .classes = classes(&.{"item"}) } },
+        .{ .box = .{ .id = .named("li"), .tag = .named("li"), .classes = classes(&.{"item"}) } },
+        .{ .box = .{ .id = .named("p"), .tag = .named("p"), .classes = classes(&.{ "a", "b", "c", "d" }) } },
+    } };
+    var window = try open(&root,
+        \\:is(em, #foo) { padding: 1px }
+        \\.a.b.c { padding: 2px }
+        \\em.qux { gap: 1px }
+        \\.qux:where(em, #foo#bar#baz) { gap: 2px }
+        \\:nth-child(even of li, .item) { margin-top: 1px }
+        \\li.item { margin-top: 2px }
+        \\:not(em, strong#foo) { margin-left: 1px }
+        \\.a.b.c.d { margin-left: 2px }
+    );
+    defer window.deinit();
+    const em = computed(&window, .named("em"));
+    // (1,0,0) over (0,3,0), though `#foo` is not what matched.
+    try testing.expectEqual(Edges.all(1), em.padding);
+    // (0,1,1) over (0,1,0), though the second comes later.
+    try testing.expectEqual(1, em.row_gap);
+    // (0,2,0) over (0,1,1).
+    try testing.expectEqual(style.Length{ .fixed = 1 }, computed(&window, .named("li")).margin_top);
+    // (1,0,1) over (0,4,0).
+    try testing.expectEqual(style.Length{ .fixed = 1 }, computed(&window, .named("p")).margin_left);
+}
+
+test "the selectors of Selectors 4 §specificity-rules rank in the order of their specificities" {
+    const Rules = @import("Rules.zig");
+    const selectors = [_][]const u8{ "*", "LI", "UL LI", "UL OL+LI", "H1 + *[REL=up]", "UL OL LI.red", "LI.red.level", "#x34y", "#s12:not(FOO)", ".foo :is(.bar, #baz)" };
+    const expected = [_][3]u8{ .{ 0, 0, 0 }, .{ 0, 0, 1 }, .{ 0, 0, 2 }, .{ 0, 0, 3 }, .{ 0, 1, 1 }, .{ 0, 1, 3 }, .{ 0, 2, 1 }, .{ 1, 0, 0 }, .{ 1, 0, 1 }, .{ 1, 1, 0 } };
+    var source: std.ArrayList(u8) = .empty;
+    defer source.deinit(testing.allocator);
+    // Written from the most specific down, so that order of appearance
+    // would put them the other way.
+    var i = selectors.len;
+    while (i > 0) {
+        i -= 1;
+        try source.print(testing.allocator, "{s} {{ padding: {d}px }}\n", .{ selectors[i], i });
+    }
+    var rules: Rules = undefined;
+    try rules.init(testing.allocator, source.items, null);
+    defer rules.deinit(testing.allocator);
+    for (rules.ranks, 0..) |ranks, entry| {
+        const at = selectors.len - 1 - rules.index.entries[entry].rule;
+        const abc = expected[at];
+        try testing.expectEqual(Rules.packSpecificity(.{ .a = abc[0], .b = abc[1], .c = abc[2] }), ranks.normal.specificity);
+        if (entry == 0) continue;
+        // Every rank is above that of each less specific selector.
+        const before = selectors.len - 1 - rules.index.entries[entry - 1].rule;
+        try testing.expect(rules.ranks[entry - 1].of(rules.applicationsOf(@intCast(entry - 1))[0]).isBelow(ranks.of(rules.applicationsOf(@intCast(entry))[0])) == (before < at));
+    }
 }
