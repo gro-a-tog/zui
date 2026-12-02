@@ -179,6 +179,10 @@ pub fn App(comptime Backend: type) type {
             /// zui. zui draws it too when the compositor answers that it
             /// draws none, or has no say.
             decorations: windowing.Decorations = .server,
+            /// Who draws the title bar while the decorations are client
+            /// side: zui, or the root's body, around which zui then draws
+            /// only the edges that resize the window.
+            title_bar: windowing.TitleBarOwner = .zui,
             maximized: bool = false,
             fullscreen: bool = false,
             /// What zui's title bar is drawn in.
@@ -435,6 +439,7 @@ pub fn App(comptime Backend: type) type {
             const shell = &window.content.core.shell;
             shell.theme = options.theme;
             shell.is_resizable = options.is_resizable;
+            shell.title_bar = options.title_bar;
             // The title went to the platform with the window.
             shell.asked = .{};
             const known = backend.displays(&app.platform);
