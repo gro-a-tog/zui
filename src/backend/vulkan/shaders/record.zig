@@ -519,8 +519,8 @@ fn ramp(at: Vec2, is_projective: bool, dx: Vec2, dy: Vec2) Vec4 {
 }
 
 /// What a styled border shows at `at`, over `background`: the side whose
-/// edge is nearest as a share of its width, the top or the left on a tie,
-/// in its style, as `record.frag` draws it.
+/// edge is nearest as a share of its width, the left, then the top and the
+/// bottom, on a tie, in its style, as `record.frag` draws it.
 fn styledSide(at: Vec2, background: Vec4, from_outer: Vec2, from_inner: Vec2, width_at: Vec2) Vec4 {
     const outer = in.outer.*;
     const inner = in.inner.*;
@@ -531,7 +531,7 @@ fn styledSide(at: Vec2, background: Vec4, from_outer: Vec2, from_inner: Vec2, wi
     const distances: Vec4 = .{ at[1] - box_min[1], box_max[0] - at[0], box_max[1] - at[1], at[0] - box_min[0] };
     var side: u32 = 0;
     var best: f32 = 1e30;
-    inline for (.{ 0, 3, 1, 2 }) |candidate| {
+    inline for (.{ 3, 0, 2, 1 }) |candidate| {
         if (widths[candidate] > 0.0) {
             const share = distances[candidate] / widths[candidate];
             if (share < best) {

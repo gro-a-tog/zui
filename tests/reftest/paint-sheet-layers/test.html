@@ -1,0 +1,32 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Background layers from a sheet read at run time: a tiled gradient over a
+   gradient over a color, the shorthand with a place, a size and a tiling, a
+   radial and a conic gradient of three stops and more, a layer cut to the
+   content box, and repeating stripes. */
+.page { flex-direction: row; flex-wrap: wrap; padding: 10px; gap: 12px; width: 400px }
+.tile { width: 120px; height: 80px }
+.tiled { background-color: #fde68a; background-image: linear-gradient(90deg, #ef4444 0%, #ef4444 50%, transparent 50%), linear-gradient(#1d4ed8, #93c5fd); background-size: 20px 20px, auto; background-repeat: repeat, no-repeat }
+.strip { background: linear-gradient(#16a34a, #16a34a) 10px 20px / 30px 15px repeat-x #e5e7eb }
+.glow { background-image: radial-gradient(circle at 30% 40%, #fbbf24, #ef4444 40%, #1e3a8a 75%) }
+.wheel { background: conic-gradient(from 30deg at 60% 50%, #ef4444, #22c55e, #3b82f6, #ef4444) }
+.boxed { padding: 12px; border: 4px solid #000000; background-image: linear-gradient(#0ea5e9, #0ea5e9); background-clip: content-box; background-origin: content-box }
+.stripes { background-image: repeating-linear-gradient(45deg, #0f172a 0px, #0f172a 6px, #f8fafc 6px, #f8fafc 13px) }
+</style>
+<div class="page">
+  <div class="tile tiled"></div>
+  <div class="tile strip"></div>
+  <div class="tile glow"></div>
+  <div class="tile wheel"></div>
+  <div class="tile boxed"></div>
+  <div class="tile stripes"></div>
+</div>

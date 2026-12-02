@@ -151,7 +151,7 @@ test "a groove draws its outer half as inset and its inner half as outset" {
     try drawn.expect(20, 33, .rgb(0x2c2c2c));
 }
 
-test "a border with a color for each side draws each side in its color, the top or the left on a corner's diagonal" {
+test "a border with a color for each side draws each side in its color, the left before the top and the bottom on a corner's diagonal" {
     // css-backgrounds-3 §border-color gives each side its own color.
     const gray: Color = .rgb(0x808080);
     const box = sized(40, 40, .{ .background = white, .border = .{ .widths = .all(6), .color = red, .colors = .{ .top = red, .right = green, .bottom = blue, .left = gray } } });
@@ -162,10 +162,13 @@ test "a border with a color for each side draws each side in its color, the top 
     try drawn.expect(20, 37, blue);
     try drawn.expect(2, 20, gray);
     try drawn.expect(20, 20, white);
-    // On the diagonal of the top-left corner the top takes the pixel, and
-    // on that of the bottom-left the left.
-    try drawn.expect(2, 2, red);
+    // On the diagonals the left takes a pixel from the top and the bottom,
+    // and they take one from the right, as WebKit draws sides of different
+    // colors.
+    try drawn.expect(2, 2, gray);
     try drawn.expect(2, 37, gray);
+    try drawn.expect(37, 2, red);
+    try drawn.expect(37, 37, blue);
 }
 
 test "an outline draws outside the border box by its offset and takes no space" {

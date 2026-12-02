@@ -465,13 +465,14 @@ void main() {
         vec4 border = band;
         if (record_kind == kind_styled && outer_coverage > inner_coverage) {
             // The side whose edge is nearest, as a share of its width, the
-            // top or the left on a tie, as `software/Renderer.zig` says.
+            // left, then the top and the bottom, on a tie, as
+            // `software/Renderer.zig` says.
             vec2 box_min = outer.xy - outer.zw;
             vec2 box_max = outer.xy + outer.zw;
             vec4 distances = vec4(at_pixel.y - box_min.y, box_max.x - at_pixel.x, box_max.y - at_pixel.y, at_pixel.x - box_min.x);
             int side = 0;
             float best = 1e30;
-            int order[4] = int[4](0, 3, 1, 2);
+            int order[4] = int[4](3, 0, 2, 1);
             for (int i = 0; i < 4; i++) {
                 int candidate = order[i];
                 if (widths[candidate] <= 0.0) continue;
