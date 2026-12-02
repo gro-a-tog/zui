@@ -319,6 +319,7 @@ test "a response of success gives the decoded paths of its file URIs" {
     try testing.expect(body.isDone());
     var answered: desktop.Answered = .{ .view = @fromBackingInt(1), .id = .none, .answer = answer };
     defer answered.deinit(testing.allocator);
+    try testing.expectEqual(.chosen, std.meta.activeTag(answer));
     try testing.expectEqualStrings("/home/me/a note.txt\x00/tmp/b\x00", answer.chosen.bytes);
     answer = undefined;
 }

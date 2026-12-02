@@ -212,6 +212,7 @@ test "a file chosen and one cancelled come back as the dialog's answer, and the 
     defer chosen.deinit(gpa);
     try testing.expectEqual(view, chosen.view);
     try testing.expectEqual(zui.Tape.Id.named("open"), chosen.id);
+    try testing.expectEqual(.chosen, std.meta.activeTag(chosen.answer));
     try testing.expectEqualStrings("/home/me/a note.txt\x00/home/me/b.txt\x00", chosen.answer.chosen.bytes);
     const asked = try fixture.line("OpenFile");
     defer gpa.free(asked);
