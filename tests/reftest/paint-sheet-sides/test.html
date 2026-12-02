@@ -1,0 +1,32 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* A color for each side of a border from a sheet read at run time: four
+   colors, three, one side's own color over the border's, four widths and
+   four colors, and two colors on sides of two widths. WebKit meets square
+   solid sides of two colors with a hard mitre, and blends the mitre of a
+   rounded corner and of sides that differ in style too, as
+   .audit/probes/paint-finish/README.md shows. */
+.page { flex-direction: row; flex-wrap: wrap; padding: 20px; gap: 20px; width: 400px }
+.box { width: 90px; height: 70px; background-color: #f1f5f9 }
+.four { border-width: 8px; border-style: solid; border-color: #dc2626 #16a34a #2563eb #ca8a04 }
+.three { border: 6px solid #000000; border-color: #7c3aed #0891b2 #be185d }
+.one { border: 5px solid #475569; border-top-color: #f97316 }
+.uneven { border-style: solid; border-width: 4px 9px 6px 3px; border-color: #0f766e #b91c1c #1d4ed8 #a16207 }
+.wide { border-style: solid; border-width: 12px 3px; border-color: #0f172a #f59e0b }
+</style>
+<div class="page">
+  <div class="box four"></div>
+  <div class="box three"></div>
+  <div class="box one"></div>
+  <div class="box uneven"></div>
+  <div class="box wide"></div>
+</div>
