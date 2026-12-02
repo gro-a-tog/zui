@@ -1,0 +1,34 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Rows, a group of rows, columns and a group of columns from a sheet read
+   at run time, each painting its background under every cell it holds and
+   not in the spacing between the cells, as WebKit paints them (CSS 2.2
+   section 17.5.1): a cell that spans two rows takes its first row's
+   background, an empty cell that hides takes none, and a row with fewer
+   cells than the table has columns paints none where it has no cell. The
+   table's own background shows everywhere else. */
+.page { padding: 10px }
+.table { display: table; border-spacing: 6px 4px; background-color: #cbd5e1 }
+.cols { display: table-column-group; background-color: #fde68a }
+.col { display: table-column }
+.mid { background-color: #bbf7d0 }
+.body { display: table-row-group; background-color: #bfdbfe }
+.row { display: table-row }
+.odd { background-color: #e9d5ff }
+.cell { display: table-cell; padding: 4px; vertical-align: top; empty-cells: hide }
+.own { background-color: #fecaca }
+.box { width: 30px; height: 10px; background-color: #6366f1 }
+.tall { height: 40px }
+</style>
+<div class="page">
+<table class="table"><colgroup class="cols"><col class="col"><col class="col mid"></colgroup><col class="col"><tbody class="body"><tr class="row odd"><td class="cell" rowspan="2"><div class="box tall"></div></td><td class="cell"><div class="box"></div></td><td class="cell own"><div class="box"></div></td></tr><tr class="row"><td class="cell"><div class="box"></div></td><td class="cell"></td></tr></tbody><tbody><tr class="row odd"><td class="cell"><div class="box"></div></td><td class="cell"><div class="box"></div></td></tr><tr class="row"><td class="cell"><div class="box"></div></td></tr></tbody></table>
+</div>
