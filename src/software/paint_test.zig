@@ -300,8 +300,10 @@ test "a clip path cuts the element and what is inside it to its shape" {
     const box = sized(40, 40, .{ .background = blue, .clip_path = &circle });
     var drawn = try draw(.{ .box = &box, .child = &child }, .{ .w = 60, .h = 60 });
     defer drawn.deinit();
-    // The child is red over the element, cut to a circle of radius 20.
+    // The child is red over the element, cut to a circle of radius 20: 14
+    // from the center it shows.
     try drawn.expect(20, 20, red);
+    try drawn.expect(34, 20, red);
     try drawn.expect(2, 2, white);
     try drawn.expect(45, 20, white);
 }

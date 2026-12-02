@@ -431,6 +431,7 @@ test "a clip path's shapes cover what css-shapes-1 says" {
     const circle: style.ClipPath = .{ .circle = .{} };
     // The closest side of the center is 25 away.
     try testing.expectEqual(1, clipCoverage(&circle, box, 1, .{ 50, 25 }));
+    try testing.expectEqual(1, clipCoverage(&circle, box, 1, .{ 70, 25 }));
     try testing.expectEqual(0, clipCoverage(&circle, box, 1, .{ 80, 25 }));
     const inset: style.ClipPath = .{ .inset = .{ .left = .pixels(10), .top = .share(0.2) } };
     try testing.expectEqual(0, clipCoverage(&inset, box, 1, .{ 5.5, 30 }));
