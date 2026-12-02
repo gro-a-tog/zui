@@ -127,6 +127,49 @@ pub fn System(comptime Stack: type) type {
             });
         }
 
+        /// Finds or shapes a stretch of a paragraph's text, `bytes`, in a
+        /// font at a size of `px` device pixels, as `line` does a text, with
+        /// the places a line may break in it that the paragraph found:
+        /// `opportunities`, what `line_break.opportunities` gave for the
+        /// paragraph's text, in which the stretch starts at byte `start`. A
+        /// paragraph's breaks follow from all of its text, so the stretch
+        /// takes them, and line breaking reads the text once. Its line has
+        /// a key of its own, so a text with the same bytes finds its own
+        /// line, with its own breaks.
+        pub fn item(
+            system: *Self,
+            gpa: Allocator,
+            bytes: []const u8,
+            font: text.Font,
+            px: f32,
+            opportunities: []const line_break.Break,
+            start: u32,
+        ) Error!text.LineRef {
+            const size = text.GlyphKey.sizeFromPixels(px);
+            const key: LineCache.Key = .init(bytes, font, size, LineCache.paragraph_item);
+            if (system.lines.find(key, bytes)) |found| return found;
+
+            const face = try system.matchFont(gpa, font);
+            const shaped_px = @as(f32, @floatFromInt(size)) / 64;
+            system.opportunities.clearRetainingCapacity();
+            const end = start + @as(u32, @intCast(bytes.len));
+            const first = std.sort.lowerBound(line_break.Break, opportunities, start + 1, orderBreak);
+            for (opportunities[first..]) |opportunity| {
+                if (opportunity.offset > end) break;
+                try system.opportunities.append(gpa, .{ .offset = opportunity.offset - start, .mandatory = opportunity.mandatory });
+            }
+            try system.shapeSegments(gpa, bytes, face, shaped_px);
+            return system.lines.insert(gpa, key, bytes, .{
+                .glyphs = system.glyphs.items,
+                .breaks = system.breaks.items,
+                .metrics = system.stack.metrics(face, shaped_px),
+            });
+        }
+
+        fn orderBreak(offset: u32, opportunity: line_break.Break) std.math.Order {
+            return std.math.order(offset, opportunity.offset);
+        }
+
         /// Gives a line the ellipsis of its font at its size, which a cut
         /// with `ellipsis` needs. The first line of a font and a size shapes
         /// it, and every later one copies what that shaped.
@@ -254,10 +297,20 @@ pub fn System(comptime Stack: type) type {
 
         /// Shapes a text into `glyphs` and `breaks`.
         fn shape(system: *Self, gpa: Allocator, bytes: []const u8, face: text.FontId, px: f32) !void {
-            system.glyphs.clearRetainingCapacity();
             system.opportunities.clearRetainingCapacity();
-            system.breaks.clearRetainingCapacity();
             try line_break.opportunities(gpa, bytes, &system.opportunities);
+            try system.shapeSegments(gpa, bytes, face, px);
+        }
+
+        /// Shapes a text into `glyphs` and `breaks`, with the places a line
+        /// may break in it that `opportunities` holds. Inline, so that
+        /// `shape` compiles as it did before `item` shared this with it:
+        /// out of line, a frame of the benchmark's text scene, which shapes
+        /// nothing, cost 4,000 instructions more, as `zig build bench-check`
+        /// counted them.
+        inline fn shapeSegments(system: *Self, gpa: Allocator, bytes: []const u8, face: text.FontId, px: f32) !void {
+            system.glyphs.clearRetainingCapacity();
+            system.breaks.clearRetainingCapacity();
             var segments: wrap.SegmentIterator = .{ .bytes = bytes, .opportunities = system.opportunities.items };
             var pen: f32 = 0;
             while (segments.next()) |segment| {
@@ -310,9 +363,7 @@ pub fn System(comptime Stack: type) type {
         /// The record of one glyph whose pen stands `x` from the start of
         /// its row, relative to the top-left corner of the first row, or
         /// null for a glyph with no bitmap. The record is stale when the
-        /// atlas's generation changed in the call. A paragraph's glyphs
-        /// take their records from here too, with `x` and `baseline` from
-        /// the corner of its content box.
+        /// atlas's generation changed in the call.
         pub fn glyphRecord(
             system: *Self,
             gpa: Allocator,
@@ -333,19 +384,73 @@ pub fn System(comptime Stack: type) type {
                 .subpixel_x = @intCast(@mod(quarters, 4)),
             }, target);
             if (glyph.isEmpty()) return null;
-            const left: f32 = @floatFromInt(@divFloor(quarters, 4) + glyph.bearing_x);
-            const top = @round(baseline + shaped.y) + @as(f32, @floatFromInt(glyph.bearing_y));
-            const rect: geometry.Rect = .{
-                .x = left / scale,
-                .y = top / scale,
-                .w = @as(f32, @floatFromInt(glyph.rect.w)) / scale,
-                .h = @as(f32, @floatFromInt(glyph.rect.h)) / scale,
-            };
-            return switch (glyph.format) {
-                .a8 => .glyph(rect, glyph.rect, glyph.page, .transparent),
-                .rgba8 => .image(rect, glyph.rect, glyph.page, .transparent),
-            };
+            return recordOf(glyph, quarters, baseline + shaped.y, scale);
         }
+
+        /// Appends to `out` the record of each of `glyphs` that has a
+        /// bitmap, all at a size of `size`, with the pen of each at the
+        /// point of `pens` beside it on its baseline, in device pixels, and
+        /// sets the element of `firsts` beside each glyph to where its
+        /// record goes in `out`, or would go. A paragraph's runs take their
+        /// records from here. Returns false, with what it appended so far
+        /// stale, when the atlas started over on the way.
+        ///
+        /// Asserts that `out` has room for as many records as there are
+        /// glyphs.
+        pub fn appendGlyphRecords(
+            system: *Self,
+            gpa: Allocator,
+            size: u32,
+            glyphs: []const text.ShapedGlyph,
+            pens: []const geometry.Point,
+            firsts: []u32,
+            scale: f32,
+            target: *scene.Scene,
+            out: *std.ArrayList(scene.Record),
+        ) Error!bool {
+            assert(out.unusedCapacitySlice().len >= glyphs.len);
+            const generation = system.atlas.generation;
+            for (glyphs, pens, firsts) |shaped, pen, *first| {
+                first.* = @intCast(out.items.len);
+                const quarters: i32 = @round(pen.x * 4);
+                const glyph = try system.atlas.get(gpa, &system.stack, .{
+                    .font = shaped.font,
+                    .glyph = shaped.glyph,
+                    .size = size,
+                    .subpixel_x = @intCast(@mod(quarters, 4)),
+                }, target);
+                if (system.atlas.generation != generation) return false;
+                if (glyph.isEmpty()) continue;
+                out.appendAssumeCapacity(recordOf(glyph, quarters, pen.y + shaped.y, scale));
+            }
+            return true;
+        }
+    };
+}
+
+/// The record of `glyph` with its pen `quarters` quarters of a device pixel
+/// from the left and its baseline at `baseline`, in logical pixels at
+/// `scale`: a glyph record for coverage, an image record for color, as
+/// `scene.Record.glyph` and `scene.Record.image` make them. Made in one
+/// literal for both, so that it is built in registers and stored once.
+inline fn recordOf(glyph: Atlas.Glyph, quarters: i32, baseline: f32, scale: f32) scene.Record {
+    const left: f32 = @floatFromInt(@divFloor(quarters, 4) + glyph.bearing_x);
+    const top = @round(baseline) + @as(f32, @floatFromInt(glyph.bearing_y));
+    const source = glyph.rect;
+    return .{
+        .rect = .{
+            .x = left / scale,
+            .y = top / scale,
+            .w = @as(f32, @floatFromInt(source.w)) / scale,
+            .h = @as(f32, @floatFromInt(source.h)) / scale,
+        },
+        .a = .{ source.x, source.y, source.w, source.h },
+        .color = .transparent,
+        .kind = switch (glyph.format) {
+            .a8 => .glyph,
+            .rgba8 => .image,
+        },
+        .page = glyph.page,
     };
 }
 

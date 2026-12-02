@@ -79,6 +79,22 @@
 //! none, and an element with one is queried again in the same way, by the
 //! sizes it resolved from.
 //!
+//! The custom properties inherit as the inherited properties do: each
+//! element's are a map of `Customs`, an element that declares none takes
+//! its parent's, and a slot hands its map to the view it mounts. A change
+//! of an element's map restyles its whole view, and the views under it
+//! whose map changes in turn. A value that needs the element, such as
+//! `em` or a `var()`, is computed as the cascade reaches it, after the
+//! element's font size, line height and color, by `Resolver`. One that
+//! needs the window's size is queried again on a resize, as a container
+//! query unit is.
+//!
+//! A restyle with no body starts the transitions its new values call for,
+//! as a body's change does: before the first element it restyles, what
+//! the window's transitions and animations show is put back to what the
+//! elements declared, and after it every motion is taken in again, as
+//! `setSheet` does around a new sheet.
+//!
 //! Modelled on `match.Matched`, whose lists keep their capacity between
 //! frames as `std.ArrayList.clearRetainingCapacity` lets them, so that a
 //! steady frame allocates nothing here.
@@ -97,6 +113,10 @@ const Motions = @import("../Motions.zig");
 const query = @import("../query.zig");
 const tree = @import("../tree.zig");
 const Sheet = @import("../Sheet.zig");
+const tokenizer = @import("../tokenizer.zig");
+const css_values = @import("../values.zig");
+const Customs = @import("Customs.zig");
+const Resolver = @import("Resolver.zig");
 const Rules = @import("Rules.zig");
 const Style = @import("Style.zig");
 const geometry = @import("../../geometry.zig");
@@ -105,6 +125,7 @@ const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
 const Core = @import("../../Window.zig");
 const Color = geometry.Color;
+const Token = tokenizer.Token;
 const Styles = @This();
 
 rules: Rules,
@@ -161,6 +182,23 @@ has_container_change: bool = false,
 is_reordered: bool = false,
 /// The entries of the element being restyled whose gates are open.
 open: std.ArrayList(u32) = .empty,
+/// The custom properties the elements compute, and their contextual
+/// values computed for them.
+customs: Customs = .empty,
+resolver: Resolver = .{},
+/// The root's font size and line height, which `rem` and `rlh` measure,
+/// from its last restyle.
+root_font: style.Inherited.Resolved = .{},
+/// Room for the custom properties the element being restyled declares,
+/// and the rank of each.
+own_customs: std.ArrayList(Customs.Own) = .empty,
+own_ranks: std.ArrayList(CustomDeclaration) = .empty,
+/// Whether a restyle with no body put back what the window's transitions
+/// and animations show to what the elements declared, which the take-in
+/// after it takes in whole, and whether the caller does that take-in, as
+/// `setSheet` does.
+is_motion_restored: bool = false,
+is_motion_bracketed: bool = false,
 
 pub const View = struct {
     /// The view's `renders` when its elements were last restyled, or null
@@ -198,8 +236,14 @@ pub const View = struct {
     /// Its elements with entries behind a container gate, in declaration
     /// order.
     queried: std.ArrayList(Queried) = .empty,
+    /// The custom properties of each element, from the last restyle of the
+    /// view, which a restyle of one element reads its parent's from, and
+    /// those its slot handed it then.
+    customs: std.ArrayList(Customs.Map) = .empty,
+    handed_customs: Customs.Map = .empty,
 
     fn deinit(view: *View, gpa: Allocator) void {
+        view.customs.deinit(gpa);
         view.containers.deinit(gpa);
         view.last_containers.deinit(gpa);
         view.queried.deinit(gpa);
@@ -351,6 +395,10 @@ pub fn destroy(styles: *Styles, gpa: Allocator) void {
     styles.scratch.deinit(gpa);
     styles.targets_before.deinit(gpa);
     styles.open.deinit(gpa);
+    styles.customs.deinit(gpa);
+    styles.resolver.deinit(gpa);
+    styles.own_customs.deinit(gpa);
+    styles.own_ranks.deinit(gpa);
     gpa.free(styles.media_open);
     styles.rules.deinit(gpa);
     gpa.destroy(styles);
@@ -365,7 +413,33 @@ pub fn destroy(styles: *Styles, gpa: Allocator) void {
 /// transition.
 pub fn setSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics) Error!void {
     animation.restoreDeclared(core);
+    if (core.styles) |styles| styles.is_motion_bracketed = true;
+    defer if (core.styles) |styles| {
+        styles.is_motion_bracketed = false;
+        styles.is_motion_restored = false;
+    };
     try replaceSheet(core, source, diagnostics);
+    try animation.takeDeclared(core, true);
+}
+
+/// Puts back what the transitions and animations of the window show to
+/// what the elements declared, once, before a restyle with no body, so
+/// that the take-in after it tells the values the restyle changed from
+/// those a motion wrote. `takeInMotions` takes them in again.
+fn restoreMotions(styles: *Styles, core: *Core) void {
+    if (styles.is_motion_restored or styles.is_motion_bracketed) return;
+    if (core.scene.animations.entries.count() == 0) return;
+    animation.restoreDeclared(core);
+    styles.is_motion_restored = true;
+}
+
+/// Takes in every transition and animation after a restyle with no body
+/// that `restoreMotions` prepared: starts those whose values it changed,
+/// as a body's change does (css-transitions-1 §3), and writes what moves
+/// back into the columns.
+fn takeInMotions(styles: *Styles, core: *Core) Allocator.Error!void {
+    if (!styles.is_motion_restored) return;
+    styles.is_motion_restored = false;
     try animation.takeDeclared(core, true);
 }
 
@@ -414,6 +488,13 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics) Er
     styles.motions = next_motions;
     styles.sets.deinit(gpa);
     styles.sets = next_sets;
+    // The custom properties and contextual values point into the sheet.
+    styles.customs.reset(gpa);
+    styles.resolver.reset(gpa);
+    for (styles.views.items) |*view| {
+        view.customs.clearRetainingCapacity();
+        view.handed_customs = .empty;
+    }
     styles.rules.deinit(gpa);
     styles.rules = next;
     // The index points at the sheet, which moved with the rest.
@@ -449,6 +530,8 @@ pub fn forget(styles: *Styles, row: u32) void {
     view.containers.clearRetainingCapacity();
     view.last_containers.clearRetainingCapacity();
     view.queried.clearRetainingCapacity();
+    view.customs.clearRetainingCapacity();
+    view.handed_customs = .empty;
 }
 
 /// Finds the rules of the views whose bodies ran, or of every view after a
@@ -458,6 +541,7 @@ pub fn forget(styles: *Styles, row: u32) void {
 /// view whose texts took another color alone.
 pub fn restyle(styles: *Styles, core: *Core) Allocator.Error!void {
     styles.pass +%= 1;
+    styles.resolver.trim();
     styles.flipped |= styles.followEnvironment(core);
     try styles.matched.input.refresh(core.gpa, core);
     try styles.matched.refresh(core.gpa, core, &styles.rules.index);
@@ -465,6 +549,7 @@ pub fn restyle(styles: *Styles, core: *Core) Allocator.Error!void {
     try styles.followBodies(core);
     if (styles.has_input_change) try styles.followInput(core);
     if (styles.flipped != 0) try styles.restyleReached(core);
+    try styles.takeInMotions(core);
 }
 
 /// Evaluates the media gates again when the window changed since they
@@ -494,8 +579,9 @@ pub fn noteEnvironment(styles: *Styles, core: *Core) void {
         styles.restyleReached(core) catch core.invalidate(Core.root);
     }
     // A container query unit with no container measures the window, which
-    // needs no layout to know.
-    if (styles.rules.scaled.len != 0) _ = styles.requeryElements(core) catch core.invalidate(Core.root);
+    // needs no layout to know, and so does a viewport length.
+    if (styles.rules.scaled.len != 0 or styles.rules.has_viewport) _ = styles.requeryElements(core) catch core.invalidate(Core.root);
+    styles.takeInMotions(core) catch core.invalidate(Core.root);
 }
 
 /// Restyles alone each element with an entry behind a gate of `flipped`,
@@ -564,7 +650,9 @@ pub fn requery(styles: *Styles, core: *Core) Allocator.Error!bool {
     // container's size tells.
     if (!styles.has_container_change and !styles.rules.gates.has_scroll_state) return false;
     styles.has_container_change = false;
-    return styles.requeryElements(core);
+    const has_restyled = try styles.requeryElements(core);
+    try styles.takeInMotions(core);
+    return has_restyled;
 }
 
 /// Follows a scroll, which the window tells of: restyles alone, with no
@@ -573,6 +661,7 @@ pub fn requery(styles: *Styles, core: *Core) Allocator.Error!bool {
 pub fn noteScroll(styles: *Styles, core: *Core) void {
     if (!styles.rules.gates.has_scroll_state) return;
     _ = styles.requeryElements(core) catch core.invalidate(Core.root);
+    styles.takeInMotions(core) catch core.invalidate(Core.root);
 }
 
 /// Restyles alone each element behind a container gate, or with a value
@@ -624,18 +713,22 @@ const Opened = struct {
     reach: u64 = 0,
     is_queried: bool = false,
     has_units: bool = false,
+    /// Whether an open one has a contextual value that may need the size
+    /// of the window.
+    needs_viewport: bool = false,
 
-    /// Whether a change of a container's size may change what they give
-    /// the element.
+    /// Whether a change of a container's size, or of the window's, may
+    /// change what they give the element.
     fn isQueried(opened: Opened) bool {
-        return opened.is_queried or opened.has_units;
+        return opened.is_queried or opened.has_units or opened.needs_viewport;
     }
 };
 
 /// What `requery` compares to tell that the open entries of `element`, or
 /// what their container query units resolve to, changed.
 fn queryHash(core: *const Core, element: tree.Element, opened: Opened) u64 {
-    const hash = hashOf(opened.entries);
+    var hash = hashOf(opened.entries);
+    if (opened.needs_viewport) hash = std.hash.Wyhash.hash(hash, std.mem.asBytes(&core.scene.viewport));
     if (!opened.has_units) return hash;
     return std.hash.Wyhash.hash(hash, std.mem.asBytes(&unitsOf(core, element).sizes));
 }
@@ -667,12 +760,13 @@ fn unitsOf(core: *const Core, element: tree.Element) query.Units {
 /// hold until the next call. A sheet with no gate opens them all.
 fn openOf(styles: *Styles, core: *const Core, element: tree.Element, entries: []const u32) Allocator.Error!Opened {
     const gates = &styles.rules.gates;
-    if (gates.gates.len == 0) return .{ .entries = entries, .has_units = styles.hasUnits(entries) };
+    if (gates.gates.len == 0) return .{ .entries = entries, .has_units = styles.hasUnits(entries), .needs_viewport = styles.needsViewport(entries) };
     styles.open.clearRetainingCapacity();
     try styles.open.ensureTotalCapacity(core.gpa, entries.len);
     var finder: Finder = .{ .styles = styles, .core = core, .element = element };
     var reach: u64 = 0;
     var has_units = false;
+    var needs_viewport = false;
     for (entries) |entry| {
         const gate = styles.rules.gateOf(entry);
         if (gate != query.Gates.none) {
@@ -680,9 +774,20 @@ fn openOf(styles: *Styles, core: *const Core, element: tree.Element, entries: []
             if (!gates.isOpen(gate, styles.media_open, &finder)) continue;
         }
         has_units = has_units or styles.rules.hasScaled(entry);
+        needs_viewport = needs_viewport or styles.rules.needsViewport(entry);
         styles.open.appendAssumeCapacity(entry);
     }
-    return .{ .entries = styles.open.items, .reach = reach, .is_queried = finder.has_asked, .has_units = has_units };
+    return .{ .entries = styles.open.items, .reach = reach, .is_queried = finder.has_asked, .has_units = has_units, .needs_viewport = needs_viewport };
+}
+
+/// Whether one of `entries` has a contextual value that may need the size
+/// of the window.
+fn needsViewport(styles: *const Styles, entries: []const u32) bool {
+    if (!styles.rules.has_viewport) return false;
+    for (entries) |entry| {
+        if (styles.rules.needsViewport(entry)) return true;
+    }
+    return false;
 }
 
 /// Whether one of `entries` has a value in container query units.
@@ -974,6 +1079,7 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
     // the last sheet computed, and the last list holds what was declared
     // under it.
     const has_run = view.renders != renders;
+    if (!has_run) styles.restoreMotions(core);
     view.turn(has_run);
     view.motions.clearRetainingCapacity();
     view.followers.clearRetainingCapacity();
@@ -996,6 +1102,8 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
     const parents = nodes.items(.parent);
     const payloads = nodes.items(.payload);
     try core.restyles.reserve(gpa, nodes.len);
+    try view.customs.resize(gpa, nodes.len);
+    view.handed_customs = styles.handedCustoms(core, row);
     const groups = core.restyles.groups.items;
     const sources = core.restyles.sources.items;
     const base = core.handed.items[row].group;
@@ -1008,6 +1116,8 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
         const parent = parents[node];
         const outer = if (parent == node) base else groups[parent];
         const outer_source = if (parent == node) 0 else sources[parent];
+        const outer_customs = if (parent == node) view.handed_customs else view.customs.items[parent];
+        view.customs.items[node] = outer_customs;
         switch (kinds[node]) {
             .text => {
                 change = change.max(try inherit.restyleText(core, &tape.texts.items[payloads[node]], outer, outer_source));
@@ -1036,6 +1146,8 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
         const entries = opened.entries;
         view.reach |= opened.reach;
         if (opened.isQueried()) try view.queried.append(gpa, .{ .node = node, .open = queryHash(core, element, opened) });
+        const own_customs = try styles.stepCustoms(core, element, entries, outer_customs);
+        view.customs.items[node] = own_customs;
         const container = containerOf(&styles.rules, entries);
         if (container) |found| {
             try view.containers.append(gpa, .{ .node = node, .container = found, .size = sizeOf(core, row, view, node) });
@@ -1057,8 +1169,9 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
             var computed = declared_style;
             if (entries.len != 0) {
                 styles.stats.elements += 1;
-                var up: Parent = .{ .core = core, .element = element, .color = core.groups.get(outer).color };
+                var up: Parent = .init(styles, core, element, core.groups.get(outer), own_customs);
                 const styled, const applicable = try styles.styleOne(core, element, entries, declared_style, &up);
+                if (up.failure) |err| return err;
                 computed = styled.computed;
                 looks = styled.looks;
                 if (styled.follows.count() != 0) {
@@ -1082,13 +1195,16 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
             groups[node] = try core.groups.step(gpa, outer, own);
             if (own.color != null) sources[node] = node;
         }
+        if (row == Core.root and node == 0) styles.root_font = core.groups.get(groups[node]);
         if (kinds[node] == .slot) {
             const child = payloads[node];
-            switch (inherit.handDown(core, child, groups[node])) {
-                .same, .marked => {},
-                // A view whose body ran comes later in this restyle.
-                .changed => if (!styles.hasRun(core, child)) try inherit.queue(core, child),
-            }
+            const is_handed = switch (inherit.handDown(core, child, groups[node])) {
+                .same, .marked => false,
+                .changed => true,
+            };
+            // A view whose body ran comes later in this restyle.
+            const has_new_customs = child < styles.views.items.len and styles.views.items[child].handed_customs != own_customs;
+            if ((is_handed or has_new_customs) and !styles.hasRun(core, child)) try inherit.queue(core, child);
         }
     }
     try view.groups.resize(gpa, nodes.len);
@@ -1126,7 +1242,14 @@ fn styleOne(
     for (entries) |entry| {
         if (index.entries[entry].requires.subsetOf(now)) try styles.applicable.append(gpa, entry);
     }
-    const styled = try state_looks.resolve(gpa, &styles.rules, entries, conditional, now, declared, up, hasViewInside(core, element), &styles.scratch);
+    var styled = try state_looks.resolve(gpa, &styles.rules, entries, conditional, now, declared, up, hasViewInside(core, element), &styles.scratch);
+    // A custom property that a state's rule sets reaches what no look
+    // rewrites, the `var()` of the element and of what is inside it, so the
+    // element follows that state and a change of it restyles it.
+    if (styles.rules.custom_applications.len != 0) for (entries) |entry| {
+        const requires = index.entries[entry].requires;
+        if (requires.count() != 0 and styles.rules.customsOf(entry).len != 0) styled.follows = styled.follows.unionWith(requires);
+    };
     return .{ styled, styles.applicable.items };
 }
 
@@ -1258,6 +1381,7 @@ pub fn noteInput(styles: *Styles, core: *Core) void {
         styles.has_input_change = true;
         core.invalidate(Core.root);
     };
+    styles.takeInMotions(core) catch core.invalidate(Core.root);
 }
 
 /// Follows what the pointer and the keyboard did since it last did: matches
@@ -1343,12 +1467,13 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
     if (view.renders != views.items(.renders)[row]) return;
     const tape = &views.items(.tape)[row];
     const nodes = tape.nodes.slice();
-    if (node >= nodes.len or view.groups.items.len != nodes.len) return;
+    if (node >= nodes.len or view.groups.items.len != nodes.len or view.customs.items.len != nodes.len) return;
     switch (nodes.items(.kind)[node]) {
         .text, .icon => return,
         .box, .slot => {},
     }
     styles.stats.alone += 1;
+    styles.restoreMotions(core);
 
     const saved_at = std.sort.binarySearch(Saved, view.saved.items, node, orderSaved);
     const found = tape.decorOf(node);
@@ -1368,17 +1493,27 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
     const entries = opened.entries;
     view.reach |= opened.reach;
     try setQueried(gpa, view, node, if (opened.isQueried()) queryHash(core, element, opened) else null);
+    const outer_customs = if (parent == node) view.handed_customs else view.customs.items[parent];
+    const own_customs = try styles.stepCustoms(core, element, entries, outer_customs);
+    // A custom property inherits, so a change of the element's reaches
+    // every element inside it.
+    if (own_customs != view.customs.items[node]) return styles.restyleView(core, row);
     const container = containerOf(&styles.rules, entries);
     const has_new_container = try setContainer(gpa, core, row, view, node, container);
     if (has_new_container) styles.has_container_change = true;
     const contain = containmentOf(&styles.rules, entries, container);
     var styled: state_looks.Styled = .{ .computed = declared_style };
     var own = attached;
+    var applicable: []const u32 = &.{};
     if (entries.len != 0) {
-        var up: Parent = .{ .core = core, .element = element, .color = core.groups.get(outer).color };
-        styled = (try styles.styleOne(core, element, entries, declared_style, &up))[0];
+        var up: Parent = .init(styles, core, element, core.groups.get(outer), own_customs);
+        styled, applicable = try styles.styleOne(core, element, entries, declared_style, &up);
+        if (up.failure) |err| return err;
         own = ownOf(attached, &styled.computed);
     }
+    // The transitions the element's new values call for start as a body's
+    // change starts them.
+    try styles.setMotions(core, row, node, try styles.motions.resolve(gpa, &styles.rules, applicable));
     const group = if (std.meta.eql(own, style.Inherited{})) outer else try core.groups.step(gpa, outer, own);
     if (group != view.groups.items[node]) return styles.restyleView(core, row);
     // Only a rule that sets a margin, a flex field, a containment or
@@ -1401,6 +1536,33 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
     try setFollower(gpa, view, node, styled.follows);
     if (styled.follows.count() != 0) styles.has_followers = true;
     try inherit.mark(core, row, change);
+}
+
+/// Gives element `node` of view `row` the transition and the animation
+/// `moves`, or none, in the view's list of what the sheet gives, and notes
+/// the view for the take-in of the motions when that changed.
+fn setMotions(styles: *Styles, core: *Core, row: u32, node: u32, moves: Motions.Built) Allocator.Error!void {
+    const gpa = core.gpa;
+    const view = &styles.views.items[row];
+    const list = &view.motions;
+    const at = std.sort.lowerBound(animation.Declared, list.items, node, orderMotion);
+    const was = at < list.items.len and list.items[at].node == node;
+    if (moves.transition == null and moves.animation == null) {
+        if (!was) return;
+        _ = list.orderedRemove(at);
+    } else {
+        const declared: animation.Declared = .{ .node = node, .transition = moves.transition, .animation = moves.animation };
+        if (was) {
+            list.items[at] = declared;
+        } else {
+            try list.insert(gpa, at, declared);
+        }
+    }
+    try animation.note(&core.scene.animations, gpa, row);
+}
+
+fn orderMotion(node: u32, declared: animation.Declared) std.math.Order {
+    return std.math.order(node, declared.node);
 }
 
 /// Puts back what the sheet gave the target of `element`, gives it `looks`
@@ -1526,6 +1688,100 @@ pub const Parent = struct {
     style: ?Style = null,
     /// What container query units measure for the element, found once.
     found_units: ?query.Units = null,
+    /// What computes the element's contextual values, or null for none.
+    styles: ?*Styles = null,
+    /// What the element inherits, which `em` in `font-size` measures.
+    around: style.Inherited.Resolved = .{},
+    /// The element's custom properties.
+    customs: Customs.Map = .empty,
+    /// The element's font size, line height and color, once the cascade
+    /// computed them, which `em`, `lh` and `currentcolor` measure.
+    font_size: ?f32 = null,
+    line_height: ?f32 = null,
+    own_color: ?Color = null,
+    /// The first allocation that failed while a contextual value was
+    /// computed, after which each one applies nothing. The caller returns
+    /// it.
+    failure: ?Allocator.Error = null,
+
+    /// The parent of `element`, which inherits `around` and has the custom
+    /// properties `customs`, and whose contextual values `styles` computes.
+    pub fn init(styles: *Styles, core: *const Core, element: tree.Element, around: style.Inherited.Resolved, customs: Customs.Map) Parent {
+        return .{ .core = core, .element = element, .color = around.color, .styles = styles, .around = around, .customs = customs };
+    }
+
+    /// Notes what the cascade computed of `property` that later contextual
+    /// values measure.
+    fn note(parent: *Parent, property: Style.Property, computed: *const Style) void {
+        switch (property) {
+            .font_size => {
+                parent.font_size = computed.font_size orelse parent.around.size;
+                if (parent.isRoot()) if (parent.styles) |styles| {
+                    styles.root_font.size = parent.font_size.?;
+                };
+            },
+            .line_height => {
+                parent.line_height = computed.line_height orelse parent.around.line_height;
+                if (parent.isRoot()) if (parent.styles) |styles| {
+                    styles.root_font.line_height = parent.line_height.?;
+                };
+            },
+            .color => parent.own_color = computed.color orelse parent.around.color,
+            else => {},
+        }
+    }
+
+    fn isRoot(parent: *const Parent) bool {
+        return parent.element.view == Core.root and parent.element.node == 0;
+    }
+
+    /// What the contextual value of `rules` that `value` names computes
+    /// to for the element, or null when zui cannot compute it.
+    fn contextual(parent: *Parent, rules: *const Rules, value: u32) ?Style.Value {
+        const styles = parent.styles orelse return null;
+        if (parent.failure != null) return null;
+        const index = value & ~Rules.contextual_value;
+        const context = parent.contextOf(styles, rules.contextual[index].property);
+        const outcome = styles.resolver.resolve(parent.core.gpa, rules, &styles.customs, index, context) catch |err| {
+            parent.failure = err;
+            return null;
+        };
+        return switch (outcome) {
+            .value => |computed| computed,
+            .unset => .unset,
+            .skip => null,
+        };
+    }
+
+    /// What a contextual value of `property` measures. `em` in `font-size`
+    /// is the parent's font size, and in `line-height` the element's,
+    /// whose `lh` is the parent's, as css-values-4 §font-relative-lengths
+    /// has it. `rem` in the root's `font-size` is the initial font size.
+    /// `currentcolor` in `color` is the parent's color.
+    fn contextOf(parent: *const Parent, styles: *const Styles, property: Style.Property) Resolver.Context {
+        const around = parent.around;
+        const size = parent.font_size orelse around.size;
+        const line_height = parent.line_height orelse around.line_height;
+        const font: css_values.Font = switch (property) {
+            .font_size => fontOf(around.size, around.line_height),
+            .line_height => fontOf(size, around.line_height),
+            else => fontOf(size, line_height),
+        };
+        const root: css_values.Font = if (!parent.isRoot())
+            fontOf(styles.root_font.size, styles.root_font.line_height)
+        else if (property == .font_size)
+            fontOf(Style.initial.font_size.?, 0)
+        else
+            font;
+        const window = parent.core.scene.viewport;
+        return .{
+            .font = font,
+            .root = root,
+            .viewport = .init(.{ .width = window.w, .height = window.h }),
+            .color = if (property == .color) around.color else parent.own_color orelse around.color,
+            .customs = parent.customs,
+        };
+    }
 
     fn units(parent: *Parent) query.Units {
         if (parent.found_units == null) parent.found_units = unitsOf(parent.core, parent.element);
@@ -1540,6 +1796,130 @@ pub const Parent = struct {
         return &parent.style.?;
     }
 };
+
+/// The metrics of a font of `size` and `line_height`, 0 for what its
+/// metrics give, with the fallbacks css-values-4 §font-relative-lengths
+/// gives for what the cascade cannot know of a font: an x-height of half
+/// an em, a "0" half an em wide and a "水" an em wide. The cascade knows no
+/// ascent, so `cap` waits, and no metrics, so `lh` waits for a line height
+/// of `normal`.
+fn fontOf(size: f32, line_height: f32) css_values.Font {
+    return .{
+        .size = size,
+        .x_height = size / 2,
+        .zero_advance = size / 2,
+        .water_advance = size,
+        .line_height = if (line_height > 0) line_height else null,
+    };
+}
+
+/// The custom properties the slot that mounts view `row` had at its last
+/// restyle, which the view's first element inherits.
+fn handedCustoms(styles: *const Styles, core: *const Core, row: u32) Customs.Map {
+    if (row == Core.root) return .empty;
+    const views = core.views.slice();
+    const up = views.items(.parent)[row];
+    if (up >= styles.views.items.len) return .empty;
+    const list = styles.views.items[up].customs.items;
+    const slot = views.items(.slot)[row];
+    return if (slot < list.len) list[slot] else .empty;
+}
+
+/// The custom properties of `element`, whose parent has `outer` and whose
+/// open entries are `entries`: the declaration of the largest rank for
+/// each name among the entries that apply in the element's states, over
+/// its parent's (css-variables-1 §defining-variables). `initial` gives
+/// the guaranteed-invalid value, `inherit`, `unset` and `revert` leave the
+/// parent's, and `revert-layer` and `revert-rule` roll back to the
+/// declarations below their own layer or rule.
+fn stepCustoms(styles: *Styles, core: *const Core, element: tree.Element, entries: []const u32, outer: Customs.Map) Allocator.Error!Customs.Map {
+    const rules = &styles.rules;
+    if (rules.custom_applications.len == 0) return outer;
+    const gpa = core.gpa;
+    const sheet = &rules.sheet;
+    const now = styles.matched.input.of(element);
+    styles.own_customs.clearRetainingCapacity();
+    styles.own_ranks.clearRetainingCapacity();
+    for (entries) |entry| {
+        if (!rules.index.entries[entry].requires.subsetOf(now)) continue;
+        const ranks = rules.ranks[entry];
+        for (rules.customsOf(entry)) |custom| {
+            var rank = if (custom.is_important) ranks.important else ranks.normal;
+            rank.order = custom.order;
+            const name = sheet.tokenText(custom.name);
+            const declaration: CustomDeclaration = .{ .value = sheet.tokens[custom.value.start..custom.value.end], .rank = rank, .rule = rules.index.entries[entry].rule };
+            const at = for (styles.own_customs.items, 0..) |own, i| {
+                if (css_values.eqlCustomName(own.name, name)) break i;
+            } else null;
+            if (at) |i| {
+                if (rank.isBelow(styles.own_ranks.items[i].rank)) continue;
+                styles.own_customs.items[i].value = declaration.value;
+                styles.own_ranks.items[i] = declaration;
+            } else {
+                try styles.own_customs.append(gpa, .{ .name = name, .value = declaration.value });
+                try styles.own_ranks.append(gpa, declaration);
+            }
+        }
+    }
+    var i: usize = 0;
+    while (i < styles.own_customs.items.len) {
+        const own = &styles.own_customs.items[i];
+        const winner = &styles.own_ranks.items[i];
+        const keyword = keywordOf(sheet, own.value.?) orelse {
+            i += 1;
+            continue;
+        };
+        const below: ?CustomDeclaration = switch (keyword) {
+            .initial => {
+                own.value = null;
+                i += 1;
+                continue;
+            },
+            .revert_layer => customBelow(styles, entries, now, own.name, Rules.Rank.layerStart(winner.rank.normalLayer()), null),
+            .revert_rule => customBelow(styles, entries, now, own.name, winner.rank, winner.rule),
+            else => null,
+        };
+        if (below) |found| {
+            own.value = found.value;
+            winner.* = found;
+        } else {
+            _ = styles.own_customs.swapRemove(i);
+            _ = styles.own_ranks.swapRemove(i);
+        }
+    }
+    return styles.customs.step(gpa, sheet.source, outer, styles.own_customs.items);
+}
+
+/// The CSS-wide keyword that `tokens` are alone, or null.
+fn keywordOf(sheet: *const Sheet, tokens: []const Token) ?Style.Value {
+    if (tokens.len != 1 or tokens[0].tag != .ident) return null;
+    return Style.Value.keyword(tokens[0].loc.slice(sheet.source));
+}
+
+/// A declaration of a custom property, its rank, and its style rule.
+const CustomDeclaration = struct { value: []const Token, rank: Rules.Rank, rule: u32 };
+
+/// The declaration of the custom property `name` of the largest rank below
+/// `ceiling` among `entries` that apply in the states `now`, leaving out
+/// those of the style rule `outside`.
+fn customBelow(styles: *const Styles, entries: []const u32, now: Input.States, name: []const u8, ceiling: Rules.Rank, outside: ?u32) ?CustomDeclaration {
+    const rules = &styles.rules;
+    var best: ?CustomDeclaration = null;
+    for (entries) |entry| {
+        const rule = rules.index.entries[entry].rule;
+        if (!rules.index.entries[entry].requires.subsetOf(now) or rule == outside) continue;
+        const ranks = rules.ranks[entry];
+        for (rules.customsOf(entry)) |custom| {
+            if (!css_values.eqlCustomName(rules.sheet.tokenText(custom.name), name)) continue;
+            var rank = if (custom.is_important) ranks.important else ranks.normal;
+            rank.order = custom.order;
+            if (!rank.isBelow(ceiling)) continue;
+            if (best) |found| if (rank.isBelow(found.rank)) continue;
+            best = .{ .value = rules.sheet.tokens[custom.value.start..custom.value.end], .rank = rank, .rule = rule };
+        }
+    }
+    return best;
+}
 
 /// Writes `computed` into the columns and decor of the element that
 /// declared `declared`, and keeps what it declared when the two differ.
@@ -1693,22 +2073,27 @@ pub fn cascade(rules: *const Rules, entries: []const u32, declared: Style, paren
     }
     var result = declared;
     const computed = &result;
-    var from_sheet: std.EnumSet(Style.Property) = .empty;
-    // `color` first, since the initial `currentcolor` of `border-color`
-    // reads it.
+    // The font size first, then the line height and `color`, since `em`,
+    // `lh` and `currentcolor` in the rest read them, as the initial
+    // `currentcolor` of `border-color` does.
     var order = winners.set;
-    if (order.contains(.color)) {
-        order.remove(.color);
-        if (resolve(rules, entries, &winners, .color, declared, parent, parent.color)) |value| {
-            computed.set(.color, value);
-            from_sheet.insert(.color);
+    for ([_]Style.Property{ .font_size, .line_height, .color }) |property| {
+        if (order.contains(property)) {
+            order.remove(property);
+            if (resolve(rules, entries, &winners, property, declared, parent, parent.color)) |value| computed.set(property, value);
         }
+        parent.note(property, computed);
     }
     var properties = order.iterator();
     while (properties.next()) |property| {
         const value = resolve(rules, entries, &winners, property, declared, parent, computed.color orelse parent.color) orelse continue;
         computed.set(property, value);
-        from_sheet.insert(property);
+    }
+    // No origin sets `border-color` in CSS, so a border that no rule and
+    // not the element colors takes the initial `currentcolor`, where zui's
+    // default is transparent.
+    if (!winners.set.contains(.border_color) and isLeft(declared, .border_color) and !std.meta.eql(computed.border_widths, geometry.Edges{})) {
+        computed.border_color = computed.color orelse parent.color;
     }
     return result;
 }
@@ -1722,7 +2107,9 @@ fn isLeft(declared: Style, property: Style.Property) bool {
 /// The value the cascade gives `property`, with its keywords resolved, or
 /// null when the element's own field wins. `color` is the element's
 /// computed color, which `currentcolor` reads. An inherited property that
-/// the element inherits resolves to `inherit`.
+/// the element inherits resolves to `inherit`. A contextual value that zui
+/// cannot compute for the element leaves the property to the declarations
+/// below it.
 fn resolve(
     rules: *const Rules,
     entries: []const u32,
@@ -1734,43 +2121,84 @@ fn resolve(
 ) ?Style.Value {
     const index = @backingInt(property);
     var rank = winners.ranks[index];
+    var at = winners.values[index];
     // The element's own fields rank between the normal and the important
     // declarations of the sheet.
     if (rank.isBelow(Rules.Rank.attached) and !isLeft(declared, property)) return null;
-    var value = valueAt(rules, winners.values[index], parent);
     while (true) {
+        const value = valueAt(rules, at, parent) orelse {
+            const below = winnerBelow(rules, entries, property, rank, null) orelse return null;
+            rank = below.rank;
+            at = below.value;
+            if (rank.isBelow(Rules.Rank.attached) and !isLeft(declared, property)) return null;
+            continue;
+        };
         switch (value) {
             .initial => return initialOf(property, color),
-            .inherit => return if (property.isInherited()) .inherit else parent.get().get(property),
-            .unset => return if (property.isInherited()) .inherit else initialOf(property, color),
+            // The root has no parent, and inherits the initial values
+            // (css-cascade-5 §inheriting).
+            .inherit => return if (!property.isInherited()) parent.get().get(property) else if (parent.isRoot()) initialOf(property, color) else .inherit,
+            .unset => return if (!property.isInherited() or parent.isRoot()) initialOf(property, color) else .inherit,
             .revert => return Style.agent.get(property),
             .revert_layer => {
                 // What the layers below the declaration's own say, or else
                 // the user agent origin (css-cascade-5 §revert-layer).
-                const floor = Rules.Rank.layerStart(rank.normalLayer());
-                var below: Winners = .{};
-                for (entries) |entry| {
-                    const ranks = rules.ranks[entry];
-                    for (rules.applicationsOf(entry)) |application| {
-                        if (application.property != property) continue;
-                        const candidate = ranks.of(application);
-                        if (candidate.isBelow(floor)) below.offer(property, candidate, application.value);
-                    }
-                }
-                if (!below.set.contains(property)) return Style.agent.get(property);
-                rank = below.ranks[index];
-                value = valueAt(rules, below.values[index], parent);
+                const below = winnerBelow(rules, entries, property, Rules.Rank.layerStart(rank.normalLayer()), null) orelse return Style.agent.get(property);
+                rank = below.rank;
+                at = below.value;
+            },
+            .revert_rule => {
+                // What the declarations would give with the declaration's
+                // style rule not there (css-cascade-5 §revert-rule-keyword).
+                const rule = ruleOf(rules, entries, property, rank);
+                const below = winnerBelow(rules, entries, property, rank, rule) orelse return null;
+                rank = below.rank;
+                at = below.value;
+                if (rank.isBelow(Rules.Rank.attached) and !isLeft(declared, property)) return null;
             },
             else => return value,
         }
     }
 }
 
+/// The application of `property` of the largest rank below `ceiling`
+/// among `entries`, leaving out those of the style rule `outside`, and
+/// that rank.
+fn winnerBelow(rules: *const Rules, entries: []const u32, property: Style.Property, ceiling: Rules.Rank, outside: ?u32) ?struct { rank: Rules.Rank, value: u32 } {
+    var below: Winners = .{};
+    for (entries) |entry| {
+        if (outside) |rule| if (rules.index.entries[entry].rule == rule) continue;
+        const ranks = rules.ranks[entry];
+        for (rules.applicationsOf(entry)) |application| {
+            if (application.property != property) continue;
+            const candidate = ranks.of(application);
+            if (candidate.isBelow(ceiling)) below.offer(property, candidate, application.value);
+        }
+    }
+    if (!below.set.contains(property)) return null;
+    const index = @backingInt(property);
+    return .{ .rank = below.ranks[index], .value = below.values[index] };
+}
+
+/// The style rule of the application of `property` of rank `rank` among
+/// `entries`.
+fn ruleOf(rules: *const Rules, entries: []const u32, property: Style.Property, rank: Rules.Rank) ?u32 {
+    for (entries) |entry| {
+        const ranks = rules.ranks[entry];
+        for (rules.applicationsOf(entry)) |application| {
+            if (application.property == property and @backingInt(ranks.of(application)) == @backingInt(rank)) return rules.index.entries[entry].rule;
+        }
+    }
+    return null;
+}
+
 /// The value an application's `value` names, with a value in container
-/// query units resolved for the element `parent` is the parent of.
-fn valueAt(rules: *const Rules, value: u32, parent: *Parent) Style.Value {
-    if (value & Rules.scaled_value == 0) return rules.values[value];
-    return rules.scaledOf(value).resolve(parent.units());
+/// query units or a contextual value computed for the element `parent` is
+/// the parent of, or null when zui cannot compute it.
+fn valueAt(rules: *const Rules, value: u32, parent: *Parent) ?Style.Value {
+    if (value & Rules.scaled_value != 0) return rules.scaledOf(value).resolve(parent.units());
+    if (value & Rules.contextual_value != 0) return parent.contextual(rules, value);
+    return rules.values[value];
 }
 
 /// The initial value of `property`, with `currentcolor` as `color`.
@@ -1955,4 +2383,114 @@ test "a window with no sheet keeps no styles" {
     try window.frame();
     try testing.expectEqual(null, window.core.styles);
     try testing.expectEqual(geometry.Edges.all(0), firstStyle(&window, 1).padding);
+}
+
+const Harness = @import("../../testing/Harness.zig");
+
+/// A page of one swatch, and the times its body ran.
+const Swatched = struct {
+    pub const Props = struct { renders: *u32 };
+
+    pub fn render(_: *Swatched, ui: *Ui, props: Props) !void {
+        props.renders.* += 1;
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        ui.close(ui.open(.{ .id = .named("swatch"), .classes = &.{.named("swatch")} }));
+    }
+};
+
+/// The color and the rectangle the swatch of `driver`'s window shows,
+/// found by its rectangle among its view's records.
+fn shownSwatch(driver: *const Harness.Driver) !struct { Color, geometry.Rect } {
+    const core = &driver.window.core;
+    const found = try driver.find(.{ .id = .named("swatch") });
+    const segment = core.scene.segments.items[core.views.items(.segment)[0]];
+    for (segment.records.items) |record| {
+        if (std.meta.eql(record.rect, found.rect)) return .{ record.color, found.rect };
+    }
+    return error.TestUnexpectedResult;
+}
+
+test "a restyle with no body starts the transitions its new values call for, as a body's change does" {
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Swatched, .{ .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet =
+        \\.swatch { width: 100px; height: 50px; background-color: #ff0000; transition: background-color 1s linear, width 1s linear }
+        \\@media (width < 300px) { .swatch { background-color: #0000ff; width: 200px } }
+    });
+    try testing.expectEqual(Color.rgb(0xff0000), (try shownSwatch(driver))[0]);
+    // A resize crosses the media query, which restyles the swatch alone.
+    try driver.window.resize(.{ .w = 280, .h = 240 }, 1);
+    try harness.advance(.zero);
+    try testing.expect(driver.window.core.styles.?.stats.conditioned >= 1);
+    try testing.expectEqual(Color.rgb(0xff0000), (try shownSwatch(driver))[0]);
+    try testing.expectEqual(100, (try shownSwatch(driver))[1].w);
+    try harness.advance(.fromMilliseconds(250));
+    try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
+    try testing.expectEqual(Color.rgb(0xbf0040), (try shownSwatch(driver))[0]);
+    try testing.expectEqual(125, (try shownSwatch(driver))[1].w);
+    // Crossing back halfway reverses it in the time it ran.
+    try driver.window.resize(.{ .w = 320, .h = 240 }, 1);
+    try harness.advance(.zero);
+    try testing.expectEqual(Color.rgb(0xbf0040), (try shownSwatch(driver))[0]);
+    try harness.advance(.fromMilliseconds(250));
+    try testing.expectEqual(Color.rgb(0xff0000), (try shownSwatch(driver))[0]);
+    try testing.expectEqual(100, (try shownSwatch(driver))[1].w);
+    try testing.expectEqual(1, renders);
+}
+
+test "a hover rule that sets what no look can starts its transitions with no body" {
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Swatched, .{ .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet =
+        \\.swatch { width: 100px; height: 50px; background-color: #ff0000; transition: width 1s linear }
+        \\.swatch:hover { width: 200px }
+    });
+    try testing.expectEqual(100, (try shownSwatch(driver))[1].w);
+    try driver.moveTo(.{ .x = 10, .y = 10 });
+    try harness.advance(.zero);
+    try testing.expectEqual(100, (try shownSwatch(driver))[1].w);
+    try harness.advance(.fromMilliseconds(500));
+    try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
+    try testing.expectEqual(150, (try shownSwatch(driver))[1].w);
+    try harness.advance(.fromMilliseconds(500));
+    try testing.expectEqual(200, (try shownSwatch(driver))[1].w);
+    try testing.expectEqual(1, renders);
+}
+
+test "a restyle with no body whose new values take the transition away shows them at once" {
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Swatched, .{ .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet =
+        \\.swatch { width: 100px; height: 50px; background-color: #ff0000; transition: width 1s linear }
+        \\@media (width < 300px) { .swatch { width: 200px; transition: none } }
+    });
+    try testing.expectEqual(100, (try shownSwatch(driver))[1].w);
+    // The style after the change says no transition, so none starts
+    // (css-transitions-1 §3).
+    try driver.window.resize(.{ .w = 280, .h = 240 }, 1);
+    try harness.advance(.zero);
+    try testing.expectEqual(200, (try shownSwatch(driver))[1].w);
+    try testing.expectEqual(1, renders);
+}
+
+test "a hover rule that sets only a custom property restyles what reads it, with no body" {
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Swatched, .{ .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet =
+        \\.swatch { width: 100px; height: 50px; --c: #ff0000; background-color: var(--c) }
+        \\.swatch:hover { --c: #0000ff }
+    });
+    try testing.expectEqual(Color.rgb(0xff0000), (try shownSwatch(driver))[0]);
+    try driver.moveTo(.{ .x = 10, .y = 10 });
+    try harness.advance(.zero);
+    try testing.expectEqual(Color.rgb(0x0000ff), (try shownSwatch(driver))[0]);
+    try driver.moveTo(.{ .x = 300, .y = 200 });
+    try harness.advance(.zero);
+    try testing.expectEqual(Color.rgb(0xff0000), (try shownSwatch(driver))[0]);
+    try testing.expectEqual(1, renders);
 }

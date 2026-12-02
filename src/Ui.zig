@@ -835,7 +835,14 @@ pub fn print(ui: *Ui, comptime fmt: []const u8, args: anytype, look: style.Text)
     if (ui.err != null) return;
     const start = ui.tape.bytes.items.len;
     ui.tape.bytes.print(ui.core.gpa, fmt, args) catch |err| return ui.failText(err);
-    ui.appendText(start, look) catch |err| return ui.failText(err);
+    ui.appendPrinted(start, look) catch |err| return ui.failText(err);
+}
+
+/// `appendText` for `print`, out of line: `print` has a copy for each
+/// format, and each would otherwise carry a copy of `appendText`, about
+/// 2 KiB in a release build.
+noinline fn appendPrinted(ui: *Ui, start: usize, look: style.Text) Allocator.Error!void {
+    return ui.appendText(start, look);
 }
 
 /// Opens a paragraph: an element that `box` sizes and paints, whose
@@ -911,6 +918,12 @@ pub fn alignInline(ui: *Ui, value: paragraph.VerticalAlign) void {
 /// fields of every text became values known only at run time, and with the
 /// other case out of line, a call that never ran cost the benchmark's grid
 /// of labels 17 instructions a text in spills.
+///
+/// A program that writes text in more than one place keeps `write` out of
+/// line, as every app does, and then resolves a `look` known at compile
+/// time at run time, about 110 instructions a label of the benchmark's
+/// grid. Making this function inline helps only a caller that inlines
+/// `write`, and made the out-of-line case cost more, so it stays a call.
 fn appendText(ui: *Ui, start: usize, look: style.Text) Allocator.Error!void {
     if (ui.scope_depth != 0) {
         const outer = ui.textStyle();

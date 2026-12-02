@@ -1,0 +1,49 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* css-variables-1: a custom property cascades and inherits (example 5),
+   a var() takes its fallback where its property is not set (example 8),
+   custom properties in a cycle are guaranteed-invalid (example 9), and a
+   var() that makes a value its property does not take unsets it. */
+:root { --color: #3b82f6; --gap: 10px; }
+.page { padding: 20px; gap: var(--gap); }
+.row { flex-direction: row; gap: var(--gap); }
+.group { --color: #22c55e; }
+#alert { --color: #ef4444; padding: 6px; background-color: #fee2e2; }
+.tile { width: 50px; height: 50px; background-color: var(--color); }
+.component .header { background-color: var(--header-color, #f59e0b); }
+.component .text { background-color: var(--text-color, #000000); }
+.component { --text-color: #8b5cf6; }
+.cycle { --one: calc(var(--two) + 20px); --two: calc(var(--one) - 20px); background-color: #ec4899; height: 30px; width: var(--one, 90px); }
+.invalid { --not-a-color: 20px; background-color: #ff0000; }
+.invalid { background-color: var(--not-a-color); width: 40px; height: 30px; border: 4px solid #111827; }
+.sized { --w: 25%; --side: calc(var(--w) * 2); width: var(--side); height: 30px; background-color: #14b8a6; }
+</style>
+<div class="page">
+  <div class="row">
+    <div class="tile"></div>
+    <div class="group row">
+      <div class="tile"></div>
+    </div>
+    <div id="alert" class="row">
+      <div class="tile"></div>
+      <div class="group"><div class="tile"></div></div>
+    </div>
+  </div>
+  <div class="row component">
+    <div class="tile header"></div>
+    <div class="tile text"></div>
+  </div>
+  <div class="row">
+    <div class="cycle"></div>
+    <div class="invalid"></div>
+    <div class="sized"></div>
+  </div>
+</div>

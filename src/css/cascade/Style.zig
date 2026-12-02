@@ -386,6 +386,8 @@ pub const Value = union(enum) {
     revert,
     /// The value of the layers before the declaration's own.
     revert_layer,
+    /// The value as if the declaration's style rule were not there.
+    revert_rule,
     direction: style.Direction,
     align_main: style.AlignMain,
     align_cross: style.AlignCross,
@@ -443,6 +445,7 @@ pub const Value = union(enum) {
             .{ "unset", .unset },
             .{ "revert", .revert },
             .{ "revert-layer", .revert_layer },
+            .{ "revert-rule", .revert_rule },
         };
         for (keywords) |entry| {
             if (std.ascii.eqlIgnoreCase(entry[0], name)) return entry[1];
@@ -453,7 +456,7 @@ pub const Value = union(enum) {
     /// Whether it is a CSS-wide keyword, which the cascade resolves.
     pub fn isKeyword(value: Value) bool {
         return switch (value) {
-            .initial, .inherit, .unset, .revert, .revert_layer => true,
+            .initial, .inherit, .unset, .revert, .revert_layer, .revert_rule => true,
             else => false,
         };
     }

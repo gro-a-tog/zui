@@ -15,20 +15,33 @@
 //! the properties a class of a sheet compiled at build time maps, and
 //! `color`, `font-size`, `font-weight` and `line-height`, whose reach
 //! `Styles` describes. `cursor` sets what input reaches, which a restyle
-//! leaves as the body declared it. Every CSS-wide keyword resolves.
+//! leaves as the body declared it. Every CSS-wide keyword resolves, and
+//! `all` takes one for every property.
+//!
+//! A value that needs what only the element knows, such as `1.2em`, `8vw`,
+//! `currentcolor` or a `var()`, is computed for each element by `Resolver`,
+//! and the custom properties each element computes and inherits are kept
+//! by `Customs`.
 //!
 //! A sheet compiled at build time keeps no rank: its classes merge into an
 //! element's box in the compiler, and its other rules wait for lane
 //! css-comptime.
 
+pub const Customs = @import("cascade/Customs.zig");
 pub const Diagnostics = @import("Diagnostics.zig");
+pub const Resolver = @import("cascade/Resolver.zig");
 pub const Rules = @import("cascade/Rules.zig");
 pub const Style = @import("cascade/Style.zig");
 pub const Styles = @import("cascade/Styles.zig");
 
 test {
+    _ = Customs;
+    _ = Resolver;
     _ = Rules;
     _ = Style;
     _ = Styles;
+    _ = @import("cascade/color_examples.zig");
     _ = @import("cascade/examples.zig");
+    _ = @import("cascade/values_examples.zig");
+    _ = @import("cascade/variables_examples.zig");
 }

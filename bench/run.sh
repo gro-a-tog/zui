@@ -115,6 +115,12 @@ while [ "$round" -lt "$rounds" ]; do
     for lib in $order; do
         run_one "$lib" table 300 30
     done
+    # The paragraph scene, cold, warm and unchanged.
+    for variant in cold warm unchanged; do
+        for lib in $order; do
+            run_one "$lib" paragraph "$variant" 100 10
+        done
+    done
     round=$((round + 1))
 done
 uptime >&2

@@ -1228,9 +1228,11 @@ const Builder = struct {
                 box.border.color = color;
                 inline for (.{ .border_top_color, .border_right_color, .border_bottom_color, .border_left_color }) |name| setLonghand(entry, name, @as(?Color, null), at);
             }
-            if (parts.border_style) |named| {
-                inline for (.{ .border_top_style, .border_right_style, .border_bottom_style, .border_left_style }) |name| setLonghand(entry, name, named, at);
-            }
+            // The shorthand sets each side's style, solid where it names
+            // none, zui's default, so that the cascade gives no side its
+            // initial `none`.
+            const named = parts.border_style orelse .solid;
+            inline for (.{ .border_top_style, .border_right_style, .border_bottom_style, .border_left_style }) |name| setLonghand(entry, name, named, at);
         } else if (eql(u8, property, "border-width")) {
             box.border.widths = values.edges() orelse return false;
         } else if (eql(u8, property, "border-radius")) {
@@ -1703,7 +1705,10 @@ const Builder = struct {
         const l = entry.longhands;
         const styles = [_]?style.BorderStyle{ l.border_top_style, l.border_right_style, l.border_bottom_style, l.border_left_style };
         if (styles[0] != null or styles[1] != null or styles[2] != null or styles[3] != null) {
-            box.border.styles = .{ .top = styles[0] orelse .solid, .right = styles[1] orelse .solid, .bottom = styles[2] orelse .solid, .left = styles[3] orelse .solid };
+            const composed: style.BorderStyles = .{ .top = styles[0] orelse .solid, .right = styles[1] orelse .solid, .bottom = styles[2] orelse .solid, .left = styles[3] orelse .solid };
+            // Solid on every side is zui's default, which a class leaves
+            // unset, as a box written in Zig does.
+            if (!composed.isSolid() or box.border.styles != null) box.border.styles = composed;
         }
         if (l.outline_width != null or l.outline_style != null or l.outline_color != null or l.outline_offset != null) {
             if (l.outline_style) |named| {

@@ -19,10 +19,12 @@ const Baseline = @import("Baseline.zig");
 const Counter = @import("Counter.zig");
 const Samples = @import("Samples.zig");
 const grid = @import("grid.zig");
+const paragraph = @import("paragraph.zig");
 const table = @import("table.zig");
 
 const usage = "usage: zui-bench <small|large> <rebuild|one-cell|text|scroll> <frames> <warmup> [styled|plain]\n" ++
     "       zui-bench table <frames> <warmup>\n" ++
+    "       zui-bench paragraph <cold|warm|unchanged> <frames> <warmup>\n" ++
     "       zui-bench check <baseline> [<new baseline>]";
 
 /// The exit code for a variant this program knows of and does not run.
@@ -86,6 +88,14 @@ pub fn main(init: std.process.Init) !void {
         const warmup = std.fmt.parseInt(usize, argv[3], 10) catch fail("{s}", .{usage});
         if (frames == 0) fail("{s}", .{usage});
         return table.run(gpa, io, frames, warmup, counter);
+    }
+    if (argv.len > 1 and std.mem.eql(u8, argv[1], "paragraph")) {
+        if (argv.len != 5) fail("{s}", .{usage});
+        const variant = std.meta.stringToEnum(paragraph.Variant, argv[2]) orelse fail("{s}", .{usage});
+        const frames = std.fmt.parseInt(usize, argv[3], 10) catch fail("{s}", .{usage});
+        const warmup = std.fmt.parseInt(usize, argv[4], 10) catch fail("{s}", .{usage});
+        if (frames == 0) fail("{s}", .{usage});
+        return paragraph.run(gpa, io, variant, frames, warmup, counter);
     }
     const args = Args.parse(argv[1..]) catch |err| switch (err) {
         error.Usage => fail("{s}", .{usage}),
@@ -213,10 +223,10 @@ fn measureGrid(gpa: std.mem.Allocator, io: Io, args: Args, meter: Samples.Meter)
     };
 }
 
-/// The frames `check` times of each size of the grid and of the table, after
-/// a tenth as many to warm up. The grid's are the ones `bench/run.sh`
-/// gives it.
-const check_frames: std.StaticStringMap(usize) = .initComptime(.{ .{ "small", 300 }, .{ "large", 100 }, .{ "table", 300 } });
+/// The frames `check` times of each size of the grid, of the table and of
+/// the paragraph, after a tenth as many to warm up. The grid's are the
+/// ones `bench/run.sh` gives it.
+const check_frames: std.StaticStringMap(usize) = .initComptime(.{ .{ "small", 300 }, .{ "large", 100 }, .{ "table", 300 }, .{ "paragraph", 50 } });
 
 /// Measures the instructions per frame of every scene, compares them with
 /// the baseline at `baseline_path`, and fails the program when a scene
@@ -262,6 +272,14 @@ fn check(gpa: std.mem.Allocator, io: Io, baseline_path: []const u8, update_path:
     defer table_run.deinit(gpa);
     try scenes.append(arena, .{ .name = "table inside", .instructions_per_frame = table_run.inside.samples.instructionSpread().?.median });
     try scenes.append(arena, .{ .name = "table past", .instructions_per_frame = table_run.past.samples.instructionSpread().?.median });
+    const paragraph_frames = check_frames.get("paragraph").?;
+    for ([_]paragraph.Variant{ .cold, .warm, .unchanged }) |variant| {
+        const measured = try paragraph.measure(gpa, io, variant, paragraph_frames, paragraph_frames / 10, meter);
+        try scenes.append(arena, .{
+            .name = try arena.print("paragraph {t}", .{variant}),
+            .instructions_per_frame = measured.instructions.?.median,
+        });
+    }
     const now: Baseline = .{ .zig_version = builtin.zig_version_string, .cpu = builtin.cpu.model.name, .scenes = scenes.items };
 
     const baseline = try loadBaseline(gpa, io, arena, baseline_path);
@@ -330,6 +348,7 @@ test {
     _ = Counter;
     _ = Samples;
     _ = grid;
+    _ = paragraph;
     _ = table;
 }
 
