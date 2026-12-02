@@ -118,6 +118,19 @@ key_took_action: bool = false,
 /// The key contexts on the way out from the focused element, kept for
 /// their memory.
 contexts: std.ArrayList(Tape.Id) = .empty,
+/// The modifier keys held, as the platform last reported them or the last
+/// key showed them.
+modifiers: input.Mods = .{},
+/// Where a body asked the focus to go, which it goes once the event pass
+/// that ran the body ends.
+focus_request: ?focus.Request = null,
+/// A move of the focus that the bodies which asked to hear of it have not
+/// heard of yet.
+focus_change: ?focus.Change = null,
+/// The states of the whole window that some body asked about since a
+/// change of them last found no body that asked, which a change of them
+/// looks through every view for.
+window_watches: view.Watches = .{},
 /// Where a worker posts the wake that `Ui.invalidator` hands it.
 wake: ?*input.Wake,
 /// What zui keeps for each text field, by its element's key.
@@ -695,6 +708,11 @@ fn notePainted(core: *Self, index: u32) Allocator.Error!void {
 /// After the last pass, it takes in the transitions and animations that the
 /// bodies and the sheet declared.
 pub fn render(core: *Self) Allocator.Error!void {
+    // A move of the focus that no event brought, as when the last frame
+    // forgot a focused element, reaches the bodies that asked to hear of it
+    // before they render. Such a move marked them, so a frame that renders
+    // nothing has none.
+    if (core.focus_change != null) try focus.settle(core);
     // A frame that failed may have left the entries of the bodies it ran.
     core.kept.clearRetainingCapacity();
     var is_forgetting = core.groups.count() > core.groups.limit;
@@ -1691,12 +1709,13 @@ pub fn Window(comptime Backend: type) type {
                 .scroll => |scroll| try Pointer.scroll(core, scroll.position, scroll.delta),
                 .key => |key| if (key.pressed) {
                     core.key_took_action = try focus.keyDown(core, key.keystroke);
-                },
+                } else try focus.keyUp(core, key.keystroke),
+                .modifiers => |mods| focus.setModifiers(core, mods),
                 .text => |committed| if (!after_action) try focus.commitText(core, committed),
                 .commit => |committed| try TextInput.commit(core, committed),
                 .preedit => |preedit| try TextInput.setPreedit(core, preedit),
                 .paste => |pasted| try TextInput.paste(core, pasted),
-                .focus => |is_focused| accessibility.setWindowFocused(core, is_focused),
+                .focus => |is_focused| focus.setWindowFocused(core, is_focused),
                 .frame_ready, .close_requested => {},
             }
         }

@@ -165,6 +165,7 @@ fn printEnvelope(out: *Io.Writer, envelope: input.Envelope) Io.Writer.Error!void
             try out.writeAll(if (key.pressed) " pressed" else " released");
             if (key.repeat) try out.writeAll(" repeat");
         },
+        .modifiers => |mods| try out.print("modifiers ctrl={} shift={} alt={} super={}", .{ mods.ctrl, mods.shift, mods.alt, mods.super }),
         .text => |text| try out.print("text \"{s}\"", .{text.slice()}),
         .commit => |text| try out.print("commit \"{s}\"", .{text}),
         .preedit => |preedit| {

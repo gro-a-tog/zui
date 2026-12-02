@@ -143,6 +143,18 @@ pub const Click = struct {
     count: u32,
     /// Where the button went up, in the window's logical pixels.
     position: Point,
+    /// The modifier keys held when it went up, as a click in a browser
+    /// carries them, so that a body tells a click from a ctrl+click.
+    mods: input.Mods = .{},
+};
+
+/// What a body learns of the pointer from `Ui.pointer`.
+pub const Status = struct {
+    /// Where the pointer is, in the window's logical pixels. Null while it
+    /// is outside the window.
+    position: ?Point,
+    /// The modifier keys held.
+    mods: input.Mods,
 };
 
 /// One step of a drag. Every point is in the window's logical pixels, and
@@ -258,7 +270,7 @@ pub fn press(core: *Core, at: Point, button: Button) Allocator.Error!void {
     } else {
         pointer.last = null;
     }
-    if (button == .left) focus.pointerPressed(core);
+    if (button == .left) try focus.pointerPressed(core);
 }
 
 /// A wheel or a touchpad scrolled by `delta` with the pointer at `at`.
@@ -322,7 +334,7 @@ pub fn release(core: *Core, at: Point, button: Button) Allocator.Error!void {
     const target = locate(core, held.over.ref) orelse return;
     try event_pass.run(core, target.view, .{ .pointer = .{
         .target = held.over.ref.element,
-        .event = .{ .click = .{ .button = button, .count = held.count, .position = at } },
+        .event = .{ .click = .{ .button = button, .count = held.count, .position = at, .mods = core.modifiers } },
     } });
 }
 
