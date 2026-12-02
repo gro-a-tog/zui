@@ -48,6 +48,56 @@ input: Input = .{},
 /// The rules that `rematch` finds for one element, before they take the
 /// place of those it kept.
 found: std.ArrayList(u32) = .empty,
+/// The last elements of the view being matched, whose rules a sibling that
+/// declares the same takes for the entries that read only ancestors and
+/// what an element declares, as Stylo's style sharing cache
+/// (`style/sharing/mod.rs`) keeps an element's recent siblings. They are
+/// taken in turn, the oldest first.
+recent: [recent_capacity]Recent = undefined,
+recent_len: u32 = 0,
+recent_next: u32 = 0,
+
+/// Enough for each kind of the cells of `.audit/probes/css-cascade`'s rows,
+/// seven classes each with and without a second, to stay.
+const recent_capacity = 16;
+
+/// An element of the view being matched, and what it declares.
+const Recent = struct {
+    node: u32,
+    parent: u32,
+    id: Tape.Id,
+    declared: Tape.Declared,
+
+    /// Whether an element under `parent` that declares `declared` and `id`
+    /// matches what this one matches of the shareable entries.
+    fn isAlike(recent: *const Recent, parent: u32, declared: Tape.Declared, id: Tape.Id) bool {
+        const was = recent.declared;
+        if (recent.parent != parent or recent.id != id or was.tag != declared.tag or !std.meta.eql(was.states, declared.states)) return false;
+        if (!std.mem.eql(Tape.Class, was.classes, declared.classes) or was.attributes.len != declared.attributes.len) return false;
+        for (was.attributes, declared.attributes) |a, b| {
+            if (a.name != b.name) return false;
+            if (!std.mem.eql(u8, was.values[a.start..][0..a.len], declared.values[b.start..][0..b.len])) return false;
+        }
+        return true;
+    }
+};
+
+/// What a sibling that declares the same as the element being matched
+/// matched, in the order the walk over the buckets finds entries, which is
+/// the element's order too: the run from `at` to `end` of `rules`, which
+/// the element's rules are appended to, so it holds indices that stay.
+const Sibling = struct {
+    rules: *const std.ArrayList(u32),
+    at: usize,
+    end: usize,
+
+    /// Whether `entry`, the next entry the walk finds, is among them.
+    fn has(sibling: *Sibling, entry: u32) bool {
+        if (sibling.at == sibling.end or sibling.rules.items[sibling.at] != entry) return false;
+        sibling.at += 1;
+        return true;
+    }
+};
 
 pub const View = struct {
     /// The view's `renders` and key when its rules were found, or null for a
@@ -85,6 +135,9 @@ pub const Stats = struct {
     checks: u64 = 0,
     /// Pairs of an element and an entry that matches it.
     pairs: u64 = 0,
+    /// Entries among `candidates` that an element took from a sibling that
+    /// declares the same, with no check.
+    shared: u64 = 0,
 };
 
 /// An ancestor open in the view being matched.
@@ -174,6 +227,8 @@ pub fn matchView(matched: *Matched, gpa: Allocator, core: *const Core, index: *c
     context.input = &matched.input;
     const filtering = index.has_ancestor_keys;
     matched.stack.clearRetainingCapacity();
+    matched.recent_len = 0;
+    matched.recent_next = 0;
     // A view that has not rendered yet has no element to start from.
     if (filtering and nodes.len != 0) {
         matched.filter.clear();
@@ -194,7 +249,16 @@ pub fn matchView(matched: *Matched, gpa: Allocator, core: *const Core, index: *c
         context.subject_siblings = if (matched.stack.items.len > 0) &matched.stack.items[matched.stack.items.len - 1].children else null;
         const declared = context.declaredOf(element);
         const id = if (index.ids.count() != 0 or filtering) context.idOf(element) else .none;
-        try matched.matchElement(gpa, &context, element, declared, id, &results.rules, if (filtering) &matched.filter else null);
+        // The first element of a view has its parent in another view.
+        const parent: ?u32 = if (matched.stack.items.len > 0) matched.stack.items[matched.stack.items.len - 1].node else null;
+        var sibling: ?Sibling = null;
+        if (parent) |up| if (matched.findRecent(up, declared, id)) |recent| {
+            sibling = .{ .rules = &results.rules, .at = results.starts.items[recent.node], .end = results.starts.items[recent.node + 1] };
+        };
+        try matched.matchElement(gpa, &context, element, declared, id, &results.rules, if (filtering) &matched.filter else null, if (sibling) |*found| found else null);
+        // A sibling that took another's rules gives the next nothing the
+        // other would not.
+        if (parent) |up| if (sibling == null) matched.noteRecent(.{ .node = node, .parent = up, .id = id, .declared = declared });
         if (ends[node] > node + 1) {
             try matched.stack.append(gpa, .{ .node = node });
             if (filtering) try matched.filter.push(gpa, declared, id);
@@ -227,7 +291,7 @@ pub fn rematch(matched: *Matched, gpa: Allocator, core: *const Core, index: *con
     const declared = context.declaredOf(element);
     const id = if (index.ids.count() != 0) context.idOf(element) else .none;
     matched.found.clearRetainingCapacity();
-    try matched.matchElement(gpa, &context, element, declared, id, &matched.found, null);
+    try matched.matchElement(gpa, &context, element, declared, id, &matched.found, null, null);
 
     const start = results.starts.items[element.node];
     const end = results.starts.items[element.node + 1];
@@ -239,8 +303,26 @@ pub fn rematch(matched: *Matched, gpa: Allocator, core: *const Core, index: *con
     return true;
 }
 
+/// A recent element of the view being matched under `parent` that
+/// declares what `declared` and `id` say, or null.
+fn findRecent(matched: *const Matched, parent: u32, declared: Tape.Declared, id: Tape.Id) ?*const Recent {
+    for (matched.recent[0..matched.recent_len]) |*recent| {
+        if (recent.isAlike(parent, declared, id)) return recent;
+    }
+    return null;
+}
+
+fn noteRecent(matched: *Matched, recent: Recent) void {
+    const at = matched.recent_next;
+    matched.recent[at] = recent;
+    matched.recent_next = (at + 1) % recent_capacity;
+    matched.recent_len = @max(matched.recent_len, at + 1);
+}
+
 /// Appends to `rules` the entries that match `element`, from the buckets of
-/// what it declares and the universal list.
+/// what it declares and the universal list. With `sibling`, what a sibling
+/// that declares the same matched, it takes the shareable entries from the
+/// sibling and checks only the rest.
 fn matchElement(
     matched: *Matched,
     gpa: Allocator,
@@ -250,27 +332,28 @@ fn matchElement(
     id: Tape.Id,
     rules: *std.ArrayList(u32),
     filter: ?*const Filter,
+    sibling: ?*Sibling,
 ) Allocator.Error!void {
     const index = context.index;
     matched.stats.elements += 1;
-    if (id != .none) try matched.matchBucket(gpa, context, element, index.bucket(&index.ids, @backingInt(id)), rules, filter);
+    if (id != .none) try matched.matchBucket(gpa, context, element, index.bucket(&index.ids, @backingInt(id)), rules, filter, sibling);
     if (index.classes.count() != 0) {
         for (declared.classes, 0..) |class, i| {
             // A class declared twice reaches its bucket once.
             if (hasClass(declared.classes[0..i], class)) continue;
-            try matched.matchBucket(gpa, context, element, index.bucket(&index.classes, @backingInt(class)), rules, filter);
+            try matched.matchBucket(gpa, context, element, index.bucket(&index.classes, @backingInt(class)), rules, filter, sibling);
         }
     }
     if (index.attributes.count() != 0) {
         for (declared.attributes, 0..) |attribute, i| {
             if (hasName(declared.attributes[0..i], attribute.name)) continue;
-            try matched.matchBucket(gpa, context, element, index.bucket(&index.attributes, @backingInt(attribute.name)), rules, filter);
+            try matched.matchBucket(gpa, context, element, index.bucket(&index.attributes, @backingInt(attribute.name)), rules, filter, sibling);
         }
     }
-    if (declared.tag != .none and index.tags.count() != 0) try matched.matchBucket(gpa, context, element, index.bucket(&index.tags, @backingInt(declared.tag)), rules, filter);
+    if (declared.tag != .none and index.tags.count() != 0) try matched.matchBucket(gpa, context, element, index.bucket(&index.tags, @backingInt(declared.tag)), rules, filter, sibling);
     var states = declared.states.iterator();
-    while (states.next()) |state| try matched.matchBucket(gpa, context, element, index.stateBucket(state), rules, filter);
-    try matched.matchBucket(gpa, context, element, index.universalBucket(), rules, filter);
+    while (states.next()) |state| try matched.matchBucket(gpa, context, element, index.stateBucket(state), rules, filter, sibling);
+    try matched.matchBucket(gpa, context, element, index.universalBucket(), rules, filter, sibling);
 }
 
 fn hasClass(classes: []const Tape.Class, class: Tape.Class) bool {
@@ -295,11 +378,16 @@ fn matchBucket(
     bucket: []const u32,
     rules: *std.ArrayList(u32),
     filter: ?*const Filter,
+    sibling: ?*Sibling,
 ) Allocator.Error!void {
     const entries = context.index.entries;
     matched.stats.candidates += bucket.len;
     for (bucket) |entry| {
-        if (!entries[entry].is_full) {
+        const is_shared = if (sibling) |alike| alike.has(entry) else false;
+        if (sibling != null and entries[entry].is_shareable and !entries[entry].is_full) {
+            if (!is_shared) continue;
+            matched.stats.shared += 1;
+        } else if (!entries[entry].is_full) {
             if (filter) |ancestors| {
                 if (!ancestors.mayMatch(&entries[entry])) {
                     matched.stats.rejected += 1;
@@ -650,4 +738,70 @@ test "a warm frame allocates nothing while a sheet matches" {
     // The root ran, so its elements were matched again.
     try testing.expect(fixture.matched.stats.elements > 0);
     try testing.expect(fixture.matched.stats.pairs > 0);
+}
+
+/// A list of alike items, of which the sixth holds a `.y`, the seventh has
+/// a second class and the eighth an attribute, under a parent with an
+/// item of its own.
+const Alike = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Alike, ui: *Ui, _: Props) !void {
+        const list = ui.open(.{ .classes = &.{.named("list")} });
+        defer ui.close(list);
+        for (0..9) |i| {
+            const item = ui.open(.{
+                .classes = if (i == 6) &.{ .named("item"), .named("x") } else &.{.named("item")},
+                .attributes = if (i == 7) &.{.{ .name = .named("data-k"), .value = "v" }} else &.{},
+            });
+            defer ui.close(item);
+            if (i == 5) ui.close(ui.open(.{ .classes = &.{.named("y")} }));
+        }
+    }
+};
+
+test "an item takes the rules a sibling that declares the same matched, but for those that read its place, its siblings or what is inside it" {
+    const gpa = testing.allocator;
+    var window: TestWindow = try .init(gpa, testing.io, Alike, .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    const core = &window.core;
+    var sheet = try Sheet.parse(gpa,
+        \\.item { color: red } .list > .item { color: red } .list .item:is(.item, .z) { color: red }
+        \\.item:first-child { color: red } .item:last-child { color: red } .item:nth-child(2n+1) { color: red }
+        \\.item:nth-last-child(3) { color: red } .item:only-child { color: red } .item:nth-of-type(2) { color: red }
+        \\.item + .item { color: red } .x ~ .item { color: red } .y + .item { color: red }
+        \\.item:empty { color: red } .item:has(.y) { color: red } .item:not(:first-child) { color: red }
+        \\.item:not(.x) { color: red } [data-k="v"] { color: red } .item:where(:nth-child(3)) { color: red }
+    , null);
+    defer sheet.deinit(gpa);
+    var index: Index = try .init(gpa, &sheet);
+    defer index.deinit(gpa);
+    var matched: Matched = .{};
+    defer matched.deinit(gpa);
+    try matched.refresh(gpa, core, &index);
+    // The six plain items after the first take `.list > .item`, `:is()`
+    // and `:not(.x)` from it, and check the rest. The one that holds a `.y`
+    // is one of them, since no shareable entry reads what is inside.
+    try testing.expectEqual(6 * 3, matched.stats.shared);
+
+    var context: check.Context = .init(core, &index);
+    var expected: std.ArrayList(u32) = .empty;
+    defer expected.deinit(gpa);
+    var found: std.ArrayList(u32) = .empty;
+    defer found.deinit(gpa);
+    var walk: Walk = .{ .core = core };
+    while (walk.next()) |element| {
+        expected.clearRetainingCapacity();
+        for (0..index.entries.len) |entry| {
+            if (context.matchesEntry(@intCast(entry), element)) try expected.append(gpa, @intCast(entry));
+        }
+        found.clearRetainingCapacity();
+        try found.appendSlice(gpa, matched.rulesOf(element));
+        std.mem.sort(u32, found.items, {}, std.sort.asc(u32));
+        testing.expectEqualSlices(u32, expected.items, found.items) catch |err| {
+            std.debug.print("element {d} of view {d}\n", .{ element.node, element.view });
+            return err;
+        };
+    }
 }

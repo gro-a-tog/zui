@@ -49,6 +49,12 @@ pub const Context = struct {
     /// The element whose rules a walk is finding, and its siblings.
     subject: ?tree.Element = null,
     subject_siblings: ?*Siblings = null,
+    /// The siblings of the last element other than the subject whose place
+    /// a selector asked for. The elements of a view ask for the place of
+    /// the same ancestors again and again, as `.row:nth-child(2n) .cell`
+    /// asks for each cell's row, and are counted once for as long as the
+    /// context lives.
+    other_siblings: Siblings = .{},
     /// What the pointer and the keyboard are doing, which the user action
     /// pseudo-classes read.
     input: *const Input = &Input.none,
@@ -322,14 +328,13 @@ pub const Context = struct {
     /// The place of `element` among its siblings from the first, or from
     /// the last when `from_end` holds.
     fn placeOf(context: *Context, element: tree.Element, from_end: bool) u32 {
-        const position = if (context.subject_siblings != null and std.meta.eql(element, context.subject.?)) position: {
-            const cache = context.subject_siblings.?;
-            if (!cache.is_counted) {
-                cache.siblings = .init(context.core, element);
-                cache.is_counted = true;
-            }
-            break :position cache.siblings.positionOf(context.core, element);
-        } else tree.positionOf(context.core, element);
+        const is_subject = context.subject_siblings != null and std.meta.eql(element, context.subject.?);
+        const cache = if (is_subject) context.subject_siblings.? else &context.other_siblings;
+        if (!cache.is_counted or !cache.siblings.has(context.core, element)) {
+            cache.siblings = .init(context.core, element);
+            cache.is_counted = true;
+        }
+        const position = cache.siblings.positionOf(context.core, element);
         return if (from_end) position.fromEnd() else position.index;
     }
 
