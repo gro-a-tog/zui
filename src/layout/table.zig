@@ -1,0 +1,2536 @@
+//! CSS tables for one table: the grid its rows and cells make, the widths of
+//! its columns, the heights of its rows, where each cell sits in them, and
+//! the borders of the collapsing model. Each part names the section of CSS
+//! 2.2 chapter 17 or of css-tables-3 it follows.
+//!
+//! A `Table` is built from the boxes of a table in the order they come, by
+//! `gather` from a tape or by the calls it makes, and then sized one axis at
+//! a time in the order of zui's layout passes:
+//!
+//!   1. `addColumn`, `startGroup`, `startRow` and `addCell` build the grid:
+//!      a cell takes the first slot of its row that no cell above covers
+//!      with its rows (CSS 2.2 §17.5, the HTML table model).
+//!   2. `collapse` chooses the border of each edge of the grid in the
+//!      collapsing model (§17.6.2.1) and gives each cell and the table the
+//!      half of each border that lies inside it (§17.6.2).
+//!   3. `measure` finds each column's least and largest width from the
+//!      cells' content widths, which the caller fills in, and the table's
+//!      (§17.5.2.2, css-tables-3 §computing-column-measures), and
+//!      `sizeColumns` shares a width among the columns, by automatic or by
+//!      fixed layout (§17.5.2.1).
+//!   4. `sizeRows` finds each row's height from the cells' content heights,
+//!      which the caller fills in, and the rows' baselines (§17.5.3), and
+//!      `stretchRows` gives a taller table's room to its rows.
+//!
+//! CSS 2.2 leaves how automatic layout shares a width among the columns to
+//! the user agent (§17.5.2.2), and WebKitGTK is the answer key of zui's
+//! reference tests, so `measure`, `sizeColumns` and `sizeRows` follow
+//! WebKit's `AutoTableLayout`, `FixedTableLayout` and
+//! `RenderTableSection`: a cell that spans columns gives its width to them
+//! by their largest widths, a width over the columns' largest goes to them
+//! in proportion to those, and a cell that spans rows adds what its rows
+//! lack to its last row. Chromium follows the guesses of css-tables-3
+//! instead, which give other widths to a table narrower than its columns'
+//! largest widths.
+//!
+//! Lengths are in logical pixels, and each cell's width and height are
+//! those of its border box. A `Table` keeps its lists as the unmanaged
+//! lists of std/array_list.zig do, with the allocator on each call that
+//! grows them, so that laying the same table out again allocates nothing.
+//! `Scratch` keeps a table for each one a tape has, and the allocator, as
+//! `LayoutScratch` in src/Tape.zig does. std has no layout code.
+
+const std = @import("std");
+const assert = std.debug.assert;
+const Allocator = std.mem.Allocator;
+const geometry = @import("../geometry.zig");
+const style = @import("../style.zig");
+const Tape = @import("../Tape.zig");
+const Color = geometry.Color;
+
+/// No element, no group, or no cell.
+pub const none = std.math.maxInt(u32);
+
+/// A width a cell or a column declares: CSS's `width` on it.
+pub const Width = union(enum) {
+    auto,
+    /// The width of its border box, in logical pixels.
+    fixed: f32,
+    /// A fraction from 0 to 1 of the width of the table's content box.
+    percent: f32,
+};
+
+/// Where a cell's content sits in the rows the cell spans: CSS's
+/// `vertical-align` on a cell (§17.5.3).
+pub const VerticalAlign = style.VerticalAlign;
+
+/// One side of a border, as the collapsing model compares it.
+pub const Side = struct {
+    width: f32 = 0,
+    style: style.BorderStyle = .none,
+    color: Color = .transparent,
+};
+
+/// The four sides of a border.
+pub const Border = struct {
+    top: Side = .{},
+    right: Side = .{},
+    bottom: Side = .{},
+    left: Side = .{},
+};
+
+/// The space a border takes inside a box on each side.
+pub const Insets = geometry.Edges;
+
+/// What kind of box a border belongs to, which decides between two borders
+/// of one width and style in the collapsing model, a cell's first
+/// (§17.6.2.1, rule 4).
+pub const Precedence = enum(u3) { table, column_group, column, row_group, row, cell };
+
+/// What the table as a whole declares.
+pub const Options = struct {
+    layout: style.TableLayout = .auto,
+    /// The collapsing border model, where `spacing` counts for nothing.
+    is_collapsed: bool = false,
+    spacing: style.BorderSpacing = .{},
+    /// Device pixels for each logical pixel, on which the halves of a
+    /// collapsed border meet.
+    scale: f32 = 1,
+};
+
+pub const ColumnGroup = struct {
+    node: u32,
+    first: u32,
+    count: u32,
+    /// The width the group declares, which each column in it that
+    /// declares none takes.
+    width: Width = .auto,
+    border: Border = .{},
+};
+
+pub const Column = struct {
+    /// The column element, or `none` for a column only cells make.
+    node: u32 = none,
+    group: u32 = none,
+    width: Width = .auto,
+    border: Border = .{},
+    /// Written by `measure`: the least and the largest width the column
+    /// takes, the width that the cells and the column declare, which a
+    /// spanning cell may change, and whether no cell in it has content.
+    min: f32 = 0,
+    max: f32 = 0,
+    declared: Width = .auto,
+    is_empty: bool = true,
+    /// Written by `sizeColumns`: where it starts from the left of the
+    /// table's content box, and its width.
+    offset: f32 = 0,
+    size: f32 = 0,
+};
+
+pub const RowGroup = struct {
+    /// The row group's element, or `none` for one CSS makes around rows
+    /// that have none.
+    node: u32,
+    first: u32,
+    count: u32 = 0,
+    border: Border = .{},
+};
+
+pub const Row = struct {
+    /// The row's element, or `none` for one CSS makes around cells that
+    /// have none.
+    node: u32 = none,
+    group: u32 = 0,
+    /// The height it declares, a fixed one, or null.
+    height: ?f32 = null,
+    border: Border = .{},
+    /// Written by `sizeRows`: where it starts from the top of the table's
+    /// content box, its height, and how far its baseline is below its top.
+    offset: f32 = 0,
+    size: f32 = 0,
+    baseline: f32 = 0,
+};
+
+pub const Cell = struct {
+    /// The cell's element. A cell CSS makes around boxes that are not
+    /// cells has none, and holds those boxes from `first_content`.
+    node: u32 = none,
+    first_content: u32 = 0,
+    content_count: u32 = 0,
+    /// Written by `addCell`: its first row and column.
+    row: u32 = 0,
+    column: u32 = 0,
+    /// How many rows and columns it spans.
+    rows: u32 = 1,
+    columns: u32 = 1,
+    width: Width = .auto,
+    /// The height it declares, a fixed one, or null.
+    height: ?f32 = null,
+    vertical_align: VerticalAlign = .baseline,
+    border: Border = .{},
+    /// What its border and padding take on each side, as it declared them.
+    insets: Insets = .{},
+    /// Whether it has children, a border, padding or a background.
+    has_content: bool = true,
+    /// Whether it has children, which `empty-cells` reads.
+    has_children: bool = true,
+    /// Whether it paints no background and no border while it has no
+    /// children, in the separated model, as `empty-cells: hide` asks.
+    hides_empty: bool = false,
+    /// Filled in by the caller before `measure`: the least and the largest
+    /// width of its border box, with `insets` as `used` has them.
+    min: f32 = 0,
+    max: f32 = 0,
+    /// Filled in by the caller before `sizeRows`: the height of its border
+    /// box at its width, with its content at the top, and how far its
+    /// baseline is below its top, or null where it has no baseline.
+    content: f32 = 0,
+    ascent: ?f32 = null,
+    /// Written by `collapse`: what the halves of its collapsed borders take
+    /// on each side, which stand in for its declared border. Equal to the
+    /// declared border in the separated model.
+    used: Insets = .{},
+};
+
+/// A caption of the table, and the side it goes.
+pub const Caption = struct {
+    node: u32,
+    side: style.CaptionSide,
+};
+
+/// A border of the grid in the collapsing model: the winning side and
+/// what it won with.
+pub const Edge = struct {
+    side: Side = .{},
+    precedence: Precedence = .table,
+
+    /// Whether it draws, which a border whose style is `none` or `hidden`
+    /// does not.
+    pub fn isShown(edge: Edge) bool {
+        return edge.side.width > 0 and !edge.side.style.isNone();
+    }
+};
+
+pub const Table = struct {
+    options: Options = .{},
+    /// The table's element, and whether CSS made the table around boxes
+    /// that have none, which then fills the content box of the element.
+    node: u32 = none,
+    is_anonymous: bool = false,
+    border: Border = .{},
+    /// The width the table declares, for fixed layout.
+    width: Width = .auto,
+    column_groups: std.ArrayList(ColumnGroup) = .empty,
+    columns: std.ArrayList(Column) = .empty,
+    row_groups: std.ArrayList(RowGroup) = .empty,
+    rows: std.ArrayList(Row) = .empty,
+    cells: std.ArrayList(Cell) = .empty,
+    captions: std.ArrayList(Caption) = .empty,
+    /// The boxes the anonymous cells hold, by `Cell.first_content`.
+    contents: std.ArrayList(u32) = .empty,
+    /// While rows are added, for each column, the first row that no cell
+    /// above covers.
+    covered: std.ArrayList(u32) = .empty,
+    /// Written by `finish`: the cell at each slot, row by row, or `none`.
+    slots: std.ArrayList(u32) = .empty,
+    /// Written by `collapse`: the borders along each row line, a row of
+    /// `columns` for each of the rows and one more, and along each column
+    /// line, a row of `columns` and one more for each row.
+    across: std.ArrayList(Edge) = .empty,
+    down: std.ArrayList(Edge) = .empty,
+    /// Written by `collapse`: what the collapsed borders take inside the
+    /// table's border box on each side.
+    used: Insets = .{},
+    /// Written by `measure`: the least and the largest width of the grid,
+    /// with the spacing around and between its columns.
+    min: f32 = 0,
+    max: f32 = 0,
+    /// Written by `sizeRows`: the height of the grid, with its spacing.
+    height: f32 = 0,
+    /// The columns the grid has, once `finish` ran.
+    column_count: u32 = 0,
+
+    pub const empty: Table = .{};
+
+    pub fn deinit(table: *Table, gpa: Allocator) void {
+        table.column_groups.deinit(gpa);
+        table.columns.deinit(gpa);
+        table.row_groups.deinit(gpa);
+        table.rows.deinit(gpa);
+        table.cells.deinit(gpa);
+        table.captions.deinit(gpa);
+        table.contents.deinit(gpa);
+        table.covered.deinit(gpa);
+        table.slots.deinit(gpa);
+        table.across.deinit(gpa);
+        table.down.deinit(gpa);
+        table.* = undefined;
+    }
+
+    /// Empties the table for another build, keeping the room of its lists.
+    pub fn reset(table: *Table, options: Options) void {
+        table.options = options;
+        table.node = none;
+        table.is_anonymous = false;
+        table.border = .{};
+        table.width = .auto;
+        table.column_groups.clearRetainingCapacity();
+        table.columns.clearRetainingCapacity();
+        table.row_groups.clearRetainingCapacity();
+        table.rows.clearRetainingCapacity();
+        table.cells.clearRetainingCapacity();
+        table.captions.clearRetainingCapacity();
+        table.contents.clearRetainingCapacity();
+        table.covered.clearRetainingCapacity();
+        table.slots.clearRetainingCapacity();
+        table.across.clearRetainingCapacity();
+        table.down.clearRetainingCapacity();
+        table.used = .{};
+        table.min = 0;
+        table.max = 0;
+        table.height = 0;
+        table.column_count = 0;
+    }
+
+    /// The horizontal spacing, which the collapsing model has none of.
+    pub fn spacingAcross(table: *const Table) f32 {
+        return if (table.options.is_collapsed) 0 else @max(table.options.spacing.horizontal, 0);
+    }
+
+    /// The vertical spacing, as `spacingAcross`.
+    pub fn spacingDown(table: *const Table) f32 {
+        return if (table.options.is_collapsed) 0 else @max(table.options.spacing.vertical, 0);
+    }
+
+    /// Starts a group of columns, whose columns follow it.
+    pub fn startColumnGroup(table: *Table, gpa: Allocator, node: u32, width: Width, border: Border) Allocator.Error!void {
+        try table.column_groups.append(gpa, .{ .node = node, .first = @intCast(table.columns.items.len), .count = 0, .width = width, .border = border });
+    }
+
+    /// Adds `span` columns that one column element, or a group of columns
+    /// with no column inside, stands for, in the last group started when
+    /// `is_grouped`.
+    pub fn addColumn(table: *Table, gpa: Allocator, column: Column, span: u32, is_grouped: bool) Allocator.Error!void {
+        var added = column;
+        added.group = if (is_grouped and table.column_groups.items.len != 0) @intCast(table.column_groups.items.len - 1) else none;
+        for (0..@max(span, 1)) |_| try table.columns.append(gpa, added);
+        if (added.group != none) table.column_groups.items[added.group].count += @max(span, 1);
+    }
+
+    /// Starts a group of rows, whose rows follow it. A cell spans rows only
+    /// within its group (HTML's table model).
+    pub fn startGroup(table: *Table, gpa: Allocator, group: RowGroup) Allocator.Error!void {
+        table.closeGroup();
+        var added = group;
+        added.first = @intCast(table.rows.items.len);
+        added.count = 0;
+        try table.row_groups.append(gpa, added);
+        @memset(table.covered.items, 0);
+    }
+
+    /// Starts a row in the last group started.
+    pub fn startRow(table: *Table, gpa: Allocator, row: Row) Allocator.Error!void {
+        assert(table.row_groups.items.len != 0);
+        var added = row;
+        added.group = @intCast(table.row_groups.items.len - 1);
+        try table.rows.append(gpa, added);
+        table.row_groups.items[added.group].count += 1;
+    }
+
+    /// Adds a cell to the last row started, at the first slot that no cell
+    /// before it in the row takes and no cell above covers with its rows,
+    /// and returns its index.
+    pub fn addCell(table: *Table, gpa: Allocator, cell: Cell) Allocator.Error!u32 {
+        assert(table.rows.items.len != 0);
+        const row: u32 = @intCast(table.rows.items.len - 1);
+        var column: u32 = 0;
+        // The cells of a row come in order, so the slot of a cell is past
+        // the last cell of its row.
+        if (table.cells.items.len != 0) {
+            const last = table.cells.items[table.cells.items.len - 1];
+            if (last.row == row) column = last.column + last.columns;
+        }
+        while (column < table.covered.items.len and table.covered.items[column] > row) column += 1;
+        var added = cell;
+        added.row = row;
+        added.column = column;
+        added.columns = @max(cell.columns, 1);
+        added.rows = @max(cell.rows, 1);
+        const end = column + added.columns;
+        if (table.covered.items.len < end) {
+            const old = table.covered.items.len;
+            try table.covered.resize(gpa, end);
+            @memset(table.covered.items[old..], 0);
+        }
+        for (table.covered.items[column..end]) |*until| until.* = row + added.rows;
+        try table.cells.append(gpa, added);
+        return @intCast(table.cells.items.len - 1);
+    }
+
+    /// Ends the last group: a cell that spans past its group's last row
+    /// spans to it.
+    fn closeGroup(table: *Table) void {
+        if (table.row_groups.items.len == 0) return;
+        const group = table.row_groups.items[table.row_groups.items.len - 1];
+        const end = group.first + group.count;
+        var i = table.cells.items.len;
+        while (i > 0) {
+            i -= 1;
+            const cell = &table.cells.items[i];
+            if (cell.row < group.first) break;
+            if (cell.row + cell.rows > end) cell.rows = end - cell.row;
+        }
+    }
+
+    /// Ends the build: counts the columns, which are as many as the column
+    /// elements stand for or the cells reach, whichever is more, and notes
+    /// the cell at each slot.
+    pub fn finish(table: *Table, gpa: Allocator) Allocator.Error!void {
+        table.closeGroup();
+        var count: u32 = @intCast(table.columns.items.len);
+        for (table.cells.items) |cell| count = @max(count, cell.column + cell.columns);
+        while (table.columns.items.len < count) try table.columns.append(gpa, .{});
+        table.column_count = count;
+        const rows = table.rows.items.len;
+        try table.slots.resize(gpa, rows * count);
+        @memset(table.slots.items, none);
+        for (table.cells.items, 0..) |cell, i| {
+            for (cell.row..cell.row + cell.rows) |r| {
+                for (cell.column..cell.column + cell.columns) |c| table.slots.items[r * count + c] = @intCast(i);
+            }
+        }
+        for (table.cells.items) |*cell| cell.used = cell.insets;
+    }
+
+    /// The cell at row `r` and column `c`, or `none`.
+    pub fn cellAt(table: *const Table, r: usize, c: usize) u32 {
+        if (r >= table.rows.items.len or c >= table.column_count) return none;
+        return table.slots.items[r * table.column_count + c];
+    }
+
+    // -- The collapsing border model, CSS 2.2 §17.6.2 ----------------------
+
+    /// The border along row line `y`, which is above row `y`, over column
+    /// `c`.
+    pub fn edgeAcross(table: *const Table, y: usize, c: usize) Edge {
+        return table.across.items[y * table.column_count + c];
+    }
+
+    /// The border along column line `x`, which is left of column `x`,
+    /// beside row `r`.
+    pub fn edgeDown(table: *const Table, r: usize, x: usize) Edge {
+        return table.down.items[r * (table.column_count + 1) + x];
+    }
+
+    /// The widest border that shows along column line `x` at row line
+    /// `y`, above it or below it, which a border along the row line covers
+    /// at their joint.
+    fn widestDown(table: *const Table, y: usize, x: usize) Edge {
+        var widest: Edge = .{};
+        if (y > 0) {
+            const above = table.edgeDown(y - 1, x);
+            if (above.isShown()) widest = above;
+        }
+        if (y < table.rows.items.len) {
+            const below = table.edgeDown(y, x);
+            if (below.isShown() and below.side.width > widest.side.width) widest = below;
+        }
+        return widest;
+    }
+
+    /// The widest border that shows along row line `y` at column line `x`,
+    /// left of it or right of it, as `widestDown`.
+    fn widestAcross(table: *const Table, y: usize, x: usize) Edge {
+        var widest: Edge = .{};
+        if (x > 0) {
+            const before = table.edgeAcross(y, x - 1);
+            if (before.isShown()) widest = before;
+        }
+        if (x < table.column_count) {
+            const after = table.edgeAcross(y, x);
+            if (after.isShown() and after.side.width > widest.side.width) widest = after;
+        }
+        return widest;
+    }
+
+    /// Chooses the border of each edge of the grid among the borders of the
+    /// boxes that meet there, by the rules of §17.6.2.1, and writes what
+    /// the halves of the chosen borders take inside each cell and the
+    /// table, as §17.6.2 splits a border between the boxes on its two
+    /// sides. The halves meet on a device pixel, and the half after the
+    /// line, to the right or below, takes the odd pixel, as WebKit splits
+    /// them.
+    pub fn collapse(table: *Table, gpa: Allocator) Allocator.Error!void {
+        const rows = table.rows.items.len;
+        const count = table.column_count;
+        try table.across.resize(gpa, (rows + 1) * count);
+        try table.down.resize(gpa, rows * (count + 1));
+        for (0..rows + 1) |y| {
+            for (0..count) |c| table.across.items[y * count + c] = table.chooseAcross(y, c);
+        }
+        for (0..rows) |r| {
+            for (0..count + 1) |x| table.down.items[r * (count + 1) + x] = table.chooseDown(r, x);
+        }
+        const scale = table.options.scale;
+        for (table.cells.items) |*cell| {
+            const left = table.edgeDown(cell.row, cell.column);
+            const right = table.edgeDown(cell.row, cell.column + cell.columns);
+            const top = table.edgeAcross(cell.row, cell.column);
+            const bottom = table.edgeAcross(cell.row + cell.rows, cell.column);
+            const padding = paddingOf(cell.*);
+            cell.used = .{
+                .top = padding.top + halfAfter(top, scale),
+                .right = padding.right + halfBefore(right, scale),
+                .bottom = padding.bottom + halfBefore(bottom, scale),
+                .left = padding.left + halfAfter(left, scale),
+            };
+        }
+        var used: Insets = .{};
+        if (rows != 0 and count != 0) {
+            used.left = halfBefore(table.edgeDown(0, 0), scale);
+            used.right = halfAfter(table.edgeDown(0, count), scale);
+            var top: Edge = .{};
+            var bottom: Edge = .{};
+            for (0..count) |c| {
+                const above = table.edgeAcross(0, c);
+                const below = table.edgeAcross(rows, c);
+                if (above.isShown() and above.side.width > top.side.width) top = above;
+                if (below.isShown() and below.side.width > bottom.side.width) bottom = below;
+            }
+            used.top = halfBefore(top, scale);
+            used.bottom = halfAfter(bottom, scale);
+        }
+        table.used = used;
+    }
+
+    /// The border chosen for row line `y` over column `c`: the cells above
+    /// and below, their rows, their row groups where the line bounds one,
+    /// the column, its group and the table at the table's top and bottom.
+    fn chooseAcross(table: *const Table, y: usize, c: usize) Edge {
+        const rows = table.rows.items.len;
+        const above = if (y > 0) table.cellAt(y - 1, c) else none;
+        const below = if (y < rows) table.cellAt(y, c) else none;
+        // A line through a cell that spans it has no border.
+        if (above != none and above == below) return .{};
+        var chosen: Chosen = .{};
+        if (above != none) chosen.offer(table.cells.items[above].border.bottom, .cell);
+        if (below != none) chosen.offer(table.cells.items[below].border.top, .cell);
+        if (y > 0) {
+            const row = table.rows.items[y - 1];
+            chosen.offer(row.border.bottom, .row);
+            const group = table.row_groups.items[row.group];
+            if (group.first + group.count == y) chosen.offer(group.border.bottom, .row_group);
+        }
+        if (y < rows) {
+            const row = table.rows.items[y];
+            chosen.offer(row.border.top, .row);
+            const group = table.row_groups.items[row.group];
+            if (group.first == y) chosen.offer(group.border.top, .row_group);
+        }
+        if (y == 0 or y == rows) {
+            const column = table.columns.items[c];
+            chosen.offer(if (y == 0) column.border.top else column.border.bottom, .column);
+            if (column.group != none) {
+                const group = table.column_groups.items[column.group];
+                chosen.offer(if (y == 0) group.border.top else group.border.bottom, .column_group);
+            }
+            if (!table.is_anonymous) chosen.offer(if (y == 0) table.border.top else table.border.bottom, .table);
+        }
+        return chosen.result();
+    }
+
+    /// The border chosen for column line `x` beside row `r`: the cells left
+    /// and right of it, the row and its group at the table's sides, the
+    /// columns, their groups where the line bounds one, and the table at
+    /// its sides.
+    fn chooseDown(table: *const Table, r: usize, x: usize) Edge {
+        const count = table.column_count;
+        const before = if (x > 0) table.cellAt(r, x - 1) else none;
+        const after = if (x < count) table.cellAt(r, x) else none;
+        if (before != none and before == after) return .{};
+        var chosen: Chosen = .{};
+        if (before != none) chosen.offer(table.cells.items[before].border.right, .cell);
+        if (after != none) chosen.offer(table.cells.items[after].border.left, .cell);
+        const row = table.rows.items[r];
+        const group = table.row_groups.items[row.group];
+        if (x == 0) {
+            chosen.offer(row.border.left, .row);
+            chosen.offer(group.border.left, .row_group);
+        }
+        if (x == count) {
+            chosen.offer(row.border.right, .row);
+            chosen.offer(group.border.right, .row_group);
+        }
+        if (x > 0) {
+            const column = table.columns.items[x - 1];
+            chosen.offer(column.border.right, .column);
+            if (column.group != none) {
+                const owner = table.column_groups.items[column.group];
+                if (owner.first + owner.count == x) chosen.offer(owner.border.right, .column_group);
+            }
+        }
+        if (x < count) {
+            const column = table.columns.items[x];
+            chosen.offer(column.border.left, .column);
+            if (column.group != none) {
+                const owner = table.column_groups.items[column.group];
+                if (owner.first == x) chosen.offer(owner.border.left, .column_group);
+            }
+        }
+        if ((x == 0 or x == count) and !table.is_anonymous) chosen.offer(if (x == 0) table.border.left else table.border.right, .table);
+        return chosen.result();
+    }
+
+    // -- Column widths, CSS 2.2 §17.5.2 -------------------------------------
+
+    /// Finds the least and the largest width of each column and of the
+    /// grid, from the cells' `min` and `max`, which the caller has filled
+    /// in, and the widths the cells and the columns declare. Fixed layout
+    /// reads the columns and the first row's cells alone (§17.5.2.1).
+    pub fn measure(table: *Table) void {
+        if (table.options.layout == .fixed) return table.measureFixed();
+        const columns = table.columns.items;
+        for (columns) |*column| {
+            column.min = 0;
+            column.max = 0;
+            column.declared = .auto;
+            column.is_empty = true;
+        }
+        // A column element's width, or its group's, comes first, and a
+        // fixed one is the least the column's largest width is.
+        for (table.columns.items) |*column| {
+            var width = column.width;
+            if (width == .auto and column.group != none) width = table.groupWidth(column.group);
+            if (isZero(width)) width = .auto;
+            column.declared = width;
+            switch (width) {
+                .fixed => |length| column.max = @max(column.max, length),
+                .auto, .percent => {},
+            }
+        }
+        // Cells that span one column (WebKit's `recalcColumn`).
+        for (table.cells.items) |cell| {
+            const column = &columns[cell.column];
+            if (cell.has_content) column.is_empty = false;
+            if (cell.columns != 1) {
+                if (cell.max > 0) column.min = @max(column.min, 1);
+                continue;
+            }
+            column.min = @max(column.min, cell.min);
+            const is_largest = cell.max > column.max;
+            if (is_largest) column.max = cell.max;
+            switch (cell.width) {
+                .fixed => |length| if (length >= 0 and column.declared != .percent) {
+                    switch (column.declared) {
+                        .fixed => |held| if (length > held or (length == held and is_largest)) {
+                            column.declared = .{ .fixed = length };
+                        },
+                        .auto, .percent => column.declared = .{ .fixed = length },
+                    }
+                },
+                .percent => |fraction| if (fraction > 0) switch (column.declared) {
+                    .percent => |held| if (fraction > held) {
+                        column.declared = .{ .percent = fraction };
+                    },
+                    .auto, .fixed => column.declared = .{ .percent = fraction },
+                },
+                .auto => {},
+            }
+        }
+        for (columns) |*column| column.max = @max(column.max, column.min);
+        table.spreadSpans();
+        var min: f32 = 0;
+        var max: f32 = 0;
+        for (columns) |column| {
+            min += column.min;
+            max += column.max;
+        }
+        const spacing = table.spacingAcross() * @as(f32, @floatFromInt(table.column_count + 1));
+        table.min = min + spacing;
+        table.max = max + spacing;
+    }
+
+    fn groupWidth(table: *const Table, group: u32) Width {
+        return table.column_groups.items[group].width;
+    }
+
+    /// Gives the least and the largest width of each cell that spans
+    /// columns to the columns it spans, the cells of fewer columns first,
+    /// as WebKit's `calcEffectiveLogicalWidth` does: in proportion to the
+    /// columns' fixed widths when all of them have one, and to their
+    /// largest widths otherwise, never taking a column below its least.
+    fn spreadSpans(table: *Table) void {
+        const columns = table.columns.items;
+        const spacing = table.spacingAcross();
+        var span: u32 = 2;
+        var longest: u32 = 1;
+        for (table.cells.items) |cell| longest = @max(longest, cell.columns);
+        while (span <= longest) : (span += 1) {
+            for (table.cells.items) |cell| {
+                if (cell.columns != span) continue;
+                const first = cell.column;
+                const end = first + cell.columns;
+                // The cell's widths less the spacing between its columns.
+                const gaps = spacing * @as(f32, @floatFromInt(cell.columns - 1));
+                var cell_min = cell.min - gaps;
+                var cell_max = cell.max - gaps;
+                var span_min: f32 = 0;
+                var span_max: f32 = 0;
+                var fixed_width: f32 = 0;
+                var all_fixed = true;
+                var has_auto = false;
+                for (columns[first..end]) |*column| {
+                    switch (column.declared) {
+                        .fixed => |length| if (length > 0) {
+                            fixed_width += length;
+                        } else {
+                            has_auto = true;
+                            all_fixed = false;
+                            column.declared = .auto;
+                        },
+                        .auto => {
+                            has_auto = true;
+                            all_fixed = false;
+                        },
+                        .percent => all_fixed = false,
+                    }
+                    span_min += column.min;
+                    span_max += column.max;
+                }
+                if (cell_min > span_min) {
+                    if (all_fixed) {
+                        var remaining = fixed_width;
+                        for (columns[first..end]) |*column| {
+                            if (remaining <= 0) break;
+                            const length = column.declared.fixed;
+                            const share = @max(column.min, cell_min * length / remaining);
+                            remaining -= length;
+                            cell_min -= share;
+                            column.min = share;
+                        }
+                    } else {
+                        var remaining_max = span_max;
+                        var remaining_min = span_min;
+                        for (columns[first..end]) |*column| {
+                            if (remaining_max < 0) break;
+                            const is_fixed = column.declared == .fixed and has_auto and fixed_width <= cell_min;
+                            if (!is_fixed) continue;
+                            const share = @max(column.min, column.declared.fixed);
+                            fixed_width -= column.declared.fixed;
+                            remaining_min -= column.min;
+                            remaining_max -= column.max;
+                            cell_min -= share;
+                            column.min = share;
+                        }
+                        for (columns[first..end]) |*column| {
+                            if (remaining_max < 0 or remaining_min >= cell_min) break;
+                            const is_fixed = column.declared == .fixed and has_auto and fixed_width <= cell_min;
+                            if (is_fixed) continue;
+                            var share = @max(column.min, if (remaining_max != 0) cell_min * column.max / remaining_max else cell_min);
+                            share = @min(column.min + (cell_min - remaining_min), share);
+                            remaining_max -= column.max;
+                            remaining_min -= column.min;
+                            cell_min -= share;
+                            column.min = share;
+                        }
+                    }
+                }
+                if (cell.width != .percent and cell_max > span_max) {
+                    var remaining = span_max;
+                    for (columns[first..end]) |*column| {
+                        if (remaining < 0) break;
+                        const share = @max(column.max, if (remaining != 0) cell_max * column.max / remaining else cell_max);
+                        remaining -= column.max;
+                        cell_max -= share;
+                        column.max = share;
+                    }
+                }
+                if (cell.has_content) {
+                    for (columns[first..end]) |*column| column.is_empty = false;
+                }
+            }
+        }
+        for (columns) |*column| column.max = @max(column.max, column.min);
+    }
+
+    /// `measure` for fixed layout: each column's width from its column
+    /// element, or else from the cell of the first row over it, as WebKit's
+    /// `FixedTableLayout::calcWidthArray` reads them. The grid's least and
+    /// largest width are the sum of the fixed widths.
+    fn measureFixed(table: *Table) void {
+        const columns = table.columns.items;
+        var used: f32 = 0;
+        for (columns) |*column| {
+            column.declared = .auto;
+            column.min = 0;
+            column.max = 0;
+            switch (column.width) {
+                .fixed => |length| if (length > 0) {
+                    column.declared = .{ .fixed = length };
+                    used += length;
+                },
+                .percent => |fraction| if (fraction > 0) {
+                    column.declared = .{ .percent = fraction };
+                },
+                .auto => {},
+            }
+        }
+        if (table.rows.items.len != 0) {
+            for (table.cells.items) |cell| {
+                if (cell.row != 0) break;
+                const span: f32 = @floatFromInt(cell.columns);
+                for (columns[cell.column .. cell.column + cell.columns]) |*column| {
+                    if (column.declared != .auto) continue;
+                    switch (cell.width) {
+                        .fixed => |length| if (length > 0) {
+                            column.declared = .{ .fixed = length / span };
+                            used += length / span;
+                        },
+                        .percent => |fraction| if (fraction > 0) {
+                            column.declared = .{ .percent = fraction / span };
+                        },
+                        .auto => {},
+                    }
+                }
+            }
+        }
+        const spacing = table.spacingAcross() * @as(f32, @floatFromInt(table.column_count + 1));
+        table.min = used + spacing;
+        table.max = used + spacing;
+    }
+
+    /// Shares `width`, the width of the table's content box, among the
+    /// columns, and writes where each starts and how wide it is. Automatic
+    /// layout gives each column its least width, then percent columns
+    /// their fraction, then fixed columns their width, then the rest to the
+    /// columns with neither in proportion to their largest widths, as
+    /// WebKit's `AutoTableLayout::layout` does (§17.5.2.2).
+    pub fn sizeColumns(table: *Table, width: f32) void {
+        const spacing = table.spacingAcross();
+        const available_width = width - spacing * @as(f32, @floatFromInt(table.column_count + 1));
+        if (table.options.layout == .fixed) table.sizeFixed(available_width) else table.sizeAuto(available_width);
+        var offset = spacing;
+        for (table.columns.items) |*column| {
+            column.offset = offset;
+            offset += column.size + spacing;
+        }
+    }
+
+    fn sizeAuto(table: *Table, table_width: f32) void {
+        const columns = table.columns.items;
+        var available = table_width;
+        var has_percent = false;
+        var fixed_count: u32 = 0;
+        var auto_count: u32 = 0;
+        var empty_count: u32 = 0;
+        var total_auto: ?f32 = null;
+        var total_fixed: f32 = 0;
+        var total_percent: f32 = 0;
+        var auto_least: f32 = 0;
+        for (columns) |*column| {
+            column.size = column.min;
+            available -= column.min;
+            switch (column.declared) {
+                .fixed => {
+                    fixed_count += 1;
+                    total_fixed += column.max;
+                },
+                .percent => |fraction| {
+                    has_percent = true;
+                    total_percent += fraction;
+                },
+                .auto => if (column.is_empty) {
+                    empty_count += 1;
+                } else {
+                    auto_count += 1;
+                    total_auto = (total_auto orelse 0) + column.max;
+                    auto_least += column.min;
+                },
+            }
+        }
+        if (available > 0 and has_percent) {
+            for (columns) |*column| switch (column.declared) {
+                .percent => |fraction| {
+                    const size = @max(column.min, fraction * table_width);
+                    available += column.size - size;
+                    column.size = size;
+                },
+                .auto, .fixed => {},
+            };
+            if (total_percent > 1) {
+                var excess = table_width * (total_percent - 1);
+                var i = columns.len;
+                while (i > 0) {
+                    i -= 1;
+                    const column = &columns[i];
+                    if (column.declared != .percent) continue;
+                    const reduction = @min(column.size, excess);
+                    excess -= reduction;
+                    const size = @max(column.min, column.size - reduction);
+                    available += column.size - size;
+                    column.size = size;
+                }
+            }
+        }
+        if (available > 0) {
+            for (columns) |*column| switch (column.declared) {
+                .fixed => |length| if (length > column.size) {
+                    available += column.size - length;
+                    column.size = length;
+                },
+                .auto, .percent => {},
+            };
+        }
+        if (available > 0 and auto_count != 0) {
+            available += auto_least;
+            const equal: ?f32 = if (total_auto.? == 0) available / @as(f32, @floatFromInt(auto_count)) else null;
+            var total = total_auto.?;
+            for (columns) |*column| {
+                if (column.declared != .auto or column.is_empty) continue;
+                const candidate = equal orelse (available * column.max / total);
+                column.size = @max(column.size, candidate);
+                available -= column.size;
+                if (equal == null) {
+                    total -= column.max;
+                    if (total <= 0) break;
+                }
+            }
+        }
+        if (available > 0 and fixed_count != 0) {
+            var total = total_fixed;
+            for (columns) |*column| {
+                if (column.declared != .fixed) continue;
+                if (total <= 0) break;
+                const share = available * column.max / total;
+                available -= share;
+                total -= column.max;
+                column.size += share;
+            }
+        }
+        if (available > 0 and has_percent and total_percent < 1) {
+            var total = total_percent;
+            for (columns) |*column| switch (column.declared) {
+                .percent => |fraction| {
+                    const share = available * fraction / total;
+                    available -= share;
+                    total -= fraction;
+                    column.size += share;
+                    if (available == 0 or total == 0) break;
+                },
+                .auto, .fixed => {},
+            };
+        }
+        if (available > 0 and columns.len > empty_count) {
+            var total: u32 = @intCast(columns.len - empty_count);
+            var i = columns.len;
+            while (i > 0 and total > 0) {
+                i -= 1;
+                const column = &columns[i];
+                if (column.declared == .auto and column.is_empty) continue;
+                const share = available / @as(f32, @floatFromInt(total));
+                available -= share;
+                total -= 1;
+                column.size += share;
+            }
+        }
+        if (available > 0 and empty_count != 0 and columns.len == empty_count) {
+            const share = available / @as(f32, @floatFromInt(empty_count));
+            for (columns) |*column| column.size = share;
+            available = 0;
+        }
+        if (available < 0) available = shrink(columns, available, .auto);
+        if (available < 0) available = shrink(columns, available, .fixed);
+        if (available < 0) _ = shrink(columns, available, .percent);
+    }
+
+    /// Takes `available`, which is negative, from the columns of one kind
+    /// in proportion to how far each is over its least width, from the
+    /// last, as WebKit's `shrinkCellWidthForType` does, and returns what is
+    /// left to take.
+    fn shrink(columns: []Column, available: f32, comptime kind: std.meta.Tag(Width)) f32 {
+        var left = available;
+        var beyond: f32 = 0;
+        for (columns) |column| {
+            if (column.declared == kind) beyond += column.size - column.min;
+        }
+        var i = columns.len;
+        while (i > 0 and beyond > 0) {
+            i -= 1;
+            const column = &columns[i];
+            if (column.declared != kind) continue;
+            const over = column.size - column.min;
+            const reduce = left * over / beyond;
+            column.size += reduce;
+            left -= reduce;
+            beyond -= over;
+            if (left >= 0) break;
+        }
+        return left;
+    }
+
+    /// `sizeColumns` for fixed layout, as WebKit's `FixedTableLayout::layout`
+    /// shares `table_width`: fixed and percent columns take their widths,
+    /// the other columns share what is left equally, and a table wider than
+    /// all of them gives the rest to every column equally (§17.5.2.1).
+    fn sizeFixed(table: *Table, table_width: f32) void {
+        const columns = table.columns.items;
+        var auto_count: u32 = 0;
+        var total_fixed: f32 = 0;
+        var total_percent_width: f32 = 0;
+        var total_percent: f32 = 0;
+        for (columns) |*column| {
+            column.size = 0;
+            switch (column.declared) {
+                .fixed => |length| {
+                    column.size = length;
+                    total_fixed += length;
+                },
+                .percent => |fraction| {
+                    column.size = fraction * table_width;
+                    total_percent_width += column.size;
+                    total_percent += fraction;
+                },
+                .auto => auto_count += 1,
+            }
+        }
+        var total = total_fixed + total_percent_width;
+        if (auto_count == 0 or total > table_width) {
+            if (total != table_width) {
+                if (total_fixed != 0 and total < table_width) {
+                    total_fixed = 0;
+                    for (columns) |*column| {
+                        if (column.declared != .fixed) continue;
+                        column.size = column.size * table_width / total;
+                        total_fixed += column.size;
+                    }
+                }
+                if (total_percent != 0) {
+                    const remaining = table_width - total_fixed;
+                    const desired = total_percent_width;
+                    total_percent_width = 0;
+                    for (columns) |*column| {
+                        if (column.declared != .percent) continue;
+                        column.size = if (desired != 0) column.size * remaining / desired else 0;
+                        total_percent_width += column.size;
+                    }
+                }
+                total = total_fixed + total_percent_width;
+            }
+        } else {
+            var remaining = table_width - total;
+            var count = auto_count;
+            for (columns) |*column| {
+                if (column.declared != .auto) continue;
+                const share = remaining / @as(f32, @floatFromInt(count));
+                column.size = share;
+                remaining -= share;
+                count -= 1;
+            }
+            total = table_width;
+        }
+        if (total < table_width and columns.len != 0) {
+            var remaining = table_width - total;
+            var count = columns.len;
+            while (count > 0) {
+                const share = remaining / @as(f32, @floatFromInt(count));
+                remaining -= share;
+                count -= 1;
+                columns[count].size += share;
+            }
+        }
+    }
+
+    /// The width of the border box of cell `i`: its columns and the spacing
+    /// between them.
+    pub fn cellWidth(table: *const Table, i: usize) f32 {
+        const cell = table.cells.items[i];
+        const first = table.columns.items[cell.column];
+        const last = table.columns.items[cell.column + cell.columns - 1];
+        return last.offset + last.size - first.offset;
+    }
+
+    /// Where the border box of cell `i` starts from the left of the
+    /// table's content box.
+    pub fn cellLeft(table: *const Table, i: usize) f32 {
+        return table.columns.items[table.cells.items[i].column].offset;
+    }
+
+    /// The width of the grid, with its spacing, once `sizeColumns` ran.
+    pub fn gridWidth(table: *const Table) f32 {
+        const columns = table.columns.items;
+        const spacing = table.spacingAcross();
+        if (columns.len == 0) return 0;
+        const last = columns[columns.len - 1];
+        return last.offset + last.size + spacing;
+    }
+
+    // -- Row heights, CSS 2.2 §17.5.3 ---------------------------------------
+
+    /// Finds the height of each row and of the grid from the cells'
+    /// `content` and `ascent`, which the caller has filled in, as WebKit's
+    /// `RenderTableSection::calcRowLogicalHeight` does: a row is as tall as
+    /// the height it or a cell of one row declares, as each cell that ends
+    /// in it needs from the top of its first row, and as the cells that
+    /// align their baselines need above and below the row's baseline.
+    pub fn sizeRows(table: *Table) void {
+        const rows = table.rows.items;
+        const spacing = table.spacingDown();
+        for (rows) |*row| {
+            row.baseline = 0;
+            row.size = 0;
+        }
+        // A cell of one row that declares a height raises its row's.
+        for (table.cells.items) |cell| {
+            if (cell.rows != 1) continue;
+            const height = cell.height orelse continue;
+            const row = &rows[cell.row];
+            row.height = @max(row.height orelse 0, height);
+        }
+        var top = spacing;
+        for (rows, 0..) |*row, r| {
+            row.offset = top;
+            var bottom = top + @max(row.height orelse 0, 0);
+            var descent: f32 = 0;
+            for (table.cells.items) |cell| {
+                if (cell.row + cell.rows - 1 != r) continue;
+                const height = @max(cell.content, cell.height orelse 0);
+                const start = &rows[cell.row];
+                bottom = @max(bottom, start.offset + height);
+                if (cell.vertical_align == .baseline) if (cell.ascent) |ascent| if (ascent > cell.used.top) {
+                    start.baseline = @max(start.baseline, ascent);
+                    if (cell.rows == 1) descent = @max(descent, height - ascent);
+                    if (cell.row == r) bottom = @max(bottom, start.offset + start.baseline + descent);
+                };
+            }
+            row.size = @max(bottom - top, 0);
+            top = top + row.size + spacing;
+        }
+        table.height = top;
+    }
+
+    /// Gives a grid that must be `height` tall the room it lacks: first in
+    /// equal parts to the rows that declare no height, then to every row in
+    /// proportion to its height, as WebKit's
+    /// `distributeExtraLogicalHeightToRows` does.
+    pub fn stretchRows(table: *Table, height: f32) void {
+        var extra = height - table.height;
+        if (extra <= 0) return;
+        const rows = table.rows.items;
+        if (rows.len == 0) return;
+        var auto_count: u32 = 0;
+        for (rows) |row| {
+            if (row.height == null) auto_count += 1;
+        }
+        if (auto_count != 0) {
+            for (rows) |*row| {
+                if (row.height != null) continue;
+                const share = extra / @as(f32, @floatFromInt(auto_count));
+                row.size += share;
+                extra -= share;
+                auto_count -= 1;
+            }
+        }
+        if (extra > 0) {
+            var total: f32 = 0;
+            for (rows) |row| total += row.size;
+            for (rows) |*row| {
+                const share = if (total > 0) extra * row.size / total else extra / @as(f32, @floatFromInt(rows.len));
+                row.size += share;
+            }
+        }
+        var top = table.spacingDown();
+        for (rows) |*row| {
+            row.offset = top;
+            top += row.size + table.spacingDown();
+        }
+        table.height = top;
+    }
+
+    /// The height of the border box of cell `i`: its rows and the spacing
+    /// between them.
+    pub fn cellHeight(table: *const Table, i: usize) f32 {
+        const cell = table.cells.items[i];
+        const first = table.rows.items[cell.row];
+        const last = table.rows.items[cell.row + cell.rows - 1];
+        return last.offset + last.size - first.offset;
+    }
+
+    /// Where the border box of cell `i` starts from the top of the table's
+    /// content box.
+    pub fn cellTop(table: *const Table, i: usize) f32 {
+        return table.rows.items[table.cells.items[i].row].offset;
+    }
+
+    /// How far cell `i` moves its content down from the top of its content
+    /// box to sit where its `vertical_align` puts it in its rows: as WebKit's
+    /// `computeIntrinsicPadding` does, a baseline cell lines its baseline
+    /// up with its first row's, and the others go to the top, the middle or
+    /// the bottom of the room their content leaves.
+    pub fn cellShift(table: *const Table, i: usize) f32 {
+        const cell = table.cells.items[i];
+        const room = table.cellHeight(i) - @max(cell.content, cell.height orelse 0);
+        return switch (cell.vertical_align) {
+            .top => 0,
+            .middle => @max(room, 0) / 2,
+            .bottom => @max(room, 0),
+            .baseline => if (cell.ascent) |ascent|
+                (if (ascent > cell.used.top) @max(table.rows.items[cell.row].baseline - ascent, 0) else 0)
+            else
+                0,
+        };
+    }
+
+    /// The rectangle a row takes from the corner of the table's content
+    /// box: across the columns, and down its height.
+    pub fn rowRect(table: *const Table, r: usize) geometry.Rect {
+        const row = table.rows.items[r];
+        return .{ .x = table.firstOffset(), .y = row.offset, .w = table.columnsWidth(), .h = row.size };
+    }
+
+    /// The rectangle a group of rows takes, as `rowRect`.
+    pub fn rowGroupRect(table: *const Table, g: usize) geometry.Rect {
+        const group = table.row_groups.items[g];
+        if (group.count == 0) return .{ .x = table.firstOffset(), .w = table.columnsWidth() };
+        const first = table.rows.items[group.first];
+        const last = table.rows.items[group.first + group.count - 1];
+        return .{ .x = table.firstOffset(), .y = first.offset, .w = table.columnsWidth(), .h = last.offset + last.size - first.offset };
+    }
+
+    /// The rectangle `count` columns from `first` take: across them, and
+    /// down every row.
+    pub fn columnsRect(table: *const Table, first: usize, count: usize) geometry.Rect {
+        const rows = table.rows.items;
+        const columns = table.columns.items;
+        if (count == 0 or first + count > columns.len) return .{};
+        const top = if (rows.len != 0) rows[0].offset else 0;
+        const bottom = if (rows.len != 0) rows[rows.len - 1].offset + rows[rows.len - 1].size else 0;
+        const last = columns[first + count - 1];
+        return .{ .x = columns[first].offset, .y = top, .w = last.offset + last.size - columns[first].offset, .h = bottom - top };
+    }
+
+    fn firstOffset(table: *const Table) f32 {
+        return if (table.columns.items.len != 0) table.columns.items[0].offset else 0;
+    }
+
+    fn columnsWidth(table: *const Table) f32 {
+        const columns = table.columns.items;
+        if (columns.len == 0) return 0;
+        return columns[columns.len - 1].offset + columns[columns.len - 1].size - columns[0].offset;
+    }
+};
+
+/// The padding of a cell: its declared insets less its declared border.
+fn paddingOf(cell: Cell) Insets {
+    return .{
+        .top = @max(cell.insets.top - cell.border.top.width, 0),
+        .right = @max(cell.insets.right - cell.border.right.width, 0),
+        .bottom = @max(cell.insets.bottom - cell.border.bottom.width, 0),
+        .left = @max(cell.insets.left - cell.border.left.width, 0),
+    };
+}
+
+/// The half of a collapsed border before its line, to the left or above,
+/// down to a device pixel.
+pub fn halfBefore(edge: Edge, scale: f32) f32 {
+    if (!edge.isShown()) return 0;
+    return @floor(edge.side.width / 2 * scale) / scale;
+}
+
+/// The half after its line, which takes the odd device pixel.
+pub fn halfAfter(edge: Edge, scale: f32) f32 {
+    if (!edge.isShown()) return 0;
+    return @floor((edge.side.width + 1 / scale) / 2 * scale) / scale;
+}
+
+fn isZero(width: Width) bool {
+    return switch (width) {
+        .auto => false,
+        .fixed => |length| length == 0,
+        .percent => |fraction| fraction == 0,
+    };
+}
+
+/// How a border style ranks in a conflict of borders of one width:
+/// `double` first, `inset` last (§17.6.2.1, rule 3).
+fn styleRank(border_style: style.BorderStyle) u4 {
+    return switch (border_style) {
+        .none, .hidden => 0,
+        .inset => 1,
+        .groove => 2,
+        .outset => 3,
+        .ridge => 4,
+        .dotted => 5,
+        .dashed => 6,
+        .solid => 7,
+        .double => 8,
+    };
+}
+
+/// Whether border `a` wins over border `b` that came before it, by the
+/// rules of §17.6.2.1: `hidden` wins over all, `none` loses to all, then
+/// the wider, then the style that ranks first, then the box that ranks
+/// first. Between two of the same kind of box, the one before, which is
+/// further left or further up, wins, so `a` must rank above `b` to win.
+pub fn beats(a: Side, a_precedence: Precedence, b: Side, b_precedence: Precedence) bool {
+    if (b.style == .hidden) return false;
+    if (a.style == .hidden) return true;
+    const a_none = a.style == .none or a.width <= 0;
+    const b_none = b.style == .none or b.width <= 0;
+    if (a_none) return false;
+    if (b_none) return true;
+    if (a.width != b.width) return a.width > b.width;
+    if (a.style != b.style) return styleRank(a.style) > styleRank(b.style);
+    return @backingInt(a_precedence) > @backingInt(b_precedence);
+}
+
+/// The border that wins among those offered in turn.
+const Chosen = struct {
+    edge: Edge = .{},
+    has_any: bool = false,
+
+    fn offer(chosen: *Chosen, side: Side, precedence: Precedence) void {
+        if (!chosen.has_any or beats(side, precedence, chosen.edge.side, chosen.edge.precedence)) {
+            chosen.edge = .{ .side = side, .precedence = precedence };
+            chosen.has_any = true;
+        }
+    }
+
+    fn result(chosen: Chosen) Edge {
+        if (chosen.edge.side.style == .hidden) return .{};
+        return chosen.edge;
+    }
+};
+
+// -- What a tape holds of its tables ----------------------------------------
+
+/// What an element is in the tables of a tape.
+pub const Role = enum(u4) {
+    /// No part of a table, or one that makes no box in it.
+    none,
+    /// The table's element: the table wrapper box and the table box.
+    table,
+    /// An element that is no table but holds only parts of one, around
+    /// which CSS makes a table that fills its content box.
+    host,
+    caption,
+    column_group,
+    column,
+    row_group,
+    row,
+    cell,
+    /// A box that a cell CSS makes holds.
+    content,
+};
+
+/// Where an element stands in the tables of a tape.
+pub const Place = struct {
+    role: Role = .none,
+    /// The table, as an index into `Scratch.tables`.
+    table: u32 = none,
+    /// Its index among the table's cells, rows, row groups, captions or
+    /// column elements, by its role.
+    index: u32 = none,
+};
+
+/// What an element of a table paints in place of its declared background
+/// and border: in the collapsing model, a table its background alone, and
+/// a cell its background inside its collapsed borders and, the last cell of
+/// its table, every collapsed border of the table after it; in the
+/// separated model, an empty cell that hides nothing at all.
+pub const Substitute = struct {
+    node: u32,
+    kind: enum(u1) { background, hidden },
+    /// Where its background goes.
+    rect: geometry.Rect = .{},
+    /// The borders it paints after its background, as a range of
+    /// `Scratch.segments`.
+    first: u32 = 0,
+    end: u32 = 0,
+};
+
+/// A collapsed border of one edge of a grid, as the rectangle it fills.
+pub const Segment = struct {
+    rect: geometry.Rect,
+    color: Color,
+    /// What it won its edge with, which orders the borders that meet at a
+    /// joint: the one that ranks first paints last, over the others.
+    rank: Rank,
+
+    const Rank = struct {
+        width: f32,
+        style: u4,
+        precedence: Precedence,
+
+        fn isBelow(a: Rank, b: Rank) bool {
+            if (a.width != b.width) return a.width < b.width;
+            if (a.style != b.style) return a.style < b.style;
+            return @backingInt(a.precedence) < @backingInt(b.precedence);
+        }
+    };
+
+    fn isBelow(_: void, a: Segment, b: Segment) bool {
+        return a.rank.isBelow(b.rank);
+    }
+};
+
+/// What layout and paint keep for the tables of a tape. The tables keep
+/// their lists across layouts, so that laying the same tables out again
+/// allocates nothing.
+pub const Scratch = struct {
+    gpa: Allocator,
+    /// One for each table of the tape being laid out, in the order of
+    /// their elements, and never fewer than the most a tape had.
+    tables: std.ArrayList(Table) = .empty,
+    /// How many of `tables` the tape being laid out has.
+    count: u32 = 0,
+    /// Each element's place in the tables, on a tape that has a table.
+    places: std.ArrayList(Place) = .empty,
+    /// The flexbox record of each element of the tape that paint reads, as
+    /// `LayoutScratch.flexbox_index` holds it for layout.
+    index: std.ArrayList(u32) = .empty,
+    /// Written by `preparePaint`: what the elements of the tables paint in
+    /// place of what they declared, in the order of their elements, and the
+    /// collapsed borders they paint.
+    substitutes: std.ArrayList(Substitute) = .empty,
+    segments: std.ArrayList(Segment) = .empty,
+    /// Scratch of `preparePaint`: where each line of a grid lies.
+    lines: std.ArrayList(f32) = .empty,
+
+    pub fn deinit(scratch: *Scratch) void {
+        const gpa = scratch.gpa;
+        for (scratch.tables.items) |*table| table.deinit(gpa);
+        scratch.tables.deinit(gpa);
+        scratch.places.deinit(gpa);
+        scratch.index.deinit(gpa);
+        scratch.substitutes.deinit(gpa);
+        scratch.segments.deinit(gpa);
+        scratch.lines.deinit(gpa);
+        scratch.* = undefined;
+    }
+
+    /// The substitute of element `n`, or null when it paints what it
+    /// declared, once `preparePaint` has run.
+    pub fn substituteOf(scratch: *const Scratch, n: u32) ?*const Substitute {
+        const index = std.sort.binarySearch(Substitute, scratch.substitutes.items, n, struct {
+            fn order(key: u32, substitute: Substitute) std.math.Order {
+                return std.math.order(key, substitute.node);
+            }
+        }.order) orelse return null;
+        return &scratch.substitutes.items[index];
+    }
+
+    /// Finds the tables of `tape`, which layout has placed at `scale`, and writes what
+    /// their elements paint in place of what they declared: the collapsed
+    /// borders of each edge of a collapsing table, from the edges of its
+    /// cells as layout left them, and the empty cells that hide. Returns
+    /// whether any element paints a substitute.
+    pub fn preparePaint(scratch: *Scratch, tape: *const Tape, scale: f32) Allocator.Error!bool {
+        const gpa = scratch.gpa;
+        scratch.substitutes.clearRetainingCapacity();
+        scratch.segments.clearRetainingCapacity();
+        const nodes = tape.nodes.slice();
+        try scratch.index.resize(gpa, nodes.len);
+        @memset(scratch.index.items, Tape.Flexbox.none);
+        for (tape.flexboxes.items, 0..) |flexbox, i| scratch.index.items[flexbox.node] = @intCast(i);
+        const has_table = try gather(scratch, .{
+            .kinds = nodes.items(.kind),
+            .ends = nodes.items(.end),
+            .layouts = nodes.items(.layout),
+            .paints = nodes.items(.paint),
+            .flexbox = scratch.index.items,
+            .flexboxes = tape.flexboxes.items,
+            .decors = tape.decors.items,
+            .scale = scale,
+        });
+        if (!has_table) return false;
+        const rects = nodes.items(.rect);
+        for (scratch.tables.items[0..scratch.count]) |*table| {
+            if (table.is_anonymous) continue;
+            if (table.options.is_collapsed) {
+                try scratch.collapsedSubstitutes(table, rects);
+                continue;
+            }
+            for (table.cells.items) |cell| {
+                if (cell.node == none or !cell.hides_empty or cell.has_children) continue;
+                try scratch.substitutes.append(gpa, .{ .node = cell.node, .kind = .hidden });
+            }
+        }
+        std.mem.sort(Substitute, scratch.substitutes.items, {}, struct {
+            fn lessThan(_: void, a: Substitute, b: Substitute) bool {
+                return a.node < b.node;
+            }
+        }.lessThan);
+        return scratch.substitutes.items.len != 0;
+    }
+
+    /// The substitutes of a collapsing table and its cells, and its
+    /// collapsed borders. A border of an edge covers the joints at its ends
+    /// as far as the borders across them reach, and the borders paint in
+    /// the order of what they won their edges with, so that at a joint the
+    /// one that ranks first lies over the others, as WebKit paints them.
+    /// A border paints as a solid rectangle whatever its style.
+    fn collapsedSubstitutes(scratch: *Scratch, table: *const Table, rects: []const geometry.Rect) Allocator.Error!void {
+        const gpa = scratch.gpa;
+        const scale = table.options.scale;
+        const rows = table.rows.items.len;
+        const count = table.column_count;
+        try scratch.substitutes.append(gpa, .{ .node = table.node, .kind = .background, .rect = rects[table.node] });
+        try scratch.lines.resize(gpa, count + 1 + rows + 1);
+        @memset(scratch.lines.items, std.math.nan(f32));
+        const across = scratch.lines.items[0 .. count + 1];
+        const down = scratch.lines.items[count + 1 ..];
+        var last: u32 = none;
+        for (table.cells.items) |cell| {
+            if (cell.node == none) continue;
+            const rect = rects[cell.node];
+            across[cell.column] = rect.x;
+            across[cell.column + cell.columns] = rect.x + rect.w;
+            down[cell.row] = rect.y;
+            down[cell.row + cell.rows] = rect.y + rect.h;
+            last = if (last == none) cell.node else @max(last, cell.node);
+        }
+        const first: u32 = @intCast(scratch.segments.items.len);
+        for (table.cells.items) |cell| {
+            if (cell.node == none) continue;
+            const rect = rects[cell.node];
+            const padding = paddingOf(cell);
+            const left = cell.used.left - padding.left;
+            const top = cell.used.top - padding.top;
+            try scratch.substitutes.append(gpa, .{
+                .node = cell.node,
+                .kind = .background,
+                .rect = .{
+                    .x = rect.x + left,
+                    .y = rect.y + top,
+                    .w = @max(rect.w - left - (cell.used.right - padding.right), 0),
+                    .h = @max(rect.h - top - (cell.used.bottom - padding.bottom), 0),
+                },
+            });
+        }
+        for (0..rows + 1) |y| {
+            for (0..count) |c| {
+                const edge = table.edgeAcross(y, c);
+                if (!edge.isShown()) continue;
+                const line = down[y];
+                const start = across[c];
+                const end = across[c + 1];
+                if (std.math.isNan(line) or std.math.isNan(start) or std.math.isNan(end)) continue;
+                const reach_start = halfBefore(table.widestDown(y, c), scale);
+                const reach_end = halfAfter(table.widestDown(y, c + 1), scale);
+                try scratch.appendSegment(edge, .{
+                    .x = start - reach_start,
+                    .y = line - halfBefore(edge, scale),
+                    .w = end + reach_end - (start - reach_start),
+                    .h = halfBefore(edge, scale) + halfAfter(edge, scale),
+                });
+            }
+        }
+        for (0..rows) |r| {
+            for (0..count + 1) |x| {
+                const edge = table.edgeDown(r, x);
+                if (!edge.isShown()) continue;
+                const line = across[x];
+                const start = down[r];
+                const end = down[r + 1];
+                if (std.math.isNan(line) or std.math.isNan(start) or std.math.isNan(end)) continue;
+                const reach_start = halfBefore(table.widestAcross(r, x), scale);
+                const reach_end = halfAfter(table.widestAcross(r + 1, x), scale);
+                try scratch.appendSegment(edge, .{
+                    .x = line - halfBefore(edge, scale),
+                    .y = start - reach_start,
+                    .w = halfBefore(edge, scale) + halfAfter(edge, scale),
+                    .h = end + reach_end - (start - reach_start),
+                });
+            }
+        }
+        const segments = scratch.segments.items[first..];
+        std.mem.sort(Segment, segments, {}, Segment.isBelow);
+        if (last == none) return;
+        for (scratch.substitutes.items) |*substitute| {
+            if (substitute.node != last) continue;
+            substitute.first = first;
+            substitute.end = @intCast(scratch.segments.items.len);
+        }
+    }
+
+    fn appendSegment(scratch: *Scratch, edge: Edge, rect: geometry.Rect) Allocator.Error!void {
+        try scratch.segments.append(scratch.gpa, .{
+            .rect = rect,
+            .color = edge.side.color,
+            .rank = .{ .width = edge.side.width, .style = styleRank(edge.side.style), .precedence = edge.precedence },
+        });
+    }
+
+    /// The place of element `n`.
+    pub inline fn placeOf(scratch: *const Scratch, n: usize) Place {
+        return scratch.places.items[n];
+    }
+
+    /// The table that element `n` is the element of, or holds.
+    pub fn tableOf(scratch: *Scratch, n: usize) *Table {
+        return &scratch.tables.items[scratch.places.items[n].table];
+    }
+};
+
+/// What `gather` reads of a tape: its columns, and each element's flexbox
+/// record through an index.
+pub const Source = struct {
+    kinds: []const Tape.Kind,
+    ends: []const u32,
+    layouts: []const Tape.Layout,
+    paints: []const Tape.Paint,
+    /// Each element's index in `flexboxes`, or `Tape.Flexbox.none`.
+    flexbox: []const u32,
+    flexboxes: []const Tape.Flexbox,
+    /// The tape's decors, whose effects hold the border styles and colors
+    /// of each side, or none for a tape gathered without them.
+    decors: []const Tape.Decor = &.{},
+    scale: f32 = 1,
+
+    fn displayOf(source: Source, n: usize) style.Display {
+        const index = source.flexbox[n];
+        return if (index == Tape.Flexbox.none or source.kinds[n] != .box) .flex else source.flexboxes[index].display;
+    }
+
+    fn flexboxOf(source: Source, n: usize) ?*const Tape.Flexbox {
+        const index = source.flexbox[n];
+        return if (index == Tape.Flexbox.none) null else &source.flexboxes[index];
+    }
+
+    /// The border element `n` declares, each side with its style and
+    /// color.
+    fn borderOf(source: Source, n: usize) Border {
+        const paint = source.paints[n];
+        var styles: style.BorderStyles = .solid;
+        var colors: style.BorderColors = .all(paint.border_color);
+        if (findDecor(source.decors, @intCast(n))) |decor| {
+            styles = decor.effect.border_styles;
+            if (decor.effect.border_colors) |own| colors = own;
+        }
+        const widths = paint.border_widths;
+        return .{
+            .top = .{ .width = widths.top, .style = styles.top, .color = colors.top },
+            .right = .{ .width = widths.right, .style = styles.right, .color = colors.right },
+            .bottom = .{ .width = widths.bottom, .style = styles.bottom, .color = colors.bottom },
+            .left = .{ .width = widths.left, .style = styles.left, .color = colors.left },
+        };
+    }
+
+    /// The width element `n` declares along `axis`, of its border box.
+    fn widthOf(source: Source, n: usize) Width {
+        return switch (source.layouts[n].width) {
+            .fixed => |length| .{ .fixed = length + extraOf(source, n, .horizontal) },
+            .percent => |fraction| .{ .percent = fraction },
+            .fit, .grow => .auto,
+        };
+    }
+
+    fn heightOf(source: Source, n: usize) ?f32 {
+        return switch (source.layouts[n].height) {
+            .fixed => |length| length + extraOf(source, n, .vertical),
+            .fit, .grow, .percent => null,
+        };
+    }
+
+    /// What a `content_box` size adds to reach the border box.
+    fn extraOf(source: Source, n: usize, comptime axis: enum { horizontal, vertical }) f32 {
+        const flexbox = source.flexboxOf(n) orelse return 0;
+        if (flexbox.box_sizing != .content_box) return 0;
+        const padding = source.layouts[n].padding;
+        return switch (axis) {
+            .horizontal => padding.left + padding.right,
+            .vertical => padding.top + padding.bottom,
+        };
+    }
+};
+
+fn findDecor(decors: []const Tape.Decor, node: u32) ?*const Tape.Decor {
+    const index = std.sort.binarySearch(Tape.Decor, decors, node, struct {
+        fn order(key: u32, decor: Tape.Decor) std.math.Order {
+            return std.math.order(key, decor.node);
+        }
+    }.order) orelse return null;
+    return &decors[index];
+}
+
+/// The children of an element as a table sees them: those whose `display`
+/// is `contents` give their children in their place, and those whose
+/// `display` is `none` are left out, as css-display-3 has it.
+const Children = struct {
+    source: *const Source,
+    /// The ends of the elements whose children the walk is in, innermost
+    /// last.
+    stack: [8]u32 = undefined,
+    depth: u32 = 0,
+    at: u32,
+
+    fn init(source: *const Source, n: usize) Children {
+        var children: Children = .{ .source = source, .at = @intCast(n + 1) };
+        children.stack[0] = source.ends[n];
+        children.depth = 1;
+        return children;
+    }
+
+    fn next(children: *Children) ?u32 {
+        const source = children.source;
+        while (children.depth != 0) {
+            const end = children.stack[children.depth - 1];
+            if (children.at >= end) {
+                children.depth -= 1;
+                continue;
+            }
+            const c = children.at;
+            children.at = source.ends[c];
+            switch (source.displayOf(c)) {
+                .none => continue,
+                .contents => if (children.depth < children.stack.len and source.ends[c] > c + 1) {
+                    children.stack[children.depth] = source.ends[c];
+                    children.depth += 1;
+                    children.at = c + 1;
+                    continue;
+                } else continue,
+                else => return c,
+            }
+        }
+        return null;
+    }
+
+    /// The next child without moving past it.
+    fn peek(children: Children) ?u32 {
+        var copy = children;
+        return copy.next();
+    }
+};
+
+/// Finds the tables of the tape `source` describes and builds each, and
+/// notes every element's place in them in `scratch`. An element whose
+/// `display` is a table's is one, and so is an element that holds only
+/// parts of a table, which CSS 2.2 §17.2.1 wraps in an anonymous table.
+/// Returns whether the tape has a table.
+pub fn gather(scratch: *Scratch, source: Source) Allocator.Error!bool {
+    const gpa = scratch.gpa;
+    const len = source.kinds.len;
+    scratch.count = 0;
+    try scratch.places.resize(gpa, len);
+    @memset(scratch.places.items, .{});
+    for (0..len) |n| {
+        if (source.kinds[n] != .box or source.ends[n] == n + 1) continue;
+        const display = source.displayOf(n);
+        const is_table = display.isTable();
+        if (!is_table and !isHost(&source, n)) continue;
+        if (scratch.count == scratch.tables.items.len) try scratch.tables.append(gpa, .empty);
+        const index = scratch.count;
+        scratch.count += 1;
+        scratch.places.items[n] = .{ .role = if (is_table) .table else .host, .table = index, .index = 0 };
+        try build(scratch, &scratch.tables.items[index], index, source, n, is_table);
+    }
+    return scratch.count != 0;
+}
+
+/// Whether element `n`, which is no table, holds only parts of a table and
+/// at least one, so that CSS makes a table around them.
+fn isHost(source: *const Source, n: usize) bool {
+    if (source.displayOf(n).isTablePart()) return false;
+    var children: Children = .init(source, n);
+    var has_part = false;
+    while (children.next()) |c| {
+        if (source.kinds[c] != .box) return false;
+        const display = source.displayOf(c);
+        if (!display.isTablePart()) return false;
+        has_part = true;
+    }
+    return has_part;
+}
+
+fn build(scratch: *Scratch, table: *Table, index: u32, source: Source, n: usize, is_table: bool) Allocator.Error!void {
+    const gpa = scratch.gpa;
+    const flexbox = source.flexboxOf(n);
+    var options: Options = .{ .scale = source.scale };
+    if (is_table) if (flexbox) |own| {
+        options.is_collapsed = own.border_collapse == .collapse;
+        options.spacing = own.border_spacing;
+        // Fixed layout needs a width to share, and a table with none lays
+        // out automatically (§17.5.2.1).
+        if (own.table_layout == .fixed and source.layouts[n].width != .fit) options.layout = .fixed;
+    };
+    table.reset(options);
+    table.node = @intCast(n);
+    table.is_anonymous = !is_table;
+    if (is_table) {
+        table.border = source.borderOf(n);
+        table.width = source.widthOf(n);
+    }
+    const places = scratch.places.items;
+    const table_caption_side: style.CaptionSide = if (flexbox) |own| own.caption_side else .top;
+
+    // The columns and the captions, in the order they come.
+    var children: Children = .init(&source, n);
+    while (children.next()) |c| {
+        switch (source.displayOf(c)) {
+            .table_caption => {
+                const own = source.flexboxOf(c).?;
+                const side = if (own.caption_side != .top) own.caption_side else table_caption_side;
+                places[c] = .{ .role = .caption, .table = index, .index = @intCast(table.captions.items.len) };
+                try table.captions.append(gpa, .{ .node = c, .side = side });
+            },
+            .table_column_group => {
+                places[c] = .{ .role = .column_group, .table = index, .index = @intCast(table.column_groups.items.len) };
+                try table.startColumnGroup(gpa, c, source.widthOf(c), source.borderOf(c));
+                var has_column = false;
+                var inner: Children = .init(&source, c);
+                while (inner.next()) |k| {
+                    if (source.displayOf(k) != .table_column) continue;
+                    has_column = true;
+                    places[k] = .{ .role = .column, .table = index, .index = @intCast(table.columns.items.len) };
+                    try table.addColumn(gpa, columnOf(source, k), spanOf(source, k), true);
+                }
+                if (!has_column) try table.addColumn(gpa, .{}, spanOf(source, c), true);
+            },
+            .table_column => {
+                places[c] = .{ .role = .column, .table = index, .index = @intCast(table.columns.items.len) };
+                try table.addColumn(gpa, columnOf(source, c), spanOf(source, c), false);
+            },
+            else => {},
+        }
+    }
+
+    // The rows: the first header group first, the first footer group last,
+    // and the rest in the order they come, with the groups and rows CSS
+    // makes around rows and cells that have none (§17.2.1).
+    var header: u32 = none;
+    var footer: u32 = none;
+    children = .init(&source, n);
+    while (children.next()) |c| {
+        const display = source.displayOf(c);
+        if (display == .table_header_group and header == none) header = c;
+        if (display == .table_footer_group and footer == none) footer = c;
+    }
+    if (header != none) try addGroup(gpa, table, places, index, source, header);
+    children = .init(&source, n);
+    var is_open = false;
+    var is_row_open = false;
+    while (children.next()) |c| {
+        const display = source.displayOf(c);
+        if (display.isRowGroup()) {
+            is_open = false;
+            if (c == header or c == footer) continue;
+            try addGroup(gpa, table, places, index, source, c);
+            continue;
+        }
+        switch (display) {
+            .table_caption, .table_column_group, .table_column => continue,
+            else => {},
+        }
+        if (!is_open) {
+            try table.startGroup(gpa, .{ .node = none, .first = 0 });
+            is_open = true;
+            is_row_open = false;
+        }
+        if (display == .table_row) {
+            is_row_open = false;
+            try addRow(gpa, table, places, index, source, c);
+            continue;
+        }
+        // A cell or a box out of place goes in a row CSS makes, which
+        // takes the boxes up to the next row or group.
+        if (!is_row_open) {
+            try table.startRow(gpa, .{});
+            is_row_open = true;
+        }
+        try addCellOrContent(gpa, table, places, index, source, c, &children, false);
+    }
+    if (footer != none) try addGroup(gpa, table, places, index, source, footer);
+    try table.finish(gpa);
+    if (table.options.is_collapsed) try table.collapse(gpa);
+}
+
+fn columnOf(source: Source, n: usize) Column {
+    return .{ .node = @intCast(n), .width = source.widthOf(n), .border = source.borderOf(n) };
+}
+
+fn spanOf(source: Source, n: usize) u32 {
+    const flexbox = source.flexboxOf(n) orelse return 1;
+    return @max(flexbox.column_span, 1);
+}
+
+fn addGroup(gpa: Allocator, table: *Table, places: []Place, index: u32, source: Source, g: u32) Allocator.Error!void {
+    places[g] = .{ .role = .row_group, .table = index, .index = @intCast(table.row_groups.items.len) };
+    try table.startGroup(gpa, .{ .node = g, .first = 0, .border = source.borderOf(g) });
+    var children: Children = .init(&source, g);
+    var is_open = false;
+    while (children.next()) |c| {
+        if (source.displayOf(c) == .table_row) {
+            is_open = false;
+            try addRow(gpa, table, places, index, source, c);
+            continue;
+        }
+        if (!is_open) {
+            try table.startRow(gpa, .{});
+            is_open = true;
+        }
+        try addCellOrContent(gpa, table, places, index, source, c, &children, false);
+    }
+}
+
+fn addRow(gpa: Allocator, table: *Table, places: []Place, index: u32, source: Source, r: u32) Allocator.Error!void {
+    places[r] = .{ .role = .row, .table = index, .index = @intCast(table.rows.items.len) };
+    try table.startRow(gpa, .{ .node = r, .height = source.heightOf(r), .border = source.borderOf(r) });
+    var children: Children = .init(&source, r);
+    while (children.next()) |c| try addCellOrContent(gpa, table, places, index, source, c, &children, true);
+}
+
+/// Adds element `c` as a cell, or, when it is no cell, a cell that CSS
+/// makes around it and the boxes after it up to the next cell, and up to
+/// the next row, group, caption or column unless `in_row`.
+fn addCellOrContent(gpa: Allocator, table: *Table, places: []Place, index: u32, source: Source, c: u32, children: *Children, in_row: bool) Allocator.Error!void {
+    if (source.displayOf(c) == .table_cell) {
+        const cell = cellOf(source, c, table);
+        places[c] = .{ .role = .cell, .table = index, .index = try table.addCell(gpa, cell) };
+        return;
+    }
+    const first: u32 = @intCast(table.contents.items.len);
+    try table.contents.append(gpa, c);
+    while (children.peek()) |k| {
+        const display = source.displayOf(k);
+        if (display == .table_cell) break;
+        if (!in_row and (display == .table_row or display.isRowGroup() or display == .table_caption or
+            display == .table_column or display == .table_column_group)) break;
+        _ = children.next();
+        try table.contents.append(gpa, k);
+    }
+    const count: u32 = @as(u32, @intCast(table.contents.items.len)) - first;
+    const cell_index = try table.addCell(gpa, .{ .first_content = first, .content_count = count });
+    for (table.contents.items[first..]) |k| places[k] = .{ .role = .content, .table = index, .index = cell_index };
+}
+
+/// The cell element `c` declares, in the last row of `table`.
+fn cellOf(source: Source, c: u32, table: *const Table) Cell {
+    const own = source.flexboxOf(c).?;
+    const paint = source.paints[c];
+    const insets = source.layouts[c].padding;
+    const has_children = source.ends[c] > c + 1;
+    const widths = paint.border_widths;
+    const has_border = widths.top != 0 or widths.right != 0 or widths.bottom != 0 or widths.left != 0;
+    const has_padding = insets.top != 0 or insets.right != 0 or insets.bottom != 0 or insets.left != 0;
+    return .{
+        .node = c,
+        .rows = @max(own.row_span, 1),
+        .columns = @max(own.column_span, 1),
+        .width = source.widthOf(c),
+        .height = source.heightOf(c),
+        .vertical_align = own.vertical_align,
+        .border = source.borderOf(c),
+        .insets = insets,
+        .has_children = has_children,
+        .has_content = has_children or has_border or has_padding or paint.background.a != 0,
+        .hides_empty = hidesEmpty(source, c, table),
+    };
+}
+
+/// Whether cell `c` hides its background and borders while it is empty:
+/// what it says, or else the nearest of its row, its row group and its
+/// table that says `hide`, as CSS inherits `empty-cells`.
+fn hidesEmpty(source: Source, c: u32, table: *const Table) bool {
+    const own = source.flexboxOf(c).?;
+    if (own.empty_cells == .hide) return true;
+    const rows = table.rows.items;
+    if (rows.len != 0) {
+        const row = rows[rows.len - 1];
+        if (row.node != none) if (source.flexboxOf(row.node)) |found| if (found.empty_cells == .hide) return true;
+        const group = table.row_groups.items[row.group];
+        if (group.node != none) if (source.flexboxOf(group.node)) |found| if (found.empty_cells == .hide) return true;
+    }
+    if (table.node != none and !table.is_anonymous) if (source.flexboxOf(table.node)) |found| if (found.empty_cells == .hide) return true;
+    return false;
+}
+
+const testing = std.testing;
+
+fn testTable(options: Options) Table {
+    var table: Table = .empty;
+    table.reset(options);
+    return table;
+}
+
+/// Adds a row of cells with these least and largest widths.
+fn addTestRow(table: *Table, widths: []const [2]f32) !void {
+    try table.startRow(testing.allocator, .{});
+    for (widths) |pair| _ = try table.addCell(testing.allocator, .{ .min = pair[0], .max = pair[1] });
+}
+
+test "a cell takes the first slot that no cell above covers (CSS 2.2 §17.5)" {
+    const gpa = testing.allocator;
+    var table = testTable(.{});
+    defer table.deinit(gpa);
+    try table.startGroup(gpa, .{ .node = none, .first = 0 });
+    try table.startRow(gpa, .{});
+    _ = try table.addCell(gpa, .{ .rows = 2 });
+    _ = try table.addCell(gpa, .{ .columns = 2 });
+    try table.startRow(gpa, .{});
+    const below = try table.addCell(gpa, .{});
+    const last = try table.addCell(gpa, .{ .rows = 5 });
+    try table.finish(gpa);
+    try testing.expectEqual(3, table.column_count);
+    try testing.expectEqual(1, table.cells.items[below].column);
+    try testing.expectEqual(2, table.cells.items[last].column);
+    // A row span stops at the last row of its group.
+    try testing.expectEqual(1, table.cells.items[last].rows);
+    try testing.expectEqual(0, table.cellAt(1, 0));
+    try testing.expectEqual(1, table.cellAt(0, 2));
+}
+
+test "a span covers slots only within its group of rows" {
+    const gpa = testing.allocator;
+    var table = testTable(.{});
+    defer table.deinit(gpa);
+    try table.startGroup(gpa, .{ .node = none, .first = 0 });
+    try table.startRow(gpa, .{});
+    const tall = try table.addCell(gpa, .{ .rows = 3 });
+    try table.startGroup(gpa, .{ .node = none, .first = 0 });
+    try table.startRow(gpa, .{});
+    const next = try table.addCell(gpa, .{});
+    try table.finish(gpa);
+    try testing.expectEqual(1, table.cells.items[tall].rows);
+    try testing.expectEqual(0, table.cells.items[next].column);
+}
+
+test "automatic layout gives each column its largest width, and more in proportion to it (§17.5.2.2)" {
+    const gpa = testing.allocator;
+    var table = testTable(.{ .spacing = .all(2) });
+    defer table.deinit(gpa);
+    try table.startGroup(gpa, .{ .node = none, .first = 0 });
+    try addTestRow(&table, &.{ .{ 20, 40 }, .{ 10, 120 } });
+    try addTestRow(&table, &.{ .{ 30, 50 }, .{ 10, 20 } });
+    try table.finish(gpa);
+    table.measure();
+    try testing.expectEqual(30 + 10 + 6, table.min);
+    try testing.expectEqual(50 + 120 + 6, table.max);
+    table.sizeColumns(table.max);
+    try testing.expectEqual(50, table.columns.items[0].size);
+    try testing.expectEqual(120, table.columns.items[1].size);
+    try testing.expectEqual(54, table.columns.items[1].offset);
+    // A wider table gives the 34 pixels more by the largest widths.
+    table.sizeColumns(table.max + 34);
+    try testing.expectApproxEqAbs(50 + 10, table.columns.items[0].size, 1e-3);
+    try testing.expectApproxEqAbs(120 + 24, table.columns.items[1].size, 1e-3);
+}
+
+test "a table narrower than its columns' largest widths shares the room by them, as WebKit does" {
+    const gpa = testing.allocator;
+    var table = testTable(.{});
+    defer table.deinit(gpa);
+    try table.startGroup(gpa, .{ .node = none, .first = 0 });
+    try addTestRow(&table, &.{ .{ 50, 100 }, .{ 10, 200 } });
+    try table.finish(gpa);
+    table.measure();
+    table.sizeColumns(200);
+    // Each column in turn takes its share of what is left by its largest
+    // width, never below its least: 200 * 100 / 300, then the rest.
+    try testing.expectApproxEqAbs(66.667, table.columns.items[0].size, 1e-3);
+    try testing.expectApproxEqAbs(133.333, table.columns.items[1].size, 1e-3);
+    // Below the least widths, the columns keep them and run past.
+    table.sizeColumns(40);
+    try testing.expectEqual(50, table.columns.items[0].size);
+    try testing.expectEqual(10, table.columns.items[1].size);
+}
+
+test "a fixed width is a column's width while the table has room, and the rest goes to the others" {
+    const gpa = testing.allocator;
+    var table = testTable(.{});
+    defer table.deinit(gpa);
+    try table.startGroup(gpa, .{ .node = none, .first = 0 });
+    try table.startRow(gpa, .{});
+    _ = try table.addCell(gpa, .{ .min = 10, .max = 80, .width = .{ .fixed = 80 } });
+    _ = try table.addCell(gpa, .{ .min = 10, .max = 40 });
+    try table.finish(gpa);
+    table.measure();
+    try testing.expectEqual(120, table.max);
+    table.sizeColumns(200);
+    try testing.expectEqual(80, table.columns.items[0].size);
+    try testing.expectEqual(120, table.columns.items[1].size);
+}
+
+test "a cell that spans columns widens them by their largest widths" {
+    const gpa = testing.allocator;
+    var table = testTable(.{ .spacing = .all(4) });
+    defer table.deinit(gpa);
+    try table.startGroup(gpa, .{ .node = none, .first = 0 });
+    try addTestRow(&table, &.{ .{ 10, 30 }, .{ 10, 10 } });
+    try table.startRow(gpa, .{});
+    // 84 wide less the 4 between the two columns is 80 for them, which
+    // is 40 more than they have, shared 3 to 1.
+    _ = try table.addCell(gpa, .{ .min = 20, .max = 84, .columns = 2 });
+    try table.finish(gpa);
+    table.measure();
+    try testing.expectApproxEqAbs(60, table.columns.items[0].max, 1e-3);
+    try testing.expectApproxEqAbs(20, table.columns.items[1].max, 1e-3);
+    try testing.expectApproxEqAbs(10, table.columns.items[0].min, 1e-3);
+    table.sizeColumns(table.max);
+    try testing.expectApproxEqAbs(84, table.cellWidth(2), 1e-3);
+}
+
+test "fixed layout reads the column elements and the first row, and shares the rest equally (§17.5.2.1)" {
+    const gpa = testing.allocator;
+    var table = testTable(.{ .layout = .fixed, .spacing = .all(2) });
+    defer table.deinit(gpa);
+    try table.addColumn(gpa, .{ .width = .{ .fixed = 100 } }, 1, false);
+    try table.startGroup(gpa, .{ .node = none, .first = 0 });
+    try table.startRow(gpa, .{});
+    _ = try table.addCell(gpa, .{ .width = .{ .fixed = 300 } });
+    _ = try table.addCell(gpa, .{ .width = .{ .fixed = 50 } });
+    _ = try table.addCell(gpa, .{});
+    _ = try table.addCell(gpa, .{});
+    try table.startRow(gpa, .{});
+    // A cell of a later row changes nothing.
+    _ = try table.addCell(gpa, .{ .min = 500, .max = 500 });
+    try table.finish(gpa);
+    table.measure();
+    try testing.expectEqual(150 + 10, table.min);
+    table.sizeColumns(400);
+    const columns = table.columns.items;
+    try testing.expectEqual(100, columns[0].size);
+    try testing.expectEqual(50, columns[1].size);
+    // 400 less five spacings, less the fixed columns, shared by two.
+    try testing.expectEqual(120, columns[2].size);
+    try testing.expectEqual(120, columns[3].size);
+    try testing.expectEqual(400, table.gridWidth());
+}
+
+test "rows are as tall as their cells, a span adds to its last row, and baselines line up (§17.5.3)" {
+    const gpa = testing.allocator;
+    var table = testTable(.{ .spacing = .all(2) });
+    defer table.deinit(gpa);
+    try table.startGroup(gpa, .{ .node = none, .first = 0 });
+    try table.startRow(gpa, .{});
+    const tall = try table.addCell(gpa, .{ .rows = 2, .content = 70, .vertical_align = .middle });
+    const high = try table.addCell(gpa, .{ .content = 20, .ascent = 10 });
+    const low = try table.addCell(gpa, .{ .content = 20, .ascent = 18, .insets = .all(4) });
+    try table.startRow(gpa, .{ .height = 10 });
+    const short = try table.addCell(gpa, .{ .content = 4, .vertical_align = .bottom });
+    try table.finish(gpa);
+    table.sizeRows();
+    const rows = table.rows.items;
+    // The first row holds 10 above and 12 below the baseline of `high`
+    // and `low` together.
+    try testing.expectEqual(18, rows[0].baseline);
+    try testing.expectEqual(28, rows[0].size);
+    try testing.expectEqual(8, table.cellShift(high));
+    try testing.expectEqual(0, table.cellShift(low));
+    // The span needs 70, so its last row takes what the first and the
+    // spacing leave: 70 - 28 - 2.
+    try testing.expectEqual(40, rows[1].size);
+    try testing.expectEqual(32, rows[1].offset);
+    try testing.expectEqual(2 + 28 + 2 + 40 + 2, table.height);
+    try testing.expectEqual(0, table.cellShift(tall));
+    try testing.expectEqual(36, table.cellShift(short));
+    // A taller table gives its room to the row that declares no height.
+    table.stretchRows(table.height + 10);
+    try testing.expectEqual(38, rows[0].size);
+    try testing.expectEqual(40, rows[1].size);
+    try testing.expectEqual(42, rows[1].offset);
+}
+
+test "the collapsed borders of the example in CSS 2.2 §17.6.2.1" {
+    // table { border: 5px solid yellow } #col1 { border: 3px solid black }
+    // td { border: 1px solid red } td.cell5 { border: 5px dashed blue }
+    // td.cell6 { border: 5px solid green }, in five rows of three cells.
+    const gpa = testing.allocator;
+    const yellow: Color = .rgb(0xffff00);
+    const black: Color = .rgb(0x000000);
+    const red: Color = .rgb(0xff0000);
+    const blue: Color = .rgb(0x0000ff);
+    const green: Color = .rgb(0x008000);
+    const sides = struct {
+        fn all(width: f32, border_style: style.BorderStyle, color: Color) Border {
+            const side: Side = .{ .width = width, .style = border_style, .color = color };
+            return .{ .top = side, .right = side, .bottom = side, .left = side };
+        }
+    };
+    var table = testTable(.{ .is_collapsed = true });
+    defer table.deinit(gpa);
+    table.border = sides.all(5, .solid, yellow);
+    try table.addColumn(gpa, .{ .border = sides.all(3, .solid, black) }, 1, false);
+    try table.addColumn(gpa, .{}, 2, false);
+    try table.startGroup(gpa, .{ .node = none, .first = 0 });
+    for (0..5) |r| {
+        try table.startRow(gpa, .{});
+        for (0..3) |c| {
+            const border = if (r == 1 and c == 1)
+                sides.all(5, .dashed, blue)
+            else if (r == 1 and c == 2)
+                sides.all(5, .solid, green)
+            else
+                sides.all(1, .solid, red);
+            _ = try table.addCell(gpa, .{ .border = border });
+        }
+    }
+    try table.finish(gpa);
+    try table.collapse(gpa);
+    // The table's border wins at every outer edge, over the column's.
+    try testing.expectEqual(yellow, table.edgeDown(0, 0).side.color);
+    try testing.expectEqual(yellow, table.edgeAcross(0, 1).side.color);
+    try testing.expectEqual(yellow, table.edgeDown(4, 3).side.color);
+    // The column's border wins over the cells' between columns 1 and 2.
+    try testing.expectEqual(black, table.edgeDown(0, 1).side.color);
+    try testing.expectEqual(3, table.edgeDown(0, 1).side.width);
+    // Cell 5's dashed border wins on its left over the column's, and on
+    // top and bottom over the red ones.
+    try testing.expectEqual(blue, table.edgeDown(1, 1).side.color);
+    try testing.expectEqual(blue, table.edgeAcross(1, 1).side.color);
+    try testing.expectEqual(blue, table.edgeAcross(2, 1).side.color);
+    // Between cells 5 and 6, solid wins over dashed of one width.
+    try testing.expectEqual(green, table.edgeDown(1, 2).side.color);
+    try testing.expectEqual(style.BorderStyle.solid, table.edgeDown(1, 2).side.style);
+    try testing.expectEqual(red, table.edgeAcross(3, 2).side.color);
+    // The 5 pixels of the table's edges split 2 inside the table and 3
+    // inside the cell at the left and the top, and the other way at the
+    // right and the bottom.
+    try testing.expectEqual(2, table.used.left);
+    try testing.expectEqual(3, table.used.right);
+    try testing.expectEqual(2, table.used.top);
+    try testing.expectEqual(3, table.used.bottom);
+    const cell5 = table.cells.items[table.cellAt(1, 1)];
+    try testing.expectEqual(geometry.Edges{ .top = 3, .right = 2, .bottom = 2, .left = 3 }, cell5.used);
+    const cell1 = table.cells.items[table.cellAt(0, 0)];
+    try testing.expectEqual(geometry.Edges{ .top = 3, .right = 1, .bottom = 0, .left = 3 }, cell1.used);
+}
+
+test "hidden wins over every border, and none loses to every one (§17.6.2.1, rules 1 and 2)" {
+    const hidden: Side = .{ .width = 1, .style = .hidden };
+    const wide: Side = .{ .width = 9, .style = .double };
+    const plain: Side = .{ .width = 1, .style = .solid };
+    const nothing: Side = .{ .width = 4, .style = .none };
+    try testing.expect(beats(hidden, .table, wide, .cell));
+    try testing.expect(!beats(wide, .cell, hidden, .table));
+    try testing.expect(beats(plain, .table, nothing, .cell));
+    try testing.expect(!beats(nothing, .cell, plain, .table));
+    // Of one width and style, a cell's wins over a row's, and of one kind,
+    // the one before wins.
+    try testing.expect(beats(plain, .cell, plain, .row));
+    try testing.expect(!beats(plain, .cell, plain, .cell));
+    var chosen: Chosen = .{};
+    chosen.offer(wide, .cell);
+    chosen.offer(hidden, .table);
+    try testing.expect(!chosen.result().isShown());
+}
+
+test "a collapsed border splits on a device pixel, the odd one after the line" {
+    const edge: Edge = .{ .side = .{ .width = 3, .style = .solid } };
+    try testing.expectEqual(1, halfBefore(edge, 1));
+    try testing.expectEqual(2, halfAfter(edge, 1));
+    try testing.expectEqual(1.5, halfBefore(edge, 2));
+    try testing.expectEqual(1.5, halfAfter(edge, 2));
+}
+
+const Harness = @import("../testing.zig").Harness;
+const Ui = @import("../Ui.zig");
+
+fn fixedBox(ui: *Ui, id: Tape.Id, w: f32, h: f32) void {
+    ui.close(ui.open(.{ .id = id, .width = .{ .fixed = w }, .height = .{ .fixed = h } }));
+}
+
+fn expectRect(driver: *const Harness.Driver, id: Tape.Id, expected: geometry.Rect) !void {
+    const found = try driver.find(.{ .id = id });
+    try testing.expectEqual(expected, found.rect);
+}
+
+const Grid = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Grid, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const table = ui.open(.{ .id = .named("table"), .display = .table, .border_spacing = .all(4), .padding = .all(2), .border = .{ .widths = .all(1) } });
+        defer ui.close(table);
+        inline for (.{ "a", "b" }, .{ 20, 30 }) |name, h| {
+            const row = ui.open(.{ .id = .named(name), .display = .table_row });
+            defer ui.close(row);
+            {
+                const cell = ui.open(.{ .id = .named(name ++ "1"), .display = .table_cell, .padding = .all(1) });
+                defer ui.close(cell);
+                fixedBox(ui, .named(name ++ "x"), 40, h);
+            }
+            {
+                const cell = ui.open(.{ .id = .named(name ++ "2"), .display = .table_cell });
+                defer ui.close(cell);
+                fixedBox(ui, .named(name ++ "y"), if (h == 20) 10 else 60, 10);
+            }
+        }
+    }
+};
+
+test "a table puts its cells in columns and rows, border-spacing apart (CSS 2.2 §17.5, §17.6.1)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Grid, .{}, .{ .size = .{ .w = 300, .h = 200 } });
+    // The columns are 42 and 60 wide at their largest, 4 apart and 4 in
+    // from the table's padding, which its border and padding hold in.
+    try expectRect(driver, .named("table"), .{ .w = 3 + 4 + 42 + 4 + 60 + 4 + 3, .h = 3 + 4 + 22 + 4 + 32 + 4 + 3 });
+    try expectRect(driver, .named("a1"), .{ .x = 7, .y = 7, .w = 42, .h = 22 });
+    try expectRect(driver, .named("a2"), .{ .x = 53, .y = 7, .w = 60, .h = 22 });
+    try expectRect(driver, .named("b1"), .{ .x = 7, .y = 33, .w = 42, .h = 32 });
+    // A row spans the columns, not the spacing around them.
+    try expectRect(driver, .named("a"), .{ .x = 7, .y = 7, .w = 106, .h = 22 });
+    // A cell's content sits on the cell's baseline, which is the bottom
+    // of its first box here, so the short box drops to the tall one's.
+    try expectRect(driver, .named("ax"), .{ .x = 8, .y = 8, .w = 40, .h = 20 });
+    try expectRect(driver, .named("ay"), .{ .x = 53, .y = 18, .w = 10, .h = 10 });
+}
+
+const Stray = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Stray, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        {
+            // Cells with no row, then a row with no group, then a box that
+            // is no cell: CSS makes a row around the first two cells, a
+            // group around everything, and a cell around the box.
+            const table = ui.open(.{ .id = .named("table"), .display = .table });
+            defer ui.close(table);
+            inline for (.{ "c1", "c2" }) |name| {
+                const cell = ui.open(.{ .id = .named(name), .display = .table_cell });
+                defer ui.close(cell);
+                fixedBox(ui, .named(name ++ "x"), 30, 10);
+            }
+            const row = ui.open(.{ .id = .named("row"), .display = .table_row });
+            defer ui.close(row);
+            fixedBox(ui, .named("loose"), 50, 15);
+        }
+        // An element that holds only rows holds a table CSS makes.
+        const host = ui.open(.{ .id = .named("host"), .padding = .all(5), .width = .{ .fixed = 200 } });
+        defer ui.close(host);
+        inline for (.{ "r1", "r2" }, .{ 10, 70 }) |name, w| {
+            const row = ui.open(.{ .display = .table_row });
+            defer ui.close(row);
+            const cell = ui.open(.{ .id = .named(name), .display = .table_cell });
+            defer ui.close(cell);
+            fixedBox(ui, .named(name ++ "x"), w, 10);
+        }
+    }
+};
+
+test "CSS makes the rows, groups, cells and table that stray parts lack (CSS 2.2 §17.2.1)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Stray, .{}, .{ .size = .{ .w = 300, .h = 200 } });
+    // The box that is no cell takes the first column of the second row,
+    // which grows to hold it.
+    try expectRect(driver, .named("loose"), .{ .y = 10, .w = 50, .h = 15 });
+    try expectRect(driver, .named("c1"), .{ .w = 50, .h = 10 });
+    try expectRect(driver, .named("c2"), .{ .x = 50, .w = 30, .h = 10 });
+    try expectRect(driver, .named("row"), .{ .y = 10, .w = 80, .h = 15 });
+    try expectRect(driver, .named("table"), .{ .w = 80, .h = 25 });
+    // The table in the host shrinks to fit its widest row, at the start
+    // of the host's content box, which keeps its own width.
+    try expectRect(driver, .named("host"), .{ .y = 25, .w = 200, .h = 30 });
+    try expectRect(driver, .named("r1"), .{ .x = 5, .y = 30, .w = 70, .h = 10 });
+    try expectRect(driver, .named("r2"), .{ .x = 5, .y = 40, .w = 70, .h = 10 });
+}
+
+const Spans = struct {
+    pub const Props = struct {
+        layout: style.TableLayout = .auto,
+        collapse: style.BorderCollapse = .separate,
+    };
+
+    pub fn render(_: *Spans, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const table = ui.open(.{
+            .id = .named("table"),
+            .display = .table,
+            .table_layout = props.layout,
+            .border_collapse = props.collapse,
+            .width = if (props.layout == .fixed) .{ .fixed = 200 } else .auto,
+            .border = .{ .widths = .all(3), .color = .rgb(0x000000) },
+        });
+        defer ui.close(table);
+        {
+            const caption = ui.open(.{ .id = .named("under"), .display = .table_caption, .caption_side = .bottom });
+            defer ui.close(caption);
+            fixedBox(ui, .none, 10, 8);
+        }
+        {
+            const caption = ui.open(.{ .id = .named("over"), .display = .table_caption });
+            defer ui.close(caption);
+            fixedBox(ui, .none, 10, 6);
+        }
+        {
+            const row = ui.open(.{ .display = .table_row });
+            defer ui.close(row);
+            {
+                const cell = ui.open(.{ .id = .named("tall"), .display = .table_cell, .row_span = 2, .vertical_align = .middle, .border = .{ .widths = .all(1) } });
+                defer ui.close(cell);
+                fixedBox(ui, .named("tallx"), 20, 10);
+            }
+            inline for (.{ "p", "q" }) |name| {
+                const cell = ui.open(.{ .id = .named(name), .display = .table_cell, .border = .{ .widths = .all(1) } });
+                defer ui.close(cell);
+                fixedBox(ui, .none, 30, 20);
+            }
+        }
+        const row = ui.open(.{ .display = .table_row });
+        defer ui.close(row);
+        const wide = ui.open(.{ .id = .named("wide"), .display = .table_cell, .column_span = 2, .vertical_align = .bottom, .border = .{ .widths = .all(1) } });
+        defer ui.close(wide);
+        fixedBox(ui, .named("widex"), 100, 30);
+    }
+};
+
+test "a cell spans the columns and rows it says, captions go outside the table box, and cells align their content (§17.4, §17.5.3)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Spans, .{}, .{ .size = .{ .w = 300, .h = 200 } });
+    // The wide cell's 102 goes to its two columns by their 32 each.
+    try expectRect(driver, .named("p"), .{ .x = 25, .y = 9, .w = 51, .h = 22 });
+    try expectRect(driver, .named("q"), .{ .x = 76, .y = 9, .w = 51, .h = 22 });
+    try expectRect(driver, .named("wide"), .{ .x = 25, .y = 31, .w = 102, .h = 32 });
+    try expectRect(driver, .named("widex"), .{ .x = 26, .y = 32, .w = 100, .h = 30 });
+    try expectRect(driver, .named("tall"), .{ .x = 3, .y = 9, .w = 22, .h = 54 });
+    try expectRect(driver, .named("tallx"), .{ .x = 4, .y = 31, .w = 20, .h = 10 });
+    // The table box lies between its captions, which are as wide as it.
+    try expectRect(driver, .named("over"), .{ .w = 130, .h = 6 });
+    try expectRect(driver, .named("table"), .{ .y = 6, .w = 130, .h = 60 });
+    try expectRect(driver, .named("under"), .{ .y = 66, .w = 130, .h = 8 });
+}
+
+test "in the collapsing model a cell holds the half of each border after its line, and the table the half before (§17.6.2)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Spans, .{ .collapse = .collapse }, .{ .size = .{ .w = 300, .h = 200 } });
+    // The table's 3-pixel border wins at its edges: 1 inside the table and
+    // 2 inside the cells at its left and top, and the other way at its
+    // right and bottom. Between cells, the 1-pixel borders put nothing
+    // before their line and 1 after it. So the columns are 22, 31 and 32
+    // at their largest, and the wide cell's 102 widens the last two.
+    try expectRect(driver, .named("table"), .{ .y = 6, .w = 127, .h = 1 + 22 + 32 + 2 });
+    try expectRect(driver, .named("tall"), .{ .x = 1, .y = 7, .w = 22, .h = 54 });
+    // 13 of the tall cell's 54 hold its content and borders, and the
+    // content goes down half of the 41 left.
+    try expectRect(driver, .named("tallx"), .{ .x = 3, .y = 30, .w = 20, .h = 10 });
+    try expectRect(driver, .named("p"), .{ .x = 23, .y = 7, .w = 50, .h = 22 });
+    try expectRect(driver, .named("widex"), .{ .x = 24, .y = 30, .w = 100, .h = 30 });
+}
+
+test "fixed layout takes the first row's widths and shares the rest equally (§17.5.2.1)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Spans, .{ .layout = .fixed }, .{ .size = .{ .w = 300, .h = 200 } });
+    // No cell of the first row declares a width, so the three columns
+    // share the 194 inside the table's border, whatever the cells hold.
+    const p = (try driver.find(.{ .id = .named("p") })).rect;
+    try testing.expectApproxEqAbs(64.67, p.w, 1);
+    try expectRect(driver, .named("table"), .{ .y = 6, .w = 200, .h = 60 });
+}
+
+test "a warm frame of a table allocates nothing" {
+    var failing: std.testing.FailingAllocator = .init(testing.allocator, .{});
+    var harness: Harness = .init(failing.allocator(), testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Spans, .{ .collapse = .collapse }, .{ .size = .{ .w = 300, .h = 200 } });
+    driver.window.invalidate();
+    try driver.window.frame();
+    driver.window.invalidate();
+    try driver.window.frame();
+    const before = failing;
+    driver.window.invalidate();
+    try driver.window.frame();
+    try testing.expectEqual(before.allocations, failing.allocations);
+    try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
+}
+
+const Collapsed = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Collapsed, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const table = ui.open(.{
+            .display = .table,
+            .border_collapse = .collapse,
+            .background = .rgb(0xffffff),
+            .border = .{ .widths = .all(2), .color = .rgb(0x0000ff) },
+        });
+        defer ui.close(table);
+        const row = ui.open(.{ .display = .table_row });
+        defer ui.close(row);
+        for (0..2) |i| {
+            const cell = ui.open(.{ .id = .index(i), .display = .table_cell, .background = .rgb(0xffff00), .border = .{ .widths = .all(1), .color = .rgb(0xff0000) } });
+            defer ui.close(cell);
+            fixedBox(ui, .none, 20, 10);
+        }
+    }
+};
+
+test "a collapsing table paints each edge's border once, the wider over the narrower at a joint (§17.6.2)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Collapsed, .{}, .{ .size = .{ .w = 100, .h = 50 } });
+    const records = try driver.records(testing.allocator);
+    defer testing.allocator.free(records);
+    const Expected = struct { rect: geometry.Rect, color: Color };
+    const blue: Color = .rgb(0x0000ff);
+    const red: Color = .rgb(0xff0000);
+    const yellow: Color = .rgb(0xffff00);
+    // The table's background with no border of its own, each cell's
+    // inside its borders, and then the borders: the 1-pixel red one between
+    // the cells first, under the 2-pixel blue ones of the table's edges.
+    const expected = [_]Expected{
+        .{ .rect = .{ .w = 45, .h = 14 }, .color = .rgb(0xffffff) },
+        .{ .rect = .{ .x = 2, .y = 2, .w = 20, .h = 10 }, .color = yellow },
+        .{ .rect = .{ .x = 23, .y = 2, .w = 20, .h = 10 }, .color = yellow },
+        .{ .rect = .{ .x = 22, .w = 1, .h = 14 }, .color = red },
+        .{ .rect = .{ .w = 23, .h = 2 }, .color = blue },
+        .{ .rect = .{ .x = 22, .w = 23, .h = 2 }, .color = blue },
+        .{ .rect = .{ .y = 12, .w = 23, .h = 2 }, .color = blue },
+        .{ .rect = .{ .x = 22, .y = 12, .w = 23, .h = 2 }, .color = blue },
+        .{ .rect = .{ .w = 2, .h = 14 }, .color = blue },
+        .{ .rect = .{ .x = 43, .w = 2, .h = 14 }, .color = blue },
+    };
+    try testing.expectEqual(expected.len, records.len);
+    for (expected, records) |want, record| {
+        try testing.expectEqual(want.rect, record.rect);
+        try testing.expectEqual(want.color, record.color);
+        try testing.expectEqual([4]u16{ 0, 0, 0, 0 }, record.b);
+    }
+}
+
+const Narrow = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Narrow, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const table = ui.open(.{ .id = .named("table"), .display = .table, .width = .{ .fixed = 120 } });
+        defer ui.close(table);
+        const row = ui.open(.{ .display = .table_row });
+        defer ui.close(row);
+        {
+            const cell = ui.open(.{ .id = .named("long"), .display = .table_cell });
+            defer ui.close(cell);
+            ui.write("a cell with words that wrap", .{ .wrap = .words });
+        }
+        const cell = ui.open(.{ .id = .named("short"), .display = .table_cell });
+        defer ui.close(cell);
+        ui.write("short", .{ .wrap = .words });
+    }
+};
+
+test "a table narrower than its columns' largest widths gives them less, and their text wraps (§17.5.2.2)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Narrow, .{}, .{ .size = .{ .w = 300, .h = 200 } });
+    const long = (try driver.find(.{ .id = .named("long") })).rect;
+    const short = (try driver.find(.{ .id = .named("short") })).rect;
+    // The columns take their largest widths' shares of 120: the long one
+    // wraps, and the short one keeps its one word.
+    try testing.expectEqual(120, long.w + short.w);
+    try testing.expect(short.w >= 35);
+    // Both cells are as tall as their row, which the long one's wrapped
+    // lines make taller than a line.
+    try testing.expectEqual(long.h, short.h);
+    try testing.expect(long.h >= 2 * 15);
+    try testing.expectEqual(120, (try driver.find(.{ .id = .named("table") })).rect.w);
+}

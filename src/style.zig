@@ -45,8 +45,10 @@ pub const Sizing = union(enum) {
 
 /// What box an element makes and how it lays out its children: CSS's
 /// `display`, from css-display-3. A box that declares a `grid` template is a
-/// grid container under `flex`, `block` and `flow_root` alike.
-pub const Display = enum(u3) {
+/// grid container under `flex`, `block` and `flow_root` alike. The values
+/// from `table` on are CSS 2.2 section 17.2's, which `layout/table.zig`
+/// lays out.
+pub const Display = enum(u4) {
     /// zui's default, which is not CSS's: a flex container, whose children
     /// are flex items, as rows and columns are.
     flex,
@@ -61,6 +63,14 @@ pub const Display = enum(u3) {
     /// so that no margin of its children collapses with its own: CSS's
     /// `flow-root`.
     flow_root,
+    /// A cell of a table row: a block container that starts a block
+    /// formatting context of its own, and spans `column_span` columns and
+    /// `row_span` rows. It comes after the two block containers before it,
+    /// so that layout tells all four from the rest in one compare.
+    table_cell,
+    /// A block that goes above or below the table box, as `caption_side`
+    /// says.
+    table_caption,
     /// No box of its own: layout takes its children for its parent's, a
     /// flex or a grid container's included, and it paints no background,
     /// border, shadow or opacity and clips nothing. Selectors still see it.
@@ -70,12 +80,100 @@ pub const Display = enum(u3) {
     /// No box for it or anything inside it: they take no space, paint
     /// nothing and take no pointer, and keep what they declared.
     none,
+    /// A block-level table: a table wrapper box around its captions and
+    /// the table box, which holds the grid of its rows and columns.
+    table,
+    /// A table that is an atomic inline, which lays out as `table` does.
+    inline_table,
+    /// A group of rows: CSS's `table-row-group`.
+    table_row_group,
+    /// A group of rows that goes above the others, whichever place it has
+    /// among them: CSS's `table-header-group`.
+    table_header_group,
+    /// A group of rows that goes below the others: CSS's
+    /// `table-footer-group`.
+    table_footer_group,
+    /// A row of cells.
+    table_row,
+    /// A group of columns, which paints a background under them.
+    table_column_group,
+    /// A column, which gives its width and paints a background under its
+    /// cells. Its children make no box.
+    table_column,
 
-    /// Whether its children stack as blocks.
+    /// Whether its children stack as blocks in a block formatting context
+    /// that its parent's margins may reach.
     pub inline fn isBlock(display: Display) bool {
         return display == .block or display == .flow_root;
     }
+
+    /// Whether it is a block container: its children stack as blocks,
+    /// which a table cell's and a caption's do too (CSS 2.2 section 17.4).
+    pub inline fn isBlockContainer(display: Display) bool {
+        return @backingInt(display) -% 1 < 4;
+    }
+
+    /// Whether it makes a table: a box whose children `layout/table.zig`
+    /// lays out.
+    pub inline fn isTable(display: Display) bool {
+        return display == .table or display == .inline_table;
+    }
+
+    /// Whether it is one of the boxes inside a table, which CSS 2.2 section
+    /// 17.2.1 wraps in the boxes it lacks where its parent is not the box
+    /// it belongs in.
+    pub inline fn isTablePart(display: Display) bool {
+        return display == .table_cell or display == .table_caption or @backingInt(display) >= @backingInt(Display.table_row_group);
+    }
+
+    /// Whether it is a table or one of the boxes inside one.
+    pub inline fn isTableKind(display: Display) bool {
+        return display == .table_cell or display == .table_caption or @backingInt(display) >= @backingInt(Display.table);
+    }
+
+    /// Whether it is a group of rows of one of the three kinds.
+    pub inline fn isRowGroup(display: Display) bool {
+        return display == .table_row_group or display == .table_header_group or display == .table_footer_group;
+    }
 };
+
+/// Which algorithm sizes a table's columns: CSS's `table-layout`, from CSS
+/// 2.2 section 17.5.2. `auto` reads every cell's content, and `fixed` reads
+/// the columns and the first row alone, once the table has a width.
+pub const TableLayout = enum(u1) { auto, fixed };
+
+/// Which border model a table draws its cells' borders by: CSS's
+/// `border-collapse`, from CSS 2.2 section 17.6. In `separate`, each cell
+/// keeps its own border, `border_spacing` apart. In `collapse`, cells that
+/// meet share one border, which the rules of section 17.6.2.1 choose.
+pub const BorderCollapse = enum(u1) { separate, collapse };
+
+/// The space between the borders of two cells that meet, and between the
+/// outer cells and the table's padding edge, in the separated model: CSS's
+/// `border-spacing`, in logical pixels.
+pub const BorderSpacing = struct {
+    horizontal: f32 = 0,
+    vertical: f32 = 0,
+
+    /// The same space both ways.
+    pub fn all(length: f32) BorderSpacing {
+        return .{ .horizontal = length, .vertical = length };
+    }
+};
+
+/// Where a table cell's content sits in the rows the cell spans: CSS's
+/// `vertical-align` on a cell (CSS 2.2 section 17.5.3). `baseline` lines the
+/// baseline of its first line up with those of the other cells of its first
+/// row that align so, and the others put the content at the top, the
+/// middle or the bottom of the room it leaves.
+pub const VerticalAlign = enum(u2) { baseline, top, middle, bottom };
+
+/// Which side of the table box a caption goes: CSS's `caption-side`.
+pub const CaptionSide = enum(u1) { top, bottom };
+
+/// Whether a cell with no content paints its background and borders in the
+/// separated model: CSS's `empty-cells`.
+pub const EmptyCells = enum(u1) { show, hide };
 
 /// Which side of its containing block an element moves to, out of the flow
 /// of the blocks and lines around it: CSS's `float`, from CSS 2.2 section
@@ -1029,6 +1127,35 @@ pub const Box = struct {
     width_offset: f32 = 0,
     /// The same for a `percent` height.
     height_offset: f32 = 0,
+
+    /// How the columns of a table are sized: CSS's `table-layout`. The
+    /// fields of tables come last, so that the fields before them keep
+    /// their places, and a table reads them from its own element.
+    table_layout: TableLayout = .auto,
+    /// Whether a table's cells share their borders: CSS's
+    /// `border-collapse`.
+    border_collapse: BorderCollapse = .separate,
+    /// The space between a table's cells, in the separated model: CSS's
+    /// `border-spacing`.
+    border_spacing: BorderSpacing = .{},
+    /// Which side of the table a caption goes, read from the caption, or
+    /// from its table where the caption leaves it, since zui hands no field
+    /// down as CSS inherits `caption-side`.
+    caption_side: CaptionSide = .top,
+    /// Whether an empty cell paints, read from the cell, or from the
+    /// nearest of its row, row group and table that sets it, as for
+    /// `caption_side`.
+    empty_cells: EmptyCells = .show,
+    /// How many columns a cell spans, as HTML's `colspan`, or how many a
+    /// column or a group of columns with no column inside stands for, as
+    /// HTML's `span`. CSS has no property for either.
+    column_span: u16 = 1,
+    /// How many rows a cell spans, as HTML's `rowspan`, within its group
+    /// of rows.
+    row_span: u16 = 1,
+    /// Where a cell's content sits in its rows: CSS's `vertical-align` on a
+    /// cell. An element inside a paragraph takes `Ui.alignInline` instead.
+    vertical_align: VerticalAlign = .baseline,
 
     /// Whether the element declares a position or a level, which is whether
     /// the tape keeps a `Tape.Position` for it.

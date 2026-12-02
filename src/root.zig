@@ -46,6 +46,7 @@ pub const scene = @import("scene.zig");
 pub const software = @import("software/root.zig");
 pub const space = @import("space.zig");
 pub const style = @import("style.zig");
+pub const table = @import("layout/table.zig");
 pub const testing = @import("testing.zig");
 pub const text = @import("text.zig");
 pub const theme = @import("theme.zig");

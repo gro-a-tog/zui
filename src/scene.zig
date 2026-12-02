@@ -20,6 +20,7 @@ const layers = @import("scene/layers.zig");
 const ImageStore = @import("image/Store.zig");
 const path = @import("path.zig");
 const position = @import("layout/position.zig");
+const css_table = @import("layout/table.zig");
 const space = @import("space.zig");
 const style = @import("style.zig");
 const Tape = @import("Tape.zig");
@@ -949,7 +950,7 @@ pub fn paint(
     // called it too, and a frame of the benchmark's large grid that changes
     // one cell, whose root paints a hundred slots, cost 400 instructions
     // more.
-    if (tape.decors.items.len == 0 and tape.transforms == null) return @call(.always_inline, paintTape, .{ false, false, false, scene, gpa, system, frame, tape, index, segments });
+    if (tape.decors.items.len == 0 and tape.transforms == null) return @call(.always_inline, paintTape, .{ false, false, false, false, scene, gpa, system, frame, tape, index, segments });
     if (tape.transforms) |transforms| {
         if (transforms.items.len != 0) {
             forgetTops(tape);
@@ -975,7 +976,7 @@ noinline fn paintHidingTape(
     index: u32,
     segments: []const u32,
 ) @TypeOf(system.*).Error!void {
-    return paintTape(true, true, false, scene, gpa, system, frame, tape, index, segments);
+    return paintTape(true, true, false, false, scene, gpa, system, frame, tape, index, segments);
 }
 
 noinline fn paintDecoratedTape(
@@ -987,7 +988,7 @@ noinline fn paintDecoratedTape(
     index: u32,
     segments: []const u32,
 ) @TypeOf(system.*).Error!void {
-    return paintTape(true, false, false, scene, gpa, system, frame, tape, index, segments);
+    return paintTape(true, false, false, false, scene, gpa, system, frame, tape, index, segments);
 }
 
 /// Whether the last layout of `tape` found an element whose `display` is
@@ -1033,17 +1034,113 @@ noinline fn paintPositioned(
     index: u32,
     segments: []const u32,
 ) @TypeOf(system.*).Error!void {
+    const tabled = try prepareTables(tape, scene.scale);
     if (tape.declaredPositions().len != 0) return paintStacked(scene, gpa, system, frame, tape, index, segments);
     forgetStacking(&scene.segments.items[index]);
     forgetTops(tape);
+    if (tabled) return paintTabled(scene, gpa, system, frame, tape, index, segments);
     // A tape with a paragraph has a list of transforms too, so it comes
     // here, and paints its runs and inline boxes as the lines placed them.
     if (tape.declaredParagraphs().len != 0) {
-        if (isHiding(tape)) return paintTape(true, true, true, scene, gpa, system, frame, tape, index, segments);
-        return paintTape(true, false, true, scene, gpa, system, frame, tape, index, segments);
+        if (isHiding(tape)) return paintTape(true, true, true, false, scene, gpa, system, frame, tape, index, segments);
+        return paintTape(true, false, true, false, scene, gpa, system, frame, tape, index, segments);
     }
     if (isHiding(tape)) return paintHidingTape(scene, gpa, system, frame, tape, index, segments);
     return paintDecoratedTape(scene, gpa, system, frame, tape, index, segments);
+}
+
+/// Finds what the elements of the tables of `tape` paint in place of what
+/// they declared, as `css_table.Scratch.preparePaint` does, on a tape that
+/// ever laid a table out. Returns whether any does.
+fn prepareTables(tape: *Tape, scale: f32) Allocator.Error!bool {
+    const scratch = tape.layout_scratch orelse return false;
+    const tables = scratch.tables orelse return false;
+    return tables.preparePaint(tape, scale);
+}
+
+/// What the elements of the tables of `tape` paint in place of what they
+/// declared, once `prepareTables` found some, or null.
+fn substitutesOf(tape: *const Tape) ?*const css_table.Scratch {
+    const scratch = tape.layout_scratch orelse return null;
+    const tables = scratch.tables orelse return null;
+    return if (tables.substitutes.items.len != 0) tables else null;
+}
+
+/// `paintTape` for a tape whose tables' elements paint substitutes: the
+/// collapsed borders of a collapsing table, and the empty cells that hide.
+noinline fn paintTabled(
+    scene: *Scene,
+    gpa: Allocator,
+    system: anytype,
+    frame: u32,
+    tape: *Tape,
+    index: u32,
+    segments: []const u32,
+) @TypeOf(system.*).Error!void {
+    const inlined = tape.declaredParagraphs().len != 0;
+    if (isHiding(tape)) {
+        if (inlined) return paintTape(true, true, true, true, scene, gpa, system, frame, tape, index, segments);
+        return paintTape(true, true, false, true, scene, gpa, system, frame, tape, index, segments);
+    }
+    if (inlined) return paintTape(true, false, true, true, scene, gpa, system, frame, tape, index, segments);
+    return paintTape(true, false, false, true, scene, gpa, system, frame, tape, index, segments);
+}
+
+/// Appends the records of an element of a table that paints `substitute`
+/// in place of its declared background and border, with `look` its paint
+/// columns, and makes room first for them and for `room` records more.
+/// An element with a look has a first record, which the look rewrites.
+/// Returns a rectangle that holds what the records draw, or null.
+fn paintSubstitute(
+    gpa: Allocator,
+    segment: *Segment,
+    tables: *const css_table.Scratch,
+    substitute: *const css_table.Substitute,
+    look: Tape.Paint,
+    has_look: bool,
+    room: usize,
+) Allocator.Error!?Rect {
+    const borders = tables.segments.items[substitute.first..substitute.end];
+    try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + 1 + borders.len + room);
+    var drawn: ?Rect = null;
+    switch (substitute.kind) {
+        .hidden => if (has_look) segment.records.appendAssumeCapacity(.quad(.{ .rect = .{} })),
+        .background => if (has_look or look.background.a != 0) {
+            segment.records.appendAssumeCapacity(.quad(.{ .rect = substitute.rect, .background = look.background, .corner_radii = look.radius }));
+            drawn = substitute.rect;
+        },
+    }
+    for (borders) |border| {
+        segment.records.appendAssumeCapacity(.quad(.{ .rect = border.rect, .background = border.color }));
+        drawn = if (drawn) |inside| hull(inside, border.rect) else border.rect;
+    }
+    return drawn;
+}
+
+/// The substitutes of a tape's tables in the order of their elements, met
+/// by a walk that goes through the elements in that order. With
+/// `is_active` false, a walk of a tape with none, it meets none.
+fn SubstituteCursor(comptime is_active: bool) type {
+    return struct {
+        tables: if (is_active) *const css_table.Scratch else void,
+        at: usize = 0,
+
+        const Self = @This();
+
+        fn init(tape: *const Tape) Self {
+            return .{ .tables = if (is_active) substitutesOf(tape).? else {} };
+        }
+
+        /// The substitute of element `n`, which is past every element
+        /// asked before.
+        inline fn find(cursor: *Self, n: usize) ?*const css_table.Substitute {
+            if (!is_active) return null;
+            const all = cursor.tables.substitutes.items;
+            while (cursor.at < all.len and all[cursor.at].node < n) cursor.at += 1;
+            if (cursor.at < all.len and all[cursor.at].node == n) return &all[cursor.at];
+            return null;
+        }
+    };
 }
 
 /// `paint` for a tape with an empty list of transforms: walks the steps
@@ -1252,7 +1349,11 @@ fn paintOwn(
     const target: ?*Tape.Target = if (tape.targetOf(n)) |found| &tape.targets.items[found] else null;
     const has_look = if (target) |found| found.flags.hasAny(.looks) else false;
     var drawn: ?Rect = null;
-    if (tape.decorOf(n)) |found| {
+    const substitute = if (substitutesOf(tape)) |tables| tables.substituteOf(n) else null;
+    if (substitute != null and (tape.decorOf(n) == null or !tape.decors.items[tape.decorOf(n).?].isGroup())) {
+        if (tape.decorOf(n)) |found| tape.decors.items[found].alpha = alpha;
+        drawn = try paintSubstitute(gpa, segment, substitutesOf(tape).?, substitute.?, nodes.items(.paint)[n], has_look, nodes.len + tape.decors.items.len);
+    } else if (tape.decorOf(n)) |found| {
         const decor = &tape.decors.items[found];
         if (decor.opacity != 1) decor.alpha = alpha;
         drawn = try paintDecorated(false, scene, gpa, system, frame, tape, segment, 0, segments, .{ .kind = .decor, .start = n, .end = n + 1, .decor = found, .has_look = has_look }, alpha);
@@ -1317,6 +1418,7 @@ fn paintTape(
     comptime decorated: bool,
     comptime hiding: bool,
     comptime inlined: bool,
+    comptime tabled: bool,
     scene: *Scene,
     gpa: Allocator,
     system: anytype,
@@ -1354,6 +1456,7 @@ fn paintTape(
     }
     if (decorated and index < scene.effects.items.len) scene.effects.items[index].groups.clearRetainingCapacity();
     var paragraphs: InlineCursor = if (inlined) .{ .declared = tape.declaredParagraphs(), .ends = nodes.items(.end) } else undefined;
+    var substitutes: SubstituteCursor(tabled) = .init(tape);
     // The walk of a tape with no decor calls `next` out of line, as LLVM
     // compiled it before effect groups: inlined into `paint`, it cost a
     // frame of the benchmark's small grid that changes one cell 0.36% more
@@ -1366,6 +1469,15 @@ fn paintTape(
             // Each case is a loop of its own, so that the loop over elements
             // with no look does not ask about one.
             inline .elements, .look => |kind| for (kinds[run.start..run.end], looks[run.start..run.end], rects[run.start..run.end], run.start..) |element, *look, rect, n| {
+                if (tabled and element == .box) {
+                    if (substitutes.find(n)) |substitute| {
+                        if (try paintSubstitute(gpa, segment, substitutes.tables, substitute, look.*, kind == .look, nodes.len - n + tape.decors.items.len)) |drawn| {
+                            low = @min(low, @Vector(2, f32){ drawn.x, drawn.y });
+                            high = @max(high, @Vector(2, f32){ drawn.x + drawn.w, drawn.y + drawn.h });
+                        }
+                        continue;
+                    }
+                }
                 if (inlined and element == .box) {
                     if (paragraphs.find(n)) |p| {
                         if (try paintInlineBox(scene, gpa, tape, segment, p, n, kind == .look)) |drawn| {
@@ -1401,7 +1513,11 @@ fn paintTape(
                 }
             },
             .decor => if (decorated) {
-                const drawn = try paintDecorated(true, scene, gpa, system, frame, tape, segment, index, segments, run, runs.alpha);
+                const substitute = if (tabled and !tape.decors.items[run.decor].isGroup()) substitutes.find(run.start) else null;
+                const drawn = if (substitute) |found|
+                    try paintSubstitute(gpa, segment, substitutes.tables, found, looks[run.start], run.has_look, nodes.len - run.start + tape.decors.items.len)
+                else
+                    try paintDecorated(true, scene, gpa, system, frame, tape, segment, index, segments, run, runs.alpha);
                 if (drawn) |rect| {
                     low = @min(low, @Vector(2, f32){ rect.x, rect.y });
                     high = @max(high, @Vector(2, f32){ rect.x + rect.w, rect.y + rect.h });
@@ -2954,6 +3070,7 @@ noinline fn paintSpatial(
 ) @TypeOf(system.*).Error!void {
     // A scroll moves this segment's runs by their indices again.
     forgetStacking(&scene.segments.items[index]);
+    _ = try prepareTables(tape, scene.scale);
     placePlanes(tape);
     if (scene.spatial.items.len <= index) try scene.spatial.appendNTimes(gpa, .{}, index + 1 - scene.spatial.items.len);
     if (scene.spatial.items[index].segment == Plane.none) {

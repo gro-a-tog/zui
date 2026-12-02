@@ -1440,7 +1440,7 @@ test "the layer order of the example in css-cascade-5 §layer-ordering" {
     // reset.type, reset, framework.theme, framework, then the outer layer.
     try expectLayers(source, &.{ 4, 0, 3, 2, 1 });
     // A layer inside a condition that is not true takes no place.
-    try expectLayers("@supports (table-layout: fixed) { @layer late { .a {} } } @layer first { .b {} } .c {}", &.{ 1, 0, 1 });
+    try expectLayers("@supports (column-count: 2) { @layer late { .a {} } } @layer first { .b {} } .c {}", &.{ 1, 0, 1 });
 }
 
 test "a layer first named inside @media takes its place only while the condition holds, css-cascade-5 §layer-ordering" {
@@ -1576,8 +1576,8 @@ test "rules inside @media and @container apply behind gates, and @supports is de
         \\  .b { padding: 2px }
         \\  @container card (width > 300px) { .c { padding: 3px } }
         \\}
-        \\@supports (display: grid) and (not (table-layout: fixed)) { .d { padding: 4px } }
-        \\@supports (table-layout: fixed) { .e { padding: 5px } }
+        \\@supports (display: grid) and (not (column-count: 2)) { .d { padding: 4px } }
+        \\@supports (column-count: 2) { .e { padding: 5px } }
         \\@supports selector(.x > .y) { .f { padding: 6px } }
         \\@scope (.x) { .g { padding: 7px } }
     ;
@@ -1615,7 +1615,7 @@ test "declarations directly inside a group rule nested in a style rule apply beh
         \\    grid-auto-flow: column;
         \\    .x { } padding: 2px;
         \\  }
-        \\  @supports (table-layout: fixed) { padding: 3px }
+        \\  @supports (column-count: 2) { padding: 3px }
         \\  @layer top { gap: 4px }
         \\}
     ;
@@ -1631,7 +1631,7 @@ test "declarations directly inside a group rule nested in a style rule apply beh
     for (rules.applicationsOf(1), &found) |app, *property| property.* = app.property;
     try testing.expectEqualSlices(Style.Property, &.{ .grid_auto_flow, .padding }, &found);
     try testing.expectEqual(Style.Value{ .edges = .all(2) }, rules.values[rules.applicationsOf(1)[1].value]);
-    // zui lays out no table, so the `@supports` rule applies nothing.
+    // zui lays out no columns, so the `@supports` rule applies nothing.
     try testing.expectEqual(0, rules.applicationsOf(3).len);
     // The same selector, and so the same specificity, in the layer `top`.
     try testing.expectEqual(rules.ranks[0].normal.specificity, rules.ranks[4].normal.specificity);

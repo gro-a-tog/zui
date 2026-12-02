@@ -405,8 +405,8 @@ fn supportsHolds(comptime prelude: []const u8) !bool {
 
 test "feature queries, css-conditional-3 §at-supports and css-conditional-4 §at-supports-ext" {
     try testing.expect(try supportsHolds("(display: flex)"));
-    try testing.expect(!try supportsHolds("(table-layout: fixed)"));
-    try testing.expect(try supportsHolds("not (table-layout: fixed)"));
+    try testing.expect(!try supportsHolds("(column-count: 2)"));
+    try testing.expect(try supportsHolds("not (column-count: 2)"));
     try testing.expect(try supportsHolds("((transition-property: color) or (animation-name: foo)) and (transform: rotate(10deg))"));
     try testing.expect(!try supportsHolds("(transition-property: color) and (animation-name: foo)"));
     try testing.expect(try supportsHolds("not (not (transform: rotate(1deg)))"));
@@ -415,7 +415,7 @@ test "feature queries, css-conditional-3 §at-supports and css-conditional-4 §a
     // A condition with no parentheses, mixed operators and an unknown
     // function are false.
     try testing.expect(!try supportsHolds("display: flex"));
-    try testing.expect(!try supportsHolds("(display: flex) and (display: grid) or (table-layout: fixed)"));
+    try testing.expect(!try supportsHolds("(display: flex) and (display: grid) or (column-count: 2)"));
     try testing.expect(!try supportsHolds("font-tech(color-COLRv1)"));
     try testing.expect(!try supportsHolds("(display)"));
     try testing.expect(!try supportsHolds("(display:)"));
