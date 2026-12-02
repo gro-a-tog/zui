@@ -1,0 +1,18 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="input" content="tab">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px/20px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+input { margin: 0; width: 200px; box-sizing: border-box; padding: 6px 8px; border: 1px solid #a1a1aa; border-radius: 4px; background: #ffffff; font: 14px/20px Inter; color: #18181b; caret-color: #18181b; outline: none; appearance: none; }
+input:focus { border-color: #2563eb; }
+input::placeholder { color: #71717a; opacity: 1; }
+</style>
+<div style="padding: 10px; gap: 10px">
+<input dir="rtl" placeholder="חיפוש">
+<input dir="rtl" value="שלום עולם">
+<input dir="rtl" value="abc def">
+<input dir="rtl" value="שלום abc">
+</div>

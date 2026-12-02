@@ -145,9 +145,11 @@ pub fn paint(
 }
 
 /// Fills `out` with where a caret can stand in text `index` of `tape`, as
-/// `caret.edges` finds it, in logical pixels from the text's origin. The
-/// text is on one row: a caret follows the shaped line, which a hard line
-/// break does not cut. `clusters` is room for `caret.edges` to work in.
+/// `caret.edges` finds it, in logical pixels from the text's origin, and
+/// returns the level of its paragraph. The text is on one row: a caret
+/// follows the shaped line, which a hard line break does not cut.
+/// `clusters` is room for `caret.edges` to work in, and holds the shaped
+/// clusters after, in logical pixels too.
 pub fn caretEdges(
     system: anytype,
     gpa: Allocator,
@@ -157,17 +159,22 @@ pub fn caretEdges(
     frame: u32,
     clusters: *std.ArrayList(caret.Cluster),
     out: *std.ArrayList(caret.Edge),
-) @TypeOf(system.*).Error!void {
+) @TypeOf(system.*).Error!bidi.Level {
     const run = &tape.texts.items[index];
     try find(system, gpa, tape, run, scale, frame);
     const line = system.lines.at(run.line);
     if (line.levels.len == 0) {
-        try caret.edges(gpa, line.glyphs, &.{}, line.text, clusters, out);
+        try caret.edges(gpa, line.glyphs, &.{}, line.base_level, line.text, clusters, out);
     } else {
         const placed = try system.visualGlyphs(gpa, run.line);
-        try caret.edges(gpa, placed, line.levels, line.text, clusters, out);
+        try caret.edges(gpa, placed, line.levels, line.base_level, line.text, clusters, out);
     }
     for (out.items) |*edge| edge.x /= scale;
+    for (clusters.items) |*cluster| {
+        cluster.left /= scale;
+        cluster.right /= scale;
+    }
+    return line.base_level;
 }
 
 /// Which way a run of text reads.
