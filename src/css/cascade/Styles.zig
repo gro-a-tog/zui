@@ -661,7 +661,12 @@ fn restoreMotions(styles: *Styles, core: *Core) void {
 /// as a body's change does (css-transitions-1 §3), and writes what moves
 /// back into the columns.
 fn takeInMotions(styles: *Styles, core: *Core) Allocator.Error!void {
-    if (!styles.is_motion_restored) return;
+    if (!styles.is_motion_restored) {
+        // A restyle that gave an element a transition it had no entry for
+        // kept what it showed, which the take-in starts from.
+        if (core.scene.animations.before.items.len != 0) try animation.takeDeclared(core, false);
+        return;
+    }
     styles.is_motion_restored = false;
     try animation.takeDeclared(core, true);
 }
@@ -1414,7 +1419,8 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
                 }
                 own = ownOf(attached, computed);
                 const moves = try styles.motions.resolve(gpa, &styles.rules, shared.applicable.items);
-                if (moves.transition != null or moves.animation != null) try view.motions.append(gpa, .{ .node = node, .transition = moves.transition, .animation = moves.animation, .transform = moves.transform });
+                if (moves.transition) |list| if (!has_run) try animation.keepBefore(core, row, node, list);
+                if (moves.transition != null or moves.animation != null) try view.motions.append(gpa, .{ .node = node, .transition = moves.transition, .animation = moves.animation, .transform = moves.transform, .starting = moves.starting });
             }
             const directions = tape.inherited.items.len;
             if (try put(gpa, styles.rare.allocator(), &styles.rules, tape, view, declared, !was_saved, shared, computed, found, contain, &has_new_direction)) {
@@ -1944,11 +1950,12 @@ fn setMotions(styles: *Styles, core: *Core, row: u32, node: u32, moves: Motions.
     const list = &view.motions;
     const at = std.sort.lowerBound(animation.Declared, list.items, node, orderMotion);
     const was = at < list.items.len and list.items[at].node == node;
+    if (moves.transition) |transition| try animation.keepBefore(core, row, node, transition);
     if (moves.transition == null and moves.animation == null) {
         if (!was) return;
         _ = list.orderedRemove(at);
     } else {
-        const declared: animation.Declared = .{ .node = node, .transition = moves.transition, .animation = moves.animation, .transform = moves.transform };
+        const declared: animation.Declared = .{ .node = node, .transition = moves.transition, .animation = moves.animation, .transform = moves.transform, .starting = moves.starting };
         if (was) {
             list.items[at] = declared;
         } else {
