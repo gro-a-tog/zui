@@ -33,6 +33,10 @@ pub fn add(b: *std.Build, lint_step: *std.Build.Step) void {
     // passes, so every edit a recipe makes must still change its file.
     lint_step.dependOn(&script(b, "lint/checks/recipe-edits.sh").step);
 
+    // A runner gets a step's commands from step.py of verify-zui rather
+    // than typing them, so every command must be one step.py finds.
+    lint_step.dependOn(&script(b, "lint/checks/recipe-commands.sh").step);
+
     // Recipes that share a name under $RUN write over each other's
     // evidence when one run drives them all, so each name has one recipe.
     lint_step.dependOn(&script(b, "lint/checks/recipe-names.sh").step);
