@@ -1,0 +1,16 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+@font-face { font-family: Inter; font-style: italic; font-weight: 100 900; src: url("InterVariable-Italic.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+b { font-weight: 700; }
+.atom { display: inline-block; }
+</style>
+<div style="padding: 10px; gap: 10px">
+<p style="width: 220px; padding: 8px; background: #f1f5f9">A sentence with <b>bold words</b> and <span style="color: #dc2626">a run in red</span> wraps to its width, and every run keeps its own style on each line.</p>
+<p style="width: 160px; padding: 8px; background: #fef9c3">One <b>bold</b> word, <span style="color: #2563eb">a blue phrase that runs past the end of its line</span>, and the rest.</p>
+</div>
