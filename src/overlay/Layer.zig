@@ -227,11 +227,13 @@ fn place(core: *Core, entry: *Open) Allocator.Error!void {
     // A scroll moves the anchor, and no clip moves the anchored element.
     const moved = hit.shift(tape, anchor_node, scale);
     const target = rects[anchor_node];
-    const at = anchor.place(
+    const window: geometry.Rect = .{ .w = core.scene.viewport.w, .h = core.scene.viewport.h };
+    const at = anchor.placeSpaced(
         .{ .x = entry.origin.x + target.x - moved.x, .y = entry.origin.y + target.y - moved.y, .w = target.w, .h = target.h },
         .{ .w = rects[entry.node].w, .h = rects[entry.node].h },
         entry.anchored,
-        .{ .w = core.scene.viewport.w, .h = core.scene.viewport.h },
+        window,
+        position.spacingOf(tape.positionScratch().?, tape, entry.node, window),
     );
     const by: Point = .{
         .x = @round((at.x - entry.origin.x - rects[entry.node].x) * scale) / scale,

@@ -1484,6 +1484,9 @@ pub const LayoutScratch = struct {
     /// What layout and paint keep for the tables, or null for a tape that
     /// never laid one out.
     tables: ?*css_table.Scratch = null,
+    /// Written by layout: whether a flex or a grid container of the last
+    /// layout has items that their `order` moves, which paint follows too.
+    is_ordered: bool = false,
 
     pub fn deinit(scratch: *LayoutScratch) void {
         const gpa = scratch.gpa;

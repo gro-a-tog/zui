@@ -125,6 +125,7 @@ const classes = @import("../classes.zig");
 const geometry = @import("../../geometry.zig");
 const hit = @import("../../hit.zig");
 const inherit = @import("../../inherit.zig");
+const position = @import("../../layout/position.zig");
 const text_element = @import("../../text/element.zig");
 const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
@@ -1052,6 +1053,7 @@ const Finder = struct {
                 .size = list[at].size,
                 .element = pack(up),
                 .scrollable = if (wanted.reads_scroll_state) scrollableOf(finder.core, up) else .{},
+                .stuck = if (wanted.reads_scroll_state) position.stickyOffset(&finder.core.views.items(.tape)[up.view], up.node, finder.core.scene.scale) else .{},
             };
         }
         return null;

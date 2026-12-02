@@ -164,6 +164,9 @@ pub const Found = struct {
     size: ?geometry.Size = null,
     /// Where it can scroll to, for a `scroll-state()` query.
     scrollable: Scrollable = .{},
+    /// How far its scrollport moves it from where it lies in flow, for a
+    /// `scroll-state()` query of `stuck`: zero unless it is sticky.
+    stuck: geometry.Point = .{},
     /// Which element it is, as the finder names it, for a `style()` query.
     element: u64 = 0,
 };
@@ -285,9 +288,7 @@ fn ContainerLeaf(comptime Finder: type) type {
                 .scrollable => return scrollable(leaf.found.scrollable, f.check),
                 // zui has no scroll snapping.
                 .snapped => return discrete(f.name, 0, f.check),
-                // Whether a sticky element is stuck is no scroll
-                // container's to say, and zui does not tell it.
-                .stuck => return .unknown,
+                .stuck => return stuck(leaf.found.stuck, f.check),
                 else => {},
             }
             const size = leaf.found.size orelse return .unknown;
@@ -306,6 +307,31 @@ fn ContainerLeaf(comptime Finder: type) type {
         fn styleFeature(leaf: Self, f: Node.StyleFeature) Truth {
             return .of(leaf.finder.matchesStyle(leaf.found, f));
         }
+    };
+}
+
+/// The truth of a check of `stuck` (css-conditional-5 §stuck), whose
+/// keywords `Node.Name.keywords` lists, for a container that its insets
+/// move by `offset`: a sticky element is stuck to the edge whose inset
+/// moves it, which pushes it down from the top, up from the bottom, right
+/// from the left and left from the right. zui's inline axis is the
+/// horizontal one, and its block axis runs down.
+fn stuck(offset: geometry.Point, check: Node.Check) Truth {
+    const top = offset.y > 0;
+    const bottom = offset.y < 0;
+    const left = offset.x > 0;
+    const right = offset.x < 0;
+    return switch (check) {
+        .boolean => .of(top or bottom or left or right),
+        .range => .unknown,
+        .keyword => |keyword| .of(switch (keyword) {
+            0 => !(top or bottom or left or right),
+            1, 5 => top,
+            2, 8 => right,
+            3, 7 => bottom,
+            4, 6 => left,
+            else => false,
+        }),
     };
 }
 

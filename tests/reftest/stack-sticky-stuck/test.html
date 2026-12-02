@@ -1,0 +1,32 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+/* WebKitGTK 2.54 implements no scroll-state() query, so this style, which
+   zui does not read, gives the stuck header's mark the look that the
+   sheet's query gives it. */
+.low > .mark { width: 120px; background-color: #7c3aed; }
+</style>
+<style id="sheet">
+/* Each list scrolls nothing and stands at the top of the window. Its
+   header lies 30 down. The first header's inset of 40 holds it 10 lower,
+   so it is stuck to the top of its scrollport and its mark takes the stuck
+   look; the second's inset of 10 moves nothing, so it is stuck nowhere. */
+.list { width: 180px; height: 120px; overflow: hidden; background-color: #e5e7eb; }
+.lead { width: 180px; height: 30px; background-color: #fca5a5; }
+.head { width: 180px; height: 20px; position: sticky; container-type: scroll-state; background-color: #fdba74; }
+.low { top: 40px; }
+.high { top: 10px; }
+.mark { width: 40px; height: 20px; background-color: #3b82f6; }
+.rest { width: 180px; height: 150px; background-color: #86efac; }
+@container scroll-state(stuck: top) { .mark { width: 120px; background-color: #7c3aed; } }
+.pair { flex-direction: row; gap: 20px; }
+</style>
+<div class="pair">
+  <div class="list"><div class="lead"></div><div class="head low"><div class="mark"></div></div><div class="rest"></div></div>
+  <div class="list"><div class="lead"></div><div class="head high"><div class="mark"></div></div><div class="rest"></div></div>
+</div>

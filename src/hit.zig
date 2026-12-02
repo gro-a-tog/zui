@@ -372,7 +372,7 @@ noinline fn findStacked(views: *const Views, drawn: *const scene.Scene, index: u
 /// does for a tape that positions an element or floats one.
 fn isStacked(tape: *const Tape) bool {
     const positions = tape.positionScratch() orelse return false;
-    return (positions.records.items.len != 0 or positions.is_floating) and positions.rank.items.len == tape.nodes.len;
+    return (positions.records.items.len != 0 or positions.is_planned) and positions.rank.items.len == tape.nodes.len;
 }
 
 /// `findIn` for a view whose last paint gave it planes. Its elements that
@@ -711,14 +711,94 @@ const Reacher = struct {
 };
 
 /// How far the scroll containers around the element at `node` move it up
-/// and to the left, all together, as the scene places them at `scale`.
+/// and to the left, all together, as the scene places them at `scale`, less
+/// the offsets of the sticky elements around it or that it is. In a tape
+/// that positions an element, only the clips that apply to it move it, as
+/// `position.reach` has them.
 pub fn shift(tape: *const Tape, node: u32, scale: f32) Point {
+    if (tape.positionScratch()) |positions| {
+        if (positions.records.items.len != 0) return position.shiftOf(tape, node, scale);
+    }
     const clips = tape.clips.items;
     if (clips.len == 0) return .{};
     var total: Point = .{};
     var at = tape.clipAround(node);
     while (at != Tape.Clip.none) : (at = clips[at].parent) {
         const placed = clips[at].placed(scale);
+        total = .{ .x = total.x + placed.x, .y = total.y + placed.y };
+    }
+    return total;
+}
+
+/// Where `point`, in window coordinates, falls in the element at `node` of
+/// view `index`: from the top-left corner of its border box as layout
+/// placed it, through the slots of the views it is mounted in, the scroll
+/// containers and sticky elements that move it and the planes that draw it,
+/// as the last frame drew them, and whether or not the point is on it. Null
+/// where a plane would take the point from behind the viewer.
+pub fn pointInElement(core: *const Core, index: u32, node: u32, point: Point) ?Point {
+    const views: Views = .of(core);
+    const at = pointInView(&views, core.views.items(.parent), &core.scene, index, point) orelse return null;
+    const seen = pointAmongRects(&views, &core.scene, index, node, at) orelse return null;
+    const rect = views.tape[index].nodes.items(.rect)[node];
+    return .{ .x = seen.x - rect.x, .y = seen.y - rect.y };
+}
+
+/// Where `point`, in window coordinates, falls in the coordinates of view
+/// `index`, through the slots it and the views above it are mounted in.
+fn pointInView(views: *const Views, parents: []const u32, drawn: *const scene.Scene, index: u32, point: Point) ?Point {
+    if (index == Core.root) return point;
+    const parent = parents[index];
+    const slot = views.slot[index];
+    const outer = pointInView(views, parents, drawn, parent, point) orelse return null;
+    const seen = pointAmongRects(views, drawn, parent, slot, outer) orelse return null;
+    const nodes = views.tape[parent].nodes.slice();
+    const rect = nodes.items(.rect)[slot];
+    const padding = nodes.items(.layout)[slot].padding;
+    return .{ .x = seen.x - rect.x - padding.left, .y = seen.y - rect.y - padding.top };
+}
+
+/// Where `point`, in the coordinates of view `index`, falls among the
+/// rectangles layout gave its tape, as the element at `node` sees it: moved
+/// by what `shift` holds, and for an element inside a plane, taken into the
+/// plane through the inverse of its matrix on screen, as `findSpatial` takes
+/// a point there, with no clip to leave it out.
+fn pointAmongRects(views: *const Views, drawn: *const scene.Scene, index: u32, node: u32, point: Point) ?Point {
+    const tape = &views.tape[index];
+    const scale = drawn.scale;
+    const segment = views.segment[index];
+    if (segment < drawn.spatial.items.len and drawn.spatial.items[segment].planes.items.len != 0) {
+        const declared = tape.declaredTransforms();
+        const ends = tape.nodes.items(.end);
+        const record = planeAround(declared, ends, node);
+        if (record != Tape.Transform.none) {
+            const planes = drawn.spatial.items[segment].planes.items;
+            const plane = declared[record].plane;
+            if (plane >= planes.len) return null;
+            var outermost = plane;
+            while (planes[outermost].outer != scene.Plane.none) outermost = planes[outermost].outer;
+            const root = nodeOfPlane(declared, outermost) orelse return null;
+            const moved = shift(tape, root, scale);
+            const device: Point = .{ .x = (point.x + moved.x) * scale, .y = (point.y + moved.y) * scale };
+            const local = into(planes[plane].placed, device) orelse return null;
+            const within = shiftWithin(tape, node, scale, declared[record].node);
+            return .{ .x = local.x + within.x, .y = local.y + within.y };
+        }
+    }
+    const moved = shift(tape, node, scale);
+    return .{ .x = point.x + moved.x, .y = point.y + moved.y };
+}
+
+/// How far the scroll containers from the element at `outermost` inward
+/// move the element at `node`, all together, as `reachWithin` moves a point
+/// with no clip to leave it out.
+fn shiftWithin(tape: *const Tape, node: u32, scale: f32, outermost: u32) Point {
+    const clips = tape.clips.items;
+    if (clips.len == 0) return .{};
+    var total: Point = .{};
+    var around = tape.clipAround(node);
+    while (around != Tape.Clip.none and clips[around].node >= outermost) : (around = clips[around].parent) {
+        const placed = clips[around].placed(scale);
         total = .{ .x = total.x + placed.x, .y = total.y + placed.y };
     }
     return total;

@@ -48,6 +48,7 @@ const Allocator = std.mem.Allocator;
 const accessibility = @import("accessibility.zig");
 const event_pass = @import("event_pass.zig");
 const hit = @import("hit.zig");
+const position = @import("layout/position.zig");
 const input = @import("input.zig");
 const looks = @import("looks.zig");
 const Layer = @import("overlay/Layer.zig");
@@ -241,6 +242,11 @@ fn reveal(core: *Core, at: hit.Hit) void {
     var rect = core.views.items(.tape)[index].nodes.items(.rect)[node];
     while (true) {
         const tape = core.tapeOf(index);
+        // A sticky element shows where its offset moves it, as do the
+        // elements inside it.
+        const stuck = position.stickyShift(tape, node, core.scene.scale);
+        rect.x += stuck.x;
+        rect.y += stuck.y;
         var clip = tape.clipAround(node);
         while (clip != Tape.Clip.none) : (clip = tape.clips.items[clip].parent) {
             const entry = tape.clips.items[clip];
@@ -780,6 +786,7 @@ test "a body that asks whether an element is focused runs again when it gains or
 
 const Harness = @import("testing/Harness.zig");
 const Box = @import("style.zig").Box;
+const Inset = @import("style.zig").Inset;
 
 /// What the views of the tests below report, by the name of an element.
 const Heard = struct {
@@ -1213,6 +1220,32 @@ test "the harness gives the focus to an element as a tool does, and fails for on
     try testing.expectEqual(1, heard.focused['m']);
     try testing.expectError(error.NotFocusable, page.focus(.{ .id = .named("empty") }));
     try testing.expect(try page.isFocused(.{ .id = .index('m') }));
+}
+
+/// A focusable sticky header and ten focusable rows in a list 40 high.
+const StickyHeader = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *StickyHeader, ui: *Ui, _: Props) !void {
+        const list = ui.open(.{ .id = .named("list"), .width = .{ .fixed = 100 }, .height = .{ .fixed = 40 }, .scroll = .vertical });
+        defer ui.close(list);
+        ui.close(ui.open(spot(.named("first"), .{ .focusable = true })));
+        ui.close(ui.open(spot(.named("head"), .{ .focusable = true, .position = .sticky, .inset = @as(*const Inset, &.{ .top = .{ .fixed = 0 } }) })));
+        for (0..10) |i| ui.close(ui.open(spot(.index(i), .{ .focusable = true })));
+    }
+};
+
+test "focusing a sticky element that its inset holds in view scrolls nothing" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const page = try harness.openWindow(StickyHeader, .{}, .{});
+    try page.scroll(.{ .id = .named("list") }, .{ .y = 100 });
+    const scrolled = try page.scrollOffset(.{ .id = .named("list") });
+    try page.focus(.{ .id = .named("head") });
+    try testing.expectEqual(scrolled, try page.scrollOffset(.{ .id = .named("list") }));
+    // A row above the scrollport still scrolls into view.
+    try page.focus(.{ .id = .index(0) });
+    try testing.expect((try page.scrollOffset(.{ .id = .named("list") })).y < scrolled.y);
 }
 
 /// A button that gives a field the focus from code, and the field, which a
