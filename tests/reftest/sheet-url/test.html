@@ -1,0 +1,29 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  img { display: block; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Background pictures that a sheet read at run time names with url(), as a
+   data: URL of the picture of 32 by 16 texels whose red grows to the right
+   and green grows down: once in the middle, tiled from the corner, at
+   twice its size, and over a gradient as a second layer. */
+.page { flex-direction: row; flex-wrap: wrap; padding: 20px; gap: 16px; width: 400px }
+.tile { width: 96px; height: 64px; background-color: #f1f5f9 }
+.middle { background: url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAQCAYAAAB3AH1ZAAACUElEQVR42hXOEaClAAAAsIeHYRiGYRiGYRiGYRiGYRiGYRiGYRiGYfZvwXy/36/7+0dASERMQkpGTkFJRU1DS0fPwMjEzMLKxs7BycXNw8vvFwgQEBIRk5CSkVNQUlHT0NLRMzAyMbOwsrFzcHJx8/AGXyASICAkIiYhJSOnoKSipqGlo2dgZGJmYWVj5+Dk4ubhjb5AIkBASERMQkpGTkFJRU1DS0fPwMjEzMLKxs7BycXNw5t8gUyAgJCImISUjJyCkoqahpaOnoGRiZmFlY2dg5OLm4c3+wKFAAEhETEJKRk5BSUVNQ0tHT0DIxMzCysbOwcnFzcPb/EFKgECQiJiElIycgpKKmoaWjp6BkYmZhZWNnYOTi5uHt7qCzQCBIRExCSkZOQUlFTUNLR09AyMTMwsrGzsHJxc3Dy8zRfoBAgIiYhJSMnIKSipqGlo6egZGJmYWVjZ2Dk4ubh5eLsvMAgQEBIRk5CSkVNQUlHT0NLRMzAyMbOwsrFzcHJx8/AOX2ASICAkIiYhJSOnoKSipqGlo2dgZGJmYWVj5+Dk4ubhnb7AIkBASERMQkpGTkFJRU1DS0fPwMjEzMLKxs7BycXNw7t8gU2AgJCImISUjJyCkoqahpaOnoGRiZmFlY2dg5OLm4d3+wKHAAEhETEJKRk5BSUVNQ0tHT0DIxMzCysbOwcnFzcP7/EFLgECQiJiElIycgpKKmoaWjp6BkYmZhZWNnYOTi5uHt7rCzwCBIRExCSkZOQUlFTUNLR09AyMTMwsrGzsHJxc3Dy8/AfB3uY9tlWbQwAAAABJRU5ErkJggg==") no-repeat center }
+.tiled { background-image: url(data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAQCAYAAAB3AH1ZAAACUElEQVR42hXOEaClAAAAsIeHYRiGYRiGYRiGYRiGYRiGYRiGYRiGYfZvwXy/36/7+0dASERMQkpGTkFJRU1DS0fPwMjEzMLKxs7BycXNw8vvFwgQEBIRk5CSkVNQUlHT0NLRMzAyMbOwsrFzcHJx8/AGXyASICAkIiYhJSOnoKSipqGlo2dgZGJmYWVj5+Dk4ubhjb5AIkBASERMQkpGTkFJRU1DS0fPwMjEzMLKxs7BycXNw5t8gUyAgJCImISUjJyCkoqahpaOnoGRiZmFlY2dg5OLm4c3+wKFAAEhETEJKRk5BSUVNQ0tHT0DIxMzCysbOwcnFzcPb/EFKgECQiJiElIycgpKKmoaWjp6BkYmZhZWNnYOTi5uHt7qCzQCBIRExCSkZOQUlFTUNLR09AyMTMwsrGzsHJxc3Dy8zRfoBAgIiYhJSMnIKSipqGlo6egZGJmYWVjZ2Dk4ubh5eLsvMAgQEBIRk5CSkVNQUlHT0NLRMzAyMbOwsrFzcHJx8/AOX2ASICAkIiYhJSOnoKSipqGlo2dgZGJmYWVj5+Dk4ubhnb7AIkBASERMQkpGTkFJRU1DS0fPwMjEzMLKxs7BycXNw7t8gU2AgJCImISUjJyCkoqahpaOnoGRiZmFlY2dg5OLm4d3+wKHAAEhETEJKRk5BSUVNQ0tHT0DIxMzCysbOwcnFzcP7/EFLgECQiJiElIycgpKKmoaWjp6BkYmZhZWNnYOTi5uHt7rCzwCBIRExCSkZOQUlFTUNLR09AyMTMwsrGzsHJxc3Dy8/AfB3uY9tlWbQwAAAABJRU5ErkJggg==); background-position: 0 0 }
+.twice { background: url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAQCAYAAAB3AH1ZAAACUElEQVR42hXOEaClAAAAsIeHYRiGYRiGYRiGYRiGYRiGYRiGYRiGYfZvwXy/36/7+0dASERMQkpGTkFJRU1DS0fPwMjEzMLKxs7BycXNw8vvFwgQEBIRk5CSkVNQUlHT0NLRMzAyMbOwsrFzcHJx8/AGXyASICAkIiYhJSOnoKSipqGlo2dgZGJmYWVj5+Dk4ubhjb5AIkBASERMQkpGTkFJRU1DS0fPwMjEzMLKxs7BycXNw5t8gUyAgJCImISUjJyCkoqahpaOnoGRiZmFlY2dg5OLm4c3+wKFAAEhETEJKRk5BSUVNQ0tHT0DIxMzCysbOwcnFzcPb/EFKgECQiJiElIycgpKKmoaWjp6BkYmZhZWNnYOTi5uHt7qCzQCBIRExCSkZOQUlFTUNLR09AyMTMwsrGzsHJxc3Dy8zRfoBAgIiYhJSMnIKSipqGlo6egZGJmYWVjZ2Dk4ubh5eLsvMAgQEBIRk5CSkVNQUlHT0NLRMzAyMbOwsrFzcHJx8/AOX2ASICAkIiYhJSOnoKSipqGlo2dgZGJmYWVj5+Dk4ubhnb7AIkBASERMQkpGTkFJRU1DS0fPwMjEzMLKxs7BycXNw7t8gU2AgJCImISUjJyCkoqahpaOnoGRiZmFlY2dg5OLm4d3+wKHAAEhETEJKRk5BSUVNQ0tHT0DIxMzCysbOwcnFzcP7/EFLgECQiJiElIycgpKKmoaWjp6BkYmZhZWNnYOTi5uHt7rCzwCBIRExCSkZOQUlFTUNLR09AyMTMwsrGzsHJxc3Dy8/AfB3uY9tlWbQwAAAABJRU5ErkJggg==") 8px 8px / 64px 32px no-repeat #fef3c7 }
+.over { background: url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAQCAYAAAB3AH1ZAAACUElEQVR42hXOEaClAAAAsIeHYRiGYRiGYRiGYRiGYRiGYRiGYRiGYfZvwXy/36/7+0dASERMQkpGTkFJRU1DS0fPwMjEzMLKxs7BycXNw8vvFwgQEBIRk5CSkVNQUlHT0NLRMzAyMbOwsrFzcHJx8/AGXyASICAkIiYhJSOnoKSipqGlo2dgZGJmYWVj5+Dk4ubhjb5AIkBASERMQkpGTkFJRU1DS0fPwMjEzMLKxs7BycXNw5t8gUyAgJCImISUjJyCkoqahpaOnoGRiZmFlY2dg5OLm4c3+wKFAAEhETEJKRk5BSUVNQ0tHT0DIxMzCysbOwcnFzcPb/EFKgECQiJiElIycgpKKmoaWjp6BkYmZhZWNnYOTi5uHt7qCzQCBIRExCSkZOQUlFTUNLR09AyMTMwsrGzsHJxc3Dy8zRfoBAgIiYhJSMnIKSipqGlo6egZGJmYWVjZ2Dk4ubh5eLsvMAgQEBIRk5CSkVNQUlHT0NLRMzAyMbOwsrFzcHJx8/AOX2ASICAkIiYhJSOnoKSipqGlo2dgZGJmYWVj5+Dk4ubhnb7AIkBASERMQkpGTkFJRU1DS0fPwMjEzMLKxs7BycXNw7t8gU2AgJCImISUjJyCkoqahpaOnoGRiZmFlY2dg5OLm4d3+wKHAAEhETEJKRk5BSUVNQ0tHT0DIxMzCysbOwcnFzcP7/EFLgECQiJiElIycgpKKmoaWjp6BkYmZhZWNnYOTi5uHt7rCzwCBIRExCSkZOQUlFTUNLR09AyMTMwsrGzsHJxc3Dy8/AfB3uY9tlWbQwAAAABJRU5ErkJggg==") right bottom no-repeat, linear-gradient(90deg, #1e3a8a, #0f766e) }
+</style>
+<div class="page">
+  <div class="tile middle"></div>
+  <div class="tile tiled"></div>
+  <div class="tile twice"></div>
+  <div class="tile over"></div>
+</div>
