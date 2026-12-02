@@ -16,6 +16,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const geometry = @import("geometry.zig");
+const focus = @import("focus.zig");
 const input = @import("input.zig");
 const Pointer = @import("Pointer.zig");
 const Tape = @import("Tape.zig");
@@ -32,6 +33,13 @@ pub const Delivery = union(enum) {
     action: input.Action,
     /// A key press that no binding took, for the focused element.
     key: struct { target: Tape.Key, keystroke: input.Keystroke },
+    /// A key release, for the focused element, whose view asked to hear
+    /// of one.
+    release: struct { target: Tape.Key, keystroke: input.Keystroke },
+    /// The focus moved off the element with key `from` and onto the one
+    /// with key `to`, for the views that declare them and asked to hear of
+    /// it. Null is no element.
+    focus: struct { from: ?Tape.Key, to: ?Tape.Key },
     /// Committed text, for the focused element.
     text: struct { target: Tape.Key, text: input.Event.Text },
     /// A wheel or a touchpad scrolled over the element, by `delta` logical
@@ -49,8 +57,16 @@ pub const Delivery = union(enum) {
 /// Runs the bodies on the path from the root to view `target` in event
 /// mode, with `delivery` to answer their queries from, and marks the path
 /// to render. A body that fails leaves the path marked all the same: it may
-/// have changed state before it failed.
+/// have changed state before it failed. Then moves the focus where a body
+/// asked it to, and runs the bodies that asked to hear of that.
 pub fn run(core: *Core, target: u32, delivery: Delivery) Allocator.Error!void {
+    try runPath(core, target, delivery);
+    try focus.settle(core);
+}
+
+/// Runs the bodies on the path to view `target` as `run` does, and leaves
+/// a move of the focus that a body asked for to the caller.
+pub fn runPath(core: *Core, target: u32, delivery: Delivery) Allocator.Error!void {
     allowKeepPath(core, target);
     markPath(core, target, true);
     defer markPath(core, target, false);
@@ -58,9 +74,29 @@ pub fn run(core: *Core, target: u32, delivery: Delivery) Allocator.Error!void {
     try runMarked(core, delivery);
 }
 
+/// Runs the bodies on the paths from the root to each view of `targets` in
+/// one event pass, so that a body on more than one path runs once, and
+/// leaves a move of the focus to the caller as `runPath` does.
+pub fn runPaths(core: *Core, targets: []const u32, delivery: Delivery) Allocator.Error!void {
+    for (targets) |target| {
+        allowKeepPath(core, target);
+        markPath(core, target, true);
+    }
+    defer for (targets) |target| {
+        markPath(core, target, false);
+        core.invalidate(target);
+    };
+    try runMarked(core, delivery);
+}
+
 /// Runs every body in event mode with `delivery`, and marks every view to
-/// render.
+/// render. Then moves the focus as `run` does.
 pub fn runAll(core: *Core, delivery: Delivery) Allocator.Error!void {
+    try runEvery(core, delivery);
+    try focus.settle(core);
+}
+
+fn runEvery(core: *Core, delivery: Delivery) Allocator.Error!void {
     const dirty = core.views.items(.dirty);
     for (dirty) |*marks| marks.event = true;
     defer for (core.views.items(.dirty)) |*marks| {
@@ -76,6 +112,8 @@ pub fn runAll(core: *Core, delivery: Delivery) Allocator.Error!void {
 fn runMarked(core: *Core, delivery: Delivery) Allocator.Error!void {
     core.delivery = delivery;
     defer core.delivery = null;
+    // A pass that fails moves no focus.
+    errdefer core.focus_request = null;
     core.pending.event_passes += 1;
     core.open.clearRetainingCapacity();
     var ui: Ui = .{ .core = core, .mode = .event, .current = Core.root, .key = Core.root_key, .tape = core.tapeOf(Core.root), .base = 0 };
