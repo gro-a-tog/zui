@@ -16,6 +16,7 @@ const animation = @import("animation.zig");
 const geometry = @import("geometry.zig");
 const icon = @import("icon.zig");
 const image_element = @import("image/element.zig");
+const inline_layout = @import("layout/inline.zig");
 const layers = @import("scene/layers.zig");
 const ImageStore = @import("image/Store.zig");
 const path = @import("path.zig");
@@ -940,9 +941,9 @@ pub fn paint(
     // decryption for each cipher, and a tape with a plane has a third.
     // A tape that positions an element has a list of transforms, empty or
     // not, so it passes over the first two.
-    if (isHiding(tape) and tape.transforms == null) {
+    if (isReordered(tape) and tape.transforms == null) {
         @branchHint(.unlikely);
-        return paintHidingTape(scene, gpa, system, frame, tape, index, segments);
+        return paintReordered(scene, gpa, system, frame, tape, index, segments);
     }
     // The two walks are inlined, as LLVM inlined them before positioning:
     // left to it, it kept one of them out of line once `paintPositioned`
@@ -999,6 +1000,60 @@ fn isHiding(tape: *const Tape) bool {
     return tape.flexboxes.items.len != 0 and scratch.block.hidden.items.len != 0 and tape.declaredTransforms().len == 0;
 }
 
+/// `isHiding`, or whether `tape` has no plane and an element declares a
+/// float: what takes a tape with no list of transforms out of the walk
+/// that `paint` inlines. A tape with no flexbox record pays what it paid
+/// for `isHiding` alone.
+fn isReordered(tape: *const Tape) bool {
+    const scratch = tape.layout_scratch orelse return false;
+    if (tape.flexboxes.items.len == 0 or tape.declaredTransforms().len != 0) return false;
+    return scratch.block.hidden.items.len != 0 or position.hasFloat(tape);
+}
+
+/// `paint` for a tape that `isReordered` takes out of the walk that `paint`
+/// inlines.
+noinline fn paintReordered(
+    scene: *Scene,
+    gpa: Allocator,
+    system: anytype,
+    frame: u32,
+    tape: *Tape,
+    index: u32,
+    segments: []const u32,
+) @TypeOf(system.*).Error!void {
+    if (position.hasFloat(tape)) return paintFloated(scene, gpa, system, frame, tape, index, segments);
+    return paintHidingTape(scene, gpa, system, frame, tape, index, segments);
+}
+
+/// `paint` for a tape with a float and nothing positioned, in the order of
+/// CSS 2.2 Appendix E, which paints a float above the backgrounds of the
+/// blocks in flow around it (step 5), by the steps of `position.plan`. The
+/// tape gets the scratch of positioning and an empty list of transforms, as
+/// a tape that positions an element has them, so that each later paint and
+/// hit test takes it to that order by the test it makes already.
+fn paintFloated(
+    scene: *Scene,
+    gpa: Allocator,
+    system: anytype,
+    frame: u32,
+    tape: *Tape,
+    index: u32,
+    segments: []const u32,
+) @TypeOf(system.*).Error!void {
+    const scratch = tape.layout_scratch.?;
+    if (scratch.position == null) {
+        const made = try scratch.gpa.create(position.Scratch);
+        made.* = .{ .gpa = scratch.gpa };
+        scratch.position = made;
+    }
+    if (tape.transforms == null) {
+        const made = try gpa.create(std.ArrayList(Tape.Transform));
+        made.* = .empty;
+        tape.transforms = made;
+    }
+    return paintStacked(scene, gpa, system, frame, tape, index, segments);
+}
+
 /// Says that segment `segment` was not painted in the order of stacking
 /// contexts, so that a scroll moves its runs by their indices.
 fn forgetStacking(segment: *Segment) void {
@@ -1006,19 +1061,23 @@ fn forgetStacking(segment: *Segment) void {
     if (segment.stacking.stickies) |stickies| stickies.clearRetainingCapacity();
 }
 
-/// Says that no run of the segment of `tape` draws above every view, for a
-/// paint that does not walk the steps of `position.plan`.
+/// Says that no run of the segment of `tape` draws above every view, and
+/// that no float took it to the order of `position.plan`, for a paint that
+/// does not walk the steps of that plan.
 fn forgetTops(tape: *Tape) void {
-    if (tape.positionScratch()) |scratch| scratch.tops.clearRetainingCapacity();
+    if (tape.positionScratch()) |scratch| {
+        scratch.tops.clearRetainingCapacity();
+        scratch.is_floating = false;
+    }
 }
 
 /// A rectangle past every edge, which cuts nothing.
 const everywhere: Rect = .{ .x = -1e9, .y = -1e9, .w = 2e9, .h = 2e9 };
 
 /// `paint` for a tape with an empty list of transforms, which is one that
-/// positions an element or declares a `z-index`, or did: in the order of
-/// its stacking contexts, or as `paint` paints any other once it positions
-/// nothing. Out of line, so that `paint` costs what it did before
+/// positions an element, declares a `z-index` or floats one, or did: in the
+/// order of its stacking contexts, or as `paint` paints any other once it
+/// does none of them. Out of line, so that `paint` costs what it did before
 /// positioning. It calls `paintTape` for the second reason: with
 /// `paintStacked` alone, LLVM compiled `paint` and the walk it inlines with
 /// other registers, and a frame of the benchmark's small grid that rebuilds
@@ -1034,6 +1093,7 @@ noinline fn paintPositioned(
     segments: []const u32,
 ) @TypeOf(system.*).Error!void {
     if (tape.declaredPositions().len != 0) return paintStacked(scene, gpa, system, frame, tape, index, segments);
+    if (position.hasFloat(tape) or hasParagraphFloat(tape)) return paintFloated(scene, gpa, system, frame, tape, index, segments);
     forgetStacking(&scene.segments.items[index]);
     forgetTops(tape);
     // A tape with a paragraph has a list of transforms too, so it comes
@@ -1049,7 +1109,8 @@ noinline fn paintPositioned(
 /// `paint` for a tape with an empty list of transforms: walks the steps
 /// that `position.plan` writes, which paint each element in the order of
 /// CSS 2.2 Appendix E, and opens and closes the runs they name. With nothing
-/// positioned, that order is declaration order. Each element paints as
+/// positioned, that order is declaration order but for the floats, which
+/// paint after the elements in flow around them. Each element paints as
 /// `paintTape` paints it. A run's source goes into the segment's
 /// `Stacking`, so that a scroll finds every run of its clip and each sticky
 /// element's run. The run of each anchored element goes into the scratch's
@@ -1276,7 +1337,10 @@ fn paintOwn(
             .slot => try appendChild(gpa, &nodes, segment, segments, n, rect, alpha),
             .text => {
                 var paragraphs: InlineCursor = .{ .declared = tape.declaredParagraphs(), .ends = nodes.items(.end) };
-                const text_rect = try paintInlineText(scene, gpa, system, frame, tape, segment, &paragraphs, n);
+                const text_rect = if (isInParagraphFloat(tape, n))
+                    try paintText(scene, gpa, system, frame, tape, segment, n)
+                else
+                    try paintInlineText(scene, gpa, system, frame, tape, segment, &paragraphs, n);
                 drawn = if (drawn) |inside| hull(inside, text_rect) else text_rect;
             },
             .icon => if (try paintIcon(scene, gpa, system, tape, segment, n)) |icon_rect| {
@@ -1904,6 +1968,29 @@ const InlineCursor = struct {
     }
 };
 
+/// Whether element `n` of `tape` is a float among a paragraph's runs, or
+/// inside one, for the walk of `position.plan`, which `paintTape` leaves
+/// such a tape to.
+fn isInParagraphFloat(tape: *const Tape, n: usize) bool {
+    const declared = tape.declaredParagraphs();
+    if (declared.len == 0) return false;
+    var paragraphs: InlineCursor = .{ .declared = declared, .ends = tape.nodes.items(.end) };
+    const p = paragraphs.find(n) orelse return false;
+    return tape.paragraphScratch().?.isInFloat(tape, p, n);
+}
+
+/// Whether a paragraph of `tape` declares a float among its runs, which
+/// takes the tape to the steps of `position.plan`, whose walk asks of each
+/// element whether it is in one, which `paintTape` asks of none.
+fn hasParagraphFloat(tape: *const Tape) bool {
+    const declared = tape.declaredParagraphs();
+    if (declared.len == 0) return false;
+    for (tape.paragraphScratch().?.kept.items[0..declared.len]) |*kept| {
+        if (kept.floats.items.len != 0) return true;
+    }
+    return false;
+}
+
 /// The paragraph that element `n` of `tape` is an inline box of, as an
 /// index into its declared paragraphs, or null. For `paintOwn`, which takes
 /// the elements of a tape that positions one in the order of its stacking
@@ -1912,7 +1999,10 @@ fn inlineBoxOf(tape: *const Tape, n: usize) ?u32 {
     const declared = tape.declaredParagraphs();
     if (declared.len == 0 or tape.nodes.items(.kind)[n] != .box) return null;
     var paragraphs: InlineCursor = .{ .declared = declared, .ends = tape.nodes.items(.end) };
-    return paragraphs.find(n);
+    const p = paragraphs.find(n) orelse return null;
+    // A float among the paragraph's runs paints as any element does.
+    if (tape.paragraphScratch().?.isInFloat(tape, p, n)) return null;
+    return p;
 }
 
 /// `paintText` for a tape with a paragraph: the anchor of a paragraph draws
@@ -1991,12 +2081,7 @@ noinline fn paintInlineBox(
         seen += 1;
         const is_last = seen == count;
         // The record of a look comes first, at its element's rectangle.
-        const rect: Rect = if (is_first) nodes.items(.rect)[n] else .{
-            .x = origin.x + @round(fragment.rect.x) / scale,
-            .y = origin.y + @round(fragment.rect.y) / scale,
-            .w = (@round(fragment.rect.x + fragment.rect.w) - @round(fragment.rect.x)) / scale,
-            .h = (@round(fragment.rect.y + fragment.rect.h) - @round(fragment.rect.y)) / scale,
-        };
+        const rect: Rect = if (is_first) nodes.items(.rect)[n] else inline_layout.Fragments.rectOf(fragment, origin, scale);
         var widths = look.border_widths;
         var radii = look.radius;
         if (!is_first) {
@@ -2119,6 +2204,16 @@ inline fn measureClip(tape: *Tape, index: u32) Rect {
             // clip.
             right = @max(right, rects[child].x + rects[child].w + padding.right - widths.right);
             bottom = @max(bottom, rects[child].y + rects[child].h + padding.bottom - widths.bottom);
+        }
+        // So does an absolute box placed against the container or against
+        // a box inside it (css-overflow-3 section 2.2).
+        if (tape.positionScratch()) |positions| {
+            if (positions.outs.items.len != 0) {
+                if (position.farCornerOut(positions, tape, n)) |far| {
+                    right = @max(right, far.x);
+                    bottom = @max(bottom, far.y);
+                }
+            }
         }
         // A virtual list holds every row, declared or not.
         if (clip.list) |list| {

@@ -1,0 +1,12 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+@font-face { font-family: Inter; font-style: italic; font-weight: 100 900; src: url("InterVariable-Italic.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+div { display: block; box-sizing: border-box; flex-shrink: 0; }
+</style>
+<div style="display: flow-root; width: 300px; padding: 10px; background: #f1f5f9">
+  <div style="float: left; width: 80px; height: 50px; margin-right: 10px; background: #3b82f6"></div>A text written straight into the box wraps beside the float.<div style="float: right; width: 220px; height: 30px; background: #f59e0b"></div><span style="white-space: nowrap">This one goes below the float.</span>
+</div>
