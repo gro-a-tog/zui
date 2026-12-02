@@ -25,6 +25,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const geometry = @import("../geometry.zig");
 const inline_layout = @import("../layout/inline.zig");
+const Baselines = @import("../layout.zig").Baselines;
 const scene = @import("../scene.zig");
 const text = @import("../text.zig");
 const Tape = @import("../Tape.zig");
@@ -51,6 +52,35 @@ pub fn measure(
     try find(system, gpa, tape, run, scale, frame);
     if (isWhole(run.*, width)) return content(system, run, scale);
     return cutMeasure(system, gpa, tape, index, scale, width);
+}
+
+/// Where the first and the last baselines of text `index` of `tape` lie
+/// below the top of its content box in a box `width` logical pixels wide,
+/// in logical pixels: the baselines of its first and its last rows as
+/// `measure` cuts them, or of its first and last line boxes for the anchor
+/// of a paragraph. Null for a text that `measure` has not looked up in
+/// frame `frame`, whose line may be gone. It shapes nothing and fails with
+/// nothing, so that layout can ask it while it aligns.
+pub fn baselines(system: anytype, tape: *Tape, index: u32, scale: f32, frame: u32, width: f32) ?Baselines {
+    const run = &tape.texts.items[index];
+    if (run.max_lines == Tape.paragraph_lines) return paragraphBaselines(tape, index, scale);
+    if (run.used != frame or !system.lines.isLive(run.line)) return null;
+    const line = system.lines.at(run.line);
+    const height = if (isWhole(run.*, width)) content(system, run, scale).h else cutSize(system, run.*, width, scale).h;
+    const first = line.baseline / scale;
+    return .{ .first = first, .last = @max(height - (line.line_height - line.baseline) / scale, first) };
+}
+
+/// `baselines` for the anchor of a paragraph, from the line boxes its last
+/// layout made.
+fn paragraphBaselines(tape: *const Tape, index: u32, scale: f32) ?Baselines {
+    const paragraphs = tape.paragraphScratch() orelse return null;
+    const p = paragraphs.paragraphOfAnchor(index) orelse return null;
+    const lines = paragraphs.kept.items[p].lines.lines.items;
+    if (lines.len == 0) return null;
+    const first = lines[0];
+    const last = lines[lines.len - 1];
+    return .{ .first = (first.top + first.baseline) / scale, .last = (last.top + last.baseline) / scale };
 }
 
 /// `measure` for a text whose rows are cut, or for the anchor of a

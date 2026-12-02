@@ -192,9 +192,11 @@ pub const Overflow = enum(u3) { visible, hidden, clip, scroll, auto };
 pub const Longhands = struct {
     display: ?Display = null,
     /// `row-gap` and `column-gap`, which are a flex container's `gap` and
-    /// `line_gap` by its direction, and a grid's gutters.
-    row_gap: ?f32 = null,
-    column_gap: ?f32 = null,
+    /// `line_gap` by its direction, and a grid's gutters, each a length and
+    /// a share of the container's content box, as css-align-3 §8.1 takes a
+    /// percentage.
+    row_gap: ?style.Distance = null,
+    column_gap: ?style.Distance = null,
     flex_grow: ?f32 = null,
     flex_shrink: ?f32 = null,
     flex_basis: ?style.Basis = null,
@@ -279,8 +281,8 @@ pub const Longhands = struct {
             .auto_rows = l.grid_auto_rows orelse &.{grid.TrackSize.auto},
             .flow = flow.flow,
             .is_dense = flow.is_dense,
-            .column_gap = .{ .fixed = l.column_gap orelse 0 },
-            .row_gap = .{ .fixed = l.row_gap orelse 0 },
+            .column_gap = gridGap(l.column_gap orelse .{}),
+            .row_gap = gridGap(l.row_gap orelse .{}),
             .justify_items = l.justify_items orelse .normal,
             .align_items = l.grid_align_items orelse .normal,
             .justify_content = l.grid_justify_content orelse .normal,
@@ -360,10 +362,17 @@ pub fn sideColors(color: Color, sides: [4]?Color) ?style.BorderColors {
     return each;
 }
 
+/// A grid's gutter from a gap: its share of the content box where it has
+/// one and no length, else its length, since a grid's gutter is one or the
+/// other.
+fn gridGap(gap: style.Distance) grid.Length {
+    return if (gap.percent != 0 and gap.px == 0) .{ .percent = gap.percent } else .{ .fixed = gap.px };
+}
+
 /// A flex container's `gap` and `line_gap` from CSS's `row-gap` and
 /// `column-gap`: along a row, the gap between two children is the column
 /// gap, and the gap between two lines is the row gap.
-pub fn gapsOf(direction: style.Direction, row_gap: f32, column_gap: f32) struct { gap: f32, line_gap: f32 } {
+pub fn gapsOf(direction: style.Direction, row_gap: style.Distance, column_gap: style.Distance) struct { gap: style.Distance, line_gap: style.Distance } {
     return switch (direction) {
         .row => .{ .gap = column_gap, .line_gap = row_gap },
         .column => .{ .gap = row_gap, .line_gap = column_gap },
@@ -1779,14 +1788,22 @@ const Builder = struct {
         const is_grid = l.display == .grid;
         if (!is_grid and (l.row_gap != null or l.column_gap != null)) {
             if (box.direction) |direction| {
-                const gaps = gapsOf(direction, l.row_gap orelse 0, l.column_gap orelse 0);
+                const gaps = gapsOf(direction, l.row_gap orelse .{}, l.column_gap orelse .{});
                 const along = if (direction == .row) l.column_gap else l.row_gap;
                 const across = if (direction == .row) l.row_gap else l.column_gap;
-                if (along != null) box.gap = gaps.gap;
-                if (across != null) box.line_gap = gaps.line_gap;
-            } else if (l.row_gap != null and l.row_gap == l.column_gap) {
-                box.gap = l.row_gap.?;
-                box.line_gap = l.row_gap.?;
+                if (along != null) {
+                    box.gap = gaps.gap.px;
+                    box.gap_percent = @floatCast(gaps.gap.percent);
+                }
+                if (across != null) {
+                    box.line_gap = gaps.line_gap.px;
+                    box.line_gap_percent = @floatCast(gaps.line_gap.percent);
+                }
+            } else if (l.row_gap != null and l.column_gap != null and std.meta.eql(l.row_gap.?, l.column_gap.?)) {
+                box.gap = l.row_gap.?.px;
+                box.gap_percent = @floatCast(l.row_gap.?.percent);
+                box.line_gap = l.row_gap.?.px;
+                box.line_gap_percent = @floatCast(l.row_gap.?.percent);
             } else {
                 // Which of the two is along the direction is the cascade's
                 // to know.
@@ -2161,8 +2178,8 @@ fn itemsAlignment(alignment: Alignment) ?struct { flex: style.AlignCross, grid: 
         .start, .flex_start, .self_start => .{ .flex = .start, .grid = .start },
         .end, .flex_end, .self_end => .{ .flex = .end, .grid = .end },
         .center => .{ .flex = .center, .grid = .center },
-        .baseline => .{ .flex = .baseline, .grid = .start },
-        .last_baseline => .{ .flex = .last_baseline, .grid = .end },
+        .baseline => .{ .flex = .baseline, .grid = .baseline },
+        .last_baseline => .{ .flex = .last_baseline, .grid = .last_baseline },
         else => null,
     };
 }
@@ -3439,9 +3456,12 @@ const Values = struct {
 
     /// A value of `row-gap` or `column-gap`: `normal`, which is 0 outside
     /// a multi-column container, or a length.
-    fn gapLength(v: *Values) ?f32 {
-        if (v.isKeyword("normal")) return 0;
-        return v.length();
+    /// A gap: `normal`, which is none, or a length or a percentage that
+    /// is not negative.
+    fn gapLength(v: *Values) ?style.Distance {
+        if (v.isKeyword("normal")) return .{};
+        const gap = v.lengthPercentage() orelse return null;
+        return if (gap.px < 0 or gap.percent < 0) null else gap;
     }
 
     /// One keyword of CSS Box Alignment, `first baseline` and `last
@@ -4127,6 +4147,9 @@ test "a sheet compiled in the compiler equals the same styles written in Zig" {
             // A percent width sets what it adds, as `flex-direction` sets
             // `reverse`, so that it takes away a sum of a class under it.
             .width_offset = 0,
+            // So does a gap, whose percentage it sets with its length.
+            .gap_percent = 0,
+            .line_gap_percent = 0,
             .height = .auto,
             .hover = .{ .background = .rgb(0x223344), .border_color = .rgb(0xff0000) },
             .active = .{ .background = .rgb(0x000000) },
@@ -4658,12 +4681,32 @@ test "a calculation of a length and a percentage is a size of both, and one that
 }
 
 test "a percentage waits for layout where zui's field holds pixels" {
-    // A percentage of `padding`, `gap` and `border-radius` is of the box's
-    // size, and of `font-size` of the parent's font size, which the class
-    // does not know. `border-width` takes no percentage at all.
-    const app = comptime sheet(".p { padding: 5%; gap: 10%; border-radius: 50%; font-size: 120%; border-width: 5%; width: 25% }");
-    try expectReasons(app, &.{ .context, .context, .context, .context, .value });
+    // A percentage of `padding` and `border-radius` is of the box's size,
+    // and of `font-size` of the parent's font size, which the class does
+    // not know. `border-width` takes no percentage at all.
+    const app = comptime sheet(".p { padding: 5%; border-radius: 50%; font-size: 120%; border-width: 5%; width: 25% }");
+    try expectReasons(app, &.{ .context, .context, .context, .value });
     try expectSome(style.Sizing, .{ .percent = 0.25 }, app.class("p").box.width);
+}
+
+test "a percentage gap is a share of the content box, along the direction and between lines (css-align-3 §8.1)" {
+    const app = comptime sheet(
+        \\.row { display: flex; flex-direction: row; gap: 10% 4px }
+        \\.column { flex-direction: column; row-gap: 5% }
+        \\.grid { display: grid; gap: 20% }
+    );
+    try expectReasons(app, &.{});
+    const row = app.class("row").box;
+    try expectSome(f32, 4, row.gap);
+    try expectSome(f16, 0, row.gap_percent);
+    try expectSome(f32, 0, row.line_gap);
+    try expectSome(f16, 0.1, row.line_gap_percent);
+    const column = app.class("column").box;
+    try expectSome(f32, 0, column.gap);
+    try expectSome(f16, 0.05, column.gap_percent);
+    const template = app.class("grid").box.grid.?.?;
+    try std.testing.expectEqual(grid.Length{ .percent = 0.2 }, template.row_gap);
+    try std.testing.expectEqual(grid.Length{ .percent = 0.2 }, template.column_gap);
 }
 
 test "display maps each box zui lays out, and lists an inline one" {
