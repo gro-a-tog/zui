@@ -2171,3 +2171,82 @@ test Class {
 test {
     _ = @import("css/tree.zig");
 }
+
+/// A value of `T` that differs from `value`, or null for a type that the
+/// test below does not change, such as a slice or a union. It walks the
+/// type as `std.meta.eql` does in std/meta.zig.
+fn otherValue(comptime T: type, comptime value: T) ?T {
+    return switch (@typeInfo(T)) {
+        .bool => !value,
+        .int, .float => if (value == 0) 1 else 0,
+        .@"enum" => |info| inline for (info.field_names) |name| {
+            if (@field(T, name) != value) break @field(T, name);
+        } else null,
+        .optional => |info| if (value == null) someValue(info.child) else null,
+        .@"struct" => |info| inline for (info.field_names, info.field_types) |name, Field| {
+            if (comptime otherValue(Field, @field(value, name))) |other| {
+                var changed = value;
+                @field(changed, name) = other;
+                break changed;
+            }
+        } else null,
+        else => null,
+    };
+}
+
+/// Some value of `T`, for an optional that holds none: a struct whose
+/// fields all have defaults, as `FieldAttributes.defaultValue` in
+/// std/lang.zig reads them, and a pointer to one.
+fn someValue(comptime T: type) ?T {
+    return switch (@typeInfo(T)) {
+        .bool => true,
+        .int, .float => 1,
+        .@"enum" => |info| @field(T, info.field_names[0]),
+        .@"struct" => |info| for (info.field_attrs) |attrs| {
+            if (attrs.default_value_ptr == null) break null;
+        } else @as(T, .{}),
+        .pointer => |info| if (info.size == .one and info.attrs.@"const") pointer: {
+            const pointee = comptime someValue(info.child) orelse break :pointer null;
+            break :pointer &struct {
+                const held = pointee;
+            }.held;
+        } else null,
+        else => null,
+    };
+}
+
+// `Ui.append` keeps a record beside an element only when the box's
+// predicate says so, and each predicate is a list of fields kept by hand
+// beside the record's `init`. A field that `init` reads and the predicate
+// leaves out is dropped: on 2026-12-02 a cell whose display a sheet set
+// lost the spans its body declared, since `isFlexbox` named no span. Each
+// field of `Box` here is changed from its default alone, and a record that
+// comes out different must be one its predicate keeps.
+test "a field that changes a box's record is one whose predicate keeps the record" {
+    const Box = style.Box;
+    const default: Box = .{};
+    const checks = .{
+        .{ "isTarget", Box.isTarget, Target, "Target" },
+        .{ "hasDecor", Box.hasDecor, Decor, "Decor" },
+        .{ "isFlexbox", Box.isFlexbox, Flexbox, "Flexbox" },
+        .{ "isGrid", Box.isGrid, Grid, "Grid" },
+        .{ "hasTransform", Box.hasTransform, Transform, "Transform" },
+        .{ "isPositioned", Box.isPositioned, Position, "Position" },
+    };
+    var misses: usize = 0;
+    const info = @typeInfo(Box).@"struct";
+    @setEvalBranchQuota(100_000);
+    inline for (info.field_names, info.field_types) |name, Field| {
+        if (comptime otherValue(Field, @field(default, name))) |value| {
+            var changed = default;
+            @field(changed, name) = value;
+            inline for (checks) |check| {
+                if (!std.meta.eql(check[2].init(0, changed), check[2].init(0, default)) and !check[1](changed)) {
+                    std.debug.print("Box.{s} changes Tape.{s}, and Box.{s} leaves the record out\n", .{ name, check[3], check[0] });
+                    misses += 1;
+                }
+            }
+        }
+    }
+    try std.testing.expectEqual(0, misses);
+}

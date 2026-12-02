@@ -1319,7 +1319,12 @@ pub const Box = struct {
     /// a `display` other than zui's default, a float, a clear, the length a
     /// percent size adds, a span, which no sheet can give a cell whose
     /// `display` a sheet sets, and a `caption_side` or `empty_cells`, which
-    /// the elements inside take.
+    /// the elements inside take. Every field that `Tape.Flexbox.init`
+    /// reads is here, the table's and `vertical_align` too, since a sheet
+    /// can make a table or a cell of an element whose body declared them,
+    /// and only a kept record hands them to the cascade. The test "a field
+    /// that changes a box's record is one whose predicate keeps the record"
+    /// in Tape.zig fails when one is left out.
     pub inline fn isFlexbox(box: Box) bool {
         return box.display != .flex or box.align_cross == .baseline or box.align_cross == .last_baseline or box.reverse or box.wrap != .nowrap or box.line_gap != 0 or box.align_content != .stretch or
             box.align_self != .auto or box.flex.grow != 0 or box.flex.shrink != 0 or box.flex.basis != .auto or
@@ -1327,7 +1332,9 @@ pub const Box = struct {
             box.min_height != .auto or box.max_height != .auto or box.aspect_ratio != 0 or box.box_sizing != .border_box or
             box.float != .none or box.clear != .none or box.width_offset != 0 or box.height_offset != 0 or
             box.gap_percent != 0 or box.line_gap_percent != 0 or
-            box.column_span != 1 or box.row_span != 1 or box.caption_side != null or box.empty_cells != null;
+            box.column_span != 1 or box.row_span != 1 or box.caption_side != null or box.empty_cells != null or
+            box.table_layout != .auto or box.border_collapse != .separate or !std.meta.eql(box.border_spacing, BorderSpacing{}) or
+            box.vertical_align != .baseline;
     }
 
     /// Whether the element declares any of CSS grid, which is whether the
@@ -1366,12 +1373,14 @@ pub const Box = struct {
     }
 
     /// Whether the element declares a transform, a 3D transform style, a
-    /// perspective, a hidden back, a transition or an animation, which is
+    /// perspective, a hidden back, a transition, an animation, or an origin
+    /// for a transform or a perspective that a sheet may give it, which is
     /// whether the tape keeps a `Tape.Transform` for it. One that makes no
     /// box of its own has nothing to transform or animate.
     pub inline fn hasTransform(box: Box) bool {
         return (box.transform != null or box.transform_style != .flat or box.perspective != null or
-            box.backface_visibility != .visible or box.transition != null or box.animation != null) and box.display != .contents;
+            box.backface_visibility != .visible or box.transition != null or box.animation != null or
+            !std.meta.eql(box.transform_origin, Origin{}) or !std.meta.eql(box.perspective_origin, Origin{})) and box.display != .contents;
     }
 
     /// Whether the element clips its children, which is whether the tape
