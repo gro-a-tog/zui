@@ -799,31 +799,35 @@ fn inside(insets: geometry.Edges, border: geometry.Edges) geometry.Edges {
 }
 
 /// What an element's records hold past its columns and decor: its flexbox,
-/// its grid, its 3D record, its clip, its position, the paragraph it
-/// opens and its place on a line, each one or none.
+/// its grid, its 3D record, its clip and its position, each one or none,
+/// and the alignment of the paragraph it opens and of its place on a line,
+/// or none. Of the paragraph and the place it keeps the alignment alone,
+/// so that every element restyled copies and compares two bytes more and
+/// not two records.
 pub const Records = struct {
     flexbox: ?Tape.Flexbox = null,
     grid: ?Tape.Grid = null,
     transform: ?Tape.Transform = null,
     clip: ?Tape.Clip = null,
     position: ?Tape.Position = null,
-    paragraph: ?Tape.Paragraph = null,
-    inline_align: ?Tape.InlineAlign = null,
+    text_align: ?inline_layout.TextAlign = null,
+    vertical_align: ?inline_layout.VerticalAlign = null,
 
     /// The records of the element at `node`.
     pub fn of(tape: *const Tape, node: u32) Records {
-        var result: Records = .{
+        // Written in place, so that the records go straight to where the
+        // caller keeps them: a result that `of` wrote first and returned
+        // took a copy of all of them, which every element restyled paid.
+        const paragraphs = tape.paragraphScratch();
+        return .{
             .flexbox = if (find(Tape.Flexbox, tape.flexboxes.items, node)) |i| tape.flexboxes.items[i] else null,
             .grid = if (find(Tape.Grid, tape.grids.items, node)) |i| tape.grids.items[i] else null,
             .transform = if (tape.transformOf(node)) |i| tape.declaredTransforms()[i] else null,
             .clip = if (tape.clipOf(node)) |i| tape.clips.items[i] else null,
             .position = if (find(Tape.Position, tape.declaredPositions(), node)) |i| tape.declaredPositions()[i] else null,
+            .text_align = if (paragraphs) |found| (if (find(Tape.Paragraph, found.declared.items, node)) |i| found.declared.items[i].text_align else null) else null,
+            .vertical_align = if (paragraphs) |found| (if (find(Tape.InlineAlign, found.alignments.items, node)) |i| found.alignments.items[i].vertical_align else null) else null,
         };
-        if (tape.paragraphScratch()) |paragraphs| {
-            if (find(Tape.Paragraph, paragraphs.declared.items, node)) |i| result.paragraph = paragraphs.declared.items[i];
-            if (find(Tape.InlineAlign, paragraphs.alignments.items, node)) |i| result.inline_align = paragraphs.alignments.items[i];
-        }
-        return result;
     }
 
     /// Whether two elements' records declare the same, whatever layout and
@@ -831,7 +835,7 @@ pub const Records = struct {
     pub fn eql(a: Records, b: Records) bool {
         return std.meta.eql(a.flexbox, b.flexbox) and eqlGrid(a.grid, b.grid) and
             eqlTransform(a.transform, b.transform) and eqlClip(a.clip, b.clip) and std.meta.eql(a.position, b.position) and
-            std.meta.eql(a.paragraph, b.paragraph) and std.meta.eql(a.inline_align, b.inline_align);
+            a.text_align == b.text_align and a.vertical_align == b.vertical_align;
     }
 
     fn eqlGrid(a: ?Tape.Grid, b: ?Tape.Grid) bool {
@@ -942,8 +946,8 @@ pub fn withRecords(s: Style, records: Records) Style {
         result.overflow_x = .hidden;
         result.overflow_y = .hidden;
     };
-    if (records.paragraph) |paragraph| result.text_align = paragraph.text_align;
-    if (records.inline_align) |placed| result.vertical_align = placed.vertical_align;
+    if (records.text_align) |text_align| result.text_align = text_align;
+    if (records.vertical_align) |vertical_align| result.vertical_align = vertical_align;
     return result;
 }
 
@@ -964,20 +968,12 @@ pub fn get(s: *const Style, property: Property) Value {
         .font_size => if (s.font_size) |size| .{ .length = size } else .inherit,
         .font_weight => if (s.font_weight) |weight| .{ .weight = weight } else .inherit,
         .line_height => if (s.line_height) |height| .{ .length = height } else .inherit,
-        .padding_top, .padding_right, .padding_bottom, .padding_left => .{ .length = s.sideOf(property).* },
-        .border_top_width, .border_right_width, .border_bottom_width, .border_left_width => .{ .length = s.sideOf(property).* },
-        inline else => |tag| .of(@FieldType(Style, @tagName(tag)), @field(s, @tagName(tag))),
-    };
-}
-
-/// The side of its field that a part of one names.
-fn sideOf(s: anytype, property: Property) switch (@TypeOf(s)) {
-    *Style => *f32,
-    else => *const f32,
-} {
-    const edges = if (property.whole().? == .padding) &s.padding else &s.border_widths;
-    return switch (property.side()) {
-        inline else => |tag| &@field(edges, @tagName(tag)),
+        // A part is known here, so that it reads its side as directly as a
+        // field is read and `get` stays small enough to be inlined.
+        inline else => |tag| if (comptime tag.whole() != null)
+            .{ .length = @field(@field(s, @tagName(tag.whole().?)), @tagName(tag.side())) }
+        else
+            .of(@FieldType(Style, @tagName(tag)), @field(s, @tagName(tag))),
     };
 }
 
@@ -990,9 +986,11 @@ pub fn set(s: *Style, property: Property, value: Value) void {
         .font_size => s.font_size = if (value == .inherit) null else value.length,
         .font_weight => s.font_weight = if (value == .inherit) null else value.weight,
         .line_height => s.line_height = if (value == .inherit) null else value.length,
-        .padding_top, .padding_right, .padding_bottom, .padding_left => s.sideOf(property).* = value.length,
-        .border_top_width, .border_right_width, .border_bottom_width, .border_left_width => s.sideOf(property).* = value.length,
-        inline else => |tag| @field(s, @tagName(tag)) = value.as(@FieldType(Style, @tagName(tag))),
+        inline else => |tag| if (comptime tag.whole() != null) {
+            @field(@field(s, @tagName(tag.whole().?)), @tagName(tag.side())) = value.length;
+        } else {
+            @field(s, @tagName(tag)) = value.as(@FieldType(Style, @tagName(tag)));
+        },
     }
 }
 
@@ -1223,11 +1221,8 @@ pub fn nextRecords(
 
     // Only an element that its body opened as a paragraph has lines to put
     // in place, and the body keeps the paragraph's record.
-    if (current.paragraph) |paragraph| {
-        result.paragraph = paragraph;
-        result.paragraph.?.text_align = s.text_align;
-    }
-    if (declared_records.inline_align != null or s.vertical_align != .baseline) result.inline_align = .{ .node = node, .vertical_align = s.vertical_align };
+    if (current.text_align != null) result.text_align = s.text_align;
+    if (declared_records.vertical_align != null or s.vertical_align != .baseline) result.vertical_align = s.vertical_align;
     return result;
 }
 
@@ -1267,18 +1262,19 @@ pub fn writeRecords(tape: *Tape, gpa: Allocator, node: u32, next: Records, curre
         _ = placed.orderedRemove(find(Tape.Position, placed.items, node).?);
     }
 
-    if (next.paragraph) |record| {
+    if (next.text_align) |text_align| {
         const paragraphs = tape.paragraphScratch().?;
-        paragraphs.declared.items[find(Tape.Paragraph, paragraphs.declared.items, node).?].text_align = record.text_align;
+        paragraphs.declared.items[find(Tape.Paragraph, paragraphs.declared.items, node).?].text_align = text_align;
     }
 
-    if (next.inline_align) |record| {
+    if (next.vertical_align) |vertical_align| {
+        const record: Tape.InlineAlign = .{ .node = node, .vertical_align = vertical_align };
         const found = if (tape.paragraphScratch()) |paragraphs| find(Tape.InlineAlign, paragraphs.alignments.items, node) else null;
         if (found) |i| tape.paragraphScratch().?.alignments.items[i] = record else {
             try tape.appendInlineAlign(gpa, record);
             moveIntoPlace(Tape.InlineAlign, tape.paragraphScratch().?.alignments.items);
         }
-    } else if (current.inline_align != null) {
+    } else if (current.vertical_align != null) {
         const alignments = &tape.paragraphScratch().?.alignments;
         _ = alignments.orderedRemove(find(Tape.InlineAlign, alignments.items, node).?);
     }
@@ -1766,7 +1762,7 @@ test "a run-time sheet sets a side's padding and border, a float, the alignments
     try testing.expectEqual(hit.Handle{ .cursor = .pointer }, hit.handleOf(actual, 2));
     try testing.expect(actual.targets.items[actual.targetOf(2).?].flags.handle);
     try testing.expectEqual(inline_layout.TextAlign.center, actual.declaredParagraphs()[0].text_align);
-    try testing.expectEqual(inline_layout.VerticalAlign.middle, Records.of(actual, 7).inline_align.?.vertical_align);
+    try testing.expectEqual(inline_layout.VerticalAlign.middle, Records.of(actual, 7).vertical_align.?);
 }
 
 test "a part goes over its field only where it ranks above the declaration that set the field whole" {

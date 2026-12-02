@@ -351,7 +351,7 @@ pub const Saved = struct {
 
 fn hasNoRecord(records: Style.Records) bool {
     return records.flexbox == null and records.grid == null and records.transform == null and records.clip == null and records.position == null and
-        records.paragraph == null and records.inline_align == null;
+        records.text_align == null and records.vertical_align == null;
 }
 
 /// The styles the cascade computed for the last elements of one view, for
@@ -490,11 +490,12 @@ pub const Queried = struct {
 };
 
 /// A target the sheet changed, or added where `original` is null, and the
-/// payload of its element, which holds a box's shape of the pointer.
+/// payload of its element, which holds a box's shape of the pointer, where
+/// the sheet changed that too.
 pub const SavedTarget = struct {
     node: u32,
     original: ?Tape.Target,
-    payload: u32 = 0,
+    payload: ?u32 = null,
 };
 
 /// What the sheet gives an element's target past its looks: whether the
@@ -1403,7 +1404,7 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
                 const moves = try styles.motions.resolve(gpa, &styles.rules, shared.applicable.items);
                 if (moves.transition != null or moves.animation != null) try view.motions.append(gpa, .{ .node = node, .transition = moves.transition, .animation = moves.animation });
             }
-            if (try put(gpa, &styles.rules, tape, view, declared, shared, computed, found, contain)) {
+            if (try put(gpa, &styles.rules, tape, view, declared, !was_saved, shared, computed, found, contain)) {
                 styles.stats.changed += 1;
                 change = .layout;
             }
@@ -1578,7 +1579,10 @@ fn neededFlags(styles: *const Styles, core: *const Core, tape: *const Tape, elem
 /// over the sheet's, as its other fields do over a normal rule's, and a
 /// slot neither scrolls nor has a shape of its own.
 fn applyTarget(gpa: Allocator, tape: *Tape, view: *View, node: u32, looks: ?state_looks.Looks, needed: Tape.Target.Flags, pointer: ?Pointer) Allocator.Error!void {
-    const found = tape.targetOf(node);
+    // A restyle reaches the elements in declaration order, so a target it
+    // adds most often goes after every other.
+    const targets = tape.targets.items;
+    const found = if (targets.len == 0 or targets[targets.len - 1].node < node) null else tape.targetOf(node);
     const original: ?Tape.Target = if (found) |i| tape.targets.items[i] else null;
     var target: Tape.Target = original orelse .{ .node = node, .flags = .{}, .hover = .{}, .active = .{}, .focus = .{}, .key_context = .none };
     if (looks) |sheet| {
@@ -1589,35 +1593,87 @@ fn applyTarget(gpa: Allocator, tape: *Tape, view: *View, node: u32, looks: ?stat
         target.flags.tints = target.flags.tints or sheet.tints();
     }
     target.flags = @fromBackingInt(@backingInt(target.flags) | @backingInt(needed));
-    const payloads = tape.nodes.items(.payload);
-    const payload = payloads[node];
-    var next_payload = payload;
-    if (pointer) |asked| if (tape.nodes.items(.kind)[node] == .box) {
-        target.flags.scrolls = asked.scrolls;
-        var handle = hit.handleOf(tape, node);
-        if (handle.cursor == .default) handle.cursor = asked.cursor;
-        target.flags.handle = handle.cursor != .default or handle.draggable;
-        next_payload = @backingInt(handle);
-    };
+    // Few elements take a pointer from the sheet, so the rest leave their
+    // payload alone and read none of the tape's columns here.
+    var payload: ?struct { slot: *u32, was: u32, next: u32 } = null;
+    if (pointer) |asked| {
+        const nodes = tape.nodes.slice();
+        if (nodes.items(.kind)[node] == .box) {
+            const slot = &nodes.items(.payload)[node];
+            var handle: hit.Handle = @fromBackingInt(slot.*);
+            target.flags.scrolls = asked.scrolls;
+            if (handle.cursor == .default) handle.cursor = asked.cursor;
+            target.flags.handle = handle.cursor != .default or handle.draggable;
+            payload = .{ .slot = slot, .was = slot.*, .next = @backingInt(handle) };
+        }
+    }
+    const is_same_payload = if (payload) |changed| changed.was == changed.next else true;
     if (original) |was| {
-        if (TargetLooks.of(was).eql(.of(target)) and next_payload == payload) return;
+        if (TargetLooks.of(was).eql(.of(target)) and is_same_payload) return;
     }
     try view.targets.ensureUnusedCapacity(gpa, 1);
     if (found == null) try tape.targets.ensureUnusedCapacity(gpa, 1);
-    view.targets.insertAssumeCapacity(std.sort.lowerBound(SavedTarget, view.targets.items, node, orderSavedTarget), .{ .node = node, .original = original, .payload = payload });
-    payloads[node] = next_payload;
+    insertInOrder(SavedTarget, &view.targets, .{ .node = node, .original = original, .payload = if (payload) |changed| changed.was else null });
+    if (payload) |changed| changed.slot.* = changed.next;
     if (found) |i| {
         tape.targets.items[i] = target;
     } else {
-        tape.targets.insertAssumeCapacity(std.sort.lowerBound(Tape.Target, tape.targets.items, node, orderTarget), target);
+        insertInOrder(Tape.Target, &tape.targets, target);
     }
+}
+
+/// Puts `item` into `list`, which is in the order of its nodes and has
+/// room for it, where its node goes: at the end without a search when it
+/// comes after every other, as it does while a restyle walks the elements
+/// in declaration order.
+fn insertInOrder(comptime T: type, list: *std.ArrayList(T), item: T) void {
+    const items = list.items;
+    if (items.len == 0 or items[items.len - 1].node < item.node) return list.appendAssumeCapacity(item);
+    list.insertAssumeCapacity(std.sort.lowerBound(T, items, item.node, struct {
+        fn order(node: u32, each: T) std.math.Order {
+            return std.math.order(node, each.node);
+        }
+    }.order), item);
 }
 
 /// Puts back what the targets the sheet changed in `view` held, and keeps
 /// in `targets_before` what they held under the sheet.
 fn restoreTargets(styles: *Styles, gpa: Allocator, tape: *Tape, view: *View) Allocator.Error!void {
     try styles.targets_before.ensureTotalCapacity(gpa, view.targets.items.len);
-    for (view.targets.items) |saved| restoreTarget(styles, tape, saved);
+    for (view.targets.items) |saved| {
+        const i = tape.targetOf(saved.node) orelse continue;
+        styles.targets_before.appendAssumeCapacity(.of(tape.targets.items[i]));
+    }
+    putBackTargets(tape, view);
+}
+
+/// Puts back what the targets the sheet changed in `view` held, and the
+/// payloads of their elements, and takes away those it added, in one pass
+/// over the tape's targets: one at a time, a view of many elements whose
+/// targets a sheet added moved the rest of the list for each.
+fn putBackTargets(tape: *Tape, view: *View) void {
+    if (view.targets.items.len == 0) return;
+    const payloads = tape.nodes.items(.payload);
+    const targets = tape.targets.items;
+    var kept: usize = 0;
+    var next: usize = 0;
+    for (targets) |target| {
+        while (next < view.targets.items.len and view.targets.items[next].node < target.node) next += 1;
+        if (next < view.targets.items.len and view.targets.items[next].node == target.node) {
+            const saved = view.targets.items[next];
+            if (saved.payload) |payload| payloads[saved.node] = payload;
+            const original = saved.original orelse continue;
+            var back = original;
+            // Paint wrote these since.
+            back.record = target.record;
+            back.alpha = target.alpha;
+            targets[kept] = back;
+        } else {
+            targets[kept] = target;
+        }
+        kept += 1;
+    }
+    tape.targets.shrinkRetainingCapacity(kept);
     view.targets.clearRetainingCapacity();
 }
 
@@ -1630,7 +1686,7 @@ fn restoreTarget(styles: *Styles, tape: *Tape, saved: SavedTarget) void {
 /// Puts back what the target `saved` names held before the sheet changed
 /// it, and the payload of its element.
 fn putBackTarget(tape: *Tape, saved: SavedTarget) void {
-    tape.nodes.items(.payload)[saved.node] = saved.payload;
+    if (saved.payload) |payload| tape.nodes.items(.payload)[saved.node] = payload;
     const i = tape.targetOf(saved.node) orelse return;
     const now = tape.targets.items[i];
     if (saved.original) |original| {
@@ -1658,10 +1714,6 @@ fn haveTargetsMoved(styles: *const Styles, tape: *const Tape, view: *const View)
 
 fn orderSavedTarget(node: u32, saved: SavedTarget) std.math.Order {
     return std.math.order(node, saved.node);
-}
-
-fn orderTarget(node: u32, target: Tape.Target) std.math.Order {
-    return std.math.order(node, target.node);
 }
 
 fn orderSaved(node: u32, saved: Kept) std.math.Order {
@@ -2238,14 +2290,16 @@ fn customBelow(styles: *const Styles, entries: []const u32, now: Input.States, n
 
 /// Writes `computed` into the columns and decor of the element that
 /// declared `declared`, and keeps what it declared when the two differ.
-/// `shared` holds the element's declared style. Returns whether the columns
-/// or the decor changed.
+/// `is_fresh` says that `declared` was read from the tape in this restyle,
+/// so that the tape holds it still. `shared` holds the element's declared
+/// style. Returns whether the columns or the decor changed.
 fn put(
     gpa: Allocator,
     rules: *Rules,
     tape: *Tape,
     view: *View,
     declared: *const Saved,
+    is_fresh: bool,
     shared: *Sharing.Shared,
     computed: *const Style,
     found: ?u32,
@@ -2261,7 +2315,9 @@ fn put(
     const next_decor = try computed.nextDecor(gpa, rules, declared_style, node, declared.decor);
 
     const decor: ?Tape.Decor = if (found) |index| tape.decors.items[index] else null;
-    const current: Style.Records = .of(tape, node);
+    // A fresh `declared` was read from the tape just now, so the tape holds
+    // what the element declared, and what changes it restyles it.
+    const current: Style.Records = if (is_fresh) declared.records else .of(tape, node);
     // An element that declared no record and holds none gets one only from
     // what the style says, which is the same for each element that shares
     // it.
@@ -2272,7 +2328,7 @@ fn put(
         break :next next;
     }, node, contain);
     const is_changed = !std.meta.eql(next_layout, layout.*) or !std.meta.eql(next_paint, paint.*) or !eqlDecor(decor, next_decor) or !next_records.eql(current);
-    const is_restyled = !std.meta.eql(next_layout, declared.layout) or !std.meta.eql(next_paint, declared.paint) or !eqlDecor(declared.decor, next_decor) or !next_records.eql(declared.records);
+    const is_restyled = if (is_fresh) is_changed else !std.meta.eql(next_layout, declared.layout) or !std.meta.eql(next_paint, declared.paint) or !eqlDecor(declared.decor, next_decor) or !next_records.eql(declared.records);
     if (is_restyled) try view.ensureUnusedSaved(gpa, declared);
     if (found == null and next_decor != null) try tape.decors.ensureUnusedCapacity(gpa, 1);
     if (is_restyled) view.insertSavedAssumeCapacity(view.saved.items.len, declared);
@@ -2387,8 +2443,7 @@ fn restoreAll(styles: *Styles, core: *Core) void {
         if (view.renders != views.items(.renders)[row]) continue;
         const tape = &views.items(.tape)[row];
         const had_targets = view.targets.items.len != 0;
-        for (view.targets.items) |saved| putBackTarget(tape, saved);
-        view.targets.clearRetainingCapacity();
+        putBackTargets(tape, view);
         if (restore(tape, view) or had_targets) inherit.markLayout(core, @intCast(row));
     }
 }
