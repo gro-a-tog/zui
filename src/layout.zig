@@ -943,12 +943,14 @@ fn Pass(
 
         /// The height of child `c`, whose height is a percent: of
         /// `definite`, the content box of its parent where that has a height
-        /// of its own, and as if it were `auto` otherwise.
+        /// of its own, and as if it were `auto` otherwise. A percent of a
+        /// definite height is definite.
         fn percentHeight(pass: Self, c: usize, definite: ?f32) Error!f32 {
             const columns = pass.columns;
             const layout = &columns.layout[c];
             const flexbox = columns.flexboxOf(c);
             const extra = boxExtra(flexbox, layout.padding.top + layout.padding.bottom);
+            pass.scratch.block.entries.items[c].has_definite_height = definite != null;
             const height = if (definite) |known|
                 @max(layout.height.percent * known + flexbox.height_offset, 0) + extra
             else
@@ -1030,12 +1032,57 @@ fn Pass(
                 .vertical => {
                     const layout = &columns.layout[n];
                     const width = @max(columns.rect[n].w - layout.padding.left - layout.padding.right, 0);
+                    if (pass.isDefiniteLate(n)) try pass.resolvePercentHeights(n, inner);
                     var stack: block.Stack = .init(pass.blockJoins(n).top, .empty);
                     var c = n + 1;
                     while (c < columns.end[n]) : (c = columns.end[c]) {
                         columns.rect[c].y = start + stack.place(pass.marginsOf(c, width), columns.rect[c].h);
                     }
                 },
+            }
+        }
+
+        /// Whether block container `n` has a definite height, as
+        /// css-sizing-3 section 2.1 defines one, that is known only once
+        /// its parent has placed it: a percent of a definite height (CSS
+        /// 2.2 section 10.5), or a flex item that grows or stretches
+        /// (css-flexbox-1 section 9.8). A fixed height is known before, and
+        /// `blockHeight` gives the children their percents of it.
+        fn isDefiniteLate(pass: Self, n: usize) bool {
+            const entry = pass.scratch.block.entries.items[n];
+            return switch (pass.columns.layout[n].height) {
+                .percent, .fit => entry.has_definite_height,
+                .grow => n != 0 and !entry.is_in_flow,
+                .fixed => false,
+            };
+        }
+
+        /// Marks the items of flex container `n`, which `items` walks, as of
+        /// a definite height where `n` lays them out down a definite height
+        /// of its own, as css-flexbox-1 section 9.8 has a post-flexing main
+        /// size. Only a tape with a block container keeps the marks, which
+        /// only a block container reads.
+        fn markDefiniteItems(pass: Self, n: usize, items: Items) void {
+            const entries = pass.scratch.block.entries.items;
+            if (n >= entries.len) return;
+            const is_definite = switch (pass.columns.layout[n].height) {
+                .fixed => true,
+                .percent, .fit => entries[n].has_definite_height,
+                .grow => n != 0 and !entries[n].is_in_flow,
+            };
+            if (!is_definite) return;
+            var each = items;
+            while (each.next()) |c| entries[c].has_definite_height = true;
+        }
+
+        /// Gives each child of block container `n` whose height is a
+        /// percent its part of `inner`, the definite height of the content
+        /// box of `n`, before the children stack.
+        fn resolvePercentHeights(pass: Self, n: usize, inner: f32) Error!void {
+            const columns = pass.columns;
+            var c = n + 1;
+            while (c < columns.end[n]) : (c = columns.end[c]) {
+                if (columns.layout[c].height == .percent) columns.rect[c].h = try pass.percentHeight(c, inner);
             }
         }
 
@@ -1158,6 +1205,7 @@ fn Pass(
                     if (std.math.isNan(offsets[n + 1])) {
                         const layout = &columns.layout[n];
                         const width = @max(columns.rect[n].w - layout.padding.left - layout.padding.right, 0);
+                        if (pass.isDefiniteLate(n)) try pass.resolvePercentHeights(n, inner);
                         var stack: block.Stack = .init(pass.blockJoins(n).top, .empty);
                         var c = n + 1;
                         while (c < columns.end[n]) : (c = columns.end[c]) {
@@ -1740,6 +1788,7 @@ fn Pass(
             const items: Items = .init(columns, n);
             var each = items;
             while (each.next()) |c| try pass.prepare(axis, c, inner);
+            if (axis == .vertical) pass.markDefiniteItems(n, items);
 
             const is_multi = flexbox.wrap != .nowrap;
             var line = items;
@@ -2650,6 +2699,12 @@ fn Pass(
                 const at = line_start + before + offset;
                 axis.extent(rect).* = size;
                 axis.position(rect).* = if (mirror) bounds.start + bounds.start + bounds.inner - at - size else at;
+                // css-flexbox-1 section 9.8: a stretched item's height is
+                // definite, which a percent height inside it is of.
+                if (axis == .vertical and alignment == .stretch and axis.sizing(layout) == .fit and !has_auto) {
+                    const entries = pass.scratch.block.entries.items;
+                    if (c < entries.len) entries[c].has_definite_height = true;
+                }
             }
         }
 
