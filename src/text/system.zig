@@ -810,7 +810,8 @@ test "a pen between pixels picks the bitmap for its quarter" {
     defer out.deinit(gpa);
 
     const ref = try system.line(gpa, .none, "aaaaa", .{}, 16, null);
-    try std.testing.expectEqual(geometry.Size{ .w = 7, .h = 16 }, system.measure(ref, null, .{}));
+    // Five advances of 1.25 keep their fraction.
+    try std.testing.expectEqual(geometry.Size{ .w = 6.25, .h = 16 }, system.measure(ref, null, .{}));
     try system.emit(gpa, ref, .{ .color = red }, &target, &out);
 
     // Pens at 0, 1.25, 2.5, 3.75 and 5: the fifth shares the first's bitmap.

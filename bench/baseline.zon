@@ -17,9 +17,9 @@
         .{ .name = "grid large scroll styled", .instructions_per_frame = 1751 },
         .{ .name = "grid large scroll plain", .instructions_per_frame = 1751 },
         .{ .name = "table inside", .instructions_per_frame = 32173 },
-        .{ .name = "table past", .instructions_per_frame = 119427 },
-        .{ .name = "paragraph cold", .instructions_per_frame = 5017400 },
-        .{ .name = "paragraph warm", .instructions_per_frame = 1187454 },
-        .{ .name = "paragraph unchanged", .instructions_per_frame = 153915 },
+        .{ .name = "table past", .instructions_per_frame = 119425 },
+        .{ .name = "paragraph cold", .instructions_per_frame = 5016399 },
+        .{ .name = "paragraph warm", .instructions_per_frame = 1186816 },
+        .{ .name = "paragraph unchanged", .instructions_per_frame = 154011 },
     },
 }

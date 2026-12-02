@@ -1,0 +1,587 @@
+//! Floats and `clear`, as CSS 2.2 section 9.5 places them in a block
+//! formatting context.
+//!
+//! A float's margin box is an `Area`, and the floats of one block formatting
+//! context are a list of areas in the order their elements are declared.
+//! This file holds the arithmetic over that list:
+//!
+//! - `place` puts the next float where the rules of section 9.5.1 put it:
+//!   no higher than the place the flow gives it or the top of any float
+//!   before it (rules 4 to 6), as high as it fits (rule 8), and then as far
+//!   to its side as it goes (rule 9), beside the floats it meets only where
+//!   the room between them holds it (rules 1 to 3 and 7).
+//! - `room` gives the band that the floats beside a stretch of height leave
+//!   of a width, which shortens a line box (section 9.5).
+//! - `below` gives where the next of the floats beside a stretch ends, which
+//!   a line box with no room for its content moves down to (section 9.5).
+//! - `clearance` gives the bottom of the lowest float that a `clear` names,
+//!   which a box that clears goes below (section 9.5.2).
+//! - `lowest` gives the bottom of the lowest float, which the root of a block
+//!   formatting context grows to hold (section 10.6.7).
+//!
+//! src/layout.zig walks a block formatting context that holds floats once
+//! its widths are known, placing each float and each block in turn and
+//! laying the paragraphs out around the floats before them, and
+//! src/layout/inline.zig cuts each line box in the room `room` leaves it.
+//!
+//! The functions over a list of areas take a slice and are O(n) in it, as
+//! `std.mem.min` and `std.mem.max` are. `Scratch` is modelled on
+//! `block.Scratch` and std/array_list.zig: lists that keep their capacity,
+//! freed with the allocator in `deinit`.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const assert = std.debug.assert;
+const block = @import("block.zig");
+const style = @import("../style.zig");
+
+/// The margin box of a placed float.
+pub const Area = struct {
+    left: f32,
+    right: f32,
+    top: f32,
+    bottom: f32,
+    /// The side it floats to, which is never `none`.
+    side: style.Float,
+
+    /// Whether it stands beside some of the stretch from `top` down to
+    /// `bottom`. A stretch of no height is a line through `top`, and a float
+    /// of no height stands beside nothing.
+    pub fn isBeside(area: Area, top: f32, bottom: f32) bool {
+        return area.bottom > top and area.top < @max(bottom, top + tolerance);
+    }
+
+    /// The area moved by `x` and `y` and scaled by `scale`, as a paragraph
+    /// at that place sees it in device pixels.
+    pub fn seenFrom(area: Area, x: f32, y: f32, scale: f32) Area {
+        return .{
+            .left = (area.left - x) * scale,
+            .right = (area.right - x) * scale,
+            .top = (area.top - y) * scale,
+            .bottom = (area.bottom - y) * scale,
+            .side = area.side,
+        };
+    }
+};
+
+/// How far a float may pass the room beside it and still fit. Widths are
+/// sums of fractions, so two that are equal can differ in the last bits.
+pub const tolerance = 1.0 / 64.0;
+
+/// The band between the floats beside a stretch of height.
+pub const Room = struct {
+    left: f32,
+    right: f32,
+    /// Whether any float stands beside the stretch, which a box that does
+    /// not fit can move down past.
+    has_beside: bool,
+
+    pub fn width(room_: Room) f32 {
+        return room_.right - room_.left;
+    }
+};
+
+/// The band from `left` to `right` that the floats of `areas` beside the
+/// stretch from `top` down to `bottom` leave: from the right edge of the
+/// rightmost left float to the left edge of the leftmost right float, as
+/// CSS 2.2 section 9.5 shortens a line box beside them. O(n).
+pub fn room(areas: []const Area, top: f32, bottom: f32, left: f32, right: f32) Room {
+    var result: Room = .{ .left = left, .right = right, .has_beside = false };
+    for (areas) |area| {
+        if (!area.isBeside(top, bottom)) continue;
+        result.has_beside = true;
+        switch (area.side) {
+            .left => result.left = @max(result.left, area.right),
+            .right => result.right = @min(result.right, area.left),
+            .none => unreachable,
+        }
+    }
+    return result;
+}
+
+/// Where the first of the floats of `areas` beside the stretch from `top`
+/// down to `bottom` ends, which is below `top`, or null when none stands
+/// beside it. O(n).
+pub fn below(areas: []const Area, top: f32, bottom: f32) ?f32 {
+    var result: ?f32 = null;
+    for (areas) |area| {
+        if (!area.isBeside(top, bottom)) continue;
+        result = if (result) |found| @min(found, area.bottom) else area.bottom;
+    }
+    return result;
+}
+
+/// The bottom of the lowest float of `areas` on a side that `clear` names,
+/// which the top border edge of a box that clears goes no higher than, as
+/// CSS 2.2 section 9.5.2 computes clearance, or minus infinity when there is
+/// none. O(n).
+pub fn clearance(areas: []const Area, clear: style.Clear) f32 {
+    var result = -std.math.inf(f32);
+    for (areas) |area| {
+        if (clear.isClearing(area.side)) result = @max(result, area.bottom);
+    }
+    return result;
+}
+
+/// The bottom of the lowest float of `areas`, or minus infinity when there
+/// is none. O(n).
+pub fn lowest(areas: []const Area) f32 {
+    var result = -std.math.inf(f32);
+    for (areas) |area| result = @max(result, area.bottom);
+    return result;
+}
+
+/// A float to place: its margin box's size, the side it floats to, what it
+/// clears, and where the flow would put the top of its margin box.
+pub const Float = struct {
+    side: style.Float,
+    width: f32,
+    height: f32,
+    top: f32,
+    clear: style.Clear = .none,
+};
+
+/// The margin box that CSS 2.2 section 9.5.1 gives `float` in a containing
+/// block from `left` to `right`, among the floats of `areas` placed before
+/// it in the same block formatting context, which come in the order of
+/// their elements:
+///
+/// - Its top is no higher than the place the flow gives it, which is the
+///   top of an empty block where the float stands (rules 4 and 6), than the
+///   top of any float before it (rule 5), or than the bottom of any float a
+///   `clear` on it names (section 9.5.2).
+/// - It goes as high as it fits (rule 8): where the floats beside its whole
+///   height leave room for its width (rules 2, 3 and 7), or where none
+///   stands beside it, even when it is wider than the containing block.
+/// - It goes as far to its side as that room lets it (rules 1 and 9).
+///
+/// Asserts that it floats to a side.
+pub fn place(areas: []const Area, float: Float, left: f32, right: f32) Area {
+    assert(float.side != .none);
+    var top = @max(float.top, clearance(areas, float.clear));
+    for (areas) |area| top = @max(top, area.top);
+    var band = room(areas, top, top + float.height, left, right);
+    while (band.has_beside and band.width() + tolerance < float.width) {
+        top = below(areas, top, top + float.height).?;
+        band = room(areas, top, top + float.height, left, right);
+    }
+    const x = if (float.side == .left) band.left else band.right - float.width;
+    return .{ .left = x, .right = x + float.width, .top = top, .bottom = top + float.height, .side = float.side };
+}
+
+/// Places the next child of `stack`, whose margins are `margins` and whose
+/// border box is `height` high, with its top border edge at `at`, which is
+/// below where the margins before it would put it, as clearance puts a box
+/// that clears floats (CSS 2.2 section 9.5.2). The clearance stands between
+/// its top margin and the margins before it, which collapse no more, and
+/// the margins after it start from its own bottom margin.
+pub fn placeCleared(stack: *block.Stack, margins: block.Margins, height: f32, at: f32) void {
+    stack.is_leading = false;
+    stack.cursor = at + height;
+    stack.pending = margins.bottom;
+}
+
+/// What layout keeps for the floats of a tape that has any. Each list keeps
+/// its capacity from one layout to the next, so a steady frame allocates
+/// nothing.
+pub const Scratch = struct {
+    /// Whether the tape being laid out has a float in a block container,
+    /// which the passes ask before they look for one.
+    is_active: bool = false,
+    /// The floats of the block formatting contexts being walked, with x in
+    /// the view's coordinates and y from the top of the root's content box.
+    /// Those of the walk inside the others come last, from `first`.
+    areas: std.ArrayList(Area) = .empty,
+    first: usize = 0,
+    /// For each element, whether it is the root of a block formatting
+    /// context that holds a float, which layout walks once its children
+    /// are measured.
+    roots: std.ArrayList(bool) = .empty,
+    /// For each element that a walk placed, where its top border edge is
+    /// from the top of its parent's content box, or NaN.
+    offsets: std.ArrayList(f32) = .empty,
+    /// For each float, the width the pass across gave it before its edges
+    /// moved to device pixels, which its margin box keeps, as CSS keeps the
+    /// fraction of a width.
+    widths: std.ArrayList(f32) = .empty,
+    /// While `is_asking`, the floats that the paragraph layout measures next
+    /// lays its lines out around, from the corner of its content box in
+    /// device pixels.
+    asked: std.ArrayList(Area) = .empty,
+    is_asking: bool = false,
+
+    /// The floats of the walk inside the others.
+    pub fn current(scratch: *const Scratch) []const Area {
+        return scratch.areas.items[scratch.first..];
+    }
+
+    pub fn deinit(scratch: *Scratch, gpa: Allocator) void {
+        scratch.areas.deinit(gpa);
+        scratch.roots.deinit(gpa);
+        scratch.offsets.deinit(gpa);
+        scratch.widths.deinit(gpa);
+        scratch.asked.deinit(gpa);
+        scratch.* = undefined;
+    }
+};
+
+const testing = std.testing;
+
+fn testPlace(areas: *std.ArrayList(Area), float: Float, left: f32, right: f32) !Area {
+    const area = place(areas.items, float, left, right);
+    try areas.append(testing.allocator, area);
+    return area;
+}
+
+fn expectArea(expected: [4]f32, area: Area) !void {
+    try testing.expectEqual(expected, [4]f32{ area.left, area.top, area.right - area.left, area.bottom - area.top });
+}
+
+test "a float goes to its side of the containing block, at the place the flow gives it (CSS 2.2 9.5.1 rules 1, 4 and 9)" {
+    var areas: std.ArrayList(Area) = .empty;
+    defer areas.deinit(testing.allocator);
+    try expectArea(.{ 10, 30, 20, 10 }, try testPlace(&areas, .{ .side = .left, .width = 20, .height = 10, .top = 30 }, 10, 110));
+    try expectArea(.{ 80, 30, 30, 15 }, try testPlace(&areas, .{ .side = .right, .width = 30, .height = 15, .top = 30 }, 10, 110));
+}
+
+test "left floats stack to the right of those before them, and right floats to the left (CSS 2.2 9.5.1 rule 2)" {
+    var areas: std.ArrayList(Area) = .empty;
+    defer areas.deinit(testing.allocator);
+    try expectArea(.{ 70, 0, 30, 20 }, try testPlace(&areas, .{ .side = .right, .width = 30, .height = 20, .top = 0 }, 0, 100));
+    try expectArea(.{ 40, 0, 30, 10 }, try testPlace(&areas, .{ .side = .right, .width = 30, .height = 10, .top = 0 }, 0, 100));
+    // No room beside both: it goes down to where the shorter one ends.
+    try expectArea(.{ 20, 10, 50, 10 }, try testPlace(&areas, .{ .side = .right, .width = 50, .height = 10, .top = 0 }, 0, 100));
+}
+
+test "a left float and a right float never overlap, and the later one goes down (CSS 2.2 9.5.1 rule 3)" {
+    var areas: std.ArrayList(Area) = .empty;
+    defer areas.deinit(testing.allocator);
+    _ = try testPlace(&areas, .{ .side = .left, .width = 60, .height = 20, .top = 0 }, 0, 100);
+    try expectArea(.{ 50, 20, 50, 10 }, try testPlace(&areas, .{ .side = .right, .width = 50, .height = 10, .top = 0 }, 0, 100));
+}
+
+test "a float is no higher than any float before it (CSS 2.2 9.5.1 rule 5)" {
+    var areas: std.ArrayList(Area) = .empty;
+    defer areas.deinit(testing.allocator);
+    _ = try testPlace(&areas, .{ .side = .left, .width = 60, .height = 20, .top = 0 }, 0, 100);
+    // Too wide beside the first, so it goes below it.
+    try expectArea(.{ 0, 20, 60, 10 }, try testPlace(&areas, .{ .side = .left, .width = 60, .height = 10, .top = 0 }, 0, 100));
+    // It would fit beside the first at the top, but the one before it is
+    // lower.
+    try expectArea(.{ 70, 20, 30, 10 }, try testPlace(&areas, .{ .side = .right, .width = 30, .height = 10, .top = 0 }, 0, 100));
+}
+
+test "a float wider than its containing block stays at its side where no float stands beside it (CSS 2.2 9.5.1 rule 7)" {
+    var areas: std.ArrayList(Area) = .empty;
+    defer areas.deinit(testing.allocator);
+    _ = try testPlace(&areas, .{ .side = .left, .width = 30, .height = 10, .top = 0 }, 0, 100);
+    try expectArea(.{ 0, 10, 120, 10 }, try testPlace(&areas, .{ .side = .left, .width = 120, .height = 10, .top = 0 }, 0, 100));
+    try expectArea(.{ -50, 20, 150, 5 }, try testPlace(&areas, .{ .side = .right, .width = 150, .height = 5, .top = 20 }, 0, 100));
+}
+
+test "a float goes as high as it fits, beside the floats of its whole height (CSS 2.2 9.5.1 rule 8)" {
+    var areas: std.ArrayList(Area) = .empty;
+    defer areas.deinit(testing.allocator);
+    _ = try testPlace(&areas, .{ .side = .left, .width = 40, .height = 30, .top = 0 }, 0, 100);
+    try expectArea(.{ 40, 0, 40, 10 }, try testPlace(&areas, .{ .side = .left, .width = 40, .height = 10, .top = 0 }, 0, 100));
+    // Beside the first two it finds 20, so it goes down to where the
+    // second ends, beside the first alone.
+    try expectArea(.{ 40, 10, 40, 10 }, try testPlace(&areas, .{ .side = .left, .width = 40, .height = 10, .top = 0 }, 0, 100));
+    try expectArea(.{ 40, 20, 30, 10 }, try testPlace(&areas, .{ .side = .left, .width = 30, .height = 10, .top = 0 }, 0, 100));
+}
+
+test "a float that clears goes below the floats it names (CSS 2.2 9.5.2)" {
+    var areas: std.ArrayList(Area) = .empty;
+    defer areas.deinit(testing.allocator);
+    _ = try testPlace(&areas, .{ .side = .left, .width = 20, .height = 50, .top = 0 }, 0, 100);
+    _ = try testPlace(&areas, .{ .side = .right, .width = 20, .height = 30, .top = 0 }, 0, 100);
+    try expectArea(.{ 80, 30, 20, 10 }, try testPlace(&areas, .{ .side = .right, .width = 20, .height = 10, .top = 0, .clear = .right }, 0, 100));
+    try expectArea(.{ 0, 50, 20, 10 }, try testPlace(&areas, .{ .side = .left, .width = 20, .height = 10, .top = 0, .clear = .both }, 0, 100));
+}
+
+test clearance {
+    const areas = [_]Area{
+        .{ .left = 0, .right = 20, .top = 0, .bottom = 50, .side = .left },
+        .{ .left = 80, .right = 100, .top = 10, .bottom = 30, .side = .right },
+    };
+    try testing.expectEqual(50, clearance(&areas, .left));
+    try testing.expectEqual(30, clearance(&areas, .right));
+    try testing.expectEqual(50, clearance(&areas, .both));
+    try testing.expectEqual(-std.math.inf(f32), clearance(&areas, .none));
+    try testing.expectEqual(50, lowest(&areas));
+}
+
+test room {
+    const areas = [_]Area{
+        .{ .left = 0, .right = 20, .top = 0, .bottom = 50, .side = .left },
+        .{ .left = 70, .right = 100, .top = 10, .bottom = 30, .side = .right },
+    };
+    try testing.expectEqual(Room{ .left = 20, .right = 100, .has_beside = true }, room(&areas, 0, 10, 0, 100));
+    try testing.expectEqual(Room{ .left = 20, .right = 70, .has_beside = true }, room(&areas, 5, 15, 0, 100));
+    try testing.expectEqual(Room{ .left = 0, .right = 100, .has_beside = false }, room(&areas, 50, 60, 0, 100));
+    // A stretch of no height is a line through its top.
+    try testing.expectEqual(Room{ .left = 20, .right = 70, .has_beside = true }, room(&areas, 10, 10, 0, 100));
+    try testing.expectEqual(30, below(&areas, 5, 15));
+    try testing.expectEqual(null, below(&areas, 50, 60));
+}
+
+const geometry = @import("../geometry.zig");
+const Core = @import("../Window.zig");
+const TestWindow = @import("../testing.zig").Window;
+const Ui = @import("../Ui.zig");
+const Rect = geometry.Rect;
+
+/// A view whose root is a flow root 100 logical pixels wide, with texts in a
+/// 16 pixel font, whose glyphs the testing stack makes 8 wide and 12 high on
+/// lines 16 apart, and whose content `declare` writes.
+fn Flow(comptime declare: fn (ui: *Ui) void) type {
+    return struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const root = ui.open(.{ .display = .flow_root, .width = .{ .fixed = 100 } });
+            defer ui.close(root);
+            ui.styleText(.{ .size = 16 });
+            declare(ui);
+        }
+    };
+}
+
+fn rectsOf(window: *TestWindow) []const Rect {
+    return window.core.tapeOf(Core.root).nodes.items(.rect);
+}
+
+fn glyphCorners(window: *TestWindow) ![][2]f32 {
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var corners: std.ArrayList([2]f32) = .empty;
+    errdefer corners.deinit(testing.allocator);
+    for (records) |record| {
+        if (record.kind == .glyph) try corners.append(testing.allocator, .{ record.rect.x, record.rect.y });
+    }
+    return corners.toOwnedSlice(testing.allocator);
+}
+
+fn box(width: f32, height: f32, extra: style.Box) style.Box {
+    var declared = extra;
+    declared.width = .{ .fixed = width };
+    declared.height = .{ .fixed = height };
+    return declared;
+}
+
+fn vertical(top: f32, bottom: f32) style.Margin {
+    return .{ .top = .{ .fixed = top }, .bottom = .{ .fixed = bottom } };
+}
+
+fn declareBeside(ui: *Ui) void {
+    ui.close(ui.open(box(30, 20, .{ .float = .left })));
+    const p = ui.openParagraph(.{}, .{});
+    defer ui.closeParagraph(p);
+    ui.write("aaa bbb ccc ddd eee", .{});
+}
+
+test "lines beside a float are shortened to the room it leaves, and lines below it take the whole width (CSS 2.2 9.5)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Flow(declareBeside), .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    // Two lines are beside the float, which ends at 20, and have 70 of the
+    // 100: "aaa bbb ccc" would be 88.
+    const corners = try glyphCorners(&window);
+    defer testing.allocator.free(corners);
+    try testing.expectEqualSlices([2]f32, &.{
+        .{ 30, 0 },  .{ 38, 0 },  .{ 46, 0 },  .{ 62, 0 },  .{ 70, 0 },  .{ 78, 0 },
+        .{ 30, 16 }, .{ 38, 16 }, .{ 46, 16 }, .{ 62, 16 }, .{ 70, 16 }, .{ 78, 16 },
+        .{ 0, 32 },  .{ 8, 32 },  .{ 16, 32 },
+    }, corners);
+    try testing.expectEqual(Rect{ .w = 100, .h = 48 }, rectsOf(&window)[0]);
+    try testing.expectEqual(Rect{ .w = 30, .h = 20 }, rectsOf(&window)[1]);
+}
+
+fn declareNoRoom(ui: *Ui) void {
+    ui.close(ui.open(box(80, 20, .{ .float = .left })));
+    ui.close(ui.open(box(10, 30, .{ .float = .right })));
+    const p = ui.openParagraph(.{}, .{});
+    defer ui.closeParagraph(p);
+    ui.write("aaaa bb", .{});
+}
+
+test "a line with no room for its first word beside the floats moves down past them (CSS 2.2 9.5)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Flow(declareNoRoom), .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    // Beside both floats 10 is left, and "aaaa" is 32. Below the left one,
+    // 90 is left beside the right one, which holds the whole line.
+    const corners = try glyphCorners(&window);
+    defer testing.allocator.free(corners);
+    try testing.expectEqualSlices([2]f32, &.{ .{ 0, 20 }, .{ 8, 20 }, .{ 16, 20 }, .{ 24, 20 }, .{ 40, 20 }, .{ 48, 20 } }, corners);
+    try testing.expectEqual(36, rectsOf(&window)[3].h);
+}
+
+/// Blocks in flow, which overlap a float where nothing clears it, where a
+/// flex container would start a formatting context and stand clear of it.
+fn declareClearance(ui: *Ui) void {
+    ui.close(ui.open(box(100, 10, .{ .display = .block, .margin = vertical(0, 20) })));
+    ui.close(ui.open(box(20, 50, .{ .float = .left })));
+    ui.close(ui.open(box(100, 10, .{ .display = .block, .clear = .left, .margin = vertical(10, 15) })));
+    ui.close(ui.open(box(100, 10, .{ .display = .block, .margin = vertical(5, 0) })));
+    ui.close(ui.open(box(20, 20, .{ .float = .right })));
+    ui.close(ui.open(box(100, 10, .{ .display = .block, .clear = .both, .margin = vertical(40, 0) })));
+}
+
+test "a block that clears goes below the floats it names, and its margin then collapses with nothing before it (CSS 2.2 9.5.2)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Flow(declareClearance), .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    const rects = rectsOf(&window);
+    // The float stands where an empty block would: after the margin of 20.
+    try testing.expectEqual(Rect{ .y = 30, .w = 20, .h = 50 }, rects[2]);
+    // Without clearance the block would be at 30, beside the float, so it
+    // goes to the float's bottom at 80, and the margins after it collapse
+    // into 15.
+    try testing.expectEqual(Rect{ .y = 80, .w = 100, .h = 10 }, rects[3]);
+    try testing.expectEqual(Rect{ .y = 105, .w = 100, .h = 10 }, rects[4]);
+    // The right float starts at 115 and ends at 135, and the block's margin
+    // of 40 already takes it to 155: no clearance.
+    try testing.expectEqual(Rect{ .x = 80, .y = 115, .w = 20, .h = 20 }, rects[5]);
+    try testing.expectEqual(Rect{ .y = 155, .w = 100, .h = 10 }, rects[6]);
+    try testing.expectEqual(165, rects[0].h);
+}
+
+fn declareContained(ui: *Ui) void {
+    {
+        const own = ui.open(.{ .display = .flow_root, .padding = .all(5) });
+        defer ui.close(own);
+        ui.close(ui.open(box(20, 30, .{ .float = .left })));
+    }
+    {
+        const plain = ui.open(.{ .display = .block, .padding = .{ .left = 10 } });
+        defer ui.close(plain);
+        ui.close(ui.open(box(20, 40, .{ .float = .left, .margin = .{ .left = .{ .fixed = 3 } } })));
+    }
+    ui.close(ui.open(box(30, 10, .{ .float = .left })));
+    const holder = ui.open(.{ .display = .block, .float = .right, .padding = .all(2) });
+    defer ui.close(holder);
+    ui.close(ui.open(box(10, 15, .{ .float = .left })));
+    ui.close(ui.open(box(10, 25, .{ .float = .left })));
+}
+
+test "a flow root and a float grow to hold their floats, and a block in flow holds none (CSS 2.2 10.6.7)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Flow(declareContained), .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    const rects = rectsOf(&window);
+    try testing.expectEqual(Rect{ .w = 100, .h = 40 }, rects[1]);
+    try testing.expectEqual(Rect{ .x = 5, .y = 5, .w = 20, .h = 30 }, rects[2]);
+    // The block in flow has no height, and its float goes to the left of
+    // its content box, with its margin, and reaches past it.
+    try testing.expectEqual(Rect{ .y = 40, .w = 100, .h = 0 }, rects[3]);
+    try testing.expectEqual(Rect{ .x = 13, .y = 40, .w = 20, .h = 40 }, rects[4]);
+    // The next float stands beside that one, in the same context.
+    try testing.expectEqual(Rect{ .x = 33, .y = 40, .w = 30, .h = 10 }, rects[5]);
+    // A float shrinks to fit its floats side by side, grows to hold them,
+    // and what is inside it moves with it.
+    try testing.expectEqual(Rect{ .x = 76, .y = 40, .w = 24, .h = 29 }, rects[6]);
+    try testing.expectEqual(Rect{ .x = 78, .y = 42, .w = 10, .h = 15 }, rects[7]);
+    try testing.expectEqual(Rect{ .x = 88, .y = 42, .w = 10, .h = 25 }, rects[8]);
+    try testing.expectEqual(80, rects[0].h);
+}
+
+fn declareInFlex(ui: *Ui) void {
+    const row = ui.open(.{ .direction = .row });
+    defer ui.close(row);
+    ui.close(ui.open(box(20, 10, .{})));
+    ui.close(ui.open(box(30, 10, .{ .float = .right })));
+}
+
+test "a child of a flex container does not float" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Flow(declareInFlex), .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    try testing.expectEqual(Rect{ .x = 20, .w = 30, .h = 10 }, rectsOf(&window)[3]);
+}
+
+test "a warm frame of floats and a paragraph around them allocates nothing" {
+    var failing: std.testing.FailingAllocator = .init(testing.allocator, .{});
+    var window: TestWindow = try .init(failing.allocator(), testing.io, Flow(declareBeside), .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    // The second frame is the first to fill the second of the tape's two
+    // lists of texts, so the third is the first steady one.
+    window.invalidate();
+    try window.frame();
+    const before = failing;
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(before.allocations, failing.allocations);
+    try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
+    const corners = try glyphCorners(&window);
+    defer testing.allocator.free(corners);
+    try testing.expectEqual([2]f32{ 30, 0 }, corners[0]);
+    try testing.expectEqual([2]f32{ 0, 32 }, corners[12]);
+}
+
+/// A view like `Flow(declareBeside)` whose float comes and goes with
+/// `has_float`.
+const Toggled = struct {
+    pub const Props = struct { has_float: *const bool };
+
+    pub fn render(_: *Toggled, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .display = .flow_root, .width = .{ .fixed = 100 } });
+        defer ui.close(root);
+        ui.styleText(.{ .size = 16 });
+        if (props.has_float.*) ui.close(ui.open(box(30, 20, .{ .float = .left })));
+        const p = ui.openParagraph(.{ .width = .fill }, .{});
+        defer ui.closeParagraph(p);
+        ui.write("aaa bbb ccc ddd eee", .{});
+    }
+};
+
+fn paragraphLayouts(window: *TestWindow) u32 {
+    return window.core.tapeOf(Core.root).paragraphScratch().?.kept.items[0].layouts;
+}
+
+test "a frame in which nothing moved lays no line out again, and a paragraph whose float goes is laid out without it in the same frame" {
+    var has_float = true;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Toggled, .{ .has_float = &has_float }, .{});
+    defer window.deinit();
+    try window.frame();
+    const layouts = paragraphLayouts(&window);
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(layouts, paragraphLayouts(&window));
+    try testing.expectEqual(48, rectsOf(&window)[0].h);
+
+    has_float = false;
+    window.invalidate();
+    try window.frame();
+    // "aaa bbb ccc" fits the whole width: two lines.
+    const corners = try glyphCorners(&window);
+    defer testing.allocator.free(corners);
+    try testing.expectEqual([2]f32{ 0, 0 }, corners[0]);
+    try testing.expectEqual([2]f32{ 0, 16 }, corners[9]);
+    try testing.expectEqual(32, rectsOf(&window)[0].h);
+}
+
+fn declareAvoiding(ui: *Ui) void {
+    ui.close(ui.open(box(30, 20, .{ .float = .left })));
+    {
+        const narrowed = ui.open(.{ .display = .flow_root });
+        defer ui.close(narrowed);
+        ui.close(ui.open(.{ .height = .{ .fixed = 10 }, .width = .fill }));
+    }
+    ui.close(ui.open(box(80, 5, .{ .display = .flow_root })));
+}
+
+test "a box that starts a block formatting context stands clear of the floats beside it (CSS 2.2 9.5)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Flow(declareAvoiding), .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    const rects = rectsOf(&window);
+    // Its width is `auto`, so it narrows to the 70 beside the float, and
+    // what is inside it with it.
+    try testing.expectEqual(Rect{ .x = 30, .w = 70, .h = 10 }, rects[2]);
+    try testing.expectEqual(Rect{ .x = 30, .w = 70, .h = 10 }, rects[3]);
+    // 80 does not fit beside the float, so it goes below it.
+    try testing.expectEqual(Rect{ .y = 20, .w = 80, .h = 5 }, rects[4]);
+    try testing.expectEqual(25, rects[0].h);
+}

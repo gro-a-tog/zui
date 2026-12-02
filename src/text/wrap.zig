@@ -157,6 +157,11 @@ fn shorten(bytes: []const u8, glyphs: []const text.ShapedGlyph, row: Row, room: 
 /// multiplication by the scale, so the two can differ in the last bits.
 pub const tolerance = 1.0 / 64.0;
 
+/// How much narrower than the width layout gave it a box may end up, in
+/// device pixels, once its two edges have each moved to the nearest device
+/// pixel: less than half a pixel at each edge.
+pub const snap = 1.0;
+
 /// Cuts a line into rows no wider than `limit` where it can, and returns the
 /// rows it wrote into `out`.
 ///
