@@ -1006,6 +1006,8 @@ fn rewrite(core: *Core, element: Moved) bool {
     const found = tape.targetOf(element.node) orelse return false;
     const target = &tape.targets.items[found];
     if (target.record == Tape.Target.no_record) return false;
+    // A part of a table paints its background in a record for each cell.
+    if (scene.tablePieces(tape, element.node) != null) return false;
     const nodes = tape.nodes.slice();
     if (element.opacity) {
         if (nodes.items(.kind)[element.node] != .box) return false;

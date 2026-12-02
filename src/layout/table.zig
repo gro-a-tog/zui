@@ -1208,6 +1208,35 @@ pub const Table = struct {
         return .{ .x = columns[first].offset, .y = top, .w = last.offset + last.size - columns[first].offset, .h = bottom - top };
     }
 
+    /// The rectangle a part of the table takes, as `rowRect`,
+    /// `rowGroupRect` and `columnsRect` give it, a column with the columns
+    /// after it that its element stands for.
+    fn partRect(table: *const Table, part: Scratch.Part) geometry.Rect {
+        return switch (part) {
+            .row => |r| table.rowRect(r),
+            .row_group => |g| table.rowGroupRect(g),
+            .column_group => |g| table.columnsRect(table.column_groups.items[g].first, table.column_groups.items[g].count),
+            .column => |c| {
+                const columns = table.columns.items;
+                var count: usize = 1;
+                while (c + count < columns.len and columns[c + count].node == columns[c].node) count += 1;
+                return table.columnsRect(c, count);
+            },
+        };
+    }
+
+    /// Whether `cell` starts in a part of the table: its first row is the
+    /// row or one of the group's, or its first column one of the column
+    /// element's or of the group's.
+    fn holds(table: *const Table, part: Scratch.Part, cell: Cell) bool {
+        return switch (part) {
+            .row => |r| cell.row == r,
+            .row_group => |g| table.rows.items[cell.row].group == g,
+            .column => |c| table.columns.items[cell.column].node == table.columns.items[c].node,
+            .column_group => |g| table.columns.items[cell.column].group == g,
+        };
+    }
+
     fn firstOffset(table: *const Table) f32 {
         return if (table.columns.items.len != 0) table.columns.items[0].offset else 0;
     }
@@ -1248,6 +1277,26 @@ fn isZero(width: Width) bool {
         .fixed => |length| length == 0,
         .percent => |fraction| fraction == 0,
     };
+}
+
+/// The style a collapsed border draws in: `inset` as `ridge` and `outset`
+/// as `groove`, and the others as themselves (CSS 2.2 §17.6.3), as WebKit's
+/// `collapsedBorderStyle` maps them.
+fn collapsedStyle(border_style: style.BorderStyle) style.BorderStyle {
+    return switch (border_style) {
+        .inset => .ridge,
+        .outset => .groove,
+        else => border_style,
+    };
+}
+
+/// The part of `rect` that starts `from` into its thickness and is `width`
+/// thick, across a row line, or down a column line when `is_down`.
+fn strip(rect: geometry.Rect, is_down: bool, from: f32, width: f32) geometry.Rect {
+    return if (is_down)
+        .{ .x = rect.x + from, .y = rect.y, .w = width, .h = rect.h }
+    else
+        .{ .x = rect.x, .y = rect.y + from, .w = rect.w, .h = width };
 }
 
 /// How a border style ranks in a conflict of borders of one width:
@@ -1320,6 +1369,10 @@ pub const Role = enum(u4) {
     cell,
     /// A box that a cell CSS makes holds.
     content,
+    /// A part of a table whose parent lays its children out as flex or
+    /// grid items, which css-display-3 §2.7 makes a block: no part of a
+    /// table around it, and a host where it holds only parts of one.
+    block,
 };
 
 /// Where an element stands in the tables of a tape.
@@ -1334,24 +1387,47 @@ pub const Place = struct {
 
 /// What an element of a table paints in place of its declared background
 /// and border: in the collapsing model, a table its background alone, and
-/// a cell its background inside its collapsed borders and, the last cell of
-/// its table, every collapsed border of the table after it; in the
-/// separated model, an empty cell that hides nothing at all.
+/// a cell its background and, the last cell of its table, every collapsed
+/// border of the table after it; in the separated model, an empty cell
+/// that hides nothing at all; and in both, a row, a group of rows, a column
+/// or a group of columns its background under each cell it holds.
 pub const Substitute = struct {
     node: u32,
-    kind: enum(u1) { background, hidden },
+    kind: enum(u2) { background, hidden, cells },
     /// Where its background goes.
     rect: geometry.Rect = .{},
     /// The borders it paints after its background, as a range of
     /// `Scratch.segments`.
     first: u32 = 0,
     end: u32 = 0,
+    /// Of kind `cells`, the rectangles of the cells its background goes
+    /// under, as a range of `Scratch.pieces`.
+    first_piece: u32 = 0,
+    end_piece: u32 = 0,
+
+    /// How many records it paints its background with, which a look
+    /// rewrites: one for each cell of kind `cells`, and never none, so
+    /// that a look has a record to rewrite.
+    pub fn backgroundCount(substitute: Substitute) u32 {
+        return switch (substitute.kind) {
+            .background, .hidden => 1,
+            .cells => @max(substitute.end_piece - substitute.first_piece, 1),
+        };
+    }
 };
 
-/// A collapsed border of one edge of a grid, as the rectangle it fills.
+/// A collapsed border of one edge of a grid, or a part of one, as the
+/// rectangle it fills.
 pub const Segment = struct {
     rect: geometry.Rect,
     color: Color,
+    /// How it draws: `solid` fills `rect`, and `dashed`, `dotted`,
+    /// `inset` and `outset` draw it as one side of a box in that style, the
+    /// top side along a row line and the left side down a column line. A
+    /// `double`, `groove` or `ridge` border is two segments of these.
+    style: style.BorderStyle = .solid,
+    /// Whether it runs down a column line.
+    is_down: bool = false,
     /// What it won its edge with, which orders the borders that meet at a
     /// joint: the one that ranks first paints last, over the others.
     rank: Rank,
@@ -1393,6 +1469,9 @@ pub const Scratch = struct {
     /// collapsed borders they paint.
     substitutes: std.ArrayList(Substitute) = .empty,
     segments: std.ArrayList(Segment) = .empty,
+    /// Written by `preparePaint`: the cells under which the substitutes of
+    /// kind `cells` paint their backgrounds.
+    pieces: std.ArrayList(geometry.Rect) = .empty,
     /// Scratch of `preparePaint`: where each line of a grid lies.
     lines: std.ArrayList(f32) = .empty,
 
@@ -1404,6 +1483,7 @@ pub const Scratch = struct {
         scratch.index.deinit(gpa);
         scratch.substitutes.deinit(gpa);
         scratch.segments.deinit(gpa);
+        scratch.pieces.deinit(gpa);
         scratch.lines.deinit(gpa);
         scratch.* = undefined;
     }
@@ -1428,6 +1508,7 @@ pub const Scratch = struct {
         const gpa = scratch.gpa;
         scratch.substitutes.clearRetainingCapacity();
         scratch.segments.clearRetainingCapacity();
+        scratch.pieces.clearRetainingCapacity();
         const nodes = tape.nodes.slice();
         try scratch.index.resize(gpa, nodes.len);
         @memset(scratch.index.items, Tape.Flexbox.none);
@@ -1444,17 +1525,16 @@ pub const Scratch = struct {
         });
         if (!has_table) return false;
         const rects = nodes.items(.rect);
-        const paints = nodes.items(.paint);
         for (scratch.tables.items[0..scratch.count]) |*table| {
             // A row, a group or a column draws no border of its own in
             // either model: in the separated one it has none, and in the
             // collapsing one its border is a candidate of the grid's edges
             // (CSS 2.2 sections 17.6.1 and 17.6.2).
-            for (table.rows.items) |row| try scratch.backgroundOnly(row.node, rects, paints);
-            for (table.row_groups.items) |group| try scratch.backgroundOnly(group.node, rects, paints);
-            for (table.column_groups.items) |group| try scratch.backgroundOnly(group.node, rects, paints);
+            for (table.rows.items, 0..) |row, r| try scratch.underCells(tape, table, row.node, .{ .row = @intCast(r) });
+            for (table.row_groups.items, 0..) |group, g| try scratch.underCells(tape, table, group.node, .{ .row_group = @intCast(g) });
+            for (table.column_groups.items, 0..) |group, g| try scratch.underCells(tape, table, group.node, .{ .column_group = @intCast(g) });
             for (table.columns.items, 0..) |column, c| {
-                if (c == 0 or table.columns.items[c - 1].node != column.node) try scratch.backgroundOnly(column.node, rects, paints);
+                if (c == 0 or table.columns.items[c - 1].node != column.node) try scratch.underCells(tape, table, column.node, .{ .column = @intCast(c) });
             }
             if (table.is_anonymous) continue;
             if (table.options.is_collapsed) {
@@ -1474,21 +1554,68 @@ pub const Scratch = struct {
         return scratch.substitutes.items.len != 0;
     }
 
-    /// Makes element `n`, when it has one and declares a border, paint its
-    /// background alone.
-    fn backgroundOnly(scratch: *Scratch, n: u32, rects: []const geometry.Rect, paints: []const Tape.Paint) Allocator.Error!void {
+    /// A part of a table that holds cells: a row, a group of rows, the
+    /// column at an index with the columns after it that its element
+    /// stands for, or a group of columns, each by its index in the table.
+    const Part = union(enum) { row: u32, row_group: u32, column: u32, column_group: u32 };
+
+    /// Makes element `n`, which is `part` of `table`, paint its background
+    /// under each cell it holds and no border, as WebKit's
+    /// `RenderTableCell::paintBackgroundsBehindCell` paints the background
+    /// of a cell's column group, column, row group and row over the cell's
+    /// border box. So it shows neither in the spacing between cells nor
+    /// where no cell is (CSS 2.2 §17.5.1, the table layers). A cell takes
+    /// the column and the row it starts in, and an empty cell that hides
+    /// in the separated model takes none. An element with a decor keeps
+    /// it over its whole rectangle, and loses only its border.
+    fn underCells(scratch: *Scratch, tape: *const Tape, table: *const Table, n: u32, part: Part) Allocator.Error!void {
         if (n == none) return;
-        const widths = paints[n].border_widths;
-        if (widths.top == 0 and widths.right == 0 and widths.bottom == 0 and widths.left == 0) return;
-        try scratch.substitutes.append(scratch.gpa, .{ .node = n, .kind = .background, .rect = rects[n] });
+        const gpa = scratch.gpa;
+        const nodes = tape.nodes.slice();
+        const rects = nodes.items(.rect);
+        const paint = nodes.items(.paint)[n];
+        const widths = paint.border_widths;
+        const has_border = widths.top != 0 or widths.right != 0 or widths.bottom != 0 or widths.left != 0;
+        if (tape.decorOf(n) != null) {
+            if (has_border) try scratch.substitutes.append(gpa, .{ .node = n, .kind = .background, .rect = rects[n] });
+            return;
+        }
+        const has_look = if (tape.targetOf(n)) |found| tape.targets.items[found].flags.hasAny(.looks) else false;
+        if (paint.background.a == 0 and !has_look and !has_border) return;
+        // The part's rectangle less the one its table gave it is the corner
+        // of the table's content box, from which a cell CSS made sits.
+        const own = table.partRect(part);
+        const x = rects[n].x - own.x;
+        const y = rects[n].y - own.y;
+        const first: u32 = @intCast(scratch.pieces.items.len);
+        for (table.cells.items, 0..) |cell, i| {
+            if (!table.holds(part, cell)) continue;
+            if (!table.options.is_collapsed and cell.hides_empty and !cell.has_children) continue;
+            try scratch.pieces.append(gpa, if (cell.node != none) rects[cell.node] else .{
+                .x = x + table.cellLeft(i),
+                .y = y + table.cellTop(i),
+                .w = table.cellWidth(i),
+                .h = table.cellHeight(i),
+            });
+        }
+        try scratch.substitutes.append(gpa, .{
+            .node = n,
+            .kind = .cells,
+            .rect = rects[n],
+            .first_piece = first,
+            .end_piece = @intCast(scratch.pieces.items.len),
+        });
     }
 
     /// The substitutes of a collapsing table and its cells, and its
-    /// collapsed borders. A border of an edge covers the joints at its ends
-    /// as far as the borders across them reach, and the borders paint in
-    /// the order of what they won their edges with, so that at a joint the
-    /// one that ranks first lies over the others, as WebKit paints them.
-    /// A border paints as a solid rectangle whatever its style.
+    /// collapsed borders. A cell paints its background over its border
+    /// box, under the halves of its collapsed borders, as WebKit's
+    /// `RenderTableCell::paintBoxDecorations` does, so that the gaps of a
+    /// dashed border show it. A border of an edge covers the joints at its
+    /// ends as far as the borders across them reach, draws in the style
+    /// that won its edge, and paints in the order of what it won its edge
+    /// with, so that at a joint the one that ranks first lies over the
+    /// others, as WebKit paints them.
     fn collapsedSubstitutes(scratch: *Scratch, table: *const Table, rects: []const geometry.Rect) Allocator.Error!void {
         const gpa = scratch.gpa;
         const scale = table.options.scale;
@@ -1512,20 +1639,7 @@ pub const Scratch = struct {
         const first: u32 = @intCast(scratch.segments.items.len);
         for (table.cells.items) |cell| {
             if (cell.node == none) continue;
-            const rect = rects[cell.node];
-            const padding = paddingOf(cell);
-            const left = cell.used.left - padding.left;
-            const top = cell.used.top - padding.top;
-            try scratch.substitutes.append(gpa, .{
-                .node = cell.node,
-                .kind = .background,
-                .rect = .{
-                    .x = rect.x + left,
-                    .y = rect.y + top,
-                    .w = @max(rect.w - left - (cell.used.right - padding.right), 0),
-                    .h = @max(rect.h - top - (cell.used.bottom - padding.bottom), 0),
-                },
-            });
+            try scratch.substitutes.append(gpa, .{ .node = cell.node, .kind = .background, .rect = rects[cell.node] });
         }
         for (0..rows + 1) |y| {
             for (0..count) |c| {
@@ -1537,12 +1651,12 @@ pub const Scratch = struct {
                 if (std.math.isNan(line) or std.math.isNan(start) or std.math.isNan(end)) continue;
                 const reach_start = halfBefore(table.widestDown(y, c), scale);
                 const reach_end = halfAfter(table.widestDown(y, c + 1), scale);
-                try scratch.appendSegment(edge, .{
+                try scratch.appendEdge(edge, .{
                     .x = start - reach_start,
                     .y = line - halfBefore(edge, scale),
                     .w = end + reach_end - (start - reach_start),
                     .h = halfBefore(edge, scale) + halfAfter(edge, scale),
-                });
+                }, false, scale);
             }
         }
         for (0..rows) |r| {
@@ -1555,12 +1669,12 @@ pub const Scratch = struct {
                 if (std.math.isNan(line) or std.math.isNan(start) or std.math.isNan(end)) continue;
                 const reach_start = halfBefore(table.widestAcross(r, x), scale);
                 const reach_end = halfAfter(table.widestAcross(r + 1, x), scale);
-                try scratch.appendSegment(edge, .{
+                try scratch.appendEdge(edge, .{
                     .x = line - halfBefore(edge, scale),
                     .y = start - reach_start,
                     .w = halfBefore(edge, scale) + halfAfter(edge, scale),
                     .h = end + reach_end - (start - reach_start),
-                });
+                }, true, scale);
             }
         }
         const segments = scratch.segments.items[first..];
@@ -1573,10 +1687,41 @@ pub const Scratch = struct {
         }
     }
 
-    fn appendSegment(scratch: *Scratch, edge: Edge, rect: geometry.Rect) Allocator.Error!void {
+    /// Appends the segments that draw the border of `edge` over `rect`,
+    /// down a column line when `is_down`, as WebKit's
+    /// `BorderPainter::drawLineForBoxSide` draws a side of a cell's
+    /// collapsed border: `double` as two lines each a third of the width,
+    /// rounded up to a device pixel, or solid under three device pixels,
+    /// and `groove` and `ridge` as two halves split on the device pixel at
+    /// or past the middle, the first drawn as `inset` or `outset` draws a
+    /// top or a left side and the second as the other. `inset` draws as
+    /// `ridge` and `outset` as `groove` (CSS 2.2 §17.6.3).
+    fn appendEdge(scratch: *Scratch, edge: Edge, rect: geometry.Rect, is_down: bool, scale: f32) Allocator.Error!void {
+        const thickness = if (is_down) rect.w else rect.h;
+        switch (collapsedStyle(edge.side.style)) {
+            .double => if (thickness * scale >= 3) {
+                const third = @ceil(thickness / 3 * scale) / scale;
+                try scratch.appendSegment(edge, strip(rect, is_down, 0, third), .solid, is_down);
+                try scratch.appendSegment(edge, strip(rect, is_down, thickness - third, third), .solid, is_down);
+            } else try scratch.appendSegment(edge, rect, .solid, is_down),
+            .groove, .ridge => |kind| {
+                const start = if (is_down) rect.x else rect.y;
+                const middle = @ceil((start + thickness / 2) * scale) / scale - start;
+                const outer: style.BorderStyle = if (kind == .groove) .inset else .outset;
+                const inner: style.BorderStyle = if (kind == .groove) .outset else .inset;
+                if (middle > 0) try scratch.appendSegment(edge, strip(rect, is_down, 0, middle), outer, is_down);
+                if (thickness > middle) try scratch.appendSegment(edge, strip(rect, is_down, middle, thickness - middle), inner, is_down);
+            },
+            else => |kind| try scratch.appendSegment(edge, rect, kind, is_down),
+        }
+    }
+
+    fn appendSegment(scratch: *Scratch, edge: Edge, rect: geometry.Rect, segment_style: style.BorderStyle, is_down: bool) Allocator.Error!void {
         try scratch.segments.append(scratch.gpa, .{
             .rect = rect,
             .color = edge.side.color,
+            .style = segment_style,
+            .is_down = is_down,
             .rank = .{ .width = edge.side.width, .style = styleRank(edge.side.style), .precedence = edge.precedence },
         });
     }
@@ -1733,11 +1878,12 @@ pub fn gather(scratch: *Scratch, source: Source) Allocator.Error!bool {
     scratch.count = 0;
     try scratch.places.resize(gpa, len);
     @memset(scratch.places.items, .{});
+    markBlocks(scratch.places.items, &source);
     for (0..len) |n| {
         if (source.kinds[n] != .box or source.ends[n] == n + 1) continue;
         const display = source.displayOf(n);
         const is_table = display.isTable();
-        if (!is_table and !isHost(&source, n)) continue;
+        if (!is_table and !isHost(&source, scratch.places.items, n)) continue;
         if (scratch.count == scratch.tables.items.len) try scratch.tables.append(gpa, .empty);
         const index = scratch.count;
         scratch.count += 1;
@@ -1747,13 +1893,28 @@ pub fn gather(scratch: *Scratch, source: Source) Allocator.Error!bool {
     return scratch.count != 0;
 }
 
+/// Marks each part of a table whose parent lays its children out as flex
+/// or grid items with the role `block`, as css-display-3 §2.7 blockifies a
+/// flex item. zui's default box is a flex container, and a grid container
+/// has its `display`. A parent whose `display` is `contents` gives its
+/// children to its own parent.
+fn markBlocks(places: []Place, source: *const Source) void {
+    for (0..source.kinds.len) |n| {
+        if (source.kinds[n] != .box or source.ends[n] == n + 1 or source.displayOf(n) != .flex) continue;
+        var children: Children = .init(source, n);
+        while (children.next()) |c| {
+            if (source.kinds[c] == .box and source.displayOf(c).isTablePart()) places[c].role = .block;
+        }
+    }
+}
+
 /// Whether element `n`, which is no table, holds only parts of a table and
 /// at least one, so that CSS makes a table around them. Only a block
-/// container does: the children of a flex or a grid container are its
-/// items, whose `display` CSS makes a block's (css-display-3
-/// §transformations), and zui's default box is a flex container.
-fn isHost(source: *const Source, n: usize) bool {
-    if (!source.displayOf(n).isBlockContainer()) return false;
+/// container does, a part that `markBlocks` made a block among them: the
+/// children of a flex or a grid container are its items, whose `display`
+/// CSS makes a block's (css-display-3 §2.7).
+fn isHost(source: *const Source, places: []const Place, n: usize) bool {
+    if (!source.displayOf(n).isBlockContainer() and places[n].role != .block) return false;
     var children: Children = .init(source, n);
     var has_part = false;
     while (children.next()) |c| {
@@ -2247,6 +2408,7 @@ test "a collapsed border splits on a device pixel, the odd one after the line" {
 
 const Harness = @import("../testing.zig").Harness;
 const Ui = @import("../Ui.zig");
+const scene = @import("../scene.zig");
 
 fn fixedBox(ui: *Ui, id: Tape.Id, w: f32, h: f32) void {
     ui.close(ui.open(.{ .id = id, .width = .{ .fixed = w }, .height = .{ .fixed = h } }));
@@ -2497,13 +2659,14 @@ test "a collapsing table paints each edge's border once, the wider over the narr
     const blue: Color = .rgb(0x0000ff);
     const red: Color = .rgb(0xff0000);
     const yellow: Color = .rgb(0xffff00);
-    // The table's background with no border of its own, each cell's
-    // inside its borders, and then the borders: the 1-pixel red one between
-    // the cells first, under the 2-pixel blue ones of the table's edges.
+    // The table's background with no border of its own, each cell's over
+    // its border box, under the halves of its borders, and then the
+    // borders: the 1-pixel red one between the cells first, under the
+    // 2-pixel blue ones of the table's edges.
     const expected = [_]Expected{
         .{ .rect = .{ .w = 45, .h = 14 }, .color = .rgb(0xffffff) },
-        .{ .rect = .{ .x = 2, .y = 2, .w = 20, .h = 10 }, .color = yellow },
-        .{ .rect = .{ .x = 23, .y = 2, .w = 20, .h = 10 }, .color = yellow },
+        .{ .rect = .{ .x = 1, .y = 1, .w = 21, .h = 12 }, .color = yellow },
+        .{ .rect = .{ .x = 22, .y = 1, .w = 22, .h = 12 }, .color = yellow },
         .{ .rect = .{ .x = 22, .w = 1, .h = 14 }, .color = red },
         .{ .rect = .{ .w = 23, .h = 2 }, .color = blue },
         .{ .rect = .{ .x = 22, .w = 23, .h = 2 }, .color = blue },
@@ -2556,4 +2719,198 @@ test "a table narrower than its columns' largest widths gives them less, and the
     try testing.expectEqual(long.h, short.h);
     try testing.expect(long.h >= 2 * 15);
     try testing.expectEqual(120, (try driver.find(.{ .id = .named("table") })).rect.w);
+}
+
+const StyledBorder = struct {
+    pub const Props = struct { border_style: style.BorderStyle };
+
+    pub fn render(_: *StyledBorder, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const table = ui.open(.{
+            .display = .table,
+            .border_collapse = .collapse,
+            .border = .{ .widths = .all(6), .color = .rgb(0x0000ff), .styles = .all(props.border_style) },
+        });
+        defer ui.close(table);
+        const row = ui.open(.{ .display = .table_row });
+        defer ui.close(row);
+        const cell = ui.open(.{ .display = .table_cell });
+        defer ui.close(cell);
+        fixedBox(ui, .none, 20, 10);
+    }
+};
+
+/// The records of the collapsed borders of a table whose 6-pixel border of
+/// `border_style` wins every edge around its one cell of 20 by 10, and what
+/// each draws: the top edge first, then the bottom, the left and the right.
+fn styledBorders(border_style: style.BorderStyle) ![]scene.Record {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(StyledBorder, .{ .border_style = border_style }, .{ .size = .{ .w = 100, .h = 50 } });
+    return driver.records(testing.allocator);
+}
+
+fn expectSide(record: scene.Record, rect: geometry.Rect, top: style.BorderStyle, left: style.BorderStyle) !void {
+    try testing.expectEqual(rect, record.rect);
+    try testing.expectEqual(style.BorderStyles{ .top = top, .right = if (top == .solid) .solid else .hidden, .bottom = if (top == .solid) .solid else .hidden, .left = left }, record.stylesOf());
+}
+
+test "a collapsed border draws in the style that won its edge (CSS 2.2 §17.6.2.1, §17.6.3)" {
+    const blue: Color = .rgb(0x0000ff);
+    {
+        // A dashed edge is one side of a box, along the row line or down
+        // the column line, so that its dashes run along the edge.
+        const records = try styledBorders(.dashed);
+        defer testing.allocator.free(records);
+        try testing.expectEqual(4, records.len);
+        try expectSide(records[0], .{ .w = 32, .h = 6 }, .dashed, .hidden);
+        try testing.expectEqual(blue, records[0].border_color);
+        try expectSide(records[1], .{ .y = 16, .w = 32, .h = 6 }, .dashed, .hidden);
+        try expectSide(records[2], .{ .w = 6, .h = 22 }, .hidden, .dashed);
+        try expectSide(records[3], .{ .x = 26, .w = 6, .h = 22 }, .hidden, .dashed);
+    }
+    {
+        // A double edge is two solid lines, each a third of its width.
+        const records = try styledBorders(.double);
+        defer testing.allocator.free(records);
+        try testing.expectEqual(8, records.len);
+        try expectSide(records[0], .{ .w = 32, .h = 2 }, .solid, .solid);
+        try testing.expectEqual(blue, records[0].color);
+        try expectSide(records[1], .{ .y = 4, .w = 32, .h = 2 }, .solid, .solid);
+        try expectSide(records[4], .{ .w = 2, .h = 22 }, .solid, .solid);
+        try expectSide(records[5], .{ .x = 4, .w = 2, .h = 22 }, .solid, .solid);
+    }
+    {
+        // A groove's outer half sinks and its inner half rises.
+        const records = try styledBorders(.groove);
+        defer testing.allocator.free(records);
+        try testing.expectEqual(8, records.len);
+        try expectSide(records[0], .{ .w = 32, .h = 3 }, .inset, .hidden);
+        try expectSide(records[1], .{ .y = 3, .w = 32, .h = 3 }, .outset, .hidden);
+        try expectSide(records[6], .{ .x = 26, .w = 3, .h = 22 }, .hidden, .inset);
+        try expectSide(records[7], .{ .x = 29, .w = 3, .h = 22 }, .hidden, .outset);
+    }
+    {
+        // A collapsed `inset` draws as `ridge`, raised and then sunk.
+        const records = try styledBorders(.inset);
+        defer testing.allocator.free(records);
+        try testing.expectEqual(8, records.len);
+        try expectSide(records[0], .{ .w = 32, .h = 3 }, .outset, .hidden);
+        try expectSide(records[1], .{ .y = 3, .w = 32, .h = 3 }, .inset, .hidden);
+    }
+}
+
+const RowUnderCells = struct {
+    pub const Props = struct { collapse: style.BorderCollapse = .separate };
+
+    pub fn render(_: *RowUnderCells, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const table = ui.open(.{ .display = .table, .border_spacing = .all(4), .border_collapse = props.collapse });
+        defer ui.close(table);
+        const row = ui.open(.{ .id = .named("row"), .display = .table_row, .background = .rgb(0xff0000), .hover = .{ .background = .rgb(0x0000ff) } });
+        defer ui.close(row);
+        inline for (.{ "a", "b" }) |name| {
+            const cell = ui.open(.{ .id = .named(name), .display = .table_cell });
+            defer ui.close(cell);
+            fixedBox(ui, .none, 20, 10);
+        }
+        // An empty cell that hides paints nothing, and its row nothing
+        // under it, in the separated model.
+        ui.close(ui.open(.{ .id = .named("empty"), .display = .table_cell, .empty_cells = .hide, .width = .{ .fixed = 8 } }));
+    }
+};
+
+test "a row paints its background under each of its cells and not in the spacing (CSS 2.2 §17.5.1)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(RowUnderCells, .{}, .{ .size = .{ .w = 100, .h = 50 } });
+    const records = try driver.records(testing.allocator);
+    defer testing.allocator.free(records);
+    const red: Color = .rgb(0xff0000);
+    const a = (try driver.find(.{ .id = .named("a") })).rect;
+    const b = (try driver.find(.{ .id = .named("b") })).rect;
+    try testing.expectEqual(geometry.Rect{ .x = 4, .y = 4, .w = 20, .h = 10 }, a);
+    var painted: [4]geometry.Rect = undefined;
+    var count: usize = 0;
+    for (records) |record| {
+        if (!std.meta.eql(record.color, red)) continue;
+        painted[count] = record.rect;
+        count += 1;
+    }
+    try testing.expectEqual(2, count);
+    try testing.expectEqual(a, painted[0]);
+    try testing.expectEqual(b, painted[1]);
+}
+
+test "in the collapsing model a row paints its background under every cell, an empty one too" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(RowUnderCells, .{ .collapse = .collapse }, .{ .size = .{ .w = 100, .h = 50 } });
+    const records = try driver.records(testing.allocator);
+    defer testing.allocator.free(records);
+    // The row has no spacing, and the empty cell does not hide.
+    var count: usize = 0;
+    for (records) |record| count += @intFromBool(std.meta.eql(record.color, Color.rgb(0xff0000)));
+    try testing.expectEqual(3, count);
+}
+
+test "a row's look recolors its background under every cell, and not across the spacing" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var driver = try harness.openWindow(RowUnderCells, .{}, .{ .size = .{ .w = 100, .h = 50 } });
+    try driver.hover(.{ .id = .named("a") });
+    const records = try driver.records(testing.allocator);
+    defer testing.allocator.free(records);
+    const blue: Color = .rgb(0x0000ff);
+    var painted: [4]geometry.Rect = undefined;
+    var count: usize = 0;
+    for (records) |record| {
+        if (std.meta.eql(record.color, Color.rgb(0xff0000))) return error.TestUnexpectedResult;
+        if (!std.meta.eql(record.color, blue)) continue;
+        painted[count] = record.rect;
+        count += 1;
+    }
+    try testing.expectEqual(2, count);
+    try testing.expectEqual((try driver.find(.{ .id = .named("a") })).rect, painted[0]);
+    try testing.expectEqual((try driver.find(.{ .id = .named("b") })).rect, painted[1]);
+}
+
+const FlexParts = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *FlexParts, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .direction = .row, .width = .fill, .height = .fill });
+        defer ui.close(root);
+        {
+            // A row in a flex container is a block, which stacks its
+            // children whatever its own direction says.
+            const part = ui.open(.{ .id = .named("part"), .display = .table_row, .direction = .row, .width = .{ .fixed = 60 } });
+            defer ui.close(part);
+            fixedBox(ui, .named("first"), 30, 10);
+            fixedBox(ui, .named("second"), 40, 10);
+        }
+        // A group in a flex container is a block too, and the cells in it,
+        // whose parent is then no table part, get the row and the table CSS
+        // makes, which put them side by side.
+        const group = ui.open(.{ .id = .named("group"), .display = .table_row_group, .direction = .column });
+        defer ui.close(group);
+        inline for (.{ "c1", "c2" }) |name| {
+            const cell = ui.open(.{ .id = .named(name), .display = .table_cell });
+            defer ui.close(cell);
+            fixedBox(ui, .none, 30, 10);
+        }
+    }
+};
+
+test "a part of a table in a flex container is a block (css-display-3 §2.7)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(FlexParts, .{}, .{ .size = .{ .w = 300, .h = 100 } });
+    try expectRect(driver, .named("first"), .{ .w = 30, .h = 10 });
+    try expectRect(driver, .named("second"), .{ .y = 10, .w = 40, .h = 10 });
+    try expectRect(driver, .named("part"), .{ .w = 60, .h = 20 });
+    try expectRect(driver, .named("c1"), .{ .x = 60, .w = 30, .h = 10 });
+    try expectRect(driver, .named("c2"), .{ .x = 90, .w = 30, .h = 10 });
 }
