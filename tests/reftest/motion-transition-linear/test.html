@@ -1,0 +1,40 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; outline: none; }
+}
+</style>
+<style id="sheet">
+/* A click on the page grows each bar from 40 to 200 pixels wide in a
+   second, along a linear() easing of css-easing-2 §2.1, and both sides
+   hold the page 600 milliseconds after it. linear(0, 0.25 75%, 1) has
+   come 0.2 of the way, so 72 wide; linear(0, 0.9 20%, 1) 0.95, so 192;
+   linear(0, 0 50%, 1 50%, 1) jumped at the middle to 200; and
+   linear(0, 1.2 50%, 1) overshoots to 1.16, so 226. The fifth bar turns
+   from red to blue along the first easing, 0.2 of the way. The sixth runs
+   a keyframe animation of its width along the first easing, paused 600
+   milliseconds in by a negative delay. */
+@keyframes grow { from { width: 40px; } to { width: 200px; } }
+.page { width: 400px; height: 300px; padding: 20px; gap: 10px; }
+.bar { width: 40px; height: 30px; background-color: #2563eb; transition: width 1s linear(0, 0.25 75%, 1); }
+.l1 { transition-timing-function: linear(0, 0.9 20%, 1); }
+.l2 { transition-timing-function: linear(0, 0 50%, 1 50%, 1); }
+.l3 { transition-timing-function: linear(0, 1.2 50%, 1); }
+.l4 { width: 120px; background-color: #ff0000; transition: background-color 1s linear(0, 0.25 75%, 1); }
+.l5 { background-color: #16a34a; transition: none; animation: grow 1s linear(0, 0.25 75%, 1) -600ms paused; }
+.page.on .bar { width: 200px; }
+.page.on .l4 { width: 120px; background-color: #0000ff; }
+.page.on .l5 { width: 40px; }
+</style>
+<meta name="input" content="click 380 280; wait 600">
+<div class="page" onclick="this.classList.toggle('on')">
+  <div class="bar"></div>
+  <div class="bar l1"></div>
+  <div class="bar l2"></div>
+  <div class="bar l3"></div>
+  <div class="bar l4"></div>
+  <div class="bar l5"></div>
+</div>
