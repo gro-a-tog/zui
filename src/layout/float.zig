@@ -324,3 +324,196 @@ test room {
     try testing.expectEqual(30, below(&areas, 5, 15));
     try testing.expectEqual(null, below(&areas, 50, 60));
 }
+
+const geometry = @import("../geometry.zig");
+const Core = @import("../Window.zig");
+const TestWindow = @import("../testing.zig").Window;
+const Ui = @import("../Ui.zig");
+const Rect = geometry.Rect;
+
+/// A view whose root is a flow root 100 logical pixels wide, with texts in a
+/// 16 pixel font, whose glyphs the testing stack makes 8 wide and 12 high on
+/// lines 16 apart, and whose content `declare` writes.
+fn Flow(comptime declare: fn (ui: *Ui) void) type {
+    return struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const root = ui.open(.{ .display = .flow_root, .width = .{ .fixed = 100 } });
+            defer ui.close(root);
+            ui.styleText(.{ .size = 16 });
+            declare(ui);
+        }
+    };
+}
+
+fn rectsOf(window: *TestWindow) []const Rect {
+    return window.core.tapeOf(Core.root).nodes.items(.rect);
+}
+
+fn glyphCorners(window: *TestWindow) ![][2]f32 {
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var corners: std.ArrayList([2]f32) = .empty;
+    errdefer corners.deinit(testing.allocator);
+    for (records) |record| {
+        if (record.kind == .glyph) try corners.append(testing.allocator, .{ record.rect.x, record.rect.y });
+    }
+    return corners.toOwnedSlice(testing.allocator);
+}
+
+fn box(width: f32, height: f32, extra: style.Box) style.Box {
+    var declared = extra;
+    declared.width = .{ .fixed = width };
+    declared.height = .{ .fixed = height };
+    return declared;
+}
+
+fn vertical(top: f32, bottom: f32) style.Margin {
+    return .{ .top = .{ .fixed = top }, .bottom = .{ .fixed = bottom } };
+}
+
+fn declareBeside(ui: *Ui) void {
+    ui.close(ui.open(box(30, 20, .{ .float = .left })));
+    const p = ui.openParagraph(.{}, .{});
+    defer ui.closeParagraph(p);
+    ui.write("aaa bbb ccc ddd eee", .{});
+}
+
+test "lines beside a float are shortened to the room it leaves, and lines below it take the whole width (CSS 2.2 9.5)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Flow(declareBeside), .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    // Two lines are beside the float, which ends at 20, and have 70 of the
+    // 100: "aaa bbb ccc" would be 88.
+    const corners = try glyphCorners(&window);
+    defer testing.allocator.free(corners);
+    try testing.expectEqualSlices([2]f32, &.{
+        .{ 30, 0 },  .{ 38, 0 },  .{ 46, 0 },  .{ 62, 0 },  .{ 70, 0 },  .{ 78, 0 },
+        .{ 30, 16 }, .{ 38, 16 }, .{ 46, 16 }, .{ 62, 16 }, .{ 70, 16 }, .{ 78, 16 },
+        .{ 0, 32 },  .{ 8, 32 },  .{ 16, 32 },
+    }, corners);
+    try testing.expectEqual(Rect{ .w = 100, .h = 48 }, rectsOf(&window)[0]);
+    try testing.expectEqual(Rect{ .w = 30, .h = 20 }, rectsOf(&window)[1]);
+}
+
+fn declareNoRoom(ui: *Ui) void {
+    ui.close(ui.open(box(80, 20, .{ .float = .left })));
+    ui.close(ui.open(box(10, 30, .{ .float = .right })));
+    const p = ui.openParagraph(.{}, .{});
+    defer ui.closeParagraph(p);
+    ui.write("aaaa bb", .{});
+}
+
+test "a line with no room for its first word beside the floats moves down past them (CSS 2.2 9.5)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Flow(declareNoRoom), .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    // Beside both floats 10 is left, and "aaaa" is 32. Below the left one,
+    // 90 is left beside the right one, which holds the whole line.
+    const corners = try glyphCorners(&window);
+    defer testing.allocator.free(corners);
+    try testing.expectEqualSlices([2]f32, &.{ .{ 0, 20 }, .{ 8, 20 }, .{ 16, 20 }, .{ 24, 20 }, .{ 40, 20 }, .{ 48, 20 } }, corners);
+    try testing.expectEqual(36, rectsOf(&window)[3].h);
+}
+
+fn declareClearance(ui: *Ui) void {
+    ui.close(ui.open(box(100, 10, .{ .margin = vertical(0, 20) })));
+    ui.close(ui.open(box(20, 50, .{ .float = .left })));
+    ui.close(ui.open(box(100, 10, .{ .clear = .left, .margin = vertical(10, 15) })));
+    ui.close(ui.open(box(100, 10, .{ .margin = vertical(5, 0) })));
+    ui.close(ui.open(box(20, 20, .{ .float = .right })));
+    ui.close(ui.open(box(100, 10, .{ .clear = .both, .margin = vertical(40, 0) })));
+}
+
+test "a block that clears goes below the floats it names, and its margin then collapses with nothing before it (CSS 2.2 9.5.2)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Flow(declareClearance), .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    const rects = rectsOf(&window);
+    // The float stands where an empty block would: after the margin of 20.
+    try testing.expectEqual(Rect{ .y = 30, .w = 20, .h = 50 }, rects[2]);
+    // Without clearance the block would be at 30, beside the float, so it
+    // goes to the float's bottom at 80, and the margins after it collapse
+    // into 15.
+    try testing.expectEqual(Rect{ .y = 80, .w = 100, .h = 10 }, rects[3]);
+    try testing.expectEqual(Rect{ .y = 105, .w = 100, .h = 10 }, rects[4]);
+    // The right float starts at 115 and ends at 135, and the block's margin
+    // of 40 already takes it to 155: no clearance.
+    try testing.expectEqual(Rect{ .x = 80, .y = 115, .w = 20, .h = 20 }, rects[5]);
+    try testing.expectEqual(Rect{ .y = 155, .w = 100, .h = 10 }, rects[6]);
+    try testing.expectEqual(165, rects[0].h);
+}
+
+fn declareContained(ui: *Ui) void {
+    {
+        const own = ui.open(.{ .display = .flow_root, .padding = .all(5) });
+        defer ui.close(own);
+        ui.close(ui.open(box(20, 30, .{ .float = .left })));
+    }
+    {
+        const plain = ui.open(.{ .display = .block, .padding = .{ .left = 10 } });
+        defer ui.close(plain);
+        ui.close(ui.open(box(20, 40, .{ .float = .left, .margin = .{ .left = .{ .fixed = 3 } } })));
+    }
+    ui.close(ui.open(box(30, 10, .{ .float = .left })));
+    const holder = ui.open(.{ .display = .block, .float = .right, .padding = .all(2) });
+    defer ui.close(holder);
+    ui.close(ui.open(box(10, 15, .{ .float = .left })));
+    ui.close(ui.open(box(10, 25, .{ .float = .left })));
+}
+
+test "a flow root and a float grow to hold their floats, and a block in flow holds none (CSS 2.2 10.6.7)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Flow(declareContained), .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    const rects = rectsOf(&window);
+    try testing.expectEqual(Rect{ .w = 100, .h = 40 }, rects[1]);
+    try testing.expectEqual(Rect{ .x = 5, .y = 5, .w = 20, .h = 30 }, rects[2]);
+    // The block in flow has no height, and its float goes to the left of
+    // its content box, with its margin, and reaches past it.
+    try testing.expectEqual(Rect{ .y = 40, .w = 100, .h = 0 }, rects[3]);
+    try testing.expectEqual(Rect{ .x = 13, .y = 40, .w = 20, .h = 40 }, rects[4]);
+    // The next float stands beside that one, in the same context.
+    try testing.expectEqual(Rect{ .x = 33, .y = 40, .w = 30, .h = 10 }, rects[5]);
+    // A float shrinks to fit its floats side by side, grows to hold them,
+    // and what is inside it moves with it.
+    try testing.expectEqual(Rect{ .x = 76, .y = 40, .w = 24, .h = 29 }, rects[6]);
+    try testing.expectEqual(Rect{ .x = 78, .y = 42, .w = 10, .h = 15 }, rects[7]);
+    try testing.expectEqual(Rect{ .x = 88, .y = 42, .w = 10, .h = 25 }, rects[8]);
+    try testing.expectEqual(80, rects[0].h);
+}
+
+fn declareInFlex(ui: *Ui) void {
+    const row = ui.open(.{ .direction = .row });
+    defer ui.close(row);
+    ui.close(ui.open(box(20, 10, .{})));
+    ui.close(ui.open(box(30, 10, .{ .float = .right })));
+}
+
+test "a child of a flex container does not float" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Flow(declareInFlex), .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    try testing.expectEqual(Rect{ .x = 20, .w = 30, .h = 10 }, rectsOf(&window)[3]);
+}
+
+test "a warm frame of floats and a paragraph around them allocates nothing" {
+    var failing: std.testing.FailingAllocator = .init(testing.allocator, .{});
+    var window: TestWindow = try .init(failing.allocator(), testing.io, Flow(declareBeside), .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    // The second frame is the first to fill the second of the tape's two
+    // lists of texts, so the third is the first steady one.
+    window.invalidate();
+    try window.frame();
+    const before = failing;
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(before.allocations, failing.allocations);
+    try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
+    const corners = try glyphCorners(&window);
+    defer testing.allocator.free(corners);
+    try testing.expectEqual([2]f32{ 30, 0 }, corners[0]);
+    try testing.expectEqual([2]f32{ 0, 32 }, corners[12]);
+}
