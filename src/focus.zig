@@ -1214,3 +1214,38 @@ test "the harness gives the focus to an element as a tool does, and fails for on
     try testing.expectError(error.NotFocusable, page.focus(.{ .id = .named("empty") }));
     try testing.expect(try page.isFocused(.{ .id = .index('m') }));
 }
+
+/// A button that gives a field the focus from code, and the field, which a
+/// sheet's class names and which says to a screen reader what it is.
+const Described = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Described, ui: *Ui, _: Props) !void {
+        const column = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(column);
+        const button = ui.open(spot(.named("to_field"), .{ .clickable = true }));
+        ui.close(button);
+        const target = ui.open(spot(.named("field"), .{ .focusable = true, .classes = @as([]const Tape.Class, &.{.named("field")}) }));
+        ui.describe(target, .{ .role = .button, .name = "Field" });
+        ui.close(target);
+        if (ui.wasClicked(button)) ui.focus(target);
+    }
+};
+
+test "a focus moved from code shows in a sheet's :focus and in what a screen reader reads" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const page = try harness.openWindow(Described, .{}, .{ .size = .{ .w = 100, .h = 100 }, .sheet = ".field:focus { background-color: #ff0000 }" });
+    try page.enableAccessibility();
+    try page.click(.{ .id = .named("to_field") });
+    const records = try page.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var is_red = false;
+    for (records) |record| is_red = is_red or std.meta.eql(record.color, Color.rgb(0xff0000));
+    try testing.expect(is_red);
+    try page.expectAccessible(
+        \\window '' [active] at 0,0 100x100
+        \\  button 'Field' [focusable,focused] at 0,20 40x20 actions=focus
+        \\
+    );
+}
