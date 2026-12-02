@@ -56,6 +56,11 @@ pub fn openWindow(platform: *Platform, options: zui.backend.WindowOptions) Alloc
     return window;
 }
 
+/// The displays the compositor offers.
+pub fn displays(platform: *const Platform) zui.windowing.Displays {
+    return platform.wayland.displays();
+}
+
 pub fn closeWindow(platform: *Platform, window: *Window) void {
     const index = std.mem.findScalar(input.WindowId, platform.open.items, window.id()).?;
     _ = platform.open.swapRemove(index);

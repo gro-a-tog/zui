@@ -47,6 +47,9 @@ pub const TitleBar = struct {
             .classes = if (is_active) &.{.named("zui-title-bar")} else &.{ .named("zui-title-bar"), .named("zui-backdrop") },
         });
         defer ui.close(bar);
+        // The title and the buttons' glyphs take this, and a button's hover
+        // look recolors its glyph.
+        ui.styleText(.{ .size = theme.type_scale.body, .color = if (is_active) theme.text.primary else theme.text.muted });
         if (ui.dragged(bar)) |drag| {
             if (drag.phase == .start) windowing.startMove(ui);
         }
@@ -59,12 +62,7 @@ pub const TitleBar = struct {
         {
             const label = ui.open(.{ .id = .named("title"), .width = .fill, .clip = true, .classes = &.{.named("zui-title")} });
             defer ui.close(label);
-            ui.write(windowing.title(ui), .{
-                .size = theme.type_scale.body,
-                .weight = .semibold,
-                .color = if (is_active) theme.text.primary else theme.text.muted,
-                .overflow = .ellipsis,
-            });
+            ui.write(windowing.title(ui), .{ .weight = .semibold, .overflow = .ellipsis });
         }
 
         if (now.controls.minimize) {

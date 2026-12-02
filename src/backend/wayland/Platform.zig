@@ -51,6 +51,12 @@ pub fn closeWindow(platform: *Platform, window: *Window) void {
     window.destroy();
 }
 
+/// The displays the compositor offers. The list holds until a `wait`
+/// changes its generation.
+pub fn displays(platform: *const Platform) zui.windowing.Displays {
+    return platform.connection.outputs.displays();
+}
+
 /// Blocks until an event arrives, a window is woken, or `timeout` passes.
 /// Writes the events to `out`, oldest first, and returns how many. Events
 /// that do not fit stay for the next call.
@@ -65,6 +71,7 @@ comptime {
 test {
     _ = @import("Connection.zig");
     _ = @import("InputMethod.zig");
+    _ = @import("Outputs.zig");
     _ = @import("Seat.zig");
     _ = @import("Selections.zig");
     _ = @import("SharedImage.zig");
