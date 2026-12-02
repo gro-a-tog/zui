@@ -1,0 +1,85 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="prefers" content="dark">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* The custom properties that zui.theme.Schemes.default writes, the dark
+   ones under prefers-color-scheme, and rules that read them with var().
+   test.zig fails to compile when the theme writes other text. */
+:root {
+  --background: #ffffff;
+  --surface: #f2f2f2;
+  --surface-hover: #e8e8e8;
+  --surface-pressed: #dedede;
+  --accent: #2563eb;
+  --accent-hover: #1652da;
+  --accent-pressed: #0442c8;
+  --danger: #dc2626;
+  --danger-hover: #ca0012;
+  --danger-pressed: #b40004;
+  --border: #d1d1d1;
+  --border-hover: #b1b1b1;
+  --border-pressed: #929292;
+  --text: #18181b;
+  --text-muted: #545457;
+  --text-on-accent: #ffffff;
+  --text-on-danger: #ffffff;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: #18181b;
+    --surface: #212124;
+    --surface-hover: #29292c;
+    --surface-pressed: #303033;
+    --accent: #60a5fa;
+    --accent-hover: #75b5ff;
+    --accent-pressed: #93c6ff;
+    --danger: #f87171;
+    --danger-hover: #ff8584;
+    --danger-pressed: #ffa29e;
+    --border: #3a3a3e;
+    --border-hover: #555559;
+    --border-pressed: #717175;
+    --text: #f4f4f5;
+    --text-muted: #ababac;
+    --text-on-accent: #000000;
+    --text-on-danger: #000000;
+  }
+}
+.page { width: 400px; height: 300px; padding: 24px; gap: 16px; background-color: var(--background); }
+.card { width: 352px; padding: 16px; gap: 12px; background-color: var(--surface); border: 2px solid var(--border); border-radius: 8px; }
+.row { flex-direction: row; gap: 8px; }
+.swatch { width: 32px; height: 32px; border-radius: 4px; }
+.accent { background-color: var(--accent); }
+.accent-hover { background-color: var(--accent-hover); }
+.accent-pressed { background-color: var(--accent-pressed); }
+.danger { background-color: var(--danger); }
+.danger-pressed { background-color: var(--danger-pressed); }
+.text { background-color: var(--text); }
+.muted { background-color: var(--text-muted); }
+.button { width: 120px; height: 36px; border-radius: 6px; background-color: var(--accent); border: 3px solid var(--text-on-accent); }
+.quiet { width: 120px; height: 36px; border-radius: 6px; background-color: var(--surface-hover); border: 1px solid var(--border-hover); }
+</style>
+<div class="page">
+  <div class="card">
+    <div class="row">
+      <div class="swatch accent"></div>
+      <div class="swatch accent-hover"></div>
+      <div class="swatch accent-pressed"></div>
+      <div class="swatch danger"></div>
+      <div class="swatch danger-pressed"></div>
+      <div class="swatch text"></div>
+      <div class="swatch muted"></div>
+    </div>
+    <div class="row">
+      <div class="button"></div>
+      <div class="quiet"></div>
+    </div>
+  </div>
+</div>
