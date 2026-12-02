@@ -22,6 +22,7 @@ pub const animation = @import("animation.zig");
 pub const backend = @import("backend.zig");
 pub const color = @import("color.zig");
 pub const css = @import("css/root.zig");
+pub const desktop = @import("desktop.zig");
 pub const edit = @import("edit.zig");
 pub const event_pass = @import("event_pass.zig");
 pub const field = @import("field.zig");
@@ -37,6 +38,7 @@ pub const input = @import("input.zig");
 pub const inspect = @import("inspect.zig");
 pub const layout = @import("layout.zig");
 pub const looks = @import("looks.zig");
+pub const measured_list = @import("measured_list.zig");
 pub const motion = @import("motion.zig");
 pub const overlay = @import("overlay/root.zig");
 pub const paragraph = @import("layout/inline.zig");
@@ -52,6 +54,7 @@ pub const text = @import("text.zig");
 pub const theme = @import("theme.zig");
 pub const timer = @import("timer.zig");
 pub const view = @import("view.zig");
+pub const windowing = @import("windowing.zig");
 
 test {
     std.testing.refAllDecls(@This());

@@ -38,6 +38,7 @@ const input = zui.input;
 const libwayland = @import("ffi/libwayland.zig");
 const InputMethod = @import("InputMethod.zig");
 const listen = @import("listen.zig").listen;
+const Outputs = @import("Outputs.zig");
 const Seat = @import("Seat.zig");
 const Selections = @import("Selections.zig");
 const Transfers = @import("Transfers.zig");
@@ -63,6 +64,12 @@ viewporter: ?*wp.Viewporter = null,
 /// Gives the pointer a shape by name. Without it the pointer over a window
 /// keeps whatever image the compositor gave it.
 cursor_shape_manager: ?*wp.CursorShapeManagerV1 = null,
+/// Lets a window ask for attention. Without it the request does nothing.
+activation: ?*xdg.ActivationV1 = null,
+/// The displays.
+outputs: Outputs,
+/// The generation of the displays when `wait` last returned.
+told_generation: u32 = 0,
 
 seat: Seat,
 /// The clipboard and the primary selection of the seat.
@@ -147,6 +154,7 @@ pub fn create(gpa: Allocator, io: Io, options: Options) CreateError!*Connection 
         .registry = registry,
         .wake = wake,
         .seat = .init(connection),
+        .outputs = .init(gpa, &connection.failure),
         .selections = .init(connection),
         .transfers = .init(gpa, io),
         .input_method = .{ .connection = connection },
@@ -157,6 +165,13 @@ pub fn create(gpa: Allocator, io: Io, options: Options) CreateError!*Connection 
     // The compositor answers the registry with every global it has.
     if (display.roundtrip() != .SUCCESS) return connection.displayError();
     if (connection.failure) |err| return err;
+    // And each display it has bound with what it says of the display, so
+    // that the list holds them before any window opens.
+    if (connection.outputs.outputs.items.len != 0) {
+        if (display.roundtrip() != .SUCCESS) return connection.displayError();
+        if (connection.failure) |err| return err;
+        connection.told_generation = connection.outputs.generation;
+    }
     if (connection.compositor == null or connection.wm_base == null) {
         const missing = if (connection.compositor == null) wl.Compositor.interface else xdg.WmBase.interface;
         log.err("the compositor offers no {s}", .{missing.name});
@@ -187,6 +202,8 @@ fn destroyGlobals(connection: *Connection) void {
     connection.selections.deinit(connection.gpa);
     connection.input_method.deinit(connection.gpa);
     connection.seat.deinit();
+    connection.outputs.deinit();
+    if (connection.activation) |activation| activation.destroy();
     if (connection.cursor_shape_manager) |manager| manager.destroy();
     if (connection.viewporter) |viewporter| viewporter.destroy();
     if (connection.fractional_scale_manager) |manager| manager.destroy();
@@ -197,9 +214,9 @@ fn destroyGlobals(connection: *Connection) void {
     connection.registry.destroy();
 }
 
-/// Blocks until an event arrives, a window is woken, or `timeout` passes.
-/// Writes the events to `out`, oldest first, and returns how many. Events
-/// that do not fit stay for the next call.
+/// Blocks until an event arrives, a window is woken, the displays change, or
+/// `timeout` passes. Writes the events to `out`, oldest first, and returns
+/// how many. Events that do not fit stay for the next call.
 pub fn wait(connection: *Connection, timeout: Io.Timeout, out: []input.Envelope) WaitError!usize {
     // The text of the events the last call handed out is done with.
     if (connection.queued_texts == 0) connection.texts.clearRetainingCapacity();
@@ -207,7 +224,11 @@ pub fn wait(connection: *Connection, timeout: Io.Timeout, out: []input.Envelope)
     while (true) {
         const round = try connection.pump(deadline);
         if (connection.events.len != 0 or round != .dispatched) break;
+        // A display that came, went or changed is news to an app, which
+        // reads the list after each `wait`.
+        if (connection.outputs.generation != connection.told_generation) break;
     }
+    connection.told_generation = connection.outputs.generation;
     var count: usize = 0;
     while (count < out.len) : (count += 1) {
         const queued = connection.events.popFront() orelse break;
@@ -398,6 +419,13 @@ fn onRegistry(connection: *Connection, event: wl.Registry.Event) void {
                 connection.input_method.detach();
             }
             connection.seat.remove(removed.name);
+            // A compositor need not say that a window left a display that
+            // went away.
+            if (connection.outputs.remove(removed.name)) |gone| {
+                for (connection.windows.items) |window| {
+                    if (window.entered.remove(gone)) connection.push(window, .{ .displays = window.entered });
+                }
+            }
         },
     }
 }
@@ -428,6 +456,12 @@ fn bind(connection: *Connection, global: Global) Allocator.Error!void {
         if (connection.viewporter == null) connection.viewporter = try registry.bind(global.name, wp.Viewporter, global.version);
     } else if (offers(global, wp.CursorShapeManagerV1)) {
         if (connection.cursor_shape_manager == null) connection.cursor_shape_manager = try registry.bind(global.name, wp.CursorShapeManagerV1, global.version);
+    } else if (offers(global, xdg.ActivationV1)) {
+        if (connection.activation == null) connection.activation = try registry.bind(global.name, xdg.ActivationV1, global.version);
+    } else if (offers(global, wl.Output)) {
+        try connection.outputs.add(registry, global.name, global.version);
+    } else if (offers(global, zxdg.OutputManagerV1)) {
+        try connection.outputs.bindManager(registry, global.name, global.version);
     } else if (offers(global, wl.Seat)) {
         try connection.seat.bind(registry, global.name, global.version);
         try connection.attachSeat();
@@ -484,4 +518,29 @@ test offers {
     try std.testing.expect(offers(.{ .name = 3, .interface = "wp_fractional_scale_manager_v1", .version = 1 }, wp.FractionalScaleManagerV1));
     try std.testing.expect(offers(.{ .name = 4, .interface = "wp_viewporter", .version = 1 }, wp.Viewporter));
     try std.testing.expect(offers(.{ .name = 5, .interface = "wp_cursor_shape_manager_v1", .version = 1 }, wp.CursorShapeManagerV1));
+    try std.testing.expect(offers(.{ .name = 26, .interface = "wl_output", .version = 4 }, wl.Output));
+    try std.testing.expect(offers(.{ .name = 18, .interface = "zxdg_output_manager_v1", .version = 3 }, zxdg.OutputManagerV1));
+    try std.testing.expect(offers(.{ .name = 30, .interface = "xdg_activation_v1", .version = 1 }, xdg.ActivationV1));
+}
+
+test "a display that goes away leaves the windows that were on it" {
+    const display_test = @import("test.zig");
+    var platform = try display_test.connect();
+    defer platform.deinit();
+    const window = try platform.openWindow(.{ .title = "display gone" });
+    defer platform.closeWindow(window);
+    _ = try display_test.expectEvent(&platform, window, .resize);
+    try window.fill(.rgb(0x445566));
+    const on = try display_test.expectEvent(&platform, window, .displays);
+    const display = on.slice()[0];
+    const before = platform.displays();
+
+    // The compositor of the tests keeps its display, so this hands the
+    // connection what its registry would say if it went.
+    onRegistry(platform.connection, .{ .global_remove = .{ .name = @backingInt(display) } });
+    const left = try display_test.expectEvent(&platform, window, .displays);
+    try std.testing.expect(!left.contains(display));
+    const after = platform.displays();
+    try std.testing.expect(after.generation != before.generation);
+    try std.testing.expectEqual(before.list.len - 1, after.list.len);
 }

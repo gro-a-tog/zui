@@ -6,7 +6,8 @@ Each page is loaded in a WebKit view of 400 by 300 pixels at scale 1, with
 `<font-dir>` as its base, so that `url("InterVariable.ttf")` in its
 `@font-face` finds the typeface zui draws with. Once the page and its fonts
 have loaded, the view's visible region goes to `<out-dir>/<name>.png`, where
-`<name>` is the directory that holds the page.
+`<name>` is the directory that holds the page, with the page's selection
+drawn, which a snapshot leaves out unless asked.
 
 A page whose `<meta name="sizes" content="360x300 560x300 800x300">` lists
 sizes is rendered once at each, in a view of that size, to
@@ -260,7 +261,7 @@ def main():
         if not has_inter:
             failures.append(f"{path}: Inter did not load")
         if not state["steps"]:
-            view.get_snapshot(WebKit2.SnapshotRegion.VISIBLE, WebKit2.SnapshotOptions(0), None, on_snapshot, None)
+            view.get_snapshot(WebKit2.SnapshotRegion.VISIBLE, WebKit2.SnapshotOptions.INCLUDE_SELECTION_HIGHLIGHTING, None, on_snapshot, None)
             return
         # The page's input, then two frames for its styles to show.
         act(state["steps"], lambda: view.call_async_javascript_function(
@@ -272,7 +273,7 @@ def main():
             view.call_async_javascript_function_finish(result)
         except GLib.Error as err:
             failures.append(f"{pages[state['index']][0]}: {err.message}")
-        view.get_snapshot(WebKit2.SnapshotRegion.VISIBLE, WebKit2.SnapshotOptions(0), None, on_snapshot, None)
+        view.get_snapshot(WebKit2.SnapshotRegion.VISIBLE, WebKit2.SnapshotOptions.INCLUDE_SELECTION_HIGHLIGHTING, None, on_snapshot, None)
 
     def on_snapshot(_view, result, _data):
         path, width, height, name, _is_dark = pages[state["index"]]

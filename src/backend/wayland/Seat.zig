@@ -52,6 +52,8 @@ keyboard: ?*wl.Keyboard = null,
 keys: ?Keyboard = null,
 /// The window the keys go to.
 keyboard_focus: ?*Window = null,
+/// The modifiers that window last heard of.
+mods: input.Mods = .{},
 /// How long a key is held before it repeats. The defaults are those of a
 /// compositor too old to say.
 repeat_delay: Io.Duration = .fromMilliseconds(600),
@@ -99,6 +101,7 @@ pub fn forget(seat: *Seat, window: *const Window) void {
     if (seat.keyboard_focus == window) {
         seat.keyboard_focus = null;
         seat.repeating = null;
+        seat.mods = .{};
     }
 }
 
@@ -174,6 +177,11 @@ fn dropKeyboard(seat: *Seat) void {
 fn setKeyboardFocus(seat: *Seat, window: ?*Window) void {
     const left = seat.keyboard_focus;
     if (left == window) return;
+    // The window the keyboard leaves holds no modifier from now on, and the
+    // one it reaches learns them from the `wl_keyboard.modifiers` that the
+    // protocol has the compositor send after `enter`.
+    if (left) |old| if (seat.mods != input.Mods{}) seat.connection.push(old, .{ .modifiers = .{} });
+    seat.mods = .{};
     seat.keyboard_focus = window;
     if (left) |old| old.reportFocus();
     if (window) |new| new.reportFocus();
@@ -337,6 +345,7 @@ fn onKeyboard(seat: *Seat, event: wl.Keyboard.Event) void {
         .modifiers => |modifiers| {
             const keys = if (seat.keys) |*keys| keys else return;
             keys.updateModifiers(modifiers.mods_depressed, modifiers.mods_latched, modifiers.mods_locked, modifiers.group);
+            seat.pushModifiers(keys.modifiers());
         },
         // A held key repeats `rate` times a second, after `delay`
         // milliseconds. A rate of zero turns repeating off.
@@ -346,6 +355,15 @@ fn onKeyboard(seat: *Seat, event: wl.Keyboard.Event) void {
             if (seat.repeat_interval == null) seat.repeating = null;
         },
     }
+}
+
+/// Reports the modifiers in effect to the window the keys go to, when they
+/// are not what it last heard.
+fn pushModifiers(seat: *Seat, mods: input.Mods) void {
+    const window = seat.keyboard_focus orelse return;
+    if (mods == seat.mods) return;
+    seat.mods = mods;
+    seat.connection.push(window, .{ .modifiers = mods });
 }
 
 /// Reports a press or a release, and after a press the text it types.
@@ -580,4 +598,33 @@ test "a key stops repeating when the keyboard leaves the window" {
     // A repeat may have been due before the leave. None comes after.
     try display_test.drain(&platform);
     try display_test.expectNoEvent(&platform, window, .key);
+}
+
+/// What a keyboard reports when the modifiers in `depressed`, a mask of the
+/// keymap's modifier indices, are held.
+fn modifiersEvent(depressed: u32) wl.Keyboard.Event {
+    return .{ .modifiers = .{ .serial = 0, .mods_depressed = depressed, .mods_latched = 0, .mods_locked = 0, .group = 0 } };
+}
+
+test "a change of the modifiers reaches the window once, and the window the keyboard leaves holds none" {
+    var platform = try display_test.connect();
+    defer platform.deinit();
+    const window = try platform.openWindow(.{ .title = "modifiers" });
+    defer platform.closeWindow(window);
+    _ = try display_test.expectEvent(&platform, window, .resize);
+    const seat = try seatWithKeys(&platform, window);
+    const layout = seat.keys.?.layout.?;
+    const shift = @as(u32, 1) << @intCast(layout.shift);
+    const ctrl = @as(u32, 1) << @intCast(layout.ctrl);
+
+    onKeyboard(seat, modifiersEvent(shift | ctrl));
+    try std.testing.expectEqual(input.Mods{ .ctrl = true, .shift = true }, try display_test.expectEvent(&platform, window, .modifiers));
+    // The same modifiers again are no change.
+    onKeyboard(seat, modifiersEvent(shift | ctrl));
+    try display_test.expectNoEvent(&platform, window, .modifiers);
+    onKeyboard(seat, modifiersEvent(shift));
+    try std.testing.expectEqual(input.Mods{ .shift = true }, try display_test.expectEvent(&platform, window, .modifiers));
+
+    onKeyboard(seat, .{ .leave = .{ .serial = 0, .surface = window.wl_surface } });
+    try std.testing.expectEqual(input.Mods{}, try display_test.expectEvent(&platform, window, .modifiers));
 }

@@ -143,6 +143,18 @@ pub const Click = struct {
     count: u32,
     /// Where the button went up, in the window's logical pixels.
     position: Point,
+    /// The modifier keys held when it went up, as a click in a browser
+    /// carries them, so that a body tells a click from a ctrl+click.
+    mods: input.Mods = .{},
+};
+
+/// What a body learns of the pointer from `Ui.pointer`.
+pub const Status = struct {
+    /// Where the pointer is, in the window's logical pixels. Null while it
+    /// is outside the window.
+    position: ?Point,
+    /// The modifier keys held.
+    mods: input.Mods,
 };
 
 /// One step of a drag. Every point is in the window's logical pixels, and
@@ -258,7 +270,7 @@ pub fn press(core: *Core, at: Point, button: Button) Allocator.Error!void {
     } else {
         pointer.last = null;
     }
-    if (button == .left) focus.pointerPressed(core);
+    if (button == .left) try focus.pointerPressed(core);
 }
 
 /// A wheel or a touchpad scrolled by `delta` with the pointer at `at`.
@@ -322,7 +334,7 @@ pub fn release(core: *Core, at: Point, button: Button) Allocator.Error!void {
     const target = locate(core, held.over.ref) orelse return;
     try event_pass.run(core, target.view, .{ .pointer = .{
         .target = held.over.ref.element,
-        .event = .{ .click = .{ .button = button, .count = held.count, .position = at } },
+        .event = .{ .click = .{ .button = button, .count = held.count, .position = at, .mods = core.modifiers } },
     } });
 }
 
@@ -343,7 +355,7 @@ fn letGo(core: *Core, phase: ?Drag.Phase) Allocator.Error!void {
     pointer.held = null;
     if (held.button == .left) updateElement(core, held.over, .{ .press = true });
     const previous = held.dragged orelse return;
-    wake(core, held.over, .{ .press = true });
+    wake(core, held.over, .{ .drag = true });
     resolveShape(core);
     var last = held;
     last.dragged = pointer.position orelse previous;
@@ -366,7 +378,7 @@ fn follow(core: *Core, point: Point) Allocator.Error!void {
     held.dragged = point;
     pointer.last = null;
     const started = held.*;
-    wake(core, started.over, .{ .press = true });
+    wake(core, started.over, .{ .drag = true });
     resolveShape(core);
     try deliverDrag(core, started, .start, started.start);
 }
@@ -1663,6 +1675,68 @@ test "while a drag lasts, the dragged element's body knows, and its shape holds 
     // A drag that ends on another element is no click there.
     try testing.expectEqual(0, heard.clicks_len);
     try testing.expectEqual(0, heard.handle_clicks);
+}
+
+test "a body that asks whether its element is dragged runs when the drag starts and when it ends, and not for the press" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var heard: Heard = .{};
+    const driver = try openCanvas(&harness, &heard, true);
+    const runs = heard.runs;
+    // The press changes no answer of `isDragging`, so no body runs for it.
+    try driver.press(.{ .id = .named("handle") });
+    try testing.expectEqual(runs, heard.runs);
+    try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
+    // The move that makes it a drag, each move of the drag, and the release
+    // each render the body once, after the event pass of the drag's step.
+    try driver.moveTo(.{ .x = 120, .y = 40 });
+    try testing.expect(heard.was_dragging);
+    try testing.expectEqual(1, driver.lastFrame().stats.views_rendered);
+    try driver.moveTo(.{ .x = 110, .y = 40 });
+    try testing.expectEqual(1, driver.lastFrame().stats.views_rendered);
+    try driver.release();
+    try testing.expect(!heard.was_dragging);
+    try testing.expectEqual(1, driver.lastFrame().stats.views_rendered);
+    try testing.expectEqual(runs + 6, heard.runs);
+    // A press and release with no drag between is a click, which runs it
+    // for the click alone.
+    try harness.advance(.fromSeconds(1));
+    const before_click = heard.runs;
+    try driver.press(.{ .id = .named("handle") });
+    try testing.expectEqual(before_click, heard.runs);
+    try driver.release();
+    try testing.expectEqual(before_click + 2, heard.runs);
+}
+
+/// A view whose body asks whether its spot is dragged, when the spot is
+/// clickable and not draggable, so that only a press changes what the
+/// pointer does to it.
+const DragAsker = struct {
+    pub const Props = struct { runs: *u32 };
+
+    pub fn render(_: *DragAsker, ui: *Ui, props: Props) !void {
+        props.runs.* += 1;
+        const spot = ui.open(.{ .id = .named("spot"), .width = .{ .fixed = 60 }, .height = .{ .fixed = 60 }, .clickable = true });
+        ui.close(spot);
+        _ = ui.isDragging(spot);
+    }
+};
+
+test "a body that asks only whether its element is dragged does not run when the pointer presses it or leaves it" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var runs: u32 = 0;
+    const driver = try harness.openWindow(DragAsker, .{ .runs = &runs }, .{ .size = .{ .w = 100, .h = 100 } });
+    try driver.settle();
+    const before = runs;
+    try driver.press(.{ .id = .named("spot") });
+    try driver.moveTo(.{ .x = 90, .y = 90 });
+    try driver.moveTo(.{ .x = 30, .y = 30 });
+    try testing.expectEqual(before, runs);
+    // Released off the spot, the press is no click, and nothing ran.
+    try driver.moveTo(.{ .x = 90, .y = 90 });
+    try driver.release();
+    try testing.expectEqual(before, runs);
 }
 
 test "a press that moves no more than a few pixels is a click, and its moves run no body" {

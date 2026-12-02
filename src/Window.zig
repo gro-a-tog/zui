@@ -22,12 +22,15 @@ const animation = @import("animation.zig");
 const backend = @import("backend.zig");
 const cascade = @import("css/cascade.zig");
 const classes = @import("css/classes.zig");
+const desktop = @import("desktop.zig");
 const geometry = @import("geometry.zig");
 const image = @import("image.zig");
 const inherit = @import("inherit.zig");
 const input = @import("input.zig");
 const layout = @import("layout.zig");
+const measured_list = @import("measured_list.zig");
 const Layer = @import("overlay/Layer.zig");
+const tooltip = @import("overlay/tooltip.zig");
 const Pointer = @import("Pointer.zig");
 const query = @import("css/query.zig");
 const Scene = @import("scene.zig").Scene;
@@ -47,6 +50,7 @@ const TextInput = @import("TextInput.zig");
 const timer = @import("timer.zig");
 const Ui = @import("Ui.zig");
 const view = @import("view.zig");
+const windowing = @import("windowing.zig");
 const Mat4 = @import("space.zig").Mat4;
 const Self = @This();
 const Rows = std.MultiArrayList(view.Record);
@@ -118,10 +122,25 @@ key_took_action: bool = false,
 /// The key contexts on the way out from the focused element, kept for
 /// their memory.
 contexts: std.ArrayList(Tape.Id) = .empty,
+/// The modifier keys held, as the platform last reported them or the last
+/// key showed them.
+modifiers: input.Mods = .{},
+/// Where a body asked the focus to go, which it goes once the event pass
+/// that ran the body ends.
+focus_request: ?focus.Request = null,
+/// A move of the focus that the bodies which asked to hear of it have not
+/// heard of yet.
+focus_change: ?focus.Change = null,
+/// The states of the whole window that some body asked about since a
+/// change of them last found no body that asked, which a change of them
+/// looks through every view for.
+window_watches: view.Watches = .{},
 /// Where a worker posts the wake that `Ui.invalidator` hands it.
 wake: ?*input.Wake,
 /// What zui keeps for each text field, by its element's key.
 text_fields: field.Store = .empty,
+/// What zui keeps for each list of rows of different heights.
+lists: measured_list.Store = .empty,
 /// The timers the views declared.
 timers: timer.Queue = .empty,
 /// The window's clock, as whoever drives the window last set it. Its
@@ -144,13 +163,25 @@ lit: Lit = .{},
 /// keeps for it, or null for none.
 styles: ?*cascade.Styles = null,
 /// What the user asked of every program, which a sheet's media queries
-/// read.
+/// read: the app's choice over what the desktop said.
 preferences: query.Preferences = .{},
+/// What the desktop said the user asked, as `setDesktopPreferences` last
+/// set it.
+desktop_preferences: query.Preferences = .{},
+/// What the app chose over the desktop's preferences, as `setPreferences`
+/// last set it.
+chosen_preferences: query.Preferences.Choice = .{},
+/// What the window's bodies asked of the desktop since the app last handed
+/// it over, and the answer whose event pass is under way.
+exchange: desktop.Exchange = .empty,
 /// The outcomes of compile-time classes' `@media` rules that bodies picked
 /// with `query.pick`, each of which runs its body again when the window
 /// crosses one of its conditions. A record a later run or a destroyed view
 /// left stale takes the next pick.
 picked: std.ArrayList(Picked) = .empty,
+/// The window's place on the desktop: its state, its displays, and what
+/// its bodies asked of the platform, as `windowing` keeps them.
+shell: windowing.Status = .{},
 
 /// By view, as an index into `views`: the spare tape that keeps what the
 /// view's tape held while its body runs again, which only a view that an
@@ -230,8 +261,9 @@ pub const Options = struct {
     /// A sheet in CSS that styles the window's elements at run time, over
     /// what each declares, as `setSheet` sets one. The window keeps a copy.
     sheet: ?[]const u8 = null,
-    /// What the user asked of every program, as `setPreferences` sets it.
-    preferences: query.Preferences = .{},
+    /// What the app chooses over the desktop's preferences, every one of
+    /// them, or null to follow the desktop's. `setPreferences` chooses some.
+    preferences: ?query.Preferences = null,
 };
 
 /// Creates a window whose root view is a `Root`. The first frame runs its
@@ -244,7 +276,8 @@ pub fn init(gpa: Allocator, io: Io, comptime Root: type, props: Root.Props, opti
     core.scene.scale = options.scale;
     core.scene.background = options.background;
     core.scene.has_damage = options.has_damage;
-    core.preferences = options.preferences;
+    if (options.preferences) |chosen| core.chosen_preferences = .all(chosen);
+    core.preferences = core.chosen_preferences.over(core.desktop_preferences);
     // A new window shows nothing yet.
     if (options.has_damage) core.scene.damageAll();
 
@@ -293,10 +326,12 @@ pub fn deinit(core: *Self) void {
     core.contexts.deinit(gpa);
     core.overlays.deinit(gpa);
     core.text_fields.deinit(gpa);
+    core.lists.deinit(gpa);
     core.timers.deinit(gpa);
     core.text_input.deinit(gpa);
     core.accessible.deinit(gpa);
     core.picked.deinit(gpa);
+    core.exchange.deinit(gpa);
     core.* = undefined;
 }
 
@@ -381,13 +416,36 @@ pub fn setViewport(core: *Self, size: geometry.Size, scale: f32) void {
     core.followPicked();
 }
 
-/// Gives the window the user's preferences, which a sheet's media queries
-/// read, and restyles with no body what a query that changed reaches.
-pub fn setPreferences(core: *Self, preferences: query.Preferences) void {
+/// Chooses preferences over the desktop's, which a sheet's media queries
+/// read: each that `choice` holds, while a null one follows the desktop.
+/// An empty choice follows the desktop in every one.
+pub fn setPreferences(core: *Self, choice: query.Preferences.Choice) void {
+    core.chosen_preferences = choice;
+    core.followPreferences();
+}
+
+/// Gives the window the preferences the desktop says the user asked of
+/// every program. Those the app chose stay as it chose them.
+pub fn setDesktopPreferences(core: *Self, preferences: query.Preferences) void {
+    core.desktop_preferences = preferences;
+    core.followPreferences();
+}
+
+/// Restyles with no body what a query whose preference changed reaches,
+/// and marks to run the views whose bodies read the preferences.
+fn followPreferences(core: *Self) void {
+    const preferences = core.chosen_preferences.over(core.desktop_preferences);
     if (std.meta.eql(core.preferences, preferences)) return;
     core.preferences = preferences;
     if (core.styles) |styles| styles.noteEnvironment(core);
     core.followPicked();
+    const views = core.views.slice();
+    for (views.items(.watches), views.items(.key), 0..) |watches, key, i| {
+        const index: u32 = @intCast(i);
+        if (!watches.window) continue;
+        // A row whose view is gone keeps what its last view watched.
+        if (core.by_key.get(key) == index) core.invalidate(index);
+    }
 }
 
 /// What a media query reads of the window: its size, its scale and the
@@ -695,6 +753,11 @@ fn notePainted(core: *Self, index: u32) Allocator.Error!void {
 /// After the last pass, it takes in the transitions and animations that the
 /// bodies and the sheet declared.
 pub fn render(core: *Self) Allocator.Error!void {
+    // A move of the focus that no event brought, as when the last frame
+    // forgot a focused element, reaches the bodies that asked to hear of it
+    // before they render. Such a move marked them, so a frame that renders
+    // nothing has none.
+    if (core.focus_change != null) try focus.settle(core);
     // A frame that failed may have left the entries of the bodies it ran.
     core.kept.clearRetainingCapacity();
     var is_forgetting = core.groups.count() > core.groups.limit;
@@ -939,6 +1002,7 @@ pub fn endRender(core: *Self, index: u32) void {
         }
     }
     if (core.timers.count() != 0) timer.sweep(core, index);
+    if (core.lists.states.count() != 0) measured_list.sweep(core, index);
     if (core.removed_keys > core.by_key.capacity() / 2) {
         core.by_key.rehash(std.hash_map.AutoContext(Tape.Key){});
         core.removed_keys = 0;
@@ -1185,9 +1249,12 @@ noinline fn layoutStandingIn(core: *Self, system: anytype, noalias views: *const
 /// A body declares the slot again each time its parent runs, and a sheet
 /// may restyle it, so this runs before each layout of the parent.
 ///
-/// Where zui departs from CSS: a slot that grows is a leaf that grows, and
-/// gives its parent none of its view's content, where the element in its
-/// place would.
+/// A leaf whose width grows gives its parent none of its content, where the
+/// element in the slot's place gives its parent its content as the least it
+/// can be. So a slot whose element's width grows takes a width that fits
+/// its content and grows as the element would: by its weight from a basis
+/// of nothing along a row, as `grow` is along a direction, and stretched
+/// across a column, as `grow` is across one.
 fn standIn(views: *const Rows.Slice, tape: *Tape) bool {
     const nodes = tape.nodes.slice();
     const kinds = nodes.items(.kind);
@@ -1209,12 +1276,31 @@ fn standIn(views: *const Rows.Slice, tape: *Tape) bool {
         var stand: Tape.Flexbox = if (view_tape.flexboxes.items.len != 0 and view_tape.flexboxes.items[0].node == 0) view_tape.flexboxes.items[0] else .{ .node = 0 };
         stand.node = slot;
         stand.display = .contents;
+        if (first.width == .grow) growStandIn(nodes.items(.layout)[nodes.items(.parent)[slot]].direction, layouts, &stand);
         record.* = stand;
         const marks = &views.items(.dirty)[child];
         marks.takes_width = true;
         marks.takes_height = true;
     }
     return found;
+}
+
+/// Gives a slot that stands in for an element whose width grows, in a
+/// parent that lays its children out along `direction`, a width that fits
+/// its content and the flexbox that makes it grow as `grow` does: along a
+/// row, unless the element declares a flexbox of its own that grows it,
+/// and across a column, unless it declares where it goes across.
+fn growStandIn(direction: @FieldType(Tape.Layout, "direction"), layouts: *Tape.Layout, stand: *Tape.Flexbox) void {
+    const weight = layouts.width.grow;
+    layouts.width = .auto;
+    switch (direction) {
+        .row => if (stand.flex.grow == 0 and stand.flex.basis == .auto) {
+            stand.flex = .{ .grow = weight, .basis = .{ .fixed = 0 } };
+        },
+        .column => if (stand.align_self == .auto) {
+            stand.align_self = .stretch;
+        },
+    }
 }
 
 /// Whether slot `slot` of `tape` has a `display` of `contents`.
@@ -1304,10 +1390,12 @@ fn paint(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
 
 /// Marks view `index` to run when a virtual list of its tape, as paint just
 /// measured it, lacks some of the rows it shows: the list grew taller, or
-/// its body scrolled it, after the body chose the rows.
+/// its body scrolled it, after the body chose the rows. A list of rows of
+/// different heights first takes in what paint measured of them.
 fn checkLists(core: *Self, index: u32) void {
     for (core.views.items(.tape)[index].clips.items) |clip| {
         const list = clip.list orelse continue;
+        if (list.row_height == 0) return measured_list.settleAll(core, index);
         if (!list.covers(clip.offset.y, clip.rect.h)) return core.invalidate(index);
     }
 }
@@ -1644,10 +1732,32 @@ pub fn Window(comptime Backend: type) type {
             window.core.setViewport(size, scale);
         }
 
-        /// Gives the window the user's preferences, such as a dark color
-        /// scheme, which a sheet's media queries read.
-        pub fn setPreferences(window: *@This(), preferences: query.Preferences) void {
-            window.core.setPreferences(preferences);
+        /// Chooses preferences over the desktop's, such as a dark color
+        /// scheme, which a sheet's media queries read. A null field of
+        /// `choice` follows the desktop's.
+        pub fn setPreferences(window: *@This(), choice: query.Preferences.Choice) void {
+            window.core.setPreferences(choice);
+        }
+
+        /// Gives the window the preferences the desktop says the user asked
+        /// of every program, as an app's loop hears them. The next frame
+        /// restyles what a sheet's query of a changed one reaches, and runs
+        /// only the bodies that read them with `Ui.preferences`.
+        pub fn setDesktopPreferences(window: *@This(), preferences: query.Preferences) void {
+            window.core.setDesktopPreferences(preferences);
+        }
+
+        /// Runs the view that asked what `answered` answers in an event
+        /// pass, where `Ui.wasWoken` is true and `Ui.fileChosen` returns the
+        /// answer, and marks it to render, as a wake does. An answer for a
+        /// view that is gone does nothing. The answer is the caller's, and
+        /// a body that keeps what it says copies it.
+        pub fn answer(window: *@This(), answered: *const desktop.Answered) !void {
+            const core = &window.core;
+            const index = core.by_key.get(answered.view) orelse return;
+            core.exchange.answer = answered;
+            defer core.exchange.answer = null;
+            try event_pass.run(core, index, .{ .wake = index });
         }
 
         /// Takes one event that a platform reported for this window. An app
@@ -1659,22 +1769,35 @@ pub fn Window(comptime Backend: type) type {
             core.key_took_action = false;
             switch (event) {
                 .resize => |to| try window.resize(to.size, to.scale),
-                .pointer_move => |to| try Pointer.move(core, to),
-                .pointer_leave => try Pointer.leave(core),
-                .pointer_button => |button| if (button.pressed) {
-                    if (core.overlays.open.items.len == 0 or !try Layer.pressOutside(core, button.position)) try Pointer.press(core, button.position, button.button);
-                } else {
-                    try Pointer.release(core, button.position, button.button);
+                .pointer_move => |to| {
+                    try Pointer.move(core, to);
+                    try tooltip.follow(core, event);
+                },
+                .pointer_leave => {
+                    try Pointer.leave(core);
+                    try tooltip.follow(core, event);
+                },
+                .pointer_button => |button| {
+                    if (button.pressed) {
+                        if (core.overlays.open.items.len == 0 or !try Layer.pressOutside(core, button.position)) try Pointer.press(core, button.position, button.button);
+                    } else {
+                        try Pointer.release(core, button.position, button.button);
+                    }
+                    try tooltip.follow(core, event);
                 },
                 .scroll => |scroll| try Pointer.scroll(core, scroll.position, scroll.delta),
                 .key => |key| if (key.pressed) {
                     core.key_took_action = try focus.keyDown(core, key.keystroke);
-                },
+                    try tooltip.follow(core, event);
+                } else try focus.keyUp(core, key.keystroke),
+                .modifiers => |mods| focus.setModifiers(core, mods),
                 .text => |committed| if (!after_action) try focus.commitText(core, committed),
                 .commit => |committed| try TextInput.commit(core, committed),
                 .preedit => |preedit| try TextInput.setPreedit(core, preedit),
                 .paste => |pasted| try TextInput.paste(core, pasted),
-                .focus => |is_focused| accessibility.setWindowFocused(core, is_focused),
+                .focus => |is_focused| focus.setWindowFocused(core, is_focused),
+                .state => |state| windowing.setState(core, state),
+                .displays => |on| windowing.setWindowDisplays(core, on),
                 .frame_ready, .close_requested => {},
             }
         }
@@ -2466,6 +2589,43 @@ test "a slot whose display is contents makes no box, and the first element of it
     const wider = try window.renderer.records(gpa);
     defer gpa.free(wider);
     try testing.expectEqual(Rect{ .x = 45, .y = 25, .w = 250, .h = 90 }, wider[2].rect);
+}
+
+/// `Contents` whose view's element holds a box wider than the pane would be.
+const WideContents = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *WideContents, ui: *Ui, _: Props) !void {
+        const row = ui.open(.{ .direction = .row, .width = .fill, .height = .fill });
+        defer ui.close(row);
+        ui.close(ui.open(.{ .width = .{ .fixed = 40 }, .height = .fill, .background = .rgb(0xa) }));
+        const pane = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(pane);
+        _ = ui.mount(Note, .{}, .{ .display = .contents });
+    }
+
+    const Note = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Note, ui: *Ui, _: Note.Props) !void {
+            const page = ui.open(.{ .width = .fill, .flex = .{ .grow = 1 }, .margin = .all(5), .background = .rgb(0xc) });
+            defer ui.close(page);
+            ui.close(ui.open(.{ .width = .{ .fixed = 200 }, .height = .{ .fixed = 10 }, .background = .rgb(0xd) }));
+        }
+    };
+};
+
+test "a slot whose display is contents and whose view grows gives its parent the view's content, as the element in its place would (css-display-3 2.5)" {
+    const gpa = testing.allocator;
+    var window: TestWindow = try .init(gpa, testing.io, WideContents, .{}, .{ .size = .{ .w = 200, .h = 100 } });
+    defer window.deinit();
+    try window.frame();
+    // The pane is never narrower than its content, which is the view's
+    // element: 200 and its margins, past the 160 the row leaves it.
+    const records = try window.renderer.records(gpa);
+    defer gpa.free(records);
+    try testing.expectEqual(Rect{ .x = 45, .y = 5, .w = 200, .h = 90 }, records[1].rect);
+    try testing.expectEqual(Rect{ .x = 45, .y = 5, .w = 200, .h = 10 }, records[2].rect);
 }
 
 test "a resize lays out what takes its size from the window, and the renderer hears the size in device pixels" {

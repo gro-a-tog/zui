@@ -5,6 +5,7 @@ const std = @import("std");
 const geometry = @import("geometry.zig");
 const Tape = @import("Tape.zig");
 const keystroke = @import("input/keystroke.zig");
+const windowing = @import("windowing.zig");
 
 /// A key, apart from the modifiers held with it.
 ///
@@ -84,6 +85,11 @@ pub const Event = union(enum) {
     /// A wheel or a touchpad scrolled by `delta` logical pixels.
     scroll: struct { position: geometry.Point, delta: geometry.Point },
     key: struct { keystroke: Keystroke, pressed: bool, repeat: bool },
+    /// The modifier keys held now, after a change. A platform reports them
+    /// when the window takes the keyboard's focus and after each press or
+    /// release that changes them, and none when the window loses it. A
+    /// window also learns them from each key it hears.
+    modifiers: Mods,
     /// Text that a key or an input method committed.
     text: Text,
     /// UTF-8 that an input method committed, of any length. It goes where
@@ -105,6 +111,13 @@ pub const Event = union(enum) {
     /// The compositor is ready to take another frame.
     frame_ready,
     close_requested,
+    /// The compositor changed the window's state, as `xdg_toplevel`'s
+    /// configure says it: maximized, fullscreen, activated, tiled, who
+    /// draws its decorations, and what it may ask for. A platform reports
+    /// it once it knows it, and again after each change.
+    state: windowing.State,
+    /// The displays the window is on changed, or one of them did.
+    displays: windowing.DisplaySet,
 
     pub const Button = enum { left, middle, right };
 

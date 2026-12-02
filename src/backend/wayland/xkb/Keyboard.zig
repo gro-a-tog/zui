@@ -193,6 +193,13 @@ pub fn updateModifiers(keyboard: *Keyboard, depressed: u32, latched: u32, locked
     _ = layout.state.updateMask(depressed, latched, locked, 0, 0, group);
 }
 
+/// The modifiers in effect, as the last `updateModifiers` or `key` left
+/// them. None while the keyboard has no keymap.
+pub fn modifiers(keyboard: *const Keyboard) input.Mods {
+    const layout = if (keyboard.layout) |*layout| layout else return .{};
+    return layout.mods();
+}
+
 /// Reports what a press or a release means, then counts the key as down or
 /// up, so that a platform whose system reports no modifiers still gets
 /// them. A second press of a key that is down is a repeat and types again.

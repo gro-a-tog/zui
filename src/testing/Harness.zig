@@ -33,6 +33,7 @@ const accessibility = @import("../accessibility.zig");
 const backend = @import("../backend.zig");
 const geometry = @import("../geometry.zig");
 const hit = @import("../hit.zig");
+const keyboard_focus = @import("../focus.zig");
 const input = @import("../input.zig");
 const Record = @import("../scene.zig").Record;
 const Tape = @import("../Tape.zig");
@@ -142,6 +143,8 @@ pub const Accessible = struct {
 /// An element that `find` found.
 pub const Found = struct {
     key: Tape.Key,
+    /// The key of the view that declares it.
+    view: Tape.Key,
     /// Where it is in the window, in logical pixels, from the last layout,
     /// moved by the scroll containers around it as the last paint left them.
     rect: geometry.Rect,
@@ -191,7 +194,7 @@ pub const Driver = struct {
                 const moved = hit.shift(tape, @intCast(n), core.scene.scale);
                 rect.x += origin.x - moved.x;
                 rect.y += origin.y - moved.y;
-                found = .{ .key = element_key, .rect = rect };
+                found = .{ .key = element_key, .view = view_key, .rect = rect };
             }
         }
         return found orelse error.TargetNotFound;
@@ -304,15 +307,65 @@ pub const Driver = struct {
     /// character types it right after the press, as a platform reports the
     /// text of a press: `"space"` types a space. With a modifier held it
     /// types nothing, since what it would type depends on the layout.
+    ///
+    /// With a modifier held, the platform first reports the modifiers held
+    /// and, after the release, none, as a compositor does when the
+    /// modifier keys go down before the key and up after it.
     pub fn key(driver: *Driver, comptime spec: []const u8) !void {
-        const keystroke = comptime input.keymap(.{.{ spec, input.actions.activate }})[0].keystroke;
+        const keystroke = comptime keystrokeOf(spec);
         const down: input.Event = .{ .key = .{ .keystroke = keystroke, .pressed = true, .repeat = false } };
         const up: input.Event = .{ .key = .{ .keystroke = keystroke, .pressed = false, .repeat = false } };
+        const held: input.Event = .{ .modifiers = keystroke.mods };
+        const none: input.Event = .{ .modifiers = .{} };
         if (comptime typedBy(keystroke)) |typed| {
             try driver.act(&.{ down, .{ .text = .init(typed) }, up });
-        } else {
+        } else if (comptime keystroke.mods == input.Mods{}) {
             try driver.act(&.{ down, up });
+        } else {
+            try driver.act(&.{ held, down, up, none });
         }
+    }
+
+    /// Presses a key, written as `key` writes it, and holds it until
+    /// `keyUp`. The platform reports the modifiers first, and no text.
+    pub fn keyDown(driver: *Driver, comptime spec: []const u8) !void {
+        const keystroke = comptime keystrokeOf(spec);
+        try driver.act(&.{
+            .{ .modifiers = keystroke.mods },
+            .{ .key = .{ .keystroke = keystroke, .pressed = true, .repeat = false } },
+        });
+    }
+
+    /// Releases a key that `keyDown` pressed, written the same way. The
+    /// modifiers it names stay held until `setModifiers` lets them go.
+    pub fn keyUp(driver: *Driver, comptime spec: []const u8) !void {
+        const keystroke = comptime keystrokeOf(spec);
+        try driver.act(&.{.{ .key = .{ .keystroke = keystroke, .pressed = false, .repeat = false } }});
+    }
+
+    /// Reports `mods` as the modifier keys held, as a platform does when
+    /// one goes down or up.
+    pub fn setModifiers(driver: *Driver, mods: input.Mods) !void {
+        try driver.act(&.{.{ .modifiers = mods }});
+    }
+
+    /// Gives the keyboard's focus to the element, as a tool that reads the
+    /// window does, and runs the bodies that asked to hear of it. Fails with
+    /// `error.NotFocusable` when the element does not take the focus.
+    pub fn focus(driver: *Driver, target: Target) !void {
+        const found = try driver.find(target);
+        const start = driver.harness.counter.allocations;
+        const core = &driver.window.core;
+        core.focus_request = .{ .focus = .{ .view = found.view, .element = found.key } };
+        try keyboard_focus.settle(core);
+        if (!try driver.isFocused(target)) return error.NotFocusable;
+        try driver.settleFrom(start);
+    }
+
+    /// Reports that the window took the keyboard's focus, or lost it to
+    /// another window, as a platform does.
+    pub fn setWindowFocused(driver: *Driver, is_focused: bool) !void {
+        try driver.act(&.{.{ .focus = is_focused }});
     }
 
     /// Commits `text` as an input method would, in pieces that each fit an
@@ -527,6 +580,11 @@ const Texts = struct {
 
 /// The text a press of `keystroke` types: the key's character when no
 /// modifier is held, and nothing for a key with a name or with a modifier.
+/// The keystroke that `spec` writes as a keymap writes one.
+fn keystrokeOf(comptime spec: []const u8) input.Keystroke {
+    return input.keymap(.{.{ spec, input.actions.activate }})[0].keystroke;
+}
+
 fn typedBy(comptime keystroke: input.Keystroke) ?[]const u8 {
     if (@backingInt(keystroke.mods) != 0) return null;
     const code_point = @backingInt(keystroke.key);

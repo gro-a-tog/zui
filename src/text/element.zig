@@ -145,9 +145,11 @@ pub fn paint(
 }
 
 /// Fills `out` with where a caret can stand in text `index` of `tape`, as
-/// `caret.edges` finds it, in logical pixels from the text's origin. The
-/// text is on one row: a caret follows the shaped line, which a hard line
-/// break does not cut. `clusters` is room for `caret.edges` to work in.
+/// `caret.edges` finds it, in logical pixels from the text's origin, and
+/// returns the level of its paragraph. The text is on one row: a caret
+/// follows the shaped line, which a hard line break does not cut.
+/// `clusters` is room for `caret.edges` to work in, and holds the shaped
+/// clusters after, in logical pixels too.
 pub fn caretEdges(
     system: anytype,
     gpa: Allocator,
@@ -157,17 +159,22 @@ pub fn caretEdges(
     frame: u32,
     clusters: *std.ArrayList(caret.Cluster),
     out: *std.ArrayList(caret.Edge),
-) @TypeOf(system.*).Error!void {
+) @TypeOf(system.*).Error!bidi.Level {
     const run = &tape.texts.items[index];
     try find(system, gpa, tape, run, scale, frame);
     const line = system.lines.at(run.line);
     if (line.levels.len == 0) {
-        try caret.edges(gpa, line.glyphs, &.{}, line.text, clusters, out);
+        try caret.edges(gpa, line.glyphs, &.{}, line.base_level, line.text, clusters, out);
     } else {
         const placed = try system.visualGlyphs(gpa, run.line);
-        try caret.edges(gpa, placed, line.levels, line.text, clusters, out);
+        try caret.edges(gpa, placed, line.levels, line.base_level, line.text, clusters, out);
     }
     for (out.items) |*edge| edge.x /= scale;
+    for (clusters.items) |*cluster| {
+        cluster.left /= scale;
+        cluster.right /= scale;
+    }
+    return line.base_level;
 }
 
 /// Which way a run of text reads.
@@ -536,6 +543,7 @@ fn buildParagraph(
     try shaped.boxes.append(own_gpa, root);
     try open.append(own_gpa, 0);
     kept.floats.clearRetainingCapacity();
+    kept.atomics.clearRetainingCapacity();
     var floated_end: u32 = 0;
     // The anchor is the first element inside, and is no run.
     for (first + 2..ends[first]) |c| {
@@ -582,6 +590,11 @@ fn buildParagraph(
                     floated_end = ends[n];
                     continue;
                 }
+                if (inline_layout.isAtomic(tape, n)) {
+                    try appendAtomic(system, gpa, tape, paragraphs, kept, first, n, box, scale);
+                    floated_end = ends[n];
+                    continue;
+                }
                 var made: inline_layout.Box = if (boxRun(tape, n)) |run| try boxMetrics(system, gpa, run, scale) else shaped.boxes.items[box];
                 const margin = horizontalMargins(tape, n);
                 made.element = n - first;
@@ -606,6 +619,7 @@ fn buildParagraph(
                     .first = 0,
                     .end = 0,
                     .height = size.h * scale,
+                    .ascent = size.h * scale,
                     .is_atomic = true,
                     .vertical_align = paragraphs.alignmentOf(n),
                     .text_start = offset,
@@ -654,6 +668,41 @@ fn buildParagraph(
         try shaped.levels.resize(own_gpa, shaped.glyphs.items.len);
         for (shaped.levels.items, shaped.glyphs.items) |*level, glyph| level.* = byte_levels[glyph.cluster];
     }
+}
+
+/// Appends the unit of box `n`, an atomic inline inside the innermost
+/// inline box `box` of the paragraph at element `first`, as large as layout
+/// sized its margin box and on its baseline (CSS 2.2 §10.8.1).
+fn appendAtomic(
+    system: anytype,
+    gpa: Allocator,
+    tape: *const Tape,
+    paragraphs: *inline_layout.Scratch,
+    kept: *inline_layout.Kept,
+    first: u32,
+    n: u32,
+    box: u32,
+    scale: f32,
+) @TypeOf(system.*).Error!void {
+    const own_gpa = paragraphs.gpa;
+    const shaped = &kept.shaped;
+    const offset: u32 = @intCast(shaped.text.items.len);
+    const size = if (n - first - 1 < kept.sizes.items.len) kept.sizes.items[n - first - 1] else geometry.Size{};
+    const height = size.h * scale;
+    try shaped.units.append(own_gpa, .{
+        .element = n - first,
+        .box = box,
+        .first = 0,
+        .end = 0,
+        .height = height,
+        .ascent = try inline_layout.atomicBaseline(system, gpa, tape, kept, first, n, scale) orelse height,
+        .is_atomic = true,
+        .vertical_align = paragraphs.alignmentOf(n),
+        .text_start = offset,
+        .text_end = offset + @as(u32, object_replacement.len),
+    });
+    try shaped.text.appendSlice(own_gpa, object_replacement);
+    try kept.atomics.append(own_gpa, n - first);
 }
 
 /// Gives each byte of paragraph `p`'s text its embedding level by UAX #9,
@@ -791,6 +840,7 @@ fn layOutParagraph(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32
         if (rect.w >= 0) kept.placed.items[box.element - 1] = snapped(rect, scale);
     }
     if (kept.floats.items.len != 0) placeFloats(tape, kept, declared.node, scale);
+    if (kept.atomics.items.len != 0) kept.placeAtomics(tape, declared.node, scale);
 }
 
 /// Gives the lines of a paragraph the margin box of each float among its
@@ -910,6 +960,11 @@ fn orderUnit(element: u32, unit: inline_layout.Unit) std.math.Order {
 /// as they were cut leaves to most lines. When the atlas starts over under
 /// the paragraph, the records made so far point at cleared pages, so it
 /// starts over too, as `System.makeRecords` does, and makes every record.
+///
+/// `paintRun` is its one caller. A second, which painted a paragraph line
+/// by line, cost the benchmark's warm and cold paragraphs about 6,600
+/// instructions a frame each, and a copy for each caller about 43,000, so
+/// `scene.orderLines` takes the records `paintRun` placed.
 fn makeParagraphRecords(
     system: anytype,
     gpa: Allocator,

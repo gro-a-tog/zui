@@ -27,18 +27,21 @@ const assert = std.debug.assert;
 const Io = std.Io;
 const accessibility = @import("accessibility.zig");
 const animation = @import("animation.zig");
+const desktop = @import("desktop.zig");
 const edit = @import("edit.zig");
 const field = @import("field.zig");
 const geometry = @import("geometry.zig");
 const hit = @import("hit.zig");
 const Icon = @import("icon.zig").Icon;
 const paragraph = @import("layout/inline.zig");
+const query = @import("css/query.zig");
 const images = @import("image.zig");
 const inherit = @import("inherit.zig");
 const input = @import("input.zig");
 const Layer = @import("overlay/Layer.zig");
 const layers = @import("scene/layers.zig");
 const looks = @import("looks.zig");
+const measured_list = @import("measured_list.zig");
 const paths = @import("path.zig");
 const Pointer = @import("Pointer.zig");
 const style = @import("style.zig");
@@ -46,6 +49,7 @@ const Tape = @import("Tape.zig");
 const text_element = @import("text/element.zig");
 const TextInput = @import("TextInput.zig");
 const timer = @import("timer.zig");
+const tooltips = @import("overlay/tooltip.zig");
 const view = @import("view.zig");
 const Core = @import("Window.zig");
 const Ui = @This();
@@ -202,14 +206,19 @@ pub const ListOptions = struct {
     box: style.Box = .{ .width = .fill, .height = .fill },
 };
 
-/// A virtual list that `scrollList` opened.
+/// A virtual list that `scrollList` or `measuredList` opened.
 pub const List = struct {
     /// The scroll container, which `close` closes.
     node: Node,
     /// The first row the body declares, and one past the last.
     first: usize,
     end: usize,
+    /// The height of every row, or zero for a list of rows of different
+    /// heights.
     row_height: f32,
+    /// The container's key, for a measured list, by which any body reaches
+    /// its rows with `replaceRows`.
+    key: Tape.Key = @fromBackingInt(0),
 };
 
 /// Opens a virtual list: a scroll container of `options.count` rows of
@@ -239,6 +248,51 @@ pub fn scrollList(ui: *Ui, id: Tape.Id, options: ListOptions) List {
     // Stands for the rows before the first one declared.
     ui.close(ui.open(.{ .height = .{ .fixed = @as(f32, @floatFromInt(rows.first)) * options.row_height } }));
     return .{ .node = node, .first = rows.first, .end = rows.end, .row_height = options.row_height };
+}
+
+/// What `measuredList` takes.
+pub const MeasuredListOptions = measured_list.Options;
+
+/// Opens a virtual list of `options.count` rows whose heights differ, as
+/// gpui's `list()` is: a chat, a log, a list of mail. The body declares
+/// only the rows from `first` up to `end` of the result, in order, one
+/// element to a row, inside it, before it closes `node` with `close`. Each
+/// row sizes itself, and its element's box, from the top of one row to the
+/// top of the next, is its height.
+///
+/// The list measures the rows it lays out, takes each row that no frame
+/// has laid out to be as tall as the mean of those it did, and keeps the
+/// row at its top in place as heights become known. A scroll that stays
+/// inside the rows declared runs no body, and one that leaves them runs
+/// the body of the list's view once. With `.alignment = .bottom`, rows that
+/// do not fill the list stand at its bottom and a new list shows its end.
+/// With `.follow = .end`, a list at its end stays there as rows arrive and
+/// grow, until a scroll up, and again from a scroll back down to the end.
+/// A row is best a mounted view, with a stable `id`, so that a row which
+/// stays declared and whose props did not change keeps its tape.
+///
+/// Rows that arrive or leave at the end need no word: the count says so.
+/// Rows replaced anywhere else are told with `replaceRows`, and
+/// `scrollToRow` brings a row whole into view. zui keeps the rows' heights
+/// and where the list is scrolled under `id`, as it keeps a scroll
+/// container's offset.
+pub fn measuredList(ui: *Ui, id: Tape.Id, options: MeasuredListOptions) List {
+    return measured_list.declare(ui, id, options);
+}
+
+/// Tells measured list `list` that the `len` rows from `start` were
+/// replaced with `count` new ones, as `std.ArrayList.replaceRange` replaces
+/// items: rows inserted where `len` is zero, rows removed where `count` is.
+/// The new rows are measured when they show, and the row at the top stays
+/// in place, under its new number. A body tells it where it changes the
+/// rows, in an event pass, from any view, since `list` carries the list's
+/// key. A render tells nothing, since it would tell again each time it
+/// rendered.
+pub fn replaceRows(ui: *Ui, list: List, start: usize, len: usize, count: usize) void {
+    if (ui.mode != .event or ui.err != null or list.row_height != 0) return;
+    measured_list.replaceRows(ui.core, list.key, start, len, count) catch |err| {
+        ui.err = err;
+    };
 }
 
 /// The rows a body declares in list `node`. To render, they are those
@@ -1636,7 +1690,11 @@ pub fn scrollTo(ui: *Ui, node: Node, offset: geometry.Point) void {
     const located = ui.locateClip(node) orelse return;
     switch (ui.mode) {
         // Paint keeps it within the content once layout has measured it.
-        .render => located.tape.clips.items[located.clip].offset = offset,
+        .render => {
+            const clip = &located.tape.clips.items[located.clip];
+            clip.offset = offset;
+            if (clip.list) |list| if (list.row_height == 0) measured_list.scrollTo(ui.core, clip.key, offset.y);
+        },
         .event => _ = ui.core.scrollTo(ui.current, located.clip, offset),
     }
 }
@@ -1647,6 +1705,7 @@ pub fn scrollTo(ui: *Ui, node: Node, offset: geometry.Point) void {
 /// row goes to its top.
 pub fn scrollToRow(ui: *Ui, list: List, row: usize) void {
     if (ui.err != null) return;
+    if (list.row_height == 0) return measured_list.revealRow(ui.core, list.key, row);
     const located = ui.locateClip(list.node) orelse return;
     const clip = located.tape.clips.items[located.clip];
     const rows = clip.list orelse return;
@@ -1695,6 +1754,52 @@ pub fn invalidator(ui: *const Ui) input.Invalidator {
     return .{ .wake = ui.core.wake.?, .token = @fromBackingInt(@backingInt(key)) };
 }
 
+/// What the user asked of every program, which the window follows: a color
+/// scheme, less motion, more contrast and an accent color. The desktop says
+/// it, and the app may choose over it with the window's `setPreferences`.
+/// A body that reads it runs again when it changes, and when the window's
+/// focus or the modifiers change, which share its bit in `view.Watches`. A
+/// sheet's media queries read it with no body run, so a body need not ask
+/// for what a sheet says.
+pub fn preferences(ui: *Ui) query.Preferences {
+    ui.watchWindow(.{ .window = true });
+    return ui.core.preferences;
+}
+
+/// Asks the desktop to show `dialog`, in an event pass such as that of a
+/// click. The answer comes back in an event pass of this view's own, as a
+/// wake does, where `fileChosen(id)` returns it. A render asks nothing,
+/// since a body renders whenever its props change. With no desktop the
+/// answer is `.failed`.
+pub fn chooseFile(ui: *Ui, id: Tape.Id, dialog: desktop.FileDialog) void {
+    ui.askDesktop(id, .{ .file = dialog });
+}
+
+/// How the dialog that `chooseFile(id)` showed ended, in the event pass that
+/// brings the answer, and null in every other. The paths are good until the
+/// pass ends, so a body that keeps one copies it.
+pub fn fileChosen(ui: *const Ui, id: Tape.Id) ?desktop.Answer {
+    if (ui.mode != .event or ui.err != null) return null;
+    const answered = ui.core.exchange.answer orelse return null;
+    if (answered.id != id or answered.view != ui.core.views.items(.key)[ui.current]) return null;
+    return answered.answer;
+}
+
+/// Asks the desktop to open `uri`, such as `https://ziglang.org/`, in the
+/// program the user picked for it, in an event pass, as `chooseFile` asks.
+/// Nothing answers.
+pub fn openLink(ui: *Ui, uri: []const u8) void {
+    ui.askDesktop(.none, .{ .link = uri });
+}
+
+fn askDesktop(ui: *Ui, id: Tape.Id, request: desktop.Request) void {
+    if (ui.mode != .event or ui.err != null) return;
+    const core = ui.core;
+    core.exchange.ask(core.gpa, .{ .view = core.views.items(.key)[ui.current], .id = id, .request = request }) catch |err| {
+        ui.err = err;
+    };
+}
+
 /// Asks to run this view's body `delay` after now, in an event pass where
 /// `isDue(id)` is true, and then to render it. The timer lasts while each
 /// render of the view declares it again, and it keeps the deadline it got
@@ -1718,6 +1823,31 @@ pub fn runEvery(ui: *Ui, id: Tape.Id, period: Io.Duration) void {
 /// does, which is how an animation runs.
 pub fn runNextFrame(ui: *Ui, id: Tape.Id) void {
     ui.declareTimer(id, .frame, .zero);
+}
+
+/// What `tooltip` and `openTooltip` take.
+pub const TooltipOptions = tooltips.Options;
+
+/// Declares a tooltip of `text` for element `trigger`, which the body
+/// declared before it and which takes the pointer: it is clickable,
+/// focusable, has a hover look or a pointer shape. The tooltip shows beside
+/// the element once the pointer has rested on it for `options.delay`, as
+/// gpui's `tooltip` does, and hides when the pointer leaves, a button goes
+/// down or Escape is pressed. zui waits with a timer of its own, so no body
+/// runs until the tooltip shows, and one runs when it hides. A body asks
+/// for it each time it renders, as it declares an element.
+pub fn tooltip(ui: *Ui, trigger: Node, text: []const u8, options: TooltipOptions) void {
+    const tip = ui.openTooltip(trigger, options) orelse return;
+    defer ui.close(tip);
+    ui.write(text, .{});
+}
+
+/// Declares a tooltip for element `trigger` as `tooltip` does, with what
+/// the body declares inside it: returns the tooltip, an open anchored
+/// element whose texts take the tooltip's look, while it shows, which the
+/// body closes with `close`, and null while it does not.
+pub fn openTooltip(ui: *Ui, trigger: Node, options: TooltipOptions) ?Node {
+    return tooltips.open(ui, trigger, options);
 }
 
 /// Whether the event this body runs for is its timer `id` coming due. The
@@ -1776,11 +1906,156 @@ pub fn isPressed(ui: *Ui, node: Node) bool {
 
 /// Whether a drag of `node` is under way: from the move that made a press
 /// on it a drag until the release. A body that asks this runs again when
-/// the answer changes, and not for each move of the drag.
+/// the answer changes, which is when the drag starts and when it ends, and
+/// not for the press before it or for each move of the drag.
 pub fn isDragging(ui: *Ui, node: Node) bool {
     if (ui.err != null) return false;
-    ui.watch(.{ .press = true });
+    ui.watch(.{ .drag = true });
     return ui.core.pointer.isDragging(ui.keyOf(node));
+}
+
+/// Asks for the keyboard's focus to go to `node`, a focusable element, as
+/// HTML's `focus()` moves it: the focus ring, `:focus` and a tool that
+/// reads the window follow it, and each scroll container around the
+/// element scrolls it into view. A body asks where an input query
+/// answered, as `copy` is called, and the focus moves once the event pass
+/// ends, before the bodies render. The last request of a pass wins, and
+/// an element that does not take the focus leaves it where it is. An
+/// element the body declares for the first time in the pass takes it, and
+/// keeps it if the render declares it too. A body that runs to render asks
+/// nothing, since it would ask again each time it rendered.
+pub fn focus(ui: *Ui, node: Node) void {
+    if (ui.mode != .event or ui.err != null) return;
+    ui.core.focus_request = .{ .focus = .{ .view = ui.key, .element = ui.keyOf(node) } };
+}
+
+/// Asks for the keyboard's focus to go to no element, as `focus` asks for
+/// it to go to one.
+pub fn blur(ui: *Ui) void {
+    if (ui.mode != .event or ui.err != null) return;
+    ui.core.focus_request = .blur;
+}
+
+/// Gives `node`, a focusable element, a place in the order that the
+/// actions `focus_next` and `focus_prev` move the focus through, as HTML's
+/// `tabindex` places one: the elements with an index above zero come
+/// first, from the lowest index up and in declaration order where two are
+/// equal, and then the others, in declaration order. The keys pass over an
+/// element with an index below zero, which still takes the focus from a
+/// press and from `focus`. A body gives the index each time it renders the
+/// element. It lives in no field of `style.Box`, so that the elements
+/// that have none pay nothing for it.
+pub fn tabIndex(ui: *Ui, node: Node, index: i16) void {
+    if (ui.mode != .render or ui.err != null) return;
+    const target = ui.tape.targetOf(@backingInt(node)) orelse return;
+    ui.tape.targets.items[target].tab_index = index;
+}
+
+/// Makes `node` keep the focus inside it: while the focused element is
+/// `node` or is inside it, `focus_next` and `focus_prev` go through the
+/// focusable elements inside it alone, in their tab order, and wrap at its
+/// ends, as an open anchored element keeps its own. A body says so each
+/// time it renders the element.
+pub fn tabGroup(ui: *Ui, node: Node) void {
+    if (ui.mode != .render or ui.err != null) return;
+    const index = @backingInt(node);
+    const tape = ui.tape;
+    if (tape.targetOf(index)) |target| {
+        tape.targets.items[target].flags.tab_group = true;
+        return;
+    }
+    var target: Tape.Target = .init(index, .{});
+    target.flags.tab_group = true;
+    // A body most often makes a group as soon as it opens it, before any
+    // element inside it has a target.
+    const at = std.sort.lowerBound(Tape.Target, tape.targets.items, index, orderTarget);
+    tape.targets.insert(ui.core.gpa, at, target) catch |err| {
+        ui.err = err;
+    };
+}
+
+fn orderTarget(node: u32, target: Tape.Target) std.math.Order {
+    return std.math.order(node, target.node);
+}
+
+/// Whether the event this body runs for is the keyboard's focus moving
+/// onto `node`, from a press, a key, a body's `focus` or a tool that reads
+/// the window. A body that asks this, or `wasBlurred`, runs in an event
+/// pass of its own when the focus moves onto or off an element of its
+/// view, and a body that asks neither runs no more for a move. False
+/// whenever the body runs to render.
+pub fn wasFocused(ui: *Ui, node: Node) bool {
+    if (ui.err != null) return false;
+    ui.watch(.{ .focus_move = true });
+    if (ui.mode != .event) return false;
+    return switch (ui.core.delivery.?) {
+        .focus => |moved| if (moved.to) |to| to == ui.keyOf(node) else false,
+        else => false,
+    };
+}
+
+/// Whether the event this body runs for is the keyboard's focus moving off
+/// `node`, to another element or to none. It runs as `wasFocused` does.
+pub fn wasBlurred(ui: *Ui, node: Node) bool {
+    if (ui.err != null) return false;
+    ui.watch(.{ .focus_move = true });
+    if (ui.mode != .event) return false;
+    return switch (ui.core.delivery.?) {
+        .focus => |moved| if (moved.from) |from| from == ui.keyOf(node) else false,
+        else => false,
+    };
+}
+
+/// Whether the window has the keyboard's focus, as the platform last said:
+/// whether it is the window its user works in. A window whose platform
+/// never says counts as focused. A body that asks this runs again when the
+/// window takes the focus or loses it, and when the modifiers held change,
+/// which share its bit in `view.Watches`. The element that has the focus
+/// inside the window keeps it either way.
+pub fn isWindowFocused(ui: *Ui) bool {
+    ui.watchWindow(.{ .window = true });
+    return ui.core.accessible.is_window_focused;
+}
+
+/// Whether the event this body runs for is the release of `key` while
+/// `node` has the focus. A body that asks this, or `releasedKey`, runs in
+/// an event pass of its own for each release while an element of its view
+/// has the focus, and a body that asks neither runs for none. False
+/// whenever the body runs to render.
+pub fn wasKeyReleased(ui: *Ui, node: Node, key: input.Key) bool {
+    const released = ui.releasedKey(node) orelse return false;
+    return released.key == key;
+}
+
+/// The key that went up while `node` had the focus, with the modifiers
+/// held as it went up. Null for any other event, and whenever the body runs
+/// to render. It runs as `wasKeyReleased` does.
+pub fn releasedKey(ui: *Ui, node: Node) ?input.Keystroke {
+    if (ui.err != null) return null;
+    ui.watch(.{ .key_release = true });
+    if (ui.mode != .event) return null;
+    return switch (ui.core.delivery.?) {
+        .release => |released| if (released.target == ui.keyOf(node)) released.keystroke else null,
+        else => null,
+    };
+}
+
+/// The modifier keys held now. A body that asks this runs again when they
+/// change, and when the window takes the keyboard's focus or loses it,
+/// which shares their bit in `view.Watches`. A body that asks neither runs
+/// for no change of them.
+pub fn modifiers(ui: *Ui) input.Mods {
+    ui.watchWindow(.{ .window = true });
+    return ui.core.modifiers;
+}
+
+/// Where the pointer is, and the modifier keys held. A body that reads it
+/// to render does not run again when the pointer moves, which would run it
+/// for every move: it reads the pointer where an input query answered, as
+/// in a click, or asks `isHovered` or `modifiers` to run again when those
+/// change.
+pub fn pointer(ui: *const Ui) Pointer.Status {
+    return .{ .position = ui.core.pointer.position, .mods = ui.core.modifiers };
 }
 
 /// The key of `node`, which the running body declared.
@@ -1794,6 +2069,14 @@ fn watch(ui: *Ui, what: view.Watches) void {
     if (ui.mode != .render) return;
     const watches = &ui.core.views.items(.watches)[ui.current];
     watches.* = watches.with(what);
+}
+
+/// Notes what the running body asked about the whole window, as `watch`
+/// does, and that a change of it must look for the bodies that asked.
+fn watchWindow(ui: *Ui, what: view.Watches) void {
+    if (ui.mode != .render) return;
+    ui.watch(what);
+    ui.core.window_watches = ui.core.window_watches.with(what);
 }
 
 const Appended = struct { index: u32, key: Tape.Key };

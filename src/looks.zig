@@ -25,6 +25,7 @@ const animation = @import("animation.zig");
 const Color = @import("geometry.zig").Color;
 const field = @import("field.zig");
 const hit = @import("hit.zig");
+const inline_layout = @import("layout/inline.zig");
 const Pointer = @import("Pointer.zig");
 const scene = @import("scene.zig");
 const style = @import("style.zig");
@@ -180,7 +181,30 @@ noinline fn recolorInlineBox(tape: *const Tape, segment: *scene.Segment, target:
     if (tape.decorOf(target.node) != null) return null;
     const paragraphs = tape.paragraphScratch() orelse return null;
     const fragments = paragraphs.fragmentsOf(tape, target.node) orelse return null;
+    if (fragments.records.len != 0) return recolorLineFragments(segment, fragments, paint, target.alpha);
     return recolorFragments(segment, target.record, fragments.count(), paint, target.alpha);
+}
+
+/// `recolorFragments` for the fragments of a paragraph that paint drew line
+/// by line, whose quads lie apart among the records of each line, where
+/// `fragments.records` says.
+fn recolorLineFragments(segment: *scene.Segment, fragments: inline_layout.Fragments, look: Tape.Paint, alpha: f32) bool {
+    const records = segment.records.items;
+    var changed = false;
+    for (fragments.all, fragments.records) |fragment, index| {
+        if (fragment.box != fragments.box or index >= records.len) continue;
+        const record = &records[index];
+        if (record.kind != .quad) continue;
+        var painted = record.*;
+        painted.color = look.background;
+        painted.border_color = look.border_color;
+        const faded = painted.faded(alpha);
+        if (std.meta.eql(record.*, faded)) continue;
+        record.* = faded;
+        changed = true;
+    }
+    if (changed) segment.generation +%= 1;
+    return changed;
 }
 
 /// `recolorFragments` for the element of `target` when it is a part of a

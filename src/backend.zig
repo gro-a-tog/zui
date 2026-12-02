@@ -17,6 +17,7 @@ const geometry = @import("geometry.zig");
 const input = @import("input.zig");
 const style = @import("style.zig");
 const text = @import("text.zig");
+const windowing = @import("windowing.zig");
 
 /// A Wayland display connection, as a platform hands it to a renderer.
 pub const WaylandDisplay = opaque {};
@@ -34,10 +35,28 @@ pub const Surface = union(enum) {
 /// The shape of the pointer, which a platform's `setCursor` takes.
 pub const Cursor = style.Cursor;
 
+/// What a platform opens a window with. A platform may leave out what its
+/// system cannot do, as a compositor without xdg-decoration leaves every
+/// window's decorations to the client.
 pub const WindowOptions = struct {
     title: []const u8 = "zui",
     /// The size to ask for, in logical pixels.
     size: geometry.Size = .{ .w = 800, .h = 600 },
+    /// The name that groups the window with the app's desktop entry, or
+    /// null for the platform's own.
+    app_id: ?[]const u8 = null,
+    /// The smallest and the largest size the user may give the window, in
+    /// logical pixels. Null leaves it to the compositor.
+    min_size: ?geometry.Size = null,
+    max_size: ?geometry.Size = null,
+    /// Whether the user may resize the window. One that may not keeps the
+    /// size it opens with.
+    is_resizable: bool = true,
+    /// Who the app asks to draw the title bar and the edges. The compositor
+    /// has the last word, and one that has no say leaves them to zui.
+    decorations: windowing.Decorations = .server,
+    maximized: bool = false,
+    fullscreen: bool = false,
 };
 
 /// Fails to compile unless `Platform` is a platform. A platform declares:
@@ -74,8 +93,9 @@ pub const WindowOptions = struct {
 /// them. `setTextInput` turns the input method on for the window, or off
 /// with null.
 ///
-/// A window may also declare `isSuspended` and `requestFrameOnPresent`,
-/// which the functions of the same names below read and call.
+/// A window may also declare `isSuspended`, `requestFrameOnPresent` and
+/// `control`, which the functions of the same names below read and call,
+/// and a platform may declare `displays`, which `displays` below reads.
 pub fn checkPlatform(comptime Platform: type) void {
     inline for (.{ "Options", "init", "deinit", "openWindow", "closeWindow", "wait", "Window" }) |name| {
         if (!@hasDecl(Platform, name)) @compileError(@typeName(Platform) ++ " is not a platform: it has no `" ++ name ++ "`");
@@ -136,6 +156,45 @@ pub fn requestFrameOnPresent(window: anytype) bool {
         return true;
     }
     return false;
+}
+
+/// Hands `request` to `window`, a pointer to a platform's window, where it
+/// declares
+///
+///     control(window: *Window, request: windowing.Request) Allocator.Error!void
+///
+/// A window that does not cannot be controlled, and the request does
+/// nothing, as `isSuspended` calls only what a type declares.
+pub fn control(window: anytype, request: windowing.Request) Allocator.Error!void {
+    const Window = @typeInfo(@TypeOf(window)).pointer.child;
+    if (std.meta.hasFn(Window, "control")) try window.control(request);
+}
+
+/// The displays that `platform`, a pointer to a platform, knows, where it
+/// declares
+///
+///     displays(platform: *const Platform) windowing.Displays
+///
+/// and none where it does not.
+pub fn displays(platform: anytype) windowing.Displays {
+    const Platform = @typeInfo(@TypeOf(platform)).pointer.child;
+    return if (std.meta.hasFn(Platform, "displays")) platform.displays() else .{};
+}
+
+test control {
+    const Kept = struct {
+        last: ?windowing.Request = null,
+        pub fn control(window: *@This(), request: windowing.Request) Allocator.Error!void {
+            window.last = request;
+        }
+    };
+    const Plain = struct {};
+    var kept: Kept = .{};
+    var plain: Plain = .{};
+    try control(&kept, .{ .fullscreen = true });
+    try control(&plain, .{ .fullscreen = true });
+    try std.testing.expectEqual(true, kept.last.?.fullscreen);
+    try std.testing.expectEqual(0, displays(&plain).list.len);
 }
 
 /// Fails to compile unless `Renderer` is a renderer. A renderer declares:

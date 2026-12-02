@@ -477,6 +477,10 @@ pub const Target = struct {
     /// element's records, from its own opacity and the opacity of every
     /// element around it.
     alpha: f32 = 1,
+    /// Where the element stands in the order the keys move the focus
+    /// through, as `Ui.tabIndex` gave it. It stands in the padding after
+    /// `flags`, so a target keeps the room it had.
+    tab_index: i16 = 0,
 
     /// The `record` of an element that paint has not reached or that has no
     /// look. It is past the end of every segment.
@@ -550,7 +554,9 @@ pub const Target = struct {
         /// The element declares a transition or an animation, which moves
         /// its record with no paint, as a look rewrites it.
         animates: bool = false,
-        _: u6 = 0,
+        /// The element keeps the focus inside it, as `Ui.tabGroup` says.
+        tab_group: bool = false,
+        _: u5 = 0,
 
         /// What makes an element take the pointer.
         pub const pointer: Flags = .{ .clickable = true, .hover = true, .focusable = true, .handle = true };
@@ -938,7 +944,8 @@ pub const Clip = struct {
 pub const List = struct {
     /// How many rows the list has.
     count: u32,
-    /// The height of every row, in logical pixels.
+    /// The height of every row, in logical pixels, or zero for a list of
+    /// rows of different heights, which src/measured_list.zig measures.
     row_height: f32,
     /// How many rows the body declares on each side past those that show and
     /// the one beyond them.
@@ -948,6 +955,11 @@ pub const List = struct {
     lead: f32,
     /// The rows the body declared.
     rows: Rows = .{},
+    /// For rows of different heights: the least and the most offset at
+    /// which the rows declared hold those that show and the one past each
+    /// edge, in the clip's content, as the paint that measured them found.
+    reach_top: f32 = 0,
+    reach_bottom: f32 = 0,
 
     /// A run of rows by index: from `first` up to `end`, as
     /// `Ast.SubRange` in std/zig/Ast.zig names a run of `extra_data`.
@@ -982,6 +994,7 @@ pub const List = struct {
     /// `extent` high whose content is scrolled down by `offset`, and the row
     /// past each edge.
     pub fn covers(list: List, offset: f32, extent: f32) bool {
+        if (list.row_height == 0) return offset >= list.reach_top and offset + extent <= list.reach_bottom;
         const rows = list.shown(offset, extent);
         return list.rows.first <= rows.first -| 1 and @min(rows.end +| 1, list.count) <= list.rows.end;
     }
@@ -2169,4 +2182,83 @@ test Class {
 // rest of the style engine, whose `css/root.zig` does not reach them yet.
 test {
     _ = @import("css/tree.zig");
+}
+
+/// A value of `T` that differs from `value`, or null for a type that the
+/// test below does not change, such as a slice or a union. It walks the
+/// type as `std.meta.eql` does in std/meta.zig.
+fn otherValue(comptime T: type, comptime value: T) ?T {
+    return switch (@typeInfo(T)) {
+        .bool => !value,
+        .int, .float => if (value == 0) 1 else 0,
+        .@"enum" => |info| inline for (info.field_names) |name| {
+            if (@field(T, name) != value) break @field(T, name);
+        } else null,
+        .optional => |info| if (value == null) someValue(info.child) else null,
+        .@"struct" => |info| inline for (info.field_names, info.field_types) |name, Field| {
+            if (comptime otherValue(Field, @field(value, name))) |other| {
+                var changed = value;
+                @field(changed, name) = other;
+                break changed;
+            }
+        } else null,
+        else => null,
+    };
+}
+
+/// Some value of `T`, for an optional that holds none: a struct whose
+/// fields all have defaults, as `FieldAttributes.defaultValue` in
+/// std/lang.zig reads them, and a pointer to one.
+fn someValue(comptime T: type) ?T {
+    return switch (@typeInfo(T)) {
+        .bool => true,
+        .int, .float => 1,
+        .@"enum" => |info| @field(T, info.field_names[0]),
+        .@"struct" => |info| for (info.field_attrs) |attrs| {
+            if (attrs.default_value_ptr == null) break null;
+        } else @as(T, .{}),
+        .pointer => |info| if (info.size == .one and info.attrs.@"const") pointer: {
+            const pointee = comptime someValue(info.child) orelse break :pointer null;
+            break :pointer &struct {
+                const held = pointee;
+            }.held;
+        } else null,
+        else => null,
+    };
+}
+
+// `Ui.append` keeps a record beside an element only when the box's
+// predicate says so, and each predicate is a list of fields kept by hand
+// beside the record's `init`. A field that `init` reads and the predicate
+// leaves out is dropped: on 2026-12-02 a cell whose display a sheet set
+// lost the spans its body declared, since `isFlexbox` named no span. Each
+// field of `Box` here is changed from its default alone, and a record that
+// comes out different must be one its predicate keeps.
+test "a field that changes a box's record is one whose predicate keeps the record" {
+    const Box = style.Box;
+    const default: Box = .{};
+    const checks = .{
+        .{ "isTarget", Box.isTarget, Target, "Target" },
+        .{ "hasDecor", Box.hasDecor, Decor, "Decor" },
+        .{ "isFlexbox", Box.isFlexbox, Flexbox, "Flexbox" },
+        .{ "isGrid", Box.isGrid, Grid, "Grid" },
+        .{ "hasTransform", Box.hasTransform, Transform, "Transform" },
+        .{ "isPositioned", Box.isPositioned, Position, "Position" },
+    };
+    var misses: usize = 0;
+    const info = @typeInfo(Box).@"struct";
+    @setEvalBranchQuota(100_000);
+    inline for (info.field_names, info.field_types) |name, Field| {
+        if (comptime otherValue(Field, @field(default, name))) |value| {
+            var changed = default;
+            @field(changed, name) = value;
+            inline for (checks) |check| {
+                if (!std.meta.eql(check[2].init(0, changed), check[2].init(0, default)) and !check[1](changed)) {
+                    std.debug.print("Box.{s} changes Tape.{s}, and Box.{s} leaves the record out\n", .{ name, check[3], check[0] });
+                    misses += 1;
+                }
+            }
+        }
+    }
+    try std.testing.expectEqual(0, misses);
 }

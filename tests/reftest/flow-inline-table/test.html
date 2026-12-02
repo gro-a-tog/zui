@@ -1,0 +1,24 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+  span { display: inline; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* An inline-table of two rows on the baseline of its first row, in a
+   paragraph with text on both sides of it. */
+.column { padding: 10px }
+.para { width: 300px; background-color: #f1f5f9 }
+.tbl { display: inline-table; border-spacing: 2px; background-color: #94a3b8 }
+.row { display: table-row }
+.cell { display: table-cell; padding: 2px 5px; background-color: #e0f2fe }
+</style>
+<div class="column">
+<p class="para">A table <span class="tbl"><span class="row"><span class="cell">one</span><span class="cell">1</span></span><span class="row"><span class="cell">two</span><span class="cell">22</span></span></span> in the line, and the text goes on after it.</p>
+</div>
