@@ -594,7 +594,7 @@ pub const Unmapped = struct {
         /// zui maps no field from the property yet.
         property,
         /// zui maps the property, but not this value of it, such as
-        /// `max-content` or a second shadow.
+        /// `max-content`.
         value,
         /// A state's look cannot set the property or this value of it,
         /// since a look runs no layout and keeps what it does not set: a
@@ -1409,12 +1409,14 @@ const Builder = struct {
                 .none => return .look,
             }
         } else if (eql(u8, property, "box-shadow")) {
+            // A look colors the first shadow alone.
             const shadow = switch (values.shadow() orelse return values.reason()) {
-                .one => |one| one,
+                .shadows => |list| if (list.more.len == 0) list.first else return .look,
                 .none => return .look,
             };
             const own = (box.shadow orelse return .look) orelse return .look;
-            if (!std.meta.eql(own.offset, shadow.offset) or own.blur != shadow.blur or own.spread != shadow.spread) return .look;
+            if (box.more_shadows) |more| if (more.len != 0) return .look;
+            if (!std.meta.eql(own.offset, shadow.offset) or own.blur != shadow.blur or own.spread != shadow.spread or own.inset != shadow.inset) return .look;
             look.shadow_color = shadow.color;
         } else if (eql(u8, property, "border")) {
             const parts = values.border() orelse return values.reason();
@@ -1479,10 +1481,16 @@ const Builder = struct {
         } else if (eql(u8, property, "background-image")) {
             setLonghand(entry, .background_image, values.images() orelse return false, values.declaration);
         } else if (eql(u8, property, "box-shadow")) {
-            box.shadow = switch (values.shadow() orelse return false) {
-                .one => |shadow| shadow,
-                .none => @as(?style.Shadow, null),
-            };
+            switch (values.shadow() orelse return false) {
+                .shadows => |list| {
+                    box.shadow = @as(?style.Shadow, list.first);
+                    box.more_shadows = list.more;
+                },
+                .none => {
+                    box.shadow = @as(?style.Shadow, null);
+                    box.more_shadows = &.{};
+                },
+            }
         } else if (eql(u8, property, "opacity")) {
             box.opacity = values.fraction() orelse return false;
         } else if (eql(u8, property, "border")) {
@@ -3486,31 +3494,51 @@ const Values = struct {
         return found;
     }
 
-    /// A value of `box-shadow` that zui draws: `none`, or one outer shadow
-    /// of two to four lengths and a color, the lengths together and before
-    /// or after the color, and nothing after it. `inset` and a second
-    /// shadow after a comma read as null. A shadow with no color takes
-    /// `currentcolor` (css-backgrounds-3 §box-shadow), which is the class's
-    /// own color, and waits for context when the class sets none.
+    /// A value of `box-shadow`: `none`, or a list of shadows apart by
+    /// commas, each of two to four lengths, a color and the keyword
+    /// `inset`, in any order with the lengths together (css-backgrounds-3
+    /// §box-shadow). A shadow with no color takes `currentcolor`, which is
+    /// the class's own color, and waits for context when the class sets
+    /// none.
     fn shadow(v: *Values) ?Shadowed {
         if (v.isKeyword("none")) return if (v.isEnd()) .none else null;
+        var read: [16]style.Shadow = undefined;
+        var len: usize = 0;
+        while (true) {
+            if (len == read.len) return null;
+            read[len] = v.oneShadow() orelse return null;
+            len += 1;
+            if (v.isEnd()) break;
+            if (!v.isDelim(',')) return null;
+        }
+        return .{ .shadows = .{ .first = read[0], .more = v.builder.keep(style.Shadow, read[1..len]) orelse return null } };
+    }
+
+    /// One shadow of a `box-shadow` list, up to the comma after it or the
+    /// end.
+    fn oneShadow(v: *Values) ?style.Shadow {
         var measures: [4]f32 = undefined;
         var count: usize = 0;
         var found_color: ?Color = null;
-        // How many lengths came before the color.
-        var before_color: usize = 0;
+        var inset = false;
+        // Whether a color or `inset` came after the lengths, which no
+        // length may follow.
+        var is_closed = false;
         while (v.peek()) |token| {
-            if (token.tag == .comma) return null;
+            if (token.tag == .comma) break;
             v.index += 1;
             if (v.signedLengthOf(token)) |measure| {
-                if (count == measures.len) return null;
-                if (found_color != null and before_color != 0) return null;
+                if (count == measures.len or is_closed) return null;
                 measures[count] = measure;
                 count += 1;
+            } else if (token.tag == .ident and tokenizer.eqlKeyword(v.textOf(token), "inset")) {
+                if (inset) return null;
+                inset = true;
+                is_closed = count != 0;
             } else {
                 if (found_color != null) return null;
                 found_color = v.colorOf(token) orelse return null;
-                before_color = count;
+                is_closed = count != 0;
             }
         }
         if (count < 2) return null;
@@ -3520,12 +3548,13 @@ const Values = struct {
             v.context = true;
             return null;
         });
-        return .{ .one = .{
+        return .{
             .offset = .{ .x = measures[0], .y = measures[1] },
-            .blur = blur,
-            .spread = if (count > 3) measures[3] else 0,
+            .blur = @floatCast(blur),
+            .spread = @floatCast(if (count > 3) measures[3] else 0),
             .color = shadow_color,
-        } };
+            .inset = inset,
+        };
     }
 
     /// A value of `display` zui lays out: one keyword, or the two of
@@ -4318,10 +4347,11 @@ const Layer = union(enum) {
     gradient: style.Gradient,
 };
 
-/// The value of `box-shadow`, as zui draws it.
+/// The value of `box-shadow`: no shadow, or the first of the list and
+/// those after it, as `style.Box.shadow` and `more_shadows` hold them.
 const Shadowed = union(enum) {
     none,
-    one: style.Shadow,
+    shadows: struct { first: style.Shadow, more: []const style.Shadow },
 };
 
 test "a sheet compiled in the compiler equals the same styles written in Zig" {
@@ -4541,16 +4571,17 @@ test "a class that sets only a border's color keeps the widths of the class unde
     try std.testing.expectEqual(style.Border{ .widths = .{ .top = 1, .right = 2, .bottom = 1, .left = 2 }, .color = .rgb(0xff0000) }, wide.border);
 }
 
-test "box-shadow maps one outer shadow with its color, and lists what zui cannot draw" {
+test "box-shadow maps a list of outer and inset shadows with their colors, and lists what zui cannot draw" {
     const app = comptime sheet(
         \\.raised { box-shadow: 0 4px 12px -2px rgba(0, 0, 0, 0.25) }
         \\.left { box-shadow: #123456 -3px 2px }
         \\.flat { box-shadow: none }
         \\.inset { box-shadow: inset 0 1px 2px black }
-        \\.two { box-shadow: 0 1px 2px black, 0 2px 4px black }
+        \\.two { box-shadow: 0 1px 2px black, 2px 2px 4px 1px red inset }
         \\.plain { box-shadow: 0 1px 2px }
         \\.split { box-shadow: 1px red 2px }
         \\.inked { color: #654321; box-shadow: 0 1px 2px }
+        \\.twice { box-shadow: inset inset 0 1px }
     );
     const raised: style.Shadow = .{ .offset = .{ .y = 4 }, .blur = 12, .spread = -2, .color = .rgba(0x00000040) };
     try std.testing.expectEqual(raised, app.class("raised").box.shadow.?.?);
@@ -4559,11 +4590,17 @@ test "box-shadow maps one outer shadow with its color, and lists what zui cannot
     // `none` takes away a shadow that a class under it gives.
     try std.testing.expectEqual(@as(?style.Shadow, null), app.class("flat").box.shadow.?);
     try std.testing.expectEqual(null, (style.Box{}).with(app.class("raised").with(app.class("flat")).box).shadow);
+    const inset: style.Shadow = .{ .offset = .{ .y = 1 }, .blur = 2, .color = .rgb(0x000000), .inset = true };
+    try std.testing.expectEqual(inset, app.class("inset").box.shadow.?.?);
+    // The first shadow of a list is `shadow`, and the rest follow it.
+    const two = app.class("two").box;
+    try std.testing.expectEqual(style.Shadow{ .offset = .{ .y = 1 }, .blur = 2, .color = .rgb(0x000000) }, two.shadow.?.?);
+    try std.testing.expectEqualSlices(style.Shadow, &.{.{ .offset = .{ .x = 2, .y = 2 }, .blur = 4, .spread = 1, .color = .rgb(0xff0000), .inset = true }}, two.more_shadows.?);
     // A shadow with no color takes the class's own, and waits for the
     // cascade in a class that sets none.
     const inked: style.Shadow = .{ .offset = .{ .y = 1 }, .blur = 2, .color = .rgb(0x654321) };
     try expectSome(?style.Shadow, inked, app.class("inked").box.shadow);
-    try expectReasons(app, &.{ .value, .value, .context, .value });
+    try expectReasons(app, &.{ .context, .value, .value });
 }
 
 test "linear-gradient maps two stops at any angle or side as a background, more as layers, and lists the rest" {

@@ -159,7 +159,8 @@ fn draw(
     if (!cache.contains(atlas, key)) try rasterize(target, gpa, system, drawn, placement, how, key);
     const raster = try cache.hold(gpa, key);
     const cell = raster.cell orelse return null;
-    const device = placement.device;
+    // A raster shrunk to fit a page stretches back over its pixels.
+    const device = placement.device / @as(f32, @floatFromInt(raster.shrink));
     const record: scene.Record = .glyph(.{
         .x = placement.corner.x + @as(f32, @floatFromInt(raster.x)) / device,
         .y = placement.corner.y + @as(f32, @floatFromInt(raster.y)) / device,
@@ -227,26 +228,27 @@ fn rasterize(
     const atlas: *Atlas = &system.atlas;
     try cache.ensureUnusedCapacity(gpa);
 
-    // The pixels the path's ink touches, cut by the box.
-    const scale = placement.scale;
-    const bounds = drawn.path.bounds();
-    const margin = reach(how, scale);
-    const left = @max(@floor(bounds.x * scale + placement.offset.x - margin), 0);
-    const top = @max(@floor(bounds.y * scale + placement.offset.y - margin), 0);
-    const right = @min(@ceil((bounds.x + bounds.w) * scale + placement.offset.x + margin), @as(f32, @floatFromInt(placement.width)));
-    const bottom = @min(@ceil((bounds.y + bounds.h) * scale + placement.offset.y + margin), @as(f32, @floatFromInt(placement.height)));
-    if (drawn.path.points.len == 0 or !(right > left and bottom > top)) {
+    // The pixels the path's ink touches, cut by the box. A raster larger
+    // than a page is made with fewer pixels, each `shrink` on a side, so
+    // that it fits one, and its record stretches it back.
+    var ink = inkOf(drawn.path, how, placement, 1);
+    if (drawn.path.points.len == 0 or !(ink.right > ink.left and ink.bottom > ink.top)) {
         return cache.putAssumeCapacity(key, .{ .cell = null, .x = 0, .y = 0 });
     }
-    const width: u16 = @intFromFloat(right - left);
-    const height: u16 = @intFromFloat(bottom - top);
+    const largest = @max(ink.right - ink.left, ink.bottom - ink.top);
+    const shrink: u8 = @intFromFloat(@min(@ceil(largest / Atlas.max_glyph_size), 255));
+    if (shrink > 1) {
+        if (!cache.has_warned) log.info("a path {d} by {d} device pixels is larger than an atlas page, and draws from a raster {d} times coarser", .{ ink.right - ink.left, ink.bottom - ink.top, shrink });
+        cache.has_warned = true;
+        ink = inkOf(drawn.path, how, placement, shrink);
+    }
+    const scale = placement.scale / @as(f32, @floatFromInt(shrink));
+    const left = ink.left;
+    const top = ink.top;
+    const width: u16 = @intFromFloat(@min(ink.right - ink.left, Atlas.max_glyph_size));
+    const height: u16 = @intFromFloat(@min(ink.bottom - ink.top, Atlas.max_glyph_size));
     const x: u16 = @intFromFloat(left);
     const y: u16 = @intFromFloat(top);
-    if (width > Atlas.max_glyph_size or height > Atlas.max_glyph_size) {
-        if (!cache.has_warned) log.warn("a path {d} by {d} device pixels is larger than an atlas page, and draws nothing", .{ width, height });
-        cache.has_warned = true;
-        return cache.putAssumeCapacity(key, .{ .cell = null, .x = 0, .y = 0 });
-    }
 
     var source = drawn.path;
     if (how == .stroke and drawn.look.stroke.?.dashes.len != 0) {
@@ -258,7 +260,7 @@ fn rasterize(
     device.clearRetainingCapacity();
     try device.verbs.appendSlice(gpa, source.verbs);
     try device.points.ensureTotalCapacity(gpa, source.points.len);
-    const shift: Point = .{ .x = placement.offset.x - left, .y = placement.offset.y - top };
+    const shift: Point = .{ .x = placement.offset.x / @as(f32, @floatFromInt(shrink)) - left, .y = placement.offset.y / @as(f32, @floatFromInt(shrink)) - top };
     for (source.points) |point| {
         device.points.appendAssumeCapacity(.{ .x = point.x * scale + shift.x, .y = point.y * scale + shift.y });
     }
@@ -283,7 +285,25 @@ fn rasterize(
         cache.sync(atlas);
         break :cell (try atlas.addCoverage(gpa, width, height, cache.coverage.items, target)).?;
     };
-    cache.putAssumeCapacity(key, .{ .cell = cell, .x = x, .y = y });
+    cache.putAssumeCapacity(key, .{ .cell = cell, .x = x, .y = y, .shrink = shrink });
+}
+
+/// The pixels the ink of `drawn`, painted as `how`, touches inside its box,
+/// in pixels each `shrink` device pixels on a side.
+const Ink = struct { left: f32, top: f32, right: f32, bottom: f32 };
+
+fn inkOf(drawn: path.Path, how: path.Paint, placement: Placement, shrink: u8) Ink {
+    const divisor: f32 = @floatFromInt(shrink);
+    const scale = placement.scale / divisor;
+    const offset: Point = .{ .x = placement.offset.x / divisor, .y = placement.offset.y / divisor };
+    const bounds = drawn.bounds();
+    const margin = reach(how, scale);
+    return .{
+        .left = @max(@floor(bounds.x * scale + offset.x - margin), 0),
+        .top = @max(@floor(bounds.y * scale + offset.y - margin), 0),
+        .right = @min(@ceil((bounds.x + bounds.w) * scale + offset.x + margin), @ceil(@as(f32, @floatFromInt(placement.width)) / divisor)),
+        .bottom = @min(@ceil((bounds.y + bounds.h) * scale + offset.y + margin), @ceil(@as(f32, @floatFromInt(placement.height)) / divisor)),
+    };
 }
 
 /// The smallest rectangle that holds both.

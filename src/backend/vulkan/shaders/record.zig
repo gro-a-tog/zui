@@ -44,10 +44,12 @@ const Vec4 = @Vector(4, f32);
 /// and the passes of an effect group.
 const kind_quad = 0;
 const kind_glyph = 1;
+const kind_image = 2;
 const kind_shadow = 3;
 const kind_gradient = 4;
 const kind_ramp = 5;
 const kind_styled = 6;
+const kind_inset = 7;
 const kind_blur_across = 16;
 const kind_blur_down = 17;
 const kind_color = 18;
@@ -62,6 +64,11 @@ const angle_steps = 65536.0;
 /// The number of fixed-point steps in one logical pixel, as `scene.Record`
 /// has it.
 const fixed_steps = 64.0;
+
+/// The steps of an inset shadow's offset and spread, and of how far an
+/// image's cut reaches past it, as `scene.Record` has them.
+const inset_steps = 16.0;
+const cut_steps = 16.0;
 
 /// The steps of a ramp, as `scene.Record.Ramp` has them.
 const ramp_length_steps = 16.0;
@@ -205,8 +212,10 @@ export fn vertex() callconv(.spirv_vertex) void {
     out.layer.* = @floatFromInt(page);
     const kind = record.kind.*;
     const flags = record.flags.*;
-    const is_blurred = kind == kind_shadow and record.b.*[0] != 0 and @min(size[0], size[1]) > 0.0;
+    const is_inset = kind == kind_shadow and flags & 1 != 0;
+    const is_blurred = kind == kind_shadow and !is_inset and record.b.*[0] != 0 and @min(size[0], size[1]) > 0.0;
     var drawn_kind: u32 = if (kind == kind_shadow and !is_blurred) kind_quad else kind;
+    if (is_inset) drawn_kind = kind_inset;
     if (kind == kind_gradient and flags != 0) drawn_kind = kind_ramp;
     if (kind == kind_quad and page != 0) drawn_kind = kind_styled;
 
@@ -243,6 +252,7 @@ export fn vertex() callconv(.spirv_vertex) void {
         corner += (unit * vec2(2.0) - vec2(1.0)) * vec2(0.5 / frame.scale);
 
         if (drawn_kind == kind_styled) {
+            texel_bounds = .{ @floatFromInt(flags), 0.0, 0.0, 0.0 };
             const dark = shade(record.border_color.*, true);
             const light = shade(record.border_color.*, false);
             fill_end = (premultiplied(dark) + tint * vec4(1.0 - dark[3])) * vec4(frame.opacity);
@@ -274,33 +284,57 @@ export fn vertex() callconv(.spirv_vertex) void {
             band_end = (edge + end_tint * vec4(1.0 - edge[3])) * vec4(frame.opacity);
         }
     } else if (is_blurred) {
-        const device_size = size * vec2(frame.scale);
+        const shape = blurredShape(origin, size, a * vec4(frame.scale / fixed_steps), b[0] / fixed_steps);
+        outer = shape.outer;
+        radii = shape.radii;
+        widths = shape.widths;
+        inner = shape.inner;
+        limits = shape.limits;
+        corner += (unit * vec2(2.0) - vec2(1.0)) * vec2((3.0 * shape.sigma + 0.5) / frame.scale);
+    } else if (is_inset) {
+        const half_size = size * vec2(frame.scale * 0.5);
         const center = (origin + size * vec2(0.5)) * vec2(frame.scale);
-        const sigma = b[0] / fixed_steps * frame.scale * 0.5;
-        const s = @max(sigma * @sqrt(2.0), 1e-6);
-        const s_inv = 1.0 / s;
-        const min_edge = @min(device_size[0], device_size[1]);
-        const largest = 0.5 * min_edge;
-        const corners = @min(a * vec4(frame.scale / fixed_steps), vec4(largest));
-        const r0 = @min(@sqrt(corners * corners + vec4(1.15 * 1.15 * s * s)), vec4(largest));
-        const r1 = @min(@sqrt(corners * corners + vec4(4.0 * s * s)), vec4(largest));
-        const half_extent = device_size * vec2(0.5 * s_inv);
-        const delta = 1.25 * s * (@exp(-half_extent[0] * half_extent[0]) - @exp(-half_extent[1] * half_extent[1]));
-        const adjusted: Vec2 = .{ device_size[0] + @min(delta, 0.0), device_size[1] - @max(delta, 0.0) };
+        const to_device = frame.scale / fixed_steps;
+        const box_widths = b * vec4(to_device);
+        texel_bounds = .{ center[0], center[1], half_size[0], half_size[1] };
+        fill_end = @min(a * vec4(to_device), vec4(@min(half_size[0], half_size[1])));
+        band_end = box_widths;
+        const padding_half = half_size - Vec2{ box_widths[3] + box_widths[1], box_widths[0] + box_widths[2] } * vec2(0.5);
+        band = .{ coverageLimit(half_size), coverageLimit(padding_half), 0.0, 0.0 };
 
-        outer = .{ center[0], center[1], adjusted[0] * 0.5, adjusted[1] * 0.5 };
-        radii = r1;
-        widths = vec4(2.0) * r1 / r0;
-        const longer = @max(adjusted[0], adjusted[1]);
-        inner = .{
-            0.5 * erf7(s_inv * 0.5 * (longer - 0.5 * corners[0])),
-            0.5 * erf7(s_inv * 0.5 * (longer - 0.5 * corners[1])),
-            0.5 * erf7(s_inv * 0.5 * (longer - 0.5 * corners[2])),
-            0.5 * erf7(s_inv * 0.5 * (longer - 0.5 * corners[3])),
+        const offset_bytes: @Vector(4, u32) = @intFromFloat(@round(record.border_color.* * vec4(255.0)));
+        const spread_bytes: @Vector(4, u32) = @intFromFloat(@round(record.end_color.* * vec4(255.0)));
+        const shift = Vec2{ signed16(offset_bytes[0] | (offset_bytes[1] << 8)), signed16(offset_bytes[2] | (offset_bytes[3] << 8)) } / vec2(inset_steps);
+        const spread = signed16(spread_bytes[0] | (spread_bytes[1] << 8)) / inset_steps;
+        const w = b / vec4(fixed_steps);
+        const r = a / vec4(fixed_steps);
+        const hole_origin = origin + Vec2{ w[3], w[0] } + shift + vec2(spread);
+        const hole_size = size - Vec2{ w[3] + w[1], w[0] + w[2] } - vec2(2.0 * spread);
+        const hole_radii: Vec4 = .{
+            holeRadius(r[0], w[3], w[0], spread),
+            holeRadius(r[1], w[1], w[0], spread),
+            holeRadius(r[2], w[1], w[2], spread),
+            holeRadius(r[3], w[3], w[2], spread),
         };
-        limits = .{ s_inv, min_edge };
-
-        corner += (unit * vec2(2.0) - vec2(1.0)) * vec2((3.0 * sigma + 0.5) / frame.scale);
+        const blur = @as(f32, @floatFromInt(page)) / fixed_steps;
+        if (blur > 0.0 and @min(hole_size[0], hole_size[1]) > 0.0) {
+            const shape = blurredShape(hole_origin, hole_size, hole_radii * vec4(frame.scale), blur);
+            outer = shape.outer;
+            radii = shape.radii;
+            widths = shape.widths;
+            inner = shape.inner;
+            limits = shape.limits;
+            out.layer.* = 1.0;
+        } else {
+            const open = @max(hole_size, vec2(0.0));
+            const hole_half = open * vec2(frame.scale * 0.5);
+            const hole_center = (hole_origin + open * vec2(0.5)) * vec2(frame.scale);
+            outer = .{ hole_center[0], hole_center[1], hole_half[0], hole_half[1] };
+            radii = @min(hole_radii * vec4(frame.scale), vec4(@min(hole_half[0], hole_half[1])));
+            limits = .{ coverageLimit(hole_half), 0.0 };
+            out.layer.* = 0.0;
+        }
+        corner += (unit * vec2(2.0) - vec2(1.0)) * vec2(0.5 / frame.scale);
     } else {
         const source: Vec2 = .{ a[0], a[1] };
         const extent: Vec2 = .{ a[2], a[3] };
@@ -309,6 +343,24 @@ export fn vertex() callconv(.spirv_vertex) void {
         const first = source + inset;
         const last = source + extent - inset;
         texel_bounds = .{ first[0], first[1], last[0], last[1] };
+        const raw_b = record.b.*;
+        if (kind == kind_image and (raw_b[0] | raw_b[1] | raw_b[2] | raw_b[3]) != 0) {
+            const near: @Vector(4, u32) = @intFromFloat(@round(record.border_color.* * vec4(255.0)));
+            const far: @Vector(4, u32) = @intFromFloat(@round(record.end_color.* * vec4(255.0)));
+            const reach = Vec4{
+                @floatFromInt(near[0] | (near[1] << 8)),
+                @floatFromInt(near[2] | (near[3] << 8)),
+                @floatFromInt(far[0] | (far[1] << 8)),
+                @floatFromInt(far[2] | (far[3] << 8)),
+            } / vec4(cut_steps);
+            const cut_origin = origin - Vec2{ reach[0], reach[1] };
+            const cut_size = size + Vec2{ reach[0], reach[1] } + Vec2{ reach[2], reach[3] };
+            const half_size = cut_size * vec2(frame.scale * 0.5);
+            const center = (cut_origin + cut_size * vec2(0.5)) * vec2(frame.scale);
+            outer = .{ center[0], center[1], half_size[0], half_size[1] };
+            radii = @min(b * vec4(frame.scale / fixed_steps), vec4(@min(half_size[0], half_size[1])));
+            limits = .{ coverageLimit(half_size), 0.0 };
+        }
     }
 
     out.texel.* = texel;
@@ -351,7 +403,7 @@ export fn vertex() callconv(.spirv_vertex) void {
     const exact = origin + unit * size;
     var grown = exact;
     const at = mapPoint(map_x, map_y, map_w, exact);
-    const is_grown = drawn_kind == kind_quad or drawn_kind == kind_gradient or drawn_kind == kind_ramp or drawn_kind == kind_styled or is_blurred;
+    const is_grown = drawn_kind == kind_quad or drawn_kind == kind_gradient or drawn_kind == kind_ramp or drawn_kind == kind_styled or is_blurred or is_inset;
     if (is_grown and at[2] > 0.0) {
         const at_xy: Vec2 = .{ at[0], at[1] };
         const along_x = (Vec2{ map_x[0], map_y[0] } * vec2(at[2]) - at_xy * vec2(map_w[0])) / vec2(at[2] * at[2]);
@@ -450,21 +502,42 @@ export fn fragment() callconv(.{ .spirv_fragment = .{} }) void {
         }
         pixel.* = background * vec4(inner_coverage) + border * vec4(outer_coverage - inner_coverage);
     } else if (kind == kind_shadow) {
-        const outer = in.outer.*;
-        const limits = in.limits.*;
-        const from_center = at - Vec2{ outer[0], outer[1] };
-        // The values of each corner come in the order of its radii.
-        const radius = cornerRadius(from_center, in.radii.*);
-        const exponent = cornerRadius(from_center, in.widths.*);
-        const p0 = @abs(from_center) - (Vec2{ outer[2], outer[3] } - vec2(radius));
-        const p1 = @max(p0, vec2(0.0));
-        const outside = if (p1[0] > 0.0 and p1[1] > 0.0)
-            pow(pow(p1[0], exponent) + pow(p1[1], exponent), 1.0 / exponent)
+        pixel.* = fill * vec4(blurredAlpha(at));
+    } else if (kind == kind_inset) {
+        const box = in.texel_bounds.*;
+        const corners = in.fill_end.*;
+        const box_widths = in.band_end.*;
+        const box_limits = in.band.*;
+        const box_half: Vec2 = .{ box[2], box[3] };
+        const from_box = at - Vec2{ box[0], box[1] };
+        const box_coverage = if (is_projective)
+            coverageInPlane(from_box, box_half, cornerRadius(from_box, corners), dx, dy)
         else
-            p1[0] + p1[1];
-        const distance = outside + @min(@max(p0[0], p0[1]), 0.0) - radius;
-        const alpha = cornerRadius(from_center, in.inner.*) * (erf7(limits[0] * (limits[1] + distance)) - erf7(limits[0] * distance));
-        pixel.* = fill * vec4(alpha);
+            coverage(@abs(from_box) - box_half, vec2(cornerRadius(from_box, corners)), box_half, box_limits[0]);
+        const padding_center = Vec2{ box[0], box[1] } + Vec2{ box_widths[3] - box_widths[1], box_widths[0] - box_widths[2] } * vec2(0.5);
+        const padding_half = box_half - Vec2{ box_widths[3] + box_widths[1], box_widths[0] + box_widths[2] } * vec2(0.5);
+        const from_padding = at - padding_center;
+        const width: Vec2 = .{
+            if (from_padding[0] < 0.0) box_widths[3] else box_widths[1],
+            if (from_padding[1] < 0.0) box_widths[0] else box_widths[2],
+        };
+        const inside = @min(box_coverage, if (is_projective)
+            coverageInPlane(from_padding, padding_half, @max(cornerRadius(from_padding, corners) - @max(width[0], width[1]), 0.0), dx, dy)
+        else
+            coverage(@abs(from_padding) - padding_half, @max(vec2(cornerRadius(from_padding, corners)) - width, vec2(0)), padding_half, box_limits[1]));
+        var hole: f32 = undefined;
+        if (in.layer.* > 0.5) {
+            hole = blurredAlpha(at);
+        } else {
+            const outer = in.outer.*;
+            const hole_half: Vec2 = .{ outer[2], outer[3] };
+            const from_hole = at - Vec2{ outer[0], outer[1] };
+            hole = if (is_projective)
+                coverageInPlane(from_hole, hole_half, cornerRadius(from_hole, in.radii.*), dx, dy)
+            else
+                coverage(@abs(from_hole) - hole_half, vec2(cornerRadius(from_hole, in.radii.*)), hole_half, in.limits.*[0]);
+        }
+        pixel.* = fill * vec4(inside * (1.0 - hole));
     } else {
         const bounds = in.texel_bounds.*;
         const texel = @min(@max(in.texel.*, Vec2{ bounds[0], bounds[1] }), Vec2{ bounds[2], bounds[3] });
@@ -473,7 +546,18 @@ export fn fragment() callconv(.{ .spirv_fragment = .{} }) void {
             pixel.* = fill * vec4(covered);
         } else {
             const straight = sample(rgba8, texel, in.layer.*);
-            pixel.* = fill * Vec4{ straight[0] * straight[3], straight[1] * straight[3], straight[2] * straight[3], straight[3] };
+            var image = fill * Vec4{ straight[0] * straight[3], straight[1] * straight[3], straight[2] * straight[3], straight[3] };
+            const radii = in.radii.*;
+            if (radii[0] != 0.0 or radii[1] != 0.0 or radii[2] != 0.0 or radii[3] != 0.0) {
+                const outer = in.outer.*;
+                const half_size: Vec2 = .{ outer[2], outer[3] };
+                const from_outer = at - Vec2{ outer[0], outer[1] };
+                image *= vec4(if (is_projective)
+                    coverageInPlane(from_outer, half_size, cornerRadius(from_outer, radii), dx, dy)
+                else
+                    coverage(@abs(from_outer) - half_size, vec2(cornerRadius(from_outer, radii)), half_size, in.limits.*[0]));
+            }
+            pixel.* = image;
         }
     }
 }
@@ -529,6 +613,34 @@ fn styledSide(at: Vec2, background: Vec4, from_outer: Vec2, from_inner: Vec2, wi
     const box_min = Vec2{ outer[0], outer[1] } - Vec2{ outer[2], outer[3] };
     const box_max = Vec2{ outer[0], outer[1] } + Vec2{ outer[2], outer[3] };
     const distances: Vec4 = .{ at[1] - box_min[1], box_max[0] - at[0], box_max[1] - at[1], at[0] - box_min[0] };
+    const into = -edgeDistance(@abs(from_outer) - Vec2{ outer[2], outer[3] }, vec2(cornerRadius(from_outer, radii)));
+    const out_of = edgeDistance(@abs(from_inner) - Vec2{ inner[2], inner[3] }, @max(vec2(cornerRadius(from_inner, radii)) - width_at, vec2(0)));
+    const corner: u32 = if (from_outer[0] < 0.0) (if (from_outer[1] < 0.0) 0 else 3) else (if (from_outer[1] < 0.0) 1 else 2);
+    const corner_flags: u32 = @intFromFloat(in.texel_bounds.*[0] + 0.5);
+    if ((corner_flags >> @intCast(corner)) & 1 != 0) {
+        const h: u32 = if (corner < 2) 0 else 2;
+        const v: u32 = if (corner == 0 or corner == 3) 3 else 1;
+        const width_h = component(widths, h);
+        const width_v = component(widths, v);
+        const s = if (width_v <= 0.0)
+            1.0
+        else if (width_h <= 0.0)
+            0.0
+        else
+            clamp(0.5 + (component(distances, v) / width_v - component(distances, h) / width_h) / @sqrt(1.0 / (width_h * width_h) + 1.0 / (width_v * width_v)), 0.0, 1.0);
+        const look_h = sideLook(h, at, into, out_of);
+        const look_v = sideLook(v, at, into, out_of);
+        const has_h = sideStyle(h) >= 2;
+        const has_v = sideStyle(v) >= 2;
+        const is_after = (corner_flags >> @intCast(4 + corner)) & 1 != 0;
+        if (has_h and has_v) return mix(mix(background, look_h.color, s * look_h.shown), look_v.color, (1.0 - s) * look_v.shown);
+        if (has_h) return mix(background, look_h.color, (if (is_after) s * s else s) * look_h.shown);
+        if (has_v) {
+            const y = (1.0 - s) * look_v.shown;
+            return mix(background, look_v.color, if (is_after) y else y / @max(1.0 - s * (1.0 - y), 1e-6));
+        }
+        return background;
+    }
     var side: u32 = 0;
     var best: f32 = 1e30;
     inline for (.{ 3, 0, 2, 1 }) |candidate| {
@@ -540,16 +652,31 @@ fn styledSide(at: Vec2, background: Vec4, from_outer: Vec2, from_inner: Vec2, wi
             }
         }
     }
-    const width = component(widths, side);
-    const into = -edgeDistance(@abs(from_outer) - Vec2{ outer[2], outer[3] }, vec2(cornerRadius(from_outer, radii)));
-    const out_of = edgeDistance(@abs(from_inner) - Vec2{ inner[2], inner[3] }, @max(vec2(cornerRadius(from_inner, radii)) - width_at, vec2(0)));
+    const look = sideLook(side, at, into, out_of);
+    return mix(background, look.color, look.shown);
+}
+
+/// The style of side `side` of a styled quad, as `record.frag`'s
+/// `sideStyle` numbers it.
+fn sideStyle(side: u32) u32 {
+    const code: u32 = @intFromFloat(in.layer.* + 0.5);
+    return ((code >> @intCast(4 * side)) & 15) -% 1;
+}
+
+/// What a side shows, as `record.frag`'s `sideLook` works it out: its color
+/// over the background, and how much of it covers the background.
+const Look = struct { color: Vec4, shown: f32 };
+
+fn sideLook(side: u32, at: Vec2, into: f32, out_of: f32) Look {
+    const outer = in.outer.*;
+    const box_min = Vec2{ outer[0], outer[1] } - Vec2{ outer[2], outer[3] };
+    const box_max = Vec2{ outer[0], outer[1] } + Vec2{ outer[2], outer[3] };
+    const width = component(in.widths.*, side);
     const across = if (into + out_of > 0.0) width * clamp(into / (into + out_of), 0.0, 1.0) else 0.0;
     const is_across = side == 0 or side == 2;
     const along = if (is_across) at[0] - box_min[0] else at[1] - box_min[1];
     const side_length = if (is_across) box_max[0] - box_min[0] else box_max[1] - box_min[1];
-    const code: u32 = @intFromFloat(in.layer.* + 0.5);
-    // One less than `style.BorderStyle`, as `record.frag` numbers them.
-    const style_index = ((code >> @intCast(4 * side)) & 15) -% 1;
+    const style_index = sideStyle(side);
     const is_top_left = side == 0 or side == 3;
     var shown: f32 = 1.0;
     var color = in.band.*;
@@ -569,7 +696,7 @@ fn styledSide(at: Vec2, background: Vec4, from_outer: Vec2, from_inner: Vec2, wi
         const inner_color = if (outer_darker) in.band_end.* else in.fill_end.*;
         color = mix(inner_color, outer_color, clamp(width / 2.0 - across + 0.5, 0.0, 1.0));
     }
-    return mix(background, color, shown);
+    return .{ .color = color, .shown = shown };
 }
 
 /// A pass of an effect group, as `record.frag` draws each: `record.vert`
@@ -632,6 +759,69 @@ fn pass(kind: u32) Vec4 {
     const covered = shapeCoverage(@intFromFloat(widths[1] + 0.5), here);
     const behind = sourceAt(at);
     return .{ behind[0] * covered, behind[1] * covered, behind[2] * covered, covered };
+}
+
+/// What `record.vert`'s `blurredShape` works out for a blurred rounded
+/// rectangle, and its standard deviation in device pixels.
+const Blurred = struct { outer: Vec4, radii: Vec4, widths: Vec4, inner: Vec4, limits: Vec2, sigma: f32 };
+
+/// Raph Levien's blurred rounded rectangle, as `record.vert`'s
+/// `blurredShape` works it out.
+fn blurredShape(origin: Vec2, size: Vec2, device_radii: Vec4, blur: f32) Blurred {
+    const device_size = size * vec2(frame.scale);
+    const center = (origin + size * vec2(0.5)) * vec2(frame.scale);
+    const sigma = blur * frame.scale * 0.5;
+    const s = @max(sigma * @sqrt(2.0), 1e-6);
+    const s_inv = 1.0 / s;
+    const min_edge = @min(device_size[0], device_size[1]);
+    const largest = 0.5 * min_edge;
+    const corners = @min(device_radii, vec4(largest));
+    const r0 = @min(@sqrt(corners * corners + vec4(1.15 * 1.15 * s * s)), vec4(largest));
+    const r1 = @min(@sqrt(corners * corners + vec4(4.0 * s * s)), vec4(largest));
+    const half_extent = device_size * vec2(0.5 * s_inv);
+    const delta = 1.25 * s * (@exp(-half_extent[0] * half_extent[0]) - @exp(-half_extent[1] * half_extent[1]));
+    const adjusted: Vec2 = .{ device_size[0] + @min(delta, 0.0), device_size[1] - @max(delta, 0.0) };
+    const longer = @max(adjusted[0], adjusted[1]);
+    return .{
+        .outer = .{ center[0], center[1], adjusted[0] * 0.5, adjusted[1] * 0.5 },
+        .radii = r1,
+        .widths = vec4(2.0) * r1 / r0,
+        .inner = .{
+            0.5 * erf7(s_inv * 0.5 * (longer - 0.5 * corners[0])),
+            0.5 * erf7(s_inv * 0.5 * (longer - 0.5 * corners[1])),
+            0.5 * erf7(s_inv * 0.5 * (longer - 0.5 * corners[2])),
+            0.5 * erf7(s_inv * 0.5 * (longer - 0.5 * corners[3])),
+        },
+        .limits = .{ s_inv, min_edge },
+        .sigma = sigma,
+    };
+}
+
+/// A hole's corner, as `record.vert`'s `holeRadius` takes it.
+fn holeRadius(radius: f32, across: f32, down: f32, spread: f32) f32 {
+    if (!(radius > 0.0)) return 0.0;
+    const inside = @max(radius - (across + down) * 0.5, 0.0);
+    if (!(inside > 0.0)) return 0.0;
+    return @max(inside - spread, 0.0);
+}
+
+/// The alpha of a blurred rounded rectangle at `at`, as `record.frag`'s
+/// `blurredAlpha` takes it from what the vertex stage worked out.
+fn blurredAlpha(at: Vec2) f32 {
+    const outer = in.outer.*;
+    const limits = in.limits.*;
+    const from_center = at - Vec2{ outer[0], outer[1] };
+    // The values of each corner come in the order of its radii.
+    const radius = cornerRadius(from_center, in.radii.*);
+    const exponent = cornerRadius(from_center, in.widths.*);
+    const p0 = @abs(from_center) - (Vec2{ outer[2], outer[3] } - vec2(radius));
+    const p1 = @max(p0, vec2(0.0));
+    const outside = if (p1[0] > 0.0 and p1[1] > 0.0)
+        pow(pow(p1[0], exponent) + pow(p1[1], exponent), 1.0 / exponent)
+    else
+        p1[0] + p1[1];
+    const distance = outside + @min(@max(p0[0], p0[1]), 0.0) - radius;
+    return cornerRadius(from_center, in.inner.*) * (erf7(limits[0] * (limits[1] + distance)) - erf7(limits[0] * distance));
 }
 
 fn vec2(value: f32) Vec2 {

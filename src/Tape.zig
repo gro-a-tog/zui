@@ -650,6 +650,12 @@ pub const Effect = struct {
     border_colors: ?style.BorderColors = null,
     outline: ?style.Outline = null,
     backgrounds: []const style.Background = &.{},
+    /// The shadows past the first, as `style.Box.more_shadows` lists them,
+    /// as a pointer and a count, which sits where the struct had padding,
+    /// so that every decor grows by eight bytes and not by a slice's
+    /// sixteen. `moreShadows` gives them as a slice.
+    more_shadows_ptr: [*]const style.Shadow = &[_]style.Shadow{},
+    more_shadows_len: u32 = 0,
     clip_path: ?*const style.ClipPath = null,
     filter: []const style.Filter = &.{},
     backdrop_filter: []const style.Filter = &.{},
@@ -662,12 +668,19 @@ pub const Effect = struct {
             .border_colors = box.border.colors,
             .outline = if (box.outline) |outline| outline.* else null,
             .backgrounds = box.backgrounds,
+            .more_shadows_ptr = box.more_shadows.ptr,
+            .more_shadows_len = @intCast(box.more_shadows.len),
             .clip_path = box.clip_path,
             .filter = box.filter,
             .backdrop_filter = box.backdrop_filter,
             .mask = box.mask,
             .blend = box.blend,
         };
+    }
+
+    /// The shadows past the first.
+    pub fn moreShadows(effect: Effect) []const style.Shadow {
+        return effect.more_shadows_ptr[0..effect.more_shadows_len];
     }
 
     pub fn isGroup(effect: Effect) bool {

@@ -234,7 +234,7 @@ test "the room of the pictures no view draws comes back, and the next picture ta
     const first_page = window.core.scene.images.at(0).tiles[0];
 
     // A fifth finds no room while the four are drawn, which the window
-    // warns of once.
+    // warns of once, and draws its level of half the size, which fits.
     {
         testing.log_level = .err;
         defer testing.log_level = .warn;
@@ -242,19 +242,20 @@ test "the room of the pictures no view draws comes back, and the next picture ta
         window.invalidate();
         try window.frame();
     }
-    try testing.expectEqual(4, window.text.atlas.images_uploaded);
+    try testing.expectEqual(5, window.text.atlas.images_uploaded);
     {
         const records = try imageRecords(gpa, &window);
         defer gpa.free(records);
-        try testing.expectEqual(4, records.len);
+        try testing.expectEqual(5, records.len);
+        try testing.expectEqual([2]u16{ 550, 550 }, records[4].a[2..4].*);
     }
 
     // Drawn alone, it finds the room the others gave back, in the same
-    // frame.
+    // frame, for its own texels.
     sources = shown[4..5];
     window.invalidate();
     try window.frame();
-    try testing.expectEqual(5, window.text.atlas.images_uploaded);
+    try testing.expectEqual(6, window.text.atlas.images_uploaded);
     {
         const records = try imageRecords(gpa, &window);
         defer gpa.free(records);
@@ -273,7 +274,7 @@ test "the room of the pictures no view draws comes back, and the next picture ta
     sources = shown[4..5];
     window.invalidate();
     try window.frame();
-    try testing.expectEqual(7, window.text.atlas.images_uploaded);
+    try testing.expectEqual(8, window.text.atlas.images_uploaded);
     const third_cell = window.core.scene.images.at(2).tiles[0];
     try testing.expect(window.core.scene.images.at(2).is_resident);
     try testing.expect(window.core.scene.images.at(3).is_resident);
@@ -286,7 +287,7 @@ test "the room of the pictures no view draws comes back, and the next picture ta
     sources = &replaced;
     window.invalidate();
     try window.frame();
-    try testing.expectEqual(8, window.text.atlas.images_uploaded);
+    try testing.expectEqual(9, window.text.atlas.images_uploaded);
     try testing.expect(window.core.scene.images.at(3).is_resident);
     const records = try imageRecords(gpa, &window);
     defer gpa.free(records);
@@ -312,7 +313,8 @@ test "a picture of 3000 by 3000 texels draws as tiles, with no seam" {
     var sources: []const image.Source = &.{};
     // The first shows the picture at one texel a pixel, moved so that the
     // corner where four tiles meet is at 100, 100. The second shrinks the
-    // whole picture into 300 by 300.
+    // whole picture into 300 by 300, a tenth of it, which draws its third
+    // level, 375 texels on a side, in one tile.
     const boxes = [_]style.Box{
         .{ .width = .{ .fixed = 200 }, .height = .{ .fixed = 200 } },
         .{ .width = .{ .fixed = 300 }, .height = .{ .fixed = 300 } },
@@ -331,10 +333,11 @@ test "a picture of 3000 by 3000 texels draws as tiles, with no seam" {
     const twice = [_]image.Source{ .{ .handle = handle }, .{ .handle = handle } };
     sources = &twice;
     try window.frame();
-    try testing.expectEqual(4, window.text.atlas.images_uploaded);
+    try testing.expectEqual(4 + 1, window.text.atlas.images_uploaded);
     const records = try imageRecords(gpa, &window);
     defer gpa.free(records);
-    try testing.expectEqual(4 + 4, records.len);
+    try testing.expectEqual(4 + 1, records.len);
+    try testing.expectEqual([2]u16{ 375, 375 }, records[4].a[2..4].*);
 
     // At one texel a pixel, every pixel is its texel, on both sides of each
     // seam.
@@ -344,7 +347,7 @@ test "a picture of 3000 by 3000 texels draws as tiles, with no seam" {
         try testing.expectEqual(ramp(@intCast(x + shift), @intCast(y + shift)), pixelAt(renderer, x, y));
     };
 
-    // Shrunk, the ramps climb a step at a time across the seams at 204.6.
+    // Shrunk, the ramps climb a step at a time.
     for ([_]usize{ 50, 204, 205, 290 }) |line| {
         var last_red: u8 = 0;
         var last_green: u8 = 0;
@@ -644,4 +647,95 @@ test "a class compiled from a sheet draws a picture its url() names" {
     defer gpa.free(records);
     try testing.expectEqual(1, records.len);
     try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 2, .h = 2 }, records[0].rect);
+}
+
+/// Black lines one texel wide every fourth column, on white.
+fn lines(x: u32, _: u32) [4]u8 {
+    return if (x % 4 == 0) .{ 0, 0, 0, 0xff } else .{ 0xff, 0xff, 0xff, 0xff };
+}
+
+test "a picture drawn at a tenth of its size samples a mipmap, which keeps its thin lines as gray" {
+    const gpa = testing.allocator;
+    var runs: u32 = 0;
+    var sources: []const image.Source = &.{};
+    const boxes = [_]style.Box{.{ .width = .{ .fixed = 40 }, .height = .{ .fixed = 40 } }};
+    const looks = [_]image.Look{.{ .fit = .fill }};
+    var window: DrawnWindow = try .init(gpa, testing.io, Gallery, .{ .sources = &sources, .boxes = &boxes, .looks = &looks, .runs = &runs }, .{
+        .size = .{ .w = 40, .h = 40 },
+        .background = .rgb(0xffffff),
+    });
+    defer window.deinit();
+    const handle = try window.addImage(try makePicture(gpa, 400, 400, lines));
+    const one = [_]image.Source{.{ .handle = handle }};
+    sources = &one;
+    try window.frame();
+    const records = try imageRecords(gpa, &window);
+    defer gpa.free(records);
+    // The third level, 50 texels on a side, is the finest no smaller than
+    // the box.
+    try testing.expectEqual(1, records.len);
+    try testing.expectEqual([2]u16{ 50, 50 }, records[0].a[2..4].*);
+    // A quarter of every column is black, so every pixel is three quarters
+    // white, where sampling the picture itself would hit a line or miss it.
+    const renderer = &window.renderer;
+    for (0..40) |x| {
+        const pixel = pixelAt(renderer, x, 20);
+        try testing.expect(pixel[0] >= 0xbf - 16 and pixel[0] <= 0xbf + 16);
+    }
+}
+
+test "a picture whose own texels take more tiles than the atlas has pages draws the finest level that fits" {
+    const gpa = testing.allocator;
+    var runs: u32 = 0;
+    var sources: []const image.Source = &.{};
+    // At one texel a pixel, the picture takes five tiles across.
+    const boxes = [_]style.Box{.{ .width = .{ .fixed = 300 }, .height = .{ .fixed = 300 } }};
+    const looks = [_]image.Look{.{ .fit = .none, .position = .{ .x = .{ .fixed = 0 }, .y = .{ .fixed = 0 } } }};
+    var window: DrawnWindow = try .init(gpa, testing.io, Gallery, .{ .sources = &sources, .boxes = &boxes, .looks = &looks, .runs = &runs }, .{
+        .size = .{ .w = 300, .h = 300 },
+        .background = .rgb(0xffffff),
+    });
+    defer window.deinit();
+    const handle = try window.addImage(try makePicture(gpa, 5 * Atlas.max_glyph_size, 600, gray));
+    const one = [_]image.Source{.{ .handle = handle }};
+    sources = &one;
+    try window.frame();
+    const records = try imageRecords(gpa, &window);
+    defer gpa.free(records);
+    // Its first level, half as large, takes three tiles, and the first of
+    // them shows in the box, 150 of its texels across 300 pixels.
+    try testing.expectEqual(1, records.len);
+    try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 300, .h = 300 }, records[0].rect);
+    try testing.expectEqual([2]u16{ 150, 150 }, records[0].a[2..4].*);
+    try testing.expectEqual([4]u8{ 0x80, 0x80, 0x80, 0xff }, pixelAt(&window.renderer, 150, 150));
+}
+
+test "each level halves the one before, rounded up, and a draw takes the finest no smaller than itself" {
+    const Store = @import("Store.zig");
+    try testing.expectEqual([2]u32{ 50, 50 }, Store.levelSize(400, 400, 3));
+    try testing.expectEqual([2]u32{ 2, 1 }, Store.levelSize(3, 1, 1));
+    try testing.expectEqual(0, Store.levelFor(400, 400, 201, 400));
+    try testing.expectEqual(1, Store.levelFor(400, 400, 200, 200));
+    try testing.expectEqual(3, Store.levelFor(400, 400, 40, 40));
+    // The axis shrunk least decides.
+    try testing.expectEqual(1, Store.levelFor(400, 400, 40, 199));
+}
+
+test "a mipmap's texel is the mean of the four under it, and a clear texel lends it no color" {
+    const gpa = testing.allocator;
+    var store: image.Store = .empty;
+    defer store.deinit(gpa, testing.io);
+    const pixels = try gpa.alloc(u8, 2 * 2 * 4);
+    @memcpy(pixels, &[_]u8{ 0xff, 0, 0, 0xff, 0, 0, 0xff, 0xff, 0, 0xff, 0, 0, 0, 0xff, 0, 0 });
+    const handle = try store.add(gpa, .{ .width = 2, .height = 2, .pixels = pixels });
+    var atlas: Atlas = .empty;
+    defer atlas.deinit(gpa);
+    var target: scene.Scene = .empty;
+    defer target.deinit(gpa);
+    const level = (try store.uploadFor(gpa, &atlas, store.find(handle).?, 1, 1, &target)).?;
+    try testing.expectEqual(1, level.index);
+    const mip = store.at(store.find(handle).?).mips.items[0];
+    // Red and blue, each opaque, and two clear texels: half as opaque, and
+    // half red and half blue.
+    try testing.expectEqualSlices(u8, &.{ 0x80, 0, 0x80, 0x80 }, mip.pixels);
 }

@@ -17,6 +17,15 @@
 //! A picture larger than an atlas page is cut into tiles of `tile_size`, each
 //! a cell of its own and a record of its own.
 //!
+//! A picture drawn smaller than half its size samples a mipmap: a level of
+//! it half as large on each side as the one before, each texel the mean of
+//! the four under it with their alpha multiplied in, which the store makes
+//! the first time a draw needs it and keeps with the picture. A draw takes
+//! the finest level that is no smaller than what it draws, so that thin
+//! lines stay as a share of each pixel, and a level too large for the atlas
+//! gives way to the next coarser one, so that a picture larger than the
+//! atlas draws, as finely as the atlas holds.
+//!
 //! A sheet names a picture with `url()`, and `named` loads it by that name
 //! the first time: the bytes of a `data:` URL, decoded off the frame, or a
 //! file at that path in `dir`, read off the frame. The store keeps a named
@@ -145,12 +154,15 @@ pub const Picture = struct {
     is_resident: bool = false,
     /// The views whose bodies named it while it loaded, by key.
     waiters: std.ArrayList(Tape.Key) = .empty,
+    /// Its levels past its own texels, the first half its size, which
+    /// `level` makes the first time a draw needs one.
+    mips: std.ArrayList(Mip) = .empty,
     /// Where the bytes it was decoded from are, when a body named them.
     bytes: ?Bytes = null,
 
     /// How many tiles it takes across and down.
     pub fn tileCounts(picture: *const Picture) [2]u32 {
-        return .{ std.math.divCeil(u32, picture.width, tile_size) catch unreachable, std.math.divCeil(u32, picture.height, tile_size) catch unreachable };
+        return tileCountsOf(picture.width, picture.height);
     }
 
     /// The texels of tile `column`, `row`.
@@ -166,6 +178,50 @@ pub const Picture = struct {
         };
     }
 };
+
+/// How many tiles a picture `width` by `height` texels takes across and
+/// down.
+fn tileCountsOf(width: u32, height: u32) [2]u32 {
+    return .{ std.math.divCeil(u32, width, tile_size) catch unreachable, std.math.divCeil(u32, height, tile_size) catch unreachable };
+}
+
+/// A level of a picture past its own texels.
+pub const Mip = struct {
+    width: u32,
+    height: u32,
+    /// Row by row, RGBA8 with straight alpha.
+    pixels: []u8,
+    /// Where each tile is in the atlas, row by row, while `is_resident`
+    /// and the atlas's generation is `atlas_generation`.
+    tiles: []Atlas.ImageCell,
+    atlas_generation: u32 = 0,
+    is_resident: bool = false,
+
+    fn deinit(mip: *Mip, gpa: Allocator) void {
+        gpa.free(mip.pixels);
+        gpa.free(mip.tiles);
+        mip.* = undefined;
+    }
+};
+
+/// A level of a picture that a draw samples: its size in texels and where
+/// its tiles are in the atlas, row by row.
+pub const Level = struct {
+    /// 0 for the picture's own texels, and one more for each halving.
+    index: u8,
+    width: u32,
+    height: u32,
+    tiles: []const Atlas.ImageCell,
+
+    /// How many tiles it takes across and down.
+    pub fn tileCounts(level: Level) [2]u32 {
+        return tileCountsOf(level.width, level.height);
+    }
+};
+
+/// The most levels past a picture's own texels, which takes the largest
+/// picture a decoder reads down to one texel.
+pub const max_mips = 24;
 
 /// What a load hands back.
 const Arrival = struct {
@@ -190,6 +246,8 @@ pub fn deinit(store: *Store, gpa: Allocator, io: Io) void {
         gpa.free(picture.pixels);
         gpa.free(picture.tiles);
         picture.waiters.deinit(gpa);
+        freeMips(gpa, picture);
+        picture.mips.deinit(gpa);
     }
     store.pictures.deinit(gpa);
     store.free.deinit(gpa);
@@ -370,6 +428,11 @@ pub fn remove(store: *Store, gpa: Allocator, handle: Handle) void {
     gpa.free(picture.pixels);
     picture.pixels = &.{};
     picture.waiters.clearRetainingCapacity();
+    // Its cells in the atlas stay until `collect` gives them back.
+    for (picture.mips.items) |*mip| {
+        gpa.free(mip.pixels);
+        mip.pixels = &.{};
+    }
     if (picture.bytes) |key| _ = store.by_bytes.remove(key);
     picture.bytes = null;
     picture.state = .removed;
@@ -451,23 +514,171 @@ pub fn receive(store: *Store, gpa: Allocator, io: Io, context: anytype) void {
 /// room for one, it gives back what the picture took and sets
 /// `is_starved`.
 pub fn upload(store: *Store, gpa: Allocator, atlas: *Atlas, index: u32, target: *scene.Scene) Allocator.Error!bool {
+    return try store.uploadLevel(gpa, atlas, index, 0, target) != null;
+}
+
+/// The level of the picture in slot `index`, which is ready, that a draw
+/// `width` by `height` device pixels large samples, with its texels in
+/// `atlas`, or null when the atlas has room for none of its levels. It is
+/// the finest level no smaller than the draw on either side, and a coarser
+/// one where that one has no room: one whose tiles are more than the
+/// atlas's pages cannot fit, and one that `upload` finds no room for sets
+/// `is_starved`, so that the window makes room and paints again. Makes the
+/// levels it needs the first time, and allocates nothing once they are
+/// made.
+pub fn uploadFor(store: *Store, gpa: Allocator, atlas: *Atlas, index: u32, width: f32, height: f32, target: *scene.Scene) Allocator.Error!?Level {
     const picture = &store.pictures.items[index];
     assert(picture.state == .ready);
-    if (picture.is_resident and picture.atlas_generation == atlas.generation) return true;
-    picture.is_resident = false;
-    const columns, const rows = picture.tileCounts();
+    var wanted = levelFor(picture.width, picture.height, width, height);
+    // A level whose tiles outnumber the pages never fits.
+    while (wanted < max_mips) {
+        const w, const h = levelSize(picture.width, picture.height, wanted);
+        const columns, const rows = tileCountsOf(w, h);
+        if (columns * rows <= scene.atlas_max_pages) break;
+        wanted += 1;
+    }
+    var level_index = wanted;
+    while (level_index <= max_mips) : (level_index += 1) {
+        if (try store.uploadLevel(gpa, atlas, index, level_index, target)) |level| return level;
+        const w, const h = levelSize(picture.width, picture.height, level_index);
+        if (w == 1 and h == 1) break;
+    }
+    return null;
+}
+
+/// The level a draw `width` by `height` device pixels large samples of a
+/// picture `own_width` by `own_height` texels: the most halvings that keep
+/// it no smaller than the draw on either side, so that a picture drawn at
+/// half its size or larger samples its own texels.
+pub fn levelFor(own_width: u32, own_height: u32, width: f32, height: f32) u8 {
+    const across = @as(f32, @floatFromInt(own_width)) / @max(width, 1e-3);
+    const down = @as(f32, @floatFromInt(own_height)) / @max(height, 1e-3);
+    const shrink = @min(across, down);
+    if (!(shrink >= 2)) return 0;
+    return @intFromFloat(@min(@floor(std.math.log2(shrink)), max_mips));
+}
+
+/// The size of level `index` of a picture `width` by `height` texels: each
+/// side halved, rounded up, once for each level, and never under one.
+pub fn levelSize(width: u32, height: u32, index: u8) [2]u32 {
+    var w = width;
+    var h = height;
+    for (0..index) |_| {
+        w = @max((w + 1) / 2, 1);
+        h = @max((h + 1) / 2, 1);
+    }
+    return .{ w, h };
+}
+
+/// Makes level `index` of the picture in slot `index` resident, as
+/// `upload` makes its own texels, and returns it, or null when the atlas
+/// has no room for it.
+fn uploadLevel(store: *Store, gpa: Allocator, atlas: *Atlas, index: u32, level_index: u8, target: *scene.Scene) Allocator.Error!?Level {
+    const picture = &store.pictures.items[index];
+    if (level_index == 0) {
+        if (!(picture.is_resident and picture.atlas_generation == atlas.generation)) {
+            picture.is_resident = false;
+            if (!try store.placeTiles(gpa, atlas, picture.width, picture.height, picture.pixels, picture.tiles, target)) return null;
+            picture.is_resident = true;
+            picture.atlas_generation = atlas.generation;
+        }
+        return .{ .index = 0, .width = picture.width, .height = picture.height, .tiles = picture.tiles };
+    }
+    const mip = try makeMip(gpa, picture, level_index);
+    if (!(mip.is_resident and mip.atlas_generation == atlas.generation)) {
+        mip.is_resident = false;
+        if (!try store.placeTiles(gpa, atlas, mip.width, mip.height, mip.pixels, mip.tiles, target)) return null;
+        mip.is_resident = true;
+        mip.atlas_generation = atlas.generation;
+    }
+    return .{ .index = level_index, .width = mip.width, .height = mip.height, .tiles = mip.tiles };
+}
+
+/// Puts the tiles of `pixels`, a picture `width` by `height` texels, in
+/// `atlas`, into `tiles`, and returns whether every one found room. When
+/// one finds none, it gives back what the others took and sets
+/// `is_starved`.
+fn placeTiles(store: *Store, gpa: Allocator, atlas: *Atlas, width: u32, height: u32, pixels: []const u8, tiles: []Atlas.ImageCell, target: *scene.Scene) Allocator.Error!bool {
+    const columns, const rows = tileCountsOf(width, height);
+    const stride = @as(usize, width) * 4;
     for (0..rows) |row| for (0..columns) |column| {
         const t = row * columns + column;
-        const texels = picture.tileTexels(@intCast(column), @intCast(row));
-        picture.tiles[t] = try atlas.addImage(gpa, texels, target) orelse {
-            for (picture.tiles[0..t]) |placed| atlas.removeImage(placed);
+        const x = column * tile_size;
+        const y = row * tile_size;
+        const texels: Atlas.Texels = .{
+            .width = @intCast(@min(tile_size, width - x)),
+            .height = @intCast(@min(tile_size, height - y)),
+            .stride = stride,
+            .bytes = pixels[y * stride + x * 4 ..],
+        };
+        tiles[t] = try atlas.addImage(gpa, texels, target) orelse {
+            for (tiles[0..t]) |placed| atlas.removeImage(placed);
             store.is_starved = true;
             return false;
         };
     };
-    picture.is_resident = true;
-    picture.atlas_generation = atlas.generation;
     return true;
+}
+
+/// Level `index` of `picture`, past its own texels, made from the level
+/// before it, and each before that, the first time it is asked for.
+fn makeMip(gpa: Allocator, picture: *Picture, index: u8) Allocator.Error!*Mip {
+    assert(index >= 1);
+    try picture.mips.ensureTotalCapacity(gpa, index);
+    while (picture.mips.items.len < index) {
+        const n = picture.mips.items.len;
+        const from_width, const from_height, const from = if (n == 0)
+            .{ picture.width, picture.height, picture.pixels }
+        else
+            .{ picture.mips.items[n - 1].width, picture.mips.items[n - 1].height, picture.mips.items[n - 1].pixels };
+        const width = @max((from_width + 1) / 2, 1);
+        const height = @max((from_height + 1) / 2, 1);
+        const pixels = try gpa.alloc(u8, @as(usize, width) * height * 4);
+        errdefer gpa.free(pixels);
+        const columns, const rows = tileCountsOf(width, height);
+        const tiles = try gpa.alloc(Atlas.ImageCell, @as(usize, columns) * rows);
+        halve(from, from_width, from_height, pixels, width, height);
+        picture.mips.appendAssumeCapacity(.{ .width = width, .height = height, .pixels = pixels, .tiles = tiles });
+    }
+    return &picture.mips.items[index - 1];
+}
+
+/// Writes into `to`, `width` by `height` texels, the level under `from`,
+/// `from_width` by `from_height`: each texel the mean of the up to four
+/// under it, with their alpha multiplied in, so that a clear texel lends a
+/// neighbor no color, and then taken out again.
+fn halve(from: []const u8, from_width: u32, from_height: u32, to: []u8, width: u32, height: u32) void {
+    for (0..height) |y| for (0..width) |x| {
+        var sum: @Vector(4, u32) = @splat(0);
+        var count: u32 = 0;
+        for (0..2) |dy| for (0..2) |dx| {
+            const sx = x * 2 + dx;
+            const sy = y * 2 + dy;
+            if (sx >= from_width or sy >= from_height) continue;
+            const texel = from[(sy * from_width + sx) * 4 ..][0..4];
+            const alpha: u32 = texel[3];
+            sum += @Vector(4, u32){ @as(u32, texel[0]) * alpha, @as(u32, texel[1]) * alpha, @as(u32, texel[2]) * alpha, alpha * 255 };
+            count += 1;
+        };
+        const out = to[(y * width + x) * 4 ..][0..4];
+        const alpha_sum = sum[3];
+        if (alpha_sum == 0) {
+            out.* = .{ 0, 0, 0, 0 };
+            continue;
+        }
+        out.* = .{
+            @intCast((sum[0] * 255 + alpha_sum / 2) / alpha_sum),
+            @intCast((sum[1] * 255 + alpha_sum / 2) / alpha_sum),
+            @intCast((sum[2] * 255 + alpha_sum / 2) / alpha_sum),
+            @intCast((alpha_sum / 255 + count / 2) / count),
+        };
+    };
+}
+
+/// Frees the levels of `picture` past its own texels.
+fn freeMips(gpa: Allocator, picture: *Picture) void {
+    for (picture.mips.items) |*mip| mip.deinit(gpa);
+    picture.mips.clearRetainingCapacity();
 }
 
 /// Gives back the room the picture in slot `index` has in `atlas`, if any.
@@ -477,6 +688,12 @@ fn evict(store: *Store, atlas: *Atlas, index: u32) void {
         for (picture.tiles) |cell| atlas.removeImage(cell);
     }
     picture.is_resident = false;
+    for (picture.mips.items) |*mip| {
+        if (mip.is_resident and mip.atlas_generation == atlas.generation) {
+            for (mip.tiles) |cell| atlas.removeImage(cell);
+        }
+        mip.is_resident = false;
+    }
 }
 
 /// Returns a slot for a new picture, with room in `free` to give it back.
@@ -486,7 +703,8 @@ fn reserve(store: *Store, gpa: Allocator) Allocator.Error!u32 {
     if (store.free.pop()) |index| {
         const picture = &store.pictures.items[index];
         gpa.free(picture.tiles);
-        picture.* = .{ .generation = picture.generation, .state = .loading, .waiters = picture.waiters };
+        freeMips(gpa, picture);
+        picture.* = .{ .generation = picture.generation, .state = .loading, .waiters = picture.waiters, .mips = picture.mips };
         return index;
     }
     try store.pictures.append(gpa, .{ .state = .loading });

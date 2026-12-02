@@ -69,11 +69,15 @@ layout(std430, set = 0, binding = 4) readonly buffer Planes {
 
 // Quads and gradients are both quads here. A shadow with a blur keeps its
 // values in the outputs of a quad, as each says, because a stage has few
-// outputs to give. A shadow with no blur is a quad.
+// outputs to give. A shadow with no blur is a quad. An inset shadow keeps
+// its hole where a shadow keeps its shape, blurred or not, and the box that
+// cuts it where a sprite and a gradient keep theirs, as each says.
 
 // Sprites: the atlas texel under the pixel.
 layout(location = 0) out vec2 texel;
 // Sprites: the centers of the first and the last texel of the source.
+// Inset shadows: the center and the half size of the border box. Styled
+// quads: the record's flags, which mark the corners to blend.
 layout(location = 1) flat out vec4 texel_bounds;
 // Quads: the center and the half size of the shape. Shadows: the center
 // and the half size, with the longer side pulled in.
@@ -96,15 +100,21 @@ layout(location = 6) flat out vec2 limits;
 // gradient, the color where its line starts.
 layout(location = 7) flat out vec4 fill;
 // Quads: the border over the background, premultiplied and scaled by the
-// opacity. For a gradient, over the color where its line starts.
+// opacity. For a gradient, over the color where its line starts. Inset
+// shadows: the most a pixel can be covered by the border box and by the
+// padding box, as a quad's `limits`.
 layout(location = 8) flat out vec4 band;
 layout(location = 9) flat out uint record_kind;
+// Sprites: the atlas page. Inset shadows: 1 when the hole is blurred, and 0
+// when it is cut as a quad.
 layout(location = 10) flat out float layer;
 // Gradients: how far along the line the point is, as a share of the line.
 // It changes linearly across the rectangle, so each vertex works it out
 // and the rasterizer interpolates it exactly.
 layout(location = 11) out float along;
-// Gradients: `fill` and `band` where the line ends.
+// Gradients: `fill` and `band` where the line ends. Inset shadows: the
+// radii of the border box's corners, and its border's widths, in the
+// orders of `radii` and `widths`.
 layout(location = 12) flat out vec4 fill_end;
 layout(location = 13) flat out vec4 band_end;
 // A piece of a plane: where its half-planes start in `planes`, and how
@@ -122,6 +132,8 @@ const uint kind_gradient = 4;
 const uint kind_ramp = 5;
 // A quad whose sides have styles, likewise.
 const uint kind_styled = 6;
+// A shadow with `scene.Record.inset_flag` in its flags, likewise.
+const uint kind_inset = 7;
 // The first kind of a pass of an effect group, as `Effects.zig` numbers
 // them.
 const uint kind_pass = 16u;
@@ -133,6 +145,11 @@ const float angle_steps = 65536.0;
 // The number of fixed-point steps in one logical pixel, as `scene.Record`
 // has it.
 const float fixed_steps = 64.0;
+
+// The steps of an inset shadow's offset and spread, and of how far an
+// image's cut reaches past it, as `scene.Record` has them.
+const float inset_steps = 16.0;
+const float cut_steps = 16.0;
 
 // The steps of a ramp, as `scene.Record.Ramp` has them.
 const float ramp_length_steps = 16.0;
@@ -188,6 +205,44 @@ vec4 erf7(vec4 value) {
     return y / sqrt(1.0 + y * y);
 }
 
+// Raph Levien's blurred rounded rectangle, as gpui's shader has it, of a
+// rectangle at `origin` of `size` and a blur of `blur`, in logical pixels,
+// with corners of `device_radii`, in device pixels: everything that depends
+// on the corner and not on the pixel, into the outputs that `record.frag`
+// reads for a shadow. Returns the standard deviation in device pixels.
+float blurredShape(vec2 origin, vec2 size, vec4 device_radii, float blur) {
+    vec2 device_size = size * frame.scale;
+    vec2 center = (origin + size * 0.5) * frame.scale;
+    float sigma = blur * frame.scale * 0.5;
+    float s = max(sigma * sqrt(2.0), 1e-6);
+    float s_inv = 1.0 / s;
+    float min_edge = min(device_size.x, device_size.y);
+    float largest = 0.5 * min_edge;
+    vec4 corners = min(device_radii, largest);
+    vec4 r0 = min(sqrt(corners * corners + 1.15 * 1.15 * s * s), largest);
+    vec4 r1 = min(sqrt(corners * corners + 4.0 * s * s), largest);
+    vec2 half_extent = device_size * (0.5 * s_inv);
+    // Pulling in the longer side makes the shape less eccentric.
+    float delta = 1.25 * s * (exp(-half_extent.x * half_extent.x) - exp(-half_extent.y * half_extent.y));
+    vec2 adjusted = vec2(device_size.x + min(delta, 0.0), device_size.y - max(delta, 0.0));
+
+    outer = vec4(center, adjusted * 0.5);
+    radii = r1;
+    widths = 2.0 * r1 / r0;
+    inner = 0.5 * erf7(s_inv * 0.5 * (max(adjusted.x, adjusted.y) - 0.5 * corners));
+    limits = vec2(s_inv, min_edge);
+    return sigma;
+}
+
+// A hole's corner, as `software/Renderer.zig`'s `holeRadius` takes it from
+// the border box's corner `radius` and the two widths that meet there.
+float holeRadius(float radius, float across, float down, float spread) {
+    if (!(radius > 0.0)) return 0.0;
+    float inside = max(radius - (across + down) * 0.5, 0.0);
+    if (!(inside > 0.0)) return 0.0;
+    return max(inside - spread, 0.0);
+}
+
 void main() {
     vec2 unit = vec2(gl_VertexIndex & 1, (gl_VertexIndex >> 1) & 1);
     vec2 origin = rect.xy + frame.offset;
@@ -198,8 +253,10 @@ void main() {
     fill = tint * frame.opacity;
     layer = float(page);
     // A shadow with no blur or no area is drawn as the shape it is.
-    bool is_blurred = kind == kind_shadow && b.x != 0u && min(size.x, size.y) > 0.0;
+    bool is_inset = kind == kind_shadow && (flags & 1u) != 0u;
+    bool is_blurred = kind == kind_shadow && !is_inset && b.x != 0u && min(size.x, size.y) > 0.0;
     record_kind = kind == kind_shadow && !is_blurred ? kind_quad : kind;
+    if (is_inset) record_kind = kind_inset;
     if (kind == kind_gradient && flags != 0u) record_kind = kind_ramp;
     if (kind == kind_quad && page != 0u) record_kind = kind_styled;
 
@@ -238,6 +295,9 @@ void main() {
         corner += (unit * 2.0 - 1.0) * (0.5 / frame.scale);
 
         if (record_kind == kind_styled) {
+            // The corners whose two sides `record.frag` blends, from the
+            // record's flags, as `scene.Record.corner_blend` marks them.
+            texel_bounds = vec4(float(flags), 0.0, 0.0, 0.0);
             // The border's color as each side's style shades it, over the
             // background: darker in `fill_end` and lighter in `band_end`.
             vec4 dark = shade(border_color, true);
@@ -272,31 +332,50 @@ void main() {
             band_end = (edge + end_tint * (1.0 - edge.a)) * frame.opacity;
         }
     } else if (is_blurred) {
-        // Raph Levien's blurred rounded rectangle, as gpui's shader has it:
-        // everything that depends on the corner and not on the pixel.
-        vec2 device_size = size * frame.scale;
-        vec2 center = (origin + size * 0.5) * frame.scale;
-        float sigma = float(b.x) / fixed_steps * frame.scale * 0.5;
-        float s = max(sigma * sqrt(2.0), 1e-6);
-        float s_inv = 1.0 / s;
-        float min_edge = min(device_size.x, device_size.y);
-        float largest = 0.5 * min_edge;
-        vec4 corners = min(vec4(a) * (frame.scale / fixed_steps), largest);
-        vec4 r0 = min(sqrt(corners * corners + 1.15 * 1.15 * s * s), largest);
-        vec4 r1 = min(sqrt(corners * corners + 4.0 * s * s), largest);
-        vec2 half_extent = device_size * (0.5 * s_inv);
-        // Pulling in the longer side makes the shape less eccentric.
-        float delta = 1.25 * s * (exp(-half_extent.x * half_extent.x) - exp(-half_extent.y * half_extent.y));
-        vec2 adjusted = vec2(device_size.x + min(delta, 0.0), device_size.y - max(delta, 0.0));
-
-        outer = vec4(center, adjusted * 0.5);
-        radii = r1;
-        widths = 2.0 * r1 / r0;
-        inner = 0.5 * erf7(s_inv * 0.5 * (max(adjusted.x, adjusted.y) - 0.5 * corners));
-        limits = vec2(s_inv, min_edge);
-
+        float sigma = blurredShape(origin, size, vec4(a) * (frame.scale / fixed_steps), float(b.x) / fixed_steps);
         // Three standard deviations out, the alpha rounds to nothing.
         corner += (unit * 2.0 - 1.0) * ((3.0 * sigma + 0.5) / frame.scale);
+    } else if (is_inset) {
+        // The border box and its border, which cut the shadow to the
+        // padding box as a quad's border surrounds it.
+        vec2 half_size = size * (frame.scale * 0.5);
+        vec2 center = (origin + size * 0.5) * frame.scale;
+        float to_device = frame.scale / fixed_steps;
+        vec4 box_widths = vec4(b) * to_device;
+        texel_bounds = vec4(center, half_size);
+        fill_end = min(vec4(a) * to_device, min(half_size.x, half_size.y));
+        band_end = box_widths;
+        vec2 padding_half = half_size - vec2(box_widths.w + box_widths.y, box_widths.x + box_widths.z) * 0.5;
+        band = vec4(coverageLimit(half_size), coverageLimit(padding_half), 0.0, 0.0);
+
+        // The hole, in logical pixels: the padding box moved by the offset
+        // and shrunk by the spread.
+        uvec4 offset_bytes = uvec4(round(border_color * 255.0));
+        uvec4 spread_bytes = uvec4(round(end_color * 255.0));
+        vec2 shift = vec2(signed16(offset_bytes.x | (offset_bytes.y << 8)), signed16(offset_bytes.z | (offset_bytes.w << 8))) / inset_steps;
+        float spread = signed16(spread_bytes.x | (spread_bytes.y << 8)) / inset_steps;
+        vec4 w = vec4(b) / fixed_steps;
+        vec4 r = vec4(a) / fixed_steps;
+        vec2 hole_origin = origin + vec2(w.w, w.x) + shift + spread;
+        vec2 hole_size = size - vec2(w.w + w.y, w.x + w.z) - 2.0 * spread;
+        vec4 hole_radii = vec4(
+            holeRadius(r.x, w.w, w.x, spread),
+            holeRadius(r.y, w.y, w.x, spread),
+            holeRadius(r.z, w.y, w.z, spread),
+            holeRadius(r.w, w.w, w.z, spread));
+        float blur = float(page) / fixed_steps;
+        if (blur > 0.0 && min(hole_size.x, hole_size.y) > 0.0) {
+            blurredShape(hole_origin, hole_size, hole_radii * frame.scale, blur);
+            layer = 1.0;
+        } else {
+            // A hole with no area is a quad that covers nothing.
+            vec2 hole_half = max(hole_size, 0.0) * (frame.scale * 0.5);
+            outer = vec4((hole_origin + max(hole_size, 0.0) * 0.5) * frame.scale, hole_half);
+            radii = min(hole_radii * frame.scale, min(hole_half.x, hole_half.y));
+            limits = vec2(coverageLimit(hole_half), 0.0);
+            layer = 0.0;
+        }
+        corner += (unit * 2.0 - 1.0) * (0.5 / frame.scale);
     } else {
         vec2 source = vec2(a.xy);
         vec2 extent = vec2(a.zw);
@@ -306,10 +385,16 @@ void main() {
         vec2 inset = min(extent * 0.5, 0.5);
         texel_bounds = vec4(source + inset, source + extent - inset);
         // An image cut by rounded corners holds their radii in `b`, which
-        // its pixels then take a quad's coverage from.
+        // its pixels then take a quad's coverage from, of the box that
+        // `scene.Record.cutBy` puts around it.
         if (kind == kind_image && b != uvec4(0u)) {
-            vec2 half_size = size * (frame.scale * 0.5);
-            outer = vec4((origin + size * 0.5) * frame.scale, half_size);
+            uvec4 near = uvec4(round(border_color * 255.0));
+            uvec4 far = uvec4(round(end_color * 255.0));
+            vec4 reach = vec4(float(near.x | (near.y << 8)), float(near.z | (near.w << 8)), float(far.x | (far.y << 8)), float(far.z | (far.w << 8))) / cut_steps;
+            vec2 cut_origin = origin - reach.xy;
+            vec2 cut_size = size + reach.xy + reach.zw;
+            vec2 half_size = cut_size * (frame.scale * 0.5);
+            outer = vec4((cut_origin + cut_size * 0.5) * frame.scale, half_size);
             radii = min(vec4(b) * (frame.scale / fixed_steps), min(half_size.x, half_size.y));
             limits = vec2(coverageLimit(half_size), 0.0);
         }
@@ -349,7 +434,7 @@ void main() {
     vec2 exact = origin + unit * size;
     vec2 grown = exact;
     vec3 at = vec3(dot(map_x, vec3(exact, 1.0)), dot(map_y, vec3(exact, 1.0)), dot(map_w, vec3(exact, 1.0)));
-    bool is_grown = record_kind == kind_quad || record_kind == kind_gradient || record_kind == kind_ramp || record_kind == kind_styled || is_blurred;
+    bool is_grown = record_kind == kind_quad || record_kind == kind_gradient || record_kind == kind_ramp || record_kind == kind_styled || is_blurred || is_inset;
     // A corner behind the viewer has no screen to measure on, and the
     // rasterizer cuts the quad where w is zero.
     if (is_grown && at.z > 0.0) {

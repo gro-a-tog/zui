@@ -1,0 +1,18 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+@font-face { font-family: Inter; font-style: italic; font-weight: 100 900; src: url("InterVariable-Italic.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+img { display: block; flex-shrink: 0; box-sizing: border-box; }
+svg { display: block; flex-shrink: 0; }
+.row { flex-direction: row; }
+.tiles { width: 120px; height: 80px; background-image: url(data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAIUlEQVR42mNUTX7NAANXM7XgbEYqSvw6IwrnaE+/RgsJAOE7GUHEuIfRAAAAAElFTkSuQmCC); }
+</style>
+<div class="row" style="gap: 16px; padding: 20px">
+  <div class="tiles" style="border-radius: 18px"></div>
+  <div class="tiles" style="border: 6px solid rgba(0, 0, 0, 0.25); padding: 6px; border-radius: 24px; background-clip: padding-box"></div>
+  <div class="tiles" style="width: 80px; height: 80px; border-radius: 40px"></div>
+</div>

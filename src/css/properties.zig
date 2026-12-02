@@ -144,7 +144,7 @@ pub const mapped = [_]Mapping{
     .{ .property = "border-top-width", .target = .box, .fields = &.{"border"} },
     .{ .property = "border-width", .target = .box, .fields = &.{"border"} },
     .{ .property = "bottom", .target = .box, .fields = &.{"inset"} },
-    .{ .property = "box-shadow", .target = .box, .fields = &.{"shadow"}, .in_look = true },
+    .{ .property = "box-shadow", .target = .box, .fields = &.{ "shadow", "more_shadows" }, .in_look = true },
     .{ .property = "box-sizing", .target = .box, .fields = &.{"box_sizing"} },
     .{ .property = "caption-side", .target = .box, .fields = &.{"caption_side"} },
     .{ .property = "clear", .target = .box, .fields = &.{"clear"} },
