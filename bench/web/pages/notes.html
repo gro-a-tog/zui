@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Notes</title>
+<link rel="stylesheet" href="notes.css">
+<style>
+/* What only the page needs: the browser's own margins and fonts, the field
+   that zui styles in Zig, and the menu's place, which zui gives in Zig. */
+*, *::before, *::after { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; }
+button { font: inherit; color: inherit; margin: 0; text-align: left; }
+[hidden] { display: none !important; }
+.search input {
+    width: 100%;
+    font: inherit;
+    padding: 7px 10px;
+    border: 1px solid #d0d7de;
+    border-radius: 6px;
+    background: #ffffff;
+    color: #1f2328;
+    outline: none;
+}
+.search input::placeholder { color: #6e7781; }
+.search input:focus { border-color: #0969da; }
+.menu-anchor { position: relative; display: flex; }
+.menu { position: absolute; top: calc(100% + 4px); right: 0; z-index: 1; }
+.picture { display: block; object-fit: cover; }
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="sidebar">
+    <div class="sidebar-head">
+      <div class="brand">Notes</div>
+      <div class="search"><input id="search" type="text" placeholder="Search notes" autocomplete="off" spellcheck="false"></div>
+    </div>
+    <div class="list" id="list"></div>
+    <div class="sidebar-foot" id="foot"></div>
+  </div>
+  <div class="main">
+    <div class="toolbar">
+      <button class="tool primary">New note</button>
+      <button class="tool">Pin</button>
+      <button class="tool">Share</button>
+      <div class="spacer"></div>
+      <div class="menu-anchor">
+        <button class="tool" id="more">•••</button>
+        <div class="menu" id="menu" hidden>
+          <div class="menu-item" tabindex="-1">Duplicate</div>
+          <div class="menu-item" tabindex="-1">Export as text</div>
+          <div class="menu-item" tabindex="-1">Move to trash</div>
+        </div>
+      </div>
+    </div>
+    <div class="editor" id="editor">
+      <div class="note-title" id="title"></div>
+      <div class="note-meta" id="meta"></div>
+      <img class="picture" id="picture" src="notes.png" alt="">
+      <div class="paragraph"></div>
+      <div class="paragraph"></div>
+      <div class="paragraph"></div>
+    </div>
+  </div>
+</div>
+<script src="bench.js"></script>
+<script src="notes.js"></script>
+</body>
+</html>

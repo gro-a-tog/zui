@@ -207,12 +207,15 @@ pub const Notes = struct {
         return n;
     }
 
-    /// The word that the search keystrokes type and erase.
-    pub const searched = "harbor";
+    /// What the search keystrokes type and erase. Of the 200 notes, all
+    /// hold `s`, 177 `st` and up to `stone`, 173 `stone `, 33 `stone c` and
+    /// 7 `stone ca` and every longer part, so the list grows and shrinks
+    /// by many rows as the keys go.
+    pub const searched = "stone candle";
 
     /// Keystroke `frame` of the search: the field types `searched` a letter
     /// at a time and erases it again, so that every frame adds or removes
-    /// one character, and the field is empty every twelfth frame.
+    /// one character, and the field is empty every 24th frame.
     pub fn search(notes: *Notes, gpa: Allocator, frame: usize) Allocator.Error!void {
         const step = frame % (2 * searched.len);
         if (step < searched.len) {
@@ -317,26 +320,56 @@ const NotesApp = struct {
     }
 };
 
-/// The notes that hold the query, a row each, in a scroll container.
+/// The notes that hold the query, in a virtual list: of the rows, the
+/// body declares those that show and a few past each edge, each a view
+/// keyed by its note.
+///
+/// A scroll container that declares a row for each of the 200 notes costs
+/// about 1.3 milliseconds more in every frame that runs the list, though
+/// the rows that did not change run no body, against 20 notes
+/// (`.audit/probes/web-app/README.md`). `scrollList` is how zui shows a long
+/// list, as `examples/table.zig` does, and gpui's side uses its own,
+/// `uniform_list`. The web pages keep an element for every row, as a page
+/// does with 200 of them.
 const List = struct {
+    /// The notes that held the query when the body last ran, in order. A
+    /// fixed array, so that a render allocates nothing for it.
+    matching: [Notes.count]u32 = undefined,
+
     /// `notes` hashes by address. The query hashes by its bytes, and the
     /// selection and the count of edits by value, so the list renders
     /// again when one of them changes.
     pub const Props = struct { notes: *Notes, query: []const u8, selected: u32, edits: u32 };
 
-    pub fn render(_: *List, ui: *Ui, props: Props) !void {
+    pub fn render(self: *List, ui: *Ui, props: Props) !void {
         const notes = props.notes;
-        const list = ui.scroll(.{ .id = .named("rows"), .classes = classes(&.{"list"}), .width = .fill, .height = .fill });
-        defer ui.close(list);
-        var rows: u32 = 0;
+        var rows: usize = 0;
         for (notes.items, 0..) |*note, i| {
             if (!Notes.matches(note, props.query)) continue;
-            const selected = i == props.selected;
-            _ = ui.mount(Row, .{ .notes = notes, .id = @intCast(i), .title = note.title, .snippet = note.paragraphs[0].items, .selected = selected }, .{ .id = .index(i) });
+            self.matching[rows] = @intCast(i);
             rows += 1;
         }
-        notes.shown.rows = rows;
+        const list = ui.scrollList(.named("rows"), .{
+            .count = rows,
+            .row_height = row_height,
+            .box = .{ .classes = classes(&.{"list"}), .width = .fill, .height = .fill },
+        });
+        defer ui.close(list.node);
+        for (self.matching[list.first..list.end]) |i| {
+            const note = &notes.items[i];
+            _ = ui.mount(Row, .{ .notes = notes, .id = i, .title = note.title, .snippet = note.paragraphs[0].items, .selected = i == props.selected }, .{
+                .id = .index(i),
+                .height = .{ .fixed = row_height },
+            });
+        }
+        notes.shown.rows = @intCast(rows);
     }
+
+    /// The height of a row and the margin under it, as the sheet makes it
+    /// on the web: a padding of 8 above and below, a title of 14 pixels and
+    /// a snippet of 12 in Liberation Sans, 3 between them and 2 under the
+    /// row. The web pages' rows stand 51 apart.
+    const row_height = 51;
 };
 
 /// One note in the list: its title, and the start of its first paragraph

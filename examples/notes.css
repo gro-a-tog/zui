@@ -24,7 +24,9 @@
 }
 
 /* The sidebar: a head with the app's name and the search field, the list of
-   notes, and a foot that counts what the list shows. */
+   notes, and a foot that counts what the list shows. A row stands 2 pixels
+   over the next by its margin, and the list has no gap, because zui's
+   virtual list places its rows itself. */
 .sidebar {
   display: flex;
   flex-direction: column;
@@ -64,7 +66,6 @@
   align-items: stretch;
   flex-grow: 1;
   min-height: 0;
-  gap: 2px;
   padding: 0px 8px 8px 8px;
   overflow-y: auto;
 }
@@ -75,6 +76,7 @@
   align-items: stretch;
   flex-shrink: 0;
   gap: 3px;
+  margin-bottom: 2px;
   padding: 8px 10px;
   border-radius: 6px;
   cursor: pointer;

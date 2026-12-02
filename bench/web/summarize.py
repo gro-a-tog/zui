@@ -11,6 +11,12 @@ screen, the memory of its processes once the scene was up, and its cost
 over an idle minute. The third divides each of those of gpui and the web
 sides by zui's window of the same scene.
 
+The notes app's frames have a table of their own, one row per action, with
+each side's time and its ratio to zui's, then a check that every side
+showed the same rows, note and paragraph, and the parts of Tauri's IPC.
+Its start-up, memory and idle lines join the second and third tables as
+the apps `notes` and `notes-edited`.
+
 bench/summarize.py reads the lines of run.sh. This reads the lines of
 run-web.sh, which hold the table's two kinds of frame in one line, the
 startup lines, and the lines of a side whose clock is too coarse for a
@@ -30,7 +36,7 @@ SIDES = ["zui", "gpui", "electron", "tauri", "tauri-ipc"]
 # benchmark has a window of its own on zui, bench/zui/window.zig, and on
 # gpui, bench/gpui/src/window.rs. An app with no pair here is set against
 # the zui app that measured worst, which can only make zui's ratio smaller.
-PAIRS = {"grid-small": "grid-small", "grid-large": "grid-large", "table": "table"}
+PAIRS = {"grid-small": "grid-small", "grid-large": "grid-large", "table": "table", "notes": "notes", "notes-edited": "notes-edited"}
 # A clock that steps by this much or more cannot time a frame of a few
 # milliseconds one by one, so a run on it reports the mean of frames that
 # start at random points between the steps, which bench.js arranges.
@@ -57,6 +63,8 @@ def flatten(run):
             line.update(lib=run["lib"], quads=run.get("quads"), colors_match=run.get("colors_match"))
             line["timer_resolution_ns"] = run.get("timer_resolution_ns", 0)
             yield ("table", kind, "-"), line
+    elif run.get("scene") == "notes":
+        yield ("notes", run["action"], "-"), run
     else:
         yield (run["size"], run["variant"], run["style"]), run
 
@@ -239,14 +247,77 @@ def ratio_table(startups, idles):
     )
 
 
+# What every side of the notes app must show alike after the same changes.
+SHOWN = ("rows", "shown", "title", "paragraph_bytes")
+
+
+def notes_table(frames):
+    """One row per action of the notes app, and what each side showed."""
+    seen = {lib for row in frames.values() for lib in row}
+    sides = [lib for lib in SIDES if lib in seen] + sorted(seen - set(SIDES))
+    others = [lib for lib in sides if lib != SUBJECT]
+    header = ["action"]
+    for lib in sides:
+        header += [f"{lib} runs", f"{lib} ms (range)"]
+    if SUBJECT in seen:
+        header += [f"{lib} / {SUBJECT}" for lib in others]
+    print("| " + " | ".join(header) + " |")
+    print("|" + "|".join(" --- " for _ in header) + "|")
+    notes, means = [], set()
+    for (_, action, _), row in frames.items():
+        cells = [action]
+        for lib in sides:
+            group = row.get(lib)
+            if not group:
+                cells += ["0", "-"]
+                continue
+            mark = ""
+            if any(center(run)[1] for run in group):
+                mark = " †"
+                means.add(lib)
+            cells += [str(len(group)), spread(ms(group)) + mark]
+            if any(run.get("output_matches") is not True for run in group):
+                notes.append(f"Wrong output. {lib} showed what its state does not say in {action}.")
+        if SUBJECT in seen:
+            for lib in others:
+                cells.append(ratio(row[lib], row[SUBJECT]) if lib in row and SUBJECT in row else "-")
+        print("| " + " | ".join(cells) + " |")
+        shown = {tuple(run.get(key) for key in SHOWN) for group in row.values() for run in group}
+        if len(shown) > 1:
+            notes.append(f"Unequal output. The sides showed different rows, notes or paragraphs in {action}: {sorted(shown, key=str)}.")
+        else:
+            rows, note, title, length = shown.pop()
+            notes.append(f"Every run of {action} ended showing {rows} rows and note {note}, {title!r}, whose first paragraph is {length} bytes.")
+    for lib in sorted(means):
+        notes.append(
+            f"† {lib}'s clock steps by a millisecond or more, so its time is the mean of the frames of each "
+            "run, each started at a random point between two steps, and not their median."
+        )
+    print("\n" + "\n\n".join(notes))
+    ipc = {key: row["tauri-ipc"] for key, row in frames.items() if "tauri-ipc" in row}
+    if ipc:
+        print("\nTauri's IPC, part by part, in milliseconds, the medians over the runs of each run's mean:\n")
+        print("| action | call to result | DOM and frame | empty round trip | whole |")
+        print("| --- | --- | --- | --- | --- |")
+        for (_, action, _), group in ipc.items():
+            parts = [statistics.median(run[field] for run in group) / 1e6 for field in ("ipc_mean_ns", "render_mean_ns", "ipc_noop_mean_ns", "mean_ns")]
+            print(f"| {action} | " + " | ".join(f"{part:.3f}" for part in parts) + " |")
+
+
 def main():
     frames, startups, idles = read(sys.stdin)
     if not frames and not startups and not idles:
         fail("no runs on stdin")
+    app_frames = {key: row for key, row in frames.items() if key[0] == "notes"}
+    frames = {key: row for key, row in frames.items() if key[0] != "notes"}
     if frames:
         frames_table(frames)
-    if startups or idles:
+    if app_frames:
         if frames:
+            print()
+        notes_table(app_frames)
+    if startups or idles:
+        if frames or app_frames:
             print()
         apps_table(startups, idles)
         print()
