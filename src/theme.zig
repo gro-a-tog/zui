@@ -13,10 +13,17 @@
 //! and the named themes and scales are declarations on their type, as
 //! `std.Io.Threaded.UseSendfile.default` is. `Classes.init` builds its boxes
 //! from a theme the same way, as one value made at compile time.
+//!
+//! `Schemes` holds a theme for each color scheme. A body picks one by the
+//! preferences of its window, which the desktop says, and a sheet takes
+//! both as custom properties, which follow the window's color scheme with
+//! no body run. Its `format` writes them, as `std.SemanticVersion.format`
+//! (std/SemanticVersion.zig) writes a version for `{f}`.
 
 const std = @import("std");
 const color = @import("color.zig");
 const geometry = @import("geometry.zig");
+const query = @import("css/query.zig");
 const style = @import("style.zig");
 const Color = geometry.Color;
 
@@ -175,6 +182,86 @@ pub const Theme = struct {
             .spacing = seeds.spacing,
             .radii = seeds.radii,
         };
+    }
+
+    /// This theme with `accent` as its accent seed, as the color a user
+    /// picked on the desktop: the accent's states and the text on it are
+    /// derived again by the rules of `init`, and nothing else changes.
+    pub fn withAccent(theme: Theme, accent: Color) Theme {
+        var picked = theme;
+        picked.text.on_accent = color.pickText(accent);
+        picked.accent = awayFrom(accent, picked.text.on_accent);
+        return picked;
+    }
+
+    /// Writes each color as a custom property, one declaration to a line,
+    /// each line after `indent`.
+    fn writeProperties(theme: Theme, w: *std.Io.Writer, indent: []const u8) std.Io.Writer.Error!void {
+        const properties = [_]struct { []const u8, Color }{
+            .{ "background", theme.background },
+            .{ "surface", theme.surface.rest },
+            .{ "surface-hover", theme.surface.hover },
+            .{ "surface-pressed", theme.surface.pressed },
+            .{ "accent", theme.accent.rest },
+            .{ "accent-hover", theme.accent.hover },
+            .{ "accent-pressed", theme.accent.pressed },
+            .{ "danger", theme.danger.rest },
+            .{ "danger-hover", theme.danger.hover },
+            .{ "danger-pressed", theme.danger.pressed },
+            .{ "border", theme.border.rest },
+            .{ "border-hover", theme.border.hover },
+            .{ "border-pressed", theme.border.pressed },
+            .{ "text", theme.text.primary },
+            .{ "text-muted", theme.text.muted },
+            .{ "text-on-accent", theme.text.on_accent },
+            .{ "text-on-danger", theme.text.on_danger },
+        };
+        for (properties) |property| {
+            const value = property[1];
+            try w.print("{s}--{s}: #{x:0>2}{x:0>2}{x:0>2}", .{ indent, property[0], value.r, value.g, value.b });
+            if (value.a != 255) try w.print("{x:0>2}", .{value.a});
+            try w.writeAll(";\n");
+        }
+    }
+};
+
+/// A theme for each color scheme, of which a window's preferences pick one.
+pub const Schemes = struct {
+    light: Theme = .light,
+    dark: Theme = .dark,
+
+    pub const default: Schemes = .{};
+
+    /// The theme for `preferences`: the one of their color scheme, with the
+    /// accent color the user picked where they name one. A body that reads
+    /// them with `Ui.preferences` runs again when they change.
+    pub fn pick(schemes: Schemes, preferences: query.Preferences) Theme {
+        const theme = switch (preferences.color_scheme) {
+            .light => schemes.light,
+            .dark => schemes.dark,
+        };
+        const accent = preferences.accent_color orelse return theme;
+        return theme.withAccent(accent);
+    }
+
+    /// Both themes with `accent` as their accent seed, or as they are when
+    /// it is null.
+    pub fn withAccent(schemes: Schemes, accent: ?Color) Schemes {
+        const picked = accent orelse return schemes;
+        return .{ .light = schemes.light.withAccent(picked), .dark = schemes.dark.withAccent(picked) };
+    }
+
+    /// Writes both themes as a sheet: each color a custom property of
+    /// `:root`, such as `--accent` and `--text-muted`, the light theme's
+    /// first and the dark theme's in `@media (prefers-color-scheme: dark)`.
+    /// A rule that reads one with `var()` follows the window's color scheme
+    /// with no body run.
+    pub fn format(schemes: Schemes, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        try w.writeAll(":root {\n");
+        try schemes.light.writeProperties(w, "  ");
+        try w.writeAll("}\n@media (prefers-color-scheme: dark) {\n  :root {\n");
+        try schemes.dark.writeProperties(w, "    ");
+        try w.writeAll("  }\n}\n");
     }
 };
 
@@ -502,4 +589,59 @@ test "the text of each class is legible on its box in the named themes" {
         try std.testing.expect(color.contrast(classes.label.color.?, classes.card.background) >= 4.5);
         try std.testing.expect(classes.heading.size.? > classes.text.size.?);
     }
+}
+
+test "a theme with another accent derives the accent's states and its text again, and keeps the rest" {
+    const red: Color = .rgb(0xe01b24);
+    const picked = Theme.light.withAccent(red);
+    try std.testing.expectEqual(red, picked.accent.rest);
+    try std.testing.expect(color.contrast(picked.text.on_accent, picked.accent.pressed) >= 4.5);
+    try std.testing.expectEqual(Theme.light.background, picked.background);
+    try std.testing.expectEqual(Theme.light.surface, picked.surface);
+    try std.testing.expectEqual(Theme.light.text.primary, picked.text.primary);
+}
+
+test "the preferences pick the theme of their color scheme, with the user's accent" {
+    const schemes: Schemes = .default;
+    try std.testing.expectEqual(Theme.light, schemes.pick(.{}));
+    try std.testing.expectEqual(Theme.dark, schemes.pick(.{ .color_scheme = .dark }));
+    const accented = schemes.pick(.{ .color_scheme = .dark, .accent_color = .rgb(0x2ec27e) });
+    try std.testing.expectEqual(Theme.dark.background, accented.background);
+    try std.testing.expectEqual(Color.rgb(0x2ec27e), accented.accent.rest);
+}
+
+test "the schemes write a sheet whose dark properties wait on prefers-color-scheme" {
+    var buffer: [4096]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buffer);
+    try w.print("{f}", .{Schemes.default});
+    const sheet = w.buffered();
+    try std.testing.expectStringStartsWith(sheet, ":root {\n  --background: #ffffff;\n  --surface: ");
+    const dark = std.mem.find(u8, sheet, "@media (prefers-color-scheme: dark) {\n  :root {\n    --background: #18181b;\n").?;
+    try std.testing.expect(std.mem.find(u8, sheet[0..dark], "--accent: #2563eb;\n") != null);
+    try std.testing.expect(std.mem.find(u8, sheet[dark..], "--accent: #60a5fa;\n") != null);
+    try std.testing.expectStringEndsWith(sheet, "  }\n}\n");
+    try std.testing.expectEqual(2 * 17, std.mem.count(u8, sheet, ": #"));
+}
+
+test "a window styled by the schemes' sheet follows the color scheme with no body run" {
+    const Window = @import("testing.zig").Window;
+    const Ui = @import("Ui.zig");
+    const Page = struct {
+        pub const Props = struct {};
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            ui.close(ui.open(.{ .classes = &.{.named("page")} }));
+        }
+    };
+    var source: [4096]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&source);
+    try w.print("{f}.page {{ width: 40px; height: 40px; background-color: var(--accent); }}", .{Schemes.default});
+    var window: Window = try .init(std.testing.allocator, std.testing.io, Page, .{}, .{ .sheet = w.buffered() });
+    defer window.deinit();
+    try window.frame();
+    const paint = &window.core.views.items(.tape)[0].nodes;
+    try std.testing.expectEqual(Theme.light.accent.rest, paint.items(.paint)[0].background);
+    window.setDesktopPreferences(.{ .color_scheme = .dark });
+    try window.frame();
+    try std.testing.expectEqual(Theme.dark.accent.rest, paint.items(.paint)[0].background);
+    try std.testing.expectEqual(0, window.core.stats.views_rendered);
 }

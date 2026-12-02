@@ -27,6 +27,9 @@ pub const Text: type = @import("text");
 /// bus, the provider costs one idle connection and one sleeping task for
 /// the whole app, and a window does no accessibility work.
 pub const Accessibility: type = @import("atspi").Provider;
+/// The XDG desktop portal: the user's color scheme, accent color, contrast
+/// and wish for less motion, file dialogs, and links.
+pub const Desktop: type = @import("portal").Desktop;
 
 comptime {
     zui.backend.check(@This());

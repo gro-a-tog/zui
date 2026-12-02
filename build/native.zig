@@ -32,6 +32,7 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
     // loop it plugs into is tested in the core, on the testing backend.
     const native = module(b, zui);
     addScreenReader(b, zui, test_step);
+    @import("portal.zig").add(b, zui, test_step);
 
     for (examples) |name| {
         const exe = b.addExecutable(.{
@@ -154,6 +155,7 @@ pub fn module(b: *std.Build, zui: *std.Build.Module) *std.Build.Module {
             .{ .name = "vulkan", .module = @import("vulkan.zig").module(b, zui) },
             .{ .name = "text", .module = @import("text.zig").module(b, zui) },
             .{ .name = "atspi", .module = atspiModule(b, zui) },
+            .{ .name = "portal", .module = @import("portal.zig").module(b, zui) },
         },
     });
 }
