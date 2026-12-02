@@ -8,6 +8,7 @@
 //! the condition is evaluated, against what it is evaluated for.
 
 const std = @import("std");
+const Sheet = @import("../Sheet.zig");
 const values = @import("../values.zig");
 
 tag: Tag,
@@ -35,6 +36,10 @@ pub const Tag = enum(u8) {
     @"or",
     not,
     feature,
+    /// A `<style-feature>` of a `style()` query, which compares a custom
+    /// property of the query container (css-conditional-5
+    /// §style-container).
+    style_feature,
     /// A `<general-enclosed>`, a feature zui does not know, or a value it
     /// cannot read, whose truth is unknown (mediaqueries-5 §evaluating).
     unknown,
@@ -49,7 +54,20 @@ pub const Data = union(enum) {
     media_query: MediaQuery,
     container: Container,
     feature: Feature,
+    style_feature: StyleFeature,
     known: bool,
+};
+
+/// `(--name)`, true where the custom property has a value other than its
+/// initial one, or `(--name: value)`, true where its computed value is
+/// the value. Both name tokens of the sheet the condition was read from.
+pub const StyleFeature = struct {
+    /// The token of the property's name.
+    name: u32,
+    /// The tokens of the value, with the whitespace at either end left
+    /// out, or empty in a boolean context.
+    value: Sheet.Range = .empty,
+    has_value: bool,
 };
 
 pub const MediaQuery = struct {
@@ -77,6 +95,18 @@ pub const Container = struct {
     /// The axes its size features read, which a container must have
     /// containment along to be queried (css-conditional-5 §query-container).
     axes: Axes = .{},
+    /// Whether it reads a `style()` query, which every element answers,
+    /// and a `scroll-state()` query, which only a container whose type
+    /// says `scroll-state` answers.
+    reads_style: bool = false,
+    reads_scroll_state: bool = false,
+
+    /// Whether only a `style()` query and no name pick its container, which
+    /// is then the nearest ancestor of all.
+    pub fn isStyleOnly(container: Container) bool {
+        return container.name == 0 and container.reads_style and !container.reads_scroll_state and
+            !container.axes.inline_axis and !container.axes.block_axis;
+    }
 };
 
 /// The axes a container query reads.
@@ -167,6 +197,11 @@ pub const Name = enum(u8) {
     inverted_colors,
     dynamic_range,
     scripting,
+    /// The features of a `scroll-state()` query (css-conditional-5
+    /// §scroll-state-container).
+    scrollable,
+    stuck,
+    snapped,
 
     pub fn kind(name: Name) Kind {
         return switch (name) {
@@ -196,6 +231,9 @@ pub const Name = enum(u8) {
             .inverted_colors => &.{ "none", "inverted" },
             .dynamic_range => &.{ "standard", "high" },
             .scripting => &.{ "none", "initial-only", "enabled" },
+            .scrollable => &.{ "none", "top", "right", "bottom", "left", "block-start", "inline-start", "block-end", "inline-end", "x", "y", "block", "inline" },
+            .stuck => &.{ "none", "top", "right", "bottom", "left", "block-start", "inline-start", "block-end", "inline-end" },
+            .snapped => &.{ "none", "x", "y", "block", "inline", "both" },
             else => &.{},
         };
     }
@@ -231,7 +269,15 @@ pub const Name = enum(u8) {
     pub fn isMediaFeature(name: Name) bool {
         return switch (name) {
             .inline_size, .block_size => false,
-            else => true,
+            else => !name.isScrollStateFeature(),
+        };
+    }
+
+    /// Whether the feature is one of a `scroll-state()` query.
+    pub fn isScrollStateFeature(name: Name) bool {
+        return switch (name) {
+            .scrollable, .stuck, .snapped => true,
+            else => false,
         };
     }
 

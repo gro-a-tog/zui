@@ -1,0 +1,31 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="sizes" content="360x300 560x300 800x300">
+<style>
+html, body { margin: 0; width: 100%; height: 100%; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Style queries of custom properties: a card asks the panel around it,
+   which declares the property itself or inherits it from the page, and
+   the page declares one only past a width. */
+.page { width: 100%; padding: 10px; gap: 10px; flex-direction: row; }
+.panel { width: 100px; padding: 8px; gap: 8px; background-color: #f1f5f9; }
+.dark { --theme: dark; }
+.compact { --density: compact; }
+.light { --theme: light; }
+.card { width: 100%; height: 40px; background-color: #93c5fd; }
+@container style(--theme: dark) { .card { background-color: #1e293b; } }
+@container style(--density: compact) { .card { height: 20px; } }
+@container style(--accent) { .card { border: 4px solid #dc2626; } }
+@media (width >= 500px) { .page { --accent: yes; } }
+@media (width >= 700px) { .page { --density: compact; } }
+</style>
+<div class="page">
+  <div class="panel"><div class="card"></div><div class="card"></div></div>
+  <div class="panel dark"><div class="card"></div></div>
+  <div class="panel compact light"><div class="card"></div><div class="card"></div></div>
+</div>

@@ -1,7 +1,8 @@
 //! Evaluates the conditions `parse.zig` reads: a media query list against
 //! what a window is (`Environment`), a container condition against the
-//! size of the query container it finds, and a `@supports` condition from
-//! what was decided when the sheet was read.
+//! query container it finds, its size, its custom properties and how it
+//! can scroll, and a `@supports` condition from what was decided when the
+//! sheet was read.
 //!
 //! Media and container queries take three values, as mediaqueries-5
 //! §evaluating has it: `not`, `and` and `or` follow Kleene's logic, so that
@@ -109,10 +110,29 @@ fn mediaQuery(nodes: []const Node, index: u32, environment: Environment) Truth {
     return if (query.is_negated) truth.negate() else truth;
 }
 
-/// Finds the query container a container condition asks for, by
-/// `find(name, axes)`, which returns the size of its content box, or null
-/// when no ancestor is a container of that name with containment along
-/// those axes.
+/// What a finder says of the query container it found.
+pub const Found = struct {
+    /// The size of its content box, or null before its first layout.
+    size: ?geometry.Size = null,
+    /// Where it can scroll to, for a `scroll-state()` query.
+    scrollable: Scrollable = .{},
+    /// Which element it is, as the finder names it, for a `style()` query.
+    element: u64 = 0,
+};
+
+/// The directions a scroll container can scroll in from where it stands.
+pub const Scrollable = struct {
+    top: bool = false,
+    right: bool = false,
+    bottom: bool = false,
+    left: bool = false,
+};
+
+/// Finds the query container each container condition asks for, by
+/// `finder.find(wanted)`, which returns what `Found` holds of it, or null
+/// when no ancestor is a container that answers `wanted`, a
+/// `Node.Container`. A `style()` feature asks `finder.matchesStyle(found,
+/// feature)` whether the found container's custom property matches.
 pub fn container(nodes: []const Node, root: u32, finder: anytype) bool {
     var at = nodes[root].first;
     while (at != Node.none) : (at = nodes[at].next) {
@@ -120,10 +140,10 @@ pub fn container(nodes: []const Node, root: u32, finder: anytype) bool {
         switch (node.tag) {
             .known => if (node.data.known) return true,
             .container => {
-                const wanted = node.data.container;
-                const size = finder.find(wanted.name, wanted.axes) orelse continue;
+                const found = finder.find(node.data.container) orelse continue;
                 if (node.first == Node.none) return true;
-                if (walk(nodes, node.first, ContainerLeaf{ .size = size }) == .true) return true;
+                const leaf: ContainerLeaf(@TypeOf(finder)) = .{ .finder = finder, .found = found };
+                if (walk(nodes, node.first, leaf) == .true) return true;
             },
             else => {},
         }
@@ -152,6 +172,7 @@ fn walk(nodes: []const Node, index: u32, leaf: anytype) Truth {
         },
         .not => return walk(nodes, node.first, leaf).negate(),
         .feature => return leaf.feature(node.data.feature),
+        .style_feature => return leaf.styleFeature(node.data.style_feature),
         .known => return .of(node.data.known),
         .unknown, .list, .media_query, .container => return .unknown,
     }
@@ -159,6 +180,10 @@ fn walk(nodes: []const Node, index: u32, leaf: anytype) Truth {
 
 const SupportsLeaf = struct {
     fn feature(_: SupportsLeaf, _: Node.Feature) Truth {
+        return .unknown;
+    }
+
+    fn styleFeature(_: SupportsLeaf, _: Node.StyleFeature) Truth {
         return .unknown;
     }
 };
@@ -190,27 +215,71 @@ const MediaLeaf = struct {
             // No contrast, transparency or data preference, no forced or
             // inverted colors, a standard range, and no script.
             .prefers_contrast, .prefers_reduced_transparency, .prefers_reduced_data, .forced_colors, .inverted_colors, .dynamic_range, .scripting => discrete(f.name, 0, f.check),
-            .inline_size, .block_size => .unknown,
+            .inline_size, .block_size, .scrollable, .stuck, .snapped => .unknown,
         };
+    }
+
+    fn styleFeature(_: MediaLeaf, _: Node.StyleFeature) Truth {
+        return .unknown;
     }
 };
 
-const ContainerLeaf = struct {
-    size: geometry.Size,
+fn ContainerLeaf(comptime Finder: type) type {
+    return struct {
+        finder: Finder,
+        found: Found,
 
-    fn feature(leaf: ContainerLeaf, f: Node.Feature) Truth {
-        const context: values.Context = .{ .font = .{ .size = initial_font_size }, .root = .{ .size = initial_font_size } };
-        const width: f64 = leaf.size.w;
-        const height: f64 = leaf.size.h;
-        return switch (f.name) {
-            .width, .inline_size => numeric(width, f.check, context),
-            .height, .block_size => numeric(height, f.check, context),
-            .aspect_ratio => numeric(width / height, f.check, context),
-            .orientation => discrete(f.name, @intFromBool(height < width), f.check),
-            else => .unknown,
-        };
-    }
-};
+        const Self = @This();
+
+        fn feature(leaf: Self, f: Node.Feature) Truth {
+            switch (f.name) {
+                .scrollable => return scrollable(leaf.found.scrollable, f.check),
+                // zui has no scroll snapping.
+                .snapped => return discrete(f.name, 0, f.check),
+                // Whether a sticky element is stuck is no scroll
+                // container's to say, and zui does not tell it.
+                .stuck => return .unknown,
+                else => {},
+            }
+            const size = leaf.found.size orelse return .unknown;
+            const context: values.Context = .{ .font = .{ .size = initial_font_size }, .root = .{ .size = initial_font_size } };
+            const width: f64 = size.w;
+            const height: f64 = size.h;
+            return switch (f.name) {
+                .width, .inline_size => numeric(width, f.check, context),
+                .height, .block_size => numeric(height, f.check, context),
+                .aspect_ratio => numeric(width / height, f.check, context),
+                .orientation => discrete(f.name, @intFromBool(height < width), f.check),
+                else => .unknown,
+            };
+        }
+
+        fn styleFeature(leaf: Self, f: Node.StyleFeature) Truth {
+            return .of(leaf.finder.matchesStyle(leaf.found, f));
+        }
+    };
+}
+
+/// The truth of a check of `scrollable` (css-conditional-5 §scrollable),
+/// whose keywords `Node.Name.keywords` lists. zui's inline axis is the
+/// horizontal one, and its block axis runs down.
+fn scrollable(can: Scrollable, check: Node.Check) Truth {
+    const any = can.top or can.right or can.bottom or can.left;
+    return switch (check) {
+        .boolean => .of(any),
+        .range => .unknown,
+        .keyword => |keyword| .of(switch (keyword) {
+            0 => !any,
+            1, 5 => can.top,
+            2, 8 => can.right,
+            3, 7 => can.bottom,
+            4, 6 => can.left,
+            9, 12 => can.left or can.right,
+            10, 11 => can.top or can.bottom,
+            else => false,
+        }),
+    };
+}
 
 /// The initial value of `font-size`, which `em` in a query is of
 /// (mediaqueries-5 §units).

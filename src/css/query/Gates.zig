@@ -29,10 +29,16 @@ const Gates = @This();
 /// The nodes of every gate's condition.
 nodes: []const Node = &.{},
 gates: []const Gate = &.{},
-/// For each rule of the sheet, the innermost gate around it, or `none`.
+/// For each rule of the sheet, the innermost gate its declarations sit
+/// behind, or `none`: the one around it, or for a `@media` or `@container`
+/// rule nested in a style rule, which applies the declarations directly
+/// inside it, its own.
 of_rule: []const u32 = &.{},
 has_media: bool = false,
 has_container: bool = false,
+/// Whether a container gate reads a `scroll-state()` query, which a scroll
+/// or a layout may change the truth of.
+has_scroll_state: bool = false,
 
 pub const none = Node.none;
 
@@ -149,10 +155,14 @@ pub const Builder = struct {
             .media => has_media = true,
             .container => has_container = true,
         };
+        var has_scroll_state = false;
+        for (b.nodes.items) |node| {
+            if (node.tag == .container and node.data.container.reads_scroll_state) has_scroll_state = true;
+        }
         const nodes = try b.nodes.toOwnedSlice(b.gpa);
         errdefer b.gpa.free(nodes);
         const gates = try b.gates.toOwnedSlice(b.gpa);
-        return .{ .nodes = nodes, .gates = gates, .of_rule = of_rule, .has_media = has_media, .has_container = has_container };
+        return .{ .nodes = nodes, .gates = gates, .of_rule = of_rule, .has_media = has_media, .has_container = has_container, .has_scroll_state = has_scroll_state };
     }
 };
 

@@ -6,7 +6,9 @@
 //!   of §mq-min-max. A query that does not parse is `not all`, and the
 //!   others of its list stand (§error-handling).
 //! - `container`: the `<container-condition>#` of css-conditional-5
-//!   §container-rule, each a name, a query of size features, or both.
+//!   §container-rule, each a name, a query, or both: of size features,
+//!   `style()` queries of custom properties (§style-container), and
+//!   `scroll-state()` queries (§scroll-state-container).
 //! - `supports`: a `<supports-condition>` of css-conditional-3
 //!   §at-supports, with `selector()` of css-conditional-4 and `font-tech()`
 //!   and `font-format()` of css-conditional-5. A `decider` says whether zui
@@ -93,8 +95,16 @@ fn Parser(comptime Decider: type) type {
         kind: Kind,
         decider: Decider,
         /// The axes the size features of the container condition being
-        /// read query.
+        /// read query, and whether it reads a `style()` or a
+        /// `scroll-state()` query.
         axes: Node.Axes = .{},
+        reads_style: bool = false,
+        reads_scroll_state: bool = false,
+        /// Whether the parser is inside `style()` or `scroll-state()`,
+        /// each of which reads features of its own.
+        inside: Inside = .query,
+
+        const Inside = enum { query, style, scroll_state };
 
         const Self = @This();
 
@@ -257,6 +267,8 @@ fn Parser(comptime Decider: type) type {
         fn containerCondition(p: *Self) ?u32 {
             p.skip();
             p.axes = .{};
+            p.reads_style = false;
+            p.reads_scroll_state = false;
             var name: u64 = 0;
             if (p.at < p.end and p.tag(p.at) == .ident and !p.isIdent("not")) {
                 for ([_][]const u8{ "none", "and", "or" }) |reserved| {
@@ -269,7 +281,12 @@ fn Parser(comptime Decider: type) type {
             if (!p.isAtEnd()) {
                 query = p.condition(true) orelse return null;
             } else if (name == 0) return null;
-            return p.add(.{ .tag = .container, .first = query, .data = .{ .container = .{ .name = name, .axes = p.axes } } });
+            return p.add(.{ .tag = .container, .first = query, .data = .{ .container = .{
+                .name = name,
+                .axes = p.axes,
+                .reads_style = p.reads_style,
+                .reads_scroll_state = p.reads_scroll_state,
+            } } });
         }
 
         /// A condition: `not` and one in parentheses, or those joined by
@@ -335,7 +352,7 @@ fn Parser(comptime Decider: type) type {
             }
             p.at = inner.start;
             const leaf = switch (p.kind) {
-                .media, .container => p.feature(),
+                .media, .container => if (p.inside == .style) p.styleFeature() else p.feature(),
                 .supports => p.declaration(),
             };
             if (leaf) |node| {
@@ -350,10 +367,66 @@ fn Parser(comptime Decider: type) type {
             if (p.kind == .supports and std.ascii.eqlIgnoreCase(name, "selector")) {
                 return p.add(.{ .tag = .known, .data = .{ .known = p.decider.selector(p.sheet, inner) } });
             }
+            if (p.kind == .container and p.inside == .query) {
+                if (std.ascii.eqlIgnoreCase(name, "style")) return p.inQuery(.style, inner);
+                if (std.ascii.eqlIgnoreCase(name, "scroll-state")) return p.inQuery(.scroll_state, inner);
+            }
             // `font-tech()` and `font-format()` ask about fonts zui loads
-            // through no sheet, and `style()` and `scroll-state()` of a
-            // container query wait for a later lane.
+            // through no sheet.
             return p.unknown();
+        }
+
+        /// What `style()` or `scroll-state()` holds: a condition of its
+        /// features, or one feature with no parentheses around it, or
+        /// else a `<general-enclosed>`.
+        fn inQuery(p: *Self, inside: Inside, inner: Sheet.Range) u32 {
+            const at = p.at;
+            const end = p.end;
+            defer {
+                p.at = at;
+                p.end = end;
+                p.inside = .query;
+            }
+            switch (inside) {
+                .style => p.reads_style = true,
+                .scroll_state => p.reads_scroll_state = true,
+                .query => unreachable,
+            }
+            p.inside = inside;
+            const mark = p.nodes.len;
+            p.at = inner.start;
+            p.end = inner.end;
+            p.skip();
+            const is_condition = p.at < p.end and (p.tag(p.at) == .l_paren or p.isIdent("not"));
+            const node = if (is_condition) p.condition(true) else if (inside == .style) p.styleFeature() else p.feature();
+            if (node) |found| {
+                if (p.isAtEnd()) return found;
+            }
+            p.nodes.len = mark;
+            return p.unknown();
+        }
+
+        /// A `<style-feature>`: a custom property's name, alone or with a
+        /// colon and a value. A property that is not custom is unknown,
+        /// as browsers read it.
+        fn styleFeature(p: *Self) ?u32 {
+            p.skip();
+            if (p.at >= p.end or p.tag(p.at) != .ident) return null;
+            const name = p.at;
+            p.at += 1;
+            var feature_node: Node.StyleFeature = .{ .name = name, .has_value = false };
+            if (!p.isAtEnd()) {
+                if (p.tag(p.at) != .colon) return null;
+                p.at += 1;
+                p.skip();
+                var last = p.end;
+                while (last > p.at and p.tag(last - 1) == .whitespace) last -= 1;
+                feature_node.value = .{ .start = p.at, .end = last };
+                feature_node.has_value = true;
+                p.at = p.end;
+            }
+            if (!std.mem.startsWith(u8, p.text(name), "--")) return p.unknown();
+            return p.add(.{ .tag = .style_feature, .data = .{ .style_feature = feature_node } });
         }
 
         /// A `<supports-decl>`: a property's name, a colon, and a value.
@@ -473,14 +546,16 @@ fn Parser(comptime Decider: type) type {
         fn nameOf(p: *const Self, raw: []const u8) ?Node.Name {
             const name = Node.Name.lookup(raw) orelse return null;
             return switch (p.kind) {
-                .container => if (name.isContainerFeature()) name else null,
+                .container => if (p.inside == .scroll_state)
+                    (if (name.isScrollStateFeature()) name else null)
+                else if (name.isContainerFeature()) name else null,
                 else => if (name.isMediaFeature()) name else null,
             };
         }
 
         fn featureNode(p: *Self, raw: []const u8, check: Node.Check) u32 {
             const name = p.nameOf(raw) orelse return p.unknown();
-            if (p.kind == .container) p.axes = p.axes.with(name.axes());
+            if (p.kind == .container and p.inside == .query) p.axes = p.axes.with(name.axes());
             return p.add(.{ .tag = .feature, .data = .{ .feature = .{ .name = name, .check = check } } });
         }
 

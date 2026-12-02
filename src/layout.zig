@@ -320,6 +320,17 @@ const Columns = struct {
         return record.role == .subgrid;
     }
 
+    /// Whether element `i`, which declared a flexbox record, is sized as if
+    /// it had no content along `axis`, as size containment has it
+    /// (css-contain-3 §containment-size).
+    fn isContained(columns: Columns, comptime axis: Axis, i: usize) bool {
+        return switch (columns.flexboxOf(i).contain) {
+            .none => false,
+            .inline_size => axis == .horizontal,
+            .size => true,
+        };
+    }
+
     /// What element `i` declared of flexbox, or the defaults when it
     /// declared none.
     fn flexboxOf(columns: Columns, i: usize) *const Tape.Flexbox {
@@ -675,12 +686,15 @@ fn Pass(
                 const layout = &columns.layout[i];
                 const rect = &columns.rect[i];
                 const has_flexbox = flexible and columns.flexbox[i] != Tape.Flexbox.none;
-                const content = switch (columns.kind[i]) {
+                const measured = switch (columns.kind[i]) {
                     .box, .icon => if (gridded and columns.isGridRoot(i))
                         try pass.gridContent(axis, i)
                     else if (has_flexbox) try pass.ownContent(axis, i) else contentExtent(flexible, axis, columns, i) orelse pass.flexContent(axis, i),
                     .slot, .text => try pass.leafContent(axis, i, context),
                 };
+                // A grid still places its items, and a leaf still sizes
+                // itself, inside an element whose size is contained.
+                const content = if (has_flexbox and columns.isContained(axis, i)) 0 else measured;
                 const padding = axis.leading(layout.padding) + axis.trailing(layout.padding);
                 padded = content + padding;
                 const extent: f32 = switch (axis.sizing(layout)) {
@@ -1354,6 +1368,7 @@ fn Pass(
                     .vertical => (try leafSize(pass.context, node, @max(columns.rect[c].w - padding, 0))).h,
                 },
             };
+            if (columns.flexbox[c] != Tape.Flexbox.none and columns.isContained(axis, c)) return padding;
             return inside + padding;
         }
 
@@ -1396,7 +1411,7 @@ fn Pass(
                         .grow, .fixed, .percent => 0,
                     },
                 };
-                const padded = inside + padding;
+                const padded = if (columns.isContained(.horizontal, i)) padding else inside + padding;
                 if (i == c) return padded;
                 const extra = boxExtra(flexbox, padding);
                 const own = switch (layout.width) {
@@ -3858,6 +3873,35 @@ test "box_sizing, a minimum and a maximum on any element" {
         .{ .x = 0, .y = 20, .w = 150, .h = 0 },
         .{ .x = 0, .y = 20, .w = 100, .h = 0 },
         .{ .x = 0, .y = 20, .w = 70, .h = 10 },
+    }, tape);
+}
+
+test "an element with size containment is sized as if it had no content, css-contain-3 §containment-size" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    const root = try append(&tape, .box, null, .{ .width = .{ .fixed = 300 }, .height = .{ .fixed = 200 }, .direction = .row });
+    const contained = [_]Tape.Flexbox.Contain{ .inline_size, .size, .none };
+    for (contained) |contain| {
+        const box = try append(&tape, .box, root, .{ .padding = .all(5) });
+        try tape.appendFlexbox(std.testing.allocator, .{ .node = @backingInt(box), .contain = contain });
+        _ = try append(&tape, .box, box, fixed(100, 40));
+    }
+
+    // The mirror image of inline-size containment is not inline-size
+    // containment, so this tape is laid out one way.
+    _ = try runAsFlexbox(&tape, .{ .width = 800, .height = 600 });
+
+    // Inline-size containment leaves the width at the padding and the
+    // height to the content; size containment leaves both; and the
+    // content is laid out inside each all the same, past its edges.
+    try expectRects(&.{
+        .{ .x = 0, .y = 0, .w = 300, .h = 200 },
+        .{ .x = 0, .y = 0, .w = 10, .h = 50 },
+        .{ .x = 5, .y = 5, .w = 100, .h = 40 },
+        .{ .x = 10, .y = 0, .w = 10, .h = 10 },
+        .{ .x = 15, .y = 5, .w = 100, .h = 40 },
+        .{ .x = 20, .y = 0, .w = 110, .h = 50 },
+        .{ .x = 25, .y = 5, .w = 100, .h = 40 },
     }, tape);
 }
 
