@@ -5,4 +5,6 @@ pub const Renderer = @import("Renderer.zig");
 
 test {
     _ = Renderer;
+    _ = @import("effects.zig");
+    _ = @import("paint_test.zig");
 }
