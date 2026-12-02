@@ -88,6 +88,7 @@ pub const Options = struct {
     push_constant_size: u32,
     sampler: vk.Sampler,
     sets: u32,
+    cache: ?vk.PipelineCache = null,
 };
 
 /// A pass, laid out as `scene.Record` is, which the record shader draws by
@@ -310,6 +311,7 @@ fn makePipeline(device: vk.Device, format: vk.Format, options: Options, views: [
         .textures = &textures,
         .sets = options.sets,
         .target_format = format,
+        .cache = options.cache,
     });
 }
 

@@ -1,0 +1,30 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Percentage gaps from a sheet read at run time, css-align-3 §8.1: a row
+   whose gap is a tenth of its content box's width, a column of a fixed
+   height whose gap is a tenth of its height, a row that wraps whose lines
+   are a fifth of its height apart, and a grid whose gutters are shares of
+   its width and its height. */
+.page { padding: 10px; gap: 10px; flex-direction: row; flex-wrap: wrap; width: 400px }
+.row { flex-direction: row; width: 380px; padding: 10px; gap: 10%; background-color: #e5e7eb }
+.column { height: 120px; padding: 10px; gap: 10%; background-color: #e5e7eb }
+.lines { flex-direction: row; flex-wrap: wrap; align-content: flex-start; width: 90px; height: 120px; row-gap: 20%; column-gap: 10px; background-color: #e5e7eb }
+.grid { display: grid; grid-template-columns: 40px 40px; grid-template-rows: 30px 30px; width: 140px; height: 100px; gap: 10% 25%; background-color: #e5e7eb }
+.box { width: 40px; height: 20px; background-color: #6366f1 }
+.tall { height: 30px; background-color: #f59e0b }
+</style>
+<div class="page">
+<div class="row"><div class="box"></div><div class="box"></div><div class="box"></div><div class="box"></div></div>
+<div class="column"><div class="box"></div><div class="box"></div><div class="box"></div></div>
+<div class="lines"><div class="box"></div><div class="box"></div><div class="box"></div></div>
+<div class="grid"><div class="box tall"></div><div class="box tall"></div><div class="box tall"></div><div class="box tall"></div></div>
+</div>

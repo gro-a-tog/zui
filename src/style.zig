@@ -1242,6 +1242,17 @@ pub const Box = struct {
     width_offset: f32 = 0,
     /// The same for a `percent` height.
     height_offset: f32 = 0,
+    /// The fraction of its content box along the direction that `gap`
+    /// adds, and across it that `line_gap` adds, as css-align-3 §8.1
+    /// resolves a percentage gap: `gap: 5%` is a `gap` of 0 and a
+    /// `gap_percent` of 0.05. While the content box is not known, as when
+    /// layout measures what the element's content needs, a percentage adds
+    /// nothing, as that section has it. A grid takes its gaps from its
+    /// template instead. Each is kept in 16 bits, close to a ten
+    /// thousandth of the box, so that the box, which every element copies,
+    /// does not grow for what few elements set.
+    gap_percent: f16 = 0,
+    line_gap_percent: f16 = 0,
 
     /// How the columns of a table are sized: CSS's `table-layout`. The
     /// fields of tables come last, so that the fields before them keep
@@ -1315,6 +1326,7 @@ pub const Box = struct {
             box.order != 0 or !box.margin.isZero() or box.min_width != .auto or box.max_width != .auto or
             box.min_height != .auto or box.max_height != .auto or box.aspect_ratio != 0 or box.box_sizing != .border_box or
             box.float != .none or box.clear != .none or box.width_offset != 0 or box.height_offset != 0 or
+            box.gap_percent != 0 or box.line_gap_percent != 0 or
             box.column_span != 1 or box.row_span != 1 or box.caption_side != null or box.empty_cells != null;
     }
 
@@ -1405,7 +1417,7 @@ pub const Box = struct {
 /// `docs/research/css-engine.md` designs. A change of the size sets this
 /// number in the commit that makes it, and the commit says why. The number
 /// holds on a 64-bit target, where a pointer takes 8 bytes.
-const box_size = 744;
+const box_size = 752;
 
 comptime {
     if (@sizeOf(usize) == 8 and @sizeOf(Box) != box_size) @compileError(std.fmt.comptimePrint(

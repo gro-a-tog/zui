@@ -61,7 +61,7 @@ const Style = @This();
 /// size sets this number in the commit that makes it, and the commit says
 /// why. The number holds on a 64-bit target, where a pointer takes 8
 /// bytes.
-const style_size = 360;
+const style_size = 368;
 
 comptime {
     if (@sizeOf(usize) == 8 and @sizeOf(Style) != style_size) @compileError(std.fmt.comptimePrint(
@@ -79,8 +79,8 @@ height: Size = .{},
 padding: geometry.Edges = .{},
 /// CSS's `row-gap` and `column-gap`, which a flex container's direction
 /// makes its `gap` and `line_gap`, and a grid's template its gutters.
-row_gap: f32 = 0,
-column_gap: f32 = 0,
+row_gap: style.Distance = .{},
+column_gap: style.Distance = .{},
 background: Color = .transparent,
 gradient: ?style.Gradient = null,
 border_widths: geometry.Edges = .{},
@@ -690,6 +690,8 @@ pub const Value = union(enum) {
     empty_cells: style.EmptyCells,
     text_direction: text.bidi.Direction,
     unicode_bidi: text.bidi.UnicodeBidi,
+    /// A gap: a length and a share of the content box.
+    gap: style.Distance,
 
     /// The CSS-wide keyword `name` is, compared as CSS compares keywords,
     /// or null for any other value.
@@ -760,6 +762,7 @@ pub const Value = union(enum) {
             .{ style.TableLayout, .table_layout },             .{ style.BorderCollapse, .border_collapse },
             .{ style.BorderSpacing, .spacing },                .{ style.CaptionSide, .caption_side },
             .{ style.EmptyCells, .empty_cells },               .{ text.bidi.UnicodeBidi, .unicode_bidi },
+            .{ style.Distance, .gap },
         };
         inline for (kinds) |kind| {
             if (kind[0] == T) return kind[1];
@@ -829,8 +832,8 @@ pub fn fromColumns(arena: Allocator, layout: Tape.Layout, paint: Tape.Paint, dec
     };
     // A gap declared with no gap between lines reads as CSS's `gap`, so
     // that it stays between the children when a sheet turns the direction.
-    result.row_gap = layout.gap;
-    result.column_gap = layout.gap;
+    result.row_gap = .pixels(layout.gap);
+    result.column_gap = .pixels(layout.gap);
     if (layout.scroll != .none) {
         result.overflow_x = if (layout.scroll.isHorizontal()) .auto else .hidden;
         result.overflow_y = if (layout.scroll.isVertical()) .auto else .hidden;
@@ -951,7 +954,7 @@ pub fn eqlDecor(a: ?Tape.Decor, b: ?Tape.Decor) bool {
 
 /// Sets the row and column gaps from a flex container's gap along its
 /// direction and between its lines.
-fn setGaps(s: *Style, gap: f32, line_gap: f32) void {
+fn setGaps(s: *Style, gap: style.Distance, line_gap: style.Distance) void {
     switch (s.direction) {
         .row => {
             s.column_gap = gap;
@@ -1192,9 +1195,13 @@ pub fn putRecords(result: *Style, arena: Allocator, records: Records) Allocator.
             .empty_cells = flexbox.empty_cells,
         });
         if (flexbox.display == .table_cell) result.vertical_align = inlineAlignOf(flexbox.vertical_align);
-        if (flexbox.line_gap != 0) {
-            const along = if (s.direction == .row) s.column_gap else s.row_gap;
-            result.setGaps(along, flexbox.line_gap);
+        if (flexbox.gap_percent != 0) {
+            result.row_gap.percent = flexbox.gap_percent;
+            result.column_gap.percent = flexbox.gap_percent;
+        }
+        if (flexbox.line_gap != 0 or flexbox.line_gap_percent != 0) {
+            const along = if (s.direction == .row) result.column_gap else result.row_gap;
+            result.setGaps(along, .{ .px = flexbox.line_gap, .percent = flexbox.line_gap_percent });
         }
     }
     if (records.grid) |record| {
@@ -1212,8 +1219,8 @@ pub fn putRecords(result: *Style, arena: Allocator, records: Records) Allocator.
             result.grid_align_items = template.align_items;
             result.grid_justify_content = template.justify_content;
             result.grid_align_content = template.align_content;
-            result.row_gap = fixedOf(template.row_gap);
-            result.column_gap = fixedOf(template.column_gap);
+            result.row_gap = distanceOf(template.row_gap);
+            result.column_gap = distanceOf(template.column_gap);
         }
         try result.setRare(arena, .grid_lines, .{
             .grid_column_start = record.column.start,
@@ -1268,10 +1275,12 @@ fn inlineAlignOf(vertical_align: style.VerticalAlign) inline_layout.VerticalAlig
 
 /// A gutter of a template as the cascade holds one: in pixels, and 0 for a
 /// percentage, which no sheet gives a gap yet.
-fn fixedOf(length: grid.Length) f32 {
+/// A grid's gutter as a gap of a style: a length or a share.
+fn distanceOf(length: grid.Length) style.Distance {
     return switch (length) {
-        .fixed => |pixels| pixels,
-        .auto, .percent => 0,
+        .fixed => |pixels| .pixels(pixels),
+        .percent => |fraction| .share(fraction),
+        .auto => .{},
     };
 }
 
@@ -1385,20 +1394,20 @@ pub fn layoutColumn(s: *const Style, base: Tape.Layout) Tape.Layout {
         .bottom = s.border_widths.bottom + s.padding.bottom,
         .left = s.border_widths.left + s.padding.left,
     };
-    column.gap = s.flexGaps().gap;
+    column.gap = s.flexGaps().gap.px;
     column.scroll = classes.overflowOf(s.overflow_x, s.overflow_y).scroll;
     return column;
 }
 
 /// The gap along the direction and between lines of a flex container of
 /// this style. A grid container's gaps are its template's gutters alone.
-fn flexGaps(s: *const Style) @TypeOf(classes.gapsOf(.row, 0, 0)) {
-    if (s.display.isGrid()) return .{ .gap = 0, .line_gap = 0 };
+fn flexGaps(s: *const Style) @TypeOf(classes.gapsOf(.row, .{}, .{})) {
+    if (s.display.isGrid()) return .{ .gap = .{}, .line_gap = .{} };
     return s.flexGapsAlong(s.direction);
 }
 
 /// The gaps of this style along `direction`.
-fn flexGapsAlong(s: *const Style, direction: style.Direction) @TypeOf(classes.gapsOf(.row, 0, 0)) {
+fn flexGapsAlong(s: *const Style, direction: style.Direction) @TypeOf(classes.gapsOf(.row, .{}, .{})) {
     return classes.gapsOf(direction, s.row_gap, s.column_gap);
 }
 
@@ -1464,15 +1473,17 @@ pub fn nextRecords(
     var gaps = s.flexGaps();
     // A gap between lines that the sheet left as the body declared it is
     // the body's own, which a gap declared alone reads as across too.
-    if (!s.display.isGrid() and gaps.line_gap == declared_style.flexGapsAlong(s.direction).line_gap) {
-        gaps.line_gap = if (declared_records.flexbox) |own| own.line_gap else 0;
+    if (!s.display.isGrid() and std.meta.eql(gaps.line_gap, declared_style.flexGapsAlong(s.direction).line_gap)) {
+        gaps.line_gap = if (declared_records.flexbox) |own| .{ .px = own.line_gap, .percent = own.line_gap_percent } else .{};
     }
     const flexbox: Tape.Flexbox = .{
         .node = node,
         .display = s.display.box(),
         .reverse = s.reverse,
         .wrap = s.wrap,
-        .line_gap = gaps.line_gap,
+        .line_gap = gaps.line_gap.px,
+        .line_gap_percent = gaps.line_gap.percent,
+        .gap_percent = gaps.gap.percent,
         .align_content = s.align_content,
         .align_self = s.align_self,
         .flex = .{ .grow = s.flex_grow, .shrink = s.flex_shrink, .basis = s.flex_basis },
