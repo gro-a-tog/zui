@@ -277,7 +277,10 @@ pub fn draw(renderer: *Renderer, drawn: *const Scene) !void {
     }
     try software.draw(drawn);
     try stand_in.keepUploads(renderer.gpa, drawn);
-    try stand_in.image.?.show(software.pixels(), software.size);
+    // A first frame shows on a surface that showed nothing.
+    const whole = [1]zui.scene.PixelRect{.{ .w = software.size[0], .h = software.size[1] }};
+    const changed = if (stand_in.last == null) &whole else drawn.damage.rects();
+    try stand_in.image.?.show(software.pixels(), software.size, changed);
     stand_in.last = drawn;
     renderer.has_present = true;
     renderer.context.start();

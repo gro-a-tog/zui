@@ -87,16 +87,18 @@ pub fn deinit(image: *SharedImage) void {
 /// row by row from the top, four bytes a pixel, red, green, blue and alpha,
 /// as `zui.software.Renderer.pixels` gives them. The alpha is ignored. The
 /// extent is in device pixels, and an image of the window's `pixelSize`
-/// covers it pixel for pixel. The commit carries whatever the platform left
-/// for the next commit of the surface, such as a request for a frame.
+/// covers it pixel for pixel. The compositor hears that the pixels of
+/// `changed` differ from what the surface showed, or all of them when it is
+/// null. The commit carries whatever the platform left for the next commit
+/// of the surface, such as a request for a frame.
 ///
 /// The compositor rejects a buffer on a window it has not configured, so
 /// call this after the window's first `resize` event.
-pub fn show(image: *SharedImage, rgba: []const u8, extent: [2]u32) (AttachError || error{FileTooBig})!void {
+pub fn show(image: *SharedImage, rgba: []const u8, extent: [2]u32, changed: ?[]const zui.scene.PixelRect) (AttachError || error{FileTooBig})!void {
     const width = std.math.cast(u31, extent[0]) orelse return error.FileTooBig;
     const height = std.math.cast(u31, extent[1]) orelse return error.FileTooBig;
     assert(rgba.len == @as(usize, width) * height * 4);
-    const buffer = try attach(image.io, image.shm, image.surface, width, height, rgba, copyPixels);
+    const buffer = try attach(image.io, image.shm, image.surface, width, height, changed, rgba, copyPixels);
     if (image.buffer) |old| old.destroy();
     image.buffer = buffer;
 }
@@ -106,16 +108,18 @@ fn copyPixels(rgba: []const u8, pixels: [][4]u8) void {
 }
 
 /// Attaches a new buffer of `width` by `height` device pixels, in memory
-/// shared with the compositor through `shm`, to `surface`, damages all of
-/// it and commits. `paintFn` fills it with `context` first, each pixel blue,
-/// green, red and an unused byte, as `xrgb8888` lies in memory. Returns the
-/// buffer, which the caller destroys once another one replaces it.
+/// shared with the compositor through `shm`, to `surface`, damages the
+/// pixels of `changed`, or all of them when it is null, and commits.
+/// `paintFn` fills it with `context` first, each pixel blue, green, red and
+/// an unused byte, as `xrgb8888` lies in memory. Returns the buffer, which
+/// the caller destroys once another one replaces it.
 pub fn attach(
     io: Io,
     shm: *wl.Shm,
     surface: *wl.Surface,
     width: u31,
     height: u31,
+    changed: ?[]const zui.scene.PixelRect,
     context: anytype,
     comptime paintFn: fn (@TypeOf(context), pixels: [][4]u8) void,
 ) (AttachError || error{FileTooBig})!*wl.Buffer {
@@ -138,14 +142,20 @@ pub fn attach(
     const buffer = try pool.createBuffer(0, width, height, stride, .xrgb8888);
 
     surface.attach(buffer, 0, 0);
-    // All of the buffer differs from the last one. A surface older than
-    // version 4 has no `damage_buffer`, and takes the same in its own
-    // coordinates.
+    // A surface older than version 4 has no `damage_buffer`, and takes its
+    // damage in its own coordinates, so it hears that all of it changed.
     const all = std.math.maxInt(i32);
-    if (surface.getVersion() >= 4) {
-        surface.damageBuffer(0, 0, all, all);
-    } else {
+    if (surface.getVersion() < 4) {
         surface.damage(0, 0, all, all);
+    } else if (changed) |rects| {
+        for (rects) |rect| surface.damageBuffer(
+            std.math.lossyCast(i32, rect.x),
+            std.math.lossyCast(i32, rect.y),
+            std.math.lossyCast(i32, rect.w),
+            std.math.lossyCast(i32, rect.h),
+        );
+    } else {
+        surface.damageBuffer(0, 0, all, all);
     }
     surface.commit();
     return buffer;
@@ -193,12 +203,13 @@ test "an image shown through the surface alone carries the platform's request fo
     @memset(rgba, 0x80);
 
     window.requestFrameOnPresent();
-    try image.show(rgba, extent);
+    try image.show(rgba, extent, null);
     _ = try display_test.expectEvent(&platform, window, .frame_ready);
 
-    // A second image replaces the first, and the compositor takes both.
+    // A second image replaces the first where it changed, and the
+    // compositor takes both.
     window.requestFrameOnPresent();
-    try image.show(rgba, extent);
+    try image.show(rgba, extent, &.{.{ .x = 4, .y = 4, .w = 8, .h = 8 }});
     _ = try display_test.expectEvent(&platform, window, .frame_ready);
     try display_test.roundtrip(&platform);
 }

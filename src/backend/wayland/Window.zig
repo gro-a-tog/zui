@@ -306,7 +306,7 @@ pub fn fill(window: *Window, color: geometry.Color) FillError!void {
     assert(window.is_configured);
     const shm = window.connection.shm orelse return error.ShmUnsupported;
     const pixels = window.extent.scaled(window.scale_120);
-    const buffer = try SharedImage.attach(window.connection.io, shm, window.wl_surface, pixels.width, pixels.height, color, fillPixels);
+    const buffer = try SharedImage.attach(window.connection.io, shm, window.wl_surface, pixels.width, pixels.height, null, color, fillPixels);
     if (window.fill_buffer) |old| old.destroy();
     window.fill_buffer = buffer;
 }
