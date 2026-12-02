@@ -300,6 +300,24 @@ const parts = parts: {
             .glyph(.{ .x = 20, .y = 20, .w = 12, .h = 12 }, glyph_source, glyph_page, .rgba(0x00000080)),
             .image(.{ .x = 36, .y = 20, .w = 12, .h = 12 }, image_source, image_page, .rgba(0xffffff80)),
         } },
+        .{ .name = "dashed and dotted sides", .records = &.{
+            .styledQuad(.{ .rect = .{ .x = 4, .y = 4, .w = 56, .h = 18 }, .background = white, .border_color = blue, .border_widths = .all(3) }, .all(.dashed)),
+            .styledQuad(.{ .rect = .{ .x = 4, .y = 26, .w = 56, .h = 18 }, .background = white, .border_color = navy, .border_widths = .all(2) }, .all(.dotted)),
+        } },
+        .{ .name = "double, groove and inset sides", .records = &.{
+            .styledQuad(.{ .rect = .{ .x = 4, .y = 4, .w = 26, .h = 20 }, .background = white, .border_color = blue, .border_widths = .all(6) }, .all(.double)),
+            .styledQuad(.{ .rect = .{ .x = 34, .y = 4, .w = 26, .h = 20 }, .background = white, .border_color = orange, .border_widths = .all(6) }, .all(.groove)),
+            .styledQuad(.{ .rect = .{ .x = 4, .y = 26, .w = 56, .h = 18 }, .background = yellow, .border_color = navy, .border_widths = .all(4), .corner_radii = .all(6) }, .{ .top = .inset, .right = .outset, .bottom = .ridge, .left = .solid }),
+        } },
+        .{ .name = "ramps of a linear gradient", .records = &.{
+            .ramp(.{ .x = 4, .y = 4, .w = 56, .h = 18 }, .all(4), .{ .shape = .linear, .extends_before = true, .origin = .{ .x = 0, .y = 0 }, .size = .{ 56, 18 }, .angle = 90, .range = .{ 0, 0.5 }, .from = orange, .to = yellow }),
+            .ramp(.{ .x = 4, .y = 4, .w = 56, .h = 18 }, .all(4), .{ .shape = .linear, .extends_after = true, .origin = .{ .x = 0, .y = 0 }, .size = .{ 56, 18 }, .angle = 90, .range = .{ 0.5, 1 }, .from = yellow, .to = blue }),
+            .ramp(.{ .x = 4, .y = 26, .w = 56, .h = 18 }, .{}, .{ .shape = .linear, .repeating = true, .origin = .{ .x = 0, .y = 0 }, .size = .{ 8, 0 }, .angle = 45, .range = .{ 0, 0.5 }, .from = navy, .to = navy }),
+        } },
+        .{ .name = "ramps of radial and conic gradients", .records = &.{
+            .ramp(.{ .x = 4, .y = 4, .w = 26, .h = 40 }, .{}, .{ .shape = .radial, .extends_before = true, .extends_after = true, .origin = .{ .x = 13, .y = 20 }, .size = .{ 13, 20 }, .range = .{ 0, 1 }, .from = white, .to = navy }),
+            .ramp(.{ .x = 34, .y = 4, .w = 26, .h = 40 }, .all(6), .{ .shape = .conic, .extends_before = true, .extends_after = true, .origin = .{ .x = 13, .y = 20 }, .size = .{ 1, 0 }, .angle = 30, .range = .{ 0, 1 }, .from = orange, .to = blue }),
+        } },
     };
 };
 

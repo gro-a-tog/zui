@@ -1,0 +1,568 @@
+//! The records of an element's background layers and of its mask: each
+//! layer sized, placed and tiled in its boxes as css-backgrounds-3
+//! §backgrounds says, a gradient as the spans between its stops, and a
+//! picture as image records cut to the box it paints in.
+//!
+//! A gradient of n stops is n - 1 ramp records over each tile, as
+//! `scene.Record.Ramp` says, with its stops placed by css-images-3
+//! §color-stop-fixup. A tile cut by the box it paints in keeps the corners
+//! of that box where its own corners meet them. A picture's tiles are cut
+//! to that box's rectangle, and their corners are not rounded, as
+//! `image/element.zig` cuts a picture.
+//!
+//! A namespace of functions over the records list of a segment, as
+//! `image/element.zig` is.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const geometry = @import("../geometry.zig");
+const scene = @import("../scene.zig");
+const style = @import("../style.zig");
+const Atlas = @import("../text/Atlas.zig");
+const Store = @import("../image/Store.zig");
+const Rect = geometry.Rect;
+const Record = scene.Record;
+const Background = style.Background;
+
+/// The most stops of one gradient that paint reads. Past them a gradient
+/// ends at its last stop read.
+pub const max_stops = 64;
+
+/// The most tiles of one layer along each axis.
+pub const max_tiles = 64;
+
+/// An element's three boxes, in its segment's coordinates, and the radii
+/// of the outer one.
+pub const Boxes = struct {
+    border: Rect,
+    padding: Rect,
+    content: Rect,
+    radii: geometry.Corners,
+    /// The border's widths, which the corners of the inner boxes lose.
+    widths: geometry.Edges,
+    /// The widths of the padding inside the border.
+    padding_widths: geometry.Edges,
+
+    /// The boxes of an element whose border box is `rect`, whose border is
+    /// `widths` wide, and whose layout padding, which holds the border, is
+    /// `insets`.
+    pub fn of(rect: Rect, radii: geometry.Corners, widths: geometry.Edges, insets: geometry.Edges) Boxes {
+        const padding_widths: geometry.Edges = .{
+            .top = @max(insets.top - widths.top, 0),
+            .right = @max(insets.right - widths.right, 0),
+            .bottom = @max(insets.bottom - widths.bottom, 0),
+            .left = @max(insets.left - widths.left, 0),
+        };
+        return .{
+            .border = rect,
+            .padding = inset(rect, widths),
+            .content = inset(rect, insets),
+            .radii = radii,
+            .widths = widths,
+            .padding_widths = padding_widths,
+        };
+    }
+
+    /// One of the boxes, as a layer names it.
+    pub fn edge(boxes: Boxes, which: style.paint.BoxEdge) Rect {
+        return switch (which) {
+            .border_box => boxes.border,
+            .padding_box => boxes.padding,
+            .content_box => boxes.content,
+        };
+    }
+
+    /// The radii of one of the boxes: those of the border box, less the
+    /// widths inside it, as css-backgrounds-3 §corner-shaping shrinks
+    /// them. A corner here has one radius, so it loses the mean of the two
+    /// widths that meet there.
+    pub fn radiiOf(boxes: Boxes, which: style.paint.BoxEdge) geometry.Corners {
+        var lost = boxes.widths;
+        if (which == .content_box) {
+            lost.top += boxes.padding_widths.top;
+            lost.right += boxes.padding_widths.right;
+            lost.bottom += boxes.padding_widths.bottom;
+            lost.left += boxes.padding_widths.left;
+        }
+        if (which == .border_box) lost = .{};
+        const r = boxes.radii;
+        return .{
+            .top_left = @max(r.top_left - (lost.top + lost.left) / 2, 0),
+            .top_right = @max(r.top_right - (lost.top + lost.right) / 2, 0),
+            .bottom_right = @max(r.bottom_right - (lost.bottom + lost.right) / 2, 0),
+            .bottom_left = @max(r.bottom_left - (lost.bottom + lost.left) / 2, 0),
+        };
+    }
+};
+
+fn inset(rect: Rect, by: geometry.Edges) Rect {
+    return .{
+        .x = rect.x + by.left,
+        .y = rect.y + by.top,
+        .w = @max(rect.w - by.left - by.right, 0),
+        .h = @max(rect.h - by.top - by.bottom, 0),
+    };
+}
+
+/// Where paint finds the pictures a layer names.
+pub const Pictures = struct {
+    target: *scene.Scene,
+    atlas: *Atlas,
+};
+
+/// Appends the records of `layers` to `records`, the last layer first, as
+/// CSS paints them bottom up, and returns a rectangle that holds them, or
+/// null when they draw nothing.
+pub fn append(gpa: Allocator, records: *std.ArrayList(Record), pictures: Pictures, boxes: Boxes, layers: []const Background) Allocator.Error!?Rect {
+    var drawn: ?Rect = null;
+    var i = layers.len;
+    while (i > 0) {
+        i -= 1;
+        if (try appendLayer(gpa, records, pictures, boxes, layers[i])) |rect| {
+            drawn = if (drawn) |inside| hull(inside, rect) else rect;
+        }
+    }
+    return drawn;
+}
+
+/// Appends the records of one layer.
+pub fn appendLayer(gpa: Allocator, records: *std.ArrayList(Record), pictures: Pictures, boxes: Boxes, layer: Background) Allocator.Error!?Rect {
+    const area = boxes.edge(layer.origin);
+    const painted = boxes.edge(layer.clip);
+    if (!(painted.w > 0 and painted.h > 0)) return null;
+    const radii = boxes.radiiOf(layer.clip);
+
+    var picture: ?*Store.Picture = null;
+    var picture_index: u32 = 0;
+    var intrinsic: ?geometry.Size = null;
+    if (layer.image == .picture) {
+        const store = &pictures.target.images;
+        picture_index = store.find(layer.image.picture) orelse return null;
+        const found = store.at(picture_index);
+        if (found.state != .ready) return null;
+        picture = found;
+        intrinsic = .{ .w = @floatFromInt(found.width), .h = @floatFromInt(found.height) };
+    }
+    var tile = tileSize(layer.size, intrinsic, .{ .w = area.w, .h = area.h }) orelse return null;
+    if (layer.repeat_x == .round) tile.w = rounded(area.w, tile.w);
+    if (layer.repeat_y == .round) tile.h = rounded(area.h, tile.h);
+    if (!(tile.w > 0 and tile.h > 0)) return null;
+
+    const position: geometry.Point = .{
+        .x = area.x + layer.position.x.resolve(area.w - tile.w),
+        .y = area.y + layer.position.y.resolve(area.h - tile.h),
+    };
+    const across = tilesAlong(layer.repeat_x, area.x, area.w, position.x, tile.w, painted.x, painted.w);
+    const down = tilesAlong(layer.repeat_y, area.y, area.h, position.y, tile.h, painted.y, painted.h);
+
+    if (picture) |found| {
+        if (!try pictures.target.images.upload(gpa, pictures.atlas, picture_index, pictures.target)) return null;
+        const columns, const rows = found.tileCounts();
+        try records.ensureTotalCapacity(gpa, records.items.len + @as(usize, across.count) * down.count * columns * rows);
+    } else {
+        const stops = stopsOf(layer.image).len;
+        try records.ensureTotalCapacity(gpa, records.items.len + @as(usize, across.count) * down.count * @max(stops, 2));
+    }
+
+    var drawn: ?Rect = null;
+    for (0..down.count) |row| {
+        for (0..across.count) |column| {
+            const rect: Rect = .{
+                .x = across.first + @as(f32, @floatFromInt(column)) * across.step,
+                .y = down.first + @as(f32, @floatFromInt(row)) * down.step,
+                .w = tile.w,
+                .h = tile.h,
+            };
+            const shown = intersect(rect, painted) orelse continue;
+            if (picture) |found| {
+                appendPicture(records, found, rect, shown);
+            } else {
+                appendGradient(records, layer.image, rect, shown, cornersAt(shown, painted, radii));
+            }
+            drawn = if (drawn) |inside| hull(inside, shown) else shown;
+        }
+    }
+    return drawn;
+}
+
+/// The size of a layer's tile, as css-backgrounds-3 §background-size
+/// gives it. An image with no size of its own, a gradient, takes the
+/// area's size where the layer does not give one. Null when it has no area.
+pub fn tileSize(size: style.paint.LayerSize, intrinsic: ?geometry.Size, area: geometry.Size) ?geometry.Size {
+    const own = intrinsic orelse return switch (size) {
+        .contain, .cover => area,
+        .size => |given| .{
+            .w = switch (given.width) {
+                .auto => area.w,
+                .length => |d| d.resolve(area.w),
+            },
+            .h = switch (given.height) {
+                .auto => area.h,
+                .length => |d| d.resolve(area.h),
+            },
+        },
+    };
+    if (!(own.w > 0 and own.h > 0)) return null;
+    return switch (size) {
+        .contain, .cover => {
+            const across = area.w / own.w;
+            const down = area.h / own.h;
+            const factor = if (size == .contain) @min(across, down) else @max(across, down);
+            return .{ .w = own.w * factor, .h = own.h * factor };
+        },
+        .size => |given| switch (given.width) {
+            .auto => switch (given.height) {
+                .auto => own,
+                .length => |d| .{ .w = d.resolve(area.h) * own.w / own.h, .h = d.resolve(area.h) },
+            },
+            .length => |w| switch (given.height) {
+                .auto => .{ .w = w.resolve(area.w), .h = w.resolve(area.w) * own.h / own.w },
+                .length => |h| .{ .w = w.resolve(area.w), .h = h.resolve(area.h) },
+            },
+        },
+    };
+}
+
+/// A tile's length made to fit a whole number of times into `area`, as
+/// `round` scales it.
+fn rounded(area: f32, length: f32) f32 {
+    if (!(length > 0)) return length;
+    const count = @max(@round(area / length), 1);
+    return area / count;
+}
+
+/// Where the tiles of one axis are: the first, the step to the next, and
+/// how many reach the box they paint in.
+pub const Tiles = struct { first: f32, step: f32, count: u32 };
+
+/// The tiles along one axis of a layer that repeats as `repeat` says, in
+/// an area from `start` of `length`, whose tile at `position` is `tile`
+/// long, painted in a box from `paint_start` of `paint_length`.
+pub fn tilesAlong(repeat: style.paint.Repeat, start: f32, length: f32, position: f32, tile: f32, paint_start: f32, paint_length: f32) Tiles {
+    switch (repeat) {
+        .no_repeat => return .{ .first = position, .step = tile, .count = 1 },
+        .space => {
+            const fits = @floor(length / tile);
+            if (fits < 2) return .{ .first = position, .step = tile, .count = 1 };
+            const gap = (length - fits * tile) / (fits - 1);
+            return .{ .first = start, .step = tile + gap, .count = @min(@as(u32, @trunc(fits)), max_tiles) };
+        },
+        .repeat, .round => {
+            const back = @ceil((position - paint_start) / tile);
+            const first = position - back * tile;
+            const count = @ceil((paint_start + paint_length - first) / tile);
+            return .{ .first = first, .step = tile, .count = @trunc(std.math.clamp(count, 0, max_tiles)) };
+        },
+    }
+}
+
+/// The corners of `painted`, a box with `radii`, that `shown`, a tile cut
+/// to it, shares: those keep their radius, and the others are square.
+fn cornersAt(shown: Rect, painted: Rect, radii: geometry.Corners) geometry.Corners {
+    const left = shown.x <= painted.x + 0.01;
+    const top = shown.y <= painted.y + 0.01;
+    const right = shown.x + shown.w >= painted.x + painted.w - 0.01;
+    const bottom = shown.y + shown.h >= painted.y + painted.h - 0.01;
+    return .{
+        .top_left = if (top and left) radii.top_left else 0,
+        .top_right = if (top and right) radii.top_right else 0,
+        .bottom_right = if (bottom and right) radii.bottom_right else 0,
+        .bottom_left = if (bottom and left) radii.bottom_left else 0,
+    };
+}
+
+fn stopsOf(image: style.paint.Image) []const style.Stop {
+    return switch (image) {
+        .linear => |g| g.stops,
+        .radial => |g| g.stops,
+        .conic => |g| g.stops,
+        .picture => &.{},
+    };
+}
+
+/// Where each stop of a gradient is, along it from 0 to 1, as
+/// css-images-3 §color-stop-fixup places them: a stop with no position
+/// goes at the start, at the end, or half way between its neighbors, and
+/// none goes before one ahead of it. `basis` is how many pixels, or for a
+/// conic gradient degrees, one is.
+pub fn place(stops: []const style.Stop, basis: f32, out: []f32) []f32 {
+    const n = @min(stops.len, out.len);
+    const placed = out[0..n];
+    var known: [max_stops]bool = undefined;
+    for (stops[0..n], placed, known[0..n]) |stop, *at, *is_known| {
+        is_known.* = stop.at != null;
+        at.* = if (stop.at) |d| d.px / @max(basis, 1e-6) + d.percent else 0;
+    }
+    if (n == 0) return placed;
+    if (!known[0]) {
+        placed[0] = 0;
+        known[0] = true;
+    }
+    if (!known[n - 1]) {
+        placed[n - 1] = @max(1, placed[0]);
+        known[n - 1] = true;
+    }
+    var farthest = placed[0];
+    for (placed, known[0..n]) |*at, is_known| {
+        if (!is_known) continue;
+        at.* = @max(at.*, farthest);
+        farthest = at.*;
+    }
+    var i: usize = 0;
+    while (i < n) {
+        if (known[i]) {
+            i += 1;
+            continue;
+        }
+        var j = i;
+        while (!known[j]) j += 1;
+        const from = placed[i - 1];
+        const to = placed[j];
+        const steps: f32 = @floatFromInt(j - i + 1);
+        for (i..j, 1..) |k, step| placed[k] = from + (to - from) * @as(f32, @floatFromInt(step)) / steps;
+        i = j;
+    }
+    return placed;
+}
+
+/// Appends the ramps of a gradient whose tile is `tile`, cut to `shown`,
+/// whose corners are `radii`.
+fn appendGradient(records: *std.ArrayList(Record), image: style.paint.Image, tile: Rect, shown: Rect, radii: geometry.Corners) void {
+    const stops = stopsOf(image);
+    if (stops.len == 0) return;
+    var positions: [max_stops]f32 = undefined;
+    var shape: Record.Ramp.Shape = undefined;
+    var origin: geometry.Point = undefined;
+    var size: [2]f32 = undefined;
+    var angle: f32 = 0;
+    var repeating = false;
+    const center: geometry.Point = .{ .x = tile.x + tile.w / 2, .y = tile.y + tile.h / 2 };
+    var placed: []f32 = undefined;
+    switch (image) {
+        .linear => |g| {
+            shape = .linear;
+            repeating = g.repeating;
+            const radians = g.angle * (std.math.tau / 360.0);
+            const direction: geometry.Point = .{ .x = @sin(radians), .y = -@cos(radians) };
+            const line = @max(@abs(tile.w * direction.x) + @abs(tile.h * direction.y), 1e-3);
+            placed = place(stops, line, &positions);
+            const first, const period = periodOf(placed, repeating);
+            if (repeating) {
+                // A repeating line holds where its period starts and how
+                // long it is, which whole pixels of stripes keep exact.
+                const start = first - 0.5;
+                origin = .{ .x = center.x + direction.x * start * line, .y = center.y + direction.y * start * line };
+                size = .{ line * period, 0 };
+            } else {
+                origin = .{ .x = tile.x, .y = tile.y };
+                size = .{ tile.w, tile.h };
+            }
+            angle = g.angle;
+        },
+        .radial => |g| {
+            shape = .radial;
+            repeating = g.repeating;
+            const c: geometry.Point = .{ .x = tile.x + g.center.x.resolve(tile.w), .y = tile.y + g.center.y.resolve(tile.h) };
+            const radii_xy = radiiOf(g, c, tile);
+            placed = place(stops, radii_xy[0], &positions);
+            const first, const period = periodOf(placed, repeating);
+            origin = c;
+            size = .{ radii_xy[0] * period, radii_xy[1] * period };
+            angle = if (repeating) first / period - @floor(first / period) else 0;
+        },
+        .conic => |g| {
+            shape = .conic;
+            repeating = g.repeating;
+            origin = .{ .x = tile.x + g.center.x.resolve(tile.w), .y = tile.y + g.center.y.resolve(tile.h) };
+            placed = place(stops, 360, &positions);
+            const first, const period = periodOf(placed, repeating);
+            size = .{ period, 0 };
+            angle = g.from + first * 360;
+        },
+        .picture => unreachable,
+    }
+    if (repeating) {
+        const first, const period = periodOf(placed, true);
+        for (placed) |*at| at.* = (at.* - first) / period;
+    }
+    const relative: geometry.Point = .{ .x = origin.x - shown.x, .y = origin.y - shown.y };
+    if (placed.len == 1) {
+        records.appendAssumeCapacity(.ramp(shown, radii, .{
+            .shape = shape,
+            .extends_before = true,
+            .extends_after = true,
+            .origin = relative,
+            .size = size,
+            .angle = angle,
+            .range = .{ placed[0], placed[0] },
+            .from = stops[0].color,
+            .to = stops[0].color,
+        }));
+        return;
+    }
+    const last = placed.len - 2;
+    for (0..placed.len - 1) |i| {
+        const extends_before = i == 0 and !repeating;
+        const extends_after = i == last and !repeating;
+        // A span between two stops at one place draws nothing.
+        if (placed[i + 1] <= placed[i] and !extends_before and !extends_after) continue;
+        records.appendAssumeCapacity(.ramp(shown, radii, .{
+            .shape = shape,
+            .repeating = repeating,
+            .extends_before = extends_before,
+            .extends_after = extends_after,
+            .origin = relative,
+            .size = size,
+            .angle = angle,
+            .range = .{ clampRange(placed[i]), clampRange(placed[i + 1]) },
+            .from = stops[i].color,
+            .to = stops[i + 1].color,
+        }));
+    }
+}
+
+/// Where a repeating gradient's period starts and how long it is, or 0 and
+/// 1 for one that does not repeat or whose stops are all at one place.
+fn periodOf(placed: []const f32, repeating: bool) [2]f32 {
+    if (!repeating or placed.len < 2) return .{ 0, 1 };
+    const period = placed[placed.len - 1] - placed[0];
+    if (!(period > 1e-4)) return .{ 0, 1 };
+    return .{ placed[0], period };
+}
+
+/// A stop's place as a ramp record holds it.
+fn clampRange(t: f32) f32 {
+    return std.math.clamp(t, -7.99, 7.99);
+}
+
+/// The radii of a radial gradient's ending shape, across and down, as
+/// css-images-3 §radial-size sizes it, centered at `c` in `tile`.
+fn radiiOf(gradient: style.Radial, c: geometry.Point, tile: Rect) [2]f32 {
+    const left = @abs(c.x - tile.x);
+    const right = @abs(tile.x + tile.w - c.x);
+    const top = @abs(c.y - tile.y);
+    const bottom = @abs(tile.y + tile.h - c.y);
+    const near: [2]f32 = .{ @min(left, right), @min(top, bottom) };
+    const far: [2]f32 = .{ @max(left, right), @max(top, bottom) };
+    const tiny = 1e-3;
+    switch (gradient.extent) {
+        .radii => |r| {
+            const x = @max(r.x.resolve(tile.w), tiny);
+            return if (gradient.circle) .{ x, x } else .{ x, @max(r.y.resolve(tile.h), tiny) };
+        },
+        .closest_side, .farthest_side => {
+            const sides = if (gradient.extent == .closest_side) near else far;
+            if (gradient.circle) {
+                const r = if (gradient.extent == .closest_side) @min(sides[0], sides[1]) else @max(sides[0], sides[1]);
+                return .{ @max(r, tiny), @max(r, tiny) };
+            }
+            return .{ @max(sides[0], tiny), @max(sides[1], tiny) };
+        },
+        .closest_corner, .farthest_corner => {
+            const corner = if (gradient.extent == .closest_corner) near else far;
+            if (gradient.circle) {
+                const r = @max(@sqrt(corner[0] * corner[0] + corner[1] * corner[1]), tiny);
+                return .{ r, r };
+            }
+            // The ellipse through the corner with the shape the sides give
+            // it, which is the side's shape grown by the square root of two.
+            const sides = if (gradient.extent == .closest_corner) near else far;
+            if (!(sides[0] > 0 and sides[1] > 0)) return .{ tiny, tiny };
+            return .{ sides[0] * std.math.sqrt2, sides[1] * std.math.sqrt2 };
+        },
+    }
+}
+
+/// Appends the image records of one tile of a picture, `rect`, cut to
+/// `shown`: one for each of its tiles in the atlas.
+fn appendPicture(records: *std.ArrayList(Record), picture: *const Store.Picture, rect: Rect, shown: Rect) void {
+    const columns, const rows = picture.tileCounts();
+    const scale_x = rect.w / @as(f32, @floatFromInt(picture.width));
+    const scale_y = rect.h / @as(f32, @floatFromInt(picture.height));
+    for (0..rows) |row| {
+        const down = cut(rect.y, rect.h, scale_y, row, picture.height, shown.y, shown.h) orelse continue;
+        for (0..columns) |column| {
+            const across = cut(rect.x, rect.w, scale_x, column, picture.width, shown.x, shown.w) orelse continue;
+            const cell = picture.tiles[row * columns + column];
+            records.appendAssumeCapacity(.image(
+                .{ .x = across.start, .y = down.start, .w = across.length, .h = down.length },
+                .{ .x = cell.rect.x + across.first, .y = cell.rect.y + down.first, .w = across.texels, .h = down.texels },
+                cell.page,
+                .rgb(0xffffff),
+            ));
+        }
+    }
+}
+
+/// What tile `index` of a picture covers along one axis, as the `span` of
+/// `image/element.zig` measures it.
+const Cut = struct { start: f32, length: f32, first: u16, texels: u16 };
+
+fn cut(start: f32, length: f32, scale: f32, index: usize, extent: u32, low: f32, box: f32) ?Cut {
+    const first_texel: u32 = @intCast(index * Store.tile_size);
+    const last_texel = @min(first_texel + Store.tile_size, extent);
+    const tile_texels = last_texel - first_texel;
+    const from = start + @as(f32, @floatFromInt(first_texel)) * scale;
+    const to = if (last_texel == extent) start + length else start + @as(f32, @floatFromInt(last_texel)) * scale;
+    const shown_from = @max(from, low);
+    const shown_to = @min(to, low + box);
+    if (!(shown_to > shown_from)) return null;
+    if (shown_from == from and shown_to == to) {
+        return .{ .start = from, .length = to - from, .first = 0, .texels = @intCast(tile_texels) };
+    }
+    const texels: f32 = @floatFromInt(tile_texels);
+    const first = std.math.clamp(@round((shown_from - from) / scale), 0, texels - 1);
+    const end = std.math.clamp(@round((shown_to - from) / scale), first + 1, texels);
+    return .{ .start = shown_from, .length = shown_to - shown_from, .first = @intFromFloat(first), .texels = @intFromFloat(end - first) };
+}
+
+fn intersect(a: Rect, b: Rect) ?Rect {
+    const x = @max(a.x, b.x);
+    const y = @max(a.y, b.y);
+    const right = @min(a.x + a.w, b.x + b.w);
+    const bottom = @min(a.y + a.h, b.y + b.h);
+    if (!(right > x and bottom > y)) return null;
+    return .{ .x = x, .y = y, .w = right - x, .h = bottom - y };
+}
+
+fn hull(a: Rect, b: Rect) Rect {
+    const x = @min(a.x, b.x);
+    const y = @min(a.y, b.y);
+    return .{ .x = x, .y = y, .w = @max(a.x + a.w, b.x + b.w) - x, .h = @max(a.y + a.h, b.y + b.h) - y };
+}
+
+const testing = std.testing;
+
+test place {
+    var out: [8]f32 = undefined;
+    // With no positions, the stops spread evenly from 0 to 1.
+    try testing.expectEqualSlices(f32, &.{ 0, 0.5, 1 }, place(&.{ .{ .color = .rgb(0) }, .{ .color = .rgb(0) }, .{ .color = .rgb(0) } }, 100, &out));
+    // A position in pixels is a share of the basis, and one behind a stop
+    // ahead of it moves up to it.
+    try testing.expectEqualSlices(f32, &.{ 0.25, 0.25, 0.625, 1 }, place(&.{
+        .{ .color = .rgb(0), .at = .pixels(50) },
+        .{ .color = .rgb(0), .at = .share(0.1) },
+        .{ .color = .rgb(0) },
+        .{ .color = .rgb(0) },
+    }, 200, &out));
+}
+
+test tilesAlong {
+    // A layer that repeats starts a whole number of tiles before its
+    // position, at or before the box it paints in.
+    try testing.expectEqual(Tiles{ .first = -5, .step = 20, .count = 6 }, tilesAlong(.repeat, 0, 100, 15, 20, 0, 100));
+    // `space` puts whole tiles at both ends with the space between them.
+    try testing.expectEqual(Tiles{ .first = 0, .step = 35, .count = 3 }, tilesAlong(.space, 0, 100, 0, 30, 0, 100));
+    try testing.expectEqual(Tiles{ .first = 30, .step = 20, .count = 1 }, tilesAlong(.no_repeat, 0, 100, 30, 20, 0, 100));
+}
+
+test tileSize {
+    const area: geometry.Size = .{ .w = 200, .h = 100 };
+    // A gradient takes the area's size where the layer gives none.
+    try testing.expectEqual(area, tileSize(.auto, null, area).?);
+    // A picture keeps its proportion: `contain` fits it inside, `cover`
+    // covers the area.
+    try testing.expectEqual(geometry.Size{ .w = 100, .h = 100 }, tileSize(.contain, .{ .w = 50, .h = 50 }, area).?);
+    try testing.expectEqual(geometry.Size{ .w = 200, .h = 200 }, tileSize(.cover, .{ .w = 50, .h = 50 }, area).?);
+    try testing.expectEqual(geometry.Size{ .w = 40, .h = 20 }, tileSize(.{ .size = .{ .width = .{ .length = .pixels(40) } } }, .{ .w = 80, .h = 40 }, area).?);
+}

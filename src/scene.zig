@@ -16,6 +16,7 @@ const animation = @import("animation.zig");
 const geometry = @import("geometry.zig");
 const icon = @import("icon.zig");
 const image_element = @import("image/element.zig");
+const layers = @import("scene/layers.zig");
 const ImageStore = @import("image/Store.zig");
 const path = @import("path.zig");
 const position = @import("layout/position.zig");
@@ -176,6 +177,8 @@ pub const Record = extern struct {
             const color = &@field(result, name);
             color.a = @round(@as(f32, @floatFromInt(color.a)) * alpha);
         }
+        // A ramp keeps its range where a border's color would be.
+        if (record.isRamp()) result.border_color = record.border_color;
         return result;
     }
 
@@ -215,6 +218,206 @@ pub const Record = extern struct {
     pub fn contextIndex(record: Record) ?u32 {
         if (record.kind != .quad or !std.meta.eql(record.end_color, context_mark)) return null;
         return @as(u32, record.a[0]) | (@as(u32, record.a[1]) << 16);
+    }
+
+    /// A quad whose border draws each side in its style, as
+    /// css-backgrounds-3 §border-style draws them, and whose background
+    /// reaches under the border, as `background-clip: border-box` paints
+    /// it, so that the gaps of a dashed border show it. `page` holds the
+    /// styles, as `stylesOf` reads them. Solid on every side is a plain
+    /// quad.
+    pub fn styledQuad(options: Quad, styles: style.BorderStyles) Record {
+        var record: Record = .quad(options);
+        record.page = styleCode(styles);
+        return record;
+    }
+
+    /// The styles as the `page` of a quad: a side in each four bits from
+    /// the lowest, top, right, bottom and left, each one more than its
+    /// `style.BorderStyle`, so that no style is 0. Solid on every side is 0.
+    pub fn styleCode(styles: style.BorderStyles) u16 {
+        if (styles.isSolid()) return 0;
+        var code: u16 = 0;
+        inline for (.{ "top", "right", "bottom", "left" }, 0..) |name, side| {
+            code |= (@as(u16, @backingInt(@field(styles, name))) + 1) << (4 * side);
+        }
+        return code;
+    }
+
+    /// The style of each side of a quad's border.
+    pub fn stylesOf(record: Record) style.BorderStyles {
+        if (record.kind != .quad or record.page == 0) return .solid;
+        var styles: style.BorderStyles = .solid;
+        inline for (.{ "top", "right", "bottom", "left" }, 0..) |name, side| {
+            const nibble: u4 = @truncate(record.page >> (4 * side));
+            @field(styles, name) = @fromBackingInt(nibble -| 1);
+        }
+        return styles;
+    }
+
+    /// One span of a gradient of any number of stops, its ramp between two
+    /// stops, which `ramp` draws as a gradient record whose `padding` is
+    /// not zero. A gradient of n stops is n - 1 spans over one
+    /// rectangle, each drawing only where the gradient is between its two
+    /// stops, so that every pixel takes the span it is in.
+    pub const Ramp = struct {
+        shape: Shape,
+        /// Whether the gradient repeats, so that `t` is taken from 0 to 1
+        /// again past each period.
+        repeating: bool = false,
+        /// Whether the span draws before its first stop and past its last,
+        /// as the first and the last span of a gradient do.
+        extends_before: bool = false,
+        extends_after: bool = false,
+        /// For a line, the top-left corner of the box it runs across, or,
+        /// when it repeats, where its period starts. For a radial or a
+        /// conic gradient, its center. From the rectangle's top-left
+        /// corner, in logical pixels.
+        origin: Point,
+        /// For a line, the size of the box it runs across, whose center the
+        /// line goes through and whose farthest corners along it take 0 and
+        /// 1, as css-images-3 §linear-gradient-syntax draws one, or, when it
+        /// repeats, the length of its period first. For a radial gradient,
+        /// the radii of its ending shape across and down. For a conic
+        /// gradient, the share of a turn that `t` goes from 0 to 1 over.
+        /// Logical pixels.
+        size: [2]f32,
+        /// For a line, where it points, and for a conic gradient, where
+        /// `t` is 0, in degrees clockwise from up. For a radial gradient,
+        /// what comes off `t` before a repeating one takes it from 0 to 1
+        /// again, from 0 to 1.
+        angle: f32 = 0,
+        /// Where along the gradient the two stops are. The span holds what
+        /// is from the first up to the second, so a point on a stop shared
+        /// by two spans takes the later, the color after a sharp change, as
+        /// css-images-3 §coloring-gradient-line has it. A repeating span is
+        /// within one period, from 0 to 1.
+        range: [2]f32,
+        from: Color,
+        to: Color,
+
+        pub const Shape = enum(u2) { linear, radial, conic };
+
+        /// Steps of a logical pixel in `origin` and `size`.
+        pub const length_steps = 16;
+        /// Steps of 1 in `range`.
+        pub const range_steps = 4096;
+        /// Steps of a turn in the period of a conic gradient.
+        pub const turn_steps = 32768;
+    };
+
+    /// A record of one span of a gradient, in `rect` with `radii`. The
+    /// fields hold it as `Ramp` says, with `b` the origin and the sizes in
+    /// steps of `Ramp.length_steps`, the origin signed, `border_color` the
+    /// range as two signed steps of `Ramp.range_steps`, and `padding` its
+    /// shape and flags with the highest bit set.
+    pub fn ramp(rect: Rect, radii: geometry.Corners, options: Ramp) Record {
+        const steps: f32 = Ramp.length_steps;
+        const size_steps: [2]f32 = if (options.shape == .conic) .{ options.size[0] * Ramp.turn_steps, 0 } else .{ options.size[0] * steps, options.size[1] * steps };
+        const t0 = signedSteps(options.range[0] * Ramp.range_steps);
+        const t1 = signedSteps(options.range[1] * Ramp.range_steps);
+        const page: u16 = switch (options.shape) {
+            .linear, .conic => angleOf(options.angle),
+            .radial => @trunc(@mod(@round(options.angle * angle_steps), angle_steps)),
+        };
+        return .{
+            .rect = rect,
+            .a = .{ fixed(radii.top_left), fixed(radii.top_right), fixed(radii.bottom_right), fixed(radii.bottom_left) },
+            .b = .{ signedSteps(options.origin.x * steps), signedSteps(options.origin.y * steps), unsignedSteps(size_steps[0]), unsignedSteps(size_steps[1]) },
+            .color = options.from,
+            .border_color = .{ .r = @truncate(t0), .g = @truncate(t0 >> 8), .b = @truncate(t1), .a = @truncate(t1 >> 8) },
+            .kind = .gradient,
+            .padding = ramp_flag | @as(u8, @backingInt(options.shape)) | (@as(u8, @intFromBool(options.repeating)) << 2) |
+                (@as(u8, @intFromBool(options.extends_before)) << 3) | (@as(u8, @intFromBool(options.extends_after)) << 4),
+            .page = page,
+            .end_color = options.to,
+        };
+    }
+
+    /// The bit of `padding` that marks a gradient record as a ramp.
+    pub const ramp_flag: u8 = 0x80;
+
+    /// Whether the record is a ramp: a span of a gradient of many stops.
+    pub fn isRamp(record: Record) bool {
+        return record.kind == .gradient and record.padding & ramp_flag != 0;
+    }
+
+    /// The ramp a record of `ramp` holds, as nearly as its steps keep it.
+    pub fn rampOf(record: Record) Ramp {
+        const steps: f32 = Ramp.length_steps;
+        const shape: Ramp.Shape = @fromBackingInt(@as(u2, @truncate(record.padding)));
+        const t0: i16 = @bitCast(@as(u16, record.border_color.r) | (@as(u16, record.border_color.g) << 8));
+        const t1: i16 = @bitCast(@as(u16, record.border_color.b) | (@as(u16, record.border_color.a) << 8));
+        const x: i16 = @bitCast(record.b[0]);
+        const y: i16 = @bitCast(record.b[1]);
+        const page: f32 = @floatFromInt(record.page);
+        return .{
+            .shape = shape,
+            .repeating = record.padding & (1 << 2) != 0,
+            .extends_before = record.padding & (1 << 3) != 0,
+            .extends_after = record.padding & (1 << 4) != 0,
+            .origin = .{ .x = @as(f32, @floatFromInt(x)) / steps, .y = @as(f32, @floatFromInt(y)) / steps },
+            .size = if (shape == .conic)
+                .{ @as(f32, @floatFromInt(record.b[2])) / Ramp.turn_steps, 0 }
+            else
+                .{ @as(f32, @floatFromInt(record.b[2])) / steps, @as(f32, @floatFromInt(record.b[3])) / steps },
+            .angle = if (shape == .radial) page / angle_steps else page * (360.0 / @as(f32, angle_steps)),
+            .range = .{ @as(f32, @floatFromInt(t0)) / Ramp.range_steps, @as(f32, @floatFromInt(t1)) / Ramp.range_steps },
+            .from = record.color,
+            .to = record.end_color,
+        };
+    }
+
+    fn signedSteps(value: f32) u16 {
+        const clamped: i16 = @round(std.math.clamp(value, std.math.minInt(i16), std.math.maxInt(i16)));
+        return @bitCast(clamped);
+    }
+
+    fn unsignedSteps(value: f32) u16 {
+        return @round(std.math.clamp(value, 0, std.math.maxInt(u16)));
+    }
+
+    /// The record that opens, masks or closes effect group `index` of its
+    /// segment, as `Scene.effects` lists the groups. It is a quad with transparent colors, as a context record
+    /// is, and `group_mark` in `end_color`. An open record's rectangle
+    /// holds everything the group draws, its effect's reach included.
+    pub fn group(index: u32, box: Rect, part: GroupMark.Part) Record {
+        return .{
+            .rect = box,
+            .a = .{ @truncate(index), @truncate(index >> 16), 0, 0 },
+            .color = .transparent,
+            .kind = .quad,
+            .padding = @backingInt(part),
+            .end_color = group_mark,
+        };
+    }
+
+    /// The `end_color` of a group record, which no other quad has.
+    pub const group_mark: Color = .{ .r = 0x3e, .g = 0x3e, .b = 0x3e, .a = 0 };
+
+    /// What a group record says: the group, as an index into its
+    /// segment's groups, and which of its records it is.
+    pub const GroupMark = struct {
+        index: u32,
+        part: Part,
+
+        pub const Part = enum(u8) {
+            /// What follows, up to the group's mask or its close, draws
+            /// into the group's texture.
+            open,
+            /// What follows, up to the close, draws the group's mask, whose
+            /// alpha multiplies the texture.
+            mask,
+            /// The group ends, and its texture is composited.
+            close,
+        };
+    };
+
+    /// The group a record opens, masks or closes, or null when it is no
+    /// group record.
+    pub fn groupOf(record: Record) ?GroupMark {
+        if (record.kind != .quad or !std.meta.eql(record.end_color, group_mark)) return null;
+        return .{ .index = @as(u32, record.a[0]) | (@as(u32, record.a[1]) << 16), .part = @fromBackingInt(record.padding) };
     }
 };
 
@@ -582,6 +785,38 @@ pub const Damage = struct {
     }
 };
 
+/// The effect groups of one segment, by the index their records name.
+/// `Scene.effects` holds one for each segment that ever had a group. A
+/// paint of the segment that walks its decors writes them again.
+pub const Effects = struct {
+    groups: std.ArrayList(Group) = .empty,
+
+    pub fn deinit(effects: *Effects, gpa: Allocator) void {
+        effects.groups.deinit(gpa);
+        effects.* = undefined;
+    }
+};
+
+/// What one effect group does to what it draws: what its element declares
+/// of `style/paint.zig`, past the records between its open and its close.
+/// A renderer draws those records into a texture, filters the texture,
+/// cuts it to the clip path, multiplies it by the mask, and composites it
+/// with the blend mode, after it drew the backdrop filter's picture of what
+/// is behind the element. Filter-effects-1 §FilterProperty, css-masking-1
+/// §the-clip-path and §the-mask-image, and compositing-1
+/// §mix-blend-mode give the order.
+pub const Group = struct {
+    /// The element's border box and its corners, in the segment's
+    /// coordinates: what a backdrop filter reads and is cut to, and what a
+    /// clip path's shape is measured in.
+    box: Rect,
+    radii: geometry.Corners,
+    filter: []const style.Filter = &.{},
+    backdrop_filter: []const style.Filter = &.{},
+    clip_path: ?*const style.ClipPath = null,
+    blend: style.Blend = .normal,
+};
+
 pub const Scene = struct {
     /// The window's size in logical pixels.
     viewport: Size = .{},
@@ -624,6 +859,9 @@ pub const Scene = struct {
     /// draws them, which damage reads to find where a record of one shows.
     /// A renderer does not read it.
     top_layer: std.ArrayList(Top) = .empty,
+    /// The effect groups of each segment, by the segment's index. A segment
+    /// past the end has none.
+    effects: std.ArrayList(Effects) = .empty,
 
     pub const empty: Scene = .{};
 
@@ -669,6 +907,8 @@ pub const Scene = struct {
         scene.upload_bytes.deinit(gpa);
         scene.paths.deinit(gpa);
         scene.top_layer.deinit(gpa);
+        for (scene.effects.items) |*effects| effects.deinit(gpa);
+        scene.effects.deinit(gpa);
         scene.* = undefined;
     }
 };
@@ -701,7 +941,7 @@ pub fn paint(
     // not, so it passes over the first two.
     if (isHiding(tape) and tape.transforms == null) {
         @branchHint(.unlikely);
-        return paintTape(true, true, false, scene, gpa, system, frame, tape, index, segments);
+        return paintHidingTape(scene, gpa, system, frame, tape, index, segments);
     }
     // The two walks are inlined, as LLVM inlined them before positioning:
     // left to it, it kept one of them out of line once `paintPositioned`
@@ -716,7 +956,37 @@ pub fn paint(
         }
         return paintPositioned(scene, gpa, system, frame, tape, index, segments);
     }
-    return @call(.always_inline, paintTape, .{ true, false, false, scene, gpa, system, frame, tape, index, segments });
+    return paintDecoratedTape(scene, gpa, system, frame, tape, index, segments);
+}
+
+/// `paintTape` for a tape with a decor, out of line, so that what it does
+/// for effect groups leaves the walk of a tape with no decor, which `paint`
+/// inlines, as it was: inlined too, it cost a frame of the benchmark's
+/// small grid that changes one cell 0.36% more instructions.
+/// `paintTape` for a tape that hides elements, out of line for the reason
+/// `paintDecoratedTape` is.
+noinline fn paintHidingTape(
+    scene: *Scene,
+    gpa: Allocator,
+    system: anytype,
+    frame: u32,
+    tape: *Tape,
+    index: u32,
+    segments: []const u32,
+) @TypeOf(system.*).Error!void {
+    return paintTape(true, true, false, scene, gpa, system, frame, tape, index, segments);
+}
+
+noinline fn paintDecoratedTape(
+    scene: *Scene,
+    gpa: Allocator,
+    system: anytype,
+    frame: u32,
+    tape: *Tape,
+    index: u32,
+    segments: []const u32,
+) @TypeOf(system.*).Error!void {
+    return paintTape(true, false, false, scene, gpa, system, frame, tape, index, segments);
 }
 
 /// Whether the last layout of `tape` found an element whose `display` is
@@ -771,8 +1041,8 @@ noinline fn paintPositioned(
         if (isHiding(tape)) return paintTape(true, true, true, scene, gpa, system, frame, tape, index, segments);
         return paintTape(true, false, true, scene, gpa, system, frame, tape, index, segments);
     }
-    if (isHiding(tape)) return paintTape(true, true, false, scene, gpa, system, frame, tape, index, segments);
-    return paintTape(true, false, false, scene, gpa, system, frame, tape, index, segments);
+    if (isHiding(tape)) return paintHidingTape(scene, gpa, system, frame, tape, index, segments);
+    return paintDecoratedTape(scene, gpa, system, frame, tape, index, segments);
 }
 
 /// `paint` for a tape with an empty list of transforms: walks the steps
@@ -928,7 +1198,7 @@ fn paintOwn(
     if (tape.decorOf(n)) |found| {
         const decor = &tape.decors.items[found];
         if (decor.opacity != 1) decor.alpha = alpha;
-        drawn = try paintDecorated(scene, gpa, system, frame, tape, segment, segments, .{ .kind = .decor, .start = n, .end = n + 1, .decor = found, .has_look = has_look }, alpha);
+        drawn = try paintDecorated(false, scene, gpa, system, frame, tape, segment, 0, segments, .{ .kind = .decor, .start = n, .end = n + 1, .decor = found, .has_look = has_look }, alpha);
     } else if (inlineBoxOf(tape, n)) |p| {
         drawn = try paintInlineBox(scene, gpa, tape, segment, p, n, has_look);
     } else {
@@ -1025,8 +1295,14 @@ fn paintTape(
         runs.hidden = tape.layout_scratch.?.block.hidden.items;
         forgetHidden(tape, runs.hidden);
     }
+    if (decorated and index < scene.effects.items.len) scene.effects.items[index].groups.clearRetainingCapacity();
     var paragraphs: InlineCursor = if (inlined) .{ .declared = tape.declaredParagraphs(), .ends = nodes.items(.end) } else undefined;
-    while (runs.next(segment.records.items.len, decorated, hiding)) |run| {
+    // The walk of a tape with no decor calls `next` out of line, as LLVM
+    // compiled it before effect groups: inlined into `paint`, it cost a
+    // frame of the benchmark's small grid that changes one cell 0.36% more
+    // instructions, though the walk's code did not change. The calls cost
+    // `table past`, whose tape has a clip and so more runs, 0.33% more.
+    while (if (decorated) runs.next(segment.records.items.len, decorated, hiding) else @call(.never_inline, Runs.next, .{ &runs, segment.records.items.len, decorated, hiding })) |run| {
         const first = segment.records.items.len;
         switch (run.kind) {
             // Each case is a loop of its own, so that the loop over elements
@@ -1067,7 +1343,7 @@ fn paintTape(
                 }
             },
             .decor => if (decorated) {
-                const drawn = try paintDecorated(scene, gpa, system, frame, tape, segment, segments, run, runs.alpha);
+                const drawn = try paintDecorated(true, scene, gpa, system, frame, tape, segment, index, segments, run, runs.alpha);
                 if (drawn) |rect| {
                     low = @min(low, @Vector(2, f32){ rect.x, rect.y });
                     high = @max(high, @Vector(2, f32){ rect.x + rect.w, rect.y + rect.h });
@@ -1084,11 +1360,19 @@ fn paintTape(
                 clip.end_child = @intCast(segment.children.items.len);
                 clip.end_clip = @intCast(segment.clips.items.len);
             },
-            .ungroup => {},
+            .ungroup => if (decorated) {
+                const decor = &tape.decors.items[run.start];
+                if (decor.group != Tape.Decor.none) {
+                    const drawn = try closeGroup(scene, gpa, system, tape, segment, index, decor);
+                    low = @min(low, @Vector(2, f32){ drawn.x, drawn.y });
+                    high = @max(high, @Vector(2, f32){ drawn.x + drawn.w, drawn.y + drawn.h });
+                }
+            },
         }
         // A run paints inside one set of elements with an opacity, so every
-        // record it painted takes the same alpha, once.
-        if (decorated and runs.alpha != 1) {
+        // record it painted takes the same alpha, once. What closes a group
+        // takes none, since its mask is not faded.
+        if (decorated and runs.alpha != 1 and run.kind != .ungroup) {
             for (segment.records.items[first..]) |*record| record.* = record.faded(runs.alpha);
         }
     }
@@ -1134,12 +1418,14 @@ noinline fn appendChildAssumeCapacity(nodes: *const std.MultiArrayList(Tape.Elem
 /// holds what it drew, or null when it drew nothing. Out of line, as
 /// `paintText` is, so that a tape with no decor does not pay for its code.
 noinline fn paintDecorated(
+    comptime groups: bool,
     scene: *Scene,
     gpa: Allocator,
     system: anytype,
     frame: u32,
     tape: *Tape,
     segment: *Segment,
+    index: u32,
     segments: []const u32,
     run: Runs.Run,
     alpha: f32,
@@ -1148,7 +1434,14 @@ noinline fn paintDecorated(
     const n = run.start;
     const decor = tape.decors.items[run.decor];
     const rect = nodes.items(.rect)[n];
-    var drawn = appendDecorated(&segment.records, rect, nodes.items(.paint)[n], decor.shadow, decor.gradient, run.has_look);
+    var drawn: ?Rect = undefined;
+    if (groups and decor.isGroup()) try openGroup(scene, gpa, tape, segment, index, &tape.decors.items[run.decor]);
+    if (hasOwnEffect(decor.effect)) {
+        drawn = try appendEffect(scene, gpa, &system.atlas, segment, rect, nodes.items(.paint)[n], nodes.items(.layout)[n].padding, decor, run.has_look);
+        try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + nodes.len - n + tape.decors.items.len);
+    } else {
+        drawn = appendDecorated(&segment.records, rect, nodes.items(.paint)[n], decor.shadow, decor.gradient, run.has_look);
+    }
     switch (nodes.items(.kind)[n]) {
         .box => if (decor.image) |picture| {
             if (try image_element.paint(scene, gpa, &system.atlas, picture, tape, segment, n)) |image_rect| {
@@ -1226,6 +1519,194 @@ pub fn appendDecorated(
     return drawn;
 }
 
+/// Whether an effect paints records of the element's own, past its shadow
+/// and its quad: a border that is not solid, an outline, or background
+/// layers.
+fn hasOwnEffect(effect: Tape.Effect) bool {
+    return !effect.border_styles.isSolid() or effect.outline != null or effect.backgrounds.len != 0;
+}
+
+/// Appends the records of an element with a decor whose effect paints
+/// records of its own, in CSS's order: its shadow, its background color or
+/// gradient, its background layers, its border, and its outline. An
+/// element with no layers draws its border in its quad, with the styles of
+/// its sides, so that a look that rewrites the quad recolors it. One with
+/// layers draws its border in a quad of its own over them. With `always`,
+/// the quad is there even when it shows nothing, for a look to rewrite.
+/// Returns a rectangle that holds what the records draw, or null when
+/// there are none.
+fn appendEffect(
+    scene: *Scene,
+    gpa: Allocator,
+    atlas: *@import("text/Atlas.zig"),
+    segment: *Segment,
+    rect: Rect,
+    look: Tape.Paint,
+    insets: geometry.Edges,
+    decor: Tape.Decor,
+    always: bool,
+) Allocator.Error!?Rect {
+    const effect = decor.effect;
+    const records = &segment.records;
+    try records.ensureTotalCapacity(gpa, records.items.len + 4);
+    var drawn: ?Rect = null;
+    if (decor.shadow) |cast| drawn = appendShadow(records, rect, look, cast);
+    const has_layers = effect.backgrounds.len != 0;
+    const has_border = look.border_color.a != 0 and hasBorder(look.border_widths) and !allNone(effect.border_styles);
+    // A gradient record draws its border solid, so a border of other styles
+    // goes in a quad of its own over it.
+    const border_apart = has_layers or (decor.gradient != null and !effect.border_styles.isSolid());
+    const shows = decor.gradient != null or look.background.a != 0 or (has_border and !border_apart);
+    if (always or shows) {
+        const quad: Record.Quad = .{
+            .rect = rect,
+            .background = look.background,
+            .border_color = if (border_apart) .transparent else look.border_color,
+            .border_widths = if (has_layers) .{} else look.border_widths,
+            .corner_radii = look.radius,
+        };
+        records.appendAssumeCapacity(if (decor.gradient) |linear| .gradient(quad, linear) else .styledQuad(quad, effect.border_styles));
+        drawn = if (drawn) |inside| hull(inside, rect) else rect;
+    }
+    if (has_layers) {
+        const boxes: layers.Boxes = .of(rect, look.radius, look.border_widths, insets);
+        if (try layers.append(gpa, records, .{ .target = scene, .atlas = atlas }, boxes, effect.backgrounds)) |layer_rect| {
+            drawn = if (drawn) |inside| hull(inside, layer_rect) else layer_rect;
+        }
+    }
+    try records.ensureTotalCapacity(gpa, records.items.len + 2);
+    if (has_border and border_apart) {
+        records.appendAssumeCapacity(.styledQuad(.{
+            .rect = rect,
+            .border_color = look.border_color,
+            .border_widths = look.border_widths,
+            .corner_radii = look.radius,
+        }, effect.border_styles));
+        drawn = if (drawn) |inside| hull(inside, rect) else rect;
+    }
+    if (effect.outline) |outline| {
+        if (outline.width > 0 and !outline.style.isNone() and outline.color.a != 0) {
+            // css-ui-4 §outline-props: the outline follows the border box's
+            // corners, out by its offset.
+            const grow = outline.offset + outline.width;
+            const outer: Rect = .{ .x = rect.x - grow, .y = rect.y - grow, .w = @max(rect.w + 2 * grow, 0), .h = @max(rect.h + 2 * grow, 0) };
+            const r = look.radius;
+            records.appendAssumeCapacity(.styledQuad(.{
+                .rect = outer,
+                .border_color = outline.color,
+                .border_widths = .all(outline.width),
+                .corner_radii = .{
+                    .top_left = grownRadius(r.top_left, grow),
+                    .top_right = grownRadius(r.top_right, grow),
+                    .bottom_right = grownRadius(r.bottom_right, grow),
+                    .bottom_left = grownRadius(r.bottom_left, grow),
+                },
+            }, .all(outline.style)));
+            drawn = if (drawn) |inside| hull(inside, outer) else outer;
+        }
+    }
+    return drawn;
+}
+
+fn allNone(styles: style.BorderStyles) bool {
+    return styles.top.isNone() and styles.right.isNone() and styles.bottom.isNone() and styles.left.isNone();
+}
+
+/// Appends an element's shadow, as `appendDecorated` draws it, to `out`,
+/// which has room, and returns a rectangle that holds it.
+fn appendShadow(out: *std.ArrayList(Record), rect: Rect, look: Tape.Paint, cast: style.Shadow) Rect {
+    const spread = cast.spread;
+    const radii = look.radius;
+    const shape: Rect = .{
+        .x = rect.x + cast.offset.x - spread,
+        .y = rect.y + cast.offset.y - spread,
+        .w = @max(rect.w + 2 * spread, 0),
+        .h = @max(rect.h + 2 * spread, 0),
+    };
+    const blur = @max(cast.blur, 0);
+    out.appendAssumeCapacity(.shadow(.{
+        .rect = shape,
+        .corner_radii = .{
+            .top_left = grownRadius(radii.top_left, spread),
+            .top_right = grownRadius(radii.top_right, spread),
+            .bottom_right = grownRadius(radii.bottom_right, spread),
+            .bottom_left = grownRadius(radii.bottom_left, spread),
+        },
+        .blur = blur,
+        .color = cast.color,
+    }));
+    const reach = 1.5 * blur;
+    return .{ .x = shape.x - reach, .y = shape.y - reach, .w = shape.w + 2 * reach, .h = shape.h + 2 * reach };
+}
+
+/// Opens the effect group of `decor`, an element of `tape` painted into
+/// segment `index`: adds the group to the segment's `Effects` and appends
+/// the record that opens it, whose rectangle `closeGroup` sets.
+noinline fn openGroup(scene: *Scene, gpa: Allocator, tape: *Tape, segment: *Segment, index: u32, decor: *Tape.Decor) Allocator.Error!void {
+    if (scene.effects.items.len <= index) try scene.effects.appendNTimes(gpa, .{}, index + 1 - scene.effects.items.len);
+    const groups = &scene.effects.items[index].groups;
+    const nodes = tape.nodes.slice();
+    const effect = decor.effect;
+    try groups.append(gpa, .{
+        .box = nodes.items(.rect)[decor.node],
+        .radii = nodes.items(.paint)[decor.node].radius,
+        .filter = effect.filter,
+        .backdrop_filter = effect.backdrop_filter,
+        .clip_path = effect.clip_path,
+        .blend = effect.blend,
+    });
+    decor.group = @intCast(groups.items.len - 1);
+    try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + 1 + nodes.len - decor.node + tape.decors.items.len);
+    segment.records.appendAssumeCapacity(.group(decor.group, nodes.items(.rect)[decor.node], .open));
+}
+
+/// Closes the effect group of `decor` after its element's last descendant
+/// painted: appends its mask's records after a mask record, if it has a
+/// mask, and the record that closes it, and gives the record that opens it
+/// a rectangle that holds everything the group draws. Returns that
+/// rectangle.
+noinline fn closeGroup(scene: *Scene, gpa: Allocator, system: anytype, tape: *Tape, segment: *Segment, index: u32, decor: *Tape.Decor) Allocator.Error!Rect {
+    const group = decor.group;
+    decor.group = Tape.Decor.none;
+    const nodes = tape.nodes.slice();
+    const n = decor.node;
+    const rect = nodes.items(.rect)[n];
+    const records = &segment.records;
+    // The record that opens the group is the last one of it before its
+    // element's records.
+    var open = records.items.len;
+    while (open > 0) {
+        open -= 1;
+        const mark = records.items[open].groupOf() orelse continue;
+        if (mark.index == group and mark.part == .open) break;
+    }
+    var bounds = rect;
+    for (records.items[open + 1 ..]) |record| {
+        if (record.groupOf() != null or record.contextIndex() != null) continue;
+        bounds = hull(bounds, drawnRect(record));
+    }
+    const rects = nodes.items(.rect);
+    for (rects[n..nodes.items(.end)[n]]) |inside| bounds = hull(bounds, inside);
+    const effect = decor.effect;
+    var reach: f32 = 0;
+    for (effect.filter) |filter| reach += filter.reach();
+    bounds = .{ .x = bounds.x - reach, .y = bounds.y - reach, .w = bounds.w + 2 * reach, .h = bounds.h + 2 * reach };
+    // A clip path and a mask paint nothing outside the border box.
+    if (effect.clip_path != null or effect.mask != null) bounds = intersect(bounds, rect);
+    try records.ensureTotalCapacity(gpa, records.items.len + 2 + nodes.len - n + tape.decors.items.len);
+    if (effect.mask) |mask| {
+        records.appendAssumeCapacity(.group(group, rect, .mask));
+        const look = nodes.items(.paint)[n];
+        const boxes: layers.Boxes = .of(rect, look.radius, look.border_widths, nodes.items(.layout)[n].padding);
+        _ = try layers.appendLayer(gpa, records, .{ .target = scene, .atlas = &system.atlas }, boxes, mask.*);
+        try records.ensureTotalCapacity(gpa, records.items.len + 1 + nodes.len - n + tape.decors.items.len);
+    }
+    records.appendAssumeCapacity(.group(group, rect, .close));
+    records.items[open].rect = bounds;
+    scene.effects.items[index].groups.items[group].box = rect;
+    return bounds;
+}
+
 /// A rounded corner of a shadow grows with its spread, and a square one
 /// stays square.
 fn grownRadius(radius: f32, spread: f32) f32 {
@@ -1260,7 +1741,9 @@ pub fn repaint(
     const records = segment.records.items[first..][0..next.items.len];
     var is_changed = false;
     for (records, next.items) |*record, painted| {
-        const faded = painted.faded(alpha);
+        var faded = painted.faded(alpha);
+        // A look never changes the styles of a border's sides.
+        if (record.kind == .quad and faded.kind == .quad) faded.page = record.page;
         if (std.meta.eql(record.*, faded)) continue;
         record.* = faded;
         is_changed = true;
@@ -1684,21 +2167,26 @@ const Runs = struct {
                 if (target.flags.hasAny(.looks)) looked = target;
             }
             var run: Run = .{ .kind = .look, .start = start, .end = start + 1 };
+            opens = false;
             if (decor_node == start) {
                 const index = runs.next_decor;
                 runs.next_decor += 1;
                 const decor = &runs.decors[index];
-                // The element's own records take its opacity.
-                if (decor.opacity != 1) {
+                // The element's own records take its opacity. A group ends
+                // where its descendants end, as an opacity does.
+                const is_group = decor.isGroup();
+                if (decor.opacity != 1 or is_group) {
                     decor.parent = runs.group;
                     runs.group = index;
                     runs.alpha *= std.math.clamp(decor.opacity, 0, 1);
                     decor.alpha = runs.alpha;
                 }
+                // The record that opens a group comes before the element's.
+                opens = is_group;
                 run = .{ .kind = .decor, .start = start, .end = start + 1, .decor = index, .has_look = looked != null };
             } else if (looked == null) continue;
             if (looked) |target| {
-                target.record = @intCast(record);
+                target.record = @intCast(record + @intFromBool(opens));
                 target.alpha = runs.alpha;
             }
             runs.start = start + 1;
@@ -2474,7 +2962,7 @@ fn paintPlanes(
                 try paintContent(scene, gpa, system, frame, tape, out, segments, n, runs.alpha, is_held, &low, &high);
             },
             .decor => {
-                const drawn = try paintDecorated(scene, gpa, system, frame, tape, out, segments, .{ .kind = .decor, .start = run.start, .end = run.end, .decor = run.decor, .has_look = run.has_look }, runs.alpha);
+                const drawn = try paintDecorated(false, scene, gpa, system, frame, tape, out, 0, segments, .{ .kind = .decor, .start = run.start, .end = run.end, .decor = run.decor, .has_look = run.has_look }, runs.alpha);
                 if (drawn) |rect| if (!is_held) {
                     low = @min(low, @Vector(2, f32){ rect.x, rect.y });
                     high = @max(high, @Vector(2, f32){ rect.x + rect.w, rect.y + rect.h });
@@ -3359,6 +3847,10 @@ test "fading a record scales the alpha of each of its colors and nothing else" {
     try std.testing.expectEqual(record.rect, faded.rect);
     try std.testing.expectEqual(record.page, faded.page);
     try std.testing.expectEqual(record, record.faded(1));
+}
+
+test {
+    _ = layers;
 }
 
 const testing = std.testing;
