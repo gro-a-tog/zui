@@ -223,6 +223,10 @@ pub const Flexbox = struct {
     /// and `height_offset` say.
     width_offset: f32 = 0,
     height_offset: f32 = 0,
+    /// The fractions of its content box that its gaps add, as
+    /// `style.Box.gap_percent` and `line_gap_percent` say.
+    gap_percent: f32 = 0,
+    line_gap_percent: f32 = 0,
     /// What a table, a part of one or a caption declares, as the fields of
     /// `style.Box` of the same names say.
     table_layout: style.TableLayout = .auto,
@@ -272,6 +276,8 @@ pub const Flexbox = struct {
             .clear = box.clear,
             .width_offset = box.width_offset,
             .height_offset = box.height_offset,
+            .gap_percent = box.gap_percent,
+            .line_gap_percent = box.line_gap_percent,
             .table_layout = box.table_layout,
             .border_collapse = box.border_collapse,
             .border_spacing = box.border_spacing,

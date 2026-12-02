@@ -2161,8 +2161,8 @@ fn itemsAlignment(alignment: Alignment) ?struct { flex: style.AlignCross, grid: 
         .start, .flex_start, .self_start => .{ .flex = .start, .grid = .start },
         .end, .flex_end, .self_end => .{ .flex = .end, .grid = .end },
         .center => .{ .flex = .center, .grid = .center },
-        .baseline => .{ .flex = .baseline, .grid = .start },
-        .last_baseline => .{ .flex = .last_baseline, .grid = .end },
+        .baseline => .{ .flex = .baseline, .grid = .baseline },
+        .last_baseline => .{ .flex = .last_baseline, .grid = .last_baseline },
         else => null,
     };
 }

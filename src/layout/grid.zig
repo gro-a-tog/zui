@@ -37,6 +37,14 @@
 //! max-content size, given the height of its border box when that is known.
 //! `height` is the height of its border box at a border-box width.
 //!
+//! A context may also say where an item's baselines lie, once it has its
+//! height, for the items that align by them down a row:
+//!
+//!     fn baseline(context, item: usize) Baseline
+//!
+//! An item of a context without it has its first baseline at its bottom
+//! edge and its last there too, as css-align-3 §9.1 synthesizes them.
+//!
 //! A `Layout` starts `.empty`, takes an allocator on each call that may grow
 //! its lists, and keeps their capacity, as std's unmanaged lists do, so that
 //! laying the same grid out again allocates nothing. Placement keeps its
@@ -238,6 +246,21 @@ pub const SelfAlignment = enum(u3) {
     start,
     end,
     center,
+    /// Down a row, the item's first baseline lines up with those of the
+    /// other items that start in the row and align so, as css-align-3 §9.3
+    /// aligns a baseline-sharing group, and the group sits at the row's
+    /// start. Across a column, `start`, since zui sets no text on its side.
+    baseline,
+    /// The same with the last baselines of the items that end in the row,
+    /// and the group at the row's end. Across a column, `end`.
+    last_baseline,
+};
+
+/// Where an item's baselines lie: its first below the top of its border
+/// box, and its last above the bottom of its border box.
+pub const Baseline = struct {
+    first: f32 = 0,
+    last: f32 = 0,
 };
 
 /// Where the tracks go when they do not fill the container along one axis:
@@ -404,6 +427,10 @@ pub const Item = struct {
     /// Whether the item scrolls its content, which leaves it no automatic
     /// minimum size.
     is_scroll_container: bool = false,
+    /// Whether its width depends on its height, as an aspect ratio makes
+    /// it with a height its area resolves, so that `remeasureDependent`
+    /// asks for its width again once its rows are sized.
+    is_height_dependent: bool = false,
     /// What it declares as a subgrid, when it is one.
     subgrid: ?*const Subgrid = null,
 
@@ -741,6 +768,11 @@ const Placed = struct {
     /// The margin its subgrids add at its start and end along each axis
     /// (§subgrid-margins and §subgrid-gaps).
     extra: [2][2]f32 = .{ .{ 0, 0 }, .{ 0, 0 } },
+    /// Where its baselines lie, when it aligns by one down its row, and
+    /// the space its row's baseline-sharing group puts before it, or after
+    /// it for a last baseline (§algo-baseline-shims).
+    baseline: Baseline = .{},
+    shim: f32 = 0,
 
     const none = std.math.maxInt(u32);
 };
@@ -830,6 +862,10 @@ pub const Layout = struct {
     /// and no flexible one, and the items that span a flexible track.
     group: std.ArrayList(u32) = .empty,
     flexible: std.ArrayList(u32) = .empty,
+    /// Scratch of §algo-baseline-shims: for each row, the most room any
+    /// item of its first baseline-sharing group needs above its baseline,
+    /// and of its last, below.
+    row_baselines: std.ArrayList([2]f32) = .empty,
 
     /// The tracks of the explicit grid, per axis, which is as many as the
     /// templates and the areas give.
@@ -849,6 +885,12 @@ pub const Layout = struct {
     /// Whether any item is a subgrid, without which every item is this
     /// layout's own and sizes its tracks as placed.
     has_subgrids: bool = false,
+    /// Whether an item of this layout's own aligns by a baseline down its
+    /// row, as its rows were last measured.
+    has_baselines: bool = false,
+    /// Whether an item of this layout's own is `is_height_dependent`, as
+    /// its columns were last measured.
+    has_height_dependent: bool = false,
 
     pub const empty: Layout = .{};
 
@@ -865,6 +907,7 @@ pub const Layout = struct {
         layout.cursors.deinit(gpa);
         layout.group.deinit(gpa);
         layout.flexible.deinit(gpa);
+        layout.row_baselines.deinit(gpa);
         layout.* = undefined;
     }
 
@@ -911,11 +954,11 @@ pub const Layout = struct {
     ) !struct { w: f32, h: f32 } {
         _ = try layout.place(gpa, template, items, spaces);
 
-        try layout.measure(gpa, .horizontal, items, context);
+        try layout.measure(gpa, .horizontal, template, items, context);
         const width = try layout.containerSize(gpa, .horizontal, template, items, spaces[0]);
         try layout.arrange(gpa, .horizontal, template, items, width);
 
-        try layout.measure(gpa, .vertical, items, context);
+        try layout.measure(gpa, .vertical, template, items, context);
         const height = try layout.containerSize(gpa, .vertical, template, items, spaces[1]);
         try layout.arrange(gpa, .vertical, template, items, height);
 
@@ -924,7 +967,7 @@ pub const Layout = struct {
         if (try layout.remeasureWidths(context)) {
             _ = try layout.sizeTracks(gpa, .horizontal, template, items, sized(spaces[0], width));
             try layout.arrange(gpa, .horizontal, template, items, width);
-            try layout.measure(gpa, .vertical, items, context);
+            try layout.measure(gpa, .vertical, template, items, context);
             _ = try layout.sizeTracks(gpa, .vertical, template, items, sized(spaces[1], height));
             try layout.arrange(gpa, .vertical, template, items, height);
         }
@@ -1780,7 +1823,7 @@ pub const Layout = struct {
     /// columns are arranged, at the widths the items then have. A width is
     /// asked with the height the rows will give the item when they all have
     /// a fixed upper bound, as §algo-grid-sizing step 1 assumes.
-    pub fn measure(layout: *Layout, gpa: Allocator, axis: Axis, items: []const Item, context: anytype) !void {
+    pub fn measure(layout: *Layout, gpa: Allocator, axis: Axis, template: *const Template, items: []const Item, context: anytype) !void {
         const index = @backingInt(axis);
         // A subgrid that sizes its own tracks along the axis is as large as
         // its grid there with its insets, and the innermost go first.
@@ -1792,22 +1835,29 @@ pub const Layout = struct {
             const placed = &layout.view[position];
             const child = &layout.subgrids.items[placed.child];
             const own = items[position + 1 ..][0..subgridCount(items, position)];
-            try child.measureOwn(axis, context);
+            try child.measureOwn(axis, &subgrid.template, own, context);
             const insets = subgrid.insets.start(axis) + subgrid.insets.end(axis);
             const largest = try child.sizeTracks(gpa, axis, &subgrid.template, own, .max_content) + insets;
             const least = if (axis == .horizontal) try child.sizeTracks(gpa, axis, &subgrid.template, own, .min_content) + insets else largest;
             placed.content[index] = .{ least, largest };
         }
-        try layout.measureOwn(axis, context);
+        try layout.measureOwn(axis, template, items, context);
     }
 
     /// Asks `context` for the content sizes of the items whose tracks along
-    /// `axis` this layout sizes, other than subgrids.
-    fn measureOwn(layout: *Layout, axis: Axis, context: anytype) !void {
+    /// `axis` this layout sizes, other than subgrids, and down the rows for
+    /// the baselines of those that align by one. `items` are this layout's
+    /// own, which `template` lays out.
+    fn measureOwn(layout: *Layout, axis: Axis, template: *const Template, items: []const Item, context: anytype) !void {
+        switch (axis) {
+            .horizontal => layout.has_height_dependent = false,
+            .vertical => layout.has_baselines = false,
+        }
         for (layout.view, layout.base..) |*placed, number| {
             if (!layout.isSizing(placed, axis) or placed.child != Placed.none) continue;
             switch (axis) {
                 .horizontal => {
+                    if (items[number - layout.base].is_height_dependent) layout.has_height_dependent = true;
                     const height = if (placed.sizer[1] == layout.depth) layout.fixedRows(placed.outer[1]) else null;
                     placed.content[0] = .{
                         try context.width(number, .min_content, height),
@@ -1817,6 +1867,17 @@ pub const Layout = struct {
                 .vertical => {
                     const height = try context.height(number, placed.size[0]);
                     placed.content[1] = .{ height, height };
+                    const item = &items[number - layout.base];
+                    switch (item.alignment(.vertical, layout.ownerTemplate(template, items, placed))) {
+                        .baseline, .last_baseline => {
+                            layout.has_baselines = true;
+                            placed.baseline = if (comptime std.meta.hasMethod(@TypeOf(context), "baseline"))
+                                context.baseline(number)
+                            else
+                                .{ .first = height, .last = 0 };
+                        },
+                        .auto, .normal, .stretch, .start, .end, .center => {},
+                    }
                 },
             }
         }
@@ -1868,6 +1929,26 @@ pub const Layout = struct {
             };
         }
         return true;
+    }
+
+    /// §algo-grid-sizing step 3 for a caller that sizes the columns before
+    /// it knows any height, as zui's passes do: once the rows are arranged,
+    /// asks each item that `is_height_dependent` for its widths again at
+    /// the height its rows gave it, and returns whether one changed, after
+    /// taking the new widths. The caller then sizes and arranges the
+    /// columns again, and measures and sizes the rows again for step 4, as
+    /// `layOut` does.
+    pub fn remeasureDependent(layout: *Layout, items: []const Item, context: anytype) !bool {
+        if (!layout.has_height_dependent) return false;
+        var is_changed = false;
+        for (layout.view, items, 0..) |*placed, *item, index| {
+            if (!item.is_height_dependent or !layout.isSizing(placed, .horizontal) or placed.child != Placed.none) continue;
+            const least = try context.width(index, .min_content, placed.size[1]);
+            if (@abs(least - placed.content[0][0]) <= 1e-3) continue;
+            placed.content[0] = .{ least, try context.width(index, .max_content, placed.size[1]) };
+            is_changed = true;
+        }
+        return is_changed;
     }
 
     /// Sizes the tracks of `axis` in `space` with the track sizing
@@ -1972,6 +2053,59 @@ pub const Layout = struct {
                 .max_content = placed.content[index][1] + extra,
             } else contributions(axis, item, placed, automatic);
         }
+        if (axis == .vertical and layout.has_baselines) try layout.shimBaselines(gpa, template, items);
+    }
+
+    /// §algo-baseline-shims: gives each item that aligns by a baseline down
+    /// its row the space before it, or after it for a last baseline, that
+    /// lines its baseline up with those of the other items of its row's
+    /// baseline-sharing group, and counts that space in what it contributes
+    /// to the rows. The items that start in a row share its first baseline,
+    /// and those that end in it its last, as css-align-3 §9.2 groups them.
+    /// An item with an `auto` margin down the row aligns by its margins and
+    /// shares no baseline.
+    fn shimBaselines(layout: *Layout, gpa: Allocator, template: *const Template, items: []const Item) Allocator.Error!void {
+        const rows = &layout.row_baselines;
+        try rows.resize(gpa, layout.tracks[1].items.len);
+        @memset(rows.items, .{ 0, 0 });
+        for (items, layout.view) |*item, *placed| {
+            const side = layout.baselineSide(template, items, item, placed) orelse continue;
+            const reach = baselineReach(item, placed, side);
+            const row = if (side == 0) placed.outer[1].start else placed.outer[1].end - 1;
+            rows.items[row][side] = @max(rows.items[row][side], reach);
+        }
+        for (items, layout.view) |*item, *placed| {
+            const side = layout.baselineSide(template, items, item, placed) orelse continue;
+            const row = if (side == 0) placed.outer[1].start else placed.outer[1].end - 1;
+            placed.shim = rows.items[row][side] - baselineReach(item, placed, side);
+            const contribution = &placed.contribution[1];
+            contribution.minimum += placed.shim;
+            contribution.min_content += placed.shim;
+            contribution.max_content += placed.shim;
+        }
+    }
+
+    /// Which baseline item `placed` shares down its row: 0 for its first, 1
+    /// for its last, or null when it shares none.
+    fn baselineSide(layout: *const Layout, template: *const Template, items: []const Item, item: *const Item, placed: *const Placed) ?u1 {
+        if (!layout.isSizing(placed, .vertical) or placed.child != Placed.none) return null;
+        if (item.margin.top == .auto or item.margin.bottom == .auto) return null;
+        return switch (item.alignment(.vertical, layout.ownerTemplate(template, items, placed))) {
+            .baseline => 0,
+            .last_baseline => 1,
+            .auto, .normal, .stretch, .start, .end, .center => null,
+        };
+    }
+
+    /// How far the first baseline of item `placed` lies below the start of
+    /// its margin box, for `side` 0, or its last baseline above the end,
+    /// for `side` 1.
+    fn baselineReach(item: *const Item, placed: *const Placed, side: u1) f32 {
+        const width = placed.area[0];
+        return switch (side) {
+            0 => (item.margin.top.resolve(width) orelse 0) + placed.extra[1][0] + placed.baseline.first,
+            1 => (item.margin.bottom.resolve(width) orelse 0) + placed.extra[1][1] + placed.baseline.last,
+        };
     }
 
     /// The sum of an item's margins along `axis` that sizing counts: an
@@ -2634,6 +2768,10 @@ pub const Layout = struct {
             .auto, .normal, .stretch, .start => {},
             .end => offset += free,
             .center => offset += free / 2,
+            // Its row's baseline-sharing group sits at the start, or for a
+            // last baseline at the end, of the row (css-align-3 §9.3).
+            .baseline => offset += if (axis == .vertical) placed.shim else 0,
+            .last_baseline => offset += if (axis == .vertical) free - placed.shim else free,
         }
         placed.offset[index] = start + offset;
         placed.size[index] = size;
@@ -3411,7 +3549,7 @@ test "§algo-spanning-items: Peter Salas's two auto tracks and a spanning item" 
     try expectTracks(&layout, .horizontal, &.{ 10, 90 });
     // With room for both items at their min-content sizes only, the growth
     // limits keep the same proportion.
-    try layout.measure(testing.allocator, .horizontal, &items, boxes);
+    try layout.measure(testing.allocator, .horizontal, &template, &items, boxes);
     try testing.expectApproxEqAbs(30, try layout.sizeTracks(testing.allocator, .horizontal, &template, &items, .min_content), 1e-3);
     try expectTracks(&layout, .horizontal, &.{ 10, 20 });
 }
@@ -3636,6 +3774,58 @@ test "§row-align and §column-align: an item in its area" {
     try expectRect(&layout, 1, .{ .x = 0, .y = 0, .w = 100, .h = 30 });
 }
 
+/// Items 10 wide, as high as `heights` says, whose baselines lie where
+/// `baselines` says.
+const Lettered = struct {
+    heights: []const f32,
+    baselines: []const Baseline,
+
+    pub fn width(_: Lettered, _: usize, _: Intrinsic, _: ?f32) error{}!f32 {
+        return 10;
+    }
+
+    pub fn height(lettered: Lettered, item: usize, _: f32) error{}!f32 {
+        return lettered.heights[item];
+    }
+
+    pub fn baseline(lettered: Lettered, item: usize) Baseline {
+        return lettered.baselines[item];
+    }
+};
+
+test "§algo-baseline-shims: the items of a row line up their first baselines, and their shims size the row" {
+    const template: Template = .{ .columns = trackList(&.{ .auto, .auto, .auto }), .align_items = .baseline };
+    const items = [_]Item{ .{}, .{}, .{ .margin = .{ .top = .{ .fixed = 5 } } } };
+    const lettered: Lettered = .{
+        .heights = &.{ 20, 40, 30 },
+        .baselines = &.{ .{ .first = 15 }, .{ .first = 10 }, .{ .first = 25 } },
+    };
+    var layout: Layout = .empty;
+    defer layout.deinit(testing.allocator);
+    const size = try layout.layOut(testing.allocator, &template, &items, fitting, lettered);
+    // The third item's baseline is 5 + 25 below the row's top, the most,
+    // so the first moves down 15 and the second 20, which makes the row 60.
+    try testing.expectEqual(60, size.h);
+    try expectRect(&layout, 0, .{ .x = 0, .y = 15, .w = 10, .h = 20 });
+    try expectRect(&layout, 1, .{ .x = 10, .y = 20, .w = 10, .h = 40 });
+    try expectRect(&layout, 2, .{ .x = 20, .y = 5, .w = 10, .h = 30 });
+}
+
+test "§algo-baseline-shims: the items that end in a row line up their last baselines at its end" {
+    const template: Template = .{ .columns = trackList(&.{ .auto, .auto }), .rows = trackList(&.{.fixed(50)}), .align_items = .last_baseline };
+    const items = [_]Item{ .{}, .{} };
+    const lettered: Lettered = .{
+        .heights = &.{ 20, 30 },
+        .baselines = &.{ .{ .last = 5 }, .{ .last = 10 } },
+    };
+    var layout: Layout = .empty;
+    defer layout.deinit(testing.allocator);
+    _ = try layout.layOut(testing.allocator, &template, &items, fitting, lettered);
+    // Both last baselines stand 10 above the row's end, at 40.
+    try expectRect(&layout, 0, .{ .x = 0, .y = 25, .w = 10, .h = 20 });
+    try expectRect(&layout, 1, .{ .x = 10, .y = 20, .w = 10, .h = 30 });
+}
+
 test "§grid-item-sizing: an item that fits its content in a narrow area" {
     const boxes: Boxes = .{ .contents = &.{.{ .min = 20, .max = 40, .height = 10 }} };
     var layout: Layout = .empty;
@@ -3675,7 +3865,7 @@ test "§intrinsic-sizes: the min-content and max-content widths of a grid" {
     defer layout.deinit(testing.allocator);
     const items = [_]Item{ .{}, .{} };
     _ = try layout.place(testing.allocator, &template, &items, fitting);
-    try layout.measure(testing.allocator, .horizontal, &items, words);
+    try layout.measure(testing.allocator, .horizontal, &template, &items, words);
     try testing.expectApproxEqAbs(25, try layout.sizeTracks(testing.allocator, .horizontal, &template, &items, .min_content), 1e-3);
     try testing.expectApproxEqAbs(85, try layout.sizeTracks(testing.allocator, .horizontal, &template, &items, .max_content), 1e-3);
 }
@@ -3761,7 +3951,7 @@ test "§algo-single-span-items: under a min-content constraint an auto minimum i
     defer layout.deinit(testing.allocator);
     const items = [_]Item{.{}};
     _ = try layout.place(testing.allocator, &template, &items, fitting);
-    try layout.measure(testing.allocator, .horizontal, &items, Boxes{ .contents = &.{.{ .min = 100, .max = 120 }} });
+    try layout.measure(testing.allocator, .horizontal, &template, &items, Boxes{ .contents = &.{.{ .min = 100, .max = 120 }} });
     try testing.expectApproxEqAbs(30, try layout.sizeTracks(testing.allocator, .horizontal, &template, &items, .min_content), 1e-3);
 }
 

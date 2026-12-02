@@ -154,6 +154,13 @@ pub const Space = struct {
 /// only the width is read. A leaf inside a column that wraps is asked again
 /// once its line gives it a new width. When `leafSize` fails with one of
 /// `Error`, the rectangles are left half written.
+///
+/// A `context` with a `baseline` method, as std's hash map contexts have
+/// `hash` and `eql`, tells where a leaf's baselines lie when an element
+/// aligns by them: `fn baseline(context, node: Tape.Node, width: f32)
+/// ?Baselines`, with the width of the leaf's content box, once the leaf
+/// was sized at it. A leaf of a context without one, and a leaf it answers
+/// null for, has its baseline at its bottom edge.
 pub fn run(
     comptime Error: type,
     tape: *Tape,
@@ -162,6 +169,22 @@ pub fn run(
     comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
 ) Error!geometry.Size {
     return runWith(true, Error, tape, space, context, leafSize);
+}
+
+/// Where a leaf's first and last baselines lie below the top of its content
+/// box, in logical pixels, as css-align-3 §9.1 takes a box's first and last
+/// baseline sets from its first and last line boxes.
+pub const Baselines = struct {
+    first: f32,
+    last: f32,
+};
+
+/// What `context` answers for the baselines of leaf `node` with a content
+/// box `width` wide, or null when it has no `baseline` method, so that a
+/// context that wraps another hands the question on as `run` asks it.
+pub fn leafBaselines(context: anytype, node: Tape.Node, width: f32) ?Baselines {
+    if (comptime !std.meta.hasMethod(@TypeOf(context), "baseline")) return null;
+    return context.baseline(node, width);
 }
 
 /// `run` with every element in flow where it stands, its position aside,
@@ -794,6 +817,20 @@ fn Pass(
                 },
                 .vertical => @max(columns.rect[i].w - across, 0) / ratio + down,
             };
+        }
+
+        /// The width that the aspect ratio of element `i`, whose height is a
+        /// percent, gives it from `height`, the height of its border box
+        /// once a grid area resolved that percent, or null.
+        fn transferredFrom(pass: Self, i: usize, height: f32) ?f32 {
+            const columns = pass.columns;
+            const flexbox = columns.flexboxOf(i);
+            const ratio = flexbox.aspect_ratio;
+            if (ratio <= 0 or columns.layout[i].height != .percent) return null;
+            const padding = columns.layout[i].padding;
+            const across = boxExtra(flexbox, padding.left + padding.right);
+            const down = boxExtra(flexbox, padding.top + padding.bottom);
+            return @max(height - down, 0) * ratio + across;
         }
 
         /// What a percent margin of a child of `n` is a fraction of: the
@@ -1563,9 +1600,9 @@ fn Pass(
 
         /// How far below its top edge the first baseline of `c` lies, as
         /// its own layout at its measured size puts it. A box takes the
-        /// baseline of its first child, and a leaf, which reports none,
-        /// has one at its bottom edge, as CSS Box Alignment section 9.1
-        /// synthesizes one.
+        /// baseline of its first child, a text that of its first line, and
+        /// a leaf that reports none has one at its bottom edge, as CSS Box
+        /// Alignment section 9.1 synthesizes one.
         fn ascentOf(pass: Self, c: usize) f32 {
             const columns = pass.columns;
             var e = c;
@@ -1587,7 +1624,18 @@ fn Pass(
                 }
                 e = first;
             }
-            return offset + columns.rect[e].h;
+            const found = pass.baselinesOf(e) orelse return offset + columns.rect[e].h;
+            return offset + columns.layout[e].padding.top + found.first;
+        }
+
+        /// What the context says of the baselines of element `e` when it is
+        /// a leaf, at the width its content box has now.
+        fn baselinesOf(pass: Self, e: usize) ?Baselines {
+            const columns = pass.columns;
+            if (columns.kind[e] != .text and columns.kind[e] != .slot) return null;
+            const padding = columns.layout[e].padding;
+            const width = @max(columns.rect[e].w - padding.left - padding.right, 0);
+            return leafBaselines(pass.context, @fromBackingInt(@intCast(e)), width);
         }
 
         /// How far above its bottom edge the last baseline of `c` lies, as
@@ -1614,7 +1662,8 @@ fn Pass(
                 }
                 e = last;
             }
-            return offset;
+            const found = pass.baselinesOf(e) orelse return offset;
+            return offset + @max(columns.rect[e].h - columns.layout[e].padding.top - found.last, 0);
         }
 
         /// Sets the root's place and extent along `axis` in `available`,
@@ -1734,7 +1783,6 @@ fn Pass(
         /// until the pass across reads it.
         fn flexMain(pass: Self, comptime axis: Axis, n: usize, start: f32, inner: f32) Error!void {
             const columns = pass.columns;
-            const layout = &columns.layout[n];
             const flexbox = columns.flexboxOf(n);
             const basis = pass.marginBasis(axis, n, inner);
             const items: Items = .init(columns, n);
@@ -1742,6 +1790,7 @@ fn Pass(
             while (each.next()) |c| try pass.prepare(axis, c, inner);
 
             const is_multi = flexbox.wrap != .nowrap;
+            const gap = pass.mainGap(n, inner);
             var line = items;
             var index: f32 = 0;
             while (true) : (index += 1) {
@@ -1751,7 +1800,7 @@ fn Pass(
                 var used: f32 = 0;
                 while (probe.next()) |c| {
                     const outer = pass.hypothetical(axis, c, inner) + pass.margins(axis, c, basis);
-                    const added = if (count == 0) outer else used + layout.gap + outer;
+                    const added = if (count == 0) outer else used + gap + outer;
                     // Section 9.3: a child that does not fit starts the next
                     // line, unless it is the first of its own. The tolerance
                     // keeps a sum of fractions from pushing out a child that
@@ -1763,11 +1812,19 @@ fn Pass(
                     if (is_multi) (comptime axis.other()).position(&columns.rect[c]).* = index;
                 }
                 if (count == 0) break;
-                pass.resolve(axis, line, count, layout.gap, inner, basis);
+                pass.resolve(axis, line, count, gap, inner, basis);
                 pass.place(axis, n, line, count, start, inner, basis);
                 line = after;
             }
             if (is_multi and axis == .vertical) try pass.alignColumns(n);
+        }
+
+        /// The gap between two children along the direction of `n`, whose
+        /// content box is `inner` long there: its length, and the share of
+        /// `inner` that a percentage adds, which css-align-3 §8.1 resolves
+        /// against the content box once it is known.
+        fn mainGap(pass: Self, n: usize, inner: f32) f32 {
+            return pass.columns.layout[n].gap + pass.columns.flexboxOf(n).gap_percent * inner;
         }
 
         /// Leaves the flex base size of child `c` in its position and its
@@ -1926,10 +1983,11 @@ fn Pass(
             nodes: []const u32,
 
             pub fn width(sizes: GridSizes, item: usize, size: css_grid.Intrinsic, known: ?f32) Error!f32 {
-                _ = known;
                 const c = sizes.nodes[item];
-                // An aspect ratio gives a width from a fixed height.
+                // An aspect ratio gives a width from a fixed height, and
+                // from a percent height once the item's rows give it one.
                 if (sizes.pass.transferred(.horizontal, c)) |extent| return extent;
+                if (known) |tall| if (sizes.pass.transferredFrom(c, tall)) |extent| return extent;
                 return switch (size) {
                     .min_content => try sizes.pass.minContent(c),
                     .max_content => try sizes.pass.contentOf(.horizontal, c),
@@ -1942,6 +2000,13 @@ fn Pass(
                 // And a height from the width the grid gave the item.
                 if (sizes.pass.transferred(.vertical, c)) |extent| return extent;
                 return try sizes.pass.contentOf(.vertical, c);
+            }
+
+            /// Where the baselines of an item lie at the height its
+            /// content gave it.
+            pub fn baseline(sizes: GridSizes, item: usize) css_grid.Baseline {
+                const c = sizes.nodes[item];
+                return .{ .first = sizes.pass.ascentOf(c), .last = sizes.pass.descentOf(c) };
             }
         };
 
@@ -1995,9 +2060,45 @@ fn Pass(
             const spaces = pass.gridSpaces(n, null);
             if (axis == .horizontal) _ = try parts.layout.place(gpa, parts.template, parts.items, spaces);
             const sizes: GridSizes = .{ .pass = pass, .nodes = parts.nodes };
-            try parts.layout.measure(gpa, gridAxis(axis), parts.items, sizes);
+            try parts.layout.measure(gpa, gridAxis(axis), parts.template, parts.items, sizes);
             const space = spaces[@intFromBool(axis == .vertical)];
-            return try parts.layout.sizeTracks(gpa, gridAxis(axis), parts.template, parts.items, space);
+            const size = try parts.layout.sizeTracks(gpa, gridAxis(axis), parts.template, parts.items, space);
+            if (axis == .vertical and parts.layout.has_height_dependent) return pass.gridAgain(n, parts, space, size);
+            return size;
+        }
+
+        /// The second round of css-grid-2 §12.1, steps 3 and 4, for the
+        /// grid of element `n`, whose rows `measure` sized `height` high in
+        /// `space`. Widths are final before any height is known, so once
+        /// the rows give each item whose width depends on its height that
+        /// height, its width is asked again. When one changed, the columns
+        /// are sized again in the content box the pass across gave `n`, each
+        /// item is laid out across again at its new width and measured down
+        /// again, and the rows are sized again. Returns the rows' height.
+        noinline fn gridAgain(pass: Self, n: usize, parts: GridParts, space: css_grid.Space, height: f32) Error!f32 {
+            const columns = pass.columns;
+            const gpa = pass.scratch.gpa;
+            const sizes: GridSizes = .{ .pass = pass, .nodes = parts.nodes };
+            try parts.layout.arrange(gpa, .vertical, parts.template, parts.items, pass.gridInner(.vertical, n) orelse height);
+            if (!try parts.layout.remeasureDependent(parts.items, sizes)) return height;
+            const padding = columns.layout[n].padding;
+            const start = columns.rect[n].x + padding.left;
+            const inner = @max(columns.rect[n].w - padding.left - padding.right, 0);
+            _ = try parts.layout.sizeTracks(gpa, .horizontal, parts.template, parts.items, .definite(inner));
+            try parts.layout.arrange(gpa, .horizontal, parts.template, parts.items, inner);
+            for (parts.nodes, 0..) |node, index| {
+                const rect = parts.layout.itemRect(index);
+                columns.rect[node].x = start + rect.x;
+                columns.rect[node].w = rect.w;
+            }
+            for (parts.nodes) |node| {
+                const last = columns.end[node];
+                if (last > node + 1) _ = try pass.measure(.horizontal, node + 1, last, pass.context);
+                try pass.arrange(.horizontal, node, last);
+                _ = try pass.measure(.vertical, node, last, pass.context);
+            }
+            try parts.layout.measure(gpa, .vertical, parts.template, parts.items, sizes);
+            return try parts.layout.sizeTracks(gpa, .vertical, parts.template, parts.items, space);
         }
 
         /// The least width the grid of element `n` takes: its tracks under
@@ -2007,7 +2108,7 @@ fn Pass(
             const gpa = pass.scratch.gpa;
             _ = try parts.layout.place(gpa, parts.template, parts.items, pass.gridSpaces(n, null));
             const sizes: GridSizes = .{ .pass = pass, .nodes = parts.nodes };
-            try parts.layout.measure(gpa, .horizontal, parts.items, sizes);
+            try parts.layout.measure(gpa, .horizontal, parts.template, parts.items, sizes);
             const padding = pass.columns.layout[n].padding;
             return try parts.layout.sizeTracks(gpa, .horizontal, parts.template, parts.items, .min_content) + padding.left + padding.right;
         }
@@ -2023,7 +2124,7 @@ fn Pass(
             if (axis == .horizontal) {
                 // An auto-fill repeat counts its tracks in the width it has.
                 if (try parts.layout.place(gpa, parts.template, parts.items, pass.gridSpaces(n, inner)))
-                    try parts.layout.measure(gpa, .horizontal, parts.items, sizes);
+                    try parts.layout.measure(gpa, .horizontal, parts.template, parts.items, sizes);
             }
             _ = try parts.layout.sizeTracks(gpa, gridAxis(axis), parts.template, parts.items, .definite(inner));
             try parts.layout.arrange(gpa, gridAxis(axis), parts.template, parts.items, inner);
@@ -2485,7 +2586,8 @@ fn Pass(
             const columns = pass.columns;
             const layout = &columns.layout[n];
             const is_reversed = columns.flexboxOf(n).reverse;
-            var used = layout.gap * @as(f32, @floatFromInt(count - 1));
+            const gap = pass.mainGap(n, inner);
+            var used = gap * @as(f32, @floatFromInt(count - 1));
             var autos: u32 = 0;
             var items = first;
             for (0..count) |_| {
@@ -2502,7 +2604,7 @@ fn Pass(
                 free = 0;
             }
             const spread = spreadMain(layout.align_main, free, count);
-            const between = layout.gap + spread.between;
+            const between = gap + spread.between;
             var cursor = start + spread.offset;
             items = first;
             for (0..count) |_| {
@@ -2565,7 +2667,8 @@ fn Pass(
                 lines += 1;
             }
             if (lines == 0) return;
-            var free = inner - total - flexbox.line_gap * @as(f32, @floatFromInt(lines - 1));
+            const line_gap = flexbox.line_gap + flexbox.line_gap_percent * inner;
+            var free = inner - total - line_gap * @as(f32, @floatFromInt(lines - 1));
             var stretch: f32 = 0;
             if (flexbox.align_content == .stretch and free > 0) {
                 stretch = free / @as(f32, @floatFromInt(lines));
@@ -2579,7 +2682,7 @@ fn Pass(
                 const line = pass.nextLine(axis, n, &items, basis, inner, mirror) orelse break;
                 const size = line.total() + stretch;
                 pass.alignLine(axis, n, first, line, cursor, size, .{ .start = start, .inner = inner }, basis, mirror);
-                cursor += size + flexbox.line_gap + spread.between;
+                cursor += size + line_gap + spread.between;
             }
         }
 
@@ -2906,6 +3009,10 @@ fn FloatLeaf(
         fn size(leaf: @This(), node: Tape.Node, width: ?f32) Error!geometry.Size {
             return leafSize(leaf.context, @fromBackingInt(leaf.first + @backingInt(node)), width);
         }
+
+        pub fn baseline(leaf: @This(), node: Tape.Node, width: f32) ?Baselines {
+            return leafBaselines(leaf.context, @fromBackingInt(leaf.first + @backingInt(node)), width);
+        }
     };
 }
 
@@ -2994,6 +3101,12 @@ fn ParagraphLeaf(
             leaf.scratch.block.is_paragraph_heard = true;
             if (leaf.scratch.floats) |floats| try aroundFloats(leaf.scratch.paragraphs.?, floats, at);
             return leafSize(leaf.context, @fromBackingInt(at + 1), width);
+        }
+
+        pub fn baseline(leaf: @This(), node: Tape.Node, width: f32) ?Baselines {
+            const at = leaf.nodes[@backingInt(node)];
+            const leaf_node: u32 = if (leaf.kinds[at] == .box) at + 1 else at;
+            return leafBaselines(leaf.context, @fromBackingInt(leaf_node), width);
         }
     };
 }
@@ -3309,6 +3422,10 @@ fn BoxLeaf(
         fn size(leaf: @This(), node: Tape.Node, width: ?f32) Error!geometry.Size {
             return leafSize(leaf.context, @fromBackingInt(leaf.nodes[@backingInt(node)]), width);
         }
+
+        pub fn baseline(leaf: @This(), node: Tape.Node, width: f32) ?Baselines {
+            return leafBaselines(leaf.context, @fromBackingInt(leaf.nodes[@backingInt(node)]), width);
+        }
     };
 }
 
@@ -3482,10 +3599,11 @@ fn gridItem(columns: Columns, c: usize) css_grid.Item {
         .align_self = switch (flexbox.align_self) {
             .auto => .auto,
             .stretch => .stretch,
-            // A baseline falls back to start, as CSS Box Alignment says.
-            .start, .baseline => .start,
+            .start => .start,
             .center => .center,
-            .end, .last_baseline => .end,
+            .end => .end,
+            .baseline => .baseline,
+            .last_baseline => .last_baseline,
         },
         .margin = .{
             .top = gridLength(flexbox.margin.top, 0),
@@ -3494,6 +3612,7 @@ fn gridItem(columns: Columns, c: usize) css_grid.Item {
             .left = gridLength(flexbox.margin.left, 0),
         },
         .is_scroll_container = layout.scroll != .none,
+        .is_height_dependent = flexbox.aspect_ratio > 0 and layout.height == .percent,
     };
     if (record) |own| {
         item.column = own.column;
@@ -5232,6 +5351,116 @@ test "last_baseline lines up the last baselines at the end of the line" {
     }, tape);
 }
 
+/// Texts, one for each leaf in declaration order, that each wrap to as
+/// many rows `height` high as their whole `width` needs at the width they
+/// are given, with a baseline `ascent` below the top of each row.
+const Lined = struct {
+    texts: []const Text,
+    /// The leaf each text is, in order.
+    nodes: []const u32,
+
+    const Text = struct { width: f32, height: f32, ascent: f32 };
+
+    fn textOf(lined: Lined, node: Tape.Node) Text {
+        const index = std.mem.findScalar(u32, lined.nodes, @backingInt(node)).?;
+        return lined.texts[index];
+    }
+
+    fn rows(text: Text, width: ?f32) f32 {
+        const given = width orelse return 1;
+        return @max(@ceil(text.width / @max(given, 1) - 1e-3), 1);
+    }
+
+    fn size(lined: Lined, node: Tape.Node, width: ?f32) Allocator.Error!geometry.Size {
+        const text = lined.textOf(node);
+        return .{ .w = @min(text.width, width orelse text.width), .h = rows(text, width) * text.height };
+    }
+
+    pub fn baseline(lined: Lined, node: Tape.Node, width: f32) ?Baselines {
+        const text = lined.textOf(node);
+        return .{ .first = text.ascent, .last = (rows(text, width) - 1) * text.height + text.ascent };
+    }
+};
+
+test "texts line up their first baselines in a row, a box taking its first text's (css-align-3 §9.1)" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    const root = try append(&tape, .box, null, .{ .direction = .row, .width = .{ .fixed = 300 }, .align_cross = .baseline });
+    const small = try append(&tape, .text, root, .{});
+    const large = try append(&tape, .text, root, .{ .width = .{ .fixed = 60 } });
+    const padded = try append(&tape, .box, root, .{ .padding = .{ .top = 10 } });
+    const inside = try append(&tape, .text, padded, .{});
+    const lined: Lined = .{
+        .texts = &.{ .{ .width = 40, .height = 17, .ascent = 13 }, .{ .width = 100, .height = 29, .ascent = 22 }, .{ .width = 30, .height = 20, .ascent = 15 } },
+        .nodes = &.{ @backingInt(small), @backingInt(large), @backingInt(inside) },
+    };
+
+    _ = try run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, lined, Lined.size);
+
+    // The first baselines are 13, 22 and 10 + 15 below the tops, and all
+    // stand at 25. The large text wraps to two rows.
+    try expectRects(&.{
+        .{ .x = 0, .y = 0, .w = 300, .h = 61 },
+        .{ .x = 0, .y = 12, .w = 40, .h = 17 },
+        .{ .x = 40, .y = 3, .w = 60, .h = 58 },
+        .{ .x = 100, .y = 0, .w = 30, .h = 30 },
+        .{ .x = 100, .y = 10, .w = 30, .h = 20 },
+    }, tape);
+}
+
+test "texts line up their last baselines in a row" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    const root = try append(&tape, .box, null, .{ .direction = .row, .width = .{ .fixed = 300 }, .align_cross = .last_baseline });
+    const small = try append(&tape, .text, root, .{});
+    const large = try append(&tape, .text, root, .{ .width = .{ .fixed = 60 } });
+    const lined: Lined = .{
+        .texts = &.{ .{ .width = 40, .height = 17, .ascent = 13 }, .{ .width = 100, .height = 29, .ascent = 22 } },
+        .nodes = &.{ @backingInt(small), @backingInt(large) },
+    };
+
+    _ = try run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, lined, Lined.size);
+
+    // The large text's last baseline is 29 + 22 below its top, and the
+    // small text's stands beside it, 51 below the row's top.
+    try expectRects(&.{
+        .{ .x = 0, .y = 0, .w = 300, .h = 58 },
+        .{ .x = 0, .y = 38, .w = 40, .h = 17 },
+        .{ .x = 40, .y = 0, .w = 60, .h = 58 },
+    }, tape);
+}
+
+test "a percentage gap is of the content box along the direction, and of nothing while measured (css-align-3 §8.1)" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    const root = try append(&tape, .box, null, .{ .width = .{ .fixed = 300 } });
+    const row = try append(&tape, .box, root, .{ .direction = .row, .width = .{ .fixed = 210 }, .padding = .all(5), .gap_percent = 0.1 });
+    for (0..3) |_| _ = try append(&tape, .box, row, fixed(30, 10));
+    const lines = try append(&tape, .box, root, .{ .direction = .row, .width = .{ .fixed = 70 }, .height = .{ .fixed = 50 }, .wrap = .wrap, .align_content = .start, .line_gap_percent = 0.2 });
+    for (0..2) |_| _ = try append(&tape, .box, lines, fixed(40, 10));
+    const fits = try append(&tape, .box, root, .{ .direction = .row, .gap_percent = 0.5 });
+    for (0..2) |_| _ = try append(&tape, .box, fits, fixed(20, 10));
+
+    _ = try run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, {}, noLeaf);
+
+    // A tenth of the row's content box of 200 is 20, a fifth of the lines'
+    // height of 50 is 10, and the row that fits its content measures no
+    // gap and then lays its children out half of its 40 apart.
+    try expectRects(&.{
+        .{ .x = 0, .y = 0, .w = 300, .h = 80 },
+        .{ .x = 0, .y = 0, .w = 210, .h = 20 },
+        .{ .x = 5, .y = 5, .w = 30, .h = 10 },
+        .{ .x = 55, .y = 5, .w = 30, .h = 10 },
+        .{ .x = 105, .y = 5, .w = 30, .h = 10 },
+        .{ .x = 0, .y = 20, .w = 70, .h = 50 },
+        .{ .x = 0, .y = 20, .w = 40, .h = 10 },
+        .{ .x = 0, .y = 40, .w = 40, .h = 10 },
+        .{ .x = 0, .y = 70, .w = 40, .h = 10 },
+        .{ .x = 0, .y = 70, .w = 20, .h = 10 },
+        .{ .x = 40, .y = 70, .w = 20, .h = 10 },
+    }, tape);
+}
+
 test "a flexbox layout reads nothing from the time before" {
     var tape: Tape = .empty;
     defer tape.deinit(std.testing.allocator);
@@ -5447,6 +5676,24 @@ test "a grid item with an aspect ratio is as high as its width gives it" {
         .{ .x = 0, .y = 0, .w = 200, .h = 60 },
         .{ .x = 0, .y = 0, .w = 120, .h = 60 },
         .{ .x = 120, .y = 0, .w = 80, .h = 30 },
+    }, tape);
+}
+
+test "a grid sizes its columns again once its rows give an item a height its width depends on (css-grid-2 §12.1)" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    const template: css_grid.Template = .{ .columns = &.{ .{ .track = .auto }, .{ .track = .auto } } };
+    const root = try appendGridded(&tape, .box, null, .{ .width = .{ .fixed = 300 }, .grid = &template });
+    _ = try appendGridded(&tape, .box, root, .{ .height = .{ .percent = 1 }, .aspect_ratio = 1, .justify_self = .start });
+    _ = try appendGridded(&tape, .box, root, .{ .width = .{ .fixed = 50 }, .height = .{ .fixed = 100 } });
+    _ = try run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, {}, noLeaf);
+    // The second item makes the row 100 high, which the first takes and
+    // turns into a width of 100 by its ratio. The columns are then 100
+    // and 50, and each takes half of the 150 left.
+    try expectRects(&.{
+        .{ .x = 0, .y = 0, .w = 300, .h = 100 },
+        .{ .x = 0, .y = 0, .w = 100, .h = 100 },
+        .{ .x = 175, .y = 0, .w = 50, .h = 100 },
     }, tape);
 }
 

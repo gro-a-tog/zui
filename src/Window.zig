@@ -950,12 +950,26 @@ pub fn endRender(core: *Self, index: u32) void {
     dirty.has_measured = false;
     dirty.takes_width = false;
     dirty.takes_height = false;
-    const nodes = &views.items(.tape)[index].nodes;
+    const tape = &views.items(.tape)[index];
+    const nodes = &tape.nodes;
     if (nodes.len > 0) {
         const first = &nodes.items(.layout)[0];
         dirty.takes_width = first.width == .grow or first.width == .percent;
         dirty.takes_height = first.height == .grow or first.height == .percent;
+        const flexboxes = tape.flexboxes.items;
+        if (flexboxes.len != 0 and flexboxes[0].node == 0) markFractions(dirty, &flexboxes[0]);
     }
+}
+
+/// Marks a view whose first element declares a percent limit or margin as
+/// taking its slot's size along the axis that percent is of, so that it
+/// lays out again when its slot's size changes there. A percent margin is
+/// of the width on every side, as CSS resolves it.
+fn markFractions(dirty: *view.Dirty, first: *const Tape.Flexbox) void {
+    const margin = first.margin;
+    if (first.min_width == .percent or first.max_width == .percent or margin.top == .percent or
+        margin.right == .percent or margin.bottom == .percent or margin.left == .percent) dirty.takes_width = true;
+    if (first.min_height == .percent or first.max_height == .percent) dirty.takes_height = true;
 }
 
 /// The context `layout.run` hands back with each leaf it sizes: the rows,
@@ -986,6 +1000,17 @@ fn Leaf(comptime System: type, comptime standing_in: bool) type {
                 else
                     core.viewSize(leaf.system, leaf.views, payload, width),
                 .text => text_element.measure(leaf.system, core.gpa, leaf.tape, payload, core.scene.scale, core.frame, width),
+            };
+        }
+
+        /// Where the baselines of a text lie at a content box `width`
+        /// wide, as `layout.run` asks a context for them. A slot reports
+        /// none, so its view's bottom edge is its baseline.
+        pub fn baseline(leaf: @This(), node: Tape.Node, width: f32) ?layout.Baselines {
+            const n = @backingInt(node);
+            return switch (leaf.kinds[n]) {
+                .text => text_element.baselines(leaf.system, leaf.tape, leaf.payloads[n], leaf.core.scene.scale, leaf.core.frame, width),
+                .box, .icon, .slot => null,
             };
         }
     };
@@ -2882,6 +2907,121 @@ test "an atlas that fills and starts over paints again a view that shows only ic
     const held = window.text.atlas.icons.get(.{ .id = icon.set.check.id, .width = 1100, .height = 1100 }).?;
     try testing.expectEqual([4]u16{ held.rect.x, held.rect.y, held.rect.w, held.rect.h }, record.a);
     try testing.expectEqual(held.page, record.page);
+}
+
+/// A row of texts on their first baselines: one at 16, one at 32 that
+/// wraps to two rows, and one at 16 inside a box with padding above it.
+/// The testing stack puts a baseline three quarters of the size below the
+/// top of each row. With `is_table`, the three are cells of a table's row
+/// on the row's baseline instead.
+const Baselined = struct {
+    pub const Props = struct { is_table: bool = false };
+
+    pub fn render(_: *Baselined, ui: *Ui, props: Props) !void {
+        const table = ui.open(.{ .display = if (props.is_table) .table else .flex });
+        defer ui.close(table);
+        const row = if (props.is_table)
+            ui.open(.{ .display = .table_row })
+        else
+            ui.open(.{ .direction = .row, .width = .fill, .align_cross = .baseline });
+        defer ui.close(row);
+        const cell: @import("style.zig").Box = .{ .display = if (props.is_table) .table_cell else .flex };
+        {
+            const box = ui.open(cell);
+            defer ui.close(box);
+            ui.write("ab", .{ .size = 16 });
+        }
+        {
+            const box = ui.open(cell);
+            defer ui.close(box);
+            ui.write("cd ef", .{ .size = 32, .wrap = .words, .width = .{ .fixed = 64 } });
+        }
+        var padded = cell;
+        padded.padding = .{ .top = 10 };
+        const box = ui.open(padded);
+        defer ui.close(box);
+        ui.write("gh", .{ .size = 16 });
+    }
+};
+
+test "texts in a row stand on their first baselines, and a box on its first text's (css-align-3 §9.1)" {
+    for ([_]bool{ false, true }) |is_table| {
+        var window: TestWindow = try .init(testing.allocator, testing.io, Baselined, .{ .is_table = is_table }, .{ .size = .{ .w = 300, .h = 200 } });
+        defer window.deinit();
+        try window.frame();
+        const nodes = window.core.tapeOf(0).nodes.slice();
+        const rects = nodes.items(.rect);
+        const kinds = nodes.items(.kind);
+        var baselines: [3]f32 = undefined;
+        var count: usize = 0;
+        for (rects, kinds) |rect, kind| {
+            if (kind != .text) continue;
+            const size: f32 = if (count == 1) 32 else 16;
+            baselines[count] = rect.y + size * 0.75;
+            count += 1;
+        }
+        try testing.expectEqual(3, count);
+        // The large text's first row is 24 above its baseline, the most of
+        // the three, with the padded box's 10 and 12.
+        try testing.expectEqual(24, baselines[1]);
+        try testing.expectEqual(baselines[1], baselines[0]);
+        try testing.expectEqual(baselines[1], baselines[2]);
+    }
+}
+
+/// A slot that fills the window's width, mounting a view whose root fits
+/// its content but declares a percent of its slot's width, as a minimum,
+/// a maximum or a margin.
+const Fraction = struct {
+    pub const Props = struct { root: Root };
+
+    pub const Root = enum { minimum, maximum, margin };
+
+    pub fn render(_: *Fraction, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        _ = ui.mount(Inner, .{ .root = props.root }, .{ .width = .fill });
+    }
+
+    const Inner = struct {
+        pub const Props = struct { root: Root };
+
+        pub fn render(_: *Inner, ui: *Ui, props: Inner.Props) !void {
+            const half: @import("style.zig").Length = .{ .percent = 0.5 };
+            var box: @import("style.zig").Box = .{ .height = .{ .fixed = 10 }, .background = .rgb(0xa) };
+            switch (props.root) {
+                .minimum => box.min_width = half,
+                .maximum => {
+                    box.width = .{ .fixed = 1000 };
+                    box.max_width = half;
+                },
+                .margin => {
+                    box.width = .{ .fixed = 20 };
+                    box.margin = .{ .left = half };
+                },
+            }
+            ui.close(ui.open(box));
+        }
+    };
+};
+
+test "a view whose root takes a percent of its slot's width lays out again when that width changes" {
+    for ([_]Fraction.Root{ .minimum, .maximum, .margin }) |kind| {
+        const gpa = testing.allocator;
+        var window: TestWindow = try .init(gpa, testing.io, Fraction, .{ .root = kind }, .{ .size = .{ .w = 200, .h = 50 } });
+        defer window.deinit();
+        try window.frame();
+        try window.dispatch(.{ .resize = .{ .size = .{ .w = 300, .h = 50 }, .scale = 1 } });
+        try window.frame();
+        const records = try window.renderer.records(gpa);
+        defer gpa.free(records);
+        // Half of the slot's 300 is 150.
+        const expected: Rect = switch (kind) {
+            .minimum, .maximum => .{ .x = 0, .y = 0, .w = 150, .h = 10 },
+            .margin => .{ .x = 150, .y = 0, .w = 20, .h = 10 },
+        };
+        try testing.expectEqual(expected, records[0].rect);
+    }
 }
 
 test "a scroll that a frame paints the scrolled view in damages the container too" {

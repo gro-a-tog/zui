@@ -1,0 +1,18 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+.grid { display: grid; margin: 10px; background: #e5e7eb; }
+</style>
+<div class="grid" style="width: 300px; grid-template-columns: auto auto">
+  <div style="height: 100%; aspect-ratio: 1; justify-self: start; background: #6366f1"></div>
+  <div style="width: 50px; height: 100px; background: #f59e0b"></div>
+</div>
+<div class="grid" style="width: 300px; grid-template-columns: auto auto auto; column-gap: 10px">
+  <div style="height: 100%; aspect-ratio: 2; justify-self: start; background: #10b981"></div>
+  <div style="width: 40px; height: 60px; background: #f43f5e"></div>
+  <div style="height: 100%; aspect-ratio: 0.5; justify-self: end; background: #0ea5e9"></div>
+</div>
