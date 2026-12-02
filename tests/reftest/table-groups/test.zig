@@ -1,9 +1,8 @@
 //! Groups of rows and of columns from a sheet read at run time (CSS 2.2
 //! sections 17.2 and 17.5.1): the footer is declared first and goes last,
 //! the header is declared after the body and goes first, and a column
-//! group, a column, the groups and a row paint their backgrounds under the
-//! cells. The table has no spacing, since WebKit paints a row's background
-//! under each of its cells and zui across the row's whole width.
+//! group, a column, the groups and a row paint their backgrounds under each
+//! cell, and not in the spacing between the cells.
 
 const zui = @import("zui");
 
