@@ -75,6 +75,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const backend = @import("backend.zig");
+const desktop = @import("desktop.zig");
 const geometry = @import("geometry.zig");
 const input = @import("input.zig");
 const TextSystem = @import("text.zig").System;
@@ -121,6 +122,9 @@ pub fn App(comptime Backend: type) type {
         /// in `init`: on Linux, the one application that a screen reader
         /// finds, with a frame for each window.
         providers: ProviderContext,
+        /// What the desktop says and does for every window, made once in
+        /// `init`: on Linux, the XDG desktop portal on the session bus.
+        desktop: Desktop,
         /// The open windows, oldest first.
         windows: std.ArrayList(*Window) = .empty,
         stats: Stats = .{},
@@ -134,6 +138,8 @@ pub fn App(comptime Backend: type) type {
         pub const Options = Backend.Platform.Options;
         const RendererContext = Core.Window(Backend).RendererContext;
         const ProviderContext: type = Core.Window(Backend).AccessibilityContext;
+        /// The backend's desktop, or `desktop.Null` when it declares none.
+        pub const Desktop: type = desktop.Of(Backend);
 
         /// What `openWindow` takes: what the platform opens the window
         /// with, the bindings that its key presses go through, and the
@@ -163,6 +169,9 @@ pub fn App(comptime Backend: type) type {
             cursor: backend.Cursor = .default,
             /// What the platform's input method was last told.
             text_input: ?input.TextInput = null,
+            /// What the desktop keeps of the window: the preferences it
+            /// said and the answers to the requests of its bodies.
+            desktop: Desktop.Window,
 
             /// Whether the platform takes a frame of this window now.
             const Pace = enum {
@@ -221,6 +230,18 @@ pub fn App(comptime Backend: type) type {
                 }
             }
 
+            /// Gives the window the preferences the desktop said since the
+            /// last call, and runs each view whose request the desktop
+            /// answered, in an event pass that brings the answer.
+            fn receiveDesktop(window: *Window) !void {
+                if (window.desktop.takePreferences()) |preferences| window.content.setDesktopPreferences(preferences);
+                while (window.desktop.takeAnswer()) |taken| {
+                    var answered = taken;
+                    defer answered.deinit(window.content.core.gpa);
+                    try window.content.answer(&answered);
+                }
+            }
+
             /// Runs the views that workers woke since the last drain.
             fn drainWakes(window: *Window, io: Io) !void {
                 var tokens: [input.Wake.capacity]input.Wake.Token = undefined;
@@ -236,6 +257,12 @@ pub fn App(comptime Backend: type) type {
                     if (asked.takeCopy(selection)) |text| try window.platform.copy(selection, text);
                     if (asked.takePasteRequest(selection)) window.platform.requestPaste(selection);
                 }
+                const exchange = &window.content.core.exchange;
+                if (exchange.asked.items.len != 0) {
+                    const parent = desktop.windowIdentifier(window.platform);
+                    for (exchange.asked.items) |*request| try window.desktop.ask(request, parent);
+                    exchange.clear(window.content.core.gpa);
+                }
                 const wanted = asked.textInput();
                 if (std.meta.eql(wanted, window.text_input)) return;
                 window.platform.setTextInput(wanted);
@@ -243,8 +270,9 @@ pub fn App(comptime Backend: type) type {
             }
         };
 
-        /// Connects to the platform, and makes what the renderers share and
-        /// what the accessibility providers share. No window is open yet.
+        /// Connects to the platform, and makes what the renderers share,
+        /// what the accessibility providers share, and the desktop, which
+        /// starts to listen without waiting. No window is open yet.
         pub fn init(gpa: Allocator, io: Io, options: Options) !Self {
             var platform: Backend.Platform = try .init(gpa, io, options);
             errdefer platform.deinit();
@@ -253,8 +281,10 @@ pub fn App(comptime Backend: type) type {
             // platform can say that the connection ended.
             var renderers: RendererContext = if (RendererContext == void) {} else try .init(gpa, io);
             errdefer if (RendererContext != void) renderers.deinit();
-            const providers: ProviderContext = if (ProviderContext == void) {} else try .init(gpa, io);
-            return .{ .gpa = gpa, .io = io, .platform = platform, .renderers = renderers, .providers = providers };
+            var providers: ProviderContext = if (ProviderContext == void) {} else try .init(gpa, io);
+            errdefer if (ProviderContext != void) providers.deinit();
+            const the_desktop: Desktop = try .init(gpa, io);
+            return .{ .gpa = gpa, .io = io, .platform = platform, .renderers = renderers, .providers = providers, .desktop = the_desktop };
         }
 
         /// Closes every window that is still open, then what the providers
@@ -264,6 +294,7 @@ pub fn App(comptime Backend: type) type {
                 app.closeWindow(app.windows.items[app.windows.items.len - 1]);
             }
             app.windows.deinit(app.gpa);
+            app.desktop.deinit();
             if (ProviderContext != void) app.providers.deinit();
             if (RendererContext != void) app.renderers.deinit();
             app.platform.deinit();
@@ -285,7 +316,9 @@ pub fn App(comptime Backend: type) type {
             errdefer gpa.destroy(window);
             const platform_window = try app.platform.openWindow(.{ .title = options.title, .size = options.size });
             errdefer app.platform.closeWindow(platform_window);
-            window.* = .{ .platform = platform_window, .content = undefined };
+            window.* = .{ .platform = platform_window, .content = undefined, .desktop = undefined };
+            window.desktop = try app.desktop.open(&window.queue);
+            errdefer window.desktop.close();
             window.content = try .initContexts(gpa, app.io, .{ .renderer = &app.renderers, .accessibility = &app.providers }, Root, props, .{
                 .title = options.title,
                 .size = platform_window.size(),
@@ -295,6 +328,8 @@ pub fn App(comptime Backend: type) type {
                 .wake = &window.queue,
             }, options.text);
             if (comptime std.meta.hasFn(Backend.Renderer, "setWake")) window.content.renderer.setWake(&window.queue);
+            // A window opens with what the desktop has said already.
+            if (window.desktop.takePreferences()) |preferences| window.content.setDesktopPreferences(preferences);
             app.windows.appendAssumeCapacity(window);
             return window;
         }
@@ -306,6 +341,7 @@ pub fn App(comptime Backend: type) type {
             _ = app.windows.orderedRemove(index);
             // The renderer draws on the platform's surface, so it goes first.
             window.content.deinit();
+            window.desktop.close();
             app.platform.closeWindow(window.platform);
             app.gpa.destroy(window);
         }
@@ -328,6 +364,7 @@ pub fn App(comptime Backend: type) type {
         pub fn poll(app: *Self, timeout: Io.Timeout) !void {
             // What the caller marked since the last turn must not wait for
             // an event.
+            for (app.windows.items) |window| try window.receiveDesktop();
             try app.runTimers();
             try app.drawChanged();
             for (app.windows.items) |window| try window.flush();
@@ -336,6 +373,7 @@ pub fn App(comptime Backend: type) type {
             app.stats.wakeups += 1;
             try app.runTimers();
             for (envelopes[0..count]) |envelope| try app.deliver(envelope);
+            for (app.windows.items) |window| try window.receiveDesktop();
             for (app.windows.items) |window| try window.drainWakes(app.io);
             try app.drawChanged();
             for (app.windows.items) |window| try window.flush();
@@ -544,6 +582,13 @@ const Script = struct {
         pub fn setTextInput(window: *Window, text_input: ?input.TextInput) void {
             window.text_input = text_input;
             window.text_input_calls += 1;
+        }
+
+        /// What a desktop puts a dialog above, as `xdg_foreign` would name
+        /// the window.
+        pub fn windowIdentifier(window: *Window) []const u8 {
+            _ = window;
+            return "wayland:script";
         }
     };
 
@@ -1875,4 +1920,303 @@ test "a worker's post runs the view of a suspended window, which draws it once i
     try wake(&app, &.{});
     try testing.expectEqual(2, window.content.renderer.draws);
     try testing.expectEqual(1, log.woken);
+}
+
+/// A desktop that a test speaks for: it says the preferences the test gives
+/// it, keeps a copy of every request with the window it names, and answers
+/// a dialog when the test says.
+const ScriptedDesktop = struct {
+    gpa: Allocator,
+    io: Io,
+
+    pub fn init(gpa: Allocator, io: Io) error{}!ScriptedDesktop {
+        return .{ .gpa = gpa, .io = io };
+    }
+
+    pub fn deinit(scripted: *ScriptedDesktop) void {
+        scripted.* = undefined;
+    }
+
+    pub fn open(scripted: *ScriptedDesktop, wake_queue: *input.Wake) Allocator.Error!Window {
+        return .{ .gpa = scripted.gpa, .io = scripted.io, .wake = wake_queue, .arena = .init(scripted.gpa) };
+    }
+
+    pub const Window = struct {
+        gpa: Allocator,
+        io: Io,
+        wake: *input.Wake,
+        /// What the desktop said and the loop has not taken.
+        said: ?desktop.Preferences = null,
+        /// Every request the window's bodies asked, oldest first, and the
+        /// identifier of the window each named. The arena holds their
+        /// strings.
+        arena: std.heap.ArenaAllocator,
+        asked: std.ArrayList(desktop.Asked) = .empty,
+        parents: std.ArrayList([]const u8) = .empty,
+        answers: std.ArrayList(desktop.Answered) = .empty,
+
+        pub fn close(window: *Window) void {
+            for (window.answers.items) |*answered| answered.deinit(window.gpa);
+            window.answers.deinit(window.gpa);
+            window.asked.deinit(window.gpa);
+            window.parents.deinit(window.gpa);
+            window.arena.deinit();
+            window.* = undefined;
+        }
+
+        pub fn takePreferences(window: *Window) ?desktop.Preferences {
+            defer window.said = null;
+            return window.said;
+        }
+
+        pub fn ask(window: *Window, asked: *const desktop.Asked, parent: []const u8) Allocator.Error!void {
+            var copy = asked.*;
+            copy.request = try asked.request.clone(window.arena.allocator());
+            try window.asked.append(window.gpa, copy);
+            try window.parents.append(window.gpa, try window.arena.allocator().dupe(u8, parent));
+        }
+
+        pub fn takeAnswer(window: *Window) ?desktop.Answered {
+            if (window.answers.items.len == 0) return null;
+            return window.answers.orderedRemove(0);
+        }
+
+        /// Says `preferences`, as a desktop's thread does, which wakes the
+        /// loop.
+        fn say(window: *Window, preferences: desktop.Preferences) void {
+            window.said = preferences;
+            window.wake.post(window.io, desktop.wake_token);
+        }
+
+        /// Answers the last request with `path` chosen, or cancelled when
+        /// it is null.
+        fn answerLast(window: *Window, path: ?[]const u8) !void {
+            const asked = &window.asked.items[window.asked.items.len - 1];
+            var answered: desktop.Answered = .init(asked, .cancelled);
+            if (path) |chosen| {
+                const bytes = try window.gpa.alloc(u8, chosen.len + 1);
+                @memcpy(bytes[0..chosen.len], chosen);
+                bytes[chosen.len] = 0;
+                answered.answer = .{ .chosen = .{ .bytes = bytes } };
+            }
+            try window.answers.append(window.gpa, answered);
+            window.wake.post(window.io, desktop.wake_token);
+        }
+    };
+};
+
+/// The scripted platform with a desktop that a test speaks for.
+const Desktopped = struct {
+    pub const Platform = Script;
+    pub const Renderer = TestBackend.Renderer;
+    pub const Text = Scripted.Text;
+    pub const Desktop = ScriptedDesktop;
+};
+
+const DesktoppedApp = App(Desktopped);
+
+/// A view with two buttons in a row: one asks for a note to open, the other
+/// opens a link. It keeps what the dialog answered where its props point.
+const Opener = struct {
+    pub const Props = struct { log: *Log };
+
+    const Log = struct {
+        runs: u32 = 0,
+        woken: u32 = 0,
+        chosen: [64]u8 = undefined,
+        chosen_len: usize = 0,
+        cancelled: u32 = 0,
+        failed: u32 = 0,
+    };
+
+    const filters = [_]desktop.Filter{.{ .name = "Notes", .patterns = &.{ .{ .glob = "*.txt" }, .{ .mime = "text/plain" } } }};
+
+    pub fn render(_: *Opener, ui: *Ui, props: Props) !void {
+        const log = props.log;
+        log.runs += 1;
+        if (ui.wasWoken()) log.woken += 1;
+        const page = ui.open(.{ .direction = .row, .width = .fill, .height = .fill, .padding = .all(20), .gap = 20 });
+        defer ui.close(page);
+        const open = ui.open(.{ .id = .named("open"), .width = .{ .fixed = 100 }, .height = .{ .fixed = 40 }, .clickable = true });
+        ui.close(open);
+        if (ui.wasClicked(open)) {
+            var title: [32]u8 = undefined;
+            // A title the body made on its stack, which is gone by the time
+            // the desktop reads it.
+            ui.chooseFile(.named("open"), .{ .title = std.mem.print(&title, "Open note {d}", .{log.runs}) catch unreachable, .filters = &filters });
+        }
+        if (ui.fileChosen(.named("open"))) |answer| switch (answer) {
+            .chosen => |paths| {
+                const path = paths.first();
+                @memcpy(log.chosen[0..path.len], path);
+                log.chosen_len = path.len;
+            },
+            .cancelled => log.cancelled += 1,
+            .failed => log.failed += 1,
+        };
+        const link = ui.open(.{ .id = .named("link"), .width = .{ .fixed = 100 }, .height = .{ .fixed = 40 }, .clickable = true });
+        ui.close(link);
+        if (ui.wasClicked(link)) ui.openLink("https://ziglang.org/");
+    }
+};
+
+fn click(window: u32, x: f32, y: f32) [2]input.Envelope {
+    return .{ leftButton(window, x, y, true), leftButton(window, x, y, false) };
+}
+
+test "a body's dialog reaches the desktop above its window, and the answer reaches the body in an event pass of its own" {
+    var log: Opener.Log = .{};
+    var app: DesktoppedApp = try .init(testing.allocator, testing.io, .{});
+    defer app.deinit();
+    const window = try app.openWindow(Opener, .{ .log = &log }, .{ .size = .{ .w = 400, .h = 100 } });
+    const scripted = &window.desktop;
+    try wake(&app, &.{resized(0, 400, 100)});
+    try testing.expectEqual(1, log.runs);
+
+    try wake(&app, &click(0, 50, 30));
+    try testing.expectEqual(1, scripted.asked.items.len);
+    const asked = scripted.asked.items[0];
+    // The body ran once to render and once for the click.
+    try testing.expectEqualStrings("Open note 2", asked.request.file.title);
+    try testing.expectEqualStrings("*.txt", asked.request.file.filters[0].patterns[0].glob);
+    try testing.expectEqual(Tape.Id.named("open"), asked.id);
+    try testing.expectEqualStrings("wayland:script", scripted.parents.items[0]);
+    // The window handed the request over and keeps none.
+    try testing.expectEqual(0, window.content.core.exchange.asked.items.len);
+    try testing.expectEqual(0, log.woken);
+
+    const posts = window.platform.wake_requests;
+    try scripted.answerLast("/home/me/notes.txt");
+    try testing.expectEqual(posts + 1, window.platform.wake_requests);
+    try wake(&app, &.{frameReady(0)});
+    try testing.expectEqualStrings("/home/me/notes.txt", log.chosen[0..log.chosen_len]);
+    try testing.expectEqual(1, log.woken);
+
+    try wake(&app, &click(0, 50, 30));
+    try testing.expectEqual(2, scripted.asked.items.len);
+    try scripted.answerLast(null);
+    try wake(&app, &.{frameReady(0)});
+    try testing.expectEqual(1, log.cancelled);
+    try testing.expectEqual(2, log.woken);
+    try testing.expectEqual(0, log.failed);
+}
+
+test "a link goes to the desktop and nothing answers it" {
+    var log: Opener.Log = .{};
+    var app: DesktoppedApp = try .init(testing.allocator, testing.io, .{});
+    defer app.deinit();
+    const window = try app.openWindow(Opener, .{ .log = &log }, .{ .size = .{ .w = 400, .h = 100 } });
+    try wake(&app, &.{resized(0, 400, 100)});
+    try wake(&app, &click(0, 170, 30));
+    const asked = window.desktop.asked.items;
+    try testing.expectEqual(1, asked.len);
+    try testing.expectEqualStrings("https://ziglang.org/", asked[0].request.link);
+    try testing.expectEqual(0, log.woken);
+}
+
+test "a backend with no desktop answers a dialog as failed" {
+    var log: Opener.Log = .{};
+    var app: TestApp = try .init(testing.allocator, testing.io, .{});
+    defer app.deinit();
+    const window = try app.openWindow(Opener, .{ .log = &log }, .{ .size = .{ .w = 400, .h = 100 } });
+    try wake(&app, &.{resized(0, 400, 100)});
+    const posts = window.platform.wake_requests;
+    try wake(&app, &click(0, 50, 30));
+    // The answer woke the loop, which the next turn takes.
+    try testing.expectEqual(posts + 1, window.platform.wake_requests);
+    try wake(&app, &.{});
+    try testing.expectEqual(1, log.failed);
+    try testing.expectEqual(1, log.woken);
+}
+
+/// A swatch that a sheet colors by the color scheme, and beside it, when
+/// its props say, a view whose body reads the preferences.
+const Themed = struct {
+    pub const Props = struct { log: *Log, has_reader: bool = false };
+
+    const Log = struct {
+        runs: u32 = 0,
+        reader_runs: u32 = 0,
+        read: desktop.Preferences = .{},
+    };
+
+    const sheet =
+        \\.swatch { width: 40px; height: 40px; background-color: #ffffff }
+        \\@media (prefers-color-scheme: dark) { .swatch { background-color: #101010 } }
+    ;
+
+    pub fn render(_: *Themed, ui: *Ui, props: Props) !void {
+        props.log.runs += 1;
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        ui.close(ui.open(.{ .classes = &.{.named("swatch")} }));
+        if (props.has_reader) _ = ui.mount(Reader, .{ .log = props.log }, .{ .width = .{ .fixed = 40 }, .height = .{ .fixed = 40 } });
+    }
+
+    const Reader = struct {
+        pub const Props = struct { log: *Log };
+
+        pub fn render(_: *Reader, ui: *Ui, props: Reader.Props) !void {
+            props.log.reader_runs += 1;
+            props.log.read = ui.preferences();
+            ui.close(ui.open(.{ .width = .fill, .height = .fill }));
+        }
+    };
+
+    fn swatch(window: *const DesktoppedApp.Window) geometry.Color {
+        return window.content.core.views.items(.tape)[0].nodes.items(.paint)[1].background;
+    }
+};
+
+test "the desktop's preferences restyle a sheet with no body run, and an app's choice holds over them" {
+    var log: Themed.Log = .{};
+    var app: DesktoppedApp = try .init(testing.allocator, testing.io, .{});
+    defer app.deinit();
+    const window = try app.openWindow(Themed, .{ .log = &log }, .{});
+    try window.content.setSheet(Themed.sheet, null);
+    try wake(&app, &.{resized(0, 800, 600)});
+    try testing.expectEqual(geometry.Color.rgb(0xffffff), Themed.swatch(window));
+    try testing.expectEqual(1, log.runs);
+
+    window.desktop.say(.{ .color_scheme = .dark });
+    try wake(&app, &.{frameReady(0)});
+    try testing.expectEqual(geometry.Color.rgb(0x101010), Themed.swatch(window));
+    try testing.expectEqual(0, window.content.core.stats.views_rendered);
+
+    // The app chooses light, which holds while the desktop changes what it
+    // says.
+    window.content.setPreferences(.{ .color_scheme = .light });
+    try wake(&app, &.{frameReady(0)});
+    try testing.expectEqual(geometry.Color.rgb(0xffffff), Themed.swatch(window));
+    window.desktop.say(.{ .color_scheme = .dark, .is_motion_reduced = true });
+    try wake(&app, &.{frameReady(0)});
+    try testing.expectEqual(geometry.Color.rgb(0xffffff), Themed.swatch(window));
+    try testing.expect(window.content.core.preferences.is_motion_reduced);
+
+    // An empty choice follows the desktop again.
+    window.content.setPreferences(.{});
+    try wake(&app, &.{frameReady(0)});
+    try testing.expectEqual(geometry.Color.rgb(0x101010), Themed.swatch(window));
+    try testing.expectEqual(1, log.runs);
+}
+
+test "a change of the desktop's preferences runs the bodies that read them, and a repeat of them runs none" {
+    var log: Themed.Log = .{};
+    var app: DesktoppedApp = try .init(testing.allocator, testing.io, .{});
+    defer app.deinit();
+    const window = try app.openWindow(Themed, .{ .log = &log, .has_reader = true }, .{});
+    try wake(&app, &.{resized(0, 800, 600)});
+    try testing.expectEqual(1, log.reader_runs);
+
+    window.desktop.say(.{ .color_scheme = .dark, .accent_color = .rgb(0x3584e4) });
+    try wake(&app, &.{frameReady(0)});
+    try testing.expectEqual(2, log.reader_runs);
+    try testing.expectEqual(.dark, log.read.color_scheme);
+    try testing.expectEqual(geometry.Color.rgb(0x3584e4), log.read.accent_color.?);
+
+    const runs = log.runs;
+    window.desktop.say(.{ .color_scheme = .dark, .accent_color = .rgb(0x3584e4) });
+    try wake(&app, &.{frameReady(0)});
+    try testing.expectEqual(2, log.reader_runs);
+    try testing.expectEqual(runs, log.runs);
 }

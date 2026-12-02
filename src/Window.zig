@@ -22,6 +22,7 @@ const animation = @import("animation.zig");
 const backend = @import("backend.zig");
 const cascade = @import("css/cascade.zig");
 const classes = @import("css/classes.zig");
+const desktop = @import("desktop.zig");
 const geometry = @import("geometry.zig");
 const image = @import("image.zig");
 const inherit = @import("inherit.zig");
@@ -144,8 +145,17 @@ lit: Lit = .{},
 /// keeps for it, or null for none.
 styles: ?*cascade.Styles = null,
 /// What the user asked of every program, which a sheet's media queries
-/// read.
+/// read: the app's choice over what the desktop said.
 preferences: query.Preferences = .{},
+/// What the desktop said the user asked, as `setDesktopPreferences` last
+/// set it.
+desktop_preferences: query.Preferences = .{},
+/// What the app chose over the desktop's preferences, as `setPreferences`
+/// last set it.
+chosen_preferences: query.Preferences.Choice = .{},
+/// What the window's bodies asked of the desktop since the app last handed
+/// it over, and the answer whose event pass is under way.
+exchange: desktop.Exchange = .empty,
 /// The outcomes of compile-time classes' `@media` rules that bodies picked
 /// with `query.pick`, each of which runs its body again when the window
 /// crosses one of its conditions. A record a later run or a destroyed view
@@ -230,8 +240,9 @@ pub const Options = struct {
     /// A sheet in CSS that styles the window's elements at run time, over
     /// what each declares, as `setSheet` sets one. The window keeps a copy.
     sheet: ?[]const u8 = null,
-    /// What the user asked of every program, as `setPreferences` sets it.
-    preferences: query.Preferences = .{},
+    /// What the app chooses over the desktop's preferences, every one of
+    /// them, or null to follow the desktop's. `setPreferences` chooses some.
+    preferences: ?query.Preferences = null,
 };
 
 /// Creates a window whose root view is a `Root`. The first frame runs its
@@ -244,7 +255,8 @@ pub fn init(gpa: Allocator, io: Io, comptime Root: type, props: Root.Props, opti
     core.scene.scale = options.scale;
     core.scene.background = options.background;
     core.scene.has_damage = options.has_damage;
-    core.preferences = options.preferences;
+    if (options.preferences) |chosen| core.chosen_preferences = .all(chosen);
+    core.preferences = core.chosen_preferences.over(core.desktop_preferences);
     // A new window shows nothing yet.
     if (options.has_damage) core.scene.damageAll();
 
@@ -297,6 +309,7 @@ pub fn deinit(core: *Self) void {
     core.text_input.deinit(gpa);
     core.accessible.deinit(gpa);
     core.picked.deinit(gpa);
+    core.exchange.deinit(gpa);
     core.* = undefined;
 }
 
@@ -381,13 +394,36 @@ pub fn setViewport(core: *Self, size: geometry.Size, scale: f32) void {
     core.followPicked();
 }
 
-/// Gives the window the user's preferences, which a sheet's media queries
-/// read, and restyles with no body what a query that changed reaches.
-pub fn setPreferences(core: *Self, preferences: query.Preferences) void {
+/// Chooses preferences over the desktop's, which a sheet's media queries
+/// read: each that `choice` holds, while a null one follows the desktop.
+/// An empty choice follows the desktop in every one.
+pub fn setPreferences(core: *Self, choice: query.Preferences.Choice) void {
+    core.chosen_preferences = choice;
+    core.followPreferences();
+}
+
+/// Gives the window the preferences the desktop says the user asked of
+/// every program. Those the app chose stay as it chose them.
+pub fn setDesktopPreferences(core: *Self, preferences: query.Preferences) void {
+    core.desktop_preferences = preferences;
+    core.followPreferences();
+}
+
+/// Restyles with no body what a query whose preference changed reaches,
+/// and marks to run the views whose bodies read the preferences.
+fn followPreferences(core: *Self) void {
+    const preferences = core.chosen_preferences.over(core.desktop_preferences);
     if (std.meta.eql(core.preferences, preferences)) return;
     core.preferences = preferences;
     if (core.styles) |styles| styles.noteEnvironment(core);
     core.followPicked();
+    const views = core.views.slice();
+    for (views.items(.watches), views.items(.key), 0..) |watches, key, i| {
+        const index: u32 = @intCast(i);
+        if (!watches.preferences) continue;
+        // A row whose view is gone keeps what its last view watched.
+        if (core.by_key.get(key) == index) core.invalidate(index);
+    }
 }
 
 /// What a media query reads of the window: its size, its scale and the
@@ -1644,10 +1680,32 @@ pub fn Window(comptime Backend: type) type {
             window.core.setViewport(size, scale);
         }
 
-        /// Gives the window the user's preferences, such as a dark color
-        /// scheme, which a sheet's media queries read.
-        pub fn setPreferences(window: *@This(), preferences: query.Preferences) void {
-            window.core.setPreferences(preferences);
+        /// Chooses preferences over the desktop's, such as a dark color
+        /// scheme, which a sheet's media queries read. A null field of
+        /// `choice` follows the desktop's.
+        pub fn setPreferences(window: *@This(), choice: query.Preferences.Choice) void {
+            window.core.setPreferences(choice);
+        }
+
+        /// Gives the window the preferences the desktop says the user asked
+        /// of every program, as an app's loop hears them. The next frame
+        /// restyles what a sheet's query of a changed one reaches, and runs
+        /// only the bodies that read them with `Ui.preferences`.
+        pub fn setDesktopPreferences(window: *@This(), preferences: query.Preferences) void {
+            window.core.setDesktopPreferences(preferences);
+        }
+
+        /// Runs the view that asked what `answered` answers in an event
+        /// pass, where `Ui.wasWoken` is true and `Ui.fileChosen` returns the
+        /// answer, and marks it to render, as a wake does. An answer for a
+        /// view that is gone does nothing. The answer is the caller's, and
+        /// a body that keeps what it says copies it.
+        pub fn answer(window: *@This(), answered: *const desktop.Answered) !void {
+            const core = &window.core;
+            const index = core.by_key.get(answered.view) orelse return;
+            core.exchange.answer = answered;
+            defer core.exchange.answer = null;
+            try event_pass.run(core, index, .{ .wake = index });
         }
 
         /// Takes one event that a platform reported for this window. An app

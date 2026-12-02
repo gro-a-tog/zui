@@ -55,13 +55,58 @@ pub const Truth = enum(u2) {
 };
 
 /// What the user asked of every program, which the preference features of
-/// mediaqueries-5 §mf-user-preferences read.
+/// mediaqueries-5 §mf-user-preferences read. A desktop says it, and an app
+/// may choose some of it over the desktop's, as `Choice` does.
 pub const Preferences = struct {
     color_scheme: ColorScheme = .light,
     /// Whether the user asked for less motion: `prefers-reduced-motion`.
     is_motion_reduced: bool = false,
+    /// `prefers-contrast`.
+    contrast: Contrast = .no_preference,
+    /// The color the user picked for what asks for attention, or null for
+    /// none. No media feature reads it, so a change of it alone restyles
+    /// nothing.
+    accent_color: ?geometry.Color = null,
 
     pub const ColorScheme = enum(u1) { light, dark };
+
+    /// The keywords of `prefers-contrast` in the order `Node.Name.keywords`
+    /// lists them.
+    pub const Contrast = enum(u2) { no_preference, more, less, custom };
+
+    /// What an app chooses over the preferences a desktop says. A null
+    /// field follows the desktop's, as a null field of
+    /// `std.Build.Module.CreateOptions` (std/Build/Module.zig) takes what
+    /// the module inherits.
+    pub const Choice = struct {
+        color_scheme: ?ColorScheme = null,
+        is_motion_reduced: ?bool = null,
+        contrast: ?Contrast = null,
+        accent_color: ?geometry.Color = null,
+
+        /// The choice of every preference that `preferences` holds, so that
+        /// a desktop changes none of them. A null accent color still
+        /// follows the desktop's.
+        pub fn all(preferences: Preferences) Choice {
+            return .{
+                .color_scheme = preferences.color_scheme,
+                .is_motion_reduced = preferences.is_motion_reduced,
+                .contrast = preferences.contrast,
+                .accent_color = preferences.accent_color,
+            };
+        }
+
+        /// The preferences that follow from `desktop` with this choice
+        /// over it.
+        pub fn over(choice: Choice, desktop: Preferences) Preferences {
+            return .{
+                .color_scheme = choice.color_scheme orelse desktop.color_scheme,
+                .is_motion_reduced = choice.is_motion_reduced orelse desktop.is_motion_reduced,
+                .contrast = choice.contrast orelse desktop.contrast,
+                .accent_color = choice.accent_color orelse desktop.accent_color,
+            };
+        }
+    };
 };
 
 /// What a media query reads of a window.
@@ -74,10 +119,13 @@ pub const Environment = struct {
     scale: f32 = 1,
     preferences: Preferences = .{},
 
+    /// Whether a media query reads the two as one. The accent color is no
+    /// part of that.
     pub fn eql(a: Environment, b: Environment) bool {
         return a.width == b.width and a.height == b.height and a.scale == b.scale and
             a.preferences.color_scheme == b.preferences.color_scheme and
-            a.preferences.is_motion_reduced == b.preferences.is_motion_reduced;
+            a.preferences.is_motion_reduced == b.preferences.is_motion_reduced and
+            a.preferences.contrast == b.preferences.contrast;
     }
 
     fn viewport(environment: Environment) values.Viewport {
@@ -207,14 +255,15 @@ const MediaLeaf = struct {
             .orientation => discrete(f.name, @intFromBool(height < width), f.check),
             .prefers_color_scheme => discrete(f.name, @backingInt(env.preferences.color_scheme), f.check),
             .prefers_reduced_motion => discrete(f.name, @intFromBool(env.preferences.is_motion_reduced), f.check),
+            .prefers_contrast => discrete(f.name, @backingInt(env.preferences.contrast), f.check),
             // A window on a desktop: a mouse that hovers and points finely,
             // a screen that updates fast and scrolls, in sRGB.
             .hover, .any_hover, .overflow_block, .overflow_inline => discrete(f.name, 1, f.check),
             .pointer, .any_pointer, .update => discrete(f.name, 2, f.check),
             .color_gamut => gamut(f.check),
-            // No contrast, transparency or data preference, no forced or
-            // inverted colors, a standard range, and no script.
-            .prefers_contrast, .prefers_reduced_transparency, .prefers_reduced_data, .forced_colors, .inverted_colors, .dynamic_range, .scripting => discrete(f.name, 0, f.check),
+            // No transparency or data preference, no forced or inverted
+            // colors, a standard range, and no script.
+            .prefers_reduced_transparency, .prefers_reduced_data, .forced_colors, .inverted_colors, .dynamic_range, .scripting => discrete(f.name, 0, f.check),
             .inline_size, .block_size, .scrollable, .stuck, .snapped => .unknown,
         };
     }
@@ -324,4 +373,49 @@ fn gamut(check: Node.Check) Truth {
         .keyword => |keyword| .of(keyword == 0),
         .range => .unknown,
     };
+}
+
+const testing = @import("std").testing;
+
+/// Whether `@media <prelude> {}` holds in `environment`.
+fn mediaHolds(comptime prelude: []const u8, environment: Environment) !bool {
+    const Sheet = @import("../Sheet.zig");
+    const parse = @import("parse.zig");
+    var sheet = try Sheet.parse(testing.allocator, "@media " ++ prelude ++ " {}", null);
+    defer sheet.deinit(testing.allocator);
+    var room: [16]Node = undefined;
+    var nodes: parse.Buffer = .{ .items = &room };
+    const root = parse.media(&sheet, sheet.rules[0].prelude, &nodes);
+    return media(room[0..nodes.len], root, environment);
+}
+
+test "prefers-contrast reads the contrast the user asked for (mediaqueries-5 §prefers-contrast)" {
+    const plain: Environment = .{ .width = 800, .height = 600 };
+    const more: Environment = .{ .width = 800, .height = 600, .preferences = .{ .contrast = .more } };
+    try testing.expect(try mediaHolds("(prefers-contrast: no-preference)", plain));
+    try testing.expect(!try mediaHolds("(prefers-contrast)", plain));
+    try testing.expect(try mediaHolds("(prefers-contrast: more)", more));
+    try testing.expect(try mediaHolds("(prefers-contrast)", more));
+    try testing.expect(!try mediaHolds("(prefers-contrast: less)", more));
+    try testing.expect(!plain.eql(more));
+}
+
+test "an app's choice holds over the desktop's preferences, field by field" {
+    const desktop: Preferences = .{ .color_scheme = .dark, .is_motion_reduced = true, .contrast = .more, .accent_color = .rgb(0x3584e4) };
+    try testing.expectEqual(desktop, (Preferences.Choice{}).over(desktop));
+    const light = (Preferences.Choice{ .color_scheme = .light }).over(desktop);
+    try testing.expectEqual(.light, light.color_scheme);
+    try testing.expect(light.is_motion_reduced);
+    try testing.expectEqual(.more, light.contrast);
+    try testing.expectEqual(desktop.accent_color, light.accent_color);
+    // A choice of all of them leaves the desktop nothing but an accent
+    // color the app did not pick.
+    const all: Preferences.Choice = .all(.{});
+    try testing.expectEqual(Preferences{ .accent_color = desktop.accent_color }, all.over(desktop));
+}
+
+test "an accent color alone changes nothing a media query reads" {
+    const plain: Environment = .{ .width = 800, .height = 600 };
+    const accented: Environment = .{ .width = 800, .height = 600, .preferences = .{ .accent_color = .rgb(0xe01b24) } };
+    try testing.expect(plain.eql(accented));
 }
