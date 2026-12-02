@@ -39,6 +39,7 @@ const libwayland = @import("ffi/libwayland.zig");
 const InputMethod = @import("InputMethod.zig");
 const listen = @import("listen.zig").listen;
 const Outputs = @import("Outputs.zig");
+const Popup = @import("Popup.zig");
 const Seat = @import("Seat.zig");
 const Selections = @import("Selections.zig");
 const Transfers = @import("Transfers.zig");
@@ -66,6 +67,10 @@ viewporter: ?*wp.Viewporter = null,
 cursor_shape_manager: ?*wp.CursorShapeManagerV1 = null,
 /// Lets a window ask for attention. Without it the request does nothing.
 activation: ?*xdg.ActivationV1 = null,
+/// Gives each window a handle that another client, such as the desktop
+/// portal, names it by to put a dialog above it. Without it a window has
+/// no handle.
+exporter: ?*zxdg.ExporterV2 = null,
 /// The displays.
 outputs: Outputs,
 /// The generation of the displays when `wait` last returned.
@@ -79,6 +84,9 @@ transfers: Transfers,
 input_method: InputMethod,
 
 windows: std.ArrayList(*Window) = .empty,
+/// The pop-up windows that are open. Their ids come from `next_window_id`
+/// too.
+popups: std.ArrayList(*Popup) = .empty,
 next_window_id: u32 = 0,
 /// What the listeners reported and `wait` has not handed out yet.
 events: std.Deque(Queued) = .empty,
@@ -187,6 +195,7 @@ pub fn destroy(connection: *Connection) void {
         connection.windows.items[connection.windows.items.len - 1].destroy();
     }
     connection.windows.deinit(gpa);
+    connection.popups.deinit(gpa);
     connection.events.deinit(gpa);
     connection.texts.deinit(gpa);
     connection.poll_fds.deinit(gpa);
@@ -203,6 +212,7 @@ fn destroyGlobals(connection: *Connection) void {
     connection.input_method.deinit(connection.gpa);
     connection.seat.deinit();
     connection.outputs.deinit();
+    if (connection.exporter) |exporter| exporter.destroy();
     if (connection.activation) |activation| activation.destroy();
     if (connection.cursor_shape_manager) |manager| manager.destroy();
     if (connection.viewporter) |viewporter| viewporter.destroy();
@@ -242,7 +252,12 @@ pub fn wait(connection: *Connection, timeout: Io.Timeout, out: []input.Envelope)
 
 /// Queues `event` for `wait` to hand out.
 pub fn push(connection: *Connection, window: *const Window, event: input.Event) void {
-    connection.events.pushBack(connection.gpa, .{ .envelope = .{ .window = window.id(), .event = event } }) catch |err| connection.fail(err);
+    connection.pushId(window.id(), event);
+}
+
+/// Queues `event` of the window or the pop-up with `id`.
+pub fn pushId(connection: *Connection, id: input.WindowId, event: input.Event) void {
+    connection.events.pushBack(connection.gpa, .{ .envelope = .{ .window = id, .event = event } }) catch |err| connection.fail(err);
 }
 
 /// Queues `event`, which carries text, for `wait` to hand out with a copy
@@ -265,22 +280,29 @@ fn setText(event: *input.Event, text: []const u8) void {
         .commit => |*committed| committed.* = text,
         .preedit => |*preedit| preedit.text = text,
         .paste => |*pasted| pasted.text = text,
+        .drop => |*dropped| dropped.bytes = text,
         else => unreachable,
     }
 }
 
-/// Queues the paste that a pipe brought, or empty text when it failed.
+/// Queues the paste that a pipe brought, or empty text when it failed, or
+/// hands the drags the data of a drop.
 pub fn arrive(connection: *Connection, arrival: Transfers.Arrival) void {
-    // Text that another client sends need not be UTF-8, and what is not
-    // reaches the window as UTF-8 with each bad sequence replaced.
-    const text = arrival.text orelse "";
-    if (std.unicode.utf8ValidateSlice(text)) {
-        return connection.pushText(arrival.window, .{ .paste = .{ .selection = arrival.selection, .text = "" } }, text);
+    switch (arrival.purpose) {
+        .paste => |selection| connection.pushRepaired(arrival.window, .{ .paste = .{ .selection = selection, .text = "" } }, arrival.text orelse ""),
+        .drop => connection.selections.drags.arrive(arrival.text),
     }
+}
+
+/// Queues `event`, which carries text, with a copy of `text` that is UTF-8.
+/// Text that another client sends need not be UTF-8, and what is not
+/// reaches the window as UTF-8 with each bad sequence replaced.
+pub fn pushRepaired(connection: *Connection, window: input.WindowId, event: input.Event, text: []const u8) void {
+    if (std.unicode.utf8ValidateSlice(text)) return connection.pushText(window, event, text);
     var repaired: std.Io.Writer.Allocating = .init(connection.gpa);
     defer repaired.deinit();
     repaired.writer.print("{f}", .{std.unicode.fmtUtf8(text)}) catch return connection.fail(error.OutOfMemory);
-    connection.pushText(arrival.window, .{ .paste = .{ .selection = arrival.selection, .text = "" } }, repaired.written());
+    connection.pushText(window, event, repaired.written());
 }
 
 /// Keeps an error that a listener or a request ran into, for the next
@@ -289,19 +311,40 @@ pub fn fail(connection: *Connection, err: Allocator.Error) void {
     if (connection.failure == null) connection.failure = err;
 }
 
+/// Drops what the connection knows about `popup`, which is closing, and the
+/// events that name it.
+pub fn forgetPopup(connection: *Connection, popup: *Popup) void {
+    const index = std.mem.findScalar(*Popup, connection.popups.items, popup).?;
+    _ = connection.popups.swapRemove(index);
+    connection.seat.forgetSurface(popup.wl_surface);
+    connection.dropEvents(popup.id());
+}
+
 /// Drops what the connection knows about `window`, which is closing.
 pub fn forget(connection: *Connection, window: *Window) void {
+    // A pop-up goes before the window it belongs to.
+    var i = connection.popups.items.len;
+    while (i != 0) {
+        i -= 1;
+        if (connection.popups.items[i].parent == window) connection.popups.items[i].destroy();
+    }
     const index = std.mem.findScalar(*Window, connection.windows.items, window).?;
     _ = connection.windows.swapRemove(index);
     connection.seat.forget(window);
+    connection.selections.drags.forget(window);
     connection.transfers.forget(window.id());
     connection.input_method.forget(window);
 
-    // No event may name a window after it closed.
+    connection.dropEvents(window.id());
+}
+
+/// Drops the queued events of the window or pop-up with `id`, which is
+/// closing: no event may name one after it closed.
+fn dropEvents(connection: *Connection, id: input.WindowId) void {
     var remaining = connection.events.len;
     while (remaining != 0) : (remaining -= 1) {
         const queued = connection.events.popFront().?;
-        if (queued.envelope.window != window.id()) {
+        if (queued.envelope.window != id) {
             connection.events.pushBackAssumeCapacity(queued);
         } else if (queued.text != null) {
             connection.queued_texts -= 1;
@@ -458,6 +501,8 @@ fn bind(connection: *Connection, global: Global) Allocator.Error!void {
         if (connection.cursor_shape_manager == null) connection.cursor_shape_manager = try registry.bind(global.name, wp.CursorShapeManagerV1, global.version);
     } else if (offers(global, xdg.ActivationV1)) {
         if (connection.activation == null) connection.activation = try registry.bind(global.name, xdg.ActivationV1, global.version);
+    } else if (offers(global, zxdg.ExporterV2)) {
+        if (connection.exporter == null) connection.exporter = try registry.bind(global.name, zxdg.ExporterV2, global.version);
     } else if (offers(global, wl.Output)) {
         try connection.outputs.add(registry, global.name, global.version);
     } else if (offers(global, zxdg.OutputManagerV1)) {
@@ -505,6 +550,23 @@ pub fn windowOf(connection: *const Connection, surface: ?*wl.Surface) ?*Window {
     return null;
 }
 
+/// The window whose input `surface` takes, and where the surface's origin
+/// is in that window: its own surface at no offset, or one of its pop-ups
+/// where the compositor put it.
+pub fn inputOf(connection: *const Connection, surface: ?*wl.Surface) ?Input {
+    if (connection.windowOf(surface)) |window| return .{ .window = window, .offset = .{} };
+    const wanted = surface orelse return null;
+    for (connection.popups.items) |popup| {
+        if (popup.wl_surface == wanted) return .{ .window = popup.parent, .offset = popup.position() };
+    }
+    return null;
+}
+
+pub const Input = struct {
+    window: *Window,
+    offset: zui.geometry.Point,
+};
+
 test offers {
     const seat: Global = .{ .name = 7, .interface = "wl_seat", .version = 9 };
     try std.testing.expect(offers(seat, wl.Seat));
@@ -521,6 +583,7 @@ test offers {
     try std.testing.expect(offers(.{ .name = 26, .interface = "wl_output", .version = 4 }, wl.Output));
     try std.testing.expect(offers(.{ .name = 18, .interface = "zxdg_output_manager_v1", .version = 3 }, zxdg.OutputManagerV1));
     try std.testing.expect(offers(.{ .name = 30, .interface = "xdg_activation_v1", .version = 1 }, xdg.ActivationV1));
+    try std.testing.expect(offers(.{ .name = 31, .interface = "zxdg_exporter_v2", .version = 1 }, zxdg.ExporterV2));
 }
 
 test "a display that goes away leaves the windows that were on it" {

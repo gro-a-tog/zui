@@ -1,8 +1,8 @@
 //! The pipes that carry a selection's text between this client and another
 //! while the text is on its way, in both directions.
 //!
-//! A paste reads a pipe that the other client writes, and a copy writes one
-//! that the other client reads. Either side may be slow, and the other
+//! A paste or a drop reads a pipe that the other client writes, and a copy
+//! or a drag of this client's writes one that the other client reads. Either side may be slow, and the other
 //! client may be this one, so no read or write may block the loop: a client
 //! that blocks writing its own paste never gets back to the loop that reads
 //! it. `Connection.wait` polls each pipe together with the display, and a
@@ -41,16 +41,24 @@ pub const Pipe = struct {
     sent: usize = 0,
 
     pub const Direction = union(enum) {
-        /// A paste for a window. The window is null once it has closed.
-        receive: struct { window: ?input.WindowId, selection: input.Selection },
+        /// What a window receives. The window is null once it has closed.
+        receive: struct { window: ?input.WindowId, purpose: Purpose },
         send,
     };
 };
 
-/// What a finished pipe brought: the text of a paste for a window.
+/// What a window receives through a pipe.
+pub const Purpose = union(enum) {
+    /// The text of a selection.
+    paste: input.Selection,
+    /// The data of a drag that dropped on the window.
+    drop,
+};
+
+/// What a finished pipe brought for a window.
 pub const Arrival = struct {
     window: input.WindowId,
-    selection: input.Selection,
+    purpose: Purpose,
     /// Null when the pipe failed. The bytes are good for the length of the
     /// call that hands them over.
     text: ?[]const u8,
@@ -84,10 +92,10 @@ pub const OpenError = Allocator.Error || error{
     SystemFdQuotaExceeded,
 } || posix.UnexpectedError;
 
-/// Makes a pipe for a paste for `window`, and returns the end that the
-/// other client writes, which the caller hands to the compositor and then
-/// closes.
-pub fn receive(transfers: *Transfers, window: input.WindowId, selection: input.Selection) OpenError!Io.File {
+/// Makes a pipe that brings `window` what `purpose` says, and returns the
+/// end that the other client writes, which the caller hands to the
+/// compositor and then closes.
+pub fn receive(transfers: *Transfers, window: input.WindowId, purpose: Purpose) OpenError!Io.File {
     if (transfers.pipes.items.len == max_pipes) return error.TooManyPipes;
     try transfers.pipes.ensureUnusedCapacity(transfers.gpa, 1);
     const ends = try makePipe();
@@ -95,7 +103,7 @@ pub fn receive(transfers: *Transfers, window: input.WindowId, selection: input.S
     try setNonblocking(ends[0]);
     transfers.pipes.appendAssumeCapacity(.{
         .file = ends[0],
-        .direction = .{ .receive = .{ .window = window, .selection = selection } },
+        .direction = .{ .receive = .{ .window = window, .purpose = purpose } },
     });
     return ends[1];
 }
@@ -158,11 +166,11 @@ pub fn service(
             .receive => |paste| keep: {
                 const finished = transfers.read(pipe) catch |err| {
                     log.warn("a paste failed ({t}), so it brings nothing", .{err});
-                    if (paste.window) |window| arrived(context, .{ .window = window, .selection = paste.selection, .text = null });
+                    if (paste.window) |window| arrived(context, .{ .window = window, .purpose = paste.purpose, .text = null });
                     break :keep false;
                 };
                 if (!finished) break :keep true;
-                if (paste.window) |window| arrived(context, .{ .window = window, .selection = paste.selection, .text = pipe.bytes.items });
+                if (paste.window) |window| arrived(context, .{ .window = window, .purpose = paste.purpose, .text = pipe.bytes.items });
                 break :keep false;
             },
             .send => keep: {

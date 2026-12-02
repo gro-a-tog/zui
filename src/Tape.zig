@@ -556,10 +556,13 @@ pub const Target = struct {
         animates: bool = false,
         /// The element keeps the focus inside it, as `Ui.tabGroup` says.
         tab_group: bool = false,
-        _: u5 = 0,
+        /// A drag drops its payload on the element, as `Ui.acceptDrops`
+        /// says.
+        droppable: bool = false,
+        _: u4 = 0,
 
         /// What makes an element take the pointer.
-        pub const pointer: Flags = .{ .clickable = true, .hover = true, .focusable = true, .handle = true };
+        pub const pointer: Flags = .{ .clickable = true, .hover = true, .focusable = true, .handle = true, .droppable = true };
 
         /// The looks an element may have, and its motion, which rewrites
         /// its record as a look does.

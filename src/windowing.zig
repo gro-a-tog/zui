@@ -43,6 +43,9 @@ const Core = @import("Window.zig");
 /// The title bar zui draws when the window's decorations are its own.
 pub const TitleBar = @import("windowing/title_bar.zig").TitleBar;
 
+/// Who draws the title bar while the window's decorations are client side.
+pub const TitleBarOwner = @import("windowing/title_bar.zig").Owner;
+
 /// Who draws the window's title bar and edges: the compositor, or zui.
 /// xdg-decoration names them `server_side` and `client_side`.
 pub const Decorations = enum(u1) {
@@ -272,6 +275,8 @@ pub const Status = struct {
     /// Whether the user may resize the window, which shows the title bar's
     /// maximize button and the edges that resize it.
     is_resizable: bool = true,
+    /// Who draws the title bar while the decorations are client side.
+    title_bar: TitleBarOwner = .zui,
 };
 
 /// The actions zui delivers to a window's bodies.
@@ -401,13 +406,13 @@ const window_watch: view.Watches = .{ .window = true };
 
 /// Takes the state the compositor reported. The bodies that read the
 /// state run again, and the root does when the change shows or hides the
-/// title bar.
+/// title bar or the edges.
 pub fn setState(core: *Core, next: State) void {
     const status = &core.shell;
     const last = status.state;
     if (last == next) return;
     status.state = next;
-    if (last.isFramed() != next.isFramed()) core.invalidate(Core.root);
+    if (@import("windowing/title_bar.zig").reframes(last, next)) core.invalidate(Core.root);
     wakeWatchers(core);
 }
 
@@ -493,13 +498,13 @@ pub fn Framed(comptime Root: type) type {
         noinline fn renderFramed(self: *Self, ui: *Ui, props: Props) !void {
             const frame = ui.open(.{ .id = .named("zui.window_frame"), .width = .fill, .height = .fill, .position = .relative, .classes = &.{.named("zui-window-frame")} });
             defer ui.close(frame);
-            _ = ui.mount(TitleBar, .{ .theme = ui.core.shell.theme }, .{ .id = .named("zui.title_bar"), .width = .fill });
+            if (ui.core.shell.title_bar == .zui) _ = ui.mount(TitleBar, .{ .theme = ui.core.shell.theme }, .{ .id = .named("zui.title_bar"), .width = .fill });
             {
                 const content = ui.open(.{ .id = .named("zui.window_content"), .width = .fill, .height = .fill });
                 defer ui.close(content);
                 try self.inner.render(ui, props);
             }
-            if (ui.core.shell.is_resizable) resizeEdges(ui);
+            if (ui.core.shell.is_resizable and ui.core.shell.state.isFloating()) resizeEdges(ui);
         }
     };
 }
@@ -530,7 +535,8 @@ const edge_insets = blk: {
 /// Declares an element along each edge and in each corner of the element
 /// that holds them, which a drag starts a resize from, with the pointer's
 /// shape for it. A window that is maximized, fullscreen or tiled does not
-/// resize, so a drag there starts nothing.
+/// resize, so it has none, and a drag that began before it was maximized
+/// starts nothing.
 fn resizeEdges(ui: *Ui) void {
     for (std.enums.values(ResizeEdge), &edge_insets) |edge, *inset| {
         const is_corner = @backingInt(edge) >= @backingInt(ResizeEdge.top_left);
@@ -577,4 +583,8 @@ test State {
     try std.testing.expect(!(State{ .tiled_left = true }).isFloating());
     try std.testing.expect(!(State{ .maximized = true }).isFloating());
     try std.testing.expectEqual(2, @sizeOf(State));
+}
+
+test {
+    _ = @import("windowing/title_bar.zig");
 }

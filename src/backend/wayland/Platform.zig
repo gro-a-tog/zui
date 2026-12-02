@@ -20,6 +20,7 @@ const zui = @import("zui");
 const input = zui.input;
 
 const Connection = @import("Connection.zig");
+pub const Popup = @import("Popup.zig");
 pub const SharedImage = @import("SharedImage.zig");
 pub const Window = @import("Window.zig");
 
@@ -51,6 +52,19 @@ pub fn closeWindow(platform: *Platform, window: *Window) void {
     window.destroy();
 }
 
+/// Opens a pop-up window of `parent`, which the compositor places as
+/// `placement` says. Its first `resize` event says it is placed, and
+/// `position` then says where.
+pub fn openPopup(platform: *Platform, parent: *Window, placement: zui.backend.PopupPlacement) Allocator.Error!*Popup {
+    std.debug.assert(parent.connection == platform.connection);
+    return .create(parent, placement);
+}
+
+pub fn closePopup(platform: *Platform, popup: *Popup) void {
+    std.debug.assert(popup.connection == platform.connection);
+    popup.destroy();
+}
+
 /// The displays the compositor offers. The list holds until a `wait`
 /// changes its generation.
 pub fn displays(platform: *const Platform) zui.windowing.Displays {
@@ -70,8 +84,10 @@ comptime {
 
 test {
     _ = @import("Connection.zig");
+    _ = @import("Drags.zig");
     _ = @import("InputMethod.zig");
     _ = @import("Outputs.zig");
+    _ = @import("Popup.zig");
     _ = @import("Seat.zig");
     _ = @import("Selections.zig");
     _ = @import("SharedImage.zig");

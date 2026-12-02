@@ -118,8 +118,39 @@ pub const Event = union(enum) {
     state: windowing.State,
     /// The displays the window is on changed, or one of them did.
     displays: windowing.DisplaySet,
+    /// A drag that the system runs, from another program or from this
+    /// one, is over the window at `position` and carries what `offer`
+    /// says. A platform reports it when the drag comes over the window and
+    /// after each move on it.
+    drag_over: DragOver,
+    /// That drag left the window, or ended elsewhere.
+    drag_leave,
+    /// That drag ended over the window, with what it carried.
+    drop: Drop,
 
     pub const Button = enum { left, middle, right };
+
+    /// What a drag that the system runs carries, the best kind first.
+    pub const Offer = enum {
+        /// Files, as paths.
+        files,
+        /// UTF-8.
+        text,
+    };
+
+    pub const DragOver = struct {
+        position: geometry.Point,
+        offer: Offer,
+    };
+
+    pub const Drop = struct {
+        position: geometry.Point,
+        offer: Offer,
+        /// For files, each path followed by a NUL, as `desktop.Paths` holds
+        /// them. For text, the text. The platform keeps the bytes until its
+        /// next `wait`.
+        bytes: []const u8,
+    };
 
     /// Committed UTF-8, held by value so that an event owns no memory.
     pub const Text = struct {

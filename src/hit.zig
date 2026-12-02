@@ -138,7 +138,7 @@ fn findTop(core: *const Core, views: *const Views, point: Point, wanted: Tape.Ta
     while (i != 0) {
         i -= 1;
         const entry = open[i];
-        if (!entry.isPlaced(core)) continue;
+        if (!entry.isPlaced(core) or entry.isPreview(core)) continue;
         const local: Point = .{ .x = point.x - entry.origin.x, .y = point.y - entry.origin.y };
         switch (findAnchored(views, &core.scene, entry.view, entry.node, local, wanted, core.scene.scale)) {
             .through => {},
