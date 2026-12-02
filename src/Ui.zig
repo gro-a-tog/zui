@@ -1531,6 +1531,16 @@ pub fn dragPreview(ui: *Ui, node: Node) void {
     Pointer.setPreview(ui.core, .{ .view = ui.core.views.items(.key)[ui.current], .element = ui.keyOf(node) });
 }
 
+/// Asks that `node`, an anchored element this body declares, show in a
+/// pop-up window of its own, which the system may place past the window's
+/// edges, where the platform opens pop-ups. An anchored element that fits
+/// on no side inside its window becomes one without asking. Its input
+/// reaches this body as the window's does.
+pub fn popOut(ui: *Ui, node: Node) void {
+    if (ui.mode != .render or ui.err != null) return;
+    Layer.askPopup(ui.core, ui.core.views.items(.key)[ui.current], ui.keyOf(node));
+}
+
 /// Whether a drag that carries a value of type `T` is over `node`, which
 /// `acceptDrops` made droppable, and a release now would drop it there. A
 /// body that asks this runs again when the answer may have changed, as

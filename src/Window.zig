@@ -1897,8 +1897,12 @@ pub fn Window(comptime Backend: type) type {
                 return err;
             };
             if (comptime countsUploads(Backend.Renderer)) window.records_uploaded = @intCast(window.renderer.stats.records_uploaded);
-            core.scene.uploads.clearRetainingCapacity();
-            core.scene.upload_bytes.clearRetainingCapacity();
+            // While the window has pop-ups, their renderers take them after,
+            // and a backend that opens none tests nothing for them.
+            if (!(comptime backend.hasPopups(Backend.Platform)) or !core.overlays.keeps_uploads) {
+                core.scene.uploads.clearRetainingCapacity();
+                core.scene.upload_bytes.clearRetainingCapacity();
+            }
             // A renderer that draws all of every frame never reads the
             // damage, and a test that asks for it reads and empties it.
             if (comptime draws_damage) core.scene.damage.clear();

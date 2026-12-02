@@ -88,6 +88,7 @@ const backend = @import("backend.zig");
 const desktop = @import("desktop.zig");
 const geometry = @import("geometry.zig");
 const input = @import("input.zig");
+const overlay = @import("overlay/root.zig");
 const TextSystem = @import("text.zig").System;
 const Theme = @import("theme.zig").Theme;
 const windowing = @import("windowing.zig");
@@ -210,6 +211,8 @@ pub fn App(comptime Backend: type) type {
             /// What the desktop keeps of the window: the preferences it
             /// said and the answers to the requests of its bodies.
             desktop: Desktop.Window,
+            /// The pop-up windows that its anchored elements show in.
+            popups: overlay.Popups(Backend) = .empty,
 
             /// Whether the platform takes a frame of this window now.
             const Pace = enum {
@@ -437,6 +440,7 @@ pub fn App(comptime Backend: type) type {
                 .wake = &window.queue,
             }, options.text);
             if (comptime std.meta.hasFn(Backend.Renderer, "setWake")) window.content.renderer.setWake(&window.queue);
+            window.content.core.overlays.has_popups = comptime backend.hasPopups(Backend.Platform);
             const shell = &window.content.core.shell;
             shell.theme = options.theme;
             shell.is_resizable = options.is_resizable;
@@ -456,6 +460,7 @@ pub fn App(comptime Backend: type) type {
         /// afterwards.
         pub fn closeWindow(app: *Self, window: *Window) void {
             const index = std.mem.findScalar(*Window, app.windows.items, window).?;
+            window.popups.deinit(app.gpa, &app.platform);
             _ = app.windows.orderedRemove(index);
             // The renderer draws on the platform's surface, so it goes first.
             window.content.deinit();
@@ -535,6 +540,9 @@ pub fn App(comptime Backend: type) type {
 
         /// Hands `envelope` to the window it names.
         fn deliver(app: *Self, envelope: input.Envelope) !void {
+            for (app.windows.items) |owner| {
+                if (try owner.popups.deliver(&owner.content, envelope)) return;
+            }
             // An event may name a window that an earlier event of the same
             // wake closed.
             const window = app.find(envelope.window) orelse return;
@@ -586,6 +594,7 @@ pub fn App(comptime Backend: type) type {
                 app.stats.frame_requests += 1;
                 window.awaitFrame(is_on_present);
             }
+            for (app.windows.items) |window| try window.popups.update(app.gpa, app.io, &app.platform, window.platform, &window.content, &app.renderers);
         }
 
         /// Draws the last frame of `window` again, with nothing changed,
