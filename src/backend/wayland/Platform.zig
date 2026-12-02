@@ -20,6 +20,7 @@ const zui = @import("zui");
 const input = zui.input;
 
 const Connection = @import("Connection.zig");
+pub const SharedImage = @import("SharedImage.zig");
 pub const Window = @import("Window.zig");
 
 connection: *Connection,
@@ -66,6 +67,7 @@ test {
     _ = @import("InputMethod.zig");
     _ = @import("Seat.zig");
     _ = @import("Selections.zig");
+    _ = @import("SharedImage.zig");
     _ = @import("Transfers.zig");
     _ = @import("Wake.zig");
     _ = @import("Window.zig");

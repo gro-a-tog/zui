@@ -56,6 +56,20 @@
 //! makes the platform's `wait` return, and the loop drains every window's
 //! queue after each `wait`, because the platform does not say which window
 //! was woken.
+//!
+//! A renderer may draw a window's first frames on a stand-in while its own
+//! device starts, as the native one draws on the CPU while the GPU's driver
+//! loads. Such a renderer declares
+//!
+//!     setWake(renderer: *Renderer, wake: *input.Wake) void
+//!     needsRedraw(renderer: *Renderer) bool
+//!     redraw(renderer: *Renderer) !void
+//!
+//! The app hands it the window's wake once the window's content is in
+//! place, and the renderer wakes the loop with it when its device is up. A
+//! window that needs no frame then is drawn again by `redraw` when the
+//! platform takes a frame and `needsRedraw` says so, which runs no view and
+//! counts no frame.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -193,6 +207,20 @@ pub fn App(comptime Backend: type) type {
                 window.platform.setCursor(shape);
             }
 
+            /// Waits for the platform to take the next frame, after a draw
+            /// that asked for it with `requestFrameOnPresent` when
+            /// `is_on_present` holds.
+            fn awaitFrame(window: *Window, is_on_present: bool) void {
+                if (is_on_present and backend.takePresent(&window.content.renderer)) {
+                    window.pace = .presenting;
+                } else {
+                    // The renderer presents nothing of this frame, so no
+                    // commit of its own can meet the platform's.
+                    window.platform.requestFrame();
+                    window.pace = .waiting;
+                }
+            }
+
             /// Runs the views that workers woke since the last drain.
             fn drainWakes(window: *Window, io: Io) !void {
                 var tokens: [input.Wake.capacity]input.Wake.Token = undefined;
@@ -266,6 +294,7 @@ pub fn App(comptime Backend: type) type {
                 .keymap = options.keymap,
                 .wake = &window.queue,
             }, options.text);
+            if (comptime std.meta.hasFn(Backend.Renderer, "setWake")) window.content.renderer.setWake(&window.queue);
             app.windows.appendAssumeCapacity(window);
             return window;
         }
@@ -345,7 +374,10 @@ pub fn App(comptime Backend: type) type {
                 }
                 if (window.pace != .ready or backend.isSuspended(window.platform)) continue;
                 try window.content.runFrameTimers();
-                if (!window.content.needsFrame()) continue;
+                if (!window.content.needsFrame()) {
+                    if (comptime std.meta.hasFn(Backend.Renderer, "needsRedraw")) try redraw(window);
+                    continue;
+                }
                 const is_on_present = backend.requestFrameOnPresent(window.platform);
                 const undrawn = window.content.undrawn_frames;
                 try window.content.frame();
@@ -360,15 +392,18 @@ pub fn App(comptime Backend: type) type {
                 app.stats.segments_painted += drawn.segments_painted;
                 app.stats.records_uploaded += window.content.records_uploaded;
                 app.stats.frame_requests += 1;
-                if (is_on_present and backend.takePresent(&window.content.renderer)) {
-                    window.pace = .presenting;
-                } else {
-                    // The renderer presents nothing of this frame, so no
-                    // commit of its own can meet the platform's.
-                    window.platform.requestFrame();
-                    window.pace = .waiting;
-                }
+                window.awaitFrame(is_on_present);
             }
+        }
+
+        /// Draws the last frame of `window` again, with nothing changed,
+        /// when its renderer drew it on a stand-in and can now draw it on
+        /// its own device. The platform takes a frame of the window.
+        fn redraw(window: *Window) !void {
+            if (!window.content.renderer.needsRedraw()) return;
+            const is_on_present = backend.requestFrameOnPresent(window.platform);
+            try window.content.renderer.redraw();
+            window.awaitFrame(is_on_present);
         }
 
         /// Reads the clock, and runs in each window the views whose timers
