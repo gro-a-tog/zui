@@ -1,0 +1,23 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px/20px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+.page { padding: 10px; gap: 10px; }
+.para { width: 260px; padding: 8px; }
+.one { background-color: #f1f5f9; direction: rtl; }
+.two { background-color: #fef9c3; }
+.three { background-color: #dcfce7; }
+.four { background-color: #fce7f3; direction: rtl; unicode-bidi: bidi-override; }
+.name { direction: rtl; unicode-bidi: isolate; }
+.inside { direction: rtl; unicode-bidi: embed; }
+</style>
+<div class="page">
+<p class="para one">שלום world 123.</p>
+<p class="para two">Name: <span class="name">אבג!</span> (ok)</p>
+<p class="para three">Name: <span class="inside">אבג!</span> (ok)</p>
+<p class="para four">abc 123</p>
+</div>

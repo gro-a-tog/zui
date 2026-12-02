@@ -5372,7 +5372,7 @@ test "a grid container places and sizes its children by CSS grid" {
     _ = try appendGridded(&tape, .box, root, fixed(50, 20));
     const fill = try appendGridded(&tape, .box, root, .{ .padding = .all(5) });
     _ = try appendGridded(&tape, .box, fill, fixed(40, 30));
-    _ = try appendGridded(&tape, .box, root, .{ .grid_column = .lines(1, 3), .height = .{ .fixed = 10 } });
+    _ = try appendGridded(&tape, .box, root, .{ .grid_column = &.lines(1, 3), .height = .{ .fixed = 10 } });
 
     const size = try run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, {}, noLeaf);
     try std.testing.expectEqual(geometry.Size{ .w = 300, .h = 50 }, size);
@@ -5396,7 +5396,7 @@ test "a grid laid out again on the same tape allocates nothing" {
     };
     const root = try appendGridded(&tape, .box, null, .{ .width = .{ .fixed = 300 }, .grid = &template });
     for (0..12) |index| {
-        const box: style.Box = if (index % 5 == 0) .{ .grid_column = .span(2), .padding = .all(2) } else .{ .padding = .all(2) };
+        const box: style.Box = if (index % 5 == 0) .{ .grid_column = &.span(2), .padding = .all(2) } else .{ .padding = .all(2) };
         const item = try appendGridded(&tape, .box, root, box);
         _ = try appendGridded(&tape, .box, item, fixed(@floatFromInt(10 + index * 3), 20));
     }
@@ -5418,7 +5418,7 @@ test "a subgrid's children line up with the rows of the grid it is in" {
     const card: css_grid.Template = .{};
     const root = try appendGridded(&tape, .box, null, .{ .grid = &template });
     for ([_][2]f32{ .{ 60, 20 }, .{ 20, 100 } }) |heights| {
-        const node = try appendGridded(&tape, .box, root, .{ .grid = &card, .subgrid = .{ .rows = true }, .grid_row = .span(2) });
+        const node = try appendGridded(&tape, .box, root, .{ .grid = &card, .subgrid = .{ .rows = true }, .grid_row = &.span(2) });
         for (heights) |height| _ = try appendGridded(&tape, .box, node, .{ .height = .{ .fixed = height } });
     }
     _ = try run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, {}, noLeaf);

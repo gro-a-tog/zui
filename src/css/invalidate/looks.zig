@@ -140,7 +140,7 @@ fn cascadeIn(
     for (entries) |entry| {
         if (rules.index.entries[entry].requires.subsetOf(states)) try scratch.append(gpa, entry);
     }
-    Styles.cascade(rules, scratch.items, declared, parent, computed);
+    try Styles.cascade(rules, scratch.items, declared, parent, computed);
 }
 
 fn lookPtr(looks: *Looks, state: Input.State) *style.Look {

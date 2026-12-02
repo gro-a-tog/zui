@@ -125,6 +125,7 @@ const classes = @import("../classes.zig");
 const geometry = @import("../../geometry.zig");
 const hit = @import("../../hit.zig");
 const inherit = @import("../../inherit.zig");
+const text_element = @import("../../text/element.zig");
 const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
 const Core = @import("../../Window.zig");
@@ -206,6 +207,11 @@ is_motion_bracketed: bool = false,
 /// What the cascade gave the last elements of the view being restyled,
 /// which a sibling that would compute the same takes instead.
 sharing: Sharing = .{},
+/// Where the rare groups of the styles of the view or the element being
+/// restyled live, as `Style` says. Each restyle of a view or of an element
+/// alone resets it and keeps its capacity, so that a steady frame
+/// allocates nothing, and no style outlives the restyle that computed it.
+rare: std.heap.ArenaAllocator,
 
 pub const View = struct {
     /// The view's `renders` when its elements were last restyled, or null
@@ -293,7 +299,7 @@ pub const View = struct {
         var kept: Kept = .{ .node = saved.node, .layout = saved.layout, .paint = saved.paint, .extra = Kept.none };
         if (!saved.isBare()) {
             kept.extra = @intCast(view.extras.items.len);
-            view.extras.appendAssumeCapacity(.{ .decor = saved.decor, .records = saved.records });
+            view.extras.appendAssumeCapacity(.{ .decor = saved.decor, .records = saved.records.toValues() });
         }
         view.saved.insertAssumeCapacity(at, kept);
     }
@@ -313,18 +319,19 @@ pub const Kept = struct {
 
     const none = std.math.maxInt(u32);
 
-    /// What the element declared, with its decor and records from `extras`.
+    /// What the element declared, with its decor and records from `extras`,
+    /// whose rare records it points at, good while `extras` stands.
     fn saved(kept: Kept, extras: []const Extra) Saved {
         if (kept.extra == none) return .{ .node = kept.node, .layout = kept.layout, .paint = kept.paint, .decor = null };
-        const extra = extras[kept.extra];
-        return .{ .node = kept.node, .layout = kept.layout, .paint = kept.paint, .decor = extra.decor, .records = extra.records };
+        const extra = &extras[kept.extra];
+        return .{ .node = kept.node, .layout = kept.layout, .paint = kept.paint, .decor = extra.decor, .records = extra.records.borrow() };
     }
 };
 
 /// The decor and the records that one element of a view declared.
 pub const Extra = struct {
     decor: ?Tape.Decor,
-    records: Style.Records,
+    records: Style.Records.Values,
 };
 
 /// What an element's columns and decor held before a sheet restyled it,
@@ -338,22 +345,20 @@ pub const Saved = struct {
     /// Its flexbox, grid, 3D record and clip.
     records: Style.Records = .{},
 
-    fn style(saved: *const Saved) Style {
-        return Style.fromColumns(saved.layout, saved.paint, saved.decor).withRecords(saved.records);
+    /// Its style, with its rare groups written into `arena`.
+    fn style(saved: *const Saved, arena: Allocator) Allocator.Error!Style {
+        var result = try Style.fromColumns(arena, saved.layout, saved.paint, saved.decor);
+        try result.putRecords(arena, saved.records);
+        return result;
     }
 
     /// Whether it declared no decor and no record, which hold the node
     /// they belong to, so that two elements that declared the same columns
     /// declared the same.
     fn isBare(saved: *const Saved) bool {
-        return saved.decor == null and hasNoRecord(saved.records);
+        return saved.decor == null and saved.records.isEmpty();
     }
 };
-
-fn hasNoRecord(records: Style.Records) bool {
-    return records.flexbox == null and records.grid == null and records.transform == null and records.clip == null and records.position == null and
-        records.text_align == null and records.vertical_align == null;
-}
 
 /// The styles the cascade computed for the last elements of one view, for
 /// a sibling with the same rules, the same declarations and the same
@@ -583,7 +588,7 @@ pub const Stats = struct {
 pub fn create(gpa: Allocator, source: []const u8, diagnostics: ?*Diagnostics) Error!*Styles {
     const styles = try gpa.create(Styles);
     errdefer gpa.destroy(styles);
-    styles.* = .{ .rules = undefined, .motions = undefined, .sets = undefined };
+    styles.* = .{ .rules = undefined, .motions = undefined, .sets = undefined, .rare = .init(gpa) };
     try styles.rules.init(gpa, source, diagnostics);
     errdefer styles.rules.deinit(gpa);
     styles.motions = try .init(gpa, &styles.rules);
@@ -616,6 +621,7 @@ pub fn destroy(styles: *Styles, gpa: Allocator) void {
     styles.own_customs.deinit(gpa);
     styles.own_ranks.deinit(gpa);
     styles.sharing.deinit(gpa);
+    styles.rare.deinit();
     gpa.free(styles.media_open);
     styles.rules.deinit(gpa);
     gpa.destroy(styles);
@@ -1310,6 +1316,7 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
     view.pass = styles.pass;
     styles.stats.views += 1;
     styles.sharing.clear();
+    _ = styles.rare.reset(.retain_capacity);
     std.mem.swap(std.ArrayList(QueryContainer), &view.containers, &view.last_containers);
     view.containers.clearRetainingCapacity();
     view.queried.clearRetainingCapacity();
@@ -1325,10 +1332,12 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
     const groups = core.restyles.groups.items;
     const sources = core.restyles.sources.items;
     const base = core.handed.items[row].group;
-    const records = tape.inherited.items;
     var next_record: usize = 0;
     var last: usize = 0;
     var change: inherit.Change = .none;
+    // Whether a sheet gave an element a direction other than it held, which
+    // the texts of the view then take.
+    var has_new_direction = false;
     for (0..nodes.len) |i| {
         const node: u32 = @intCast(i);
         const parent = parents[node];
@@ -1347,6 +1356,8 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
             },
             .box, .slot => {},
         }
+        // Read each time, since a direction from the sheet may add a record.
+        const records = tape.inherited.items;
         var attached: style.Inherited = .{};
         if (next_record < records.len and records[next_record].node == node) {
             attached = records[next_record].declared;
@@ -1384,11 +1395,11 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
                 .layout = nodes.items(.layout)[node],
                 .paint = nodes.items(.paint)[node],
                 .decor = if (found) |index| tape.decors.items[index] else null,
-                .records = .of(tape, node),
+                .records = try Style.Records.of(tape, node).kept(styles.rare.allocator()),
             };
             const shared = if (entries.len == 0) shared: {
                 const slot = styles.sharing.alone();
-                slot.declared = declared.style();
+                slot.declared = try declared.style(styles.rare.allocator());
                 slot.pointer = null;
                 attach(&slot.declared, attached);
                 break :shared slot;
@@ -1405,11 +1416,15 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
                 const moves = try styles.motions.resolve(gpa, &styles.rules, shared.applicable.items);
                 if (moves.transition != null or moves.animation != null) try view.motions.append(gpa, .{ .node = node, .transition = moves.transition, .animation = moves.animation });
             }
-            if (try put(gpa, &styles.rules, tape, view, declared, !was_saved, shared, computed, found, contain)) {
+            const directions = tape.inherited.items.len;
+            if (try put(gpa, styles.rare.allocator(), &styles.rules, tape, view, declared, !was_saved, shared, computed, found, contain, &has_new_direction)) {
                 styles.stats.changed += 1;
                 change = .layout;
                 if (styles.rules.has_pictures) try loadPictures(core, row, node);
             }
+            // A record the sheet's direction added for this element goes
+            // where the next one was to be read.
+            next_record += tape.inherited.items.len - directions;
         }
         const needed = styles.neededFlags(core, tape, element);
         if (looks != null or @backingInt(needed) != 0 or pointer != null) try applyTarget(gpa, tape, view, node, looks, needed, pointer);
@@ -1431,6 +1446,7 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
             if ((is_handed or has_new_customs) and !styles.hasRun(core, child)) try inherit.queue(core, child);
         }
     }
+    if (has_new_direction) text_element.assignDirections(tape);
     try view.groups.resize(gpa, nodes.len);
     @memcpy(view.groups.items, groups[0..nodes.len]);
     // A container that changed is queried again after the next layout.
@@ -1442,6 +1458,13 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
     if (!has_run and styles.haveTargetsMoved(tape, view)) change = change.max(.paint);
     try inherit.mark(core, row, change);
     if (view.motions.items.len != 0) try animation.note(&core.scene.animations, gpa, row);
+}
+
+/// What the body of view `tape` declared for the element at `node`, with
+/// its rare groups in the arena of the restyles, which the next restyle
+/// takes back.
+pub fn declaredOf(styles: *Styles, tape: *const Tape, node: u32) Allocator.Error!Style {
+    return Style.declared(styles.rare.allocator(), tape, node);
 }
 
 /// The slot of `styles.sharing` that holds what the sheet gives
@@ -1477,7 +1500,7 @@ fn shareOrCascade(
     const gpa = core.gpa;
     slot.generation = Sharing.Shared.never;
     slot.writes_no_record = false;
-    slot.declared = declared.style();
+    slot.declared = try declared.style(styles.rare.allocator());
     attach(&slot.declared, attached);
     var up: Parent = .init(styles, core, element, core.groups.get(outer), customs);
     const applicable = try styles.styleOne(core, entries, conditional, now, has_view_inside, &slot.declared, &up, &slot.styled);
@@ -1528,7 +1551,7 @@ fn styleOne(
     if (conditional.count() == 0) {
         styled.looks = null;
         styled.follows = .empty;
-        cascade(&styles.rules, entries, declared, up, &styled.computed);
+        try cascade(&styles.rules, entries, declared, up, &styled.computed);
         return entries;
     }
     const gpa = core.gpa;
@@ -1840,6 +1863,7 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
     }
     styles.stats.alone += 1;
     styles.restoreMotions(core);
+    _ = styles.rare.reset(.retain_capacity);
 
     const saved_at = std.sort.binarySearch(Kept, view.saved.items, node, orderSaved);
     const found = tape.decorOf(node);
@@ -1848,10 +1872,10 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
         .layout = nodes.items(.layout)[node],
         .paint = nodes.items(.paint)[node],
         .decor = if (found) |i| tape.decors.items[i] else null,
-        .records = .of(tape, node),
+        .records = try Style.Records.of(tape, node).kept(styles.rare.allocator()),
     };
     const attached: style.Inherited = if (std.sort.binarySearch(Tape.Inherited, tape.inherited.items, node, orderInherited)) |i| tape.inherited.items[i].declared else .{};
-    var declared_style = declared.style();
+    var declared_style = try declared.style(styles.rare.allocator());
     attach(&declared_style, attached);
     const parent = nodes.items(.parent)[node];
     const outer = if (parent == node) core.handed.items[row].group else view.groups.items[parent];
@@ -1893,10 +1917,11 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
     var has_new_records = false;
     if (styles.setsRecords(element)) {
         const current: Style.Records = .of(tape, node);
-        const next_records = withContain(try styled.computed.nextRecords(gpa, &styles.rules, tape, node, &declared_style, declared.records, current), node, contain);
+        const next_records = withContain(try styled.computed.nextRecords(gpa, styles.rare.allocator(), &styles.rules, tape, node, &declared_style, declared.records, current), node, contain);
         is_records_restyled = !next_records.eql(declared.records);
         if (!next_records.eql(current)) {
             try Style.writeRecords(tape, gpa, node, next_records, current);
+            if (next_records.direction != current.direction) text_element.assignDirections(tape);
             has_new_records = true;
         }
     }
@@ -2060,6 +2085,9 @@ pub const Parent = struct {
     found_units: ?query.Units = null,
     /// What computes the element's contextual values, or null for none.
     styles: ?*Styles = null,
+    /// Where the rare groups of the styles the cascade computes for the
+    /// element, and of the parent's style, go.
+    arena: Allocator,
     /// What the element inherits, which `em` in `font-size` measures.
     around: style.Inherited.Resolved = .{},
     /// The element's custom properties.
@@ -2077,7 +2105,7 @@ pub const Parent = struct {
     /// The parent of `element`, which inherits `around` and has the custom
     /// properties `customs`, and whose contextual values `styles` computes.
     pub fn init(styles: *Styles, core: *const Core, element: tree.Element, around: style.Inherited.Resolved, customs: Customs.Map) Parent {
-        return .{ .core = core, .element = element, .color = around.color, .styles = styles, .around = around, .customs = customs };
+        return .{ .core = core, .element = element, .color = around.color, .styles = styles, .arena = styles.rare.allocator(), .around = around, .customs = customs };
     }
 
     /// Notes what the cascade computed of `property` that later contextual
@@ -2158,10 +2186,16 @@ pub const Parent = struct {
         return parent.found_units.?;
     }
 
+    /// What the parent computed, or the initial values for the root. A
+    /// failure to allocate is kept as `failure`, and reads the initial
+    /// values.
     fn get(parent: *Parent) *const Style {
         if (parent.style == null) {
             const up = tree.parent(parent.core, parent.element);
-            parent.style = if (up) |at| Style.declared(&parent.core.views.items(.tape)[at.view], at.node) else Style.initial;
+            parent.style = if (up) |at| Style.declared(parent.arena, &parent.core.views.items(.tape)[at.view], at.node) catch |err| failed: {
+                parent.failure = err;
+                break :failed Style.initial;
+            } else Style.initial;
         }
         return &parent.style.?;
     }
@@ -2298,6 +2332,7 @@ fn customBelow(styles: *const Styles, entries: []const u32, now: Input.States, n
 /// style. Returns whether the columns or the decor changed.
 fn put(
     gpa: Allocator,
+    arena: Allocator,
     rules: *Rules,
     tape: *Tape,
     view: *View,
@@ -2307,6 +2342,7 @@ fn put(
     computed: *const Style,
     found: ?u32,
     contain: Tape.Flexbox.Contain,
+    has_new_direction: *bool,
 ) Allocator.Error!bool {
     const declared_style = &shared.declared;
     const node = declared.node;
@@ -2324,10 +2360,10 @@ fn put(
     // An element that declared no record and holds none gets one only from
     // what the style says, which is the same for each element that shares
     // it.
-    const is_bare = declared.isBare() and hasNoRecord(current);
+    const is_bare = declared.isBare() and current.isEmpty();
     const next_records = withContain(if (is_bare and shared.writes_no_record) .{} else next: {
-        const next = try computed.nextRecords(gpa, rules, tape, node, declared_style, declared.records, current);
-        if (is_bare) shared.writes_no_record = hasNoRecord(next);
+        const next = try computed.nextRecords(gpa, arena, rules, tape, node, declared_style, declared.records, current);
+        if (is_bare) shared.writes_no_record = next.isEmpty();
         break :next next;
     }, node, contain);
     const is_changed = !std.meta.eql(next_layout, layout.*) or !std.meta.eql(next_paint, paint.*) or !eqlDecor(decor, next_decor) or !next_records.eql(current);
@@ -2350,6 +2386,7 @@ fn put(
         _ = tape.decors.orderedRemove(index);
     }
     try Style.writeRecords(tape, gpa, node, next_records, current);
+    if (next_records.direction != current.direction) has_new_direction.* = true;
     return true;
 }
 
@@ -2429,6 +2466,7 @@ fn orderDecor(node: u32, decor: Tape.Decor) std.math.Order {
 /// there was any.
 fn restore(tape: *Tape, view: *View) bool {
     const nodes = tape.nodes.slice();
+    var has_direction = false;
     for (view.saved.items) |kept| {
         const saved = kept.saved(view.extras.items);
         nodes.items(.layout)[saved.node] = saved.layout;
@@ -2440,8 +2478,11 @@ fn restore(tape: *Tape, view: *View) bool {
         } else if (found) |index| {
             _ = tape.decors.orderedRemove(index);
         }
-        Style.restoreRecords(tape, saved.node, saved.records);
+        const values: Style.Records.Values = if (kept.extra == Kept.none) .{} else view.extras.items[kept.extra].records;
+        if (Style.Records.of(tape, saved.node).direction != values.direction) has_direction = true;
+        Style.restoreRecords(tape, saved.node, &values);
     }
+    if (has_direction) text_element.assignDirections(tape);
     const had_any = view.saved.items.len != 0;
     view.saved.clearRetainingCapacity();
     view.extras.clearRetainingCapacity();
@@ -2469,7 +2510,7 @@ fn restoreAll(styles: *Styles, core: *Core) void {
 /// `rules.index` that match it, in any order. `computed` and `declared`
 /// are apart, so that the declared values stay readable while the
 /// computed ones are written.
-pub fn cascade(rules: *const Rules, entries: []const u32, declared: *const Style, parent: *Parent, computed: *Style) void {
+pub fn cascade(rules: *const Rules, entries: []const u32, declared: *const Style, parent: *Parent, computed: *Style) Allocator.Error!void {
     var winners: Winners = .{};
     for (entries) |entry| {
         const ranks = rules.ranks[entry];
@@ -2483,7 +2524,7 @@ pub fn cascade(rules: *const Rules, entries: []const u32, declared: *const Style
     for ([_]Style.Property{ .font_size, .line_height, .color }) |property| {
         if (order.contains(property)) {
             order.remove(property);
-            if (resolve(rules, entries, &winners, property, declared, parent, parent.color)) |value| computed.set(property, value);
+            if (resolve(rules, entries, &winners, property, declared, parent, parent.color)) |value| try computed.set(parent.arena, property, value);
         }
         parent.note(property, computed);
     }
@@ -2495,7 +2536,7 @@ pub fn cascade(rules: *const Rules, entries: []const u32, declared: *const Style
             if (winners.set.contains(whole) and !winners.ranks[@backingInt(whole)].isBelow(winners.ranks[@backingInt(property)])) continue;
         }
         const value = resolve(rules, entries, &winners, property, declared, parent, computed.color orelse parent.color) orelse continue;
-        computed.set(property, value);
+        try computed.set(parent.arena, property, value);
     }
     // No origin sets `border-color` in CSS, so a border that no rule and
     // not the element colors takes the initial `currentcolor`, where zui's
@@ -2656,8 +2697,12 @@ const Board = struct {
 };
 
 /// The style the cascade computed for the first element of view `row`.
+/// A window with no sheet gives an allocator that fails, which only an
+/// element with a rare group would ask, and the tests that read one have
+/// a sheet.
 fn firstStyle(window: *const TestWindow, row: u32) Style {
-    return Style.declared(&window.core.views.items(.tape)[row], 0);
+    const arena = if (window.core.styles) |styles| styles.rare.allocator() else testing.failing_allocator;
+    return Style.declared(arena, &window.core.views.items(.tape)[row], 0) catch @panic("out of memory");
 }
 
 test "a new sheet restyles every view and runs no body" {
@@ -2939,12 +2984,12 @@ test "a cell takes what a sibling that declared the same computed, and one that 
     // The last four cells declared alike, and the last three take what the
     // first of them computed.
     try testing.expectEqual(3, styles.stats.shared);
-    try testing.expectEqual(Color.rgb(0x0000ff), Style.declared(tape, 1).background);
-    try testing.expectEqual(geometry.Edges{}, Style.declared(tape, 1).border_widths);
-    try testing.expectEqual(Color.rgb(0x112233), Style.declared(tape, 2).background);
-    try testing.expectEqual(geometry.Edges.all(5), Style.declared(tape, 4).padding);
+    try testing.expectEqual(Color.rgb(0x0000ff), (try styles.declaredOf(tape, 1)).background);
+    try testing.expectEqual(geometry.Edges{}, (try styles.declaredOf(tape, 1)).border_widths);
+    try testing.expectEqual(Color.rgb(0x112233), (try styles.declaredOf(tape, 2)).background);
+    try testing.expectEqual(geometry.Edges.all(5), (try styles.declaredOf(tape, 4)).padding);
     for ([_]u32{ 3, 5, 6, 7, 8 }) |node| {
-        const cell = Style.declared(tape, node);
+        const cell = (try styles.declaredOf(tape, node));
         try testing.expectEqual(Color.rgb(0x00ff00), cell.background);
         try testing.expectEqual(geometry.Edges.all(1), cell.padding);
         try testing.expectEqual(geometry.Edges.all(1), cell.border_widths);
@@ -2964,6 +3009,6 @@ test "a cell takes what a sibling that declared the same computed, and one that 
     try window.frame();
     try testing.expectEqual(shared + 2, window.core.styles.?.stats.shared);
     for ([_]u32{ 5, 6, 7, 8 }) |node| {
-        try testing.expectEqual(geometry.Edges.all(if (node == 6) 3 else 1), Style.declared(tape, node).padding);
+        try testing.expectEqual(geometry.Edges.all(if (node == 6) 3 else 1), (try styles.declaredOf(tape, node)).padding);
     }
 }

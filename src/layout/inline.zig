@@ -2261,7 +2261,7 @@ const Positioned = struct {
         defer ui.close(root);
         const badge = ui.open(.{
             .position = .absolute,
-            .inset = .{ .top = .{ .fixed = 0 }, .right = .{ .fixed = 0 } },
+            .inset = &.{ .top = .{ .fixed = 0 }, .right = .{ .fixed = 0 } },
             .width = .{ .fixed = 10 },
             .height = .{ .fixed = 10 },
             .background = red,

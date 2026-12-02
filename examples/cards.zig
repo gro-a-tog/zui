@@ -93,8 +93,8 @@ fn face(ui: *zui.Ui, color: Color, label: []const u8, back: ?Mat4) void {
     const node = ui.open(.{
         .width = .{ .fixed = 180 },
         .height = .{ .fixed = 240 },
-        .grid_column = .at(1),
-        .grid_row = .at(1),
+        .grid_column = &.at(1),
+        .grid_row = &.at(1),
         .align_main = .center,
         .align_cross = .center,
         .gap = 8,

@@ -29,7 +29,7 @@ pub fn declare(ui: *zui.Ui) void {
         ui.close(ui.open(.{ .display = .block, .height = .{ .fixed = 60 }, .background = .rgb(0x93c5fd) }));
         const holder = ui.open(.{ .display = .block, .position = if (i == 1) .relative else .static, .margin = .{ .left = px(10) } });
         defer ui.close(holder);
-        ui.close(ui.open(.{ .position = .absolute, .inset = .{ .top = px(150 - @as(f32, @floatFromInt(i)) * 60), .left = px(20) }, .width = .{ .fixed = 80 }, .height = .{ .fixed = 30 }, .background = .rgb(0xf59e0b) }));
+        ui.close(ui.open(.{ .position = .absolute, .inset = &.{ .top = px(150 - @as(f32, @floatFromInt(i)) * 60), .left = px(20) }, .width = .{ .fixed = 80 }, .height = .{ .fixed = 30 }, .background = .rgb(0xf59e0b) }));
         ui.scrollTo(list, .{ .y = 1000 });
     }
 }

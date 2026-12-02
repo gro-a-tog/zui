@@ -120,10 +120,16 @@ pub const Class = struct {
 pub const Line = struct {
     text_align: ?inline_layout.TextAlign = null,
     vertical_align: ?inline_layout.VerticalAlign = null,
+    /// Which way the texts inside read, which `Ui.styleDirection` takes:
+    /// CSS's `direction` (css-writing-modes-4 §2.1).
+    direction: ?text.bidi.Direction = null,
+    /// What a paragraph's look takes as its `unicode_bidi`, and what an
+    /// inline box gives `Ui.embedInline`: CSS's `unicode-bidi` (§2.2).
+    unicode_bidi: ?text.bidi.UnicodeBidi = null,
 
     /// The look of a paragraph that this class styles.
     pub fn look(line: Line) inline_layout.Look {
-        return .{ .text_align = line.text_align orelse .start };
+        return .{ .text_align = line.text_align orelse .start, .unicode_bidi = line.unicode_bidi orelse .normal };
     }
 };
 
@@ -1314,6 +1320,13 @@ const Builder = struct {
                 .{ "start", .start }, .{ "left", .left },     .{ "end", .end },
                 .{ "right", .right }, .{ "center", .center }, .{ "justify", .justify },
             }) orelse return false;
+        } else if (eql(u8, property, "direction")) {
+            entry.class.line.direction = values.keyword(text.bidi.Direction, &.{ .{ "ltr", .left_to_right }, .{ "rtl", .right_to_left } }) orelse return false;
+        } else if (eql(u8, property, "unicode-bidi")) {
+            entry.class.line.unicode_bidi = values.keyword(text.bidi.UnicodeBidi, &.{
+                .{ "normal", .normal },               .{ "embed", .embed },                       .{ "isolate", .isolate },
+                .{ "bidi-override", .bidi_override }, .{ "isolate-override", .isolate_override }, .{ "plaintext", .plaintext },
+            }) orelse return false;
         } else if (eql(u8, property, "vertical-align")) {
             const vertical_align = values.keyword(inline_layout.VerticalAlign, &.{
                 .{ "baseline", .baseline }, .{ "middle", .middle }, .{ "top", .top },
@@ -1749,13 +1762,13 @@ const Builder = struct {
             box.margin = .{ .top = l.margin_top orelse .zero, .right = l.margin_right orelse .zero, .bottom = l.margin_bottom orelse .zero, .left = l.margin_left orelse .zero };
         }
         if (l.grid_column_start != null or l.grid_column_end != null) {
-            box.grid_column = .{ .start = l.grid_column_start orelse .auto, .end = l.grid_column_end orelse .auto };
+            box.grid_column = b.keepOne(grid.Placement, .{ .start = l.grid_column_start orelse .auto, .end = l.grid_column_end orelse .auto }) orelse return;
         }
         if (l.grid_row_start != null or l.grid_row_end != null) {
-            box.grid_row = .{ .start = l.grid_row_start orelse .auto, .end = l.grid_row_end orelse .auto };
+            box.grid_row = b.keepOne(grid.Placement, .{ .start = l.grid_row_start orelse .auto, .end = l.grid_row_end orelse .auto }) orelse return;
         }
         if (l.inset_top != null or l.inset_right != null or l.inset_bottom != null or l.inset_left != null) {
-            box.inset = .{ .top = l.inset_top orelse .auto, .right = l.inset_right orelse .auto, .bottom = l.inset_bottom orelse .auto, .left = l.inset_left orelse .auto };
+            box.inset = b.keepOne(style.Inset, .{ .top = l.inset_top orelse .auto, .right = l.inset_right orelse .auto, .bottom = l.inset_bottom orelse .auto, .left = l.inset_left orelse .auto }) orelse return;
         }
         if (l.overflow_x != null or l.overflow_y != null) {
             const used = overflowOf(l.overflow_x orelse .visible, l.overflow_y orelse .visible);
@@ -1815,7 +1828,7 @@ const Builder = struct {
         if (l.outline_width != null or l.outline_style != null or l.outline_color != null or l.outline_offset != null) {
             if (l.outline_style) |named| {
                 const outline: style.Outline = .{ .width = l.outline_width orelse 3, .style = named, .color = l.outline_color orelse .rgb(0x000000), .offset = l.outline_offset orelse 0 };
-                box.outline = @as(?style.Outline, if (named.isNone()) null else outline);
+                box.outline = if (named.isNone()) @as(?*const style.Outline, null) else b.keepOne(style.Outline, outline) orelse return;
             } else for ([_]Longhands.Name{ .outline_width, .outline_color, .outline_offset }) |name| switch (name) {
                 // Whether the element draws an outline is the cascade's to
                 // know.
@@ -4803,6 +4816,28 @@ test "a border's sides and their widths, with each side's style and color" {
     try expectReasons(app, &.{ .context, .context });
 }
 
+test "direction and unicode-bidi set which way a class's texts read and what its box opens" {
+    const app = comptime sheet(
+        \\.rtl { direction: rtl } .ltr { direction: ltr; unicode-bidi: embed } .alone { unicode-bidi: isolate }
+        \\.plain { unicode-bidi: plaintext } .over { unicode-bidi: bidi-override } .both { unicode-bidi: isolate-override }
+        \\.bad { direction: up; unicode-bidi: sideways }
+    );
+    try std.testing.expectEqual(text.bidi.Direction.right_to_left, app.class("rtl").line.direction.?);
+    try std.testing.expectEqual(text.bidi.Direction.left_to_right, app.class("ltr").line.direction.?);
+    try std.testing.expectEqual(text.bidi.UnicodeBidi.embed, app.class("ltr").line.unicode_bidi.?);
+    try std.testing.expectEqual(text.bidi.UnicodeBidi.isolate, app.class("alone").line.unicode_bidi.?);
+    try std.testing.expectEqual(text.bidi.UnicodeBidi.bidi_override, app.class("over").line.unicode_bidi.?);
+    try std.testing.expectEqual(text.bidi.UnicodeBidi.isolate_override, app.class("both").line.unicode_bidi.?);
+    // A paragraph takes `unicode-bidi` in its look.
+    try std.testing.expectEqual(inline_layout.Look{ .unicode_bidi = .plaintext }, app.class("plain").line.look());
+    // Two classes merge their lines field by field.
+    const merged = app.class("rtl").with(app.class("alone")).line;
+    try std.testing.expectEqual(text.bidi.Direction.right_to_left, merged.direction.?);
+    try std.testing.expectEqual(text.bidi.UnicodeBidi.isolate, merged.unicode_bidi.?);
+    try std.testing.expectEqual(null, app.class("bad").line.direction);
+    try expectReasons(app, &.{ .value, .value });
+}
+
 test "text-align and vertical-align set where a paragraph puts its lines and where an element stands on one" {
     const app = comptime sheet(
         \\.a { text-align: center; vertical-align: middle } .b { text-align: right; vertical-align: text-bottom } .c { text-align: justify }
@@ -4924,15 +4959,15 @@ test "a grid item's placement and its shorthands" {
         \\.d { grid-column-start: 2 col; grid-column-end: span col; grid-row-start: head }
         \\.e { grid-column: 0 } .f { grid-row: span 0 } .g { grid-column: auto / auto / auto }
     );
-    try expectSomeDeep(grid.Placement, .lines(1, 3), app.class("a").box.grid_column);
-    try expectSomeDeep(grid.Placement, .{ .start = .{ .span = .{ .count = 2 } }, .end = .{ .nth = .{ .index = -1 } } }, app.class("a").box.grid_row);
+    try expectSomeDeep(grid.Placement, .lines(1, 3), app.class("a").box.grid_column.?.?.*);
+    try expectSomeDeep(grid.Placement, .{ .start = .{ .span = .{ .count = 2 } }, .end = .{ .nth = .{ .index = -1 } } }, app.class("a").box.grid_row.?.?.*);
     // A name left out of `grid-area` repeats the name across from it.
-    try expectSomeDeep(grid.Placement, .named("main"), app.class("b").box.grid_row);
-    try expectSomeDeep(grid.Placement, .named("main"), app.class("b").box.grid_column);
-    try expectSomeDeep(grid.Placement, .{ .start = .{ .nth = .{ .index = 2 } } }, app.class("c").box.grid_row);
-    try expectSomeDeep(grid.Placement, .{ .start = .{ .ident = "side" }, .end = .{ .span = .{ .count = 3 } } }, app.class("c").box.grid_column);
-    try std.testing.expectEqualDeep(grid.Placement{ .start = .{ .nth = .{ .index = 2, .name = "col" } }, .end = .{ .span = .{ .name = "col" } } }, app.class("d").box.grid_column.?);
-    try std.testing.expectEqualDeep(grid.Placement{ .start = .{ .ident = "head" } }, app.class("d").box.grid_row.?);
+    try expectSomeDeep(grid.Placement, .named("main"), app.class("b").box.grid_row.?.?.*);
+    try expectSomeDeep(grid.Placement, .named("main"), app.class("b").box.grid_column.?.?.*);
+    try expectSomeDeep(grid.Placement, .{ .start = .{ .nth = .{ .index = 2 } } }, app.class("c").box.grid_row.?.?.*);
+    try expectSomeDeep(grid.Placement, .{ .start = .{ .ident = "side" }, .end = .{ .span = .{ .count = 3 } } }, app.class("c").box.grid_column.?.?.*);
+    try std.testing.expectEqualDeep(grid.Placement{ .start = .{ .nth = .{ .index = 2, .name = "col" } }, .end = .{ .span = .{ .name = "col" } } }, app.class("d").box.grid_column.?.?.*);
+    try std.testing.expectEqualDeep(grid.Placement{ .start = .{ .ident = "head" } }, app.class("d").box.grid_row.?.?.*);
     try expectReasons(app, &.{ .value, .value, .value });
 }
 
@@ -5053,16 +5088,16 @@ test "position, the insets and their shorthands, and z-index" {
         \\.f { position: float; z-index: 1.5; top: none }
     );
     try expectSome(style.Position, .relative, app.class("a").box.position);
-    try expectSome(style.Inset, .{ .top = .{ .fixed = 4 }, .left = .{ .percent = -0.1 } }, app.class("a").box.inset);
+    try expectSome(style.Inset, .{ .top = .{ .fixed = 4 }, .left = .{ .percent = -0.1 } }, app.class("a").box.inset.?.?.*);
     try expectSome(style.Position, .absolute, app.class("b").box.position);
-    try expectSome(style.Inset, .zero, app.class("b").box.inset);
+    try expectSome(style.Inset, .zero, app.class("b").box.inset.?.?.*);
     try expectSome(style.Position, .sticky, app.class("c").box.position);
-    try expectSome(style.Inset, .{ .top = .{ .fixed = 1 }, .right = .{ .fixed = 2 }, .bottom = .{ .fixed = 1 }, .left = .{ .fixed = 2 } }, app.class("c").box.inset);
+    try expectSome(style.Inset, .{ .top = .{ .fixed = 1 }, .right = .{ .fixed = 2 }, .bottom = .{ .fixed = 1 }, .left = .{ .fixed = 2 } }, app.class("c").box.inset.?.?.*);
     try expectSome(style.Position, .fixed, app.class("d").box.position);
-    try expectSome(style.Inset, .{ .top = .{ .fixed = 5 }, .left = .{ .fixed = 3 } }, app.class("d").box.inset);
+    try expectSome(style.Inset, .{ .top = .{ .fixed = 5 }, .left = .{ .fixed = 3 } }, app.class("d").box.inset.?.?.*);
     try expectSome(?i32, -2, app.class("d").box.z_index);
     try expectSome(?i32, null, app.class("e").box.z_index);
-    try expectSome(style.Inset, .{ .top = .{ .fixed = 1 }, .right = .{ .fixed = 2 }, .bottom = .{ .fixed = 3 }, .left = .{ .fixed = 2 } }, app.class("e").box.inset);
+    try expectSome(style.Inset, .{ .top = .{ .fixed = 1 }, .right = .{ .fixed = 2 }, .bottom = .{ .fixed = 3 }, .left = .{ .fixed = 2 } }, app.class("e").box.inset.?.?.*);
     try expectReasons(app, &.{ .value, .value, .value });
 }
 
@@ -5176,7 +5211,7 @@ test "border styles, outlines, blend modes and filters map as css-backgrounds-3,
     try std.testing.expectEqual(style.BorderStyles.all(.dashed), compiled.class("dashed").box.border.styles.?);
     try std.testing.expectEqual(style.BorderStyles{ .top = .solid, .right = .dotted, .bottom = .double, .left = .groove }, compiled.class("sides").box.border.styles.?);
     try std.testing.expectEqual(style.BorderStyles{ .top = .inset }, compiled.class("top").box.border.styles.?);
-    try std.testing.expectEqual(style.Outline{ .width = 3, .style = .dashed, .color = .rgb(0x00ff00), .offset = -2 }, compiled.class("ring").box.outline.?.?);
+    try std.testing.expectEqual(style.Outline{ .width = 3, .style = .dashed, .color = .rgb(0x00ff00), .offset = -2 }, compiled.class("ring").box.outline.?.?.*);
     try std.testing.expectEqual(style.Blend.color_dodge, compiled.class("mix").box.blend.?);
     try std.testing.expectEqualSlices(style.Filter, &.{ .{ .blur = 4 }, .{ .brightness = 1.5 }, .{ .hue_rotate = 90 }, .{ .grayscale = 1 } }, compiled.class("soft").box.filter.?);
     try std.testing.expectEqualSlices(style.Filter, &.{ .{ .blur = 6 }, .{ .saturate = 2 } }, compiled.class("frost").box.backdrop_filter.?);

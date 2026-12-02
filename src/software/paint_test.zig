@@ -172,7 +172,7 @@ test "a border with a color for each side draws each side in its color, the left
 }
 
 test "an outline draws outside the border box by its offset and takes no space" {
-    const outline: style.Box = sized(20, 20, .{ .background = blue, .outline = .{ .width = 2, .color = red, .offset = 3 } });
+    const outline: style.Box = sized(20, 20, .{ .background = blue, .outline = &.{ .width = 2, .color = red, .offset = 3 } });
     const under: style.Box = .{ .width = .fill, .height = .fill, .padding = .all(10) };
     var drawn = try draw(.{ .box = &outline, .under = &under }, .{ .w = 40, .h = 40 });
     defer drawn.deinit();

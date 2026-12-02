@@ -184,8 +184,8 @@ pub const Grid = struct {
             .node = node,
             .template = box.grid,
             .subgrid = box.subgrid,
-            .column = box.grid_column,
-            .row = box.grid_row,
+            .column = if (box.grid_column) |placement| placement.* else .{},
+            .row = if (box.grid_row) |placement| placement.* else .{},
             .justify_self = box.justify_self,
         };
     }
@@ -640,7 +640,7 @@ pub const Effect = struct {
         return .{
             .border_styles = box.border.styles,
             .border_colors = box.border.colors,
-            .outline = box.outline,
+            .outline = if (box.outline) |outline| outline.* else null,
             .backgrounds = box.backgrounds,
             .clip_path = box.clip_path,
             .filter = box.filter,
@@ -668,7 +668,7 @@ pub const Position = struct {
 
     /// What `box` declares for the element at `node`.
     pub inline fn init(node: u32, box: style.Box) Position {
-        return .{ .node = node, .position = box.position, .inset = box.inset, .z_index = box.z_index };
+        return .{ .node = node, .position = box.position, .inset = if (box.inset) |inset| inset.* else .{}, .z_index = box.z_index };
     }
 };
 

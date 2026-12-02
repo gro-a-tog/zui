@@ -17,6 +17,18 @@
 //! the cascade puts in place, or one of the CSS-wide keywords, which it
 //! resolves (css-cascade-5 §defaulting-keywords).
 //!
+//! What most elements set stays in line. The groups that few elements set,
+//! a grid's template and its lines, the transforms, the background and mask
+//! layers with the effects, the positioning and the table's fields, live
+//! out of line, as section "How zui stores them" of
+//! `docs/research/css-engine.md` designs: each is a pointer to its group,
+//! null while every field of it is at zui's default, so that an element
+//! that sets none of them copies and compares eight bytes for each. `rare`
+//! reads a group, and `set` writes a copy of it into the arena the caller
+//! hands it, which `Styles` resets with `.retain_capacity` before each
+//! restyle, so that a steady frame allocates nothing, as
+//! std/heap/ArenaAllocator.zig keeps its capacity across resets.
+//!
 //! Modelled on `std.Target.Query` and how `resolveTargetQuery` in
 //! std/zig/system.zig puts what a query sets over the native target: a
 //! struct of every property with its value, and an overlay of what one
@@ -49,7 +61,7 @@ const Style = @This();
 /// size sets this number in the commit that makes it, and the commit says
 /// why. The number holds on a 64-bit target, where a pointer takes 8
 /// bytes.
-const style_size = 936;
+const style_size = 360;
 
 comptime {
     if (@sizeOf(usize) == 8 and @sizeOf(Style) != style_size) @compileError(std.fmt.comptimePrint(
@@ -101,35 +113,16 @@ min_height: style.Length = .auto,
 max_height: style.Length = .auto,
 aspect_ratio: f32 = 0,
 box_sizing: style.BoxSizing = .border_box,
-grid_template_columns: classes.Tracks = .{},
-grid_template_rows: classes.Tracks = .{},
-grid_template_areas: []const []const u8 = &.{},
-grid_auto_columns: []const grid.TrackSize = &.{grid.TrackSize.auto},
-grid_auto_rows: []const grid.TrackSize = &.{grid.TrackSize.auto},
-grid_auto_flow: classes.AutoFlow = .{},
+/// What `align-items`, `justify-content` and `align-content` give a grid
+/// container, which a flex container's sheet sets too, and the alignments
+/// of a grid's items.
 justify_items: grid.SelfAlignment = .normal,
 grid_align_items: grid.SelfAlignment = .normal,
 grid_justify_content: grid.ContentAlignment = .normal,
 grid_align_content: grid.ContentAlignment = .normal,
-grid_column_start: grid.Line = .auto,
-grid_column_end: grid.Line = .auto,
-grid_row_start: grid.Line = .auto,
-grid_row_end: grid.Line = .auto,
 justify_self: grid.SelfAlignment = .auto,
-transform: ?space.Mat4 = null,
-transform_origin: style.Origin = .{},
-transform_style: style.TransformStyle = .flat,
-perspective: ?f32 = null,
-perspective_origin: style.Origin = .{},
-backface_visibility: style.BackfaceVisibility = .visible,
 overflow_x: classes.Overflow = .visible,
 overflow_y: classes.Overflow = .visible,
-position: style.Position = .static,
-inset_top: style.Length = .auto,
-inset_right: style.Length = .auto,
-inset_bottom: style.Length = .auto,
-inset_left: style.Length = .auto,
-z_index: ?i32 = null,
 /// The style of each side of a border, and its color, or null where the
 /// side takes `border_color`.
 border_top_style: style.BorderStyle = .solid,
@@ -145,27 +138,6 @@ outline_width: f32 = 3,
 outline_style: style.BorderStyle = .none,
 outline_color: Color = .rgb(0x000000),
 outline_offset: f32 = 0,
-/// The background layers the element's body declared, which no sheet
-/// sets: a sheet's layers come from the longhands after it, and stand in
-/// their place once a sheet gives an image.
-backgrounds: []const style.Background = &.{},
-background_image: []const style.paint.Image = &.{},
-background_size: []const style.paint.LayerSize = &.{},
-background_position: []const style.paint.Position = &.{},
-background_repeat: []const classes.Repeats = &.{},
-background_clip: []const style.paint.BoxEdge = &.{},
-background_origin: []const style.paint.BoxEdge = &.{},
-clip_path: ?*const style.ClipPath = null,
-filter: []const style.Filter = &.{},
-backdrop_filter: []const style.Filter = &.{},
-/// The mask the element's body declared, which a sheet's mask image
-/// stands in place of, as `backgrounds` does for layers.
-mask: ?*const style.Background = null,
-mask_image: []const style.paint.Image = &.{},
-mask_size: []const style.paint.LayerSize = &.{},
-mask_position: []const style.paint.Position = &.{},
-mask_repeat: []const classes.Repeats = &.{},
-blend: style.Blend = .normal,
 float: style.Float = .none,
 clear: style.Clear = .none,
 /// The shape of the pointer over the element, which its target and its
@@ -176,14 +148,143 @@ cursor: style.Cursor = .default,
 /// paragraph stands on its line.
 text_align: inline_layout.TextAlign = .start,
 vertical_align: inline_layout.VerticalAlign = .baseline,
+/// What CSS's `direction` gives the texts inside the element, as
+/// `Ui.styleDirection` declares it, or null for what the elements around
+/// hand down: it inherits, as `color` does.
+text_direction: ?text.bidi.Direction = null,
+/// What CSS's `unicode-bidi` asks of the paragraph the element opens, or
+/// of its inline box when it opens none (css-writing-modes-4 §2.2).
+unicode_bidi: text.bidi.UnicodeBidi = .normal,
+/// The rare groups, each null while every field of it is at zui's
+/// default. `rare` reads one.
+grid_template: ?*const GridTemplate = null,
+grid_lines: ?*const GridLines = null,
+transforms: ?*const Transforms = null,
+layers: ?*const Layers = null,
+placement: ?*const Placement = null,
+table: ?*const Table = null,
+
+/// The template of a grid container, which its longhands set one by one:
+/// CSS's `grid-template-*` and `grid-auto-*`.
+pub const GridTemplate = struct {
+    grid_template_columns: classes.Tracks = .{},
+    grid_template_rows: classes.Tracks = .{},
+    grid_template_areas: []const []const u8 = &.{},
+    grid_auto_columns: []const grid.TrackSize = &.{grid.TrackSize.auto},
+    grid_auto_rows: []const grid.TrackSize = &.{grid.TrackSize.auto},
+    grid_auto_flow: classes.AutoFlow = .{},
+};
+
+/// Where an item goes in its grid: the lines of CSS's `grid-column` and
+/// `grid-row`.
+pub const GridLines = struct {
+    grid_column_start: grid.Line = .auto,
+    grid_column_end: grid.Line = .auto,
+    grid_row_start: grid.Line = .auto,
+    grid_row_end: grid.Line = .auto,
+};
+
+/// The properties of css-transforms-2 that move an element's plane.
+pub const Transforms = struct {
+    transform: ?space.Mat4 = null,
+    transform_origin: style.Origin = .{},
+    transform_style: style.TransformStyle = .flat,
+    perspective: ?f32 = null,
+    perspective_origin: style.Origin = .{},
+    backface_visibility: style.BackfaceVisibility = .visible,
+};
+
+/// The background and mask layers, as their longhands give them, and the
+/// effects of `style/paint.zig` that draw an element into a texture first.
+pub const Layers = struct {
+    /// The background layers the element's body declared, which no sheet
+    /// sets: a sheet's layers come from the longhands after it, and stand
+    /// in their place once a sheet gives an image.
+    backgrounds: []const style.Background = &.{},
+    background_image: []const style.paint.Image = &.{},
+    background_size: []const style.paint.LayerSize = &.{},
+    background_position: []const style.paint.Position = &.{},
+    background_repeat: []const classes.Repeats = &.{},
+    background_clip: []const style.paint.BoxEdge = &.{},
+    background_origin: []const style.paint.BoxEdge = &.{},
+    clip_path: ?*const style.ClipPath = null,
+    filter: []const style.Filter = &.{},
+    backdrop_filter: []const style.Filter = &.{},
+    /// The mask the element's body declared, which a sheet's mask image
+    /// stands in place of, as `backgrounds` does for layers.
+    mask: ?*const style.Background = null,
+    mask_image: []const style.paint.Image = &.{},
+    mask_size: []const style.paint.LayerSize = &.{},
+    mask_position: []const style.paint.Position = &.{},
+    mask_repeat: []const classes.Repeats = &.{},
+    blend: style.Blend = .normal,
+};
+
+/// How an element is placed, its insets, and its level: css-position-3's
+/// properties and `z-index`.
+pub const Placement = struct {
+    position: style.Position = .static,
+    inset_top: style.Length = .auto,
+    inset_right: style.Length = .auto,
+    inset_bottom: style.Length = .auto,
+    inset_left: style.Length = .auto,
+    z_index: ?i32 = null,
+};
+
 /// What a table, a part of one or a caption reads, as the fields of
 /// `style.Box` of the same names say. A cell takes `vertical_align` for
 /// where its content sits.
-table_layout: style.TableLayout = .auto,
-border_collapse: style.BorderCollapse = .separate,
-border_spacing: style.BorderSpacing = .{},
-caption_side: style.CaptionSide = .top,
-empty_cells: style.EmptyCells = .show,
+pub const Table = struct {
+    table_layout: style.TableLayout = .auto,
+    border_collapse: style.BorderCollapse = .separate,
+    border_spacing: style.BorderSpacing = .{},
+    caption_side: style.CaptionSide = .top,
+    empty_cells: style.EmptyCells = .show,
+};
+
+/// The rare groups, by the names of their fields.
+pub const Rare = enum { grid_template, grid_lines, transforms, layers, placement, table };
+
+/// The struct of the rare group `name`.
+pub fn Group(comptime name: Rare) type {
+    return @typeInfo(@typeInfo(@FieldType(Style, @tagName(name))).optional.child).pointer.child;
+}
+
+/// The group that holds `property`, or null for a property of a field of
+/// the style's own.
+pub fn rareOf(comptime property: Property) ?Rare {
+    @setEvalBranchQuota(10_000);
+    for (std.enums.values(Rare)) |name| {
+        if (@hasField(Group(name), @tagName(property))) return name;
+    }
+    return null;
+}
+
+/// The type of the field that holds `property`, which is no part of
+/// another field.
+pub fn FieldOf(comptime property: Property) type {
+    const name = @tagName(property);
+    return if (rareOf(property)) |group| @FieldType(Group(group), name) else @FieldType(Style, name);
+}
+
+/// The rare group `name` of this style, at zui's defaults where the style
+/// sets none of it.
+pub inline fn rare(s: *const Style, comptime name: Rare) *const Group(name) {
+    return @field(s, @tagName(name)) orelse &@as(Group(name), .{});
+}
+
+/// Gives this style the rare group `name` with the values `group` holds,
+/// written into `arena`, or none when they are zui's defaults.
+pub fn setRare(s: *Style, arena: Allocator, comptime name: Rare, group: Group(name)) Allocator.Error!void {
+    if (eqlDeep(group, Group(name){})) {
+        @field(s, @tagName(name)) = null;
+        return;
+    }
+    const made = try arena.create(Group(name));
+    made.* = group;
+    @field(s, @tagName(name)) = made;
+}
+
 /// A width or a height as the cascade holds it: its sizing, and what a
 /// `percent` adds, as `style.Box.width_offset` says, which one declaration
 /// sets together, as `calc(50% - 20px)` computes to both.
@@ -299,6 +400,8 @@ pub const Property = enum(u8) {
     border_spacing,
     caption_side,
     empty_cells,
+    text_direction,
+    unicode_bidi,
     // The parts of a field that a longhand sets on its own, one side of
     // the padding or of a border's widths, after the fields. A part
     // cascades on its own, and goes over its field only where it ranks
@@ -341,7 +444,7 @@ pub const Property = enum(u8) {
     /// (css-cascade-5 §inherit-initial).
     pub fn isInherited(property: Property) bool {
         return switch (property) {
-            .color, .font_size, .font_weight, .line_height => true,
+            .color, .font_size, .font_weight, .line_height, .text_direction => true,
             else => false,
         };
     }
@@ -366,6 +469,7 @@ pub const Property = enum(u8) {
             .inset_bottom => "bottom",
             .inset_left => "left",
             .blend => "mix-blend-mode",
+            .text_direction => "direction",
             inline else => |tag| comptime name: {
                 var name: [@tagName(tag).len]u8 = @tagName(tag).*;
                 std.mem.replaceScalar(u8, &name, '_', '-');
@@ -376,13 +480,26 @@ pub const Property = enum(u8) {
     }
 };
 
+// Each property is a field of the style or of one rare group, or a part
+// that comes after its field, so that the cascade sets the field first.
 comptime {
-    const fields = @typeInfo(Style).@"struct".field_names;
-    for (@typeInfo(Property).@"enum".field_names[0..fields.len], fields) |property, field| {
-        std.debug.assert(std.mem.eql(u8, property, field));
+    @setEvalBranchQuota(100_000);
+    for (std.enums.values(Property)) |property| {
+        if (property.whole()) |whole| {
+            std.debug.assert(@backingInt(whole) < @backingInt(property));
+            continue;
+        }
+        var holders: usize = if (@hasField(Style, @tagName(property))) 1 else 0;
+        for (std.enums.values(Rare)) |name| {
+            if (@hasField(Group(name), @tagName(property))) holders += 1;
+        }
+        std.debug.assert(holders == 1);
     }
-    for (@typeInfo(Property).@"enum".field_names[fields.len..]) |part| {
-        std.debug.assert(@field(Property, part).whole() != null);
+    for (@typeInfo(Style).@"struct".field_names) |field| {
+        std.debug.assert(@hasField(Property, field) or @hasField(Rare, field));
+    }
+    for (std.enums.values(Rare)) |name| {
+        for (@typeInfo(Group(name)).@"struct".field_names) |field| std.debug.assert(@hasField(Property, field));
     }
 }
 
@@ -412,6 +529,8 @@ pub fn propertiesOf(name: []const u8) []const Property {
         .{ "padding-block", &.{ .padding_top, .padding_bottom } },
         .{ "padding-inline", &.{ .padding_left, .padding_right } },
         .{ "text-align", &.{.text_align} },
+        .{ "direction", &.{.text_direction} },
+        .{ "unicode-bidi", &.{.unicode_bidi} },
         .{ "vertical-align", &.{.vertical_align} },
         .{ "table-layout", &.{.table_layout} },
         .{ "border-collapse", &.{.border_collapse} },
@@ -567,6 +686,8 @@ pub const Value = union(enum) {
     spacing: style.BorderSpacing,
     caption_side: style.CaptionSide,
     empty_cells: style.EmptyCells,
+    text_direction: text.bidi.Direction,
+    unicode_bidi: text.bidi.UnicodeBidi,
 
     /// The CSS-wide keyword `name` is, compared as CSS compares keywords,
     /// or null for any other value.
@@ -636,7 +757,7 @@ pub const Value = union(enum) {
             .{ inline_layout.VerticalAlign, .vertical_align }, .{ Size, .extent },
             .{ style.TableLayout, .table_layout },             .{ style.BorderCollapse, .border_collapse },
             .{ style.BorderSpacing, .spacing },                .{ style.CaptionSide, .caption_side },
-            .{ style.EmptyCells, .empty_cells },
+            .{ style.EmptyCells, .empty_cells },               .{ text.bidi.UnicodeBidi, .unicode_bidi },
         };
         inline for (kinds) |kind| {
             if (kind[0] == T) return kind[1];
@@ -667,6 +788,7 @@ pub const initial: Style = .{
     .font_size = 16,
     .font_weight = .regular,
     .line_height = 0,
+    .text_direction = .left_to_right,
     .flex_shrink = 1,
     .box_sizing = .content_box,
     .border_top_style = .none,
@@ -677,18 +799,19 @@ pub const initial: Style = .{
 
 /// What the body of an element's view declared for the element at `node`,
 /// read back from its tape: the layout and paint columns, its decor and
-/// its records.
-pub fn declared(tape: *const Tape, node: u32) Style {
+/// its records. Its rare groups are written into `arena`.
+pub fn declared(arena: Allocator, tape: *const Tape, node: u32) Allocator.Error!Style {
     const nodes = tape.nodes.slice();
     const decor: ?Tape.Decor = if (tape.decorOf(node)) |found| tape.decors.items[found] else null;
-    var result = fromColumns(nodes.items(.layout)[node], nodes.items(.paint)[node], decor).withRecords(.of(tape, node));
+    var result = try fromColumns(arena, nodes.items(.layout)[node], nodes.items(.paint)[node], decor);
+    try result.putRecords(arena, .of(tape, node));
     result.cursor = hit.handleOf(tape, node).cursor;
     return result;
 }
 
 /// The style that an element's layout and paint columns and its decor, or
-/// none, hold, with no record.
-pub fn fromColumns(layout: Tape.Layout, paint: Tape.Paint, decor: ?Tape.Decor) Style {
+/// none, hold, with no record. Its rare groups are written into `arena`.
+pub fn fromColumns(arena: Allocator, layout: Tape.Layout, paint: Tape.Paint, decor: ?Tape.Decor) Allocator.Error!Style {
     var result: Style = .{
         .direction = layout.direction,
         .align_main = layout.align_main,
@@ -713,7 +836,7 @@ pub fn fromColumns(layout: Tape.Layout, paint: Tape.Paint, decor: ?Tape.Decor) S
         result.gradient = found.gradient;
         result.shadow = found.shadow;
         result.opacity = found.opacity;
-        result.setEffect(found.effect);
+        try result.setEffect(arena, found.effect);
     }
     result.setSideColors(if (decor) |found| found.effect.border_colors else null);
     return result;
@@ -734,7 +857,7 @@ fn setSideColors(s: *Style, colors: ?style.BorderColors) void {
 }
 
 /// Sets what an element's decor holds of `style/paint.zig`.
-fn setEffect(s: *Style, effect: Tape.Effect) void {
+fn setEffect(s: *Style, arena: Allocator, effect: Tape.Effect) Allocator.Error!void {
     s.border_top_style = effect.border_styles.top;
     s.border_right_style = effect.border_styles.right;
     s.border_bottom_style = effect.border_styles.bottom;
@@ -745,12 +868,15 @@ fn setEffect(s: *Style, effect: Tape.Effect) void {
         s.outline_color = outline.color;
         s.outline_offset = outline.offset;
     }
-    s.backgrounds = effect.backgrounds;
-    s.clip_path = effect.clip_path;
-    s.filter = effect.filter;
-    s.backdrop_filter = effect.backdrop_filter;
-    s.mask = effect.mask;
-    s.blend = effect.blend;
+    if (effect.backgrounds.len == 0 and !effect.isGroup()) return;
+    var layers = s.rare(.layers).*;
+    layers.backgrounds = effect.backgrounds;
+    layers.clip_path = effect.clip_path;
+    layers.filter = effect.filter;
+    layers.backdrop_filter = effect.backdrop_filter;
+    layers.mask = effect.mask;
+    layers.blend = effect.blend;
+    try s.setRare(arena, .layers, layers);
 }
 
 /// The decor of the element at `node` that this style computed, where
@@ -769,20 +895,21 @@ pub fn nextDecor(computed: *const Style, gpa: Allocator, rules: *Rules, declared
         decor.path = own.path;
     }
     const s = computed;
+    const l = s.rare(.layers);
     decor.effect = .{
         .border_styles = .{ .top = s.border_top_style, .right = s.border_right_style, .bottom = s.border_bottom_style, .left = s.border_left_style },
         .border_colors = classes.sideColors(s.border_color, .{ s.border_top_color, s.border_right_color, s.border_bottom_color, s.border_left_color }),
         .outline = if (s.outline_style.isNone()) null else .{ .width = s.outline_width, .style = s.outline_style, .color = s.outline_color, .offset = s.outline_offset },
-        .backgrounds = s.backgrounds,
-        .clip_path = s.clip_path,
-        .filter = s.filter,
-        .backdrop_filter = s.backdrop_filter,
-        .mask = s.mask,
-        .blend = s.blend,
+        .backgrounds = l.backgrounds,
+        .clip_path = l.clip_path,
+        .filter = l.filter,
+        .backdrop_filter = l.backdrop_filter,
+        .mask = l.mask,
+        .blend = l.blend,
     };
     var layers: [16]style.Background = undefined;
-    if (s.background_image.len != 0) {
-        const made = classes.layersOf(&layers, s.background_image[0..@min(s.background_image.len, layers.len)], s.background_size, s.background_position, s.background_repeat, s.background_clip, s.background_origin, .padding_box);
+    if (l.background_image.len != 0) {
+        const made = classes.layersOf(&layers, l.background_image[0..@min(l.background_image.len, layers.len)], l.background_size, l.background_position, l.background_repeat, l.background_clip, l.background_origin, .padding_box);
         if (classes.simpleGradient(made)) |gradient| {
             decor.gradient = gradient;
             decor.effect.backgrounds = &.{};
@@ -791,8 +918,8 @@ pub fn nextDecor(computed: *const Style, gpa: Allocator, rules: *Rules, declared
             decor.effect.backgrounds = try rules.internLayers(gpa, made);
         }
     }
-    if (s.mask_image.len != 0) {
-        const made = classes.layersOf(&layers, s.mask_image[0..1], s.mask_size, s.mask_position, s.mask_repeat, &.{}, &.{}, .border_box);
+    if (l.mask_image.len != 0) {
+        const made = classes.layersOf(&layers, l.mask_image[0..1], l.mask_size, l.mask_position, l.mask_repeat, &.{}, &.{}, .border_box);
         decor.effect.mask = &(try rules.internLayers(gpa, made))[0];
     }
     return decor;
@@ -803,17 +930,13 @@ pub fn nextDecor(computed: *const Style, gpa: Allocator, rules: *Rules, declared
 pub fn paintsAs(s: *const Style, other: *const Style) bool {
     if (!std.meta.eql(s.shadow, other.shadow) or !std.meta.eql(s.gradient, other.gradient) or s.opacity != other.opacity) return false;
     inline for (.{
-        "border_top_style",  "border_right_style", "border_bottom_style", "border_left_style",
-        "border_top_color",  "border_right_color", "border_bottom_color", "border_left_color",
-        "outline_width",     "outline_style",      "outline_color",       "outline_offset",
-        "backgrounds",       "background_image",   "background_size",     "background_position",
-        "background_repeat", "background_clip",    "background_origin",   "clip_path",
-        "filter",            "backdrop_filter",    "mask",                "mask_image",
-        "mask_size",         "mask_position",      "mask_repeat",         "blend",
+        "border_top_style", "border_right_style", "border_bottom_style", "border_left_style",
+        "border_top_color", "border_right_color", "border_bottom_color", "border_left_color",
+        "outline_width",    "outline_style",      "outline_color",       "outline_offset",
     }) |name| {
         if (!eqlDeep(@field(s, name), @field(other, name))) return false;
     }
-    return true;
+    return s.layers == other.layers or eqlDeep(s.rare(.layers).*, other.rare(.layers).*);
 }
 
 /// Whether two decors, or none, paint the same.
@@ -858,46 +981,146 @@ fn inside(insets: geometry.Edges, border: geometry.Edges) geometry.Edges {
 /// not two records.
 pub const Records = struct {
     flexbox: ?Tape.Flexbox = null,
-    grid: ?Tape.Grid = null,
-    transform: ?Tape.Transform = null,
-    clip: ?Tape.Clip = null,
-    position: ?Tape.Position = null,
+    /// The records few elements hold, each a pointer, so that an element
+    /// with none copies and compares eight bytes for each: into the tape
+    /// for what an element holds now, which a write of the tape's lists
+    /// moves, and into the arena of the restyle, as `kept` leaves them, for
+    /// what it declared.
+    grid: ?*const Tape.Grid = null,
+    transform: ?*const Tape.Transform = null,
+    clip: ?*const Tape.Clip = null,
+    position: ?*const Tape.Position = null,
     text_align: ?inline_layout.TextAlign = null,
     vertical_align: ?inline_layout.VerticalAlign = null,
+    /// The direction its record of `Tape.Inherited` holds, or null for
+    /// none, which inherits.
+    direction: ?text.bidi.Direction = null,
+    /// The `unicode-bidi` of the paragraph it opens, null when it opens
+    /// none, and of its place on a line, null with `vertical_align`.
+    paragraph_bidi: ?text.bidi.UnicodeBidi = null,
+    inline_bidi: ?text.bidi.UnicodeBidi = null,
 
-    /// The records of the element at `node`.
+    /// The records of the element at `node`, the rare ones in the tape.
     pub fn of(tape: *const Tape, node: u32) Records {
         // Written in place, so that the records go straight to where the
         // caller keeps them: a result that `of` wrote first and returned
         // took a copy of all of them, which every element restyled paid.
         const paragraphs = tape.paragraphScratch();
+        const paragraph: ?*const Tape.Paragraph = if (paragraphs) |found| (if (find(Tape.Paragraph, found.declared.items, node)) |i| &found.declared.items[i] else null) else null;
+        const alignment: ?*const Tape.InlineAlign = if (paragraphs) |found| (if (find(Tape.InlineAlign, found.alignments.items, node)) |i| &found.alignments.items[i] else null) else null;
         return .{
             .flexbox = if (find(Tape.Flexbox, tape.flexboxes.items, node)) |i| tape.flexboxes.items[i] else null,
-            .grid = if (find(Tape.Grid, tape.grids.items, node)) |i| tape.grids.items[i] else null,
-            .transform = if (tape.transformOf(node)) |i| tape.declaredTransforms()[i] else null,
-            .clip = if (tape.clipOf(node)) |i| tape.clips.items[i] else null,
-            .position = if (find(Tape.Position, tape.declaredPositions(), node)) |i| tape.declaredPositions()[i] else null,
-            .text_align = if (paragraphs) |found| (if (find(Tape.Paragraph, found.declared.items, node)) |i| found.declared.items[i].text_align else null) else null,
-            .vertical_align = if (paragraphs) |found| (if (find(Tape.InlineAlign, found.alignments.items, node)) |i| found.alignments.items[i].vertical_align else null) else null,
+            .grid = if (find(Tape.Grid, tape.grids.items, node)) |i| &tape.grids.items[i] else null,
+            .transform = if (tape.transformOf(node)) |i| &tape.declaredTransforms()[i] else null,
+            .clip = if (tape.clipOf(node)) |i| &tape.clips.items[i] else null,
+            .position = if (find(Tape.Position, tape.declaredPositions(), node)) |i| &tape.declaredPositions()[i] else null,
+            .text_align = if (paragraph) |found| found.text_align else null,
+            .vertical_align = if (alignment) |found| found.vertical_align else null,
+            .direction = if (find(Tape.Inherited, tape.inherited.items, node)) |i| tape.inherited.items[i].direction else null,
+            .paragraph_bidi = if (paragraph) |found| found.unicode_bidi else null,
+            .inline_bidi = if (alignment) |found| found.unicode_bidi else null,
         };
+    }
+
+    /// The records with each rare one copied into `arena`, so that they
+    /// outlive a write of the lists they were in.
+    pub fn kept(records: Records, arena: Allocator) Allocator.Error!Records {
+        var result = records;
+        inline for (rare_names) |name| {
+            if (@field(records, name)) |found| @field(result, name) = try copyOne(arena, found.*);
+        }
+        return result;
+    }
+
+    /// The names of the rare records.
+    const rare_names = .{ "grid", "transform", "clip", "position" };
+
+    /// The records as values, which outlive any restyle: what a view keeps
+    /// of what an element declared.
+    pub const Values = struct {
+        flexbox: ?Tape.Flexbox = null,
+        grid: ?Tape.Grid = null,
+        transform: ?Tape.Transform = null,
+        clip: ?Tape.Clip = null,
+        position: ?Tape.Position = null,
+        text_align: ?inline_layout.TextAlign = null,
+        vertical_align: ?inline_layout.VerticalAlign = null,
+        direction: ?text.bidi.Direction = null,
+        paragraph_bidi: ?text.bidi.UnicodeBidi = null,
+        inline_bidi: ?text.bidi.UnicodeBidi = null,
+
+        /// The records these values hold, the rare ones pointing at them,
+        /// good while the values stand where they are.
+        pub fn borrow(values: *const Values) Records {
+            var result: Records = undefined;
+            inline for (@typeInfo(Values).@"struct".field_names) |name| {
+                if (comptime isRare(name)) {
+                    @field(result, name) = if (@field(values, name)) |*found| found else null;
+                } else @field(result, name) = @field(values, name);
+            }
+            return result;
+        }
+
+        /// The records these values hold, the rare ones copied into
+        /// `arena`.
+        pub fn records(values: *const Values, arena: Allocator) Allocator.Error!Records {
+            var result: Records = undefined;
+            inline for (@typeInfo(Values).@"struct".field_names) |name| {
+                if (comptime isRare(name)) {
+                    @field(result, name) = if (@field(values, name)) |found| try copyOne(arena, found) else null;
+                } else @field(result, name) = @field(values, name);
+            }
+            return result;
+        }
+    };
+
+    /// The records as values.
+    pub fn toValues(records: Records) Values {
+        var result: Values = undefined;
+        inline for (@typeInfo(Values).@"struct".field_names) |name| {
+            if (comptime isRare(name)) {
+                @field(result, name) = if (@field(records, name)) |found| found.* else null;
+            } else @field(result, name) = @field(records, name);
+        }
+        return result;
+    }
+
+    fn isRare(comptime name: []const u8) bool {
+        inline for (rare_names) |rare_name| {
+            if (comptime std.mem.eql(u8, name, rare_name)) return true;
+        }
+        return false;
+    }
+
+    fn copyOne(arena: Allocator, value: anytype) Allocator.Error!*const @TypeOf(value) {
+        const made = try arena.create(@TypeOf(value));
+        made.* = value;
+        return made;
     }
 
     /// Whether two elements' records declare the same, whatever layout and
     /// paint wrote in them since.
     pub fn eql(a: Records, b: Records) bool {
         return std.meta.eql(a.flexbox, b.flexbox) and eqlGrid(a.grid, b.grid) and
-            eqlTransform(a.transform, b.transform) and eqlClip(a.clip, b.clip) and std.meta.eql(a.position, b.position) and
-            a.text_align == b.text_align and a.vertical_align == b.vertical_align;
+            eqlTransform(a.transform, b.transform) and eqlClip(a.clip, b.clip) and eqlPosition(a.position, b.position) and
+            a.text_align == b.text_align and a.vertical_align == b.vertical_align and
+            a.direction == b.direction and a.paragraph_bidi == b.paragraph_bidi and a.inline_bidi == b.inline_bidi;
     }
 
-    fn eqlGrid(a: ?Tape.Grid, b: ?Tape.Grid) bool {
+    /// Whether the element holds no record, nor a direction.
+    pub fn isEmpty(records: Records) bool {
+        return records.flexbox == null and records.grid == null and records.transform == null and records.clip == null and records.position == null and
+            records.text_align == null and records.vertical_align == null and records.direction == null;
+    }
+
+    fn eqlGrid(a: ?*const Tape.Grid, b: ?*const Tape.Grid) bool {
         const x = a orelse return b == null;
         const y = b orelse return false;
         return x.template == y.template and std.meta.eql(x.subgrid, y.subgrid) and std.meta.eql(x.column, y.column) and
             std.meta.eql(x.row, y.row) and x.justify_self == y.justify_self;
     }
 
-    fn eqlTransform(a: ?Tape.Transform, b: ?Tape.Transform) bool {
+    fn eqlTransform(a: ?*const Tape.Transform, b: ?*const Tape.Transform) bool {
         const x = a orelse return b == null;
         const y = b orelse return false;
         return std.meta.eql(x.matrix, y.matrix) and std.meta.eql(x.origin, y.origin) and x.style == y.style and
@@ -905,10 +1128,16 @@ pub const Records = struct {
             x.backface == y.backface and x.transition == y.transition and x.animation == y.animation;
     }
 
-    fn eqlClip(a: ?Tape.Clip, b: ?Tape.Clip) bool {
+    fn eqlClip(a: ?*const Tape.Clip, b: ?*const Tape.Clip) bool {
         const x = a orelse return b == null;
         const y = b orelse return false;
         return x.scroll == y.scroll;
+    }
+
+    fn eqlPosition(a: ?*const Tape.Position, b: ?*const Tape.Position) bool {
+        const x = a orelse return b == null;
+        const y = b orelse return false;
+        return std.meta.eql(x.*, y.*);
     }
 };
 
@@ -922,9 +1151,10 @@ fn find(comptime T: type, records: []const T, node: u32) ?usize {
     }.order);
 }
 
-/// The style with what `records` hold over it.
-pub fn withRecords(s: Style, records: Records) Style {
-    var result = s;
+/// Puts what `records` hold over this style, with its rare groups written
+/// into `arena`.
+pub fn putRecords(result: *Style, arena: Allocator, records: Records) Allocator.Error!void {
+    const s = result.*;
     if (records.flexbox) |flexbox| {
         result.display = switch (flexbox.display) {
             inline else => |tag| @field(classes.Display, @tagName(tag)),
@@ -951,11 +1181,13 @@ pub fn withRecords(s: Style, records: Records) Style {
         result.clear = flexbox.clear;
         result.width.offset = flexbox.width_offset;
         result.height.offset = flexbox.height_offset;
-        result.table_layout = flexbox.table_layout;
-        result.border_collapse = flexbox.border_collapse;
-        result.border_spacing = flexbox.border_spacing;
-        result.caption_side = flexbox.caption_side;
-        result.empty_cells = flexbox.empty_cells;
+        try result.setRare(arena, .table, .{
+            .table_layout = flexbox.table_layout,
+            .border_collapse = flexbox.border_collapse,
+            .border_spacing = flexbox.border_spacing,
+            .caption_side = flexbox.caption_side,
+            .empty_cells = flexbox.empty_cells,
+        });
         if (flexbox.display == .table_cell) result.vertical_align = inlineAlignOf(flexbox.vertical_align);
         if (flexbox.line_gap != 0) {
             const along = if (s.direction == .row) s.column_gap else s.row_gap;
@@ -965,12 +1197,14 @@ pub fn withRecords(s: Style, records: Records) Style {
     if (records.grid) |record| {
         if (record.template) |template| {
             if (result.display == .flex) result.display = .grid;
-            result.grid_template_columns = .{ .parts = template.columns, .is_subgrid = record.subgrid.columns };
-            result.grid_template_rows = .{ .parts = template.rows, .is_subgrid = record.subgrid.rows };
-            result.grid_template_areas = template.areas;
-            result.grid_auto_columns = template.auto_columns;
-            result.grid_auto_rows = template.auto_rows;
-            result.grid_auto_flow = .{ .flow = template.flow, .is_dense = template.is_dense };
+            try result.setRare(arena, .grid_template, .{
+                .grid_template_columns = .{ .parts = template.columns, .is_subgrid = record.subgrid.columns },
+                .grid_template_rows = .{ .parts = template.rows, .is_subgrid = record.subgrid.rows },
+                .grid_template_areas = template.areas,
+                .grid_auto_columns = template.auto_columns,
+                .grid_auto_rows = template.auto_rows,
+                .grid_auto_flow = .{ .flow = template.flow, .is_dense = template.is_dense },
+            });
             result.justify_items = template.justify_items;
             result.grid_align_items = template.align_items;
             result.grid_justify_content = template.justify_content;
@@ -978,27 +1212,33 @@ pub fn withRecords(s: Style, records: Records) Style {
             result.row_gap = fixedOf(template.row_gap);
             result.column_gap = fixedOf(template.column_gap);
         }
-        result.grid_column_start = record.column.start;
-        result.grid_column_end = record.column.end;
-        result.grid_row_start = record.row.start;
-        result.grid_row_end = record.row.end;
+        try result.setRare(arena, .grid_lines, .{
+            .grid_column_start = record.column.start,
+            .grid_column_end = record.column.end,
+            .grid_row_start = record.row.start,
+            .grid_row_end = record.row.end,
+        });
         result.justify_self = record.justify_self;
     }
     if (records.transform) |transform| {
-        result.transform = transform.matrix;
-        result.transform_origin = transform.origin;
-        result.transform_style = transform.style;
-        result.perspective = transform.perspective;
-        result.perspective_origin = transform.perspective_origin;
-        result.backface_visibility = transform.backface;
+        try result.setRare(arena, .transforms, .{
+            .transform = transform.matrix,
+            .transform_origin = transform.origin,
+            .transform_style = transform.style,
+            .perspective = transform.perspective,
+            .perspective_origin = transform.perspective_origin,
+            .backface_visibility = transform.backface,
+        });
     }
     if (records.position) |record| {
-        result.position = record.position;
-        result.inset_top = record.inset.top;
-        result.inset_right = record.inset.right;
-        result.inset_bottom = record.inset.bottom;
-        result.inset_left = record.inset.left;
-        result.z_index = record.z_index;
+        try result.setRare(arena, .placement, .{
+            .position = record.position,
+            .inset_top = record.inset.top,
+            .inset_right = record.inset.right,
+            .inset_bottom = record.inset.bottom,
+            .inset_left = record.inset.left,
+            .z_index = record.z_index,
+        });
     }
     // The clip of an element whose `display` is `none` keeps the pointer
     // out, and clips nothing that shows.
@@ -1008,7 +1248,8 @@ pub fn withRecords(s: Style, records: Records) Style {
     };
     if (records.text_align) |text_align| result.text_align = text_align;
     if (records.vertical_align) |vertical_align| result.vertical_align = vertical_align;
-    return result;
+    if (records.direction) |direction| result.text_direction = direction;
+    if (records.paragraph_bidi orelse records.inline_bidi) |unicode_bidi| result.unicode_bidi = unicode_bidi;
 }
 
 /// The `vertical-align` that puts an element on its line where a cell's
@@ -1039,28 +1280,41 @@ pub fn get(s: *const Style, property: Property) Value {
         .font_size => if (s.font_size) |size| .{ .length = size } else .inherit,
         .font_weight => if (s.font_weight) |weight| .{ .weight = weight } else .inherit,
         .line_height => if (s.line_height) |height| .{ .length = height } else .inherit,
+        .text_direction => if (s.text_direction) |direction| .{ .text_direction = direction } else .inherit,
         // A part is known here, so that it reads its side as directly as a
         // field is read and `get` stays small enough to be inlined.
         inline else => |tag| if (comptime tag.whole() != null)
             .{ .length = @field(@field(s, @tagName(tag.whole().?)), @tagName(tag.side())) }
+        else if (comptime rareOf(tag)) |group|
+            .of(FieldOf(tag), @field(s.rare(group), @tagName(tag)))
         else
-            .of(@FieldType(Style, @tagName(tag)), @field(s, @tagName(tag))),
+            .of(FieldOf(tag), @field(s, @tagName(tag))),
     };
 }
 
 /// Sets `property` to `value`, which is no keyword and of the kind the
 /// property takes. `inherit` sets an inherited property back to what it
-/// inherits.
-pub fn set(s: *Style, property: Property, value: Value) void {
+/// inherits. A property of a rare group writes a copy of the group into
+/// `arena`, unless the group stays at zui's defaults.
+pub fn set(s: *Style, arena: Allocator, property: Property, value: Value) Allocator.Error!void {
     switch (property) {
         .color => s.color = if (value == .inherit) null else value.color,
         .font_size => s.font_size = if (value == .inherit) null else value.length,
         .font_weight => s.font_weight = if (value == .inherit) null else value.weight,
         .line_height => s.line_height = if (value == .inherit) null else value.length,
+        .text_direction => s.text_direction = if (value == .inherit) null else value.text_direction,
         inline else => |tag| if (comptime tag.whole() != null) {
             @field(@field(s, @tagName(tag.whole().?)), @tagName(tag.side())) = value.length;
+        } else if (comptime rareOf(tag)) |name| {
+            const field = value.as(FieldOf(tag));
+            // A group at its defaults that keeps its default here stays
+            // none, as the `background` shorthand leaves the layers.
+            if (@field(s, @tagName(name)) == null and eqlDeep(field, @field(Group(name){}, @tagName(tag)))) return;
+            var group = s.rare(name).*;
+            @field(group, @tagName(tag)) = field;
+            try s.setRare(arena, name, group);
         } else {
-            @field(s, @tagName(tag)) = value.as(@FieldType(Style, @tagName(tag)));
+            @field(s, @tagName(tag)) = value.as(FieldOf(tag));
         },
     }
 }
@@ -1155,15 +1409,16 @@ pub fn hasDecor(s: *const Style) bool {
 
 /// The longhands of the grid this style computed, for its template.
 fn gridLonghands(s: *const Style) classes.Longhands {
+    const t = s.rare(.grid_template);
     return .{
         .row_gap = s.row_gap,
         .column_gap = s.column_gap,
-        .grid_template_columns = s.grid_template_columns,
-        .grid_template_rows = s.grid_template_rows,
-        .grid_template_areas = s.grid_template_areas,
-        .grid_auto_columns = s.grid_auto_columns,
-        .grid_auto_rows = s.grid_auto_rows,
-        .grid_auto_flow = s.grid_auto_flow,
+        .grid_template_columns = t.grid_template_columns,
+        .grid_template_rows = t.grid_template_rows,
+        .grid_template_areas = t.grid_template_areas,
+        .grid_auto_columns = t.grid_auto_columns,
+        .grid_auto_rows = t.grid_auto_rows,
+        .grid_auto_flow = t.grid_auto_flow,
         .justify_items = s.justify_items,
         .grid_align_items = s.grid_align_items,
         .grid_justify_content = s.grid_justify_content,
@@ -1181,6 +1436,7 @@ fn gridLonghands(s: *const Style) classes.Longhands {
 pub fn nextRecords(
     s: *const Style,
     gpa: Allocator,
+    arena: Allocator,
     rules: *Rules,
     tape: *const Tape,
     node: u32,
@@ -1189,6 +1445,10 @@ pub fn nextRecords(
     current: Records,
 ) Allocator.Error!Records {
     var result: Records = .{};
+    const table = s.rare(.table);
+    const lines = s.rare(.grid_lines);
+    const transforms = s.rare(.transforms);
+    const placement = s.rare(.placement);
     var gaps = s.flexGaps();
     // A gap between lines that the sheet left as the body declared it is
     // the body's own, which a gap declared alone reads as across too.
@@ -1216,11 +1476,11 @@ pub fn nextRecords(
         .clear = s.clear,
         .width_offset = s.width.offset,
         .height_offset = s.height.offset,
-        .table_layout = s.table_layout,
-        .border_collapse = s.border_collapse,
-        .border_spacing = s.border_spacing,
-        .caption_side = s.caption_side,
-        .empty_cells = s.empty_cells,
+        .table_layout = table.table_layout,
+        .border_collapse = table.border_collapse,
+        .border_spacing = table.border_spacing,
+        .caption_side = table.caption_side,
+        .empty_cells = table.empty_cells,
         .column_span = if (declared_records.flexbox) |own| own.column_span else 1,
         .row_span = if (declared_records.flexbox) |own| own.row_span else 1,
         // Only a cell reads where its content sits, so no other element
@@ -1231,8 +1491,8 @@ pub fn nextRecords(
 
     var record: Tape.Grid = .{
         .node = node,
-        .column = .{ .start = s.grid_column_start, .end = s.grid_column_end },
-        .row = .{ .start = s.grid_row_start, .end = s.grid_row_end },
+        .column = .{ .start = lines.grid_column_start, .end = lines.grid_column_end },
+        .row = .{ .start = lines.grid_row_start, .end = lines.grid_row_end },
         .justify_self = s.justify_self,
     };
     if (s.display == .grid) {
@@ -1250,7 +1510,7 @@ pub fn nextRecords(
     }
     const is_grid = record.template != null or record.subgrid.isAny() or record.justify_self != .auto or
         record.column.start != .auto or record.column.end != .auto or record.row.start != .auto or record.row.end != .auto;
-    if (declared_records.grid != null or is_grid) result.grid = record;
+    if (declared_records.grid != null or is_grid) result.grid = try Records.copyOne(arena, record);
 
     const has_box = s.display != .contents;
     const used = classes.overflowOf(s.overflow_x, s.overflow_y);
@@ -1258,12 +1518,12 @@ pub fn nextRecords(
     const groups = clips or s.opacity != 1;
     var transform: Tape.Transform = .{
         .node = node,
-        .matrix = s.transform,
-        .origin = s.transform_origin,
-        .style = if (groups) .flat else s.transform_style,
-        .perspective = s.perspective,
-        .perspective_origin = s.perspective_origin,
-        .backface = s.backface_visibility,
+        .matrix = transforms.transform,
+        .origin = transforms.transform_origin,
+        .style = if (groups) .flat else transforms.transform_style,
+        .perspective = transforms.perspective,
+        .perspective_origin = transforms.perspective_origin,
+        .backface = transforms.backface_visibility,
         .transition = if (declared_records.transform) |own| own.transition else null,
         .animation = if (declared_records.transform) |own| own.animation else null,
     };
@@ -1272,15 +1532,15 @@ pub fn nextRecords(
         transform.outer = held.outer;
         transform.plane = held.plane;
     }
-    const is_transformed = s.transform != null or s.transform_style != .flat or s.perspective != null or s.backface_visibility != .visible;
-    if (declared_records.transform != null or (is_transformed and has_box)) result.transform = transform;
+    const is_transformed = transforms.transform != null or transforms.transform_style != .flat or transforms.perspective != null or transforms.backface_visibility != .visible;
+    if (declared_records.transform != null or (is_transformed and has_box)) result.transform = try Records.copyOne(arena, transform);
 
     if (declared_records.clip != null or (clips and has_box)) {
         const key = tape.nodes.items(.key)[node];
         var clip: Tape.Clip = .{ .node = node, .key = key, .parent = Tape.Clip.none, .scroll = used.scroll };
         // A clip that scrolls keeps its offset across restyles and renders,
         // as `Tape.appendClipAssumeCapacity` keeps it across renders.
-        const held: ?Tape.Clip = current.clip orelse if (tape.clipByKey(key)) |_| null else last: {
+        const held: ?Tape.Clip = if (current.clip) |found| found.* else if (tape.clipByKey(key)) |_| null else last: {
             for (tape.last_clips.items) |last| if (last.key == key) break :last last;
             break :last null;
         };
@@ -1291,21 +1551,32 @@ pub fn nextRecords(
             clip.content = found.content;
             clip.list = found.list;
         }
-        result.clip = clip;
+        result.clip = try Records.copyOne(arena, clip);
     }
 
     const placed: Tape.Position = .{
         .node = node,
-        .position = s.position,
-        .inset = .{ .top = s.inset_top, .right = s.inset_right, .bottom = s.inset_bottom, .left = s.inset_left },
-        .z_index = s.z_index,
+        .position = placement.position,
+        .inset = .{ .top = placement.inset_top, .right = placement.inset_right, .bottom = placement.inset_bottom, .left = placement.inset_left },
+        .z_index = placement.z_index,
     };
-    if (declared_records.position != null or s.position != .static or s.z_index != null) result.position = placed;
+    if (declared_records.position != null or placement.position != .static or placement.z_index != null) result.position = try Records.copyOne(arena, placed);
 
     // Only an element that its body opened as a paragraph has lines to put
-    // in place, and the body keeps the paragraph's record.
-    if (current.text_align != null) result.text_align = s.text_align;
-    if (declared_records.vertical_align != null or s.vertical_align != .baseline) result.vertical_align = s.vertical_align;
+    // in place, and the body keeps the paragraph's record. Such an element
+    // takes `unicode-bidi` as the paragraph's, and any other as its inline
+    // box's.
+    const is_paragraph = current.text_align != null;
+    if (is_paragraph) {
+        result.text_align = s.text_align;
+        result.paragraph_bidi = s.unicode_bidi;
+    }
+    const inline_bidi = if (is_paragraph) declared_records.inline_bidi orelse .normal else s.unicode_bidi;
+    if (declared_records.vertical_align != null or s.vertical_align != .baseline or inline_bidi != .normal) {
+        result.vertical_align = s.vertical_align;
+        result.inline_bidi = inline_bidi;
+    }
+    result.direction = s.text_direction;
     return result;
 }
 
@@ -1323,22 +1594,22 @@ pub fn writeRecords(tape: *Tape, gpa: Allocator, node: u32, next: Records, curre
     } else if (current.flexbox != null) _ = tape.flexboxes.orderedRemove(find(Tape.Flexbox, tape.flexboxes.items, node).?);
 
     if (next.grid) |record| {
-        if (find(Tape.Grid, tape.grids.items, node)) |i| tape.grids.items[i] = record else {
-            try tape.appendGrid(gpa, record);
+        if (find(Tape.Grid, tape.grids.items, node)) |i| tape.grids.items[i] = record.* else {
+            try tape.appendGrid(gpa, record.*);
             moveIntoPlace(Tape.Grid, tape.grids.items);
         }
     } else if (current.grid != null) _ = tape.grids.orderedRemove(find(Tape.Grid, tape.grids.items, node).?);
 
     if (next.transform) |record| {
-        if (tape.transformOf(node)) |i| tape.declaredTransforms()[i] = record else {
-            try tape.appendTransform(gpa, record);
+        if (tape.transformOf(node)) |i| tape.declaredTransforms()[i] = record.* else {
+            try tape.appendTransform(gpa, record.*);
             moveIntoPlace(Tape.Transform, tape.declaredTransforms());
         }
     } else if (current.transform != null) _ = tape.transforms.?.orderedRemove(tape.transformOf(node).?);
 
     if (next.position) |record| {
-        if (find(Tape.Position, tape.declaredPositions(), node)) |i| tape.positionScratch().?.records.items[i] = record else {
-            try tape.appendPosition(gpa, record);
+        if (find(Tape.Position, tape.declaredPositions(), node)) |i| tape.positionScratch().?.records.items[i] = record.* else {
+            try tape.appendPosition(gpa, record.*);
             moveIntoPlace(Tape.Position, tape.positionScratch().?.records.items);
         }
     } else if (current.position != null) {
@@ -1348,11 +1619,21 @@ pub fn writeRecords(tape: *Tape, gpa: Allocator, node: u32, next: Records, curre
 
     if (next.text_align) |text_align| {
         const paragraphs = tape.paragraphScratch().?;
-        paragraphs.declared.items[find(Tape.Paragraph, paragraphs.declared.items, node).?].text_align = text_align;
+        const paragraph = &paragraphs.declared.items[find(Tape.Paragraph, paragraphs.declared.items, node).?];
+        paragraph.text_align = text_align;
+        paragraph.unicode_bidi = next.paragraph_bidi orelse .normal;
+    }
+
+    if (next.direction != current.direction) {
+        // A record that only a sheet's direction made stays with none, so
+        // that putting the declared records back allocates nothing.
+        if (find(Tape.Inherited, tape.inherited.items, node)) |i| {
+            tape.inherited.items[i].direction = next.direction;
+        } else try tape.declareDirection(gpa, node, next.direction.?);
     }
 
     if (next.vertical_align) |vertical_align| {
-        const record: Tape.InlineAlign = .{ .node = node, .vertical_align = vertical_align };
+        const record: Tape.InlineAlign = .{ .node = node, .vertical_align = vertical_align, .unicode_bidi = next.inline_bidi orelse .normal };
         const found = if (tape.paragraphScratch()) |paragraphs| find(Tape.InlineAlign, paragraphs.alignments.items, node) else null;
         if (found) |i| tape.paragraphScratch().?.alignments.items[i] = record else {
             try tape.appendInlineAlign(gpa, record);
@@ -1368,7 +1649,7 @@ pub fn writeRecords(tape: *Tape, gpa: Allocator, node: u32, next: Records, curre
             tape.clips.items[i].scroll = record.scroll;
         } else {
             try tape.clips.ensureUnusedCapacity(gpa, 1);
-            tape.clips.appendAssumeCapacity(record);
+            tape.clips.appendAssumeCapacity(record.*);
             moveIntoPlace(Tape.Clip, tape.clips.items);
             findClipParents(tape);
         }
@@ -1381,9 +1662,9 @@ pub fn writeRecords(tape: *Tape, gpa: Allocator, node: u32, next: Records, curre
 /// Puts back `saved`, what the element at `node` declared, over the
 /// records it holds now. The records it declared stayed, so this takes
 /// records away and writes others in place, and allocates nothing.
-pub fn restoreRecords(tape: *Tape, node: u32, saved: Records) void {
+pub fn restoreRecords(tape: *Tape, node: u32, saved: *const Records.Values) void {
     const current: Records = .of(tape, node);
-    writeRecords(tape, undefined, node, saved, current) catch unreachable;
+    writeRecords(tape, undefined, node, saved.borrow(), current) catch unreachable;
 }
 
 /// Moves the record that was just appended to `items`, which are in
@@ -1430,7 +1711,9 @@ test declared {
         .rect = undefined,
     });
     try tape.decors.append(std.testing.allocator, .init(0, box));
-    const found = declared(&tape, 0);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const found = try declared(arena.allocator(), &tape, 0);
     try std.testing.expectEqual(geometry.Edges.all(3), found.padding);
     try std.testing.expectEqual(geometry.Edges.all(2), found.border_widths);
     try std.testing.expectEqual(0.5, found.opacity);
@@ -1528,19 +1811,14 @@ test "a run-time sheet sets the fields and lays out as the classes compiled from
     var cascaded: TestWindow = try .init(testing.allocator, testing.io, MappedPage(false), .{}, .{ .sheet = mapped_sheet });
     defer cascaded.deinit();
     try cascaded.frame();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
     const expected = &compiled.core.views.items(.tape)[0];
     const actual = &cascaded.core.views.items(.tape)[0];
     try testing.expectEqual(expected.nodes.len, actual.nodes.len);
     for (0..expected.nodes.len) |i| {
         const node: u32 = @intCast(i);
-        const want = declared(expected, node);
-        const got = declared(actual, node);
-        inline for (@typeInfo(Style).@"struct".field_names) |name| {
-            if (!eqlDeep(@field(want, name), @field(got, name))) {
-                std.debug.print("element {d}: {s} differs\n", .{ node, name });
-                return error.TestExpectedEqual;
-            }
-        }
+        try expectSameStyle(node, &try declared(arena.allocator(), expected, node), &try declared(arena.allocator(), actual, node));
         try testing.expectEqual(expected.nodes.items(.rect)[node], actual.nodes.items(.rect)[node]);
         try expectSameRecords(.of(expected, node), .of(actual, node));
     }
@@ -1608,28 +1886,14 @@ test "a run-time sheet paints every property of style/paint.zig as the classes c
     var cascaded: TestWindow = try .init(testing.allocator, testing.io, PaintPage(false), .{}, .{ .sheet = paint_sheet });
     defer cascaded.deinit();
     try cascaded.frame();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
     const expected = &compiled.core.views.items(.tape)[0];
     const actual = &cascaded.core.views.items(.tape)[0];
     try testing.expectEqual(expected.nodes.len, actual.nodes.len);
     for (0..expected.nodes.len) |i| {
         const node: u32 = @intCast(i);
-        const want = declared(expected, node);
-        const got = declared(actual, node);
-        inline for (@typeInfo(Style).@"struct".field_names) |name| {
-            // A class's shape and mask are constants, and a sheet's are
-            // read at run time, so what they point at is compared.
-            const is_same = switch (@typeInfo(@FieldType(Style, name))) {
-                .optional => |info| if (@typeInfo(info.child) == .pointer and @typeInfo(info.child).pointer.size == .one)
-                    (if (@field(want, name)) |a| (if (@field(got, name)) |b| eqlDeep(a.*, b.*) else false) else @field(got, name) == null)
-                else
-                    eqlDeep(@field(want, name), @field(got, name)),
-                else => eqlDeep(@field(want, name), @field(got, name)),
-            };
-            if (!is_same) {
-                std.debug.print("element {d}: {s} differs\n", .{ node, name });
-                return error.TestExpectedEqual;
-            }
-        }
+        try expectSameStyle(node, &try declared(arena.allocator(), expected, node), &try declared(arena.allocator(), actual, node));
         try testing.expectEqual(expected.nodes.items(.rect)[node], actual.nodes.items(.rect)[node]);
     }
     // The sheet reached each element's decor.
@@ -1642,6 +1906,218 @@ test "a run-time sheet paints every property of style/paint.zig as the classes c
     try testing.expectEqual(style.BorderStyle.dashed, decors[7].effect.border_styles.left);
     try testing.expectEqual(3, decors[9].effect.filter.len);
     try testing.expectEqual(style.Blend.multiply, decors[9].effect.blend);
+}
+
+/// Rules that each set part of one rare group, two classes to an element,
+/// so that the cascade puts the second part over the first, as classes
+/// compose them field by field: the transforms, the placement, the table's
+/// fields, the grid's lines and the layers.
+const split_sheet =
+    \\.page { width: 300px; height: 200px; position: relative }
+    \\.turn { transform: rotate(10deg); width: 20px; height: 20px }
+    \\.pivot { transform-origin: left top; perspective: 200px }
+    \\.placed { position: absolute; width: 10px; height: 10px }
+    \\.at { top: 4px; left: 6px; z-index: 3 }
+    \\.table { display: table; border-spacing: 3px }
+    \\.collapse { border-collapse: collapse; table-layout: fixed }
+    \\.grid { display: grid; grid-template-columns: 10px 10px 10px; grid-template-rows: 10px 10px; width: 30px }
+    \\.row { grid-row-start: 2; height: 10px }
+    \\.column { grid-column-end: 3 }
+    \\.blur { filter: blur(2px); width: 10px; height: 10px }
+    \\.mix { mix-blend-mode: multiply }
+;
+
+const split_classes = classes.sheet(split_sheet);
+
+/// The page of `split_sheet` both ways: each element given the box of its
+/// two classes merged when `compiled`, and their names otherwise.
+fn SplitPage(comptime compiled: bool) type {
+    return struct {
+        pub const Props = struct {};
+
+        fn boxOf(comptime names: []const []const u8) style.Box {
+            if (compiled) {
+                var box: style.Box = .{};
+                inline for (names) |name| box = box.with(comptime split_classes.class(name).box);
+                return box;
+            }
+            const atoms = comptime list: {
+                var atoms: [names.len]Tape.Class = undefined;
+                for (names, &atoms) |name, *atom| atom.* = .named(name);
+                const final = atoms;
+                break :list &final;
+            };
+            return .{ .classes = atoms };
+        }
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const page = ui.open(boxOf(&.{"page"}));
+            defer ui.close(page);
+            ui.close(ui.open(boxOf(&.{ "turn", "pivot" })));
+            ui.close(ui.open(boxOf(&.{ "placed", "at" })));
+            ui.close(ui.open(boxOf(&.{ "table", "collapse" })));
+            const grid_box = ui.open(boxOf(&.{"grid"}));
+            ui.close(ui.open(boxOf(&.{ "row", "column" })));
+            ui.close(grid_box);
+            ui.close(ui.open(boxOf(&.{ "blur", "mix" })));
+        }
+    };
+}
+
+test "two rules that each set part of a rare group give an element both parts, as the classes compiled from them do" {
+    try testing.expectEqual(0, split_classes.unmapped.len);
+    var compiled: TestWindow = try .init(testing.allocator, testing.io, SplitPage(true), .{}, .{});
+    defer compiled.deinit();
+    try compiled.frame();
+    var cascaded: TestWindow = try .init(testing.allocator, testing.io, SplitPage(false), .{}, .{ .sheet = split_sheet });
+    defer cascaded.deinit();
+    try cascaded.frame();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const expected = &compiled.core.views.items(.tape)[0];
+    const actual = &cascaded.core.views.items(.tape)[0];
+    try testing.expectEqual(expected.nodes.len, actual.nodes.len);
+    for (0..expected.nodes.len) |i| {
+        const node: u32 = @intCast(i);
+        try expectSameStyle(node, &try declared(arena.allocator(), expected, node), &try declared(arena.allocator(), actual, node));
+        try expectSameRecords(.of(expected, node), .of(actual, node));
+        try testing.expectEqual(expected.nodes.items(.rect)[node], actual.nodes.items(.rect)[node]);
+    }
+    // Each element took the parts of both of its rules.
+    const turned = try declared(arena.allocator(), actual, 1);
+    try testing.expect(turned.rare(.transforms).transform != null);
+    try testing.expectEqual(style.Origin{ .x = 0, .y = 0 }, turned.rare(.transforms).transform_origin);
+    try testing.expectEqual(200, turned.rare(.transforms).perspective.?);
+    const placed = Records.of(actual, 2).position.?;
+    try testing.expectEqual(style.Position.absolute, placed.position);
+    try testing.expectEqual(style.Length{ .fixed = 4 }, placed.inset.top);
+    try testing.expectEqual(3, placed.z_index.?);
+    const table = Records.of(actual, 3).flexbox.?;
+    try testing.expectEqual(style.BorderSpacing.all(3), table.border_spacing);
+    try testing.expectEqual(style.BorderCollapse.collapse, table.border_collapse);
+    try testing.expectEqual(style.TableLayout.fixed, table.table_layout);
+    const lines = Records.of(actual, 5).grid.?;
+    try testing.expectEqual(grid.Line{ .nth = .{ .index = 2 } }, lines.row.start);
+    try testing.expectEqual(grid.Line{ .nth = .{ .index = 3 } }, lines.column.end);
+    const effect = actual.decors.items[actual.decorOf(6).?].effect;
+    try testing.expectEqual(1, effect.filter.len);
+    try testing.expectEqual(style.Blend.multiply, effect.blend);
+}
+
+/// A paragraph that reads right to left, with an inline box that isolates
+/// its Hebrew and reads right to left too, and a paragraph that reads in
+/// the direction of its first strong character, declared three ways: in
+/// Zig, by classes compiled from `bidi_sheet`, and by the sheet at run time.
+const bidi_sheet =
+    \\.rtl { direction: rtl; width: 200px }
+    \\.alone { direction: rtl; unicode-bidi: isolate }
+    \\.plain { unicode-bidi: plaintext; width: 200px }
+;
+
+const bidi_classes = classes.sheet(bidi_sheet);
+
+const BidiWay = enum { zig, compiled, sheet };
+
+fn BidiPage(comptime way: BidiWay) type {
+    return struct {
+        pub const Props = struct {};
+
+        fn boxOf(comptime name: []const u8) style.Box {
+            return switch (way) {
+                .zig => if (comptime std.mem.eql(u8, name, "alone")) .{} else .{ .width = .{ .fixed = 200 } },
+                .compiled => (style.Box{}).with(comptime bidi_classes.class(name).box),
+                .sheet => .{ .classes = comptime &[_]Tape.Class{.named(name)} },
+            };
+        }
+
+        /// What the class `name` sets of lines, in Zig as the sheet says
+        /// it, from its class compiled, or nothing for the sheet to set.
+        fn lineOf(comptime name: []const u8) classes.Line {
+            return switch (way) {
+                .zig => if (comptime std.mem.eql(u8, name, "rtl"))
+                    .{ .direction = .right_to_left }
+                else if (comptime std.mem.eql(u8, name, "alone"))
+                    .{ .direction = .right_to_left, .unicode_bidi = .isolate }
+                else
+                    .{ .unicode_bidi = .plaintext },
+                .compiled => comptime bidi_classes.class(name).line,
+                .sheet => .{},
+            };
+        }
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const page = ui.open(.{});
+            defer ui.close(page);
+            {
+                const line = comptime lineOf("rtl");
+                const p = ui.openParagraph(boxOf("rtl"), line.look());
+                defer ui.closeParagraph(p);
+                if (line.direction) |direction| ui.styleDirection(direction);
+                ui.write("abc ", .{});
+                const span = ui.open(boxOf("alone"));
+                const own = comptime lineOf("alone");
+                if (own.unicode_bidi) |embedding| ui.embedInline(embedding);
+                if (own.direction) |direction| ui.styleDirection(direction);
+                ui.write("\u{5e9}\u{5dc}", .{});
+                ui.close(span);
+                ui.write(" 3", .{});
+            }
+            const line = comptime lineOf("plain");
+            const p = ui.openParagraph(boxOf("plain"), line.look());
+            defer ui.closeParagraph(p);
+            ui.write("\u{5d0}\u{5d1} ok", .{});
+        }
+    };
+}
+
+test "direction and unicode-bidi from a sheet read at run time and from classes compiled from it read as declared in Zig" {
+    try testing.expectEqual(0, bidi_classes.unmapped.len);
+    var windows: [3]TestWindow = undefined;
+    inline for (.{ BidiWay.zig, BidiWay.compiled, BidiWay.sheet }, 0..) |way, i| {
+        windows[i] = try .init(testing.allocator, testing.io, BidiPage(way), .{}, .{ .sheet = if (way == .sheet) bidi_sheet else null });
+    }
+    defer for (&windows) |*window| window.deinit();
+    for (&windows) |*window| try window.frame();
+    const zig = &windows[0].core.views.items(.tape)[0];
+    // In Zig: the first paragraph and the inline box read right to left,
+    // the box isolates, and the second paragraph reads as its first strong
+    // character does.
+    try testing.expectEqual(text.bidi.Direction.right_to_left, Records.of(zig, 1).direction.?);
+    try testing.expectEqual(text.bidi.UnicodeBidi.isolate, Records.of(zig, 4).inline_bidi.?);
+    try testing.expectEqual(text.bidi.UnicodeBidi.plaintext, Records.of(zig, 7).paragraph_bidi.?);
+    for (windows[1..]) |*window| {
+        const tape = &window.core.views.items(.tape)[0];
+        try testing.expectEqual(zig.nodes.len, tape.nodes.len);
+        for (0..zig.nodes.len) |i| {
+            const node: u32 = @intCast(i);
+            const want = Records.of(zig, node);
+            const got = Records.of(tape, node);
+            try testing.expectEqual(want.direction, got.direction);
+            try testing.expectEqual(want.paragraph_bidi, got.paragraph_bidi);
+            try testing.expectEqual(want.inline_bidi orelse .normal, got.inline_bidi orelse .normal);
+            try testing.expectEqual(zig.nodes.items(.rect)[node], tape.nodes.items(.rect)[node]);
+        }
+        for (zig.texts.items, tape.texts.items) |want, got| try testing.expectEqual(want.bidi, got.bidi);
+    }
+}
+
+/// Expects two styles of element `node` that hold the same value of every
+/// property, with what a shape or a mask points at compared, since a
+/// class's are constants and a sheet's are read at run time.
+fn expectSameStyle(node: u32, want: *const Style, got: *const Style) !void {
+    for (std.enums.values(Property)) |property| {
+        const a = want.get(property);
+        const b = got.get(property);
+        const is_same = std.meta.activeTag(a) == std.meta.activeTag(b) and switch (a) {
+            .clip_path => |shape| if (shape) |x| (if (b.clip_path) |y| eqlDeep(x.*, y.*) else false) else b.clip_path == null,
+            .mask => |layer| if (layer) |x| (if (b.mask) |y| eqlDeep(x.*, y.*) else false) else b.mask == null,
+            else => eqlDeep(a, b),
+        };
+        if (!is_same) {
+            std.debug.print("element {d}: {t} differs\n", .{ node, property });
+            return error.TestExpectedEqual;
+        }
+    }
 }
 
 /// Expects records that declare the same, with the names and lists of a/// Expects records that declare the same, with the names and lists of a
@@ -1817,23 +2293,18 @@ test "a run-time sheet sets a side's padding and border, a float, the alignments
     var cascaded: TestWindow = try .init(testing.allocator, testing.io, CoveragePage(false), .{}, .{ .sheet = coverage_sheet });
     defer cascaded.deinit();
     try cascaded.frame();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
     const expected = &compiled.core.views.items(.tape)[0];
     const actual = &cascaded.core.views.items(.tape)[0];
     try testing.expectEqual(expected.nodes.len, actual.nodes.len);
     for (0..expected.nodes.len) |i| {
         const node: u32 = @intCast(i);
-        const want = declared(expected, node);
-        const got = declared(actual, node);
-        inline for (@typeInfo(Style).@"struct".field_names) |name| {
-            if (!eqlDeep(@field(want, name), @field(got, name))) {
-                std.debug.print("element {d}: {s} differs\n", .{ node, name });
-                return error.TestExpectedEqual;
-            }
-        }
+        try expectSameStyle(node, &try declared(arena.allocator(), expected, node), &try declared(arena.allocator(), actual, node));
         try testing.expectEqual(expected.nodes.items(.rect)[node], actual.nodes.items(.rect)[node]);
     }
     const nodes = actual.nodes.slice();
-    const sides = declared(actual, 1);
+    const sides = try declared(arena.allocator(), actual, 1);
     try testing.expectEqual(geometry.Edges{ .top = 4, .right = 4, .bottom = 4, .left = 12 }, sides.padding);
     try testing.expectEqual(geometry.Edges{ .top = 3, .right = 6, .bottom = 1, .left = 1 }, sides.border_widths);
     try testing.expectEqual(style.BorderStyle.dashed, sides.border_top_style);
@@ -1841,7 +2312,7 @@ test "a run-time sheet sets a side's padding and border, a float, the alignments
     // The content box starts inside the border and the padding of each side.
     try testing.expectEqual(geometry.Edges{ .top = 7, .right = 10, .bottom = 5, .left = 13 }, nodes.items(.layout)[1].padding);
     // The float stands at the left, the clear goes below it.
-    try testing.expectEqual(style.Float.left, declared(actual, 2).float);
+    try testing.expectEqual(style.Float.left, (try declared(arena.allocator(), actual, 2)).float);
     try testing.expectEqual(nodes.items(.rect)[2].y + 30, nodes.items(.rect)[3].y);
     try testing.expectEqual(hit.Handle{ .cursor = .pointer }, hit.handleOf(actual, 2));
     try testing.expect(actual.targets.items[actual.targetOf(2).?].flags.handle);
@@ -1870,12 +2341,13 @@ test "a part goes over its field only where it ranks above the declaration that 
     defer window.deinit();
     try window.frame();
     const tape = &window.core.views.items(.tape)[0];
+    const styles = window.core.styles.?;
     // The whole of `.b.c` outranks the sides of `.a`.
-    try testing.expectEqual(geometry.Edges.all(2), declared(tape, 1).padding);
-    try testing.expectEqual(geometry.Edges.all(1), declared(tape, 1).border_widths);
+    try testing.expectEqual(geometry.Edges.all(2), (try styles.declaredOf(tape, 1)).padding);
+    try testing.expectEqual(geometry.Edges.all(1), (try styles.declaredOf(tape, 1)).border_widths);
     // The sides of `.d.e` outrank the whole of `.d`.
-    try testing.expectEqual(geometry.Edges{ .top = 2, .right = 7, .bottom = 2, .left = 2 }, declared(tape, 2).padding);
-    try testing.expectEqual(geometry.Edges{ .top = 1, .right = 1, .bottom = 4, .left = 1 }, declared(tape, 2).border_widths);
+    try testing.expectEqual(geometry.Edges{ .top = 2, .right = 7, .bottom = 2, .left = 2 }, (try styles.declaredOf(tape, 2)).padding);
+    try testing.expectEqual(geometry.Edges{ .top = 1, .right = 1, .bottom = 4, .left = 1 }, (try styles.declaredOf(tape, 2)).border_widths);
 }
 
 /// A list whose sheet makes it a scroll container with a pointer's shape,
