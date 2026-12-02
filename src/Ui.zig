@@ -821,7 +821,14 @@ fn hashMount(ui: *Ui, props: anytype) u64 {
 /// element around it that set it gave, with `styleText` or by a sheet.
 ///
 /// Named for `std.Io.Writer.writeAll`, as `print` is for the writer's.
-pub fn write(ui: *Ui, bytes: []const u8, look: style.Text) void {
+///
+/// Inline, with `appendText`, so that a `look` known at compile time is
+/// resolved where the call stands, however many places call it. Left to
+/// LLVM, both were inlined while a program wrote text in one place and kept
+/// out of line once it wrote in two, and a text of the benchmark's grid of
+/// labels then cost 110 instructions more. A call costs about 2 KiB of code
+/// in a release build: 21,888 bytes for the 11 of `examples/worker.zig`.
+pub inline fn write(ui: *Ui, bytes: []const u8, look: style.Text) void {
     if (ui.err != null) return;
     const start = ui.tape.bytes.items.len;
     ui.tape.bytes.appendSlice(ui.core.gpa, bytes) catch |err| return ui.failText(err);
@@ -910,7 +917,7 @@ pub fn alignInline(ui: *Ui, value: paragraph.VerticalAlign) void {
 /// fields of every text became values known only at run time, and with the
 /// other case out of line, a call that never ran cost the benchmark's grid
 /// of labels 17 instructions a text in spills.
-fn appendText(ui: *Ui, start: usize, look: style.Text) Allocator.Error!void {
+inline fn appendText(ui: *Ui, start: usize, look: style.Text) Allocator.Error!void {
     if (ui.scope_depth != 0) {
         const outer = ui.textStyle();
         return ui.appendTextOver(start, look, outer, ui.color_source);
