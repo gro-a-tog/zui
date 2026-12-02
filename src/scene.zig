@@ -2144,15 +2144,25 @@ fn sideOwners(look: Tape.Paint, effect: Tape.Effect, in_quad: bool) [4]u8 {
 /// `BorderPainter` draws its corners. At a rounded corner, the line between
 /// two sides is antialiased where their colors there differ: two colors,
 /// or the two shades of a groove, a ridge, an inset or an outset at its
-/// top-right and bottom-left corners. At a square corner it is antialiased
-/// where a dashed or dotted side meets a side of another color or style,
-/// and elsewhere it is hard, as `sideAt` gives each pixel to one side.
+/// top-right and bottom-left corners. A border of more than one color
+/// draws each side on its own, so every rounded corner of it is
+/// antialiased, even between two sides of one color, which leaves a seam
+/// that WebKit's picture shows. At a square corner it is antialiased where
+/// a dashed or dotted side meets a side of another color or style, and
+/// elsewhere it is hard, as `sideAt` gives each pixel to one side.
 fn cornerFlags(owners: [4]u8, record: u8, styles: style.BorderStyles, radii: geometry.Corners) u8 {
     const sides: [4]style.BorderStyle = .{ styles.top, styles.right, styles.bottom, styles.left };
     const rounded: [4]bool = .{ radii.top_left > 0, radii.top_right > 0, radii.bottom_right > 0, radii.bottom_left > 0 };
     // The two sides at each corner: the top or the bottom, and the left or
     // the right.
     const pairs: [4][2]usize = .{ .{ 0, 3 }, .{ 0, 1 }, .{ 2, 1 }, .{ 2, 3 } };
+    // Whether the border's visible sides take more than one record.
+    var first_owner: u8 = no_owner;
+    var several = false;
+    for (owners) |owner| {
+        if (owner == no_owner) continue;
+        if (first_owner == no_owner) first_owner = owner else if (owner != first_owner) several = true;
+    }
     var flags: u8 = 0;
     for (pairs, 0..) |pair, corner| {
         const h, const v = pair;
@@ -2163,7 +2173,7 @@ fn cornerFlags(owners: [4]u8, record: u8, styles: style.BorderStyles, radii: geo
         const is_apart = owner_h != owner_v;
         const shades_differ = !is_apart and sides[h] == sides[v] and isShaded(sides[h]) and corner % 2 == 1;
         const is_broken = isBroken(sides[h]) or isBroken(sides[v]);
-        const blends = if (rounded[corner]) is_apart or shades_differ else is_broken and (is_apart or sides[h] != sides[v]);
+        const blends = if (rounded[corner]) is_apart or shades_differ or several else is_broken and (is_apart or sides[h] != sides[v]);
         if (!blends) continue;
         const bit = @as(u8, 1) << @intCast(corner);
         flags |= bit;
