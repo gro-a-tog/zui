@@ -2147,9 +2147,10 @@ fn sideOwners(look: Tape.Paint, effect: Tape.Effect, in_quad: bool) [4]u8 {
 /// top-right and bottom-left corners. A border of more than one color
 /// draws each side on its own, so every rounded corner of it is
 /// antialiased, even between two sides of one color, which leaves a seam
-/// that WebKit's picture shows. At a square corner it is antialiased where
-/// a dashed or dotted side meets a side of another color or style, and
-/// elsewhere it is hard, as `sideAt` gives each pixel to one side.
+/// that WebKit's picture shows. A square corner stays hard, as `sideAt`
+/// gives each pixel to one side: WebKit draws one so between solid sides,
+/// and between sides of two styles it draws a seam at some corners and not
+/// at others, by a rule `.audit/probes/paint-gaps/README.md` did not find.
 fn cornerFlags(owners: [4]u8, record: u8, styles: style.BorderStyles, radii: geometry.Corners) u8 {
     const sides: [4]style.BorderStyle = .{ styles.top, styles.right, styles.bottom, styles.left };
     const rounded: [4]bool = .{ radii.top_left > 0, radii.top_right > 0, radii.bottom_right > 0, radii.bottom_left > 0 };
@@ -2172,8 +2173,7 @@ fn cornerFlags(owners: [4]u8, record: u8, styles: style.BorderStyles, radii: geo
         if (owner_h != record and owner_v != record) continue;
         const is_apart = owner_h != owner_v;
         const shades_differ = !is_apart and sides[h] == sides[v] and isShaded(sides[h]) and corner % 2 == 1;
-        const is_broken = isBroken(sides[h]) or isBroken(sides[v]);
-        const blends = if (rounded[corner]) is_apart or shades_differ or several else is_broken and (is_apart or sides[h] != sides[v]);
+        const blends = rounded[corner] and (is_apart or shades_differ or several);
         if (!blends) continue;
         const bit = @as(u8, 1) << @intCast(corner);
         flags |= bit;
@@ -2190,11 +2190,6 @@ fn isShaded(border_style: style.BorderStyle) bool {
         .groove, .ridge, .inset, .outset => true,
         else => false,
     };
-}
-
-/// Whether a side of this style breaks into pieces.
-fn isBroken(border_style: style.BorderStyle) bool {
-    return border_style == .dashed or border_style == .dotted;
 }
 
 fn allNone(styles: style.BorderStyles) bool {
