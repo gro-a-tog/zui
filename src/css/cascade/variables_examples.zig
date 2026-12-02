@@ -129,13 +129,18 @@ test "custom properties in a cycle are guaranteed-invalid (css-variables-1 examp
         \\:root {
         \\  --one: calc(var(--two) + 20px);
         \\  --two: calc(var(--one) - 20px);
+        \\  --three: var(--four, 1px);
+        \\  --four: var(--three, 2px);
         \\}
         \\.a { padding: 5px; gap: 5px; width: 30px }
-        \\.a { padding: var(--one); gap: var(--two, 7px); width: var(--one, var(--two)) }
+        \\.a { padding: var(--one); gap: var(--two, 7px); width: var(--one, var(--two)); margin-top: var(--three, 9px) }
     );
     defer window.deinit();
     const a = computed(&window, .named("a"));
     try testing.expectEqual(Edges.all(0), a.padding);
+    // A fallback inside the cycle does not save it: both are
+    // guaranteed-invalid, and the outer fallback stands in.
+    try testing.expectEqual(style.Length{ .fixed = 9 }, a.margin_top);
     // A fallback stands in for a guaranteed-invalid custom property.
     try testing.expectEqual(7, a.row_gap);
     try testing.expectEqual(style.Sizing.auto, a.width);

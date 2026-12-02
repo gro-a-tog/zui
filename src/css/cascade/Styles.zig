@@ -2457,3 +2457,20 @@ test "a hover rule that sets what no look can starts its transitions with no bod
     try testing.expectEqual(200, (try shownSwatch(driver))[1].w);
     try testing.expectEqual(1, renders);
 }
+
+test "a restyle with no body whose new values take the transition away shows them at once" {
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Swatched, .{ .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet =
+        \\.swatch { width: 100px; height: 50px; background-color: #ff0000; transition: width 1s linear }
+        \\@media (width < 300px) { .swatch { width: 200px; transition: none } }
+    });
+    try testing.expectEqual(100, (try shownSwatch(driver))[1].w);
+    // The style after the change says no transition, so none starts
+    // (css-transitions-1 §3).
+    try driver.window.resize(.{ .w = 280, .h = 240 }, 1);
+    try harness.advance(.zero);
+    try testing.expectEqual(200, (try shownSwatch(driver))[1].w);
+    try testing.expectEqual(1, renders);
+}
