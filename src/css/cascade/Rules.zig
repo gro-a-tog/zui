@@ -1334,6 +1334,8 @@ pub fn valueOf(property: Style.Property, named: classes.Compiled.Named) ?Style.V
         .font_size => .{ .length = text.size orelse return null },
         .font_weight => .{ .weight = text.weight orelse return null },
         .line_height => .{ .length = text.line_height orelse return null },
+        .width => .{ .extent = .{ .sizing = box.width orelse return null, .offset = box.width_offset orelse 0 } },
+        .height => .{ .extent = .{ .sizing = box.height orelse return null, .offset = box.height_offset orelse 0 } },
         .text_align => .{ .text_align = named.class.line.text_align orelse return null },
         .vertical_align => .{ .vertical_align = named.class.line.vertical_align orelse return null },
         .padding_top => .{ .length = (box.padding orelse return null).top },

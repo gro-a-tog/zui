@@ -217,6 +217,10 @@ pub const Flexbox = struct {
     contain: Contain = .none,
     float: style.Float = .none,
     clear: style.Clear = .none,
+    /// What a `percent` width and height add, as `style.Box.width_offset`
+    /// and `height_offset` say.
+    width_offset: f32 = 0,
+    height_offset: f32 = 0,
 
     /// The `flexbox` of an element that declared none of it.
     pub const none = std.math.maxInt(u32);
@@ -254,6 +258,8 @@ pub const Flexbox = struct {
             .box_sizing = box.box_sizing,
             .float = box.float,
             .clear = box.clear,
+            .width_offset = box.width_offset,
+            .height_offset = box.height_offset,
         };
     }
 };

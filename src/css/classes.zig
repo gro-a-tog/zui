@@ -1211,8 +1211,18 @@ const Builder = struct {
         if (eql(u8, property, "padding")) {
             box.padding = values.edges() orelse return false;
         } else if (eql(u8, property, "width") or eql(u8, property, "height")) {
-            const sizing = values.sizing() orelse return false;
-            if (eql(u8, property, "width")) box.width = sizing else box.height = sizing;
+            // A percent sets what it adds too, so that it takes away what
+            // a class under it added. Any other size ignores what a percent
+            // adds.
+            const read = values.boxSize() orelse return false;
+            const is_percent = read.sizing == .percent;
+            if (eql(u8, property, "width")) {
+                box.width = read.sizing;
+                if (is_percent) box.width_offset = read.offset;
+            } else {
+                box.height = read.sizing;
+                if (is_percent) box.height_offset = read.offset;
+            }
         } else if (eql(u8, property, "background-color")) {
             box.background = values.color() orelse return false;
         } else if (eql(u8, property, "background")) {
@@ -2383,6 +2393,21 @@ const Values = struct {
         return resolved;
     }
 
+    /// A calculation of lengths and a percentage that the token just read
+    /// starts, as the sum of a length and a fraction that layout resolves,
+    /// which it reads past. Null, with nothing read past the token, for any
+    /// other value and for a sum with no percentage in it.
+    fn calcSum(v: *Values) ?css_values.LengthPercentage {
+        var reader = v.readerAt(v.index - 1);
+        var nodes: [css_values.max_nodes]css_values.Node = undefined;
+        var table: css_values.Table = .{ .nodes = &nodes };
+        const value = css_values.parse(&reader, .length_percentage, &table) orelse return null;
+        const sum = value.lengthPercentage(nodes[0..@min(table.len, nodes.len)], .{ .font = v.font }) orelse return null;
+        if (sum.fraction == 0) return null;
+        v.index = @intCast(reader.index);
+        return sum;
+    }
+
     fn textOf(v: *const Values, token: Token) []const u8 {
         return token.loc.slice(v.sheet.source);
     }
@@ -2482,12 +2507,15 @@ const Values = struct {
         return result;
     }
 
-    fn sizing(v: *Values) ?style.Sizing {
-        if (v.isKeyword("auto") or v.isKeyword("fit-content")) return .auto;
+    /// A width or a height: its sizing, and what it adds to a percent,
+    /// which a calculation of a length and a percentage gives.
+    fn boxSize(v: *Values) ?struct { sizing: style.Sizing, offset: f32 = 0 } {
+        if (v.isKeyword("auto") or v.isKeyword("fit-content")) return .{ .sizing = .auto };
         _ = v.next() orelse return null;
+        if (v.calcSum()) |sum| return .{ .sizing = .{ .percent = @floatCast(sum.fraction) }, .offset = @floatCast(sum.length) };
         const numeric = v.numericOf(css_values.Accepts.length_percentage.nonNegative(), null) orelse return null;
-        if (numeric.unit == .percent) return .{ .percent = @floatCast(numeric.value / 100) };
-        return .{ .fixed = @floatCast(numeric.value) };
+        if (numeric.unit == .percent) return .{ .sizing = .{ .percent = @floatCast(numeric.value / 100) } };
+        return .{ .sizing = .{ .fixed = @floatCast(numeric.value) } };
     }
 
     fn keyword(v: *Values, T: type, comptime names: []const struct { []const u8, T }) ?T {
@@ -3986,6 +4014,9 @@ test "a sheet compiled in the compiler equals the same styles written in Zig" {
             .border = .{ .widths = .all(1), .color = .rgba(0xffffff80) },
             .radius = .all(6),
             .width = .{ .percent = 0.5 },
+            // A percent width sets what it adds, as `flex-direction` sets
+            // `reverse`, so that it takes away a sum of a class under it.
+            .width_offset = 0,
             .height = .auto,
             .hover = .{ .background = .rgb(0x223344), .border_color = .rgb(0xff0000) },
             .active = .{ .background = .rgb(0x000000) },
@@ -4490,6 +4521,30 @@ test "a math function that waits keeps its tree in the side table" {
     try std.testing.expectEqual(null, width.resolve(app.calc_nodes, .{ .font = .{ .size = 16 } }, accepts));
     const height: css_values.Value = .{ .calc = calcs[1].value };
     try std.testing.expectEqual(css_values.Numeric.init(64, .px), height.resolve(app.calc_nodes, .{ .viewport = .init(.{ .width = 800, .height = 600 }) }, accepts));
+}
+
+test "a calculation of a length and a percentage is a size of both, and one that only its basis resolves waits" {
+    const app = comptime sheet(
+        \\.a { width: calc(500px + 50%); height: calc(100% - 10px) } .b { width: calc(10px + 5px) } .c { width: calc(50% + 0px) }
+        \\.d { width: calc((25% - 4px) * 2) } .e { width: min(50%, 20px) }
+    );
+    try expectSome(style.Sizing, .{ .percent = 0.5 }, app.class("a").box.width);
+    try expectSome(f32, 500, app.class("a").box.width_offset);
+    try expectSome(style.Sizing, .{ .percent = 1 }, app.class("a").box.height);
+    try expectSome(f32, -10, app.class("a").box.height_offset);
+    try expectSome(style.Sizing, .{ .fixed = 15 }, app.class("b").box.width);
+    // A width that is no percent leaves alone what a percent adds, which
+    // it ignores.
+    try std.testing.expectEqual(null, app.class("b").box.width_offset);
+    try expectSome(style.Sizing, .{ .percent = 0.5 }, app.class("c").box.width);
+    try expectSome(f32, 0, app.class("c").box.width_offset);
+    try expectSome(style.Sizing, .{ .percent = 0.5 }, app.class("d").box.width);
+    try expectSome(f32, -8, app.class("d").box.width_offset);
+    // A later percent takes away what the sum added.
+    try std.testing.expectEqual(0, (style.Box{}).with(app.class("a").box).with(app.class("c").box).width_offset);
+    // `min()` of a length and a percentage keeps its tree until layout
+    // knows the basis, which zui's field cannot hold.
+    try expectReasons(app, &.{.context});
 }
 
 test "a percentage waits for layout where zui's field holds pixels" {

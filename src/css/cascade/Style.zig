@@ -43,8 +43,8 @@ const Style = @This();
 direction: style.Direction = .column,
 align_main: style.AlignMain = .start,
 align_cross: style.AlignCross = .start,
-width: style.Sizing = .auto,
-height: style.Sizing = .auto,
+width: Size = .{},
+height: Size = .{},
 /// The padding alone, inside the border.
 padding: geometry.Edges = .{},
 /// CSS's `row-gap` and `column-gap`, which a flex container's direction
@@ -158,6 +158,13 @@ cursor: style.Cursor = .default,
 /// paragraph stands on its line.
 text_align: inline_layout.TextAlign = .start,
 vertical_align: inline_layout.VerticalAlign = .baseline,
+/// A width or a height as the cascade holds it: its sizing, and what a
+/// `percent` adds, as `style.Box.width_offset` says, which one declaration
+/// sets together, as `calc(50% - 20px)` computes to both.
+pub const Size = struct {
+    sizing: style.Sizing = .auto,
+    offset: f32 = 0,
+};
 
 /// A property the cascade sets, one for each field.
 pub const Property = enum(u8) {
@@ -518,6 +525,7 @@ pub const Value = union(enum) {
     cursor: style.Cursor,
     text_align: inline_layout.TextAlign,
     vertical_align: inline_layout.VerticalAlign,
+    extent: Size,
 
     /// The CSS-wide keyword `name` is, compared as CSS compares keywords,
     /// or null for any other value.
@@ -584,7 +592,7 @@ pub const Value = union(enum) {
             .{ ?*const style.Background, .mask },              .{ style.Blend, .blend },
             .{ style.Float, .float },                          .{ style.Clear, .clear },
             .{ style.Cursor, .cursor },                        .{ inline_layout.TextAlign, .text_align },
-            .{ inline_layout.VerticalAlign, .vertical_align },
+            .{ inline_layout.VerticalAlign, .vertical_align }, .{ Size, .extent },
         };
         inline for (kinds) |kind| {
             if (kind[0] == T) return kind[1];
@@ -641,8 +649,8 @@ pub fn fromColumns(layout: Tape.Layout, paint: Tape.Paint, decor: ?Tape.Decor) S
         .direction = layout.direction,
         .align_main = layout.align_main,
         .align_cross = layout.align_cross,
-        .width = layout.width,
-        .height = layout.height,
+        .width = .{ .sizing = layout.width },
+        .height = .{ .sizing = layout.height },
         .padding = inside(layout.padding, paint.border_widths),
         .background = paint.background,
         .border_widths = paint.border_widths,
@@ -897,6 +905,8 @@ pub fn withRecords(s: Style, records: Records) Style {
         result.box_sizing = flexbox.box_sizing;
         result.float = flexbox.float;
         result.clear = flexbox.clear;
+        result.width.offset = flexbox.width_offset;
+        result.height.offset = flexbox.height_offset;
         if (flexbox.line_gap != 0) {
             const along = if (s.direction == .row) s.column_gap else s.row_gap;
             result.setGaps(along, flexbox.line_gap);
@@ -1040,8 +1050,8 @@ pub fn layoutColumn(s: *const Style, base: Tape.Layout) Tape.Layout {
     column.direction = s.direction;
     column.align_main = s.align_main;
     column.align_cross = s.align_cross;
-    column.width = s.width;
-    column.height = s.height;
+    column.width = s.width.sizing;
+    column.height = s.height.sizing;
     column.padding = .{
         .top = s.border_widths.top + s.padding.top,
         .right = s.border_widths.right + s.padding.right,
@@ -1143,6 +1153,8 @@ pub fn nextRecords(
         .box_sizing = s.box_sizing,
         .float = s.float,
         .clear = s.clear,
+        .width_offset = s.width.offset,
+        .height_offset = s.height.offset,
     };
     if (declared_records.flexbox != null or !std.meta.eql(flexbox, Tape.Flexbox{ .node = node })) result.flexbox = flexbox;
 
