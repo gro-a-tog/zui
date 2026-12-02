@@ -359,6 +359,58 @@ test "a picture of 3000 by 3000 texels draws as tiles, with no seam" {
     }
 }
 
+test "a picture is cut by its box's rounded corners, less its padding, where its tiles reach them" {
+    const gpa = testing.allocator;
+    var runs: u32 = 0;
+    var sources: []const image.Source = &.{};
+    // A box of 100 by 60 whose corners are 20 round, a second with a
+    // padding of 6 that leaves its content box corners 14 round, a third
+    // with two round corners of different radii, and a fourth with square
+    // ones, one under the other.
+    const boxes = [_]style.Box{
+        .{ .width = .{ .fixed = 100 }, .height = .{ .fixed = 60 }, .radius = .all(20) },
+        .{ .width = .{ .fixed = 100 }, .height = .{ .fixed = 60 }, .radius = .all(20), .padding = .all(6) },
+        .{ .width = .{ .fixed = 100 }, .height = .{ .fixed = 60 }, .radius = .{ .top_left = 10, .bottom_right = 30 } },
+        .{ .width = .{ .fixed = 100 }, .height = .{ .fixed = 60 } },
+    };
+    const looks = [_]image.Look{ .{ .fit = .cover }, .{ .fit = .fill }, .{ .fit = .fill }, .{ .fit = .fill } };
+    var window: DrawnWindow = try .init(gpa, testing.io, Gallery, .{ .sources = &sources, .boxes = &boxes, .looks = &looks, .runs = &runs }, .{
+        .size = .{ .w = 100, .h = 240 },
+        .background = .rgb(0xffffff),
+    });
+    defer window.deinit();
+    const handle = try window.addImage(try makePicture(gpa, 40, 30, gray));
+    const shown: [boxes.len]image.Source = @splat(.{ .handle = handle });
+    sources = &shown;
+    try window.frame();
+
+    const records = try imageRecords(gpa, &window);
+    defer gpa.free(records);
+    try testing.expectEqual(boxes.len, records.len);
+    const fixed = scene.Record.fixed;
+    try testing.expectEqual([4]u16{ fixed(20), fixed(20), fixed(20), fixed(20) }, records[0].b);
+    try testing.expectEqual([4]u16{ fixed(14), fixed(14), fixed(14), fixed(14) }, records[1].b);
+    try testing.expectEqual([4]u16{ fixed(10), 0, fixed(30), 0 }, records[2].b);
+    // A box with square corners leaves its picture's records as they were.
+    try testing.expectEqual([4]u16{ 0, 0, 0, 0 }, records[3].b);
+
+    // The corner pixel is the window's white, the middle of the edge and
+    // the middle of the picture are its gray, and so is the square corner.
+    const renderer = &window.renderer;
+    const white: [4]u8 = .{ 0xff, 0xff, 0xff, 0xff };
+    const picture = gray(0, 0);
+    try testing.expectEqual(white, pixelAt(renderer, 0, 0));
+    try testing.expectEqual(white, pixelAt(renderer, 99, 59));
+    try testing.expectEqual(picture, pixelAt(renderer, 50, 0));
+    try testing.expectEqual(picture, pixelAt(renderer, 50, 30));
+    try testing.expectEqual(white, pixelAt(renderer, 7, 67));
+    try testing.expectEqual(picture, pixelAt(renderer, 50, 66));
+    try testing.expectEqual(picture, pixelAt(renderer, 99, 120));
+    try testing.expectEqual(white, pixelAt(renderer, 99, 179));
+    try testing.expectEqual(picture, pixelAt(renderer, 0, 180));
+    try testing.expectEqual(picture, pixelAt(renderer, 99, 239));
+}
+
 /// A window's wake queue whose loop is an event that a test waits on.
 const Inbox = struct {
     wake: input.Wake = .init(notify),
