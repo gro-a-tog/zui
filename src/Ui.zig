@@ -1466,6 +1466,31 @@ pub fn dragged(ui: *const Ui, node: Node) ?Pointer.Drag {
     };
 }
 
+/// Makes `node` droppable: a drag that carries a payload drops it on the
+/// innermost droppable element under the pointer, `isDragOver` says so
+/// while it is over it, and `dropped` hands its body the payload. A
+/// droppable element takes the pointer, as a clickable one does. It is a
+/// call and not a field of `style.Box`, since every element pays for each
+/// field of the box and few are droppable.
+pub fn acceptDrops(ui: *Ui, node: Node) void {
+    // An event pass tests nothing against what its bodies declare.
+    if (ui.mode != .render or ui.err != null) return;
+    const index = @backingInt(node);
+    const targets = &ui.tape.targets;
+    if (ui.tape.targetOf(index)) |found| {
+        targets.items[found].flags.droppable = true;
+        return;
+    }
+    const target: Tape.Target = .{ .node = index, .flags = .{ .droppable = true }, .hover = .{}, .active = .{}, .focus = .{}, .key_context = .none };
+    // Called before the element's children, as it most often is, the
+    // target goes after every other.
+    var at = targets.items.len;
+    while (at != 0 and targets.items[at - 1].node > index) at -= 1;
+    targets.insert(ui.core.gpa, at, target) catch |err| {
+        ui.err = err;
+    };
+}
+
 /// Gives the drag of `node` a payload: `value`, which a droppable element's
 /// body takes with `dropped`. Call it in an event of the drag, such as its
 /// start, which `dragged` reports. Text is a `[]const u8` and files are a
@@ -1506,9 +1531,10 @@ pub fn dragPreview(ui: *Ui, node: Node) void {
     Pointer.setPreview(ui.core, .{ .view = ui.core.views.items(.key)[ui.current], .element = ui.keyOf(node) });
 }
 
-/// Whether a drag that carries a value of type `T` is over `node`, which is
-/// `droppable`, and a release now would drop it there. A body that asks this
-/// runs again when the answer may have changed, as `isHovered` does.
+/// Whether a drag that carries a value of type `T` is over `node`, which
+/// `acceptDrops` made droppable, and a release now would drop it there. A
+/// body that asks this runs again when the answer may have changed, as
+/// `isHovered` does.
 pub fn isDragOver(ui: *Ui, node: Node, comptime T: type) bool {
     if (ui.err != null) return false;
     ui.watch(.{ .hover = true });

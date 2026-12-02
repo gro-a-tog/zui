@@ -1146,12 +1146,6 @@ pub const Box = struct {
     /// click. The pointer moving with a button held over an element that is
     /// not draggable runs no body.
     draggable: bool = false,
-    /// A drag that carries a payload drops it here: a release over it, or
-    /// over an element inside it that is not droppable itself, is a drop,
-    /// which `Ui.dropped` reports, and `Ui.isDragOver` says while a drag is
-    /// over it. A droppable element takes the pointer, as a clickable one
-    /// does.
-    droppable: bool = false,
     /// The shape of the pointer while it is over the element, or over an
     /// element inside it that declares none, and while the element is being
     /// dragged. An element with a shape takes the pointer, as a clickable
@@ -1301,7 +1295,7 @@ pub const Box = struct {
     /// whether the tape keeps a `Tape.Target` for it. A disabled element
     /// asks for no click, drag, focus or look.
     pub inline fn isTarget(box: Box) bool {
-        const takes_input = box.clickable or box.draggable or box.droppable or box.focusable or
+        const takes_input = box.clickable or box.draggable or box.focusable or
             box.hover.isSet() or box.active.isSet() or box.focus.isSet();
         return (takes_input and !box.states.contains(.disabled)) or box.cursor != .default or box.scrollable or
             box.key_context != .none or (box.scroll != .none and box.display != .contents);

@@ -25,16 +25,16 @@
 //!
 //! A drag carries a payload once the body of the dragged element hands one
 //! to `Ui.carry`: a value of any type, text, or files. The innermost
-//! element under the pointer that is `droppable` is where it would drop,
-//! which `Ui.isDragOver` asks of an element, and a release there is a drop
-//! that its body hears through `Ui.dropped`, before the drag's end. A drag
-//! that the system runs, from another program or from this app, is a drag
-//! whose payload is text or files, which arrive with the drop. A drag of
-//! text or files that leaves the window is handed to the system, which
-//! carries it on to other programs, as gpui promotes a drag that leaves
-//! its window to a drag of the platform's. An anchored element that a body
-//! names with `Ui.dragPreview` follows the pointer as the drag moves, with
-//! no body run and nothing laid out or painted.
+//! element under the pointer that `Ui.acceptDrops` made droppable is where
+//! it would drop, which `Ui.isDragOver` asks of an element, and a release
+//! there is a drop that its body hears through `Ui.dropped`, before the
+//! drag's end. A drag that the system runs, from another program or from
+//! this app, is a drag whose payload is text or files, which arrive with
+//! the drop. A drag of text or files that leaves the window is handed to
+//! the system, which carries it on to other programs, as gpui promotes a
+//! drag that leaves its window to a drag of the platform's. An anchored
+//! element that a body names with `Ui.dragPreview` follows the pointer as
+//! the drag moves, with no body run and nothing laid out or painted.
 //!
 //! The pointer's shape is the `cursor` of the innermost element it is over
 //! that declares one, or of the dragged element while a drag lasts. A new
@@ -418,7 +418,7 @@ fn systemKind(offer: input.Event.Offer) Payload.Kind {
 fn dropTarget(pointer: *const Pointer) ?Over {
     if (pointer.payload.kind == .none) return null;
     for (pointer.hovered.items) |over| {
-        if (over.flags.handle and over.handle.droppable) return over;
+        if (over.flags.droppable) return over;
     }
     return null;
 }
@@ -2120,8 +2120,9 @@ const Shelf = struct {
             }
         }
         {
-            const bin = ui.open(.{ .id = .named("bin"), .width = .{ .fixed = 80 }, .height = .{ .fixed = 60 }, .padding = .all(20), .droppable = true });
+            const bin = ui.open(.{ .id = .named("bin"), .width = .{ .fixed = 80 }, .height = .{ .fixed = 60 }, .padding = .all(20) });
             defer ui.close(bin);
+            ui.acceptDrops(bin);
             if (ui.mode == .render) {
                 log.over_bin = ui.isDragOver(bin, Card);
                 log.files_over_bin = ui.isDragOver(bin, Files);
@@ -2133,13 +2134,17 @@ const Shelf = struct {
                 @memcpy(log.first_file[0..first.len], first);
                 log.first_file_len = first.len;
             }
-            const inner = ui.open(.{ .id = .named("inner"), .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 }, .droppable = true });
+            const inner = ui.open(.{ .id = .named("inner"), .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 }, .clickable = true });
             defer ui.close(inner);
+            ui.acceptDrops(inner);
             if (ui.dropped(inner, Card)) |card| log.dropped_inner = card.id;
         }
         {
-            const texts = ui.open(.{ .id = .named("texts"), .width = .{ .fixed = 60 }, .height = .{ .fixed = 60 }, .droppable = true });
+            const texts = ui.open(.{ .id = .named("texts"), .width = .{ .fixed = 60 }, .height = .{ .fixed = 60 } });
+            ui.close(ui.open(.{ .id = .named("texts_label"), .width = .{ .fixed = 10 }, .height = .{ .fixed = 10 }, .clickable = true }));
             defer ui.close(texts);
+            // After a child that has a target of its own.
+            ui.acceptDrops(texts);
             if (ui.mode == .render) log.over_texts = ui.isDragOver(texts, []const u8);
             if (ui.dropped(texts, []const u8)) |text| {
                 @memcpy(log.text[0..text.len], text);

@@ -75,12 +75,11 @@ pub const Hit = struct {
 pub const Handle = bitpack struct(u32) {
     cursor: style.Cursor = .default,
     draggable: bool = false,
-    droppable: bool = false,
-    _: u22 = 0,
+    _: u23 = 0,
 
     /// What `box` declares.
     pub inline fn init(box: style.Box) Handle {
-        return .{ .cursor = box.cursor, .draggable = box.draggable, .droppable = box.droppable };
+        return .{ .cursor = box.cursor, .draggable = box.draggable };
     }
 };
 
