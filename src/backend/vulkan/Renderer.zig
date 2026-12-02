@@ -102,6 +102,7 @@ const scene = zui.scene;
 const space = zui.space;
 const vk = @import("ffi/vk.zig");
 pub const Context = @import("Context.zig");
+pub const PipelineCache = @import("PipelineCache.zig");
 const Effects = @import("Effects.zig");
 
 /// The renderer draws only the scene's damage, so the core works it out.
@@ -644,11 +645,11 @@ pub fn init(gpa: Allocator, io: std.Io, context: *Context, surface: zui.backend.
         commands.clear(atlas.view, @splat(0));
         commands.transition(atlas.view, .transfer_destination, .shader_read);
     }
-    var effects: Effects = try .init(device, commands, target.format(), target.size(), effectOptions(sampler));
+    var effects: Effects = try .init(device, commands, target.format(), target.size(), effectOptions(context, sampler));
     errdefer effects.deinit(gpa, device);
     try setup.finish(context, io);
 
-    var pipeline = try createPipeline(device, target.format(), atlases, sampler, effects.blank);
+    var pipeline = try createPipeline(context, target.format(), atlases, sampler, effects.blank);
     errdefer pipeline.deinit(device);
 
     var frames: [frame_count]Frame = undefined;
@@ -704,11 +705,11 @@ pub fn deinit(renderer: *Renderer) void {
 
 /// The renderer's pipeline, which reads the atlases, and in place of the
 /// layers of the effect groups, which only their passes read, `blank`.
-fn createPipeline(device: vk.Device, target_format: vk.Format, atlases: [atlas_count]vk.Image, sampler: vk.Sampler, blank: vk.Image) !vk.Pipeline {
+fn createPipeline(context: *Context, target_format: vk.Format, atlases: [atlas_count]vk.Image, sampler: vk.Sampler, blank: vk.Image) !vk.Pipeline {
     var textures: [4]vk.Pipeline.Texture = undefined;
     for (textures[0..atlas_count], atlases) |*texture, atlas| texture.* = .{ .view = atlas.view, .sampler = sampler };
     for (textures[atlas_count..]) |*texture| texture.* = .{ .view = blank.view, .sampler = sampler };
-    return .init(device, .{
+    return .init(context.device, .{
         .vertex = &vertex_shader,
         .fragment = &fragment_shader,
         .stride = @sizeOf(scene.Record),
@@ -717,12 +718,13 @@ fn createPipeline(device: vk.Device, target_format: vk.Format, atlases: [atlas_c
         .textures = &textures,
         .sets = frame_count,
         .target_format = target_format,
+        .cache = context.pipeline_cache.cache,
     });
 }
 
 /// What the effect groups' pipelines are made from: the renderer's shaders
-/// and records.
-fn effectOptions(sampler: vk.Sampler) Effects.Options {
+/// and records, and the context's pipeline cache.
+fn effectOptions(context: *Context, sampler: vk.Sampler) Effects.Options {
     return .{
         .vertex = &vertex_shader,
         .fragment = &fragment_shader,
@@ -731,13 +733,14 @@ fn effectOptions(sampler: vk.Sampler) Effects.Options {
         .push_constant_size = @sizeOf(PushConstants),
         .sampler = sampler,
         .sets = frame_count,
+        .cache = context.pipeline_cache.cache,
     };
 }
 
 /// Makes the layers of the effect groups again for the target as it is.
 fn resizeEffects(renderer: *Renderer) !void {
     const commands = try renderer.setup.begin();
-    try renderer.effects.resize(renderer.device, commands, renderer.target.format(), renderer.target.size(), effectOptions(renderer.sampler));
+    try renderer.effects.resize(renderer.device, commands, renderer.target.format(), renderer.target.size(), effectOptions(renderer.context, renderer.sampler));
     try renderer.setup.finish(renderer.context, renderer.io);
 }
 
@@ -773,7 +776,7 @@ fn replaceSwapchain(renderer: *Renderer, window: *Window, size: [2]u32) !void {
     var replacement: Window = try .init(renderer.gpa, device, renderer.surface.?, size, window);
     errdefer replacement.deinit(renderer.gpa, device);
     if (replacement.swapchain.format != window.swapchain.format) {
-        const pipeline = try createPipeline(device, replacement.swapchain.format, renderer.atlases, renderer.sampler, renderer.effects.blank);
+        const pipeline = try createPipeline(renderer.context, replacement.swapchain.format, renderer.atlases, renderer.sampler, renderer.effects.blank);
         renderer.pipeline.deinit(device);
         renderer.pipeline = pipeline;
     }
@@ -1815,6 +1818,8 @@ pub fn unpremultiply(pixels: []u8) void {
 }
 
 test {
+    _ = Context;
+    _ = PipelineCache;
     _ = @import("test.zig");
     _ = @import("software_test.zig");
     _ = @import("space_test.zig");
