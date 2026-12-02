@@ -1159,9 +1159,12 @@ noinline fn layoutStandingIn(core: *Self, system: anytype, noalias views: *const
 /// A body declares the slot again each time its parent runs, and a sheet
 /// may restyle it, so this runs before each layout of the parent.
 ///
-/// Where zui departs from CSS: a slot that grows is a leaf that grows, and
-/// gives its parent none of its view's content, where the element in its
-/// place would.
+/// A leaf whose width grows gives its parent none of its content, where the
+/// element in the slot's place gives its parent its content as the least it
+/// can be. So a slot whose element's width grows takes a width that fits
+/// its content and grows as the element would: by its weight from a basis
+/// of nothing along a row, as `grow` is along a direction, and stretched
+/// across a column, as `grow` is across one.
 fn standIn(views: *const Rows.Slice, tape: *Tape) bool {
     const nodes = tape.nodes.slice();
     const kinds = nodes.items(.kind);
@@ -1183,12 +1186,31 @@ fn standIn(views: *const Rows.Slice, tape: *Tape) bool {
         var stand: Tape.Flexbox = if (view_tape.flexboxes.items.len != 0 and view_tape.flexboxes.items[0].node == 0) view_tape.flexboxes.items[0] else .{ .node = 0 };
         stand.node = slot;
         stand.display = .contents;
+        if (first.width == .grow) growStandIn(nodes.items(.layout)[nodes.items(.parent)[slot]].direction, layouts, &stand);
         record.* = stand;
         const marks = &views.items(.dirty)[child];
         marks.takes_width = true;
         marks.takes_height = true;
     }
     return found;
+}
+
+/// Gives a slot that stands in for an element whose width grows, in a
+/// parent that lays its children out along `direction`, a width that fits
+/// its content and the flexbox that makes it grow as `grow` does: along a
+/// row, unless the element declares a flexbox of its own that grows it,
+/// and across a column, unless it declares where it goes across.
+fn growStandIn(direction: @FieldType(Tape.Layout, "direction"), layouts: *Tape.Layout, stand: *Tape.Flexbox) void {
+    const weight = layouts.width.grow;
+    layouts.width = .auto;
+    switch (direction) {
+        .row => if (stand.flex.grow == 0 and stand.flex.basis == .auto) {
+            stand.flex = .{ .grow = weight, .basis = .{ .fixed = 0 } };
+        },
+        .column => if (stand.align_self == .auto) {
+            stand.align_self = .stretch;
+        },
+    }
 }
 
 /// Whether slot `slot` of `tape` has a `display` of `contents`.
@@ -2440,6 +2462,43 @@ test "a slot whose display is contents makes no box, and the first element of it
     const wider = try window.renderer.records(gpa);
     defer gpa.free(wider);
     try testing.expectEqual(Rect{ .x = 45, .y = 25, .w = 250, .h = 90 }, wider[2].rect);
+}
+
+/// `Contents` whose view's element holds a box wider than the pane would be.
+const WideContents = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *WideContents, ui: *Ui, _: Props) !void {
+        const row = ui.open(.{ .direction = .row, .width = .fill, .height = .fill });
+        defer ui.close(row);
+        ui.close(ui.open(.{ .width = .{ .fixed = 40 }, .height = .fill, .background = .rgb(0xa) }));
+        const pane = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(pane);
+        _ = ui.mount(Note, .{}, .{ .display = .contents });
+    }
+
+    const Note = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Note, ui: *Ui, _: Note.Props) !void {
+            const page = ui.open(.{ .width = .fill, .flex = .{ .grow = 1 }, .margin = .all(5), .background = .rgb(0xc) });
+            defer ui.close(page);
+            ui.close(ui.open(.{ .width = .{ .fixed = 200 }, .height = .{ .fixed = 10 }, .background = .rgb(0xd) }));
+        }
+    };
+};
+
+test "a slot whose display is contents and whose view grows gives its parent the view's content, as the element in its place would (css-display-3 2.5)" {
+    const gpa = testing.allocator;
+    var window: TestWindow = try .init(gpa, testing.io, WideContents, .{}, .{ .size = .{ .w = 200, .h = 100 } });
+    defer window.deinit();
+    try window.frame();
+    // The pane is never narrower than its content, which is the view's
+    // element: 200 and its margins, past the 160 the row leaves it.
+    const records = try window.renderer.records(gpa);
+    defer gpa.free(records);
+    try testing.expectEqual(Rect{ .x = 45, .y = 5, .w = 200, .h = 90 }, records[1].rect);
+    try testing.expectEqual(Rect{ .x = 45, .y = 5, .w = 200, .h = 10 }, records[2].rect);
 }
 
 test "a resize lays out what takes its size from the window, and the renderer hears the size in device pixels" {
