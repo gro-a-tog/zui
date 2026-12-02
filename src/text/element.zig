@@ -218,22 +218,34 @@ fn shapeParagraph(
     scale: f32,
 ) @TypeOf(system.*).Error!void {
     const kept = &paragraphs.kept.items[p];
-    const hash = hashParagraph(tape, paragraphs, p, scale);
-    if (kept.is_shaped and kept.content_hash == hash) return;
+    if (kept.is_shaped) {
+        var same: Compare = .{ .noted = kept.inputs.items };
+        visitInputs(tape, paragraphs, p, scale, &same);
+        if (same.isSame()) return;
+    }
     kept.is_shaped = false;
     kept.limit = std.math.nan(f32);
     try buildParagraph(system, gpa, tape, paragraphs, p, scale);
-    kept.content_hash = hash;
+    kept.inputs.clearRetainingCapacity();
+    var note: Note = .{ .gpa = paragraphs.gpa, .inputs = &kept.inputs };
+    visitInputs(tape, paragraphs, p, scale, &note);
+    try note.check();
+    kept.contents +%= 1;
     kept.is_shaped = true;
 }
 
-/// A hash of everything that building the content of paragraph `p` reads:
-/// the scale, and for each element inside it, its kind, its place in the
-/// tree, and the bytes, the font, the size and the line height of a run,
-/// the edges of an inline box, the size of an atomic inline, and the
-/// vertical alignment it declared. Colors are left out, since they change
-/// no glyph and no line.
-fn hashParagraph(tape: *const Tape, paragraphs: *const inline_layout.Scratch, p: u32, scale: f32) u64 {
+/// Hands `sink` everything that building the content of paragraph `p`
+/// reads, as bytes: the scale, and for each element inside it, its kind,
+/// its place in the tree, and the bytes, the font, the size and the line
+/// height of a run, the edges of an inline box, the size of an atomic
+/// inline, and the vertical alignment it declared. Colors are left out,
+/// since they change no glyph and no line.
+///
+/// A sink declares `update`, as `std.hash.Wyhash` does, so that the same
+/// walk notes the inputs once and compares them every render after: a
+/// comparison is exact, and cost a frame of a paragraph that did not change
+/// a sixth of what hashing every byte did.
+fn visitInputs(tape: *const Tape, paragraphs: *const inline_layout.Scratch, p: u32, scale: f32, sink: anytype) void {
     const declared = paragraphs.declared.items[p];
     const kept = &paragraphs.kept.items[p];
     const nodes = tape.nodes.slice();
@@ -241,44 +253,85 @@ fn hashParagraph(tape: *const Tape, paragraphs: *const inline_layout.Scratch, p:
     const ends = nodes.items(.end);
     const payloads = nodes.items(.payload);
     const layouts = nodes.items(.layout);
-    var hasher: std.hash.Wyhash = .init(0);
-    hashValue(&hasher, scale);
-    hashValue(&hasher, @backingInt(declared.text_align));
+    sinkValue(sink, scale);
+    sinkValue(sink, @backingInt(declared.text_align));
     for (declared.node + 1..ends[declared.node]) |n| {
-        hashValue(&hasher, @as(u8, @backingInt(kinds[n])));
-        hashValue(&hasher, ends[n] - @as(u32, @intCast(n)));
-        hashValue(&hasher, @backingInt(paragraphs.alignmentOf(@intCast(n))));
+        const head: [3]u32 = .{ @backingInt(kinds[n]), ends[n] - @as(u32, @intCast(n)), @backingInt(paragraphs.alignmentOf(@intCast(n))) };
+        sinkValue(sink, head);
         switch (kinds[n]) {
             .text => {
                 const run = tape.texts.items[payloads[n]];
-                hashValue(&hasher, @backingInt(run.font.family));
-                hashValue(&hasher, @as(u8, @backingInt(run.font.weight)));
-                hashValue(&hasher, @intFromBool(run.font.italic));
-                hashValue(&hasher, run.size);
-                hashValue(&hasher, run.line_height);
-                hashValue(&hasher, run.len);
-                hasher.update(tape.textBytes(run));
+                const look: [6]u32 = .{
+                    @backingInt(run.font.family),
+                    @backingInt(run.font.weight),
+                    @intFromBool(run.font.italic),
+                    @bitCast(run.size),
+                    @bitCast(run.line_height),
+                    run.len,
+                };
+                sinkValue(sink, look);
+                sink.update(tape.textBytes(run));
             },
             .box => {
-                hashValue(&hasher, layouts[n].padding);
                 const margin = horizontalMargins(tape, @intCast(n));
-                hashValue(&hasher, margin[0]);
-                hashValue(&hasher, margin[1]);
+                const edges = layouts[n].padding;
+                sinkValue(sink, [6]f32{ edges.top, edges.right, edges.bottom, edges.left, margin[0], margin[1] });
             },
-            .icon => hashValue(&hasher, iconSize(layouts[n])),
+            .icon => sinkValue(sink, iconSize(layouts[n])),
             .slot => {
                 const offset = n - declared.node - 1;
                 const size: geometry.Size = if (offset < kept.sizes.items.len) kept.sizes.items[offset] else .{};
-                hashValue(&hasher, size);
+                sinkValue(sink, size);
             },
         }
     }
-    return hasher.final();
 }
 
-fn hashValue(hasher: *std.hash.Wyhash, value: anytype) void {
-    hasher.update(std.mem.asBytes(&value));
+fn sinkValue(sink: anytype, value: anytype) void {
+    sink.update(std.mem.asBytes(&value));
 }
+
+/// A sink of `visitInputs` that tells whether the inputs are those noted.
+const Compare = struct {
+    noted: []const u8,
+    at: usize = 0,
+    is_different: bool = false,
+
+    fn update(compare: *Compare, bytes: []const u8) void {
+        if (compare.is_different) return;
+        const end = compare.at + bytes.len;
+        if (end > compare.noted.len or !std.mem.eql(u8, compare.noted[compare.at..end], bytes)) {
+            compare.is_different = true;
+            return;
+        }
+        compare.at = end;
+    }
+
+    fn isSame(compare: *const Compare) bool {
+        return !compare.is_different and compare.at == compare.noted.len;
+    }
+};
+
+/// A sink of `visitInputs` that notes the inputs, for `Compare` to read.
+/// It keeps the first failure to grow, since a sink's `update` returns
+/// nothing, as a `std.Io.Writer` keeps the error of its sink for the call
+/// that flushes.
+const Note = struct {
+    gpa: Allocator,
+    inputs: *std.ArrayList(u8),
+    failure: ?Allocator.Error = null,
+
+    fn update(note: *Note, bytes: []const u8) void {
+        if (note.failure != null) return;
+        note.inputs.appendSlice(note.gpa, bytes) catch |err| {
+            note.failure = err;
+        };
+    }
+
+    fn check(note: *const Note) Allocator.Error!void {
+        if (note.failure) |err| return err;
+    }
+};
 
 /// The size an icon declared, as `Ui.icon` declares one: a fixed width and
 /// height.
@@ -463,7 +516,7 @@ fn buildParagraph(
             item_end = shaped.units.items[end].text_end;
         }
         if (item_end > unit.text_start) {
-            const ref = try system.line(gpa, .none, shaped.text.items[unit.text_start..item_end], run.font, run.size * scale, null);
+            const ref = try system.item(gpa, shaped.text.items[unit.text_start..item_end], run.font, run.size * scale, opportunities.items, unit.text_start);
             try builder.addItem(own_gpa, unit.text_start, system.lines.at(ref).glyphs);
         }
         u = end;
@@ -541,10 +594,10 @@ fn layOutParagraph(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32
     const own_gpa = paragraphs.gpa;
     const declared = paragraphs.declared.items[p];
     const kept = &paragraphs.kept.items[p];
-    if (kept.laid_hash == kept.content_hash and kept.limit == limit and kept.text_align == declared.text_align) return;
+    if (kept.laid_contents == kept.contents and kept.limit == limit and kept.text_align == declared.text_align) return;
     const content_view = kept.shaped.content();
     try kept.lines.layOut(own_gpa, content_view, limit, declared.text_align);
-    kept.laid_hash = kept.content_hash;
+    kept.laid_contents = kept.contents;
     kept.limit = limit;
     kept.text_align = declared.text_align;
     kept.layouts +%= 1;
@@ -611,15 +664,31 @@ pub fn paintRun(
     // calls on the path of every text: a second caller kept LLVM from
     // inlining them there.
     try out.ensureTotalCapacity(gpa, out.items.len + records.len);
-    const placed = out.addManyAsSliceAssumeCapacity(records.len);
-    @memcpy(placed, records);
-    const image_tint: geometry.Color = .{ .r = 255, .g = 255, .b = 255, .a = run.color.a };
-    for (placed, records) |*to, from| {
-        to.rect.x = from.rect.x + origin.x;
-        to.rect.y = from.rect.y + origin.y;
-        to.color = if (from.kind == .glyph) run.color else image_tint;
-    }
+    placeRecords(out.addManyAsSliceAssumeCapacity(records.len), records, origin, run.color);
     run.end_record = @intCast(out.items.len);
+}
+
+/// Writes `records` into `placed` moved by `origin`, each glyph in `color`
+/// and each image tinted by its alpha, in one pass of three vectors to a
+/// record. A copy and then a pass that writes the fields, as `System.emit`
+/// does, reads and writes each record twice, and took two thirds of the
+/// frame of a paragraph that did not change.
+fn placeRecords(placed: []scene.Record, records: []const scene.Record, origin: geometry.Point, color: geometry.Color) void {
+    const Lanes = @Vector(4, u32);
+    const Floats = @Vector(4, f32);
+    const glyph_color = std.mem.bytesToValue(u32, std.mem.asBytes(&color));
+    const tint: geometry.Color = .{ .r = 255, .g = 255, .b = 255, .a = color.a };
+    const image_tint = std.mem.bytesToValue(u32, std.mem.asBytes(&tint));
+    const moved: Floats = .{ origin.x, origin.y, 0, 0 };
+    const glyph_kind: u32 = @backingInt(scene.Record.Kind.glyph);
+    for (placed, records) |*to, *from| {
+        const parts = std.mem.bytesToValue([3]Lanes, std.mem.asBytes(from));
+        const rect: Floats = @bitCast(parts[0]);
+        var rest = parts[2];
+        rest[0] = if (rest[2] & 0xff == glyph_kind) glyph_color else image_tint;
+        const written: [3]Lanes = .{ @bitCast(rect + moved), parts[1], rest };
+        to.* = std.mem.bytesToValue(scene.Record, std.mem.asBytes(&written));
+    }
 }
 
 fn orderUnit(element: u32, unit: inline_layout.Unit) std.math.Order {
@@ -627,9 +696,12 @@ fn orderUnit(element: u32, unit: inline_layout.Unit) std.math.Order {
 }
 
 /// Makes the glyph records of a paragraph's lines, from the corner of its
-/// content box, and notes each unit's part of them. When the atlas starts
-/// over under the paragraph, the records made so far point at cleared
-/// pages, so it starts over too, as `System.makeRecords` does.
+/// content box, and notes each unit's part of them. A line that holds the
+/// same glyphs at the same place as a line the records were made for last
+/// takes that line's records, which a change of width that cuts some lines
+/// as they were cut leaves to most lines. When the atlas starts over under
+/// the paragraph, the records made so far point at cleared pages, so it
+/// starts over too, as `System.makeRecords` does, and makes every record.
 fn makeParagraphRecords(
     system: anytype,
     gpa: Allocator,
@@ -639,23 +711,66 @@ fn makeParagraphRecords(
 ) @TypeOf(system.*).Error!void {
     const content_view = kept.shaped.content();
     const scale = target.scale;
-    try kept.records.ensureTotalCapacity(own_gpa, content_view.glyphs.len);
-    try kept.unit_records.resize(own_gpa, content_view.units.len);
+    const lines = kept.lines.lines.items;
     const positions = kept.lines.positions.items;
+    const glyph_count = content_view.glyphs.len;
+    try kept.spare_records.ensureTotalCapacity(own_gpa, glyph_count);
+    try kept.spare_glyph_records.resize(own_gpa, glyph_count + 1);
+    try kept.unit_records.resize(own_gpa, content_view.units.len);
+    try kept.records_lines.ensureTotalCapacity(own_gpa, lines.len);
+    var can_keep = kept.records_contents == kept.contents and kept.records_scale == scale and
+        kept.records_generation == system.atlas.generation and kept.glyph_records.items.len == glyph_count + 1;
     var attempts: u2 = 0;
     attempt: while (attempts < 2) : (attempts += 1) {
         const generation = system.atlas.generation;
-        kept.records.clearRetainingCapacity();
+        const made = &kept.spare_records;
+        const firsts = kept.spare_glyph_records.items;
+        made.clearRetainingCapacity();
+        const old_lines = kept.records_lines.items;
+        var old_index: usize = 0;
+        var on: inline_layout.OnLine = .start;
+        for (lines) |line| {
+            on.advance(content_view.units, line);
+            if (can_keep) {
+                while (old_index < old_lines.len and old_lines[old_index].first < line.first) old_index += 1;
+                if (old_index < old_lines.len and old_lines[old_index].isPlacedAlike(line)) {
+                    const old_firsts = kept.glyph_records.items;
+                    const from = old_firsts[line.first];
+                    const to = old_firsts[line.end];
+                    const start: u32 = @intCast(made.items.len);
+                    made.appendSliceAssumeCapacity(kept.records.items[from..to]);
+                    for (firsts[line.first..line.end], old_firsts[line.first..line.end]) |*first, old| first.* = old - from + start;
+                    continue;
+                }
+            }
+            for (content_view.units[on.first..on.end]) |unit| {
+                const first = @max(unit.first, line.first);
+                const end = @min(unit.end, line.end);
+                if (first >= end) continue;
+                if (unit.is_atomic) {
+                    @memset(firsts[first..end], @intCast(made.items.len));
+                    continue;
+                }
+                const is_whole = try system.appendGlyphRecords(gpa, unit.size, content_view.glyphs[first..end], positions[first..end], firsts[first..end], scale, target, made);
+                if (!is_whole or system.atlas.generation != generation) {
+                    can_keep = false;
+                    continue :attempt;
+                }
+            }
+        }
+        firsts[glyph_count] = @intCast(made.items.len);
+        std.mem.swap(std.ArrayList(scene.Record), &kept.records, &kept.spare_records);
+        std.mem.swap(std.ArrayList(u32), &kept.glyph_records, &kept.spare_glyph_records);
+        kept.records_lines.clearRetainingCapacity();
+        kept.records_lines.appendSliceAssumeCapacity(lines);
         for (content_view.units, kept.unit_records.items) |unit, *range| {
-            const start = kept.records.items.len;
-            if (!unit.is_atomic) for (unit.first..unit.end) |g| {
-                const record = try system.glyphRecord(gpa, unit.size, content_view.glyphs[g], positions[g].x, positions[g].y, scale, target);
-                if (system.atlas.generation != generation) continue :attempt;
-                kept.records.appendAssumeCapacity(record orelse continue);
-            };
-            range.* = .{ @intCast(start), @intCast(kept.records.items.len) };
+            range.* = if (unit.is_atomic or unit.first == unit.end)
+                .{ 0, 0 }
+            else
+                .{ kept.glyph_records.items[unit.first], kept.glyph_records.items[unit.end] };
         }
         kept.records_layouts = kept.layouts;
+        kept.records_contents = kept.contents;
         kept.records_scale = scale;
         kept.records_generation = generation;
         return;

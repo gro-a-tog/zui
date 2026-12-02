@@ -90,6 +90,12 @@ pub const Key = struct {
 /// metrics put them.
 pub const font_line_height = 0;
 
+/// The line height of a `Key` for a stretch of a paragraph's text, which
+/// `System.item` shapes with the places a line may break that the
+/// paragraph found. Its rows are as far apart as the font's metrics put
+/// them, and no text's key has it, since a text finds its own breaks.
+pub const paragraph_item = std.math.maxInt(u32);
+
 /// One shaped text. Lengths are in device pixels.
 pub const Line = struct {
     key: Key,
@@ -322,7 +328,7 @@ pub fn insert(cache: *LineCache, gpa: Allocator, key: Key, bytes: []const u8, sh
     const descent = @round(shaped.metrics.descent);
     // A line height the key states lands on whole pixels as the font's own
     // does, so that every row starts on one.
-    const line_height = if (key.line_height == font_line_height)
+    const line_height = if (key.line_height == font_line_height or key.line_height == paragraph_item)
         ascent + descent + @round(shaped.metrics.line_gap)
     else
         @round(@as(f32, @floatFromInt(key.line_height)) / 64);

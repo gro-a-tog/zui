@@ -1,0 +1,267 @@
+//! Computes the contextual values of a sheet read at run time for one
+//! element: those `Rules.contextual` keeps, which need what only the
+//! element knows at computed-value time.
+//!
+//! A value is computed by putting what the element knows in the place of
+//! what it needs, as a computed value absolutizes its units (css-cascade-5
+//! §computed, css-values-4 §calc-computed-value): each font-relative and
+//! viewport length becomes pixels, `currentcolor` the element's color, a
+//! percentage of a font size pixels, and each `var()` the element's custom
+//! property, which `Customs` substitutes. What results reads as any other
+//! value, by `css.compile` from a sheet of one class, so that it means what
+//! the same value written out means. A `var()` whose custom property is
+//! guaranteed-invalid, or that makes a value the property does not take,
+//! makes its declaration invalid at computed-value time, which is `unset`
+//! (css-values-5 §invalid-at-computed-value-time).
+//!
+//! Reading a class allocates, so each value computed is kept in a memo,
+//! keyed by its declaration and what it read of the element, and a frame
+//! that meets no new value allocates nothing. The memo forgets everything
+//! when it holds more than `limit` values, at the start of a restyle, as
+//! `inherit.Groups` forgets its groups. A value that holds the grid's lists
+//! keeps the class it was read from while the sheet stays, since the tape
+//! points into it.
+//!
+//! Modelled on `query.Units.Scaled`, which resolves a value for an element
+//! from what it measured, with the memo a `std.AutoHashMapUnmanaged` as in
+//! `inherit.Groups`.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const classes = @import("../classes.zig");
+const Sheet = @import("../Sheet.zig");
+const tokenizer = @import("../tokenizer.zig");
+const css_values = @import("../values.zig");
+const geometry = @import("../../geometry.zig");
+const Customs = @import("Customs.zig");
+const Rules = @import("Rules.zig");
+const Style = @import("Style.zig");
+const Color = geometry.Color;
+const Token = tokenizer.Token;
+const Resolver = @This();
+
+memo: std.AutoHashMapUnmanaged(Key, Outcome) = .empty,
+/// The classes the values that hold the grid's lists were read from.
+kept: std.ArrayList(Rules.OneClass) = .empty,
+/// Room for the sheet of one class that a value is read from.
+text: std.ArrayList(u8) = .empty,
+/// How many values the memo keeps before `trim` forgets them all.
+limit: usize = 4096,
+
+/// A contextual value, by its index in `Rules.contextual`, and a hash of
+/// what it read of the element.
+pub const Key = struct {
+    contextual: u32,
+    digest: u64,
+};
+
+/// What a contextual value computes to for an element.
+pub const Outcome = union(enum) {
+    value: Style.Value,
+    /// Invalid at computed-value time.
+    unset,
+    /// A value zui cannot compute, such as a percentage of padding, which
+    /// leaves the property to the declarations below it.
+    skip,
+};
+
+/// What an element knows that a contextual value may need.
+pub const Context = struct {
+    /// The metrics of the font that `em` and its kin measure: the
+    /// element's, or its parent's for `font-size`.
+    font: css_values.Font,
+    /// The metrics of the root's font, for `rem` and its kin.
+    root: css_values.Font,
+    viewport: css_values.Viewport,
+    /// The color `currentcolor` takes: the element's, or its parent's for
+    /// `color`.
+    color: Color,
+    customs: Customs.Map,
+};
+
+pub fn deinit(resolver: *Resolver, gpa: Allocator) void {
+    resolver.memo.deinit(gpa);
+    for (resolver.kept.items) |*one| one.deinit(gpa);
+    resolver.kept.deinit(gpa);
+    resolver.text.deinit(gpa);
+    resolver.* = undefined;
+}
+
+/// Forgets every value, whose declarations belong to a sheet that went.
+pub fn reset(resolver: *Resolver, gpa: Allocator) void {
+    resolver.memo.clearRetainingCapacity();
+    for (resolver.kept.items) |*one| one.deinit(gpa);
+    resolver.kept.clearRetainingCapacity();
+}
+
+/// Forgets every value once the memo holds more than `limit`, so that
+/// values that change in every frame do not grow it for as long as they
+/// change.
+pub fn trim(resolver: *Resolver) void {
+    if (resolver.memo.count() > resolver.limit) resolver.memo.clearRetainingCapacity();
+}
+
+/// The value the contextual value at `index` of `rules` computes to for an
+/// element that knows `context`.
+pub fn resolve(resolver: *Resolver, gpa: Allocator, rules: *const Rules, customs: *Customs, index: u32, context: Context) Allocator.Error!Outcome {
+    const contextual = rules.contextual[index];
+    const sheet = &rules.sheet;
+    const declaration = sheet.declarations[contextual.declaration];
+    var tokens = sheet.tokens[declaration.value.start..declaration.value.end];
+    var needs = contextual.needs;
+    if (needs.contains(.customs)) {
+        switch (try customs.substitute(gpa, sheet.source, context.customs, tokens)) {
+            .tokens => |substituted| tokens = substituted,
+            .invalid, .context => return .unset,
+        }
+        // What the custom properties brought may need more.
+        needs = Rules.needsOf(tokens, sheet.source, contextual.property);
+        needs.insert(.customs);
+    }
+    const key: Key = .{ .contextual = index, .digest = digestOf(sheet.source, tokens, needs, context) };
+    if (resolver.memo.get(key)) |outcome| return outcome;
+    try resolver.memo.ensureUnusedCapacity(gpa, 1);
+    const outcome = try resolver.read(gpa, sheet, contextual, tokens, needs.contains(.customs), context);
+    resolver.memo.putAssumeCapacity(key, outcome);
+    return outcome;
+}
+
+/// A hash of what `needs` reads of `context`, and of the tokens a `var()`
+/// substituted into.
+fn digestOf(source: []const u8, tokens: []const Token, needs: Rules.Needs, context: Context) u64 {
+    var hasher: std.hash.Wyhash = .init(0);
+    if (needs.contains(.font)) hashFont(&hasher, context.font);
+    if (needs.contains(.root)) hashFont(&hasher, context.root);
+    if (needs.contains(.viewport)) {
+        for ([_]css_values.Size{ context.viewport.small, context.viewport.large, context.viewport.dynamic }) |size| {
+            hasher.update(std.mem.asBytes(&size.width));
+            hasher.update(std.mem.asBytes(&size.height));
+        }
+    }
+    if (needs.contains(.color)) hasher.update(&.{ context.color.r, context.color.g, context.color.b, context.color.a });
+    if (needs.contains(.customs)) {
+        for (tokens) |token| {
+            hasher.update(&.{@backingInt(token.tag)});
+            if (token.tag != .whitespace) hasher.update(token.loc.slice(source));
+        }
+    }
+    return hasher.final();
+}
+
+fn hashFont(hasher: *std.hash.Wyhash, font: css_values.Font) void {
+    hasher.update(std.mem.asBytes(&font.size));
+    const line_height = font.line_height orelse -1;
+    hasher.update(std.mem.asBytes(&line_height));
+}
+
+/// Reads `tokens`, the value of the declaration of `contextual`, with what
+/// `context` knows put in place, from a sheet of one class.
+/// `has_substituted` says that a `var()` made the tokens, which makes a
+/// value the property does not take invalid at computed-value time.
+fn read(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, contextual: Rules.Contextual, tokens: []const Token, has_substituted: bool, context: Context) Allocator.Error!Outcome {
+    resolver.text.clearRetainingCapacity();
+    var out: std.Io.Writer.Allocating = .fromArrayList(gpa, &resolver.text);
+    defer resolver.text = out.toArrayList();
+    const is_written = write(&out.writer, sheet, contextual, tokens, context) catch return error.OutOfMemory;
+    if (!is_written) return .skip;
+    const invalid: Outcome = if (has_substituted) .unset else .skip;
+    const written = out.written();
+    const source: [:0]const u8 = written[0 .. written.len - 1 :0];
+    var parsed = Sheet.parse(gpa, source, null) catch |err| return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.ParseCss => invalid,
+    };
+    defer parsed.deinit(gpa);
+    var compiled = try classes.compile(gpa, &parsed);
+    defer compiled.deinit(gpa);
+    const value = valueOf(compiled, contextual.property) orelse {
+        if (compiled.unmapped.len == 0) return if (contextual.is_shorthand) .{ .value = .initial } else .skip;
+        const is_unmapped_value = for (compiled.unmapped) |unmapped| {
+            if (unmapped.reason == .value) break true;
+        } else false;
+        return if (is_unmapped_value) invalid else .skip;
+    };
+    if (!holdsLists(value)) return .{ .value = value };
+    // The tape will point into the class's lists, which stay while the
+    // sheet does.
+    try resolver.kept.ensureUnusedCapacity(gpa, 1);
+    const copy = try gpa.dupeSentinel(u8, source, 0);
+    errdefer gpa.free(copy);
+    var kept_sheet = Sheet.parse(gpa, copy, null) catch |err| return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.ParseCss => invalid,
+    };
+    errdefer kept_sheet.deinit(gpa);
+    const kept_compiled = try classes.compile(gpa, &kept_sheet);
+    resolver.kept.appendAssumeCapacity(.{ .source = copy, .sheet = kept_sheet, .compiled = kept_compiled });
+    return .{ .value = valueOf(kept_compiled, contextual.property).? };
+}
+
+/// Writes a sheet of one class that declares `tokens` for the property of
+/// `contextual`, with what `context` knows in the place of what they need,
+/// and a NUL after it. Returns false when the element cannot give a unit
+/// what it needs, such as `cap` with no metrics of its font.
+fn write(writer: *std.Io.Writer, sheet: *const Sheet, contextual: Rules.Contextual, tokens: []const Token, context: Context) std.Io.Writer.Error!bool {
+    const declaration = sheet.declarations[contextual.declaration];
+    const units: css_values.Context = .{ .font = context.font, .root = context.root, .viewport = context.viewport };
+    const is_font_percent = contextual.property == .font_size or contextual.property == .line_height;
+    try writer.print(".d {{ {s}: ", .{sheet.propertyName(declaration)});
+    for (tokens) |token| {
+        const raw = token.loc.slice(sheet.source);
+        switch (token.tag) {
+            .dimension => if (css_values.Numeric.fromToken(token, sheet.source)) |numeric| {
+                if (numeric.unit.stage() == .restyle) {
+                    const pixels = numeric.resolve(units) orelse return false;
+                    try writer.print("{d}px", .{pixels.value});
+                    continue;
+                }
+            },
+            .percentage => if (is_font_percent) {
+                try writer.print("{d}px", .{tokenizer.numberValue(raw) / 100 * context.font.size});
+                continue;
+            },
+            .ident => if (tokenizer.eqlKeyword(raw, "currentcolor")) {
+                const c = context.color;
+                try writer.print("#{x:0>2}{x:0>2}{x:0>2}{x:0>2}", .{ c.r, c.g, c.b, c.a });
+                continue;
+            } else if (contextual.property == .font_size) {
+                // A ratio of 1.2 between sizes, as css-fonts-4
+                // §relative-size-value suggests and WebKit takes.
+                const size = context.font.size;
+                if (tokenizer.eqlKeyword(raw, "larger")) {
+                    try writer.print("{d}px", .{size * 1.2});
+                    continue;
+                }
+                if (tokenizer.eqlKeyword(raw, "smaller")) {
+                    try writer.print("{d}px", .{size / 1.2});
+                    continue;
+                }
+            },
+            .whitespace => {
+                try writer.writeByte(' ');
+                continue;
+            },
+            else => {},
+        }
+        try writer.writeAll(raw);
+    }
+    try writer.writeAll(" }\n\x00");
+    return true;
+}
+
+/// What the class of `compiled` sets `property` to: what it read of its
+/// one declaration, or the longhand it read when it could not compose the
+/// rest, as `Rules` takes a class's values.
+fn valueOf(compiled: classes.Compiled, property: Style.Property) ?Style.Value {
+    if (compiled.classes.len != 1) return null;
+    if (compiled.unmapped.len != 0 and !Rules.isLonghand(property)) return null;
+    return Rules.valueOf(property, compiled.classes[0]);
+}
+
+/// Whether `value` points into the lists of the class it was read from.
+fn holdsLists(value: Style.Value) bool {
+    return switch (value) {
+        .tracks, .areas, .track_sizes => true,
+        else => false,
+    };
+}
