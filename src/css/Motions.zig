@@ -24,6 +24,19 @@
 //! element. What the winners make is built the first time an element needs
 //! it and kept by the winners, so that a steady frame allocates nothing.
 //!
+//! In a sheet that declares a transition, each declaration of `transform`
+//! is read too, as its `style.TransformList`, and cascades as a longhand
+//! does, so that `resolve` hands the winning list to an element whose
+//! transition moves its transform, which then moves function by function
+//! (css-transforms-1 §interpolation-of-transforms).
+//!
+//! **Starting styles** follow css-transitions-2
+//! §defining-before-change-style: each declaration inside `@starting-style`
+//! is read as a keyframe's values are, and an element whose transitions
+//! start from no before-change style, as in its first style, takes from it
+//! each value whose declaration wins the cascade among the rules that match
+//! it, those outside `@starting-style` included.
+//!
 //! Modelled on `Rules`, after std/zig/Ast.zig: lists built once that index
 //! each other, freed by `deinit`, with what is built later in an
 //! `std.heap.ArenaAllocator`, as std/Build/Step.zig keeps what a build
@@ -32,10 +45,14 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const classes = @import("classes.zig");
+const Index = @import("match/Index.zig");
+const properties = @import("properties.zig");
 const Rules = @import("cascade/Rules.zig");
+const Style = @import("cascade/Style.zig");
 const Sheet = @import("Sheet.zig");
 const tokenizer = @import("tokenizer.zig");
 const values = @import("values.zig");
+const animation = @import("../animation.zig");
 const geometry = @import("../geometry.zig");
 const motion = @import("../motion.zig");
 const style = @import("../style.zig");
@@ -52,8 +69,13 @@ items: []const Item,
 /// For each rule of the sheet, its reads in `reads`: those of its own
 /// declarations and of the `nested_declarations` rules inside it.
 runs: []const Sheet.Range,
-/// What the winners of an element's longhands built, by the winners.
-built: std.AutoHashMapUnmanaged(Winners, Built) = .empty,
+/// Every declaration inside `@starting-style` that applies there, and for
+/// each rule of the sheet, its own in `startings`, as `runs` holds reads.
+startings: []const StartingRead,
+starting_runs: []const Sheet.Range,
+/// What the winners of an element's longhands and of its starting style
+/// built, by the winners.
+built: std.AutoHashMapUnmanaged(Key, Built) = .empty,
 /// What `built` holds, and the points of each `linear()` easing.
 arena: std.heap.ArenaAllocator,
 
@@ -71,6 +93,10 @@ pub const Longhand = enum(u4) {
     animation_direction,
     animation_fill_mode,
     animation_play_state,
+    /// `transform` itself, whose functions as declared a transition of the
+    /// transform moves one by one. Read only in a sheet that declares a
+    /// transition.
+    transform,
 };
 
 const longhand_count = @typeInfo(Longhand).@"enum".field_names.len;
@@ -95,11 +121,39 @@ pub const Item = union(enum) {
     direction: motion.css.Direction,
     fill: motion.css.Fill,
     play_state: style.Animation.PlayState,
+    /// The functions of a `transform`, or null for a value no
+    /// `style.TransformList` holds, such as `matrix()`.
+    transform: ?*const style.TransformList,
 };
 
 /// For each longhand, the index into `reads` of its winning declaration,
 /// or `none`.
 pub const Winners = [longhand_count]u32;
+
+const animatable_count = @typeInfo(style.Animatable).@"enum".field_names.len;
+
+/// For each property of `style.Animatable`, the index into `startings` of
+/// the declaration that gives the element's starting style its value, or
+/// `none`.
+pub const StartingWinners = [animatable_count]u32;
+
+/// What one element's motions are built from.
+pub const Key = struct {
+    winners: Winners,
+    starting: StartingWinners,
+};
+
+/// One declaration inside `@starting-style`: what it gives the style an
+/// element's transitions start from.
+pub const StartingRead = struct {
+    /// Its index in `Sheet.declarations`.
+    declaration: u32,
+    important: bool,
+    /// What it sets, as a keyframe holds it.
+    values: style.Keyframe,
+    /// The functions of the `transform` it sets, when a list holds them.
+    transform: ?*const style.TransformList = null,
+};
 
 pub const none = std.math.maxInt(u32);
 
@@ -107,16 +161,23 @@ pub const none = std.math.maxInt(u32);
 pub const Built = struct {
     transition: ?*const style.Transition = null,
     animation: ?*const style.Animation = null,
+    /// The functions of the element's `transform` as declared, when its
+    /// transition moves the transform and the winning value is a list
+    /// `style.TransformList` holds.
+    transform: ?*const style.TransformList = null,
+    /// What `@starting-style` gives the element, when it has a transition.
+    starting: ?*const animation.Starting = null,
 };
 
 /// Reads the keyframes and the motion declarations of `rules`, whose sheet
 /// it keeps pointers into, so `rules` outlives it.
 pub fn init(gpa: Allocator, rules: *const Rules) Allocator.Error!Motions {
-    var builder: Builder = .{ .gpa = gpa, .sheet = &rules.sheet, .skipped = rules.skipped, .layers = rules.layers, .arena = .init(gpa) };
+    var builder: Builder = .{ .gpa = gpa, .sheet = &rules.sheet, .index = &rules.index, .skipped = rules.skipped, .layers = rules.layers, .starting_rules = &rules.starting_rules, .arena = .init(gpa) };
     errdefer builder.deinitOutput();
     defer builder.keyframe_layers.deinit(gpa);
     try builder.readKeyframes();
     try builder.readDeclarations();
+    try builder.readStarting();
     const frames = try builder.frames.toOwnedSlice(gpa);
     errdefer gpa.free(frames);
     // Each keyframes slices the frames, which may have moved.
@@ -129,12 +190,16 @@ pub fn init(gpa: Allocator, rules: *const Rules) Allocator.Error!Motions {
     errdefer gpa.free(keyframes);
     const reads = try builder.reads.toOwnedSlice(gpa);
     errdefer gpa.free(reads);
+    const startings = try builder.startings.toOwnedSlice(gpa);
+    errdefer gpa.free(startings);
     return .{
         .keyframes = keyframes,
         .frames = frames,
         .reads = reads,
         .items = try builder.items.toOwnedSlice(gpa),
         .runs = builder.runs,
+        .startings = startings,
+        .starting_runs = builder.starting_runs,
         .arena = builder.arena,
     };
 }
@@ -145,16 +210,25 @@ pub fn deinit(motions: *Motions, gpa: Allocator) void {
     gpa.free(motions.reads);
     gpa.free(motions.items);
     gpa.free(motions.runs);
+    gpa.free(motions.startings);
+    gpa.free(motions.starting_runs);
     motions.built.deinit(gpa);
     motions.arena.deinit();
     motions.* = undefined;
 }
 
 /// The transition and the animation that the rules of `rules` whose index
-/// entries are `entries` give the element they match.
-pub fn resolve(motions: *Motions, gpa: Allocator, rules: *const Rules, entries: []const u32) Allocator.Error!Built {
+/// entries are `entries` give the element they match. Inline, so that in a
+/// sheet that declares no motion an element pays the test alone, as
+/// `Window.beginRender` keeps its common path inline.
+pub inline fn resolve(motions: *Motions, gpa: Allocator, rules: *const Rules, entries: []const u32) Allocator.Error!Built {
     if (motions.reads.len == 0) return .{};
-    var winners: Winners = @splat(none);
+    return motions.resolveReads(gpa, rules, entries);
+}
+
+noinline fn resolveReads(motions: *Motions, gpa: Allocator, rules: *const Rules, entries: []const u32) Allocator.Error!Built {
+    var key: Key = .{ .winners = @splat(none), .starting = @splat(none) };
+    const winners = &key.winners;
     var ranks: [longhand_count]Rules.Rank = undefined;
     for (entries) |entry| {
         const rule = rules.index.entries[entry].rule;
@@ -171,12 +245,76 @@ pub fn resolve(motions: *Motions, gpa: Allocator, rules: *const Rules, entries: 
             }
         }
     }
-    const found = try motions.built.getOrPut(gpa, winners);
+    // Only a transition moves the functions of a transform or starts from
+    // a starting style, so an element with none builds what its other
+    // winners make.
+    if (!hasTransition(winners.*)) {
+        winners[@backingInt(Longhand.transform)] = none;
+    } else if (motions.startings.len != 0) {
+        motions.startingWinners(rules, entries, &key.starting);
+    }
+    const found = try motions.built.getOrPut(gpa, key);
     if (!found.found_existing) {
-        errdefer _ = motions.built.remove(winners);
-        found.value_ptr.* = try motions.build(winners);
+        errdefer _ = motions.built.remove(key);
+        found.value_ptr.* = try motions.build(key);
     }
     return found.value_ptr.*;
+}
+
+/// Finds, for each property, the declaration inside `@starting-style`
+/// among the rules of `entries` that gives the element's starting style its
+/// value: the one of the largest rank, where it also wins over every
+/// declaration of the property outside `@starting-style`, since the
+/// starting style is the element's style with the rules inside
+/// `@starting-style` applied as well (css-transitions-2
+/// §defining-before-change-style). What the element sets itself is not
+/// weighed.
+fn startingWinners(motions: *const Motions, rules: *const Rules, entries: []const u32, winners: *StartingWinners) void {
+    var ranks: [animatable_count]Rules.Rank = undefined;
+    var has_any = false;
+    for (entries) |entry| {
+        const run = motions.starting_runs[rules.index.entries[entry].rule];
+        for (motions.startings[run.start..run.end], run.start..) |read, r| {
+            var rank = if (read.important) rules.ranks[entry].important else rules.ranks[entry].normal;
+            rank.order = @intCast(@min(read.declaration, std.math.maxInt(u22)));
+            for (std.enums.values(style.Animatable)) |property| {
+                if (!read.values.sets(property)) continue;
+                const at = @backingInt(property);
+                if (winners[at] != none and rank.isBelow(ranks[at])) continue;
+                winners[at] = @intCast(r);
+                ranks[at] = rank;
+                has_any = true;
+            }
+        }
+    }
+    if (!has_any) return;
+    for (entries) |entry| {
+        for (rules.applicationsOf(entry)) |application| {
+            const property = animatableOf(application.property) orelse continue;
+            const at = @backingInt(property);
+            if (winners[at] != none and ranks[at].isBelow(rules.ranks[entry].of(application))) winners[at] = none;
+        }
+    }
+}
+
+/// The property of `style.Animatable` that a property of the cascade sets,
+/// or null for one that no transition moves.
+fn animatableOf(property: Style.Property) ?style.Animatable {
+    return switch (property) {
+        .transform => .transform,
+        .background => .background,
+        .border_color, .border_top_color, .border_right_color, .border_bottom_color, .border_left_color => .border_color,
+        .radius => .radius,
+        .shadow => .shadow,
+        .opacity => .opacity,
+        .width => .width,
+        .height => .height,
+        .padding => .padding,
+        .row_gap, .column_gap => .gap,
+        .border_widths => .border_widths,
+        .color => .color,
+        else => null,
+    };
 }
 
 /// The list of `longhand` that the winners give, or its initial value.
@@ -187,14 +325,36 @@ fn listOf(motions: *const Motions, winners: Winners, longhand: Longhand, initial
     return motions.items[range.start..range.end];
 }
 
-/// Builds what `winners` make, in the arena.
-fn build(motions: *Motions, winners: Winners) Allocator.Error!Built {
+/// Whether a longhand of `transition` has a winner.
+fn hasTransition(winners: Winners) bool {
+    for (winners[0..4]) |winner| {
+        if (winner != none) return true;
+    }
+    return false;
+}
+
+/// Builds what the winners of `key` make, in the arena.
+fn build(motions: *Motions, key: Key) Allocator.Error!Built {
     const arena = motions.arena.allocator();
+    const winners = key.winners;
     var built: Built = .{};
-    const has_transition = for (winners[0..4]) |winner| {
-        if (winner != none) break true;
-    } else false;
-    if (has_transition) {
+    var starting: ?*animation.Starting = null;
+    for (key.starting, 0..) |winner, at| {
+        if (winner == none) continue;
+        const kept = starting orelse made: {
+            const made = try arena.create(animation.Starting);
+            made.* = .{};
+            starting = made;
+            break :made made;
+        };
+        const read = motions.startings[winner];
+        switch (@as(style.Animatable, @fromBackingInt(@intCast(at)))) {
+            inline else => |property| @field(kept.values, @tagName(property)) = @field(read.values, @tagName(property)),
+        }
+        if (at == @backingInt(style.Animatable.transform)) kept.transform = read.transform;
+    }
+    built.starting = starting;
+    if (hasTransition(winners)) {
         const names = motions.listOf(winners, .transition_property, &.{.{ .properties = .full }});
         const durations = motions.listOf(winners, .transition_duration, &.{.{ .time = .zero }});
         const easings = motions.listOf(winners, .transition_timing_function, &.{.{ .easing = .ease }});
@@ -207,6 +367,10 @@ fn build(motions: *Motions, winners: Winners) Allocator.Error!Built {
             .next = if (i + 1 < list.len) &list[i + 1] else null,
         };
         if (list.len != 0) built.transition = &list[0];
+        const moves_transform = for (list) |item| {
+            if (item.properties.contains(.transform)) break true;
+        } else false;
+        if (moves_transform) built.transform = motions.listOf(winners, .transform, &.{.{ .transform = null }})[0].transform;
     }
     const has_animation = winners[@backingInt(Longhand.animation_name)] != none;
     if (has_animation) {
@@ -490,13 +654,22 @@ fn countOf(cursor: Cursor, part: Cursor.Part) ?f32 {
 const Builder = struct {
     gpa: Allocator,
     sheet: *const Sheet,
+    /// Which rules the cascade's index gives entries with declarations of
+    /// their own.
+    index: *const Index,
     /// What `Rules` skipped, in the order of their declarations, among them
     /// the declarations of every rule that does not apply.
     skipped: []const Rules.Skipped,
     /// For each rule of the sheet, its layer's place in the layer order.
     layers: []const u16,
+    /// The rules inside `@starting-style`, whose declarations give only the
+    /// style an element's transitions start from.
+    starting_rules: *const std.bit_set.Dynamic,
     /// What `Motions` keeps in its own arena.
     arena: std.heap.ArenaAllocator,
+    /// Whether the sheet declares a transition, without which no
+    /// declaration of `transform` is read.
+    reads_transforms: bool = false,
     keyframes: std.ArrayList(style.Keyframes) = .empty,
     /// For each of `keyframes`, its rule's layer's place.
     keyframe_layers: std.ArrayList(u16) = .empty,
@@ -504,6 +677,8 @@ const Builder = struct {
     reads: std.ArrayList(Read) = .empty,
     items: std.ArrayList(Item) = .empty,
     runs: []Sheet.Range = &.{},
+    startings: std.ArrayList(StartingRead) = .empty,
+    starting_runs: []Sheet.Range = &.{},
 
     fn deinitOutput(b: *Builder) void {
         b.keyframes.deinit(b.gpa);
@@ -511,6 +686,8 @@ const Builder = struct {
         b.reads.deinit(b.gpa);
         b.items.deinit(b.gpa);
         b.gpa.free(b.runs);
+        b.startings.deinit(b.gpa);
+        b.gpa.free(b.starting_runs);
         b.arena.deinit();
     }
 
@@ -689,17 +866,27 @@ const Builder = struct {
         }
     }
 
-    /// Reads every declaration of motion in a style rule that applies, rule
-    /// by rule: the rules that `Rules` applies, those inside `@media` and
+    /// Reads every declaration of motion in a rule that applies, rule by
+    /// rule: the rules that `Rules` applies, those inside `@media` and
     /// `@container` among them, whose entries the cascade passes on to
     /// `resolve` only while their conditions hold (css-conditional-3
-    /// §processing).
+    /// §processing), and a group rule nested in a style rule, whose
+    /// declarations straight inside it apply as the style rule's do behind
+    /// its condition (CSS Nesting §nested-group-rules).
     fn readDeclarations(b: *Builder) Allocator.Error!void {
         const sheet = b.sheet;
         b.runs = try b.gpa.alloc(Sheet.Range, sheet.rules.len);
         @memset(b.runs, .empty);
+        // The names of `transition` and its longhands lie side by side in
+        // the sorted list of names.
+        const first = comptime @backingInt(properties.lookup("transition").?);
+        const last = comptime @backingInt(properties.lookup("transition-timing-function").?);
+        b.reads_transforms = for (sheet.declarations) |declaration| {
+            const at = @backingInt(declaration.property);
+            if (at >= first and at <= last) break true;
+        } else false;
         for (sheet.rules, 0..) |rule, r| {
-            if (rule.kind != .style) continue;
+            if (!b.index.hasDeclarations(@intCast(r)) or b.starting_rules.isSet(r)) continue;
             const start: u32 = @intCast(b.reads.items.len);
             try b.readRun(rule.declarations);
             var inside = sheet.children(@intCast(r));
@@ -707,6 +894,55 @@ const Builder = struct {
                 if (sheet.rules[child].kind == .nested_declarations) try b.readRun(sheet.rules[child].declarations);
             }
             b.runs[r] = .{ .start = start, .end = @intCast(b.reads.items.len) };
+        }
+    }
+
+    /// Reads every declaration inside `@starting-style` that applies there,
+    /// rule by rule, as the values it gives, which `css.compile` reads as
+    /// it reads a keyframe's.
+    fn readStarting(b: *Builder) Allocator.Error!void {
+        const sheet = b.sheet;
+        b.starting_runs = try b.gpa.alloc(Sheet.Range, sheet.rules.len);
+        @memset(b.starting_runs, .empty);
+        var text: std.Io.Writer.Allocating = .init(b.gpa);
+        defer text.deinit();
+        var targets: std.ArrayList(Target) = .empty;
+        defer targets.deinit(b.gpa);
+        var frames: std.ArrayList(style.Keyframe) = .empty;
+        defer frames.deinit(b.gpa);
+        for (sheet.rules, 0..) |rule, r| {
+            if (!b.starting_rules.isSet(r) or !b.index.hasDeclarations(@intCast(r))) continue;
+            const start: u32 = @intCast(b.startings.items.len);
+            try b.readStartingRun(rule.declarations, &text.writer, &targets, &frames);
+            var inside = sheet.children(@intCast(r));
+            while (inside.next()) |child| {
+                if (sheet.rules[child].kind == .nested_declarations) try b.readStartingRun(sheet.rules[child].declarations, &text.writer, &targets, &frames);
+            }
+            b.starting_runs[r] = .{ .start = start, .end = @intCast(b.startings.items.len) };
+        }
+        try fillValues(b.gpa, &text, targets.items, frames.items);
+        for (b.startings.items, frames.items) |*read, frame| read.values = frame;
+    }
+
+    fn readStartingRun(b: *Builder, range: Sheet.Range, text: *std.Io.Writer, targets: *std.ArrayList(Target), frames: *std.ArrayList(style.Keyframe)) Allocator.Error!void {
+        for (range.start..range.end) |d| {
+            // What `Rules` skips for another reason applies nowhere.
+            const found = std.sort.binarySearch(Rules.Skipped, b.skipped, @as(u32, @intCast(d)), orderSkipped) orelse continue;
+            if (b.skipped[found].reason != .starting) continue;
+            const declaration = b.sheet.declarations[d];
+            var frame: style.Keyframe = .{ .offset = 0 };
+            try b.readKeyframeValue(&frame, @intCast(frames.items.len), declaration, text, targets);
+            var list: ?*const style.TransformList = null;
+            if (frame.transform != null) {
+                var cursor: Cursor = .{ .sheet = b.sheet, .at = declaration.value.start, .end = declaration.value.end };
+                if (transformListOf(&cursor)) |read| {
+                    const kept = try b.arena.allocator().create(style.TransformList);
+                    kept.* = read;
+                    list = kept;
+                }
+            }
+            try frames.append(b.gpa, frame);
+            try b.startings.append(b.gpa, .{ .declaration = @intCast(d), .important = declaration.important, .values = frame, .transform = list });
         }
     }
 
@@ -740,7 +976,10 @@ const Builder = struct {
         const ok = switch (kind) {
             .transition => try b.readTransition(declaration.value, &read),
             .animation => try b.readAnimation(declaration.value, &read),
-            .longhand => |longhand| try b.readLonghand(declaration.value, longhand, &read),
+            .longhand => |longhand| if (longhand == .transform)
+                try b.readTransform(d, &read)
+            else
+                try b.readLonghand(declaration.value, longhand, &read),
         };
         if (!ok) {
             b.items.shrinkRetainingCapacity(mark);
@@ -794,6 +1033,7 @@ const Builder = struct {
             .animation_direction => .{ .direction = .normal },
             .animation_fill_mode => .{ .fill = .none },
             .animation_play_state => .{ .play_state = .running },
+            .transform => .{ .transform = null },
         };
     }
 
@@ -836,6 +1076,7 @@ const Builder = struct {
                     .animation_direction => .{ .direction = keywordOf(motion.css.Direction, cursor, part, &direction_names) orelse return false },
                     .animation_fill_mode => .{ .fill = keywordOf(motion.css.Fill, cursor, part, &fill_names) orelse return false },
                     .animation_play_state => .{ .play_state = keywordOf(style.Animation.PlayState, cursor, part, &play_state_names) orelse return false },
+                    .transform => unreachable,
                 };
                 if (item == .time and item.time.nanoseconds < 0 and (longhand == .transition_duration or longhand == .animation_duration)) return false;
                 if (cursor.next() != null) return false;
@@ -866,6 +1107,38 @@ const Builder = struct {
             found = @intCast(i);
         }
         return found;
+    }
+
+    /// Reads a declaration of `transform` as its list of functions, in a
+    /// sheet that declares a transition and when the cascade applies it.
+    /// A value the cascade applies that no `style.TransformList` holds,
+    /// such as `matrix()`, or a list with two scales, which the list would
+    /// merge, still wins over the declarations below it, with no list.
+    /// Returns whether it is read.
+    fn readTransform(b: *Builder, d: u32, read: *Read) Allocator.Error!bool {
+        if (!b.reads_transforms or b.isSkipped(d)) return false;
+        const value = b.sheet.declarations[d].value;
+        var list: ?*const style.TransformList = null;
+        if (!b.isWideKeyword(value)) {
+            var cursor: Cursor = .{ .sheet = b.sheet, .at = value.start, .end = value.end };
+            if (transformListOf(&cursor)) |found| {
+                if (std.mem.count(style.TransformList.Kind, found.kindsOf(), &.{.scale}) < 2) {
+                    const kept = try b.arena.allocator().create(style.TransformList);
+                    kept.* = found;
+                    list = kept;
+                }
+            }
+        }
+        const start: u32 = @intCast(b.items.items.len);
+        try b.items.append(b.gpa, .{ .transform = list });
+        read.sets.insert(.transform);
+        read.lists.set(.transform, .{ .start = start, .end = start + 1 });
+        return true;
+    }
+
+    /// Whether `Rules` skipped declaration `d`, for any reason.
+    fn isSkipped(b: *const Builder, d: u32) bool {
+        return std.sort.binarySearch(Rules.Skipped, b.skipped, d, orderSkipped) != null;
     }
 
     /// Reads the `transition` shorthand, whose items each hold a property,
@@ -990,12 +1263,13 @@ fn merge(earlier: *style.Keyframe, later: style.Keyframe) void {
 }
 
 /// A transform of functions in the order `style.Transforms` holds them:
-/// translations, then rotations about x, y and z, then scales, each at
-/// most once, in pixels and in angles, and a translation along x or y in
-/// percentages of the border box too (css-transforms-1 §7.1, `translate()`).
-/// `none` is no transform. Null for a list that does not fit.
-fn transformsOf(cursor: *Cursor) ?style.Transforms {
-    var transforms: style.Transforms = .identity;
+/// translations, then rotations about x, y and z, then scales, each
+/// rotation at most once, in pixels and in angles, and a translation along
+/// x or y in percentages of the border box too (css-transforms-1 §7.1,
+/// `translate()`), with the kind of each function in its order. `none` is
+/// the list of no function. Null for a list that does not fit.
+fn transformListOf(cursor: *Cursor) ?style.TransformList {
+    var list: style.TransformList = .none;
     // How far along the order the list has come.
     var stage: u8 = 0;
     var parts: u32 = 0;
@@ -1032,10 +1306,16 @@ fn transformsOf(cursor: *Cursor) ?style.Transforms {
         if (entry.order <= stage and entry.order != 1 and entry.order != 5) return null;
         if (entry.order < stage) return null;
         stage = entry.order;
-        if (!entry.apply(&transforms, args)) return null;
+        if (!entry.apply(&list.functions, args)) return null;
+        if (!list.append(@fromBackingInt(entry.order - 1))) return null;
     }
     if (parts == 0) return null;
-    return transforms;
+    return list;
+}
+
+/// The functions of a transform as `transformListOf` reads them.
+fn transformsOf(cursor: *Cursor) ?style.Transforms {
+    return (transformListOf(cursor) orelse return null).functions;
 }
 
 fn pixels(numeric: values.Numeric) ?f32 {
@@ -1316,4 +1596,87 @@ test "of two keyframes of one name, the one in the later layer wins, css-cascade
     const sets = built.animation.?.keyframes.properties();
     try testing.expect(sets.contains(.width));
     try testing.expect(!sets.contains(.height));
+}
+
+test "a transition straight inside a group rule nested in a style rule is read behind that rule's condition (CSS Nesting §nested-group-rules)" {
+    var rules: Rules = undefined;
+    var motions = try motionsOf(
+        \\.a { width: 10px; @media (min-width: 100px) { transition: width 2s; } }
+        \\.b { @supports (display: no-such-thing) { transition: width 4s; } }
+    , &rules);
+    defer rules.deinit(testing.allocator);
+    defer motions.deinit(testing.allocator);
+    // The false `@supports` reads nothing.
+    try testing.expectEqual(1, motions.reads.len);
+    // Every entry of `.a`, its own and its nested rule's.
+    var entries: [4]u32 = undefined;
+    var len: usize = 0;
+    for (rules.index.entries, 0..) |entry, i| {
+        if (entry.rule < 2) {
+            entries[len] = @intCast(i);
+            len += 1;
+        }
+    }
+    const built = try motions.resolve(testing.allocator, &rules, entries[0..len]);
+    try testing.expectEqual(std.Io.Duration.fromSeconds(2), built.transition.?.timing.eased.duration);
+}
+
+test "a transform is read as its functions only in a sheet that declares a transition, and a value of no list wins with none" {
+    {
+        var rules: Rules = undefined;
+        var motions = try motionsOf(".a { transform: rotate(10deg); }", &rules);
+        defer rules.deinit(testing.allocator);
+        defer motions.deinit(testing.allocator);
+        try testing.expectEqual(0, motions.reads.len);
+    }
+    var rules: Rules = undefined;
+    var motions = try motionsOf(
+        \\.a { transition: transform 1s; transform: translateX(5px) rotate(360deg); }
+        \\.a.b { transform: matrix(1, 0, 0, 1, 0, 0); }
+        \\.c { transition: opacity 1s; transform: rotate(90deg); }
+    , &rules);
+    defer rules.deinit(testing.allocator);
+    defer motions.deinit(testing.allocator);
+    var of_rule: [3]u32 = undefined;
+    for (rules.index.entries, 0..) |entry, i| of_rule[entry.rule] = @intCast(i);
+    const a = try motions.resolve(testing.allocator, &rules, of_rule[0..1]);
+    const list = a.transform.?;
+    try testing.expectEqualSlices(style.TransformList.Kind, &.{ .translate, .rotate_z }, list.kindsOf());
+    try testing.expectEqual(@as(f32, 5), list.functions.translate.x);
+    try testing.expectEqual(@as(f32, 360), list.functions.rotate.z);
+    // `matrix()` wins over the rule below it, and gives no list.
+    try testing.expectEqual(null, (try motions.resolve(testing.allocator, &rules, of_rule[0..2])).transform);
+    // A transition that does not move the transform hands no list.
+    try testing.expectEqual(null, (try motions.resolve(testing.allocator, &rules, of_rule[2..3])).transform);
+}
+
+test "@starting-style gives a value where its declaration wins the cascade among the rules that match, css-transitions-2 §defining-before-change-style" {
+    var rules: Rules = undefined;
+    var motions = try motionsOf(
+        \\@starting-style { .a { opacity: 0; width: 10px; } }
+        \\.a { transition: opacity 1s, width 1s; opacity: 1; }
+        \\.b { transition: opacity 1s; @starting-style { opacity: 0.25; transform: rotate(90deg); } }
+        \\.c { opacity: 0.5; }
+    , &rules);
+    defer rules.deinit(testing.allocator);
+    defer motions.deinit(testing.allocator);
+    // The rules are the first `@starting-style`, the `.a` inside it, `.a`,
+    // `.b`, the `@starting-style` nested in it, and `.c`.
+    var of_rule: [6]u32 = undefined;
+    for (rules.index.entries, 0..) |entry, i| of_rule[entry.rule] = @intCast(i);
+    // `.a`: the later `opacity: 1` wins over the starting style's, and its
+    // width, which no other rule sets, starts from 10.
+    const a = (try motions.resolve(testing.allocator, &rules, &.{ of_rule[1], of_rule[2] })).starting.?;
+    try testing.expectEqual(null, a.values.opacity);
+    try testing.expectEqual(style.Sizing{ .fixed = 10 }, a.values.width.?);
+    // `.b`: its nested `@starting-style` gives an opacity and a transform
+    // with its functions.
+    const b = (try motions.resolve(testing.allocator, &rules, &.{ of_rule[3], of_rule[4] })).starting.?;
+    try testing.expectEqual(@as(f32, 0.25), b.values.opacity.?);
+    try testing.expectEqualSlices(style.TransformList.Kind, &.{.rotate_z}, b.transform.?.kindsOf());
+    // A later rule outside `@starting-style` wins over `.b`'s.
+    const c = try motions.resolve(testing.allocator, &rules, &.{ of_rule[3], of_rule[4], of_rule[5] });
+    try testing.expectEqual(null, c.starting.?.values.opacity);
+    // An element with no transition takes no starting style.
+    try testing.expectEqual(null, (try motions.resolve(testing.allocator, &rules, &.{of_rule[1]})).starting);
 }

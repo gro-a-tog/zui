@@ -233,13 +233,15 @@ pub const Placement = struct {
 
 /// What a table, a part of one or a caption reads, as the fields of
 /// `style.Box` of the same names say. A cell takes `vertical_align` for
-/// where its content sits.
+/// where its content sits. `caption_side` and `empty_cells` are null where
+/// the element takes what the element around it hands down, as CSS
+/// inherits them.
 pub const Table = struct {
     table_layout: style.TableLayout = .auto,
     border_collapse: style.BorderCollapse = .separate,
     border_spacing: style.BorderSpacing = .{},
-    caption_side: style.CaptionSide = .top,
-    empty_cells: style.EmptyCells = .show,
+    caption_side: ?style.CaptionSide = null,
+    empty_cells: ?style.EmptyCells = null,
 };
 
 /// The rare groups, by the names of their fields.
@@ -444,7 +446,7 @@ pub const Property = enum(u8) {
     /// (css-cascade-5 §inherit-initial).
     pub fn isInherited(property: Property) bool {
         return switch (property) {
-            .color, .font_size, .font_weight, .line_height, .text_direction => true,
+            .color, .font_size, .font_weight, .line_height, .text_direction, .caption_side, .empty_cells => true,
             else => false,
         };
     }
@@ -781,6 +783,7 @@ pub const agent: Style = .{};
 /// else black, the initial `color`. The initial `display` is `inline`,
 /// which zui lays out as its default until inline flow lands.
 pub const initial: Style = .{
+    .table = &.{ .caption_side = .top, .empty_cells = .show },
     .direction = .row,
     .align_main = .start,
     .align_cross = .stretch,
@@ -1281,6 +1284,8 @@ pub fn get(s: *const Style, property: Property) Value {
         .font_weight => if (s.font_weight) |weight| .{ .weight = weight } else .inherit,
         .line_height => if (s.line_height) |height| .{ .length = height } else .inherit,
         .text_direction => if (s.text_direction) |direction| .{ .text_direction = direction } else .inherit,
+        .caption_side => if (s.rare(.table).caption_side) |side| .{ .caption_side = side } else .inherit,
+        .empty_cells => if (s.rare(.table).empty_cells) |cells| .{ .empty_cells = cells } else .inherit,
         // A part is known here, so that it reads its side as directly as a
         // field is read and `get` stays small enough to be inlined.
         inline else => |tag| if (comptime tag.whole() != null)
@@ -1303,6 +1308,13 @@ pub fn set(s: *Style, arena: Allocator, property: Property, value: Value) Alloca
         .font_weight => s.font_weight = if (value == .inherit) null else value.weight,
         .line_height => s.line_height = if (value == .inherit) null else value.length,
         .text_direction => s.text_direction = if (value == .inherit) null else value.text_direction,
+        inline .caption_side, .empty_cells => |tag| {
+            const field: FieldOf(tag) = if (value == .inherit) null else @field(value, @tagName(tag));
+            if (s.table == null and field == null) return;
+            var group = s.rare(.table).*;
+            @field(group, @tagName(tag)) = field;
+            try s.setRare(arena, .table, group);
+        },
         inline else => |tag| if (comptime tag.whole() != null) {
             @field(@field(s, @tagName(tag.whole().?)), @tagName(tag.side())) = value.length;
         } else if (comptime rareOf(tag)) |name| {
