@@ -162,9 +162,14 @@ pub const Line = struct {
     /// The limit to cut the rows at for a width to wrap to. Every width that
     /// holds the whole content gives the same limit, so the rows and the
     /// records made from them outlive a change of width that moves nothing.
+    ///
+    /// A text keeps the fraction of its width, and layout snaps the edges of
+    /// the box that fits it to device pixels, which can leave that box up to
+    /// `wrap.snap` narrower than the text. A width that close holds the
+    /// whole content, so a text laid out on one row stays on one.
     pub fn limitFor(line: *const Line, width: ?f32) f32 {
         const limit = width orelse return std.math.inf(f32);
-        return if (limit + wrap.tolerance >= line.content_width) std.math.inf(f32) else limit;
+        return if (limit + wrap.snap > line.content_width) std.math.inf(f32) else limit;
     }
 
     /// Cuts the rows for a box `width` wide, or of no width when it is
@@ -192,9 +197,9 @@ pub const Line = struct {
     }
 
     /// The size of the text cut by `rule` for a box `width` wide, or of no
-    /// width when it is null. The width is a whole number of pixels, so
-    /// that a box snapped to the pixel grid still holds the rows it was
-    /// measured for.
+    /// width when it is null. The width keeps its fraction, as CSS keeps
+    /// the sum of a text's advances, and `limitFor` lets a box that snapping
+    /// made narrower hold the rows it was measured for.
     pub fn measure(line: *Line, width: ?f32, rule: wrap.Cut) geometry.Size {
         if (rule.max_rows == wrap.Cut.unlimited and
             (!rule.isWidthBound() or std.math.isInf(line.limitFor(width)))) return line.whole;
@@ -216,10 +221,7 @@ pub const Line = struct {
     fn sizeOf(line: *const Line, of: []const wrap.Row) geometry.Size {
         var width: f32 = 0;
         for (of) |row| width = @max(width, row.width);
-        return .{
-            .w = @ceil(width - wrap.tolerance),
-            .h = line.line_height * @as(f32, @floatFromInt(of.len)),
-        };
+        return .{ .w = width, .h = line.line_height * @as(f32, @floatFromInt(of.len)) };
     }
 };
 
@@ -679,7 +681,7 @@ test "records made for the rows go stale when the rows change, and only then" {
     try std.testing.expectEqual(1, line.records_scale);
 }
 
-test "the size is in whole pixels and the line height comes from rounded metrics" {
+test "the size keeps the fraction of the width and the line height comes from rounded metrics" {
     const gpa = std.testing.allocator;
     var cache: LineCache = .init(1 << 20);
     defer cache.deinit(gpa);
@@ -695,9 +697,12 @@ test "the size is in whole pixels and the line height comes from rounded metrics
         .metrics = .{ .ascent = 11.6, .descent = 3.2, .line_gap = 2.9 },
     });
     const line = cache.at(ref);
-    try std.testing.expectEqual(geometry.Size{ .w = 15, .h = 18 }, line.measure(null, .{}));
+    try std.testing.expectEqual(geometry.Size{ .w = 14.6, .h = 18 }, line.measure(null, .{}));
     try std.testing.expectEqual(18, line.line_height);
     try std.testing.expectEqual(13, line.baseline);
-    // The box the size asks for holds the line it was measured for.
-    try std.testing.expectEqual(geometry.Size{ .w = 15, .h = 18 }, line.measure(15, .{}));
+    // A box whose snapped edges took less than a device pixel from the
+    // width holds the line whole, and one narrower than that cuts it.
+    try std.testing.expectEqual(geometry.Size{ .w = 14.6, .h = 18 }, line.measure(14, .{ .wrap = true }));
+    try std.testing.expectEqual(std.math.inf(f32), line.limitFor(13.7));
+    try std.testing.expectEqual(13.5, line.limitFor(13.5));
 }
