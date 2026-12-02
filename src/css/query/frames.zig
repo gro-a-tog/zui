@@ -316,6 +316,48 @@ test "a query container and an element that declares contain are sized as if the
     try testing.expectEqual(2, runs);
 }
 
+test "container query units resolve from the nearest container's content box, and again when its size changes, css-contain-3 §container-lengths" {
+    var runs: u32 = 0;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Panel, .{ .runs = &runs }, .{
+        .size = .{ .w = 400, .h = 300 },
+        .sheet =
+        \\.panel { container-type: inline-size; width: 50%; padding: 5px; flex-direction: column }
+        \\.item { width: 50cqw; height: calc(2px + 10cqi); padding: 1cqmin }
+        ,
+    });
+    defer window.deinit();
+    try window.frame();
+    // The panel's content box is 190 wide. No container answers along the
+    // block axis, so `cqmin` is the smaller of 190 and the window's 300.
+    try testing.expectEqual(geometry.Rect{ .x = 5, .y = 5, .w = 95, .h = 21 }, itemRect(&window, 2));
+    try testing.expectEqual(95, innerItemRect(&window).w);
+    try testing.expectEqual(1.9, window.core.views.items(.tape)[0].nodes.items(.layout)[2].padding.top);
+
+    try resize(&window, 600, 300, 1);
+    try testing.expectEqual(0, window.core.stats.views_rendered);
+    try testing.expectEqual(geometry.Rect{ .x = 5, .y = 5, .w = 145, .h = 31 }, itemRect(&window, 2));
+    try testing.expectEqual(145, innerItemRect(&window).w);
+    try testing.expectEqual(3, window.core.styles.?.stats.requeried);
+    try testing.expectEqual(2, runs);
+}
+
+test "container query units with no container measure the window" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Swatch, .{}, .{
+        .size = .{ .w = 400, .h = 300 },
+        .sheet = ".swatch { width: 10cqw; height: 5cqh; min-width: max(1cqw, 2px) }",
+    });
+    defer window.deinit();
+    try window.frame();
+    try testing.expectEqual(geometry.Rect{ .x = 0, .y = 0, .w = 40, .h = 15 }, window.core.views.items(.tape)[0].nodes.items(.rect)[0]);
+    try resize(&window, 600, 200, 1);
+    try testing.expectEqual(geometry.Rect{ .x = 0, .y = 0, .w = 60, .h = 10 }, window.core.views.items(.tape)[0].nodes.items(.rect)[0]);
+    try testing.expectEqual(0, window.core.stats.views_rendered);
+    // `max()` of a container's size is no blend of its sizes.
+    const skipped = window.core.styles.?.rules.skipped;
+    try testing.expectEqual(1, skipped.len);
+    try testing.expectEqual(.context, skipped[0].reason);
+}
+
 test "a container is found by its name and by its containment, nearest first" {
     var runs: u32 = 0;
     var window: TestWindow = try .init(testing.allocator, testing.io, Panel, .{ .runs = &runs }, .{

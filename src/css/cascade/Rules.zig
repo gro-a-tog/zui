@@ -43,6 +43,12 @@
 //! declarations go to `container_applications`, which the cascade ranks
 //! as it ranks the others.
 //!
+//! **Container units.** A value in `cqw` and its kin needs the query
+//! container of the element it applies to, so it is read as a
+//! `query.Units.Scaled` from classes with each unit in pixels, and its
+//! application names it in `scaled` with `scaled_value` set, for the
+//! cascade to resolve per element.
+//!
 //! **Values.** Each declaration's value is read by `css.compile`, which
 //! reads every value a class of a sheet may hold, from a sheet of one class
 //! for each declaration, so that a value reads the same at run time as in
@@ -87,6 +93,11 @@ ranks: []Ranks,
 runs: []const Sheet.Range,
 applications: []const Application,
 values: []const Style.Value,
+/// The values in container query units, which an application whose
+/// `value` has `scaled_value` set names by the bits below it.
+scaled: []const query.Units.Scaled = &.{},
+/// The rules with an application in container query units.
+scaled_rules: std.bit_set.Dynamic = .{},
 /// The declarations that apply nothing, in the sheet's order.
 skipped: []const Skipped,
 /// For each rule of the sheet, the place of its layer in the layer order:
@@ -198,6 +209,10 @@ pub const Ranks = struct {
     }
 };
 
+/// The bit of an application's `value` that says it names one of
+/// `scaled`.
+pub const scaled_value: u32 = 1 << 31;
+
 /// What one declaration says of one property.
 pub const Application = struct {
     property: Style.Property,
@@ -275,6 +290,11 @@ pub fn init(rules: *Rules, gpa: Allocator, source: []const u8, diagnostics: ?*Di
     errdefer gpa.free(rules.applications);
     rules.values = try builder.values.toOwnedSlice(gpa);
     errdefer gpa.free(rules.values);
+    rules.scaled = try builder.scaled.toOwnedSlice(gpa);
+    errdefer gpa.free(rules.scaled);
+    rules.scaled_rules = builder.scaled_rules;
+    builder.scaled_rules = .{};
+    errdefer rules.scaled_rules.deinit(gpa);
     rules.container_applications = try builder.containers.toOwnedSlice(gpa);
     errdefer gpa.free(rules.container_applications);
     rules.skipped = try builder.skipped.toOwnedSlice(gpa);
@@ -288,6 +308,8 @@ pub fn deinit(rules: *Rules, gpa: Allocator) void {
     gpa.free(rules.runs);
     gpa.free(rules.applications);
     gpa.free(rules.values);
+    gpa.free(rules.scaled);
+    rules.scaled_rules.deinit(gpa);
     gpa.free(rules.skipped);
     gpa.free(rules.layers);
     rules.layer_order.deinit(gpa);
@@ -319,6 +341,18 @@ pub fn internTemplate(rules: *Rules, gpa: Allocator, template: grid.Template) Al
 pub fn applicationsOf(rules: *const Rules, entry: u32) []const Application {
     const run = rules.runs[rules.index.entries[entry].rule];
     return rules.applications[run.start..run.end];
+}
+
+/// Whether entry `entry` has an application in container query units,
+/// which resolves per element.
+pub fn hasScaled(rules: *const Rules, entry: u32) bool {
+    return rules.scaled.len != 0 and rules.scaled_rules.isSet(rules.index.entries[entry].rule);
+}
+
+/// The value in container query units that an application's `value`
+/// names, which has `scaled_value` set.
+pub fn scaledOf(rules: *const Rules, value: u32) query.Units.Scaled {
+    return rules.scaled[value & ~scaled_value];
 }
 
 /// The container applications of the rule that entry `entry` belongs to.
@@ -481,6 +515,8 @@ const Builder = struct {
     runs: []Sheet.Range = &.{},
     applications: std.ArrayList(Application) = .empty,
     values: std.ArrayList(Style.Value) = .empty,
+    scaled: std.ArrayList(query.Units.Scaled) = .empty,
+    scaled_rules: std.bit_set.Dynamic = .{},
     skipped: std.ArrayList(Skipped) = .empty,
     one_class: ?OneClass = null,
     gates: query.Gates.Builder,
@@ -508,6 +544,8 @@ const Builder = struct {
         b.gpa.free(b.container_runs);
         b.applications.deinit(b.gpa);
         b.values.deinit(b.gpa);
+        b.scaled.deinit(b.gpa);
+        b.scaled_rules.deinit(b.gpa);
         b.skipped.deinit(b.gpa);
         b.containers.deinit(b.gpa);
         if (b.one_class) |*one| one.deinit(b.gpa);
@@ -705,6 +743,16 @@ const Builder = struct {
         class: u32,
         /// A declaration that makes an element a query container.
         container: ContainerApplication,
+        /// A value in container query units, read by these classes.
+        scaled: ScaledPlan,
+    };
+
+    /// The class of a value in container query units with each unit at
+    /// nothing, and by `query.Units.Basis`, the class with that size at
+    /// 100 pixels, or null for a size it has no unit of.
+    const ScaledPlan = struct {
+        base: u32,
+        probes: [4]?u32,
     };
 
     /// Reads every declaration of a rule that applies into applications,
@@ -760,15 +808,18 @@ const Builder = struct {
         @memset(b.runs, .empty);
         b.container_runs = try b.gpa.alloc(Sheet.Range, sheet.rules.len);
         @memset(b.container_runs, .empty);
+        b.scaled_rules = try .initEmpty(b.gpa, sheet.rules.len);
         for (sheet.rules, 0..) |rule, r| {
             if (b.index.hasDeclarations(@intCast(r))) {
                 const start: u32 = @intCast(b.applications.items.len);
                 const containers_start: u32 = @intCast(b.containers.items.len);
+                const scaled_start = b.scaled.items.len;
                 try b.apply(plans, reasons, compiled, rule.declarations);
                 var inside = sheet.children(@intCast(r));
                 while (inside.next()) |child| {
                     if (sheet.rules[child].kind == .nested_declarations) try b.apply(plans, reasons, compiled, sheet.rules[child].declarations);
                 }
+                if (b.scaled.items.len != scaled_start) b.scaled_rules.set(r);
                 b.runs[r] = .{ .start = start, .end = @intCast(b.applications.items.len) };
                 b.container_runs[r] = .{ .start = containers_start, .end = @intCast(b.containers.items.len) };
             } else if (rule.kind == .at and rule.at == .page) {
@@ -793,10 +844,28 @@ const Builder = struct {
         if (value.len == 1 and value[0].tag == .ident) {
             if (Style.Value.keyword(value[0].loc.slice(b.sheet.source))) |keyword| return .{ .keyword = keyword };
         }
+        if (query.Units.find(b.sheet, d.value)) |found| {
+            // `min()` and its kin of a container's size are no blend of
+            // its sizes.
+            if (!found.is_affine) return .{ .skip = .context };
+            var scaled: ScaledPlan = .{ .base = try b.writeClass(d, null, text, classes_len), .probes = @splat(null) };
+            var bases = found.bases.iterator();
+            while (bases.next()) |basis| scaled.probes[@backingInt(basis)] = try b.writeClass(d, basis, text, classes_len);
+            return .{ .scaled = scaled };
+        }
+        return .{ .class = try b.writeClass(d, null, text, classes_len) };
+    }
+
+    /// Writes declaration `d` to `text` as a class of its own, with its
+    /// container query units in pixels as `query.Units.writeValue` writes
+    /// them for `probe`, and returns the class's index.
+    fn writeClass(b: *Builder, d: Sheet.Declaration, probe: ?query.Units.Basis, text: *std.Io.Writer, classes_len: *u32) Allocator.Error!u32 {
         const class = classes_len.*;
         classes_len.* += 1;
-        text.print(".d{d} {{ {s}: {s} }}\n", .{ class, b.sheet.propertyName(d), b.sheet.rangeText(d.value) }) catch return error.OutOfMemory;
-        return .{ .class = class };
+        text.print(".d{d} {{ {s}: ", .{ class, b.sheet.propertyName(d) }) catch return error.OutOfMemory;
+        query.Units.writeValue(text, b.sheet, d.value, probe) catch return error.OutOfMemory;
+        text.writeAll(" }\n") catch return error.OutOfMemory;
+        return class;
     }
 
     /// Appends the applications of the declarations in `range`, as their
@@ -831,8 +900,39 @@ const Builder = struct {
                     };
                     if (!applied) try b.skipped.append(b.gpa, .{ .declaration = @intCast(d), .reason = reasons[class] orelse .value });
                 },
+                .scaled => |scaled| {
+                    const name = properties.mapping(declaration.property).?.property;
+                    var applied = false;
+                    if (compiled) |c| for (Style.propertiesOf(name)) |property| {
+                        const value = readScaled(c, reasons, scaled, property) orelse continue;
+                        try b.scaled.append(b.gpa, value);
+                        try b.applications.append(b.gpa, .{
+                            .property = property,
+                            .is_important = declaration.important,
+                            .order = order,
+                            .value = scaled_value | @as(u32, @intCast(b.scaled.items.len - 1)),
+                        });
+                        applied = true;
+                    };
+                    if (!applied) try b.skipped.append(b.gpa, .{ .declaration = @intCast(d), .reason = .context });
+                },
             }
         }
+    }
+
+    /// What the classes of `plan` say of `property`, as a value in
+    /// container query units, or null when one of them reads it not, or
+    /// as a value no blend can scale.
+    fn readScaled(compiled: classes.Compiled, reasons: []const ?Skipped.Reason, plan_of: ScaledPlan, property: Style.Property) ?query.Units.Scaled {
+        if (reasons[plan_of.base] != null) return null;
+        const base = valueOf(property, compiled.classes[plan_of.base]) orelse return null;
+        var probes: [4]?Style.Value = @splat(null);
+        for (plan_of.probes, &probes) |probe, *slot| {
+            const class = probe orelse continue;
+            if (reasons[class] != null) return null;
+            slot.* = valueOf(property, compiled.classes[class]) orelse return null;
+        }
+        return .init(base, probes);
     }
 
     fn add(b: *Builder, property: Style.Property, is_important: bool, order: u22, value: Style.Value) Allocator.Error!void {

@@ -12,6 +12,7 @@
 pub const Container = @import("query/Container.zig");
 pub const Gates = @import("query/Gates.zig");
 pub const Node = @import("query/Node.zig");
+pub const Units = @import("query/Units.zig");
 pub const evaluate = @import("query/evaluate.zig");
 pub const outcome = @import("query/outcome.zig");
 pub const parse = @import("query/parse.zig");
@@ -26,6 +27,7 @@ test {
     _ = Container;
     _ = Gates;
     _ = Node;
+    _ = Units;
     _ = evaluate;
     _ = outcome;
     _ = parse;

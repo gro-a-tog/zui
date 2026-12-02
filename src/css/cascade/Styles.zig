@@ -73,7 +73,11 @@
 //! entries sit behind a container gate. Style and layout interleave as
 //! css-contain-3 has it: after a layout, `requery` takes each container's
 //! size, and when one changed it restyles the elements whose open entries
-//! changed with it, for the window to lay them out again.
+//! changed with it, for the window to lay them out again. A value in
+//! container query units resolves at restyle from the content box of the
+//! nearest container along its axis, or from the window where there is
+//! none, and an element with one is queried again in the same way, by the
+//! sizes it resolved from.
 //!
 //! Modelled on `match.Matched`, whose lists keep their capacity between
 //! frames as `std.ArrayList.clearRetainingCapacity` lets them, so that a
@@ -485,9 +489,13 @@ fn followEnvironment(styles: *Styles, core: *const Core) u64 {
 /// memory leaves the change to a restyle after a run of the root.
 pub fn noteEnvironment(styles: *Styles, core: *Core) void {
     styles.flipped |= styles.followEnvironment(core);
-    if (styles.flipped == 0) return;
-    styles.pass +%= 1;
-    styles.restyleReached(core) catch core.invalidate(Core.root);
+    if (styles.flipped != 0) {
+        styles.pass +%= 1;
+        styles.restyleReached(core) catch core.invalidate(Core.root);
+    }
+    // A container query unit with no container measures the window, which
+    // needs no layout to know.
+    if (styles.rules.scaled.len != 0) _ = styles.requeryElements(core) catch core.invalidate(Core.root);
 }
 
 /// Restyles alone each element with an entry behind a gate of `flipped`,
@@ -538,7 +546,7 @@ fn restyleReached(styles: *Styles, core: *Core) Allocator.Error!void {
 /// restyled any, which the window lays out again. A sheet with no
 /// `@container` rule does nothing here.
 pub fn requery(styles: *Styles, core: *Core) Allocator.Error!bool {
-    if (!styles.rules.gates.has_container) return false;
+    if (!styles.rules.gates.has_container and styles.rules.scaled.len == 0) return false;
     const views = core.views.slice();
     for (styles.views.items, 0..) |*view, row| {
         if (view.renders == null or view.containers.items.len == 0) continue;
@@ -554,6 +562,14 @@ pub fn requery(styles: *Styles, core: *Core) Allocator.Error!bool {
     }
     if (!styles.has_container_change) return false;
     styles.has_container_change = false;
+    return styles.requeryElements(core);
+}
+
+/// Restyles alone each element behind a container gate, or with a value
+/// in container query units, whose open entries or units changed since it
+/// was last restyled. Returns whether it restyled any.
+fn requeryElements(styles: *Styles, core: *Core) Allocator.Error!bool {
+    const views = core.views.slice();
     styles.pass +%= 1;
     var has_restyled = false;
     for (0..styles.views.items.len) |i| {
@@ -565,7 +581,7 @@ pub fn requery(styles: *Styles, core: *Core) Allocator.Error!bool {
             const record = view.queried.items[k];
             const element: tree.Element = .{ .view = row, .node = record.node };
             const opened = try styles.openOf(core, element, styles.matched.rulesOf(element));
-            if (hashOf(opened.entries) == record.open) continue;
+            if (queryHash(core, element, opened) == record.open) continue;
             styles.stats.requeried += 1;
             has_restyled = true;
             try styles.restyleElement(core, element);
@@ -590,32 +606,82 @@ fn hashOf(entries: []const u32) u64 {
 }
 
 /// The entries of one element whose gates are open, the bits of the gates
-/// any of its entries sit behind, and whether one sat behind a container
-/// gate that asked for a container.
+/// any of its entries sit behind, whether one sat behind a container gate
+/// that asked for a container, and whether an open one has a value in
+/// container query units.
 const Opened = struct {
     entries: []const u32,
     reach: u64 = 0,
     is_queried: bool = false,
+    has_units: bool = false,
+
+    /// Whether a change of a container's size may change what they give
+    /// the element.
+    fn isQueried(opened: Opened) bool {
+        return opened.is_queried or opened.has_units;
+    }
 };
+
+/// What `requery` compares to tell that the open entries of `element`, or
+/// what their container query units resolve to, changed.
+fn queryHash(core: *const Core, element: tree.Element, opened: Opened) u64 {
+    const hash = hashOf(opened.entries);
+    if (!opened.has_units) return hash;
+    return std.hash.Wyhash.hash(hash, std.mem.asBytes(&unitsOf(core, element).sizes));
+}
+
+/// What container query units measure for `element`: the content box of
+/// the nearest ancestor that is a container along each axis, whatever its
+/// name, or the window where none is (css-contain-3 §container-lengths).
+fn unitsOf(core: *const Core, element: tree.Element) query.Units {
+    const styles = core.styles.?;
+    const window = core.scene.viewport;
+    var inline_size: ?f32 = null;
+    var block_size: ?f32 = null;
+    var ancestors: tree.Ancestors = .init(core, element);
+    while (ancestors.next()) |up| {
+        if (up.view >= styles.views.items.len) continue;
+        const list = styles.views.items[up.view].containers.items;
+        const at = std.sort.binarySearch(QueryContainer, list, up.node, orderContainer) orelse continue;
+        const record = list[at];
+        // A container not laid out yet is queried again after its layout.
+        const size = record.size orelse geometry.Size{};
+        if (inline_size == null and record.container.kind != .normal) inline_size = size.w;
+        if (block_size == null and record.container.kind == .size) block_size = size.h;
+        if (inline_size != null and block_size != null) break;
+    }
+    return .init(inline_size orelse window.w, block_size orelse window.h);
+}
 
 /// The entries among `entries` of `element` whose gates are open, which
 /// hold until the next call. A sheet with no gate opens them all.
 fn openOf(styles: *Styles, core: *const Core, element: tree.Element, entries: []const u32) Allocator.Error!Opened {
     const gates = &styles.rules.gates;
-    if (gates.gates.len == 0) return .{ .entries = entries };
+    if (gates.gates.len == 0) return .{ .entries = entries, .has_units = styles.hasUnits(entries) };
     styles.open.clearRetainingCapacity();
     try styles.open.ensureTotalCapacity(core.gpa, entries.len);
     var finder: Finder = .{ .styles = styles, .core = core, .element = element };
     var reach: u64 = 0;
+    var has_units = false;
     for (entries) |entry| {
         const gate = styles.rules.gateOf(entry);
         if (gate != query.Gates.none) {
             reach |= gates.gates[gate].chain;
             if (!gates.isOpen(gate, styles.media_open, &finder)) continue;
         }
+        has_units = has_units or styles.rules.hasScaled(entry);
         styles.open.appendAssumeCapacity(entry);
     }
-    return .{ .entries = styles.open.items, .reach = reach, .is_queried = finder.has_asked };
+    return .{ .entries = styles.open.items, .reach = reach, .is_queried = finder.has_asked, .has_units = has_units };
+}
+
+/// Whether one of `entries` has a value in container query units.
+fn hasUnits(styles: *const Styles, entries: []const u32) bool {
+    if (styles.rules.scaled.len == 0) return false;
+    for (entries) |entry| {
+        if (styles.rules.hasScaled(entry)) return true;
+    }
+    return false;
 }
 
 /// Finds the query container a container condition of `element` asks for:
@@ -840,7 +906,7 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
         const opened = try styles.openOf(core, element, styles.matched.rulesOf(element));
         const entries = opened.entries;
         view.reach |= opened.reach;
-        if (opened.is_queried) try view.queried.append(gpa, .{ .node = node, .open = hashOf(entries) });
+        if (opened.isQueried()) try view.queried.append(gpa, .{ .node = node, .open = queryHash(core, element, opened) });
         const container = containerOf(&styles.rules, entries);
         if (container) |found| {
             try view.containers.append(gpa, .{ .node = node, .container = found, .size = sizeOf(core, row, view, node) });
@@ -1171,7 +1237,7 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
     const opened = try styles.openOf(core, element, styles.matched.rulesOf(element));
     const entries = opened.entries;
     view.reach |= opened.reach;
-    try setQueried(gpa, view, node, if (opened.is_queried) hashOf(entries) else null);
+    try setQueried(gpa, view, node, if (opened.isQueried()) queryHash(core, element, opened) else null);
     const container = containerOf(&styles.rules, entries);
     const has_new_container = try setContainer(gpa, core, row, view, node, container);
     if (has_new_container) styles.has_container_change = true;
@@ -1317,6 +1383,13 @@ pub const Parent = struct {
     /// sets none.
     color: Color = Style.initial.color.?,
     style: ?Style = null,
+    /// What container query units measure for the element, found once.
+    found_units: ?query.Units = null,
+
+    fn units(parent: *Parent) query.Units {
+        if (parent.found_units == null) parent.found_units = unitsOf(parent.core, parent.element);
+        return parent.found_units.?;
+    }
 
     fn get(parent: *Parent) *const Style {
         if (parent.style == null) {
@@ -1528,7 +1601,7 @@ fn resolve(
     // The element's own fields rank between the normal and the important
     // declarations of the sheet.
     if (rank.isBelow(Rules.Rank.attached) and !isLeft(declared, property)) return null;
-    var value = rules.values[winners.values[index]];
+    var value = valueAt(rules, winners.values[index], parent);
     while (true) {
         switch (value) {
             .initial => return initialOf(property, color),
@@ -1550,11 +1623,18 @@ fn resolve(
                 }
                 if (!below.set.contains(property)) return Style.agent.get(property);
                 rank = below.ranks[index];
-                value = rules.values[below.values[index]];
+                value = valueAt(rules, below.values[index], parent);
             },
             else => return value,
         }
     }
+}
+
+/// The value an application's `value` names, with a value in container
+/// query units resolved for the element `parent` is the parent of.
+fn valueAt(rules: *const Rules, value: u32, parent: *Parent) Style.Value {
+    if (value & Rules.scaled_value == 0) return rules.values[value];
+    return rules.scaledOf(value).resolve(parent.units());
 }
 
 /// The initial value of `property`, with `currentcolor` as `color`.
