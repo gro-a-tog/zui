@@ -9,7 +9,22 @@ const space = @import("space.zig");
 const Tape = @import("Tape.zig");
 const text = @import("text.zig");
 const grid = @import("layout/grid.zig");
+pub const paint = @import("style/paint.zig");
 const Color = geometry.Color;
+
+pub const BorderStyle = paint.BorderStyle;
+pub const BorderStyles = paint.BorderStyles;
+pub const Outline = paint.Outline;
+pub const Distance = paint.Distance;
+pub const Stop = paint.Stop;
+pub const Linear = paint.Linear;
+pub const Radial = paint.Radial;
+pub const Conic = paint.Conic;
+pub const Background = paint.Background;
+pub const ClipPath = paint.ClipPath;
+pub const Filter = paint.Filter;
+pub const DropShadow = paint.DropShadow;
+pub const Blend = paint.Blend;
 
 /// How an element sizes along one axis.
 pub const Sizing = union(enum) {
@@ -378,6 +393,10 @@ pub const Scroll = enum(u2) {
 pub const Border = struct {
     widths: geometry.Edges = .{},
     color: Color = .transparent,
+    /// How each side is drawn. A side whose style is `none` or `hidden`
+    /// still takes its width in layout, unlike CSS's, which computes it to
+    /// 0, so that a style alone never moves a box.
+    styles: BorderStyles = .solid,
 };
 
 /// A shadow under an element: the element's rounded rectangle, moved, grown
@@ -806,6 +825,25 @@ pub const Box = struct {
     /// to 1. Each record takes it on its own, so where two children overlap,
     /// the one below shows through the one above.
     opacity: f32 = 1,
+    /// A line around its border box that takes no space: CSS's `outline`.
+    outline: ?Outline = null,
+    /// Layers of gradients and pictures over `background`, the first on
+    /// top, as CSS's `background-image` lists them with their sizes,
+    /// positions and tiling. The slice must outlive the frame's paint.
+    backgrounds: []const Background = &.{},
+    /// The shape that cuts it and everything inside it: CSS's `clip-path`.
+    clip_path: ?*const ClipPath = null,
+    /// What filters it and everything inside it, in order: CSS's `filter`.
+    filter: []const Filter = &.{},
+    /// What filters what is behind its border box before it paints, cut to
+    /// its rounded corners: CSS's `backdrop-filter`.
+    backdrop_filter: []const Filter = &.{},
+    /// A layer whose alpha multiplies the alpha of it and everything
+    /// inside it: CSS's `mask-image`, with its size, position and tiling.
+    mask: ?*const Background = null,
+    /// How it and everything inside it mix with what is under it: CSS's
+    /// `mix-blend-mode`.
+    blend: Blend = .normal,
     /// A 3D transform drawn about `transform_origin`, as CSS's `transform`:
     /// `.rotationY(0.5)`, or matrices multiplied with `space.Mat4.times`. It
     /// moves what the element paints and lays nothing out, so the element
@@ -993,7 +1031,20 @@ pub const Box = struct {
     /// no box of its own paints none.
     pub inline fn hasDecor(box: Box) bool {
         return (box.shadow != null or box.gradient != null or box.opacity != 1 or
-            (box.states.contains(.disabled) and box.disabled.gradient != null)) and box.display != .contents;
+            (box.states.contains(.disabled) and box.disabled.gradient != null) or box.hasEffect()) and box.display != .contents;
+    }
+
+    /// Whether the element paints anything of `style/paint.zig`: a border
+    /// that is not solid, an outline, background layers, or an effect.
+    pub inline fn hasEffect(box: Box) bool {
+        return !box.border.styles.isSolid() or box.outline != null or box.backgrounds.len != 0 or box.isGroup();
+    }
+
+    /// Whether what the element and everything inside it paint draws into a
+    /// texture of its own first, which an effect then composites: a clip
+    /// path, a filter, a backdrop filter, a mask, or a blend mode.
+    pub inline fn isGroup(box: Box) bool {
+        return box.clip_path != null or box.filter.len != 0 or box.backdrop_filter.len != 0 or box.mask != null or box.blend != .normal;
     }
 
     /// Whether the element declares a transform, a 3D transform style, a
@@ -1334,4 +1385,8 @@ test "resolved text properties take what a text sets over what it inherits" {
     try std.testing.expectEqual(Color.rgb(0x102030), label.color);
     // A font of its own replaces the inherited one, family and all.
     try std.testing.expectEqual(text.Font{ .family = .mono }, outer.with(.{ .font = .{ .family = .mono } }).font);
+}
+
+test {
+    _ = paint;
 }

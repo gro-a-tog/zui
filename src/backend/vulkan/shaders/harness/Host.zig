@@ -525,17 +525,19 @@ fn clearAtlases(host: *Host, from: Use) Error!void {
 }
 
 /// Creates the descriptor set that holds the atlases and the planes, and the
-/// pipeline layout every program shares.
+/// pipeline layout every program shares. The shaders read four textures,
+/// the last two only for an effect group's passes, which take the atlases
+/// here, and the planes after them.
 fn createLayouts(host: *Host) Error!void {
-    var bindings: [3]vk.VkDescriptorSetLayoutBinding = undefined;
-    for (bindings[0..2], 0..) |*binding, index| binding.* = .{
+    var bindings: [5]vk.VkDescriptorSetLayoutBinding = undefined;
+    for (bindings[0..4], 0..) |*binding, index| binding.* = .{
         .binding = @intCast(index),
         .descriptorType = vk.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
         .descriptorCount = 1,
         .stageFlags = vk.VK_SHADER_STAGE_FRAGMENT_BIT,
     };
-    bindings[2] = .{
-        .binding = 2,
+    bindings[4] = .{
+        .binding = 4,
         .descriptorType = vk.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
         .descriptorCount = 1,
         .stageFlags = vk.VK_SHADER_STAGE_VERTEX_BIT | vk.VK_SHADER_STAGE_FRAGMENT_BIT,
@@ -548,7 +550,7 @@ fn createLayouts(host: *Host) Error!void {
     try check(vk.vkCreateDescriptorSetLayout(host.device, &set_layout_info, null, &host.set_layout));
 
     const pool_sizes = [_]vk.VkDescriptorPoolSize{
-        .{ .type = vk.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .descriptorCount = 2 },
+        .{ .type = vk.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .descriptorCount = 4 },
         .{ .type = vk.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = 1 },
     };
     const pool_info: vk.VkDescriptorPoolCreateInfo = .{
@@ -566,12 +568,12 @@ fn createLayouts(host: *Host) Error!void {
     };
     try check(vk.vkAllocateDescriptorSets(host.device, &set_info, &host.descriptor_set));
 
-    var images: [2]vk.VkDescriptorImageInfo = undefined;
-    var writes: [3]vk.VkWriteDescriptorSet = undefined;
-    for (&images, writes[0..2], host.atlases, 0..) |*image, *write, atlas, index| {
+    var images: [4]vk.VkDescriptorImageInfo = undefined;
+    var writes: [5]vk.VkWriteDescriptorSet = undefined;
+    for (&images, writes[0..4], 0..) |*image, *write, index| {
         image.* = .{
             .sampler = host.sampler,
-            .imageView = atlas.view,
+            .imageView = host.atlases[index % 2].view,
             .imageLayout = vk.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
         };
         write.* = .{
@@ -584,10 +586,10 @@ fn createLayouts(host: *Host) Error!void {
         };
     }
     const planes: vk.VkDescriptorBufferInfo = .{ .buffer = host.planes.handle, .range = vk.VK_WHOLE_SIZE };
-    writes[2] = .{
+    writes[4] = .{
         .sType = vk.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
         .dstSet = host.descriptor_set,
-        .dstBinding = 2,
+        .dstBinding = 4,
         .descriptorCount = 1,
         .descriptorType = vk.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
         .pBufferInfo = &planes,
@@ -668,6 +670,7 @@ fn createPipeline(host: *Host, program: Program, shaders: Shaders, is_projective
         .{ .location = 5, .format = vk.VK_FORMAT_R8_UINT, .offset = @offsetOf(Record, "kind") },
         .{ .location = 6, .format = vk.VK_FORMAT_R16_UINT, .offset = @offsetOf(Record, "page") },
         .{ .location = 7, .format = vk.VK_FORMAT_R8G8B8A8_UNORM, .offset = @offsetOf(Record, "end_color") },
+        .{ .location = 8, .format = vk.VK_FORMAT_R8_UINT, .offset = @offsetOf(Record, "padding") },
     };
     const vertex_input: vk.VkPipelineVertexInputStateCreateInfo = .{
         .sType = vk.VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,

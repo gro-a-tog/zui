@@ -200,7 +200,11 @@ pub const State = struct {
                 cell.radius = .all(3);
             }
             const node = ui.open(cell);
-            if (with_labels) ui.write(labels[index], label_look);
+            // The paragraph scene writes text too, and with two callers LLVM
+            // keeps `Ui.write` out of line, which resolves the constant look
+            // at run time, 110 instructions a label. The scene measured the
+            // inlined call while it was the only one, and keeps measuring it.
+            if (with_labels) @call(.always_inline, Ui.write, .{ ui, labels[index], label_look });
             ui.close(node);
         }
     }

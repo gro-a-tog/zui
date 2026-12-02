@@ -1078,6 +1078,7 @@ const Builder = struct {
         const inherited = &entry.class.text;
         const eql = std.mem.eql;
         if (std.meta.stringToEnum(Layout, property)) |layout| return applyLayout(entry, layout, values);
+        if (b.applyPaint(box, property, values)) |done| return done;
         if (eql(u8, property, "padding")) {
             box.padding = values.edges() orelse return false;
         } else if (eql(u8, property, "width") or eql(u8, property, "height")) {
@@ -1119,6 +1120,7 @@ const Builder = struct {
             const parts = values.border() orelse return false;
             box.border.widths = .all(parts.width orelse 0);
             if (parts.color) |color| box.border.color = color;
+            if (parts.border_style) |named| box.border.styles = .all(named);
         } else if (eql(u8, property, "border-width")) {
             box.border.widths = values.edges() orelse return false;
         } else if (eql(u8, property, "border-color")) {
@@ -1142,6 +1144,81 @@ const Builder = struct {
             inherited.line_height = if (values.isKeyword("normal")) 0 else values.lineHeight() orelse return false;
         } else unreachable;
         return true;
+    }
+
+    /// Reads a property of `style/paint.zig` and sets what it maps to:
+    /// `border-style` and the style of each side, `outline` and its
+    /// longhands, `mix-blend-mode`, `filter` and `backdrop-filter`. Returns
+    /// null when `property` is none of them, and false when zui cannot read
+    /// the value, having set nothing.
+    fn applyPaint(b: *Builder, box: *style.Partial(style.Box), property: []const u8, values: *Values) ?bool {
+        const eql = std.mem.eql;
+        const sides = [_][]const u8{ "border-top-style", "border-right-style", "border-bottom-style", "border-left-style" };
+        if (eql(u8, property, "border-style")) {
+            var named: [4]style.BorderStyle = undefined;
+            var len: usize = 0;
+            while (!values.isEnd()) : (len += 1) {
+                if (len == named.len) return false;
+                named[len] = values.borderStyle() orelse return false;
+            }
+            if (len == 0) return false;
+            // One to four values, as `margin` takes them.
+            const right = if (len > 1) named[1] else named[0];
+            box.border.styles = .{ .top = named[0], .right = right, .bottom = if (len > 2) named[2] else named[0], .left = if (len > 3) named[3] else right };
+            return true;
+        }
+        inline for (sides, .{ "top", "right", "bottom", "left" }) |name, field| {
+            if (eql(u8, property, name)) {
+                const named = values.borderStyle() orelse return false;
+                if (!values.isEnd()) return false;
+                var styles = box.border.styles orelse style.BorderStyles.solid;
+                @field(styles, field) = named;
+                box.border.styles = styles;
+                return true;
+            }
+        }
+        if (eql(u8, property, "outline") or eql(u8, property, "outline-width") or eql(u8, property, "outline-style") or eql(u8, property, "outline-color") or eql(u8, property, "outline-offset")) {
+            var outline: style.Outline = if (box.outline) |set| (set orelse .{}) else .{};
+            if (eql(u8, property, "outline")) {
+                // A shorthand gives what it leaves out its initial value.
+                outline = .{};
+                const parts = values.border() orelse return false;
+                if (parts.width) |width| outline.width = width;
+                if (parts.color) |color| outline.color = color;
+                if (parts.border_style) |named| outline.style = named;
+            } else if (eql(u8, property, "outline-width")) {
+                outline.width = values.length() orelse return false;
+            } else if (eql(u8, property, "outline-style")) {
+                outline.style = values.borderStyle() orelse return false;
+            } else if (eql(u8, property, "outline-color")) {
+                outline.color = values.color() orelse return false;
+            } else {
+                const token = values.next() orelse return false;
+                outline.offset = values.signedLengthOf(token) orelse return false;
+            }
+            if (!values.isEnd()) return false;
+            box.outline = @as(?style.Outline, if (outline.style.isNone()) null else outline);
+            return true;
+        }
+        if (eql(u8, property, "mix-blend-mode")) {
+            box.blend = values.keyword(style.Blend, &.{
+                .{ "normal", .normal },           .{ "multiply", .multiply },     .{ "screen", .screen },
+                .{ "overlay", .overlay },         .{ "darken", .darken },         .{ "lighten", .lighten },
+                .{ "color-dodge", .color_dodge }, .{ "color-burn", .color_burn }, .{ "hard-light", .hard_light },
+                .{ "soft-light", .soft_light },   .{ "difference", .difference }, .{ "exclusion", .exclusion },
+            }) orelse return false;
+            return values.isEnd();
+        }
+        if (eql(u8, property, "filter") or eql(u8, property, "backdrop-filter")) {
+            var read: [16]style.Filter = undefined;
+            const functions: []const style.Filter = if (values.isKeyword("none"))
+                (if (values.isEnd()) &.{} else return false)
+            else
+                b.keep(style.Filter, values.filters(&read) orelse return false) orelse return false;
+            if (eql(u8, property, "filter")) box.filter = functions else box.backdrop_filter = functions;
+            return true;
+        }
+        return null;
     }
 
     /// Reads a property of layout, 3D or overflow, and sets the fields or
@@ -1748,6 +1825,19 @@ fn alignContent(alignment: Alignment) ?struct { flex: style.AlignContent, grid: 
 
 /// The enum field that a CSS keyword names, with `_` for `-`, compared as
 /// CSS compares keywords.
+/// The border style a keyword names, or null.
+fn borderStyleOf(raw: []const u8) ?style.BorderStyle {
+    const names = [_]struct { []const u8, style.BorderStyle }{
+        .{ "none", .none },     .{ "hidden", .hidden }, .{ "solid", .solid },   .{ "dashed", .dashed },
+        .{ "dotted", .dotted }, .{ "double", .double }, .{ "groove", .groove }, .{ "ridge", .ridge },
+        .{ "inset", .inset },   .{ "outset", .outset }, .{ "auto", .solid },
+    };
+    for (names) |entry| {
+        if (tokenizer.eqlKeyword(raw, entry[0])) return entry[1];
+    }
+    return null;
+}
+
 fn keywordEnum(comptime T: type, raw: []const u8) ?T {
     var buffer: [32]u8 = undefined;
     if (raw.len > buffer.len) return null;
@@ -2057,15 +2147,23 @@ const Values = struct {
 
     /// The parts of `border` in any order: a width, a style, and a color.
     /// zui draws only solid borders, so the style is `solid` or `none`.
-    fn border(v: *Values) ?struct { width: ?f32, color: ?Color } {
+    fn border(v: *Values) ?struct { width: ?f32, color: ?Color, border_style: ?style.BorderStyle = null } {
         var width: ?f32 = null;
         var found_color: ?Color = null;
+        var found_style: ?style.BorderStyle = null;
         while (v.peek()) |token| {
+            // Solid is zui's default, so it leaves the style unset, as it
+            // did before the other styles were read.
             if (v.isKeyword("solid")) continue;
             if (v.isKeyword("none")) {
                 width = 0;
                 continue;
             }
+            if (token.tag == .ident) if (borderStyleOf(v.textOf(token))) |named| {
+                v.index += 1;
+                found_style = named;
+                continue;
+            };
             v.index += 1;
             if (width == null) if (v.lengthOf(token)) |w| {
                 width = w;
@@ -2074,8 +2172,58 @@ const Values = struct {
             if (found_color != null) return null;
             found_color = v.colorOf(token) orelse return null;
         }
-        if (width == null and found_color == null) return null;
-        return .{ .width = width, .color = found_color };
+        if (width == null and found_color == null and found_style == null) return null;
+        return .{ .width = width, .color = found_color, .border_style = found_style };
+    }
+
+    /// A style of a border's side or of an outline, as css-backgrounds-3
+    /// §border-style names them. CSS's `auto` of `outline-style` draws as
+    /// `solid`.
+    fn borderStyle(v: *Values) ?style.BorderStyle {
+        const token = v.next() orelse return null;
+        if (token.tag != .ident) return null;
+        return borderStyleOf(v.textOf(token));
+    }
+
+    /// A number or a percentage of one, as a filter function's amount.
+    fn amount(v: *Values) ?f32 {
+        const token = v.next() orelse return null;
+        const value: f32 = @floatCast(tokenizer.numberValue(v.textOf(token)));
+        return switch (token.tag) {
+            .number => value,
+            .percentage => value / 100,
+            else => null,
+        };
+    }
+
+    /// The functions of a `filter` or a `backdrop-filter`, into `out`, in
+    /// order, as filter-effects-1 §filter-functions reads them, or null for
+    /// a function zui does not read. A function with no argument takes its
+    /// initial amount.
+    fn filters(v: *Values, out: []style.Filter) ?[]style.Filter {
+        var len: usize = 0;
+        while (v.next()) |token| {
+            if (token.tag != .function or len == out.len) return null;
+            const name = v.textOf(token);
+            const Kind = enum { blur, brightness, contrast, grayscale, hue_rotate, invert, opacity, saturate, sepia };
+            const kinds = [_]struct { []const u8, Kind }{
+                .{ "blur(", .blur },           .{ "brightness(", .brightness }, .{ "contrast(", .contrast },
+                .{ "grayscale(", .grayscale }, .{ "hue-rotate(", .hue_rotate }, .{ "invert(", .invert },
+                .{ "opacity(", .opacity },     .{ "saturate(", .saturate },     .{ "sepia(", .sepia },
+            };
+            const kind = for (kinds) |entry| {
+                if (tokenizer.eqlKeyword(name, entry[0])) break entry[1];
+            } else return null;
+            const empty = v.isClose();
+            out[len] = switch (kind) {
+                .blur => .{ .blur = if (empty) 0 else (v.length() orelse return null) },
+                .hue_rotate => .{ .hue_rotate = if (empty) 0 else (v.angle() orelse return null) },
+                inline else => |tag| @unionInit(style.Filter, @tagName(tag), if (empty) 1 else (v.amount() orelse return null)),
+            };
+            if (!empty and !v.isClose()) return null;
+            len += 1;
+        }
+        return out[0..len];
     }
 
     /// A value of `background` or `background-image` that zui draws:
@@ -3833,4 +3981,26 @@ test "position, the insets and their shorthands, and z-index" {
     try expectSome(?i32, null, app.class("e").box.z_index);
     try expectSome(style.Inset, .{ .top = .{ .fixed = 1 }, .right = .{ .fixed = 2 }, .bottom = .{ .fixed = 3 }, .left = .{ .fixed = 2 } }, app.class("e").box.inset);
     try expectReasons(app, &.{ .value, .value, .value });
+}
+
+test "border styles, outlines, blend modes and filters map as css-backgrounds-3, css-ui-4, compositing-1 and filter-effects-1 read them" {
+    const compiled = comptime sheet(
+        \\.dashed { border: 2px dashed #ff0000 }
+        \\.sides { border-style: solid dotted double groove }
+        \\.top { border-top-style: inset }
+        \\.ring { outline: 3px dashed #00ff00; outline-offset: -2px }
+        \\.mix { mix-blend-mode: color-dodge }
+        \\.soft { filter: blur(4px) brightness(150%) hue-rotate(0.25turn) grayscale() }
+        \\.frost { backdrop-filter: blur(6px) saturate(2) }
+        \\.plain { filter: none }
+    );
+    try std.testing.expectEqual(0, compiled.unmapped.len);
+    try std.testing.expectEqual(style.BorderStyles.all(.dashed), compiled.class("dashed").box.border.styles.?);
+    try std.testing.expectEqual(style.BorderStyles{ .top = .solid, .right = .dotted, .bottom = .double, .left = .groove }, compiled.class("sides").box.border.styles.?);
+    try std.testing.expectEqual(style.BorderStyles{ .top = .inset }, compiled.class("top").box.border.styles.?);
+    try std.testing.expectEqual(style.Outline{ .width = 3, .style = .dashed, .color = .rgb(0x00ff00), .offset = -2 }, compiled.class("ring").box.outline.?.?);
+    try std.testing.expectEqual(style.Blend.color_dodge, compiled.class("mix").box.blend.?);
+    try std.testing.expectEqualSlices(style.Filter, &.{ .{ .blur = 4 }, .{ .brightness = 1.5 }, .{ .hue_rotate = 90 }, .{ .grayscale = 1 } }, compiled.class("soft").box.filter.?);
+    try std.testing.expectEqualSlices(style.Filter, &.{ .{ .blur = 6 }, .{ .saturate = 2 } }, compiled.class("frost").box.backdrop_filter.?);
+    try std.testing.expectEqual(0, compiled.class("plain").box.filter.?.len);
 }

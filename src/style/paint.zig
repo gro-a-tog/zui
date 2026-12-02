@@ -1,0 +1,325 @@
+//! What CSS paints past a background color, a solid border and a shadow:
+//! the style of each side of a border and of an outline, background layers
+//! of gradients and pictures, clip paths, filters, masks and blend modes.
+//! `style.Box` holds each in a field, and `style` names each type here.
+//!
+//! A value that names a list or a shape holds a slice or a pointer, which
+//! must outlive the frame's paint, as constants do and as a sheet's
+//! compiled classes do.
+//!
+//! The unions follow `std.json.Value` (std/json/dynamic.zig), a tagged
+//! union of the kinds a value takes, and the structs follow
+//! `std.json.ParseOptions` (std/json/static.zig), with their defaults in
+//! place.
+
+const std = @import("std");
+const geometry = @import("../geometry.zig");
+const images = @import("../image.zig");
+const Color = geometry.Color;
+
+/// How one side of a border or an outline is drawn, as css-backgrounds-3
+/// §border-style names the styles.
+pub const BorderStyle = enum(u4) {
+    /// No border, and the side's width counts for nothing.
+    none,
+    /// As `none`, which matters only where table borders collapse.
+    hidden,
+    solid,
+    /// Dashes three times as long as the side is wide, with gaps as long,
+    /// laid out so that each corner is a whole dash.
+    dashed,
+    /// Square dots as long as the side is wide, with gaps as long.
+    dotted,
+    /// Two lines, each a third of the width, with the space between them.
+    double,
+    /// Carved into the page: the outer half as `inset` draws it, the inner
+    /// half as `outset` does.
+    groove,
+    /// Raised from the page: the outer half as `outset` draws it, the inner
+    /// half as `inset` does.
+    ridge,
+    /// The box looks sunk into the page: the top and left sides darker,
+    /// the bottom and right lighter.
+    inset,
+    /// The box looks raised from the page: the top and left sides lighter,
+    /// the bottom and right darker.
+    outset,
+
+    /// Whether the side draws nothing, so that its width counts for
+    /// nothing in layout, as CSS computes it.
+    pub fn isNone(border_style: BorderStyle) bool {
+        return border_style == .none or border_style == .hidden;
+    }
+};
+
+/// The style of each side of a border.
+pub const BorderStyles = struct {
+    top: BorderStyle = .solid,
+    right: BorderStyle = .solid,
+    bottom: BorderStyle = .solid,
+    left: BorderStyle = .solid,
+
+    pub const solid: BorderStyles = .{};
+
+    pub fn all(border_style: BorderStyle) BorderStyles {
+        return .{ .top = border_style, .right = border_style, .bottom = border_style, .left = border_style };
+    }
+
+    /// Whether every side is solid, as zui draws a border unless told
+    /// otherwise.
+    pub fn isSolid(styles: BorderStyles) bool {
+        return styles.top == .solid and styles.right == .solid and styles.bottom == .solid and styles.left == .solid;
+    }
+};
+
+/// A line drawn around an element's border box, outside it, that takes no
+/// space: css-ui-4 §outline-props.
+pub const Outline = struct {
+    /// How wide the line is, in logical pixels: CSS's `medium` is 3.
+    width: f32 = 3,
+    /// CSS's `auto` draws as `solid`.
+    style: BorderStyle = .solid,
+    color: Color = .rgb(0x000000),
+    /// How far outside the border box the line starts, in logical pixels.
+    /// A negative offset draws it inside.
+    offset: f32 = 0,
+};
+
+/// A length that may be a share of something else, as CSS's
+/// length-percentage is: `px` logical pixels plus `percent` of the basis,
+/// a fraction from 0 to 1. Of a conic gradient's stop, `px` is in degrees
+/// and `percent` a share of a turn.
+pub const Distance = struct {
+    px: f32 = 0,
+    percent: f32 = 0,
+
+    pub fn pixels(px: f32) Distance {
+        return .{ .px = px };
+    }
+
+    pub fn share(percent: f32) Distance {
+        return .{ .percent = percent };
+    }
+
+    /// The length, in logical pixels, against `basis`.
+    pub fn resolve(distance: Distance, basis: f32) f32 {
+        return distance.px + distance.percent * basis;
+    }
+};
+
+/// A point of a box: from its left edge and from its top edge, as CSS's
+/// `background-position` and the `at` of a gradient or a shape place one.
+pub const Position = struct {
+    x: Distance = .share(0.5),
+    y: Distance = .share(0.5),
+
+    pub const center: Position = .{};
+    pub const top_left: Position = .{ .x = .{}, .y = .{} };
+};
+
+/// A color of a gradient, and where along it the color is. A stop with no
+/// position goes half way between its neighbors, the first at the start and
+/// the last at the end, as css-images-3 §color-stop-fixup places it.
+pub const Stop = struct {
+    color: Color,
+    at: ?Distance = null,
+};
+
+/// A gradient along a line, as `linear-gradient()` of css-images-3: the
+/// line runs through the center of its box at `angle`, and is as long as it
+/// must be for the corners farthest along it to take the first and the
+/// last stop.
+pub const Linear = struct {
+    /// Where the line points, in degrees clockwise from up, as
+    /// `style.Gradient.angle`.
+    angle: f32 = 180,
+    stops: []const Stop,
+    /// Whether the stops repeat past the last one, as
+    /// `repeating-linear-gradient()`.
+    repeating: bool = false,
+};
+
+/// How far a radial gradient's ending shape reaches, as css-images-3
+/// §radial-size names its sizes.
+pub const Extent = union(enum) {
+    closest_side,
+    farthest_side,
+    closest_corner,
+    farthest_corner,
+    /// The radii across and down. A circle takes `x` for both.
+    radii: struct { x: Distance, y: Distance },
+};
+
+/// A gradient out from a point, as `radial-gradient()`: the stops go from
+/// the center at 0 to the ending shape at 1.
+pub const Radial = struct {
+    circle: bool = false,
+    extent: Extent = .farthest_corner,
+    center: Position = .center,
+    stops: []const Stop,
+    repeating: bool = false,
+};
+
+/// A gradient around a point, as `conic-gradient()` of css-images-4: the
+/// stops go clockwise from `from` degrees, a turn from 0 to 1.
+pub const Conic = struct {
+    from: f32 = 0,
+    center: Position = .center,
+    stops: []const Stop,
+    repeating: bool = false,
+};
+
+/// What a background layer or a mask draws.
+pub const Image = union(enum) {
+    linear: Linear,
+    radial: Radial,
+    conic: Conic,
+    /// A picture that `image.Store` holds, by its handle. One that is not
+    /// ready draws nothing.
+    picture: images.Handle,
+};
+
+/// One side of the size of a background layer's image.
+pub const LayerLength = union(enum) {
+    /// The image's own size along the side, kept in proportion to the
+    /// other side when that is given: a gradient fills the box.
+    auto,
+    length: Distance,
+};
+
+/// How large a background layer's image is, as `background-size`.
+pub const LayerSize = union(enum) {
+    /// As large as fits inside the box, in proportion.
+    contain,
+    /// As small as covers the box, in proportion.
+    cover,
+    size: struct { width: LayerLength = .auto, height: LayerLength = .auto },
+
+    pub const auto: LayerSize = .{ .size = .{} };
+};
+
+/// Whether a background layer's image tiles along one axis, as
+/// `background-repeat` says.
+pub const Repeat = enum(u2) {
+    repeat,
+    /// One image only.
+    no_repeat,
+    /// As many whole images as fit, the first and the last at the edges,
+    /// with the space shared between them.
+    space,
+    /// As many whole images as fit, scaled to fill the box exactly.
+    round,
+};
+
+/// One of an element's boxes, as `background-clip` and `-origin` name
+/// them.
+pub const BoxEdge = enum(u2) { border_box, padding_box, content_box };
+
+/// One layer of an element's background: an image, how large, where, how
+/// it tiles, the box it paints in and the box it is placed in, as
+/// css-backgrounds-3 §backgrounds names each.
+pub const Background = struct {
+    image: Image,
+    size: LayerSize = .auto,
+    position: Position = .top_left,
+    repeat_x: Repeat = .repeat,
+    repeat_y: Repeat = .repeat,
+    /// The box the layer paints in, cut to its rounded corners.
+    clip: BoxEdge = .border_box,
+    /// The box the layer is placed and sized in.
+    origin: BoxEdge = .padding_box,
+};
+
+/// A radius of a circle or an ellipse of a clip path, as css-shapes-1
+/// §typedef-shape-radius gives one.
+pub const ShapeRadius = union(enum) {
+    closest_side,
+    farthest_side,
+    length: Distance,
+};
+
+/// The shape that cuts an element and everything it paints, as `clip-path`
+/// of css-masking-1, with shapes of css-shapes-1 §basic-shape-functions.
+/// The reference box is the border box, and a share is of that box.
+pub const ClipPath = union(enum) {
+    /// The box moved in by each side's distance, with rounded corners.
+    inset: struct {
+        top: Distance = .{},
+        right: Distance = .{},
+        bottom: Distance = .{},
+        left: Distance = .{},
+        radius: geometry.Corners = .{},
+    },
+    /// A share of a circle's radius is of the box's diagonal over the
+    /// square root of two.
+    circle: struct { radius: ShapeRadius = .closest_side, center: Position = .center },
+    ellipse: struct { x: ShapeRadius = .closest_side, y: ShapeRadius = .closest_side, center: Position = .center },
+    /// The points, in order, filled by the nonzero rule.
+    polygon: []const Point,
+
+    pub const Point = struct { x: Distance, y: Distance };
+};
+
+/// A shadow cast by what an element paints, by its alpha, as
+/// `drop-shadow()` of filter-effects-1.
+pub const DropShadow = struct {
+    offset: geometry.Point = .{},
+    /// The standard deviation of the Gaussian, in logical pixels.
+    blur: f32 = 0,
+    color: Color = .rgb(0x000000),
+};
+
+/// One function of a `filter` or a `backdrop-filter`, as
+/// filter-effects-1 §filter-functions defines each. An amount of 1 leaves
+/// the picture as it was for each but `grayscale`, `invert` and `sepia`,
+/// which leave it at 0.
+pub const Filter = union(enum) {
+    /// A Gaussian blur, by its standard deviation in logical pixels.
+    blur: f32,
+    brightness: f32,
+    contrast: f32,
+    grayscale: f32,
+    /// A turn of the hue, in degrees.
+    hue_rotate: f32,
+    invert: f32,
+    opacity: f32,
+    saturate: f32,
+    sepia: f32,
+    drop_shadow: DropShadow,
+
+    /// How far past what it filters the filter draws, in logical pixels.
+    pub fn reach(filter: Filter) f32 {
+        return switch (filter) {
+            .blur => |deviation| 3 * @abs(deviation),
+            .drop_shadow => |cast| 3 * @abs(cast.blur) + @max(@abs(cast.offset.x), @abs(cast.offset.y)),
+            else => 0,
+        };
+    }
+};
+
+/// How a group mixes with what is under it, as `mix-blend-mode` of
+/// compositing-1 names the separable modes.
+pub const Blend = enum(u4) {
+    normal,
+    multiply,
+    screen,
+    overlay,
+    darken,
+    lighten,
+    color_dodge,
+    color_burn,
+    hard_light,
+    soft_light,
+    difference,
+    exclusion,
+};
+
+test "a distance adds its pixels to its share of the basis" {
+    try std.testing.expectEqual(30, (Distance{ .px = 10, .percent = 0.25 }).resolve(80));
+}
+
+test "a filter reaches past what it filters by three deviations of its blur" {
+    try std.testing.expectEqual(12, (Filter{ .blur = 4 }).reach());
+    try std.testing.expectEqual(11, (Filter{ .drop_shadow = .{ .offset = .{ .x = 2, .y = -5 }, .blur = 2 } }).reach());
+    try std.testing.expectEqual(0, (Filter{ .sepia = 1 }).reach());
+}
