@@ -1,0 +1,36 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; outline: none; }
+}
+</style>
+<style id="sheet">
+/* A click shows four bars that had display: none. An element that leaves
+   display: none has no before-change style, so its transitions start from
+   its starting style, the style with the rules inside @starting-style
+   applied too (css-transitions-2). Both sides hold the page 250
+   milliseconds after the click. The first bar grows from 100 to 300
+   pixels and turns from red to blue, a quarter of the way. The second
+   starts from a @starting-style nested in its rule, 40 pixels wide. The
+   third's @starting-style loses the cascade to a rule of more
+   specificity, so it shows at once. The fourth has no starting style and
+   shows at once. */
+.page { width: 400px; height: 300px; padding: 20px; gap: 16px; }
+.bar { display: none; width: 300px; height: 40px; background-color: #2563eb; transition: width 1s linear, background-color 1s linear; }
+.page.on .bar { display: flex; }
+@starting-style { .page.on .b0 { width: 100px; background-color: #dc2626; } }
+.page.on .b1 { background-color: #16a34a; @starting-style { width: 40px; } }
+@starting-style { .b2 { width: 20px; } }
+.page .b2 { width: 300px; background-color: #9333ea; }
+.page .b3 { background-color: #ea580c; }
+</style>
+<meta name="input" content="click 380 280; wait 250">
+<div class="page" onclick="this.classList.toggle('on')">
+  <div class="bar b0"></div>
+  <div class="bar b1"></div>
+  <div class="bar b2"></div>
+  <div class="bar b3"></div>
+</div>

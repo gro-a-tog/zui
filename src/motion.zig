@@ -14,6 +14,7 @@ pub const Steps = @import("motion/Steps.zig");
 pub const Timing = @import("motion/transition.zig").Timing;
 pub const Transition = @import("motion/transition.zig").Transition;
 
+pub const functions = @import("motion/functions.zig");
 pub const interpolate = @import("motion/interpolate.zig");
 pub const lerp = interpolate.lerp;
 pub const matrix = @import("motion/matrix.zig");

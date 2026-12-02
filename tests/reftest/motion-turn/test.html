@@ -1,0 +1,41 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; outline: none; }
+}
+</style>
+<style id="sheet">
+/* A click turns each box, whose red stripe shows how far it turned, and
+   both sides hold the page 500 milliseconds after the click. Two lists of
+   the same functions move function by function (css-transforms-1,
+   interpolation of transforms), so a full turn turns. The first box is
+   half way through a turn of 360 degrees, at 180. The second, 250
+   milliseconds further in by a negative delay, is at 270. The third is
+   1.25 seconds into two turns of 2 seconds by a negative delay, at 450,
+   a quarter past one turn. The
+   fourth moves a translation and a turn together, half way to 120 pixels
+   right and half way round. Matrices would show none of these turns. */
+.page { width: 400px; height: 300px; padding: 30px; gap: 40px; }
+.row { flex-direction: row; gap: 50px; }
+.box { width: 60px; height: 60px; background-color: #2563eb; transition: transform 1s linear; }
+.stripe { width: 60px; height: 15px; background-color: #dc2626; }
+.b1 { transition-delay: -250ms; }
+.b2 { transition: transform 2s linear -750ms; }
+.b3 { transform: translateX(0px) rotate(0deg); }
+.page.on .b0 { transform: rotate(360deg); }
+.page.on .b1 { transform: rotate(360deg); }
+.page.on .b2 { transform: rotate(720deg); }
+.page.on .b3 { transform: translateX(120px) rotate(360deg); }
+</style>
+<meta name="input" content="click 380 280; wait 500">
+<div class="page" onclick="this.classList.toggle('on')">
+  <div class="row">
+    <div class="box b0"><div class="stripe"></div></div>
+    <div class="box b1"><div class="stripe"></div></div>
+    <div class="box b2"><div class="stripe"></div></div>
+  </div>
+  <div class="box b3"><div class="stripe"></div></div>
+</div>
