@@ -68,6 +68,8 @@ const space = @import("../space.zig");
 const atlas_max_pages = @import("../scene.zig").atlas_max_pages;
 const atlas_page_size = @import("../scene.zig").atlas_page_size;
 const intersect = @import("../scene.zig").intersect;
+const style = @import("../style.zig");
+const effects = @import("effects.zig");
 
 gpa: Allocator,
 /// The width and the height of the image, in device pixels.
@@ -85,6 +87,19 @@ pixels_drawn: u64 = 0,
 /// The half-planes of the pieces of a 3D context while it draws, kept for
 /// their capacity.
 half_planes: std.ArrayList(space.HalfPlane) = .empty,
+/// The effect groups open while a draw walks the items, innermost last.
+/// What a record draws goes to the innermost one's texture.
+open_groups: std.ArrayList(OpenGroup) = .empty,
+/// The texture of each effect group the last draw drew, which a group whose
+/// records did not change composites again with no drawing.
+kept: std.ArrayList(Kept) = .empty,
+/// Room for the filters, kept for its capacity.
+scratch: std.ArrayList(effects.Color) = .empty,
+kernel: std.ArrayList(f32) = .empty,
+/// How many groups the last draw drew into their textures, and how many it
+/// took from what it kept.
+groups_drawn: u32 = 0,
+groups_kept: u32 = 0,
 
 /// The renderer draws only the scene's damage, so the core works it out.
 pub const draws_damage = true;
@@ -121,6 +136,11 @@ pub fn deinit(renderer: *Renderer) void {
         for (format_pages) |page| renderer.gpa.free(page);
     }
     renderer.half_planes.deinit(renderer.gpa);
+    for (renderer.kept.items) |*kept| kept.deinit(renderer.gpa);
+    renderer.kept.deinit(renderer.gpa);
+    renderer.open_groups.deinit(renderer.gpa);
+    renderer.scratch.deinit(renderer.gpa);
+    renderer.kernel.deinit(renderer.gpa);
     renderer.gpa.free(renderer.image);
     renderer.* = undefined;
 }
@@ -151,7 +171,10 @@ pub fn draw(renderer: *Renderer, scene: *const Scene) Allocator.Error!void {
     } else {
         areas.add(whole);
     }
+    try renderer.prepareGroups(scene, &areas);
     renderer.pixels_drawn = 0;
+    renderer.groups_drawn = 0;
+    renderer.groups_kept = 0;
     const background = toBytes(premultiply(scene.background));
     for (areas.rects()) |area| {
         renderer.pixels_drawn += area.pixels();
@@ -164,23 +187,380 @@ pub fn draw(renderer: *Renderer, scene: *const Scene) Allocator.Error!void {
             .w = @as(f32, @floatFromInt(area.w)) / scene.scale,
             .h = @as(f32, @floatFromInt(area.h)) / scene.scale,
         };
-        for (scene.items.items) |item| {
-            var placement = scene.placements.items[item.placement];
-            placement.clip = intersect(placement.clip, cut);
-            const records = scene.segments.items[item.segment].records.items[item.first..][0..item.len];
-            for (records) |record| {
-                if (record.contextIndex()) |context| {
-                    try renderer.drawContext(scene, item.segment, context, placement);
-                    continue;
-                }
-                renderer.drawRecord(record, placement, scene.scale);
-            }
-        }
+        try renderer.drawItems(scene, cut);
         // The records blended into premultiplied colors. The image leaves
         // here with straight alpha.
         renderer.unpremultiplyArea(area);
     }
     renderer.is_kept = true;
+}
+
+/// Draws every item in order, cut to `cut`. What lies between the records
+/// that open and close an effect group draws into the group's texture,
+/// uncut, since a filter reads past what shows, and the texture is
+/// composited, cut, at its close. A group whose texture was kept is
+/// composited from it, and its records are passed over.
+fn drawItems(renderer: *Renderer, scene: *const Scene, cut: Rect) Allocator.Error!void {
+    const items = scene.items.items;
+    var at: Cursor = .{};
+    while (at.item < items.len) : (at.record +%= 1) {
+        const item = items[at.item];
+        if (at.record >= item.len) {
+            at = .{ .item = at.item + 1, .record = std.math.maxInt(u32) };
+            continue;
+        }
+        const record = scene.segments.items[item.segment].records.items[item.first + at.record];
+        var placement = scene.placements.items[item.placement];
+        if (renderer.open_groups.items.len == 0) placement.clip = intersect(placement.clip, cut);
+        if (record.groupOf()) |mark| {
+            switch (mark.part) {
+                .open => if (try renderer.openGroup(scene, item, placement, cut, record, mark.index, item.first + at.record, at)) |close| {
+                    // Kept: what the group draws is in its texture already.
+                    at = close;
+                    try renderer.closeGroup(scene);
+                },
+                .mask => renderer.open_groups.items[renderer.open_groups.items.len - 1].is_masking = true,
+                .close => try renderer.closeGroup(scene),
+            }
+            continue;
+        }
+        if (record.contextIndex()) |context| {
+            try renderer.drawContext(scene, item.segment, context, placement);
+            continue;
+        }
+        renderer.drawRecord(record, placement, scene.scale);
+    }
+}
+
+/// A place among the records the items name: item `item`, its record
+/// `record`. The walk's step adds one to `record`, which wraps to 0 from
+/// the largest value at the start of an item.
+const Cursor = struct { item: usize = 0, record: u32 = 0 };
+
+/// Where the record that closes the group opened at `open` is, past the
+/// groups nested in it.
+fn closeOf(scene: *const Scene, open: Cursor) Cursor {
+    const items = scene.items.items;
+    var depth: u32 = 0;
+    var at = open;
+    at.record += 1;
+    while (at.item < items.len) : (at.record +%= 1) {
+        const item = items[at.item];
+        if (at.record >= item.len) {
+            at = .{ .item = at.item + 1, .record = std.math.maxInt(u32) };
+            continue;
+        }
+        const mark = scene.segments.items[item.segment].records.items[item.first + at.record].groupOf() orelse continue;
+        switch (mark.part) {
+            .open => depth += 1,
+            .mask => {},
+            .close => {
+                if (depth == 0) return at;
+                depth -= 1;
+            },
+        }
+    }
+    return at;
+}
+
+/// An effect group that a draw is drawing into its texture.
+const OpenGroup = struct {
+    /// The group's texture in `kept`, by its index.
+    kept: u32,
+    /// Whether its records draw its mask now, past its mask record.
+    is_masking: bool = false,
+    /// What its texture is composited through: its open record's
+    /// placement, cut to the draw's area when no group is around it.
+    placement: Placement,
+    group: *const @import("../scene.zig").Group,
+    /// Whether the texture was kept, so that nothing draws into it.
+    was_kept: bool,
+};
+
+/// The texture of one effect group, which outlives a draw so that a group
+/// whose records did not change is composited from it.
+const Kept = struct {
+    /// The group, by its segment and the index of its open record there.
+    segment: u32,
+    record: u32,
+    /// A hash of everything that draws the group: the generation of each
+    /// segment of its items, their placements, and the scale.
+    stamp: u64,
+    /// Whether `layer` holds what the records with `stamp` draw.
+    is_drawn: bool = false,
+    /// Whether the draw under way reached it.
+    is_seen: bool = false,
+    /// Where it is in the window, in device pixels.
+    bounds: PixelRect,
+    layer: effects.Layer,
+    mask: effects.Layer,
+    pixels: std.ArrayList(effects.Color) = .empty,
+    mask_pixels: std.ArrayList(effects.Color) = .empty,
+
+    fn deinit(kept: *Kept, gpa: Allocator) void {
+        kept.pixels.deinit(gpa);
+        kept.mask_pixels.deinit(gpa);
+        kept.* = undefined;
+    }
+
+    fn find(list: []Kept, segment: u32, record: u32) ?u32 {
+        for (list, 0..) |kept, i| {
+            if (kept.segment == segment and kept.record == record) return @intCast(i);
+        }
+        return null;
+    }
+};
+
+/// Works out the stamp of every effect group the items draw, keeps a
+/// texture for each, drops those of groups that are gone, and adds to
+/// `areas` all of each group whose records changed, since a filter or a
+/// blend spreads a change past the records that changed, and all of each
+/// group with a backdrop filter that the areas reach, since it reads what
+/// is behind it.
+fn prepareGroups(renderer: *Renderer, scene: *const Scene, areas: *Damage) Allocator.Error!void {
+    for (renderer.kept.items) |*kept| kept.is_seen = false;
+    const items = scene.items.items;
+    const whole: PixelRect = .{ .w = renderer.size[0], .h = renderer.size[1] };
+    // The groups open at each step of the walk, as indices into `kept`.
+    var stack: [32]u32 = undefined;
+    var hashers: [32]std.hash.Wyhash = undefined;
+    var depth: usize = 0;
+    for (items) |item| {
+        const records = scene.segments.items[item.segment].records.items[item.first..][0..item.len];
+        const generation = scene.segments.items[item.segment].generation;
+        const placement = scene.placements.items[item.placement];
+        for (hashers[0..depth]) |*hasher| hashItem(hasher, item, generation, placement);
+        for (records, item.first..) |record, index| {
+            const mark = record.groupOf() orelse continue;
+            switch (mark.part) {
+                .open => {
+                    if (depth == stack.len) continue;
+                    const found = Kept.find(renderer.kept.items, item.segment, @intCast(index)) orelse found: {
+                        try renderer.kept.append(renderer.gpa, .{
+                            .segment = item.segment,
+                            .record = @intCast(index),
+                            .stamp = 0,
+                            .bounds = .{},
+                            .layer = undefined,
+                            .mask = undefined,
+                        });
+                        break :found @as(u32, @intCast(renderer.kept.items.len - 1));
+                    };
+                    const kept = &renderer.kept.items[found];
+                    kept.is_seen = true;
+                    var placed = record.rect;
+                    placed.x += placement.offset.x;
+                    placed.y += placement.offset.y;
+                    const bounds = PixelRect.of(intersect(placed, placement.clip), scene.scale, renderer.size).intersect(whole);
+                    stack[depth] = found;
+                    hashers[depth] = .init(0);
+                    hashers[depth].update(std.mem.asBytes(&record.rect));
+                    hashers[depth].update(std.mem.asBytes(&scene.scale));
+                    hashItem(&hashers[depth], item, generation, placement);
+                    depth += 1;
+                    if (!std.meta.eql(kept.bounds, bounds)) {
+                        if (renderer.is_kept) areas.add(kept.bounds);
+                        kept.is_drawn = false;
+                        kept.bounds = bounds;
+                    }
+                    const group = &scene.effects.items[item.segment].groups.items[mark.index];
+                    if (group.backdrop_filter.len != 0 and renderer.is_kept and touches(areas, bounds)) areas.add(bounds);
+                },
+                .mask => {},
+                .close => {
+                    if (depth == 0) continue;
+                    depth -= 1;
+                    const kept = &renderer.kept.items[stack[depth]];
+                    const stamp = hashers[depth].final();
+                    if (kept.stamp != stamp) {
+                        kept.stamp = stamp;
+                        kept.is_drawn = false;
+                    }
+                    if (!kept.is_drawn and renderer.is_kept) areas.add(kept.bounds);
+                },
+            }
+        }
+    }
+    var i: usize = 0;
+    while (i < renderer.kept.items.len) {
+        if (renderer.kept.items[i].is_seen) {
+            i += 1;
+            continue;
+        }
+        var gone = renderer.kept.swapRemove(i);
+        gone.deinit(renderer.gpa);
+    }
+}
+
+fn hashItem(hasher: *std.hash.Wyhash, item: @import("../scene.zig").DrawItem, generation: u32, placement: Placement) void {
+    hasher.update(std.mem.asBytes(&item.segment));
+    hasher.update(std.mem.asBytes(&generation));
+    hasher.update(std.mem.asBytes(&item.first));
+    hasher.update(std.mem.asBytes(&item.len));
+    hasher.update(std.mem.asBytes(&placement));
+}
+
+/// Whether any rectangle of `areas` overlaps `rect`.
+fn touches(areas: *const Damage, rect: PixelRect) bool {
+    for (areas.rects()) |area| {
+        if (area.overlaps(rect)) return true;
+    }
+    return false;
+}
+
+/// Starts effect group `index` of the item's segment at its open record,
+/// `record`, which is record `record_index` of the segment and at `at` in
+/// the walk: draws its backdrop filter, and opens its texture, or, when
+/// the texture was kept, returns where its close record is.
+fn openGroup(
+    renderer: *Renderer,
+    scene: *const Scene,
+    item: @import("../scene.zig").DrawItem,
+    placement: Placement,
+    cut: Rect,
+    record: Record,
+    index: u32,
+    record_index: u32,
+    at: Cursor,
+) Allocator.Error!?Cursor {
+    _ = record;
+    const group = &scene.effects.items[item.segment].groups.items[index];
+    const kept_index = Kept.find(renderer.kept.items, item.segment, record_index) orelse return closeOf(scene, at);
+    var through = scene.placements.items[item.placement];
+    if (renderer.open_groups.items.len == 0) through.clip = intersect(through.clip, cut);
+    _ = placement;
+    if (group.backdrop_filter.len != 0) try renderer.drawBackdrop(group, through, scene.scale);
+    const kept = &renderer.kept.items[kept_index];
+    const bounds = kept.bounds;
+    const was_kept = kept.is_drawn;
+    try renderer.open_groups.append(renderer.gpa, .{ .kept = kept_index, .placement = through, .group = group, .was_kept = was_kept });
+    if (was_kept) {
+        renderer.groups_kept += 1;
+        return closeOf(scene, at);
+    }
+    renderer.groups_drawn += 1;
+    const pixel_count = @as(usize, bounds.w) * bounds.h;
+    try kept.pixels.resize(renderer.gpa, pixel_count);
+    @memset(kept.pixels.items, @splat(0));
+    kept.layer = .{ .x = @intCast(bounds.x), .y = @intCast(bounds.y), .width = bounds.w, .height = bounds.h, .pixels = kept.pixels.items };
+    try kept.mask_pixels.resize(renderer.gpa, pixel_count);
+    @memset(kept.mask_pixels.items, @splat(0));
+    kept.mask = .{ .x = @intCast(bounds.x), .y = @intCast(bounds.y), .width = bounds.w, .height = bounds.h, .pixels = kept.mask_pixels.items };
+    return null;
+}
+
+/// Ends the innermost open group: filters its texture, cuts it to its clip
+/// path and multiplies it by its mask, unless the texture was kept, and
+/// composites it with its blend mode over what is under it.
+fn closeGroup(renderer: *Renderer, scene: *const Scene) Allocator.Error!void {
+    const open = renderer.open_groups.pop() orelse return;
+    const kept = &renderer.kept.items[open.kept];
+    const group = open.group;
+    if (!open.was_kept) {
+        try renderer.scratch.resize(renderer.gpa, 2 * kept.pixels.items.len);
+        try effects.filter(&kept.layer, group.filter, scene.scale, renderer.scratch.items, &renderer.kernel, renderer.gpa);
+        const has_mask = open.is_masking;
+        if (group.clip_path != null or has_mask) {
+            const box = effectBox(group.box, open.placement, scene.scale);
+            for (0..kept.layer.height) |row| {
+                for (0..kept.layer.width) |column| {
+                    const pixel = &kept.layer.pixels[row * kept.layer.width + column];
+                    const center: Vec2 = .{ @as(f32, @floatFromInt(kept.layer.x + @as(i32, @intCast(column)))) + 0.5, @as(f32, @floatFromInt(kept.layer.y + @as(i32, @intCast(row)))) + 0.5 };
+                    var factor: f32 = 1;
+                    if (group.clip_path) |shape| factor *= effects.clipCoverage(shape, box, scene.scale, center);
+                    if (has_mask) factor *= kept.mask.pixels[row * kept.layer.width + column][3];
+                    pixel.* *= @splat(factor);
+                }
+            }
+        }
+        kept.is_drawn = true;
+    }
+    renderer.compositeLayer(&kept.layer, group.blend, open.placement.clip, scene.scale);
+}
+
+/// The element's border box of `box`, placed, in device pixels.
+fn effectBox(box: Rect, placement: Placement, scale: f32) effects.Box {
+    const min: Vec2 = .{ (box.x + placement.offset.x) * scale, (box.y + placement.offset.y) * scale };
+    return .{ .min = min, .max = min + Vec2{ box.w * scale, box.h * scale } };
+}
+
+/// Composites `layer` over what the open groups or the image hold under
+/// it, with `mode`, inside `clip`, a rectangle in logical pixels that cuts
+/// as a scissor does.
+fn compositeLayer(renderer: *Renderer, layer: *const effects.Layer, mode: style.Blend, clip: Rect, scale: f32) void {
+    const cut: Box = .init(clip, .{}, scale);
+    const box: Box = .{
+        .min = .{ @floatFromInt(layer.x), @floatFromInt(layer.y) },
+        .max = .{ @floatFromInt(layer.x + @as(i32, @intCast(layer.width))), @floatFromInt(layer.y + @as(i32, @intCast(layer.height))) },
+    };
+    var it = renderer.pixelsInside(box, cut);
+    while (it.next()) |pixel| {
+        const source = layer.sample(@intCast(pixel.x), @intCast(pixel.y));
+        if (source[3] <= 0) continue;
+        const below = renderer.pixelAtCanvas(pixel);
+        renderer.storeAtCanvas(pixel, effects.composite(mode, source, below));
+    }
+}
+
+/// Draws a group's backdrop filter: what is under its element's border
+/// box, filtered, in place of itself inside the box's rounded corners.
+fn drawBackdrop(renderer: *Renderer, group: *const @import("../scene.zig").Group, placement: Placement, scale: f32) Allocator.Error!void {
+    var reach: f32 = 0;
+    for (group.backdrop_filter) |function| reach += function.reach();
+    const box = effectBox(group.box, placement, scale);
+    const whole: PixelRect = .{ .w = renderer.size[0], .h = renderer.size[1] };
+    const grown: Rect = .{ .x = box.min[0] / scale - reach, .y = box.min[1] / scale - reach, .w = (box.max[0] - box.min[0]) / scale + 2 * reach, .h = (box.max[1] - box.min[1]) / scale + 2 * reach };
+    const area = PixelRect.of(grown, scale, renderer.size).intersect(whole);
+    if (area.isEmpty()) return;
+    const count = @as(usize, area.w) * area.h;
+    try renderer.scratch.resize(renderer.gpa, 3 * count);
+    const behind = renderer.scratch.items[2 * count .. 3 * count];
+    var layer: effects.Layer = .{ .x = @intCast(area.x), .y = @intCast(area.y), .width = area.w, .height = area.h, .pixels = behind };
+    for (0..area.h) |row| {
+        for (0..area.w) |column| {
+            behind[row * area.w + column] = renderer.pixelAtCanvas(.{ .x = area.x + column, .y = area.y + row, .center = @splat(0) });
+        }
+    }
+    try effects.filter(&layer, group.backdrop_filter, scale, renderer.scratch.items[0 .. 2 * count], &renderer.kernel, renderer.gpa);
+    const corners = group.radii;
+    const rounded: Record = .quad(.{ .rect = group.box, .corner_radii = corners });
+    const quad: Quad = .init(rounded, .{ .min = box.min, .max = box.max }, scale);
+    const cut: Box = .init(placement.clip, .{}, scale);
+    var it = renderer.pixelsInside(.{ .min = box.min, .max = box.max }, cut);
+    while (it.next()) |pixel| {
+        const covered, _ = quad.coverageAt(pixel.center);
+        if (covered <= 0) continue;
+        const below = renderer.pixelAtCanvas(pixel);
+        const filtered = layer.sample(@intCast(pixel.x), @intCast(pixel.y));
+        renderer.storeAtCanvas(pixel, below + (filtered - below) * splat4(covered));
+    }
+}
+
+/// The premultiplied color of a pixel of the window in the innermost open
+/// group's texture, or in the image when no group is open.
+fn pixelAtCanvas(renderer: *const Renderer, pixel: PixelIterator.Pixel) effects.Color {
+    if (renderer.canvas()) |layer| return layer.sample(@intCast(pixel.x), @intCast(pixel.y));
+    return unit(renderer.image[(pixel.y * renderer.size[0] + pixel.x) * 4 ..][0..4].*);
+}
+
+fn storeAtCanvas(renderer: *Renderer, pixel: PixelIterator.Pixel, color: effects.Color) void {
+    if (renderer.canvas()) |layer| {
+        const local_x = @as(i32, @intCast(pixel.x)) - layer.x;
+        const local_y = @as(i32, @intCast(pixel.y)) - layer.y;
+        if (local_x < 0 or local_y < 0 or local_x >= layer.width or local_y >= layer.height) return;
+        layer.pixels[@as(usize, @intCast(local_y)) * layer.width + @as(usize, @intCast(local_x))] = color;
+        return;
+    }
+    renderer.image[(pixel.y * renderer.size[0] + pixel.x) * 4 ..][0..4].* = toBytes(color);
+}
+
+/// The texture records draw into now: the innermost open group's, or its
+/// mask's past its mask record, or null for the image. A kept group's
+/// texture takes nothing.
+fn canvas(renderer: *const Renderer) ?*effects.Layer {
+    const open = renderer.open_groups.getLastOrNull() orelse return null;
+    const kept = &renderer.kept.items[open.kept];
+    return if (open.is_masking) &kept.mask else &kept.layer;
 }
 
 /// Sets every pixel of `area` to `bytes`.
@@ -283,14 +663,30 @@ fn drawRecord(renderer: *Renderer, record: Record, placement: Placement, scale: 
     const opacity = splat4(placement.opacity);
     switch (record.kind) {
         .quad => {
+            if (record.groupOf() != null) return;
             const quad: Quad = .init(record, box, scale);
             // A quad's antialiasing reaches half a pixel past its rectangle.
             var it = renderer.pixelsInside(box.grown(0.5), clip);
+            if (record.page != 0) {
+                const styled: Styled = .init(record, quad, box);
+                while (it.next()) |pixel| renderer.blend(pixel, styled.colorAt(pixel.center) * opacity);
+                return;
+            }
             while (it.next()) |pixel| {
                 renderer.blend(pixel, quad.colorAt(pixel.center) * opacity);
             }
         },
         .gradient => {
+            if (record.isRamp()) {
+                const quad: Quad = .init(record, box, scale);
+                const span: RampFill = .init(record, box, scale);
+                var it = renderer.pixelsInside(box.grown(0.5), clip);
+                while (it.next()) |pixel| {
+                    const outer, _ = quad.coverageAt(pixel.center);
+                    renderer.blend(pixel, span.colorAt(pixel.center) * splat4(outer) * opacity);
+                }
+                return;
+            }
             const quad: Quad = .init(record, box, scale);
             const gradient: Gradient = .init(record, box);
             var it = renderer.pixelsInside(box.grown(0.5), clip);
@@ -586,16 +982,27 @@ const Projected = struct {
 
 /// Blends a color over one pixel of the image, source over destination.
 fn blend(renderer: *Renderer, pixel: PixelIterator.Pixel, color: Premultiplied) void {
+    if (renderer.open_groups.items.len != 0) {
+        @branchHint(.unlikely);
+        renderer.storeAtCanvas(pixel, over(color, renderer.pixelAtCanvas(pixel)));
+        return;
+    }
     const bytes = renderer.image[(pixel.y * renderer.size[0] + pixel.x) * 4 ..][0..4];
     bytes.* = toBytes(over(color, unit(bytes.*)));
 }
 
 /// The pixels of the image whose centers are inside `box`, and that `clip`
-/// lets through.
+/// lets through. Inside an open group, only those of its texture.
 fn pixelsInside(renderer: *const Renderer, box: Box, clip: Box) PixelIterator {
     const width, const height = renderer.size;
-    const columns = PixelRange.covered(box.min[0], box.max[0], width).intersect(.scissored(clip.min[0], clip.max[0], width));
-    const rows = PixelRange.covered(box.min[1], box.max[1], height).intersect(.scissored(clip.min[1], clip.max[1], height));
+    var columns = PixelRange.covered(box.min[0], box.max[0], width).intersect(.scissored(clip.min[0], clip.max[0], width));
+    var rows = PixelRange.covered(box.min[1], box.max[1], height).intersect(.scissored(clip.min[1], clip.max[1], height));
+    if (renderer.canvas()) |layer| {
+        const left: usize = @intCast(@max(layer.x, 0));
+        const top: usize = @intCast(@max(layer.y, 0));
+        columns = columns.intersect(.{ .start = left, .end = @max(left, @as(usize, @intCast(@max(layer.x + @as(i32, @intCast(layer.width)), 0)))) });
+        rows = rows.intersect(.{ .start = top, .end = @max(top, @as(usize, @intCast(@max(layer.y + @as(i32, @intCast(layer.height)), 0)))) });
+    }
     return .{ .columns = columns, .rows = rows, .x = columns.start, .y = rows.start };
 }
 
@@ -771,6 +1178,18 @@ const Quad = struct {
             const along = std.math.clamp(@as(Vec2, @splat(0.5)) - from_corner, zero2, spanOf(rectangle.half_size));
             return along[0] * along[1];
         }
+
+        /// The signed distance from the pixel's center to the edge of the
+        /// rectangle with rounded corners, negative inside, from the same
+        /// terms as `coverage`.
+        fn signedDistance(rectangle: Rectangle, from_corner: Vec2, corner_radii: Vec2) f32 {
+            _ = rectangle;
+            const from_arc_center = from_corner + corner_radii;
+            if (@reduce(.Min, corner_radii) > 0 and @reduce(.Min, from_arc_center) > 0) {
+                return @max(ellipseDistance(from_arc_center, corner_radii), @reduce(.Max, from_corner));
+            }
+            return @reduce(.Max, from_corner);
+        }
     };
 
     fn init(record: Record, box: Box, scale: f32) Quad {
@@ -875,6 +1294,273 @@ const Gradient = struct {
     fn colorAt(gradient: Gradient, point: Vec2) Premultiplied {
         const along = std.math.clamp(@reduce(.Add, (point - gradient.center) * gradient.step) + 0.5, 0, 1);
         return gradient.from + (gradient.to - gradient.from) * splat4(along);
+    }
+};
+
+/// A quad whose border draws each side in its style, as
+/// css-backgrounds-3 §border-style draws them, with the rules and the
+/// shades of WebKit's `BorderPainter`: a pixel of the border belongs to the
+/// side whose edge it is nearest, each distance a share of that side's
+/// width, which splits a corner on the line from its outer to its inner
+/// corner. The background reaches under the border, and a side's style
+/// says where over it the border's color shows.
+const Styled = struct {
+    quad: Quad,
+    box: Box,
+    /// Top, right, bottom, left.
+    styles: [4]style.BorderStyle,
+    /// The border's color as each style shades it, over the background:
+    /// as it is, darker and lighter.
+    plain: Premultiplied,
+    dark: Premultiplied,
+    light: Premultiplied,
+
+    fn init(record: Record, quad: Quad, box: Box) Styled {
+        const sides = record.stylesOf();
+        return .{
+            .quad = quad,
+            .box = box,
+            .styles = .{ sides.top, sides.right, sides.bottom, sides.left },
+            .plain = quad.band,
+            .dark = over(premultiply(shadeOf(record.border_color, .darken)), quad.background),
+            .light = over(premultiply(shadeOf(record.border_color, .lighten)), quad.background),
+        };
+    }
+
+    fn colorAt(styled: Styled, point: Vec2) Premultiplied {
+        const quad = styled.quad;
+        const outer, const inner = quad.coverageAt(point);
+        const band = outer - inner;
+        if (band <= 0) return quad.background * splat4(outer);
+        const side = sideAt(styled.box, quad.border_widths, point);
+        const width = quad.border_widths[side];
+        const across = acrossBorder(quad, point, width);
+        const along, const side_length = alongSide(styled.box, side, point);
+        const shown = sideColor(styled.styles[side], side, width, across, along, side_length, .{ styled.plain, styled.dark, styled.light });
+        const border = quad.background + (shown.color - quad.background) * splat4(shown.coverage);
+        return quad.background * splat4(inner) + border * splat4(band);
+    }
+};
+
+/// The side of a border box a point of its border belongs to, 0 to 3 for
+/// top, right, bottom and left: the one whose edge is nearest, as a share
+/// of that side's width. A side with no width is never nearest.
+fn sideAt(box: Box, widths: [4]f32, point: Vec2) usize {
+    const distances: [4]f32 = .{ point[1] - box.min[1], box.max[0] - point[0], box.max[1] - point[1], point[0] - box.min[0] };
+    var best: usize = 0;
+    var best_share = std.math.inf(f32);
+    for (distances, widths, 0..) |distance, width, side| {
+        if (width <= 0) continue;
+        const share = distance / width;
+        if (share < best_share) {
+            best_share = share;
+            best = side;
+        }
+    }
+    return best;
+}
+
+/// How far into a border of `width` a point is, from its outer edge, in
+/// device pixels: the share of the way from the outer shape to the inner
+/// one, which follows a rounded corner.
+fn acrossBorder(quad: Quad, point: Vec2, width: f32) f32 {
+    const from_outer = point - quad.outer.center;
+    const into = -quad.outer.signedDistance(@abs(from_outer) - quad.outer.half_size, @splat(quad.cornerRadius(from_outer)));
+    const from_inner = point - quad.inner.center;
+    const border_width: Vec2 = .{
+        quad.border_widths[if (from_inner[0] < 0) 3 else 1],
+        quad.border_widths[if (from_inner[1] < 0) 0 else 2],
+    };
+    const out = quad.inner.signedDistance(@abs(from_inner) - quad.inner.half_size, @max(@as(Vec2, @splat(quad.cornerRadius(from_inner))) - border_width, zero2));
+    const total = into + out;
+    if (total <= 0) return 0;
+    return width * std.math.clamp(into / total, 0, 1);
+}
+
+/// Where along side `side` of `box` a point is, and the side's length, in
+/// device pixels: left to right for the top and the bottom, top to bottom
+/// for the right and the left.
+fn alongSide(box: Box, side: usize, point: Vec2) [2]f32 {
+    const size = box.max - box.min;
+    return if (side % 2 == 0) .{ point[0] - box.min[0], size[0] } else .{ point[1] - box.min[1], size[1] };
+}
+
+/// What a side shows at a point: a color and how much of it covers the
+/// background there.
+const Shown = struct { color: Premultiplied, coverage: f32 };
+
+/// What side `side`, of style `border_style` and `width` device pixels,
+/// shows at a point `across` into it and `along` it, a side of
+/// `side_length`, when `shades` are its color as it is, darker and
+/// lighter, each over the background.
+fn sideColor(border_style: style.BorderStyle, side: usize, width: f32, across: f32, along: f32, side_length: f32, shades: [3]Premultiplied) Shown {
+    const plain, const dark, const light = shades;
+    // Top and left sink in an inset box: WebKit's `calculateBorderStyleColor`.
+    const is_top_left = side == 0 or side == 3;
+    switch (border_style) {
+        .none, .hidden => return .{ .color = plain, .coverage = 0 },
+        .solid => return .{ .color = plain, .coverage = 1 },
+        // A double border thinner than three pixels is solid.
+        .double => {
+            if (width < 3) return .{ .color = plain, .coverage = 1 };
+            const outer_stripe = @floor(width / 3);
+            const inner_start = @ceil(width * 2 / 3);
+            const coverage = @max(std.math.clamp(outer_stripe - across + 0.5, 0, 1), std.math.clamp(across - inner_start + 0.5, 0, 1));
+            return .{ .color = plain, .coverage = coverage };
+        },
+        .dashed, .dotted => return .{ .color = plain, .coverage = dashCoverage(along, side_length, width, border_style == .dotted) },
+        .inset, .outset => {
+            const darker = is_top_left == (border_style == .inset);
+            return .{ .color = if (darker) dark else light, .coverage = 1 };
+        },
+        .groove, .ridge => {
+            // The outer half as `inset` or `outset`, the inner half as the
+            // other.
+            const outer_inset = border_style == .groove;
+            const outer_darker = is_top_left == outer_inset;
+            const outer_color = if (outer_darker) dark else light;
+            const inner_color = if (outer_darker) light else dark;
+            const outer_share = std.math.clamp(width / 2 - across + 0.5, 0, 1);
+            return .{ .color = inner_color + (outer_color - inner_color) * splat4(outer_share), .coverage = 1 };
+        },
+    }
+}
+
+/// How much of a pixel `along` a dashed or dotted side of `side_length` and
+/// `width` device pixels covers, as WebKit's `GraphicsContextSkia::drawLine`
+/// lays the dashes out: a whole piece at each corner, then dashes and gaps
+/// of one length between them, balanced between the corners.
+fn dashCoverage(along: f32, side_length: f32, width: f32, dotted: bool) f32 {
+    const corner = if (dotted) width else @min(2 * width, @max(width, side_length / 3));
+    const ends = @max(std.math.clamp(corner - along + 0.5, 0, 1), std.math.clamp(along - (side_length - corner) + 0.5, 0, 1));
+    const between = side_length - 2 * corner;
+    const pattern = if (dotted) width else @min(3 * width, @max(width, between / 3));
+    if (between <= pattern + 1) return ends;
+    if (along < corner or along > side_length - corner) return ends;
+    const position = along - corner + patternOffset(pattern, between);
+    const phase = @mod(position, 2 * pattern);
+    const inside = if (phase < pattern) @min(phase, pattern - phase) else -@min(phase - pattern, 2 * pattern - phase);
+    return @max(ends, std.math.clamp(inside + 0.5, 0, 1));
+}
+
+/// Where the dashes of a line `line` long start within their pattern of
+/// a dash and a gap each `pattern` long, so that they are balanced between
+/// its ends: WebKit's `dashedLinePatternOffsetForPatternAndStrokeWidth`.
+fn patternOffset(pattern: f32, line: f32) f32 {
+    var offset = pattern;
+    const segments: i32 = @trunc(@floor(line / pattern));
+    const remainder = line - @as(f32, @floatFromInt(segments)) * pattern;
+    if (@mod(segments, 2) == 1 and remainder != 0) {
+        offset -= remainder / 2;
+    } else if (@mod(segments, 2) == 0) {
+        offset += if (remainder != 0) offset - (pattern + remainder) / 2 else pattern / 2;
+    }
+    return offset;
+}
+
+const Shade = enum { darken, lighten };
+
+/// The color an inset, outset, groove or ridge border shows in place of
+/// `color` on a side that sinks or rises, as WebKit's
+/// `calculateBorderStyleColor`, `Color::darkened` and `Color::lightened`
+/// make it: a dark color is lightened even on a side that sinks, and a very
+/// light one is kept on a side that rises.
+fn shadeOf(color: Color, toward: Shade) Color {
+    const luminance = relativeLuminance(color);
+    if (luminance <= 0.014443844) {
+        const once = lightened(color);
+        return if (toward == .darken) once else lightened(once);
+    }
+    return switch (toward) {
+        .darken => darkened(color),
+        .lighten => if (luminance > 0.83077) color else lightened(color),
+    };
+}
+
+fn lightened(color: Color) Color {
+    if (color.r == 0 and color.g == 0 and color.b == 0) return .{ .r = 84, .g = 84, .b = 84, .a = color.a };
+    const channels = unit(.{ color.r, color.g, color.b, color.a });
+    const largest = @max(channels[0], channels[1], channels[2]);
+    return scaledColor(color, @min(1, largest + 0.33) / largest);
+}
+
+fn darkened(color: Color) Color {
+    if (color.r == 255 and color.g == 255 and color.b == 255 and color.a == 255) return .{ .r = 171, .g = 171, .b = 171, .a = 255 };
+    const channels = unit(.{ color.r, color.g, color.b, color.a });
+    const largest = @max(channels[0], channels[1], channels[2]);
+    return scaledColor(color, @max(0, (largest - 0.33) / largest));
+}
+
+fn scaledColor(color: Color, factor: f32) Color {
+    const scaled = std.math.clamp(unit(.{ color.r, color.g, color.b, color.a }) * splat4(factor * 255), splat4(0), splat4(255));
+    return .{ .r = @round(scaled[0]), .g = @round(scaled[1]), .b = @round(scaled[2]), .a = color.a };
+}
+
+/// The relative luminance of WCAG 2: the linear light of each channel,
+/// weighted as the eye sees it.
+fn relativeLuminance(color: Color) f32 {
+    var linear: [3]f32 = undefined;
+    for (&linear, [3]u8{ color.r, color.g, color.b }) |*out, byte| {
+        const c = @as(f32, @floatFromInt(byte)) / 255;
+        out.* = if (c <= 0.04045) c / 12.92 else std.math.pow(f32, (c + 0.055) / 1.055, 2.4);
+    }
+    return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
+}
+
+/// The background of one span of a gradient of many stops, as
+/// `scene.Record.Span` describes it: how far along the gradient a pixel's
+/// center is, `t`, and the span's two colors mixed by where `t` is between
+/// its stops, or nothing where `t` is outside them.
+const RampFill = struct {
+    span: Record.Ramp,
+    /// The origin in device pixels.
+    origin: Vec2,
+    scale: f32,
+    from: Premultiplied,
+    to: Premultiplied,
+
+    fn init(record: Record, box: Box, scale: f32) RampFill {
+        const span = record.rampOf();
+        return .{
+            .span = span,
+            .origin = box.min + @as(Vec2, .{ span.origin.x, span.origin.y }) * @as(Vec2, @splat(scale)),
+            .scale = scale,
+            .from = premultiply(span.from),
+            .to = premultiply(span.to),
+        };
+    }
+
+    fn colorAt(ramp: RampFill, point: Vec2) Premultiplied {
+        const t = ramp.along(point);
+        const span = ramp.span;
+        const t0, const t1 = span.range;
+        if (!(span.extends_before or t >= t0) or !(span.extends_after or t < t1)) return splat4(0);
+        const mix = if (t1 > t0) std.math.clamp((t - t0) / (t1 - t0), 0, 1) else @as(f32, if (t >= t1) 1 else 0);
+        return ramp.from + (ramp.to - ramp.from) * splat4(mix);
+    }
+
+    /// How far along the gradient `point` is: 0 at its start and 1 at its
+    /// end, taken from 0 to 1 again for a repeating one.
+    fn along(ramp: RampFill, point: Vec2) f32 {
+        const span = ramp.span;
+        const from_origin = point - ramp.origin;
+        const t = switch (span.shape) {
+            .linear => linear: {
+                const angle = span.angle * (std.math.tau / 360.0);
+                const direction: Vec2 = .{ @sin(angle), -@cos(angle) };
+                break :linear @reduce(.Add, from_origin * direction) / @max(span.size[0] * ramp.scale, 1e-6);
+            },
+            .radial => radial: {
+                const radii = @max(@as(Vec2, .{ span.size[0], span.size[1] }) * @as(Vec2, @splat(ramp.scale)), @as(Vec2, @splat(1e-6)));
+                break :radial length(from_origin / radii) - span.angle;
+            },
+            .conic => conic: {
+                // Clockwise from up, as a share of a turn.
+                const turn = std.math.atan2(from_origin[0], -from_origin[1]) / std.math.tau;
+                break :conic @mod(turn - span.angle / 360.0, 1) / @max(span.size[0], 1e-6);
+            },
+        };
+        return if (span.repeating) t - @floor(t) else t;
     }
 };
 
