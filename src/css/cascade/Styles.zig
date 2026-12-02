@@ -103,6 +103,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const animation = @import("../../animation.zig");
 const Diagnostics = @import("../Diagnostics.zig");
+const Index = @import("../match/Index.zig");
 const Input = @import("../match/Input.zig");
 const Matched = @import("../match/Matched.zig");
 const Declared = @import("../invalidate/Declared.zig");
@@ -199,6 +200,9 @@ own_ranks: std.ArrayList(CustomDeclaration) = .empty,
 /// `setSheet` does.
 is_motion_restored: bool = false,
 is_motion_bracketed: bool = false,
+/// What the cascade gave the last elements of the view being restyled,
+/// which a sibling that would compute the same takes instead.
+sharing: Sharing = .{},
 
 pub const View = struct {
     /// The view's `renders` when its elements were last restyled, or null
@@ -206,11 +210,14 @@ pub const View = struct {
     renders: ?u32 = null,
     /// The `pass` that last restyled it.
     pass: u32 = 0,
-    /// What the elements the sheet restyled declared, in declaration order.
-    saved: std.ArrayList(Saved) = .empty,
-    /// The list of the restyle before, which a restyle with no body reads
+    /// What the elements the sheet restyled declared, in declaration order,
+    /// and the decors and records of those that declared any.
+    saved: std.ArrayList(Kept) = .empty,
+    extras: std.ArrayList(Extra) = .empty,
+    /// The lists of the restyle before, which a restyle with no body reads
     /// what the elements declared from, as a tape keeps `last_texts`.
-    last_saved: std.ArrayList(Saved) = .empty,
+    last_saved: std.ArrayList(Kept) = .empty,
+    last_extras: std.ArrayList(Extra) = .empty,
     /// The transitions and animations the sheet gives the view's elements,
     /// which `animation` reads beside what their bodies declare.
     motions: std.ArrayList(animation.Declared) = .empty,
@@ -250,6 +257,8 @@ pub const View = struct {
         view.motions.deinit(gpa);
         view.saved.deinit(gpa);
         view.last_saved.deinit(gpa);
+        view.extras.deinit(gpa);
+        view.last_extras.deinit(gpa);
         view.groups.deinit(gpa);
         view.targets.deinit(gpa);
         view.followers.deinit(gpa);
@@ -260,10 +269,59 @@ pub const View = struct {
     /// empties it. Empties both when the view's body ran, since its tape
     /// holds what it declared.
     fn turn(view: *View, has_run: bool) void {
-        std.mem.swap(std.ArrayList(Saved), &view.saved, &view.last_saved);
+        std.mem.swap(std.ArrayList(Kept), &view.saved, &view.last_saved);
+        std.mem.swap(std.ArrayList(Extra), &view.extras, &view.last_extras);
         view.saved.clearRetainingCapacity();
-        if (has_run) view.last_saved.clearRetainingCapacity();
+        view.extras.clearRetainingCapacity();
+        if (has_run) {
+            view.last_saved.clearRetainingCapacity();
+            view.last_extras.clearRetainingCapacity();
+        }
     }
+
+    /// Makes room to keep one more element in `saved`.
+    fn ensureUnusedSaved(view: *View, gpa: Allocator, saved: *const Saved) Allocator.Error!void {
+        try view.saved.ensureUnusedCapacity(gpa, 1);
+        if (!saved.isBare()) try view.extras.ensureUnusedCapacity(gpa, 1);
+    }
+
+    /// Keeps `saved` at `at` in `saved`, after `ensureUnusedSaved` made room.
+    fn insertSavedAssumeCapacity(view: *View, at: usize, saved: *const Saved) void {
+        var kept: Kept = .{ .node = saved.node, .layout = saved.layout, .paint = saved.paint, .extra = Kept.none };
+        if (!saved.isBare()) {
+            kept.extra = @intCast(view.extras.items.len);
+            view.extras.appendAssumeCapacity(.{ .decor = saved.decor, .records = saved.records });
+        }
+        view.saved.insertAssumeCapacity(at, kept);
+    }
+};
+
+/// What a view keeps of a `Saved`: the columns in line, and the decor and
+/// the records, which few elements declare, in a list beside, so that the
+/// lists of a view of many elements stay small and a new sheet's first
+/// restyle faults in few pages.
+pub const Kept = struct {
+    node: u32,
+    layout: Tape.Layout,
+    paint: Tape.Paint,
+    /// Its decor and records in the list beside, or `none` when it
+    /// declared neither.
+    extra: u32,
+
+    const none = std.math.maxInt(u32);
+
+    /// What the element declared, with its decor and records from `extras`.
+    fn saved(kept: Kept, extras: []const Extra) Saved {
+        if (kept.extra == none) return .{ .node = kept.node, .layout = kept.layout, .paint = kept.paint, .decor = null };
+        const extra = extras[kept.extra];
+        return .{ .node = kept.node, .layout = kept.layout, .paint = kept.paint, .decor = extra.decor, .records = extra.records };
+    }
+};
+
+/// The decor and the records that one element of a view declared.
+pub const Extra = struct {
+    decor: ?Tape.Decor,
+    records: Style.Records,
 };
 
 /// What an element's columns and decor held before a sheet restyled it,
@@ -279,6 +337,107 @@ pub const Saved = struct {
 
     fn style(saved: *const Saved) Style {
         return Style.fromColumns(saved.layout, saved.paint, saved.decor).withRecords(saved.records);
+    }
+
+    /// Whether it declared no decor and no record, which hold the node
+    /// they belong to, so that two elements that declared the same columns
+    /// declared the same.
+    fn isBare(saved: *const Saved) bool {
+        return saved.decor == null and hasNoRecord(saved.records);
+    }
+};
+
+fn hasNoRecord(records: Style.Records) bool {
+    return records.flexbox == null and records.grid == null and records.transform == null and records.clip == null and records.position == null;
+}
+
+/// The styles the cascade computed for the last elements of one view, for
+/// a sibling with the same rules, the same declarations and the same
+/// parent to take, since the cascade would give it the same: Servo's style
+/// sharing cache (`style/sharing/mod.rs`), which compares an element with
+/// its recent siblings before it cascades. A sheet's rules match runs of
+/// alike siblings, such as the cells of a row, so most of them cascade
+/// nothing. The slots are taken in turn, the oldest first, and their lists
+/// keep their capacity, as `std.ArrayList.clearRetainingCapacity` lets
+/// them, so a steady frame allocates nothing here.
+const Sharing = struct {
+    slots: [capacity]Shared = @splat(.{}),
+    /// How many slots a sibling may take a style from, and the slot the
+    /// next cascade writes to.
+    len: u32 = 0,
+    next: u32 = 0,
+
+    /// Enough for each kind of the cells of `.audit/probes/css-cascade`'s
+    /// rows, seven classes each with and without a second, to stay.
+    const capacity = 16;
+
+    /// What one element computed, and what a sibling must share with it to
+    /// take that.
+    const Shared = struct {
+        /// The element's parent, in the view, or `none` for a slot that
+        /// holds nothing a sibling may take.
+        parent: u32 = none,
+        /// Its open entries, its custom properties, what it declared, and
+        /// its user action states and whether a view is inside it, which
+        /// count only when one of its entries requires a state.
+        entries: std.ArrayList(u32) = .empty,
+        customs: Customs.Map = .empty,
+        layout: Tape.Layout = undefined,
+        paint: Tape.Paint = undefined,
+        attached: style.Inherited = .{},
+        now: Input.States = .empty,
+        has_view_inside: bool = false,
+        /// What it declared as a style, what the cascade gave it, and the
+        /// entries that apply in its states now.
+        declared: Style = .{},
+        styled: state_looks.Styled = .{ .computed = .{} },
+        applicable: std.ArrayList(u32) = .empty,
+        /// Whether its style wrote no record to an element that declared
+        /// none and held none, which a sibling's then need not either.
+        writes_no_record: bool = false,
+
+        const none = std.math.maxInt(u32);
+
+        fn deinit(shared: *Shared, gpa: Allocator) void {
+            shared.entries.deinit(gpa);
+            shared.applicable.deinit(gpa);
+        }
+
+        fn isFor(shared: *const Shared, parent: u32, entries: []const u32, customs: Customs.Map, declared: *const Saved, attached: style.Inherited, now: Input.States, has_view_inside: bool) bool {
+            return shared.parent == parent and shared.customs == customs and shared.has_view_inside == has_view_inside and
+                std.mem.eql(u32, shared.entries.items, entries) and std.meta.eql(shared.now, now) and
+                std.meta.eql(shared.attached, attached) and std.meta.eql(shared.layout, declared.layout) and
+                std.meta.eql(shared.paint, declared.paint);
+        }
+    };
+
+    fn deinit(sharing: *Sharing, gpa: Allocator) void {
+        for (&sharing.slots) |*slot| slot.deinit(gpa);
+    }
+
+    /// Forgets every style, for another view.
+    fn clear(sharing: *Sharing) void {
+        sharing.len = 0;
+        sharing.next = 0;
+    }
+
+    fn find(sharing: *Sharing, parent: u32, entries: []const u32, customs: Customs.Map, declared: *const Saved, attached: style.Inherited, now: Input.States, has_view_inside: bool) ?*Shared {
+        for (sharing.slots[0..sharing.len]) |*slot| {
+            if (slot.isFor(parent, entries, customs, declared, attached, now, has_view_inside)) return slot;
+        }
+        return null;
+    }
+
+    /// The slot the next cascade writes to, which no sibling takes from
+    /// until it is given a parent.
+    fn claim(sharing: *Sharing) *Shared {
+        const index = sharing.next;
+        sharing.next = (index + 1) % capacity;
+        sharing.len = @max(sharing.len, index + 1);
+        const slot = &sharing.slots[index];
+        slot.parent = Shared.none;
+        slot.writes_no_record = false;
+        return slot;
     }
 };
 
@@ -347,6 +506,10 @@ pub const Stats = struct {
     views: u32 = 0,
     /// Elements whose rules were applied.
     elements: u64 = 0,
+    /// Elements among those that took what the cascade gave a sibling that
+    /// declared the same, with the same rules and parent, and cascaded
+    /// nothing.
+    shared: u64 = 0,
     /// Elements whose columns a sheet changed.
     changed: u64 = 0,
     /// Elements that a change of a state or of what a body declared reached
@@ -399,6 +562,7 @@ pub fn destroy(styles: *Styles, gpa: Allocator) void {
     styles.resolver.deinit(gpa);
     styles.own_customs.deinit(gpa);
     styles.own_ranks.deinit(gpa);
+    styles.sharing.deinit(gpa);
     gpa.free(styles.media_open);
     styles.rules.deinit(gpa);
     gpa.destroy(styles);
@@ -1092,6 +1256,7 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
     view.renders = renders;
     view.pass = styles.pass;
     styles.stats.views += 1;
+    styles.sharing.clear();
     std.mem.swap(std.ArrayList(QueryContainer), &view.containers, &view.last_containers);
     view.containers.clearRetainingCapacity();
     view.queried.clearRetainingCapacity();
@@ -1135,10 +1300,12 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
             next_record += 1;
         }
         var own = attached;
-        var declared: Saved = undefined;
+        var fresh: Saved = undefined;
+        var declared: *const Saved = &fresh;
         const was_saved = last < view.last_saved.items.len and view.last_saved.items[last].node == node;
         if (was_saved) {
-            declared = view.last_saved.items[last];
+            fresh = view.last_saved.items[last].saved(view.last_extras.items);
+            declared = &fresh;
             last += 1;
         }
         const element: tree.Element = .{ .view = row, .node = node };
@@ -1158,31 +1325,31 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
             // The decor the element has now: what the last sheet gave it, or
             // what it declared.
             const found = tape.decorOf(node);
-            if (!was_saved) declared = .{
+            if (!was_saved) fresh = .{
                 .node = node,
                 .layout = nodes.items(.layout)[node],
                 .paint = nodes.items(.paint)[node],
                 .decor = if (found) |index| tape.decors.items[index] else null,
                 .records = .of(tape, node),
             };
-            const declared_style = withAttached(declared.style(), attached);
-            var computed = declared_style;
+            const shared = if (entries.len == 0) shared: {
+                const slot = styles.sharing.claim();
+                slot.declared = declared.style();
+                attach(&slot.declared, attached);
+                break :shared slot;
+            } else try styles.shareOrCascade(core, element, parent, outer, entries, own_customs, declared, attached);
+            const computed = if (entries.len == 0) &shared.declared else &shared.styled.computed;
             if (entries.len != 0) {
-                styles.stats.elements += 1;
-                var up: Parent = .init(styles, core, element, core.groups.get(outer), own_customs);
-                const styled, const applicable = try styles.styleOne(core, element, entries, declared_style, &up);
-                if (up.failure) |err| return err;
-                computed = styled.computed;
-                looks = styled.looks;
-                if (styled.follows.count() != 0) {
-                    try view.followers.append(gpa, .{ .node = node, .states = styled.follows });
+                looks = shared.styled.looks;
+                if (shared.styled.follows.count() != 0) {
+                    try view.followers.append(gpa, .{ .node = node, .states = shared.styled.follows });
                     styles.has_followers = true;
                 }
-                own = ownOf(attached, &computed);
-                const moves = try styles.motions.resolve(gpa, &styles.rules, applicable);
+                own = ownOf(attached, computed);
+                const moves = try styles.motions.resolve(gpa, &styles.rules, shared.applicable.items);
                 if (moves.transition != null or moves.animation != null) try view.motions.append(gpa, .{ .node = node, .transition = moves.transition, .animation = moves.animation });
             }
-            if (try put(gpa, &styles.rules, tape, view, &declared, &declared_style, found, &computed, contain)) {
+            if (try put(gpa, &styles.rules, tape, view, declared, shared, computed, found, contain)) {
                 styles.stats.changed += 1;
                 change = .layout;
             }
@@ -1220,29 +1387,94 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
     if (view.motions.items.len != 0) try animation.note(&core.scene.animations, gpa, row);
 }
 
-/// What the sheet gives `element`, whose rules are `entries`: the cascade of
-/// those that apply in its user action states, with the looks or the
-/// states that `invalidate.looks` finds for the rest, and the entries that
-/// apply now, which hold until the next call.
-fn styleOne(
+/// The slot of `styles.sharing` that holds what the sheet gives
+/// `element`, whose parent in its view is `parent` and whose rules are
+/// `entries`: a sibling's, when one declared the same, with the same
+/// rules, custom properties and states, or else a slot the cascade writes
+/// to. It holds until the next call.
+fn shareOrCascade(
     styles: *Styles,
     core: *const Core,
     element: tree.Element,
+    parent: u32,
+    outer: inherit.Group,
     entries: []const u32,
-    declared: Style,
-    up: *Parent,
-) Allocator.Error!struct { state_looks.Styled, []const u32 } {
-    const index = &styles.rules.index;
+    customs: Customs.Map,
+    declared: *const Saved,
+    attached: style.Inherited,
+) Allocator.Error!*Sharing.Shared {
+    styles.stats.elements += 1;
+    const conditional = conditionalOf(&styles.rules.index, entries);
+    const now: Input.States = if (conditional.count() == 0) .empty else styles.matched.input.of(element);
+    const has_view_inside = conditional.count() != 0 and hasViewInside(core, element);
+    // The first element of a view has its parent in another view, and a
+    // decor or a record holds the node it belongs to.
+    const is_shareable = parent != element.node and declared.isBare();
+    if (is_shareable) {
+        if (styles.sharing.find(parent, entries, customs, declared, attached, now, has_view_inside)) |shared| {
+            styles.stats.shared += 1;
+            return shared;
+        }
+    }
+    const gpa = core.gpa;
+    const slot = styles.sharing.claim();
+    slot.declared = declared.style();
+    attach(&slot.declared, attached);
+    var up: Parent = .init(styles, core, element, core.groups.get(outer), customs);
+    const applicable = try styles.styleOne(core, entries, conditional, now, has_view_inside, &slot.declared, &up, &slot.styled);
+    if (up.failure) |err| return err;
+    slot.applicable.clearRetainingCapacity();
+    try slot.applicable.appendSlice(gpa, applicable);
+    if (is_shareable) {
+        slot.entries.clearRetainingCapacity();
+        try slot.entries.appendSlice(gpa, entries);
+        slot.customs = customs;
+        slot.layout = declared.layout;
+        slot.paint = declared.paint;
+        slot.attached = attached;
+        slot.now = now;
+        slot.has_view_inside = has_view_inside;
+        slot.parent = parent;
+    }
+    return slot;
+}
+
+/// Every user action state that one of `entries` requires.
+fn conditionalOf(index: *const Index, entries: []const u32) Input.States {
     var conditional: Input.States = .empty;
     for (entries) |entry| conditional = conditional.unionWith(index.entries[entry].requires);
-    if (conditional.count() == 0) return .{ .{ .computed = cascade(&styles.rules, entries, declared, up) }, entries };
+    return conditional;
+}
+
+/// Writes to `styled` what the sheet gives an element whose rules are
+/// `entries`, which require the states `conditional`, in its user action
+/// states `now`: the cascade of those that apply in its states, with the
+/// looks or the states that `invalidate.looks` finds for the rest. Returns
+/// the entries that apply now, which hold until the next call.
+fn styleOne(
+    styles: *Styles,
+    core: *const Core,
+    entries: []const u32,
+    conditional: Input.States,
+    now: Input.States,
+    has_view_inside: bool,
+    declared: *const Style,
+    up: *Parent,
+    styled: *state_looks.Styled,
+) Allocator.Error![]const u32 {
+    const index = &styles.rules.index;
+    if (conditional.count() == 0) {
+        styled.looks = null;
+        styled.follows = .empty;
+        cascade(&styles.rules, entries, declared, up, &styled.computed);
+        return entries;
+    }
     const gpa = core.gpa;
-    const now = styles.matched.input.of(element);
     styles.applicable.clearRetainingCapacity();
     for (entries) |entry| {
         if (index.entries[entry].requires.subsetOf(now)) try styles.applicable.append(gpa, entry);
     }
-    var styled = try state_looks.resolve(gpa, &styles.rules, entries, conditional, now, declared, up, hasViewInside(core, element), &styles.scratch);
+    try state_looks.resolve(gpa, &styles.rules, entries, conditional, now, declared, up, has_view_inside, &styles.scratch, styled);
     // A custom property that a state's rule sets reaches what no look
     // rewrites, the `var()` of the element and of what is inside it, so the
     // element follows that state and a change of it restyles it.
@@ -1250,7 +1482,7 @@ fn styleOne(
         const requires = index.entries[entry].requires;
         if (requires.count() != 0 and styles.rules.customsOf(entry).len != 0) styled.follows = styled.follows.unionWith(requires);
     };
-    return .{ styled, styles.applicable.items };
+    return styles.applicable.items;
 }
 
 /// Whether a view is mounted inside `element`.
@@ -1352,7 +1584,7 @@ fn orderTarget(node: u32, target: Tape.Target) std.math.Order {
     return std.math.order(node, target.node);
 }
 
-fn orderSaved(node: u32, saved: Saved) std.math.Order {
+fn orderSaved(node: u32, saved: Kept) std.math.Order {
     return std.math.order(node, saved.node);
 }
 
@@ -1475,9 +1707,9 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
     styles.stats.alone += 1;
     styles.restoreMotions(core);
 
-    const saved_at = std.sort.binarySearch(Saved, view.saved.items, node, orderSaved);
+    const saved_at = std.sort.binarySearch(Kept, view.saved.items, node, orderSaved);
     const found = tape.decorOf(node);
-    const declared: Saved = if (saved_at) |i| view.saved.items[i] else .{
+    const declared: Saved = if (saved_at) |i| view.saved.items[i].saved(view.extras.items) else .{
         .node = node,
         .layout = nodes.items(.layout)[node],
         .paint = nodes.items(.paint)[node],
@@ -1485,7 +1717,8 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
         .records = .of(tape, node),
     };
     const attached: style.Inherited = if (std.sort.binarySearch(Tape.Inherited, tape.inherited.items, node, orderInherited)) |i| tape.inherited.items[i].declared else .{};
-    const declared_style = withAttached(declared.style(), attached);
+    var declared_style = declared.style();
+    attach(&declared_style, attached);
     const parent = nodes.items(.parent)[node];
     const outer = if (parent == node) core.handed.items[row].group else view.groups.items[parent];
 
@@ -1502,14 +1735,18 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
     const has_new_container = try setContainer(gpa, core, row, view, node, container);
     if (has_new_container) styles.has_container_change = true;
     const contain = containmentOf(&styles.rules, entries, container);
-    var styled: state_looks.Styled = .{ .computed = declared_style };
+    var styled: state_looks.Styled = undefined;
     var own = attached;
     var applicable: []const u32 = &.{};
     if (entries.len != 0) {
+        const conditional = conditionalOf(&styles.rules.index, entries);
+        const now: Input.States = if (conditional.count() == 0) .empty else styles.matched.input.of(element);
         var up: Parent = .init(styles, core, element, core.groups.get(outer), own_customs);
-        styled, applicable = try styles.styleOne(core, element, entries, declared_style, &up);
+        applicable = try styles.styleOne(core, entries, conditional, now, conditional.count() != 0 and hasViewInside(core, element), &declared_style, &up, &styled);
         if (up.failure) |err| return err;
         own = ownOf(attached, &styled.computed);
+    } else {
+        styled = .{ .computed = declared_style };
     }
     // The transitions the element's new values call for start as a body's
     // change starts them.
@@ -1649,16 +1886,14 @@ fn hasRun(styles: *const Styles, core: *const Core, row: u32) bool {
     return renders != core.views.items(.renders)[row];
 }
 
-/// `declared` with the inherited properties an element declared itself,
-/// with `Ui.styleText`, which rank as its own fields do. A font's weight is
-/// the weight it declares when it declares no weight of its own.
-fn withAttached(declared: Style, attached: style.Inherited) Style {
-    var result = declared;
-    result.color = attached.color;
-    result.font_size = attached.size;
-    result.font_weight = attached.weight orelse if (attached.font) |font| font.weight else null;
-    result.line_height = attached.line_height;
-    return result;
+/// Puts over `declared` the inherited properties an element declared
+/// itself, with `Ui.styleText`, which rank as its own fields do. A font's
+/// weight is the weight it declares when it declares no weight of its own.
+fn attach(declared: *Style, attached: style.Inherited) void {
+    declared.color = attached.color;
+    declared.font_size = attached.size;
+    declared.font_weight = attached.weight orelse if (attached.font) |font| font.weight else null;
+    declared.line_height = attached.line_height;
 }
 
 /// What an element hands down over its parent's group: the inherited
@@ -1923,18 +2158,20 @@ fn customBelow(styles: *const Styles, entries: []const u32, now: Input.States, n
 
 /// Writes `computed` into the columns and decor of the element that
 /// declared `declared`, and keeps what it declared when the two differ.
-/// Returns whether the columns or the decor changed.
+/// `shared` holds the element's declared style. Returns whether the columns
+/// or the decor changed.
 fn put(
     gpa: Allocator,
     rules: *Rules,
     tape: *Tape,
     view: *View,
     declared: *const Saved,
-    declared_style: *const Style,
-    found: ?u32,
+    shared: *Sharing.Shared,
     computed: *const Style,
+    found: ?u32,
     contain: Tape.Flexbox.Contain,
 ) Allocator.Error!bool {
+    const declared_style = &shared.declared;
     const node = declared.node;
     const nodes = tape.nodes.slice();
     const layout = &nodes.items(.layout)[node];
@@ -1947,12 +2184,20 @@ fn put(
 
     const decor: ?Tape.Decor = if (found) |index| tape.decors.items[index] else null;
     const current: Style.Records = .of(tape, node);
-    const next_records = withContain(try computed.nextRecords(gpa, rules, tape, node, declared_style, declared.records, current), node, contain);
+    // An element that declared no record and holds none gets one only from
+    // what the style says, which is the same for each element that shares
+    // it.
+    const is_bare = declared.isBare() and hasNoRecord(current);
+    const next_records = withContain(if (is_bare and shared.writes_no_record) .{} else next: {
+        const next = try computed.nextRecords(gpa, rules, tape, node, declared_style, declared.records, current);
+        if (is_bare) shared.writes_no_record = hasNoRecord(next);
+        break :next next;
+    }, node, contain);
     const is_changed = !std.meta.eql(next_layout, layout.*) or !std.meta.eql(next_paint, paint.*) or !eqlDecor(decor, next_decor) or !next_records.eql(current);
     const is_restyled = !std.meta.eql(next_layout, declared.layout) or !std.meta.eql(next_paint, declared.paint) or !eqlDecor(declared.decor, next_decor) or !next_records.eql(declared.records);
-    if (is_restyled) try view.saved.ensureUnusedCapacity(gpa, 1);
+    if (is_restyled) try view.ensureUnusedSaved(gpa, declared);
     if (found == null and next_decor != null) try tape.decors.ensureUnusedCapacity(gpa, 1);
-    if (is_restyled) view.saved.appendAssumeCapacity(declared.*);
+    if (is_restyled) view.insertSavedAssumeCapacity(view.saved.items.len, declared);
     if (!is_changed) return false;
     layout.* = next_layout;
     paint.* = next_paint;
@@ -2000,7 +2245,8 @@ fn putAlone(
     const decor: ?Tape.Decor = if (found) |index| tape.decors.items[index] else null;
     const is_restyled = is_records_restyled or !std.meta.eql(next_layout, declared.layout) or !std.meta.eql(next_paint, declared.paint) or !eqlDecor(declared.decor, next_decor);
     if (is_restyled and saved_at == null) {
-        try view.saved.insert(gpa, std.sort.lowerBound(Saved, view.saved.items, node, orderSaved), declared.*);
+        try view.ensureUnusedSaved(gpa, declared);
+        view.insertSavedAssumeCapacity(std.sort.lowerBound(Kept, view.saved.items, node, orderSaved), declared);
     } else if (!is_restyled) {
         if (saved_at) |at| _ = view.saved.orderedRemove(at);
     }
@@ -2037,7 +2283,8 @@ fn orderDecor(node: u32, decor: Tape.Decor) std.math.Order {
 /// there was any.
 fn restore(tape: *Tape, view: *View) bool {
     const nodes = tape.nodes.slice();
-    for (view.saved.items) |saved| {
+    for (view.saved.items) |kept| {
+        const saved = kept.saved(view.extras.items);
         nodes.items(.layout)[saved.node] = saved.layout;
         nodes.items(.paint)[saved.node] = saved.paint;
         const found = tape.decorOf(saved.node);
@@ -2051,6 +2298,7 @@ fn restore(tape: *Tape, view: *View) bool {
     }
     const had_any = view.saved.items.len != 0;
     view.saved.clearRetainingCapacity();
+    view.extras.clearRetainingCapacity();
     return had_any;
 }
 
@@ -2066,18 +2314,19 @@ fn restoreAll(styles: *Styles, core: *Core) void {
     }
 }
 
-/// The declarations of `rules` that match one element, applied over
-/// `declared`, what it declared itself, with `parent` as what its parent
-/// computed. `entries` are the entries of `rules.index` that match it, in
-/// any order.
-pub fn cascade(rules: *const Rules, entries: []const u32, declared: Style, parent: *Parent) Style {
+/// Writes to `computed` the declarations of `rules` that match one
+/// element, applied over `declared`, what it declared itself, with
+/// `parent` as what its parent computed. `entries` are the entries of
+/// `rules.index` that match it, in any order. `computed` and `declared`
+/// are apart, so that the declared values stay readable while the
+/// computed ones are written.
+pub fn cascade(rules: *const Rules, entries: []const u32, declared: *const Style, parent: *Parent, computed: *Style) void {
     var winners: Winners = .{};
     for (entries) |entry| {
         const ranks = rules.ranks[entry];
         for (rules.applicationsOf(entry)) |application| winners.offer(application.property, ranks.of(application), application.value);
     }
-    var result = declared;
-    const computed = &result;
+    computed.* = declared.*;
     // The font size first, then the line height and `color`, since `em`,
     // `lh` and `currentcolor` in the rest read them, as the initial
     // `currentcolor` of `border-color` does.
@@ -2100,12 +2349,11 @@ pub fn cascade(rules: *const Rules, entries: []const u32, declared: Style, paren
     if (!winners.set.contains(.border_color) and isLeft(declared, .border_color) and !std.meta.eql(computed.border_widths, geometry.Edges{})) {
         computed.border_color = computed.color orelse parent.color;
     }
-    return result;
 }
 
 /// Whether the element left `property` at zui's default, which is how a
 /// field it did not set reads.
-fn isLeft(declared: Style, property: Style.Property) bool {
+fn isLeft(declared: *const Style, property: Style.Property) bool {
     return declared.eqlProperty(&Style.agent, property);
 }
 
@@ -2120,7 +2368,7 @@ fn resolve(
     entries: []const u32,
     winners: *const Winners,
     property: Style.Property,
-    declared: Style,
+    declared: *const Style,
     parent: *Parent,
     color: Color,
 ) ?Style.Value {
@@ -2498,4 +2746,70 @@ test "a hover rule that sets only a custom property restyles what reads it, with
     try harness.advance(.zero);
     try testing.expectEqual(Color.rgb(0xff0000), (try shownSwatch(driver))[0]);
     try testing.expectEqual(1, renders);
+}
+
+/// A row of alike cells, of which one declares its own background, one its
+/// own padding, and one the color of its texts, which no sibling may take
+/// what another computed for.
+const Cells = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Cells, ui: *Ui, _: Props) !void {
+        const row = ui.open(.{ .direction = .row, .classes = &.{.named("row")} });
+        defer ui.close(row);
+        for (0..8) |i| {
+            const cell = ui.open(.{
+                .classes = &.{.named("cell")},
+                .background = if (i == 1) Color.rgb(0x112233) else .transparent,
+                .padding = if (i == 3) geometry.Edges.all(5) else .{},
+            });
+            defer ui.close(cell);
+            if (i == 2) ui.styleText(.{ .color = Color.rgb(0x445566) });
+        }
+    }
+};
+
+test "a cell takes what a sibling that declared the same computed, and one that declared otherwise or is hovered computes its own" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Cells, .{}, .{ .size = .{ .w = 400, .h = 100 } });
+    defer window.deinit();
+    const sheet =
+        \\.cell { width: 10px; height: 10px; padding: 1px; background-color: #00ff00; color: #ff00ff }
+        \\.cell:hover { padding: 3px }
+        \\.cell:first-child { background-color: #0000ff }
+        \\.cell + .cell { border: 1px solid #ff0000 }
+    ;
+    try window.setSheet(sheet, null);
+    try window.frame();
+    const styles = window.core.styles.?;
+    const tape = &window.core.views.items(.tape)[0];
+    // The last four cells declared alike, and the last three take what the
+    // first of them computed.
+    try testing.expectEqual(3, styles.stats.shared);
+    try testing.expectEqual(Color.rgb(0x0000ff), Style.declared(tape, 1).background);
+    try testing.expectEqual(geometry.Edges{}, Style.declared(tape, 1).border_widths);
+    try testing.expectEqual(Color.rgb(0x112233), Style.declared(tape, 2).background);
+    try testing.expectEqual(geometry.Edges.all(5), Style.declared(tape, 4).padding);
+    for ([_]u32{ 3, 5, 6, 7, 8 }) |node| {
+        const cell = Style.declared(tape, node);
+        try testing.expectEqual(Color.rgb(0x00ff00), cell.background);
+        try testing.expectEqual(geometry.Edges.all(1), cell.padding);
+        try testing.expectEqual(geometry.Edges.all(1), cell.border_widths);
+    }
+    const view = &styles.views.items[0];
+    try testing.expectEqual(Color.rgb(0x445566), window.core.groups.get(view.groups.items[3]).color);
+    try testing.expectEqual(Color.rgb(0xff00ff), window.core.groups.get(view.groups.items[6]).color);
+
+    // A sheet that restyles the row with the pointer over the sixth cell,
+    // and moves nothing under the pointer, gives that cell the padding of
+    // its hover, and its siblings their own.
+    const rect = tape.nodes.items(.rect)[6];
+    try window.dispatch(.{ .pointer_move = .{ .x = rect.x + rect.w / 2, .y = rect.y + rect.h / 2 } });
+    try window.frame();
+    const shared = styles.stats.shared;
+    try window.setSheet(sheet ++ "\n.row { background-color: #010101 }", null);
+    try window.frame();
+    try testing.expectEqual(shared + 2, window.core.styles.?.stats.shared);
+    for ([_]u32{ 5, 6, 7, 8 }) |node| {
+        try testing.expectEqual(geometry.Edges.all(if (node == 6) 3 else 1), Style.declared(tape, node).padding);
+    }
 }

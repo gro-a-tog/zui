@@ -70,36 +70,42 @@ pub fn resolve(
     entries: []const u32,
     conditional: Input.States,
     now: Input.States,
-    declared: Style,
+    declared: *const Style,
     parent: *Styles.Parent,
     reaches_views: bool,
     scratch: *std.ArrayList(u32),
-) Allocator.Error!Styled {
-    if (try resolveLooks(gpa, rules, entries, conditional, declared, parent, reaches_views, scratch)) |styled| return styled;
-    return .{ .computed = try cascadeIn(gpa, rules, entries, now, declared, parent, scratch), .follows = conditional };
+    styled: *Styled,
+) Allocator.Error!void {
+    if (try resolveLooks(gpa, rules, entries, conditional, declared, parent, reaches_views, scratch, styled)) return;
+    styled.looks = null;
+    styled.follows = conditional;
+    try cascadeIn(gpa, rules, entries, now, declared, parent, scratch, &styled.computed);
 }
 
-/// The rest style and the looks of an element, or null when its states
-/// need more than looks.
+/// Writes to `styled` the rest style and the looks of an element, and
+/// returns whether looks could stand for its states.
 fn resolveLooks(
     gpa: Allocator,
     rules: *const Rules,
     entries: []const u32,
     conditional: Input.States,
-    declared: Style,
+    declared: *const Style,
     parent: *Styles.Parent,
     reaches_views: bool,
     scratch: *std.ArrayList(u32),
-) Allocator.Error!?Styled {
+    styled: *Styled,
+) Allocator.Error!bool {
     for (std.enums.values(Input.State)) |state| {
-        if (conditional.contains(state) and std.mem.findScalar(Input.State, &looked, state) == null) return null;
+        if (conditional.contains(state) and std.mem.findScalar(Input.State, &looked, state) == null) return false;
     }
-    const base = try cascadeIn(gpa, rules, entries, .empty, declared, parent, scratch);
+    const base = &styled.computed;
+    try cascadeIn(gpa, rules, entries, .empty, declared, parent, scratch, base);
     var looks: Looks = .{};
+    var full: Style = undefined;
     for (looked) |state| {
         if (!conditional.contains(state)) continue;
-        const full = try cascadeIn(gpa, rules, entries, .initOne(state), declared, parent, scratch);
-        lookPtr(&looks, state).* = lookOf(&base, &full, reaches_views) orelse return null;
+        try cascadeIn(gpa, rules, entries, .initOne(state), declared, parent, scratch, &full);
+        lookPtr(&looks, state).* = lookOf(base, &full, reaches_views) orelse return false;
     }
     // Both states at once: the looks over each other must give what the
     // cascade gives, which a later rule of the earlier state can break.
@@ -109,28 +115,32 @@ fn resolveLooks(
             if (mask & (@as(usize, 1) << @intCast(bit)) != 0) states.insert(state);
         }
         if (states.count() < 2 or !states.subsetOf(conditional)) continue;
-        const full = try cascadeIn(gpa, rules, entries, states, declared, parent, scratch);
-        const shown = overlay(base, looks, states);
-        if (!isSame(&shown, &full)) return null;
+        try cascadeIn(gpa, rules, entries, states, declared, parent, scratch, &full);
+        const shown = overlay(base.*, looks, states);
+        if (!isSame(&shown, &full)) return false;
     }
-    return .{ .computed = base, .looks = looks };
+    styled.looks = looks;
+    styled.follows = .empty;
+    return true;
 }
 
-/// The cascade of those of `entries` whose states are all in `states`.
+/// Writes to `computed` the cascade of those of `entries` whose states are
+/// all in `states`.
 fn cascadeIn(
     gpa: Allocator,
     rules: *const Rules,
     entries: []const u32,
     states: Input.States,
-    declared: Style,
+    declared: *const Style,
     parent: *Styles.Parent,
     scratch: *std.ArrayList(u32),
-) Allocator.Error!Style {
+    computed: *Style,
+) Allocator.Error!void {
     scratch.clearRetainingCapacity();
     for (entries) |entry| {
         if (rules.index.entries[entry].requires.subsetOf(states)) try scratch.append(gpa, entry);
     }
-    return Styles.cascade(rules, scratch.items, declared, parent);
+    Styles.cascade(rules, scratch.items, declared, parent, computed);
 }
 
 fn lookPtr(looks: *Looks, state: Input.State) *style.Look {
