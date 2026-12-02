@@ -179,7 +179,13 @@ pub fn assignDirections(tape: *Tape) void {
         }
         if (kinds[n] != .text) continue;
         const direction: bidi.Direction = if (depth > 0) @fromBackingInt(@as(u1, @intCast(open[depth - 1][1]))) else .left_to_right;
-        tape.texts.items[payloads[n]].bidi.direction = direction;
+        const run = &tape.texts.items[payloads[n]];
+        if (run.bidi.direction == direction) continue;
+        run.bidi.direction = direction;
+        // The shaped line and the size were for the other direction.
+        run.line = .none;
+        run.used = 0;
+        run.has_content = false;
     }
 }
 
