@@ -8,7 +8,8 @@
 //! another opens a link.
 //!
 //! Each time the window's preferences change, it logs them with the frames
-//! drawn and the bodies run so far, and it logs the totals when it closes.
+//! drawn and the bodies run so far. It logs each answer of a dialog, and
+//! the totals when it closes.
 //! Run it on a private bus with the fake portal that `fake.zig` serves, as
 //! `.audit/probes/portal/session.sh` does, and never on the desktop's own.
 
@@ -144,6 +145,7 @@ const Page = struct {
                 .failed => std.mem.print(&page.shown_buffer, "No dialog: the desktop has no portal", .{}),
             } catch std.mem.print(&page.shown_buffer, "Chose a path too long to show", .{}) catch unreachable;
             page.shown_len = shown.len;
+            std.log.info("the dialog answered: {s}", .{shown});
         }
         const status = ui.open(.{ .id = .named("status"), .classes = classes(&.{"note"}) });
         defer ui.close(status);
