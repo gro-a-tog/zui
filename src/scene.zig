@@ -2147,7 +2147,7 @@ noinline fn paintInlineText(
     const box = nodes.items(.rect)[paragraph];
     const padding = nodes.items(.layout)[paragraph].padding;
     const origin: Point = .{ .x = box.x + padding.left, .y = box.y + padding.top };
-    if (!try text_element.paintRun(system, gpa, tape, p, @intCast(n), origin, scene, &segment.records)) return paintText(scene, gpa, system, frame, tape, segment, n);
+    try text_element.paintRun(system, gpa, tape, p, @intCast(n), origin, scene, &segment.records);
     // Not `ensureUnusedCapacity`, which `paintText` calls for every text: a
     // second caller kept LLVM from inlining it there.
     try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + nodes.len - n + tape.decors.items.len);

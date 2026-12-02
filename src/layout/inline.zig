@@ -55,9 +55,9 @@
 //!
 //! Where zui departs from CSS:
 //!
-//! - A float among the runs is sized before the paragraph's width is
-//!   known, so a width that fits its content is not bounded by the
-//!   paragraph's, and a percent is of nothing and fits its content.
+//! - A float or an atomic inline among the runs is sized in the width the
+//!   paragraph had in the last layout, and the first layout of a paragraph
+//!   with one, or one whose width changed, lays the view out twice.
 //! - A float among the runs that holds a paragraph stays an inline box.
 //! - A paragraph that no walk of a block formatting context asks holds its
 //!   own floats in its height, as a flow root does, where CSS lets them run
@@ -1332,6 +1332,11 @@ pub const Kept = struct {
     /// Whether layout met a float of the paragraph as it sized floats in
     /// the layout running now.
     is_float_met: bool = false,
+    /// The width of the paragraph's content box, in logical pixels, that
+    /// its floats and atomic inlines were last sized in, which a width that
+    /// shrinks to fit and a percent are of, or infinity before layout knew
+    /// it.
+    part_limit: f32 = std.math.inf(f32),
 
     /// Puts each element of each atomic inline among the runs where the
     /// lines placed the atomic inline's margin box, from the corner of the

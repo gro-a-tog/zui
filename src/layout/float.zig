@@ -497,6 +497,32 @@ test "a float among a paragraph's runs floats in the paragraph's block formattin
     try testing.expectEqual(48, rects[0].h);
 }
 
+fn declareWideFloat(ui: *Ui) void {
+    const p = ui.openParagraph(.{ .width = .fill }, .{});
+    defer ui.closeParagraph(p);
+    ui.write("aa ", .{});
+    const wide = ui.open(.{ .float = .left, .display = .flow_root });
+    ui.write("bbb ccc ddd eee", .{ .wrap = .words });
+    ui.close(wide);
+    ui.write("ff", .{});
+}
+
+test "a float among a paragraph's runs shrinks to fit the paragraph's width, and its text wraps there (CSS 2.2 10.3.5)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Flow(declareWideFloat), .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    const rects = rectsOf(&window);
+    // Its text is 120 wide on one line, and the paragraph 100: the float
+    // takes the 100, its text wraps after "ddd", and it goes below the
+    // line of "aa", which "ff" ends.
+    try testing.expectEqual(Rect{ .y = 16, .w = 100, .h = 32 }, rects[4]);
+    try testing.expectEqual(Rect{ .y = 16, .w = 100, .h = 32 }, rects[5]);
+    try testing.expectEqual(Rect{ .x = 24, .w = 16, .h = 16 }, rects[6]);
+    // A second frame keeps the float as it was.
+    try window.frame();
+    try testing.expectEqual(Rect{ .y = 16, .w = 100, .h = 32 }, rectsOf(&window)[4]);
+}
+
 /// Blocks in flow, which overlap a float where nothing clears it, where a
 /// flex container would start a formatting context and stand clear of it.
 fn declareClearance(ui: *Ui) void {

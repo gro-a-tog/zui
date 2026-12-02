@@ -2773,7 +2773,8 @@ fn runParagraphs(
     }
     // The parts share the layout scratch of the tape, which the passes use,
     // so they lay out before the passes.
-    if (hasPartRecord(tape.flexboxes.items)) {
+    const has_parts = hasPartRecord(tape.flexboxes.items);
+    if (has_parts) {
         try sizeFloats(Error, paragraphs, tape, space.scale, context, leafSize);
     } else {
         forgetFloats(paragraphs);
@@ -2792,6 +2793,9 @@ fn runParagraphs(
     // is laid out again with none, as the whole copy is, which happens on
     // the frame it leaves the last context with a float.
     if (floats != null and dropUnasked(paragraphs)) size = try runCopy(Error, copy, space, leaf, Leaf.size);
+    // A float or an atomic inline sized in another width than its
+    // paragraph's is sized again in that width, and the copy laid out again.
+    if (has_parts and try boundParts(Error, paragraphs, tape, space.scale, context, leafSize)) size = try runCopy(Error, copy, space, leaf, Leaf.size);
     // Paint reads which elements are hidden by their place in the tape.
     if (copy.flexboxes.items.len != 0) {
         for (tape.layout_scratch.?.block.hidden.items) |*hidden| hidden.* = paragraphs.copy_nodes.items[hidden.*];
@@ -2898,6 +2902,39 @@ fn sizeFloats(
     }
 }
 
+/// Sizes again each float and atomic inline of each paragraph whose content
+/// box the copy's layout gave another width than the one they were sized
+/// in, and returns whether it sized any. The parts share the layout scratch
+/// of the tape, so the copy lays out again after any.
+fn boundParts(
+    comptime Error: type,
+    paragraphs: *inline_layout.Scratch,
+    tape: *Tape,
+    scale: f32,
+    context: anytype,
+    comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
+) Error!bool {
+    const layouts = tape.nodes.items(.layout);
+    const copy_rects = paragraphs.copy.nodes.items(.rect);
+    var is_sized = false;
+    for (paragraphs.found.items) |found| {
+        const kept = &paragraphs.kept.items[found.paragraph];
+        if (kept.floats.items.len == 0 and kept.atomics.items.len == 0) continue;
+        const padding = layouts[found.node].padding;
+        const width = @max(copy_rects[paragraphs.before.items[found.node]].w - padding.left - padding.right, 0);
+        if (width == kept.part_limit) continue;
+        kept.part_limit = width;
+        kept.is_shaped = false;
+        is_sized = true;
+        for (kept.floats.items) |offset| try sizeFloat(Error, paragraphs, tape, found.node + offset, found.node, kept, scale, context, leafSize);
+        for (kept.atomics.items) |offset| {
+            try sizeFloat(Error, paragraphs, tape, found.node + offset, found.node, kept, scale, context, leafSize);
+            kept.sizes.items[offset - 1] = kept.float_extents.items[offset - 1];
+        }
+    }
+    return is_sized;
+}
+
 /// Has each paragraph whose content holds floats built again, for a tape
 /// that declares none any more. A paragraph builds its content from what
 /// it notes of its elements, which a float's side is not part of, so a
@@ -2908,8 +2945,11 @@ fn forgetFloats(paragraphs: *inline_layout.Scratch) void {
     }
 }
 
-/// Lays out float `n` of the paragraph at element `paragraph` as a part of
-/// its own, for `sizeFloats`.
+/// Lays out float or atomic inline `n` of the paragraph at element
+/// `paragraph` as a part of its own, for `sizeFloats`, in the width that
+/// `kept.part_limit` gives the paragraph's content box: a percent width is
+/// of it, and a width that fits its content shrinks to fit it, as CSS 2.2
+/// sections 10.3.5 and 10.3.9 have it, never below the part's least width.
 fn sizeFloat(
     comptime Error: type,
     paragraphs: *inline_layout.Scratch,
@@ -2952,13 +2992,27 @@ fn sizeFloat(
         try part.grids.append(gpa, record);
     }
     const Leaf = FloatLeaf(Error, @TypeOf(context), leafSize);
+    const leaf: Leaf = .{ .context = context, .first = n };
     part.layout_scratch = tape.layout_scratch;
     defer part.layout_scratch = null;
     const unbounded = std.math.inf(f32);
+    const limit = kept.part_limit;
+    const space: Space = .{ .width = limit, .height = unbounded, .scale = scale };
     // `inline_layout.floatOf` leaves out a float that holds a paragraph, so
     // the part lays out by the passes alone, which keeps its leaf type from
     // coming back here inside another.
-    const size = try runCopy(Error, part, .{ .width = unbounded, .height = unbounded, .scale = scale }, Leaf{ .context = context, .first = n }, Leaf.size);
+    var size = try runCopy(Error, part, space, leaf, Leaf.size);
+    const root = &part.nodes.items(.layout)[0];
+    if (root.width == .fit and size.w > limit + wrap.tolerance) {
+        const widest = part.nodes.items(.rect)[0].w;
+        const margins = size.w - widest;
+        // The part shares the tape's paragraph scratch, which `leastWidth`
+        // would gather the tape's paragraphs into, and holds no paragraph.
+        const least = try leastOfBoxes(Error, part, space, leaf, Leaf.size);
+        root.width = .{ .fixed = @min(@max(limit - margins, least), widest) };
+        if (part.flexboxes.items.len != 0 and part.flexboxes.items[0].node == 0) part.flexboxes.items[0].box_sizing = .border_box;
+        size = try runCopy(Error, part, space, leaf, Leaf.size);
+    }
     kept.float_extents.items[n - paragraph - 1] = size;
     for (part.nodes.items(.rect), n - paragraph - 1..) |rect, offset| kept.float_rects.items[offset] = rect;
 }
