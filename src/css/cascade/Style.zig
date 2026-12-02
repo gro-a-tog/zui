@@ -52,6 +52,24 @@ const Rules = @import("Rules.zig");
 const Color = geometry.Color;
 const Style = @This();
 
+/// How many bytes a `Style` holds. The cascade computes, copies and
+/// compares one for each element a sheet styles, so a field kept inline
+/// costs every element of every restyle. Lane text-bidi measured two
+/// one-byte properties here at 0.51% of a class change through a sheet. A
+/// group that most elements leave unset goes out of line, as "How zui
+/// stores them" in `docs/research/css-engine.md` designs. A change of the
+/// size sets this number in the commit that makes it, and the commit says
+/// why. The number holds on a 64-bit target, where a pointer takes 8
+/// bytes.
+const style_size = 936;
+
+comptime {
+    if (@sizeOf(usize) == 8 and @sizeOf(Style) != style_size) @compileError(std.fmt.comptimePrint(
+        "css.cascade.Style is {d} bytes, and style_size in src/css/cascade/Style.zig records {d}. Keep a group that most elements leave unset out of line (docs/research/css-engine.md, \"How zui stores them\"). If the size must change, set style_size to {d} in the commit that changes it, and say why in its message.",
+        .{ @sizeOf(Style), style_size, @sizeOf(Style) },
+    ));
+}
+
 direction: style.Direction = .column,
 align_main: style.AlignMain = .start,
 align_cross: style.AlignCross = .start,

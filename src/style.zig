@@ -1284,6 +1284,25 @@ pub const Box = struct {
     }
 };
 
+/// How many bytes a `Box` holds. Every element's declaration copies a whole
+/// box and a class merges into one field by field, so a field kept inline
+/// costs every element, whether it sets the field or not. Lanes added their
+/// groups inline until the box reached 888 bytes, each landing under the
+/// benchmark's tolerance of 0.1% or with a raise of its baseline. A group
+/// that most elements leave unset goes out of line, behind a pointer to a
+/// constant as `transition` is, as "How zui stores them" in
+/// `docs/research/css-engine.md` designs. A change of the size sets this
+/// number in the commit that makes it, and the commit says why. The number
+/// holds on a 64-bit target, where a pointer takes 8 bytes.
+const box_size = 888;
+
+comptime {
+    if (@sizeOf(usize) == 8 and @sizeOf(Box) != box_size) @compileError(std.fmt.comptimePrint(
+        "style.Box is {d} bytes, and box_size in src/style.zig records {d}. Put a group that most elements leave unset behind a pointer to a constant, as Box.transition is (docs/research/css-engine.md, \"How zui stores them\"). If the size must change, set box_size to {d} in the commit that changes it, and say why in its message.",
+        .{ @sizeOf(Box), box_size, @sizeOf(Box) },
+    ));
+}
+
 /// A struct with the fields of `T` in the same order, each unset unless the
 /// partial sets it. A partial of `Box` is a class: the fields it sets go
 /// over a box with `Box.with`, and over another partial with `merge`.
