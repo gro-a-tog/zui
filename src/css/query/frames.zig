@@ -52,6 +52,11 @@ fn slotRect(window: *const TestWindow, slot: u32) geometry.Rect {
     return window.core.views.items(.tape)[0].nodes.items(.rect)[slot];
 }
 
+/// The rectangle of the first card, in its own view.
+fn cardRect(window: *const TestWindow) geometry.Rect {
+    return window.core.views.items(.tape)[1].nodes.items(.rect)[0];
+}
+
 fn resize(window: *TestWindow, width: f32, height: f32, scale: f32) !void {
     window.core.styles.?.stats = .{};
     try window.dispatch(.{ .resize = .{ .size = .{ .w = width, .h = height }, .scale = scale } });
@@ -134,6 +139,23 @@ test "declarations directly inside a @media nested in a style rule apply from a 
 
     try resize(&window, 500, 300, 1);
     try testing.expectEqual(geometry.Rect{ .x = 0, .y = 24, .w = 50, .h = 20 }, slotRect(&window, 2));
+    try testing.expectEqual(4, runs);
+}
+
+test "crossing a breakpoint that changes what an element's records hold, such as a margin, lays it out anew" {
+    var runs: u32 = 0;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Cards, .{ .runs = &runs }, .{
+        .size = .{ .w = 400, .h = 300 },
+        .sheet = ".cards { flex-direction: column } .card { width: 50px; height: 20px } @media (width >= 600px) { .card { margin-left: 10px } }",
+    });
+    defer window.deinit();
+    try window.frame();
+    try testing.expectEqual(0, cardRect(&window).x);
+    try resize(&window, 700, 300, 1);
+    try testing.expectEqual(10, cardRect(&window).x);
+    try testing.expectEqual(0, window.core.stats.views_rendered);
+    try resize(&window, 500, 300, 1);
+    try testing.expectEqual(0, cardRect(&window).x);
     try testing.expectEqual(4, runs);
 }
 

@@ -880,14 +880,13 @@ fn containmentOf(rules: *const Rules, entries: []const u32, container: ?query.Co
     return query.Container.containment(if (contain) |found| found[1] else .none, kind);
 }
 
-/// The size containment of element `node` of `tape` now.
-fn containOf(tape: *const Tape, node: u32) Tape.Flexbox.Contain {
-    const at = std.sort.binarySearch(Tape.Flexbox, tape.flexboxes.items, node, orderFlexbox) orelse return .none;
-    return tape.flexboxes.items[at].contain;
-}
-
-fn orderFlexbox(node: u32, record: Tape.Flexbox) std.math.Order {
-    return std.math.order(node, record.node);
+/// `records` of element `node` with the size containment `contain` in its
+/// flexbox record, which it gains for a containment.
+fn withContain(records: Style.Records, node: u32, contain: Tape.Flexbox.Contain) Style.Records {
+    var result = records;
+    if (contain != .none and result.flexbox == null) result.flexbox = .{ .node = node };
+    if (result.flexbox) |*record| record.contain = contain;
+    return result;
 }
 
 /// The size a container at `node` of view `row` is queried at: its content
@@ -1362,9 +1361,7 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
     const container = containerOf(&styles.rules, entries);
     const has_new_container = try setContainer(gpa, core, row, view, node, container);
     if (has_new_container) styles.has_container_change = true;
-    // A restyle of one element keeps its records, and a new containment is
-    // one of them.
-    if (containmentOf(&styles.rules, entries, container) != containOf(tape, node)) return styles.restyleView(core, row);
+    const contain = containmentOf(&styles.rules, entries, container);
     var styled: state_looks.Styled = .{ .computed = declared_style };
     var own = attached;
     if (entries.len != 0) {
@@ -1374,6 +1371,13 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
     }
     const group = if (std.meta.eql(own, style.Inherited{})) outer else try core.groups.step(gpa, outer, own);
     if (group != view.groups.items[node]) return styles.restyleView(core, row);
+    // A restyle of one element writes its columns alone. One that gives it
+    // other records, such as a margin or a containment, restyles its view,
+    // which writes them and keeps what the element declared of them.
+    const current: Style.Records = .of(tape, node);
+    const declared_records = if (saved_at) |i| view.saved.items[i].records else current;
+    const next_records = withContain(try styled.computed.nextRecords(gpa, &styles.rules, tape, node, &declared_style, declared_records, current), node, contain);
+    if (!next_records.eql(current)) return styles.restyleView(core, row);
 
     var change = try putAlone(gpa, tape, view, &declared, saved_at, &declared_style, found, &styled.computed);
     if (has_new_container) change = .layout;
@@ -1547,9 +1551,7 @@ fn put(
 
     const decor: ?Tape.Decor = if (found) |index| tape.decors.items[index] else null;
     const current: Style.Records = .of(tape, node);
-    var next_records = try computed.nextRecords(gpa, rules, tape, node, declared_style, declared.records, current);
-    if (contain != .none and next_records.flexbox == null) next_records.flexbox = .{ .node = node };
-    if (next_records.flexbox) |*record| record.contain = contain;
+    const next_records = withContain(try computed.nextRecords(gpa, rules, tape, node, declared_style, declared.records, current), node, contain);
     const is_changed = !std.meta.eql(next_layout, layout.*) or !std.meta.eql(next_paint, paint.*) or !eqlDecor(decor, next_decor) or !next_records.eql(current);
     const is_restyled = !std.meta.eql(next_layout, declared.layout) or !std.meta.eql(next_paint, declared.paint) or !eqlDecor(declared.decor, next_decor) or !next_records.eql(declared.records);
     if (is_restyled) try view.saved.ensureUnusedCapacity(gpa, 1);
