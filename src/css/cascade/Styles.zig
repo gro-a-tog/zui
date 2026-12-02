@@ -276,6 +276,9 @@ pub const View = struct {
     directions: std.ArrayList(bidi.Direction) = .empty,
     handed_align: inline_layout.TextAlign = .start,
     handed_direction: bidi.Direction = .left_to_right,
+    /// Whether its last restyle weighed each box's own `cursor` against the
+    /// sheet's rules, as it does where a rule of the sheet sets one.
+    weighs_cursor: bool = false,
 
     fn deinit(view: *View, gpa: Allocator) void {
         view.customs.deinit(gpa);
@@ -443,7 +446,9 @@ const Sharing = struct {
             shared.applicable.deinit(gpa);
         }
 
-        fn isFor(shared: *const Shared, parent: u32, entries: []const u32, customs: Customs.Map, declared: *const Saved, attached: style.Inherited, now: Input.States, has_view_inside: bool) bool {
+        fn isFor(shared: *const Shared, comptime extended: bool, parent: u32, entries: []const u32, customs: Customs.Map, declared: *const Saved, attached: style.Inherited, now: Input.States, has_view_inside: bool) bool {
+            // Which copy of the restyle calls it, as `restyleView` says.
+            _ = extended;
             return shared.parent == parent and shared.customs == customs and shared.has_view_inside == has_view_inside and
                 std.mem.eql(u32, shared.entries.items, entries) and std.meta.eql(shared.now, now) and
                 std.meta.eql(shared.attached, attached) and std.meta.eql(shared.layout, declared.layout) and
@@ -465,7 +470,9 @@ const Sharing = struct {
     /// the open entries `entries`, the custom properties `customs` and the
     /// user action states `now`, so that a hovered sibling takes no slot
     /// from the others. The rest of its key is compared and not hashed.
-    fn hashOf(parent: u32, entries: []const u32, customs: Customs.Map, now: Input.States) u64 {
+    fn hashOf(comptime extended: bool, parent: u32, entries: []const u32, customs: Customs.Map, now: Input.States) u64 {
+        // Which copy of the restyle calls it, as `restyleView` says.
+        _ = extended;
         var states: u8 = 0;
         var each = now.iterator();
         while (each.next()) |state| states |= @as(u8, 1) << @intCast(@backingInt(state));
@@ -1189,11 +1196,6 @@ fn scrollableOf(core: *const Core, element: tree.Element) query.evaluate.Scrolla
     return .{ .top = offset.y > 0, .left = offset.x > 0, .bottom = offset.y < most_y, .right = offset.x < most_x };
 }
 
-/// The computed value of the custom property `name` on `element`: the
-/// value of the declaration of the largest rank among its rules that
-/// apply, or what its parent has where none declares it, since a custom
-/// property inherits (css-variables-1 §defining-variables). Null for the
-/// initial value, which is no value. `var()` in it is not substituted.
 /// The computed value of the custom property `name` of `element`, with
 /// each `var()` substituted: null in it for the initial value, which a
 /// guaranteed-invalid one is too, or null when no restyle has computed the
@@ -1208,6 +1210,11 @@ fn computedCustom(styles: *const Styles, element: tree.Element, name: []const u8
     return @as(?[]const Token, null);
 }
 
+/// The computed value of the custom property `name` on `element`: the
+/// value of the declaration of the largest rank among its rules that
+/// apply, or what its parent has where none declares it, since a custom
+/// property inherits (css-variables-1 §defining-variables). Null for the
+/// initial value, which is no value. `var()` in it is not substituted.
 fn customValueOf(styles: *const Styles, core: *const Core, element: tree.Element, name: []const u8) ?Sheet.Range {
     const rules = &styles.rules;
     if (rules.custom_applications.len == 0) return null;
@@ -1390,9 +1397,41 @@ fn restyleTree(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
 
 /// Restyles every element of view `row` from the rules `matched` keeps,
 /// and its texts and icons from the groups its elements hand down.
+///
+/// A view that needs none of what `isExtended` names restyles with a copy
+/// of the loop over its elements that has none of that work compiled in.
+/// Each helper the loop calls once, such as `put`, takes which copy calls
+/// it as `extended`, so that each copy calls an instance of its own, which
+/// the compiler inlines as it inlines a function with one caller. Shared,
+/// they stayed calls, and Zig's `@call(.always_inline)` inlined them into
+/// slower code: either cost the benchmark's sheet scenes half a percent,
+/// which `.audit/probes/cascade-finish/README.md` measures.
 fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
+    if (styles.views.items.len <= row) try styles.views.appendNTimes(core.gpa, .{}, row + 1 - styles.views.items.len);
+    if (styles.isExtended(core, row)) return @call(.never_inline, restyleViewIn, .{ styles, core, row, true });
+    return @call(.always_inline, restyleViewIn, .{ styles, core, row, false });
+}
+
+/// Whether view `row` needs the work that few views need in the loop over
+/// its elements: an element that put fields over its box with
+/// `style.Box.with`, a rule of the sheet that sets `cursor`, `text-align`
+/// or `direction`, or a slot that hands the view, or handed it, another
+/// alignment or direction than the initial ones.
+fn isExtended(styles: *const Styles, core: *const Core, row: u32) bool {
+    const sets = styles.rules.sets;
+    if (sets.contains(.cursor) or sets.contains(.text_align) or sets.contains(.text_direction)) return true;
+    const view = &styles.views.items[row];
+    if (view.handed_align != .start or view.handed_direction != .left_to_right) return true;
+    const aligned, const direction = styles.handedLine(core, row);
+    if (aligned != .start or direction != .left_to_right) return true;
+    for (core.views.items(.tape)[row].inherited.items) |record| {
+        if (!record.attached.eql(.empty)) return true;
+    }
+    return false;
+}
+
+fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool) Allocator.Error!void {
     const gpa = core.gpa;
-    if (styles.views.items.len <= row) try styles.views.appendNTimes(gpa, .{}, row + 1 - styles.views.items.len);
     const view = &styles.views.items[row];
     const views = core.views.slice();
     const tape = &views.items(.tape)[row];
@@ -1409,7 +1448,7 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
     if (has_run) {
         view.targets.clearRetainingCapacity();
     } else {
-        try styles.restoreTargets(gpa, tape, view);
+        try styles.restoreTargets(extended, gpa, tape, view);
     }
     view.renders = renders;
     view.pass = styles.pass;
@@ -1429,11 +1468,12 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
     try view.customs.resize(gpa, nodes.len);
     view.handed_customs = styles.handedCustoms(core, row);
     const was_direction = view.handed_direction;
-    view.handed_align, view.handed_direction = styles.handedLine(core, row);
+    if (extended) view.handed_align, view.handed_direction = styles.handedLine(core, row);
+    view.weighs_cursor = extended and styles.rules.sets.contains(.cursor);
     // `text-align` and `direction` inherit: each element's goes down to
     // the elements inside it and through a slot to the view it mounts.
-    const tracks_align = styles.rules.sets.contains(.text_align) or view.handed_align != .start;
-    const tracks_direction = styles.rules.sets.contains(.text_direction) or view.handed_direction != .left_to_right;
+    const tracks_align = extended and (styles.rules.sets.contains(.text_align) or view.handed_align != .start);
+    const tracks_direction = extended and (styles.rules.sets.contains(.text_direction) or view.handed_direction != .left_to_right);
     if (tracks_align) try view.aligns.resize(gpa, nodes.len) else view.aligns.clearRetainingCapacity();
     if (tracks_direction) try view.directions.resize(gpa, nodes.len) else view.directions.clearRetainingCapacity();
     const tracks_line = tracks_align or tracks_direction;
@@ -1470,7 +1510,7 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
         var fields: style.Box.Attached = .empty;
         if (next_record < records.len and records[next_record].node == node) {
             attached = records[next_record].declared;
-            fields = records[next_record].attached;
+            if (extended) fields = records[next_record].attached;
             next_record += 1;
         }
         var own = attached;
@@ -1522,7 +1562,7 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
                 break :shared slot;
             } else shared: {
                 if (tracks_align) styles.outer_align = outer_align;
-                break :shared try styles.shareOrCascade(core, element, parent, outer, entries, own_customs, declared, attached, fields);
+                break :shared try styles.shareOrCascade(extended, core, element, parent, outer, entries, own_customs, declared, attached, fields);
             };
             const computed = if (entries.len == 0) &shared.declared else &shared.styled.computed;
             if (tracks_align and entries.len != 0) own_align = computed.text_align;
@@ -1539,7 +1579,7 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
                 if (moves.transition != null or moves.animation != null) try view.motions.append(gpa, .{ .node = node, .transition = moves.transition, .animation = moves.animation, .transform = moves.transform, .starting = moves.starting });
             }
             const directions = tape.inherited.items.len;
-            if (try put(gpa, styles.rare.allocator(), &styles.rules, tape, view, declared, !was_saved, shared, computed, found, contain, &has_new_direction)) {
+            if (try put(extended, gpa, styles.rare.allocator(), &styles.rules, tape, view, declared, !was_saved, shared, computed, found, contain, &has_new_direction)) {
                 styles.stats.changed += 1;
                 change = .layout;
                 if (styles.rules.has_pictures) try loadPictures(core, row, node);
@@ -1566,11 +1606,13 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
             };
             // A view whose body ran comes later in this restyle.
             const has_new_customs = child < styles.views.items.len and styles.views.items[child].handed_customs != own_customs;
-            const has_new_line = child < styles.views.items.len and hasNewLine(&styles.views.items[child], view, node);
+            // A view that this one handed other values before has them to
+            // put back.
+            const has_new_line = child < styles.views.items.len and if (extended) hasNewLine(&styles.views.items[child], view, node) else styles.views.items[child].handed_align != .start or styles.views.items[child].handed_direction != .left_to_right;
             if ((is_handed or has_new_customs or has_new_line) and !styles.hasRun(core, child)) try inherit.queue(core, child);
         }
     }
-    if (has_new_direction or view.handed_direction != was_direction or view.handed_direction != .left_to_right) {
+    if (has_new_direction or (extended and (view.handed_direction != was_direction or view.handed_direction != .left_to_right))) {
         text_element.assignDirectionsFrom(tape, view.handed_direction);
         if (view.handed_direction != was_direction) change = .layout;
     }
@@ -1583,7 +1625,7 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
         change = .layout;
     }
     // A target the sheet changed has a record only once paint reaches it.
-    if (!has_run and styles.haveTargetsMoved(tape, view)) change = change.max(.paint);
+    if (!has_run and styles.haveTargetsMoved(extended, tape, view)) change = change.max(.paint);
     try inherit.mark(core, row, change);
     if (view.motions.items.len != 0) try animation.note(&core.scene.animations, gpa, row);
 }
@@ -1602,6 +1644,7 @@ pub fn declaredOf(styles: *Styles, tape: *const Tape, node: u32) Allocator.Error
 /// to. It holds until the next call.
 fn shareOrCascade(
     styles: *Styles,
+    comptime extended: bool,
     core: *const Core,
     element: tree.Element,
     parent: u32,
@@ -1620,12 +1663,12 @@ fn shareOrCascade(
     // decor or a record holds the node it belongs to.
     // Few sheets set a cursor, and few elements put fields over their
     // boxes.
-    const cursor: style.Cursor = if (styles.rules.sets.contains(.cursor)) hit.handleOf(&core.views.items(.tape)[element.view], element.node).cursor else .default;
-    const is_shareable = parent != element.node and declared.isBare() and fields.mask == 0 and cursor == .default;
+    const cursor: style.Cursor = if (extended and styles.rules.sets.contains(.cursor)) hit.handleOf(&core.views.items(.tape)[element.view], element.node).cursor else .default;
+    const is_shareable = parent != element.node and declared.isBare() and (!extended or (fields.eql(.empty) and cursor == .default));
     const sharing = &styles.sharing;
-    const hash = if (is_shareable) Sharing.hashOf(parent, entries, customs, now) else 0;
+    const hash = if (is_shareable) Sharing.hashOf(extended, parent, entries, customs, now) else 0;
     const slot = if (is_shareable) sharing.slotOf(hash) else sharing.alone();
-    if (is_shareable and sharing.isLive(slot, hash) and slot.isFor(parent, entries, customs, declared, attached, now, has_view_inside)) {
+    if (is_shareable and sharing.isLive(slot, hash) and slot.isFor(extended, parent, entries, customs, declared, attached, now, has_view_inside)) {
         styles.stats.shared += 1;
         return slot;
     }
@@ -1633,16 +1676,13 @@ fn shareOrCascade(
     slot.generation = Sharing.Shared.never;
     slot.writes_no_record = false;
     slot.declared = try declared.style(styles.rare.allocator());
-    slot.declared.cursor = cursor;
+    if (extended) slot.declared.cursor = cursor;
     attach(&slot.declared, attached);
     var up: Parent = .init(styles, core, element, core.groups.get(outer), customs);
-    if (styles.rules.sets.contains(.text_align)) up.text_align = styles.outer_align;
-    var attached_properties: attached_fields.Properties = undefined;
-    if (fields.mask != 0) {
-        attached_properties = attached_fields.propertiesOf(fields);
-        up.attached = &attached_properties;
-        up.keeps_gap = attached_fields.keepsGap(fields);
-        up.keeps_line_gap = attached_fields.keepsLineGap(fields);
+    var own: Own = undefined;
+    if (extended) {
+        own = .init(fields, styles.outer_align);
+        up.own = &own;
     }
     const applicable = try styles.styleOne(core, entries, conditional, now, has_view_inside, &slot.declared, &up, &slot.styled);
     if (up.failure) |err| return err;
@@ -1768,7 +1808,10 @@ fn applyTarget(gpa: Allocator, tape: *Tape, view: *View, node: u32, looks: ?stat
             const slot = &nodes.items(.payload)[node];
             var handle: hit.Handle = @fromBackingInt(slot.*);
             target.flags.scrolls = asked.scrolls;
-            handle.cursor = asked.cursor;
+            // The cascade weighed the box's own shape against the sheet's
+            // rules where one sets `cursor`. Where none does, it computed
+            // the default, and the box keeps its own.
+            if (view.weighs_cursor or handle.cursor == .default) handle.cursor = asked.cursor;
             target.flags.handle = handle.cursor != .default or handle.draggable;
             payload = .{ .slot = slot, .was = slot.*, .next = @backingInt(handle) };
         }
@@ -1804,7 +1847,9 @@ fn insertInOrder(comptime T: type, list: *std.ArrayList(T), item: T) void {
 
 /// Puts back what the targets the sheet changed in `view` held, and keeps
 /// in `targets_before` what they held under the sheet.
-fn restoreTargets(styles: *Styles, gpa: Allocator, tape: *Tape, view: *View) Allocator.Error!void {
+fn restoreTargets(styles: *Styles, comptime extended: bool, gpa: Allocator, tape: *Tape, view: *View) Allocator.Error!void {
+    // Which copy of the restyle calls it, as `restyleView` says.
+    _ = extended;
     try styles.targets_before.ensureTotalCapacity(gpa, view.targets.items.len);
     for (view.targets.items) |saved| {
         const i = tape.targetOf(saved.node) orelse continue;
@@ -1868,7 +1913,9 @@ fn putBackTarget(tape: *Tape, saved: SavedTarget) void {
 
 /// Whether the targets the sheet changed in `view` hold other looks than
 /// `targets_before` says they held.
-fn haveTargetsMoved(styles: *const Styles, tape: *const Tape, view: *const View) bool {
+fn haveTargetsMoved(styles: *const Styles, comptime extended: bool, tape: *const Tape, view: *const View) bool {
+    // Which copy of the restyle calls it, as `restyleView` says.
+    _ = extended;
     const before = styles.targets_before.items;
     if (before.len != view.targets.items.len) return true;
     for (before, view.targets.items) |was, saved| {
@@ -2044,13 +2091,11 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
         const conditional = conditionalOf(&styles.rules.index, entries);
         const now: Input.States = if (conditional.count() == 0) .empty else styles.matched.input.of(element);
         var up: Parent = .init(styles, core, element, core.groups.get(outer), own_customs);
-        if (view.aligns.items.len > node) up.text_align = if (parent == node) view.handed_align else view.aligns.items[parent];
-        var attached_properties: attached_fields.Properties = undefined;
-        if (fields.mask != 0) {
-            attached_properties = attached_fields.propertiesOf(fields);
-            up.attached = &attached_properties;
-            up.keeps_gap = attached_fields.keepsGap(fields);
-            up.keeps_line_gap = attached_fields.keepsLineGap(fields);
+        const tracks_align = view.aligns.items.len > node;
+        var asked: Own = undefined;
+        if (tracks_align or !fields.eql(.empty)) {
+            asked = .init(fields, if (!tracks_align) .start else if (parent == node) view.handed_align else view.aligns.items[parent]);
+            up.own = &asked;
         }
         applicable = try styles.styleOne(core, entries, conditional, now, conditional.count() != 0 and hasViewInside(core, element), &declared_style, &up, &styled);
         if (up.failure) |err| return err;
@@ -2231,6 +2276,30 @@ fn ownOf(attached: style.Inherited, computed: *const Style) style.Inherited {
 /// columns the cascade has written already. The root of the window has
 /// none, and inherits the initial values, as CSS's root element does. It is
 /// read only for an element whose rules ask for it.
+/// What an element asks of the cascade past its rules and what it
+/// declared: the properties it put over its box through `style.Box.with`,
+/// which hold over a normal rule even at zui's default, and the
+/// `text-align` it inherits. Behind one pointer of `Parent`, so that the
+/// cascade of an element that asks none of it tests one pointer.
+pub const Own = struct {
+    attached: attached_fields.Properties = .empty,
+    /// Whether the element put its gap along its direction, or across it,
+    /// over its box, which the cascade places once it knows the direction.
+    keeps_gap: bool = false,
+    keeps_line_gap: bool = false,
+    text_align: inline_layout.TextAlign = .start,
+
+    fn init(fields: style.Box.Attached, text_align: inline_layout.TextAlign) Own {
+        if (fields.eql(.empty)) return .{ .text_align = text_align };
+        return .{
+            .attached = attached_fields.propertiesOf(fields),
+            .keeps_gap = attached_fields.keepsGap(fields),
+            .keeps_line_gap = attached_fields.keepsLineGap(fields),
+            .text_align = text_align,
+        };
+    }
+};
+
 pub const Parent = struct {
     core: *const Core,
     element: tree.Element,
@@ -2247,16 +2316,9 @@ pub const Parent = struct {
     arena: Allocator,
     /// What the element inherits, which `em` in `font-size` measures.
     around: style.Inherited.Resolved = .{},
-    /// The `text-align` the element inherits.
-    text_align: inline_layout.TextAlign = .start,
-    /// The properties the element declared itself through `style.Box.with`,
-    /// which hold over a normal rule even at zui's default, or null for
-    /// none, as most elements put none.
-    attached: ?*const attached_fields.Properties = null,
-    /// Whether the element put its gap along its direction, or across it,
-    /// over its box, which the cascade places once it knows the direction.
-    keeps_gap: bool = false,
-    keeps_line_gap: bool = false,
+    /// What the element asks of the cascade past its rules and what it
+    /// declared, or null for none, as most elements ask none.
+    own: ?*const Own = null,
     /// The element's custom properties.
     customs: Customs.Map = .empty,
     /// The element's font size, line height and color, once the cascade
@@ -2384,8 +2446,6 @@ fn fontOf(size: f32, line_height: f32) css_values.Font {
     };
 }
 
-/// The custom properties the slot that mounts view `row` had at its last
-/// restyle, which the view's first element inherits.
 /// The `text-align` and the `direction` the slot of view `row` hands it:
 /// what the element it sits in hands down, as the restyle of the view
 /// around it found them.
@@ -2448,6 +2508,8 @@ fn directionOf(tape: *const Tape, node: u32) ?bidi.Direction {
     return tape.inherited.items[at].direction;
 }
 
+/// The custom properties the slot that mounts view `row` had at its last
+/// restyle, which the view's first element inherits.
 fn handedCustoms(styles: *const Styles, core: *const Core, row: u32) Customs.Map {
     if (row == Core.root) return .empty;
     const views = core.views.slice();
@@ -2560,6 +2622,7 @@ fn customBelow(styles: *const Styles, entries: []const u32, now: Input.States, n
 /// so that the tape holds it still. `shared` holds the element's declared
 /// style. Returns whether the columns or the decor changed.
 fn put(
+    comptime extended: bool,
     gpa: Allocator,
     arena: Allocator,
     rules: *Rules,
@@ -2573,6 +2636,8 @@ fn put(
     contain: Tape.Flexbox.Contain,
     has_new_direction: *bool,
 ) Allocator.Error!bool {
+    // Which copy of the restyle calls it, as `restyleView` says.
+    _ = extended;
     const declared_style = &shared.declared;
     const node = declared.node;
     const nodes = tape.nodes.slice();
@@ -2747,7 +2812,7 @@ pub fn cascade(rules: *const Rules, entries: []const u32, declared: *const Style
     }
     // What the element put over its box holds over every normal rule, so
     // such a rule wins nothing there.
-    if (parent.attached) |own| winners.dropBelowAttached(own);
+    if (parent.own) |own| winners.dropBelowAttached(&own.attached);
     computed.* = declared.*;
     // The font size first, then the line height and `color`, since `em`,
     // `lh` and `currentcolor` in the rest read them, as the initial
@@ -2770,26 +2835,33 @@ pub fn cascade(rules: *const Rules, entries: []const u32, declared: *const Style
         const value = resolve(rules, entries, &winners, property, declared, parent, computed.color orelse parent.color) orelse continue;
         try computed.set(parent.arena, property, value);
     }
-    if (parent.attached != null and (parent.keeps_gap or parent.keeps_line_gap)) keepGaps(&winners, declared, parent, computed);
-    // `text-align` inherits (css-text-3 §text-align-property): an element
-    // that neither a rule nor its own look aligns takes its parent's.
-    if (parent.text_align != .start and computed.text_align != parent.text_align and !winners.set.contains(.text_align) and isLeftWith(declared, parent, .text_align)) computed.text_align = parent.text_align;
+    if (parent.own) |own| finishOwn(&winners, declared, parent, own, computed);
     // No origin sets `border-color` in CSS, so a border that no rule and
     // not the element colors takes the initial `currentcolor`, where zui's
     // default is transparent.
-    if (!winners.set.contains(.border_color) and isLeftWith(declared, parent, .border_color) and !std.meta.eql(computed.border_widths, geometry.Edges{})) {
+    if (!winners.set.contains(.border_color) and isLeft(declared, .border_color) and !isAttached(parent, .border_color) and !std.meta.eql(computed.border_widths, geometry.Edges{})) {
         computed.border_color = computed.color orelse parent.color;
     }
+}
+
+/// Finishes the cascade of an element that asked `own` of it: puts back
+/// the gaps it put over its box where no important rule sets them, and
+/// gives it the `text-align` it inherits where neither a rule nor its own
+/// look aligns it (css-text-3 §text-align-property). Out of line, as few
+/// elements ask anything.
+noinline fn finishOwn(winners: *const Winners, declared: *const Style, parent: *const Parent, own: *const Own, computed: *Style) void {
+    if (own.keeps_gap or own.keeps_line_gap) keepGaps(winners, declared, own, computed);
+    if (own.text_align != .start and computed.text_align != own.text_align and !winners.set.contains(.text_align) and isLeftWith(declared, parent, .text_align)) computed.text_align = own.text_align;
 }
 
 /// Puts back the gaps the element put over its box where no important rule
 /// sets them: the gap along the direction the cascade computed, and the
 /// one across it (css-align-3 §gaps). Its declared style holds them along
-/// the direction it declared. Out of line, as `Winners.dropBelowAttached`.
-noinline fn keepGaps(winners: *const Winners, declared: *const Style, parent: *const Parent, computed: *Style) void {
+/// the direction it declared.
+fn keepGaps(winners: *const Winners, declared: *const Style, own: *const Own, computed: *Style) void {
     const gap, const line_gap = if (declared.direction == .row) .{ declared.column_gap, declared.row_gap } else .{ declared.row_gap, declared.column_gap };
     const along: Style.Property, const across: Style.Property = if (computed.direction == .row) .{ .column_gap, .row_gap } else .{ .row_gap, .column_gap };
-    for ([_]struct { bool, Style.Property, f32 }{ .{ parent.keeps_gap, along, gap }, .{ parent.keeps_line_gap, across, line_gap } }) |kept| {
+    for ([_]struct { bool, Style.Property, style.Distance }{ .{ own.keeps_gap, along, gap }, .{ own.keeps_line_gap, across, line_gap } }) |kept| {
         const keeps, const property, const value = kept;
         if (!keeps) continue;
         if (winners.set.contains(property) and !winners.ranks[@backingInt(property)].isBelow(Rules.Rank.attached)) continue;
@@ -2809,9 +2881,18 @@ fn isLeft(declared: *const Style, property: Style.Property) bool {
 /// `style.Box.with`, for a declaration that a fallback reaches below the
 /// one `cascade` saw. Out of line, as fallbacks are rare.
 noinline fn isLeftWith(declared: *const Style, parent: *const Parent, property: Style.Property) bool {
-    if (!isLeft(declared, property)) return false;
-    const attached = parent.attached orelse return true;
-    return !attached.contains(property);
+    return isLeft(declared, property) and !isAttached(parent, property);
+}
+
+/// Whether the element put `property` over its box with `style.Box.with`.
+fn isAttached(parent: *const Parent, property: Style.Property) bool {
+    const own = parent.own orelse return false;
+    return own.attached.contains(property);
+}
+
+/// The `text-align` that the element `parent` describes inherits.
+fn inheritedAlign(parent: *const Parent) Style.Value {
+    return .of(inline_layout.TextAlign, if (parent.own) |own| own.text_align else .start);
 }
 
 /// The value the cascade gives `property`, with its keywords resolved, or
@@ -2843,18 +2924,14 @@ fn resolve(
             if (rank.isBelow(Rules.Rank.attached) and !isLeftWith(declared, parent, property)) return null;
             continue;
         };
-        // `text-align` inherits, though the style holds it whole.
-        if (property == .text_align) switch (value) {
-            .inherit, .unset, .revert => return .of(inline_layout.TextAlign, parent.text_align),
-            else => {},
-        };
         switch (value) {
             .initial => return initialOf(property, color),
             // The root has no parent, and inherits the initial values
-            // (css-cascade-5 §inheriting).
-            .inherit => return if (!property.isInherited()) parent.get().get(property) else if (parent.isRoot()) initialOf(property, color) else .inherit,
-            .unset => return if (!property.isInherited() or parent.isRoot()) initialOf(property, color) else .inherit,
-            .revert => return Style.agent.get(property),
+            // (css-cascade-5 §inheriting). `text-align` inherits, though
+            // the style holds it whole.
+            .inherit => return if (property == .text_align) inheritedAlign(parent) else if (!property.isInherited()) parent.get().get(property) else if (parent.isRoot()) initialOf(property, color) else .inherit,
+            .unset => return if (property == .text_align) inheritedAlign(parent) else if (!property.isInherited() or parent.isRoot()) initialOf(property, color) else .inherit,
+            .revert => return if (property == .text_align) inheritedAlign(parent) else Style.agent.get(property),
             .revert_layer => {
                 // What the layers below the declaration's own say, or else
                 // the user agent origin (css-cascade-5 §revert-layer).

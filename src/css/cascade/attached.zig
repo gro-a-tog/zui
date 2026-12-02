@@ -48,14 +48,8 @@ const extras = [_]struct { path: []const u8, properties: []const Style.Property 
     .{ .path = "border.colors", .properties = &.{ .border_top_color, .border_right_color, .border_bottom_color, .border_left_color } },
     .{ .path = "flex", .properties = &.{ .flex_grow, .flex_shrink, .flex_basis } },
     .{ .path = "margin", .properties = &.{ .margin_top, .margin_right, .margin_bottom, .margin_left } },
-    .{ .path = "grid", .properties = &.{ .grid_template_columns, .grid_template_rows, .grid_template_areas, .grid_auto_columns, .grid_auto_rows, .grid_auto_flow, .justify_items, .grid_align_items, .grid_justify_content, .grid_align_content } },
-    .{ .path = "grid_column", .properties = &.{ .grid_column_start, .grid_column_end } },
-    .{ .path = "grid_row", .properties = &.{ .grid_row_start, .grid_row_end } },
     .{ .path = "clip", .properties = &.{ .overflow_x, .overflow_y } },
-    .{ .path = "inset", .properties = &.{ .inset_top, .inset_right, .inset_bottom, .inset_left } },
-    .{ .path = "outline", .properties = &.{ .outline_width, .outline_style, .outline_color, .outline_offset } },
     .{ .path = "backgrounds", .properties = &.{ .background_image, .background_size, .background_position, .background_repeat, .background_clip, .background_origin } },
-    .{ .path = "mask", .properties = &.{ .mask_image, .mask_size, .mask_position, .mask_repeat } },
 };
 
 const table: [style.Box.Attached.bit_length]Properties = built: {

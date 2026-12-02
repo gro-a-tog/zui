@@ -79,6 +79,17 @@ test "an important rule's cursor wins over the element's own, and the element's 
     try testing.expectEqual(style.Cursor.default, cursorOf(&window, .named("own")));
 }
 
+test "an element keeps its own cursor where a rule makes it scroll and no rule sets a cursor" {
+    const root: Element = .{ .children = &.{
+        .{ .box = .{ .id = .named("own"), .classes = examples.classes(&.{"scroller"}), .cursor = .pointer } },
+    } };
+    var window = try examples.open(&root,
+        \\.scroller { overflow: scroll }
+    );
+    defer window.deinit();
+    try testing.expectEqual(style.Cursor.pointer, cursorOf(&window, .named("own")));
+}
+
 /// A view whose own element a sheet colors, and which reads what a text
 /// inside that element inherits and writes its color as hex.
 const OwnReading = struct {

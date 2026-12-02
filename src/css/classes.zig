@@ -207,7 +207,8 @@ const initial_box: style.Box = .{ .direction = .row, .align_cross = .stretch, .f
 /// leaves to what lies under it.
 fn initialLonghand(comptime name: Longhands.Name) @FieldType(Longhands, @tagName(name)) {
     return switch (name) {
-        .row_gap, .column_gap, .flex_grow => 0,
+        .row_gap, .column_gap => .{},
+        .flex_grow => 0,
         .flex_shrink => 1,
         .flex_basis => .auto,
         .margin_top, .margin_right, .margin_bottom, .margin_left => .zero,

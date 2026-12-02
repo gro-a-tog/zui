@@ -1257,41 +1257,45 @@ pub const Box = struct {
     /// differs from its default: a box literal fills every field it does
     /// not name with the default, so the value alone cannot tell a field
     /// written at its default from one left. `attachedBit` names the bits.
+    ///
+    /// Bytes, not one integer, so that the set fills the six bytes at the
+    /// end of the box that its alignment would leave empty, and the box
+    /// keeps its size.
     attached: Attached = .empty,
 
     /// One bit for each entry of `attachable`.
-    pub const Attached = std.bit_set.Integer(64);
+    pub const Attached = std.bit_set.Array(u8, attachable.len);
 
     /// The fields that a sheet read at run time sets, and the parts of the
     /// border, which it sets one by one, in the order of the bits of
     /// `Attached`. The fields of one entry share a bit, as `width_offset`
     /// holds a part of the width.
+    ///
+    /// A field that holds an optional, such as `shadow` or `grid`, has no
+    /// entry: any value but null is one the element set, so it holds over a
+    /// sheet's rule with no bit, and null leaves it to the sheet. Without
+    /// them the set fits in the box's spare bytes.
     pub const attachable = [_][]const []const u8{
-        &.{"direction"},                 &.{"align_main"},         &.{"align_cross"},         &.{ "width", "width_offset" },
-        &.{ "height", "height_offset" }, &.{"padding"},            &.{"gap"},                 &.{"line_gap"},
-        &.{"reverse"},                   &.{"wrap"},               &.{"align_content"},       &.{"align_self"},
-        &.{"flex"},                      &.{"order"},              &.{"margin"},              &.{"min_width"},
-        &.{"max_width"},                 &.{"min_height"},         &.{"max_height"},          &.{"aspect_ratio"},
-        &.{"box_sizing"},                &.{"grid"},               &.{"grid_column"},         &.{"grid_row"},
-        &.{"justify_self"},              &.{"background"},         &.{"border.widths"},       &.{"border.color"},
-        &.{"border.styles"},             &.{"border.colors"},      &.{"radius"},              &.{"shadow"},
-        &.{"gradient"},                  &.{"opacity"},            &.{"outline"},             &.{"backgrounds"},
-        &.{"clip_path"},                 &.{"filter"},             &.{"backdrop_filter"},     &.{"mask"},
-        &.{"blend"},                     &.{"transform"},          &.{"transform_origin"},    &.{"transform_style"},
-        &.{"perspective"},               &.{"perspective_origin"}, &.{"backface_visibility"}, &.{"cursor"},
-        &.{ "clip", "scroll" },          &.{"display"},            &.{"position"},            &.{"inset"},
-        &.{"z_index"},                   &.{"float"},              &.{"clear"},               &.{"table_layout"},
-        &.{"border_collapse"},           &.{"border_spacing"},     &.{"caption_side"},        &.{"empty_cells"},
-        &.{"vertical_align"},
+        &.{"direction"},                 &.{"align_main"},       &.{"align_cross"},      &.{ "width", "width_offset" },
+        &.{ "height", "height_offset" }, &.{"padding"},          &.{"gap"},              &.{"line_gap"},
+        &.{"reverse"},                   &.{"wrap"},             &.{"align_content"},    &.{"align_self"},
+        &.{"flex"},                      &.{"order"},            &.{"margin"},           &.{"min_width"},
+        &.{"max_width"},                 &.{"min_height"},       &.{"max_height"},       &.{"aspect_ratio"},
+        &.{"box_sizing"},                &.{"justify_self"},     &.{"background"},       &.{"border.widths"},
+        &.{"border.color"},              &.{"border.styles"},    &.{"border.colors"},    &.{"radius"},
+        &.{"opacity"},                   &.{"backgrounds"},      &.{"filter"},           &.{"backdrop_filter"},
+        &.{"blend"},                     &.{"transform_origin"}, &.{"transform_style"},  &.{"perspective_origin"},
+        &.{"backface_visibility"},       &.{"cursor"},           &.{ "clip", "scroll" }, &.{"display"},
+        &.{"position"},                  &.{"float"},            &.{"clear"},            &.{"table_layout"},
+        &.{"border_collapse"},           &.{"border_spacing"},   &.{"vertical_align"},
     };
 
     /// The bit of `attached` that stands for `path`, a field of the box or
     /// a part of its border as `border.color`, or null for a field that no
-    /// sheet sets, such as `id` or `hover`.
+    /// sheet sets, such as `id` or `hover`, or that holds an optional.
     pub fn attachedBit(comptime path: []const u8) ?usize {
         return comptime bit: {
             @setEvalBranchQuota(walk_quota * 4);
-            if (attachable.len > Attached.bit_length) @compileError("style.Box.Attached has fewer bits than style.Box.attachable has entries");
             for (attachable, 0..) |entry, i| {
                 for (entry) |name| if (std.mem.eql(u8, name, path)) break :bit i;
             }

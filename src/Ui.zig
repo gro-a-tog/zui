@@ -1852,7 +1852,7 @@ inline fn append(ui: *Ui, kind: Tape.Kind, declared: style.Box) Allocator.Error!
     }
     if (box.isSelectable()) try ui.appendSelectable(index, box.tag, box.classes, box.attributes, box.states);
     // A text and an icon put no fields over a box.
-    if (kind == .box or kind == .slot) if (box.attached.mask != 0) try ui.appendAttached(index, box.attached);
+    if (kind == .box or kind == .slot) if (!box.attached.eql(.empty)) try ui.appendAttached(index, box.attached);
     if (box.isClip()) try ui.appendClip(index, key, box.scroll);
     if (box.hasDecor()) try ui.appendDecor(.init(index, box));
     if (box.isFlexbox()) try ui.appendFlexbox(.init(index, box));
