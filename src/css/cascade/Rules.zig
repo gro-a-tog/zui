@@ -119,6 +119,21 @@ gates: query.Gates = .{},
 /// its own, as `runs` holds its applications.
 container_applications: []const ContainerApplication = &.{},
 container_runs: []const Sheet.Range = &.{},
+/// The custom properties the rules that apply declare, which a `style()`
+/// query reads, and for each rule of the sheet, its own.
+custom_applications: []const CustomApplication = &.{},
+custom_runs: []const Sheet.Range = &.{},
+
+/// What one declaration of a custom property says, in the sheet's tokens.
+pub const CustomApplication = struct {
+    /// The token of its name.
+    name: u32,
+    /// The tokens of its value.
+    value: Sheet.Range,
+    is_important: bool,
+    /// Its declaration's index in the sheet.
+    order: u22,
+};
 
 /// What one declaration of `container-type`, `container-name`,
 /// `container` or `contain` says.
@@ -241,7 +256,7 @@ pub const Skipped = struct {
         /// restyle leaves as the body declared it.
         input,
         /// A custom property, which only a `var()` of a `:root` rule's
-        /// reads.
+        /// reads, and a `style()` query, from `custom_applications`.
         custom,
         /// Its rule is inside a group rule whose condition no lane decides
         /// yet, such as `@media`, or inside `@scope`.
@@ -286,6 +301,7 @@ pub fn init(rules: *Rules, gpa: Allocator, source: []const u8, diagnostics: ?*Di
     rules.layer_order = builder.layer_order;
     rules.runs = builder.runs;
     rules.container_runs = builder.container_runs;
+    rules.custom_runs = builder.custom_runs;
     rules.applications = try builder.applications.toOwnedSlice(gpa);
     errdefer gpa.free(rules.applications);
     rules.values = try builder.values.toOwnedSlice(gpa);
@@ -297,6 +313,8 @@ pub fn init(rules: *Rules, gpa: Allocator, source: []const u8, diagnostics: ?*Di
     errdefer rules.scaled_rules.deinit(gpa);
     rules.container_applications = try builder.containers.toOwnedSlice(gpa);
     errdefer gpa.free(rules.container_applications);
+    rules.custom_applications = try builder.customs.toOwnedSlice(gpa);
+    errdefer gpa.free(rules.custom_applications);
     rules.skipped = try builder.skipped.toOwnedSlice(gpa);
 }
 
@@ -315,6 +333,8 @@ pub fn deinit(rules: *Rules, gpa: Allocator) void {
     rules.layer_order.deinit(gpa);
     gpa.free(rules.container_applications);
     gpa.free(rules.container_runs);
+    gpa.free(rules.custom_applications);
+    gpa.free(rules.custom_runs);
     rules.gates.deinit(gpa);
     rules.index.deinit(gpa);
     rules.sheet.deinit(gpa);
@@ -353,6 +373,12 @@ pub fn hasScaled(rules: *const Rules, entry: u32) bool {
 /// names, which has `scaled_value` set.
 pub fn scaledOf(rules: *const Rules, value: u32) query.Units.Scaled {
     return rules.scaled[value & ~scaled_value];
+}
+
+/// The custom properties the rule that entry `entry` belongs to declares.
+pub fn customsOf(rules: *const Rules, entry: u32) []const CustomApplication {
+    const run = rules.custom_runs[rules.index.entries[entry].rule];
+    return rules.custom_applications[run.start..run.end];
 }
 
 /// The container applications of the rule that entry `entry` belongs to.
@@ -524,6 +550,8 @@ const Builder = struct {
     of_rule: []u32 = &.{},
     containers: std.ArrayList(ContainerApplication) = .empty,
     container_runs: []Sheet.Range = &.{},
+    customs: std.ArrayList(CustomApplication) = .empty,
+    custom_runs: []Sheet.Range = &.{},
 
     fn deinitScratch(b: *Builder) void {
         b.gpa.free(b.is_live);
@@ -542,6 +570,8 @@ const Builder = struct {
         b.gpa.free(b.runs);
         b.gpa.free(b.of_rule);
         b.gpa.free(b.container_runs);
+        b.gpa.free(b.custom_runs);
+        b.customs.deinit(b.gpa);
         b.applications.deinit(b.gpa);
         b.values.deinit(b.gpa);
         b.scaled.deinit(b.gpa);
@@ -808,11 +838,14 @@ const Builder = struct {
         @memset(b.runs, .empty);
         b.container_runs = try b.gpa.alloc(Sheet.Range, sheet.rules.len);
         @memset(b.container_runs, .empty);
+        b.custom_runs = try b.gpa.alloc(Sheet.Range, sheet.rules.len);
+        @memset(b.custom_runs, .empty);
         b.scaled_rules = try .initEmpty(b.gpa, sheet.rules.len);
         for (sheet.rules, 0..) |rule, r| {
             if (b.index.hasDeclarations(@intCast(r))) {
                 const start: u32 = @intCast(b.applications.items.len);
                 const containers_start: u32 = @intCast(b.containers.items.len);
+                const customs_start: u32 = @intCast(b.customs.items.len);
                 const scaled_start = b.scaled.items.len;
                 try b.apply(plans, reasons, compiled, rule.declarations);
                 var inside = sheet.children(@intCast(r));
@@ -822,6 +855,7 @@ const Builder = struct {
                 if (b.scaled.items.len != scaled_start) b.scaled_rules.set(r);
                 b.runs[r] = .{ .start = start, .end = @intCast(b.applications.items.len) };
                 b.container_runs[r] = .{ .start = containers_start, .end = @intCast(b.containers.items.len) };
+                b.custom_runs[r] = .{ .start = customs_start, .end = @intCast(b.customs.items.len) };
             } else if (rule.kind == .at and rule.at == .page) {
                 // `@page` holds declarations of the page, which zui has not.
                 for (rule.declarations.start..rule.declarations.end) |d| try b.skipped.append(b.gpa, .{ .declaration = @intCast(d), .reason = .condition });
@@ -875,7 +909,10 @@ const Builder = struct {
             const declaration = b.sheet.declarations[d];
             const order: u22 = @intCast(@min(d, std.math.maxInt(u22)));
             switch (plans[d]) {
-                .skip => |reason| try b.skipped.append(b.gpa, .{ .declaration = @intCast(d), .reason = reason }),
+                .skip => |reason| {
+                    try b.skipped.append(b.gpa, .{ .declaration = @intCast(d), .reason = reason });
+                    if (reason == .custom) try b.customs.append(b.gpa, .{ .name = declaration.name, .value = declaration.value, .is_important = declaration.important, .order = order });
+                },
                 .container => |container| {
                     var application = container;
                     application.order = order;
@@ -975,7 +1012,11 @@ fn containerOf(sheet: *const Sheet, d: Sheet.Declaration) ?Builder.Plan {
         if (std.ascii.eqlIgnoreCase(word, "inherit")) return .{ .skip = .context };
     }
     switch (which) {
-        .kind => application.value.kind = query.Container.parseKind(sheet, d.value) orelse return .{ .skip = .value },
+        .kind => {
+            const found = query.Container.parseType(sheet, d.value) orelse return .{ .skip = .value };
+            application.value.kind = found.kind;
+            application.value.is_scroll_state = found.is_scroll_state;
+        },
         .names => application.value = query.Container.parseNames(sheet, d.value) orelse return .{ .skip = .value },
         .both => application.value = query.Container.parseShorthand(sheet, d.value) orelse return .{ .skip = .value },
         .contain => application.contain = query.Container.parseContain(sheet, d.value) orelse return .{ .skip = .value },

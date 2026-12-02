@@ -340,6 +340,7 @@ pub fn scrollTo(core: *Self, index: u32, clip: u32, offset: geometry.Point) bool
         core.is_stale = true;
     }
     core.wakeWatching(views.items(.key)[index], .{ .scroll = true });
+    if (core.styles) |styles| styles.noteScroll(core);
     if (entry.list) |list| {
         if (!list.covers(next.y, entry.rect.h)) core.invalidate(index);
     }

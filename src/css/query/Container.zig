@@ -24,6 +24,9 @@ const Tape = @import("../../Tape.zig");
 const Container = @This();
 
 kind: Kind = .normal,
+/// Whether its type says `scroll-state`, so that a `scroll-state()` query
+/// can ask it how it scrolls (css-conditional-5 §scroll-state-container).
+is_scroll_state: bool = false,
 /// The atoms of its names, as `parse.atom` makes them.
 names: [max_names]u64 = @splat(0),
 names_len: u8 = 0,
@@ -95,22 +98,34 @@ pub fn parseContain(sheet: *const Sheet, value: Sheet.Range) ?Tape.Flexbox.Conta
     return contain orelse .none;
 }
 
-/// Whether it is a container that a query along `axes` for the container
-/// `name`, or any name for 0, can be answered by.
-pub fn answers(container: Container, name: u64, axes: Node.Axes) bool {
-    if (!container.kind.covers(axes)) return false;
-    if (name == 0) return container.kind != .normal;
-    return container.hasName(name);
+/// Whether it is a container that the container condition `wanted` can be
+/// answered by: one of its name, or any for none, with containment along
+/// the axes it reads, and of the scroll-state type for a `scroll-state()`
+/// query (css-conditional-5 §container-rule).
+pub fn answers(container: Container, wanted: Node.Container) bool {
+    if (!container.kind.covers(wanted.axes)) return false;
+    if (wanted.reads_scroll_state and !container.is_scroll_state) return false;
+    if (wanted.name == 0) return container.kind != .normal or container.is_scroll_state;
+    return container.hasName(wanted.name);
 }
 
 pub fn hasName(container: Container, name: u64) bool {
     return std.mem.findScalar(u64, container.names[0..container.names_len], name) != null;
 }
 
-/// The value of `container-type`: `normal`, `size` or `inline-size`.
-/// `scroll-state` asks for scroll state queries, which zui does not
-/// answer, and reads as `normal`.
+/// The value of `container-type`: `normal`, `size` or `inline-size`, and
+/// whether it says `scroll-state` beside it, or alone.
+pub const Type = struct { kind: Kind, is_scroll_state: bool };
+
+/// The value of `container-type`, as `parseType` reads it, with no word of
+/// `scroll-state`.
 pub fn parseKind(sheet: *const Sheet, value: Sheet.Range) ?Kind {
+    return (parseType(sheet, value) orelse return null).kind;
+}
+
+/// The value of `container-type`: `normal`, or `size`, `inline-size` or
+/// `scroll-state`, or one of the first two with the third.
+pub fn parseType(sheet: *const Sheet, value: Sheet.Range) ?Type {
     var words = Words{ .sheet = sheet, .at = value.start, .end = value.end };
     var kind: ?Kind = null;
     var is_scroll_state = false;
@@ -127,7 +142,7 @@ pub fn parseKind(sheet: *const Sheet, value: Sheet.Range) ?Kind {
         } else return null;
     }
     if (words.is_bad) return null;
-    return kind orelse if (is_scroll_state) .normal else null;
+    return .{ .kind = kind orelse if (is_scroll_state) .normal else return null, .is_scroll_state = is_scroll_state };
 }
 
 /// The value of `container-name`: `none`, or one or more names.
@@ -161,7 +176,11 @@ pub fn parseShorthand(sheet: *const Sheet, value: Sheet.Range) ?Container {
         }
     }
     var container = parseNames(sheet, .{ .start = value.start, .end = slash }) orelse return null;
-    if (slash < value.end) container.kind = parseKind(sheet, .{ .start = slash + 1, .end = value.end }) orelse return null;
+    if (slash < value.end) {
+        const found = parseType(sheet, .{ .start = slash + 1, .end = value.end }) orelse return null;
+        container.kind = found.kind;
+        container.is_scroll_state = found.is_scroll_state;
+    }
     return container;
 }
 

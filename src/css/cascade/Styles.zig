@@ -560,9 +560,19 @@ pub fn requery(styles: *Styles, core: *Core) Allocator.Error!bool {
             styles.has_container_change = true;
         }
     }
-    if (!styles.has_container_change) return false;
+    // A layout may move what a scroll container holds, which no
+    // container's size tells.
+    if (!styles.has_container_change and !styles.rules.gates.has_scroll_state) return false;
     styles.has_container_change = false;
     return styles.requeryElements(core);
+}
+
+/// Follows a scroll, which the window tells of: restyles alone, with no
+/// body, each element behind a `scroll-state()` query whose truth the
+/// scroll changed. A sheet with no such query does nothing here.
+pub fn noteScroll(styles: *Styles, core: *Core) void {
+    if (!styles.rules.gates.has_scroll_state) return;
+    _ = styles.requeryElements(core) catch core.invalidate(Core.root);
 }
 
 /// Restyles alone each element behind a container gate, or with a value
@@ -686,27 +696,137 @@ fn hasUnits(styles: *const Styles, entries: []const u32) bool {
 
 /// Finds the query container a container condition of `element` asks for:
 /// the nearest ancestor that is one of that name, with containment along
-/// the axes it reads (css-conditional-5 §query-container).
+/// the axes it reads, and of the scroll-state type for a `scroll-state()`
+/// query, or for a `style()` query alone with no name, the nearest
+/// ancestor of all (css-conditional-5 §query-container).
 const Finder = struct {
     styles: *const Styles,
     core: *const Core,
     element: tree.Element,
     has_asked: bool = false,
 
-    pub fn find(finder: *Finder, name: u64, axes: query.Node.Axes) ?geometry.Size {
+    pub fn find(finder: *Finder, wanted: query.Node.Container) ?query.evaluate.Found {
         finder.has_asked = true;
         const views = finder.styles.views.items;
         var ancestors: tree.Ancestors = .init(finder.core, finder.element);
         while (ancestors.next()) |up| {
+            if (wanted.isStyleOnly()) return .{ .element = pack(up) };
             if (up.view >= views.len) continue;
             const list = views[up.view].containers.items;
             const at = std.sort.binarySearch(QueryContainer, list, up.node, orderContainer) orelse continue;
-            if (!list[at].container.answers(name, axes)) continue;
-            return list[at].size;
+            if (!list[at].container.answers(wanted)) continue;
+            return .{
+                .size = list[at].size,
+                .element = pack(up),
+                .scrollable = if (wanted.reads_scroll_state) scrollableOf(finder.core, up) else .{},
+            };
         }
         return null;
     }
+
+    /// Whether the custom property `feature` names has a value other than
+    /// its initial one on the container `found`, or that value is the one
+    /// `feature` names (css-conditional-5 §style-container).
+    pub fn matchesStyle(finder: *Finder, found: query.evaluate.Found, feature: query.Node.StyleFeature) bool {
+        const sheet = &finder.styles.rules.sheet;
+        const value = customValueOf(finder.styles, finder.core, unpack(found.element), sheet.tokenText(feature.name)) orelse return false;
+        return !feature.has_value or eqlTokens(sheet, value, feature.value);
+    }
 };
+
+fn pack(element: tree.Element) u64 {
+    return (@as(u64, element.view) << 32) | element.node;
+}
+
+fn unpack(element: u64) tree.Element {
+    return .{ .view = @intCast(element >> 32), .node = @truncate(element) };
+}
+
+/// Where the scroll container `element` can scroll from its offset, with
+/// its content measured from the last layout as paint measures it in
+/// `scene.measureClip`, so that a query reads the layout that follows a
+/// restyle before any paint.
+fn scrollableOf(core: *const Core, element: tree.Element) query.evaluate.Scrollable {
+    const tape = &core.views.items(.tape)[element.view];
+    const clip = tape.clips.items[tape.clipOf(element.node) orelse return .{}];
+    if (clip.scroll == .none) return .{};
+    const nodes = tape.nodes.slice();
+    const n = element.node;
+    const rect = nodes.items(.rect)[n];
+    const widths = nodes.items(.paint)[n].border_widths;
+    const padding = nodes.items(.layout)[n].padding;
+    const ends = nodes.items(.end);
+    const rects = nodes.items(.rect);
+    const inner_w = @max(rect.w - widths.left - widths.right, 0);
+    const inner_h = @max(rect.h - widths.top - widths.bottom, 0);
+    var right = rect.x + widths.left + inner_w;
+    var bottom = rect.y + widths.top + inner_h;
+    var child = n + 1;
+    while (child < ends[n]) : (child = ends[child]) {
+        right = @max(right, rects[child].x + rects[child].w + padding.right - widths.right);
+        bottom = @max(bottom, rects[child].y + rects[child].h + padding.bottom - widths.bottom);
+    }
+    if (clip.list) |list| {
+        const rows = @as(f32, @floatFromInt(list.count)) * list.row_height;
+        bottom = @max(bottom, rect.y + padding.top + rows + padding.bottom - widths.bottom);
+    }
+    const most_x = if (clip.scroll.isHorizontal()) @max(right - rect.x - widths.left - inner_w, 0) else 0;
+    const most_y = if (clip.scroll.isVertical()) @max(bottom - rect.y - widths.top - inner_h, 0) else 0;
+    const offset: geometry.Point = .{ .x = std.math.clamp(clip.offset.x, 0, most_x), .y = std.math.clamp(clip.offset.y, 0, most_y) };
+    return .{ .top = offset.y > 0, .left = offset.x > 0, .bottom = offset.y < most_y, .right = offset.x < most_x };
+}
+
+/// The computed value of the custom property `name` on `element`: the
+/// value of the declaration of the largest rank among its rules that
+/// apply, or what its parent has where none declares it, since a custom
+/// property inherits (css-variables-1 §defining-variables). Null for the
+/// initial value, which is no value. `var()` in it is not substituted.
+fn customValueOf(styles: *const Styles, core: *const Core, element: tree.Element, name: []const u8) ?Sheet.Range {
+    const rules = &styles.rules;
+    if (rules.custom_applications.len == 0) return null;
+    var at: ?tree.Element = element;
+    while (at) |current| : (at = tree.parent(core, current)) {
+        var best: ?struct { Rules.Rank, Sheet.Range } = null;
+        var finder: Finder = .{ .styles = styles, .core = core, .element = current };
+        for (styles.matched.rulesOf(current)) |entry| {
+            const customs = rules.customsOf(entry);
+            if (customs.len == 0) continue;
+            const gate = rules.gateOf(entry);
+            if (gate != query.Gates.none and !rules.gates.isOpen(gate, styles.media_open, &finder)) continue;
+            const ranks = rules.ranks[entry];
+            for (customs) |custom| {
+                if (!std.mem.eql(u8, rules.sheet.tokenText(custom.name), name)) continue;
+                var rank = if (custom.is_important) ranks.important else ranks.normal;
+                rank.order = custom.order;
+                if (best == null or best.?[0].isBelow(rank)) best = .{ rank, custom.value };
+            }
+        }
+        const value = (best orelse continue)[1];
+        const tokens = rules.sheet.tokens[value.start..value.end];
+        if (tokens.len == 1 and tokens[0].tag == .ident) {
+            const word = rules.sheet.tokenText(value.start);
+            if (std.ascii.eqlIgnoreCase(word, "initial")) return null;
+            // The rest of the CSS-wide keywords leave it to the parent.
+            if (Style.Value.keyword(word) != null) continue;
+        }
+        return value;
+    }
+    return null;
+}
+
+/// Whether two runs of tokens hold the same tokens, whitespace aside.
+fn eqlTokens(sheet: *const Sheet, a: Sheet.Range, b: Sheet.Range) bool {
+    var i = a.start;
+    var k = b.start;
+    while (true) {
+        while (i < a.end and sheet.tokens[i].tag == .whitespace) i += 1;
+        while (k < b.end and sheet.tokens[k].tag == .whitespace) k += 1;
+        if (i == a.end or k == b.end) return i == a.end and k == b.end;
+        if (sheet.tokens[i].tag != sheet.tokens[k].tag or !std.mem.eql(u8, sheet.tokenText(i), sheet.tokenText(k))) return false;
+        i += 1;
+        k += 1;
+    }
+}
 
 fn orderContainer(node: u32, record: QueryContainer) std.math.Order {
     return std.math.order(node, record.node);
@@ -722,20 +842,21 @@ fn orderQueried(node: u32, record: Queried) std.math.Order {
 /// container.
 fn containerOf(rules: *const Rules, entries: []const u32) ?query.Container {
     if (rules.container_applications.len == 0) return null;
-    var kind: ?struct { Rules.Rank, query.Container.Kind } = null;
+    var kind: ?struct { Rules.Rank, query.Container } = null;
     var names: ?struct { Rules.Rank, query.Container } = null;
     for (entries) |entry| {
         const ranks = rules.ranks[entry];
         for (rules.containersOf(entry)) |application| {
             var rank = if (application.is_important) ranks.important else ranks.normal;
             rank.order = application.order;
-            if (application.sets_kind and (kind == null or kind.?[0].isBelow(rank))) kind = .{ rank, application.value.kind };
+            if (application.sets_kind and (kind == null or kind.?[0].isBelow(rank))) kind = .{ rank, application.value };
             if (application.sets_names and (names == null or names.?[0].isBelow(rank))) names = .{ rank, application.value };
         }
     }
     var container: query.Container = if (names) |found| found[1] else .{};
-    container.kind = if (kind) |found| found[1] else .normal;
-    if (container.kind == .normal and container.names_len == 0) return null;
+    container.kind = if (kind) |found| found[1].kind else .normal;
+    container.is_scroll_state = if (kind) |found| found[1].is_scroll_state else false;
+    if (container.kind == .normal and container.names_len == 0 and !container.is_scroll_state) return null;
     return container;
 }
 

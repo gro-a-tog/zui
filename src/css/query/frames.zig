@@ -216,7 +216,7 @@ const Panel = struct {
 
     pub fn render(_: *Panel, ui: *Ui, props: Props) !void {
         props.runs.* += 1;
-        const page = ui.open(.{ .width = .fill, .direction = .row });
+        const page = ui.open(.{ .classes = &.{.named("page")}, .width = .fill, .direction = .row });
         defer ui.close(page);
         const panel = ui.open(.{ .classes = &.{.named("panel")} });
         defer ui.close(panel);
@@ -356,6 +356,81 @@ test "container query units with no container measure the window" {
     const skipped = window.core.styles.?.rules.skipped;
     try testing.expectEqual(1, skipped.len);
     try testing.expectEqual(.context, skipped[0].reason);
+}
+
+test "a style() query reads the custom property its container computes, as it inherits, css-conditional-5 §style-container" {
+    var runs: u32 = 0;
+    const sheet =
+        \\.panel { flex-direction: column }
+        \\.item { width: 40px; height: 10px }
+        \\@container style(--theme: dark) { .item { width: 30px } }
+        \\@container style(--dense) { .item { height: 4px } }
+    ;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Panel, .{ .runs = &runs }, .{
+        .size = .{ .w = 400, .h = 300 },
+        .sheet = sheet ++ "\n.panel { --theme: dark } .item { --theme: light }",
+    });
+    defer window.deinit();
+    try window.frame();
+    // An item asks the panel, its nearest ancestor, and not itself.
+    try testing.expectEqual(geometry.Rect{ .x = 0, .y = 0, .w = 30, .h = 10 }, itemRect(&window, 2));
+    // So does the item of the view the panel mounts, across the views.
+    try testing.expectEqual(30, innerItemRect(&window).w);
+
+    // The page declares it, and the panel inherits it.
+    try window.setSheet(sheet ++ "\n.page { --theme: dark; --dense: yes }", null);
+    try window.frame();
+    try testing.expectEqual(geometry.Rect{ .x = 0, .y = 0, .w = 30, .h = 4 }, itemRect(&window, 2));
+    try window.setSheet(sheet ++ "\n* { --dense: 1 } .page, .panel { --theme: dark } .panel { --theme: initial }", null);
+    try window.frame();
+    try testing.expectEqual(geometry.Rect{ .x = 0, .y = 0, .w = 40, .h = 4 }, itemRect(&window, 2));
+    try window.setSheet(sheet ++ "\n.page { --theme: dark } .panel { --theme: inherit }", null);
+    try window.frame();
+    try testing.expectEqual(geometry.Rect{ .x = 0, .y = 0, .w = 30, .h = 10 }, itemRect(&window, 2));
+    try testing.expectEqual(2, runs);
+}
+
+/// A list of five rows that scrolls in 50 pixels.
+const Scroller = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Scroller, ui: *Ui, _: Props) !void {
+        const list = ui.open(.{ .classes = &.{.named("list")}, .height = .{ .fixed = 50 }, .scroll = .vertical });
+        defer ui.close(list);
+        for (0..5) |_| ui.close(ui.open(.{ .classes = &.{.named("row")} }));
+    }
+};
+
+test "a scroll-state() query follows a scroll container's offset, with no body, css-conditional-5 §scroll-state-container" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Scroller, .{}, .{
+        .size = .{ .w = 400, .h = 300 },
+        .sheet =
+        \\.list { container-type: scroll-state }
+        \\.row { width: 10px; height: 20px }
+        \\@container scroll-state(scrollable: bottom) { .row { width: 20px } }
+        \\@container scroll-state(scrollable: top) { .row { height: 30px } }
+        ,
+    });
+    defer window.deinit();
+    try window.frame();
+    const rows = window.core.views.items(.tape)[0].nodes.items(.rect);
+    // At the top of 100 pixels in 50: down, and not up.
+    try testing.expectEqual(geometry.Rect{ .x = 0, .y = 0, .w = 20, .h = 20 }, rows[1]);
+
+    window.core.styles.?.stats = .{};
+    try testing.expect(window.core.scrollTo(0, 0, .{ .y = 10 }));
+    try window.frame();
+    try testing.expectEqual(0, window.core.stats.views_rendered);
+    try testing.expectEqual(5, window.core.styles.?.stats.requeried);
+    // Both ways now, and the rows are taller.
+    const moved = window.core.views.items(.tape)[0].nodes.items(.rect);
+    try testing.expectEqual(geometry.Rect{ .x = 0, .y = 0, .w = 20, .h = 30 }, moved[1]);
+
+    // At the bottom of 150 pixels: up only.
+    try testing.expect(window.core.scrollTo(0, 0, .{ .y = 100 }));
+    try window.frame();
+    try testing.expectEqual(geometry.Rect{ .x = 0, .y = 0, .w = 10, .h = 30 }, window.core.views.items(.tape)[0].nodes.items(.rect)[1]);
+    try testing.expectEqual(0, window.core.stats.views_rendered);
 }
 
 test "a container is found by its name and by its containment, nearest first" {
