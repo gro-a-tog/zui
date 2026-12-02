@@ -134,16 +134,20 @@ pub const Line = struct {
 };
 
 /// What box a rule asks for, as CSS's `display` names it: the values of
-/// `style.Display`, and `grid`, which zui makes as a box of its default
-/// display with a grid template (css-display-3 §the-display-properties).
-pub const Display = enum(u4) {
+/// `style.Display`, and `grid` and `inline_grid`, which zui makes as a box
+/// of its default display, or of `inline_flex`, with a grid template
+/// (css-display-3 §the-display-properties).
+pub const Display = enum(u5) {
     flex,
     block,
     flow_root,
     table_cell,
     table_caption,
+    @"inline",
+    inline_block,
     contents,
     none,
+    inline_flex,
     table,
     inline_table,
     table_row_group,
@@ -153,12 +157,28 @@ pub const Display = enum(u4) {
     table_column_group,
     table_column,
     grid,
+    inline_grid,
 
     /// The `display` of a box of this display.
     pub fn box(display: Display) style.Display {
         return switch (display) {
             .grid => .flex,
+            .inline_grid => .inline_flex,
             inline else => |tag| @field(style.Display, @tagName(tag)),
+        };
+    }
+
+    /// Whether it makes a grid container, block-level or inline.
+    pub fn isGrid(display: Display) bool {
+        return display == .grid or display == .inline_grid;
+    }
+
+    /// The display a box of `display` takes once it holds a grid template.
+    pub fn withGrid(display: Display) Display {
+        return switch (display) {
+            .flex => .grid,
+            .inline_flex => .inline_grid,
+            else => display,
         };
     }
 };
@@ -1776,7 +1796,7 @@ const Builder = struct {
             box.scroll = used.scroll;
         }
         // A grid container's gaps are its template's gutters alone.
-        const is_grid = l.display == .grid;
+        const is_grid = if (l.display) |display| display.isGrid() else false;
         if (!is_grid and (l.row_gap != null or l.column_gap != null)) {
             if (box.direction) |direction| {
                 const gaps = gapsOf(direction, l.row_gap orelse 0, l.column_gap orelse 0);
@@ -3309,9 +3329,9 @@ const Values = struct {
     }
 
     /// A value of `display` zui lays out: one keyword, or the two of
-    /// css-display-3 §the-display-properties whose outer display is
-    /// `block`, or `inline table`. Any other inline display and a list
-    /// item read as null.
+    /// css-display-3 §the-display-properties, an outer display of `block`
+    /// or `inline` and an inner one, in either order. A list item and
+    /// `run-in` read as null.
     fn display(v: *Values) ?Display {
         const outer = v.next() orelse return null;
         if (outer.tag != .ident) return null;
@@ -3324,13 +3344,22 @@ const Values = struct {
             .contents => .contents,
             .none => .none,
             .flow => .block,
-            .@"inline" => null,
-            inline .table, .inline_table, .table_row_group, .table_header_group, .table_footer_group, .table_row, .table_column_group, .table_column, .table_cell, .table_caption => |tag| @field(Display, @tagName(tag)),
+            inline .@"inline", .inline_block, .inline_flex, .inline_grid, .table, .inline_table, .table_row_group, .table_header_group, .table_footer_group, .table_row, .table_column_group, .table_column, .table_cell, .table_caption => |tag| @field(Display, @tagName(tag)),
         };
         const inner = v.next() orelse return null;
         if (inner.tag != .ident) return null;
         const second = keywordEnum(DisplayKeyword, v.textOf(inner)) orelse return null;
-        if ((first == .@"inline" and second == .table) or (first == .table and second == .@"inline")) return .inline_table;
+        if (first == .@"inline" or second == .@"inline") {
+            const inside = if (first == .@"inline") second else first;
+            return switch (inside) {
+                .flow => .@"inline",
+                .flow_root => .inline_block,
+                .flex => .inline_flex,
+                .grid => .inline_grid,
+                .table => .inline_table,
+                else => null,
+            };
+        }
         const inside = if (first == .block) second else if (second == .block) first else return null;
         return switch (inside) {
             .flex => .flex,
@@ -3351,6 +3380,9 @@ const Values = struct {
         contents,
         none,
         @"inline",
+        inline_block,
+        inline_flex,
+        inline_grid,
         table,
         inline_table,
         table_row_group,
@@ -4666,16 +4698,20 @@ test "a percentage waits for layout where zui's field holds pixels" {
     try expectSome(style.Sizing, .{ .percent = 0.25 }, app.class("p").box.width);
 }
 
-test "display maps each box zui lays out, and lists an inline one" {
+test "display maps each box zui lays out, the inline kinds among them, and lists a list item" {
     const app = comptime sheet(
         \\.a { display: flex } .b { display: block } .c { display: flow-root } .d { display: contents }
         \\.e { display: none } .f { display: block flex } .g { display: flow-root block } .h { display: block flow }
         \\.i { display: inline } .j { display: inline-block } .k { display: table } .l { display: list-item }
         \\.m { display: block; display: grid } .n { display: grid; display: block }
+        \\.o { display: inline-flex } .p { display: inline flow-root } .q { display: flex inline } .r { display: inline table }
+        \\.s { display: inline-grid } .t { display: inline flow }
     );
-    const expected = [_]style.Display{ .flex, .block, .flow_root, .contents, .none, .flex, .flow_root, .block, .table };
-    inline for (expected, "abcdefghk") |display, name| try expectSome(style.Display, display, app.class(&.{name}).box.display);
-    try expectReasons(app, &.{ .value, .value, .value });
+    const expected = [_]style.Display{ .flex, .block, .flow_root, .contents, .none, .flex, .flow_root, .block, .@"inline", .inline_block, .table, .inline_flex, .inline_block, .inline_flex, .inline_table, .inline_flex, .@"inline" };
+    inline for (expected, "abcdefghijkopqrst") |display, name| try expectSome(style.Display, display, app.class(&.{name}).box.display);
+    try expectReasons(app, &.{.value});
+    // `inline-grid` is an inline flex box with a template.
+    try std.testing.expectEqualDeep(grid.Template{}, app.class("s").box.grid.?.?.*);
     // `grid` is a flex box with a template, and a later display takes the
     // template away from a class under it.
     try expectSome(style.Display, .flex, app.class("m").box.display);

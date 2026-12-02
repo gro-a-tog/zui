@@ -879,7 +879,7 @@ fn Pass(
             const columns = pass.columns;
             const layout = &columns.layout[n];
             const flexbox = columns.flexboxOf(n);
-            const is_in_flow = pass.scratch.block.entries.items[n].is_in_flow and flexbox.display == .block and layout.scroll == .none;
+            const is_in_flow = pass.scratch.block.entries.items[n].is_in_flow and flexbox.display.isPlainBlock() and layout.scroll == .none;
             if (!is_in_flow) return .{ .top = false, .bottom = false, .through = false };
             const is_auto = switch (layout.height) {
                 .fit => |fit| fit.min <= 0,
@@ -1093,7 +1093,7 @@ fn Pass(
             const columns = pass.columns;
             if (columns.kind[c] != .box or !columns.isBlock(c)) return false;
             const flexbox = columns.flexboxOf(c);
-            return pass.scratch.block.entries.items[c].is_in_flow and flexbox.display == .block and columns.layout[c].scroll == .none;
+            return pass.scratch.block.entries.items[c].is_in_flow and flexbox.display.isPlainBlock() and columns.layout[c].scroll == .none;
         }
 
         /// `blockContent` across, for a block container whose children may
@@ -2690,7 +2690,8 @@ fn gridAxis(comptime axis: Axis) css_grid.Axis {
 /// parts come back here through `runInFlow`.
 ///
 /// Before the passes, each view mounted inside a paragraph is asked for the
-/// size of its content, which is the size it takes on its line.
+/// size of its content, which is the size it takes on its line, and each
+/// float and atomic inline among a paragraph's runs is laid out on its own.
 fn runParagraphs(
     comptime positioned: bool,
     comptime Error: type,
@@ -2701,11 +2702,6 @@ fn runParagraphs(
 ) Error!geometry.Size {
     if (positioned and tape.declaredPositions().len != 0) return css_position.run(Error, tape, space, context, leafSize);
     const paragraphs = tape.paragraphScratch().?;
-    if (hasFloatRecord(tape.flexboxes.items)) {
-        try sizeFloats(Error, paragraphs, tape, space.scale, context, leafSize);
-    } else {
-        forgetFloats(paragraphs);
-    }
     try gatherParagraphs(paragraphs, tape);
     const nodes = tape.nodes.slice();
     if (nodes.len == 0) return .{};
@@ -2719,6 +2715,13 @@ fn runParagraphs(
             if (kinds[n] != .slot) continue;
             kept.sizes.items[n - found.node - 1] = try leafSize(context, @fromBackingInt(@intCast(n)), null);
         }
+    }
+    // The parts share the layout scratch of the tape, which the passes use,
+    // so they lay out before the passes.
+    if (hasPartRecord(tape.flexboxes.items)) {
+        try sizeFloats(Error, paragraphs, tape, space.scale, context, leafSize);
+    } else {
+        forgetFloats(paragraphs);
     }
 
     const copy = &paragraphs.copy;
@@ -2744,22 +2747,26 @@ fn runParagraphs(
     return size;
 }
 
-/// Whether a record of `flexboxes` declares a float.
-fn hasFloatRecord(flexboxes: []const Tape.Flexbox) bool {
+/// Whether a record of `flexboxes` declares a float or a `display` that
+/// makes an atomic inline inside a paragraph, which `sizeFloats` lays out.
+fn hasPartRecord(flexboxes: []const Tape.Flexbox) bool {
     for (flexboxes) |flexbox| {
-        if (flexbox.float != .none) return true;
+        if (flexbox.float != .none or flexbox.display.isAtomicInline()) return true;
     }
     return false;
 }
 
 /// Sizes each float that a paragraph of `tape` declares among its runs, as
-/// `inline_layout.floatOf` names them, before any paragraph is laid out:
+/// `inline_layout.floatOf` names them, and each atomic inline, as
+/// `inline_layout.isAtomic` names them, before any paragraph is laid out:
 /// its elements lay out as a part of their own in a space with no bound,
-/// where a width that fits its content is that content (CSS 2.2 section
-/// 10.3.5 with no room to bound it), and the paragraph keeps the size of
-/// its margin box and the rectangle of each element from that box's
-/// corner, for its lines to place it. It runs before the passes, since the
-/// part shares the layout scratch of the tape, which they use.
+/// where a width that fits its content is that content (CSS 2.2 sections
+/// 10.3.5 and 10.3.9 with no room to bound it), and the paragraph keeps the
+/// size of its margin box and the rectangle of each element from that
+/// box's corner, for its lines to place it. An atomic inline's size is the
+/// size of its unit, in `sizes`. It runs before the passes, since the part
+/// shares the layout scratch of the tape, which they use, and after the
+/// paragraph's `sizes` are emptied.
 fn sizeFloats(
     comptime Error: type,
     paragraphs: *inline_layout.Scratch,
@@ -2779,13 +2786,15 @@ fn sizeFloats(
     // content was built it has met in order.
     var current: ?*inline_layout.Kept = null;
     var met: usize = 0;
+    var met_atomics: usize = 0;
     for (paragraphs.kept.items[0..paragraphs.declared.items.len]) |*kept| kept.is_float_met = false;
     var f: usize = 0;
     while (f < tape.flexboxes.items.len) : (f += 1) {
-        const n = tape.flexboxes.items[f].node;
-        if (tape.flexboxes.items[f].float == .none or n == 0) continue;
-        // The paragraph it is a float of: the nearest around it, with no
-        // float between them.
+        const record = tape.flexboxes.items[f];
+        const n = record.node;
+        if ((record.float == .none and !record.display.isAtomicInline()) or n == 0) continue;
+        // The paragraph it is a float or an atomic inline of: the nearest
+        // around it, with no float and no atomic inline between them.
         var at = parents[n];
         const paragraph: ?u32 = while (true) : (at = parents[at]) {
             if (kinds[at] == .box and at + 1 < ends[at] and kinds[at + 1] == .text) {
@@ -2793,38 +2802,44 @@ fn sizeFloats(
                     if (paragraphs.declared.items[p].key == keys[at]) break p;
                 }
             }
-            if (at == 0 or inline_layout.floatOf(tape, at) != .none) break null;
+            if (at == 0 or inline_layout.floatOf(tape, at) != .none or inline_layout.isAtomic(tape, at)) break null;
         };
         const p = paragraph orelse continue;
-        if (inline_layout.floatOf(tape, n) == .none) continue;
+        const is_float = inline_layout.floatOf(tape, n) != .none;
+        if (!is_float and !inline_layout.isAtomic(tape, n)) continue;
         const kept = &paragraphs.kept.items[p];
         if (reset != at) {
             if (current) |done| {
-                if (met != done.floats.items.len) done.is_shaped = false;
+                if (met != done.floats.items.len or met_atomics != done.atomics.items.len) done.is_shaped = false;
             }
             current = kept;
             kept.is_float_met = true;
             met = 0;
+            met_atomics = 0;
             reset = at;
             const count = ends[at] - at - 1;
             try kept.float_rects.resize(paragraphs.gpa, count);
             try kept.float_extents.resize(paragraphs.gpa, count);
         }
         const offset = n - at;
-        // A float its content does not hold where it stands, or one whose
-        // size changed, has the paragraph built again.
+        // A float or an atomic inline its content does not hold where it
+        // stands, or one whose size changed, has the paragraph built again.
         const had = kept.float_extents.items[offset - 1];
-        if (met >= kept.floats.items.len or kept.floats.items[met] != offset) kept.is_shaped = false;
-        met += 1;
+        const list = if (is_float) kept.floats.items else kept.atomics.items;
+        const counted = if (is_float) &met else &met_atomics;
+        if (counted.* >= list.len or list[counted.*] != offset) kept.is_shaped = false;
+        counted.* += 1;
         try sizeFloat(Error, paragraphs, tape, n, at, kept, scale, context, leafSize);
         if (!std.meta.eql(had, kept.float_extents.items[offset - 1])) kept.is_shaped = false;
+        if (!is_float and offset - 1 < kept.sizes.items.len) kept.sizes.items[offset - 1] = kept.float_extents.items[offset - 1];
     }
     if (current) |done| {
-        if (met != done.floats.items.len) done.is_shaped = false;
+        if (met != done.floats.items.len or met_atomics != done.atomics.items.len) done.is_shaped = false;
     }
-    // A paragraph whose floats the walk met none of has lost them all.
+    // A paragraph whose floats and atomic inlines the walk met none of has
+    // lost them all.
     for (paragraphs.kept.items[0..paragraphs.declared.items.len]) |*kept| {
-        if (kept.floats.items.len != 0 and !kept.is_float_met) kept.is_shaped = false;
+        if ((kept.floats.items.len != 0 or kept.atomics.items.len != 0) and !kept.is_float_met) kept.is_shaped = false;
     }
 }
 
@@ -2834,7 +2849,7 @@ fn sizeFloats(
 /// float that goes is told here.
 fn forgetFloats(paragraphs: *inline_layout.Scratch) void {
     for (paragraphs.kept.items[0..paragraphs.declared.items.len]) |*kept| {
-        if (kept.floats.items.len != 0) kept.is_shaped = false;
+        if (kept.floats.items.len != 0 or kept.atomics.items.len != 0) kept.is_shaped = false;
     }
 }
 
@@ -2870,7 +2885,8 @@ fn sizeFloat(
         var record = flexbox;
         record.node -= n;
         // The paragraph's lines place it, and inside the part it is the
-        // root, which floats nowhere.
+        // root, which floats nowhere and whose inside lays out as the
+        // block-level box of its `display` does.
         if (record.node == 0) record.float = .none;
         try part.flexboxes.append(gpa, record);
     }
@@ -3250,7 +3266,7 @@ noinline fn prepareFloats(scratch: *Tape.LayoutScratch, flexboxes: []const Tape.
         const n = flexbox.node;
         if (flexbox.float == .none or n == 0 or !columns.isBlock(parents[n])) continue;
         var root = parents[n];
-        while (root != 0 and entries[root].is_in_flow and columns.flexboxOf(root).display == .block and columns.layout[root].scroll == .none) {
+        while (root != 0 and entries[root].is_in_flow and columns.flexboxOf(root).display.isPlainBlock() and columns.layout[root].scroll == .none) {
             root = parents[root];
         }
         floats.roots.items[root] = true;

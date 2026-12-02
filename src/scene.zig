@@ -2147,7 +2147,7 @@ noinline fn paintInlineText(
     const box = nodes.items(.rect)[paragraph];
     const padding = nodes.items(.layout)[paragraph].padding;
     const origin: Point = .{ .x = box.x + padding.left, .y = box.y + padding.top };
-    try text_element.paintRun(system, gpa, tape, p, @intCast(n), origin, scene, &segment.records);
+    if (!try text_element.paintRun(system, gpa, tape, p, @intCast(n), origin, scene, &segment.records)) return paintText(scene, gpa, system, frame, tape, segment, n);
     // Not `ensureUnusedCapacity`, which `paintText` calls for every text: a
     // second caller kept LLVM from inlining it there.
     try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + nodes.len - n + tape.decors.items.len);
@@ -2159,7 +2159,9 @@ noinline fn paintInlineText(
 /// corners only on the first fragment, and the end edge's only on the last.
 /// With `always`, the box has a look, and its first fragment has a record
 /// even when it shows nothing, which the look rewrites. Returns a rectangle
-/// that holds the quads, or null when there are none.
+/// that holds the quads, or null when there are none. A box inside the
+/// paragraph that is no inline box of it, an atomic inline or a box inside
+/// one, paints one quad at its rectangle, as any box does.
 noinline fn paintInlineBox(
     scene: *Scene,
     gpa: Allocator,
@@ -2180,7 +2182,19 @@ noinline fn paintInlineBox(
     const boxes = kept.shaped.boxes.items;
     var b: u32 = 1;
     while (b < boxes.len and boxes[b].element != element) b += 1;
-    if (b == boxes.len or !kept.is_shaped) return null;
+    if (!kept.is_shaped) return null;
+    if (b == boxes.len) {
+        const rect = nodes.items(.rect)[n];
+        try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + 1 + nodes.len - n + tape.decors.items.len);
+        segment.records.appendAssumeCapacity(.quad(.{
+            .rect = rect,
+            .background = look.background,
+            .border_color = look.border_color,
+            .border_widths = look.border_widths,
+            .corner_radii = look.radius,
+        }));
+        return rect;
+    }
     const box = nodes.items(.rect)[paragraph];
     const padding = nodes.items(.layout)[paragraph].padding;
     const origin: Point = .{ .x = box.x + padding.left, .y = box.y + padding.top };

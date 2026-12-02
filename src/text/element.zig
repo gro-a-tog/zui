@@ -499,6 +499,7 @@ fn buildParagraph(
     try shaped.boxes.append(own_gpa, root);
     try open.append(own_gpa, 0);
     kept.floats.clearRetainingCapacity();
+    kept.atomics.clearRetainingCapacity();
     var floated_end: u32 = 0;
     // The anchor is the first element inside, and is no run.
     for (first + 2..ends[first]) |c| {
@@ -545,6 +546,11 @@ fn buildParagraph(
                     floated_end = ends[n];
                     continue;
                 }
+                if (inline_layout.isAtomic(tape, n)) {
+                    try appendAtomic(system, gpa, tape, paragraphs, kept, first, n, box, scale);
+                    floated_end = ends[n];
+                    continue;
+                }
                 var made: inline_layout.Box = if (boxRun(tape, n)) |run| try boxMetrics(system, gpa, run, scale) else shaped.boxes.items[box];
                 const margin = horizontalMargins(tape, n);
                 made.element = n - first;
@@ -569,6 +575,7 @@ fn buildParagraph(
                     .first = 0,
                     .end = 0,
                     .height = size.h * scale,
+                    .ascent = size.h * scale,
                     .is_atomic = true,
                     .vertical_align = paragraphs.alignmentOf(n),
                     .text_start = offset,
@@ -617,6 +624,41 @@ fn buildParagraph(
         try shaped.levels.resize(own_gpa, shaped.glyphs.items.len);
         for (shaped.levels.items, shaped.glyphs.items) |*level, glyph| level.* = byte_levels[glyph.cluster];
     }
+}
+
+/// Appends the unit of box `n`, an atomic inline inside the innermost
+/// inline box `box` of the paragraph at element `first`, as large as layout
+/// sized its margin box and on its baseline (CSS 2.2 §10.8.1).
+fn appendAtomic(
+    system: anytype,
+    gpa: Allocator,
+    tape: *const Tape,
+    paragraphs: *inline_layout.Scratch,
+    kept: *inline_layout.Kept,
+    first: u32,
+    n: u32,
+    box: u32,
+    scale: f32,
+) @TypeOf(system.*).Error!void {
+    const own_gpa = paragraphs.gpa;
+    const shaped = &kept.shaped;
+    const offset: u32 = @intCast(shaped.text.items.len);
+    const size = if (n - first - 1 < kept.sizes.items.len) kept.sizes.items[n - first - 1] else geometry.Size{};
+    const height = size.h * scale;
+    try shaped.units.append(own_gpa, .{
+        .element = n - first,
+        .box = box,
+        .first = 0,
+        .end = 0,
+        .height = height,
+        .ascent = try inline_layout.atomicBaseline(system, gpa, tape, kept, first, n, scale) orelse height,
+        .is_atomic = true,
+        .vertical_align = paragraphs.alignmentOf(n),
+        .text_start = offset,
+        .text_end = offset + @as(u32, object_replacement.len),
+    });
+    try shaped.text.appendSlice(own_gpa, object_replacement);
+    try kept.atomics.append(own_gpa, n - first);
 }
 
 /// Gives each byte of paragraph `p`'s text its embedding level by UAX #9,
@@ -754,6 +796,7 @@ fn layOutParagraph(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32
         if (rect.w >= 0) kept.placed.items[box.element - 1] = snapped(rect, scale);
     }
     if (kept.floats.items.len != 0) placeFloats(tape, kept, declared.node, scale);
+    if (kept.atomics.items.len != 0) kept.placeAtomics(tape, declared.node, scale);
 }
 
 /// Gives the lines of a paragraph the margin box of each float among its
@@ -801,7 +844,9 @@ fn snapped(rect: geometry.Rect, scale: f32) geometry.Rect {
 /// paragraph `p`, to `out`, with the corner of the paragraph's content box
 /// at `origin`, as the paragraph's last layout cut its lines. The run
 /// learns where its records are, which a look that colors it rewrites. New
-/// glyph bitmaps go to `target` as uploads.
+/// glyph bitmaps go to `target` as uploads. Returns false for a text inside
+/// the paragraph that is no run of it, such as one inside an atomic inline,
+/// which paints as a text does.
 ///
 /// The records of the whole paragraph are made once for each layout, scale
 /// and atlas, and each run copies its part and adds the origin, as `emit`
@@ -815,20 +860,20 @@ pub fn paintRun(
     origin: geometry.Point,
     target: *scene.Scene,
     out: *std.ArrayList(scene.Record),
-) @TypeOf(system.*).Error!void {
+) @TypeOf(system.*).Error!bool {
     const paragraphs = tape.paragraphScratch().?;
     const kept = &paragraphs.kept.items[p];
     const run = &tape.texts.items[tape.nodes.items(.payload)[n]];
     const first = out.items.len;
     run.first_record = @intCast(first);
     run.end_record = @intCast(first);
-    if (!kept.is_shaped or std.math.isNan(kept.limit)) return;
+    if (!kept.is_shaped or std.math.isNan(kept.limit)) return true;
     if (kept.records_layouts != kept.layouts or kept.records_scale != target.scale or kept.records_generation != system.atlas.generation) {
         try makeParagraphRecords(system, gpa, paragraphs.gpa, kept, target);
     }
     const element = n - paragraphs.declared.items[p].node;
     const units = kept.shaped.units.items;
-    const u = std.sort.binarySearch(inline_layout.Unit, units, element, orderUnit) orelse return;
+    const u = std.sort.binarySearch(inline_layout.Unit, units, element, orderUnit) orelse return false;
     const range = kept.unit_records.items[u];
     const records = kept.records.items[range[0]..range[1]];
     // Neither `addManyAsSlice` nor `ensureUnusedCapacity`, which paint
@@ -837,6 +882,7 @@ pub fn paintRun(
     try out.ensureTotalCapacity(gpa, out.items.len + records.len);
     placeRecords(out.addManyAsSliceAssumeCapacity(records.len), records, origin, run.color);
     run.end_record = @intCast(out.items.len);
+    return true;
 }
 
 /// Writes `records` into `placed` moved by `origin`, each glyph in `color`
