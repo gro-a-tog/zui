@@ -517,3 +517,45 @@ test "a warm frame of floats and a paragraph around them allocates nothing" {
     try testing.expectEqual([2]f32{ 30, 0 }, corners[0]);
     try testing.expectEqual([2]f32{ 0, 32 }, corners[12]);
 }
+
+/// A view like `Flow(declareBeside)` whose float comes and goes with
+/// `has_float`.
+const Toggled = struct {
+    pub const Props = struct { has_float: *const bool };
+
+    pub fn render(_: *Toggled, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .display = .flow_root, .width = .{ .fixed = 100 } });
+        defer ui.close(root);
+        ui.styleText(.{ .size = 16 });
+        if (props.has_float.*) ui.close(ui.open(box(30, 20, .{ .float = .left })));
+        const p = ui.openParagraph(.{ .width = .fill }, .{});
+        defer ui.closeParagraph(p);
+        ui.write("aaa bbb ccc ddd eee", .{});
+    }
+};
+
+fn paragraphLayouts(window: *TestWindow) u32 {
+    return window.core.tapeOf(Core.root).paragraphScratch().?.kept.items[0].layouts;
+}
+
+test "a frame in which nothing moved lays no line out again, and a paragraph whose float goes is laid out without it in the same frame" {
+    var has_float = true;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Toggled, .{ .has_float = &has_float }, .{});
+    defer window.deinit();
+    try window.frame();
+    const layouts = paragraphLayouts(&window);
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(layouts, paragraphLayouts(&window));
+    try testing.expectEqual(48, rectsOf(&window)[0].h);
+
+    has_float = false;
+    window.invalidate();
+    try window.frame();
+    // "aaa bbb ccc" fits the whole width: two lines.
+    const corners = try glyphCorners(&window);
+    defer testing.allocator.free(corners);
+    try testing.expectEqual([2]f32{ 0, 0 }, corners[0]);
+    try testing.expectEqual([2]f32{ 0, 16 }, corners[9]);
+    try testing.expectEqual(32, rectsOf(&window)[0].h);
+}

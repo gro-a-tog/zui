@@ -1197,7 +1197,7 @@ fn Pass(
                 if (pass.continuesContext(c)) {
                     const content = try pass.walkBlocks(c, inner_top, floats);
                     if (columns.layout[c].height != .percent) columns.rect[c].h = pass.flowExtent(c, content);
-                } else if (columns.kind[c] == .text and css_float.lowest(floats.current()) > inner_top) {
+                } else if (columns.kind[c] == .text) {
                     columns.rect[c].h = pass.flowExtent(c, try pass.linesAround(c, inner_top, floats));
                 }
                 if (is_cleared) css_float.placeCleared(&stack, collapsing, columns.rect[c].h, at) else _ = stack.place(collapsing, columns.rect[c].h);
@@ -2186,12 +2186,14 @@ fn runParagraphs(
     const leaf: Leaf = .{ .context = context, .nodes = paragraphs.copy_nodes.items, .kinds = kinds, .scratch = tape.layout_scratch.? };
     copy.layout_scratch = tape.layout_scratch;
     defer copy.layout_scratch = null;
-    const size = if (copy.grids.items.len != 0)
-        try runScratch(true, Error, copy, space, leaf, Leaf.size)
-    else if (copy.flexboxes.items.len != 0)
-        try runScratch(false, Error, copy, space, leaf, Leaf.size)
-    else
-        try runAs(false, false, Error, copy, space, leaf, Leaf.size);
+    const floats = tape.layout_scratch.?.floats;
+    if (floats != null) markUnasked(paragraphs);
+    var size = try runCopy(Error, copy, space, leaf, Leaf.size);
+    // A paragraph keeps the floats it was laid out around until the walk of
+    // its block formatting context asks again, and one that no walk asked
+    // is laid out again with none, as the whole copy is, which happens on
+    // the frame it leaves the last context with a float.
+    if (floats != null and dropUnasked(paragraphs)) size = try runCopy(Error, copy, space, leaf, Leaf.size);
     // Paint reads which elements are hidden by their place in the tape.
     if (copy.flexboxes.items.len != 0) {
         for (tape.layout_scratch.?.block.hidden.items) |*hidden| hidden.* = paragraphs.copy_nodes.items[hidden.*];
@@ -2290,22 +2292,66 @@ fn ParagraphLeaf(
     };
 }
 
+/// Lays out the copy of a tape that `gatherParagraphs` made.
+fn runCopy(
+    comptime Error: type,
+    copy: *Tape,
+    space: Space,
+    leaf: anytype,
+    comptime leafSize: fn (@TypeOf(leaf), node: Tape.Node, width: ?f32) Error!geometry.Size,
+) Error!geometry.Size {
+    if (copy.grids.items.len != 0) return runScratch(true, Error, copy, space, leaf, leafSize);
+    if (copy.flexboxes.items.len != 0) return runScratch(false, Error, copy, space, leaf, leafSize);
+    return runAs(false, false, Error, copy, space, leaf, leafSize);
+}
+
 /// Gives the lines of the paragraph at element `node` the floats that the
-/// walk of its block formatting context asks it to lay out around, or none
-/// when nothing asks, and has it laid out again when those changed.
+/// walk of its block formatting context asks it to lay out around, and has
+/// it laid out again when they changed. Asked by anything else, the
+/// paragraph keeps the floats it has, so that a layout in which nothing
+/// moved lays no line out again: the pass going up, which measures each
+/// paragraph as if no float were there, has its heights replaced by the
+/// walk's wherever a float stands.
 fn aroundFloats(paragraphs: *inline_layout.Scratch, floats: *const css_float.Scratch, node: u32) Allocator.Error!void {
+    if (!floats.is_asking) return;
     const index = std.sort.binarySearch(inline_layout.Found, paragraphs.found.items, node, orderFound) orelse return;
-    const kept = &paragraphs.kept.items[paragraphs.found.items[index].paragraph];
-    const around = &kept.lines.around;
-    const asked: []const css_float.Area = if (floats.is_asking) floats.asked.items else &.{};
-    if (around.items.len == asked.len) {
-        for (around.items, asked) |had, wants| {
+    const lines = &paragraphs.kept.items[paragraphs.found.items[index].paragraph].lines;
+    lines.is_asked = true;
+    const asked = floats.asked.items;
+    if (lines.around.items.len == asked.len) {
+        for (lines.around.items, asked) |had, wants| {
             if (!std.meta.eql(had, wants)) break;
         } else return;
     }
-    around.clearRetainingCapacity();
-    try around.appendSlice(paragraphs.gpa, asked);
+    try setAround(paragraphs, index, asked);
+}
+
+/// Has the paragraph found at `index` lay its lines out around `areas`.
+fn setAround(paragraphs: *inline_layout.Scratch, index: usize, areas: []const css_float.Area) Allocator.Error!void {
+    const kept = &paragraphs.kept.items[paragraphs.found.items[index].paragraph];
+    kept.lines.around.clearRetainingCapacity();
+    try kept.lines.around.appendSlice(paragraphs.gpa, areas);
     kept.limit = std.math.nan(f32);
+}
+
+/// Notes that no walk has asked any paragraph of the tape for its floats
+/// yet.
+fn markUnasked(paragraphs: *inline_layout.Scratch) void {
+    for (paragraphs.found.items) |found| paragraphs.kept.items[found.paragraph].lines.is_asked = false;
+}
+
+/// Takes its floats from each paragraph that has some and that no walk
+/// asked, and returns whether there was any.
+fn dropUnasked(paragraphs: *inline_layout.Scratch) bool {
+    var dropped = false;
+    for (paragraphs.found.items) |found| {
+        const kept = &paragraphs.kept.items[found.paragraph];
+        if (kept.lines.is_asked or kept.lines.around.items.len == 0) continue;
+        kept.lines.around.clearRetainingCapacity();
+        kept.limit = std.math.nan(f32);
+        dropped = true;
+    }
+    return dropped;
 }
 
 fn orderFound(node: u32, found: inline_layout.Found) std.math.Order {

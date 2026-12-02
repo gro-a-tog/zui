@@ -237,6 +237,9 @@ pub const Lines = struct {
     /// corner of the content box, which layout sets before it asks for the
     /// paragraph's size. Empty for a paragraph with no float beside it.
     around: std.ArrayList(float.Area) = .empty,
+    /// Whether the walk of a block formatting context with a float set
+    /// `around` in the layout running now.
+    is_asked: bool = false,
 
     pub const empty: Lines = .{};
 
