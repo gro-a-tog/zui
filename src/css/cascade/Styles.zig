@@ -1242,7 +1242,14 @@ fn styleOne(
     for (entries) |entry| {
         if (index.entries[entry].requires.subsetOf(now)) try styles.applicable.append(gpa, entry);
     }
-    const styled = try state_looks.resolve(gpa, &styles.rules, entries, conditional, now, declared, up, hasViewInside(core, element), &styles.scratch);
+    var styled = try state_looks.resolve(gpa, &styles.rules, entries, conditional, now, declared, up, hasViewInside(core, element), &styles.scratch);
+    // A custom property that a state's rule sets reaches what no look
+    // rewrites, the `var()` of the element and of what is inside it, so the
+    // element follows that state and a change of it restyles it.
+    if (styles.rules.custom_applications.len != 0) for (entries) |entry| {
+        const requires = index.entries[entry].requires;
+        if (requires.count() != 0 and styles.rules.customsOf(entry).len != 0) styled.follows = styled.follows.unionWith(requires);
+    };
     return .{ styled, styles.applicable.items };
 }
 
@@ -2472,5 +2479,23 @@ test "a restyle with no body whose new values take the transition away shows the
     try driver.window.resize(.{ .w = 280, .h = 240 }, 1);
     try harness.advance(.zero);
     try testing.expectEqual(200, (try shownSwatch(driver))[1].w);
+    try testing.expectEqual(1, renders);
+}
+
+test "a hover rule that sets only a custom property restyles what reads it, with no body" {
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Swatched, .{ .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet =
+        \\.swatch { width: 100px; height: 50px; --c: #ff0000; background-color: var(--c) }
+        \\.swatch:hover { --c: #0000ff }
+    });
+    try testing.expectEqual(Color.rgb(0xff0000), (try shownSwatch(driver))[0]);
+    try driver.moveTo(.{ .x = 10, .y = 10 });
+    try harness.advance(.zero);
+    try testing.expectEqual(Color.rgb(0x0000ff), (try shownSwatch(driver))[0]);
+    try driver.moveTo(.{ .x = 300, .y = 200 });
+    try harness.advance(.zero);
+    try testing.expectEqual(Color.rgb(0xff0000), (try shownSwatch(driver))[0]);
     try testing.expectEqual(1, renders);
 }

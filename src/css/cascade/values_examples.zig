@@ -135,7 +135,7 @@ test "viewport lengths are of the window, and a resize computes them again with 
     var window: TestWindow = try .init(testing.allocator, testing.io, Sized, .{ .runs = &runs }, .{
         .size = .{ .w = 800, .h = 600 },
         .sheet =
-        \\.vw { font-size: 8vw; height: 100svh; width: 10lvw; min-width: 10dvw; padding: max(10 * (1vw + 1vh) / 2, 12px) 1vmin; gap: clamp(12px, 10 * (1vw + 1vh) / 2, 100px) }
+        \\.vw { font-size: 8vw; height: 100svh; width: 10lvw; min-width: 10dvw; padding: max(10 * (1vw + 1vh) / 2, 12px) 1vmin; gap: clamp(12px, 10 * (1vw + 1vh) / 2, 100px); min-height: clamp(12px, 10 * (1vw + 1vh) / 2, none) }
         ,
     });
     defer window.deinit();
@@ -151,6 +151,8 @@ test "viewport lengths are of the window, and a resize computes them again with 
     try testing.expectEqual(style.Length{ .fixed = 80 }, vw.min_width);
     try testing.expectEqual(Edges.symmetric(6, 70), vw.padding);
     try expectNear(70, vw.row_gap);
+    // `none` leaves the clamp no maximum.
+    try testing.expectEqual(style.Length{ .fixed = 70 }, vw.min_height);
     try testing.expectEqual(1, runs);
 
     try window.resize(.{ .w = 100, .h = 100 }, 1);
@@ -338,4 +340,32 @@ test "a percentage and auto compute as themselves, and layout gives their used v
     try expectNear(134, examples.rect(&window, .named("auto")).w);
     try expectNear(176, examples.rect(&window, .named("auto")).h);
     try testing.expectEqual(style.Sizing.auto, computed(&window, .named("none")).width);
+}
+
+test "a percentage in top is of the containing block's height (css-values-4 example 44)" {
+    const root: Element = .{ .box = .{ .classes = classes(&.{"block"}) }, .children = &.{
+        .{ .box = .{ .id = .named("abs"), .classes = classes(&.{"abs"}) } },
+    } };
+    var window = try open(&root, ".block { position: relative; width: 300px; height: 200px } .abs { position: absolute; top: 10%; width: 10px; height: 10px }");
+    defer window.deinit();
+    try testing.expectEqual(style.Length{ .percent = 0.1 }, computed(&window, .named("abs")).inset_top);
+    try expectNear(20, examples.rect(&window, .named("abs")).y);
+}
+
+test "a length and a percentage of a box in one calculation wait for a field that holds both (css-values-4 examples 20, 29 and 32)" {
+    const Rules = @import("Rules.zig");
+    var rules: Rules = undefined;
+    try rules.init(testing.allocator, ".a { width: calc(500px + 50%) } .b { font-size: 16px; width: calc(50% - 2em) }", null);
+    defer rules.deinit(testing.allocator);
+    // zui's `width` holds pixels or a fraction, not their sum, so the
+    // first is listed, and the second, whose em the element gives, waits
+    // for its element and then for the same.
+    try testing.expectEqual(1, rules.skipped.len);
+    try testing.expectEqual(Rules.Skipped.Reason.context, rules.skipped[0].reason);
+    const root: Element = .{ .children = &.{
+        .{ .box = .{ .id = .named("b"), .classes = classes(&.{"b"}), .width = .{ .fixed = 9 } } },
+    } };
+    var window = try open(&root, ".b { font-size: 16px; width: calc(50% - 2em) }");
+    defer window.deinit();
+    try testing.expectEqual(style.Sizing{ .fixed = 9 }, computed(&window, .named("b")).width);
 }
