@@ -91,7 +91,9 @@ fn addWindows(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step)
 
 /// The step that fails when a scene of the benchmark costs more
 /// instructions per frame than `bench/baseline.zon` allows, and with
-/// `-Dupdate` writes the counts there instead. The program measures every
+/// `-Dupdate` writes the counts there instead. `-Dgains` writes each
+/// scene's lower count, the baseline's or the run's, so that recording a
+/// gain writes in no cost that crept in under the tolerance beside it. The program measures every
 /// scene each time, so its run never comes from the cache, and it holds
 /// the build's lock while it runs.
 ///
@@ -100,15 +102,17 @@ fn addWindows(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step)
 /// only the program reads, when the step runs.
 fn addCheck(b: *std.Build, exe: *std.Build.Step.Compile) void {
     const update = b.option(bool, "update", "Make bench-check write the instructions per frame it measured to bench/baseline.zon") orelse false;
+    const gains = b.option(bool, "gains", "Make bench-check write to bench/baseline.zon each scene's lower count, its own or the one it measured") orelse false;
     const run = b.addRunArtifact(exe);
     run.addArg("check");
     run.addFileArg(b.path("bench/baseline.zon"));
     run.stdio = .inherit;
     const step = b.step("bench-check", "Fail when a scene of the benchmark costs more instructions per frame than bench/baseline.zon allows");
-    if (update) {
+    if (update or gains) {
         // The way std's build writes a generated file back into the source
         // tree, as `std/Build/Step/UpdateSourceFiles.zig` describes.
         const measured = run.addOutputFileArg("baseline.zon");
+        run.addArg(if (update) "all" else "gains");
         const write = b.addUpdateSourceFiles();
         write.addCopyFileToSource(measured, "bench/baseline.zon");
         step.dependOn(&write.step);

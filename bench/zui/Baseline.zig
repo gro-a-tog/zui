@@ -64,6 +64,25 @@ pub fn find(baseline: Baseline, name: []const u8) ?u64 {
     return null;
 }
 
+/// The baseline with each scene it names at the lower of its own count and
+/// the count of `now`, so that recording what a change gained writes in no
+/// cost that the change, or one before it, added under the tolerance. A
+/// scene the run did not measure keeps its count, and a scene the baseline
+/// does not name stays out, since neither is a gain. The list of scenes is
+/// allocated with `allocator`, as `std.mem.concat` allocates its result.
+/// When `now` was measured by a program another compiler built or one built
+/// for another CPU, its counts do not compare with the baseline's, and this
+/// returns `error.Incomparable`.
+pub fn gains(baseline: Baseline, now: Baseline, allocator: Allocator) error{ OutOfMemory, Incomparable }!Baseline {
+    if (!std.mem.eql(u8, baseline.zig_version, now.zig_version) or !std.mem.eql(u8, baseline.cpu, now.cpu)) return error.Incomparable;
+    const scenes = try allocator.alloc(Scene, baseline.scenes.len);
+    for (scenes, baseline.scenes) |*kept, scene| {
+        const count = now.find(scene.name) orelse scene.instructions_per_frame;
+        kept.* = .{ .name = scene.name, .instructions_per_frame = @min(scene.instructions_per_frame, count) };
+    }
+    return .{ .zig_version = baseline.zig_version, .cpu = baseline.cpu, .scenes = scenes };
+}
+
 /// By how much `now` differs from `before`, in percent of `before`.
 pub fn changePercent(before: u64, now: u64) f64 {
     if (before == 0) return if (now == 0) 0 else std.math.inf(f64);
@@ -249,4 +268,24 @@ test "a change is a percent of the baseline" {
     try testing.expect(!isOver(1_000, 1_001));
     try testing.expect(isOver(1_000, 1_002));
     try testing.expect(!isOver(1_000, 1));
+}
+
+test "gains keeps each scene at its lower count, and writes in no cost added under the tolerance" {
+    const names: []const []const u8 = &.{ "paragraph cold", "sheet apply", "table past" };
+    var before: [3]Scene = undefined;
+    var now: [2]Scene = undefined;
+    const baseline: Baseline = .{ .zig_version = "1", .cpu = "x", .scenes = scenesOf(&.{ 100_000, 2_000, 500 }, names, &before) };
+    // The paragraph costs 0.09% more, under the tolerance, the sheet costs
+    // half, and the run measured no table.
+    const run: Baseline = .{ .zig_version = "1", .cpu = "x", .scenes = scenesOf(&.{ 100_090, 1_000 }, names[0..2], &now) };
+
+    const kept = try baseline.gains(run, testing.allocator);
+    defer testing.allocator.free(kept.scenes);
+    try testing.expectEqual(3, kept.scenes.len);
+    try testing.expectEqual(100_000, kept.find("paragraph cold").?);
+    try testing.expectEqual(1_000, kept.find("sheet apply").?);
+    try testing.expectEqual(500, kept.find("table past").?);
+
+    const other: Baseline = .{ .zig_version = "2", .cpu = "x", .scenes = run.scenes };
+    try testing.expectError(error.Incomparable, baseline.gains(other, testing.allocator));
 }
