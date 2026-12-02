@@ -19,11 +19,17 @@
 //!
 //! The heights are a Fenwick tree, so that the height above a row, and the
 //! row at a height, cost a step for each bit of the count, as gpui's
-//! `SumTree` does. A list of a million rows lays out its first frame with a
-//! walk of the rows that show and no more. The tree keeps the sum of the
-//! known heights and how many are known, and the mean comes in only when a
-//! sum is read, so that a row measured anywhere changes the estimate of
-//! every other with no rebuild.
+//! `SumTree` does. Rows that arrive in a crowd cost one pass over the tree,
+//! and every frame after that walks only the rows that show. The tree keeps
+//! the sum of the known heights and how many are known, and the mean comes
+//! in only when a sum is read, so that a row measured anywhere changes the
+//! estimate of every other with no rebuild.
+//!
+//! A scroll runs nothing of the list's: `Window.scrollTo` asks
+//! `Tape.List.covers`, which reads the two offsets past which the rows
+//! declared fall short, as paint found them. The next render or paint takes
+//! the anchor from where the scroll left the offset, by where the last
+//! paint put the rows.
 //!
 //! A steady frame allocates nothing: the lists keep their capacity, and the
 //! heights grow only when rows arrive. The types are unmanaged, as
