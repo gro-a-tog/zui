@@ -323,6 +323,22 @@ fn appendUnit(gpa: Allocator, scratch: *Scratch, class: Class, bracket: Bracket,
 /// Arabic number, or a control of the annex. No byte under 0x80 is one.
 fn hasRightToLeft(bytes: []const u8) bool {
     var at: usize = 0;
+    // The ASCII before the first byte at or over 0x80 is passed over a
+    // vector at a time, as `std.mem.eql` compares.
+    if (std.simd.suggestVectorLength(u8)) |size| {
+        const Chunk = @Vector(size, u8);
+        const high: Chunk = @splat(0x80);
+        // Four vectors to a test, since a text is mostly ASCII.
+        while (at + 4 * size <= bytes.len) : (at += 4 * size) {
+            var any: Chunk = bytes[at..][0..size].*;
+            inline for (1..4) |k| any |= bytes[at + k * size ..][0..size].*;
+            if (@reduce(.Or, any >= high)) break;
+        }
+        while (at + size <= bytes.len) : (at += size) {
+            const chunk: Chunk = bytes[at..][0..size].*;
+            if (@reduce(.Or, chunk >= high)) break;
+        }
+    }
     while (at < bytes.len) {
         if (bytes[at] < 0x80) {
             at += 1;

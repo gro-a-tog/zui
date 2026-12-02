@@ -132,11 +132,11 @@ pub fn System(comptime Stack: type) type {
         ) Error!text.LineRef {
             const size = text.GlyphKey.sizeFromPixels(px);
             const row_distance = rowDistance(line_height);
-            const reading: u64 = @as(u8, @bitCast(properties));
             if (system.lines.touch(ref)) {
-                if (builtin.mode.runtimeSafety()) assert(system.lines.at(ref).isFor(bytes, font, size, row_distance, reading));
+                if (builtin.mode.runtimeSafety()) assert(system.lines.at(ref).isFor(bytes, font, size, row_distance, @as(u8, @bitCast(properties))));
                 return ref;
             }
+            const reading: u64 = @as(u8, @bitCast(properties));
             const key: LineCache.Key = .init(bytes, font, size, row_distance, reading);
             if (system.lines.find(key, bytes)) |found| return found;
 
@@ -192,7 +192,11 @@ pub fn System(comptime Stack: type) type {
                 if (opportunity.offset > end) break;
                 try system.opportunities.append(gpa, .{ .offset = opportunity.offset - start, .mandatory = opportunity.mandatory });
             }
-            try system.shapeSegments(gpa, bytes, face, shaped_px, .{ .given = levels });
+            if (levels.len == 0) {
+                try system.shapeSegments(gpa, bytes, face, shaped_px, .left_to_right);
+            } else {
+                try system.shapeSegments(gpa, bytes, face, shaped_px, .{ .given = levels });
+            }
             return system.lines.insert(gpa, key, bytes, .{
                 .glyphs = system.glyphs.items,
                 .breaks = system.breaks.items,
@@ -344,6 +348,8 @@ pub fn System(comptime Stack: type) type {
         const Levels = union(enum) {
             resolve: bidi.Properties,
             given: []const bidi.Level,
+            /// Every level is 0.
+            left_to_right,
         };
 
         /// Shapes a text into `glyphs`, `breaks` and `glyph_levels`, with the
@@ -375,7 +381,8 @@ pub fn System(comptime Stack: type) type {
                             if (is_first) system.base_level = level;
                             break :resolved system.byte_levels.items;
                         },
-                        .given => |given| if (given.len == 0) given[0..0] else given[segment.start..segment.end],
+                        .given => |given| given[segment.start..segment.end],
+                        .left_to_right => &.{},
                     };
                     if (segment_levels.len == 0) {
                         try system.stack.shape(gpa, content, face, px, .left_to_right, &system.glyphs);

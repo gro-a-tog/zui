@@ -43,6 +43,7 @@ const paths = @import("path.zig");
 const Pointer = @import("Pointer.zig");
 const style = @import("style.zig");
 const Tape = @import("Tape.zig");
+const text_element = @import("text/element.zig");
 const TextInput = @import("TextInput.zig");
 const timer = @import("timer.zig");
 const view = @import("view.zig");
@@ -94,6 +95,11 @@ text_style: style.Inherited.Resolved = .{},
 /// one: see `Tape.Text.color_source`. Read it after `currentGroup`, as
 /// `group` is read.
 color_source: u32 = 0,
+/// How many times a body declared a direction with `styleDirection` this
+/// frame. A view whose body leaves it as it was declared none, and its
+/// texts read left to right as they were declared, so that a view with no
+/// direction costs a compare.
+directions: u32 = 0,
 /// How many of the window's `scopes` hold, from the first. One whose
 /// element closed stays until `currentGroup` next runs, so that `close`
 /// costs nothing for the many elements that set nothing, and the list
@@ -353,6 +359,20 @@ fn putOver(declared: style.Inherited, over: style.Inherited) style.Inherited {
         .line_height = over.line_height orelse declared.line_height,
         .color = over.color orelse declared.color,
     };
+}
+
+/// Sets which way the texts inside the innermost open element read, from
+/// here to its `close`, as CSS's `direction` does (css-writing-modes-4
+/// §2.1): the base direction of a paragraph or a text inside it, and the
+/// direction of an inline box's embedding. An element that sets none takes
+/// the direction of the element around it, and the root of a view reads
+/// left to right.
+pub fn styleDirection(ui: *Ui, direction: text_element.Direction) void {
+    if (ui.err != null or ui.mode == .event) return;
+    const opened = ui.core.open.items;
+    assert(opened.len > ui.base);
+    ui.tape.declareDirection(ui.core.gpa, opened[opened.len - 1].node, direction) catch |err| ui.failText(err);
+    ui.directions +%= 1;
 }
 
 /// The group in effect where the body is declaring. The group of each
@@ -1031,6 +1051,7 @@ fn declareParagraph(ui: *Ui, node: Node, look: paragraph.Look) Allocator.Error!v
         .key = ui.nodes.items(.key)[index],
         .anchor = @intCast(ui.tape.texts.items.len - 1),
         .text_align = look.text_align,
+        .unicode_bidi = look.unicode_bidi,
     });
 }
 
@@ -1059,7 +1080,33 @@ pub fn closeParagraph(ui: *Ui, node: Node) void {
 /// baseline.
 pub fn alignInline(ui: *Ui, value: paragraph.VerticalAlign) void {
     if (ui.err != null or ui.mode == .event or ui.nodes.len == 0) return;
-    ui.tape.appendInlineAlign(ui.core.gpa, .{ .node = @intCast(ui.nodes.len - 1), .vertical_align = value }) catch |err| ui.failText(err);
+    var record = ui.lastInlineRecord();
+    record.vertical_align = value;
+    ui.tape.appendInlineAlign(ui.core.gpa, record) catch |err| ui.failText(err);
+}
+
+/// Sets the embedding or the isolate that the inline box declared last
+/// opens in its paragraph, as CSS's `unicode-bidi` does on an inline box
+/// (css-writing-modes-4 §2.2). The box reads in the direction its texts
+/// take. A box that sets none is `normal`, and its text takes part in the
+/// paragraph's reordering as if the box were not there.
+pub fn embedInline(ui: *Ui, value: paragraph.UnicodeBidi) void {
+    if (ui.err != null or ui.mode == .event or ui.nodes.len == 0) return;
+    var record = ui.lastInlineRecord();
+    record.unicode_bidi = value;
+    ui.tape.appendInlineAlign(ui.core.gpa, record) catch |err| ui.failText(err);
+}
+
+/// What the element declared last declared of its place on its line so
+/// far, so that its vertical alignment and its embedding each keep the
+/// other.
+fn lastInlineRecord(ui: *Ui) Tape.InlineAlign {
+    const node: u32 = @intCast(ui.nodes.len - 1);
+    if (ui.tape.paragraphScratch()) |paragraphs| {
+        const records = paragraphs.alignments.items;
+        if (records.len != 0 and records[records.len - 1].node == node) return records[records.len - 1];
+    }
+    return .{ .node = node };
 }
 
 /// Declares the text element whose text is the tape's bytes from `start` on.
@@ -1322,6 +1369,7 @@ pub fn run(ui: *Ui, comptime V: type, state: *V, index: u32, props: V.Props) All
     const outer_base = ui.base;
     const outer_nodes = ui.nodes;
     const outer_source = ui.color_source;
+    const directions_before = ui.directions;
 
     const tape = switch (ui.mode) {
         .render => core.beginRender(index),
@@ -1349,7 +1397,13 @@ pub fn run(ui: *Ui, comptime V: type, state: *V, index: u32, props: V.Props) All
     // and sweeps nothing: it may have stopped before a mount it would make.
     if (ui.err) |err| return err;
     assert(core.open.items.len == ui.base);
-    if (ui.mode == .render) core.endRender(index);
+    if (ui.mode == .render) {
+        // Each text takes the direction its elements hand down, which only a
+        // view that declares one has to work out, so the texts of the rest
+        // store nothing.
+        if (ui.directions != directions_before) text_element.assignDirections(ui.tapeOfCurrent());
+        core.endRender(index);
+    }
 
     ui.current = outer_view;
     ui.key = outer_key;

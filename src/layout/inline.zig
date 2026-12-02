@@ -22,10 +22,17 @@
 //!   to hold it.
 //! - An atomic inline, which is an icon or a view, has no baseline, so the
 //!   bottom of its box stands on the baseline (CSS 2.2 §10.8.1).
-//! - `text-align` (css-text-3 §7.1): `start`, `end` and `center` move a line
-//!   within the width. `justify` (§7.4) shares the room a line leaves among
-//!   its word separators, on every line but the last and those a forced
-//!   break ends. A line too long for the width stays at the start.
+//! - `text-align` (css-text-3 §7.1): `start`, `end`, `left`, `right` and
+//!   `center` move a line within the width, `start` and `end` by the
+//!   paragraph's direction. `justify` (§7.4) shares the room a line leaves
+//!   among its word separators, on every line but the last and those a
+//!   forced break ends. A line too long for the width stays at the start.
+//! - Bidirectional text (UAX #9 and css-writing-modes-4 §2.4): a line is
+//!   cut on the logical text and then put in visual order by rules L1 and
+//!   L2, each glyph moved within the room of the stretch it reads in. An
+//!   inline box split across levels has one fragment on the line from its
+//!   leftmost glyph to its rightmost, with its start edge on the side its
+//!   own direction starts.
 //! - An inline box split across lines has its start edge on its first
 //!   fragment and its end edge on its last, and each fragment paints its
 //!   own background (css-break-3 §5.4, `box-decoration-break: slice`).
@@ -46,7 +53,9 @@ const Allocator = std.mem.Allocator;
 const assert = std.debug.assert;
 const float = @import("float.zig");
 const geometry = @import("../geometry.zig");
+const bidi = @import("../text/bidi.zig");
 const line_break = @import("../text/line_break.zig");
+const LineCache = @import("../text/LineCache.zig");
 const scene = @import("../scene.zig");
 const Tape = @import("../Tape.zig");
 const text = @import("../text.zig");
@@ -61,17 +70,39 @@ pub const VerticalAlign = enum(u8) {
 };
 
 /// Where a line goes within the paragraph's width, as CSS's `text-align`
-/// says. Text runs from left to right, so `start` is the left.
+/// says. `start` is the left in a paragraph that reads left to right and
+/// the right in one that reads right to left, and `end` the other side.
 pub const TextAlign = enum(u8) {
     start,
     end,
     center,
     justify,
+    left,
+    right,
+
+    /// The side a line goes to in a paragraph that reads right to left or
+    /// not: `left`, `right`, `center` or `justify`.
+    pub fn physical(text_align: TextAlign, is_rtl: bool) TextAlign {
+        return switch (text_align) {
+            .start => if (is_rtl) .right else .left,
+            .end => if (is_rtl) .left else .right,
+            else => text_align,
+        };
+    }
 };
+
+/// How an inline box or a paragraph takes part in the reordering of UAX #9,
+/// as CSS's `unicode-bidi` says.
+pub const UnicodeBidi = text.bidi.UnicodeBidi;
 
 /// What a paragraph declares beside its box.
 pub const Look = struct {
     text_align: TextAlign = .start,
+    /// The `unicode-bidi` of the paragraph as a block: `plaintext` gives
+    /// each of its paragraphs the direction of its first strong character,
+    /// and `bidi-override` and `isolate-override` read every character in
+    /// the paragraph's direction (css-writing-modes-4 §2.2).
+    unicode_bidi: UnicodeBidi = .normal,
 };
 
 /// A run of text or an atomic inline, in the order the paragraph declares
@@ -123,6 +154,9 @@ pub const Box = struct {
     /// Its border and padding on each side, which the content area grows by
     /// to make a fragment's border box.
     padding: geometry.Edges = .{},
+    /// Which way it reads, which says on which side of a fragment its start
+    /// edge goes in a line that is reordered.
+    direction: bidi.Direction = .left_to_right,
     margin_left: f32 = 0,
     margin_right: f32 = 0,
     /// The glyphs of the units inside it: the first, and one past the last.
@@ -157,6 +191,15 @@ pub const Content = struct {
     boxes: []const Box,
     /// Where a line may end. The last is the end of the paragraph.
     breaks: []const wrap.Break,
+    /// The embedding level of each glyph, by UAX #9, or nothing when every
+    /// level is 0 and a line reads as it stands on the long line.
+    levels: []const bidi.Level = &.{},
+    /// The paragraph's level: odd when it reads right to left.
+    base_level: bidi.Level = 0,
+
+    fn isRightToLeft(content: Content) bool {
+        return content.base_level & 1 == 1;
+    }
 
     /// Whether glyph `g` stands for a word separator, where `justify` adds
     /// room, as css-text-3 §7.3 names them.
@@ -240,6 +283,11 @@ pub const Lines = struct {
     /// Whether the walk of a block formatting context with a float set
     /// `around` in the layout running now.
     is_asked: bool = false,
+    /// Room for one line in visual order: its glyphs' levels, starts and
+    /// advances.
+    row_levels: std.ArrayList(bidi.Level) = .empty,
+    row_xs: std.ArrayList(f32) = .empty,
+    row_advances: std.ArrayList(f32) = .empty,
 
     pub const empty: Lines = .{};
 
@@ -254,6 +302,9 @@ pub const Lines = struct {
         lines.extents.deinit(gpa);
         lines.is_present.deinit(gpa);
         lines.around.deinit(gpa);
+        lines.row_levels.deinit(gpa);
+        lines.row_xs.deinit(gpa);
+        lines.row_advances.deinit(gpa);
         lines.* = undefined;
     }
 
@@ -280,7 +331,9 @@ pub const Lines = struct {
         @memset(lines.unit_rects.items, empty_rect);
         @memset(lines.box_rects.items, empty_rect);
         lines.fragments.clearRetainingCapacity();
-        if (lines.around.items.len != 0) return @call(.never_inline, layOutAround, .{ lines, gpa, content, limit, text_align });
+        const side = text_align.physical(content.isRightToLeft());
+        if (lines.around.items.len != 0) return @call(.never_inline, layOutAround, .{ lines, gpa, content, limit, side });
+        if (content.levels.len != 0) return @call(.never_inline, layOutReordered, .{ lines, gpa, content, limit, side });
         try cut(gpa, content.breaks, limit, &lines.lines);
 
         var top: f32 = 0;
@@ -294,8 +347,30 @@ pub const Lines = struct {
             line.top = top;
             on.advance(content.units, line.*);
             @call(.always_inline, stack, .{ lines, content, line, on });
-            @call(.always_inline, alignLine, .{ content, line, limit, text_align, index == last });
+            @call(.always_inline, alignLine, .{ content, line, limit, side, index == last });
             try @call(.always_inline, place, .{ lines, gpa, content, line.*, index == last, on });
+            top += line.height;
+            widest = @max(widest, line.width);
+        }
+        lines.size = .{ .w = @ceil(widest - wrap.tolerance), .h = top };
+    }
+
+    /// `layOut` for a paragraph with levels, whose lines go into visual order
+    /// once they are cut. A loop of its own keeps the loop of every other
+    /// paragraph as it was: one that branched to `placeReordered` cost the
+    /// benchmark's warm paragraph 0.2% more instructions a frame.
+    fn layOutReordered(lines: *Lines, gpa: Allocator, content: Content, limit: f32, side: TextAlign) Allocator.Error!void {
+        try cut(gpa, content.breaks, limit, &lines.lines);
+        var top: f32 = 0;
+        var widest: f32 = 0;
+        const last = lines.lines.items.len - 1;
+        var on: OnLine = .start;
+        for (lines.lines.items, 0..) |*line, index| {
+            line.top = top;
+            on.advance(content.units, line.*);
+            lines.stack(content, line, on);
+            alignLine(content, line, limit, side, index == last);
+            try lines.placeReordered(gpa, content, line.*, index == last, on);
             top += line.height;
             widest = @max(widest, line.width);
         }
@@ -334,7 +409,7 @@ pub const Lines = struct {
             lines.stack(content, line, on);
             alignLine(content, line, band.width(), text_align, is_last);
             line.offset += band.left;
-            try lines.place(gpa, content, line.*, is_last, on);
+            if (content.levels.len != 0) try lines.placeReordered(gpa, content, line.*, is_last, on) else try lines.place(gpa, content, line.*, is_last, on);
             top += line.height;
             widest = @max(widest, line.offset + line.width);
         }
@@ -461,23 +536,32 @@ pub const Lines = struct {
         return lines.shifts.items[p] + offset;
     }
 
-    /// Sets how far `text-align` moves `line` within `limit`.
+    /// Sets how far `text-align` moves `line` within `limit`, with
+    /// `text_align` as `TextAlign.physical` gives it.
     fn alignLine(content: Content, line: *Line, limit: f32, text_align: TextAlign, is_last: bool) void {
         line.offset = 0;
         line.stretch = 0;
         if (std.math.isInf(limit)) return;
         const free = limit - line.width;
-        if (free <= 0) return;
+        // The start of a line too long for its width is at the right in a
+        // paragraph that reads right to left.
+        if (free <= 0) {
+            if (content.isRightToLeft()) line.offset = free;
+            return;
+        }
         switch (text_align) {
-            .start => {},
-            .end => line.offset = free,
+            .left, .start => {},
+            .right, .end => line.offset = free,
             .center => line.offset = free / 2,
             .justify => {
+                if (content.isRightToLeft()) line.offset = free;
                 if (is_last or !line.is_soft) return;
                 var separators: u32 = 0;
                 const end = contentEnd(content, line.*);
                 for (line.first..end) |g| separators += @intFromBool(content.isSeparator(g));
-                if (separators != 0) line.stretch = free / @as(f32, @floatFromInt(separators));
+                if (separators == 0) return;
+                line.offset = 0;
+                line.stretch = free / @as(f32, @floatFromInt(separators));
             },
         }
     }
@@ -558,6 +642,90 @@ pub const Lines = struct {
         }
     }
 
+    /// `place` for a line of a paragraph with levels: the glyphs go where
+    /// `place` puts them, and then into visual order by rules L1 and L2,
+    /// each moved within the room of the stretch it reads in, with the
+    /// white space that hangs at the end of a line that reads right to left
+    /// past its start on the left. The rectangles of the units and the
+    /// fragments of the boxes follow from where the glyphs end up.
+    fn placeReordered(lines: *Lines, gpa: Allocator, content: Content, line: Line, is_last: bool, on: OnLine) Allocator.Error!void {
+        const glyphs = content.glyphs;
+        const baseline = line.top + line.baseline;
+        const boxes = content.boxes.len;
+        const positions = lines.positions.items;
+        var added: f32 = 0;
+        for (content.units[on.first..on.end], on.first..) |unit, unit_index| {
+            const first = @max(unit.first, line.first);
+            const end = @min(unit.end, line.end);
+            if (first >= end) continue;
+            const y = if (unit.is_atomic) baseline + lines.shiftOf(boxes + unit_index) - unit.height else baseline + lines.shiftOf(unit.box);
+            for (first..end) |g| {
+                positions[g] = .{ .x = glyphs[g].x - line.x + line.offset + added, .y = y };
+                if (content.isSeparator(g)) added += line.stretch;
+            }
+        }
+
+        const count = line.end - line.first;
+        try lines.row_levels.resize(gpa, count);
+        try lines.row_xs.resize(gpa, count);
+        try lines.row_advances.resize(gpa, count);
+        const xs = lines.row_xs.items;
+        for (xs, lines.row_advances.items, positions[line.first..line.end], glyphs[line.first..line.end]) |*x, *advance, position, glyph| {
+            x.* = position.x;
+            advance.* = glyph.advance;
+        }
+        LineCache.lineLevels(content.text, glyphs[line.first..line.end], content.levels[line.first..line.end], content.base_level, lines.row_levels.items);
+        bidi.reorderSpans(lines.row_levels.items, xs, lines.row_advances.items);
+        var hang: f32 = 0;
+        if (content.isRightToLeft()) {
+            for (glyphs[contentEnd(content, line)..line.end]) |glyph| hang += glyph.advance;
+        }
+        for (positions[line.first..line.end], xs) |*position, x| position.x = x - hang;
+
+        for (content.units[on.first..on.end], on.first..) |unit, unit_index| {
+            const first = @max(unit.first, line.first);
+            const end = @min(unit.end, line.end);
+            if (first >= end) continue;
+            if (unit.is_atomic) {
+                const at = positions[first];
+                cover(&lines.unit_rects.items[unit_index], .{ .x = at.x, .y = at.y, .w = glyphs[first].advance, .h = unit.height });
+                continue;
+            }
+            const left, const right = extentOf(glyphs, positions, first, end);
+            const y = positions[first].y;
+            cover(&lines.unit_rects.items[unit_index], .{ .x = left, .y = y - unit.ascent, .w = right - left, .h = unit.ascent + unit.descent });
+        }
+
+        for (content.boxes[1..], 1..) |box, b| {
+            if (!lines.is_present.items[b]) continue;
+            const starts = box.first >= line.first and (box.first < line.end or (is_last and box.first == line.end));
+            const ends = box.end <= line.end and (box.end > line.first or box.first == box.end);
+            const first = @max(box.first, line.first);
+            const end = @min(box.end, line.end);
+            var left, var right = if (first < end) extentOf(glyphs, positions, first, end) else at: {
+                const pen = penAt(content, line, box.first, box.start_x);
+                break :at [2]f32{ pen, pen };
+            };
+            // The start edge goes on the side the box's own direction
+            // starts, and the end edge on the other.
+            const left_edge, const right_edge = switch (box.direction) {
+                .left_to_right => [2]bool{ starts, ends },
+                .right_to_left => [2]bool{ ends, starts },
+            };
+            if (left_edge) left -= box.padding.left;
+            if (right_edge) right += box.padding.right;
+            const y = baseline + lines.shiftOf(b);
+            const rect: geometry.Rect = .{
+                .x = left,
+                .y = y - box.ascent - box.padding.top,
+                .w = @max(right - left, 0),
+                .h = box.ascent + box.descent + box.padding.top + box.padding.bottom,
+            };
+            try lines.fragments.append(gpa, .{ .box = @intCast(b), .rect = rect });
+            if (lines.box_rects.items[b].w < 0) lines.box_rects.items[b] = rect;
+        }
+    }
+
     /// Where the pen at glyph `g` of `line`, which stood at `x` on the long
     /// line, ends up: moved to the line's start and by the separators
     /// before `g`.
@@ -571,6 +739,18 @@ pub const Lines = struct {
 };
 
 const empty_rect: geometry.Rect = .{ .x = 0, .y = 0, .w = -1, .h = -1 };
+
+/// The leftmost and the rightmost edge of the glyphs from `first` up to
+/// `end` where they are placed.
+fn extentOf(glyphs: []const text.ShapedGlyph, positions: []const geometry.Point, first: usize, end: usize) [2]f32 {
+    var left = std.math.inf(f32);
+    var right = -std.math.inf(f32);
+    for (glyphs[first..end], positions[first..end]) |glyph, position| {
+        left = @min(left, position.x);
+        right = @max(right, position.x + glyph.advance);
+    }
+    return .{ left, right };
+}
 
 /// The units that may be on a line: those from `first` up to `end`, which
 /// hold every unit with a glyph on it, and between them only units with no
@@ -753,6 +933,10 @@ pub const Shaped = struct {
     units: std.ArrayList(Unit) = .empty,
     boxes: std.ArrayList(Box) = .empty,
     breaks: std.ArrayList(wrap.Break) = .empty,
+    /// The level of each glyph, or nothing when all are 0, and the
+    /// paragraph's level.
+    levels: std.ArrayList(bidi.Level) = .empty,
+    base_level: bidi.Level = 0,
 
     pub const empty: Shaped = .{};
 
@@ -763,6 +947,7 @@ pub const Shaped = struct {
         shaped.units.deinit(gpa);
         shaped.boxes.deinit(gpa);
         shaped.breaks.deinit(gpa);
+        shaped.levels.deinit(gpa);
         shaped.* = undefined;
     }
 
@@ -774,6 +959,8 @@ pub const Shaped = struct {
         shaped.units.clearRetainingCapacity();
         shaped.boxes.clearRetainingCapacity();
         shaped.breaks.clearRetainingCapacity();
+        shaped.levels.clearRetainingCapacity();
+        shaped.base_level = 0;
     }
 
     pub fn content(shaped: *const Shaped) Content {
@@ -784,6 +971,8 @@ pub const Shaped = struct {
             .units = shaped.units.items,
             .boxes = shaped.boxes.items,
             .breaks = shaped.breaks.items,
+            .levels = shaped.levels.items,
+            .base_level = shaped.base_level,
         };
     }
 };
@@ -1006,6 +1195,11 @@ pub const Scratch = struct {
     opportunities: std.ArrayList(line_break.Break) = .empty,
     edges: std.ArrayList(Edge) = .empty,
     open_boxes: std.ArrayList(u32) = .empty,
+    /// Where UAX #9 works for the paragraph being built, the controls its
+    /// boxes put into its text, and the level of each byte.
+    bidi: bidi.Scratch = .empty,
+    controls: std.ArrayList(bidi.Control) = .empty,
+    byte_levels: std.ArrayList(bidi.Level) = .empty,
 
     pub fn deinit(scratch: *Scratch) void {
         const gpa = scratch.gpa;
@@ -1020,6 +1214,9 @@ pub const Scratch = struct {
         scratch.opportunities.deinit(gpa);
         scratch.edges.deinit(gpa);
         scratch.open_boxes.deinit(gpa);
+        scratch.bidi.deinit(gpa);
+        scratch.controls.deinit(gpa);
+        scratch.byte_levels.deinit(gpa);
         scratch.* = undefined;
     }
 
@@ -1034,6 +1231,21 @@ pub const Scratch = struct {
     pub fn alignmentOf(scratch: *const Scratch, node: u32) VerticalAlign {
         const found = std.sort.binarySearch(Tape.InlineAlign, scratch.alignments.items, node, orderAlignment) orelse return .baseline;
         return scratch.alignments.items[found].vertical_align;
+    }
+
+    /// The embedding or isolate element `node` declared.
+    pub fn embeddingOf(scratch: *const Scratch, node: u32) UnicodeBidi {
+        const found = std.sort.binarySearch(Tape.InlineAlign, scratch.alignments.items, node, orderAlignment) orelse return .normal;
+        return scratch.alignments.items[found].unicode_bidi;
+    }
+
+    /// What element `node` declared of its place on its line, its vertical
+    /// alignment and its embedding, as one number for a paragraph's inputs,
+    /// 0 when it declared neither.
+    pub fn placeOf(scratch: *const Scratch, node: u32) u32 {
+        const found = std.sort.binarySearch(Tape.InlineAlign, scratch.alignments.items, node, orderAlignment) orelse return 0;
+        const record = scratch.alignments.items[found];
+        return @backingInt(record.vertical_align) | (@as(u32, @backingInt(record.unicode_bidi)) << 8);
     }
 };
 
@@ -1332,6 +1544,103 @@ test "text-align moves a line to the end or to the middle of its width" {
         try testing.expectEqual(offset, glyphs[0].x);
         try testing.expectEqual(offset + 32, glyphs[3].x);
     }
+}
+
+/// The left edge of each glyph record of `window`, in paint order.
+fn glyphLefts(window: *TestWindow, gpa: Allocator) ![]f32 {
+    const rects = try glyphRects(window, gpa);
+    defer gpa.free(rects);
+    const lefts = try gpa.alloc(f32, rects.len);
+    for (lefts, rects) |*left, rect| left.* = rect.x;
+    return lefts;
+}
+
+fn declareHebrew(ui: *Ui, _: TestProps) void {
+    ui.styleDirection(.right_to_left);
+    ui.write("\u{5d0}\u{5d1}\u{5d2} ", .{});
+    ui.write("\u{5d3}\u{5d4}", .{ .weight = .bold });
+}
+
+test "a paragraph that reads right to left starts each line at the right, and its runs read right to left" {
+    // Six glyphs 8 wide in 80: text-align start leaves 32 on the left, and
+    // the first letter of the text stands at the right.
+    var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareHebrew), .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    const lefts = try glyphLefts(&window, testing.allocator);
+    defer testing.allocator.free(lefts);
+    try testing.expectEqualSlices(f32, &.{ 72, 64, 56, 40, 32 }, lefts);
+
+    // `end` and `left` put the line at the left.
+    for ([_]TextAlign{ .end, .left }) |value| {
+        var left_window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareHebrew), .{ .text_align = value }, .{});
+        defer left_window.deinit();
+        try left_window.frame();
+        const moved = try glyphLefts(&left_window, testing.allocator);
+        defer testing.allocator.free(moved);
+        try testing.expectEqualSlices(f32, &.{ 40, 32, 24, 8, 0 }, moved);
+    }
+}
+
+fn declareMixed(ui: *Ui, _: TestProps) void {
+    ui.write("ab ", .{});
+    ui.write("\u{5d0}\u{5d1}", .{ .weight = .bold });
+    ui.write(" cd", .{});
+}
+
+test "a Hebrew run in a paragraph that reads left to right stands reversed in its place" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareMixed), .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    const lefts = try glyphLefts(&window, testing.allocator);
+    defer testing.allocator.free(lefts);
+    try testing.expectEqualSlices(f32, &.{ 0, 8, 32, 24, 48, 56 }, lefts);
+}
+
+fn declareIsolated(ui: *Ui, props: TestProps) void {
+    ui.write("x", .{});
+    const span = ui.open(.{});
+    if (props.second == .bold) ui.embedInline(.isolate);
+    ui.styleDirection(.right_to_left);
+    ui.write("\u{5d0}", .{});
+    ui.close(span);
+    ui.write(" 3", .{});
+}
+
+test "an inline box with unicode-bidi isolate keeps a number after it out of its right-to-left text" {
+    // Without the isolate the number after the Hebrew letter joins its
+    // run and reads before it: "x 3 א".
+    var plain: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareIsolated), .{}, .{});
+    defer plain.deinit();
+    try plain.frame();
+    const joined = try glyphLefts(&plain, testing.allocator);
+    defer testing.allocator.free(joined);
+    try testing.expectEqualSlices(f32, &.{ 0, 24, 8 }, joined);
+
+    // Isolated, the number reads after the letter, at level 0: "x א 3".
+    var isolated: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareIsolated), .{ .second = .bold }, .{});
+    defer isolated.deinit();
+    try isolated.frame();
+    const apart = try glyphLefts(&isolated, testing.allocator);
+    defer testing.allocator.free(apart);
+    try testing.expectEqualSlices(f32, &.{ 0, 8, 24 }, apart);
+}
+
+fn declareOverride(ui: *Ui, _: TestProps) void {
+    const span = ui.open(.{});
+    ui.embedInline(.bidi_override);
+    ui.styleDirection(.right_to_left);
+    ui.write("abc", .{});
+    ui.close(span);
+}
+
+test "an inline box with bidi-override reads Latin letters right to left" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareOverride), .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    const lefts = try glyphLefts(&window, testing.allocator);
+    defer testing.allocator.free(lefts);
+    try testing.expectEqualSlices(f32, &.{ 16, 8, 0 }, lefts);
 }
 
 test "justify shares a line's room among its word separators, and leaves the last line at the start" {
