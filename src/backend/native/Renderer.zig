@@ -140,7 +140,8 @@ pub const Context = struct {
 /// The CPU's renderer of a window's first frames, and what the Vulkan
 /// renderer needs from it to take over.
 const StandIn = struct {
-    software: Software,
+    /// Null once the Vulkan renderer is being made.
+    software: ?Software,
     /// Shows what `software` drew on the window's surface, once the first
     /// frame has made it.
     image: ?Wayland.SharedImage = null,
@@ -165,7 +166,7 @@ const StandIn = struct {
         if (stand_in.image) |*image| image.deinit();
         stand_in.uploads.deinit(gpa);
         stand_in.upload_bytes.deinit(gpa);
-        stand_in.software.deinit();
+        if (stand_in.software) |*software| software.deinit();
         stand_in.* = undefined;
     }
 
@@ -232,7 +233,8 @@ pub fn resize(renderer: *Renderer, size: [2]u32) !void {
     renderer.size = size;
     if (renderer.vulkan) |*vulkan| return vulkan.resize(size);
     if (renderer.stand_in) |*stand_in| {
-        if (!std.mem.eql(u32, &stand_in.software.size, &size)) try stand_in.software.resize(size);
+        const software = &(stand_in.software orelse return);
+        if (!std.mem.eql(u32, &software.size, &size)) try software.resize(size);
     }
 }
 
@@ -246,7 +248,8 @@ pub fn draw(renderer: *Renderer, drawn: *const Scene) !void {
         return;
     }
     const stand_in = &renderer.stand_in.?;
-    if (stand_in.wake == null or renderer.context.isDone()) return renderer.takeOver(drawn);
+    if (stand_in.wake == null or stand_in.software == null or renderer.context.isDone()) return renderer.takeOver(drawn);
+    const software = &stand_in.software.?;
     if (stand_in.image == null) {
         stand_in.image = Wayland.SharedImage.init(renderer.io, renderer.surface) catch |err| switch (err) {
             // Waiting for the GPU then is all there is to do.
@@ -254,9 +257,9 @@ pub fn draw(renderer: *Renderer, drawn: *const Scene) !void {
             error.OutOfMemory, error.NoSurface, error.ConnectionLost => |other| return other,
         };
     }
-    try stand_in.software.draw(drawn);
+    try software.draw(drawn);
     try stand_in.keepUploads(renderer.gpa, drawn);
-    try stand_in.image.?.show(stand_in.software.pixels(), stand_in.software.size);
+    try stand_in.image.?.show(software.pixels(), software.size);
     stand_in.last = drawn;
     renderer.has_present = true;
 }
@@ -280,6 +283,11 @@ pub fn redraw(renderer: *Renderer) !void {
 fn takeOver(renderer: *Renderer, drawn: *const Scene) !void {
     const gpa = renderer.gpa;
     const stand_in = &renderer.stand_in.?;
+    // The CPU's image and atlases go first. A driver whose cache holds no
+    // shaders for the program takes a few hundred milliseconds to make the
+    // Vulkan renderer, and the window shows what the compositor kept.
+    if (stand_in.software) |*software| software.deinit();
+    stand_in.software = null;
     renderer.vulkan = try .init(gpa, renderer.io, try renderer.context.get(), renderer.surface, renderer.size);
     const vulkan = &renderer.vulkan.?;
     if (stand_in.uploads.items.len == 0) {
