@@ -120,10 +120,16 @@ pub const Class = struct {
 pub const Line = struct {
     text_align: ?inline_layout.TextAlign = null,
     vertical_align: ?inline_layout.VerticalAlign = null,
+    /// Which way the texts inside read, which `Ui.styleDirection` takes:
+    /// CSS's `direction` (css-writing-modes-4 §2.1).
+    direction: ?text.bidi.Direction = null,
+    /// What a paragraph's look takes as its `unicode_bidi`, and what an
+    /// inline box gives `Ui.embedInline`: CSS's `unicode-bidi` (§2.2).
+    unicode_bidi: ?text.bidi.UnicodeBidi = null,
 
     /// The look of a paragraph that this class styles.
     pub fn look(line: Line) inline_layout.Look {
-        return .{ .text_align = line.text_align orelse .start };
+        return .{ .text_align = line.text_align orelse .start, .unicode_bidi = line.unicode_bidi orelse .normal };
     }
 };
 
@@ -1313,6 +1319,13 @@ const Builder = struct {
             entry.class.line.text_align = values.keyword(inline_layout.TextAlign, &.{
                 .{ "start", .start }, .{ "left", .left },     .{ "end", .end },
                 .{ "right", .right }, .{ "center", .center }, .{ "justify", .justify },
+            }) orelse return false;
+        } else if (eql(u8, property, "direction")) {
+            entry.class.line.direction = values.keyword(text.bidi.Direction, &.{ .{ "ltr", .left_to_right }, .{ "rtl", .right_to_left } }) orelse return false;
+        } else if (eql(u8, property, "unicode-bidi")) {
+            entry.class.line.unicode_bidi = values.keyword(text.bidi.UnicodeBidi, &.{
+                .{ "normal", .normal },               .{ "embed", .embed },                       .{ "isolate", .isolate },
+                .{ "bidi-override", .bidi_override }, .{ "isolate-override", .isolate_override }, .{ "plaintext", .plaintext },
             }) orelse return false;
         } else if (eql(u8, property, "vertical-align")) {
             const vertical_align = values.keyword(inline_layout.VerticalAlign, &.{
@@ -4801,6 +4814,28 @@ test "a border's sides and their widths, with each side's style and color" {
     // A side's own color over a border that the class gives none waits
     // for the cascade, as `border-top-color` does.
     try expectReasons(app, &.{ .context, .context });
+}
+
+test "direction and unicode-bidi set which way a class's texts read and what its box opens" {
+    const app = comptime sheet(
+        \\.rtl { direction: rtl } .ltr { direction: ltr; unicode-bidi: embed } .alone { unicode-bidi: isolate }
+        \\.plain { unicode-bidi: plaintext } .over { unicode-bidi: bidi-override } .both { unicode-bidi: isolate-override }
+        \\.bad { direction: up; unicode-bidi: sideways }
+    );
+    try std.testing.expectEqual(text.bidi.Direction.right_to_left, app.class("rtl").line.direction.?);
+    try std.testing.expectEqual(text.bidi.Direction.left_to_right, app.class("ltr").line.direction.?);
+    try std.testing.expectEqual(text.bidi.UnicodeBidi.embed, app.class("ltr").line.unicode_bidi.?);
+    try std.testing.expectEqual(text.bidi.UnicodeBidi.isolate, app.class("alone").line.unicode_bidi.?);
+    try std.testing.expectEqual(text.bidi.UnicodeBidi.bidi_override, app.class("over").line.unicode_bidi.?);
+    try std.testing.expectEqual(text.bidi.UnicodeBidi.isolate_override, app.class("both").line.unicode_bidi.?);
+    // A paragraph takes `unicode-bidi` in its look.
+    try std.testing.expectEqual(inline_layout.Look{ .unicode_bidi = .plaintext }, app.class("plain").line.look());
+    // Two classes merge their lines field by field.
+    const merged = app.class("rtl").with(app.class("alone")).line;
+    try std.testing.expectEqual(text.bidi.Direction.right_to_left, merged.direction.?);
+    try std.testing.expectEqual(text.bidi.UnicodeBidi.isolate, merged.unicode_bidi.?);
+    try std.testing.expectEqual(null, app.class("bad").line.direction);
+    try expectReasons(app, &.{ .value, .value });
 }
 
 test "text-align and vertical-align set where a paragraph puts its lines and where an element stands on one" {

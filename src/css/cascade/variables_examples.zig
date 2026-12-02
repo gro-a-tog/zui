@@ -185,7 +185,7 @@ const Handing = struct {
 
 /// The style the cascade computed for the first element of view `row`.
 fn first(window: *const TestWindow, row: u32) Style {
-    return .declared(&window.core.views.items(.tape)[row], 0);
+    return window.core.styles.?.declaredOf(&window.core.views.items(.tape)[row], 0) catch @panic("out of memory");
 }
 
 test "a custom property reaches a view mounted inside, which a change restyles with no body" {

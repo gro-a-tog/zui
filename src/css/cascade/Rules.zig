@@ -1358,6 +1358,8 @@ pub fn valueOf(property: Style.Property, named: classes.Compiled.Named) ?Style.V
         .height => .{ .extent = .{ .sizing = box.height orelse return null, .offset = box.height_offset orelse 0 } },
         .text_align => .{ .text_align = named.class.line.text_align orelse return null },
         .vertical_align => .{ .vertical_align = named.class.line.vertical_align orelse return null },
+        .text_direction => .{ .text_direction = named.class.line.direction orelse return null },
+        .unicode_bidi => .{ .unicode_bidi = named.class.line.unicode_bidi orelse return null },
         .padding_top => .{ .length = (box.padding orelse return null).top },
         .padding_right => .{ .length = (box.padding orelse return null).right },
         .padding_bottom => .{ .length = (box.padding orelse return null).bottom },
@@ -1368,7 +1370,7 @@ pub fn valueOf(property: Style.Property, named: classes.Compiled.Named) ?Style.V
         .border_left_width => .{ .length = (box.border.widths orelse return null).left },
         inline else => |tag| {
             const name = @tagName(tag);
-            const T = @FieldType(Style, name);
+            const T = Style.FieldOf(tag);
             if (comptime @hasField(classes.Longhands, name)) return .of(T, @field(named.longhands, name) orelse return null);
             return .of(T, @field(box, name) orelse return null);
         },

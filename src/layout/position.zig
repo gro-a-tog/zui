@@ -1521,6 +1521,36 @@ test "a relative element moves by its insets, and its siblings stay where flow p
     });
 }
 
+/// An absolute element whose insets and outline follow the body's state:
+/// the body points the box at variables of its own, which live only until
+/// `open` returns, since the tape keeps a copy.
+const Following = struct {
+    pub const Props = struct { left: *const f32 };
+
+    pub fn render(_: *Following, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const inset: style.Inset = .{ .top = fixed(5), .left = fixed(props.left.*) };
+        const outline: style.Outline = .{ .width = props.left.* / 10, .color = blue };
+        declare(ui, sized(20, 10, red, .{ .position = .absolute, .inset = &inset, .outline = &outline }));
+    }
+};
+
+test "a body that sets an element's insets from its state moves the element in the next frame" {
+    var left: f32 = 10;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Following, .{ .left = &left }, small);
+    defer window.deinit();
+    try window.frame();
+    const tape = &window.core.views.items(.tape)[0];
+    try testing.expectEqual(Rect{ .x = 10, .y = 5, .w = 20, .h = 10 }, tape.nodes.items(.rect)[1]);
+    try testing.expectEqual(1, tape.decors.items[0].effect.outline.?.width);
+    left = 40;
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(Rect{ .x = 40, .y = 5, .w = 20, .h = 10 }, tape.nodes.items(.rect)[1]);
+    try testing.expectEqual(4, tape.decors.items[0].effect.outline.?.width);
+}
+
 const OutOfFlow = struct {
     pub const Props = struct {};
 

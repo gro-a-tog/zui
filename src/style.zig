@@ -1550,6 +1550,29 @@ test "a partial sets only the fields it names inside a struct of styles" {
     try std.testing.expectEqual(Look{ .border_color = .rgb(0x444444) }, box.with(.{ .hover = .{ .background = @as(?Color, null) } }).hover);
 }
 
+test "a box points at its grid lines, its insets and its outline, which a partial sets whole" {
+    const outline: Outline = .{ .width = 2, .color = .rgb(0x111111) };
+    const base: Box = .{ .grid_column = &.lines(1, 3), .inset = &.{ .top = .{ .fixed = 4 } }, .outline = &outline };
+    // A partial that sets none keeps what the box points at, and one that
+    // sets a placement replaces it whole, as it replaced the value whole
+    // when the box held it.
+    try std.testing.expectEqual(base, base.with(.{ .padding = .all(2) }).with(.{ .padding = .all(0) }));
+    const moved = base.with(.{ .grid_column = &.lines(2, 4), .grid_row = &.span(2), .inset = &.{ .left = .{ .fixed = 1 } } });
+    try std.testing.expectEqual(grid.Placement.lines(2, 4), moved.grid_column.?.*);
+    try std.testing.expectEqual(grid.Placement.span(2), moved.grid_row.?.*);
+    try std.testing.expectEqual(Inset{ .left = .{ .fixed = 1 } }, moved.inset.?.*);
+    try std.testing.expectEqual(&outline, moved.outline.?);
+    // A partial sets one back to none with null, and an element in no grid
+    // and with placements at `auto` keeps no grid record.
+    try std.testing.expectEqual(null, moved.with(.{ .grid_column = @as(?*const grid.Placement, null) }).grid_column);
+    try std.testing.expect(base.isGrid());
+    try std.testing.expect(!(Box{ .grid_column = &.{} }).isGrid());
+    // A merge of classes known at compile time folds to one constant.
+    const folded = comptime (Box{}).with(.{ .inset = &.zero }).with(merge(Box, .{ .grid_row = &.lines(1, 2) }, .{ .outline = &.{ .width = 2 } }));
+    comptime std.debug.assert(folded.inset.?.top.fixed == 0);
+    comptime std.debug.assert(folded.grid_row.?.end.nth.index == 2);
+}
+
 test "a disabled box asks for no input and no look, and keeps its shape" {
     const button: Box = .{ .clickable = true, .focusable = true, .hover = .{ .background = .rgb(0x111111) } };
     try std.testing.expect(button.isTarget());

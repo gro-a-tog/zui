@@ -66,7 +66,7 @@ pub fn find(window: *const TestWindow, id: Tape.Id) u32 {
 
 /// What the cascade computed for the element named `id`.
 pub fn computed(window: *const TestWindow, id: Tape.Id) Style {
-    return Style.declared(&window.core.views.items(.tape)[Core.root], find(window, id));
+    return window.core.styles.?.declaredOf(&window.core.views.items(.tape)[Core.root], find(window, id)) catch @panic("out of memory");
 }
 
 /// The inherited values the element named `id` computed and hands down.
