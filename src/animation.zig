@@ -2388,3 +2388,24 @@ test "a sheet's transition along a linear() easing moves as its points say" {
     }
     try testing.expect(!driver.window.hasFrameTimers());
 }
+
+test "a transition written straight inside a nested @media rule moves what a state rule changes (CSS Nesting §nested-group-rules)" {
+    var on = false;
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Sheeted, .{ .on = &on, .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet =
+        \\.swatch { width: 100px; height: 50px; @media (min-width: 200px) { transition: width 1s linear; } }
+        \\.swatch:open { width: 200px; }
+    });
+    on = true;
+    driver.window.invalidate();
+    try harness.advance(.zero);
+    try testing.expectEqual(@as(f32, 100), (try sheetedSwatch(driver)).rect.w);
+    try harness.advance(.fromMilliseconds(250));
+    try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
+    try testing.expectEqual(@as(f32, 125), (try sheetedSwatch(driver)).rect.w);
+    try harness.advance(.fromMilliseconds(750));
+    try testing.expectEqual(@as(f32, 200), (try sheetedSwatch(driver)).rect.w);
+    try testing.expect(!driver.window.hasFrameTimers());
+}

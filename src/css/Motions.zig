@@ -32,6 +32,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const classes = @import("classes.zig");
+const Index = @import("match/Index.zig");
 const Rules = @import("cascade/Rules.zig");
 const Sheet = @import("Sheet.zig");
 const tokenizer = @import("tokenizer.zig");
@@ -112,7 +113,7 @@ pub const Built = struct {
 /// Reads the keyframes and the motion declarations of `rules`, whose sheet
 /// it keeps pointers into, so `rules` outlives it.
 pub fn init(gpa: Allocator, rules: *const Rules) Allocator.Error!Motions {
-    var builder: Builder = .{ .gpa = gpa, .sheet = &rules.sheet, .skipped = rules.skipped, .layers = rules.layers, .arena = .init(gpa) };
+    var builder: Builder = .{ .gpa = gpa, .sheet = &rules.sheet, .index = &rules.index, .skipped = rules.skipped, .layers = rules.layers, .arena = .init(gpa) };
     errdefer builder.deinitOutput();
     defer builder.keyframe_layers.deinit(gpa);
     try builder.readKeyframes();
@@ -490,6 +491,9 @@ fn countOf(cursor: Cursor, part: Cursor.Part) ?f32 {
 const Builder = struct {
     gpa: Allocator,
     sheet: *const Sheet,
+    /// Which rules the cascade's index gives entries with declarations of
+    /// their own.
+    index: *const Index,
     /// What `Rules` skipped, in the order of their declarations, among them
     /// the declarations of every rule that does not apply.
     skipped: []const Rules.Skipped,
@@ -689,17 +693,19 @@ const Builder = struct {
         }
     }
 
-    /// Reads every declaration of motion in a style rule that applies, rule
-    /// by rule: the rules that `Rules` applies, those inside `@media` and
+    /// Reads every declaration of motion in a rule that applies, rule by
+    /// rule: the rules that `Rules` applies, those inside `@media` and
     /// `@container` among them, whose entries the cascade passes on to
     /// `resolve` only while their conditions hold (css-conditional-3
-    /// §processing).
+    /// §processing), and a group rule nested in a style rule, whose
+    /// declarations straight inside it apply as the style rule's do behind
+    /// its condition (CSS Nesting §nested-group-rules).
     fn readDeclarations(b: *Builder) Allocator.Error!void {
         const sheet = b.sheet;
         b.runs = try b.gpa.alloc(Sheet.Range, sheet.rules.len);
         @memset(b.runs, .empty);
         for (sheet.rules, 0..) |rule, r| {
-            if (rule.kind != .style) continue;
+            if (!b.index.hasDeclarations(@intCast(r))) continue;
             const start: u32 = @intCast(b.reads.items.len);
             try b.readRun(rule.declarations);
             var inside = sheet.children(@intCast(r));
@@ -1316,4 +1322,27 @@ test "of two keyframes of one name, the one in the later layer wins, css-cascade
     const sets = built.animation.?.keyframes.properties();
     try testing.expect(sets.contains(.width));
     try testing.expect(!sets.contains(.height));
+}
+
+test "a transition straight inside a group rule nested in a style rule is read behind that rule's condition (CSS Nesting §nested-group-rules)" {
+    var rules: Rules = undefined;
+    var motions = try motionsOf(
+        \\.a { width: 10px; @media (min-width: 100px) { transition: width 2s; } }
+        \\.b { @supports (display: no-such-thing) { transition: width 4s; } }
+    , &rules);
+    defer rules.deinit(testing.allocator);
+    defer motions.deinit(testing.allocator);
+    // The false `@supports` reads nothing.
+    try testing.expectEqual(1, motions.reads.len);
+    // Every entry of `.a`, its own and its nested rule's.
+    var entries: [4]u32 = undefined;
+    var len: usize = 0;
+    for (rules.index.entries, 0..) |entry, i| {
+        if (entry.rule < 2) {
+            entries[len] = @intCast(i);
+            len += 1;
+        }
+    }
+    const built = try motions.resolve(testing.allocator, &rules, entries[0..len]);
+    try testing.expectEqual(std.Io.Duration.fromSeconds(2), built.transition.?.timing.eased.duration);
 }
