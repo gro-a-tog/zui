@@ -917,7 +917,7 @@ fn Pass(
             const columns = pass.columns;
             const layout = &columns.layout[n];
             const flexbox = columns.flexboxOf(n);
-            const is_in_flow = pass.scratch.block.entries.items[n].is_in_flow and flexbox.display == .block and layout.scroll == .none;
+            const is_in_flow = pass.scratch.block.entries.items[n].is_in_flow and flexbox.display.isPlainBlock() and layout.scroll == .none;
             if (!is_in_flow) return .{ .top = false, .bottom = false, .through = false };
             const is_auto = switch (layout.height) {
                 .fit => |fit| fit.min <= 0,
@@ -981,12 +981,14 @@ fn Pass(
 
         /// The height of child `c`, whose height is a percent: of
         /// `definite`, the content box of its parent where that has a height
-        /// of its own, and as if it were `auto` otherwise.
+        /// of its own, and as if it were `auto` otherwise. A percent of a
+        /// definite height is definite.
         fn percentHeight(pass: Self, c: usize, definite: ?f32) Error!f32 {
             const columns = pass.columns;
             const layout = &columns.layout[c];
             const flexbox = columns.flexboxOf(c);
             const extra = boxExtra(flexbox, layout.padding.top + layout.padding.bottom);
+            pass.scratch.block.entries.items[c].has_definite_height = definite != null;
             const height = if (definite) |known|
                 @max(layout.height.percent * known + flexbox.height_offset, 0) + extra
             else
@@ -1088,12 +1090,57 @@ fn Pass(
                 .vertical => {
                     const layout = &columns.layout[n];
                     const width = @max(columns.rect[n].w - layout.padding.left - layout.padding.right, 0);
+                    if (pass.isDefiniteLate(n)) try pass.resolvePercentHeights(n, inner);
                     var stack: block.Stack = .init(pass.blockJoins(n).top, .empty);
                     var c = n + 1;
                     while (c < columns.end[n]) : (c = columns.end[c]) {
                         columns.rect[c].y = start + stack.place(pass.marginsOf(c, width), columns.rect[c].h);
                     }
                 },
+            }
+        }
+
+        /// Whether block container `n` has a definite height, as
+        /// css-sizing-3 section 2.1 defines one, that is known only once
+        /// its parent has placed it: a percent of a definite height (CSS
+        /// 2.2 section 10.5), or a flex item that grows or stretches
+        /// (css-flexbox-1 section 9.8). A fixed height is known before, and
+        /// `blockHeight` gives the children their percents of it.
+        fn isDefiniteLate(pass: Self, n: usize) bool {
+            const entry = pass.scratch.block.entries.items[n];
+            return switch (pass.columns.layout[n].height) {
+                .percent, .fit => entry.has_definite_height,
+                .grow => n != 0 and !entry.is_in_flow,
+                .fixed => false,
+            };
+        }
+
+        /// Marks the items of flex container `n`, which `items` walks, as of
+        /// a definite height where `n` lays them out down a definite height
+        /// of its own, as css-flexbox-1 section 9.8 has a post-flexing main
+        /// size. Only a tape with a block container keeps the marks, which
+        /// only a block container reads.
+        fn markDefiniteItems(pass: Self, n: usize, items: Items) void {
+            const entries = pass.scratch.block.entries.items;
+            if (n >= entries.len) return;
+            const is_definite = switch (pass.columns.layout[n].height) {
+                .fixed => true,
+                .percent, .fit => entries[n].has_definite_height,
+                .grow => n != 0 and !entries[n].is_in_flow,
+            };
+            if (!is_definite) return;
+            var each = items;
+            while (each.next()) |c| entries[c].has_definite_height = true;
+        }
+
+        /// Gives each child of block container `n` whose height is a
+        /// percent its part of `inner`, the definite height of the content
+        /// box of `n`, before the children stack.
+        fn resolvePercentHeights(pass: Self, n: usize, inner: f32) Error!void {
+            const columns = pass.columns;
+            var c = n + 1;
+            while (c < columns.end[n]) : (c = columns.end[c]) {
+                if (columns.layout[c].height == .percent) columns.rect[c].h = try pass.percentHeight(c, inner);
             }
         }
 
@@ -1151,7 +1198,7 @@ fn Pass(
             const columns = pass.columns;
             if (columns.kind[c] != .box or !columns.isBlock(c)) return false;
             const flexbox = columns.flexboxOf(c);
-            return pass.scratch.block.entries.items[c].is_in_flow and flexbox.display == .block and columns.layout[c].scroll == .none;
+            return pass.scratch.block.entries.items[c].is_in_flow and flexbox.display.isPlainBlock() and columns.layout[c].scroll == .none;
         }
 
         /// `blockContent` across, for a block container whose children may
@@ -1216,6 +1263,7 @@ fn Pass(
                     if (std.math.isNan(offsets[n + 1])) {
                         const layout = &columns.layout[n];
                         const width = @max(columns.rect[n].w - layout.padding.left - layout.padding.right, 0);
+                        if (pass.isDefiniteLate(n)) try pass.resolvePercentHeights(n, inner);
                         var stack: block.Stack = .init(pass.blockJoins(n).top, .empty);
                         var c = n + 1;
                         while (c < columns.end[n]) : (c = columns.end[c]) {
@@ -1809,6 +1857,7 @@ fn Pass(
             const items: Items = .init(columns, n);
             var each = items;
             while (each.next()) |c| try pass.prepare(axis, c, inner);
+            if (axis == .vertical) pass.markDefiniteItems(n, items);
 
             const is_multi = flexbox.wrap != .nowrap;
             const gap = pass.mainGap(n, inner);
@@ -2774,6 +2823,12 @@ fn Pass(
                 const at = line_start + before + offset;
                 axis.extent(rect).* = size;
                 axis.position(rect).* = if (mirror) bounds.start + bounds.start + bounds.inner - at - size else at;
+                // css-flexbox-1 section 9.8: a stretched item's height is
+                // definite, which a percent height inside it is of.
+                if (axis == .vertical and alignment == .stretch and axis.sizing(layout) == .fit and !has_auto) {
+                    const entries = pass.scratch.block.entries.items;
+                    if (c < entries.len) entries[c].has_definite_height = true;
+                }
             }
         }
 
@@ -2814,7 +2869,8 @@ fn gridAxis(comptime axis: Axis) css_grid.Axis {
 /// parts come back here through `runInFlow`.
 ///
 /// Before the passes, each view mounted inside a paragraph is asked for the
-/// size of its content, which is the size it takes on its line.
+/// size of its content, which is the size it takes on its line, and each
+/// float and atomic inline among a paragraph's runs is laid out on its own.
 fn runParagraphs(
     comptime positioned: bool,
     comptime Error: type,
@@ -2825,11 +2881,6 @@ fn runParagraphs(
 ) Error!geometry.Size {
     if (positioned and tape.declaredPositions().len != 0) return css_position.run(Error, tape, space, context, leafSize);
     const paragraphs = tape.paragraphScratch().?;
-    if (hasFloatRecord(tape.flexboxes.items)) {
-        try sizeFloats(Error, paragraphs, tape, space.scale, context, leafSize);
-    } else {
-        forgetFloats(paragraphs);
-    }
     try gatherParagraphs(paragraphs, tape);
     const nodes = tape.nodes.slice();
     if (nodes.len == 0) return .{};
@@ -2843,6 +2894,14 @@ fn runParagraphs(
             if (kinds[n] != .slot) continue;
             kept.sizes.items[n - found.node - 1] = try leafSize(context, @fromBackingInt(@intCast(n)), null);
         }
+    }
+    // The parts share the layout scratch of the tape, which the passes use,
+    // so they lay out before the passes.
+    const has_parts = hasPartRecord(tape.flexboxes.items);
+    if (has_parts) {
+        try sizeFloats(Error, paragraphs, tape, space.scale, context, leafSize);
+    } else {
+        forgetFloats(paragraphs);
     }
 
     const copy = &paragraphs.copy;
@@ -2858,6 +2917,9 @@ fn runParagraphs(
     // is laid out again with none, as the whole copy is, which happens on
     // the frame it leaves the last context with a float.
     if (floats != null and dropUnasked(paragraphs)) size = try runCopy(Error, copy, space, leaf, Leaf.size);
+    // A float or an atomic inline sized in another width than its
+    // paragraph's is sized again in that width, and the copy laid out again.
+    if (has_parts and try boundParts(Error, paragraphs, tape, space.scale, context, leafSize)) size = try runCopy(Error, copy, space, leaf, Leaf.size);
     // Paint reads which elements are hidden by their place in the tape.
     if (copy.flexboxes.items.len != 0) {
         for (tape.layout_scratch.?.block.hidden.items) |*hidden| hidden.* = paragraphs.copy_nodes.items[hidden.*];
@@ -2868,22 +2930,26 @@ fn runParagraphs(
     return size;
 }
 
-/// Whether a record of `flexboxes` declares a float.
-fn hasFloatRecord(flexboxes: []const Tape.Flexbox) bool {
+/// Whether a record of `flexboxes` declares a float or a `display` that
+/// makes an atomic inline inside a paragraph, which `sizeFloats` lays out.
+fn hasPartRecord(flexboxes: []const Tape.Flexbox) bool {
     for (flexboxes) |flexbox| {
-        if (flexbox.float != .none) return true;
+        if (flexbox.float != .none or flexbox.display.isAtomicInline()) return true;
     }
     return false;
 }
 
 /// Sizes each float that a paragraph of `tape` declares among its runs, as
-/// `inline_layout.floatOf` names them, before any paragraph is laid out:
+/// `inline_layout.floatOf` names them, and each atomic inline, as
+/// `inline_layout.isAtomic` names them, before any paragraph is laid out:
 /// its elements lay out as a part of their own in a space with no bound,
-/// where a width that fits its content is that content (CSS 2.2 section
-/// 10.3.5 with no room to bound it), and the paragraph keeps the size of
-/// its margin box and the rectangle of each element from that box's
-/// corner, for its lines to place it. It runs before the passes, since the
-/// part shares the layout scratch of the tape, which they use.
+/// where a width that fits its content is that content (CSS 2.2 sections
+/// 10.3.5 and 10.3.9 with no room to bound it), and the paragraph keeps the
+/// size of its margin box and the rectangle of each element from that
+/// box's corner, for its lines to place it. An atomic inline's size is the
+/// size of its unit, in `sizes`. It runs before the passes, since the part
+/// shares the layout scratch of the tape, which they use, and after the
+/// paragraph's `sizes` are emptied.
 fn sizeFloats(
     comptime Error: type,
     paragraphs: *inline_layout.Scratch,
@@ -2903,13 +2969,15 @@ fn sizeFloats(
     // content was built it has met in order.
     var current: ?*inline_layout.Kept = null;
     var met: usize = 0;
+    var met_atomics: usize = 0;
     for (paragraphs.kept.items[0..paragraphs.declared.items.len]) |*kept| kept.is_float_met = false;
     var f: usize = 0;
     while (f < tape.flexboxes.items.len) : (f += 1) {
-        const n = tape.flexboxes.items[f].node;
-        if (tape.flexboxes.items[f].float == .none or n == 0) continue;
-        // The paragraph it is a float of: the nearest around it, with no
-        // float between them.
+        const record = tape.flexboxes.items[f];
+        const n = record.node;
+        if ((record.float == .none and !record.display.isAtomicInline()) or n == 0) continue;
+        // The paragraph it is a float or an atomic inline of: the nearest
+        // around it, with no float and no atomic inline between them.
         var at = parents[n];
         const paragraph: ?u32 = while (true) : (at = parents[at]) {
             if (kinds[at] == .box and at + 1 < ends[at] and kinds[at + 1] == .text) {
@@ -2917,39 +2985,78 @@ fn sizeFloats(
                     if (paragraphs.declared.items[p].key == keys[at]) break p;
                 }
             }
-            if (at == 0 or inline_layout.floatOf(tape, at) != .none) break null;
+            if (at == 0 or inline_layout.floatOf(tape, at) != .none or inline_layout.isAtomic(tape, at)) break null;
         };
         const p = paragraph orelse continue;
-        if (inline_layout.floatOf(tape, n) == .none) continue;
+        const is_float = inline_layout.floatOf(tape, n) != .none;
+        if (!is_float and !inline_layout.isAtomic(tape, n)) continue;
         const kept = &paragraphs.kept.items[p];
         if (reset != at) {
             if (current) |done| {
-                if (met != done.floats.items.len) done.is_shaped = false;
+                if (met != done.floats.items.len or met_atomics != done.atomics.items.len) done.is_shaped = false;
             }
             current = kept;
             kept.is_float_met = true;
             met = 0;
+            met_atomics = 0;
             reset = at;
             const count = ends[at] - at - 1;
             try kept.float_rects.resize(paragraphs.gpa, count);
             try kept.float_extents.resize(paragraphs.gpa, count);
         }
         const offset = n - at;
-        // A float its content does not hold where it stands, or one whose
-        // size changed, has the paragraph built again.
+        // A float or an atomic inline its content does not hold where it
+        // stands, or one whose size changed, has the paragraph built again.
         const had = kept.float_extents.items[offset - 1];
-        if (met >= kept.floats.items.len or kept.floats.items[met] != offset) kept.is_shaped = false;
-        met += 1;
+        const list = if (is_float) kept.floats.items else kept.atomics.items;
+        const counted = if (is_float) &met else &met_atomics;
+        if (counted.* >= list.len or list[counted.*] != offset) kept.is_shaped = false;
+        counted.* += 1;
         try sizeFloat(Error, paragraphs, tape, n, at, kept, scale, context, leafSize);
         if (!std.meta.eql(had, kept.float_extents.items[offset - 1])) kept.is_shaped = false;
+        if (!is_float and offset - 1 < kept.sizes.items.len) kept.sizes.items[offset - 1] = kept.float_extents.items[offset - 1];
     }
     if (current) |done| {
-        if (met != done.floats.items.len) done.is_shaped = false;
+        if (met != done.floats.items.len or met_atomics != done.atomics.items.len) done.is_shaped = false;
     }
-    // A paragraph whose floats the walk met none of has lost them all.
+    // A paragraph whose floats and atomic inlines the walk met none of has
+    // lost them all.
     for (paragraphs.kept.items[0..paragraphs.declared.items.len]) |*kept| {
-        if (kept.floats.items.len != 0 and !kept.is_float_met) kept.is_shaped = false;
+        if ((kept.floats.items.len != 0 or kept.atomics.items.len != 0) and !kept.is_float_met) kept.is_shaped = false;
     }
+}
+
+/// Sizes again each float and atomic inline of each paragraph whose content
+/// box the copy's layout gave another width than the one they were sized
+/// in, and returns whether it sized any. The parts share the layout scratch
+/// of the tape, so the copy lays out again after any.
+fn boundParts(
+    comptime Error: type,
+    paragraphs: *inline_layout.Scratch,
+    tape: *Tape,
+    scale: f32,
+    context: anytype,
+    comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
+) Error!bool {
+    const layouts = tape.nodes.items(.layout);
+    const copy_rects = paragraphs.copy.nodes.items(.rect);
+    var is_sized = false;
+    for (paragraphs.found.items) |found| {
+        const kept = &paragraphs.kept.items[found.paragraph];
+        if (kept.floats.items.len == 0 and kept.atomics.items.len == 0) continue;
+        const padding = layouts[found.node].padding;
+        const width = @max(copy_rects[paragraphs.before.items[found.node]].w - padding.left - padding.right, 0);
+        if (width == kept.part_limit) continue;
+        kept.part_limit = width;
+        kept.is_shaped = false;
+        is_sized = true;
+        for (kept.floats.items) |offset| try sizeFloat(Error, paragraphs, tape, found.node + offset, found.node, kept, scale, context, leafSize);
+        for (kept.atomics.items) |offset| {
+            try sizeFloat(Error, paragraphs, tape, found.node + offset, found.node, kept, scale, context, leafSize);
+            kept.sizes.items[offset - 1] = kept.float_extents.items[offset - 1];
+        }
+    }
+    return is_sized;
 }
 
 /// Has each paragraph whose content holds floats built again, for a tape
@@ -2958,12 +3065,15 @@ fn sizeFloats(
 /// float that goes is told here.
 fn forgetFloats(paragraphs: *inline_layout.Scratch) void {
     for (paragraphs.kept.items[0..paragraphs.declared.items.len]) |*kept| {
-        if (kept.floats.items.len != 0) kept.is_shaped = false;
+        if (kept.floats.items.len != 0 or kept.atomics.items.len != 0) kept.is_shaped = false;
     }
 }
 
-/// Lays out float `n` of the paragraph at element `paragraph` as a part of
-/// its own, for `sizeFloats`.
+/// Lays out float or atomic inline `n` of the paragraph at element
+/// `paragraph` as a part of its own, for `sizeFloats`, in the width that
+/// `kept.part_limit` gives the paragraph's content box: a percent width is
+/// of it, and a width that fits its content shrinks to fit it, as CSS 2.2
+/// sections 10.3.5 and 10.3.9 have it, never below the part's least width.
 fn sizeFloat(
     comptime Error: type,
     paragraphs: *inline_layout.Scratch,
@@ -2994,7 +3104,8 @@ fn sizeFloat(
         var record = flexbox;
         record.node -= n;
         // The paragraph's lines place it, and inside the part it is the
-        // root, which floats nowhere.
+        // root, which floats nowhere and whose inside lays out as the
+        // block-level box of its `display` does.
         if (record.node == 0) record.float = .none;
         try part.flexboxes.append(gpa, record);
     }
@@ -3005,13 +3116,27 @@ fn sizeFloat(
         try part.grids.append(gpa, record);
     }
     const Leaf = FloatLeaf(Error, @TypeOf(context), leafSize);
+    const leaf: Leaf = .{ .context = context, .first = n };
     part.layout_scratch = tape.layout_scratch;
     defer part.layout_scratch = null;
     const unbounded = std.math.inf(f32);
+    const limit = kept.part_limit;
+    const space: Space = .{ .width = limit, .height = unbounded, .scale = scale };
     // `inline_layout.floatOf` leaves out a float that holds a paragraph, so
     // the part lays out by the passes alone, which keeps its leaf type from
     // coming back here inside another.
-    const size = try runCopy(Error, part, .{ .width = unbounded, .height = unbounded, .scale = scale }, Leaf{ .context = context, .first = n }, Leaf.size);
+    var size = try runCopy(Error, part, space, leaf, Leaf.size);
+    const root = &part.nodes.items(.layout)[0];
+    if (root.width == .fit and size.w > limit + wrap.tolerance) {
+        const widest = part.nodes.items(.rect)[0].w;
+        const margins = size.w - widest;
+        // The part shares the tape's paragraph scratch, which `leastWidth`
+        // would gather the tape's paragraphs into, and holds no paragraph.
+        const least = try leastOfBoxes(Error, part, space, leaf, Leaf.size);
+        root.width = .{ .fixed = @min(@max(limit - margins, least), widest) };
+        if (part.flexboxes.items.len != 0 and part.flexboxes.items[0].node == 0) part.flexboxes.items[0].box_sizing = .border_box;
+        size = try runCopy(Error, part, space, leaf, Leaf.size);
+    }
     kept.float_extents.items[n - paragraph - 1] = size;
     for (part.nodes.items(.rect), n - paragraph - 1..) |rect, offset| kept.float_rects.items[offset] = rect;
 }
@@ -3384,7 +3509,7 @@ noinline fn prepareFloats(scratch: *Tape.LayoutScratch, flexboxes: []const Tape.
         const n = flexbox.node;
         if (flexbox.float == .none or n == 0 or !columns.isBlock(parents[n])) continue;
         var root = parents[n];
-        while (root != 0 and entries[root].is_in_flow and columns.flexboxOf(root).display == .block and columns.layout[root].scroll == .none) {
+        while (root != 0 and entries[root].is_in_flow and columns.flexboxOf(root).display.isPlainBlock() and columns.layout[root].scroll == .none) {
             root = parents[root];
         }
         floats.roots.items[root] = true;
