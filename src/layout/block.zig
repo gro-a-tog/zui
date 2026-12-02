@@ -264,6 +264,10 @@ pub const Entry = struct {
     /// The width its parent gave it before its edges moved to device
     /// pixels, which a text cuts its lines at.
     width: f32 = 0,
+    /// Its height is definite once its parent placed it: a percent that
+    /// layout resolved against a definite height (CSS 2.2 section 10.5),
+    /// or that of a flex item that stretched (css-flexbox-1 section 9.8).
+    has_definite_height: bool = false,
 };
 
 /// What layout keeps for block flow and for the elements that make no box
@@ -676,6 +680,30 @@ test "a percent height is of a parent with a height of its own, and is auto othe
     try built.expectRect(half, 0, 0, 100, 50);
     try built.expectRect(fitted, 0, 100, 100, 30);
     try built.expectRect(auto, 0, 100, 100, 30);
+}
+
+test "a percent height is of every definite height of its containing block: a percent of one, a stretched flex item and a grown one (CSS 2.2 10.5, css-sizing-3 2.1, css-flexbox-1 9.8)" {
+    var built: Built = .{};
+    defer built.deinit();
+    const root = try built.box(null, .{ .direction = .row, .width = .{ .fixed = 300 }, .height = .{ .fixed = 200 } });
+    // A percent of a fixed height is definite, and so is a percent of it.
+    const sized = try built.box(root, .{ .display = .block, .width = .{ .fixed = 100 }, .height = .{ .fixed = 200 } });
+    const half = try built.box(sized, .{ .display = .block, .height = .{ .percent = 0.5 } });
+    const quarter = try built.box(half, .{ .display = .block, .height = .{ .percent = 0.5 } });
+    // An item stretched across a row of definite height is definite.
+    const stretched = try built.box(root, .{ .display = .block, .width = .{ .fixed = 100 }, .height = .fill });
+    const of_stretched = try built.box(stretched, .{ .display = .block, .height = .{ .percent = 0.25 } });
+    // An item grown along a column of definite height is definite.
+    const column = try built.box(root, .{ .width = .{ .fixed = 100 }, .height = .fill });
+    _ = try built.box(column, Built.high(40, .{}));
+    const grown = try built.box(column, .{ .display = .block, .width = .fill, .height = .fill });
+    const of_grown = try built.box(grown, .{ .display = .block, .height = .{ .percent = 0.5 } });
+    _ = try built.layOut(1000);
+    try built.expectRect(half, 0, 0, 100, 100);
+    try built.expectRect(quarter, 0, 0, 100, 50);
+    try built.expectRect(of_stretched, 100, 0, 100, 50);
+    try built.expectRect(grown, 200, 40, 100, 160);
+    try built.expectRect(of_grown, 200, 40, 100, 80);
 }
 
 test "a minimum that makes a block taller than its content drops its last child's bottom margin, as WebKit does" {

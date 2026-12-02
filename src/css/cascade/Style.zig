@@ -1206,7 +1206,7 @@ pub fn putRecords(result: *Style, arena: Allocator, records: Records) Allocator.
     }
     if (records.grid) |record| {
         if (record.template) |template| {
-            if (result.display == .flex) result.display = .grid;
+            result.display = result.display.withGrid();
             try result.setRare(arena, .grid_template, .{
                 .grid_template_columns = .{ .parts = template.columns, .is_subgrid = record.subgrid.columns },
                 .grid_template_rows = .{ .parts = template.rows, .is_subgrid = record.subgrid.rows },
@@ -1402,7 +1402,7 @@ pub fn layoutColumn(s: *const Style, base: Tape.Layout) Tape.Layout {
 /// The gap along the direction and between lines of a flex container of
 /// this style. A grid container's gaps are its template's gutters alone.
 fn flexGaps(s: *const Style) @TypeOf(classes.gapsOf(.row, .{}, .{})) {
-    if (s.display == .grid) return .{ .gap = .{}, .line_gap = .{} };
+    if (s.display.isGrid()) return .{ .gap = .{}, .line_gap = .{} };
     return s.flexGapsAlong(s.direction);
 }
 
@@ -1473,7 +1473,7 @@ pub fn nextRecords(
     var gaps = s.flexGaps();
     // A gap between lines that the sheet left as the body declared it is
     // the body's own, which a gap declared alone reads as across too.
-    if (s.display != .grid and std.meta.eql(gaps.line_gap, declared_style.flexGapsAlong(s.direction).line_gap)) {
+    if (!s.display.isGrid() and std.meta.eql(gaps.line_gap, declared_style.flexGapsAlong(s.direction).line_gap)) {
         gaps.line_gap = if (declared_records.flexbox) |own| .{ .px = own.line_gap, .percent = own.line_gap_percent } else .{};
     }
     const flexbox: Tape.Flexbox = .{
@@ -1518,7 +1518,7 @@ pub fn nextRecords(
         .row = .{ .start = lines.grid_row_start, .end = lines.grid_row_end },
         .justify_self = s.justify_self,
     };
-    if (s.display == .grid) {
+    if (s.display.isGrid()) {
         const l = s.gridLonghands();
         const template = l.template();
         record.subgrid = l.subgrid();

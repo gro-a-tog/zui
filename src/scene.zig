@@ -1084,7 +1084,25 @@ const everywhere: Rect = .{ .x = -1e9, .y = -1e9, .w = 2e9, .h = 2e9 };
 /// other registers, and a frame of the benchmark's small grid that rebuilds
 /// every cell cost 1,053 instructions more, as `zig build bench-check`
 /// counted them.
+///
+/// A tape with a paragraph then has the records of each paragraph whose
+/// fragments reach into the line before their own put in the order of its
+/// lines, by `orderParagraphLines`.
 noinline fn paintPositioned(
+    scene: *Scene,
+    gpa: Allocator,
+    system: anytype,
+    frame: u32,
+    tape: *Tape,
+    index: u32,
+    segments: []const u32,
+) @TypeOf(system.*).Error!void {
+    try paintPositionedTape(scene, gpa, system, frame, tape, index, segments);
+    if (tape.declaredParagraphs().len != 0) try orderParagraphLines(tape, &scene.segments.items[index]);
+}
+
+/// The paint of `paintPositioned`, in its line.
+inline fn paintPositionedTape(
     scene: *Scene,
     gpa: Allocator,
     system: anytype,
@@ -2130,17 +2148,18 @@ fn isInParagraphFloat(tape: *const Tape, n: usize) bool {
     if (declared.len == 0) return false;
     var paragraphs: InlineCursor = .{ .declared = declared, .ends = tape.nodes.items(.end) };
     const p = paragraphs.find(n) orelse return false;
-    return tape.paragraphScratch().?.isInFloat(tape, p, n);
+    return tape.paragraphScratch().?.isInPart(tape, p, n);
 }
 
-/// Whether a paragraph of `tape` declares a float among its runs, which
-/// takes the tape to the steps of `position.plan`, whose walk asks of each
-/// element whether it is in one, which `paintTape` asks of none.
+/// Whether a paragraph of `tape` declares a float or an atomic inline among
+/// its runs, which takes the tape to the steps of `position.plan`, whose
+/// walk asks of each element whether it is in one, which `paintTape` asks
+/// of none.
 fn hasParagraphFloat(tape: *const Tape) bool {
     const declared = tape.declaredParagraphs();
     if (declared.len == 0) return false;
     for (tape.paragraphScratch().?.kept.items[0..declared.len]) |*kept| {
-        if (kept.floats.items.len != 0) return true;
+        if (kept.floats.items.len != 0 or kept.atomics.items.len != 0) return true;
     }
     return false;
 }
@@ -2155,7 +2174,7 @@ fn inlineBoxOf(tape: *const Tape, n: usize) ?u32 {
     var paragraphs: InlineCursor = .{ .declared = declared, .ends = tape.nodes.items(.end) };
     const p = paragraphs.find(n) orelse return null;
     // A float among the paragraph's runs paints as any element does.
-    if (tape.paragraphScratch().?.isInFloat(tape, p, n)) return null;
+    if (tape.paragraphScratch().?.isInPart(tape, p, n)) return null;
     return p;
 }
 
@@ -2190,6 +2209,31 @@ noinline fn paintInlineText(
     // second caller kept LLVM from inlining it there.
     try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + nodes.len - n + tape.decors.items.len);
     return rect;
+}
+
+/// The quad of one fragment of an inline box that `look` paints, at `rect`,
+/// with the start edge's border and corners only on the first fragment and
+/// the end edge's only on the last, as css-break-3 §5.4 slices a box.
+fn fragmentQuad(look: Tape.Paint, rect: Rect, is_first: bool, is_last: bool) Record {
+    var widths = look.border_widths;
+    var radii = look.radius;
+    if (!is_first) {
+        widths.left = 0;
+        radii.top_left = 0;
+        radii.bottom_left = 0;
+    }
+    if (!is_last) {
+        widths.right = 0;
+        radii.top_right = 0;
+        radii.bottom_right = 0;
+    }
+    return .quad(.{
+        .rect = rect,
+        .background = look.background,
+        .border_color = look.border_color,
+        .border_widths = widths,
+        .corner_radii = radii,
+    });
 }
 
 /// Appends a quad for each fragment of inline box `n` of paragraph `p`, as
@@ -2227,37 +2271,132 @@ noinline fn paintInlineBox(
     var count: usize = 0;
     for (kept.lines.fragments.items) |fragment| count += @intFromBool(fragment.box == b);
     try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + count + nodes.len - n + tape.decors.items.len);
+    // Where each quad goes, for `orderLines`.
+    try kept.fragment_records.resize(paragraphs.gpa, kept.lines.fragments.items.len);
     var drawn: ?Rect = null;
     var seen: usize = 0;
-    for (kept.lines.fragments.items) |fragment| {
+    for (kept.lines.fragments.items, kept.fragment_records.items) |fragment, *record| {
         if (fragment.box != b) continue;
         const is_first = seen == 0;
         seen += 1;
         const is_last = seen == count;
         // The record of a look comes first, at its element's rectangle.
         const rect: Rect = if (is_first) nodes.items(.rect)[n] else inline_layout.Fragments.rectOf(fragment, origin, scale);
-        var widths = look.border_widths;
-        var radii = look.radius;
-        if (!is_first) {
-            widths.left = 0;
-            radii.top_left = 0;
-            radii.bottom_left = 0;
-        }
-        if (!is_last) {
-            widths.right = 0;
-            radii.top_right = 0;
-            radii.bottom_right = 0;
-        }
-        segment.records.appendAssumeCapacity(.quad(.{
-            .rect = rect,
-            .background = look.background,
-            .border_color = look.border_color,
-            .border_widths = widths,
-            .corner_radii = radii,
-        }));
+        record.* = @intCast(segment.records.items.len);
+        segment.records.appendAssumeCapacity(fragmentQuad(look, rect, is_first, is_last));
         drawn = if (drawn) |inside| hull(inside, rect) else rect;
     }
     return drawn;
+}
+
+/// Puts the records of each paragraph of `tape` whose fragment reaches into
+/// the line before its own, as `Lines.isOverlapping` asks, into the order of
+/// its lines, once paint has drawn every element. Out of line, so that a
+/// tape whose paragraphs have no inline box pays a test for each.
+noinline fn orderParagraphLines(tape: *Tape, segment: *Segment) Allocator.Error!void {
+    const paragraphs = tape.paragraphScratch().?;
+    for (paragraphs.kept.items[0..paragraphs.declared.items.len], 0..) |*kept, p| {
+        kept.line_paint = .none;
+        if (kept.lines.fragments.items.len == 0 or !kept.is_shaped or std.math.isNan(kept.limit)) continue;
+        if (!kept.lines.isOverlapping(kept.shaped.boxes.items)) continue;
+        try orderLines(tape, segment, @intCast(p));
+    }
+}
+
+/// Puts the records that paint drew for paragraph `p` of `tape` into the
+/// order of CSS 2.2 Appendix E's step 7.2: on each line the quads of the
+/// fragments on it, then the glyphs of the runs on it, so that a fragment
+/// that reaches into the line before paints over that line's glyphs. Paint
+/// draws each inline box's fragments together and each run's glyphs
+/// together, and this moves them, which leaves `paintRun`, on the path of
+/// every run, and the one call that makes the paragraph's records as they
+/// were: a second caller of that function cost the benchmark's warm and cold
+/// paragraphs about 6,600 instructions a frame each.
+///
+/// A box's look learns where its first quad went, the paragraph where each
+/// quad went, and a run where its records start on its first line and end
+/// on its last. The records between are those of the lines between and the
+/// quads of their fragments, which a look that colors the run passes over,
+/// since it rewrites glyphs alone. A paragraph whose records hold anything
+/// else, such as an icon, keeps the order paint gave them.
+fn orderLines(tape: *Tape, segment: *Segment, p: u32) Allocator.Error!void {
+    const paragraphs = tape.paragraphScratch().?;
+    const kept = &paragraphs.kept.items[p];
+    const paragraph = paragraphs.declared.items[p].node;
+    const nodes = tape.nodes.slice();
+    const payloads = nodes.items(.payload);
+    const fragments = kept.lines.fragments.items;
+    const boxes = kept.shaped.boxes.items;
+    const units = kept.shaped.units.items;
+    const firsts = kept.glyph_records.items;
+    if (kept.fragment_records.items.len != fragments.len or kept.records_layouts != kept.layouts) return;
+    const records = segment.records.items;
+    const start = tape.texts.items[payloads[paragraph + 1]].first_record;
+    // The records paint drew for the paragraph: its quads and its runs'.
+    var end = start;
+    var count: usize = 0;
+    for (fragments, kept.fragment_records.items) |fragment, *record| {
+        if (record.* < start or record.* >= records.len or records[record.*].kind != .quad or
+            !std.meta.eql(records[record.*].rect.w > 0, fragment.rect.w > 0))
+        {
+            record.* = Tape.Target.no_record;
+            continue;
+        }
+        end = @max(end, record.* + 1);
+        count += 1;
+    }
+    for (units, kept.unit_records.items) |unit, range| {
+        if (unit.is_atomic) continue;
+        const run = tape.texts.items[payloads[paragraph + unit.element]];
+        if (run.end_record - run.first_record != range[1] - range[0]) return;
+        end = @max(end, run.end_record);
+        count += run.end_record - run.first_record;
+    }
+    if (end - start != count) return;
+
+    // Both lists are scratch between two makings of the records, which
+    // empty them first: the records in their new order, and where paint put
+    // each run's records.
+    const ordered = &kept.spare_records;
+    ordered.clearRetainingCapacity();
+    try ordered.ensureTotalCapacity(paragraphs.gpa, count);
+    const painted = &kept.spare_glyph_records;
+    try painted.resize(paragraphs.gpa, units.len);
+    for (units, painted.items) |unit, *at| at.* = if (unit.is_atomic) 0 else tape.texts.items[payloads[paragraph + unit.element]].first_record;
+    var f: usize = 0;
+    for (kept.lines.lines.items) |line| {
+        // A fragment's content area lies within its line box.
+        while (f < fragments.len) : (f += 1) {
+            const fragment = fragments[f];
+            if (fragment.rect.y + boxes[fragment.box].padding.top >= line.top + line.height) break;
+            const record = &kept.fragment_records.items[f];
+            if (record.* == Tape.Target.no_record) continue;
+            ordered.appendAssumeCapacity(records[record.*]);
+            record.* = start + @as(u32, @intCast(ordered.items.len - 1));
+        }
+        for (units, kept.unit_records.items, painted.items) |unit, range, at| {
+            if (unit.is_atomic) continue;
+            const first = @max(unit.first, line.first);
+            const glyph_end = @min(unit.end, line.end);
+            if (first >= glyph_end) continue;
+            const run = &tape.texts.items[payloads[paragraph + unit.element]];
+            if (unit.first >= line.first) run.first_record = start + @as(u32, @intCast(ordered.items.len));
+            ordered.appendSliceAssumeCapacity(records[at + firsts[first] - range[0] .. at + firsts[glyph_end] - range[0]]);
+            if (unit.end <= line.end) run.end_record = start + @as(u32, @intCast(ordered.items.len));
+        }
+    }
+    if (ordered.items.len != count) return;
+    @memcpy(records[start..end], ordered.items);
+    segment.generation +%= 1;
+    for (boxes[1..], 1..) |box, b| {
+        const target = tape.targetOf(paragraph + box.element) orelse continue;
+        for (fragments, kept.fragment_records.items) |fragment, record| {
+            if (fragment.box != b or record == Tape.Target.no_record) continue;
+            tape.targets.items[target].record = record;
+            break;
+        }
+    }
+    kept.line_paint = .done;
 }
 
 /// Appends the glyph record of icon element `n` of `tape` to a segment, and
