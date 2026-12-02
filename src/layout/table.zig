@@ -44,6 +44,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 const geometry = @import("../geometry.zig");
+const inherit = @import("../inherit.zig");
 const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
 const Color = geometry.Color;
@@ -1474,6 +1475,9 @@ pub const Scratch = struct {
     pieces: std.ArrayList(geometry.Rect) = .empty,
     /// Scratch of `preparePaint`: where each line of a grid lies.
     lines: std.ArrayList(f32) = .empty,
+    /// Written by `gather`: what each element of the tape takes of what CSS
+    /// inherits and a table reads.
+    handed: std.ArrayList(inherit.TableValues) = .empty,
 
     pub fn deinit(scratch: *Scratch) void {
         const gpa = scratch.gpa;
@@ -1485,6 +1489,7 @@ pub const Scratch = struct {
         scratch.segments.deinit(gpa);
         scratch.pieces.deinit(gpa);
         scratch.lines.deinit(gpa);
+        scratch.handed.deinit(gpa);
         scratch.* = undefined;
     }
 
@@ -1878,6 +1883,8 @@ pub fn gather(scratch: *Scratch, source: Source) Allocator.Error!bool {
     scratch.count = 0;
     try scratch.places.resize(gpa, len);
     @memset(scratch.places.items, .{});
+    try scratch.handed.resize(gpa, len);
+    inherit.handDownTable(source.ends, source.flexbox, source.flexboxes, scratch.handed.items);
     markBlocks(scratch.places.items, &source);
     for (0..len) |n| {
         if (source.kinds[n] != .box or source.ends[n] == n + 1) continue;
@@ -1945,17 +1952,15 @@ fn build(scratch: *Scratch, table: *Table, index: u32, source: Source, n: usize,
         table.width = source.widthOf(n);
     }
     const places = scratch.places.items;
-    const table_caption_side: style.CaptionSide = if (flexbox) |own| own.caption_side else .top;
+    const handed = scratch.handed.items;
 
     // The columns and the captions, in the order they come.
     var children: Children = .init(&source, n);
     while (children.next()) |c| {
         switch (source.displayOf(c)) {
             .table_caption => {
-                const own = source.flexboxOf(c).?;
-                const side = if (own.caption_side != .top) own.caption_side else table_caption_side;
                 places[c] = .{ .role = .caption, .table = index, .index = @intCast(table.captions.items.len) };
-                try table.captions.append(gpa, .{ .node = c, .side = side });
+                try table.captions.append(gpa, .{ .node = c, .side = handed[c].caption_side });
             },
             .table_column_group => {
                 places[c] = .{ .role = .column_group, .table = index, .index = @intCast(table.column_groups.items.len) };
@@ -1989,7 +1994,7 @@ fn build(scratch: *Scratch, table: *Table, index: u32, source: Source, n: usize,
         if (display == .table_header_group and header == none) header = c;
         if (display == .table_footer_group and footer == none) footer = c;
     }
-    if (header != none) try addGroup(gpa, table, places, index, source, header);
+    if (header != none) try addGroup(gpa, table, places, handed, index, source, header);
     children = .init(&source, n);
     var is_open = false;
     var is_row_open = false;
@@ -1998,7 +2003,7 @@ fn build(scratch: *Scratch, table: *Table, index: u32, source: Source, n: usize,
         if (display.isRowGroup()) {
             is_open = false;
             if (c == header or c == footer) continue;
-            try addGroup(gpa, table, places, index, source, c);
+            try addGroup(gpa, table, places, handed, index, source, c);
             continue;
         }
         switch (display) {
@@ -2012,7 +2017,7 @@ fn build(scratch: *Scratch, table: *Table, index: u32, source: Source, n: usize,
         }
         if (display == .table_row) {
             is_row_open = false;
-            try addRow(gpa, table, places, index, source, c);
+            try addRow(gpa, table, places, handed, index, source, c);
             continue;
         }
         // A cell or a box out of place goes in a row CSS makes, which
@@ -2021,9 +2026,9 @@ fn build(scratch: *Scratch, table: *Table, index: u32, source: Source, n: usize,
             try table.startRow(gpa, .{});
             is_row_open = true;
         }
-        try addCellOrContent(gpa, table, places, index, source, c, &children, false);
+        try addCellOrContent(gpa, table, places, handed, index, source, c, &children, false);
     }
-    if (footer != none) try addGroup(gpa, table, places, index, source, footer);
+    if (footer != none) try addGroup(gpa, table, places, handed, index, source, footer);
     try table.finish(gpa);
     if (table.options.is_collapsed) try table.collapse(gpa);
 }
@@ -2037,7 +2042,7 @@ fn spanOf(source: Source, n: usize) u32 {
     return @max(flexbox.column_span, 1);
 }
 
-fn addGroup(gpa: Allocator, table: *Table, places: []Place, index: u32, source: Source, g: u32) Allocator.Error!void {
+fn addGroup(gpa: Allocator, table: *Table, places: []Place, handed: []const inherit.TableValues, index: u32, source: Source, g: u32) Allocator.Error!void {
     places[g] = .{ .role = .row_group, .table = index, .index = @intCast(table.row_groups.items.len) };
     try table.startGroup(gpa, .{ .node = g, .first = 0, .border = source.borderOf(g) });
     var children: Children = .init(&source, g);
@@ -2045,30 +2050,30 @@ fn addGroup(gpa: Allocator, table: *Table, places: []Place, index: u32, source: 
     while (children.next()) |c| {
         if (source.displayOf(c) == .table_row) {
             is_open = false;
-            try addRow(gpa, table, places, index, source, c);
+            try addRow(gpa, table, places, handed, index, source, c);
             continue;
         }
         if (!is_open) {
             try table.startRow(gpa, .{});
             is_open = true;
         }
-        try addCellOrContent(gpa, table, places, index, source, c, &children, false);
+        try addCellOrContent(gpa, table, places, handed, index, source, c, &children, false);
     }
 }
 
-fn addRow(gpa: Allocator, table: *Table, places: []Place, index: u32, source: Source, r: u32) Allocator.Error!void {
+fn addRow(gpa: Allocator, table: *Table, places: []Place, handed: []const inherit.TableValues, index: u32, source: Source, r: u32) Allocator.Error!void {
     places[r] = .{ .role = .row, .table = index, .index = @intCast(table.rows.items.len) };
     try table.startRow(gpa, .{ .node = r, .height = source.heightOf(r), .border = source.borderOf(r) });
     var children: Children = .init(&source, r);
-    while (children.next()) |c| try addCellOrContent(gpa, table, places, index, source, c, &children, true);
+    while (children.next()) |c| try addCellOrContent(gpa, table, places, handed, index, source, c, &children, true);
 }
 
 /// Adds element `c` as a cell, or, when it is no cell, a cell that CSS
 /// makes around it and the boxes after it up to the next cell, and up to
 /// the next row, group, caption or column unless `in_row`.
-fn addCellOrContent(gpa: Allocator, table: *Table, places: []Place, index: u32, source: Source, c: u32, children: *Children, in_row: bool) Allocator.Error!void {
+fn addCellOrContent(gpa: Allocator, table: *Table, places: []Place, handed: []const inherit.TableValues, index: u32, source: Source, c: u32, children: *Children, in_row: bool) Allocator.Error!void {
     if (source.displayOf(c) == .table_cell) {
-        const cell = cellOf(source, c, table);
+        const cell = cellOf(source, c, handed[c]);
         places[c] = .{ .role = .cell, .table = index, .index = try table.addCell(gpa, cell) };
         return;
     }
@@ -2087,8 +2092,9 @@ fn addCellOrContent(gpa: Allocator, table: *Table, places: []Place, index: u32, 
     for (table.contents.items[first..]) |k| places[k] = .{ .role = .content, .table = index, .index = cell_index };
 }
 
-/// The cell element `c` declares, in the last row of `table`.
-fn cellOf(source: Source, c: u32, table: *const Table) Cell {
+/// The cell element `c` declares, which takes `handed` of what CSS
+/// inherits.
+fn cellOf(source: Source, c: u32, handed: inherit.TableValues) Cell {
     const own = source.flexboxOf(c).?;
     const paint = source.paints[c];
     const insets = source.layouts[c].padding;
@@ -2107,25 +2113,8 @@ fn cellOf(source: Source, c: u32, table: *const Table) Cell {
         .insets = insets,
         .has_children = has_children,
         .has_content = has_children or has_border or has_padding or paint.background.a != 0,
-        .hides_empty = hidesEmpty(source, c, table),
+        .hides_empty = handed.empty_cells == .hide,
     };
-}
-
-/// Whether cell `c` hides its background and borders while it is empty:
-/// what it says, or else the nearest of its row, its row group and its
-/// table that says `hide`, as CSS inherits `empty-cells`.
-fn hidesEmpty(source: Source, c: u32, table: *const Table) bool {
-    const own = source.flexboxOf(c).?;
-    if (own.empty_cells == .hide) return true;
-    const rows = table.rows.items;
-    if (rows.len != 0) {
-        const row = rows[rows.len - 1];
-        if (row.node != none) if (source.flexboxOf(row.node)) |found| if (found.empty_cells == .hide) return true;
-        const group = table.row_groups.items[row.group];
-        if (group.node != none) if (source.flexboxOf(group.node)) |found| if (found.empty_cells == .hide) return true;
-    }
-    if (table.node != none and !table.is_anonymous) if (source.flexboxOf(table.node)) |found| if (found.empty_cells == .hide) return true;
-    return false;
 }
 
 const testing = std.testing;
@@ -2913,4 +2902,73 @@ test "a part of a table in a flex container is a block (css-display-3 §2.7)" {
     try expectRect(driver, .named("part"), .{ .w = 60, .h = 20 });
     try expectRect(driver, .named("c1"), .{ .x = 60, .w = 30, .h = 10 });
     try expectRect(driver, .named("c2"), .{ .x = 90, .w = 30, .h = 10 });
+}
+
+const Inherited = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Inherited, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        {
+            // An element around a table sets both, and the table's caption
+            // and its empty cell take them.
+            const around = ui.open(.{ .caption_side = .bottom, .empty_cells = .hide });
+            defer ui.close(around);
+            const table = ui.open(.{ .id = .named("first"), .display = .table });
+            defer ui.close(table);
+            {
+                const caption = ui.open(.{ .id = .named("under"), .display = .table_caption });
+                defer ui.close(caption);
+                fixedBox(ui, .none, 10, 6);
+            }
+            const row = ui.open(.{ .display = .table_row });
+            defer ui.close(row);
+            {
+                const cell = ui.open(.{ .display = .table_cell });
+                defer ui.close(cell);
+                fixedBox(ui, .none, 20, 10);
+            }
+            ui.close(ui.open(.{ .display = .table_cell, .width = .{ .fixed = 10 }, .background = .rgb(0xff0000) }));
+        }
+        // A table sets both, and its caption and its empty cell each set
+        // the initial value over it.
+        const table = ui.open(.{ .id = .named("second"), .display = .table, .caption_side = .bottom, .empty_cells = .hide });
+        defer ui.close(table);
+        {
+            const caption = ui.open(.{ .id = .named("over"), .display = .table_caption, .caption_side = .top });
+            defer ui.close(caption);
+            fixedBox(ui, .none, 10, 6);
+        }
+        const row = ui.open(.{ .display = .table_row });
+        defer ui.close(row);
+        {
+            const cell = ui.open(.{ .display = .table_cell });
+            defer ui.close(cell);
+            fixedBox(ui, .none, 20, 10);
+        }
+        ui.close(ui.open(.{ .display = .table_cell, .width = .{ .fixed = 10 }, .background = .rgb(0x0000ff), .empty_cells = .show }));
+    }
+};
+
+test "caption-side and empty-cells inherit, and an element's own value holds over its parent's (CSS 2.2 §17.4.1, §17.6.1.1)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Inherited, .{}, .{ .size = .{ .w = 200, .h = 100 } });
+    const first = (try driver.find(.{ .id = .named("first") })).rect;
+    const under = (try driver.find(.{ .id = .named("under") })).rect;
+    try testing.expectEqual(first.y + first.h, under.y);
+    const second = (try driver.find(.{ .id = .named("second") })).rect;
+    const over = (try driver.find(.{ .id = .named("over") })).rect;
+    try testing.expectEqual(second.y, over.y + over.h);
+    const records = try driver.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var red: usize = 0;
+    var blue: usize = 0;
+    for (records) |record| {
+        red += @intFromBool(std.meta.eql(record.color, Color.rgb(0xff0000)));
+        blue += @intFromBool(std.meta.eql(record.color, Color.rgb(0x0000ff)));
+    }
+    try testing.expectEqual(0, red);
+    try testing.expectEqual(1, blue);
 }

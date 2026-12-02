@@ -1159,14 +1159,16 @@ pub const Box = struct {
     /// The space between a table's cells, in the separated model: CSS's
     /// `border-spacing`.
     border_spacing: BorderSpacing = .{},
-    /// Which side of the table a caption goes, read from the caption, or
-    /// from its table where the caption leaves it, since zui hands no field
-    /// down as CSS inherits `caption-side`.
-    caption_side: CaptionSide = .top,
-    /// Whether an empty cell paints, read from the cell, or from the
-    /// nearest of its row, row group and table that sets it, as for
-    /// `caption_side`.
-    empty_cells: EmptyCells = .show,
+    /// Which side of the table a caption goes: CSS's `caption-side`, or
+    /// null for what the element around it hands down, as CSS inherits it
+    /// (CSS 2.2 §17.4.1). A caption inside no element that sets it goes on
+    /// top. Any element may set it for the captions inside it.
+    caption_side: ?CaptionSide = null,
+    /// Whether an empty cell paints its background and border in the
+    /// separated model: CSS's `empty-cells`, or null for what the element
+    /// around it hands down, as CSS inherits it (CSS 2.2 §17.6.1.1). A cell
+    /// inside no element that sets it shows.
+    empty_cells: ?EmptyCells = null,
     /// How many columns a cell spans, as HTML's `colspan`, or how many a
     /// column or a group of columns with no column inside stands for, as
     /// HTML's `span`. CSS has no property for either.
@@ -1210,15 +1212,16 @@ pub const Box = struct {
     /// is whether the tape keeps a `Tape.Flexbox` for it. Baselines are
     /// part of flexbox, though `align_cross` is in every layout, and so are
     /// a `display` other than zui's default, a float, a clear, the length a
-    /// percent size adds, and a span, which no sheet can give a cell whose
-    /// `display` a sheet sets.
+    /// percent size adds, a span, which no sheet can give a cell whose
+    /// `display` a sheet sets, and a `caption_side` or `empty_cells`, which
+    /// the elements inside take.
     pub inline fn isFlexbox(box: Box) bool {
         return box.display != .flex or box.align_cross == .baseline or box.align_cross == .last_baseline or box.reverse or box.wrap != .nowrap or box.line_gap != 0 or box.align_content != .stretch or
             box.align_self != .auto or box.flex.grow != 0 or box.flex.shrink != 0 or box.flex.basis != .auto or
             box.order != 0 or !box.margin.isZero() or box.min_width != .auto or box.max_width != .auto or
             box.min_height != .auto or box.max_height != .auto or box.aspect_ratio != 0 or box.box_sizing != .border_box or
             box.float != .none or box.clear != .none or box.width_offset != 0 or box.height_offset != 0 or
-            box.column_span != 1 or box.row_span != 1;
+            box.column_span != 1 or box.row_span != 1 or box.caption_side != null or box.empty_cells != null;
     }
 
     /// Whether the element declares any of CSS grid, which is whether the
