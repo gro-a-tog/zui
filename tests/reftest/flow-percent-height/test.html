@@ -1,0 +1,30 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Percent heights inside a percent of a fixed height, a flex item that
+   stretches across a row of fixed height, and one that grows down a
+   column. */
+.row { flex-direction: row; align-items: stretch; gap: 10px; height: 200px; padding: 10px; background-color: #f1f5f9 }
+.sized { display: block; width: 80px; height: 180px; background-color: #e2e8f0 }
+.half { display: block; height: 50%; background-color: #93c5fd }
+.quarter { display: block; width: 40px; height: 50%; background-color: #1d4ed8 }
+.stretched { display: block; width: 80px; background-color: #fde68a }
+.third { display: block; width: 40px; height: 25%; background-color: #d97706 }
+.column { width: 80px; background-color: #e2e8f0 }
+.bar { width: 80px; height: 30px; background-color: #a7f3d0 }
+.grown { display: block; width: 80px; flex-grow: 1; background-color: #6ee7b7 }
+.half-of-grown { display: block; width: 40px; height: 50%; background-color: #047857 }
+</style>
+<div class="row">
+  <div class="sized"><div class="half"><div class="quarter"></div></div></div>
+  <div class="stretched"><div class="third"></div></div>
+  <div class="column"><div class="bar"></div><div class="grown"><div class="half-of-grown"></div></div></div>
+</div>

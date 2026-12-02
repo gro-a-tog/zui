@@ -45,10 +45,19 @@ pub const Sizing = union(enum) {
 
 /// What box an element makes and how it lays out its children: CSS's
 /// `display`, from css-display-3. A box that declares a `grid` template is a
-/// grid container under `flex`, `block` and `flow_root` alike. The values
+/// grid container under `flex`, `inline_flex`, `block` and `flow_root`
+/// alike, so `inline-grid` is `inline_flex` with a template. The values
 /// from `table` on are CSS 2.2 section 17.2's, which `layout/table.zig`
 /// lays out.
-pub const Display = enum(u4) {
+///
+/// The inline kinds (css-display-3 §2.1) matter inside a paragraph: there
+/// `inline` makes an inline box, and `inline_block`, `inline_flex` and
+/// `inline_table` an atomic inline whose inside is a flow root, a flex
+/// container or a table, on the line by its baseline. Anywhere else zui
+/// has no inline formatting context to put them in, and lays each out as
+/// the block-level box of the same inside, as css-display-3 §2.7
+/// blockifies the children of a flex or a grid container.
+pub const Display = enum(u5) {
     /// zui's default, which is not CSS's: a flex container, whose children
     /// are flex items, as rows and columns are.
     flex,
@@ -71,6 +80,13 @@ pub const Display = enum(u4) {
     /// A block that goes above or below the table box, as `caption_side`
     /// says.
     table_caption,
+    /// An inline box inside a paragraph, around the runs and boxes inside
+    /// it: CSS's `inline`. Anywhere else it is a `block`. It comes after the
+    /// block containers above, so that `isBlockContainer` stays one compare.
+    @"inline",
+    /// An atomic inline inside a paragraph whose inside is a flow root:
+    /// CSS's `inline-block`. Anywhere else it is a `flow_root`.
+    inline_block,
     /// No box of its own: layout takes its children for its parent's, a
     /// flex or a grid container's included, and it paints no background,
     /// border, shadow or opacity and clips nothing. Selectors still see it.
@@ -80,6 +96,10 @@ pub const Display = enum(u4) {
     /// No box for it or anything inside it: they take no space, paint
     /// nothing and take no pointer, and keep what they declared.
     none,
+    /// An atomic inline inside a paragraph whose inside is a flex
+    /// container: CSS's `inline-flex`, and with a grid template,
+    /// `inline-grid`. Anywhere else it is a `flex`.
+    inline_flex,
     /// A block-level table: a table wrapper box around its captions and
     /// the table box, which holds the grid of its rows and columns.
     table,
@@ -104,13 +124,27 @@ pub const Display = enum(u4) {
     /// Whether its children stack as blocks in a block formatting context
     /// that its parent's margins may reach.
     pub inline fn isBlock(display: Display) bool {
-        return display == .block or display == .flow_root;
+        return display == .block or display == .flow_root or display == .@"inline" or display == .inline_block;
+    }
+
+    /// Whether it is a block in flow whose margins may collapse with those
+    /// of its parent and its children: a `block`, or an `inline` outside a
+    /// paragraph, which lays out as one.
+    pub inline fn isPlainBlock(display: Display) bool {
+        return display == .block or display == .@"inline";
     }
 
     /// Whether it is a block container: its children stack as blocks,
-    /// which a table cell's and a caption's do too (CSS 2.2 section 17.4).
+    /// which a table cell's and a caption's do too (CSS 2.2 section 17.4),
+    /// and an `inline` and an `inline_block` outside a paragraph.
     pub inline fn isBlockContainer(display: Display) bool {
-        return @backingInt(display) -% 1 < 4;
+        return @backingInt(display) -% 1 < 6;
+    }
+
+    /// Whether inside a paragraph it is an atomic inline, which the line
+    /// places whole by its baseline (css-display-3 §2.1, CSS 2.2 §10.8.1).
+    pub inline fn isAtomicInline(display: Display) bool {
+        return display == .inline_block or display == .inline_flex or display == .inline_table;
     }
 
     /// Whether layout stacks its children as blocks where no table places

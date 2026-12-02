@@ -20,8 +20,13 @@
 //!   x-height above the parent's baseline, and `top` and `bottom` put the
 //!   top or the bottom of the box's subtree on the line box's, which grows
 //!   to hold it.
-//! - An atomic inline, which is an icon or a view, has no baseline, so the
-//!   bottom of its box stands on the baseline (CSS 2.2 §10.8.1).
+//! - An atomic inline is an icon, a view, or a box whose `display` is
+//!   `inline_block`, `inline_flex` or `inline_table` (css-display-3 §2.1).
+//!   An icon and a view have no baseline, so the bottom of their box stands
+//!   on the baseline (CSS 2.2 §10.8.1). A box stands on the baseline of the
+//!   last line box in flow inside an `inline_block` and of the first inside
+//!   the other two, as CSS 2.2 §10.8.1, css-flexbox-1 §8.5 and CSS 2.2
+//!   §17.5.1 take them, and on its bottom margin edge where it has none.
 //! - `text-align` (css-text-3 §7.1): `start`, `end`, `left`, `right` and
 //!   `center` move a line within the width, `start` and `end` by the
 //!   paragraph's direction. `justify` (§7.4) shares the room a line leaves
@@ -50,9 +55,9 @@
 //!
 //! Where zui departs from CSS:
 //!
-//! - A float among the runs is sized before the paragraph's width is
-//!   known, so a width that fits its content is not bounded by the
-//!   paragraph's, and a percent is of nothing and fits its content.
+//! - A float or an atomic inline among the runs is sized in the width the
+//!   paragraph had in the last layout, and the first layout of a paragraph
+//!   with one, or one whose width changed, lays the view out twice.
 //! - A float among the runs that holds a paragraph stays an inline box.
 //! - A paragraph that no walk of a block formatting context asks holds its
 //!   own floats in its height, as a flow root does, where CSS lets them run
@@ -146,7 +151,9 @@ pub const Unit = struct {
     /// The ascent and the descent of a run's font, which bound the area its
     /// glyphs paint in, and its line height. A run whose font differs from
     /// its box's is an anonymous inline box of its own, whose layout bounds
-    /// a line holds too.
+    /// a line holds too. Of an atomic inline, `ascent` is how far below the
+    /// top of its box its baseline lies, which is its height where it has
+    /// none.
     ascent: f32 = 0,
     descent: f32 = 0,
     line_height: f32 = 0,
@@ -415,7 +422,9 @@ pub const Lines = struct {
     /// the room that the floats of `around` leave beside its top, as tall as
     /// the strut, and placed and aligned within that room. A line that does
     /// not fit its room moves down to where the next float beside it ends,
-    /// as CSS 2.2 §9.5 moves a line box with no room for its content.
+    /// as CSS 2.2 §9.5 moves a line box with no room for its content, and a
+    /// line taller than the strut is cut again in the room beside its whole
+    /// height.
     fn layOutAround(lines: *Lines, gpa: Allocator, content: Content, limit: f32, text_align: TextAlign) Allocator.Error!void {
         if (lines.float_sizes.items.len != 0) return layOutFloating(lines, gpa, content, limit, text_align);
         lines.lines.clearRetainingCapacity();
@@ -426,14 +435,16 @@ pub const Lines = struct {
         var top: f32 = 0;
         var widest: f32 = 0;
         var on: OnLine = .start;
+        var height = strut;
         while (true) {
             const before = cutter;
-            var band = float.room(around, top, top + strut, 0, limit);
+            const on_before = on;
+            var band = float.room(around, top, top + height, 0, limit);
             var made = cutter.next(band.width()) orelse break;
             while (made.width > band.width() + wrap.tolerance and band.has_beside) {
-                top = float.below(around, top, top + strut) orelse break;
+                top = float.below(around, top, top + height) orelse break;
                 cutter = before;
-                band = float.room(around, top, top + strut, 0, limit);
+                band = float.room(around, top, top + height, 0, limit);
                 made = cutter.next(band.width()).?;
             }
             const is_last = cutter.isDone();
@@ -442,6 +453,14 @@ pub const Lines = struct {
             line.top = top;
             on.advance(content.units, line.*);
             lines.stack(content, line, on);
+            if (isNarrowerBelow(around, band, top, height, line.height, limit)) {
+                lines.lines.items.len -= 1;
+                cutter = before;
+                on = on_before;
+                height = line.height;
+                continue;
+            }
+            height = strut;
             alignLine(content, line, band.width(), text_align, is_last);
             line.offset += band.left;
             if (content.levels.len != 0) try lines.placeReordered(gpa, content, line.*, is_last, on) else try lines.place(gpa, content, line.*, is_last, on);
@@ -475,14 +494,16 @@ pub const Lines = struct {
         var top: f32 = 0;
         var widest: f32 = 0;
         var on: OnLine = .start;
+        var height = strut;
         while (true) {
             const before = cutter;
-            var band = float.room(lines.areas.items, top, top + strut, 0, limit);
+            const on_before = on;
+            var band = float.room(lines.areas.items, top, top + height, 0, limit);
             var made = cutter.next(band.width()) orelse break;
             while (made.width > band.width() + wrap.tolerance and band.has_beside) {
-                top = float.below(lines.areas.items, top, top + strut) orelse break;
+                top = float.below(lines.areas.items, top, top + height) orelse break;
                 cutter = before;
-                band = float.room(lines.areas.items, top, top + strut, 0, limit);
+                band = float.room(lines.areas.items, top, top + height, 0, limit);
                 made = cutter.next(band.width()).?;
             }
             // The floats on the line that fit beside the content before
@@ -507,6 +528,14 @@ pub const Lines = struct {
             line.top = top;
             @call(.always_inline, OnLine.advance, .{ &on, content.units, line.* });
             @call(.always_inline, stack, .{ lines, content, line, on });
+            if (isNarrowerBelow(lines.areas.items, band, top, height, line.height, limit)) {
+                lines.lines.items.len -= 1;
+                cutter = before;
+                on = on_before;
+                height = line.height;
+                continue;
+            }
+            height = strut;
             @call(.always_inline, alignLine, .{ content, line, band.width(), text_align, is_last });
             line.offset += band.left;
             if (content.levels.len != 0) {
@@ -523,8 +552,8 @@ pub const Lines = struct {
                 floats.advance();
             }
         }
-        const height = if (lines.is_asked) top else @max(top, float.lowest(lines.own.items));
-        lines.size = .{ .w = @ceil(widest - wrap.tolerance), .h = height };
+        const total = if (lines.is_asked) top else @max(top, float.lowest(lines.own.items));
+        lines.size = .{ .w = @ceil(widest - wrap.tolerance), .h = total };
     }
 
     /// Places a float of the paragraph whose margin box is `size`, where the
@@ -591,13 +620,14 @@ pub const Lines = struct {
             }
             const parent = boxes[unit.box];
             const base = shifts[unit.box];
+            // The shift of an atomic inline is that of its own baseline.
             switch (unit.vertical_align) {
                 .baseline => {
                     shifts[at] = base;
                     roots[at] = roots[unit.box];
                 },
                 .middle => {
-                    shifts[at] = base - parent.x_height / 2 + unit.height / 2;
+                    shifts[at] = base - parent.x_height / 2 - unit.height / 2 + unit.ascent;
                     roots[at] = roots[unit.box];
                 },
                 .top, .bottom => {
@@ -606,7 +636,7 @@ pub const Lines = struct {
                     extents[at] = .{ 0, 0 };
                 },
             }
-            grow(&extents[roots[at]], shifts[at] - unit.height, shifts[at]);
+            grow(&extents[roots[at]], shifts[at] - unit.ascent, shifts[at] - unit.ascent + unit.height);
         }
 
         // The subtrees aligned with the top or the bottom grow the line box
@@ -706,9 +736,9 @@ pub const Lines = struct {
             if (unit.is_atomic) {
                 const g = first;
                 const x = glyphs[g].x - line.x + line.offset + added;
-                const bottom = baseline + lines.shiftOf(boxes + unit_index);
-                positions[g] = .{ .x = x, .y = bottom - unit.height };
-                cover(&lines.unit_rects.items[unit_index], .{ .x = x, .y = bottom - unit.height, .w = glyphs[g].advance, .h = unit.height });
+                const top = baseline + lines.shiftOf(boxes + unit_index) - unit.ascent;
+                positions[g] = .{ .x = x, .y = top };
+                cover(&lines.unit_rects.items[unit_index], .{ .x = x, .y = top, .w = glyphs[g].advance, .h = unit.height });
                 if (content.isSeparator(g)) added += line.stretch;
                 continue;
             }
@@ -778,7 +808,7 @@ pub const Lines = struct {
             const first = @max(unit.first, line.first);
             const end = @min(unit.end, line.end);
             if (first >= end) continue;
-            const y = if (unit.is_atomic) baseline + lines.shiftOf(boxes + unit_index) - unit.height else baseline + lines.shiftOf(unit.box);
+            const y = if (unit.is_atomic) baseline + lines.shiftOf(boxes + unit_index) - unit.ascent else baseline + lines.shiftOf(unit.box);
             for (first..end) |g| {
                 positions[g] = .{ .x = glyphs[g].x - line.x + line.offset + added, .y = y };
                 if (content.isSeparator(g)) added += line.stretch;
@@ -846,6 +876,25 @@ pub const Lines = struct {
         }
     }
 
+    /// Whether a fragment of a box in `boxes` reaches above the top of its
+    /// line into the line before, where the order paint takes the lines in
+    /// shows, and paint then draws the paragraph line by line (CSS 2.2
+    /// Appendix E, step 7.2). Each line's fragments come before the next
+    /// line's, and a fragment's content area lies within its line box. Paint
+    /// asks it, where layout would pay for it on every line it places.
+    pub fn isOverlapping(lines: *const Lines, boxes: []const Box) bool {
+        const fragments = lines.fragments.items;
+        var f: usize = 0;
+        for (lines.lines.items) |line| {
+            while (f < fragments.len) : (f += 1) {
+                const fragment = fragments[f];
+                if (fragment.rect.y + boxes[fragment.box].padding.top >= line.top + line.height) break;
+                if (line.top > 0 and fragment.rect.y < line.top - wrap.tolerance) return true;
+            }
+        }
+        return false;
+    }
+
     /// Where the pen at glyph `g` of `line`, which stood at `x` on the long
     /// line, ends up: moved to the line's start and by the separators
     /// before `g`.
@@ -859,6 +908,17 @@ pub const Lines = struct {
 };
 
 const empty_rect: geometry.Rect = .{ .x = 0, .y = 0, .w = -1, .h = -1 };
+
+/// Whether a line `line_height` tall at `top`, cut in `band`, the room the
+/// floats of `areas` leave beside a stretch `height` tall, reaches floats
+/// past that stretch that leave it less room, as a line taller than the
+/// strut does: CSS 2.2 §9.5 shortens a line box beside every float its
+/// height reaches.
+fn isNarrowerBelow(areas: []const float.Area, band: float.Room, top: f32, height: f32, line_height: f32, limit: f32) bool {
+    if (line_height <= height + wrap.tolerance) return false;
+    const tall = float.room(areas, top, top + line_height, 0, limit);
+    return tall.left > band.left + wrap.tolerance or tall.right < band.right - wrap.tolerance;
+}
 
 /// The leftmost and the rightmost edge of the glyphs from `first` up to
 /// `end` where they are placed.
@@ -1236,14 +1296,21 @@ pub const Builder = struct {
             const edge = builder.edges[builder.next_edge];
             builder.next_edge += 1;
             const box = &shaped.boxes.items[edge.box];
+            // css-inline-3 §3.1: the start edge takes the margin, border and
+            // padding of the side the box's direction starts on, which a
+            // line that reorders it puts on that side.
+            const start_edge, const end_edge = switch (box.direction) {
+                .left_to_right => [2]f32{ box.margin_left + box.padding.left, box.padding.right + box.margin_right },
+                .right_to_left => [2]f32{ box.margin_right + box.padding.right, box.padding.left + box.margin_left },
+            };
             if (edge.is_start) {
                 if (builder.open_pen == null) builder.open_pen = builder.pen;
                 box.start_x = builder.pen;
                 box.first = glyph;
                 box.end = glyph;
-                builder.pen += box.margin_left + box.padding.left;
+                builder.pen += start_edge;
             } else {
-                builder.pen += box.padding.right + box.margin_right;
+                builder.pen += end_edge;
                 box.end_x = builder.pen;
                 box.end = glyph;
                 builder.content_end = builder.pen;
@@ -1304,15 +1371,55 @@ pub const Kept = struct {
     /// The floats among the paragraph's runs, as offsets from its element,
     /// in order, which building its content notes.
     floats: std.ArrayList(u32) = .empty,
+    /// The boxes among the paragraph's runs that are atomic inlines, as
+    /// offsets from its element, in order, which building its content
+    /// notes.
+    atomics: std.ArrayList(u32) = .empty,
+    /// Whether the last paint put the paragraph's records in the order of
+    /// its lines, as it does when `Lines.isOverlapping`. For each fragment
+    /// of `lines.fragments`, where its quad is among the records of the
+    /// paragraph's segment, which paint notes and that order moves.
+    line_paint: LinePaint = .none,
+    fragment_records: std.ArrayList(u32) = .empty,
     /// For each element inside the paragraph, by its offset less one: for
-    /// an element inside a float, the rectangle layout gave it from the
-    /// corner of the float's margin box, and for a float, the size of its
-    /// margin box. Zero elsewhere.
+    /// an element inside a float or a box that is an atomic inline, the
+    /// rectangle layout gave it from the corner of that box's margin box,
+    /// and for such a box, the size of its margin box. Zero elsewhere.
     float_rects: std.ArrayList(geometry.Rect) = .empty,
     float_extents: std.ArrayList(geometry.Size) = .empty,
     /// Whether layout met a float of the paragraph as it sized floats in
     /// the layout running now.
     is_float_met: bool = false,
+    /// The width of the paragraph's content box, in logical pixels, that
+    /// its floats and atomic inlines were last sized in, which a width that
+    /// shrinks to fit and a percent are of, or infinity before layout knew
+    /// it.
+    part_limit: f32 = std.math.inf(f32),
+
+    /// The order of a paragraph's records: each inline box's fragments
+    /// together before its runs, or by line.
+    pub const LinePaint = enum(u8) { none, done };
+
+    /// Puts each element of each atomic inline among the runs where the
+    /// lines placed the atomic inline's margin box, from the corner of the
+    /// content box, in logical pixels on device pixels: layout laid each
+    /// out from the corner of its margin box, as it lays out a float.
+    pub fn placeAtomics(kept: *Kept, tape: *const Tape, paragraph: u32, scale: f32) void {
+        const ends = tape.nodes.items(.end);
+        const units = kept.shaped.units.items;
+        for (kept.atomics.items) |offset| {
+            const u = std.sort.binarySearch(Unit, units, offset, orderUnit) orelse continue;
+            const corner = kept.lines.unit_rects.items[u];
+            if (corner.w < 0) continue;
+            const x = @round(corner.x) / scale;
+            const y = @round(corner.y) / scale;
+            for (offset..ends[paragraph + offset] - paragraph) |e| {
+                if (e - 1 >= kept.float_rects.items.len) break;
+                const rect = kept.float_rects.items[e - 1];
+                kept.placed.items[e - 1] = .{ .x = x + rect.x, .y = y + rect.y, .w = rect.w, .h = rect.h };
+            }
+        }
+    }
 
     pub fn deinit(kept: *Kept, gpa: Allocator) void {
         kept.inputs.deinit(gpa);
@@ -1321,6 +1428,8 @@ pub const Kept = struct {
         kept.sizes.deinit(gpa);
         kept.placed.deinit(gpa);
         kept.floats.deinit(gpa);
+        kept.atomics.deinit(gpa);
+        kept.fragment_records.deinit(gpa);
         kept.float_rects.deinit(gpa);
         kept.float_extents.deinit(gpa);
         kept.records.deinit(gpa);
@@ -1418,14 +1527,19 @@ pub const Scratch = struct {
         return @backingInt(record.vertical_align) | (@as(u32, @backingInt(record.unicode_bidi)) << 8);
     }
 
-    /// Whether element `n` of `tape` is a float among the runs of paragraph
-    /// `p`, or inside one, as building the paragraph's content noted them.
-    pub fn isInFloat(scratch: *const Scratch, tape: *const Tape, p: u32, n: usize) bool {
+    /// Whether element `n` of `tape` is a float or an atomic inline among
+    /// the runs of paragraph `p`, or inside one, as building the
+    /// paragraph's content noted them. Such an element paints as any element
+    /// does, at the rectangle layout gave it.
+    pub fn isInPart(scratch: *const Scratch, tape: *const Tape, p: u32, n: usize) bool {
         const kept = &scratch.kept.items[p];
-        if (kept.floats.items.len == 0) return false;
         const paragraph = scratch.declared.items[p].node;
         const ends = tape.nodes.items(.end);
         for (kept.floats.items) |offset| {
+            const element = paragraph + offset;
+            if (n >= element and n < ends[element]) return true;
+        }
+        for (kept.atomics.items) |offset| {
             const element = paragraph + offset;
             if (n >= element and n < ends[element]) return true;
         }
@@ -1446,7 +1560,9 @@ pub const Scratch = struct {
         if (!kept.is_shaped) return null;
         const element = n - paragraph;
         for (kept.shaped.boxes.items[1..], 1..) |box, b| {
-            if (box.element == element) return .{ .all = kept.lines.fragments.items, .box = @intCast(b), .paragraph = paragraph };
+            if (box.element != element) continue;
+            const records: []const u32 = if (kept.line_paint == .done) kept.fragment_records.items else &.{};
+            return .{ .all = kept.lines.fragments.items, .box = @intCast(b), .paragraph = paragraph, .records = records };
         }
         return null;
     }
@@ -1471,8 +1587,77 @@ pub fn floatOf(tape: *const Tape, n: u32) style.Float {
     return side;
 }
 
+/// Whether element `n` of `tape` is an atomic inline where a paragraph's
+/// lines hold it: a box whose `display` is `inline_block`, `inline_flex` or
+/// `inline_table`, which floats nowhere (css-display-3 §2.1). One that holds
+/// a paragraph of its own stays an inline box, as a float does.
+pub fn isAtomic(tape: *const Tape, n: u32) bool {
+    const nodes = tape.nodes.slice();
+    if (nodes.items(.kind)[n] != .box) return false;
+    const flexboxes = tape.flexboxes.items;
+    const found = std.sort.binarySearch(Tape.Flexbox, flexboxes, n, orderFlexbox) orelse return false;
+    const record = flexboxes[found];
+    if (!record.display.isAtomicInline() or record.float != .none) return false;
+    return !holdsParagraph(tape, n);
+}
+
+/// Whether a paragraph's anchor is inside element `n` of `tape`.
+fn holdsParagraph(tape: *const Tape, n: u32) bool {
+    const nodes = tape.nodes.slice();
+    const kinds = nodes.items(.kind);
+    const payloads = nodes.items(.payload);
+    for (n + 1..nodes.items(.end)[n]) |c| {
+        if (kinds[c] == .text and tape.texts.items[payloads[c]].max_lines == Tape.paragraph_lines) return true;
+    }
+    return false;
+}
+
+/// How far below the top of the margin box of atomic inline `n` of `tape`
+/// its baseline lies, in device pixels, from the rectangles layout gave
+/// the elements inside it, which `kept` holds for the paragraph at element
+/// `paragraph`. An `inline_block` takes the baseline of its last line box
+/// in flow (CSS 2.2 §10.8.1), and an `inline_flex` and an `inline_table`
+/// that of their first (css-flexbox-1 §8.5, CSS 2.2 §17.5.1). A line box is
+/// a text's, whose first and last lines put the baseline as a paragraph's
+/// strut does. One with no text, or that scrolls, stands on its bottom
+/// margin edge.
+///
+/// `system` is the text system, as `text/element.zig` takes it, which gives
+/// a font's metrics.
+pub fn atomicBaseline(system: anytype, gpa: Allocator, tape: *const Tape, kept: *const Kept, paragraph: u32, n: u32, scale: f32) @TypeOf(system.*).Error!?f32 {
+    const nodes = tape.nodes.slice();
+    const kinds = nodes.items(.kind);
+    const ends = nodes.items(.end);
+    if (nodes.items(.layout)[n].scroll != .none) return null;
+    const flexboxes = tape.flexboxes.items;
+    const found = std.sort.binarySearch(Tape.Flexbox, flexboxes, n, orderFlexbox) orelse return null;
+    const takes_last = flexboxes[found].display == .inline_block;
+    var text_node: ?u32 = null;
+    var c = n + 1;
+    while (c < ends[n]) : (c += 1) {
+        if (kinds[c] != .text) continue;
+        text_node = c;
+        if (!takes_last) break;
+    }
+    const t = text_node orelse return null;
+    if (t - paragraph - 1 >= kept.float_rects.items.len) return null;
+    const rect = kept.float_rects.items[t - paragraph - 1];
+    const run = tape.texts.items[nodes.items(.payload)[t]];
+    const px = run.size * scale;
+    const metrics = try system.fontMetrics(gpa, run.font, px);
+    const ascent = @round(metrics.ascent);
+    const descent = @round(metrics.descent);
+    const line_height = if (run.line_height > 0) @round(run.line_height * scale) else ascent + descent + @round(metrics.line_gap);
+    const above = (line_height - ascent - descent) / 2 + ascent;
+    return if (takes_last) (rect.y + rect.h) * scale - line_height + above else rect.y * scale + above;
+}
+
 fn orderFlexbox(node: u32, flexbox: Tape.Flexbox) std.math.Order {
     return std.math.order(node, flexbox.node);
+}
+
+fn orderUnit(element: u32, unit: Unit) std.math.Order {
+    return std.math.order(element, unit.element);
 }
 
 /// The fragments of one inline box, among those of its paragraph.
@@ -1483,6 +1668,21 @@ pub const Fragments = struct {
     box: u32,
     /// The paragraph's element.
     paragraph: u32,
+    /// For each fragment of `all`, where its quad is among the records of
+    /// the paragraph's segment, when the last paint drew the paragraph line
+    /// by line and the box's quads are apart. Empty when paint drew them
+    /// one after another from the record of the box's look.
+    records: []const u32 = &.{},
+
+    /// The record of the box's first fragment when the last paint drew the
+    /// paragraph line by line, or null.
+    pub fn firstRecord(fragments: Fragments) ?u32 {
+        if (fragments.records.len == 0) return null;
+        for (fragments.all, fragments.records) |fragment, record| {
+            if (fragment.box == fragments.box) return record;
+        }
+        return null;
+    }
 
     /// How many fragments the box has, one for each line it reaches.
     pub fn count(fragments: Fragments) usize {
@@ -1730,6 +1930,25 @@ test "an inline box across two lines has a fragment on each, with its start edge
     try testing.expectEqual(16, glyphs[glyphs.len - 3].y);
 }
 
+test "an inline box across two lines paints line by line, so its second fragment covers the first line's glyphs (CSS 2.2 Appendix E, step 7.2)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareSplitBox), .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    // The second fragment starts at 14, above its line's top at 16, so it
+    // reaches the first line, whose glyphs paint before it, and the second
+    // line's after it.
+    var second: ?usize = null;
+    for (records, 0..) |record, i| {
+        if (record.kind == .quad and record.rect.y == 14) second = i;
+    }
+    for (records, 0..) |record, i| {
+        if (record.kind != .glyph) continue;
+        try testing.expect((record.rect.y < 16) == (i < second.?));
+    }
+}
+
 /// An icon as wide as it is tall. The testing stack draws any icon as solid
 /// coverage.
 const square_icon: @import("../icon.zig").Icon = .{ .tvg = "", .width = 24, .height = 24, .id = 0x5a };
@@ -1900,6 +2119,59 @@ test "an inline box with unicode-bidi isolate keeps a number after it out of its
     const apart = try glyphLefts(&isolated, testing.allocator);
     defer testing.allocator.free(apart);
     try testing.expectEqualSlices(f32, &.{ 0, 8, 24 }, apart);
+}
+
+fn declareUnequalEdges(ui: *Ui, _: TestProps) void {
+    ui.write("\u{5d0}", .{});
+    const span = ui.open(.{ .padding = .{ .left = 2, .right = 10 }, .background = blue });
+    ui.styleDirection(.right_to_left);
+    ui.write("\u{5d1}", .{});
+    ui.close(span);
+    ui.write("\u{5d2}", .{});
+}
+
+test "an inline box that reads right to left takes its right padding at its start edge, inside a reordered stretch (css-inline-3 §3.1)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareUnequalEdges), .{ .width = 200 }, .{});
+    defer window.deinit();
+    try window.frame();
+    // The three letters read right to left: gimel at the left, then the
+    // box with its left padding of 2, bet, and its right padding of 10,
+    // then alef. Each edge keeps its own side's padding.
+    const lefts = try glyphLefts(&window, testing.allocator);
+    defer testing.allocator.free(lefts);
+    try testing.expectEqualSlices(f32, &.{ 28, 10, 0 }, lefts);
+    try testing.expectEqual(Rect{ .x = 8, .y = 0, .w = 20, .h = 16 }, rectsOf(&window)[4]);
+}
+
+fn declareAtomic(ui: *Ui, props: TestProps) void {
+    ui.write("ab", .{});
+    const atomic = ui.open(.{ .display = if (props.second == .bold) .inline_flex else .inline_block, .padding = .all(2), .background = blue });
+    ui.write("cd", .{});
+    ui.close(atomic);
+    ui.write("ef", .{});
+}
+
+test "an inline-block and an inline-flex are atomic inlines that stand on the baseline of their text (css-display-3 §2.1, CSS 2.2 §10.8.1)" {
+    for ([_]text.Font.Weight{ .regular, .bold }) |second| {
+        var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareAtomic), .{ .width = 200, .second = second }, .{});
+        defer window.deinit();
+        try window.frame();
+        const rects = rectsOf(&window);
+        // The box is "cd" with a padding of 2: 20 by 20, its baseline 14
+        // below its top, 2 below the strut's ascent of 12. The line is 20
+        // high and its baseline 14 down, where "ab" and "cd" both stand.
+        try testing.expectEqual(Rect{ .x = 16, .y = 0, .w = 20, .h = 20 }, rects[4]);
+        try testing.expectEqual(Rect{ .x = 18, .y = 2, .w = 16, .h = 16 }, rects[5]);
+        try testing.expectEqual(Rect{ .x = 0, .y = 2, .w = 16, .h = 16 }, rects[3]);
+        try testing.expectEqual(Rect{ .x = 36, .y = 2, .w = 16, .h = 16 }, rects[6]);
+        try testing.expectEqual(20, rects[1].h);
+        // The box paints one quad, and "cd" paints its glyphs inside it.
+        const glyphs = try glyphRects(&window, testing.allocator);
+        defer testing.allocator.free(glyphs);
+        try testing.expectEqual(6, glyphs.len);
+        try testing.expectEqual(glyphs[0].y, glyphs[2].y);
+        try testing.expectEqual(18, glyphs[2].x);
+    }
 }
 
 fn declareOverride(ui: *Ui, _: TestProps) void {
