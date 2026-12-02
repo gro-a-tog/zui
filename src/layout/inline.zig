@@ -1375,11 +1375,11 @@ pub const Kept = struct {
     /// offsets from its element, in order, which building its content
     /// notes.
     atomics: std.ArrayList(u32) = .empty,
-    /// Whether the last paint drew the paragraph line by line, as it does
-    /// when `Lines.isOverlapping`, and then for each fragment of
-    /// `lines.fragments`, where its quad is among the records of the
-    /// paragraph's segment.
-    is_line_painted: bool = false,
+    /// Whether the last paint put the paragraph's records in the order of
+    /// its lines, as it does when `Lines.isOverlapping`. For each fragment
+    /// of `lines.fragments`, where its quad is among the records of the
+    /// paragraph's segment, which paint notes and that order moves.
+    line_paint: LinePaint = .none,
     fragment_records: std.ArrayList(u32) = .empty,
     /// For each element inside the paragraph, by its offset less one: for
     /// an element inside a float or a box that is an atomic inline, the
@@ -1395,6 +1395,10 @@ pub const Kept = struct {
     /// shrinks to fit and a percent are of, or infinity before layout knew
     /// it.
     part_limit: f32 = std.math.inf(f32),
+
+    /// The order of a paragraph's records: each inline box's fragments
+    /// together before its runs, or by line.
+    pub const LinePaint = enum(u8) { none, done };
 
     /// Puts each element of each atomic inline among the runs where the
     /// lines placed the atomic inline's margin box, from the corner of the
@@ -1523,14 +1527,19 @@ pub const Scratch = struct {
         return @backingInt(record.vertical_align) | (@as(u32, @backingInt(record.unicode_bidi)) << 8);
     }
 
-    /// Whether element `n` of `tape` is a float among the runs of paragraph
-    /// `p`, or inside one, as building the paragraph's content noted them.
-    pub fn isInFloat(scratch: *const Scratch, tape: *const Tape, p: u32, n: usize) bool {
+    /// Whether element `n` of `tape` is a float or an atomic inline among
+    /// the runs of paragraph `p`, or inside one, as building the
+    /// paragraph's content noted them. Such an element paints as any element
+    /// does, at the rectangle layout gave it.
+    pub fn isInPart(scratch: *const Scratch, tape: *const Tape, p: u32, n: usize) bool {
         const kept = &scratch.kept.items[p];
-        if (kept.floats.items.len == 0) return false;
         const paragraph = scratch.declared.items[p].node;
         const ends = tape.nodes.items(.end);
         for (kept.floats.items) |offset| {
+            const element = paragraph + offset;
+            if (n >= element and n < ends[element]) return true;
+        }
+        for (kept.atomics.items) |offset| {
             const element = paragraph + offset;
             if (n >= element and n < ends[element]) return true;
         }
@@ -1552,7 +1561,7 @@ pub const Scratch = struct {
         const element = n - paragraph;
         for (kept.shaped.boxes.items[1..], 1..) |box, b| {
             if (box.element != element) continue;
-            const records: []const u32 = if (kept.is_line_painted) kept.fragment_records.items else &.{};
+            const records: []const u32 = if (kept.line_paint == .done) kept.fragment_records.items else &.{};
             return .{ .all = kept.lines.fragments.items, .box = @intCast(b), .paragraph = paragraph, .records = records };
         }
         return null;

@@ -844,8 +844,7 @@ fn snapped(rect: geometry.Rect, scale: f32) geometry.Rect {
 /// paragraph `p`, to `out`, with the corner of the paragraph's content box
 /// at `origin`, as the paragraph's last layout cut its lines. The run
 /// learns where its records are, which a look that colors it rewrites. New
-/// glyph bitmaps go to `target` as uploads. A text inside the paragraph
-/// that is no run of it, inside an atomic inline, paints as a text does.
+/// glyph bitmaps go to `target` as uploads.
 ///
 /// The records of the whole paragraph are made once for each layout, scale
 /// and atlas, and each run copies its part and adds the origin, as `emit`
@@ -862,8 +861,6 @@ pub fn paintRun(
 ) @TypeOf(system.*).Error!void {
     const paragraphs = tape.paragraphScratch().?;
     const kept = &paragraphs.kept.items[p];
-    // A paragraph painted line by line painted its runs at its anchor.
-    if (kept.is_line_painted) return;
     const run = &tape.texts.items[tape.nodes.items(.payload)[n]];
     const first = out.items.len;
     run.first_record = @intCast(first);
@@ -874,7 +871,7 @@ pub fn paintRun(
     }
     const element = n - paragraphs.declared.items[p].node;
     const units = kept.shaped.units.items;
-    const u = std.sort.binarySearch(inline_layout.Unit, units, element, orderUnit) orelse return paintInAtomic(system, gpa, tape, n, target, out);
+    const u = std.sort.binarySearch(inline_layout.Unit, units, element, orderUnit) orelse return;
     const range = kept.unit_records.items[u];
     const records = kept.records.items[range[0]..range[1]];
     // Neither `addManyAsSlice` nor `ensureUnusedCapacity`, which paint
@@ -882,68 +879,6 @@ pub fn paintRun(
     // inlining them there.
     try out.ensureTotalCapacity(gpa, out.items.len + records.len);
     placeRecords(out.addManyAsSliceAssumeCapacity(records.len), records, origin, run.color);
-    run.end_record = @intCast(out.items.len);
-}
-
-/// Appends the glyph records of the runs of paragraph `p` of `tape` on its
-/// line `l`, each in its run's color, with the corner of the paragraph's
-/// content box at `origin`, for a paint that draws the paragraph line by
-/// line. A run learns where its records start on the line it starts on and
-/// where they end on its last. The records between are those of the lines
-/// between and the quads of their fragments, which a look that colors the
-/// run passes over, since it rewrites glyphs alone.
-pub fn paintLineRuns(
-    system: anytype,
-    gpa: Allocator,
-    tape: *Tape,
-    p: u32,
-    l: usize,
-    origin: geometry.Point,
-    target: *scene.Scene,
-    out: *std.ArrayList(scene.Record),
-) @TypeOf(system.*).Error!void {
-    const paragraphs = tape.paragraphScratch().?;
-    const kept = &paragraphs.kept.items[p];
-    if (kept.records_layouts != kept.layouts or kept.records_scale != target.scale or kept.records_generation != system.atlas.generation) {
-        try makeParagraphRecords(system, gpa, paragraphs.gpa, kept, target);
-    }
-    const line = kept.lines.lines.items[l];
-    const paragraph = paragraphs.declared.items[p].node;
-    const payloads = tape.nodes.items(.payload);
-    const firsts = kept.glyph_records.items;
-    try out.ensureTotalCapacity(gpa, out.items.len + firsts[line.end] - firsts[line.first]);
-    for (kept.shaped.units.items) |unit| {
-        if (unit.is_atomic) continue;
-        const first = @max(unit.first, line.first);
-        const end = @min(unit.end, line.end);
-        if (first >= end) continue;
-        const run = &tape.texts.items[payloads[paragraph + unit.element]];
-        if (unit.first >= line.first) run.first_record = @intCast(out.items.len);
-        const records = kept.records.items[firsts[first]..firsts[end]];
-        placeRecords(out.addManyAsSliceAssumeCapacity(records.len), records, origin, run.color);
-        run.end_record = @intCast(out.items.len);
-    }
-}
-
-/// `paintRun` for text element `n`, which is inside an atomic inline of its
-/// paragraph and paints at its rectangle as `paint` paints a text, in the
-/// frame that last measured it. Out of line, so that `paintRun` holds only
-/// the call: a branch to `scene.paintText` in the paint of every run cost
-/// the benchmark's unchanged paragraph 302 instructions a frame.
-noinline fn paintInAtomic(
-    system: anytype,
-    gpa: Allocator,
-    tape: *Tape,
-    n: u32,
-    target: *scene.Scene,
-    out: *std.ArrayList(scene.Record),
-) @TypeOf(system.*).Error!void {
-    @branchHint(.cold);
-    const index = tape.nodes.items(.payload)[n];
-    const run = &tape.texts.items[index];
-    const first = out.items.len;
-    _ = try paint(system, gpa, tape, index, tape.nodes.items(.rect)[n], run.used, target, out);
-    run.first_record = @intCast(first);
     run.end_record = @intCast(out.items.len);
 }
 
@@ -981,6 +916,11 @@ fn orderUnit(element: u32, unit: inline_layout.Unit) std.math.Order {
 /// as they were cut leaves to most lines. When the atlas starts over under
 /// the paragraph, the records made so far point at cleared pages, so it
 /// starts over too, as `System.makeRecords` does, and makes every record.
+///
+/// `paintRun` is its one caller. A second, which painted a paragraph line
+/// by line, cost the benchmark's warm and cold paragraphs about 6,600
+/// instructions a frame each, and a copy for each caller about 43,000, so
+/// `scene.orderLines` takes the records `paintRun` placed.
 fn makeParagraphRecords(
     system: anytype,
     gpa: Allocator,
