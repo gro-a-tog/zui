@@ -116,6 +116,7 @@ const query = @import("../query.zig");
 const tree = @import("../tree.zig");
 const Sheet = @import("../Sheet.zig");
 const tokenizer = @import("../tokenizer.zig");
+const trace = @import("../../trace.zig");
 const css_values = @import("../values.zig");
 const Customs = @import("Customs.zig");
 const Resolver = @import("Resolver.zig");
@@ -768,6 +769,8 @@ pub fn forget(styles: *Styles, row: u32) void {
 /// differently than before, and the views around it, and for paint each
 /// view whose texts took another color alone.
 pub fn restyle(styles: *Styles, core: *Core) Allocator.Error!void {
+    const zone = trace.Zone.begin(.{ .src = @src(), .name = "restyle" });
+    defer zone.end();
     styles.pass +%= 1;
     styles.resolver.trim();
     styles.flipped |= styles.followEnvironment(core);
@@ -860,6 +863,8 @@ fn restyleReached(styles: *Styles, core: *Core) Allocator.Error!void {
 /// restyled any, which the window lays out again. A sheet with no
 /// `@container` rule does nothing here.
 pub fn requery(styles: *Styles, core: *Core) Allocator.Error!bool {
+    const zone = trace.Zone.begin(.{ .src = @src(), .name = "requery" });
+    defer zone.end();
     if (!styles.rules.gates.has_container and styles.rules.scaled.len == 0) return false;
     const views = core.views.slice();
     for (styles.views.items, 0..) |*view, row| {

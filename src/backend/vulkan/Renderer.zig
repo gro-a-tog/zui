@@ -621,6 +621,7 @@ pub fn init(gpa: Allocator, io: std.Io, context: *Context, surface: zui.backend.
         .wayland => .{ .window = try .init(gpa, device, window_surface.?, size, null) },
     };
     errdefer target.deinit(gpa, device);
+    zui.trace.mark("build/surface-swapchain");
 
     const sampler = try device.createSampler();
     errdefer device.destroySampler(sampler);
@@ -647,10 +648,13 @@ pub fn init(gpa: Allocator, io: std.Io, context: *Context, surface: zui.backend.
     }
     var effects: Effects = try .init(device, commands, target.format(), target.size(), effectOptions(context, sampler));
     errdefer effects.deinit(gpa, device);
+    zui.trace.mark("build/effects-pipelines");
     try setup.finish(context, io);
+    zui.trace.mark("build/setup");
 
     var pipeline = try createPipeline(context, target.format(), atlases, sampler, effects.blank);
     errdefer pipeline.deinit(device);
+    zui.trace.mark("build/record-pipeline");
 
     var frames: [frame_count]Frame = undefined;
     var frames_created: usize = 0;
@@ -659,6 +663,7 @@ pub fn init(gpa: Allocator, io: std.Io, context: *Context, surface: zui.backend.
         frame.* = try .init(device, pool, @intCast(index));
         frames_created += 1;
     }
+    nameObjects(context, &atlases, pipeline, &frames, target);
 
     return .{
         .gpa = gpa,
@@ -676,6 +681,22 @@ pub fn init(gpa: Allocator, io: std.Io, context: *Context, surface: zui.backend.
         .frames = frames,
         .must_present = window_surface != null,
     };
+}
+
+/// Names what `init` made, for a RenderDoc capture and the validation
+/// layer's messages. A buffer that a frame grows later goes unnamed.
+fn nameObjects(context: *Context, atlases: *const [atlas_count]vk.Image, pipeline: vk.Pipeline, frames: *const [frame_count]Frame, target: Target) void {
+    const names = context.names;
+    if (!names.isActive()) return;
+    const device = context.device;
+    names.name(device, pipeline, "zui record pipeline", .{});
+    for (atlases, 0..) |atlas, index| names.name(device, atlas, "zui atlas {d}", .{index});
+    names.name(device, target.canvas(), "zui canvas", .{});
+    for (frames, 0..) |frame, index| {
+        names.name(device, frame.commands, "zui frame {d} commands", .{index});
+        names.name(device, frame.instances, "zui frame {d} records", .{index});
+        names.name(device, frame.staging, "zui frame {d} uploads", .{index});
+    }
 }
 
 /// Stops the worker once it has finished the frames it was handed, and
@@ -801,6 +822,8 @@ fn replaceSwapchain(renderer: *Renderer, window: *Window, size: [2]u32) !void {
 /// tells the caller. A present commits the window's surface, so it carries
 /// what the platform asked of the next commit before the draw.
 pub fn draw(renderer: *Renderer, drawn: *const scene.Scene) !void {
+    const zone = zui.trace.Zone.begin(.{ .src = @src(), .name = "vulkan draw" });
+    defer zone.end();
     const device = renderer.device;
     try renderer.waitForWorker(frame_count - 1);
     const frame = &renderer.frames[renderer.handed % frame_count];
@@ -930,6 +953,7 @@ fn waitForWorker(renderer: *Renderer, unfinished: u32) vk.Error!void {
 /// order, until `deinit` cancels it. Waiting for a frame is its one
 /// cancelation point, so it finishes every frame it was handed first.
 fn work(renderer: *Renderer) std.Io.Cancelable!void {
+    zui.trace.setThreadName("vulkan worker");
     const io = renderer.io;
     while (true) {
         const next = next: {
@@ -997,6 +1021,8 @@ pub fn waitIdle(renderer: *Renderer) !void {
 /// nothing to draw, and a window's frame that `draw` said does not present,
 /// acquire no image and present nothing.
 fn record(renderer: *Renderer, frame: *Frame) vk.Error!bool {
+    const zone = zui.trace.Zone.begin(.{ .src = @src(), .name = "vulkan record" });
+    defer zone.end();
     const device = renderer.device;
     const drawn = &frame.snapshot;
     renderer.submitted = null;
@@ -1019,6 +1045,8 @@ fn record(renderer: *Renderer, frame: *Frame) vk.Error!bool {
         try renderer.context.submit(renderer.io, commands, .{ .fence = frame.finished });
         return false;
     }
+    const is_captured = renderer.context.capture.begin();
+    defer if (is_captured) renderer.context.capture.end();
 
     const acquired: ?u32 = switch (renderer.target) {
         .headless => null,
@@ -1050,6 +1078,7 @@ fn record(renderer: *Renderer, frame: *Frame) vk.Error!bool {
     commands.writeTimestamp(frame.timestamps, .start);
     renderer.recordUploads(commands, frame, drawn);
     commands.transition(canvas, if (is_whole) .undefined else .transfer_source, .color_attachment);
+    renderer.context.names.beginLabel(commands, "zui records");
     commands.beginRendering(canvas, size, .keep);
     // The pipeline may be new since the last frame, if the swapchain was
     // made again in another format.
@@ -1066,6 +1095,7 @@ fn record(renderer: *Renderer, frame: *Frame) vk.Error!bool {
         try renderer.recordItems(commands, frame, drawn, size, area);
     }
     commands.endRendering();
+    renderer.context.names.endLabel(commands);
     commands.transition(canvas, .color_attachment, .transfer_source);
     if (acquired) |index| renderer.recordCopy(commands, index, &drawing);
     commands.writeTimestamp(frame.timestamps, .end);
@@ -1113,6 +1143,8 @@ fn areasToDraw(renderer: *const Renderer, drawn: *const Snapshot) scene.Damage {
 /// Records the copy of the pixels that swapchain image `index` lacks, now
 /// that the canvas changed by `drawing`, and its move to be presented.
 fn recordCopy(renderer: *Renderer, commands: vk.CommandBuffer, index: u32, drawing: *const scene.Damage) void {
+    renderer.context.names.beginLabel(commands, "zui copy to window");
+    defer renderer.context.names.endLabel(commands);
     const window = &renderer.target.window;
     const image = window.swapchain.views[index];
     const size = window.swapchain.size;
@@ -1395,6 +1427,10 @@ fn stageUploads(frame: *Frame, drawn: *const scene.Scene) void {
 
 /// Records the copies of the staged uploads into the atlases.
 fn recordUploads(renderer: *const Renderer, commands: vk.CommandBuffer, frame: *Frame, drawn: *const Snapshot) void {
+    const zone = zui.trace.Zone.begin(.{ .src = @src(), .name = "upload" });
+    defer zone.end();
+    renderer.context.names.beginLabel(commands, "zui uploads");
+    defer renderer.context.names.endLabel(commands);
     var has_uploads: [atlas_count]bool = @splat(false);
     for (drawn.uploads.items) |upload| {
         if (texelBytes(upload) != 0) has_uploads[@backingInt(upload.format)] = true;
@@ -1648,6 +1684,7 @@ fn recordGroupRecords(renderer: *Renderer, commands: vk.CommandBuffer, frame: *F
 /// renderer's pipeline.
 fn beginLayer(renderer: *Renderer, commands: vk.CommandBuffer, frame: *Frame, layer: Effects.Layer, layer_size: [2]u32) void {
     const view = renderer.effects.layers[@backingInt(layer)].view;
+    renderer.context.names.beginLabel(commands, "zui effect layer");
     commands.transition(view, .shader_read, .color_attachment);
     commands.beginRendering(view, layer_size, .keep);
     commands.bindPipeline(renderer.pipeline, frame.set, frame.instances);
@@ -1657,6 +1694,7 @@ fn beginLayer(renderer: *Renderer, commands: vk.CommandBuffer, frame: *Frame, la
 fn endLayer(renderer: *Renderer, commands: vk.CommandBuffer, layer: Effects.Layer) void {
     commands.endRendering();
     commands.transition(renderer.effects.layers[@backingInt(layer)].view, .color_attachment, .shader_read);
+    renderer.context.names.endLabel(commands);
 }
 
 /// Records one step of a group: a copy of what the target holds into the

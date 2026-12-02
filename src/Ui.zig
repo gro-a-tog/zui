@@ -38,6 +38,7 @@ const query = @import("css/query.zig");
 const images = @import("image.zig");
 const inherit = @import("inherit.zig");
 const input = @import("input.zig");
+const trace = @import("trace.zig");
 const Layer = @import("overlay/Layer.zig");
 const layers = @import("scene/layers.zig");
 const looks = @import("looks.zig");
@@ -1417,6 +1418,8 @@ fn pass(ui: *Ui, comptime V: type, props: V.Props, key: Tape.Key) Allocator.Erro
 /// calls this where it can name a view type: in `mount`, and for a window's
 /// root.
 pub fn run(ui: *Ui, comptime V: type, state: *V, index: u32, props: V.Props) Allocator.Error!void {
+    const zone = trace.Zone.begin(.{ .src = @src(), .name = @typeName(V) });
+    defer zone.end();
     const core = ui.core;
     const outer_view = ui.current;
     const outer_key = ui.key;

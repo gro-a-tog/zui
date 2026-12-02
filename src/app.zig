@@ -89,6 +89,7 @@ const desktop = @import("desktop.zig");
 const geometry = @import("geometry.zig");
 const input = @import("input.zig");
 const TextSystem = @import("text.zig").System;
+const trace = @import("trace.zig");
 const Theme = @import("theme.zig").Theme;
 const windowing = @import("windowing.zig");
 const Core = @import("Window.zig");
@@ -140,6 +141,8 @@ pub fn App(comptime Backend: type) type {
         /// The open windows, oldest first.
         windows: std.ArrayList(*Window) = .empty,
         stats: Stats = .{},
+        /// The loop's waits, for the profiler and the probes.
+        waits: trace.Waits = .{},
         /// The number of the platform's list of displays that the windows
         /// were last given.
         displays_generation: u32 = 0,
@@ -370,11 +373,13 @@ pub fn App(comptime Backend: type) type {
         pub fn init(gpa: Allocator, io: Io, options: Options) !Self {
             var platform: Backend.Platform = try .init(gpa, io, options);
             errdefer platform.deinit();
+            trace.mark("platform");
             // The other way round, the NVIDIA driver reports a lost surface
             // from a present while the compositor goes away, before the
             // platform can say that the connection ended.
             var renderers: RendererContext = if (RendererContext == void) {} else try .init(gpa, io);
             errdefer if (RendererContext != void) renderers.deinit();
+            trace.mark("context-started");
             var providers: ProviderContext = if (ProviderContext == void) {} else try .init(gpa, io);
             errdefer if (ProviderContext != void) providers.deinit();
             const the_desktop: Desktop = try .init(gpa, io);
@@ -483,7 +488,9 @@ pub fn App(comptime Backend: type) type {
             // to wait for.
             if (try app.flushAll() and app.windows.items.len == 0) return;
             var envelopes: [64]input.Envelope = undefined;
+            app.waits.begin();
             const count = try app.platform.wait(app.untilTimer(timeout), &envelopes);
+            app.waits.end();
             app.stats.wakeups += 1;
             app.syncDisplays();
             try app.runTimers();
@@ -539,6 +546,7 @@ pub fn App(comptime Backend: type) type {
                 .frame_ready => window.pace = .ready,
                 .close_requested => if (try windowing.runCloseRequest(&window.content.core)) app.closeWindow(window),
                 .resize => if (window.pace == .unsized) {
+                    trace.mark("configure");
                     window.pace = .ready;
                 },
                 else => {},
@@ -566,7 +574,9 @@ pub fn App(comptime Backend: type) type {
                 }
                 const is_on_present = backend.requestFrameOnPresent(window.platform);
                 const undrawn = window.content.undrawn_frames;
+                if (app.stats.frames == 0) trace.mark("frame-start");
                 try window.content.frame();
+                if (app.stats.frames == 0) trace.mark("frame-end");
                 window.showCursor();
                 const drawn = window.content.core.stats;
                 // A frame whose views all declared what they declared
@@ -588,7 +598,9 @@ pub fn App(comptime Backend: type) type {
         fn redraw(window: *Window) !void {
             if (!window.content.renderer.needsRedraw()) return;
             const is_on_present = backend.requestFrameOnPresent(window.platform);
+            trace.mark("gpu/redraw-start");
             try window.content.renderer.redraw();
+            trace.mark("gpu/redraw-end");
             window.awaitFrame(is_on_present);
         }
 

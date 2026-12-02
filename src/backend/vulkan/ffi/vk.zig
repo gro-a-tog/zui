@@ -134,6 +134,9 @@ pub const Instance = struct {
     handle: c.VkInstance,
     messenger: c.VkDebugUtilsMessengerEXT = null,
     destroy_messenger: c.PFN_vkDestroyDebugUtilsMessengerEXT = null,
+    /// Whether the instance has `VK_EXT_debug_utils`, which names objects
+    /// and passes (`../debug/Names.zig`).
+    has_debug_utils: bool = false,
 
     pub const Options = struct {
         /// Enables the extensions a Wayland surface needs.
@@ -141,6 +144,9 @@ pub const Instance = struct {
         /// Loads the Khronos validation layer when it is installed, and sends
         /// what it reports to `std.log` under the scope `vulkan`.
         validate: bool = false,
+        /// Enables `VK_EXT_debug_utils` when the loader offers it, so that
+        /// objects and passes carry names. Validation enables it too.
+        names: bool = false,
     };
 
     pub fn init(options: Options) Error!Instance {
@@ -152,7 +158,8 @@ pub const Instance = struct {
             extension_count = 2;
         }
         const validate = options.validate and hasValidationLayer();
-        if (validate) {
+        const has_debug_utils = validate or (options.names and hasInstanceExtension(c.VK_EXT_DEBUG_UTILS_EXTENSION_NAME));
+        if (has_debug_utils) {
             extensions[extension_count] = c.VK_EXT_DEBUG_UTILS_EXTENSION_NAME;
             extension_count += 1;
         }
@@ -178,7 +185,7 @@ pub const Instance = struct {
             .enabledExtensionCount = extension_count,
             .ppEnabledExtensionNames = &extensions,
         };
-        var instance: Instance = .{ .handle = null };
+        var instance: Instance = .{ .handle = null, .has_debug_utils = has_debug_utils };
         try check(c.vkCreateInstance(&info, null, &instance.handle));
         errdefer instance.deinit();
         if (validate) {
@@ -273,6 +280,16 @@ pub fn hasWaylandExtensions() bool {
     }
     return hasExtension(extensions[0..count], c.VK_KHR_SURFACE_EXTENSION_NAME) and
         hasExtension(extensions[0..count], c.VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME);
+}
+
+fn hasInstanceExtension(name: [*:0]const u8) bool {
+    var extensions: [64]c.VkExtensionProperties = undefined;
+    var count: u32 = extensions.len;
+    switch (c.vkEnumerateInstanceExtensionProperties(null, &count, &extensions)) {
+        c.VK_SUCCESS, c.VK_INCOMPLETE => {},
+        else => return false,
+    }
+    return hasExtension(extensions[0..count], name);
 }
 
 fn hasDeviceExtension(handle: c.VkPhysicalDevice, name: [*:0]const u8) bool {

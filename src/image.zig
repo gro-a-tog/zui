@@ -13,6 +13,7 @@ const assert = std.debug.assert;
 const zigimg = @import("zigimg");
 const geometry = @import("geometry.zig");
 const fit = @import("image/fit.zig");
+const trace = @import("trace.zig");
 
 pub const Store = @import("image/Store.zig");
 pub const Handle = Store.Handle;
@@ -81,6 +82,9 @@ pub const DecodeError = error{
 ///
 /// The caller owns the result and frees it with `Image.deinit`.
 pub fn decode(gpa: Allocator, bytes: []const u8) DecodeError!Image {
+    const zone = trace.Zone.begin(.{ .src = @src(), .name = "image decode" });
+    defer zone.end();
+    zone.value(bytes.len);
     var decoded = zigimg.Image.fromMemory(gpa, bytes) catch |err| return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         error.Unsupported => error.Unsupported,

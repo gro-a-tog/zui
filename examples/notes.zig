@@ -54,20 +54,25 @@ const keymap = zui.input.default_keymap ++ zui.field.keymap ++ zui.input.keymap(
 const window_size: zui.geometry.Size = .{ .w = 1280, .h = 720 };
 
 pub fn main(init: std.process.Init) !void {
+    zui.trace.mark("main");
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     const bench: ?Bench = if (args.len >= 2) Bench.parse(args[1..]) orelse
         std.process.fatal("usage: {s} [--bench startup|edits | --bench search|select|edit <frames> <warmup>]", .{args[0]}) else null;
 
     var notes: Notes = try .make(init.gpa);
     defer notes.deinit(init.gpa);
+    zui.trace.mark("notes-made");
     var app: App = try .init(init.gpa, init.io, .{ .app_id = "dev.zui.notes" });
     defer app.deinit();
+    zui.trace.mark("app-init");
     const window = try app.openWindow(NotesApp, .{ .notes = &notes, .gpa = init.gpa }, .{ .title = "Notes", .size = window_size, .keymap = &keymap });
+    zui.trace.mark("window-open");
     var diagnostics: zui.css.Diagnostics = .{};
     window.content.setSheet(sheet, &diagnostics) catch |err| switch (err) {
         error.ParseCss => std.process.fatal("examples/notes.css: {f}", .{diagnostics}),
         error.OutOfMemory => return err,
     };
+    zui.trace.mark("sheet-set");
     if (bench) |run| {
         return run.run(&app, window, &notes, init.gpa, init.io);
     }

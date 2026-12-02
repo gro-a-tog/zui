@@ -21,6 +21,7 @@ const assert = std.debug.assert;
 const geometry = @import("../geometry.zig");
 const scene = @import("../scene.zig");
 const text = @import("../text.zig");
+const trace = @import("../trace.zig");
 const bidi = @import("bidi.zig");
 const utf8 = @import("../edit/utf8.zig");
 const wrap = @import("wrap.zig");
@@ -379,6 +380,9 @@ pub fn at(cache: *LineCache, ref: text.LineRef) *Line {
 ///
 /// Asserts that `shaped` has the break that ends the text.
 pub fn insert(cache: *LineCache, gpa: Allocator, key: Key, bytes: []const u8, shaped: Shaped) Allocator.Error!text.LineRef {
+    const zone = trace.Zone.begin(.{ .src = @src(), .name = "shaped line" });
+    defer zone.end();
+    zone.value(bytes.len);
     assert(shaped.breaks[shaped.breaks.len - 1].mandatory);
 
     // Two texts with one hash share a slot, and the later one takes it.

@@ -196,6 +196,7 @@ pub fn init(gpa: Allocator, io: std.Io, options: Options) InitError!Text {
     }
 
     var config: ?fontconfig.Config = if (options.system_fonts) try .init() else null;
+    zui.trace.mark("fc-init");
     errdefer if (config) |*installed| installed.deinit();
     var library: freetype.Library = try .init();
     errdefer library.deinit();
@@ -259,7 +260,9 @@ pub const MatchError = Allocator.Error || error{
 pub fn matchFont(stack: *Text, font: text.Font) MatchError!FontId {
     if (stack.matches.get(font)) |id| return id;
     try stack.matches.ensureUnusedCapacity(stack.gpa, 1);
+    zui.trace.mark("match-start");
     const id = try stack.match(font);
+    zui.trace.mark("match-end");
     stack.matches.putAssumeCapacityNoClobber(font, id);
     return id;
 }
