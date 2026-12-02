@@ -2365,3 +2365,25 @@ test "a warm frame in the middle of a text color or an opacity transition alloca
     try expectWarmFramesAllocateNothing(Label);
     try expectWarmFramesAllocateNothing(Panel);
 }
+
+test "a sheet's transition along a linear() easing moves as its points say" {
+    var on = false;
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Sheeted, .{ .on = &on, .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet =
+        \\.swatch { width: 100px; height: 50px; background-color: #ff0000; transition: width 1s linear(0, 0.25 75%, 1); }
+        \\.swatch:open { width: 200px; }
+    });
+    on = true;
+    driver.window.invalidate();
+    try harness.advance(.zero);
+    // css-easing-2 §2.1.2: a quarter of the change in three quarters of the
+    // time, and the rest in the last quarter.
+    for ([_]struct { i64, f32 }{ .{ 600, 120 }, .{ 150, 125 }, .{ 150, 170 }, .{ 100, 200 } }) |sample| {
+        try harness.advance(.fromMilliseconds(sample[0]));
+        try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
+        try testing.expectApproxEqAbs(sample[1], (try sheetedSwatch(driver)).rect.w, 1e-3);
+    }
+    try testing.expect(!driver.window.hasFrameTimers());
+}
