@@ -72,6 +72,29 @@ pub const BorderStyles = struct {
     }
 };
 
+/// The color of each side of a border, as css-backgrounds-3
+/// §border-color gives each its own.
+pub const BorderColors = struct {
+    top: Color,
+    right: Color,
+    bottom: Color,
+    left: Color,
+
+    pub fn all(color: Color) BorderColors {
+        return .{ .top = color, .right = color, .bottom = color, .left = color };
+    }
+
+    /// The color of each side as an array, top, right, bottom and left.
+    pub fn sides(colors: BorderColors) [4]Color {
+        return .{ colors.top, colors.right, colors.bottom, colors.left };
+    }
+
+    /// Whether every side has one color.
+    pub fn isUniform(colors: BorderColors) bool {
+        return std.meta.eql(colors.top, colors.right) and std.meta.eql(colors.top, colors.bottom) and std.meta.eql(colors.top, colors.left);
+    }
+};
+
 /// A line drawn around an element's border box, outside it, that takes no
 /// space: css-ui-4 §outline-props.
 pub const Outline = struct {

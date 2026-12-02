@@ -77,6 +77,7 @@ const query = @import("../query.zig");
 const selector = @import("../selector.zig");
 const Sheet = @import("../Sheet.zig");
 const Style = @import("Style.zig");
+const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
 const Rules = @This();
 
@@ -115,6 +116,9 @@ layer_order: LayerOrder = .{},
 one_class: ?OneClass = null,
 /// The grid templates that restyles composed, each once.
 templates: std.ArrayList(*const grid.Template) = .empty,
+/// The background layers and masks that styles composed from their
+/// longhands, kept while the sheet stands, as `templates` keeps grids.
+painted: std.ArrayList([]const style.Background) = .empty,
 /// The `@media` and `@container` rules, and the innermost of them around
 /// each rule.
 gates: query.Gates = .{},
@@ -328,6 +332,8 @@ pub fn init(rules: *Rules, gpa: Allocator, source: []const u8, diagnostics: ?*Di
 pub fn deinit(rules: *Rules, gpa: Allocator) void {
     for (rules.templates.items) |template| gpa.destroy(template);
     rules.templates.deinit(gpa);
+    for (rules.painted.items) |layers| gpa.free(layers);
+    rules.painted.deinit(gpa);
     if (rules.one_class) |*one| one.deinit(gpa);
     gpa.free(rules.ranks);
     gpa.free(rules.runs);
@@ -362,6 +368,18 @@ pub fn internTemplate(rules: *Rules, gpa: Allocator, template: grid.Template) Al
     const made = try gpa.create(grid.Template);
     made.* = template;
     rules.templates.appendAssumeCapacity(made);
+    return made;
+}
+
+/// `layers` as a list that lives while the sheet stands, which the same
+/// list asked for again shares.
+pub fn internLayers(rules: *Rules, gpa: Allocator, layers: []const style.Background) Allocator.Error![]const style.Background {
+    for (rules.painted.items) |kept| {
+        if (Style.eqlDeep(kept, layers)) return kept;
+    }
+    try rules.painted.ensureUnusedCapacity(gpa, 1);
+    const made = try gpa.dupe(style.Background, layers);
+    rules.painted.appendAssumeCapacity(made);
     return made;
 }
 

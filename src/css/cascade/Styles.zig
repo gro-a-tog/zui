@@ -1395,7 +1395,7 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
         }
     }
 
-    var change = try putAlone(gpa, tape, view, &declared, saved_at, &declared_style, found, &styled.computed, is_records_restyled);
+    var change = try putAlone(gpa, &styles.rules, tape, view, &declared, saved_at, &declared_style, found, &styled.computed, is_records_restyled);
     if (has_new_container or has_new_records) change = .layout;
     if (try styles.retarget(gpa, core, tape, view, element, styled.looks)) change = change.max(.paint);
     try setFollower(gpa, view, node, styled.follows);
@@ -1561,9 +1561,7 @@ fn put(
     const paint = &nodes.items(.paint)[node];
     const next_layout = computed.layoutColumn(declared.layout);
     const next_paint = computed.paintColumn();
-    const is_decor_kept = std.meta.eql(declared_style.shadow, computed.shadow) and
-        std.meta.eql(declared_style.gradient, computed.gradient) and declared_style.opacity == computed.opacity;
-    const next_decor: ?Tape.Decor = if (is_decor_kept) declared.decor else .{ .node = node, .shadow = computed.shadow, .gradient = computed.gradient, .opacity = computed.opacity };
+    const next_decor = try computed.nextDecor(gpa, rules, declared_style, node, declared.decor);
 
     const decor: ?Tape.Decor = if (found) |index| tape.decors.items[index] else null;
     const current: Style.Records = .of(tape, node);
@@ -1598,6 +1596,7 @@ fn put(
 /// Returns what changed of the columns and decor.
 fn putAlone(
     gpa: Allocator,
+    rules: *Rules,
     tape: *Tape,
     view: *View,
     declared: *const Saved,
@@ -1613,9 +1612,7 @@ fn putAlone(
     const paint = &nodes.items(.paint)[node];
     const next_layout = computed.layoutColumn(declared.layout);
     const next_paint = computed.paintColumn();
-    const is_decor_kept = std.meta.eql(declared_style.shadow, computed.shadow) and
-        std.meta.eql(declared_style.gradient, computed.gradient) and declared_style.opacity == computed.opacity;
-    const next_decor: ?Tape.Decor = if (is_decor_kept) declared.decor else .{ .node = node, .shadow = computed.shadow, .gradient = computed.gradient, .opacity = computed.opacity };
+    const next_decor = try computed.nextDecor(gpa, rules, declared_style, node, declared.decor);
 
     const decor: ?Tape.Decor = if (found) |index| tape.decors.items[index] else null;
     const is_restyled = is_records_restyled or !std.meta.eql(next_layout, declared.layout) or !std.meta.eql(next_paint, declared.paint) or !eqlDecor(declared.decor, next_decor);
@@ -1644,9 +1641,7 @@ fn putAlone(
 
 /// Whether two decors, or none, paint the same.
 fn eqlDecor(a: ?Tape.Decor, b: ?Tape.Decor) bool {
-    const x = a orelse return b == null;
-    const y = b orelse return false;
-    return std.meta.eql(x.shadow, y.shadow) and std.meta.eql(x.gradient, y.gradient) and x.opacity == y.opacity;
+    return Style.eqlDecor(a, b);
 }
 
 fn orderDecor(node: u32, decor: Tape.Decor) std.math.Order {
