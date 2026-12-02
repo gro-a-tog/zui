@@ -199,6 +199,75 @@ fn tintInside(core: *Core, index: u32, node: u32, state: State) bool {
     return changed;
 }
 
+/// Rewrites the records of what is inside element `node` of view `index`
+/// to the alpha that the opacity of the elements around it gives it now,
+/// after the opacity of `node` changed and its decor took the alpha it
+/// gives: each text and icon in the color it shows now, and each element
+/// with a look as `apply` rewrites it, as paint fades them. Returns false,
+/// and changes nothing, where paint left no note of where the records are:
+/// a tape with planes, a mounted view, an element with a decor of its own,
+/// or one that draws and has no look whose target holds its record.
+pub fn fadeInside(core: *Core, index: u32, node: u32) bool {
+    const views = core.views.slice();
+    const tape = &views.items(.tape)[index];
+    // Paint writes what is inside a plane to another segment.
+    for (tape.declaredTransforms()) |declared| {
+        if (declared.role != .none) return false;
+    }
+    const nodes = tape.nodes.slice();
+    const kinds = nodes.items(.kind);
+    const end = nodes.items(.end)[node];
+    for (node + 1..end) |at| switch (kinds[at]) {
+        .slot => return false,
+        .text, .icon => {},
+        .box => {
+            const n: u32 = @intCast(at);
+            if (tape.decorOf(n) != null) return false;
+            if (tape.targetOf(n)) |found| {
+                const target = tape.targets.items[found];
+                if (target.flags.hasAny(.looks)) {
+                    if (target.record == Tape.Target.no_record) return false;
+                    continue;
+                }
+            }
+            const look = nodes.items(.paint)[n];
+            const widths = look.border_widths;
+            const has_border = widths.top > 0 or widths.right > 0 or widths.bottom > 0 or widths.left > 0;
+            if (look.background.a != 0 or (look.border_color.a != 0 and has_border)) return false;
+        },
+    };
+    const segment = &core.scene.segments.items[views.items(.segment)[index]];
+    const records = segment.records.items;
+    const none = std.math.maxInt(u32);
+    var changed = false;
+    for (node + 1..end) |n| {
+        const payload = nodes.items(.payload)[n];
+        switch (kinds[n]) {
+            .slot => unreachable,
+            .text => {
+                const run = tape.texts.items[payload];
+                const color = lookColor(core, tape, n, run.color_source, none, .{}) orelse run.color;
+                changed = recolor(records, run.first_record, run.end_record, color, alphaOf(tape, n)) or changed;
+            },
+            .icon => {
+                const drawn = tape.icons.items[payload];
+                if (drawn.record == Tape.Target.no_record) continue;
+                const color = lookColor(core, tape, n, drawn.color_source, none, .{}) orelse drawn.color;
+                changed = recolor(records, drawn.record, drawn.record + 1, color, alphaOf(tape, n)) or changed;
+            },
+            .box => {
+                const found = tape.targetOf(@intCast(n)) orelse continue;
+                const target = &tape.targets.items[found];
+                if (!target.flags.hasAny(.looks)) continue;
+                target.alpha = alphaOf(tape, n);
+                changed = apply(core, .{ .view = index, .target = @intCast(found) }, stateOf(core, nodes.items(.key)[n])) or changed;
+            },
+        }
+    }
+    if (changed) segment.generation +%= 1;
+    return true;
+}
+
 /// The color that the looks around element `n` of `tape` give it, from its
 /// parent out to element `source`, which it takes its color from: that of
 /// the innermost whose look sets a color and applies, or null when none

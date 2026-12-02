@@ -17,12 +17,16 @@
 //! what was declared into the table and writes over it what moves, so that
 //! the layout and paint after it draw the element where it shows. Each frame
 //! after, `step` samples what moves at the window's clock. No body runs.
-//! What paint alone reads, a color, a radius, a shadow or the opacity of an
-//! element with nothing inside it, is rewritten in the element's records, as
-//! a look rewrites them, and nothing is laid out or painted. What layout
-//! reads lays out the element's view again. A transform moves a plane. An
-//! element that paint cannot rewrite, because what it draws changed shape or
-//! is inside a plane, has its view painted again with no layout.
+//! What paint alone reads, a color, a radius, a shadow or an opacity, is
+//! rewritten in the element's records, as a look rewrites them, and nothing
+//! is laid out or painted: a text color in the glyph records of the texts
+//! and icons that take their color from the element, and an opacity in the
+//! records of what is inside it too, as `looks.fadeInside` finds them. What
+//! layout reads lays out the element's view again. A transform moves a
+//! plane, which a sheet's transition or animation of the transform gives
+//! the element as a body's does. An element that paint cannot rewrite,
+//! because what it draws changed shape, is inside a plane, or holds what
+//! paint kept no note of, has its view painted again with no layout.
 //!
 //! A body declares a transition or an animation as it declares its element,
 //! and keeps it as long as its renders declare it. A view that goes takes
@@ -987,10 +991,12 @@ fn move(core: *Core, view: u32, node: u32, property: Property, shown: Shown) All
 
 /// Rewrites the records of `element` to what its columns hold, with the
 /// looks that apply over what does not move, as `looks.apply` rewrites
-/// them, and the glyph records of the texts and icons that take their
-/// color from it, and returns whether it could: an element whose records
-/// paint did not keep, whose shadow came or went, or whose opacity fades
-/// what is inside it, is painted again instead.
+/// them, the glyph records of the texts and icons that take their color
+/// from it, and, when its opacity moved, the records of what is inside it,
+/// as `looks.fadeInside` fades them. Returns whether it could: an element
+/// whose records paint did not keep, whose shadow came or went, or inside
+/// which `looks.fadeInside` finds no note of a record, is painted again
+/// instead.
 fn rewrite(core: *Core, element: Moved) bool {
     if (element.reshaped) return false;
     if (element.recolor) _ = recolorTexts(core, element.view, element.node);
@@ -1002,11 +1008,14 @@ fn rewrite(core: *Core, element: Moved) bool {
     if (target.record == Tape.Target.no_record) return false;
     const nodes = tape.nodes.slice();
     if (element.opacity) {
-        if (nodes.items(.end)[element.node] != element.node + 1 or nodes.items(.kind)[element.node] != .box) return false;
+        if (nodes.items(.kind)[element.node] != .box) return false;
         const decor = &tape.decors.items[tape.decorOf(element.node) orelse return false];
         const around = if (nodes.items(.parent)[element.node] == element.node) 1 else looks.alphaOf(tape, element.node);
         decor.alpha = around * decor.opacity;
         target.alpha = decor.alpha;
+        // What is inside fades with it, as a group of its own would, where
+        // paint left a note of where each record is.
+        if (nodes.items(.end)[element.node] != element.node + 1 and !looks.fadeInside(core, element.view, element.node)) return false;
     }
     const key = nodes.items(.key)[element.node];
     const shown = paintOf(core, tape, element.node, target.*, looks.stateOf(core, key));
@@ -2222,4 +2231,137 @@ test "a sheet's animation of the transform gives an element with none a plane, a
     try harness.advance(.fromMilliseconds(250));
     try expectNear(.translation(.{ .x = 37.5, .y = 7.5, .z = 0 }), swatchPlane(driver).?);
     try testing.expectEqual(1, renders);
+}
+
+/// A transition of the opacity alone, in a second, at an even pace.
+const fade_second: style.Transition = .{ .properties = .initOne(.opacity), .timing = .{ .eased = .{ .duration = .fromSeconds(1), .easing = .linear } } };
+
+/// A panel that fades from opaque to a fifth when `on` goes, with a text,
+/// a box that draws nothing and a button with a hover look inside.
+const Panel = struct {
+    pub const Props = struct { on: *const bool, renders: *u32 };
+
+    const fill: Color = .rgb(0x202020);
+    const button_fill: Color = .rgb(0x2563eb);
+    const button_hover: Color = .rgb(0xff0000);
+
+    pub fn render(_: *Panel, ui: *Ui, props: Props) !void {
+        props.renders.* += 1;
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        const panel = ui.open(.{
+            .id = .named("panel"),
+            .width = .{ .fixed = 200 },
+            .height = .{ .fixed = 100 },
+            .padding = .all(8),
+            .gap = 4,
+            .background = fill,
+            .opacity = if (props.on.*) 1 else 0.2,
+            .transition = &fade_second,
+        });
+        defer ui.close(panel);
+        ui.styleText(.{ .color = .rgb(0xffffff), .size = 10 });
+        ui.write("ok", .{});
+        ui.close(ui.open(.{ .width = .{ .fixed = 10 }, .height = .{ .fixed = 10 } }));
+        ui.close(ui.open(.{ .id = .named("button"), .width = .{ .fixed = 60 }, .height = .{ .fixed = 20 }, .background = button_fill, .hover = .{ .background = button_hover } }));
+    }
+};
+
+/// The alpha of the quad of the element `target` names, and of every glyph
+/// record of `driver`'s window, which are all the same.
+fn alphas(driver: *const Harness.Driver, target: Harness.Target) !struct { quad: u8, glyphs: u8 } {
+    const rect = (try driver.find(target)).rect;
+    const records = try driver.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var quad: ?u8 = null;
+    var glyphs: ?u8 = null;
+    for (records) |record| switch (record.kind) {
+        .quad => if (std.meta.eql(record.rect, rect)) {
+            quad = record.color.a;
+        },
+        .glyph => {
+            if (glyphs) |seen| try testing.expectEqual(seen, record.color.a);
+            glyphs = record.color.a;
+        },
+        else => {},
+    };
+    return .{ .quad = quad.?, .glyphs = glyphs.? };
+}
+
+test "the frames of an opacity transition fade what is inside the element in its records, and paint nothing" {
+    var on = true;
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Panel, .{ .on = &on, .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 } });
+    try testing.expectEqual(255, (try alphas(driver, .{ .id = .named("panel") })).quad);
+    on = false;
+    driver.window.invalidate();
+    try harness.advance(.zero);
+    try testing.expectEqual(1, driver.lastFrame().stats.views_rendered);
+    for ([_]u8{ 204, 153, 102 }) |alpha| {
+        try harness.advance(.fromMilliseconds(250));
+        const frame = driver.lastFrame();
+        try testing.expectEqual(0, frame.stats.views_rendered);
+        try testing.expectEqual(0, frame.stats.layouts);
+        try testing.expectEqual(0, frame.stats.segments_painted);
+        const panel = try alphas(driver, .{ .id = .named("panel") });
+        try testing.expectEqual(alpha, panel.quad);
+        try testing.expectEqual(alpha, panel.glyphs);
+        try testing.expectEqual(alpha, (try alphas(driver, .{ .id = .named("button") })).quad);
+    }
+    // A look inside shows at the alpha the fade has come to.
+    try driver.hover(.{ .id = .named("button") });
+    const hovered = try recordOf(driver, .{ .id = .named("button") });
+    try testing.expectEqual(Color{ .r = 255, .g = 0, .b = 0, .a = 102 }, hovered.color);
+    try harness.advance(.fromMilliseconds(250));
+    try testing.expectEqual(0, driver.lastFrame().stats.segments_painted);
+    try testing.expectEqual(Color{ .r = 255, .g = 0, .b = 0, .a = 51 }, (try recordOf(driver, .{ .id = .named("button") })).color);
+    try testing.expectEqual(51, (try alphas(driver, .{ .id = .named("panel") })).glyphs);
+    try testing.expect(!driver.window.hasFrameTimers());
+    try testing.expectEqual(2, renders);
+}
+
+/// The quad of the element `target` names in `driver`'s window.
+fn recordOf(driver: *const Harness.Driver, target: Harness.Target) !scene.Record {
+    const rect = (try driver.find(target)).rect;
+    const records = try driver.records(testing.allocator);
+    defer testing.allocator.free(records);
+    for (records) |record| {
+        if (record.kind == .quad and std.meta.eql(record.rect, rect)) return record;
+    }
+    return error.TestUnexpectedResult;
+}
+
+/// Turns `on` three times in a window of `View`, and checks that each
+/// frame of the third turn but the first allocates nothing.
+fn expectWarmFramesAllocateNothing(comptime View: type) !void {
+    var failing: testing.FailingAllocator = .init(testing.allocator, .{});
+    var on = false;
+    var renders: u32 = 0;
+    var window: TestWindow = try .init(failing.allocator(), testing.io, View, .{ .on = &on, .renders = &renders }, .{});
+    defer window.deinit();
+    try window.frame();
+    var now: Io.Timestamp = .zero;
+    for (0..3) |turn| {
+        on = !on;
+        window.invalidate();
+        for (0..12) |step_index| {
+            const before = failing;
+            try window.runTimers(now);
+            try window.runFrameTimers();
+            try window.frame();
+            if (turn == 2 and step_index != 0) {
+                try testing.expectEqual(step_index < 10, window.hasFrameTimers());
+                try testing.expectEqual(before.allocations, failing.allocations);
+                try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
+            }
+            now = now.addDuration(.fromMilliseconds(100));
+        }
+    }
+}
+
+test "a warm frame in the middle of a text color or an opacity transition allocates nothing" {
+    try expectWarmFramesAllocateNothing(Label);
+    try expectWarmFramesAllocateNothing(Panel);
 }
