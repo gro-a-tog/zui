@@ -1,5 +1,5 @@
-//! What is left of raw C now that zig-wayland binds the protocols: the one
-//! function of libwayland-client that it has no binding for, and the
+//! What is left of raw C now that zig-wayland binds the protocols: the
+//! functions of libwayland-client that it has no binding for, and the
 //! untyped pointers that a renderer takes.
 //!
 //! The extern declaration keeps its C name and sits beside the function
@@ -40,6 +40,35 @@ pub fn protocolError(display: *wl.Display) ProtocolError {
 /// The display and one of its surfaces, as a renderer takes them.
 pub fn toBackend(display: *wl.Display, surface: *wl.Surface) zui.backend.Surface {
     return .{ .wayland = .{ .display = @ptrCast(display), .surface = @ptrCast(surface) } };
+}
+
+/// A display and one of its surfaces.
+pub const DisplaySurface = struct { display: *wl.Display, surface: *wl.Surface };
+
+/// The display and the surface that `toBackend` gave a renderer, or null
+/// for a headless one.
+pub fn fromBackend(surface: zui.backend.Surface) ?DisplaySurface {
+    return switch (surface) {
+        .headless => null,
+        .wayland => |wayland| .{ .display = @ptrCast(wayland.display), .surface = @ptrCast(wayland.surface) },
+    };
+}
+
+extern fn wl_proxy_create_wrapper(proxy: *wl.Display) ?*wl.Display;
+extern fn wl_proxy_wrapper_destroy(wrapper: *wl.Display) void;
+
+/// A stand-in for `display` whose requests make objects on `queue`, so
+/// that their events go there from the first, as libwayland's own
+/// `wl_display_roundtrip_queue` makes its callback. Only requests go
+/// through it. `destroyWrapper` frees it.
+pub fn wrapDisplay(display: *wl.Display, queue: *wl.EventQueue) error{OutOfMemory}!*wl.Display {
+    const wrapper = wl_proxy_create_wrapper(display) orelse return error.OutOfMemory;
+    wrapper.setQueue(queue);
+    return wrapper;
+}
+
+pub fn destroyWrapper(wrapper: *wl.Display) void {
+    wl_proxy_wrapper_destroy(wrapper);
 }
 
 const display_test = @import("../test.zig");

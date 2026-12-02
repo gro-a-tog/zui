@@ -10,7 +10,6 @@ const std = @import("std");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
-const posix = std.posix;
 
 const protocols = @import("wayland_protocols");
 const wl = protocols.client.wl;
@@ -22,6 +21,7 @@ const geometry = zui.geometry;
 const input = zui.input;
 
 const Connection = @import("Connection.zig");
+const SharedImage = @import("SharedImage.zig");
 const libwayland = @import("ffi/libwayland.zig");
 const listen = @import("listen.zig").listen;
 
@@ -97,9 +97,11 @@ const Proposed = struct {
     is_activated: bool = false,
 };
 
-pub const FillError = Allocator.Error || posix.MemFdCreateError || Io.File.SetLengthError || posix.MMapError || error{
+pub const FillError = SharedImage.AttachError || error{
     /// The compositor has no `wl_shm`.
     ShmUnsupported,
+    /// The window's pixels take more bytes than `wl_shm` counts.
+    FileTooBig,
 };
 
 pub fn create(connection: *Connection, options: zui.backend.WindowOptions) Allocator.Error!*Window {
@@ -302,40 +304,15 @@ pub fn setCursor(window: *Window, shape: zui.backend.Cursor) void {
 /// later one.
 pub fn fill(window: *Window, color: geometry.Color) FillError!void {
     assert(window.is_configured);
-    const connection = window.connection;
-    const shm = connection.shm orelse return error.ShmUnsupported;
+    const shm = window.connection.shm orelse return error.ShmUnsupported;
     const pixels = window.extent.scaled(window.scale_120);
-    // `wl_shm` counts bytes in an `i32`.
-    const stride = std.math.mul(u31, 4, pixels.width) catch return error.FileTooBig;
-    const len = std.math.mul(u31, stride, pixels.height) catch return error.FileTooBig;
-
-    const fd = try posix.memfd_create("zui-fill", std.os.linux.MFD.CLOEXEC);
-    const file: Io.File = .{ .handle = fd, .flags = .{ .nonblocking = false } };
-    defer file.close(connection.io);
-    try file.setLength(connection.io, len);
-    {
-        const bytes = try posix.mmap(null, len, .{ .READ = true, .WRITE = true }, .{ .TYPE = .SHARED }, fd, 0);
-        defer posix.munmap(bytes);
-        @memset(std.mem.bytesAsSlice([4]u8, bytes), .{ color.b, color.g, color.r, 0xff });
-    }
-
-    const pool = try shm.createPool(fd, len);
-    defer pool.destroy();
-    const buffer = try pool.createBuffer(0, pixels.width, pixels.height, stride, .xrgb8888);
-
-    window.wl_surface.attach(buffer, 0, 0);
-    // All of the buffer differs from the last one. A surface older than
-    // version 4 has no `damage_buffer`, and takes the same in its own
-    // coordinates.
-    const all = std.math.maxInt(i32);
-    if (window.wl_surface.getVersion() >= 4) {
-        window.wl_surface.damageBuffer(0, 0, all, all);
-    } else {
-        window.wl_surface.damage(0, 0, all, all);
-    }
-    window.wl_surface.commit();
+    const buffer = try SharedImage.attach(window.connection.io, shm, window.wl_surface, pixels.width, pixels.height, color, fillPixels);
     if (window.fill_buffer) |old| old.destroy();
     window.fill_buffer = buffer;
+}
+
+fn fillPixels(color: geometry.Color, pixels: [][4]u8) void {
+    @memset(pixels, .{ color.b, color.g, color.r, 0xff });
 }
 
 /// A configure proposes a size in logical pixels, and a zero leaves that
