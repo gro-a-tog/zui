@@ -23,6 +23,19 @@
 //! release ends the drag and is no click. A move with a button held over an
 //! element that is not draggable runs no body.
 //!
+//! A drag carries a payload once the body of the dragged element hands one
+//! to `Ui.carry`: a value of any type, text, or files. The innermost
+//! element under the pointer that is `droppable` is where it would drop,
+//! which `Ui.isDragOver` asks of an element, and a release there is a drop
+//! that its body hears through `Ui.dropped`, before the drag's end. A drag
+//! that the system runs, from another program or from this app, is a drag
+//! whose payload is text or files, which arrive with the drop. A drag of
+//! text or files that leaves the window is handed to the system, which
+//! carries it on to other programs, as gpui promotes a drag that leaves
+//! its window to a drag of the platform's. An anchored element that a body
+//! names with `Ui.dragPreview` follows the pointer as the drag moves, with
+//! no body run and nothing laid out or painted.
+//!
 //! The pointer's shape is the `cursor` of the innermost element it is over
 //! that declares one, or of the dragged element while a drag lasts. A new
 //! shape runs no body: the app hands `shape` to the platform.
@@ -41,6 +54,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const desktop = @import("desktop.zig");
 const event_pass = @import("event_pass.zig");
 const focus = @import("focus.zig");
 const geometry = @import("geometry.zig");
@@ -71,6 +85,10 @@ last: ?Last = null,
 multi_click: MultiClick = .{},
 /// The shape the pointer shows now.
 shape: style.Cursor = .default,
+/// What the drag under way carries, and where it came from.
+payload: Payload = .empty,
+/// The element a drop would land on now, as `dropTarget` last found it.
+drop_target: ?Ref = null,
 
 pub const empty: Pointer = .{};
 
@@ -196,6 +214,96 @@ pub const Drag = struct {
 pub const Event = union(enum) {
     click: Click,
     drag: Drag,
+    drop: Drop,
+};
+
+/// A drop on a droppable element. Its payload is the drag's, which
+/// `Ui.dropped` reads.
+pub const Drop = struct {
+    /// Where the pointer was, in the window's logical pixels.
+    position: Point,
+    kind: Payload.Kind,
+};
+
+/// Paths of files, as a drag that the system runs carries them.
+pub const Files = desktop.Paths;
+
+/// What a drag carries: a value that a body handed `Ui.carry`, or what a
+/// drag that the system runs brings. It keeps its memory from one drag to
+/// the next, as the lists of a `Pointer` do.
+pub const Payload = struct {
+    kind: Kind = .none,
+    /// The bytes of a value, or of the text or the paths it points at.
+    /// Empty for a drag that the system runs until it drops.
+    bytes: std.ArrayList(u8) = .empty,
+    source: Source = .window,
+    /// The anchored element that shows the payload under the pointer, as
+    /// `Ui.dragPreview` named it.
+    preview: ?Ref = null,
+    /// Whether the drag left the window and the window asks the system to
+    /// carry it on, which `takeDragOut` hands over once.
+    out: Out = .kept,
+
+    pub const empty: Payload = .{};
+
+    /// The type of a payload: `files` and `text`, which other programs
+    /// read, or the hash of the name of any other type, with its top bit
+    /// set so that it is neither, as `kindOf` gives it.
+    pub const Kind = enum(u64) {
+        none = 0,
+        files = 1,
+        text = 2,
+        _,
+    };
+
+    pub const Source = enum {
+        /// A drag of an element of this window.
+        window,
+        /// A drag that the system runs, which came over the window.
+        system,
+    };
+
+    pub const Out = enum { kept, asked, handed };
+
+    /// Whether another program could read it.
+    pub fn isShared(payload: *const Payload) bool {
+        return payload.kind == .files or payload.kind == .text;
+    }
+};
+
+/// The payload's kind for a value of type `T`. Text is `[]const u8` and
+/// files are `Files`, and their bytes are what they point at. Any other
+/// type is copied as its bytes, so a value that points at memory must keep
+/// that memory alive until the drop.
+pub fn kindOf(comptime T: type) Payload.Kind {
+    if (T == []const u8) return .text;
+    if (T == Files) return .files;
+    return @fromBackingInt(std.hash.Wyhash.hash(0, @typeName(T)) | (1 << 63));
+}
+
+/// The payload as a value of type `T`, which must be the type it was
+/// carried as. Text and files point into the payload, which holds them
+/// until the drag ends.
+pub fn payloadAs(payload: *const Payload, comptime T: type) T {
+    std.debug.assert(payload.kind == kindOf(T));
+    const bytes = payload.bytes.items;
+    if (T == []const u8) return bytes;
+    if (T == Files) return .{ .bytes = bytes };
+    return std.mem.bytesToValue(T, bytes[0..@sizeOf(T)]);
+}
+
+/// The bytes a payload of the value at `value` keeps.
+pub fn bytesOf(comptime T: type, value: *const T) []const u8 {
+    if (T == []const u8) return value.*;
+    if (T == Files) return value.bytes;
+    return std.mem.asBytes(value);
+}
+
+/// What a window hands the system when a drag of text or files leaves it.
+/// The bytes are the payload's, and hold until the drag ends.
+pub const DragOut = struct {
+    offer: input.Event.Offer,
+    bytes: []const u8,
 };
 
 /// An event and the key of the element it is for, as an event pass brings
@@ -208,7 +316,145 @@ pub const Delivered = struct {
 pub fn deinit(pointer: *Pointer, gpa: Allocator) void {
     pointer.hovered.deinit(gpa);
     pointer.spare.deinit(gpa);
+    pointer.payload.bytes.deinit(gpa);
     pointer.* = undefined;
+}
+
+/// Whether a drag that carries a payload of `kind` is over the element with
+/// `key`, and a drop now would land on it.
+pub fn isDragOver(pointer: *const Pointer, key: Tape.Key, kind: Payload.Kind) bool {
+    const target = pointer.drop_target orelse return false;
+    return target.element == key and pointer.payload.kind == kind;
+}
+
+/// Gives the drag of the element with `key` a payload of `kind` whose bytes
+/// are `bytes`, in place of any it had. A drag of another element, or none,
+/// takes nothing. `Ui.carry` calls this.
+pub fn carry(core: *Core, key: Tape.Key, kind: Payload.Kind, bytes: []const u8) Allocator.Error!void {
+    const pointer = &core.pointer;
+    const held = pointer.held orelse return;
+    if (held.dragged == null or held.over.ref.element != key) return;
+    const payload = &pointer.payload;
+    payload.bytes.clearRetainingCapacity();
+    try payload.bytes.appendSlice(core.gpa, bytes);
+    payload.kind = kind;
+    payload.source = .window;
+    payload.out = .kept;
+    findDropTarget(core);
+}
+
+/// Names the anchored element with `ref` as what shows the payload of the
+/// drag under way, which follows the pointer from now until the drag ends.
+pub fn setPreview(core: *Core, ref: Ref) void {
+    const payload = &core.pointer.payload;
+    if (payload.kind == .none or payload.source != .window) return;
+    payload.preview = ref;
+}
+
+/// How far the preview of the drag under way has moved from where its body
+/// placed it, which is how far the pointer moved since the drag started.
+/// Null when no element shows the payload.
+pub fn previewShift(pointer: *const Pointer) ?Point {
+    _ = pointer.payload.preview orelse return null;
+    const held = pointer.held orelse return null;
+    const at = held.dragged orelse return null;
+    return .{ .x = at.x - held.start.x, .y = at.y - held.start.y };
+}
+
+/// What to hand the system when a drag of text or files has left the
+/// window since the last call, once a drag. The app's loop takes it after
+/// each event and hands it to the platform's `startDrag`.
+pub fn takeDragOut(pointer: *Pointer) ?DragOut {
+    const payload = &pointer.payload;
+    if (payload.out != .asked) return null;
+    payload.out = .handed;
+    const offer: input.Event.Offer = if (payload.kind == .files) .files else .text;
+    return .{ .offer = offer, .bytes = payload.bytes.items };
+}
+
+/// A drag that the system runs is over the window at `at` and carries
+/// `offer`.
+pub fn dragOver(core: *Core, at: Point, offer: input.Event.Offer) Allocator.Error!void {
+    const payload = &core.pointer.payload;
+    const kind = systemKind(offer);
+    if (payload.source != .system or payload.kind != kind) {
+        payload.* = .{ .bytes = payload.bytes, .kind = kind, .source = .system };
+        payload.bytes.clearRetainingCapacity();
+    }
+    try place(core, at);
+    findDropTarget(core);
+}
+
+/// The drag that the system runs left the window, or ended elsewhere.
+pub fn dragLeave(core: *Core) Allocator.Error!void {
+    if (core.pointer.payload.source != .system) return;
+    clearPayload(core);
+    try place(core, null);
+}
+
+/// A drag that the system runs dropped `dropped` on the window. The
+/// innermost droppable element under it hears it in an event pass.
+pub fn drop(core: *Core, dropped: input.Event.Drop) Allocator.Error!void {
+    const pointer = &core.pointer;
+    // A drop comes after the drag's last move, but a platform may send it
+    // alone.
+    try dragOver(core, dropped.position, dropped.offer);
+    try pointer.payload.bytes.appendSlice(core.gpa, dropped.bytes);
+    try deliverDrop(core, dropped.position);
+    clearPayload(core);
+    try place(core, null);
+}
+
+/// The kind of payload a drag that the system runs carries.
+fn systemKind(offer: input.Event.Offer) Payload.Kind {
+    return switch (offer) {
+        .files => .files,
+        .text => .text,
+    };
+}
+
+/// The element a drop would land on: the innermost droppable element the
+/// pointer is over, while a drag carries a payload.
+fn dropTarget(pointer: *const Pointer) ?Over {
+    if (pointer.payload.kind == .none) return null;
+    for (pointer.hovered.items) |over| {
+        if (over.flags.handle and over.handle.droppable) return over;
+    }
+    return null;
+}
+
+/// Finds the element a drop would land on again, and runs the bodies that
+/// asked about it when it changed: the one it leaves and the one it
+/// reaches, as a look runs the body of an element the pointer leaves.
+fn findDropTarget(core: *Core) void {
+    const pointer = &core.pointer;
+    const next: ?Ref = if (pointer.dropTarget()) |over| over.ref else null;
+    if (std.meta.eql(next, pointer.drop_target)) return;
+    if (pointer.drop_target) |left| core.wakeWatching(left.view, .{ .hover = true });
+    if (next) |reached| core.wakeWatching(reached.view, .{ .hover = true });
+    pointer.drop_target = next;
+}
+
+/// Runs the event pass of a drop at `at` on the element a drop lands on,
+/// if there is one.
+fn deliverDrop(core: *Core, at: Point) Allocator.Error!void {
+    const pointer = &core.pointer;
+    const over = pointer.dropTarget() orelse return;
+    const target = locate(core, over.ref) orelse return;
+    try event_pass.run(core, target.view, .{ .pointer = .{
+        .target = over.ref.element,
+        .event = .{ .drop = .{ .position = at, .kind = pointer.payload.kind } },
+    } });
+}
+
+/// Ends what the drag carried, and runs the bodies that asked about the
+/// element it was over.
+fn clearPayload(core: *Core) void {
+    const payload = &core.pointer.payload;
+    if (payload.preview != null) core.is_stale = true;
+    payload.* = .{ .bytes = payload.bytes };
+    payload.bytes.clearRetainingCapacity();
+    findDropTarget(core);
 }
 
 /// Whether the pointer is on the element with `key` or on an element
@@ -359,7 +605,12 @@ fn letGo(core: *Core, phase: ?Drag.Phase) Allocator.Error!void {
     resolveShape(core);
     var last = held;
     last.dragged = pointer.position orelse previous;
+    const carries = pointer.payload.kind != .none and pointer.payload.source == .window;
+    if (carries and phase.? == .end) {
+        if (pointer.position) |at| try deliverDrop(core, at);
+    }
     try deliverDrag(core, last, phase.?, previous);
+    if (carries) clearPayload(core);
 }
 
 /// Follows the pointer to `point` with the press that is held: makes it a
@@ -371,6 +622,9 @@ fn follow(core: *Core, point: Point) Allocator.Error!void {
     if (held.dragged) |previous| {
         if (std.meta.eql(previous, point)) return;
         held.dragged = point;
+        const payload = &pointer.payload;
+        if (payload.preview != null) core.is_stale = true;
+        if (payload.out == .kept and payload.source == .window and payload.isShared() and !isInside(core, point)) payload.out = .asked;
         return deliverDrag(core, held.*, .move, previous);
     }
     if (!held.over.handle.draggable) return;
@@ -389,6 +643,12 @@ fn deliverDrag(core: *Core, held: Held, phase: Drag.Phase, previous: Point) Allo
         .target = held.over.ref.element,
         .event = .{ .drag = .{ .button = held.button, .phase = phase, .start = held.start, .position = held.dragged.?, .previous = previous } },
     } });
+}
+
+/// Whether `point` is inside the window.
+fn isInside(core: *const Core, point: Point) bool {
+    const size = core.scene.viewport;
+    return point.x >= 0 and point.y >= 0 and point.x < size.w and point.y < size.h;
 }
 
 /// The count of a press of `button` on `ref` at `at` and `now`.
@@ -465,7 +725,12 @@ pub fn refresh(core: *Core) Allocator.Error!void {
     // declared, unless a drag lasts, whose element may declare another
     // shape at any render.
     const is_dragging = if (pointer.held) |held| held.dragged != null else false;
-    if (is_dragging or !isSame(pointer.hovered.items, pointer.spare.items)) resolveShape(core);
+    if (is_dragging or !isSame(pointer.hovered.items, pointer.spare.items)) {
+        resolveShape(core);
+        // A drag that the system runs finds its target as each of its
+        // events places the pointer.
+        if (is_dragging) findDropTarget(core);
+    }
 }
 
 /// Whether `a` and `b` hold the same elements in the same order, each with
@@ -1803,4 +2068,248 @@ test "a warm drag allocates nothing" {
     try testing.expectEqual(1, driver.lastFrame().stats.event_views);
     try driver.release();
     try testing.expectEqual(0, driver.lastFrame().allocations);
+}
+
+/// What a drag of these tests carries.
+const Card = struct { id: u32 };
+
+const ghost_color: Color = .rgb(0x3366cc);
+
+/// A row of 320 by 100: a card that carries a `Card` and shows a ghost
+/// while it is dragged, a bin that takes cards and files with a smaller bin
+/// inside it, a box that takes text, and a word that carries text.
+const Shelf = struct {
+    pub const Props = struct { log: *Log };
+
+    const Log = struct {
+        runs: u32 = 0,
+        ends: u32 = 0,
+        over_bin: bool = false,
+        files_over_bin: bool = false,
+        over_texts: bool = false,
+        dropped: ?u32 = null,
+        dropped_inner: ?u32 = null,
+        text: [16]u8 = undefined,
+        text_len: usize = 0,
+        files: usize = 0,
+        first_file: [32]u8 = undefined,
+        first_file_len: usize = 0,
+
+        fn droppedText(log: *const Log) []const u8 {
+            return log.text[0..log.text_len];
+        }
+    };
+
+    pub fn render(_: *Shelf, ui: *Ui, props: Props) !void {
+        const log = props.log;
+        if (ui.mode == .render) log.runs += 1;
+        const page = ui.open(.{ .direction = .row, .width = .fill, .height = .fill, .padding = .all(10), .gap = 20 });
+        defer ui.close(page);
+        {
+            const card = ui.open(.{ .id = .named("card"), .width = .{ .fixed = 40 }, .height = .{ .fixed = 20 }, .background = paint.rest, .draggable = true });
+            defer ui.close(card);
+            if (ui.dragged(card)) |drag| switch (drag.phase) {
+                .start => ui.carry(card, Card{ .id = 7 }),
+                .end, .cancel => log.ends += 1,
+                .move => {},
+            };
+            if (ui.isDragging(card)) {
+                const ghost = ui.open(.{ .id = .named("ghost"), .width = .{ .fixed = 40 }, .height = .{ .fixed = 20 }, .background = ghost_color, .position = .{ .anchored = .{ .to = card } } });
+                ui.close(ghost);
+                ui.dragPreview(ghost);
+            }
+        }
+        {
+            const bin = ui.open(.{ .id = .named("bin"), .width = .{ .fixed = 80 }, .height = .{ .fixed = 60 }, .padding = .all(20), .droppable = true });
+            defer ui.close(bin);
+            if (ui.mode == .render) {
+                log.over_bin = ui.isDragOver(bin, Card);
+                log.files_over_bin = ui.isDragOver(bin, Files);
+            }
+            if (ui.dropped(bin, Card)) |card| log.dropped = card.id;
+            if (ui.dropped(bin, Files)) |files| {
+                log.files = files.count();
+                const first = files.first();
+                @memcpy(log.first_file[0..first.len], first);
+                log.first_file_len = first.len;
+            }
+            const inner = ui.open(.{ .id = .named("inner"), .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 }, .droppable = true });
+            defer ui.close(inner);
+            if (ui.dropped(inner, Card)) |card| log.dropped_inner = card.id;
+        }
+        {
+            const texts = ui.open(.{ .id = .named("texts"), .width = .{ .fixed = 60 }, .height = .{ .fixed = 60 }, .droppable = true });
+            defer ui.close(texts);
+            if (ui.mode == .render) log.over_texts = ui.isDragOver(texts, []const u8);
+            if (ui.dropped(texts, []const u8)) |text| {
+                @memcpy(log.text[0..text.len], text);
+                log.text_len = text.len;
+            }
+        }
+        {
+            const word = ui.open(.{ .id = .named("word"), .width = .{ .fixed = 40 }, .height = .{ .fixed = 20 }, .draggable = true });
+            defer ui.close(word);
+            if (ui.dragged(word)) |drag| {
+                if (drag.phase == .start) ui.carry(word, "hello");
+            }
+        }
+    }
+};
+
+fn openShelf(harness: *Harness, log: *Shelf.Log) !*Harness.Driver {
+    const driver = try harness.openWindow(Shelf, .{ .log = log }, .{ .size = .{ .w = 320, .h = 100 } });
+    try driver.settle();
+    return driver;
+}
+
+test "a drag that carries a value drops it on the droppable element under the pointer, whose body hears it before the drag ends" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var log: Shelf.Log = .{};
+    const driver = try openShelf(&harness, &log);
+    try driver.press(.{ .id = .named("card") });
+    try driver.moveTo(.{ .x = 60, .y = 20 });
+    try testing.expect(!log.over_bin);
+    // Over the bin, outside the smaller bin inside it.
+    try driver.moveTo(.{ .x = 80, .y = 20 });
+    try testing.expect(log.over_bin);
+    try testing.expect(!log.files_over_bin);
+    try driver.release();
+    try testing.expectEqual(7, log.dropped);
+    try testing.expectEqual(null, log.dropped_inner);
+    try testing.expectEqual(1, log.ends);
+    try testing.expect(!log.over_bin);
+    try testing.expectEqual(Payload.Kind.none, driver.window.core.pointer.payload.kind);
+}
+
+test "a drop lands on the innermost droppable element, and one that takes another type hears none" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var log: Shelf.Log = .{};
+    const driver = try openShelf(&harness, &log);
+    try driver.drag(.{ .id = .named("card") }, .{ .x = 70, .y = 20 }, 4);
+    try testing.expectEqual(7, log.dropped_inner);
+    try testing.expectEqual(null, log.dropped);
+
+    // The box that takes text says no card is over it, and a card dropped
+    // on it is no text.
+    try driver.press(.{ .id = .named("card") });
+    try driver.moveTo(.{ .x = 200, .y = 40 });
+    try testing.expect(!log.over_texts);
+    try driver.release();
+    try testing.expectEqual(0, log.text_len);
+    try testing.expectEqual(2, log.ends);
+
+    // Text carried from a literal drops there as text.
+    try driver.press(.{ .id = .named("word") });
+    try driver.moveTo(.{ .x = 200, .y = 40 });
+    try testing.expect(log.over_texts);
+    try driver.release();
+    try testing.expectEqualStrings("hello", log.droppedText());
+}
+
+/// The record that the ghost paints, in window coordinates.
+fn ghostRect(driver: *const Harness.Driver) !?geometry.Rect {
+    const all = try driver.records(testing.allocator);
+    defer testing.allocator.free(all);
+    for (all) |record| {
+        if (std.meta.eql(record.color, ghost_color)) return record.rect;
+    }
+    return null;
+}
+
+test "the preview follows the pointer as the drag moves, with nothing laid out or painted, and takes no pointer" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var log: Shelf.Log = .{};
+    const driver = try openShelf(&harness, &log);
+    try driver.press(.{ .id = .named("card") });
+    try driver.moveTo(.{ .x = 40, .y = 20 });
+    const placed = (try ghostRect(driver)).?;
+    // Under the card, moved as far as the pointer since the drag started.
+    try testing.expectEqual(geometry.Rect{ .x = 20, .y = 30, .w = 40, .h = 20 }, placed);
+
+    try driver.moveTo(.{ .x = 80, .y = 25 });
+    const moved = (try ghostRect(driver)).?;
+    try testing.expectEqual(placed.x + 40, moved.x);
+    try testing.expectEqual(placed.y + 5, moved.y);
+    const frame = driver.lastFrame().stats;
+    try testing.expectEqual(0, frame.layouts);
+    try testing.expectEqual(0, frame.segments_painted);
+    // The ghost lies over the bin under the pointer, and the bin still
+    // takes the drop.
+    try testing.expect(log.over_bin);
+    try driver.release();
+    try testing.expectEqual(7, log.dropped);
+    try testing.expectEqual(null, try ghostRect(driver));
+}
+
+test "a drag of text that leaves the window is handed to the system once, and a drag of a value stays in the window" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var log: Shelf.Log = .{};
+    const driver = try openShelf(&harness, &log);
+    const pointer = &driver.window.core.pointer;
+    try driver.press(.{ .id = .named("word") });
+    try driver.moveTo(.{ .x = 200, .y = 40 });
+    try testing.expectEqual(null, pointer.takeDragOut());
+    try driver.moveTo(.{ .x = 330, .y = 40 });
+    const out = pointer.takeDragOut().?;
+    try testing.expectEqual(.text, out.offer);
+    try testing.expectEqualStrings("hello", out.bytes);
+    try driver.moveTo(.{ .x = 340, .y = 40 });
+    try testing.expectEqual(null, pointer.takeDragOut());
+    // The system takes the pointer, and the window's drag ends.
+    try driver.leave();
+    try testing.expectEqual(Payload.Kind.none, pointer.payload.kind);
+
+    try driver.press(.{ .id = .named("card") });
+    try driver.moveTo(.{ .x = -20, .y = 40 });
+    try testing.expectEqual(null, pointer.takeDragOut());
+    try driver.release();
+}
+
+test "files dragged in from another program are over the element that takes them, and drop there as paths" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var log: Shelf.Log = .{};
+    const driver = try openShelf(&harness, &log);
+    try driver.act(&.{.{ .drag_over = .{ .position = .{ .x = 230, .y = 40 }, .offer = .files } }});
+    try testing.expect(!log.files_over_bin);
+    try driver.act(&.{.{ .drag_over = .{ .position = .{ .x = 80, .y = 20 }, .offer = .files } }});
+    try testing.expect(log.files_over_bin);
+    try testing.expect(!log.over_bin);
+    try driver.act(&.{.{ .drop = .{ .position = .{ .x = 80, .y = 20 }, .offer = .files, .bytes = "/tmp/a note.txt\x00/tmp/b\x00" } }});
+    try testing.expectEqual(2, log.files);
+    try testing.expectEqualStrings("/tmp/a note.txt", log.first_file[0..log.first_file_len]);
+    try testing.expect(!log.files_over_bin);
+
+    // A drag that leaves ends what it carried.
+    try driver.act(&.{.{ .drag_over = .{ .position = .{ .x = 80, .y = 20 }, .offer = .files } }});
+    try testing.expect(log.files_over_bin);
+    try driver.act(&.{.drag_leave});
+    try testing.expect(!log.files_over_bin);
+    try testing.expectEqual(Payload.Kind.none, driver.window.core.pointer.payload.kind);
+}
+
+test "a warm drag that carries a payload and drops it allocates nothing" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var log: Shelf.Log = .{};
+    const driver = try openShelf(&harness, &log);
+    try driver.drag(.{ .id = .named("card") }, .{ .x = 50, .y = 0 }, 4);
+    try driver.press(.{ .id = .named("card") });
+    try driver.moveTo(.{ .x = 60, .y = 20 });
+    try driver.moveTo(.{ .x = 80, .y = 20 });
+    try testing.expectEqual(0, driver.lastFrame().allocations);
+    try driver.release();
+    try testing.expectEqual(0, driver.lastFrame().allocations);
+    try testing.expectEqual(7, log.dropped);
+}
+
+test kindOf {
+    try testing.expectEqual(Payload.Kind.text, kindOf([]const u8));
+    try testing.expectEqual(Payload.Kind.files, kindOf(Files));
+    try testing.expect(kindOf(Card) != kindOf(u32));
+    try testing.expect(@backingInt(kindOf(Card)) > @backingInt(Payload.Kind.text));
 }

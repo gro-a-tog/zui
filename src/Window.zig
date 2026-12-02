@@ -1780,6 +1780,9 @@ pub fn Window(comptime Backend: type) type {
                 .focus => |is_focused| focus.setWindowFocused(core, is_focused),
                 .state => |state| windowing.setState(core, state),
                 .displays => |on| windowing.setWindowDisplays(core, on),
+                .drag_over => |over| try Pointer.dragOver(core, over.position, over.offer),
+                .drag_leave => try Pointer.dragLeave(core),
+                .drop => |dropped| try Pointer.drop(core, dropped),
                 .frame_ready, .close_requested => {},
             }
         }

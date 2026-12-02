@@ -75,11 +75,12 @@ pub const Hit = struct {
 pub const Handle = bitpack struct(u32) {
     cursor: style.Cursor = .default,
     draggable: bool = false,
-    _: u23 = 0,
+    droppable: bool = false,
+    _: u22 = 0,
 
     /// What `box` declares.
     pub inline fn init(box: style.Box) Handle {
-        return .{ .cursor = box.cursor, .draggable = box.draggable };
+        return .{ .cursor = box.cursor, .draggable = box.draggable, .droppable = box.droppable };
     }
 };
 
@@ -138,7 +139,7 @@ fn findTop(core: *const Core, views: *const Views, point: Point, wanted: Tape.Ta
     while (i != 0) {
         i -= 1;
         const entry = open[i];
-        if (!entry.isPlaced(core)) continue;
+        if (!entry.isPlaced(core) or entry.isPreview(core)) continue;
         const local: Point = .{ .x = point.x - entry.origin.x, .y = point.y - entry.origin.y };
         switch (findAnchored(views, &core.scene, entry.view, entry.node, local, wanted, core.scene.scale)) {
             .through => {},

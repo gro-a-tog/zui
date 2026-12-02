@@ -1437,7 +1437,7 @@ pub fn wasClicked(ui: *const Ui, node: Node) bool {
         .click => |key| key == ui.keyOf(node),
         .pointer => |delivered| delivered.target == ui.keyOf(node) and switch (delivered.event) {
             .click => |click| click.button == .left,
-            .drag => false,
+            .drag, .drop => false,
         },
         else => false,
     };
@@ -1450,7 +1450,7 @@ pub fn clicked(ui: *const Ui, node: Node) ?Pointer.Click {
     const delivered = ui.pointerEvent(node) orelse return null;
     return switch (delivered) {
         .click => |click| click,
-        .drag => null,
+        .drag, .drop => null,
     };
 }
 
@@ -1462,7 +1462,69 @@ pub fn dragged(ui: *const Ui, node: Node) ?Pointer.Drag {
     const delivered = ui.pointerEvent(node) orelse return null;
     return switch (delivered) {
         .drag => |drag| drag,
-        .click => null,
+        .click, .drop => null,
+    };
+}
+
+/// Gives the drag of `node` a payload: `value`, which a droppable element's
+/// body takes with `dropped`. Call it in an event of the drag, such as its
+/// start, which `dragged` reports. Text is a `[]const u8` and files are a
+/// `Pointer.Files`, and the window keeps a copy of what they point at, so a
+/// drag of either that leaves the window goes on to other programs. A value
+/// of any other type is copied as its bytes, so what it points at must stay
+/// alive until the drop. A later call takes the place of an earlier one.
+pub fn carry(ui: *Ui, node: Node, value: anytype) void {
+    if (ui.mode != .event or ui.err != null) return;
+    // A string literal is text.
+    const T: type = comptime if (isText(@TypeOf(value))) []const u8 else @TypeOf(value);
+    const kept: T = value;
+    Pointer.carry(ui.core, ui.keyOf(node), Pointer.kindOf(T), Pointer.bytesOf(T, &kept)) catch |err| {
+        ui.err = err;
+    };
+}
+
+/// Whether a value of type `T` is UTF-8 that `carry` takes as text: a slice
+/// of bytes, or a pointer to an array of them, as a string literal is.
+fn isText(comptime T: type) bool {
+    const info = @typeInfo(T);
+    if (info != .pointer) return false;
+    const child = info.pointer.child;
+    return switch (info.pointer.size) {
+        .slice => child == u8,
+        .one => @typeInfo(child) == .array and @typeInfo(child).array.child == u8,
+        else => false,
+    };
+}
+
+/// Names `node`, an anchored element this body declares while the drag of
+/// one of its elements carries a payload, as what shows the payload: it
+/// follows the pointer from where it was placed for the rest of the drag,
+/// with no body run, and takes no pointer, so that the pointer reaches the
+/// element a drop would land on under it.
+pub fn dragPreview(ui: *Ui, node: Node) void {
+    if (ui.mode != .render or ui.err != null) return;
+    Pointer.setPreview(ui.core, .{ .view = ui.core.views.items(.key)[ui.current], .element = ui.keyOf(node) });
+}
+
+/// Whether a drag that carries a value of type `T` is over `node`, which is
+/// `droppable`, and a release now would drop it there. A body that asks this
+/// runs again when the answer may have changed, as `isHovered` does.
+pub fn isDragOver(ui: *Ui, node: Node, comptime T: type) bool {
+    if (ui.err != null) return false;
+    ui.watch(.{ .hover = true });
+    return ui.core.pointer.isDragOver(ui.keyOf(node), Pointer.kindOf(T));
+}
+
+/// The payload that the event this body runs for dropped on `node`, when
+/// it is a value of type `T`, as `carry` gave it or a drag from another
+/// program brought it. Text and files point into the window's copy, which
+/// holds until the event pass ends. Null for a payload of another type, for
+/// any other event, and whenever the body runs to render.
+pub fn dropped(ui: *const Ui, node: Node, comptime T: type) ?T {
+    const delivered = ui.pointerEvent(node) orelse return null;
+    return switch (delivered) {
+        .drop => |landed| if (landed.kind == Pointer.kindOf(T)) Pointer.payloadAs(&ui.core.pointer.payload, T) else null,
+        .click, .drag => null,
     };
 }
 

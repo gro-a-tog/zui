@@ -580,7 +580,7 @@ pub const Target = struct {
                 .scrollable = box.scrollable,
                 .scrolls = box.scroll != .none,
                 .tints = box.hover.color != null or box.active.color != null or box.focus.color != null,
-                .handle = box.cursor != .default or box.draggable,
+                .handle = box.cursor != .default or box.draggable or box.droppable,
             },
             .hover = .init(box.hover),
             .active = .init(box.active),

@@ -342,6 +342,7 @@ pub fn App(comptime Backend: type) type {
                     for (exchange.asked.items) |*request| try window.desktop.ask(request, parent);
                     exchange.clear(window.content.core.gpa);
                 }
+                if (window.content.core.pointer.takeDragOut()) |out| try backend.startDrag(window.platform, out.offer, out.bytes);
                 const wanted = asked.textInput();
                 if (!std.meta.eql(wanted, window.text_input)) {
                     window.platform.setTextInput(wanted);

@@ -93,8 +93,9 @@ pub const WindowOptions = struct {
 /// them. `setTextInput` turns the input method on for the window, or off
 /// with null.
 ///
-/// A window may also declare `isSuspended`, `requestFrameOnPresent` and
-/// `control`, which the functions of the same names below read and call,
+/// A window may also declare `isSuspended`, `requestFrameOnPresent`,
+/// `control` and `startDrag`, which the functions of the same names below
+/// read and call,
 /// and a platform may declare `displays`, which `displays` below reads.
 pub fn checkPlatform(comptime Platform: type) void {
     inline for (.{ "Options", "init", "deinit", "openWindow", "closeWindow", "wait", "Window" }) |name| {
@@ -170,6 +171,23 @@ pub fn control(window: anytype, request: windowing.Request) Allocator.Error!void
     if (std.meta.hasFn(Window, "control")) try window.control(request);
 }
 
+/// Hands the system a drag of text or files that left `window`, a pointer
+/// to a platform's window, so that it carries the drag on to other
+/// programs, where the window declares
+///
+///     startDrag(window: *Window, offer: input.Event.Offer, bytes: []const u8) Allocator.Error!void
+///
+/// `bytes` is the text, or for files each path followed by a NUL, and the
+/// platform copies it. The system takes the pointer from the window, which
+/// reports `pointer_leave` and so ends the window's own drag, and the drag
+/// comes back as `drag_over` events where it crosses a window of the app. A
+/// window that does not declare it keeps the drag to itself, as `control`
+/// calls only what a type declares.
+pub fn startDrag(window: anytype, offer: input.Event.Offer, bytes: []const u8) Allocator.Error!void {
+    const Window = @typeInfo(@TypeOf(window)).pointer.child;
+    if (std.meta.hasFn(Window, "startDrag")) try window.startDrag(offer, bytes);
+}
+
 /// The displays that `platform`, a pointer to a platform, knows, where it
 /// declares
 ///
@@ -193,6 +211,7 @@ test control {
     var plain: Plain = .{};
     try control(&kept, .{ .fullscreen = true });
     try control(&plain, .{ .fullscreen = true });
+    try startDrag(&plain, .text, "kept to the window");
     try std.testing.expectEqual(true, kept.last.?.fullscreen);
     try std.testing.expectEqual(0, displays(&plain).list.len);
 }

@@ -11,6 +11,10 @@
 //! runs that paint left for them to `scene.composeTop`, in the order they
 //! opened, with where each view's origin is.
 //!
+//! An element that `Ui.dragPreview` names shows the payload of a drag: it
+//! composes moved as far as the pointer moved since the drag started, so
+//! it follows the pointer with no body run, and it takes no pointer.
+//!
 //! zui keeps no state of the app's: whether an element is open is whatever
 //! its body declares. A press outside an element that asks for it, and the
 //! action `dismiss`, run an event pass in which `Ui.wasDismissed` names the
@@ -92,6 +96,13 @@ pub const Open = struct {
         if (views.items(.dirty)[entry.view].layout) return false;
         const keys = views.items(.tape)[entry.view].nodes.items(.key);
         return entry.node < keys.len and keys[entry.node] == entry.key;
+    }
+
+    /// Whether it shows the payload of the drag under way, which the
+    /// pointer passes through.
+    pub fn isPreview(entry: Open, core: *const Core) bool {
+        const preview = core.pointer.payload.preview orelse return false;
+        return preview.view == entry.view_key and preview.element == entry.key;
     }
 };
 
@@ -279,7 +290,12 @@ pub fn compose(core: *Core) Allocator.Error!void {
         for (scratch.tops.items) |top| {
             if (top.node != entry.node) continue;
             entry.top = @intCast(tops.items.len);
-            try tops.append(core.gpa, .{ .segment = views.items(.segment)[entry.view], .run = top.run, .offset = entry.origin });
+            var offset = entry.origin;
+            if (entry.isPreview(core)) if (core.pointer.previewShift()) |shift| {
+                offset.x += shift.x;
+                offset.y += shift.y;
+            };
+            try tops.append(core.gpa, .{ .segment = views.items(.segment)[entry.view], .run = top.run, .offset = offset });
             break;
         }
     }
@@ -307,7 +323,7 @@ pub fn pressOutside(core: *Core, at: Point) Allocator.Error!bool {
     while (i != 0) {
         i -= 1;
         const entry = core.overlays.open.items[i];
-        if (!entry.isPlaced(core)) continue;
+        if (!entry.isPlaced(core) or entry.isPreview(core)) continue;
         const rect = core.views.items(.tape)[entry.view].nodes.items(.rect)[entry.node];
         const local: Point = .{ .x = at.x - entry.origin.x, .y = at.y - entry.origin.y };
         if (local.x >= rect.x and local.x < rect.x + rect.w and local.y >= rect.y and local.y < rect.y + rect.h) break;
