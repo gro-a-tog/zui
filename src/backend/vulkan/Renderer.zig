@@ -1530,6 +1530,13 @@ fn recordGroup(renderer: *Renderer, commands: vk.CommandBuffer, frame: *Frame, d
     const effects = &renderer.effects;
     const steps = frame.plan.steps.items;
     const canvas = renderer.target.canvas();
+    // A kept texture with no backdrop to read composites inside the
+    // target's drawing as it goes on, which ends and begins nothing.
+    const composites = steps[group.first_composite..group.end_composite];
+    if (group.end_backdrop == group.first_backdrop and composites.len == 1 and effects.isKept(group)) {
+        renderer.recordStepInto(commands, frame, drawn, composites[0], size, area);
+        return;
+    }
     commands.endRendering();
     for (steps[group.first_backdrop..group.end_backdrop]) |step| renderer.recordStep(commands, frame, drawn, step, size, area);
     if (!effects.isKept(group)) {
@@ -1541,9 +1548,9 @@ fn recordGroup(renderer: *Renderer, commands: vk.CommandBuffer, frame: *Frame, d
     commands.beginRendering(canvas, size, .keep);
 }
 
-/// Draws a group's records into the top half of the first layer, and its
-/// mask's into the bottom half of the third, each with its item's
-/// placement, as the plan's runs name them.
+/// Draws a group's records at its home in the first layer, and its mask's
+/// at its home in the third, each with its item's placement moved from
+/// where the group stands to its home, as the plan's runs name them.
 fn recordGroupRecords(renderer: *Renderer, commands: vk.CommandBuffer, frame: *Frame, drawn: *const Snapshot, group: Effects.Draw, size: [2]u32) void {
     const effects = &renderer.effects;
     const layer_size: [2]u32 = .{ effects.size[0], 2 * effects.size[1] };
@@ -1551,31 +1558,39 @@ fn recordGroupRecords(renderer: *Renderer, commands: vk.CommandBuffer, frame: *F
         .w = @as(f32, @floatFromInt(layer_size[0])) / drawn.scale,
         .h = @as(f32, @floatFromInt(layer_size[1])) / drawn.scale,
     };
+    const home = group.home;
+    const shift: [2]i64 = .{ @as(i64, home.x) - group.rect.x, @as(i64, home.y) - group.rect.y };
     const runs = frame.plan.runs.items;
-    const parts = [_]struct { layer: Effects.Layer, runs: []const Effects.Run, down: u32 }{
-        .{ .layer = .first, .runs = runs[group.first_run..group.mask_run], .down = 0 },
-        .{ .layer = .third, .runs = runs[group.mask_run..group.end_run], .down = size[1] },
+    const parts = [_]struct { layer: Effects.Layer, runs: []const Effects.Run }{
+        .{ .layer = .first, .runs = runs[group.first_run..group.mask_run] },
+        .{ .layer = .third, .runs = runs[group.mask_run..group.end_run] },
     };
     for (parts, 0..) |part, which| {
         if (which == 1 and !group.has_mask) break;
         const view = effects.layers[@backingInt(part.layer)].view;
-        var rect = group.rect;
-        rect.y += part.down;
         commands.transition(view, .shader_read, .color_attachment);
         commands.beginRendering(view, layer_size, .keep);
-        commands.setScissor(areaOf(rect));
-        commands.clearArea(areaOf(rect), @splat(0));
+        commands.setScissor(areaOf(home));
+        commands.clearArea(areaOf(home), @splat(0));
         commands.bindPipeline(renderer.pipeline, frame.set, frame.instances);
         for (part.runs) |run| {
             const item = drawn.items.items[run.item];
             const placement = drawn.placements.items[item.placement];
-            var cut = scissor(placement.clip, drawn.scale, size) orelse continue;
-            cut.y += part.down;
-            const shown = meetArea(cut, areaOf(rect)) orelse continue;
+            const cut = scissor(placement.clip, drawn.scale, size) orelse continue;
+            const moved_x = @as(i64, cut.x) + shift[0];
+            const moved_y = @as(i64, cut.y) + shift[1];
+            if (moved_x + cut.w <= 0 or moved_y + cut.h <= 0) continue;
+            const left: u32 = @intCast(@max(moved_x, 0));
+            const top: u32 = @intCast(@max(moved_y, 0));
+            const moved: vk.Area = .{ .x = left, .y = top, .w = @intCast(moved_x + cut.w - left), .h = @intCast(moved_y + cut.h - top) };
+            const shown = meetArea(moved, areaOf(home)) orelse continue;
             commands.setScissor(shown);
             const constants: PushConstants = .{
                 .viewport = viewport,
-                .offset = .{ .x = placement.offset.x, .y = placement.offset.y + @as(f32, @floatFromInt(part.down)) / drawn.scale },
+                .offset = .{
+                    .x = placement.offset.x + @as(f32, @floatFromInt(shift[0])) / drawn.scale,
+                    .y = placement.offset.y + @as(f32, @floatFromInt(shift[1])) / drawn.scale,
+                },
                 .scale = drawn.scale,
                 .opacity = placement.opacity,
             };
@@ -1627,6 +1642,17 @@ fn recordStep(renderer: *Renderer, commands: vk.CommandBuffer, frame: *Frame, dr
             }
         },
     }
+}
+
+/// Records a step's pass into the target while the target is being drawn
+/// into, cut to `area`.
+fn recordStepInto(renderer: *Renderer, commands: vk.CommandBuffer, frame: *Frame, drawn: *const Snapshot, step: Effects.Step, size: [2]u32, area: vk.Area) void {
+    const shown = meetArea(areaOf(step.rect), area) orelse return;
+    const pipeline = renderer.effects.pipelineOf(step);
+    commands.setScissor(shown);
+    commands.bindPipeline(pipeline, frame.set, frame.passes);
+    pushPass(commands, pipeline, size, drawn.scale);
+    commands.draw(4, 1, step.pass);
 }
 
 /// Pushes the constants of a pass into a target `size` device pixels large,
