@@ -64,7 +64,9 @@ zui exists to build a frame faster than gpui. Three rules keep it so.
   bench-check` counts the instructions of every scene of the benchmark and
   fails when one costs more than 0.1% over `bench/baseline.zon`. `land.sh`
   runs it. A cost you mean goes into the baseline with `zig build
-  bench-check -Dupdate`, in the commit that causes it, with the reason.
+  bench-check -Dupdate`, in the commit that causes it, with the reason. A
+  gain goes in with `-Dgains`, which writes each scene's lower count and so
+  no cost that crept in under the tolerance beside it.
 - **A number needs its evidence.** A change on the frame path, which is
   declare, lay out, paint and compose, runs the benchmark in `bench/` before
   and after. Report the median, the range, the number of runs, and what
