@@ -40,8 +40,10 @@ test {
     _ = Rules;
     _ = Style;
     _ = Styles;
+    _ = @import("cascade/attached.zig");
     _ = @import("cascade/color_examples.zig");
     _ = @import("cascade/examples.zig");
+    _ = @import("cascade/finish_examples.zig");
     _ = @import("cascade/values_examples.zig");
     _ = @import("cascade/variables_examples.zig");
 }

@@ -121,6 +121,10 @@ record_rules: std.bit_set.Dynamic = .{},
 /// by `url()`, which a restyle then asks the window's store to load: one
 /// that a value names, or any that waits for its element.
 has_pictures: bool = false,
+/// Every property a declaration of the sheet sets. The cascade reads an
+/// element's own `cursor` only when one sets it, and hands `text-align`
+/// and `direction` down only when one sets either.
+sets: std.EnumSet(Style.Property) = .empty,
 /// The declarations that apply nothing, in the sheet's order.
 skipped: []const Skipped,
 /// For each rule of the sheet, the place of its layer in the layer order:
@@ -417,6 +421,7 @@ pub fn init(rules: *Rules, gpa: Allocator, source: []const u8, diagnostics: ?*Di
     errdefer gpa.free(rules.custom_applications);
     rules.skipped = try builder.skipped.toOwnedSlice(gpa);
     rules.has_pictures = hasPictures(rules.values, rules.contextual);
+    for (rules.applications) |application| rules.sets.insert(application.property);
 }
 
 /// Whether `values` name a picture by `url()`, or one of `contextual` sets
@@ -932,8 +937,48 @@ const Builder = struct {
         while (i < parts[part].complex.end) : (i = Index.partEnd(parts, i)) {
             if (parts[i] == .nesting) nests += 1;
         }
-        var total = own;
-        for (0..nests) |_| total = total.add(b.rule_specificity[parent]);
+        const nest = b.rule_specificity[parent];
+        var total = withNested(parts, part, nest);
+        for (0..nests) |_| total = total.add(nest);
+        return total;
+    }
+
+    /// The specificity of the complex selector at `at` of `parts`, with
+    /// each `&` inside the argument of one of its pseudo-classes counted as
+    /// `nest`: such a pseudo-class counts its most specific argument, as
+    /// `:is()` does, and `&` there stands for the rule around it (CSS
+    /// Nesting §nest-selector, Selectors 4 §specificity-rules). `:where()`
+    /// counts nothing whatever it holds.
+    fn withNested(parts: []const selector.Part, at: u32, nest: selector.Specificity) selector.Specificity {
+        var total = parts[at].complex.specificity;
+        var i = at + 1;
+        while (i < parts[at].complex.end) : (i = Index.partEnd(parts, i)) {
+            const pseudo = switch (parts[i]) {
+                .pseudo_class => |pseudo| pseudo,
+                else => continue,
+            };
+            if (pseudo.kind == .where or pseudo.end == i + 1) continue;
+            var parsed: selector.Specificity = .{};
+            var nested: selector.Specificity = .{};
+            var argument = i + 1;
+            while (argument < pseudo.end) : (argument = parts[argument].complex.end) {
+                parsed = parsed.max(parts[argument].complex.specificity);
+                nested = nested.max(withNested(parts, argument, nest).add(nestsAt(parts, argument, nest)));
+            }
+            total = .{ .a = total.a - parsed.a, .b = total.b - parsed.b, .c = total.c - parsed.c };
+            total = total.add(nested);
+        }
+        return total;
+    }
+
+    /// What the `&` at the top of the complex selector at `at` add, each
+    /// counted as `nest`.
+    fn nestsAt(parts: []const selector.Part, at: u32, nest: selector.Specificity) selector.Specificity {
+        var total: selector.Specificity = .{};
+        var i = at + 1;
+        while (i < parts[at].complex.end) : (i = Index.partEnd(parts, i)) {
+            if (parts[i] == .nesting) total = total.add(nest);
+        }
         return total;
     }
 
@@ -1502,6 +1547,18 @@ test "a nested rule's & counts as the specificity of the rule around it" {
     try testing.expectEqual(packSpecificity(.{ .a = 1, .b = 1 }), rules.ranks[2].normal.specificity);
     try testing.expectEqual(packSpecificity(.{ .a = 1, .b = 1 }), rules.ranks[3].normal.specificity);
     try testing.expectEqual(packSpecificity(.{ .a = 2, .b = 1 }), rules.ranks[4].normal.specificity);
+}
+
+test "an & inside a pseudo-class's argument counts as the specificity of the rule around it (css-nesting-1 §nest-selector)" {
+    var rules: Rules = undefined;
+    try rules.init(testing.allocator, "#a { :is(&) {} .c:not(&, .d) {} :where(&) .e {} :is(.f :is(&)) {} }", null);
+    defer rules.deinit(testing.allocator);
+    // `#a`, then `:is(&)` as `:is(#a)`, `.c:not(#a, .d)`, `:where(#a) .e`
+    // and `:is(.f :is(#a))`.
+    try testing.expectEqual(packSpecificity(.{ .a = 1 }), rules.ranks[1].normal.specificity);
+    try testing.expectEqual(packSpecificity(.{ .a = 1, .b = 1 }), rules.ranks[2].normal.specificity);
+    try testing.expectEqual(packSpecificity(.{ .b = 1 }), rules.ranks[3].normal.specificity);
+    try testing.expectEqual(packSpecificity(.{ .a = 1, .b = 1 }), rules.ranks[4].normal.specificity);
 }
 
 test "important declarations reverse the layers and rank over the element's own fields" {
