@@ -417,13 +417,15 @@ test "a line with no room for its first word beside the floats moves down past t
     try testing.expectEqual(36, rectsOf(&window)[3].h);
 }
 
+/// Blocks in flow, which overlap a float where nothing clears it, where a
+/// flex container would start a formatting context and stand clear of it.
 fn declareClearance(ui: *Ui) void {
-    ui.close(ui.open(box(100, 10, .{ .margin = vertical(0, 20) })));
+    ui.close(ui.open(box(100, 10, .{ .display = .block, .margin = vertical(0, 20) })));
     ui.close(ui.open(box(20, 50, .{ .float = .left })));
-    ui.close(ui.open(box(100, 10, .{ .clear = .left, .margin = vertical(10, 15) })));
-    ui.close(ui.open(box(100, 10, .{ .margin = vertical(5, 0) })));
+    ui.close(ui.open(box(100, 10, .{ .display = .block, .clear = .left, .margin = vertical(10, 15) })));
+    ui.close(ui.open(box(100, 10, .{ .display = .block, .margin = vertical(5, 0) })));
     ui.close(ui.open(box(20, 20, .{ .float = .right })));
-    ui.close(ui.open(box(100, 10, .{ .clear = .both, .margin = vertical(40, 0) })));
+    ui.close(ui.open(box(100, 10, .{ .display = .block, .clear = .both, .margin = vertical(40, 0) })));
 }
 
 test "a block that clears goes below the floats it names, and its margin then collapses with nothing before it (CSS 2.2 9.5.2)" {

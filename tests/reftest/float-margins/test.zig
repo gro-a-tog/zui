@@ -14,7 +14,7 @@ fn margins(top: f32, bottom: f32) zui.style.Margin {
 pub fn declare(ui: *zui.Ui) void {
     const outer = ui.open(.{ .display = .flow_root, .width = .{ .fixed = 300 }, .padding = .all(10), .background = .rgb(0xf1f5f9) });
     defer ui.close(outer);
-    ui.close(ui.open(.{ .height = .{ .fixed = 10 }, .margin = margins(0, 20), .background = .rgb(0x94a3b8) }));
+    ui.close(ui.open(.{ .display = .block, .height = .{ .fixed = 10 }, .margin = margins(0, 20), .background = .rgb(0x94a3b8) }));
     ui.close(ui.open(.{
         .float = .left,
         .width = .{ .fixed = 40 },

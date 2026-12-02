@@ -27,15 +27,15 @@ pub fn declare(ui: *zui.Ui) void {
     }
     // Beside the left float, out of its way: WebKit paints a float above
     // the blocks after it, and zui in declaration order.
-    ui.close(ui.open(.{ .clear = .right, .height = .{ .fixed = 12 }, .margin = .{ .top = .{ .fixed = 4 }, .bottom = .{ .fixed = 15 }, .left = .{ .fixed = 70 } }, .background = .rgb(0x10b981) }));
+    ui.close(ui.open(.{ .display = .block, .clear = .right, .height = .{ .fixed = 12 }, .margin = .{ .top = .{ .fixed = 4 }, .bottom = .{ .fixed = 15 }, .left = .{ .fixed = 70 } }, .background = .rgb(0x10b981) }));
     {
         const p = ui.openParagraph(.{ .clear = .left, .margin = margins(5, 0) }, .{});
         defer ui.closeParagraph(p);
         ui.write("A paragraph that clears the left float starts below it.", .{});
     }
-    ui.close(ui.open(.{ .height = .{ .fixed = 10 }, .margin = margins(0, 8), .background = .rgb(0xa78bfa) }));
+    ui.close(ui.open(.{ .display = .block, .height = .{ .fixed = 10 }, .margin = margins(0, 8), .background = .rgb(0xa78bfa) }));
     float(ui, .right, 40, 20, 0xef4444);
-    ui.close(ui.open(.{ .clear = .both, .height = .{ .fixed = 10 }, .margin = margins(30, 0), .background = .rgb(0x0ea5e9) }));
+    ui.close(ui.open(.{ .display = .block, .clear = .both, .height = .{ .fixed = 10 }, .margin = margins(30, 0), .background = .rgb(0x0ea5e9) }));
     float(ui, .left, 30, 15, 0x6366f1);
     ui.close(ui.open(.{ .float = .left, .clear = .left, .width = .{ .fixed = 30 }, .height = .{ .fixed = 15 }, .background = .rgb(0xec4899) }));
 }
