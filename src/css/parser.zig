@@ -96,7 +96,11 @@ fn info(at: AtRule, outer: Context) Info {
     return switch (at) {
         .charset, .import, .namespace, .custom_media => .{ .form = .statement, .inner = null },
         .layer => .{ .form = .either, .inner = group },
-        .media, .supports, .container, .scope, .starting_style, .document => .{ .form = .block, .inner = group },
+        .media, .supports, .container, .starting_style, .document => .{ .form = .block, .inner = group },
+        // The rules inside `@scope` read as those nested in a style rule,
+        // whose selectors may start with a combinator (css-cascade-6
+        // §scope-syntax).
+        .scope => .{ .form = .block, .inner = .style },
         .font_face, .font_palette_values, .counter_style, .property, .view_transition, .position_try => .{ .form = .block, .inner = .declarations },
         .font_feature_values => .{ .form = .block, .inner = .feature_values },
         .keyframes => .{ .form = .block, .inner = .keyframes },

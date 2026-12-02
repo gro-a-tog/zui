@@ -13,6 +13,9 @@
 //! The two protocols differ only in names for what a selection needs, so one
 //! type serves both, chosen at compile time, as `std.hash_map` makes one map
 //! type for many keys.
+//!
+//! The clipboard's device also carries drag and drop, which `Drags` does:
+//! the device hands it each drag's offer and the drag's events.
 
 const Selections = @This();
 
@@ -28,10 +31,18 @@ const zui = @import("zui");
 const input = zui.input;
 
 const Connection = @import("Connection.zig");
+const Drags = @import("Drags.zig");
 const listen = @import("listen.zig").listen;
 
 clipboard: Selection(clipboard_protocol),
 primary: Selection(primary_protocol),
+/// Drag and drop on the clipboard's device.
+drags: Drags = .empty,
+
+/// An offer of the clipboard's device, which `Drags` takes for a drag. The
+/// annotation is for the linter, which cannot tell that a call returns a
+/// type.
+pub const ClipboardOffer: type = Selection(clipboard_protocol).Offer;
 
 /// The objects that one selection protocol has.
 const Protocol = struct {
@@ -57,13 +68,13 @@ const primary_protocol: Protocol = .{
 
 /// The kinds of text this platform reads and writes, the best first. Each
 /// is UTF-8.
-const Mime = enum {
+pub const Mime = enum {
     plain_utf8,
     utf8_string,
     plain,
     text,
 
-    fn name(mime: Mime) [:0]const u8 {
+    pub fn name(mime: Mime) [:0]const u8 {
         return switch (mime) {
             .plain_utf8 => "text/plain;charset=utf-8",
             .utf8_string => "UTF8_STRING",
@@ -72,10 +83,9 @@ const Mime = enum {
         };
     }
 
-    /// The kind that `name` names, or null for one this platform does not
-    /// read.
-    fn of(name_z: [*:0]const u8) ?Mime {
-        const wanted = std.mem.span(name_z);
+    /// The kind that `wanted` names, or null for one this platform does
+    /// not read.
+    pub fn of(wanted: []const u8) ?Mime {
         for (std.enums.values(Mime)) |mime| {
             if (std.mem.eql(u8, wanted, mime.name())) return mime;
         }
@@ -88,6 +98,7 @@ pub fn init(connection: *Connection) Selections {
 }
 
 pub fn deinit(selections: *Selections, gpa: Allocator) void {
+    selections.drags.deinit(gpa);
     selections.clipboard.deinit(gpa);
     selections.primary.deinit(gpa);
     selections.* = undefined;
@@ -102,6 +113,7 @@ pub fn attach(selections: *Selections, seat: *wl.Seat) Allocator.Error!void {
 
 /// Lets go of the devices of the seat, which is going away.
 pub fn detach(selections: *Selections, gpa: Allocator) void {
+    selections.drags.detach(gpa);
     selections.clipboard.detach(gpa);
     selections.primary.detach(gpa);
 }
@@ -146,10 +158,15 @@ fn Selection(comptime protocol: Protocol) type {
         /// client's own text.
         current: ?*Offer = null,
 
-        const Offer = struct {
+        pub const Offer = struct {
             proxy: *protocol.offer,
             /// The best kind of text it has, or null when it has none.
             mime: ?Mime = null,
+            /// Whether it has files, as a `text/uri-list`.
+            has_files: bool = false,
+            /// The action of the drag it offers, as the compositor last
+            /// chose it.
+            action: wl.DataDeviceManager.DndAction = .{},
         };
 
         fn deinit(selection: *Self, gpa: Allocator) void {
@@ -205,10 +222,10 @@ fn Selection(comptime protocol: Protocol) type {
         fn requestPaste(selection: *Self, window: input.WindowId) void {
             const owner = selection.connection;
             const mime = if (selection.current) |offer| offer.mime else null;
-            const wanted = mime orelse return owner.arrive(.{ .window = window, .selection = kind, .text = "" });
-            const write_end = owner.transfers.receive(window, kind) catch |err| {
+            const wanted = mime orelse return owner.arrive(.{ .window = window, .purpose = .{ .paste = kind }, .text = "" });
+            const write_end = owner.transfers.receive(window, .{ .paste = kind }) catch |err| {
                 log.warn("no pipe for a paste ({t}), so it brings nothing", .{err});
-                return owner.arrive(.{ .window = window, .selection = kind, .text = "" });
+                return owner.arrive(.{ .window = window, .purpose = .{ .paste = kind }, .text = "" });
             };
             // libwayland sends a duplicate of the descriptor, so this end
             // closes at once and the other client's close ends the pipe.
@@ -234,11 +251,16 @@ fn Selection(comptime protocol: Protocol) type {
                             if (offer != selection.current) selection.drop(offer);
                         }
                     } else if (comptime isNamed(tag, "enter")) {
-                        // The platform takes no drop, and lets an offer for
-                        // one go at once.
-                        if (payload.id) |proxy| {
-                            if (selection.find(proxy)) |offer| selection.drop(offer);
-                        }
+                        // The drag takes its offer from the list.
+                        const offer = if (payload.id) |proxy| selection.find(proxy) else null;
+                        if (offer) |taken| selection.take(taken);
+                        selection.drags().enter(payload.serial, payload.surface, payload.x, payload.y, offer);
+                    } else if (comptime isNamed(tag, "motion")) {
+                        selection.drags().motion(payload.x, payload.y);
+                    } else if (comptime isNamed(tag, "leave")) {
+                        selection.drags().leave();
+                    } else if (comptime isNamed(tag, "drop")) {
+                        selection.drags().drop();
                     }
                 },
             }
@@ -267,17 +289,33 @@ fn Selection(comptime protocol: Protocol) type {
         }
 
         fn drop(selection: *Self, offer: *Offer) void {
-            const index = std.mem.findScalar(*Offer, selection.offers.items, offer).?;
-            _ = selection.offers.swapRemove(index);
+            selection.take(offer);
             offer.proxy.destroy();
             selection.connection.gpa.destroy(offer);
+        }
+
+        /// Takes `offer` out of the list, for a drag that owns it from now.
+        fn take(selection: *Self, offer: *Offer) void {
+            const index = std.mem.findScalar(*Offer, selection.offers.items, offer).?;
+            _ = selection.offers.swapRemove(index);
+        }
+
+        /// The drags of the device, which only the clipboard's has.
+        fn drags(selection: *Self) *Drags {
+            comptime std.debug.assert(kind == .clipboard);
+            const selections: *Selections = @fieldParentPtr("clipboard", selection);
+            return &selections.drags;
         }
 
         fn onOffer(offer: *Offer, event: protocol.offer.Event) void {
             switch (event) {
                 inline else => |payload, tag| if (comptime isNamed(tag, "offer")) {
-                    const mime = Mime.of(payload.mime_type) orelse return;
+                    const name = std.mem.span(payload.mime_type);
+                    if (std.mem.eql(u8, name, Drags.uri_list)) offer.has_files = true;
+                    const mime = Mime.of(name) orelse return;
                     if (offer.mime == null or @backingInt(mime) < @backingInt(offer.mime.?)) offer.mime = mime;
+                } else if (comptime isNamed(tag, "action")) {
+                    offer.action = payload.dnd_action;
                 },
             }
         }
@@ -287,7 +325,7 @@ fn Selection(comptime protocol: Protocol) type {
             switch (event) {
                 inline else => |payload, tag| if (comptime isNamed(tag, "send")) {
                     const file: Io.File = .{ .handle = payload.fd, .flags = .{ .nonblocking = false } };
-                    if (Mime.of(payload.mime_type) == null) return file.close(owner.io);
+                    if (Mime.of(std.mem.span(payload.mime_type)) == null) return file.close(owner.io);
                     owner.transfers.send(file, selection.text.items) catch |err| {
                         log.warn("a copy cannot go out ({t})", .{err});
                     };
@@ -451,8 +489,8 @@ test "a paste that is not UTF-8 arrives as UTF-8" {
     defer platform.deinit();
     const window = try platform.openWindow(.{ .title = "repair" });
     defer platform.closeWindow(window);
-    platform.connection.arrive(.{ .window = window.id(), .selection = .clipboard, .text = "caf\xe9!" });
-    platform.connection.arrive(.{ .window = window.id(), .selection = .primary, .text = null });
+    platform.connection.arrive(.{ .window = window.id(), .purpose = .{ .paste = .clipboard }, .text = "caf\xe9!" });
+    platform.connection.arrive(.{ .window = window.id(), .purpose = .{ .paste = .primary }, .text = null });
     const repaired = try display_test.expectEvent(&platform, window, .paste);
     try testing.expectEqualStrings("caf\u{FFFD}!", repaired.text);
     const failed = try display_test.expectEvent(&platform, window, .paste);

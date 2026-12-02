@@ -121,6 +121,18 @@ pub fn writeValue(writer: *std.Io.Writer, sheet: *const Sheet, value: Sheet.Rang
 pub const Scaled = struct {
     base: Style.Value,
     probes: [4]?Style.Value,
+    /// For a value of `min()` or `max()`, which no blend of the sizes
+    /// makes, the function and the values of its arguments, each a blend.
+    /// The base and probes of this one are then not read.
+    choice: ?Choice = null,
+
+    pub const Choice = struct {
+        op: enum { min, max },
+        /// How many values of arguments follow this one in its list, which
+        /// `args` points at once the list is final.
+        count: u8,
+        args: []const Scaled = &.{},
+    };
 
     /// The scaled value of `base` and `probes`, or null when they are not
     /// lengths of one shape, which no blend can make one value of.
@@ -134,8 +146,44 @@ pub const Scaled = struct {
         return .{ .base = base, .probes = probes };
     }
 
+    /// The value that the arguments `args`, each a blend, give `choice`
+    /// for a container whose sizes are `units`: the one that comes out
+    /// least for `min()`, or most for `max()` (css-values-4 §comp-func).
+    /// Out of line, so that `resolve` of a blend inlines as it did.
+    noinline fn choose(choice: Choice, units: Units) Style.Value {
+        const args = choice.args;
+        var best = args[0].blend(units);
+        for (args[1..]) |arg| {
+            const value = arg.blend(units);
+            const is_better = switch (choice.op) {
+                .min => numbersOf(value).?[0] < numbersOf(best).?[0],
+                .max => numbersOf(value).?[0] > numbersOf(best).?[0],
+            };
+            if (is_better) best = value;
+        }
+        return best;
+    }
+
+    /// Whether the blends `args` can be compared as `choose` compares
+    /// them: each a single length of one shape.
+    pub fn canChoose(args: []const Scaled) bool {
+        for (args) |arg| {
+            if (std.meta.activeTag(arg.base) != std.meta.activeTag(args[0].base)) return false;
+            const numbers = numbersOf(arg.base) orelse return false;
+            if (numbers[1] != 0 or numbers[2] != 0 or numbers[3] != 0) return false;
+        }
+        return true;
+    }
+
     /// The value for a container whose sizes are `units`.
     pub fn resolve(scaled: Scaled, units: Units) Style.Value {
+        if (scaled.choice) |choice| return choose(choice, units);
+        return scaled.blend(units);
+    }
+
+    /// The blend of the base and the probes for a container whose sizes
+    /// are `units`.
+    fn blend(scaled: Scaled, units: Units) Style.Value {
         const base = numbersOf(scaled.base).?;
         var result = base;
         for (scaled.probes, units.sizes) |probe, size| {

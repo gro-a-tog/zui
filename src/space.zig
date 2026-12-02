@@ -126,12 +126,57 @@ pub const Mat4 = extern struct {
     }
 
     /// Whether a plane that this accumulated 3D transformation matrix
-    /// places shows its back to the viewer, by the test of css-transforms-2
-    /// (`Overview.bs`, lines 943 to 946): the component in row 3, column 3 is
-    /// negative. A positive scale on the whole matrix keeps the answer, so a
-    /// matrix to device pixels gives the same one.
+    /// places shows its back to the viewer. css-transforms-2 (`Overview.bs`,
+    /// lines 943 to 946) reads the component in row 3, column 3 of the
+    /// matrix, which is right only for a viewer infinitely far away: under
+    /// a perspective, a plane less than a quarter turn from facing the
+    /// viewer can face away from where the viewer stands. The plane's
+    /// normal, (0, 0, 1, 0) as the plane z = 0 holds it, goes through the
+    /// inverse transpose of the matrix, perspective and all, and its z is
+    /// the component in row 3, column 3 of the inverse: the cofactor there
+    /// over the determinant. The back shows when the two have opposite
+    /// signs, as Chromium tests it. A matrix with no inverse lays the plane
+    /// edge on, and shows no back. A translation or a positive scale
+    /// applied after the matrix keeps the answer, so a matrix to device
+    /// pixels gives the same one.
     pub fn showsBack(self: Mat4) bool {
-        return self.r2.z < 0;
+        const det = self.determinant();
+        if (det == 0) return false;
+        // The minor of row 3, column 3: rows 1, 2 and 4, columns 1, 2 and 4.
+        const cofactor = det3(
+            .{ self.r0.x, self.r0.y, self.r0.w },
+            .{ self.r1.x, self.r1.y, self.r1.w },
+            .{ self.r3.x, self.r3.y, self.r3.w },
+        );
+        return (cofactor < 0) != (det < 0);
+    }
+
+    /// The determinant, by the 2 by 2 minors of the first two rows and of
+    /// the last two.
+    pub fn determinant(self: Mat4) f32 {
+        const a = self.r0;
+        const b = self.r1;
+        const c = self.r2;
+        const d = self.r3;
+        const s0 = a.x * b.y - b.x * a.y;
+        const s1 = a.x * b.z - b.x * a.z;
+        const s2 = a.x * b.w - b.x * a.w;
+        const s3 = a.y * b.z - b.y * a.z;
+        const s4 = a.y * b.w - b.y * a.w;
+        const s5 = a.z * b.w - b.z * a.w;
+        const c5 = c.z * d.w - d.z * c.w;
+        const c4 = c.y * d.w - d.y * c.w;
+        const c3 = c.y * d.z - d.y * c.z;
+        const c2 = c.x * d.w - d.x * c.w;
+        const c1 = c.x * d.z - d.x * c.z;
+        const c0 = c.x * d.y - d.x * c.y;
+        return s0 * c5 - s1 * c4 + s2 * c3 + s3 * c2 - s4 * c1 + s5 * c0;
+    }
+
+    fn det3(r0: [3]f32, r1: [3]f32, r2: [3]f32) f32 {
+        return r0[0] * (r1[1] * r2[2] - r1[2] * r2[1]) -
+            r0[1] * (r1[0] * r2[2] - r1[2] * r2[0]) +
+            r0[2] * (r1[0] * r2[1] - r1[1] * r2[0]);
     }
 
     /// CSS's `translate3d(x, y, z)`.
@@ -331,6 +376,19 @@ test "a plane shows its back past a quarter turn, whatever the perspective it is
     const seen = Mat4.scaling(.{ .x = 2, .y = 2, .z = 2 }).times(Mat4.perspective(300).about(.{ .x = 50, .y = 40, .z = 0 }));
     try std.testing.expect(seen.times(Mat4.rotationY(2).about(.{ .x = 80, .y = 0, .z = 0 })).showsBack());
     try std.testing.expect(!seen.times(Mat4.rotationY(1).about(.{ .x = 80, .y = 0, .z = 0 })).showsBack());
+}
+
+test "a plane that faces away from where a perspective puts the viewer shows its back, though it turns less than a quarter" {
+    // The viewer stands 100 in front of the origin. A plane at x = 500
+    // turned half a radian about y faces toward x and away from the
+    // viewer, who sees its back. Turned the other way, or at x = -500, it
+    // faces the viewer.
+    const seen = Mat4.perspective(100);
+    try std.testing.expect(seen.times(Mat4.rotationY(0.5).about(.{ .x = 500, .y = 0, .z = 0 })).showsBack());
+    try std.testing.expect(!seen.times(Mat4.rotationY(-0.5).about(.{ .x = 500, .y = 0, .z = 0 })).showsBack());
+    try std.testing.expect(!seen.times(Mat4.rotationY(0.5).about(.{ .x = -500, .y = 0, .z = 0 })).showsBack());
+    // A plane seen edge on, which no matrix can take back, shows no back.
+    try std.testing.expect(!Mat4.scaling(.{ .x = 0, .y = 1, .z = 1 }).showsBack());
 }
 
 test "a half-plane keeps its points through a map into its plane" {

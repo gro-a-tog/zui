@@ -195,6 +195,13 @@ pub fn declaresDirection(tape: *const Tape) bool {
 /// to right. One pass over the elements, with the elements that declared a
 /// direction kept by where they end.
 pub fn assignDirections(tape: *Tape) void {
+    assignDirectionsFrom(tape, .left_to_right);
+}
+
+/// Gives each text of `tape` the direction the elements around it hand
+/// down, as `assignDirections` does, or `base` where none declared one:
+/// the direction the slot of the tape's view hands it.
+pub fn assignDirectionsFrom(tape: *Tape, base: bidi.Direction) void {
     const nodes = tape.nodes.slice();
     const kinds = nodes.items(.kind);
     const ends = nodes.items(.end);
@@ -216,7 +223,7 @@ pub fn assignDirections(tape: *Tape) void {
             }
         }
         if (kinds[n] != .text) continue;
-        const direction: bidi.Direction = if (depth > 0) @fromBackingInt(@as(u1, @intCast(open[depth - 1][1]))) else .left_to_right;
+        const direction: bidi.Direction = if (depth > 0) @fromBackingInt(@as(u1, @intCast(open[depth - 1][1]))) else base;
         const run = &tape.texts.items[payloads[n]];
         if (run.bidi.direction == direction) continue;
         run.bidi.direction = direction;
