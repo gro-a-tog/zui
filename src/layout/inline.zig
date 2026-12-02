@@ -1035,7 +1035,74 @@ pub const Scratch = struct {
         const found = std.sort.binarySearch(Tape.InlineAlign, scratch.alignments.items, node, orderAlignment) orelse return .baseline;
         return scratch.alignments.items[found].vertical_align;
     }
+
+    /// The fragments of element `n` of `tape`, an inline box of a paragraph
+    /// the tape declares, as the paragraph's last layout cut them, or null
+    /// for any other element.
+    pub fn fragmentsOf(scratch: *const Scratch, tape: *const Tape, n: u32) ?Fragments {
+        const declared = scratch.declared.items;
+        const after = std.sort.lowerBound(Tape.Paragraph, declared, n, orderNode);
+        if (after == 0) return null;
+        const p = after - 1;
+        const paragraph = declared[p].node;
+        if (n >= tape.nodes.items(.end)[paragraph] or n == paragraph + 1) return null;
+        const kept = &scratch.kept.items[p];
+        if (!kept.is_shaped) return null;
+        const element = n - paragraph;
+        for (kept.shaped.boxes.items[1..], 1..) |box, b| {
+            if (box.element == element) return .{ .all = kept.lines.fragments.items, .box = @intCast(b), .paragraph = paragraph };
+        }
+        return null;
+    }
 };
+
+/// The fragments of one inline box, among those of its paragraph.
+pub const Fragments = struct {
+    /// Every fragment of the paragraph, by line and then by box.
+    all: []const Fragment,
+    /// The box, as an index into the paragraph's boxes.
+    box: u32,
+    /// The paragraph's element.
+    paragraph: u32,
+
+    /// How many fragments the box has, one for each line it reaches.
+    pub fn count(fragments: Fragments) usize {
+        var result: usize = 0;
+        for (fragments.all) |fragment| result += @intFromBool(fragment.box == fragments.box);
+        return result;
+    }
+
+    /// The rectangle where paint draws `fragment` of a paragraph whose
+    /// content box has its corner at `origin`, in logical pixels, with each
+    /// edge on the nearest device pixel, as src/scene.zig draws each
+    /// fragment but the first.
+    pub fn rectOf(fragment: Fragment, origin: geometry.Point, scale: f32) geometry.Rect {
+        const rect = fragment.rect;
+        return .{
+            .x = origin.x + @round(rect.x) / scale,
+            .y = origin.y + @round(rect.y) / scale,
+            .w = (@round(rect.x + rect.w) - @round(rect.x)) / scale,
+            .h = (@round(rect.y + rect.h) - @round(rect.y)) / scale,
+        };
+    }
+
+    /// Whether `point`, in the coordinates of the paragraph's tape, is on a
+    /// fragment of the box, whose paragraph has its content box's corner at
+    /// `origin`. A box split across lines takes the pointer on each line,
+    /// where its element's rectangle is its first fragment alone.
+    pub fn holds(fragments: Fragments, origin: geometry.Point, scale: f32, point: geometry.Point) bool {
+        for (fragments.all) |fragment| {
+            if (fragment.box != fragments.box) continue;
+            const rect = rectOf(fragment, origin, scale);
+            if (point.x >= rect.x and point.x < rect.x + rect.w and point.y >= rect.y and point.y < rect.y + rect.h) return true;
+        }
+        return false;
+    }
+};
+
+fn orderNode(node: u32, paragraph: Tape.Paragraph) std.math.Order {
+    return std.math.order(node, paragraph.node);
+}
 
 /// A paragraph in a tape that layout lays out.
 pub const Found = struct {
@@ -1057,6 +1124,8 @@ const testing = std.testing;
 const TestWindow = @import("../testing.zig").Window;
 const Ui = @import("../Ui.zig");
 const Core = @import("../Window.zig");
+const hit = @import("../hit.zig");
+const Point = geometry.Point;
 const Rect = geometry.Rect;
 
 /// A view whose root holds one paragraph `width` logical pixels wide, in a
@@ -1516,6 +1585,39 @@ test "hovering a link in a paragraph gives its runs the color of its look and it
     }
     try testing.expectEqual(4, reds);
     try testing.expect(background);
+    try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
+}
+
+fn declareSplitLink(ui: *Ui, _: TestProps) void {
+    ui.write("aaa ", .{});
+    const link = ui.open(.{ .id = .named("link"), .padding = .symmetric(4, 2), .background = blue, .clickable = true, .hover = .{ .background = .rgb(0xdddddd) } });
+    ui.write("bbb ccc", .{});
+    ui.close(link);
+    ui.write(" ddd", .{});
+}
+
+test "an inline box split across lines takes the pointer on its second line, and its look shows on every fragment" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Paragraph(declareSplitLink), .{}, .{});
+    // Its fragments are 32 to 60 across on the first line and 0 to 28 on
+    // the second, as the test of fragments above finds them, and the point
+    // is on the second alone.
+    const at: Point = .{ .x = 10, .y = 26 };
+    const found = hit.find(&driver.window.core, at, .pointer) orelse return error.TestExpectedHit;
+    try testing.expectEqual((try driver.find(.{ .id = .named("link") })).key, hit.keyOf(&driver.window.core, found));
+    try driver.act(&.{.{ .pointer_move = at }});
+    const records = try driver.window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var looked: std.ArrayList(Rect) = .empty;
+    defer looked.deinit(testing.allocator);
+    for (records) |record| {
+        if (record.kind == .quad and std.meta.eql(record.color, geometry.Color.rgb(0xdddddd))) try looked.append(testing.allocator, record.rect);
+    }
+    try testing.expectEqualSlices(Rect, &.{
+        .{ .x = 32, .y = -2, .w = 28, .h = 20 },
+        .{ .x = 0, .y = 14, .w = 28, .h = 20 },
+    }, looked.items);
     try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
 }
 

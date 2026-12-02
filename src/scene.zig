@@ -16,6 +16,7 @@ const animation = @import("animation.zig");
 const geometry = @import("geometry.zig");
 const icon = @import("icon.zig");
 const image_element = @import("image/element.zig");
+const inline_layout = @import("layout/inline.zig");
 const layers = @import("scene/layers.zig");
 const ImageStore = @import("image/Store.zig");
 const path = @import("path.zig");
@@ -2050,12 +2051,7 @@ noinline fn paintInlineBox(
         seen += 1;
         const is_last = seen == count;
         // The record of a look comes first, at its element's rectangle.
-        const rect: Rect = if (is_first) nodes.items(.rect)[n] else .{
-            .x = origin.x + @round(fragment.rect.x) / scale,
-            .y = origin.y + @round(fragment.rect.y) / scale,
-            .w = (@round(fragment.rect.x + fragment.rect.w) - @round(fragment.rect.x)) / scale,
-            .h = (@round(fragment.rect.y + fragment.rect.h) - @round(fragment.rect.y)) / scale,
-        };
+        const rect: Rect = if (is_first) nodes.items(.rect)[n] else inline_layout.Fragments.rectOf(fragment, origin, scale);
         var widths = look.border_widths;
         var radii = look.radius;
         if (!is_first) {

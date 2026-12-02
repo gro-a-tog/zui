@@ -1294,8 +1294,11 @@ const Planner = struct {
 };
 
 /// Whether some element of `tape` declares a float, which paint then orders
-/// by `plan`.
+/// by `plan`. A tape that no layout found a float in has no scratch for
+/// floats, and pays one test.
 pub fn hasFloat(tape: *const Tape) bool {
+    const scratch = tape.layout_scratch orelse return false;
+    if (scratch.floats == null) return false;
     for (tape.flexboxes.items) |flexbox| {
         if (flexbox.float != .none) return true;
     }

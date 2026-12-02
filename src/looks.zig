@@ -161,9 +161,41 @@ pub fn apply(core: *Core, at: hit.Hit, state: State) bool {
     const nodes = tape.nodes.slice();
     const paint = resolve(nodes.items(.paint)[target.node], target, state);
     const none: Tape.Decor = .{ .node = target.node, .shadow = null, .gradient = null, .opacity = 1 };
-    const base = if (tape.decorOf(target.node)) |index| tape.decors.items[index] else none;
+    const decor_index = tape.decorOf(target.node);
+    // A tape with a paragraph has a list of transforms, so another pays one
+    // test for an inline box.
+    if (tape.transforms != null and decor_index == null) {
+        if (tape.paragraphScratch()) |paragraphs| {
+            if (paragraphs.fragmentsOf(tape, target.node)) |fragments| return recolorFragments(segment, target.record, fragments.count(), paint, target.alpha) or tinted;
+        }
+    }
+    const base = if (decor_index) |index| tape.decors.items[index] else none;
     const decor = resolveDecor(base, target, state);
     return scene.repaint(segment, target.record, nodes.items(.rect)[target.node], paint, decor.shadow, decor.gradient, target.alpha) or tinted;
+}
+
+/// Gives the `count` quads from record `first` of `segment`, the fragments
+/// of an inline box that paint drew one after another, the background and
+/// the border's color of `look`, faded by `alpha`, and returns whether a
+/// record changed. Each keeps its rectangle and the edges that
+/// css-break-3 section 5.4 gave it, so a look shows on every line the box
+/// reaches. A range that a failed paint left behind changes nothing.
+fn recolorFragments(segment: *scene.Segment, first: u32, count: usize, look: Tape.Paint, alpha: f32) bool {
+    const records = segment.records.items;
+    if (first > records.len or records.len - first < count) return false;
+    var changed = false;
+    for (records[first..][0..count]) |*record| {
+        if (record.kind != .quad) break;
+        var painted = record.*;
+        painted.color = look.background;
+        painted.border_color = look.border_color;
+        const faded = painted.faded(alpha);
+        if (std.meta.eql(record.*, faded)) continue;
+        record.* = faded;
+        changed = true;
+    }
+    if (changed) segment.generation +%= 1;
+    return changed;
 }
 
 /// Rewrites the glyph records of the texts and icons inside element `node`
