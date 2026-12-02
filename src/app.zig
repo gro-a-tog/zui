@@ -2430,3 +2430,33 @@ test "a window the compositor decorates declares what its root declares" {
     try testing.expect(client.content.core.tapeOf(Core.root).nodes.len > 1);
     try testing.expectEqual(2, client.content.core.views.len);
 }
+
+test "a warm frame of a window with zui's title bar allocates nothing" {
+    var failing: testing.FailingAllocator = .init(testing.allocator, .{});
+    var log: Content.Log = .{};
+    var app: TestApp = try .init(failing.allocator(), testing.io, .{});
+    defer app.deinit();
+    const window = try app.openWindow(Content, .{ .log = &log }, .{ .title = "Warm" });
+    try wake(&app, &.{ resized(0, 400, 300), stateChanged(0, .{ .decorations = .client, .activated = true }) });
+    try wake(&app, &.{frameReady(0)});
+    try testing.expectEqual(2, window.content.core.views.len);
+
+    const active: windowing.State = .{ .decorations = .client, .activated = true };
+    const backdrop: windowing.State = .{ .decorations = .client };
+    // The first time the bar shows the look of a window its user does not
+    // work in, it declares what no frame declared before.
+    try wake(&app, &.{ frameReady(0), stateChanged(0, backdrop) });
+    try wake(&app, &.{ frameReady(0), stateChanged(0, active) });
+
+    // The root runs again, and then the title bar with it as the window
+    // comes and goes: each frame declares no more than a frame before it
+    // did.
+    for ([_]windowing.State{ active, backdrop, active }) |state| {
+        const before = failing;
+        window.invalidate();
+        try wake(&app, &.{ frameReady(0), stateChanged(0, state) });
+        try testing.expectEqual(before.allocations, failing.allocations);
+        try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
+    }
+    try testing.expectEqual(6, window.content.renderer.draws);
+}
