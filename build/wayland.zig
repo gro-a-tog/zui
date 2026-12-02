@@ -18,6 +18,8 @@ const protocols = [_][]const u8{
     "unstable/tablet/tablet-unstable-v2.xml",
     "unstable/primary-selection/primary-selection-unstable-v1.xml",
     "unstable/text-input/text-input-unstable-v3.xml",
+    "staging/xdg-activation/xdg-activation-v1.xml",
+    "unstable/xdg-output/xdg-output-unstable-v1.xml",
 };
 
 /// A global the platform binds, and the newest version of it that the
@@ -41,8 +43,11 @@ const globals = [_]Global{
     .{ .interface = "wp_viewporter", .version = 1 },
     // Version 2 adds shapes that zui does not name.
     .{ .interface = "wp_cursor_shape_manager_v1", .version = 1 },
-    // The platform binds no output, but the events of a surface name one.
-    .{ .interface = "wl_output", .version = 1 },
+    // Version 4 says each display's name and description.
+    .{ .interface = "wl_output", .version = 4 },
+    // Version 3 ends a group of its events with `wl_output.done`.
+    .{ .interface = "zxdg_output_manager_v1", .version = 3 },
+    .{ .interface = "xdg_activation_v1", .version = 1 },
     // Version 3 is the newest. Its additions are for dragging, which the
     // platform does not do.
     .{ .interface = "wl_data_device_manager", .version = 3 },

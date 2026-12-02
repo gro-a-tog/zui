@@ -1,6 +1,14 @@
 //! One window: a `wl_surface` in its part as an `xdg_toplevel`, with the
 //! objects that give it a frame and a scale.
 //!
+//! What a group of configure events says reaches the app as one `state`
+//! event: the states of `xdg_toplevel.configure`, the mode that
+//! `zxdg_toplevel_decoration_v1.configure` chose, and what
+//! `xdg_toplevel.wm_capabilities` allows. `wl_surface.enter` and `leave`
+//! reach it as a `displays` event. What the app asks of the window goes to
+//! the compositor through `control`, as the xdg-shell request of the same
+//! name, and a request for attention through xdg-activation.
+//!
 //! A window lives at one address from `create` to `destroy`, because its
 //! listeners hold a pointer to it.
 
@@ -19,6 +27,7 @@ const zxdg = protocols.client.zxdg;
 const zui = @import("zui");
 const geometry = zui.geometry;
 const input = zui.input;
+const windowing = zui.windowing;
 
 const Connection = @import("Connection.zig");
 const SharedImage = @import("SharedImage.zig");
@@ -65,6 +74,18 @@ is_activated: bool = false,
 /// Whether the window has the keyboard's focus, as its last `focus` event
 /// said, or null before it has said.
 is_focused: ?bool = null,
+/// Who draws the decorations, as the compositor last configured them. A
+/// window with no decoration object draws its own.
+decorations: windowing.Decorations,
+/// What the compositor lets the window ask for, as `wm_capabilities` last
+/// said. A compositor that never says lets it ask for everything.
+controls: windowing.Controls = .all,
+/// The state the window last reported, or null before it has.
+reported: ?windowing.State = null,
+/// The displays the surface is on.
+entered: windowing.DisplaySet = .empty,
+/// The token that a request for attention waits for.
+activation_token: ?*xdg.ActivationTokenV1 = null,
 /// The shape the pointer takes over the window.
 cursor: zui.backend.Cursor = .default,
 /// What the window asks of the input method. Null keeps it off.
@@ -95,6 +116,8 @@ const Proposed = struct {
     is_suspended: bool = false,
     /// Whether the compositor activates the window.
     is_activated: bool = false,
+    /// Every state the configure named.
+    state: windowing.State = .{},
 };
 
 pub const FillError = SharedImage.AttachError || error{
@@ -112,6 +135,8 @@ pub fn create(connection: *Connection, options: zui.backend.WindowOptions) Alloc
 
     const title = try gpa.dupeSentinel(u8, options.title, 0);
     defer gpa.free(title);
+    const app_id = if (options.app_id) |named| try gpa.dupeSentinel(u8, named, 0) else null;
+    defer if (app_id) |owned| gpa.free(owned);
 
     const wl_surface = try connection.compositor.?.createSurface();
     errdefer wl_surface.destroy();
@@ -119,7 +144,12 @@ pub fn create(connection: *Connection, options: zui.backend.WindowOptions) Alloc
     errdefer xdg_surface.destroy();
     const toplevel = try xdg_surface.getToplevel();
     errdefer toplevel.destroy();
-    const decoration = if (connection.decoration_manager) |manager| try manager.getToplevelDecoration(toplevel) else null;
+    // A toplevel with no decoration object draws its own, as xdg-decoration
+    // says, so an app that asks for zui's decorations makes none.
+    const decoration = if (options.decorations == .client) null else if (connection.decoration_manager) |manager|
+        try manager.getToplevelDecoration(toplevel)
+    else
+        null;
     errdefer if (decoration) |object| object.destroy();
     const viewport = if (connection.viewporter) |viewporter| try viewporter.getViewport(wl_surface) else null;
     errdefer if (viewport) |object| object.destroy();
@@ -137,6 +167,7 @@ pub fn create(connection: *Connection, options: zui.backend.WindowOptions) Alloc
         .xdg_surface = xdg_surface,
         .toplevel = toplevel,
         .decoration = decoration,
+        .decorations = if (decoration == null) .client else .server,
         .viewport = viewport,
         .fractional_scale = fractional_scale,
         .extent = .{
@@ -149,15 +180,22 @@ pub fn create(connection: *Connection, options: zui.backend.WindowOptions) Alloc
 
     listen(xdg_surface, window, onXdgSurface);
     listen(toplevel, window, onToplevel);
-    if (fractional_scale) |object| {
-        listen(object, window, onFractionalScale);
-    } else {
-        listen(wl_surface, window, onSurface);
-    }
+    // The surface says which displays it is on, and, with no fractional
+    // scale, which scale it prefers.
+    listen(wl_surface, window, onSurface);
+    if (fractional_scale) |object| listen(object, window, onFractionalScale);
 
     toplevel.setTitle(title);
-    toplevel.setAppId(connection.app_id);
-    if (decoration) |object| object.setMode(.server_side);
+    toplevel.setAppId(if (app_id) |owned| owned.ptr else connection.app_id.ptr);
+    const fixed: ?geometry.Size = if (options.is_resizable) null else options.size;
+    if (fixed orelse options.min_size) |least| toplevel.setMinSize(wholePixels(least.w), wholePixels(least.h));
+    if (fixed orelse options.max_size) |most| toplevel.setMaxSize(wholePixels(most.w), wholePixels(most.h));
+    if (options.maximized) toplevel.setMaximized();
+    if (options.fullscreen) toplevel.setFullscreen(null);
+    if (decoration) |object| {
+        listen(object, window, onDecoration);
+        object.setMode(.server_side);
+    }
     // A commit with no buffer asks the compositor to configure the window.
     wl_surface.commit();
     return window;
@@ -166,6 +204,7 @@ pub fn create(connection: *Connection, options: zui.backend.WindowOptions) Alloc
 pub fn destroy(window: *Window) void {
     const connection = window.connection;
     connection.forget(window);
+    if (window.activation_token) |token| token.destroy();
     if (window.frame_callback) |callback| callback.destroy();
     if (window.fill_buffer) |buffer| buffer.destroy();
     if (window.fractional_scale) |object| object.destroy();
@@ -295,6 +334,75 @@ pub fn setCursor(window: *Window, shape: zui.backend.Cursor) void {
     window.connection.seat.showCursor(window);
 }
 
+/// Asks the compositor for what `request` names, through the xdg-shell
+/// request of the same name. A move, a resize and the window menu take the
+/// serial of the seat's last input event, which is the press that starts
+/// them when the app asks in the event of the press or of a drag that
+/// follows it, and do nothing on a compositor with no seat.
+pub fn control(window: *Window, request: windowing.Request) Allocator.Error!void {
+    const toplevel = window.toplevel;
+    const seat = &window.connection.seat;
+    switch (request) {
+        .title => |text| {
+            const title = try window.connection.gpa.dupeSentinel(u8, text, 0);
+            defer window.connection.gpa.free(title);
+            toplevel.setTitle(title);
+        },
+        .fullscreen => |is_fullscreen| if (is_fullscreen) toplevel.setFullscreen(null) else toplevel.unsetFullscreen(),
+        .maximized => |is_maximized| if (is_maximized) toplevel.setMaximized() else toplevel.unsetMaximized(),
+        .minimize => toplevel.setMinimized(),
+        .attention => try window.requestAttention(),
+        .move => if (seat.proxy) |proxy| toplevel.move(proxy, seat.serial),
+        .resize => |edge| if (seat.proxy) |proxy| toplevel.resize(proxy, seat.serial, resizeEdge(edge)),
+        .menu => |at| if (seat.proxy) |proxy| toplevel.showWindowMenu(proxy, seat.serial, wholePixels(at.x), wholePixels(at.y)),
+    }
+}
+
+/// Asks xdg-activation for a token for the window, which the compositor
+/// hands back in `done`, and then asks it to activate the window with it.
+/// A compositor that will not activate it shows the user that it wants
+/// attention. One request waits at a time.
+fn requestAttention(window: *Window) Allocator.Error!void {
+    const activation = window.connection.activation orelse return;
+    if (window.activation_token != null) return;
+    const token = try activation.getActivationToken();
+    listen(token, window, onActivationToken);
+    window.activation_token = token;
+    token.setSurface(window.wl_surface);
+    const seat = &window.connection.seat;
+    if (seat.proxy) |proxy| token.setSerial(seat.serial, proxy);
+    token.commit();
+}
+
+fn onActivationToken(window: *Window, event: xdg.ActivationTokenV1.Event) void {
+    switch (event) {
+        .done => |done| {
+            window.connection.activation.?.activate(done.token, window.wl_surface);
+            window.activation_token.?.destroy();
+            window.activation_token = null;
+        },
+    }
+}
+
+/// The edge as xdg-shell numbers it.
+fn resizeEdge(edge: windowing.ResizeEdge) xdg.Toplevel.ResizeEdge {
+    return switch (edge) {
+        .top => .top,
+        .bottom => .bottom,
+        .left => .left,
+        .right => .right,
+        .top_left => .top_left,
+        .top_right => .top_right,
+        .bottom_left => .bottom_left,
+        .bottom_right => .bottom_right,
+    };
+}
+
+/// `logical` rounded to whole logical pixels, as xdg-shell counts them.
+fn wholePixels(logical: f32) i32 {
+    return std.math.lossyCast(i32, @round(logical));
+}
+
 /// Shows `color` over the whole window, from memory shared with the
 /// compositor. Its alpha is ignored. A window appears on screen with its
 /// first buffer, so this shows a window that no renderer draws yet.
@@ -322,17 +430,64 @@ fn onToplevel(window: *Window, event: xdg.Toplevel.Event) void {
     switch (event) {
         .configure => |configure| {
             const states = configure.states.slice(xdg.Toplevel.State);
+            const state = stateOf(states);
             window.proposed = .{
                 .extent = .{
                     .width = std.math.lossyCast(u31, configure.width),
                     .height = std.math.lossyCast(u31, configure.height),
                 },
-                .is_suspended = std.mem.findScalar(xdg.Toplevel.State, states, .suspended) != null,
-                .is_activated = std.mem.findScalar(xdg.Toplevel.State, states, .activated) != null,
+                .is_suspended = state.suspended,
+                .is_activated = state.activated,
+                .state = state,
             };
         },
         .close => window.connection.push(window, .close_requested),
-        .configure_bounds, .wm_capabilities => {},
+        .wm_capabilities => |capabilities| window.controls = controlsOf(capabilities.capabilities.slice(xdg.Toplevel.WmCapabilities)),
+        .configure_bounds => {},
+    }
+}
+
+/// The states that an `xdg_toplevel.configure` names.
+fn stateOf(states: []const xdg.Toplevel.State) windowing.State {
+    var state: windowing.State = .{};
+    for (states) |each| switch (each) {
+        .maximized => state.maximized = true,
+        .fullscreen => state.fullscreen = true,
+        .resizing => state.resizing = true,
+        .activated => state.activated = true,
+        .tiled_left => state.tiled_left = true,
+        .tiled_right => state.tiled_right = true,
+        .tiled_top => state.tiled_top = true,
+        .tiled_bottom => state.tiled_bottom = true,
+        .suspended => state.suspended = true,
+        _ => {},
+    };
+    return state;
+}
+
+/// What `wm_capabilities` lists. An empty list allows everything, as
+/// xdg-shell says.
+fn controlsOf(capabilities: []const xdg.Toplevel.WmCapabilities) windowing.Controls {
+    if (capabilities.len == 0) return .all;
+    var controls: windowing.Controls = .{ .window_menu = false, .maximize = false, .fullscreen = false, .minimize = false };
+    for (capabilities) |each| switch (each) {
+        .window_menu => controls.window_menu = true,
+        .maximize => controls.maximize = true,
+        .fullscreen => controls.fullscreen = true,
+        .minimize => controls.minimize = true,
+        _ => {},
+    };
+    return controls;
+}
+
+/// The compositor chose who draws the decorations. It takes effect with
+/// the configure that ends the group.
+fn onDecoration(window: *Window, event: zxdg.ToplevelDecorationV1.Event) void {
+    switch (event) {
+        .configure => |configure| window.decorations = switch (configure.mode) {
+            .server_side => .server,
+            else => .client,
+        },
     }
 }
 
@@ -353,6 +508,7 @@ fn configured(window: *Window) void {
     if (window.is_suspended and !proposed.is_suspended) window.wake();
     window.is_suspended = proposed.is_suspended;
     window.is_activated = proposed.is_activated;
+    window.reportState();
     const extent: Extent = .{
         .width = if (proposed.extent.width != 0) proposed.extent.width else window.extent.width,
         .height = if (proposed.extent.height != 0) proposed.extent.height else window.extent.height,
@@ -363,6 +519,17 @@ fn configured(window: *Window) void {
         window.resized();
     }
     window.reportFocus();
+}
+
+/// Reports the window's state with a `state` event, the first time and
+/// whenever it differs from the last report.
+fn reportState(window: *Window) void {
+    var state = window.proposed.state;
+    state.decorations = window.decorations;
+    state.controls = window.controls;
+    if (window.reported == state) return;
+    window.reported = state;
+    window.connection.push(window, .{ .state = state });
 }
 
 /// Reports the window's focus with a `focus` event, the first time and
@@ -386,10 +553,23 @@ fn onFractionalScale(window: *Window, event: wp.FractionalScaleV1.Event) void {
 
 /// A surface of version 6 says which integer scale it prefers. An older
 /// one never does, and the window keeps the scale 1.
+///
+/// The surface also says which displays it is on.
 fn onSurface(window: *Window, event: wl.Surface.Event) void {
     switch (event) {
-        .preferred_buffer_scale => |preferred| window.setScale(120 * std.math.lossyCast(u32, @max(1, preferred.factor))),
-        .enter, .leave, .preferred_buffer_transform => {},
+        // A fractional scale says it better.
+        .preferred_buffer_scale => |preferred| if (window.fractional_scale == null) {
+            window.setScale(120 * std.math.lossyCast(u32, @max(1, preferred.factor)));
+        },
+        .enter => |entered| {
+            const display = window.connection.outputs.idOf(entered.output) orelse return;
+            if (window.entered.add(display)) window.connection.push(window, .{ .displays = window.entered });
+        },
+        .leave => |left| {
+            const display = window.connection.outputs.idOf(left.output) orelse return;
+            if (window.entered.remove(display)) window.connection.push(window, .{ .displays = window.entered });
+        },
+        .preferred_buffer_transform => {},
     }
 }
 
@@ -477,7 +657,12 @@ test "a scale that is not a whole number" {
 /// The array of states that an `xdg_toplevel.configure` carries. It points
 /// at `states`.
 fn statesArray(states: []xdg.Toplevel.State) wl.Array {
-    const bytes = std.mem.sliceAsBytes(states);
+    return wlArray(xdg.Toplevel.State, states);
+}
+
+/// An array of the wire protocol that points at `items`.
+fn wlArray(comptime T: type, items: []T) wl.Array {
+    const bytes = std.mem.sliceAsBytes(items);
     return .{ .size = bytes.len, .alloc = bytes.len, .data = bytes.ptr };
 }
 
@@ -505,14 +690,17 @@ test "a suspended window, and the wait that ends when it is shown again" {
 
     var shown = [_]xdg.Toplevel.State{.activated};
     var shown_states = statesArray(&shown);
+    // Its coming back ends a wait at once, with the state that says so.
+    var envelopes: [4]input.Envelope = undefined;
+    while (try platform.wait(display_test.milliseconds(100), &envelopes) != 0) {}
     onToplevel(window, .{ .configure = .{ .width = 0, .height = 0, .states = &shown_states } });
     window.configured();
     try std.testing.expect(!window.isSuspended());
-    // The window has no event to report, so only its coming back ends this.
-    var envelopes: [4]input.Envelope = undefined;
     const start = Io.Clock.awake.now(std.testing.io);
-    while (try platform.wait(display_test.milliseconds(5000), &envelopes) != 0) {}
+    const count = try platform.wait(display_test.milliseconds(5000), &envelopes);
     try std.testing.expect(start.untilNow(std.testing.io, .awake).toMilliseconds() < 2000);
+    try std.testing.expectEqual(1, count);
+    try std.testing.expect(!envelopes[0].event.state.suspended);
 }
 
 test "a configure that activates the window reports the focus, and one that does not reports its loss" {
@@ -654,4 +842,92 @@ test "a request that a present is to carry waits for the next commit, and reques
     window.requestFrame();
     try display_test.expectEvent(&platform, window, .frame_ready);
     try display_test.expectNoEvent(&platform, window, .frame_ready);
+}
+
+test "a configure's states, the decorations the compositor chose and what it allows reach the app as one state event" {
+    var platform = try display_test.connect();
+    defer platform.deinit();
+    const window = try platform.openWindow(.{ .title = "state" });
+    defer platform.closeWindow(window);
+    // The first group says the state along with the size.
+    const first = try display_test.expectEvent(&platform, window, .state);
+    try std.testing.expectEqual(window.decorations, first.decorations);
+
+    // What a compositor that tiles sends of a window it put on the left,
+    // whose decorations it leaves to the window.
+    var capabilities = [_]xdg.Toplevel.WmCapabilities{ .maximize, .minimize };
+    var capabilities_array = wlArray(xdg.Toplevel.WmCapabilities, &capabilities);
+    var states = [_]xdg.Toplevel.State{ .maximized, .activated, .tiled_left };
+    var states_array = statesArray(&states);
+    onToplevel(window, .{ .wm_capabilities = .{ .capabilities = &capabilities_array } });
+    onToplevel(window, .{ .configure = .{ .width = 0, .height = 0, .states = &states_array } });
+    onDecoration(window, .{ .configure = .{ .mode = .client_side } });
+    window.configured();
+    const state = try display_test.expectEvent(&platform, window, .state);
+    try std.testing.expect(state.maximized and state.activated and state.tiled_left);
+    try std.testing.expect(!state.fullscreen and !state.isFloating());
+    try std.testing.expectEqual(.client, state.decorations);
+    try std.testing.expectEqual(windowing.Controls{ .window_menu = false, .maximize = true, .fullscreen = false, .minimize = true }, state.controls);
+
+    // The same group again is no news.
+    onToplevel(window, .{ .configure = .{ .width = 0, .height = 0, .states = &states_array } });
+    window.configured();
+    try display_test.expectNoEvent(&platform, window, .state);
+}
+
+test "a window that asks for zui's decorations makes no decoration object and draws its own" {
+    var platform = try display_test.connect();
+    defer platform.deinit();
+    const window = try platform.openWindow(.{ .title = "client side", .decorations = .client });
+    defer platform.closeWindow(window);
+    try std.testing.expectEqual(null, window.decoration);
+    const state = try display_test.expectEvent(&platform, window, .state);
+    try std.testing.expectEqual(.client, state.decorations);
+}
+
+test "the platform lists the compositor's display, and a window that shows says it is on it" {
+    var platform = try display_test.connect();
+    defer platform.deinit();
+    const window = try platform.openWindow(.{ .title = "displays" });
+    defer platform.closeWindow(window);
+    _ = try display_test.expectEvent(&platform, window, .resize);
+    try display_test.roundtrip(&platform);
+    const known = platform.displays();
+    try std.testing.expect(known.list.len >= 1);
+    try std.testing.expect(known.generation != 0);
+    const display = known.list[0];
+    try std.testing.expect(display.name.len != 0);
+    try std.testing.expect(display.pixel_width != 0 and display.pixel_height != 0);
+    try std.testing.expect(display.bounds.w > 0 and display.scale > 0);
+
+    // A window that has shown nothing is on no display.
+    try std.testing.expectEqual(0, window.entered.len);
+    try window.fill(.rgb(0x445566));
+    const on = try display_test.expectEvent(&platform, window, .displays);
+    try std.testing.expect(on.contains(display.id));
+}
+
+test "a request for attention does nothing on a compositor with no xdg-activation" {
+    var platform = try display_test.connect();
+    defer platform.deinit();
+    const window = try platform.openWindow(.{ .title = "attention" });
+    defer platform.closeWindow(window);
+    _ = try display_test.expectEvent(&platform, window, .resize);
+    try window.control(.attention);
+    try std.testing.expectEqual(platform.connection.activation != null, window.activation_token != null);
+    try display_test.roundtrip(&platform);
+}
+
+test "fullscreen goes to the compositor, and comes back as the window's state" {
+    var platform = try display_test.connect();
+    defer platform.deinit();
+    const window = try platform.openWindow(.{ .title = "fullscreen", .min_size = .{ .w = 200, .h = 100 } });
+    defer platform.closeWindow(window);
+    _ = try display_test.expectEvent(&platform, window, .resize);
+    try window.fill(.rgb(0x445566));
+    try window.control(.{ .title = "fullscreen now" });
+    try window.control(.{ .fullscreen = true });
+    while (!(try display_test.expectEvent(&platform, window, .state)).fullscreen) {}
+    try window.control(.{ .fullscreen = false });
+    while ((try display_test.expectEvent(&platform, window, .state)).fullscreen) {}
 }

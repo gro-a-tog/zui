@@ -252,13 +252,13 @@ test "events that do not fit stay for the next wait" {
     const second = try platform.openWindow(.{});
     defer platform.closeWindow(second);
 
-    // Both windows are configured, each with a resize and a focus, by the
-    // time any event is handed out.
+    // Both windows are configured, each with a state, a resize and a
+    // focus, by the time any event is handed out.
     var envelopes: [1]input.Envelope = undefined;
-    while (platform.connection.events.len < 4) {
+    while (platform.connection.events.len < 6) {
         try testing.expectEqual(0, try platform.wait(milliseconds(5000), &.{}));
     }
-    for ([_]*const Window{ first, first, second, second }) |window| {
+    for ([_]*const Window{ first, first, first, second, second, second }) |window| {
         try testing.expectEqual(1, try platform.wait(milliseconds(5000), &envelopes));
         try testing.expectEqual(window.id(), envelopes[0].window);
     }

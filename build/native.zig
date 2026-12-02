@@ -24,6 +24,7 @@ const examples = [_][]const u8{
     "styled",
     "table",
     "todo",
+    "window",
     "worker",
 };
 

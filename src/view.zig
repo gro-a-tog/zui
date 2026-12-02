@@ -176,9 +176,9 @@ pub const Dirty = bitpack struct(u8) {
 /// asked about none is left alone, which is how a look costs no app code.
 ///
 /// It stays one byte, since a wider column moves the others of a view's
-/// row and costs every frame instructions where it reads them. So the two
-/// states of the whole window share a bit, which changes too seldom for a
-/// body that asked one to mind running for the other.
+/// row and costs every frame instructions where it reads them. So the
+/// states of the whole window share a bit, which change too seldom for a
+/// body that asked one to mind running for another.
 pub const Watches = bitpack struct(u8) {
     /// It called `Ui.isHovered`.
     hover: bool = false,
@@ -194,6 +194,7 @@ pub const Watches = bitpack struct(u8) {
     /// onto or off an element of the view runs the body in an event pass.
     focus_move: bool = false,
     /// It called `Ui.isWindowFocused`, `Ui.modifiers` or `Ui.preferences`,
+    /// or read the window's state, title or displays through `windowing`,
     /// which share this bit, since each changes for the whole window and
     /// seldom, and a ninth bit would grow every view's watches.
     window: bool = false,
