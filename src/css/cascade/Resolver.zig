@@ -258,10 +258,11 @@ fn valueOf(compiled: classes.Compiled, property: Style.Property) ?Style.Value {
     return Rules.valueOf(property, compiled.classes[0]);
 }
 
-/// Whether `value` points into the lists of the class it was read from.
+/// Whether `value` points into the lists of the class it was read from:
+/// a grid's, or the images of layers, whose stops and URLs are there.
 fn holdsLists(value: Style.Value) bool {
     return switch (value) {
-        .tracks, .areas, .track_sizes => true,
+        .tracks, .areas, .track_sizes, .images => true,
         else => false,
     };
 }

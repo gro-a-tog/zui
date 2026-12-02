@@ -117,6 +117,10 @@ has_viewport: bool = false,
 /// as a margin, a flex field or a containment, which a restyle of one
 /// element writes only through a restyle of its view.
 record_rules: std.bit_set.Dynamic = .{},
+/// Whether a layer's image that a declaration sets may be a picture named
+/// by `url()`, which a restyle then asks the window's store to load: one
+/// that a value names, or any that waits for its element.
+has_pictures: bool = false,
 /// The declarations that apply nothing, in the sheet's order.
 skipped: []const Skipped,
 /// For each rule of the sheet, the place of its layer in the layer order:
@@ -412,6 +416,22 @@ pub fn init(rules: *Rules, gpa: Allocator, source: []const u8, diagnostics: ?*Di
     rules.custom_applications = try builder.customs.toOwnedSlice(gpa);
     errdefer gpa.free(rules.custom_applications);
     rules.skipped = try builder.skipped.toOwnedSlice(gpa);
+    rules.has_pictures = hasPictures(rules.values, rules.contextual);
+}
+
+/// Whether `values` name a picture by `url()`, or one of `contextual` sets
+/// a layer's image, whose value only its element can say.
+fn hasPictures(values: []const Style.Value, contextual: []const Contextual) bool {
+    for (values) |value| switch (value) {
+        .images => |images| for (images) |image| {
+            if (image == .url) return true;
+        },
+        else => {},
+    };
+    for (contextual) |value| {
+        if (value.property == .background_image or value.property == .mask_image) return true;
+    }
+    return false;
 }
 
 pub fn deinit(rules: *Rules, gpa: Allocator) void {

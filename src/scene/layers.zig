@@ -15,12 +15,14 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const Io = std.Io;
 const geometry = @import("../geometry.zig");
 const scene = @import("../scene.zig");
 const style = @import("../style.zig");
 const Atlas = @import("../text/Atlas.zig");
 const Store = @import("../image/Store.zig");
 const Tape = @import("../Tape.zig");
+const Wake = @import("../input/Wake.zig");
 const Rect = geometry.Rect;
 const Record = scene.Record;
 const Background = style.Background;
@@ -129,17 +131,19 @@ pub fn append(gpa: Allocator, records: *std.ArrayList(Record), pictures: Picture
 /// Asks `store` to tell the view with `key` when a picture that `effect`'s
 /// layers or mask names arrives, for each one that is loading, so that the
 /// view runs again and paints it, as `Ui.image` asks for its own picture.
-pub fn waitForPictures(store: *Store, gpa: Allocator, effect: Tape.Effect, key: Tape.Key) Allocator.Error!void {
-    for (effect.backgrounds) |layer| try waitFor(store, gpa, layer, key);
-    if (effect.mask) |mask| try waitFor(store, gpa, mask.*, key);
+/// A picture a sheet names by `url()` starts to load here the first time,
+/// off the frame when `wake` is given.
+pub fn waitForPictures(store: *Store, gpa: Allocator, io: Io, wake: ?*Wake, effect: Tape.Effect, key: Tape.Key) Allocator.Error!void {
+    for (effect.backgrounds) |layer| try waitFor(store, gpa, io, wake, layer, key);
+    if (effect.mask) |mask| try waitFor(store, gpa, io, wake, mask.*, key);
 }
 
-fn waitFor(store: *Store, gpa: Allocator, layer: Background, key: Tape.Key) Allocator.Error!void {
-    const handle = switch (layer.image) {
-        .picture => |picture| picture,
+fn waitFor(store: *Store, gpa: Allocator, io: Io, wake: ?*Wake, layer: Background, key: Tape.Key) Allocator.Error!void {
+    const index = switch (layer.image) {
+        .picture => |picture| store.find(picture) orelse return,
+        .url => |url| try store.named(gpa, io, wake, url),
         else => return,
     };
-    const index = store.find(handle) orelse return;
     if (store.at(index).state == .loading) try store.wait(gpa, index, key);
 }
 
@@ -153,9 +157,13 @@ pub fn appendLayer(gpa: Allocator, records: *std.ArrayList(Record), pictures: Pi
     var picture: ?*Store.Picture = null;
     var picture_index: u32 = 0;
     var intrinsic: ?geometry.Size = null;
-    if (layer.image == .picture) {
+    if (layer.image == .picture or layer.image == .url) {
         const store = &pictures.target.images;
-        picture_index = store.find(layer.image.picture) orelse return null;
+        picture_index = switch (layer.image) {
+            .picture => |handle| store.find(handle),
+            .url => |url| store.findNamed(url),
+            else => unreachable,
+        } orelse return null;
         const found = store.at(picture_index);
         if (found.state != .ready) return null;
         picture = found;
@@ -294,7 +302,7 @@ fn stopsOf(image: style.paint.Image) []const style.Stop {
         .linear => |g| g.stops,
         .radial => |g| g.stops,
         .conic => |g| g.stops,
-        .picture => &.{},
+        .picture, .url => &.{},
     };
 }
 
@@ -397,7 +405,7 @@ fn appendGradient(records: *std.ArrayList(Record), image: style.paint.Image, til
             size = .{ period, 0 };
             angle = g.from + first * 360;
         },
-        .picture => unreachable,
+        .picture, .url => unreachable,
     }
     if (repeating) {
         const first, const period = periodOf(placed, true);

@@ -102,6 +102,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const animation = @import("../../animation.zig");
+const layers = @import("../../scene/layers.zig");
 const Diagnostics = @import("../Diagnostics.zig");
 const Index = @import("../match/Index.zig");
 const Input = @import("../match/Input.zig");
@@ -1407,6 +1408,7 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
             if (try put(gpa, &styles.rules, tape, view, declared, !was_saved, shared, computed, found, contain)) {
                 styles.stats.changed += 1;
                 change = .layout;
+                if (styles.rules.has_pictures) try loadPictures(core, row, node);
             }
         }
         const needed = styles.neededFlags(core, tape, element);
@@ -1900,6 +1902,7 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
     }
 
     var change = try putAlone(gpa, &styles.rules, tape, view, &declared, saved_at, &declared_style, found, &styled.computed, is_records_restyled);
+    if (change != .none and styles.rules.has_pictures) try loadPictures(core, row, node);
     if (has_new_container or has_new_records) change = .layout;
     if (try styles.retarget(gpa, core, tape, view, element, styled.looks, .of(&declared_style, &styled.computed))) change = change.max(.paint);
     try setFollower(gpa, view, node, styled.follows);
@@ -2399,6 +2402,18 @@ fn putAlone(
         _ = tape.decors.orderedRemove(index);
     }
     return if (is_moved) .layout else .paint;
+}
+
+/// Asks the window's store for each picture that the layers and the mask
+/// the sheet gave element `node` of view `row` name by `url()`, which
+/// starts to load one the store has not, and to run the view again when one
+/// arrives, as a body's own layers ask.
+fn loadPictures(core: *Core, row: u32, node: u32) Allocator.Error!void {
+    const tape = &core.views.items(.tape)[row];
+    const found = tape.decorOf(node) orelse return;
+    const effect = tape.decors.items[found].effect;
+    if (effect.backgrounds.len == 0 and effect.mask == null) return;
+    try layers.waitForPictures(&core.scene.images, core.gpa, core.io, core.wake, effect, core.views.items(.key)[row]);
 }
 
 /// Whether two decors, or none, paint the same.

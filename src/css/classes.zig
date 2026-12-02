@@ -2188,6 +2188,13 @@ fn alignContent(alignment: Alignment) ?struct { flex: style.AlignContent, grid: 
 /// The enum field that a CSS keyword names, with `_` for `-`, compared as
 /// CSS compares keywords.
 /// The border style a keyword names, or null.
+/// What a string token says inside its quotes, as a slice of the sheet, or
+/// null for one that holds an escape or ends at the end of the sheet.
+fn unquoted(raw: []const u8) ?[]const u8 {
+    if (raw.len < 2 or raw[raw.len - 1] != raw[0] or std.mem.findScalar(u8, raw, '\\') != null) return null;
+    return raw[1 .. raw.len - 1];
+}
+
 /// A side of a box, as the longhands of `padding` and of a border name it.
 const Side = enum {
     top,
@@ -2410,6 +2417,19 @@ const Values = struct {
 
     fn textOf(v: *const Values, token: Token) []const u8 {
         return token.loc.slice(v.sheet.source);
+    }
+
+    /// The URL of an unquoted `url(...)` token: what lies between its
+    /// parentheses, past the whitespace at each end, as a slice of the
+    /// sheet, or null for one that holds an escape, which only a copy
+    /// could decode.
+    fn urlOf(v: *const Values, token: Token) ?[]const u8 {
+        const raw = v.textOf(token);
+        const open = std.mem.findScalar(u8, raw, '(') orelse return null;
+        const inner = std.mem.trim(u8, raw[open + 1 ..], " \t\n\r\x0c");
+        const url = if (std.mem.endsWith(u8, inner, ")")) std.mem.trimEnd(u8, inner[0 .. inner.len - 1], " \t\n\r\x0c") else inner;
+        if (std.mem.findScalar(u8, url, '\\') != null) return null;
+        return url;
     }
 
     fn isKeyword(v: *Values, word: []const u8) bool {
@@ -2704,10 +2724,9 @@ const Values = struct {
     }
 
     /// A list of `background-image` or `mask-image`, kept: `none`, or
-    /// images apart by commas, each `none` or a gradient of css-images-3 or
-    /// css-images-4 that zui draws. A layer that is `none` draws nothing,
-    /// and the list leaves it out. A `url()` names a picture that only
-    /// `image.Store` holds, and reads as null.
+    /// images apart by commas, each `none`, a gradient of css-images-3 or
+    /// css-images-4 that zui draws, or a picture that `url()` names. A
+    /// layer that is `none` draws nothing, and the list leaves it out.
     fn images(v: *Values) ?[]const style.paint.Image {
         var read: [16]style.paint.Image = undefined;
         var len: usize = 0;
@@ -2723,11 +2742,19 @@ const Values = struct {
         return v.builder.keep(style.paint.Image, read[0..len]);
     }
 
-    /// One gradient function and its arguments.
+    /// One gradient function and its arguments, or a picture that `url()`
+    /// names.
     fn image(v: *Values) ?style.paint.Image {
         const token = v.next() orelse return null;
+        if (token.tag == .url) return .{ .url = v.urlOf(token) orelse return null };
         if (token.tag != .function) return null;
         const name = v.textOf(token);
+        if (tokenizer.eqlKeyword(name, "url(")) {
+            // A quoted URL is a function whose one argument is a string.
+            const string = v.next() orelse return null;
+            if (string.tag != .string or !v.isClose()) return null;
+            return .{ .url = unquoted(v.textOf(string)) orelse return null };
+        }
         const Kind = enum { linear, radial, conic };
         const functions = [_]struct { []const u8, Kind, bool }{
             .{ "linear-gradient(", .linear, false }, .{ "repeating-linear-gradient(", .linear, true },
@@ -3052,7 +3079,7 @@ const Values = struct {
                 if (final != null) return null;
                 if (v.isKeyword("none")) continue;
                 const token = v.peek().?;
-                if (token.tag == .function and isImageFunction(v.textOf(token))) {
+                if ((token.tag == .function and isImageFunction(v.textOf(token))) or token.tag == .url) {
                     if (layer_image != null) return null;
                     layer_image = v.image() orelse return null;
                 } else if (v.isAtPositionPart()) {
@@ -5046,6 +5073,22 @@ test "background layers, clip paths, masks, a border's sides and drop shadows ma
         .{ .drop_shadow = .{ .offset = .{ .x = 2, .y = -3 }, .blur = 4, .color = .rgba(0x00000080) } },
         .{ .drop_shadow = .{ .offset = .{ .x = 1, .y = 1 }, .color = .rgb(0xff0000) } },
     }, compiled.class("shadow").box.filter.?);
+}
+
+test "url() names a picture as a layer's image, quoted or not, and an escape in it waits for no copy" {
+    const app = comptime sheet(
+        \\.a { background-image: url(pictures/a.png), linear-gradient(red, blue) } .b { background: url( "b c.png" ) center / cover no-repeat #102030 }
+        \\.c { mask-image: url('m.png') } .d { background-image: url(a\\62.png) }
+    );
+    const a = app.class("a").box.backgrounds.?;
+    try std.testing.expectEqual(2, a.len);
+    try std.testing.expectEqualStrings("pictures/a.png", a[0].image.url);
+    const b = app.class("b").box;
+    try std.testing.expectEqualStrings("b c.png", b.backgrounds.?[0].image.url);
+    try std.testing.expectEqual(style.paint.LayerSize.cover, b.backgrounds.?[0].size);
+    try expectSome(Color, .rgb(0x102030), b.background);
+    try std.testing.expectEqualStrings("m.png", app.class("c").box.mask.?.?.image.url);
+    try expectReasons(app, &.{.value});
 }
 
 test "border styles, outlines, blend modes and filters map as css-backgrounds-3, css-ui-4, compositing-1 and filter-effects-1 read them" {

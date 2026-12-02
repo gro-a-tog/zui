@@ -539,3 +539,109 @@ test "with a wake queue, a picture named by its bytes decodes off the frame" {
     try testing.expectEqual(image.Shown.shown, shown);
     try testing.expectEqual(2, runs);
 }
+
+/// A box of 8 by 8 that a sheet styles with the class `tile`, and counts
+/// its body's runs.
+const Tiled = struct {
+    pub const Props = struct { runs: *u32 };
+
+    pub fn render(_: *Tiled, ui: *Ui, props: Props) !void {
+        props.runs.* += 1;
+        const root = ui.open(.{});
+        defer ui.close(root);
+        ui.close(ui.open(.{ .id = .named("tile"), .classes = &.{.named("tile")} }));
+        ui.close(ui.open(.{ .classes = &.{.named("again")} }));
+    }
+};
+
+/// A sheet whose two classes each draw a picture of 2 by 2 texels in
+/// `color` as a background, named by `url()` as a `data:` URL in base64,
+/// with the PNG made here.
+fn dataSheet(gpa: Allocator, color: [4]u8) ![]u8 {
+    const pattern: [4][4]u8 = @splat(color);
+    const encoded = try image.encodePng(gpa, 2, 2, std.mem.sliceAsBytes(&pattern));
+    defer gpa.free(encoded);
+    const encoder = std.base64.standard.Encoder;
+    const text = try gpa.alloc(u8, encoder.calcSize(encoded.len));
+    defer gpa.free(text);
+    _ = encoder.encode(text, encoded);
+    return gpa.print(
+        \\.tile {{ width: 8px; height: 8px; background: url("data:image/png;base64,{s}") 0 0 / 8px 8px no-repeat }}
+        \\.again {{ width: 8px; height: 8px; background-image: url( "data:image/png;base64,{s}" ); background-size: 4px 4px }}
+    , .{ text, text });
+}
+
+test "a sheet names a picture with url(), which loads once off the frame and draws when it arrives" {
+    const gpa = testing.allocator;
+    const sheet = try dataSheet(gpa, .{ 0xff, 0, 0, 0xff });
+    defer gpa.free(sheet);
+    var inbox: Inbox = .{};
+    var runs: u32 = 0;
+    var window: TestWindow = try .init(gpa, testing.io, Tiled, .{ .runs = &runs }, .{ .wake = &inbox.wake, .sheet = sheet });
+    defer window.deinit();
+    try window.frame();
+    // The two layers name one picture, which is loading.
+    const store = &window.core.scene.images;
+    try testing.expectEqual(1, store.by_name.count());
+    {
+        const records = try imageRecords(gpa, &window);
+        defer gpa.free(records);
+        try testing.expectEqual(0, records.len);
+    }
+    try inbox.deliver(&window);
+    try testing.expect(window.needsFrame());
+    try window.frame();
+    try testing.expectEqual(2, runs);
+    const records = try imageRecords(gpa, &window);
+    defer gpa.free(records);
+    // One tile of 8 by 8 for the first, four of 4 by 4 for the second.
+    try testing.expectEqual(1 + 4, records.len);
+    try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 8, .h = 8 }, records[0].rect);
+    try testing.expectEqual(Rect{ .x = 4, .y = 12, .w = 4, .h = 4 }, records[4].rect);
+    try testing.expectEqual(1, store.by_name.count());
+}
+
+test "a url() of a file loads from the store's directory, and one the store cannot decode draws nothing" {
+    const gpa = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const pattern: [4][4]u8 = @splat(.{ 0, 0, 0xff, 0xff });
+    const encoded = try image.encodePng(gpa, 2, 2, std.mem.sliceAsBytes(&pattern));
+    defer gpa.free(encoded);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "tile.png", .data = encoded });
+    var runs: u32 = 0;
+    var window: TestWindow = try .init(gpa, testing.io, Tiled, .{ .runs = &runs }, .{});
+    defer window.deinit();
+    window.core.scene.images.dir = tmp.dir;
+    try window.setSheet(".tile { width: 8px; height: 8px; background-image: url(tile.png) } .again { width: 8px; height: 8px; background-image: url(data:image/png;base64,not-base64!) }", null);
+    // With no wake queue the store reads the file on the frame, and the
+    // picture of 2 by 2 repeats across the box of 8 by 8.
+    try window.frame();
+    const records = try imageRecords(gpa, &window);
+    defer gpa.free(records);
+    try testing.expectEqual(16, records.len);
+    const store = &window.core.scene.images;
+    try testing.expectEqual(image.Store.State.ready, store.at(store.findNamed("tile.png").?).state);
+    try testing.expectEqual(image.Store.State.failed, store.at(store.findNamed("data:image/png;base64,not-base64!").?).state);
+}
+
+test "a class compiled from a sheet draws a picture its url() names" {
+    const gpa = testing.allocator;
+    const classes = comptime @import("../css/classes.zig").sheet(
+        \\.tile { width: 6px; height: 6px; background: url(data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUlEQVR4nGMQaDD4D8IMMAYAOfQG/UzXkzcAAAAASUVORK5CYII=) no-repeat }
+    );
+    const Page = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            ui.close(ui.open((style.Box{}).with(comptime classes.class("tile").box)));
+        }
+    };
+    var window: TestWindow = try .init(gpa, testing.io, Page, .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    const records = try imageRecords(gpa, &window);
+    defer gpa.free(records);
+    try testing.expectEqual(1, records.len);
+    try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 2, .h = 2 }, records[0].rect);
+}
