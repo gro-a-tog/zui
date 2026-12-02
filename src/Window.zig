@@ -21,6 +21,7 @@ const accessibility = @import("accessibility.zig");
 const animation = @import("animation.zig");
 const backend = @import("backend.zig");
 const cascade = @import("css/cascade.zig");
+const classes = @import("css/classes.zig");
 const geometry = @import("geometry.zig");
 const image = @import("image.zig");
 const inherit = @import("inherit.zig");
@@ -145,6 +146,11 @@ styles: ?*cascade.Styles = null,
 /// What the user asked of every program, which a sheet's media queries
 /// read.
 preferences: query.Preferences = .{},
+/// The outcomes of compile-time classes' `@media` rules that bodies picked
+/// with `query.pick`, each of which runs its body again when the window
+/// crosses one of its conditions. A record a later run or a destroyed view
+/// left stale takes the next pick.
+picked: std.ArrayList(Picked) = .empty,
 
 /// By view, as an index into `views`: the spare tape that keeps what the
 /// view's tape held while its body runs again, which only a view that an
@@ -167,6 +173,17 @@ pub const root = 0;
 
 /// The key of the root view, which no slot mounts.
 pub const root_key: Tape.Key = @fromBackingInt(1);
+
+/// An outcome of a compile-time class's `@media` rules that a body picked:
+/// the view, its key and its `renders` when it picked, the class's
+/// conditions, and which of them held.
+pub const Picked = struct {
+    view: u32,
+    key: Tape.Key,
+    renders: u32,
+    conditions: []const classes.Queried.Condition,
+    holds: usize,
+};
 
 /// What one frame did.
 pub const FrameStats = struct {
@@ -279,6 +296,7 @@ pub fn deinit(core: *Self) void {
     core.timers.deinit(gpa);
     core.text_input.deinit(gpa);
     core.accessible.deinit(gpa);
+    core.picked.deinit(gpa);
     core.* = undefined;
 }
 
@@ -359,6 +377,7 @@ pub fn setViewport(core: *Self, size: geometry.Size, scale: f32) void {
     if (scene.has_damage) scene.damageAll();
     core.is_stale = true;
     if (core.styles) |styles| styles.noteEnvironment(core);
+    core.followPicked();
 }
 
 /// Gives the window the user's preferences, which a sheet's media queries
@@ -367,6 +386,46 @@ pub fn setPreferences(core: *Self, preferences: query.Preferences) void {
     if (std.meta.eql(core.preferences, preferences)) return;
     core.preferences = preferences;
     if (core.styles) |styles| styles.noteEnvironment(core);
+    core.followPicked();
+}
+
+/// What a media query reads of the window: its size, its scale and the
+/// user's preferences.
+pub fn environment(core: *const Self) query.Environment {
+    return .{ .width = core.scene.viewport.w, .height = core.scene.viewport.h, .scale = core.scene.scale, .preferences = core.preferences };
+}
+
+/// Notes that the body of view `index`, which is rendering, picked the
+/// outcome `holds` of `conditions`, so that a crossing of one of them runs
+/// it again. A pick of the same class in the same run notes nothing more.
+pub fn notePicked(core: *Self, index: u32, conditions: []const classes.Queried.Condition, holds: usize) Allocator.Error!void {
+    const views = core.views.slice();
+    const record: Picked = .{ .view = index, .key = views.items(.key)[index], .renders = views.items(.renders)[index], .conditions = conditions, .holds = holds };
+    var stale: ?usize = null;
+    for (core.picked.items, 0..) |*picked, i| {
+        if (picked.view == index and picked.key == record.key and picked.renders == record.renders and picked.conditions.ptr == conditions.ptr) return;
+        if (stale == null and !core.isPickedLive(picked.*)) stale = i;
+    }
+    if (stale) |i| core.picked.items[i] = record else try core.picked.append(core.gpa, record);
+}
+
+/// Whether the view that picked `picked` stands and has not run since.
+fn isPickedLive(core: *const Self, picked: Picked) bool {
+    const index = core.by_key.get(picked.key) orelse return false;
+    return index == picked.view and core.views.items(.renders)[index] == picked.renders;
+}
+
+/// Marks to run each view whose pick the window's environment changed.
+fn followPicked(core: *Self) void {
+    if (core.picked.items.len == 0) return;
+    const now = core.environment();
+    for (core.picked.items) |*picked| {
+        if (!core.isPickedLive(picked.*)) continue;
+        const holds = query.outcome.holdsOf(picked.conditions, now);
+        if (holds == picked.holds) continue;
+        picked.holds = holds;
+        core.invalidate(picked.view);
+    }
 }
 
 /// Brings the scene up to date with the views: runs the bodies of the

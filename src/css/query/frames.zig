@@ -9,6 +9,9 @@ const std = @import("std");
 const testing = std.testing;
 const geometry = @import("../../geometry.zig");
 const Ui = @import("../../Ui.zig");
+const classes = @import("../classes.zig");
+const query = @import("../query.zig");
+const style = @import("../../style.zig");
 const TestWindow = @import("../../testing.zig").Window;
 const Color = geometry.Color;
 
@@ -376,4 +379,100 @@ test "a warm frame allocates nothing while media and container queries style the
         try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
     }
     try testing.expectEqual(200, itemRect(&window, 2).w);
+}
+
+const picked_styles = classes.sheet(
+    \\.card { width: 50px; height: 20px }
+    \\@media (width >= 600px) { .card { width: 120px } }
+    \\.note { width: 10px; height: 5px }
+    \\@media (width >= 1000px) { .note { height: 9px } }
+);
+
+/// A page that mounts a view that picks `.card`, one that picks nothing,
+/// and one that picks `.note`, each counting its runs in its slot.
+const Picks = struct {
+    pub const Props = struct { runs: *[4]u32 };
+
+    pub fn render(_: *Picks, ui: *Ui, props: Props) !void {
+        props.runs[0] += 1;
+        const page = ui.open(.{ .width = .fill });
+        defer ui.close(page);
+        _ = ui.mount(Picker("card", 1), .{ .runs = props.runs }, .{});
+        _ = ui.mount(Picker(null, 2), .{ .runs = props.runs }, .{});
+        _ = ui.mount(Picker("note", 3), .{ .runs = props.runs }, .{});
+    }
+
+    fn Picker(comptime name: ?[]const u8, comptime slot: usize) type {
+        return struct {
+            pub const Props = struct { runs: *[4]u32 };
+
+            pub fn render(_: *@This(), ui: *Ui, props: @This().Props) !void {
+                props.runs[slot] += 1;
+                const box: style.Box = .{ .width = .{ .fixed = 1 }, .height = .{ .fixed = 1 } };
+                const class = if (name) |found| query.pick(ui, comptime picked_styles.queried(found)) else classes.Class{};
+                ui.close(ui.open(box.with(class.box)));
+            }
+        };
+    }
+};
+
+fn resizeBare(window: *TestWindow, width: f32) !void {
+    try window.dispatch(.{ .resize = .{ .size = .{ .w = width, .h = 300 }, .scale = 1 } });
+    try window.frame();
+}
+
+fn pickedRect(window: *const TestWindow, row: u32) geometry.Rect {
+    return window.core.views.items(.tape)[row].nodes.items(.rect)[0];
+}
+
+test "crossing a condition of a compiled class runs again the body that picked its outcome, and no other" {
+    var runs: [4]u32 = @splat(0);
+    var window: TestWindow = try .init(testing.allocator, testing.io, Picks, .{ .runs = &runs }, .{ .size = .{ .w = 400, .h = 300 } });
+    defer window.deinit();
+    try window.frame();
+    try testing.expectEqual([4]u32{ 1, 1, 1, 1 }, runs);
+    try testing.expectEqual(50, pickedRect(&window, 1).w);
+
+    // Past 600, the card's outcome changes: its view runs, and the page,
+    // which mounts it, and neither of the others.
+    try resizeBare(&window, 700);
+    try testing.expectEqual(2, window.core.stats.views_rendered);
+    try testing.expectEqual([4]u32{ 2, 2, 1, 1 }, runs);
+    try testing.expectEqual(120, pickedRect(&window, 1).w);
+
+    // A resize that crosses neither runs nothing.
+    try resizeBare(&window, 800);
+    try testing.expectEqual(0, window.core.stats.views_rendered);
+
+    // Past 1000, the note's.
+    try resizeBare(&window, 1100);
+    try testing.expectEqual([4]u32{ 3, 2, 1, 2 }, runs);
+    try testing.expectEqual(9, pickedRect(&window, 3).h);
+
+    // Back under both.
+    try resizeBare(&window, 500);
+    try testing.expectEqual(3, window.core.stats.views_rendered);
+    try testing.expectEqual([4]u32{ 4, 3, 1, 3 }, runs);
+    try testing.expectEqual(50, pickedRect(&window, 1).w);
+    try testing.expectEqual(5, pickedRect(&window, 3).h);
+    // One record for each view that picks, reused at each run.
+    try testing.expectEqual(2, window.core.picked.items.len);
+}
+
+test "a warm frame allocates nothing while bodies pick the outcomes of compiled classes" {
+    var failing: std.testing.FailingAllocator = .init(testing.allocator, .{});
+    var runs: [4]u32 = @splat(0);
+    var window: TestWindow = try .init(failing.allocator(), testing.io, Picks, .{ .runs = &runs }, .{ .size = .{ .w = 400, .h = 300 } });
+    defer window.deinit();
+    try window.frame();
+    for (0..4) |round| {
+        const before = failing;
+        window.invalidate();
+        for (window.core.views.items(.dirty)[1..]) |*marks| marks.render = true;
+        try window.frame();
+        if (round < 2) continue;
+        try testing.expectEqual(before.allocations, failing.allocations);
+        try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
+    }
+    try testing.expectEqual(2, window.core.picked.items.len);
 }

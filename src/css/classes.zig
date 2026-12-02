@@ -399,9 +399,8 @@ pub const Queried = struct {
     };
 
     /// The class of the outcome that holds for a window that is
-    /// `environment`. A body that picks one runs again when the window
-    /// crosses a condition only when the app runs it, since zui does not
-    /// know which body picked.
+    /// `environment`. A body picks with `query.pick` instead, which runs
+    /// it again when its window crosses one of the conditions.
     pub fn pick(queried_class: Queried, environment: query.Environment) Class {
         var index: usize = 0;
         for (queried_class.conditions, 0..) |condition, i| {

@@ -463,16 +463,11 @@ pub fn restyle(styles: *Styles, core: *Core) Allocator.Error!void {
     if (styles.flipped != 0) try styles.restyleReached(core);
 }
 
-/// What a media query reads of `core`.
-fn environmentOf(core: *const Core) query.Environment {
-    return .{ .width = core.scene.viewport.w, .height = core.scene.viewport.h, .scale = core.scene.scale, .preferences = core.preferences };
-}
-
 /// Evaluates the media gates again when the window changed since they
 /// were last evaluated, and returns the bits of those that opened or shut.
 fn followEnvironment(styles: *Styles, core: *const Core) u64 {
     if (!styles.rules.gates.has_media) return 0;
-    const environment = environmentOf(core);
+    const environment = core.environment();
     if (styles.environment) |was| {
         if (was.eql(environment)) return 0;
     }
