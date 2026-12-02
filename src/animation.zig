@@ -1753,7 +1753,8 @@ fn shadowShown(shadow: ?style.Shadow) Shown {
 
 fn shadowOf(vector: Vector) style.Shadow {
     const inset = vector[2] < -0.5;
-    return .{ .offset = .{ .x = vector[0], .y = vector[1] }, .blur = if (inset) @max(-1 - vector[2], 0) else @max(vector[2], 0), .spread = vector[3], .color = colorOf(vector, 4), .inset = inset };
+    const blur = if (inset) @max(-1 - vector[2], 0) else @max(vector[2], 0);
+    return .{ .offset = .{ .x = vector[0], .y = vector[1] }, .blur = @floatCast(blur), .spread = @floatCast(vector[3]), .color = colorOf(vector, 4), .inset = inset };
 }
 
 fn edgesShown(edges: geometry.Edges) Shown {

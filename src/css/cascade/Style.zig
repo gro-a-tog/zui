@@ -61,7 +61,7 @@ const Style = @This();
 /// size sets this number in the commit that makes it, and the commit says
 /// why. The number holds on a 64-bit target, where a pointer takes 8
 /// bytes.
-const style_size = 376;
+const style_size = 368;
 
 comptime {
     if (@sizeOf(usize) == 8 and @sizeOf(Style) != style_size) @compileError(std.fmt.comptimePrint(

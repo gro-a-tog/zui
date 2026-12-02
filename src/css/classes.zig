@@ -3369,8 +3369,8 @@ const Values = struct {
         });
         return .{
             .offset = .{ .x = measures[0], .y = measures[1] },
-            .blur = blur,
-            .spread = if (count > 3) measures[3] else 0,
+            .blur = @floatCast(blur),
+            .spread = @floatCast(if (count > 3) measures[3] else 0),
             .color = shadow_color,
             .inset = inset,
         };

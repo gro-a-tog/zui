@@ -266,8 +266,20 @@ pub const Record = extern struct {
         }
         // A ramp keeps its range where a border's color would be, an inset
         // shadow its offset and spread, and an image its cut.
-        if (record.isRamp() or record.isInset() or record.kind == .image) result.border_color = record.border_color;
-        if (record.isInset() or record.kind == .image) result.end_color = record.end_color;
+        switch (record.kind) {
+            .gradient => if (record.padding & ramp_flag != 0) {
+                result.border_color = record.border_color;
+            },
+            .shadow => if (record.padding & inset_flag != 0) {
+                result.border_color = record.border_color;
+                result.end_color = record.end_color;
+            },
+            .image => {
+                result.border_color = record.border_color;
+                result.end_color = record.end_color;
+            },
+            .quad, .glyph => {},
+        }
         return result;
     }
 
@@ -1894,11 +1906,11 @@ noinline fn paintDecorated(
 /// Appends the records of an element with a decor to `out`, which has room
 /// for two: an outer shadow, when `shadow` is one, and then a quad, or a
 /// gradient when `gradient` is not null, when it shows anything or when
-/// `always` is true, and then an inset shadow, when `shadow` is one, which
-/// paints over the background, as css-backgrounds-3 §shadow-layers orders
-/// them. An element with a look always has the quad, so that the look has
-/// a record to rewrite. Returns a rectangle that holds what the records
-/// draw, or null when there are none.
+/// `always` is true. An inset shadow paints over the background, as
+/// css-backgrounds-3 §shadow-layers orders them, so its element always has
+/// its quad first, and then the shadow. An element with a look always has
+/// the quad, so that the look has a record to rewrite. Returns a rectangle
+/// that holds what the records draw, or null when there are none.
 pub fn appendDecorated(
     out: *std.ArrayList(Record),
     rect: Rect,
@@ -1909,7 +1921,8 @@ pub fn appendDecorated(
 ) ?Rect {
     var drawn: ?Rect = null;
     if (shadow) |cast| {
-        if (!cast.inset) drawn = appendShadow(out, rect, look, cast, false);
+        if (cast.inset) return appendInsetDecorated(out, rect, look, cast, gradient);
+        drawn = appendShadow(out, rect, look, cast, false);
     }
     const shows = gradient != null or look.background.a != 0 or (look.border_color.a != 0 and hasBorder(look.border_widths));
     if (always or shows) {
@@ -1923,13 +1936,23 @@ pub fn appendDecorated(
         out.appendAssumeCapacity(if (gradient) |linear| .gradient(quad, linear) else .quad(quad));
         drawn = if (drawn) |inside| hull(inside, rect) else rect;
     }
-    if (shadow) |cast| {
-        if (cast.inset) {
-            appendInset(out, rect, look, cast, false);
-            drawn = if (drawn) |inside| hull(inside, rect) else rect;
-        }
-    }
     return drawn;
+}
+
+/// `appendDecorated` for an element whose shadow is an inset one: its quad,
+/// always, and the shadow over it. Out of line, so that an element with an
+/// outer shadow or none pays nothing for it.
+noinline fn appendInsetDecorated(out: *std.ArrayList(Record), rect: Rect, look: Tape.Paint, cast: style.Shadow, gradient: ?style.Gradient) Rect {
+    const quad: Record.Quad = .{
+        .rect = rect,
+        .background = look.background,
+        .border_color = look.border_color,
+        .border_widths = look.border_widths,
+        .corner_radii = look.radius,
+    };
+    out.appendAssumeCapacity(if (gradient) |linear| .gradient(quad, linear) else .quad(quad));
+    appendInset(out, rect, look, cast, false);
+    return rect;
 }
 
 /// Whether an effect paints records of the element's own, past its shadow
@@ -2345,32 +2368,54 @@ pub fn repaint(
     var buffer: [2]Record = undefined;
     var next: std.ArrayList(Record) = .initBuffer(&buffer);
     _ = appendDecorated(&next, rect, look, shadow, gradient, true);
-    const all = segment.records.items;
-    // The shadows past the first of the element's list paint first, and a
-    // look rewrites none of them.
-    var start = first;
-    while (start < all.len and all[start].kind == .shadow and all[start].padding & Record.later_flag != 0) start += 1;
-    if (start >= all.len or all.len - start < next.items.len) return false;
+    if (first >= segment.records.items.len or segment.records.items.len - first < next.items.len) return false;
+    const head = &segment.records.items[first];
+    const is_inset = if (shadow) |cast| cast.inset else false;
+    if (is_inset or (head.kind == .shadow and head.padding & Record.later_flag != 0)) {
+        return repaintApart(segment, first, next.items, alpha);
+    }
+    const records = segment.records.items[first..][0..next.items.len];
     var is_changed = false;
-    for (next.items, 0..) |painted, i| {
+    for (records, next.items) |*record, painted| {
+        if (rewrite(record, painted, alpha)) is_changed = true;
+    }
+    if (is_changed) segment.generation +%= 1;
+    return is_changed;
+}
+
+/// Rewrites `record` to `painted` faded by `alpha`, and returns whether
+/// that changed it. A look never changes the styles of a border's sides,
+/// nor the corners they blend.
+inline fn rewrite(record: *Record, painted: Record, alpha: f32) bool {
+    var faded = painted.faded(alpha);
+    if (record.kind == .quad and faded.kind == .quad) {
+        faded.page = record.page;
+        faded.padding = record.padding;
+    }
+    if (std.meta.eql(record.*, faded)) return false;
+    record.* = faded;
+    return true;
+}
+
+/// `repaint` for an element whose own records do not follow one another:
+/// the shadows past the first of its list paint before them, and a look
+/// rewrites none of them, and an inset shadow paints after its background
+/// layers and its later inset shadows. Out of line, so that an element
+/// with neither pays nothing for it.
+noinline fn repaintApart(segment: *Segment, first: u32, next: []const Record, alpha: f32) bool {
+    @branchHint(.cold);
+    const all = segment.records.items;
+    var start: usize = first;
+    while (start < all.len and all[start].kind == .shadow and all[start].padding & Record.later_flag != 0) start += 1;
+    if (start >= all.len or all.len - start < next.len) return false;
+    var is_changed = false;
+    for (next, 0..) |painted, i| {
         var at = start + i;
-        // An inset shadow paints over the element's background layers and
-        // its later inset shadows, which come between it and the quad.
         if (painted.isInset()) {
             while (at < all.len and !(all[at].isInset() and all[at].padding & Record.later_flag == 0)) at += 1;
             if (at == all.len) break;
         }
-        const record = &all[at];
-        var faded = painted.faded(alpha);
-        // A look never changes the styles of a border's sides, nor the
-        // corners they blend.
-        if (record.kind == .quad and faded.kind == .quad) {
-            faded.page = record.page;
-            faded.padding = record.padding;
-        }
-        if (std.meta.eql(record.*, faded)) continue;
-        record.* = faded;
-        is_changed = true;
+        if (rewrite(&all[at], painted, alpha)) is_changed = true;
     }
     if (is_changed) segment.generation +%= 1;
     return is_changed;
