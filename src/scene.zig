@@ -1356,9 +1356,10 @@ fn paintTape(
     // The walk of a tape with no decor calls `next` out of line, as LLVM
     // compiled it before effect groups: inlined into `paint`, it cost a
     // frame of the benchmark's small grid that changes one cell 0.36% more
-    // instructions, though the walk's code did not change. The calls cost
-    // `table past`, whose tape has a clip and so more runs, 0.33% more.
-    while (if (decorated) runs.next(segment.records.items.len, decorated, hiding) else @call(.never_inline, Runs.next, .{ &runs, segment.records.items.len, decorated, hiding })) |run| {
+    // instructions, though the walk's code did not change. `nextPlain`
+    // finds the last run of a tape inline, which spares most tapes both
+    // calls.
+    while (if (decorated) runs.next(segment.records.items.len, decorated, hiding) else runs.nextPlain(segment.records.items.len)) |run| {
         const first = segment.records.items.len;
         switch (run.kind) {
             // Each case is a loop of its own, so that the loop over elements
@@ -2241,12 +2242,17 @@ const Runs = struct {
         if (!decorated) {
             while (runs.targets.len != 0) {
                 const target = &runs.targets[0];
+                // A target with no look needs nothing of paint, so the run
+                // of elements goes on past it, as one does past a slot.
+                if (!target.flags.hasAny(.looks)) {
+                    runs.targets = runs.targets[1..];
+                    continue;
+                }
                 if (target.node > start) {
                     runs.start = @min(target.node, stop);
                     return .{ .kind = .elements, .start = start, .end = runs.start };
                 }
                 runs.targets = runs.targets[1..];
-                if (!target.flags.hasAny(.looks)) continue;
                 target.record = @intCast(record);
                 runs.start = start + 1;
                 return .{ .kind = .look, .start = start, .end = start + 1 };
@@ -2299,6 +2305,19 @@ const Runs = struct {
     /// Moves the walk past the element of `hidden` that it has reached, if
     /// any, and past everything inside it: its targets, decors and clips
     /// get no run.
+    /// `next` for a tape with no decor and nothing hidden: inline when
+    /// what is left is one run of elements with no target and no clip, or
+    /// nothing, and out of line otherwise, as the walk's comment says.
+    inline fn nextPlain(runs: *Runs, record: usize) ?Run {
+        if (runs.targets.len == 0 and runs.next_clip == runs.clips.len and runs.innermost == Tape.Clip.none) {
+            const start = runs.start;
+            if (start == runs.len) return null;
+            runs.start = runs.len;
+            return .{ .kind = .elements, .start = start, .end = runs.len };
+        }
+        return @call(.never_inline, next, .{ runs, record, false, false });
+    }
+
     fn skipHidden(runs: *Runs) void {
         while (runs.hidden.len != 0 and runs.hidden[0] == runs.start) {
             const end = runs.ends[runs.hidden[0]];
