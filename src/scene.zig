@@ -1095,10 +1095,29 @@ fn paintStacked(
     scratch.pending.clearRetainingCapacity();
     segment.generation +%= 1;
     if (isHiding(tape)) forgetHidden(tape, tape.layout_scratch.?.block.hidden.items);
+    if (index < scene.effects.items.len) scene.effects.items[index].groups.clearRetainingCapacity();
 
     var low: @Vector(2, f32) = @splat(std.math.inf(f32));
     var high: @Vector(2, f32) = @splat(-std.math.inf(f32));
+    // The effect groups open, innermost last. A group's element is a
+    // stacking context, so what it paints is the steps from its own to
+    // where its context ends.
+    var groups: [max_stacked_groups]StackedGroup = undefined;
+    var open_groups: usize = 0;
     for (steps) |step| {
+        while (open_groups != 0 and groups[open_groups - 1].endsAt(tape, scratch, step)) {
+            open_groups -= 1;
+            const rect = try closeGroup(scene, gpa, system, tape, segment, index, &tape.decors.items[groups[open_groups].decor]);
+            try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + nodes.len + tape.decors.items.len);
+            low = @min(low, @Vector(2, f32){ rect.x, rect.y });
+            high = @max(high, @Vector(2, f32){ rect.x + rect.w, rect.y + rect.h });
+        }
+        if (step.kind == .own and open_groups < groups.len) if (tape.decorOf(step.index)) |found| if (tape.decors.items[found].isGroup()) {
+            try openGroup(scene, gpa, tape, segment, index, &tape.decors.items[found]);
+            try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + nodes.len + tape.decors.items.len);
+            groups[open_groups] = .{ .decor = found, .depth = @intCast(scratch.pending.items.len) };
+            open_groups += 1;
+        };
         const drawn: ?Rect = switch (step.kind) {
             .own => try paintOwn(scene, gpa, system, frame, tape, segment, segments, step.index, step.alpha),
             .open => drawn: {
@@ -1151,6 +1170,12 @@ fn paintStacked(
             high = @max(high, @Vector(2, f32){ rect.x + rect.w, rect.y + rect.h });
         }
     }
+    while (open_groups != 0) {
+        open_groups -= 1;
+        const rect = try closeGroup(scene, gpa, system, tape, segment, index, &tape.decors.items[groups[open_groups].decor]);
+        low = @min(low, @Vector(2, f32){ rect.x, rect.y });
+        high = @max(high, @Vector(2, f32){ rect.x + rect.w, rect.y + rect.h });
+    }
     const rects = nodes.items(.rect);
     for (tape.targets.items) |target| {
         const rect = rects[target.node];
@@ -1160,6 +1185,37 @@ fn paintStacked(
     const is_empty = segment.records.items.len == 0 and tape.targets.items.len == 0;
     segment.bounds = if (is_empty) .{} else .{ .x = low[0], .y = low[1], .w = high[0] - low[0], .h = high[1] - low[1] };
 }
+
+/// How deep effect groups nest in a tape that positions an element. One
+/// deeper paints its records with no effect of its own.
+const max_stacked_groups = 16;
+
+/// An effect group that `paintStacked` has opened.
+const StackedGroup = struct {
+    /// Its element's decor, as an index into the tape's `decors`.
+    decor: u32,
+    /// How many runs were open when it opened, which a step that closes a
+    /// run opened before it ends it at.
+    depth: u32,
+
+    /// Whether the group's stacking context ends before `step`: a step
+    /// that paints an element outside the group's element, opens a run for
+    /// one, closes a run that was open before the group, or starts the top
+    /// layer.
+    fn endsAt(group: StackedGroup, tape: *const Tape, scratch: *const position.Scratch, step: position.Step) bool {
+        const node = tape.decors.items[group.decor].node;
+        const end = tape.nodes.items(.end)[node];
+        const element: u32 = switch (step.kind) {
+            .own => step.index,
+            .copy => tape.clips.items[step.index].node,
+            .sticky => scratch.stickies.items[step.index].node,
+            .open => return false,
+            .top => return true,
+            .close => return scratch.pending.items.len == group.depth,
+        };
+        return element < node or element >= end;
+    }
+};
 
 /// Opens a run of `segment` that moves what it holds by `origin` and cuts
 /// it by `rect`, at the records and children painted so far.
@@ -2962,7 +3018,12 @@ fn paintPlanes(
                 try paintContent(scene, gpa, system, frame, tape, out, segments, n, runs.alpha, is_held, &low, &high);
             },
             .decor => {
-                const drawn = try paintDecorated(false, scene, gpa, system, frame, tape, out, 0, segments, .{ .kind = .decor, .start = run.start, .end = run.end, .decor = run.decor, .has_look = run.has_look }, runs.alpha);
+                // A group opens where no plane holds it.
+                const decorated: Runs.Run = .{ .kind = .decor, .start = run.start, .end = run.end, .decor = run.decor, .has_look = run.has_look };
+                const drawn = if (is_held)
+                    try paintDecorated(false, scene, gpa, system, frame, tape, out, 0, segments, decorated, runs.alpha)
+                else
+                    try paintDecorated(true, scene, gpa, system, frame, tape, out, index, segments, decorated, runs.alpha);
                 if (drawn) |rect| if (!is_held) {
                     low = @min(low, @Vector(2, f32){ rect.x, rect.y });
                     high = @max(high, @Vector(2, f32){ rect.x + rect.w, rect.y + rect.h });
@@ -3018,11 +3079,18 @@ fn paintPlanes(
                     closed.end_clip = @intCast(view.clips.items.len);
                 }
             },
-            .ungroup => {},
+            .ungroup => {
+                const decor = &tape.decors.items[run.start];
+                if (decor.group != Tape.Decor.none) {
+                    const rect = try closeGroup(scene, gpa, system, tape, view, index, decor);
+                    low = @min(low, @Vector(2, f32){ rect.x, rect.y });
+                    high = @max(high, @Vector(2, f32){ rect.x + rect.w, rect.y + rect.h });
+                }
+            },
             .open_plane => try openPlane(gpa, tape, view, held, spatial, &scene.animations, @intCast(run.start)),
             .close_plane => closePlane(tape, held, spatial, @intCast(run.start)),
         }
-        if (runs.alpha != 1) {
+        if (runs.alpha != 1 and run.kind != .ungroup) {
             for (out.records.items[first..]) |*record| record.* = record.faded(runs.alpha);
         }
     }
@@ -3460,6 +3528,7 @@ const PlaneRuns = struct {
         if (start == runs.len) return null;
         const stop = @min(@min(end, group_end), @min(clip_open, plane_open));
         // From here as `Runs.next` walks a tape with decors.
+        var opens = false;
         while (true) {
             const target_node: usize = if (runs.targets.len != 0) runs.targets[0].node else runs.len;
             const decor_node: usize = if (runs.next_decor < runs.decors.len) runs.decors[runs.next_decor].node else runs.len;
@@ -3479,16 +3548,21 @@ const PlaneRuns = struct {
                 const decor_index = runs.next_decor;
                 runs.next_decor += 1;
                 const decor = &runs.decors[decor_index];
-                if (decor.opacity != 1) {
+                // A group outside every plane ends where its descendants
+                // end, as an opacity does, and its record that opens it
+                // comes before the element's.
+                const is_group = decor.isGroup() and runs.inner_plane == none;
+                if (decor.opacity != 1 or is_group) {
                     decor.parent = runs.group;
                     runs.group = decor_index;
                     runs.alpha *= std.math.clamp(decor.opacity, 0, 1);
                     decor.alpha = runs.alpha;
                 }
+                opens = is_group;
                 run = .{ .kind = .decor, .start = start, .end = start + 1, .decor = decor_index, .has_look = looked != null };
             } else if (looked == null) continue;
             if (looked) |target| {
-                target.record = @intCast(record);
+                target.record = @intCast(record + @intFromBool(opens));
                 target.alpha = runs.alpha;
             }
             runs.start = start + 1;
