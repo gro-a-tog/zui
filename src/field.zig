@@ -36,12 +36,27 @@
 //! input method commits it. The field tells the input method where its
 //! caret is each time it places the caret.
 //!
-//! A field declares six elements: a box that takes the focus, clicks and
-//! drags, a box inside its padding that clips the text, and in that a
-//! selection, the text, the underline of a composition and a caret. The
-//! selection, the underline and the caret take no room in layout. Before a
-//! view paints, `place` puts them where the shaped text says, and moves the
-//! text sideways to keep the caret in view.
+//! A field declares a box that takes the focus, clicks and drags, a box
+//! inside its padding that clips the text, and in that the selection, the
+//! text, the underline of a composition and a caret. The selection, the
+//! underline and the caret take no room in layout. Before a view paints,
+//! `place` puts them where the shaped text says, and moves the text
+//! sideways to keep the caret in view.
+//!
+//! A field reads in the direction of the elements around it, as an HTML
+//! input inherits CSS's `direction`: `Ui.styleDirection` on an element
+//! that holds it, or a sheet's `direction`. One that reads right to left
+//! puts its text, its caret and its placeholder at the right. In text that
+//! mixes directions, the caret stands where WebKit's text input puts it, as
+//! `text/caret.zig` says, the left and right arrow keys move it one place
+//! on screen, and Home and End take it to the ends of the line. Shift with
+//! an arrow, and ctrl with an arrow, move through the text in order, toward
+//! its end with the arrow that points the way the field reads, as WebKit's
+//! do. A selection paints each stretch of the line its part of the text
+//! covers, which is more than one where the part crosses a change of
+//! direction, so the body declares an element for each stretch the
+//! selection may need, up to `max_selection_spans`. The caret hides while
+//! text is selected, as a browser's does.
 //!
 //! The body never asks for the focus. The caret and the selection paint at
 //! rest, and zui rewrites their records as a look rewrites a background:
@@ -70,6 +85,7 @@ const style = @import("style.zig");
 const Tape = @import("Tape.zig");
 const TextInput = @import("TextInput.zig");
 const text = @import("text.zig");
+const bidi = @import("text/bidi.zig");
 const caret = @import("text/caret.zig");
 const text_element = @import("text/element.zig");
 const Ui = @import("Ui.zig");
@@ -246,10 +262,12 @@ pub const State = struct {
     view: u32,
     view_key: Tape.Key,
     renders: u32,
-    /// The field's elements in that view's tape.
+    /// The field's elements in that view's tape. The selection is
+    /// `selection_slots` elements side by side, from `selection`.
     box: u32,
     area: u32,
     selection: u32,
+    selection_slots: u32,
     text: u32,
     underline: u32,
     caret: u32,
@@ -269,14 +287,22 @@ pub const State = struct {
     blink: Blink,
     /// The text is empty and the placeholder shows.
     is_placeholder: bool,
-    /// How far the text is scrolled to the left, in logical pixels.
+    /// How far the text is scrolled to the left of where it aligns, in
+    /// logical pixels.
     scroll: f32 = 0,
+    /// Where the text's origin aligns from the left of the clip, unscrolled:
+    /// 0, or less than the clip's width in a field that reads right to left.
+    aligned: f32 = 0,
     /// Where the caret was drawn, from the text's origin.
     caret_x: f32 = 0,
+    /// The text read right to left when it was last placed.
+    is_rtl: bool = false,
     /// Where a caret can stand, as the last layout shaped the text, in
-    /// logical pixels from the text's origin.
+    /// logical pixels from the text's origin, the shaped clusters, and the
+    /// stretches of the line the selection covers.
     edges: std.ArrayList(caret.Edge) = .empty,
     clusters: std.ArrayList(caret.Cluster) = .empty,
+    spans: std.ArrayList(caret.Span) = .empty,
 
     /// The offset in the author's text of `offset` in the text the field
     /// shows. An offset inside a composition stands where the composition
@@ -288,9 +314,16 @@ pub const State = struct {
         return offset - composed.len();
     }
 
+    /// Whether a part of the author's text is selected, and not of what an
+    /// input method composes.
+    fn hasSelection(state: *const State) bool {
+        return state.selected.len() != 0 and state.composed.len() == 0;
+    }
+
     fn deinit(state: *State, gpa: Allocator) void {
         state.edges.deinit(gpa);
         state.clusters.deinit(gpa);
+        state.spans.deinit(gpa);
         state.* = undefined;
     }
 };
@@ -345,12 +378,15 @@ pub fn declare(ui: *Ui, id: Tape.Id, model: *Model, options: Options) Result {
     // The focus look of the selection and the caret is never theirs to
     // show, since neither takes the focus, but it gives each a record that
     // `showFocus` rewrites.
-    const selection = ui.open(.{
+    const selected: Model.Range = if (is_placeholder) .{ .start = 0, .end = 0 } else shown.selected;
+    const kept = ui.core.text_fields.states.getPtr(ui.nodes.items(.key)[@backingInt(box)]);
+    const slots = selectionSlots(if (kept) |state| state.is_rtl else false, bytes, composing, selected);
+    const selection: u32 = @intCast(ui.nodes.len);
+    for (0..slots) |_| ui.close(ui.open(.{
         .width = .{ .fixed = 0 },
         .height = .{ .fixed = 0 },
         .focus = .{ .background = look.selection },
-    });
-    ui.close(selection);
+    }));
     const text_node: u32 = @intCast(ui.nodes.len);
     const text_look: style.Text = .{
         .font = look.font,
@@ -382,12 +418,13 @@ pub fn declare(ui: *Ui, id: Tape.Id, model: *Model, options: Options) Result {
         .renders = ui.core.views.items(.renders)[ui.current],
         .box = @backingInt(box),
         .area = @backingInt(area),
-        .selection = @backingInt(selection),
+        .selection = selection,
+        .selection_slots = slots,
         .text = text_node,
         .underline = @backingInt(underline),
         .caret = @backingInt(caret_node),
         .caret_offset = shown.caret,
-        .selected = if (is_placeholder) .{ .start = 0, .end = 0 } else shown.selected,
+        .selected = selected,
         .composed = shown.composed,
         .hides_caret = shown.hides_caret,
         .caret_width = look.caret_width,
@@ -446,10 +483,60 @@ fn keep(ui: *Ui, declared: State) void {
     const kept = entry.value_ptr;
     var next = declared;
     next.scroll = kept.scroll;
+    next.aligned = kept.aligned;
     next.caret_x = kept.caret_x;
+    next.is_rtl = kept.is_rtl;
     next.edges = kept.edges;
     next.clusters = kept.clusters;
+    next.spans = kept.spans;
     kept.* = next;
+}
+
+/// The most elements a selection paints, one for each stretch of the line
+/// it covers. A selection in a line that changes direction more often
+/// paints its last stretch over the rest.
+pub const max_selection_spans = 8;
+
+/// How many elements the selection `selected` of a field declares: one
+/// where the text reads one way, and in text that may change direction, one
+/// for each byte selected, up to `max_selection_spans`. `is_rtl` is whether
+/// the field read right to left when it was last placed, since a text of
+/// Latin letters alone can cover more than one stretch there.
+fn selectionSlots(is_rtl: bool, bytes: []const u8, composing: ?input.Preedit, selected: Model.Range) u32 {
+    if (selected.len() <= 1) return 1;
+    const preedit = if (composing) |preedit| preedit.text else "";
+    if (!is_rtl and !mayReorder(bytes) and !mayReorder(preedit)) return 1;
+    return @intCast(@min(selected.len(), max_selection_spans));
+}
+
+/// Whether `bytes` holds a character that can give a level other than 0 in
+/// a line that reads left to right: one that reads right to left, an Arabic
+/// number, or a control of UAX #9. No byte under 0x80 is one.
+fn mayReorder(bytes: []const u8) bool {
+    var at: usize = 0;
+    while (at < bytes.len) {
+        if (bytes[at] < 0x80) {
+            at += 1;
+            continue;
+        }
+        const code_point = utf8.decodeFirst(bytes[at..]);
+        at += code_point.len;
+        switch (bidi.classOf(code_point.value)) {
+            .right_to_left,
+            .right_to_left_arabic,
+            .arabic_number,
+            .left_to_right_embedding,
+            .right_to_left_embedding,
+            .left_to_right_override,
+            .right_to_left_override,
+            .left_to_right_isolate,
+            .right_to_left_isolate,
+            .first_strong_isolate,
+            => return true,
+            else => {},
+        }
+    }
+    return false;
 }
 
 /// Reacts to the event the body runs for, which reaches the field at `box`
@@ -546,9 +633,11 @@ pub fn showFocus(core: *Core, key: Tape.Key) void {
         reportCaret(core, key, state);
         placeCaret(core, state);
     }
-    const shows_caret = is_focused and !state.hides_caret and state.blink.isShownAfter(nanosOf(core.now) - store.blink_start);
+    const shows_caret = is_focused and !state.hides_caret and !state.hasSelection() and
+        state.blink.isShownAfter(nanosOf(core.now) - store.blink_start);
     repaintMark(core, state, state.caret, if (shows_caret) state.caret_color else .transparent);
-    repaintMark(core, state, state.selection, if (is_focused and state.selected.len() != 0) state.selection_color else .transparent);
+    const selection_color: Color = if (is_focused and state.selected.len() != 0) state.selection_color else .transparent;
+    for (state.selection..state.selection + state.selection_slots) |node| repaintMark(core, state, @intCast(node), selection_color);
 }
 
 /// Shows or hides the caret of the focused field as its blink says on the
@@ -569,7 +658,7 @@ pub fn nextBlink(core: *const Core) ?Io.Timestamp {
     const focused = core.focused orelse return null;
     if (focused.element != key) return null;
     const state = store.states.getPtr(key) orelse return null;
-    if (state.hides_caret) return null;
+    if (state.hides_caret or state.hasSelection()) return null;
     const after = state.blink.nextChangeAfter(nanosOf(core.now) - store.blink_start) orelse return null;
     return .{ .nanoseconds = store.blink_start + after };
 }
@@ -650,28 +739,57 @@ fn run(ui: *Ui, model: *Model, options: Options, action: input.Action) Result {
     return .{};
 }
 
-/// Moves the caret in visual order for the arrow keys, as a browser's field
-/// does, when the text the field shows mixes directions, and returns
-/// whether `action` was such a move. Elsewhere visual order is the order of
-/// the text, and the model moves as it does for every other command.
+/// Moves the caret for the arrow keys as WebKit's text input does, where
+/// the field reads right to left or its text mixes directions, and returns
+/// whether `action` was such a move. Elsewhere the order on screen is the
+/// order of the text, and the model moves as it does for every other
+/// command.
+///
+/// Left and right move the caret to the nearest place on that side on
+/// screen, and with text selected, to the end of the selection on that side
+/// in a field's direction. Shift or ctrl with an arrow moves through the
+/// text in order, toward its end with the arrow that points the way the
+/// field reads, as WebKit's `modifyExtendingRight` and `rightWordPosition`
+/// do.
 fn moveVisually(state: *const State, model: *Model, bytes: []const u8, action: input.Action) bool {
-    const side: caret.Side, const mode: Model.Mode = if (action == actions.move(.backward))
-        .{ .left, .collapse }
+    if (state.is_rtl) {
+        inline for (.{ .word_backward, .word_forward }) |motion| {
+            if (action == actions.move(motion)) return moveFlipped(model, bytes, motion, .collapse);
+        }
+        inline for (.{ .backward, .forward, .word_backward, .word_forward }) |motion| {
+            if (action == actions.select(motion)) return moveFlipped(model, bytes, motion, .extend);
+        }
+    }
+    const side: caret.Side = if (action == actions.move(.backward))
+        .left
     else if (action == actions.move(.forward))
-        .{ .right, .collapse }
-    else if (action == actions.select(.backward))
-        .{ .left, .extend }
-    else if (action == actions.select(.forward))
-        .{ .right, .extend }
+        .right
     else
         return false;
     const edges = state.edges.items;
-    if (caret.isLeftToRight(edges)) return false;
-    // A collapsing move with text selected goes to an end of the selection,
-    // as the model's does.
-    if (mode == .collapse and model.selection(bytes).len() != 0) return false;
+    if (!state.is_rtl and caret.isLeftToRight(edges)) return false;
+    const selected = model.selection(bytes);
+    if (selected.len() != 0) {
+        const toward_end = (side == .right) != state.is_rtl;
+        model.moveTo(bytes, if (toward_end) selected.end else selected.start, .collapse);
+        return true;
+    }
     const target = caret.visualNeighbor(edges, state.caret_offset, side) orelse return true;
-    model.moveTo(bytes, state.authorOffset(target), mode);
+    model.moveTo(bytes, state.authorOffset(target), .collapse);
+    return true;
+}
+
+/// Moves the model by the motion that goes the other way through the text
+/// from `motion`, as an arrow key does in a field that reads right to left.
+fn moveFlipped(model: *Model, bytes: []const u8, motion: Model.Motion, mode: Model.Mode) bool {
+    const flipped: Model.Motion = switch (motion) {
+        .backward => .forward,
+        .forward => .backward,
+        .word_backward => .word_forward,
+        .word_forward => .word_backward,
+        else => motion,
+    };
+    model.move(bytes, flipped, mode);
     return true;
 }
 
@@ -791,7 +909,7 @@ fn textX(core: *const Core, key: Tape.Key, state: *const State, pointer: Point) 
     const origin = viewOrigin(core, state.view);
     const moved = hit.shift(tape, state.area, core.scene.scale);
     const area = tape.nodes.items(.rect)[state.area];
-    return (pointer.x - origin.x) + moved.x - area.x + state.scroll;
+    return ((pointer.x - origin.x) + moved.x - area.x - state.aligned) + state.scroll;
 }
 
 /// Where view `index` has its origin in the window, through the slots it
@@ -857,44 +975,86 @@ noinline fn placeAll(core: *Core, system: anytype) @TypeOf(system.*).Error!void 
 }
 
 fn placeOne(core: *Core, system: anytype, key: Tape.Key, state: *State) @TypeOf(system.*).Error!void {
+    const gpa = core.gpa;
     const tape = &core.views.items(.tape)[state.view];
     const scale = core.scene.scale;
     const nodes = tape.nodes.slice();
+    const payload = nodes.items(.payload)[state.text];
+    const base_level = try text_element.caretEdges(system, gpa, tape, payload, scale, core.frame, &state.clusters, &state.edges);
+    state.is_rtl = base_level & 1 == 1;
+    // The ends of the line, which the start and the end of the text are.
+    var low = state.edges.items[0].x;
+    var high = low;
+    for (state.edges.items) |edge| {
+        low = @min(low, edge.x);
+        high = @max(high, edge.x);
+    }
     if (state.is_placeholder) {
-        state.edges.clearRetainingCapacity();
-        try state.edges.append(core.gpa, .{ .offset = 0, .x = 0 });
+        // The author's text is empty, and its one place is where the line
+        // of the placeholder starts.
+        state.edges.items[0] = .{ .offset = 0, .x = if (state.is_rtl) high else low };
+        state.edges.shrinkRetainingCapacity(1);
+        state.spans.clearRetainingCapacity();
     } else {
-        const payload = nodes.items(.payload)[state.text];
-        try text_element.caretEdges(system, core.gpa, tape, payload, scale, core.frame, &state.clusters, &state.edges);
+        const shown = tape.textBytes(tape.texts.items[payload]);
+        try caret.spans(gpa, state.clusters.items, shown, state.selected.start, state.selected.end, &state.spans);
     }
     const edges = state.edges.items;
-    var content: f32 = 0;
-    for (edges) |edge| content = @max(content, edge.x);
 
     const rects = nodes.items(.rect);
     const area = rects[state.area];
     const caret_x = caret.xOf(edges, state.caret_offset);
     const width = state.caret_width;
-    // The least scroll that shows the caret, and none that shows room past
-    // the end of the text.
+    // The text starts at the left of the clip, or ends at its right in a
+    // field that reads right to left. It scrolls the least that shows the
+    // caret, and never so far that room past an end of the text shows.
+    const aligned = if (state.is_rtl) area.w - high else -low;
+    const content = high - low;
+    const least: f32, const most: f32 = if (state.is_rtl)
+        .{ @min(area.w - content, 0), 0 }
+    else
+        .{ 0, @max((content + width) - area.w, 0) };
+    const unscrolled = aligned + caret_x;
     var scroll = state.scroll;
-    if (caret_x < scroll) scroll = caret_x;
-    if (caret_x + width > scroll + area.w) scroll = (caret_x + width) - area.w;
-    scroll = std.math.clamp(scroll, 0, @max((content + width) - area.w, 0));
-    scroll = snap(scroll, scale);
+    if (unscrolled < scroll) scroll = unscrolled;
+    if (unscrolled + width > scroll + area.w) scroll = (unscrolled + width) - area.w;
+    scroll = snap(std.math.clamp(scroll, least, most), scale);
     state.scroll = scroll;
+    state.aligned = aligned;
     state.caret_x = caret_x;
 
-    const origin = area.x - scroll;
+    const origin = (area.x + aligned) - scroll;
     const line = &rects[state.text];
     line.x = origin;
-    rects[state.caret] = .{ .x = snap(origin + caret_x, scale), .y = line.y, .w = width, .h = line.h };
-    rects[state.selection] = rectOver(edges, state.selected, origin, line.*, scale);
+    // A caret at the right end of the clip stands inside it, as WebKit
+    // draws one there.
+    const caret_left = @max(@min(snap(origin + caret_x, scale), (area.x + area.w) - width), area.x);
+    rects[state.caret] = .{ .x = caret_left, .y = line.y, .w = width, .h = line.h };
+    placeSelection(rects, state, origin, line.*, scale);
     var underline = rectOver(edges, state.composed, origin, line.*, scale);
     underline.y = (line.y + line.h) - underline_width;
     underline.h = underline_width;
     rects[state.underline] = underline;
     reportCaret(core, key, state);
+}
+
+/// Puts each element of the selection of the field of `state` over one
+/// stretch of the line laid out at `line` and moved to `origin`, left to
+/// right, and the rest out of sight. The last one covers every stretch
+/// that has no element of its own.
+fn placeSelection(rects: []geometry.Rect, state: *const State, origin: f32, line: geometry.Rect, scale: f32) void {
+    const spans = state.spans.items;
+    for (0..state.selection_slots) |k| {
+        const node = state.selection + k;
+        if (k >= spans.len) {
+            rects[node] = .{ .x = origin, .y = line.y, .w = 0, .h = line.h };
+            continue;
+        }
+        const last = if (k + 1 == state.selection_slots) spans[spans.len - 1] else spans[k];
+        const left = snap(origin + spans[k].left, scale);
+        const right = snap(origin + last.right, scale);
+        rects[node] = .{ .x = left, .y = line.y, .w = right - left, .h = line.h };
+    }
 }
 
 /// How thick a composition's underline is, in logical pixels.
@@ -903,9 +1063,9 @@ const underline_width = 1;
 /// The rectangle over the part `range` of a line laid out at `line` and
 /// moved to `origin`, through the edges of its text.
 fn rectOver(edges: []const caret.Edge, range: Model.Range, origin: f32, line: geometry.Rect, scale: f32) geometry.Rect {
-    const start = snap(caret.xOf(edges, range.start), scale);
-    const end = snap(caret.xOf(edges, range.end), scale);
-    return .{ .x = origin + @min(start, end), .y = line.y, .w = @abs(end - start), .h = line.h };
+    const start = snap(origin + caret.xOf(edges, range.start), scale);
+    const end = snap(origin + caret.xOf(edges, range.end), scale);
+    return .{ .x = @min(start, end), .y = line.y, .w = @abs(end - start), .h = line.h };
 }
 
 /// `x` on the nearest device pixel.
@@ -1094,38 +1254,126 @@ test "the arrow keys move the caret in visual order across a run of Hebrew" {
 
     try window.click(name_field);
     // "ab " then three Hebrew letters of two bytes each, then " c". The
-    // Hebrew stands reversed, so from the space before it the right arrow
-    // walks it from its left end to its right end, which is the text's
-    // order backward, and then goes on past it. Each press moves the caret
-    // one place to the right on screen. The end of the Hebrew, offset 9,
-    // stands where the space after it starts, so the left end of the
-    // Hebrew is no place for a caret.
+    // Hebrew stands reversed, from x 21 to 42 past the text's start. As in
+    // WebKit's text input, the boundary before the Hebrew, offset 3, stands
+    // after the space, at the Hebrew's left edge, and the boundary after
+    // it, offset 9, before the next space, at its right edge, so each
+    // press of an arrow moves the caret one place on screen, 7 to the side,
+    // and every edge of the Hebrew is a place.
     try window.typeText("ab \u{5d0}\u{5d1}\u{5d2} c");
     try window.key("home");
-    const moves = [_]struct { []const u8, usize }{
-        .{ "right", 1 },
-        .{ "right", 2 },
-        .{ "right", 7 },
-        .{ "right", 5 },
-        .{ "right", 3 },
-        .{ "right", 10 },
-        .{ "right", 11 },
-        .{ "right", 11 },
-        .{ "left", 10 },
-        .{ "left", 9 },
-        .{ "left", 5 },
-        .{ "left", 7 },
-        .{ "left", 2 },
+    const moves = [_]struct { []const u8, usize, f32 }{
+        .{ "right", 1, 7 },
+        .{ "right", 2, 14 },
+        .{ "right", 3, 21 },
+        .{ "right", 7, 28 },
+        .{ "right", 5, 35 },
+        .{ "right", 9, 42 },
+        .{ "right", 10, 49 },
+        .{ "right", 11, 56 },
+        .{ "right", 11, 56 },
+        .{ "left", 10, 49 },
+        .{ "left", 9, 42 },
+        .{ "left", 5, 35 },
+        .{ "left", 7, 28 },
+        .{ "left", 3, 21 },
+        .{ "left", 2, 14 },
     };
     inline for (moves) |step| {
         try window.key(step[0]);
         try testing.expectEqual(step[1], log.model.caret);
         try testing.expectEqual(step[1], log.model.anchor);
+        try testing.expectEqual(text_x + step[2], (try quadOf(window, (Look{}).caret)).?.x);
     }
-    // Shift with an arrow extends the selection the same way.
+    // Shift with an arrow extends the selection through the text in order,
+    // as WebKit's does.
     try window.key("shift+right");
-    try testing.expectEqual(7, log.model.caret);
+    try testing.expectEqual(3, log.model.caret);
     try testing.expectEqual(2, log.model.anchor);
+    try window.key("shift+right");
+    try testing.expectEqual(5, log.model.caret);
+    // With text selected, an arrow goes to that end of the selection.
+    try window.key("left");
+    try testing.expectEqual(2, log.model.caret);
+}
+
+test "Home and End take the caret to the ends of the line, whichever way the text there reads" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const window = try openForm(&harness, &log);
+    const look: Look = .{};
+
+    try window.click(name_field);
+    // Three Hebrew letters, then " ab": the start of the text is before
+    // the Hebrew, whose start stands at its right, and the caret shows at
+    // the left end of the line, where WebKit's shows it.
+    try window.typeText("\u{5d0}\u{5d1}\u{5d2} ab");
+    try window.key("home");
+    try testing.expectEqual(0, log.model.caret);
+    try testing.expectEqual(text_x, (try quadOf(window, look.caret)).?.x);
+    try window.key("end");
+    try testing.expectEqual(9, log.model.caret);
+    try testing.expectEqual(text_x + (6 * 7), (try quadOf(window, look.caret)).?.x);
+    // From the start, the right arrow steps into the Hebrew at its left.
+    try window.key("home");
+    try window.key("right");
+    try testing.expectEqual(4, log.model.caret);
+    try testing.expectEqual(text_x + 7, (try quadOf(window, look.caret)).?.x);
+}
+
+/// Every quad drawn in `color`, left to right, which the caller frees.
+fn quadsOf(driver: *const Harness.Driver, color: Color) ![]Rect {
+    const records = try driver.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var found: std.ArrayList(Rect) = .empty;
+    errdefer found.deinit(testing.allocator);
+    for (records) |record| {
+        if (record.kind != .quad or !std.meta.eql(record.color, color)) continue;
+        if (record.rect.w == 0) continue;
+        try found.append(testing.allocator, record.rect);
+    }
+    std.sort.insertion(Rect, found.items, {}, struct {
+        fn lessThan(_: void, a: Rect, b: Rect) bool {
+            return a.x < b.x;
+        }
+    }.lessThan);
+    return found.toOwnedSlice(testing.allocator);
+}
+
+test "a selection in mixed text paints each stretch of the line its part of the text covers" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const window = try openForm(&harness, &log);
+    const look: Look = .{};
+
+    try window.click(name_field);
+    // "ab ", alef, bet and gimel, " c": the Hebrew stands reversed, alef at
+    // its right end, from 35 to 42 past the text's start.
+    try window.typeText("ab \u{5d0}\u{5d1}\u{5d2} c");
+    try window.key("home");
+    try window.key("right");
+    // "b", the space and alef: "b" and the space side by side, and alef
+    // apart, as WebKit paints that selection.
+    for (0..3) |_| try window.key("shift+right");
+    try testing.expectEqualStrings("b \u{5d0}", log.model.selected(log.text.items));
+    const two = try quadsOf(window, look.selection);
+    defer testing.allocator.free(two);
+    try testing.expectEqualSlices(Rect, &.{
+        .{ .x = text_x + 7, .y = two[0].y, .w = 14, .h = two[0].h },
+        .{ .x = text_x + 35, .y = two[0].y, .w = 7, .h = two[0].h },
+    }, two);
+    // No caret shows while text is selected, as in a browser.
+    try testing.expectEqual(null, try quadOf(window, look.caret));
+    // Bet joins alef, and gimel and the space after join the Hebrew's left
+    // end to the space: one stretch from "b" to the end of the space.
+    for (0..3) |_| try window.key("shift+right");
+    const one = try quadsOf(window, look.selection);
+    defer testing.allocator.free(one);
+    try testing.expectEqualSlices(Rect, &.{.{ .x = text_x + 7, .y = one[0].y, .w = 42, .h = one[0].h }}, one);
 }
 
 test "shift with a move selects, and the selection shows behind the text" {
@@ -1240,6 +1488,114 @@ test "Enter submits the field, and Space types its space, where on a button both
     try testing.expectEqual(2, log.clicks);
     try testing.expectEqualStrings("a b", log.text.items);
     try testing.expectEqual(1, log.submits);
+}
+
+/// A field 200 wide whose page reads right to left, as one in an element
+/// with CSS's `direction: rtl` does.
+const RtlForm = struct {
+    pub const Props = struct { log: *Log };
+
+    pub fn render(_: *RtlForm, ui: *Ui, props: Props) !void {
+        const log = props.log;
+        const page = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(10) });
+        defer ui.close(page);
+        ui.styleDirection(.right_to_left);
+        const result = ui.textField(.named("name"), &log.model, .{
+            .text = &log.text,
+            .gpa = log.gpa,
+            .placeholder = "Your name",
+            .width = .{ .fixed = 200 },
+        });
+        if (result.changed) log.changes += 1;
+    }
+};
+
+/// The left and right ends of the glyphs drawn in `color`.
+fn glyphEnds(driver: *const Harness.Driver, color: Color) ![2]f32 {
+    const records = try driver.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var ends: [2]f32 = .{ std.math.inf(f32), -std.math.inf(f32) };
+    for (records) |record| {
+        if (record.kind != .glyph or !std.meta.eql(record.color, color)) continue;
+        ends[0] = @min(ends[0], record.rect.x);
+        ends[1] = @max(ends[1], record.rect.x + record.rect.w);
+    }
+    return ends;
+}
+
+test "a field that reads right to left puts its text, its caret and its placeholder at the right" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const window = try harness.openWindow(RtlForm, .{ .log = &log }, .{ .size = .{ .w = 400, .h = 300 } });
+    const look: Look = .{};
+    const box = (try window.find(name_field)).rect;
+    // The text shows inside the border and the padding, 9 from each side.
+    const right = (box.x + box.w) - 9;
+
+    // The placeholder ends at the right, "Your name" 9 wide in sevens. A
+    // glyph is as wide as its bitmap, which the testing stack makes 1 less
+    // than its advance.
+    const placeholder = try glyphEnds(window, look.placeholder);
+    try testing.expectEqual(right - (9 * 7), placeholder[0]);
+    try testing.expect(placeholder[1] <= right and placeholder[1] > right - 7);
+    // A focused empty field shows its caret at the right, inside the clip.
+    try window.key("tab");
+    try testing.expectEqual(right - 1, (try quadOf(window, look.caret)).?.x);
+
+    // "abc" reads left to right at the right end, and its end is at the
+    // line's left end, where WebKit shows a caret after typing.
+    try window.typeText("abc");
+    try testing.expectEqual(right - 21, (try glyphEnds(window, look.color))[0]);
+    try testing.expectEqual(right - 21, (try quadOf(window, look.caret)).?.x);
+    // Home goes to the start of the text, at the right end, and the left
+    // arrow then steps to the place left of it on screen, before "c".
+    try window.key("home");
+    try testing.expectEqual(0, log.model.caret);
+    try testing.expectEqual(right - 1, (try quadOf(window, look.caret)).?.x);
+    try window.key("left");
+    try testing.expectEqual(2, log.model.caret);
+    try testing.expectEqual(right - 7, (try quadOf(window, look.caret)).?.x);
+    // Shift with the left arrow goes on toward the end of the text, which
+    // is the way the field reads.
+    try window.key("shift+left");
+    try testing.expectEqualStrings("c", log.model.selected(log.text.items));
+    try window.key("end");
+    try testing.expectEqual(3, log.model.caret);
+    try testing.expectEqual(right - 21, (try quadOf(window, look.caret)).?.x);
+
+    // Hebrew reads from the right too, its first letter at the right end.
+    try window.key("ctrl+a");
+    try window.typeText("\u{5d0}\u{5d1}\u{5d2}");
+    try testing.expectEqual(right - 21, (try glyphEnds(window, look.color))[0]);
+    try testing.expectEqual(right - 21, (try quadOf(window, look.caret)).?.x);
+    try window.key("right");
+    try testing.expectEqual(4, log.model.caret);
+    try testing.expectEqual(right - 14, (try quadOf(window, look.caret)).?.x);
+}
+
+test "a field that reads right to left scrolls to keep the caret in view" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const window = try harness.openWindow(RtlForm, .{ .log = &log }, .{ .size = .{ .w = 400, .h = 300 } });
+    const look: Look = .{};
+    const box = (try window.find(name_field)).rect;
+    const left = box.x + 9;
+    const right = (box.x + box.w) - 9;
+
+    try window.key("tab");
+    // 40 letters, 280 wide in a clip 182 wide: the end of the text is at
+    // the line's left end, which shows at the clip's left, with the caret.
+    try window.typeText("abcdefghijklmnopqrstuvwxyz0123456789ABCD");
+    try testing.expectEqual(left, (try quadOf(window, look.caret)).?.x);
+    try testing.expectEqual(left, try firstGlyphX(window));
+    // The start of the text is at the right end, which scrolls back in.
+    try window.key("home");
+    try testing.expectEqual(right - 1, (try quadOf(window, look.caret)).?.x);
+    try testing.expectEqual(right - (40 * 7), try firstGlyphX(window));
 }
 
 /// The point `x` past the start of the field's text, halfway down it, from
@@ -1563,24 +1919,37 @@ test "the focus shows and hides the caret and the selection, and runs no body" {
 
     try window.click(name_field);
     try window.typeText("one two");
-    try window.key("shift+left");
-    try testing.expectEqual(text_x + (6 * 7), (try quadOf(window, look.caret)).?.x);
-    try testing.expectEqual(7, (try quadOf(window, look.selection)).?.w);
+    // The first key that a binding takes grows what keys need, once.
+    try window.key("left");
+    try window.key("right");
+    try testing.expectEqual(text_x + (7 * 7), (try quadOf(window, look.caret)).?.x);
     const runs = log.form_runs;
 
     try window.key("tab");
     try testing.expect(try window.isFocused(.{ .id = .named("ok") }));
     try testing.expectEqual(null, try quadOf(window, look.caret));
-    try testing.expectEqual(null, try quadOf(window, look.selection));
-    // The border, the caret and the selection, and nothing else.
-    try testing.expectEqual(Core.FrameStats{ .records_patched = 3 }, window.lastFrame().stats);
+    // The border and the caret, and nothing else.
+    try testing.expectEqual(Core.FrameStats{ .records_patched = 2 }, window.lastFrame().stats);
     try testing.expectEqual(0, window.lastFrame().allocations);
-
     try window.key("shift+tab");
-    try testing.expectEqual(text_x + (6 * 7), (try quadOf(window, look.caret)).?.x);
-    try testing.expectEqual(7, (try quadOf(window, look.selection)).?.w);
-    try testing.expectEqual(Core.FrameStats{ .records_patched = 3 }, window.lastFrame().stats);
+    try testing.expectEqual(text_x + (7 * 7), (try quadOf(window, look.caret)).?.x);
+    try testing.expectEqual(Core.FrameStats{ .records_patched = 2 }, window.lastFrame().stats);
     try testing.expectEqual(runs, log.form_runs);
+
+    // With text selected, the selection shows and the caret does not.
+    try window.key("shift+left");
+    try testing.expectEqual(null, try quadOf(window, look.caret));
+    try testing.expectEqual(7, (try quadOf(window, look.selection)).?.w);
+    const selected_runs = log.form_runs;
+    try window.key("tab");
+    try testing.expectEqual(null, try quadOf(window, look.selection));
+    // The border and the selection.
+    try testing.expectEqual(Core.FrameStats{ .records_patched = 2 }, window.lastFrame().stats);
+    try window.key("shift+tab");
+    try testing.expectEqual(7, (try quadOf(window, look.selection)).?.w);
+    try testing.expectEqual(null, try quadOf(window, look.caret));
+    try testing.expectEqual(Core.FrameStats{ .records_patched = 2 }, window.lastFrame().stats);
+    try testing.expectEqual(selected_runs, log.form_runs);
 }
 
 test "the caret blinks on the window's clock, runs no body, and stays shown once it times out" {
