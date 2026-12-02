@@ -1185,6 +1185,12 @@ test "a number after Arabic letters reads as an Arabic number, and after Hebrew 
     _ = try resolve(gpa, &scratch, "\u{639}\u{62f}\u{62f} 12", .left_to_right, &.{}, &levels);
     try testing.expectEqualSlices(Level, &.{ 1, 1, 1, 1, 1, 1, 1, 2, 2 }, levels.items);
 
+    // W4 joins two Arabic numbers only across a common separator, so the
+    // plus sign between them is a neutral that reads right to left, where
+    // between European numbers it would join them at level 2.
+    _ = try resolve(gpa, &scratch, "\u{639} 1+2", .left_to_right, &.{}, &levels);
+    try testing.expectEqualSlices(Level, &.{ 1, 1, 1, 2, 1, 2 }, levels.items);
+
     // After Hebrew the digits stay European numbers, which I1 also puts at
     // level 2, and the space between takes the right-to-left side by N1.
     _ = try resolve(gpa, &scratch, "\u{5d0} 1", .left_to_right, &.{}, &levels);
