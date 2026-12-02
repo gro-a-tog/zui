@@ -883,6 +883,46 @@ pub fn paintRun(
     run.end_record = @intCast(out.items.len);
 }
 
+/// Appends the glyph records of the runs of paragraph `p` of `tape` on its
+/// line `l`, each in its run's color, with the corner of the paragraph's
+/// content box at `origin`, for a paint that draws the paragraph line by
+/// line. A run learns where its records start on the line it starts on and
+/// where they end on its last. The records between are those of the lines
+/// between and the quads of their fragments, which a look that colors the
+/// run passes over, since it rewrites glyphs alone.
+pub fn paintLineRuns(
+    system: anytype,
+    gpa: Allocator,
+    tape: *Tape,
+    p: u32,
+    l: usize,
+    origin: geometry.Point,
+    target: *scene.Scene,
+    out: *std.ArrayList(scene.Record),
+) @TypeOf(system.*).Error!void {
+    const paragraphs = tape.paragraphScratch().?;
+    const kept = &paragraphs.kept.items[p];
+    if (kept.records_layouts != kept.layouts or kept.records_scale != target.scale or kept.records_generation != system.atlas.generation) {
+        try makeParagraphRecords(system, gpa, paragraphs.gpa, kept, target);
+    }
+    const line = kept.lines.lines.items[l];
+    const paragraph = paragraphs.declared.items[p].node;
+    const payloads = tape.nodes.items(.payload);
+    const firsts = kept.glyph_records.items;
+    try out.ensureTotalCapacity(gpa, out.items.len + firsts[line.end] - firsts[line.first]);
+    for (kept.shaped.units.items) |unit| {
+        if (unit.is_atomic) continue;
+        const first = @max(unit.first, line.first);
+        const end = @min(unit.end, line.end);
+        if (first >= end) continue;
+        const run = &tape.texts.items[payloads[paragraph + unit.element]];
+        if (unit.first >= line.first) run.first_record = @intCast(out.items.len);
+        const records = kept.records.items[firsts[first]..firsts[end]];
+        placeRecords(out.addManyAsSliceAssumeCapacity(records.len), records, origin, run.color);
+        run.end_record = @intCast(out.items.len);
+    }
+}
+
 /// `paintRun` for text element `n`, which is inside an atomic inline of its
 /// paragraph and paints at its rectangle as `paint` paints a text, in the
 /// frame that last measured it. Out of line, so that `paintRun` holds only

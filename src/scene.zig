@@ -1410,6 +1410,9 @@ fn paintOwn(
     const target: ?*Tape.Target = if (tape.targetOf(n)) |found| &tape.targets.items[found] else null;
     const has_look = if (target) |found| found.flags.hasAny(.looks) else false;
     var drawn: ?Rect = null;
+    // Where the look's record is: the first this element paints, or for an
+    // inline box of a paragraph painted line by line, its first fragment's.
+    var look_record = first;
     const substitute = if (substitutesOf(tape)) |tables| tables.substituteOf(n) else null;
     if (substitute != null and (tape.decorOf(n) == null or !tape.decors.items[tape.decorOf(n).?].isGroup())) {
         if (tape.decorOf(n)) |found| tape.decors.items[found].alpha = alpha;
@@ -1420,6 +1423,9 @@ fn paintOwn(
         drawn = try paintDecorated(false, scene, gpa, system, frame, tape, segment, 0, segments, .{ .kind = .decor, .start = n, .end = n + 1, .decor = found, .has_look = has_look }, alpha);
     } else if (inlineBoxOf(tape, n)) |p| {
         drawn = try paintInlineBox(scene, gpa, tape, segment, p, n, has_look);
+        if (tape.paragraphScratch().?.fragmentsOf(tape, n)) |fragments| {
+            if (fragments.firstRecord()) |record| look_record = record;
+        }
     } else {
         const look = nodes.items(.paint)[n];
         const rect = nodes.items(.rect)[n];
@@ -1450,7 +1456,7 @@ fn paintOwn(
         }
     }
     if (has_look) {
-        target.?.record = @intCast(first);
+        target.?.record = @intCast(look_record);
         target.?.alpha = alpha;
     }
     if (alpha != 1) {
@@ -2142,16 +2148,106 @@ noinline fn paintInlineText(
         const anchor = &tape.texts.items[nodes.items(.payload)[n]];
         anchor.first_record = @intCast(segment.records.items.len);
         anchor.end_record = anchor.first_record;
+        const kept = &tape.paragraphScratch().?.kept.items[p];
+        kept.is_line_painted = false;
+        if (kept.lines.is_overlapping) try paintParagraphLines(scene, gpa, system, tape, segment, p);
         return rect;
     }
     const box = nodes.items(.rect)[paragraph];
     const padding = nodes.items(.layout)[paragraph].padding;
     const origin: Point = .{ .x = box.x + padding.left, .y = box.y + padding.top };
+    // A paragraph painted line by line painted its runs at its anchor.
+    if (tape.paragraphScratch().?.kept.items[p].is_line_painted) return rect;
     try text_element.paintRun(system, gpa, tape, p, @intCast(n), origin, scene, &segment.records);
     // Not `ensureUnusedCapacity`, which `paintText` calls for every text: a
     // second caller kept LLVM from inlining it there.
     try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + nodes.len - n + tape.decors.items.len);
     return rect;
+}
+
+/// Paints the inline boxes and the runs of paragraph `p` of `tape` line by
+/// line, as CSS 2.2 Appendix E's step 7.2 orders them: on each line the
+/// fragments of its inline boxes, then the glyphs of its runs, so that a
+/// fragment that reaches into the line before paints over that line's
+/// glyphs. The paragraph keeps where each fragment's quad is, and a box's
+/// look and a run learn where their records are. Their own turns in the
+/// walk paint nothing more. Called at the paragraph's anchor, before them.
+noinline fn paintParagraphLines(
+    scene: *Scene,
+    gpa: Allocator,
+    system: anytype,
+    tape: *Tape,
+    segment: *Segment,
+    p: u32,
+) @TypeOf(system.*).Error!void {
+    const paragraphs = tape.paragraphScratch().?;
+    const kept = &paragraphs.kept.items[p];
+    if (!kept.is_shaped or std.math.isNan(kept.limit)) return;
+    const paragraph = paragraphs.declared.items[p].node;
+    const nodes = tape.nodes.slice();
+    const box = nodes.items(.rect)[paragraph];
+    const padding = nodes.items(.layout)[paragraph].padding;
+    const origin: Point = .{ .x = box.x + padding.left, .y = box.y + padding.top };
+    const fragments = kept.lines.fragments.items;
+    const boxes = kept.shaped.boxes.items;
+    try kept.fragment_records.resize(paragraphs.gpa, fragments.len);
+    const remaining = nodes.len - paragraph + tape.decors.items.len;
+    try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + fragments.len + remaining);
+    for (kept.shaped.units.items) |unit| {
+        if (unit.is_atomic) continue;
+        const run = &tape.texts.items[nodes.items(.payload)[paragraph + unit.element]];
+        run.first_record = @intCast(segment.records.items.len);
+        run.end_record = run.first_record;
+    }
+    var f: usize = 0;
+    for (kept.lines.lines.items, 0..) |line, l| {
+        // A fragment's content area lies within its line box.
+        while (f < fragments.len) : (f += 1) {
+            const fragment = fragments[f];
+            const owner = boxes[fragment.box];
+            if (fragment.rect.y + owner.padding.top >= line.top + line.height) break;
+            kept.fragment_records.items[f] = Tape.Target.no_record;
+            const n = paragraph + owner.element;
+            const look = nodes.items(.paint)[n];
+            const has_look = if (tape.targetOf(n)) |found| tape.targets.items[found].flags.hasAny(.looks) else false;
+            if (!has_look and look.background.a == 0 and !(look.border_color.a != 0 and hasBorder(look.border_widths))) continue;
+            const is_first = std.meta.eql(kept.lines.box_rects.items[fragment.box], fragment.rect);
+            var is_last = true;
+            for (fragments[f + 1 ..]) |later| is_last = is_last and later.box != fragment.box;
+            const rect: Rect = if (is_first) nodes.items(.rect)[n] else inline_layout.Fragments.rectOf(fragment, origin, scene.scale);
+            kept.fragment_records.items[f] = @intCast(segment.records.items.len);
+            segment.records.appendAssumeCapacity(fragmentQuad(look, rect, is_first, is_last));
+        }
+        try text_element.paintLineRuns(system, gpa, tape, p, l, origin, scene, &segment.records);
+        try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + fragments.len + remaining);
+    }
+    while (f < fragments.len) : (f += 1) kept.fragment_records.items[f] = Tape.Target.no_record;
+    kept.is_line_painted = true;
+}
+
+/// The quad of one fragment of an inline box that `look` paints, at `rect`,
+/// with the start edge's border and corners only on the first fragment and
+/// the end edge's only on the last, as css-break-3 §5.4 slices a box.
+fn fragmentQuad(look: Tape.Paint, rect: Rect, is_first: bool, is_last: bool) Record {
+    var widths = look.border_widths;
+    var radii = look.radius;
+    if (!is_first) {
+        widths.left = 0;
+        radii.top_left = 0;
+        radii.bottom_left = 0;
+    }
+    if (!is_last) {
+        widths.right = 0;
+        radii.top_right = 0;
+        radii.bottom_right = 0;
+    }
+    return .quad(.{
+        .rect = rect,
+        .background = look.background,
+        .border_color = look.border_color,
+        .border_widths = widths,
+        .corner_radii = radii,
+    });
 }
 
 /// Appends a quad for each fragment of inline box `n` of paragraph `p`, as
@@ -2199,6 +2295,7 @@ noinline fn paintInlineBox(
     const padding = nodes.items(.layout)[paragraph].padding;
     const origin: Point = .{ .x = box.x + padding.left, .y = box.y + padding.top };
     const scale = scene.scale;
+    if (kept.is_line_painted) return linePaintedBox(scene, tape, kept, b, n, origin);
 
     var count: usize = 0;
     for (kept.lines.fragments.items) |fragment| count += @intFromBool(fragment.box == b);
@@ -2212,26 +2309,27 @@ noinline fn paintInlineBox(
         const is_last = seen == count;
         // The record of a look comes first, at its element's rectangle.
         const rect: Rect = if (is_first) nodes.items(.rect)[n] else inline_layout.Fragments.rectOf(fragment, origin, scale);
-        var widths = look.border_widths;
-        var radii = look.radius;
-        if (!is_first) {
-            widths.left = 0;
-            radii.top_left = 0;
-            radii.bottom_left = 0;
-        }
-        if (!is_last) {
-            widths.right = 0;
-            radii.top_right = 0;
-            radii.bottom_right = 0;
-        }
-        segment.records.appendAssumeCapacity(.quad(.{
-            .rect = rect,
-            .background = look.background,
-            .border_color = look.border_color,
-            .border_widths = widths,
-            .corner_radii = radii,
-        }));
+        segment.records.appendAssumeCapacity(fragmentQuad(look, rect, is_first, is_last));
         drawn = if (drawn) |inside| hull(inside, rect) else rect;
+    }
+    return drawn;
+}
+
+/// `paintInlineBox` for box `b` of a paragraph that `paintParagraphLines`
+/// painted at its anchor, at element `n`: its look learns where its first
+/// fragment's quad is, and it paints nothing more. Returns a rectangle that
+/// holds its fragments.
+fn linePaintedBox(scene: *const Scene, tape: *Tape, kept: *const inline_layout.Kept, b: u32, n: usize, origin: Point) ?Rect {
+    var drawn: ?Rect = null;
+    var first: ?u32 = null;
+    for (kept.lines.fragments.items, kept.fragment_records.items) |fragment, record| {
+        if (fragment.box != b or record == Tape.Target.no_record) continue;
+        if (first == null) first = record;
+        const rect = inline_layout.Fragments.rectOf(fragment, origin, scene.scale);
+        drawn = if (drawn) |inside| hull(inside, rect) else rect;
+    }
+    if (tape.targetOf(@intCast(n))) |found| {
+        if (first) |record| tape.targets.items[found].record = record;
     }
     return drawn;
 }

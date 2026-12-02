@@ -326,6 +326,10 @@ pub const Lines = struct {
     own: std.ArrayList(float.Area) = .empty,
     /// Scratch of `layOutFloating`: the floats of `around` and of `own`.
     areas: std.ArrayList(float.Area) = .empty,
+    /// Whether a fragment reaches above the top of its line into the line
+    /// before, where the order paint takes the lines in shows, and paint
+    /// then draws the paragraph line by line (CSS 2.2 Appendix E, step 7.2).
+    is_overlapping: bool = false,
 
     pub const empty: Lines = .{};
 
@@ -372,6 +376,7 @@ pub const Lines = struct {
         @memset(lines.unit_rects.items, empty_rect);
         @memset(lines.box_rects.items, empty_rect);
         lines.fragments.clearRetainingCapacity();
+        lines.is_overlapping = false;
         const side = text_align.physical(content.isRightToLeft());
         if (lines.around.items.len != 0 or lines.float_sizes.items.len != 0) return @call(.never_inline, layOutAround, .{ lines, gpa, content, limit, side });
         if (content.levels.len != 0) return @call(.never_inline, layOutReordered, .{ lines, gpa, content, limit, side });
@@ -789,6 +794,7 @@ pub const Lines = struct {
             };
             try lines.fragments.append(gpa, .{ .box = @intCast(b), .rect = rect });
             if (lines.box_rects.items[b].w < 0) lines.box_rects.items[b] = rect;
+            if (rect.y < line.top - wrap.tolerance and line.top > 0) lines.is_overlapping = true;
         }
     }
 
@@ -873,6 +879,7 @@ pub const Lines = struct {
             };
             try lines.fragments.append(gpa, .{ .box = @intCast(b), .rect = rect });
             if (lines.box_rects.items[b].w < 0) lines.box_rects.items[b] = rect;
+            if (rect.y < line.top - wrap.tolerance and line.top > 0) lines.is_overlapping = true;
         }
     }
 
@@ -1356,6 +1363,12 @@ pub const Kept = struct {
     /// offsets from its element, in order, which building its content
     /// notes.
     atomics: std.ArrayList(u32) = .empty,
+    /// Whether the last paint drew the paragraph line by line, as it does
+    /// when `lines.is_overlapping`, and then for each fragment of
+    /// `lines.fragments`, where its quad is among the records of the
+    /// paragraph's segment.
+    is_line_painted: bool = false,
+    fragment_records: std.ArrayList(u32) = .empty,
     /// For each element inside the paragraph, by its offset less one: for
     /// an element inside a float or a box that is an atomic inline, the
     /// rectangle layout gave it from the corner of that box's margin box,
@@ -1400,6 +1413,7 @@ pub const Kept = struct {
         kept.placed.deinit(gpa);
         kept.floats.deinit(gpa);
         kept.atomics.deinit(gpa);
+        kept.fragment_records.deinit(gpa);
         kept.float_rects.deinit(gpa);
         kept.float_extents.deinit(gpa);
         kept.records.deinit(gpa);
@@ -1525,7 +1539,9 @@ pub const Scratch = struct {
         if (!kept.is_shaped) return null;
         const element = n - paragraph;
         for (kept.shaped.boxes.items[1..], 1..) |box, b| {
-            if (box.element == element) return .{ .all = kept.lines.fragments.items, .box = @intCast(b), .paragraph = paragraph };
+            if (box.element != element) continue;
+            const records: []const u32 = if (kept.is_line_painted) kept.fragment_records.items else &.{};
+            return .{ .all = kept.lines.fragments.items, .box = @intCast(b), .paragraph = paragraph, .records = records };
         }
         return null;
     }
@@ -1631,6 +1647,21 @@ pub const Fragments = struct {
     box: u32,
     /// The paragraph's element.
     paragraph: u32,
+    /// For each fragment of `all`, where its quad is among the records of
+    /// the paragraph's segment, when the last paint drew the paragraph line
+    /// by line and the box's quads are apart. Empty when paint drew them
+    /// one after another from the record of the box's look.
+    records: []const u32 = &.{},
+
+    /// The record of the box's first fragment when the last paint drew the
+    /// paragraph line by line, or null.
+    pub fn firstRecord(fragments: Fragments) ?u32 {
+        if (fragments.records.len == 0) return null;
+        for (fragments.all, fragments.records) |fragment, record| {
+            if (fragment.box == fragments.box) return record;
+        }
+        return null;
+    }
 
     /// How many fragments the box has, one for each line it reaches.
     pub fn count(fragments: Fragments) usize {
@@ -1876,6 +1907,25 @@ test "an inline box across two lines has a fragment on each, with its start edge
     // "ddd" follows the end edge and a space on the second line.
     try testing.expectEqual(36, glyphs[glyphs.len - 3].x);
     try testing.expectEqual(16, glyphs[glyphs.len - 3].y);
+}
+
+test "an inline box across two lines paints line by line, so its second fragment covers the first line's glyphs (CSS 2.2 Appendix E, step 7.2)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareSplitBox), .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    // The second fragment starts at 14, above its line's top at 16, so it
+    // reaches the first line, whose glyphs paint before it, and the second
+    // line's after it.
+    var second: ?usize = null;
+    for (records, 0..) |record, i| {
+        if (record.kind == .quad and record.rect.y == 14) second = i;
+    }
+    for (records, 0..) |record, i| {
+        if (record.kind != .glyph) continue;
+        try testing.expect((record.rect.y < 16) == (i < second.?));
+    }
 }
 
 /// An icon as wide as it is tall. The testing stack draws any icon as solid
