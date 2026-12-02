@@ -33,6 +33,9 @@ name: u32 = 0,
 /// The serial of the last input event, which a request to set a selection
 /// carries.
 serial: u32 = 0,
+/// The serial of the last press of a pointer button, which a drag that
+/// the press started carries.
+press_serial: u32 = 0,
 
 pointer: ?*wl.Pointer = null,
 /// The window under the pointer.
@@ -238,6 +241,7 @@ fn onPointer(seat: *Seat, event: wl.Pointer.Event) void {
         },
         .button => |button| {
             seat.serial = button.serial;
+            if (button.state == .pressed) seat.press_serial = button.serial;
             const window = seat.pointer_focus orelse return;
             connection.push(window, .{ .pointer_button = .{
                 .position = seat.pointer_position,

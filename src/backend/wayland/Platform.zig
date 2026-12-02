@@ -70,6 +70,7 @@ comptime {
 
 test {
     _ = @import("Connection.zig");
+    _ = @import("Drags.zig");
     _ = @import("InputMethod.zig");
     _ = @import("Outputs.zig");
     _ = @import("Seat.zig");

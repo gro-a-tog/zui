@@ -270,22 +270,29 @@ fn setText(event: *input.Event, text: []const u8) void {
         .commit => |*committed| committed.* = text,
         .preedit => |*preedit| preedit.text = text,
         .paste => |*pasted| pasted.text = text,
+        .drop => |*dropped| dropped.bytes = text,
         else => unreachable,
     }
 }
 
-/// Queues the paste that a pipe brought, or empty text when it failed.
+/// Queues the paste that a pipe brought, or empty text when it failed, or
+/// hands the drags the data of a drop.
 pub fn arrive(connection: *Connection, arrival: Transfers.Arrival) void {
-    // Text that another client sends need not be UTF-8, and what is not
-    // reaches the window as UTF-8 with each bad sequence replaced.
-    const text = arrival.text orelse "";
-    if (std.unicode.utf8ValidateSlice(text)) {
-        return connection.pushText(arrival.window, .{ .paste = .{ .selection = arrival.selection, .text = "" } }, text);
+    switch (arrival.purpose) {
+        .paste => |selection| connection.pushRepaired(arrival.window, .{ .paste = .{ .selection = selection, .text = "" } }, arrival.text orelse ""),
+        .drop => connection.selections.drags.arrive(arrival.text),
     }
+}
+
+/// Queues `event`, which carries text, with a copy of `text` that is UTF-8.
+/// Text that another client sends need not be UTF-8, and what is not
+/// reaches the window as UTF-8 with each bad sequence replaced.
+pub fn pushRepaired(connection: *Connection, window: input.WindowId, event: input.Event, text: []const u8) void {
+    if (std.unicode.utf8ValidateSlice(text)) return connection.pushText(window, event, text);
     var repaired: std.Io.Writer.Allocating = .init(connection.gpa);
     defer repaired.deinit();
     repaired.writer.print("{f}", .{std.unicode.fmtUtf8(text)}) catch return connection.fail(error.OutOfMemory);
-    connection.pushText(arrival.window, .{ .paste = .{ .selection = arrival.selection, .text = "" } }, repaired.written());
+    connection.pushText(window, event, repaired.written());
 }
 
 /// Keeps an error that a listener or a request ran into, for the next
@@ -299,6 +306,7 @@ pub fn forget(connection: *Connection, window: *Window) void {
     const index = std.mem.findScalar(*Window, connection.windows.items, window).?;
     _ = connection.windows.swapRemove(index);
     connection.seat.forget(window);
+    connection.selections.drags.forget(window);
     connection.transfers.forget(window.id());
     connection.input_method.forget(window);
 

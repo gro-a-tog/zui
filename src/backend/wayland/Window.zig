@@ -358,6 +358,16 @@ pub fn requestPaste(window: *Window, selection: input.Selection) void {
     window.connection.selections.requestPaste(window.number, selection);
 }
 
+/// Hands the compositor a drag of `bytes`, files or text as `offer` says,
+/// that left the window, with `wl_data_device.start_drag` and the serial
+/// of the press that started it. The compositor takes the pointer, which
+/// ends the window's own drag, and carries the drag on to whatever program
+/// the user takes it to.
+pub fn startDrag(window: *Window, offer: input.Event.Offer, bytes: []const u8) Allocator.Error!void {
+    const connection = window.connection;
+    try connection.selections.drags.start(window, offer, bytes, connection.seat.press_serial);
+}
+
 /// Turns the input method on for the window, with its caret, or off with
 /// null. It is on only while the compositor has put it on this window.
 pub fn setTextInput(window: *Window, text_input: ?input.TextInput) void {
