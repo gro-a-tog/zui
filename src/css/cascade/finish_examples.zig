@@ -170,3 +170,17 @@ test "a view mounted inside an element that reads right to left reads right to l
     try window.frame();
     for (window.core.views.items(.tape)[1].texts.items) |run| try testing.expectEqual(text.bidi.Direction.left_to_right, run.bidi.direction);
 }
+
+test "a style() query compares a custom property's computed value, its var() substituted (css-conditional-5 §style-container)" {
+    const root: Element = .{ .children = &.{
+        .{ .box = .{ .id = .named("outer"), .classes = examples.classes(&.{"outer"}) }, .children = &.{
+            .{ .box = .{ .id = .named("inner"), .classes = examples.classes(&.{"inner"}) } },
+        } },
+    } };
+    var window = try examples.open(&root,
+        \\.outer { --base: dark; --theme: var(--base) }
+        \\@container style(--theme: dark) { .inner { padding: 7px } }
+    );
+    defer window.deinit();
+    try testing.expectEqual(Edges.all(7), examples.computed(&window, .named("inner")).padding);
+}
