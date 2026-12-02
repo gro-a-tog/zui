@@ -572,7 +572,22 @@ pub fn fromColumns(layout: Tape.Layout, paint: Tape.Paint, decor: ?Tape.Decor) S
         result.opacity = found.opacity;
         result.setEffect(found.effect);
     }
+    result.setSideColors(if (decor) |found| found.effect.border_colors else null);
     return result;
+}
+
+/// Sets the color of each side from `colors`, or from the border's color
+/// when the body gave it one: a body that colors its border gives the color
+/// to each side, as CSS's `border-color` does, so that the sides are
+/// declarations of the element's own too, which no normal rule's side wins
+/// over.
+fn setSideColors(s: *Style, colors: ?style.BorderColors) void {
+    if (colors == null and s.border_color.a == 0) return;
+    const each = colors orelse style.BorderColors.all(s.border_color);
+    s.border_top_color = each.top;
+    s.border_right_color = each.right;
+    s.border_bottom_color = each.bottom;
+    s.border_left_color = each.left;
 }
 
 /// Sets what an element's decor holds of `style/paint.zig`.
@@ -581,12 +596,6 @@ fn setEffect(s: *Style, effect: Tape.Effect) void {
     s.border_right_style = effect.border_styles.right;
     s.border_bottom_style = effect.border_styles.bottom;
     s.border_left_style = effect.border_styles.left;
-    if (effect.border_colors) |colors| {
-        s.border_top_color = colors.top;
-        s.border_right_color = colors.right;
-        s.border_bottom_color = colors.bottom;
-        s.border_left_color = colors.left;
-    }
     if (effect.outline) |outline| {
         s.outline_width = outline.width;
         s.outline_style = outline.style;

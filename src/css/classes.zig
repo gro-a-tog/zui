@@ -197,10 +197,12 @@ pub const Longhands = struct {
     border_right_style: ?style.BorderStyle = null,
     border_bottom_style: ?style.BorderStyle = null,
     border_left_style: ?style.BorderStyle = null,
-    border_top_color: ?Color = null,
-    border_right_color: ?Color = null,
-    border_bottom_color: ?Color = null,
-    border_left_color: ?Color = null,
+    /// A side's color, or null in it for the border's own color, which
+    /// `border-color` of one color and `border` give every side.
+    border_top_color: ??Color = null,
+    border_right_color: ??Color = null,
+    border_bottom_color: ??Color = null,
+    border_left_color: ??Color = null,
     /// The parts of an outline (css-ui-4 §outline-props), which `outline`
     /// sets but its offset.
     outline_width: ?f32 = null,
@@ -1224,7 +1226,7 @@ const Builder = struct {
             const at = values.declaration;
             if (parts.color) |color| {
                 box.border.color = color;
-                inline for (.{ .border_top_color, .border_right_color, .border_bottom_color, .border_left_color }) |name| setLonghand(entry, name, color, at);
+                inline for (.{ .border_top_color, .border_right_color, .border_bottom_color, .border_left_color }) |name| setLonghand(entry, name, @as(?Color, null), at);
             }
             if (parts.border_style) |named| {
                 inline for (.{ .border_top_style, .border_right_style, .border_bottom_style, .border_left_style }) |name| setLonghand(entry, name, named, at);
@@ -1287,8 +1289,13 @@ const Builder = struct {
                 named[len] = values.color() orelse return false;
             }
             if (len == 0) return false;
-            const right = if (len > 1) named[1] else named[0];
             box.border.color = named[0];
+            // One color is the border's own, which every side follows.
+            if (len == 1) {
+                inline for (.{ .border_top_color, .border_right_color, .border_bottom_color, .border_left_color }) |name| setLonghand(entry, name, @as(?Color, null), at);
+                return true;
+            }
+            const right = if (len > 1) named[1] else named[0];
             setLonghand(entry, .border_top_color, named[0], at);
             setLonghand(entry, .border_right_color, right, at);
             setLonghand(entry, .border_bottom_color, if (len > 2) named[2] else named[0], at);
@@ -1306,7 +1313,7 @@ const Builder = struct {
             if (eql(u8, property, "border-" ++ side ++ "-color")) {
                 const color = values.color() orelse return false;
                 if (!values.isEnd()) return false;
-                setLonghand(entry, @field(Longhands.Name, "border_" ++ side ++ "_color"), color, at);
+                setLonghand(entry, @field(Longhands.Name, "border_" ++ side ++ "_color"), @as(?Color, color), at);
                 return true;
             }
         }
@@ -1708,7 +1715,7 @@ const Builder = struct {
                 inline else => |tag| if (@field(l, @tagName(tag)) != null) b.skipLonghand(entry, tag),
             };
         }
-        const sides = [_]?Color{ l.border_top_color, l.border_right_color, l.border_bottom_color, l.border_left_color };
+        const sides = [_]?Color{ l.border_top_color orelse null, l.border_right_color orelse null, l.border_bottom_color orelse null, l.border_left_color orelse null };
         const side_names = [_]Longhands.Name{ .border_top_color, .border_right_color, .border_bottom_color, .border_left_color };
         if (sides[0] != null or sides[1] != null or sides[2] != null or sides[3] != null) {
             // Sides of the border's own color leave the field unset, as a
