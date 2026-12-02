@@ -23,10 +23,10 @@
 //! constant.
 //!
 //! A declaration whose property or value zui does not map yet, such as
-//! `float: left` or `width: max-content`, is kept in the sheet and listed
-//! in `Compiled.unmapped`, so a test can see what a sheet asks for that zui
-//! does not draw. Later declarations win over earlier ones, as they do in
-//! the cascade for rules of one specificity.
+//! `table-layout: fixed` or `width: max-content`, is kept in the sheet and
+//! listed in `Compiled.unmapped`, so a test can see what a sheet asks for
+//! that zui does not draw. Later declarations win over earlier ones, as they
+//! do in the cascade for rules of one specificity.
 //!
 //! Values are read by `values.zig` and `color.zig`: every unit, the math
 //! functions and every color. A value that needs no context folds to a
@@ -1421,6 +1421,16 @@ const Builder = struct {
                 .{ "fixed", .fixed },   .{ "sticky", .sticky },
             }) orelse return false,
             .@"z-index" => box.z_index = if (values.isKeyword("auto")) @as(?i32, null) else values.integer() orelse return false,
+            // Text runs from left to right, so the start of a line is its
+            // left, as css-logical-1 maps `inline-start`.
+            .float => box.float = values.keyword(style.Float, &.{
+                .{ "none", .none },         .{ "left", .left },        .{ "right", .right },
+                .{ "inline-start", .left }, .{ "inline-end", .right },
+            }) orelse return false,
+            .clear => box.clear = values.keyword(style.Clear, &.{
+                .{ "none", .none }, .{ "left", .left },         .{ "right", .right },
+                .{ "both", .both }, .{ "inline-start", .left }, .{ "inline-end", .right },
+            }) orelse return false,
             .top, .@"inset-block-start" => setLonghand(entry, .inset_top, values.insetLength() orelse return false, at),
             .right, .@"inset-inline-end" => setLonghand(entry, .inset_right, values.insetLength() orelse return false, at),
             .bottom, .@"inset-block-end" => setLonghand(entry, .inset_bottom, values.insetLength() orelse return false, at),
@@ -1662,6 +1672,8 @@ const Layout = enum {
     @"inset-inline-start",
     @"inset-inline-end",
     @"z-index",
+    float,
+    clear,
 };
 
 /// The longhands each property sets, by its name as
@@ -3180,14 +3192,14 @@ test "flex and its longhands set how an item grows and shrinks" {
 
 test "what zui does not map stays in the sheet and is listed" {
     const app = comptime sheet(
-        \\.a { float: left; padding: 1em; width: max-content; gap: 4px; }
+        \\.a { table-layout: fixed; padding: 1em; width: max-content; gap: 4px; }
         \\.a:hover { padding: 2px }
         \\.list > .item { color: red }
         \\@media (width > 600px) { .a { gap: 8px } }
     );
     // `1em` waits for the font size, which the class does not set.
     try expectReasons(app, &.{ .property, .context, .value, .look });
-    try std.testing.expectEqualStrings("float", app.sheet.propertyName(app.sheet.declarations[app.unmapped[0].declaration]));
+    try std.testing.expectEqualStrings("table-layout", app.sheet.propertyName(app.sheet.declarations[app.unmapped[0].declaration]));
     try std.testing.expectEqual(4, app.class("a").box.gap.?);
     try std.testing.expectEqual(1, app.classes.len);
     try std.testing.expectEqual(5, app.sheet.rules.len);
@@ -3981,6 +3993,20 @@ test "position, the insets and their shorthands, and z-index" {
     try expectSome(?i32, null, app.class("e").box.z_index);
     try expectSome(style.Inset, .{ .top = .{ .fixed = 1 }, .right = .{ .fixed = 2 }, .bottom = .{ .fixed = 3 }, .left = .{ .fixed = 2 } }, app.class("e").box.inset);
     try expectReasons(app, &.{ .value, .value, .value });
+}
+
+test "float and clear, with the logical keywords of css-logical-1" {
+    const app = comptime sheet(
+        \\.a { float: left; clear: both } .b { float: inline-end; clear: inline-start } .c { float: none; clear: right }
+        \\.d { float: center; clear: top }
+    );
+    try expectSome(style.Float, .left, app.class("a").box.float);
+    try expectSome(style.Clear, .both, app.class("a").box.clear);
+    try expectSome(style.Float, .right, app.class("b").box.float);
+    try expectSome(style.Clear, .left, app.class("b").box.clear);
+    try expectSome(style.Float, .none, app.class("c").box.float);
+    try expectSome(style.Clear, .right, app.class("c").box.clear);
+    try expectReasons(app, &.{ .value, .value });
 }
 
 test "border styles, outlines, blend modes and filters map as css-backgrounds-3, css-ui-4, compositing-1 and filter-effects-1 read them" {

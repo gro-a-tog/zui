@@ -124,6 +124,7 @@ pub const mapped = [_]Mapping{
     .{ .property = "bottom", .target = .box, .fields = &.{"inset"} },
     .{ .property = "box-shadow", .target = .box, .fields = &.{"shadow"}, .in_look = true },
     .{ .property = "box-sizing", .target = .box, .fields = &.{"box_sizing"} },
+    .{ .property = "clear", .target = .box, .fields = &.{"clear"} },
     .{ .property = "color", .target = .inherited, .fields = &.{"color"}, .in_look = true },
     .{ .property = "column-gap", .target = .box, .fields = &.{ "gap", "line_gap", "grid" } },
     .{ .property = "cursor", .target = .box, .fields = &.{"cursor"} },
@@ -136,6 +137,7 @@ pub const mapped = [_]Mapping{
     .{ .property = "flex-grow", .target = .box, .fields = &.{"flex"} },
     .{ .property = "flex-shrink", .target = .box, .fields = &.{"flex"} },
     .{ .property = "flex-wrap", .target = .box, .fields = &.{"wrap"} },
+    .{ .property = "float", .target = .box, .fields = &.{"float"} },
     .{ .property = "font-size", .target = .inherited, .fields = &.{"size"} },
     .{ .property = "font-weight", .target = .inherited, .fields = &.{"weight"} },
     .{ .property = "gap", .target = .box, .fields = &.{ "gap", "line_gap", "grid" } },
@@ -247,7 +249,8 @@ test lookup {
 test "every mapped property is a CSS property, and the lists split them" {
     for (mapped) |entry| try std.testing.expect(lookup(entry.property) != null);
     try std.testing.expectEqual(names.len, mapped.len + unmapped.len);
-    try std.testing.expect(mapping(lookup("float").?) == null);
+    try std.testing.expect(mapping(lookup("table-layout").?) == null);
+    try std.testing.expectEqualStrings("float", mapping(lookup("float").?).?.fields[0]);
     try std.testing.expectEqualStrings("display", mapping(lookup("display").?).?.fields[0]);
     try std.testing.expectEqualStrings("radius", mapping(lookup("border-radius").?).?.fields[0]);
     for (names[1..], names[0 .. names.len - 1]) |name, before| {
