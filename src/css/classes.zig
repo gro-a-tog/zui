@@ -23,10 +23,10 @@
 //! constant.
 //!
 //! A declaration whose property or value zui does not map yet, such as
-//! `float: left` or `width: max-content`, is kept in the sheet and listed
-//! in `Compiled.unmapped`, so a test can see what a sheet asks for that zui
-//! does not draw. Later declarations win over earlier ones, as they do in
-//! the cascade for rules of one specificity.
+//! `table-layout: fixed` or `width: max-content`, is kept in the sheet and
+//! listed in `Compiled.unmapped`, so a test can see what a sheet asks for
+//! that zui does not draw. Later declarations win over earlier ones, as they
+//! do in the cascade for rules of one specificity.
 //!
 //! Values are read by `values.zig` and `color.zig`: every unit, the math
 //! functions and every color. A value that needs no context folds to a
@@ -189,6 +189,41 @@ pub const Longhands = struct {
     inset_right: ?style.Length = null,
     inset_bottom: ?style.Length = null,
     inset_left: ?style.Length = null,
+    /// The style and the color of each side of a border, which
+    /// `border-style`, `border-color` and `border` set together and
+    /// `border-top-style` and the like one by one (css-backgrounds-3
+    /// §borders).
+    border_top_style: ?style.BorderStyle = null,
+    border_right_style: ?style.BorderStyle = null,
+    border_bottom_style: ?style.BorderStyle = null,
+    border_left_style: ?style.BorderStyle = null,
+    /// A side's color, or null in it for the border's own color, which
+    /// `border-color` of one color and `border` give every side.
+    border_top_color: ??Color = null,
+    border_right_color: ??Color = null,
+    border_bottom_color: ??Color = null,
+    border_left_color: ??Color = null,
+    /// The parts of an outline (css-ui-4 §outline-props), which `outline`
+    /// sets but its offset.
+    outline_width: ?f32 = null,
+    outline_style: ?style.BorderStyle = null,
+    outline_color: ?Color = null,
+    outline_offset: ?f32 = null,
+    /// The lists of css-backgrounds-3 §backgrounds that make the layers of
+    /// `style.Box.backgrounds`: an image for each layer, and the sizes,
+    /// places, tiling and boxes that the layers take in turn.
+    background_image: ?[]const style.paint.Image = null,
+    background_size: ?[]const style.paint.LayerSize = null,
+    background_position: ?[]const style.paint.Position = null,
+    background_repeat: ?[]const Repeats = null,
+    background_clip: ?[]const style.paint.BoxEdge = null,
+    background_origin: ?[]const style.paint.BoxEdge = null,
+    /// The parts of css-masking-1's mask that make `style.Box.mask`, whose
+    /// first image is the mask.
+    mask_image: ?[]const style.paint.Image = null,
+    mask_size: ?[]const style.paint.LayerSize = null,
+    mask_position: ?[]const style.paint.Position = null,
+    mask_repeat: ?[]const Repeats = null,
 
     pub const Name = std.meta.FieldEnum(Longhands);
 
@@ -224,6 +259,69 @@ pub const Longhands = struct {
         };
     }
 };
+
+/// How a layer tiles across and down, as `background-repeat` gives it.
+pub const Repeats = struct {
+    x: style.paint.Repeat = .repeat,
+    y: style.paint.Repeat = .repeat,
+};
+
+/// The layers that the lists of css-backgrounds-3 §layering make, one for
+/// each image, each taking the next of each other list, which repeats as
+/// often as the images need, into `out`, which has room for them.
+/// `origin` is the box a layer is placed in where no list says.
+pub fn layersOf(
+    out: []style.Background,
+    images: []const style.paint.Image,
+    sizes: []const style.paint.LayerSize,
+    positions: []const style.paint.Position,
+    repeats: []const Repeats,
+    clips: []const style.paint.BoxEdge,
+    origins: []const style.paint.BoxEdge,
+    origin: style.paint.BoxEdge,
+) []style.Background {
+    for (images, out[0..images.len], 0..) |image, *layer, i| {
+        const repeat: Repeats = if (repeats.len != 0) repeats[i % repeats.len] else .{};
+        layer.* = .{
+            .image = image,
+            .size = if (sizes.len != 0) sizes[i % sizes.len] else .auto,
+            .position = if (positions.len != 0) positions[i % positions.len] else .top_left,
+            .repeat_x = repeat.x,
+            .repeat_y = repeat.y,
+            .clip = if (clips.len != 0) clips[i % clips.len] else .border_box,
+            .origin = if (origins.len != 0) origins[i % origins.len] else origin,
+        };
+    }
+    return out[0..images.len];
+}
+
+/// The gradient record of `style.Box.gradient` that draws `layers`, when
+/// they are one linear gradient of two colors at its ends that fills the
+/// border box once, as zui drew a background's gradient before layers.
+pub fn simpleGradient(layers: []const style.Background) ?style.Gradient {
+    if (layers.len != 1) return null;
+    const layer = layers[0];
+    const linear = switch (layer.image) {
+        .linear => |line| line,
+        else => return null,
+    };
+    if (linear.repeating or linear.stops.len != 2) return null;
+    if (!std.meta.eql(layer.size, style.paint.LayerSize.auto) or !std.meta.eql(layer.position, style.paint.Position.top_left) or
+        layer.repeat_x != .repeat or layer.repeat_y != .repeat or layer.clip != .border_box or layer.origin != .padding_box) return null;
+    const first = linear.stops[0];
+    const last = linear.stops[1];
+    if (first.at) |at| if (!std.meta.eql(at, style.Distance{})) return null;
+    if (last.at) |at| if (!std.meta.eql(at, style.Distance.share(1))) return null;
+    return .{ .angle = linear.angle, .from = first.color, .to = last.color };
+}
+
+/// The colors of a border's sides from their longhands, each that is null
+/// taking `color`, or null when every side takes `color`.
+pub fn sideColors(color: Color, sides: [4]?Color) ?style.BorderColors {
+    const each: style.BorderColors = .{ .top = sides[0] orelse color, .right = sides[1] orelse color, .bottom = sides[2] orelse color, .left = sides[3] orelse color };
+    if (each.isUniform() and std.meta.eql(each.top, color)) return null;
+    return each;
+}
 
 /// A flex container's `gap` and `line_gap` from CSS's `row-gap` and
 /// `column-gap`: along a row, the gap between two children is the column
@@ -950,6 +1048,10 @@ const Builder = struct {
             box.border.color = null;
             return;
         }
+        // The style or the color of sides leaves the rest of the border
+        // alone.
+        if (std.mem.startsWith(u8, mapping.property, "border-") and
+            (std.mem.endsWith(u8, mapping.property, "-style") or std.mem.endsWith(u8, mapping.property, "-color"))) return;
         for (mapping.fields) |name| switch (mapping.target) {
             .box => inline for (@typeInfo(style.Box).@"struct".field_names) |field| {
                 if (eql(u8, name, field)) {
@@ -1078,7 +1180,7 @@ const Builder = struct {
         const inherited = &entry.class.text;
         const eql = std.mem.eql;
         if (std.meta.stringToEnum(Layout, property)) |layout| return applyLayout(entry, layout, values);
-        if (b.applyPaint(box, property, values)) |done| return done;
+        if (b.applyPaint(entry, property, values)) |done| return done;
         if (eql(u8, property, "padding")) {
             box.padding = values.edges() orelse return false;
         } else if (eql(u8, property, "width") or eql(u8, property, "height")) {
@@ -1087,28 +1189,30 @@ const Builder = struct {
         } else if (eql(u8, property, "background-color")) {
             box.background = values.color() orelse return false;
         } else if (eql(u8, property, "background")) {
-            // The shorthand sets the color and the image both, and resets
-            // whichever it does not name, as CSS's shorthands do.
-            switch (values.background() orelse return false) {
-                .color => |color| {
-                    box.background = color;
-                    box.gradient = @as(?style.Gradient, null);
-                },
-                .gradient => |gradient| {
-                    box.background = .transparent;
-                    box.gradient = gradient;
-                },
-                .none => {
-                    box.background = .transparent;
-                    box.gradient = @as(?style.Gradient, null);
-                },
+            // The shorthand sets the color and the layers both, and resets
+            // whichever it does not name, as CSS's shorthands do. Its
+            // layers go to the longhands, which `compose` makes the
+            // gradient or the layers of. One with no image leaves the
+            // longhands unset, so that the cascade applies only its color
+            // and its gradient.
+            const parsed = values.backgroundShorthand() orelse return false;
+            box.background = parsed.color;
+            box.gradient = @as(?style.Gradient, null);
+            box.backgrounds = &.{};
+            inline for (.{ "background_image", "background_size", "background_position", "background_repeat", "background_clip", "background_origin" }) |name| {
+                @field(entry.longhands, name) = null;
+            }
+            if (parsed.images.len != 0) {
+                const at = values.declaration;
+                setLonghand(entry, .background_image, parsed.images, at);
+                setLonghand(entry, .background_size, parsed.sizes, at);
+                setLonghand(entry, .background_position, parsed.positions, at);
+                setLonghand(entry, .background_repeat, parsed.repeats, at);
+                setLonghand(entry, .background_clip, parsed.clips, at);
+                setLonghand(entry, .background_origin, parsed.origins, at);
             }
         } else if (eql(u8, property, "background-image")) {
-            box.gradient = switch (values.background() orelse return false) {
-                .color => return false,
-                .gradient => |gradient| gradient,
-                .none => @as(?style.Gradient, null),
-            };
+            setLonghand(entry, .background_image, values.images() orelse return false, values.declaration);
         } else if (eql(u8, property, "box-shadow")) {
             box.shadow = switch (values.shadow() orelse return false) {
                 .one => |shadow| shadow,
@@ -1119,12 +1223,18 @@ const Builder = struct {
         } else if (eql(u8, property, "border")) {
             const parts = values.border() orelse return false;
             box.border.widths = .all(parts.width orelse 0);
-            if (parts.color) |color| box.border.color = color;
-            if (parts.border_style) |named| box.border.styles = .all(named);
+            const at = values.declaration;
+            if (parts.color) |color| {
+                box.border.color = color;
+                inline for (.{ .border_top_color, .border_right_color, .border_bottom_color, .border_left_color }) |name| setLonghand(entry, name, @as(?Color, null), at);
+            }
+            // The shorthand sets each side's style, solid where it names
+            // none, zui's default, so that the cascade gives no side its
+            // initial `none`.
+            const named = parts.border_style orelse .solid;
+            inline for (.{ .border_top_style, .border_right_style, .border_bottom_style, .border_left_style }) |name| setLonghand(entry, name, named, at);
         } else if (eql(u8, property, "border-width")) {
             box.border.widths = values.edges() orelse return false;
-        } else if (eql(u8, property, "border-color")) {
-            box.border.color = values.color() orelse return false;
         } else if (eql(u8, property, "border-radius")) {
             const l = values.lengths() orelse return false;
             box.radius = .{ .top_left = l[0], .top_right = l[1], .bottom_right = l[2], .bottom_left = l[3] };
@@ -1146,14 +1256,17 @@ const Builder = struct {
         return true;
     }
 
-    /// Reads a property of `style/paint.zig` and sets what it maps to:
-    /// `border-style` and the style of each side, `outline` and its
-    /// longhands, `mix-blend-mode`, `filter` and `backdrop-filter`. Returns
-    /// null when `property` is none of them, and false when zui cannot read
-    /// the value, having set nothing.
-    fn applyPaint(b: *Builder, box: *style.Partial(style.Box), property: []const u8, values: *Values) ?bool {
+    /// Reads a property of `style/paint.zig` and sets what it maps to or
+    /// its longhands: `border-style`, `border-color` and the style and the
+    /// color of each side, `outline` and its longhands, the lists of the
+    /// background layers past their images, the parts of the mask,
+    /// `clip-path`, `mix-blend-mode`, `filter` and `backdrop-filter`.
+    /// Returns null when `property` is none of them, and false when zui
+    /// cannot read the value, having set nothing.
+    fn applyPaint(b: *Builder, entry: *Entry, property: []const u8, values: *Values) ?bool {
         const eql = std.mem.eql;
-        const sides = [_][]const u8{ "border-top-style", "border-right-style", "border-bottom-style", "border-left-style" };
+        const box = &entry.class.box;
+        const at = values.declaration;
         if (eql(u8, property, "border-style")) {
             var named: [4]style.BorderStyle = undefined;
             var len: usize = 0;
@@ -1164,41 +1277,103 @@ const Builder = struct {
             if (len == 0) return false;
             // One to four values, as `margin` takes them.
             const right = if (len > 1) named[1] else named[0];
-            box.border.styles = .{ .top = named[0], .right = right, .bottom = if (len > 2) named[2] else named[0], .left = if (len > 3) named[3] else right };
+            setLonghand(entry, .border_top_style, named[0], at);
+            setLonghand(entry, .border_right_style, right, at);
+            setLonghand(entry, .border_bottom_style, if (len > 2) named[2] else named[0], at);
+            setLonghand(entry, .border_left_style, if (len > 3) named[3] else right, at);
             return true;
         }
-        inline for (sides, .{ "top", "right", "bottom", "left" }) |name, field| {
-            if (eql(u8, property, name)) {
+        if (eql(u8, property, "border-color")) {
+            var named: [4]Color = undefined;
+            var len: usize = 0;
+            while (!values.isEnd()) : (len += 1) {
+                if (len == named.len) return false;
+                named[len] = values.color() orelse return false;
+            }
+            if (len == 0) return false;
+            box.border.color = named[0];
+            // One color is the border's own, which every side follows.
+            if (len == 1) {
+                inline for (.{ .border_top_color, .border_right_color, .border_bottom_color, .border_left_color }) |name| setLonghand(entry, name, @as(?Color, null), at);
+                return true;
+            }
+            const right = if (len > 1) named[1] else named[0];
+            setLonghand(entry, .border_top_color, named[0], at);
+            setLonghand(entry, .border_right_color, right, at);
+            setLonghand(entry, .border_bottom_color, if (len > 2) named[2] else named[0], at);
+            setLonghand(entry, .border_left_color, if (len > 3) named[3] else right, at);
+            return true;
+        }
+        const sides = .{ "top", "right", "bottom", "left" };
+        inline for (sides) |side| {
+            if (eql(u8, property, "border-" ++ side ++ "-style")) {
                 const named = values.borderStyle() orelse return false;
                 if (!values.isEnd()) return false;
-                var styles = box.border.styles orelse style.BorderStyles.solid;
-                @field(styles, field) = named;
-                box.border.styles = styles;
+                setLonghand(entry, @field(Longhands.Name, "border_" ++ side ++ "_style"), named, at);
+                return true;
+            }
+            if (eql(u8, property, "border-" ++ side ++ "-color")) {
+                const color = values.color() orelse return false;
+                if (!values.isEnd()) return false;
+                setLonghand(entry, @field(Longhands.Name, "border_" ++ side ++ "_color"), @as(?Color, color), at);
                 return true;
             }
         }
-        if (eql(u8, property, "outline") or eql(u8, property, "outline-width") or eql(u8, property, "outline-style") or eql(u8, property, "outline-color") or eql(u8, property, "outline-offset")) {
-            var outline: style.Outline = if (box.outline) |set| (set orelse .{}) else .{};
-            if (eql(u8, property, "outline")) {
-                // A shorthand gives what it leaves out its initial value.
-                outline = .{};
-                const parts = values.border() orelse return false;
-                if (parts.width) |width| outline.width = width;
-                if (parts.color) |color| outline.color = color;
-                if (parts.border_style) |named| outline.style = named;
-            } else if (eql(u8, property, "outline-width")) {
-                outline.width = values.length() orelse return false;
-            } else if (eql(u8, property, "outline-style")) {
-                outline.style = values.borderStyle() orelse return false;
-            } else if (eql(u8, property, "outline-color")) {
-                outline.color = values.color() orelse return false;
-            } else {
-                const token = values.next() orelse return false;
-                outline.offset = values.signedLengthOf(token) orelse return false;
+        inline for (.{ "background", "mask" }) |owner| {
+            if (eql(u8, property, owner ++ "-size")) {
+                setLonghand(entry, @field(Longhands.Name, owner ++ "_size"), values.list(style.paint.LayerSize, Values.layerSize) orelse return false, at);
+                return true;
             }
-            if (!values.isEnd()) return false;
-            box.outline = @as(?style.Outline, if (outline.style.isNone()) null else outline);
+            if (eql(u8, property, owner ++ "-position")) {
+                setLonghand(entry, @field(Longhands.Name, owner ++ "_position"), values.list(style.paint.Position, Values.position) orelse return false, at);
+                return true;
+            }
+            if (eql(u8, property, owner ++ "-repeat")) {
+                setLonghand(entry, @field(Longhands.Name, owner ++ "_repeat"), values.list(Repeats, Values.repeats) orelse return false, at);
+                return true;
+            }
+        }
+        if (eql(u8, property, "background-clip") or eql(u8, property, "background-origin")) {
+            const edges = values.list(style.paint.BoxEdge, Values.boxEdge) orelse return false;
+            if (eql(u8, property, "background-clip")) setLonghand(entry, .background_clip, edges, at) else setLonghand(entry, .background_origin, edges, at);
             return true;
+        }
+        if (eql(u8, property, "mask-image")) {
+            setLonghand(entry, .mask_image, values.images() orelse return false, at);
+            return true;
+        }
+        if (eql(u8, property, "clip-path")) {
+            box.clip_path = values.clipPath() orelse return false;
+            return true;
+        }
+        if (eql(u8, property, "outline")) {
+            // A shorthand gives what it leaves out its initial value: a
+            // medium width, no style, and the color of the text. `border`
+            // reads `solid` as no style of its own, zui's default.
+            const parts = values.border() orelse return false;
+            if (!values.isEnd()) return false;
+            const named = parts.border_style orelse (if (parts.width != null and parts.width.? == 0) style.BorderStyle.none else .solid);
+            setLonghand(entry, .outline_width, parts.width orelse (style.Outline{}).width, at);
+            setLonghand(entry, .outline_style, named, at);
+            setLonghand(entry, .outline_color, parts.color orelse (values.current orelse (style.Outline{}).color), at);
+            return true;
+        }
+        if (eql(u8, property, "outline-width")) {
+            setLonghand(entry, .outline_width, values.length() orelse return false, at);
+            return values.isEnd();
+        }
+        if (eql(u8, property, "outline-style")) {
+            setLonghand(entry, .outline_style, values.borderStyle() orelse return false, at);
+            return values.isEnd();
+        }
+        if (eql(u8, property, "outline-color")) {
+            setLonghand(entry, .outline_color, values.color() orelse return false, at);
+            return values.isEnd();
+        }
+        if (eql(u8, property, "outline-offset")) {
+            const token = values.next() orelse return false;
+            setLonghand(entry, .outline_offset, values.signedLengthOf(token) orelse return false, at);
+            return values.isEnd();
         }
         if (eql(u8, property, "mix-blend-mode")) {
             box.blend = values.keyword(style.Blend, &.{
@@ -1421,6 +1596,16 @@ const Builder = struct {
                 .{ "fixed", .fixed },   .{ "sticky", .sticky },
             }) orelse return false,
             .@"z-index" => box.z_index = if (values.isKeyword("auto")) @as(?i32, null) else values.integer() orelse return false,
+            // Text runs from left to right, so the start of a line is its
+            // left, as css-logical-1 maps `inline-start`.
+            .float => box.float = values.keyword(style.Float, &.{
+                .{ "none", .none },         .{ "left", .left },        .{ "right", .right },
+                .{ "inline-start", .left }, .{ "inline-end", .right },
+            }) orelse return false,
+            .clear => box.clear = values.keyword(style.Clear, &.{
+                .{ "none", .none }, .{ "left", .left },         .{ "right", .right },
+                .{ "both", .both }, .{ "inline-start", .left }, .{ "inline-end", .right },
+            }) orelse return false,
             .top, .@"inset-block-start" => setLonghand(entry, .inset_top, values.insetLength() orelse return false, at),
             .right, .@"inset-inline-end" => setLonghand(entry, .inset_right, values.insetLength() orelse return false, at),
             .bottom, .@"inset-block-end" => setLonghand(entry, .inset_bottom, values.insetLength() orelse return false, at),
@@ -1462,6 +1647,7 @@ const Builder = struct {
     /// field depends on what the class does not set with the reason
     /// `context`.
     fn compose(b: *Builder, entry: *Entry) void {
+        b.composePaint(entry);
         const box = &entry.class.box;
         const l = entry.longhands;
         if (l.flex_grow != null or l.flex_shrink != null or l.flex_basis != null) {
@@ -1515,6 +1701,72 @@ const Builder = struct {
             // know. `place-items` aligns a flex container's items as well,
             // and is not listed for its part that only a grid reads.
             inline else => |tag| if (@field(l, @tagName(tag)) != null and !b.isPlaceItems(entry.sources[@backingInt(tag)])) b.skipLonghand(entry, tag),
+        };
+    }
+
+    /// Composes the longhands of paint into the box: the styles and the
+    /// colors of a border's sides, the background layers, or the gradient
+    /// they are when they are one of two colors, and the mask. A side's
+    /// color that names none of its own waits for the cascade unless the
+    /// class gives the border a color, as do the lists of the layers past
+    /// their images when the class gives no image.
+    fn composePaint(b: *Builder, entry: *Entry) void {
+        const box = &entry.class.box;
+        const l = entry.longhands;
+        const styles = [_]?style.BorderStyle{ l.border_top_style, l.border_right_style, l.border_bottom_style, l.border_left_style };
+        if (styles[0] != null or styles[1] != null or styles[2] != null or styles[3] != null) {
+            const composed: style.BorderStyles = .{ .top = styles[0] orelse .solid, .right = styles[1] orelse .solid, .bottom = styles[2] orelse .solid, .left = styles[3] orelse .solid };
+            // Solid on every side is zui's default, which a class leaves
+            // unset, as a box written in Zig does.
+            if (!composed.isSolid() or box.border.styles != null) box.border.styles = composed;
+        }
+        if (l.outline_width != null or l.outline_style != null or l.outline_color != null or l.outline_offset != null) {
+            if (l.outline_style) |named| {
+                const outline: style.Outline = .{ .width = l.outline_width orelse 3, .style = named, .color = l.outline_color orelse .rgb(0x000000), .offset = l.outline_offset orelse 0 };
+                box.outline = @as(?style.Outline, if (named.isNone()) null else outline);
+            } else for ([_]Longhands.Name{ .outline_width, .outline_color, .outline_offset }) |name| switch (name) {
+                // Whether the element draws an outline is the cascade's to
+                // know.
+                inline else => |tag| if (@field(l, @tagName(tag)) != null) b.skipLonghand(entry, tag),
+            };
+        }
+        const sides = [_]?Color{ l.border_top_color orelse null, l.border_right_color orelse null, l.border_bottom_color orelse null, l.border_left_color orelse null };
+        const side_names = [_]Longhands.Name{ .border_top_color, .border_right_color, .border_bottom_color, .border_left_color };
+        if (sides[0] != null or sides[1] != null or sides[2] != null or sides[3] != null) {
+            // Sides of the border's own color leave the field unset, as a
+            // box written in Zig does.
+            if (box.border.color) |own| {
+                if (sideColors(own, sides)) |each| box.border.colors = each;
+            } else if (sides[0] != null and sides[1] != null and sides[2] != null and sides[3] != null) {
+                box.border.color = sides[0].?;
+                if (sideColors(sides[0].?, sides)) |each| box.border.colors = each;
+            } else for (sides, side_names) |side, name| {
+                if (side != null) b.skipLonghand(entry, name);
+            }
+        }
+        if (l.background_image) |images| {
+            var layers: [16]style.Background = undefined;
+            const made = layersOf(&layers, images, l.background_size orelse &.{}, l.background_position orelse &.{}, l.background_repeat orelse &.{}, l.background_clip orelse &.{}, l.background_origin orelse &.{}, .padding_box);
+            if (simpleGradient(made)) |gradient| {
+                box.gradient = gradient;
+                box.backgrounds = &.{};
+            } else {
+                box.gradient = @as(?style.Gradient, null);
+                box.backgrounds = b.keep(style.Background, made) orelse return;
+            }
+        } else for ([_]Longhands.Name{ .background_size, .background_position, .background_repeat, .background_clip, .background_origin }) |name| switch (name) {
+            inline else => |tag| if (@field(l, @tagName(tag)) != null) b.skipLonghand(entry, tag),
+        };
+        if (l.mask_image) |images| {
+            if (images.len == 0) {
+                box.mask = @as(?*const style.Background, null);
+            } else {
+                var layer: [1]style.Background = undefined;
+                const made = layersOf(&layer, images[0..1], l.mask_size orelse &.{}, l.mask_position orelse &.{}, l.mask_repeat orelse &.{}, &.{}, &.{}, .border_box);
+                box.mask = b.keepOne(style.Background, made[0]) orelse return;
+            }
+        } else for ([_]Longhands.Name{ .mask_size, .mask_position, .mask_repeat }) |name| switch (name) {
+            inline else => |tag| if (@field(l, @tagName(tag)) != null) b.skipLonghand(entry, tag),
         };
     }
 
@@ -1662,12 +1914,15 @@ const Layout = enum {
     @"inset-inline-start",
     @"inset-inline-end",
     @"z-index",
+    float,
+    clear,
 };
 
 /// The longhands each property sets, by its name as
 /// `properties.mapped` has it, or none for a property that sets fields of
 /// the box alone.
 pub fn longhandsOf(property: []const u8) []const Longhands.Name {
+    if (paint_longhands.get(property)) |names| return names;
     const layout = std.meta.stringToEnum(Layout, property) orelse return &.{};
     return switch (layout) {
         .display => &.{.display},
@@ -1719,6 +1974,38 @@ pub fn longhandsOf(property: []const u8) []const Longhands.Name {
         else => &.{},
     };
 }
+
+/// The longhands that the properties of paint set, as `longhandsOf` reads
+/// them.
+const paint_longhands = std.StaticStringMap([]const Longhands.Name).initComptime(.{
+    .{ "border", &[_]Longhands.Name{ .border_top_style, .border_right_style, .border_bottom_style, .border_left_style, .border_top_color, .border_right_color, .border_bottom_color, .border_left_color } },
+    .{ "border-style", &[_]Longhands.Name{ .border_top_style, .border_right_style, .border_bottom_style, .border_left_style } },
+    .{ "border-top-style", &[_]Longhands.Name{.border_top_style} },
+    .{ "border-right-style", &[_]Longhands.Name{.border_right_style} },
+    .{ "border-bottom-style", &[_]Longhands.Name{.border_bottom_style} },
+    .{ "border-left-style", &[_]Longhands.Name{.border_left_style} },
+    .{ "border-color", &[_]Longhands.Name{ .border_top_color, .border_right_color, .border_bottom_color, .border_left_color } },
+    .{ "border-top-color", &[_]Longhands.Name{.border_top_color} },
+    .{ "border-right-color", &[_]Longhands.Name{.border_right_color} },
+    .{ "border-bottom-color", &[_]Longhands.Name{.border_bottom_color} },
+    .{ "border-left-color", &[_]Longhands.Name{.border_left_color} },
+    .{ "background", &[_]Longhands.Name{ .background_image, .background_size, .background_position, .background_repeat, .background_clip, .background_origin } },
+    .{ "background-image", &[_]Longhands.Name{.background_image} },
+    .{ "background-size", &[_]Longhands.Name{.background_size} },
+    .{ "background-position", &[_]Longhands.Name{.background_position} },
+    .{ "background-repeat", &[_]Longhands.Name{.background_repeat} },
+    .{ "background-clip", &[_]Longhands.Name{.background_clip} },
+    .{ "background-origin", &[_]Longhands.Name{.background_origin} },
+    .{ "outline", &[_]Longhands.Name{ .outline_width, .outline_style, .outline_color } },
+    .{ "outline-width", &[_]Longhands.Name{.outline_width} },
+    .{ "outline-style", &[_]Longhands.Name{.outline_style} },
+    .{ "outline-color", &[_]Longhands.Name{.outline_color} },
+    .{ "outline-offset", &[_]Longhands.Name{.outline_offset} },
+    .{ "mask-image", &[_]Longhands.Name{.mask_image} },
+    .{ "mask-size", &[_]Longhands.Name{.mask_size} },
+    .{ "mask-position", &[_]Longhands.Name{.mask_position} },
+    .{ "mask-repeat", &[_]Longhands.Name{.mask_repeat} },
+});
 
 /// Sets longhand `name` of `entry` from the declaration at `declaration`.
 fn setLonghand(entry: *Entry, comptime name: Longhands.Name, value: @typeInfo(@FieldType(Longhands, @tagName(name))).optional.child, declaration: u32) void {
@@ -2097,6 +2384,20 @@ const Values = struct {
         return null;
     }
 
+    /// One of `names` when the next token is one, which it reads, or null
+    /// with nothing read.
+    fn maybeKeyword(v: *Values, T: type, comptime names: []const struct { []const u8, T }) ?T {
+        const token = v.peek() orelse return null;
+        if (token.tag != .ident) return null;
+        for (names) |entry| {
+            if (tokenizer.eqlKeyword(v.textOf(token), entry[0])) {
+                v.index += 1;
+                return entry[1];
+            }
+        }
+        return null;
+    }
+
     /// A keyword of CSS's `cursor`, which names a shape of `style.Cursor`
     /// with `_` for `-`.
     fn cursor(v: *Values) ?style.Cursor {
@@ -2205,6 +2506,11 @@ const Values = struct {
         while (v.next()) |token| {
             if (token.tag != .function or len == out.len) return null;
             const name = v.textOf(token);
+            if (tokenizer.eqlKeyword(name, "drop-shadow(")) {
+                out[len] = .{ .drop_shadow = v.dropShadow() orelse return null };
+                len += 1;
+                continue;
+            }
             const Kind = enum { blur, brightness, contrast, grayscale, hue_rotate, invert, opacity, saturate, sepia };
             const kinds = [_]struct { []const u8, Kind }{
                 .{ "blur(", .blur },           .{ "brightness(", .brightness }, .{ "contrast(", .contrast },
@@ -2224,6 +2530,456 @@ const Values = struct {
             len += 1;
         }
         return out[0..len];
+    }
+
+    /// A length or a percentage, as `style.Distance` holds one: a
+    /// percentage is a share of what the property measures against.
+    fn lengthPercentage(v: *Values) ?style.Distance {
+        _ = v.next() orelse return null;
+        const numeric = v.numericOf(.length_percentage, null) orelse return null;
+        if (numeric.unit == .percent) return .share(@floatCast(numeric.value / 100));
+        return .pixels(@floatCast(numeric.value));
+    }
+
+    /// Whether the next token is a length, a percentage or a math function,
+    /// which `lengthPercentage` reads.
+    fn isAtDistance(v: *Values) bool {
+        const token = v.peek() orelse return false;
+        return switch (token.tag) {
+            .dimension, .percentage => true,
+            .function => css_values.isMathFunction(&v.readerAt(v.index), token),
+            .number => tokenizer.numberValue(v.textOf(token)) == 0,
+            else => false,
+        };
+    }
+
+    fn isImageFunction(name: []const u8) bool {
+        for ([_][]const u8{ "linear-gradient(", "repeating-linear-gradient(", "radial-gradient(", "repeating-radial-gradient(", "conic-gradient(", "repeating-conic-gradient(", "url(" }) |function| {
+            if (tokenizer.eqlKeyword(name, function)) return true;
+        }
+        return false;
+    }
+
+    /// A list of `background-image` or `mask-image`, kept: `none`, or
+    /// images apart by commas, each `none` or a gradient of css-images-3 or
+    /// css-images-4 that zui draws. A layer that is `none` draws nothing,
+    /// and the list leaves it out. A `url()` names a picture that only
+    /// `image.Store` holds, and reads as null.
+    fn images(v: *Values) ?[]const style.paint.Image {
+        var read: [16]style.paint.Image = undefined;
+        var len: usize = 0;
+        while (true) {
+            if (len == read.len) return null;
+            if (!v.isKeyword("none")) {
+                read[len] = v.image() orelse return null;
+                len += 1;
+            }
+            if (v.isEnd()) break;
+            if (!v.isDelim(',')) return null;
+        }
+        return v.builder.keep(style.paint.Image, read[0..len]);
+    }
+
+    /// One gradient function and its arguments.
+    fn image(v: *Values) ?style.paint.Image {
+        const token = v.next() orelse return null;
+        if (token.tag != .function) return null;
+        const name = v.textOf(token);
+        const Kind = enum { linear, radial, conic };
+        const functions = [_]struct { []const u8, Kind, bool }{
+            .{ "linear-gradient(", .linear, false }, .{ "repeating-linear-gradient(", .linear, true },
+            .{ "radial-gradient(", .radial, false }, .{ "repeating-radial-gradient(", .radial, true },
+            .{ "conic-gradient(", .conic, false },   .{ "repeating-conic-gradient(", .conic, true },
+        };
+        const kind, const repeating = for (functions) |entry| {
+            if (tokenizer.eqlKeyword(name, entry[0])) break .{ entry[1], entry[2] };
+        } else return null;
+        switch (kind) {
+            .linear => {
+                var direction: f32 = 180;
+                if (v.angle()) |degrees| {
+                    direction = degrees;
+                    if (!v.isDelim(',')) return null;
+                } else if (v.isKeyword("to")) {
+                    direction = v.keyword(f32, &.{ .{ "top", 0 }, .{ "right", 90 }, .{ "bottom", 180 }, .{ "left", 270 } }) orelse return null;
+                    if (!v.isDelim(',')) return null;
+                }
+                return .{ .linear = .{ .angle = direction, .stops = v.stops(.length) orelse return null, .repeating = repeating } };
+            },
+            .radial => {
+                var radial: style.paint.Radial = .{ .stops = &.{}, .repeating = repeating };
+                var said = false;
+                var sized = false;
+                while (true) {
+                    if (v.isKeyword("circle")) {
+                        radial.circle = true;
+                    } else if (v.isKeyword("ellipse")) {
+                        radial.circle = false;
+                    } else if (v.maybeKeyword(style.paint.Extent, &.{
+                        .{ "closest-side", .closest_side },     .{ "farthest-side", .farthest_side },
+                        .{ "closest-corner", .closest_corner }, .{ "farthest-corner", .farthest_corner },
+                    })) |extent| {
+                        radial.extent = extent;
+                    } else if (!sized and v.isAtDistance()) {
+                        const x = v.lengthPercentage() orelse return null;
+                        const y = if (v.isAtDistance()) v.lengthPercentage() orelse return null else x;
+                        radial.extent = .{ .radii = .{ .x = x, .y = y } };
+                        sized = true;
+                    } else break;
+                    said = true;
+                }
+                if (v.isKeyword("at")) {
+                    radial.center = v.position() orelse return null;
+                    said = true;
+                }
+                if (said and !v.isDelim(',')) return null;
+                radial.stops = v.stops(.length) orelse return null;
+                return .{ .radial = radial };
+            },
+            .conic => {
+                var conic: style.paint.Conic = .{ .stops = &.{}, .repeating = repeating };
+                var said = false;
+                if (v.isKeyword("from")) {
+                    conic.from = v.angle() orelse return null;
+                    said = true;
+                }
+                if (v.isKeyword("at")) {
+                    conic.center = v.position() orelse return null;
+                    said = true;
+                }
+                if (said and !v.isDelim(',')) return null;
+                conic.stops = v.stops(.angle) orelse return null;
+                return .{ .conic = conic };
+            },
+        }
+    }
+
+    /// The color stops of a gradient up to its closing parenthesis, kept:
+    /// each a color and up to two places, as css-images-3
+    /// §color-stop-syntax reads them, a place a length or a percentage of a
+    /// line, or an angle or a percentage of a turn. A hint between two
+    /// stops reads as null.
+    fn stops(v: *Values, places: enum { length, angle }) ?[]const style.Stop {
+        var read: [32]style.Stop = undefined;
+        var len: usize = 0;
+        while (true) {
+            const stop_color = v.color() orelse return null;
+            var count: usize = 0;
+            while (count < 2 and !v.isAtDelimOrClose()) : (count += 1) {
+                if (len == read.len) return null;
+                const at: style.Distance = switch (places) {
+                    .length => v.lengthPercentage() orelse return null,
+                    .angle => place: {
+                        if (v.peek()) |token| if (token.tag == .percentage) {
+                            v.index += 1;
+                            break :place .share(@floatCast(tokenizer.numberValue(v.textOf(token)) / 100));
+                        };
+                        break :place .pixels(v.angle() orelse return null);
+                    },
+                };
+                read[len] = .{ .color = stop_color, .at = at };
+                len += 1;
+            }
+            if (count == 0) {
+                if (len == read.len) return null;
+                read[len] = .{ .color = stop_color };
+                len += 1;
+            }
+            if (v.isClose()) break;
+            if (!v.isDelim(',')) return null;
+        }
+        if (len < 2) return null;
+        return v.builder.keep(style.Stop, read[0..len]);
+    }
+
+    /// Whether the next token is a comma or the closing parenthesis, which
+    /// it leaves.
+    fn isAtDelimOrClose(v: *Values) bool {
+        const token = v.peek() orelse return true;
+        if (token.tag == .r_paren) return true;
+        return token.tag == .comma or (token.tag == .delim and v.textOf(token)[0] == ',');
+    }
+
+    /// A place of a box, as `background-position` and the `at` of a
+    /// gradient or a shape give one: one keyword or distance, or two, the
+    /// first across unless it says otherwise. The forms of four values,
+    /// with distances from the far edges, read as null.
+    fn position(v: *Values) ?style.paint.Position {
+        const first = v.positionPart() orelse return null;
+        const second: ?PositionPart = if (v.isAtPositionPart()) v.positionPart() orelse return null else null;
+        var result: style.paint.Position = .center;
+        if (second) |down| {
+            // A vertical keyword first turns the pair around.
+            const swapped = first.axis == .y or down.axis == .x;
+            const x = if (swapped) down else first;
+            const y = if (swapped) first else down;
+            if (x.axis == .y or y.axis == .x) return null;
+            result.x = x.distance;
+            result.y = y.distance;
+        } else switch (first.axis) {
+            .y => result.y = first.distance,
+            .x, .either => result.x = first.distance,
+        }
+        return result;
+    }
+
+    const PositionPart = struct {
+        distance: style.Distance,
+        axis: enum { x, y, either },
+    };
+
+    fn isAtPositionPart(v: *Values) bool {
+        if (v.isAtDistance()) return true;
+        const token = v.peek() orelse return false;
+        if (token.tag != .ident) return false;
+        for ([_][]const u8{ "left", "right", "top", "bottom", "center" }) |word| {
+            if (tokenizer.eqlKeyword(v.textOf(token), word)) return true;
+        }
+        return false;
+    }
+
+    fn positionPart(v: *Values) ?PositionPart {
+        if (v.isKeyword("left")) return .{ .distance = .share(0), .axis = .x };
+        if (v.isKeyword("right")) return .{ .distance = .share(1), .axis = .x };
+        if (v.isKeyword("top")) return .{ .distance = .share(0), .axis = .y };
+        if (v.isKeyword("bottom")) return .{ .distance = .share(1), .axis = .y };
+        if (v.isKeyword("center")) return .{ .distance = .share(0.5), .axis = .either };
+        if (!v.isAtDistance()) return null;
+        return .{ .distance = v.lengthPercentage() orelse return null, .axis = .either };
+    }
+
+    /// A list apart by commas of what `one` reads, kept.
+    fn list(v: *Values, comptime T: type, comptime one: fn (*Values) ?T) ?[]const T {
+        var read: [16]T = undefined;
+        var len: usize = 0;
+        while (true) {
+            if (len == read.len) return null;
+            read[len] = one(v) orelse return null;
+            len += 1;
+            if (v.isEnd()) break;
+            if (!v.isDelim(',')) return null;
+        }
+        return v.builder.keep(T, read[0..len]);
+    }
+
+    /// A size of a layer, as `background-size` gives one.
+    fn layerSize(v: *Values) ?style.paint.LayerSize {
+        if (v.isKeyword("cover")) return .cover;
+        if (v.isKeyword("contain")) return .contain;
+        const width = v.layerLength() orelse return null;
+        const height = if (v.isAtDistance() or v.isAtKeyword("auto")) v.layerLength() orelse return null else style.paint.LayerLength.auto;
+        return .{ .size = .{ .width = width, .height = height } };
+    }
+
+    fn layerLength(v: *Values) ?style.paint.LayerLength {
+        if (v.isKeyword("auto")) return .auto;
+        return .{ .length = v.lengthPercentage() orelse return null };
+    }
+
+    fn isAtKeyword(v: *Values, word: []const u8) bool {
+        const token = v.peek() orelse return false;
+        return token.tag == .ident and tokenizer.eqlKeyword(v.textOf(token), word);
+    }
+
+    /// How a layer tiles, as `background-repeat` gives it.
+    fn repeats(v: *Values) ?Repeats {
+        if (v.isKeyword("repeat-x")) return .{ .x = .repeat, .y = .no_repeat };
+        if (v.isKeyword("repeat-y")) return .{ .x = .no_repeat, .y = .repeat };
+        const names = [_]struct { []const u8, style.paint.Repeat }{ .{ "repeat", .repeat }, .{ "no-repeat", .no_repeat }, .{ "space", .space }, .{ "round", .round } };
+        const x = v.maybeKeyword(style.paint.Repeat, &names) orelse return null;
+        const y = v.maybeKeyword(style.paint.Repeat, &names) orelse x;
+        return .{ .x = x, .y = y };
+    }
+
+    /// One of an element's boxes, as `background-clip` names it.
+    fn boxEdge(v: *Values) ?style.paint.BoxEdge {
+        return v.maybeKeyword(style.paint.BoxEdge, &.{ .{ "border-box", .border_box }, .{ "padding-box", .padding_box }, .{ "content-box", .content_box } });
+    }
+
+    /// A value of `clip-path`, kept: `none`, or one basic shape of
+    /// css-shapes-1, with the border box as its reference box, which may
+    /// follow it. Another reference box, a path, a shape of `evenodd` and
+    /// a `url()` read as null.
+    fn clipPath(v: *Values) ??*const style.ClipPath {
+        if (v.isKeyword("none")) return @as(?*const style.ClipPath, null);
+        _ = v.isKeyword("border-box");
+        const token = v.next() orelse return null;
+        if (token.tag != .function) return null;
+        const name = v.textOf(token);
+        var shape: style.ClipPath = undefined;
+        if (tokenizer.eqlKeyword(name, "inset(")) {
+            var sides: [4]style.Distance = undefined;
+            var len: usize = 0;
+            while (len < 4 and v.isAtDistance()) : (len += 1) sides[len] = v.lengthPercentage() orelse return null;
+            if (len == 0) return null;
+            const right = if (len > 1) sides[1] else sides[0];
+            var radius: geometry.Corners = .{};
+            if (v.isKeyword("round")) {
+                var radii: [4]f32 = undefined;
+                var count: usize = 0;
+                while (count < 4 and v.isAtDistance()) : (count += 1) radii[count] = v.length() orelse return null;
+                if (count == 0) return null;
+                const top_right = if (count > 1) radii[1] else radii[0];
+                radius = .{ .top_left = radii[0], .top_right = top_right, .bottom_right = if (count > 2) radii[2] else radii[0], .bottom_left = if (count > 3) radii[3] else top_right };
+            }
+            shape = .{ .inset = .{ .top = sides[0], .right = right, .bottom = if (len > 2) sides[2] else sides[0], .left = if (len > 3) sides[3] else right, .radius = radius } };
+        } else if (tokenizer.eqlKeyword(name, "circle(")) {
+            var circle: @FieldType(style.ClipPath, "circle") = .{};
+            if (!v.isAtKeyword("at")) if (v.shapeRadius()) |radius| {
+                circle.radius = radius;
+            };
+            if (v.isKeyword("at")) circle.center = v.position() orelse return null;
+            shape = .{ .circle = circle };
+        } else if (tokenizer.eqlKeyword(name, "ellipse(")) {
+            var ellipse: @FieldType(style.ClipPath, "ellipse") = .{};
+            if (!v.isAtKeyword("at")) if (v.shapeRadius()) |x| {
+                ellipse.x = x;
+                ellipse.y = v.shapeRadius() orelse return null;
+            };
+            if (v.isKeyword("at")) ellipse.center = v.position() orelse return null;
+            shape = .{ .ellipse = ellipse };
+        } else if (tokenizer.eqlKeyword(name, "polygon(")) {
+            if (v.isKeyword("nonzero")) {
+                if (!v.isDelim(',')) return null;
+            }
+            var points: [64]style.ClipPath.Point = undefined;
+            var len: usize = 0;
+            while (true) {
+                if (len == points.len) return null;
+                const x = v.lengthPercentage() orelse return null;
+                const y = v.lengthPercentage() orelse return null;
+                points[len] = .{ .x = x, .y = y };
+                len += 1;
+                if (v.isAtDelimOrClose() and !v.isDelim(',')) break;
+            }
+            if (len < 3) return null;
+            shape = .{ .polygon = v.builder.keep(style.ClipPath.Point, points[0..len]) orelse return null };
+        } else return null;
+        if (!v.isClose()) return null;
+        _ = v.isKeyword("border-box");
+        if (!v.isEnd()) return null;
+        return v.builder.keepOne(style.ClipPath, shape) orelse null;
+    }
+
+    /// A radius of a circle or an ellipse of a shape, or null with nothing
+    /// read when the next token is none.
+    fn shapeRadius(v: *Values) ?style.paint.ShapeRadius {
+        if (v.isKeyword("closest-side")) return .closest_side;
+        if (v.isKeyword("farthest-side")) return .farthest_side;
+        if (!v.isAtDistance()) return null;
+        return .{ .length = v.lengthPercentage() orelse return null };
+    }
+
+    const BackgroundParts = struct {
+        color: Color = .transparent,
+        images: []const style.paint.Image = &.{},
+        sizes: []const style.paint.LayerSize = &.{},
+        positions: []const style.paint.Position = &.{},
+        repeats: []const Repeats = &.{},
+        clips: []const style.paint.BoxEdge = &.{},
+        origins: []const style.paint.BoxEdge = &.{},
+    };
+
+    /// A value of the `background` shorthand, its lists kept: layers apart
+    /// by commas, each an image, a place with a size after a slash, a
+    /// tiling and up to two boxes, in any order, and a color in the last,
+    /// as css-backgrounds-3 §background reads them. One box is the origin
+    /// and the clip both, and two are the origin and then the clip. A
+    /// layer with no image draws nothing, and the lists leave it out.
+    fn backgroundShorthand(v: *Values) ?BackgroundParts {
+        const most = 16;
+        var images_read: [most]style.paint.Image = undefined;
+        var sizes: [most]style.paint.LayerSize = undefined;
+        var positions: [most]style.paint.Position = undefined;
+        var repeat_list: [most]Repeats = undefined;
+        var clips: [most]style.paint.BoxEdge = undefined;
+        var origins: [most]style.paint.BoxEdge = undefined;
+        if (v.isEnd()) return null;
+        var len: usize = 0;
+        var final: ?Color = null;
+        while (true) {
+            var layer_image: ?style.paint.Image = null;
+            var size: style.paint.LayerSize = .auto;
+            var place: style.paint.Position = .top_left;
+            var tiling: Repeats = .{};
+            var boxes: [2]style.paint.BoxEdge = undefined;
+            var box_count: usize = 0;
+            while (!v.isEnd() and !v.isAtComma()) {
+                // A color ends the last layer.
+                if (final != null) return null;
+                if (v.isKeyword("none")) continue;
+                const token = v.peek().?;
+                if (token.tag == .function and isImageFunction(v.textOf(token))) {
+                    if (layer_image != null) return null;
+                    layer_image = v.image() orelse return null;
+                } else if (v.isAtPositionPart()) {
+                    place = v.position() orelse return null;
+                    if (v.isDelim('/')) size = v.layerSize() orelse return null;
+                } else if (v.isAtRepeat()) {
+                    tiling = v.repeats() orelse return null;
+                } else if (v.boxEdge()) |edge| {
+                    if (box_count == boxes.len) return null;
+                    boxes[box_count] = edge;
+                    box_count += 1;
+                } else final = v.color() orelse return null;
+            }
+            if (layer_image) |found| {
+                if (len == most) return null;
+                images_read[len] = found;
+                sizes[len] = size;
+                positions[len] = place;
+                repeat_list[len] = tiling;
+                origins[len] = if (box_count > 0) boxes[0] else .padding_box;
+                clips[len] = if (box_count > 1) boxes[1] else if (box_count > 0) boxes[0] else .border_box;
+                len += 1;
+            }
+            if (v.isEnd()) break;
+            if (final != null or !v.isDelim(',')) return null;
+        }
+        const b = v.builder;
+        return .{
+            .color = final orelse .transparent,
+            .images = b.keep(style.paint.Image, images_read[0..len]) orelse return null,
+            .sizes = b.keep(style.paint.LayerSize, sizes[0..len]) orelse return null,
+            .positions = b.keep(style.paint.Position, positions[0..len]) orelse return null,
+            .repeats = b.keep(Repeats, repeat_list[0..len]) orelse return null,
+            .clips = b.keep(style.paint.BoxEdge, clips[0..len]) orelse return null,
+            .origins = b.keep(style.paint.BoxEdge, origins[0..len]) orelse return null,
+        };
+    }
+
+    fn isAtComma(v: *Values) bool {
+        const token = v.peek() orelse return false;
+        return token.tag == .comma or (token.tag == .delim and v.textOf(token)[0] == ',');
+    }
+
+    fn isAtRepeat(v: *Values) bool {
+        const token = v.peek() orelse return false;
+        if (token.tag != .ident) return false;
+        for ([_][]const u8{ "repeat", "repeat-x", "repeat-y", "no-repeat", "space", "round" }) |word| {
+            if (tokenizer.eqlKeyword(v.textOf(token), word)) return true;
+        }
+        return false;
+    }
+
+    /// The arguments of `drop-shadow()` up to its closing parenthesis: two
+    /// offsets and a blur, and a color before or after them, which is the
+    /// class's `currentcolor` when it gives none (filter-effects-1
+    /// §funcdef-filter-drop-shadow).
+    fn dropShadow(v: *Values) ?style.DropShadow {
+        var cast: style.DropShadow = .{};
+        var tint: ?Color = null;
+        if (!v.isAtDistance()) tint = v.color() orelse return null;
+        cast.offset.x = v.signedLength() orelse return null;
+        cast.offset.y = v.signedLength() orelse return null;
+        if (v.isAtDistance()) cast.blur = v.length() orelse return null;
+        if (tint == null and !v.isAtDelimOrClose()) tint = v.color() orelse return null;
+        if (!v.isClose()) return null;
+        cast.color = tint orelse (v.current orelse {
+            v.context = true;
+            return null;
+        });
+        return cast;
     }
 
     /// A value of `background` or `background-image` that zui draws:
@@ -3180,14 +3936,14 @@ test "flex and its longhands set how an item grows and shrinks" {
 
 test "what zui does not map stays in the sheet and is listed" {
     const app = comptime sheet(
-        \\.a { float: left; padding: 1em; width: max-content; gap: 4px; }
+        \\.a { table-layout: fixed; padding: 1em; width: max-content; gap: 4px; }
         \\.a:hover { padding: 2px }
         \\.list > .item { color: red }
         \\@media (width > 600px) { .a { gap: 8px } }
     );
     // `1em` waits for the font size, which the class does not set.
     try expectReasons(app, &.{ .property, .context, .value, .look });
-    try std.testing.expectEqualStrings("float", app.sheet.propertyName(app.sheet.declarations[app.unmapped[0].declaration]));
+    try std.testing.expectEqualStrings("table-layout", app.sheet.propertyName(app.sheet.declarations[app.unmapped[0].declaration]));
     try std.testing.expectEqual(4, app.class("a").box.gap.?);
     try std.testing.expectEqual(1, app.classes.len);
     try std.testing.expectEqual(5, app.sheet.rules.len);
@@ -3312,7 +4068,7 @@ test "box-shadow maps one outer shadow with its color, and lists what zui cannot
     try expectReasons(app, &.{ .value, .value, .context, .value });
 }
 
-test "linear-gradient maps two stops at any angle or side as a background, and lists the rest" {
+test "linear-gradient maps two stops at any angle or side as a background, more as layers, and lists the rest" {
     const app = comptime sheet(
         \\.down { background: linear-gradient(#000, #fff) }
         \\.right { background-image: linear-gradient(to right, red 0%, blue 100%) }
@@ -3337,7 +4093,17 @@ test "linear-gradient maps two stops at any angle or side as a background, and l
     try std.testing.expectApproxEqAbs(180, app.class("rad").box.gradient.?.?.angle, 0.001);
     try std.testing.expectEqual(90, app.class("grad").box.gradient.?.?.angle);
     try std.testing.expectEqual(0, app.class("zero").box.gradient.?.?.angle);
-    try std.testing.expectEqual(6, app.unmapped.len);
+    // A third stop, a stop placed inside the line and a repeating line are
+    // layers, and leave no gradient.
+    for ([_][]const u8{ "three", "placed", "repeat" }) |name| {
+        const box = app.find(name).?.box;
+        try std.testing.expectEqual(1, box.backgrounds.?.len);
+        try std.testing.expectEqual(null, box.gradient.?);
+    }
+    try std.testing.expectEqual(3, app.class("three").box.backgrounds.?[0].image.linear.stops.len);
+    try std.testing.expect(app.class("repeat").box.backgrounds.?[0].image.linear.repeating);
+    // A corner, a hint and a space to mix in stay unmapped.
+    try std.testing.expectEqual(3, app.unmapped.len);
     for (app.unmapped) |entry| try std.testing.expectEqual(Unmapped.Reason.value, entry.reason);
 }
 
@@ -3981,6 +4747,85 @@ test "position, the insets and their shorthands, and z-index" {
     try expectSome(?i32, null, app.class("e").box.z_index);
     try expectSome(style.Inset, .{ .top = .{ .fixed = 1 }, .right = .{ .fixed = 2 }, .bottom = .{ .fixed = 3 }, .left = .{ .fixed = 2 } }, app.class("e").box.inset);
     try expectReasons(app, &.{ .value, .value, .value });
+}
+
+test "float and clear, with the logical keywords of css-logical-1" {
+    const app = comptime sheet(
+        \\.a { float: left; clear: both } .b { float: inline-end; clear: inline-start } .c { float: none; clear: right }
+        \\.d { float: center; clear: top }
+    );
+    try expectSome(style.Float, .left, app.class("a").box.float);
+    try expectSome(style.Clear, .both, app.class("a").box.clear);
+    try expectSome(style.Float, .right, app.class("b").box.float);
+    try expectSome(style.Clear, .left, app.class("b").box.clear);
+    try expectSome(style.Float, .none, app.class("c").box.float);
+    try expectSome(style.Clear, .right, app.class("c").box.clear);
+    try expectReasons(app, &.{ .value, .value });
+}
+
+test "background layers, clip paths, masks, a border's sides and drop shadows map as css-backgrounds-3, css-images-3, css-masking-1 and filter-effects-1 read them" {
+    const compiled = comptime sheet(
+        \\.layers { background: radial-gradient(circle at 30% 40%, #ff0000, #0000ff 70%) 10px 20% / 20px auto repeat-x, conic-gradient(from 45deg, red, blue 25%) center no-repeat padding-box #00ff00 }
+        \\.sized { background-image: linear-gradient(90deg, red, white 30%, blue); background-size: cover; background-position: right bottom; background-repeat: space round; background-clip: content-box; background-origin: border-box }
+        \\.triangle { clip-path: polygon(50% 0, 100% 100%, 0 100%) }
+        \\.inset { clip-path: inset(4px 2px round 3px) }
+        \\.oval { clip-path: ellipse(40% 30% at left top) }
+        \\.round { clip-path: circle(farthest-side) }
+        \\.masked { mask-image: linear-gradient(black, transparent); mask-size: 100% 50%; mask-repeat: no-repeat; mask-position: 0 100% }
+        \\.sides { border-color: red green blue }
+        \\.top { border: 3px solid #111111; border-top-color: #ff0000 }
+        \\.shadow { filter: drop-shadow(2px -3px 4px #00000080) drop-shadow(#ff0000 1px 1px) }
+    );
+    try std.testing.expectEqual(0, compiled.unmapped.len);
+    const layers = compiled.class("layers").box;
+    try std.testing.expectEqual(Color.rgb(0x00ff00), layers.background.?);
+    const two = layers.backgrounds.?;
+    try std.testing.expectEqual(2, two.len);
+    const radial = two[0].image.radial;
+    try std.testing.expect(radial.circle);
+    try std.testing.expectEqual(style.paint.Position{ .x = .share(0.3), .y = .share(0.4) }, radial.center);
+    try std.testing.expectEqual(style.Distance.share(0.7), radial.stops[1].at.?);
+    try std.testing.expectEqual(style.paint.Position{ .x = .pixels(10), .y = .share(0.2) }, two[0].position);
+    try std.testing.expectEqual(style.paint.LayerSize{ .size = .{ .width = .{ .length = .pixels(20) }, .height = .auto } }, two[0].size);
+    try std.testing.expectEqual(style.paint.Repeat.repeat, two[0].repeat_x);
+    try std.testing.expectEqual(style.paint.Repeat.no_repeat, two[0].repeat_y);
+    const conic = two[1].image.conic;
+    try std.testing.expectEqual(45, conic.from);
+    try std.testing.expectEqual(style.Distance.share(0.25), conic.stops[1].at.?);
+    try std.testing.expectEqual(style.paint.BoxEdge.padding_box, two[1].clip);
+    try std.testing.expectEqual(style.paint.Position.center, two[1].position);
+    const sized = compiled.class("sized").box.backgrounds.?[0];
+    try std.testing.expectEqual(3, sized.image.linear.stops.len);
+    try std.testing.expectEqual(style.paint.LayerSize.cover, sized.size);
+    try std.testing.expectEqual(style.paint.Position{ .x = .share(1), .y = .share(1) }, sized.position);
+    try std.testing.expectEqual(style.paint.Repeat.space, sized.repeat_x);
+    try std.testing.expectEqual(style.paint.Repeat.round, sized.repeat_y);
+    try std.testing.expectEqual(style.paint.BoxEdge.content_box, sized.clip);
+    try std.testing.expectEqual(style.paint.BoxEdge.border_box, sized.origin);
+    try std.testing.expectEqual(3, compiled.class("triangle").box.clip_path.?.?.polygon.len);
+    const inset = compiled.class("inset").box.clip_path.?.?.inset;
+    try std.testing.expectEqual(style.Distance.pixels(2), inset.left);
+    try std.testing.expectEqual(geometry.Corners.all(3), inset.radius);
+    const oval = compiled.class("oval").box.clip_path.?.?.ellipse;
+    try std.testing.expectEqual(style.paint.ShapeRadius{ .length = .share(0.4) }, oval.x);
+    try std.testing.expectEqual(style.paint.Position.top_left, oval.center);
+    try std.testing.expectEqual(style.paint.ShapeRadius.farthest_side, compiled.class("round").box.clip_path.?.?.circle.radius);
+    const mask = compiled.class("masked").box.mask.?.?;
+    try std.testing.expectEqual(style.paint.Repeat.no_repeat, mask.repeat_y);
+    try std.testing.expectEqual(style.paint.Position{ .x = .share(0), .y = .share(1) }, mask.position);
+    try std.testing.expectEqual(style.paint.BoxEdge.border_box, mask.origin);
+    // Three colors give the left side the right's, as `margin` does.
+    const sides = compiled.class("sides").box.border;
+    try std.testing.expectEqual(Color.rgb(0xff0000), sides.color.?);
+    try std.testing.expectEqual(style.BorderColors{ .top = .rgb(0xff0000), .right = .rgb(0x008000), .bottom = .rgb(0x0000ff), .left = .rgb(0x008000) }, sides.colors.?.?);
+    const top = compiled.class("top").box.border;
+    try std.testing.expectEqual(Color.rgb(0x111111), top.color.?);
+    try std.testing.expectEqual(Color.rgb(0xff0000), top.colors.?.?.top);
+    try std.testing.expectEqual(Color.rgb(0x111111), top.colors.?.?.right);
+    try std.testing.expectEqualSlices(style.Filter, &.{
+        .{ .drop_shadow = .{ .offset = .{ .x = 2, .y = -3 }, .blur = 4, .color = .rgba(0x00000080) } },
+        .{ .drop_shadow = .{ .offset = .{ .x = 1, .y = 1 }, .color = .rgb(0xff0000) } },
+    }, compiled.class("shadow").box.filter.?);
 }
 
 test "border styles, outlines, blend modes and filters map as css-backgrounds-3, css-ui-4, compositing-1 and filter-effects-1 read them" {

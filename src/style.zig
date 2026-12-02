@@ -14,6 +14,7 @@ const Color = geometry.Color;
 
 pub const BorderStyle = paint.BorderStyle;
 pub const BorderStyles = paint.BorderStyles;
+pub const BorderColors = paint.BorderColors;
 pub const Outline = paint.Outline;
 pub const Distance = paint.Distance;
 pub const Stop = paint.Stop;
@@ -73,6 +74,33 @@ pub const Display = enum(u3) {
     /// Whether its children stack as blocks.
     pub inline fn isBlock(display: Display) bool {
         return display == .block or display == .flow_root;
+    }
+};
+
+/// Which side of its containing block an element moves to, out of the flow
+/// of the blocks and lines around it: CSS's `float`, from CSS 2.2 section
+/// 9.5. Only a child of a block container floats, and the paragraphs after
+/// it in its block formatting context wrap their lines around it. A float
+/// starts a block formatting context of its own.
+pub const Float = enum(u2) { none, left, right };
+
+/// Which floats before an element it goes below: CSS's `clear`, from CSS 2.2
+/// section 9.5.2. On a block among blocks, its top border edge moves below
+/// the bottom margin edge of each such float of its block formatting
+/// context, and on a float, its top does.
+pub const Clear = enum(u2) {
+    none,
+    left,
+    right,
+    both,
+
+    /// Whether it clears floats on `side`.
+    pub fn isClearing(clear: Clear, side: Float) bool {
+        return switch (side) {
+            .none => false,
+            .left => clear == .left or clear == .both,
+            .right => clear == .right or clear == .both,
+        };
     }
 };
 
@@ -397,6 +425,10 @@ pub const Border = struct {
     /// still takes its width in layout, unlike CSS's, which computes it to
     /// 0, so that a style alone never moves a box.
     styles: BorderStyles = .solid,
+    /// A color for each side, in place of `color`, or null when every side
+    /// takes `color`. A look that sets a border's color recolors the sides
+    /// whose color is `color`.
+    colors: ?BorderColors = null,
 };
 
 /// A shadow under an element: the element's rounded rectangle, moved, grown
@@ -978,6 +1010,15 @@ pub const Box = struct {
     /// was once it is gone. Any other element ignores it.
     autofocus: bool = false,
 
+    /// Moves it to a side of its parent's content box, out of the flow of
+    /// the blocks around it, when its parent stacks its children as blocks:
+    /// CSS's `float`. Its width fits its content within that box unless it
+    /// declares one. The fields of floats come last, so that the fields
+    /// before them keep their places.
+    float: Float = .none,
+    /// The floats before it that it goes below: CSS's `clear`.
+    clear: Clear = .none,
+
     /// Whether the element declares a position or a level, which is whether
     /// the tape keeps a `Tape.Position` for it.
     pub inline fn isPositioned(box: Box) bool {
@@ -1008,13 +1049,14 @@ pub const Box = struct {
 
     /// Whether the element declares anything past rows and columns, which
     /// is whether the tape keeps a `Tape.Flexbox` for it. Baselines are
-    /// part of flexbox, though `align_cross` is in every layout, and so is
-    /// a `display` other than zui's default.
+    /// part of flexbox, though `align_cross` is in every layout, and so are
+    /// a `display` other than zui's default, a float and a clear.
     pub inline fn isFlexbox(box: Box) bool {
         return box.display != .flex or box.align_cross == .baseline or box.align_cross == .last_baseline or box.reverse or box.wrap != .nowrap or box.line_gap != 0 or box.align_content != .stretch or
             box.align_self != .auto or box.flex.grow != 0 or box.flex.shrink != 0 or box.flex.basis != .auto or
             box.order != 0 or !box.margin.isZero() or box.min_width != .auto or box.max_width != .auto or
-            box.min_height != .auto or box.max_height != .auto or box.aspect_ratio != 0 or box.box_sizing != .border_box;
+            box.min_height != .auto or box.max_height != .auto or box.aspect_ratio != 0 or box.box_sizing != .border_box or
+            box.float != .none or box.clear != .none;
     }
 
     /// Whether the element declares any of CSS grid, which is whether the
@@ -1037,7 +1079,7 @@ pub const Box = struct {
     /// Whether the element paints anything of `style/paint.zig`: a border
     /// that is not solid, an outline, background layers, or an effect.
     pub inline fn hasEffect(box: Box) bool {
-        return !box.border.styles.isSolid() or box.outline != null or box.backgrounds.len != 0 or box.isGroup();
+        return !box.border.styles.isSolid() or box.border.colors != null or box.outline != null or box.backgrounds.len != 0 or box.isGroup();
     }
 
     /// Whether what the element and everything inside it paint draws into a

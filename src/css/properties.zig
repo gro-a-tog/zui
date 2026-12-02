@@ -109,21 +109,32 @@ pub const mapped = [_]Mapping{
     .{ .property = "aspect-ratio", .target = .box, .fields = &.{"aspect_ratio"} },
     .{ .property = "backface-visibility", .target = .box, .fields = &.{"backface_visibility"} },
     .{ .property = "backdrop-filter", .target = .box, .fields = &.{"backdrop_filter"} },
-    .{ .property = "background", .target = .box, .fields = &.{ "background", "gradient" }, .in_look = true },
+    .{ .property = "background", .target = .box, .fields = &.{ "background", "gradient", "backgrounds" }, .in_look = true },
+    .{ .property = "background-clip", .target = .box, .fields = &.{"backgrounds"} },
     .{ .property = "background-color", .target = .box, .fields = &.{"background"}, .in_look = true },
-    .{ .property = "background-image", .target = .box, .fields = &.{"gradient"}, .in_look = true },
+    .{ .property = "background-image", .target = .box, .fields = &.{ "gradient", "backgrounds" }, .in_look = true },
+    .{ .property = "background-origin", .target = .box, .fields = &.{"backgrounds"} },
+    .{ .property = "background-position", .target = .box, .fields = &.{"backgrounds"} },
+    .{ .property = "background-repeat", .target = .box, .fields = &.{"backgrounds"} },
+    .{ .property = "background-size", .target = .box, .fields = &.{"backgrounds"} },
     .{ .property = "border", .target = .box, .fields = &.{"border"}, .in_look = true },
+    .{ .property = "border-bottom-color", .target = .box, .fields = &.{"border"} },
     .{ .property = "border-bottom-style", .target = .box, .fields = &.{"border"} },
     .{ .property = "border-color", .target = .box, .fields = &.{"border"}, .in_look = true },
+    .{ .property = "border-left-color", .target = .box, .fields = &.{"border"} },
     .{ .property = "border-left-style", .target = .box, .fields = &.{"border"} },
     .{ .property = "border-radius", .target = .box, .fields = &.{"radius"} },
+    .{ .property = "border-right-color", .target = .box, .fields = &.{"border"} },
     .{ .property = "border-right-style", .target = .box, .fields = &.{"border"} },
     .{ .property = "border-style", .target = .box, .fields = &.{"border"} },
+    .{ .property = "border-top-color", .target = .box, .fields = &.{"border"} },
     .{ .property = "border-top-style", .target = .box, .fields = &.{"border"} },
     .{ .property = "border-width", .target = .box, .fields = &.{"border"} },
     .{ .property = "bottom", .target = .box, .fields = &.{"inset"} },
     .{ .property = "box-shadow", .target = .box, .fields = &.{"shadow"}, .in_look = true },
     .{ .property = "box-sizing", .target = .box, .fields = &.{"box_sizing"} },
+    .{ .property = "clear", .target = .box, .fields = &.{"clear"} },
+    .{ .property = "clip-path", .target = .box, .fields = &.{"clip_path"} },
     .{ .property = "color", .target = .inherited, .fields = &.{"color"}, .in_look = true },
     .{ .property = "column-gap", .target = .box, .fields = &.{ "gap", "line_gap", "grid" } },
     .{ .property = "cursor", .target = .box, .fields = &.{"cursor"} },
@@ -136,6 +147,7 @@ pub const mapped = [_]Mapping{
     .{ .property = "flex-grow", .target = .box, .fields = &.{"flex"} },
     .{ .property = "flex-shrink", .target = .box, .fields = &.{"flex"} },
     .{ .property = "flex-wrap", .target = .box, .fields = &.{"wrap"} },
+    .{ .property = "float", .target = .box, .fields = &.{"float"} },
     .{ .property = "font-size", .target = .inherited, .fields = &.{"size"} },
     .{ .property = "font-weight", .target = .inherited, .fields = &.{"weight"} },
     .{ .property = "gap", .target = .box, .fields = &.{ "gap", "line_gap", "grid" } },
@@ -178,6 +190,10 @@ pub const mapped = [_]Mapping{
     .{ .property = "margin-left", .target = .box, .fields = &.{"margin"} },
     .{ .property = "margin-right", .target = .box, .fields = &.{"margin"} },
     .{ .property = "margin-top", .target = .box, .fields = &.{"margin"} },
+    .{ .property = "mask-image", .target = .box, .fields = &.{"mask"} },
+    .{ .property = "mask-position", .target = .box, .fields = &.{"mask"} },
+    .{ .property = "mask-repeat", .target = .box, .fields = &.{"mask"} },
+    .{ .property = "mask-size", .target = .box, .fields = &.{"mask"} },
     .{ .property = "max-height", .target = .box, .fields = &.{"max_height"} },
     .{ .property = "max-width", .target = .box, .fields = &.{"max_width"} },
     .{ .property = "min-height", .target = .box, .fields = &.{"min_height"} },
@@ -247,7 +263,8 @@ test lookup {
 test "every mapped property is a CSS property, and the lists split them" {
     for (mapped) |entry| try std.testing.expect(lookup(entry.property) != null);
     try std.testing.expectEqual(names.len, mapped.len + unmapped.len);
-    try std.testing.expect(mapping(lookup("float").?) == null);
+    try std.testing.expect(mapping(lookup("table-layout").?) == null);
+    try std.testing.expectEqualStrings("float", mapping(lookup("float").?).?.fields[0]);
     try std.testing.expectEqualStrings("display", mapping(lookup("display").?).?.fields[0]);
     try std.testing.expectEqualStrings("radius", mapping(lookup("border-radius").?).?.fields[0]);
     for (names[1..], names[0 .. names.len - 1]) |name, before| {

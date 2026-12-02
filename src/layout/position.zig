@@ -985,7 +985,7 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
         const decor_node: u32 = if (d < decors.len) decors[d].node else none;
         const n = @min(record_node, decor_node);
         const record: ?Tape.Position = if (record_node == n) records[r] else null;
-        const is_faded = decor_node == n and decors[d].opacity < 1;
+        const is_faded = decor_node == n and (decors[d].opacity < 1 or decors[d].isGroup());
         if (record_node == n) r += 1;
         if (decor_node == n) d += 1;
         if (n == 0 or scratch.isHidden(ends, n) or flexboxOf(tape, n).display == .contents) continue;
@@ -994,7 +994,8 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
         // css-position-3 section 4: a level makes a positioned element a
         // stacking context, as it does a flex or grid item, and `fixed` and
         // `sticky` always do. css-color-4 section 15: so does an opacity
-        // under one.
+        // under one, and filter-effects-1, css-masking-1 and compositing-1:
+        // so do a filter, a clip path, a mask and a blend mode.
         const is_leveled = z_index != null and (position != .static or isItem(tape, n));
         const is_context = is_leveled or position == .fixed or position == .sticky or position == .anchored or is_faded;
         if (position == .static and !is_context) continue;

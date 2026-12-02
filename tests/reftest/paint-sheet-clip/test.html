@@ -1,0 +1,28 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Each shape of clip-path from a sheet read at run time, each cutting three
+   children, the middle one wider than the box. */
+.page { flex-direction: row; padding: 10px; gap: 6px }
+.c { width: 90px; height: 90px }
+.f { width: 90px; height: 30px; background-color: #2563eb }
+.k { width: 120px; height: 30px; background-color: #f59e0b }
+.inset { clip-path: inset(10px 5px 20px 15px round 12px) }
+.circle { clip-path: circle(40%) }
+.ellipse { clip-path: ellipse(30px 40px at 40% 50%) }
+.triangle { clip-path: polygon(50% 0%, 100% 100%, 0% 100%) }
+</style>
+<div class="page">
+  <div class="c inset"><div class="f"></div><div class="k"></div><div class="f"></div></div>
+  <div class="c circle"><div class="f"></div><div class="k"></div><div class="f"></div></div>
+  <div class="c ellipse"><div class="f"></div><div class="k"></div><div class="f"></div></div>
+  <div class="c triangle"><div class="f"></div><div class="k"></div><div class="f"></div></div>
+</div>

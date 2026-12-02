@@ -25,6 +25,7 @@ pub const css = @import("css/root.zig");
 pub const edit = @import("edit.zig");
 pub const event_pass = @import("event_pass.zig");
 pub const field = @import("field.zig");
+pub const float = @import("layout/float.zig");
 pub const focus = @import("focus.zig");
 pub const geometry = @import("geometry.zig");
 pub const grid = @import("layout/grid.zig");

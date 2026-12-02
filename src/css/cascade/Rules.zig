@@ -81,6 +81,7 @@ const query = @import("../query.zig");
 const selector = @import("../selector.zig");
 const Sheet = @import("../Sheet.zig");
 const Style = @import("Style.zig");
+const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
 const tokenizer = @import("../tokenizer.zig");
 const css_values = @import("../values.zig");
@@ -129,6 +130,9 @@ layer_order: LayerOrder = .{},
 one_class: ?OneClass = null,
 /// The grid templates that restyles composed, each once.
 templates: std.ArrayList(*const grid.Template) = .empty,
+/// The background layers and masks that styles composed from their
+/// longhands, kept while the sheet stands, as `templates` keeps grids.
+painted: std.ArrayList([]const style.Background) = .empty,
 /// The `@media` and `@container` rules, and the innermost of them around
 /// each rule.
 gates: query.Gates = .{},
@@ -416,6 +420,8 @@ pub fn init(rules: *Rules, gpa: Allocator, source: []const u8, diagnostics: ?*Di
 pub fn deinit(rules: *Rules, gpa: Allocator) void {
     for (rules.templates.items) |template| gpa.destroy(template);
     rules.templates.deinit(gpa);
+    for (rules.painted.items) |layers| gpa.free(layers);
+    rules.painted.deinit(gpa);
     if (rules.one_class) |*one| one.deinit(gpa);
     gpa.free(rules.ranks);
     gpa.free(rules.runs);
@@ -452,6 +458,18 @@ pub fn internTemplate(rules: *Rules, gpa: Allocator, template: grid.Template) Al
     const made = try gpa.create(grid.Template);
     made.* = template;
     rules.templates.appendAssumeCapacity(made);
+    return made;
+}
+
+/// `layers` as a list that lives while the sheet stands, which the same
+/// list asked for again shares.
+pub fn internLayers(rules: *Rules, gpa: Allocator, layers: []const style.Background) Allocator.Error![]const style.Background {
+    for (rules.painted.items) |kept| {
+        if (Style.eqlDeep(kept, layers)) return kept;
+    }
+    try rules.painted.ensureUnusedCapacity(gpa, 1);
+    const made = try gpa.dupe(style.Background, layers);
+    rules.painted.appendAssumeCapacity(made);
     return made;
 }
 
@@ -1391,7 +1409,7 @@ test "the layer order of the example in css-cascade-5 §layer-ordering" {
     // reset.type, reset, framework.theme, framework, then the outer layer.
     try expectLayers(source, &.{ 4, 0, 3, 2, 1 });
     // A layer inside a condition that is not true takes no place.
-    try expectLayers("@supports (float: left) { @layer late { .a {} } } @layer first { .b {} } .c {}", &.{ 1, 0, 1 });
+    try expectLayers("@supports (table-layout: fixed) { @layer late { .a {} } } @layer first { .b {} } .c {}", &.{ 1, 0, 1 });
 }
 
 test "a layer first named inside @media takes its place only while the condition holds, css-cascade-5 §layer-ordering" {
@@ -1484,20 +1502,28 @@ test "declarations read into values, keywords stay keywords, values that need th
     try rules.init(testing.allocator, source, null);
     defer rules.deinit(testing.allocator);
     const apps = rules.applicationsOf(1);
-    var found: [11]Style.Property = undefined;
+    var found: [17]Style.Property = undefined;
     for (apps, &found) |app, *property| property.* = app.property;
-    try testing.expectEqualSlices(Style.Property, &.{ .padding, .row_gap, .column_gap, .background, .gradient, .color, .display, .margin_top, .margin_right, .margin_bottom, .margin_left }, &found);
+    // `background` names a color alone, and sets the lists of its layers
+    // to their initial values.
+    try testing.expectEqualSlices(Style.Property, &.{
+        .padding,         .row_gap,             .column_gap,        .background,      .gradient,          .background_image,
+        .background_size, .background_position, .background_repeat, .background_clip, .background_origin, .color,
+        .display,         .margin_top,          .margin_right,      .margin_bottom,   .margin_left,
+    }, &found);
     try testing.expectEqual(Style.Value{ .edges = .symmetric(4, 2) }, rules.values[apps[0].value]);
     try testing.expectEqual(Style.Value{ .gradient = null }, rules.values[apps[4].value]);
-    try testing.expectEqual(Style.Value.revert_layer, rules.values[apps[5].value]);
-    try testing.expectEqual(Style.Value{ .display = .grid }, rules.values[apps[6].value]);
+    try testing.expectEqual(Style.Value.initial, rules.values[apps[5].value]);
+    try testing.expectEqual(Style.Value.revert_layer, rules.values[apps[11].value]);
+    try testing.expectEqual(Style.Value{ .display = .grid }, rules.values[apps[12].value]);
     // Any element may declare `--gap` itself, so `var()` waits for it, and
     // `1em` for its font size.
     try testing.expect(rules.contextualOf(apps[1].value).needs.contains(.customs));
     try testing.expectEqual(Style.Property.column_gap, rules.contextualOf(apps[2].value).property);
-    try testing.expect(rules.contextualOf(apps[7].value).needs.contains(.font));
+    try testing.expect(rules.contextualOf(apps[13].value).needs.contains(.font));
     const c = rules.applicationsOf(3);
-    try testing.expectEqual(4, c.len);
+    // `border-color` sets the color of each side too.
+    try testing.expectEqual(8, c.len);
     try testing.expect(rules.contextualOf(c[0].value).needs.contains(.font));
     try testing.expectEqual(Style.Value.unset, rules.values[c[1].value]);
     try testing.expect(rules.contextualOf(c[2].value).needs.contains(.viewport));
@@ -1518,8 +1544,8 @@ test "rules inside @media and @container apply behind gates, and @supports is de
         \\  .b { padding: 2px }
         \\  @container card (width > 300px) { .c { padding: 3px } }
         \\}
-        \\@supports (display: grid) and (not (float: left)) { .d { padding: 4px } }
-        \\@supports (float: left) { .e { padding: 5px } }
+        \\@supports (display: grid) and (not (table-layout: fixed)) { .d { padding: 4px } }
+        \\@supports (table-layout: fixed) { .e { padding: 5px } }
         \\@supports selector(.x > .y) { .f { padding: 6px } }
         \\@scope (.x) { .g { padding: 7px } }
     ;
@@ -1557,7 +1583,7 @@ test "declarations directly inside a group rule nested in a style rule apply beh
         \\    grid-auto-flow: column;
         \\    .x { } padding: 2px;
         \\  }
-        \\  @supports (float: left) { padding: 3px }
+        \\  @supports (table-layout: fixed) { padding: 3px }
         \\  @layer top { gap: 4px }
         \\}
     ;
@@ -1573,7 +1599,7 @@ test "declarations directly inside a group rule nested in a style rule apply beh
     for (rules.applicationsOf(1), &found) |app, *property| property.* = app.property;
     try testing.expectEqualSlices(Style.Property, &.{ .grid_auto_flow, .padding }, &found);
     try testing.expectEqual(Style.Value{ .edges = .all(2) }, rules.values[rules.applicationsOf(1)[1].value]);
-    // zui does not float, so the `@supports` rule applies nothing.
+    // zui lays out no table, so the `@supports` rule applies nothing.
     try testing.expectEqual(0, rules.applicationsOf(3).len);
     // The same selector, and so the same specificity, in the layer `top`.
     try testing.expectEqual(rules.ranks[0].normal.specificity, rules.ranks[4].normal.specificity);
