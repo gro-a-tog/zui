@@ -1753,10 +1753,11 @@ pub fn isPressed(ui: *Ui, node: Node) bool {
 
 /// Whether a drag of `node` is under way: from the move that made a press
 /// on it a drag until the release. A body that asks this runs again when
-/// the answer changes, and not for each move of the drag.
+/// the answer changes, which is when the drag starts and when it ends, and
+/// not for the press before it or for each move of the drag.
 pub fn isDragging(ui: *Ui, node: Node) bool {
     if (ui.err != null) return false;
-    ui.watch(.{ .press = true });
+    ui.watch(.{ .drag = true });
     return ui.core.pointer.isDragging(ui.keyOf(node));
 }
 
