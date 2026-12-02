@@ -24,6 +24,14 @@
 //! zui's defaults, so that the sheet's layers and keywords roll back to the
 //! same values on both sides.
 //!
+//! A page whose `<meta name="sizes" content="360x300 560x300 800x300">`
+//! lists sizes is drawn and compared once at each, as `pageSizes` reads
+//! them, against `<name>@<width>x<height>.png`, and reported as a test of
+//! that name, so that a page of media and container queries is checked on
+//! each side of its breakpoints. A page whose
+//! `<meta name="prefers" content="dark">` asks for a dark color scheme
+//! gives zui's window that preference, as `pagePreferences` reads it.
+//!
 //! A page whose `<meta name="input" content="...">` holds steps has them
 //! done to both sides before the pictures are taken, as `pageInput` reads
 //! them, so that a test can show what hover, press and focus match.
@@ -126,18 +134,19 @@ pub fn main(init: std.process.Init) !void {
     inline for (tests) |entry| {
         const name = entry[0];
         const case = entry[1];
-        if (names.len == 0 or isNamed(names, name)) {
-            const result = try run(gpa, io, references, out, name, case);
+        if (names.len == 0 or isNamed(names, name)) inline for (comptime pageSizes(name)) |page_size| {
+            const picture = comptime pictureName(name, page_size);
+            const result = try run(gpa, io, references, out, name, picture, page_size.size, case);
             const known: ?[]const u8 = if (@hasDecl(case, "known_difference")) case.known_difference else null;
             const verdict: Verdict = if (known == null)
                 (if (result.isPass()) .pass else .fail)
             else
                 (if (result.isPass()) .fixed else .known);
             counts.getPtr(verdict).* += 1;
-            try report.writer.print("{s}: {s}, {f}\n", .{ name, verdict.label(), result });
+            try report.writer.print("{s}: {s}, {f}\n", .{ picture, verdict.label(), result });
             if (known) |reason| try report.writer.print("  known difference: {s}\n", .{reason});
             if (verdict == .fixed) try report.writer.print("  it passes now: delete `known_difference` from tests/reftest/{s}/test.zig\n", .{name});
-        }
+        };
     }
     try report.writer.print("{d} passed, {d} failed, {d} known to differ, {d} pass but are marked known\n", .{
         counts.get(.pass),
@@ -151,11 +160,16 @@ pub fn main(init: std.process.Init) !void {
     if (counts.get(.fail) != 0 or counts.get(.fixed) != 0) std.process.exit(1);
 }
 
-/// Draws one test with zui, compares it with its reference, and writes the
-/// three pictures.
-fn run(gpa: Allocator, io: Io, references: Io.Dir, out: Io.Dir, comptime name: []const u8, comptime Test: type) !compare.Result {
+/// Draws one test with zui in a window of `window_size`, compares it with
+/// its reference `picture`, and writes the three pictures.
+fn run(gpa: Allocator, io: Io, references: Io.Dir, out: Io.Dir, comptime name: []const u8, comptime picture: []const u8, window_size: zui.geometry.Size, comptime Test: type) !compare.Result {
     var none: void = {};
-    var window: zui.Window(Backend) = try .initShared(gpa, io, &none, Page(Test), .{}, .{ .size = size, .background = white, .sheet = comptime pageSheet(name) }, text_options);
+    var window: zui.Window(Backend) = try .initShared(gpa, io, &none, Page(Test), .{}, .{
+        .size = window_size,
+        .background = white,
+        .sheet = comptime pageSheet(name),
+        .preferences = comptime pagePreferences(name),
+    }, text_options);
     defer window.deinit();
     try window.frame();
     try act(&window, comptime pageInput(name));
@@ -165,13 +179,13 @@ fn run(gpa: Allocator, io: Io, references: Io.Dir, out: Io.Dir, comptime name: [
         .pixels = window.renderer.pixels(),
     };
 
-    const bytes = references.readFileAlloc(io, name ++ ".png", gpa, .limited(64 << 20)) catch |err|
-        std.process.fatal("cannot read the reference {s}.png: {t}", .{ name, err });
+    const bytes = references.readFileAlloc(io, picture ++ ".png", gpa, .limited(64 << 20)) catch |err|
+        std.process.fatal("cannot read the reference {s}.png: {t}", .{ picture, err });
     defer gpa.free(bytes);
     var reference = try zui.image.decode(gpa, bytes);
     defer reference.deinit(gpa);
     if (reference.width != actual.width or reference.height != actual.height) {
-        std.process.fatal("{s}: the reference is {d}x{d} and zui drew {d}x{d}", .{ name, reference.width, reference.height, actual.width, actual.height });
+        std.process.fatal("{s}: the reference is {d}x{d} and zui drew {d}x{d}", .{ picture, reference.width, reference.height, actual.width, actual.height });
     }
     const expected: compare.Picture = .{ .width = reference.width, .height = reference.height, .pixels = reference.pixels };
 
@@ -183,9 +197,9 @@ fn run(gpa: Allocator, io: Io, references: Io.Dir, out: Io.Dir, comptime name: [
     defer gpa.free(diff);
     paintDifference(diff, expected, marks);
 
-    try zui.image.writePngFile(gpa, io, out, name ++ ".zui.png", actual.width, actual.height, actual.pixels);
-    try zui.image.writePngFile(gpa, io, out, name ++ ".webkit.png", expected.width, expected.height, expected.pixels);
-    try zui.image.writePngFile(gpa, io, out, name ++ ".diff.png", actual.width, actual.height, diff);
+    try zui.image.writePngFile(gpa, io, out, picture ++ ".zui.png", actual.width, actual.height, actual.pixels);
+    try zui.image.writePngFile(gpa, io, out, picture ++ ".webkit.png", expected.width, expected.height, expected.pixels);
+    try zui.image.writePngFile(gpa, io, out, picture ++ ".diff.png", actual.width, actual.height, diff);
     return result;
 }
 
@@ -218,6 +232,62 @@ fn pageSheet(comptime name: []const u8) ?[]const u8 {
         const start = (std.mem.find(u8, page, open_tag) orelse return null) + open_tag.len;
         const end = std.mem.findPos(u8, page, start, "</style>") orelse @compileError(name ++ "/test.html: the sheet has no </style>");
         return page[start..end];
+    }
+}
+
+/// A size a page is drawn at, and whether the page named it, which gives
+/// its picture the size in its name.
+const PageSize = struct {
+    size: zui.geometry.Size,
+    is_named: bool,
+};
+
+/// The sizes of the `<meta name="sizes" content="...">` of test `name`'s
+/// page, split by spaces, each `<width>x<height>` in whole pixels, or
+/// `size` alone for a page with none. `reference.py` reads the same line.
+fn pageSizes(comptime name: []const u8) []const PageSize {
+    comptime {
+        const page = @embedFile(name ++ "/test.html");
+        @setEvalBranchQuota(20 * page.len);
+        const open_tag = "<meta name=\"sizes\" content=\"";
+        const start = (std.mem.find(u8, page, open_tag) orelse return &.{.{ .size = size, .is_named = false }}) + open_tag.len;
+        const end = std.mem.findScalarPos(u8, page, start, '"') orelse @compileError(name ++ "/test.html: the sizes have no closing quote");
+        var sizes: []const PageSize = &.{};
+        var parts = std.mem.tokenizeScalar(u8, page[start..end], ' ');
+        while (parts.next()) |part| {
+            const x = std.mem.findScalar(u8, part, 'x') orelse @compileError(name ++ ": " ++ part ++ " is no size");
+            const width = std.fmt.parseInt(u16, part[0..x], 10) catch @compileError(name ++ ": " ++ part);
+            const height = std.fmt.parseInt(u16, part[x + 1 ..], 10) catch @compileError(name ++ ": " ++ part);
+            sizes = sizes ++ .{PageSize{ .size = .{ .w = width, .h = height }, .is_named = true }};
+        }
+        const final = sizes[0..sizes.len].*;
+        return &final;
+    }
+}
+
+/// The name of the picture of test `name` at `page_size`.
+fn pictureName(comptime name: []const u8, comptime page_size: PageSize) []const u8 {
+    if (!page_size.is_named) return name;
+    return std.fmt.comptimePrint("{s}@{d}x{d}", .{ name, page_size.size.w, page_size.size.h });
+}
+
+/// The preferences the `<meta name="prefers" content="...">` of test
+/// `name`'s page asks for: `dark` for a dark color scheme.
+fn pagePreferences(comptime name: []const u8) zui.css.query.Preferences {
+    comptime {
+        const page = @embedFile(name ++ "/test.html");
+        @setEvalBranchQuota(20 * page.len);
+        const open_tag = "<meta name=\"prefers\" content=\"";
+        const start = (std.mem.find(u8, page, open_tag) orelse return .{}) + open_tag.len;
+        const end = std.mem.findScalarPos(u8, page, start, '"') orelse @compileError(name ++ "/test.html: the preferences have no closing quote");
+        var preferences: zui.css.query.Preferences = .{};
+        var words = std.mem.tokenizeScalar(u8, page[start..end], ' ');
+        while (words.next()) |word| {
+            if (std.mem.eql(u8, word, "dark")) {
+                preferences.color_scheme = .dark;
+            } else @compileError(name ++ "/test.html: no preference is named " ++ word);
+        }
+        return preferences;
     }
 }
 
@@ -297,11 +367,14 @@ fn checkListed(io: Io, references: Io.Dir) !void {
     var iterator = references.iterate();
     while (try iterator.next(io)) |entry| {
         if (!std.mem.endsWith(u8, entry.name, ".png")) continue;
-        const name = entry.name[0 .. entry.name.len - ".png".len];
+        const picture = entry.name[0 .. entry.name.len - ".png".len];
+        const name = picture[0 .. std.mem.findScalar(u8, picture, '@') orelse picture.len];
         if (!isListed(name)) std.process.fatal("tests/reftest/{s} has a test.html and no test.zig", .{name});
     }
     inline for (tests) |entry| {
-        references.access(io, entry[0] ++ ".png", .{}) catch
-            std.process.fatal("tests/reftest/{s} has a test.zig and no test.html", .{entry[0]});
+        inline for (comptime pageSizes(entry[0])) |page_size| {
+            references.access(io, comptime pictureName(entry[0], page_size) ++ ".png", .{}) catch
+                std.process.fatal("tests/reftest/{s} has a test.zig and no test.html", .{entry[0]});
+        }
     }
 }

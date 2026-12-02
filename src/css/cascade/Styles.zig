@@ -58,6 +58,23 @@
 //! target, so that the pointer finds it. What the sheet gave the targets
 //! goes back before each restyle with no body, as the columns do.
 //!
+//! A rule inside `@media` or `@container` applies while the conditions
+//! around it hold, as `Rules.gates` keeps them: restyling an element
+//! applies only its entries whose gates are open. The media gates follow
+//! the window: `noteEnvironment` hears of a new size, scale or preference
+//! and evaluates them again, and when one opened or shut it restyles alone
+//! each element with an entry behind it, in the views whose entries sit
+//! behind it, with no body. A change that opens or shuts no gate restyles
+//! nothing. A container gate is open for an element when the query
+//! container it finds answers the query (css-conditional-5
+//! §container-rule). Each view keeps its query containers, which the
+//! cascade of `container-type` and `container-name` makes, with the size
+//! of each one's content box at its last layout, and its elements whose
+//! entries sit behind a container gate. Style and layout interleave as
+//! css-contain-3 has it: after a layout, `requery` takes each container's
+//! size, and when one changed it restyles the elements whose open entries
+//! changed with it, for the window to lay them out again.
+//!
 //! Modelled on `match.Matched`, whose lists keep their capacity between
 //! frames as `std.ArrayList.clearRetainingCapacity` lets them, so that a
 //! steady frame allocates nothing here.
@@ -73,6 +90,7 @@ const Seen = @import("../invalidate/Seen.zig");
 const Sets = @import("../invalidate/Sets.zig");
 const state_looks = @import("../invalidate/looks.zig");
 const Motions = @import("../Motions.zig");
+const query = @import("../query.zig");
 const tree = @import("../tree.zig");
 const Sheet = @import("../Sheet.zig");
 const Rules = @import("Rules.zig");
@@ -121,6 +139,21 @@ scratch: std.ArrayList(u32) = .empty,
 /// What the targets the sheet changed in a view held before a restyle
 /// with no body put them back.
 targets_before: std.ArrayList(TargetLooks) = .empty,
+/// For each gate of the sheet, whether it is open. Only the media gates
+/// use it: a container gate is open for one element and shut for another.
+media_open: []bool = &.{},
+/// What the window was when the media gates were last evaluated, or null
+/// before the first time.
+environment: ?query.Environment = null,
+/// The bits of the media gates that opened or shut since the elements
+/// behind them were restyled, which a restyle that ran out of memory
+/// leaves for the next.
+flipped: u64 = 0,
+/// Whether a query container changed its size, its type or its names
+/// since the elements that query one were last checked.
+has_container_change: bool = false,
+/// The entries of the element being restyled whose gates are open.
+open: std.ArrayList(u32) = .empty,
 
 pub const View = struct {
     /// The view's `renders` when its elements were last restyled, or null
@@ -147,8 +180,22 @@ pub const View = struct {
     followers: std.ArrayList(Follower) = .empty,
     /// What the elements declared for selectors when its body last ran.
     declared: Declared = .{},
+    /// The bits of the gates its elements' entries sit behind, which a
+    /// change of a media gate reaches it through.
+    reach: u64 = 0,
+    /// Its elements that are query containers, in declaration order, and
+    /// those of the restyle before, which a container's size is carried
+    /// over from while its view waits for layout.
+    containers: std.ArrayList(QueryContainer) = .empty,
+    last_containers: std.ArrayList(QueryContainer) = .empty,
+    /// Its elements with entries behind a container gate, in declaration
+    /// order.
+    queried: std.ArrayList(Queried) = .empty,
 
     fn deinit(view: *View, gpa: Allocator) void {
+        view.containers.deinit(gpa);
+        view.last_containers.deinit(gpa);
+        view.queried.deinit(gpa);
         view.motions.deinit(gpa);
         view.saved.deinit(gpa);
         view.last_saved.deinit(gpa);
@@ -182,6 +229,25 @@ pub const Saved = struct {
     fn style(saved: *const Saved) Style {
         return Style.fromColumns(saved.layout, saved.paint, saved.decor).withRecords(saved.records);
     }
+};
+
+/// An element that is a query container, and the size of its content box
+/// at its last layout, or null before one.
+pub const QueryContainer = struct {
+    node: u32,
+    container: query.Container,
+    size: ?geometry.Size,
+
+    fn isSame(a: QueryContainer, b: QueryContainer) bool {
+        return a.node == b.node and std.meta.eql(a.container, b.container);
+    }
+};
+
+/// An element with entries behind a container gate, and a hash of those of
+/// its entries that were open when it was last restyled.
+pub const Queried = struct {
+    node: u32,
+    open: u64,
 };
 
 /// A target the sheet changed, or added where `original` is null.
@@ -237,6 +303,12 @@ pub const Stats = struct {
     rematched: u64 = 0,
     /// Elements restyled alone, with no restyle of their view.
     alone: u64 = 0,
+    /// Elements restyled alone because a media gate around one of their
+    /// entries opened or shut.
+    conditioned: u64 = 0,
+    /// Elements restyled alone after a layout gave a query container they
+    /// query another size.
+    requeried: u64 = 0,
 };
 
 /// Creates the styles of a window from `source`. On `error.ParseCss`,
@@ -250,6 +322,9 @@ pub fn create(gpa: Allocator, source: []const u8, diagnostics: ?*Diagnostics) Er
     styles.motions = try .init(gpa, &styles.rules);
     errdefer styles.motions.deinit(gpa);
     styles.sets = try .init(gpa, &styles.rules.index);
+    errdefer styles.sets.deinit(gpa);
+    styles.media_open = try gpa.alloc(bool, styles.rules.gates.gates.len);
+    @memset(styles.media_open, false);
     return styles;
 }
 
@@ -268,6 +343,8 @@ pub fn destroy(styles: *Styles, gpa: Allocator) void {
     styles.applicable.deinit(gpa);
     styles.scratch.deinit(gpa);
     styles.targets_before.deinit(gpa);
+    styles.open.deinit(gpa);
+    gpa.free(styles.media_open);
     styles.rules.deinit(gpa);
     gpa.destroy(styles);
 }
@@ -314,6 +391,18 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics) Er
         next.deinit(gpa);
         return err;
     };
+    const next_open = gpa.alloc(bool, next.gates.gates.len) catch |err| {
+        var sets = next_sets;
+        sets.deinit(gpa);
+        next_motions.deinit(gpa);
+        next.deinit(gpa);
+        return err;
+    };
+    @memset(next_open, false);
+    gpa.free(styles.media_open);
+    styles.media_open = next_open;
+    styles.environment = null;
+    styles.flipped = 0;
     styles.motions.deinit(gpa);
     styles.motions = next_motions;
     styles.sets.deinit(gpa);
@@ -349,6 +438,10 @@ pub fn forget(styles: *Styles, row: u32) void {
     view.targets.clearRetainingCapacity();
     view.followers.clearRetainingCapacity();
     view.declared.forget();
+    view.reach = 0;
+    view.containers.clearRetainingCapacity();
+    view.last_containers.clearRetainingCapacity();
+    view.queried.clearRetainingCapacity();
 }
 
 /// Finds the rules of the views whose bodies ran, or of every view after a
@@ -358,11 +451,228 @@ pub fn forget(styles: *Styles, row: u32) void {
 /// view whose texts took another color alone.
 pub fn restyle(styles: *Styles, core: *Core) Allocator.Error!void {
     styles.pass +%= 1;
+    styles.flipped |= styles.followEnvironment(core);
     try styles.matched.input.refresh(core.gpa, core);
     try styles.matched.refresh(core.gpa, core, &styles.rules.index);
     for (styles.matched.rematched.items) |row| try styles.restyleView(core, row);
     try styles.followBodies(core);
     if (styles.has_input_change) try styles.followInput(core);
+    if (styles.flipped != 0) try styles.restyleReached(core);
+}
+
+/// What a media query reads of `core`.
+fn environmentOf(core: *const Core) query.Environment {
+    return .{ .width = core.scene.viewport.w, .height = core.scene.viewport.h, .scale = core.scene.scale, .preferences = core.preferences };
+}
+
+/// Evaluates the media gates again when the window changed since they
+/// were last evaluated, and returns the bits of those that opened or shut.
+fn followEnvironment(styles: *Styles, core: *const Core) u64 {
+    if (!styles.rules.gates.has_media) return 0;
+    const environment = environmentOf(core);
+    if (styles.environment) |was| {
+        if (was.eql(environment)) return 0;
+    }
+    styles.environment = environment;
+    return styles.rules.gates.evaluateMedia(environment, styles.media_open);
+}
+
+/// Follows a change of the window's size, scale or preferences, which the
+/// window tells of: restyles alone, with no body, each element with an
+/// entry behind a media gate that opened or shut, and marks its view for
+/// what that changed. A change that opens or shuts no gate does nothing
+/// more, and a sheet with no `@media` rule not even that. Running out of
+/// memory leaves the change to a restyle after a run of the root.
+pub fn noteEnvironment(styles: *Styles, core: *Core) void {
+    styles.flipped |= styles.followEnvironment(core);
+    if (styles.flipped == 0) return;
+    styles.pass +%= 1;
+    styles.restyleReached(core) catch core.invalidate(Core.root);
+}
+
+/// Restyles alone each element with an entry behind a gate of `flipped`,
+/// in the views that this pass has not restyled whole and whose bodies did
+/// not run since their last restyle, which restyles them all next.
+fn restyleReached(styles: *Styles, core: *Core) Allocator.Error!void {
+    const flipped = styles.flipped;
+    const renders = core.views.items(.renders);
+    for (0..styles.views.items.len) |i| {
+        const row: u32 = @intCast(i);
+        const view = &styles.views.items[row];
+        if (view.reach & flipped == 0 or view.pass == styles.pass) continue;
+        if (view.renders == null or row >= renders.len or view.renders != renders[row]) continue;
+        if (row >= styles.matched.views.items.len or styles.matched.views.items[row].stamp == null) continue;
+        const kinds = core.views.items(.tape)[row].nodes.items(.kind);
+        for (0..kinds.len) |n| {
+            const node: u32 = @intCast(n);
+            switch (kinds[node]) {
+                .text, .icon => continue,
+                .box, .slot => {},
+            }
+            const element: tree.Element = .{ .view = row, .node = node };
+            for (styles.matched.rulesOf(element)) |entry| {
+                if (styles.rules.gates.chainOf(styles.rules.index.entries[entry].rule) & flipped == 0) continue;
+                styles.stats.conditioned += 1;
+                try styles.restyleElement(core, element);
+                break;
+            }
+            // A change of the group it hands down restyled its view whole.
+            if (styles.views.items[row].pass == styles.pass) break;
+        }
+    }
+    styles.flipped = 0;
+    try styles.restyleQueued(core);
+}
+
+/// After a layout, takes the size of each query container's content box,
+/// and when a container changed, restyles alone each element behind a
+/// container gate whose open entries changed with it. Returns whether it
+/// restyled any, which the window lays out again. A sheet with no
+/// `@container` rule does nothing here.
+pub fn requery(styles: *Styles, core: *Core) Allocator.Error!bool {
+    if (!styles.rules.gates.has_container) return false;
+    const views = core.views.slice();
+    for (styles.views.items, 0..) |*view, row| {
+        if (view.renders == null or view.containers.items.len == 0) continue;
+        const tape = &views.items(.tape)[row];
+        for (view.containers.items) |*record| {
+            const size = contentSize(tape, record.node);
+            if (record.size) |was| {
+                if (was.w == size.w and was.h == size.h) continue;
+            }
+            record.size = size;
+            styles.has_container_change = true;
+        }
+    }
+    if (!styles.has_container_change) return false;
+    styles.has_container_change = false;
+    styles.pass +%= 1;
+    var has_restyled = false;
+    for (0..styles.views.items.len) |i| {
+        const row: u32 = @intCast(i);
+        var k: usize = 0;
+        while (k < styles.views.items[row].queried.items.len) : (k += 1) {
+            const view = &styles.views.items[row];
+            if (view.renders != views.items(.renders)[row]) break;
+            const record = view.queried.items[k];
+            const element: tree.Element = .{ .view = row, .node = record.node };
+            const opened = try styles.openOf(core, element, styles.matched.rulesOf(element));
+            if (hashOf(opened.entries) == record.open) continue;
+            styles.stats.requeried += 1;
+            has_restyled = true;
+            try styles.restyleElement(core, element);
+            if (styles.views.items[row].pass == styles.pass) break;
+        }
+    }
+    try styles.restyleQueued(core);
+    return has_restyled;
+}
+
+/// The size of the content box of element `node` of `tape` at its last
+/// layout: its box less its border and padding.
+fn contentSize(tape: *const Tape, node: u32) geometry.Size {
+    const nodes = tape.nodes.slice();
+    const rect = nodes.items(.rect)[node];
+    const inset = nodes.items(.layout)[node].padding;
+    return .{ .w = @max(rect.w - inset.left - inset.right, 0), .h = @max(rect.h - inset.top - inset.bottom, 0) };
+}
+
+fn hashOf(entries: []const u32) u64 {
+    return std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(entries));
+}
+
+/// The entries of one element whose gates are open, the bits of the gates
+/// any of its entries sit behind, and whether one sat behind a container
+/// gate that asked for a container.
+const Opened = struct {
+    entries: []const u32,
+    reach: u64 = 0,
+    is_queried: bool = false,
+};
+
+/// The entries among `entries` of `element` whose gates are open, which
+/// hold until the next call. A sheet with no gate opens them all.
+fn openOf(styles: *Styles, core: *const Core, element: tree.Element, entries: []const u32) Allocator.Error!Opened {
+    const gates = &styles.rules.gates;
+    if (gates.gates.len == 0) return .{ .entries = entries };
+    styles.open.clearRetainingCapacity();
+    try styles.open.ensureTotalCapacity(core.gpa, entries.len);
+    var finder: Finder = .{ .styles = styles, .core = core, .element = element };
+    var reach: u64 = 0;
+    for (entries) |entry| {
+        const gate = styles.rules.gateOf(entry);
+        if (gate != query.Gates.none) {
+            reach |= gates.gates[gate].chain;
+            if (!gates.isOpen(gate, styles.media_open, &finder)) continue;
+        }
+        styles.open.appendAssumeCapacity(entry);
+    }
+    return .{ .entries = styles.open.items, .reach = reach, .is_queried = finder.has_asked };
+}
+
+/// Finds the query container a container condition of `element` asks for:
+/// the nearest ancestor that is one of that name, with containment along
+/// the axes it reads (css-conditional-5 §query-container).
+const Finder = struct {
+    styles: *const Styles,
+    core: *const Core,
+    element: tree.Element,
+    has_asked: bool = false,
+
+    pub fn find(finder: *Finder, name: u64, axes: query.Node.Axes) ?geometry.Size {
+        finder.has_asked = true;
+        const views = finder.styles.views.items;
+        var ancestors: tree.Ancestors = .init(finder.core, finder.element);
+        while (ancestors.next()) |up| {
+            if (up.view >= views.len) continue;
+            const list = views[up.view].containers.items;
+            const at = std.sort.binarySearch(QueryContainer, list, up.node, orderContainer) orelse continue;
+            if (!list[at].container.answers(name, axes)) continue;
+            return list[at].size;
+        }
+        return null;
+    }
+};
+
+fn orderContainer(node: u32, record: QueryContainer) std.math.Order {
+    return std.math.order(node, record.node);
+}
+
+fn orderQueried(node: u32, record: Queried) std.math.Order {
+    return std.math.order(node, record.node);
+}
+
+/// What the declarations of `container-type`, `container-name` and
+/// `container` among `entries` make of an element, each longhand taken
+/// from the declaration of the largest rank, or null when it is no query
+/// container.
+fn containerOf(rules: *const Rules, entries: []const u32) ?query.Container {
+    if (rules.container_applications.len == 0) return null;
+    var kind: ?struct { Rules.Rank, query.Container.Kind } = null;
+    var names: ?struct { Rules.Rank, query.Container } = null;
+    for (entries) |entry| {
+        const ranks = rules.ranks[entry];
+        for (rules.containersOf(entry)) |application| {
+            var rank = if (application.is_important) ranks.important else ranks.normal;
+            rank.order = application.order;
+            if (application.sets_kind and (kind == null or kind.?[0].isBelow(rank))) kind = .{ rank, application.value.kind };
+            if (application.sets_names and (names == null or names.?[0].isBelow(rank))) names = .{ rank, application.value };
+        }
+    }
+    var container: query.Container = if (names) |found| found[1] else .{};
+    container.kind = if (kind) |found| found[1] else .normal;
+    if (container.kind == .normal and container.names_len == 0) return null;
+    return container;
+}
+
+/// The size a container at `node` of view `row` is queried at: its content
+/// box when its view is laid out, and else what its record held at the
+/// restyle before.
+fn sizeOf(core: *const Core, row: u32, view: *const View, node: u32) ?geometry.Size {
+    if (!core.views.items(.dirty)[row].layout) return contentSize(&core.views.items(.tape)[row], node);
+    const last = view.last_containers.items;
+    const at = std.sort.binarySearch(QueryContainer, last, node, orderContainer) orelse return null;
+    return last[at].size;
 }
 
 /// Sends the sets of what each body that ran changed in what its elements
@@ -431,6 +741,10 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
     view.renders = renders;
     view.pass = styles.pass;
     styles.stats.views += 1;
+    std.mem.swap(std.ArrayList(QueryContainer), &view.containers, &view.last_containers);
+    view.containers.clearRetainingCapacity();
+    view.queried.clearRetainingCapacity();
+    view.reach = 0;
 
     const nodes = tape.nodes.slice();
     const kinds = nodes.items(.kind);
@@ -473,7 +787,13 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
             last += 1;
         }
         const element: tree.Element = .{ .view = row, .node = node };
-        const entries = styles.matched.rulesOf(element);
+        const opened = try styles.openOf(core, element, styles.matched.rulesOf(element));
+        const entries = opened.entries;
+        view.reach |= opened.reach;
+        if (opened.is_queried) try view.queried.append(gpa, .{ .node = node, .open = hashOf(entries) });
+        if (containerOf(&styles.rules, entries)) |container| {
+            try view.containers.append(gpa, .{ .node = node, .container = container, .size = sizeOf(core, row, view, node) });
+        }
         var looks: ?state_looks.Looks = null;
         if (entries.len != 0 or was_saved) {
             // The decor the element has now: what the last sheet gave it, or
@@ -526,6 +846,11 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
     }
     try view.groups.resize(gpa, nodes.len);
     @memcpy(view.groups.items, groups[0..nodes.len]);
+    // A container that changed is queried again after the next layout.
+    if (!haveSameContainers(view.containers.items, view.last_containers.items)) {
+        styles.has_container_change = true;
+        change = .layout;
+    }
     // A target the sheet changed has a record only once paint reaches it.
     if (!has_run and styles.haveTargetsMoved(tape, view)) change = change.max(.paint);
     try inherit.mark(core, row, change);
@@ -791,7 +1116,12 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
     const parent = nodes.items(.parent)[node];
     const outer = if (parent == node) core.handed.items[row].group else view.groups.items[parent];
 
-    const entries = styles.matched.rulesOf(element);
+    const opened = try styles.openOf(core, element, styles.matched.rulesOf(element));
+    const entries = opened.entries;
+    view.reach |= opened.reach;
+    try setQueried(gpa, view, node, if (opened.is_queried) hashOf(entries) else null);
+    const has_new_container = try setContainer(gpa, core, row, view, node, containerOf(&styles.rules, entries));
+    if (has_new_container) styles.has_container_change = true;
     var styled: state_looks.Styled = .{ .computed = declared_style };
     var own = attached;
     if (entries.len != 0) {
@@ -803,6 +1133,7 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
     if (group != view.groups.items[node]) return styles.restyleView(core, row);
 
     var change = try putAlone(gpa, tape, view, &declared, saved_at, &declared_style, found, &styled.computed);
+    if (has_new_container) change = .layout;
     if (try styles.retarget(gpa, core, tape, view, element, styled.looks)) change = change.max(.paint);
     try setFollower(gpa, view, node, styled.follows);
     if (styled.follows.count() != 0) styles.has_followers = true;
@@ -823,6 +1154,52 @@ fn retarget(styles: *Styles, gpa: Allocator, core: *const Core, tape: *Tape, vie
     const after: ?TargetLooks = if (tape.targetOf(node)) |i| .of(tape.targets.items[i]) else null;
     if (before == null or after == null) return before != null or after != null;
     return !before.?.eql(after.?);
+}
+
+/// Keeps in `view` the hash of the open entries of element `node`, or
+/// that it has none behind a container gate.
+fn setQueried(gpa: Allocator, view: *View, node: u32, open: ?u64) Allocator.Error!void {
+    const list = &view.queried;
+    const at = std.sort.lowerBound(Queried, list.items, node, orderQueried);
+    const is_kept = at < list.items.len and list.items[at].node == node;
+    if (open) |hash| {
+        if (is_kept) {
+            list.items[at].open = hash;
+        } else {
+            try list.insert(gpa, at, .{ .node = node, .open = hash });
+        }
+    } else if (is_kept) {
+        _ = list.orderedRemove(at);
+    }
+}
+
+/// Keeps in `view` that element `node` is the query container `container`,
+/// or none, and returns whether that changed.
+fn setContainer(gpa: Allocator, core: *const Core, row: u32, view: *View, node: u32, container: ?query.Container) Allocator.Error!bool {
+    const list = &view.containers;
+    const at = std.sort.lowerBound(QueryContainer, list.items, node, orderContainer);
+    const is_kept = at < list.items.len and list.items[at].node == node;
+    const found = container orelse {
+        if (!is_kept) return false;
+        _ = list.orderedRemove(at);
+        return true;
+    };
+    if (is_kept) {
+        if (std.meta.eql(list.items[at].container, found)) return false;
+        list.items[at].container = found;
+        return true;
+    }
+    const size: ?geometry.Size = if (core.views.items(.dirty)[row].layout) null else contentSize(&core.views.items(.tape)[row], node);
+    try list.insert(gpa, at, .{ .node = node, .container = found, .size = size });
+    return true;
+}
+
+fn haveSameContainers(a: []const QueryContainer, b: []const QueryContainer) bool {
+    if (a.len != b.len) return false;
+    for (a, b) |x, y| {
+        if (!x.isSame(y)) return false;
+    }
+    return true;
 }
 
 /// Keeps in `view` that the columns of element `node` follow `states`, or

@@ -10,9 +10,17 @@
 //! has: a background, a gradient, a text color, and the color of a border
 //! or a shadow that keeps the size the class gives it. The declarations
 //! that follow a rule nested in a class's rule belong to the class too.
-//! Every other rule, such as `.list > .item` or one inside `@media`,
-//! stays in `Compiled.sheet` for the cascade to come, since it matches
-//! against the tree and so would cost work every frame.
+//! Every other rule, such as `.list > .item`, stays in `Compiled.sheet`
+//! for the cascade to come, since it matches against the tree and so would
+//! cost work every frame.
+//!
+//! A class's rules inside `@media`, at the top or nested in the class's own
+//! rule, are conditions beside it: `Compiled.class` leaves them out, and
+//! `Compiled.queried` folds a constant for each outcome of them in the
+//! compiler, as if the rules of the conditions that hold were written in
+//! their place, and evaluates the conditions at run time to pick one
+//! (mediaqueries-5). So a class under a breakpoint still costs one
+//! constant.
 //!
 //! A declaration whose property or value zui does not map yet, such as
 //! `float: left` or `width: max-content`, is kept in the sheet and listed
@@ -73,6 +81,7 @@ const style = @import("../style.zig");
 const text = @import("../text.zig");
 const colors = @import("color.zig");
 const properties = @import("properties.zig");
+const query = @import("query.zig");
 const selector = @import("selector.zig");
 const Sheet = @import("Sheet.zig");
 const tokenizer = @import("tokenizer.zig");
@@ -313,10 +322,48 @@ pub const Compiled = struct {
     /// The class `name`. A name the sheet does not define is a compile
     /// error.
     pub fn class(comptime compiled: Compiled, comptime name: []const u8) Class {
-        const found = comptime for (compiled.classes) |named| {
-            if (std.mem.eql(u8, named.name, name)) break named.class;
-        } else @compileError("the sheet has no class '." ++ name ++ "'");
+        const found = comptime compiled.find(name) orelse @compileError("the sheet has no class '." ++ name ++ "'");
         return found;
+    }
+
+    fn find(compiled: Compiled, name: []const u8) ?Class {
+        for (compiled.classes) |named| {
+            if (std.mem.eql(u8, named.name, name)) return named.class;
+        }
+        return null;
+    }
+
+    /// The class `name` with its `@media` rules as conditions: a constant
+    /// for each outcome of them, folded in the compiler from the sheet of
+    /// a compile-time `sheet`. A name that no rule, inside a condition or
+    /// out, defines is a compile error, and so is a class under more than
+    /// `Queried.max_conditions` conditions.
+    pub fn queried(comptime compiled: Compiled, comptime name: []const u8) Queried {
+        comptime {
+            const parsed = compiled.sheet;
+            const rules = conditionsOf(&parsed, name);
+            if (rules.len > Queried.max_conditions) @compileError(std.fmt.comptimePrint("the class '.{s}' is under {d} @media rules, more than {d}", .{ name, rules.len, Queried.max_conditions }));
+            var outcomes: [@as(usize, 1) << rules.len]Class = undefined;
+            var is_defined = false;
+            for (&outcomes, 0..) |*outcome, holds| {
+                const found = compileIn(parsed, .{ .rules = rules, .holds = holds }).find(name);
+                if (found != null) is_defined = true;
+                outcome.* = found orelse .{};
+            }
+            if (!is_defined) @compileError("the sheet has no class '." ++ name ++ "'");
+            var conditions: [rules.len]Queried.Condition = undefined;
+            for (&conditions, rules) |*condition, rule| {
+                var room: [Queried.max_nodes]query.Node = undefined;
+                var nodes: query.parse.Buffer = .{ .items = &room };
+                const root = query.parse.media(&parsed, parsed.rules[rule].prelude, &nodes);
+                if (nodes.len > room.len) @compileError("a @media rule of the class '." ++ name ++ "' has too long a condition");
+                const final_nodes = room[0..nodes.len].*;
+                condition.* = .{ .nodes = &final_nodes, .root = root };
+            }
+            const final_outcomes = outcomes;
+            const final_conditions = conditions;
+            return .{ .conditions = &final_conditions, .outcomes = &final_outcomes };
+        }
     }
 
     /// Frees what `compile` allocated. The sheet stays its owner's.
@@ -331,11 +378,111 @@ pub const Compiled = struct {
     }
 };
 
+/// A class whose `@media` rules are conditions beside it, with a constant
+/// for each outcome of them, which `Compiled.queried` folds in the
+/// compiler.
+pub const Queried = struct {
+    conditions: []const Condition,
+    /// The class of each outcome: bit `i` of an outcome's index says
+    /// whether condition `i` holds.
+    outcomes: []const Class,
+
+    /// The most conditions one class is under, which make 16 outcomes.
+    pub const max_conditions = 4;
+    /// The most nodes one condition parses into.
+    const max_nodes = 64;
+
+    /// The media query list of one `@media` rule.
+    pub const Condition = struct {
+        nodes: []const query.Node,
+        root: u32,
+    };
+
+    /// The class of the outcome that holds for a window that is
+    /// `environment`. A body that picks one runs again when the window
+    /// crosses a condition only when the app runs it, since zui does not
+    /// know which body picked.
+    pub fn pick(queried_class: Queried, environment: query.Environment) Class {
+        var index: usize = 0;
+        for (queried_class.conditions, 0..) |condition, i| {
+            if (query.evaluate.media(condition.nodes, condition.root, environment)) index |= @as(usize, 1) << @intCast(i);
+        }
+        return queried_class.outcomes[index];
+    }
+};
+
+/// The `@media` rules that the rules of class `name` sit in, or that sit in
+/// a rule of the class, in the sheet's order.
+fn conditionsOf(parsed: *const Sheet, name: []const u8) []const u32 {
+    var found: []const u32 = &.{};
+    var open: []const u32 = &.{};
+    for (parsed.rules, 0..) |r, i| {
+        const index: u32 = @intCast(i);
+        while (open.len > 0 and parsed.rules[open[open.len - 1]].end <= index) open = open[0 .. open.len - 1];
+        if (r.kind == .style and namesClass(parsed, r, name)) {
+            // The conditions around the class's rule, and those inside it.
+            for (open) |around| {
+                if (parsed.rules[around].kind == .at and std.mem.findScalar(u32, found, around) == null) found = found ++ .{around};
+            }
+            for (index + 1..r.end) |inside| {
+                const rule = parsed.rules[inside];
+                if (rule.kind == .at and rule.at == .media and std.mem.findScalar(u32, found, @intCast(inside)) == null) found = found ++ .{@as(u32, @intCast(inside))};
+            }
+        }
+        if (r.kind == .at and r.at == .media) open = open ++ .{index};
+    }
+    var sorted = found[0..found.len].*;
+    std.mem.sort(u32, &sorted, {}, std.sort.asc(u32));
+    const final = sorted;
+    return &final;
+}
+
+/// Whether a selector of the style rule `r` is the class `name`, alone or
+/// with a state.
+fn namesClass(parsed: *const Sheet, r: Sheet.Rule, name: []const u8) bool {
+    var parts = r.selectors.start;
+    while (parts < r.selectors.end) {
+        const complex = parsed.selectors[parts].complex;
+        if (classSelector(parsed, parts + 1, complex.end)) |target| {
+            var buffer: [256]u8 = undefined;
+            const len = decode(target.name.slice(parsed.source), &buffer);
+            if (std.mem.eql(u8, buffer[0..len], name)) return true;
+        }
+        parts = complex.end;
+    }
+    return false;
+}
+
+/// Which `@media` rules a walk over a sheet reads as holding: none, as a
+/// sheet's classes compile, or those that one outcome of a class's
+/// conditions says hold.
+const Outcome = struct {
+    /// The `@media` rules it decides, by index into the sheet's rules.
+    rules: []const u32 = &.{},
+    /// Bit `i` says whether `rules[i]` holds.
+    holds: usize = 0,
+    /// Whether every `@media` rule holds, which `Bounds` sizes room by.
+    is_all: bool = false,
+
+    fn isHeld(outcome: Outcome, rule: u32) bool {
+        if (outcome.is_all) return true;
+        const at = std.mem.findScalar(u32, outcome.rules, rule) orelse return false;
+        return (outcome.holds >> @intCast(at)) & 1 != 0;
+    }
+};
+
 /// Parses `source` and compiles its classes, in the compiler. Text that is
 /// not valid CSS is a compile error that names the line and the column.
 pub fn sheet(comptime source: [:0]const u8) Compiled {
+    return comptime compileIn(Sheet.parseComptime(source), .{});
+}
+
+/// Compiles the classes of `parsed_sheet` in the compiler, with the
+/// `@media` rules that `outcome` says hold read as if their rules stood in
+/// their place.
+fn compileIn(comptime parsed_sheet: Sheet, comptime outcome: Outcome) Compiled {
     comptime {
-        const parsed = Sheet.parseComptime(source);
+        const parsed = parsed_sheet;
         @setEvalBranchQuota(200_000 + 100_000 * parsed.declarations.len);
         const bounds: Bounds = .of(&parsed);
         var calc_room = bounds.calc_nodes;
@@ -362,6 +509,7 @@ pub fn sheet(comptime source: [:0]const u8) Compiled {
                 .substituted = &substituted,
                 .calcs = &calcs,
                 .calc_nodes = &calc_nodes,
+                .outcome = outcome,
             };
             builder.run();
             if (builder.calc_nodes_len > calc_room) {
@@ -441,10 +589,22 @@ pub fn compile(gpa: Allocator, parsed: *const Sheet) Allocator.Error!Compiled {
 /// and `state` null or that state, the declarations that follow a rule
 /// nested in it, and a state's rule nested in a class's own as `&:hover`
 /// is.
+///
+/// A rule inside a `@media` rule that `visitor.outcome` says holds counts
+/// as one in its place.
 fn walk(parsed: *const Sheet, visitor: anytype) void {
-    var top = parsed.topLevel();
-    while (top.next()) |index| {
+    walkRules(parsed, parsed.topLevel(), visitor);
+}
+
+fn walkRules(parsed: *const Sheet, rules: Sheet.Children, visitor: anytype) void {
+    var it = rules;
+    while (it.next()) |index| {
         const r = parsed.rules[index];
+        switch (r.kind) {
+            .style => {},
+            .at => if (r.at == .media and visitor.outcome.isHeld(index)) walkRules(parsed, parsed.children(index), visitor),
+            else => {},
+        }
         if (r.kind != .style) continue;
         var parts = r.selectors.start;
         while (parts < r.selectors.end) {
@@ -476,7 +636,10 @@ fn visitRule(parsed: *const Sheet, index: u32, target: Target, visitor: anytype)
                     parts = complex.end;
                 }
             },
-            .at, .keyframe => {},
+            // The declarations of a `@media` rule in a class's rule are the
+            // class's while it holds (css-nesting-1 §conditionals).
+            .at => if (r.at == .media and visitor.outcome.isHeld(child)) visitRule(parsed, child, target, visitor),
+            .keyframe => {},
         }
     }
 }
@@ -534,6 +697,8 @@ const Bounds = struct {
     /// `calc_nodes_guess` for each declaration of a run that holds a
     /// function.
     calc_nodes: usize = 0,
+    /// Room for every outcome: the rules of every `@media` rule count.
+    outcome: Outcome = .{ .is_all = true },
 
     const calc_nodes_guess = 16;
 
@@ -629,6 +794,8 @@ const Builder = struct {
     /// the compiler it makes them constants instead.
     data: Allocator = undefined,
     is_out_of_memory: bool = false,
+    /// The `@media` rules whose rules count as the class's.
+    outcome: Outcome = .{},
 
     /// A builder whose room `bounds` sized, with room for `calc_room` nodes
     /// in the side table, allocated from `arena`, which frees it.
@@ -3112,6 +3279,40 @@ test "declarations after a nested rule belong to the class, and a state inside a
 test {
     _ = colors;
     _ = css_values;
+}
+
+test "a class keeps its @media rules as conditions, with a constant folded for each outcome" {
+    const styles = comptime sheet(
+        \\.card { padding: 4px; gap: 2px }
+        \\@media (width >= 600px) { .card { padding: 8px } .other { gap: 1px } }
+        \\.card { @media (prefers-color-scheme: dark) { background-color: #000000 } }
+        \\@media print { .note { gap: 3px } }
+    );
+    // The class alone is that of no condition.
+    try expectSome(geometry.Edges, .all(4), styles.class("card").box.padding);
+    try std.testing.expectEqual(null, styles.class("card").box.background);
+    const card = comptime styles.queried("card");
+    try std.testing.expectEqual(2, card.conditions.len);
+    try std.testing.expectEqual(4, card.outcomes.len);
+    const narrow: query.Environment = .{ .width = 400, .height = 300 };
+    const wide: query.Environment = .{ .width = 800, .height = 300 };
+    const dark: query.Preferences = .{ .color_scheme = .dark };
+    try expectSome(geometry.Edges, .all(4), card.pick(narrow).box.padding);
+    try expectSome(geometry.Edges, .all(8), card.pick(wide).box.padding);
+    try std.testing.expectEqual(null, card.pick(wide).box.background);
+    var wide_dark = wide;
+    wide_dark.preferences = dark;
+    try expectSome(geometry.Edges, .all(8), card.pick(wide_dark).box.padding);
+    try expectSome(Color, .rgb(0x000000), card.pick(wide_dark).box.background);
+    var narrow_dark = narrow;
+    narrow_dark.preferences = dark;
+    try expectSome(geometry.Edges, .all(4), card.pick(narrow_dark).box.padding);
+    try expectSome(Color, .rgb(0x000000), card.pick(narrow_dark).box.background);
+    // Each outcome is a constant the compiler folded.
+    comptime std.debug.assert(card.outcomes[1].box.padding.?.top == 8);
+    // A class defined only under a condition is queried as well.
+    const note = comptime styles.queried("note");
+    try std.testing.expectEqual(null, note.pick(wide).box.gap);
 }
 
 /// Expects the reasons `compiled` lists, in order. The compiled sheet is a

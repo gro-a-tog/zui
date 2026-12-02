@@ -1,0 +1,46 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="sizes" content="300x400 500x300 700x300">
+<style>
+html, body { margin: 0; width: 100%; height: 100%; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Swatches, each colored by one media query: ranges, prefixes, `not`,
+   `or` as commas, orientation, aspect ratio and lengths in em. */
+.page { width: 100%; flex-direction: row; flex-wrap: wrap; gap: 8px; padding: 8px; }
+.s { width: 40px; height: 40px; background-color: #e5e7eb; border: 4px solid #9ca3af; }
+@media (width >= 500px) { .a { background-color: #ef4444; } }
+@media (400px < width <= 600px) { .b { background-color: #f59e0b; } }
+@media (max-width: 450px) { .c { background-color: #10b981; } }
+@media not all and (min-width: 700px) { .d { background-color: #3b82f6; } }
+@media (orientation: portrait) { .e { background-color: #8b5cf6; } }
+@media (min-aspect-ratio: 2/1) { .f { background-color: #ec4899; } }
+@media screen and (min-width: 600px), print { .g { background-color: #14b8a6; } }
+@media (hover: hover) and (pointer: fine) { .h { border-color: #111827; } }
+@media (width > 499px) and (not (height > 350px)) { .i { background-color: #a3e635; } }
+@media (unknown-thing: 1) or (min-resolution: 1dppx) { .j { background-color: #f97316; } }
+@media (min-width: 30em) { .k { height: 60px; } }
+@media (700px > width > 300px) { .l { background-color: #0f172a; } }
+@media (width < 40vw), (unknown-thing) { .m { background-color: #000000; } }
+@media only screen and (max-height: 300px) { .n { width: 60px; } }
+</style>
+<div class="page">
+  <div class="s a"></div>
+  <div class="s b"></div>
+  <div class="s c"></div>
+  <div class="s d"></div>
+  <div class="s e"></div>
+  <div class="s f"></div>
+  <div class="s g"></div>
+  <div class="s h"></div>
+  <div class="s i"></div>
+  <div class="s j"></div>
+  <div class="s k"></div>
+  <div class="s l"></div>
+  <div class="s m"></div>
+  <div class="s n"></div>
+</div>
