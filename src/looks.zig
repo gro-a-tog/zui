@@ -157,7 +157,7 @@ pub fn apply(core: *Core, at: hit.Hit, state: State) bool {
     if (target.record >= segment.records.items.len) return false;
 
     const tinted = target.flags.tints and tintInside(core, at.view, target.node, state);
-    if (target.flags.animates) return animation.restate(core, at, state) or tinted;
+    if (target.flags.animates or animation.movesLook(&core.scene.animations, tape.nodes.items(.key)[target.node])) return animation.restate(core, at, state) or tinted;
     const nodes = tape.nodes.slice();
     const paint = resolve(nodes.items(.paint)[target.node], target, state);
     const none: Tape.Decor = .{ .node = target.node, .shadow = null, .gradient = null, .opacity = 1 };
@@ -242,7 +242,7 @@ pub fn alphaOf(tape: *const Tape, n: usize) f32 {
 /// fades them: a glyph of coverage takes the color whole, and a glyph in
 /// color takes its alpha. Returns whether a record changed. A range that a
 /// failed paint left behind may pass the records, and changes nothing.
-fn recolor(records: []scene.Record, first: u32, end: u32, color: Color, alpha: f32) bool {
+pub fn recolor(records: []scene.Record, first: u32, end: u32, color: Color, alpha: f32) bool {
     if (first > end or end > records.len) return false;
     const a: u8 = @round(@as(f32, @floatFromInt(color.a)) * alpha);
     var changed = false;

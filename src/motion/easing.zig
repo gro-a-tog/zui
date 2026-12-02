@@ -7,15 +7,21 @@
 
 const std = @import("std");
 const Bezier = @import("Bezier.zig");
+const Linear = @import("Linear.zig");
 const Steps = @import("Steps.zig");
 
 /// The timing functions of CSS. Each is 0 at 0 and 1 at 1, and holds those
-/// values outside.
+/// values outside, but a `linear()` function, which goes where its points
+/// say.
 pub const Easing = union(enum) {
     /// The change keeps pace with the time.
     linear,
     bezier: Bezier,
     steps: Steps,
+    /// CSS's `linear()` with control points, of css-easing-2 §2.1.
+    linear_points: Linear,
+
+    pub const Points = Linear;
 
     pub const ease: Easing = .{ .bezier = .ease };
     pub const ease_in: Easing = .{ .bezier = .ease_in };
@@ -30,6 +36,7 @@ pub const Easing = union(enum) {
             .linear => std.math.clamp(progress, 0, 1),
             .bezier => |curve| curve.at(progress),
             .steps => |steps| steps.at(progress),
+            .linear_points => |points| points.at(progress),
         };
     }
 
@@ -41,6 +48,7 @@ pub const Easing = union(enum) {
             .linear => 1,
             .bezier => |curve| curve.slope(progress),
             .steps => 0,
+            .linear_points => |points| points.slope(progress),
         };
     }
 };
@@ -64,6 +72,14 @@ test "every easing starts at 0 and ends at 1" {
         try std.testing.expectEqual(@as(f32, 0), easing.at(-1));
         try std.testing.expectEqual(@as(f32, 1), easing.at(2));
     }
+}
+
+test "a linear() function goes where its points say" {
+    // css-easing-2 §2.1.3: linear(0, 0.25 75%, 1).
+    const slow: Easing = .{ .linear_points = .{ .points = &.{ .{ .input = 0, .output = 0 }, .{ .input = 0.75, .output = 0.25 }, .{ .input = 1, .output = 1 } } } };
+    try std.testing.expectApproxEqAbs(@as(f32, 0.125), slow.at(0.375), 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.625), slow.at(0.875), 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f32, 3), slow.slope(0.9), 1e-6);
 }
 
 test "linear keeps pace" {
