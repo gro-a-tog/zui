@@ -1,0 +1,28 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* The boxes CSS 2.2 section 17.2.1 makes around stray parts of a table,
+   from a sheet read at run time: cells with no row get a row, rows with no
+   group a group, text and a box in a row a cell, and rows in a block a
+   table that shrinks to fit them, with no spacing. */
+.page { padding: 10px; gap: 10px }
+.table { display: table; border-spacing: 3px; background-color: #cbd5e1 }
+.row { display: table-row }
+.cell { display: table-cell; padding: 3px; background-color: #ffffff; vertical-align: top }
+.block { display: block; width: 300px; padding: 4px; background-color: #fde68a }
+.box { height: 10px; background-color: #6366f1 }
+.loose { width: 50px; height: 14px; background-color: #f97316 }
+.w30 { width: 30px } .w40 { width: 40px } .w60 { width: 60px }
+</style>
+<div class="page">
+<div class="table"><div class="cell"><div class="box w30"></div></div><div class="cell"><div class="box w40"></div></div><div class="row">Text<div class="loose"></div></div><div class="row"><div class="cell"><div class="box w60"></div></div></div></div>
+<div class="block"><div class="row"><div class="cell"><div class="box w30"></div></div><div class="cell"><div class="box w60"></div></div></div><div class="row"><div class="cell"><div class="box w40"></div></div></div></div>
+</div>

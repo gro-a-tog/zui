@@ -1188,14 +1188,16 @@ pub const Box = struct {
     /// Whether the element declares anything past rows and columns, which
     /// is whether the tape keeps a `Tape.Flexbox` for it. Baselines are
     /// part of flexbox, though `align_cross` is in every layout, and so are
-    /// a `display` other than zui's default, a float, a clear, and the
-    /// length a percent size adds.
+    /// a `display` other than zui's default, a float, a clear, the length a
+    /// percent size adds, and a span, which no sheet can give a cell whose
+    /// `display` a sheet sets.
     pub inline fn isFlexbox(box: Box) bool {
         return box.display != .flex or box.align_cross == .baseline or box.align_cross == .last_baseline or box.reverse or box.wrap != .nowrap or box.line_gap != 0 or box.align_content != .stretch or
             box.align_self != .auto or box.flex.grow != 0 or box.flex.shrink != 0 or box.flex.basis != .auto or
             box.order != 0 or !box.margin.isZero() or box.min_width != .auto or box.max_width != .auto or
             box.min_height != .auto or box.max_height != .auto or box.aspect_ratio != 0 or box.box_sizing != .border_box or
-            box.float != .none or box.clear != .none or box.width_offset != 0 or box.height_offset != 0;
+            box.float != .none or box.clear != .none or box.width_offset != 0 or box.height_offset != 0 or
+            box.column_span != 1 or box.row_span != 1;
     }
 
     /// Whether the element declares any of CSS grid, which is whether the

@@ -1444,7 +1444,18 @@ pub const Scratch = struct {
         });
         if (!has_table) return false;
         const rects = nodes.items(.rect);
+        const paints = nodes.items(.paint);
         for (scratch.tables.items[0..scratch.count]) |*table| {
+            // A row, a group or a column draws no border of its own in
+            // either model: in the separated one it has none, and in the
+            // collapsing one its border is a candidate of the grid's edges
+            // (CSS 2.2 sections 17.6.1 and 17.6.2).
+            for (table.rows.items) |row| try scratch.backgroundOnly(row.node, rects, paints);
+            for (table.row_groups.items) |group| try scratch.backgroundOnly(group.node, rects, paints);
+            for (table.column_groups.items) |group| try scratch.backgroundOnly(group.node, rects, paints);
+            for (table.columns.items, 0..) |column, c| {
+                if (c == 0 or table.columns.items[c - 1].node != column.node) try scratch.backgroundOnly(column.node, rects, paints);
+            }
             if (table.is_anonymous) continue;
             if (table.options.is_collapsed) {
                 try scratch.collapsedSubstitutes(table, rects);
@@ -1461,6 +1472,15 @@ pub const Scratch = struct {
             }
         }.lessThan);
         return scratch.substitutes.items.len != 0;
+    }
+
+    /// Makes element `n`, when it has one and declares a border, paint its
+    /// background alone.
+    fn backgroundOnly(scratch: *Scratch, n: u32, rects: []const geometry.Rect, paints: []const Tape.Paint) Allocator.Error!void {
+        if (n == none) return;
+        const widths = paints[n].border_widths;
+        if (widths.top == 0 and widths.right == 0 and widths.bottom == 0 and widths.left == 0) return;
+        try scratch.substitutes.append(scratch.gpa, .{ .node = n, .kind = .background, .rect = rects[n] });
     }
 
     /// The substitutes of a collapsing table and its cells, and its
@@ -1728,9 +1748,12 @@ pub fn gather(scratch: *Scratch, source: Source) Allocator.Error!bool {
 }
 
 /// Whether element `n`, which is no table, holds only parts of a table and
-/// at least one, so that CSS makes a table around them.
+/// at least one, so that CSS makes a table around them. Only a block
+/// container does: the children of a flex or a grid container are its
+/// items, whose `display` CSS makes a block's (css-display-3
+/// §transformations), and zui's default box is a flex container.
 fn isHost(source: *const Source, n: usize) bool {
-    if (source.displayOf(n).isTablePart()) return false;
+    if (!source.displayOf(n).isBlockContainer()) return false;
     var children: Children = .init(source, n);
     var has_part = false;
     while (children.next()) |c| {
@@ -2298,8 +2321,8 @@ const Stray = struct {
             defer ui.close(row);
             fixedBox(ui, .named("loose"), 50, 15);
         }
-        // An element that holds only rows holds a table CSS makes.
-        const host = ui.open(.{ .id = .named("host"), .padding = .all(5), .width = .{ .fixed = 200 } });
+        // A block that holds only rows holds a table CSS makes.
+        const host = ui.open(.{ .id = .named("host"), .display = .block, .padding = .all(5), .width = .{ .fixed = 200 } });
         defer ui.close(host);
         inline for (.{ "r1", "r2" }, .{ 10, 70 }) |name, w| {
             const row = ui.open(.{ .display = .table_row });
