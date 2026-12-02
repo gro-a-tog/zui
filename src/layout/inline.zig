@@ -186,6 +186,14 @@ pub const Line = struct {
     offset: f32,
     /// What `justify` adds after each word separator.
     stretch: f32,
+
+    /// Whether `a` and `b` put the same glyphs at the same places: the
+    /// same glyphs, moved by as much, on a baseline at the same height.
+    /// The boxes on a line follow from its glyphs, so they stand alike too.
+    pub fn isPlacedAlike(a: Line, b: Line) bool {
+        return a.first == b.first and a.end == b.end and a.x == b.x and a.offset == b.offset and
+            a.stretch == b.stretch and a.top == b.top and a.baseline == b.baseline;
+    }
 };
 
 /// One line's part of an inline box: its border box, from the corner of the
@@ -263,11 +271,13 @@ pub const Lines = struct {
         var top: f32 = 0;
         var widest: f32 = 0;
         const last = lines.lines.items.len - 1;
+        var on: OnLine = .start;
         for (lines.lines.items, 0..) |*line, index| {
             line.top = top;
-            lines.stack(content, line);
+            on.advance(content.units, line.*);
+            lines.stack(content, line, on);
             alignLine(content, line, limit, text_align, index == last);
-            try lines.place(gpa, content, line.*, index == last);
+            try lines.place(gpa, content, line.*, index == last, on);
             top += line.height;
             widest = @max(widest, line.width);
         }
@@ -275,10 +285,10 @@ pub const Lines = struct {
     }
 
     /// Sets the height and the baseline of `line` from the boxes on it, as
-    /// CSS 2.2 §10.8.1 stacks them.
-    fn stack(lines: *Lines, content: Content, line: *Line) void {
+    /// CSS 2.2 §10.8.1 stacks them. `on` holds every unit on the line.
+    fn stack(lines: *Lines, content: Content, line: *Line, on: OnLine) void {
         const boxes = content.boxes;
-        const units = content.units;
+        const units = content.units[on.first..on.end];
         const shifts = lines.shifts.items;
         const roots = lines.roots.items;
         const extents = lines.extents.items;
@@ -320,7 +330,7 @@ pub const Lines = struct {
             }
             grow(&extents[roots[b]], shifts[b] + own[0], shifts[b] + own[1]);
         }
-        for (units, boxes.len..) |unit, at| {
+        for (units, boxes.len + on.first..) |unit, at| {
             if (!touches(unit.first, unit.end, line.*)) continue;
             if (!unit.is_atomic) {
                 const own = (Box{ .element = 0, .parent = 0, .ascent = unit.ascent, .descent = unit.descent, .line_height = unit.line_height, .x_height = 0, .first = 0, .end = 0, .start_x = 0, .end_x = 0 }).bounds();
@@ -352,7 +362,8 @@ pub const Lines = struct {
         // it: one at the top below, and one at the bottom above.
         var high = extents[0][0];
         var low = extents[0][1];
-        for (1..lines.roots.items.len) |r| {
+        var places = on.places(boxes.len);
+        while (places.next()) |r| {
             if (!lines.isAlignRoot(content, r, line.*)) continue;
             const height = extents[r][1] - extents[r][0];
             if (low - high >= height) continue;
@@ -362,7 +373,8 @@ pub const Lines = struct {
         line.baseline = -high;
         // The offset of each such subtree from the root's baseline, which
         // takes the place of its extent from here on: see `shiftOf`.
-        for (1..lines.roots.items.len) |r| {
+        places = on.places(boxes.len);
+        while (places.next()) |r| {
             if (!lines.isAlignRoot(content, r, line.*)) continue;
             const offset = if (alignOf(content, r) == .top) high - extents[r][0] else low - extents[r][1];
             extents[r] = .{ offset, offset };
@@ -414,28 +426,51 @@ pub const Lines = struct {
     }
 
     /// Writes where each glyph of `line` goes, grows the rectangles of the
-    /// units and boxes on it, and appends the fragments of its boxes.
-    fn place(lines: *Lines, gpa: Allocator, content: Content, line: Line, is_last: bool) Allocator.Error!void {
+    /// units and boxes on it, and appends the fragments of its boxes. `on`
+    /// holds every unit on the line.
+    fn place(lines: *Lines, gpa: Allocator, content: Content, line: Line, is_last: bool, on: OnLine) Allocator.Error!void {
         const glyphs = content.glyphs;
         const baseline = line.top + line.baseline;
         const boxes = content.boxes.len;
+        const positions = lines.positions.items;
         // The pen of each glyph: where it stands on the long line, moved to
-        // the line's start and by what the separators before it added.
+        // the line's start and by what the separators before it added. A
+        // unit's glyphs on the line share a baseline, and its rectangle on
+        // the line holds them all, so each is worked out once for the unit.
         var added: f32 = 0;
-        for (line.first..line.end) |g| {
-            const unit_index = content.owners[g];
-            const unit = content.units[unit_index];
-            const x = glyphs[g].x - line.x + line.offset + added;
+        for (content.units[on.first..on.end], on.first..) |unit, unit_index| {
+            const first = @max(unit.first, line.first);
+            const end = @min(unit.end, line.end);
+            if (first >= end) continue;
             if (unit.is_atomic) {
+                const g = first;
+                const x = glyphs[g].x - line.x + line.offset + added;
                 const bottom = baseline + lines.shiftOf(boxes + unit_index);
-                lines.positions.items[g] = .{ .x = x, .y = bottom - unit.height };
+                positions[g] = .{ .x = x, .y = bottom - unit.height };
                 cover(&lines.unit_rects.items[unit_index], .{ .x = x, .y = bottom - unit.height, .w = glyphs[g].advance, .h = unit.height });
-            } else {
-                const y = baseline + lines.shiftOf(unit.box);
-                lines.positions.items[g] = .{ .x = x, .y = y };
-                cover(&lines.unit_rects.items[unit_index], .{ .x = x, .y = y - unit.ascent, .w = glyphs[g].advance, .h = unit.ascent + unit.descent });
+                if (content.isSeparator(g)) added += line.stretch;
+                continue;
             }
-            if (content.isSeparator(g)) added += line.stretch;
+            const y = baseline + lines.shiftOf(unit.box);
+            var left = std.math.inf(f32);
+            var right = -std.math.inf(f32);
+            if (line.stretch == 0) {
+                for (glyphs[first..end], positions[first..end]) |glyph, *position| {
+                    const x = glyph.x - line.x + line.offset + added;
+                    position.* = .{ .x = x, .y = y };
+                    left = @min(left, x);
+                    right = @max(right, x + glyph.advance);
+                }
+            } else {
+                for (first..end) |g| {
+                    const x = glyphs[g].x - line.x + line.offset + added;
+                    positions[g] = .{ .x = x, .y = y };
+                    left = @min(left, x);
+                    right = @max(right, x + glyphs[g].advance);
+                    if (content.isSeparator(g)) added += line.stretch;
+                }
+            }
+            cover(&lines.unit_rects.items[unit_index], .{ .x = left, .y = y - unit.ascent, .w = right - left, .h = unit.ascent + unit.descent });
         }
 
         // A fragment of each box on the line, from its start edge when it
@@ -479,6 +514,46 @@ pub const Lines = struct {
 };
 
 const empty_rect: geometry.Rect = .{ .x = 0, .y = 0, .w = -1, .h = -1 };
+
+/// The units that may be on a line: those from `first` up to `end`, which
+/// hold every unit with a glyph on it, and between them only units with no
+/// glyph, which `touches` passes over. Units come in the order of their
+/// glyphs, so the units of each line start where those of the line before
+/// it do or later, and the range moves forward line by line.
+pub const OnLine = struct {
+    first: usize,
+    end: usize,
+
+    pub const start: OnLine = .{ .first = 0, .end = 0 };
+
+    /// Moves the range from the line before to `line`.
+    pub fn advance(on: *OnLine, units: []const Unit, line: Line) void {
+        while (on.first < units.len and units[on.first].end <= line.first) on.first += 1;
+        on.end = @max(on.end, on.first);
+        while (on.end < units.len and units[on.end].first < line.end) on.end += 1;
+    }
+
+    /// The places of the scratch of `Lines` that a box or a unit on the
+    /// line can take: every box but the root, then the unit's own place
+    /// after the boxes.
+    fn places(on: OnLine, boxes: usize) Places {
+        return .{ .next_place = 1, .boxes = boxes, .end = boxes + on.end, .unit_start = boxes + on.first };
+    }
+
+    const Places = struct {
+        next_place: usize,
+        boxes: usize,
+        end: usize,
+        unit_start: usize,
+
+        fn next(it: *Places) ?usize {
+            if (it.next_place == it.boxes) it.next_place = @max(it.boxes, it.unit_start);
+            if (it.next_place >= it.end) return null;
+            defer it.next_place += 1;
+            return it.next_place;
+        }
+    };
+};
 
 /// Whether a unit with glyphs from `first` up to `end` has any on `line`.
 fn touches(first: u32, end: u32, line: Line) bool {
@@ -739,13 +814,18 @@ pub const Builder = struct {
 /// place among those its tape declares, so that a paragraph whose content
 /// and width did not change is neither shaped nor cut again.
 pub const Kept = struct {
-    /// The hash of everything shaping read, which `isShaped` compares.
-    content_hash: u64 = 0,
+    /// Everything that building the content read, as `text/element.zig`
+    /// notes it, which a render compares with what it declares to tell
+    /// whether the content stands.
+    inputs: std.ArrayList(u8) = .empty,
+    /// How many times the content was built, which tells lines and records
+    /// made from it that they are stale.
+    contents: u32 = 0,
     is_shaped: bool = false,
     shaped: Shaped = .empty,
     lines: Lines = .empty,
     /// What `lines` was laid out for: a content, a limit and an alignment.
-    laid_hash: u64 = 0,
+    laid_contents: u32 = 0,
     limit: f32 = std.math.nan(f32),
     text_align: TextAlign = .start,
     /// How many times `lines` changed, which tells records made from it
@@ -761,19 +841,37 @@ pub const Kept = struct {
     /// the corner of the content box, and each unit's part of them.
     records: std.ArrayList(scene.Record) = .empty,
     unit_records: std.ArrayList([2]u32) = .empty,
-    /// What the records were made for: a layout, a scale and an atlas's
-    /// generation.
+    /// For each glyph, and for the end, where its records start in
+    /// `records`: the glyphs from `g` up to `h` have the records from
+    /// `glyph_records[g]` up to `glyph_records[h]`. A glyph with no bitmap
+    /// has none.
+    glyph_records: std.ArrayList(u32) = .empty,
+    /// The lines the records were made for. A line of a later layout that
+    /// holds the same glyphs at the same place takes its records from
+    /// these.
+    records_lines: std.ArrayList(Line) = .empty,
+    /// The lists that the next records are made in, from those above.
+    spare_records: std.ArrayList(scene.Record) = .empty,
+    spare_glyph_records: std.ArrayList(u32) = .empty,
+    /// What the records were made for: a layout, a content, a scale and an
+    /// atlas's generation.
     records_layouts: u32 = 0,
+    records_contents: u32 = 0,
     records_scale: f32 = 0,
     records_generation: u32 = 0,
 
     pub fn deinit(kept: *Kept, gpa: Allocator) void {
+        kept.inputs.deinit(gpa);
         kept.shaped.deinit(gpa);
         kept.lines.deinit(gpa);
         kept.sizes.deinit(gpa);
         kept.placed.deinit(gpa);
         kept.records.deinit(gpa);
         kept.unit_records.deinit(gpa);
+        kept.glyph_records.deinit(gpa);
+        kept.records_lines.deinit(gpa);
+        kept.spare_records.deinit(gpa);
+        kept.spare_glyph_records.deinit(gpa);
         kept.* = undefined;
     }
 };

@@ -310,9 +310,7 @@ pub fn System(comptime Stack: type) type {
         /// The record of one glyph whose pen stands `x` from the start of
         /// its row, relative to the top-left corner of the first row, or
         /// null for a glyph with no bitmap. The record is stale when the
-        /// atlas's generation changed in the call. A paragraph's glyphs
-        /// take their records from here too, with `x` and `baseline` from
-        /// the corner of its content box.
+        /// atlas's generation changed in the call.
         pub fn glyphRecord(
             system: *Self,
             gpa: Allocator,
@@ -333,19 +331,73 @@ pub fn System(comptime Stack: type) type {
                 .subpixel_x = @intCast(@mod(quarters, 4)),
             }, target);
             if (glyph.isEmpty()) return null;
-            const left: f32 = @floatFromInt(@divFloor(quarters, 4) + glyph.bearing_x);
-            const top = @round(baseline + shaped.y) + @as(f32, @floatFromInt(glyph.bearing_y));
-            const rect: geometry.Rect = .{
-                .x = left / scale,
-                .y = top / scale,
-                .w = @as(f32, @floatFromInt(glyph.rect.w)) / scale,
-                .h = @as(f32, @floatFromInt(glyph.rect.h)) / scale,
-            };
-            return switch (glyph.format) {
-                .a8 => .glyph(rect, glyph.rect, glyph.page, .transparent),
-                .rgba8 => .image(rect, glyph.rect, glyph.page, .transparent),
-            };
+            return recordOf(glyph, quarters, baseline + shaped.y, scale);
         }
+
+        /// Appends to `out` the record of each of `glyphs` that has a
+        /// bitmap, all at a size of `size`, with the pen of each at the
+        /// point of `pens` beside it on its baseline, in device pixels, and
+        /// sets the element of `firsts` beside each glyph to where its
+        /// record goes in `out`, or would go. A paragraph's runs take their
+        /// records from here. Returns false, with what it appended so far
+        /// stale, when the atlas started over on the way.
+        ///
+        /// Asserts that `out` has room for as many records as there are
+        /// glyphs.
+        pub fn appendGlyphRecords(
+            system: *Self,
+            gpa: Allocator,
+            size: u32,
+            glyphs: []const text.ShapedGlyph,
+            pens: []const geometry.Point,
+            firsts: []u32,
+            scale: f32,
+            target: *scene.Scene,
+            out: *std.ArrayList(scene.Record),
+        ) Error!bool {
+            assert(out.unusedCapacitySlice().len >= glyphs.len);
+            const generation = system.atlas.generation;
+            for (glyphs, pens, firsts) |shaped, pen, *first| {
+                first.* = @intCast(out.items.len);
+                const quarters: i32 = @round(pen.x * 4);
+                const glyph = try system.atlas.get(gpa, &system.stack, .{
+                    .font = shaped.font,
+                    .glyph = shaped.glyph,
+                    .size = size,
+                    .subpixel_x = @intCast(@mod(quarters, 4)),
+                }, target);
+                if (system.atlas.generation != generation) return false;
+                if (glyph.isEmpty()) continue;
+                out.appendAssumeCapacity(recordOf(glyph, quarters, pen.y + shaped.y, scale));
+            }
+            return true;
+        }
+    };
+}
+
+/// The record of `glyph` with its pen `quarters` quarters of a device pixel
+/// from the left and its baseline at `baseline`, in logical pixels at
+/// `scale`: a glyph record for coverage, an image record for color, as
+/// `scene.Record.glyph` and `scene.Record.image` make them. Made in one
+/// literal for both, so that it is built in registers and stored once.
+inline fn recordOf(glyph: Atlas.Glyph, quarters: i32, baseline: f32, scale: f32) scene.Record {
+    const left: f32 = @floatFromInt(@divFloor(quarters, 4) + glyph.bearing_x);
+    const top = @round(baseline) + @as(f32, @floatFromInt(glyph.bearing_y));
+    const source = glyph.rect;
+    return .{
+        .rect = .{
+            .x = left / scale,
+            .y = top / scale,
+            .w = @as(f32, @floatFromInt(source.w)) / scale,
+            .h = @as(f32, @floatFromInt(source.h)) / scale,
+        },
+        .a = .{ source.x, source.y, source.w, source.h },
+        .color = .transparent,
+        .kind = switch (glyph.format) {
+            .a8 => .glyph,
+            .rgba8 => .image,
+        },
+        .page = glyph.page,
     };
 }
 
