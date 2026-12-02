@@ -37,6 +37,7 @@ const input = @import("input.zig");
 const style = @import("style.zig");
 const Theme = @import("theme.zig").Theme;
 const Ui = @import("Ui.zig");
+const view = @import("view.zig");
 const Core = @import("Window.zig");
 
 /// The title bar zui draws when the window's decorations are its own.
@@ -384,12 +385,17 @@ pub fn showMenu(ui: *Ui, at: geometry.Point) void {
 }
 
 /// Notes that the body under way read what the window's status holds, so
-/// that a change of it runs the body again.
+/// that a change of it runs the body again, as `Ui.isWindowFocused` notes
+/// it: on the view, and in the window's summary of what its views watch.
 fn watch(ui: *Ui) void {
     if (ui.mode != .render or ui.err != null) return;
     const watches = &ui.core.views.items(.watches)[ui.current];
-    watches.* = watches.with(.{ .window = true });
+    watches.* = watches.with(window_watch);
+    ui.core.window_watches = ui.core.window_watches.with(window_watch);
 }
+
+/// The mark that the states of the whole window share.
+const window_watch: view.Watches = .{ .window = true };
 
 // The part a window's owner calls.
 
@@ -441,13 +447,21 @@ pub fn runCloseRequest(core: *Core) Allocator.Error!bool {
     return answer != .kept;
 }
 
-/// Runs every live view whose body read the window's status.
+/// Runs every live view whose body read a state of the whole window, and
+/// skips the search where the window's summary says none did, as
+/// `wakeEvery` in focus.zig does for the window's focus. A search that
+/// finds none clears the summary.
 fn wakeWatchers(core: *Core) void {
+    if (!core.window_watches.hasAny(window_watch)) return;
     const watches = core.views.items(.watches);
+    var found = false;
     var live = core.by_key.valueIterator();
     while (live.next()) |index| {
-        if (watches[index.*].window) core.invalidate(index.*);
+        if (!watches[index.*].hasAny(window_watch)) continue;
+        core.invalidate(index.*);
+        found = true;
     }
+    if (!found) core.window_watches = @fromBackingInt(@backingInt(core.window_watches) & ~@backingInt(window_watch));
 }
 
 /// A root view of type `Root`, with zui's title bar and edges around it while

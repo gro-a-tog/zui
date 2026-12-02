@@ -85,6 +85,11 @@ pub const Event = union(enum) {
     /// A wheel or a touchpad scrolled by `delta` logical pixels.
     scroll: struct { position: geometry.Point, delta: geometry.Point },
     key: struct { keystroke: Keystroke, pressed: bool, repeat: bool },
+    /// The modifier keys held now, after a change. A platform reports them
+    /// when the window takes the keyboard's focus and after each press or
+    /// release that changes them, and none when the window loses it. A
+    /// window also learns them from each key it hears.
+    modifiers: Mods,
     /// Text that a key or an input method committed.
     text: Text,
     /// UTF-8 that an input method committed, of any length. It goes where

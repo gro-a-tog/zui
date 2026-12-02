@@ -472,6 +472,10 @@ pub const Target = struct {
     /// element's records, from its own opacity and the opacity of every
     /// element around it.
     alpha: f32 = 1,
+    /// Where the element stands in the order the keys move the focus
+    /// through, as `Ui.tabIndex` gave it. It stands in the padding after
+    /// `flags`, so a target keeps the room it had.
+    tab_index: i16 = 0,
 
     /// The `record` of an element that paint has not reached or that has no
     /// look. It is past the end of every segment.
@@ -545,7 +549,9 @@ pub const Target = struct {
         /// The element declares a transition or an animation, which moves
         /// its record with no paint, as a look rewrites it.
         animates: bool = false,
-        _: u6 = 0,
+        /// The element keeps the focus inside it, as `Ui.tabGroup` says.
+        tab_group: bool = false,
+        _: u5 = 0,
 
         /// What makes an element take the pointer.
         pub const pointer: Flags = .{ .clickable = true, .hover = true, .focusable = true, .handle = true };

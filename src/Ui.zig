@@ -1761,6 +1761,150 @@ pub fn isDragging(ui: *Ui, node: Node) bool {
     return ui.core.pointer.isDragging(ui.keyOf(node));
 }
 
+/// Asks for the keyboard's focus to go to `node`, a focusable element, as
+/// HTML's `focus()` moves it: the focus ring, `:focus` and a tool that
+/// reads the window follow it, and each scroll container around the
+/// element scrolls it into view. A body asks where an input query
+/// answered, as `copy` is called, and the focus moves once the event pass
+/// ends, before the bodies render. The last request of a pass wins, and
+/// an element that does not take the focus leaves it where it is. An
+/// element the body declares for the first time in the pass takes it, and
+/// keeps it if the render declares it too. A body that runs to render asks
+/// nothing, since it would ask again each time it rendered.
+pub fn focus(ui: *Ui, node: Node) void {
+    if (ui.mode != .event or ui.err != null) return;
+    ui.core.focus_request = .{ .focus = .{ .view = ui.key, .element = ui.keyOf(node) } };
+}
+
+/// Asks for the keyboard's focus to go to no element, as `focus` asks for
+/// it to go to one.
+pub fn blur(ui: *Ui) void {
+    if (ui.mode != .event or ui.err != null) return;
+    ui.core.focus_request = .blur;
+}
+
+/// Gives `node`, a focusable element, a place in the order that the
+/// actions `focus_next` and `focus_prev` move the focus through, as HTML's
+/// `tabindex` places one: the elements with an index above zero come
+/// first, from the lowest index up and in declaration order where two are
+/// equal, and then the others, in declaration order. The keys pass over an
+/// element with an index below zero, which still takes the focus from a
+/// press and from `focus`. A body gives the index each time it renders the
+/// element. It lives in no field of `style.Box`, so that the elements
+/// that have none pay nothing for it.
+pub fn tabIndex(ui: *Ui, node: Node, index: i16) void {
+    if (ui.mode != .render or ui.err != null) return;
+    const target = ui.tape.targetOf(@backingInt(node)) orelse return;
+    ui.tape.targets.items[target].tab_index = index;
+}
+
+/// Makes `node` keep the focus inside it: while the focused element is
+/// `node` or is inside it, `focus_next` and `focus_prev` go through the
+/// focusable elements inside it alone, in their tab order, and wrap at its
+/// ends, as an open anchored element keeps its own. A body says so each
+/// time it renders the element.
+pub fn tabGroup(ui: *Ui, node: Node) void {
+    if (ui.mode != .render or ui.err != null) return;
+    const index = @backingInt(node);
+    const tape = ui.tape;
+    if (tape.targetOf(index)) |target| {
+        tape.targets.items[target].flags.tab_group = true;
+        return;
+    }
+    var target: Tape.Target = .init(index, .{});
+    target.flags.tab_group = true;
+    // A body most often makes a group as soon as it opens it, before any
+    // element inside it has a target.
+    const at = std.sort.lowerBound(Tape.Target, tape.targets.items, index, orderTarget);
+    tape.targets.insert(ui.core.gpa, at, target) catch |err| {
+        ui.err = err;
+    };
+}
+
+fn orderTarget(node: u32, target: Tape.Target) std.math.Order {
+    return std.math.order(node, target.node);
+}
+
+/// Whether the event this body runs for is the keyboard's focus moving
+/// onto `node`, from a press, a key, a body's `focus` or a tool that reads
+/// the window. A body that asks this, or `wasBlurred`, runs in an event
+/// pass of its own when the focus moves onto or off an element of its
+/// view, and a body that asks neither runs no more for a move. False
+/// whenever the body runs to render.
+pub fn wasFocused(ui: *Ui, node: Node) bool {
+    if (ui.err != null) return false;
+    ui.watch(.{ .focus_move = true });
+    if (ui.mode != .event) return false;
+    return switch (ui.core.delivery.?) {
+        .focus => |moved| if (moved.to) |to| to == ui.keyOf(node) else false,
+        else => false,
+    };
+}
+
+/// Whether the event this body runs for is the keyboard's focus moving off
+/// `node`, to another element or to none. It runs as `wasFocused` does.
+pub fn wasBlurred(ui: *Ui, node: Node) bool {
+    if (ui.err != null) return false;
+    ui.watch(.{ .focus_move = true });
+    if (ui.mode != .event) return false;
+    return switch (ui.core.delivery.?) {
+        .focus => |moved| if (moved.from) |from| from == ui.keyOf(node) else false,
+        else => false,
+    };
+}
+
+/// Whether the window has the keyboard's focus, as the platform last said:
+/// whether it is the window its user works in. A window whose platform
+/// never says counts as focused. A body that asks this runs again when the
+/// window takes the focus or loses it, and when the modifiers held change,
+/// which share its bit in `view.Watches`. The element that has the focus
+/// inside the window keeps it either way.
+pub fn isWindowFocused(ui: *Ui) bool {
+    ui.watchWindow(.{ .window = true });
+    return ui.core.accessible.is_window_focused;
+}
+
+/// Whether the event this body runs for is the release of `key` while
+/// `node` has the focus. A body that asks this, or `releasedKey`, runs in
+/// an event pass of its own for each release while an element of its view
+/// has the focus, and a body that asks neither runs for none. False
+/// whenever the body runs to render.
+pub fn wasKeyReleased(ui: *Ui, node: Node, key: input.Key) bool {
+    const released = ui.releasedKey(node) orelse return false;
+    return released.key == key;
+}
+
+/// The key that went up while `node` had the focus, with the modifiers
+/// held as it went up. Null for any other event, and whenever the body runs
+/// to render. It runs as `wasKeyReleased` does.
+pub fn releasedKey(ui: *Ui, node: Node) ?input.Keystroke {
+    if (ui.err != null) return null;
+    ui.watch(.{ .key_release = true });
+    if (ui.mode != .event) return null;
+    return switch (ui.core.delivery.?) {
+        .release => |released| if (released.target == ui.keyOf(node)) released.keystroke else null,
+        else => null,
+    };
+}
+
+/// The modifier keys held now. A body that asks this runs again when they
+/// change, and when the window takes the keyboard's focus or loses it,
+/// which shares their bit in `view.Watches`. A body that asks neither runs
+/// for no change of them.
+pub fn modifiers(ui: *Ui) input.Mods {
+    ui.watchWindow(.{ .window = true });
+    return ui.core.modifiers;
+}
+
+/// Where the pointer is, and the modifier keys held. A body that reads it
+/// to render does not run again when the pointer moves, which would run it
+/// for every move: it reads the pointer where an input query answered, as
+/// in a click, or asks `isHovered` or `modifiers` to run again when those
+/// change.
+pub fn pointer(ui: *const Ui) Pointer.Status {
+    return .{ .position = ui.core.pointer.position, .mods = ui.core.modifiers };
+}
+
 /// The key of `node`, which the running body declared.
 fn keyOf(ui: *const Ui, node: Node) Tape.Key {
     return ui.nodes.items(.key)[@backingInt(node)];
@@ -1772,6 +1916,14 @@ fn watch(ui: *Ui, what: view.Watches) void {
     if (ui.mode != .render) return;
     const watches = &ui.core.views.items(.watches)[ui.current];
     watches.* = watches.with(what);
+}
+
+/// Notes what the running body asked about the whole window, as `watch`
+/// does, and that a change of it must look for the bodies that asked.
+fn watchWindow(ui: *Ui, what: view.Watches) void {
+    if (ui.mode != .render) return;
+    ui.watch(what);
+    ui.core.window_watches = ui.core.window_watches.with(what);
 }
 
 const Appended = struct { index: u32, key: Tape.Key };
