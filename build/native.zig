@@ -9,6 +9,7 @@ const examples = [_][]const u8{
     "cards",
     "clock",
     "counter",
+    "field",
     "icons",
     "images",
     "inspector",
