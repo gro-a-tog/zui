@@ -1092,7 +1092,7 @@ noinline fn paintPositioned(
     segments: []const u32,
 ) @TypeOf(system.*).Error!void {
     if (tape.declaredPositions().len != 0) return paintStacked(scene, gpa, system, frame, tape, index, segments);
-    if (position.hasFloat(tape)) return paintFloated(scene, gpa, system, frame, tape, index, segments);
+    if (position.hasFloat(tape) or hasParagraphFloat(tape)) return paintFloated(scene, gpa, system, frame, tape, index, segments);
     forgetStacking(&scene.segments.items[index]);
     forgetTops(tape);
     // A tape with a paragraph has a list of transforms too, so it comes
@@ -1336,7 +1336,10 @@ fn paintOwn(
             .slot => try appendChild(gpa, &nodes, segment, segments, n, rect, alpha),
             .text => {
                 var paragraphs: InlineCursor = .{ .declared = tape.declaredParagraphs(), .ends = nodes.items(.end) };
-                const text_rect = try paintInlineText(scene, gpa, system, frame, tape, segment, &paragraphs, n);
+                const text_rect = if (isInParagraphFloat(tape, n))
+                    try paintText(scene, gpa, system, frame, tape, segment, n)
+                else
+                    try paintInlineText(scene, gpa, system, frame, tape, segment, &paragraphs, n);
                 drawn = if (drawn) |inside| hull(inside, text_rect) else text_rect;
             },
             .icon => if (try paintIcon(scene, gpa, system, tape, segment, n)) |icon_rect| {
@@ -1964,6 +1967,29 @@ const InlineCursor = struct {
     }
 };
 
+/// Whether element `n` of `tape` is a float among a paragraph's runs, or
+/// inside one, for the walk of `position.plan`, which `paintTape` leaves
+/// such a tape to.
+fn isInParagraphFloat(tape: *const Tape, n: usize) bool {
+    const declared = tape.declaredParagraphs();
+    if (declared.len == 0) return false;
+    var paragraphs: InlineCursor = .{ .declared = declared, .ends = tape.nodes.items(.end) };
+    const p = paragraphs.find(n) orelse return false;
+    return tape.paragraphScratch().?.isInFloat(tape, p, n);
+}
+
+/// Whether a paragraph of `tape` declares a float among its runs, which
+/// takes the tape to the steps of `position.plan`, whose walk asks of each
+/// element whether it is in one, which `paintTape` asks of none.
+fn hasParagraphFloat(tape: *const Tape) bool {
+    const declared = tape.declaredParagraphs();
+    if (declared.len == 0) return false;
+    for (tape.paragraphScratch().?.kept.items[0..declared.len]) |*kept| {
+        if (kept.floats.items.len != 0) return true;
+    }
+    return false;
+}
+
 /// The paragraph that element `n` of `tape` is an inline box of, as an
 /// index into its declared paragraphs, or null. For `paintOwn`, which takes
 /// the elements of a tape that positions one in the order of its stacking
@@ -1972,7 +1998,10 @@ fn inlineBoxOf(tape: *const Tape, n: usize) ?u32 {
     const declared = tape.declaredParagraphs();
     if (declared.len == 0 or tape.nodes.items(.kind)[n] != .box) return null;
     var paragraphs: InlineCursor = .{ .declared = declared, .ends = tape.nodes.items(.end) };
-    return paragraphs.find(n);
+    const p = paragraphs.find(n) orelse return null;
+    // A float among the paragraph's runs paints as any element does.
+    if (tape.paragraphScratch().?.isInFloat(tape, p, n)) return null;
+    return p;
 }
 
 /// `paintText` for a tape with a paragraph: the anchor of a paragraph draws

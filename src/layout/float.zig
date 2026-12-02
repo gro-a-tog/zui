@@ -215,6 +215,9 @@ pub const Scratch = struct {
     /// the floats. A plain text takes none, and layout places it beside
     /// them.
     is_heard: bool = false,
+    /// The paragraph that took the floats last, as an index into the
+    /// paragraphs its tape declares.
+    heard: u32 = 0,
 
     /// The floats of the walk inside the others.
     pub fn current(scratch: *const Scratch) []const Area {
@@ -456,6 +459,42 @@ test "a text written straight into a block stands beside a float, and one with n
         try testing.expectEqual(Rect{ .y = 20, .w = 100, .h = 16 }, rectsOf(&window)[2]);
         try testing.expectEqual(36, rectsOf(&window)[0].h);
     }
+}
+
+fn declareOwnFloat(ui: *Ui) void {
+    ui.close(ui.open(box(10, 10, .{ .float = .left })));
+    {
+        const p = ui.openParagraph(.{}, .{});
+        defer ui.closeParagraph(p);
+        ui.close(ui.open(box(30, 40, .{ .float = .right })));
+        ui.write("aa", .{});
+    }
+    const p = ui.openParagraph(.{}, .{});
+    defer ui.closeParagraph(p);
+    ui.write("bbb ccc ddd", .{});
+}
+
+test "a float among a paragraph's runs floats in the paragraph's block formatting context, and the paragraph after it goes around it (CSS 2.2 9.5)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Flow(declareOwnFloat), .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    const rects = rectsOf(&window);
+    // The right float stands at the top of the first paragraph's line,
+    // beside the left float before it, and runs past that paragraph.
+    try testing.expectEqual(Rect{ .x = 70, .w = 30, .h = 40 }, rects[4]);
+    // The second paragraph starts at 16, and its lines end at 70 until the
+    // float's bottom at 40: "bbb ccc" fits there and "ddd" goes on.
+    const corners = try glyphCorners(&window);
+    defer testing.allocator.free(corners);
+    try testing.expectEqualSlices([2]f32, &.{
+        .{ 10, 0 },  .{ 18, 0 },
+        .{ 0, 16 },  .{ 8, 16 },
+        .{ 16, 16 }, .{ 32, 16 },
+        .{ 40, 16 }, .{ 48, 16 },
+        .{ 0, 32 },  .{ 8, 32 },
+        .{ 16, 32 },
+    }, corners);
+    try testing.expectEqual(48, rects[0].h);
 }
 
 /// Blocks in flow, which overlap a float where nothing clears it, where a
