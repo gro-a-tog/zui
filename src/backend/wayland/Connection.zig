@@ -39,6 +39,7 @@ const libwayland = @import("ffi/libwayland.zig");
 const InputMethod = @import("InputMethod.zig");
 const listen = @import("listen.zig").listen;
 const Outputs = @import("Outputs.zig");
+const Popup = @import("Popup.zig");
 const Seat = @import("Seat.zig");
 const Selections = @import("Selections.zig");
 const Transfers = @import("Transfers.zig");
@@ -83,6 +84,9 @@ transfers: Transfers,
 input_method: InputMethod,
 
 windows: std.ArrayList(*Window) = .empty,
+/// The pop-up windows that are open. Their ids come from `next_window_id`
+/// too.
+popups: std.ArrayList(*Popup) = .empty,
 next_window_id: u32 = 0,
 /// What the listeners reported and `wait` has not handed out yet.
 events: std.Deque(Queued) = .empty,
@@ -191,6 +195,7 @@ pub fn destroy(connection: *Connection) void {
         connection.windows.items[connection.windows.items.len - 1].destroy();
     }
     connection.windows.deinit(gpa);
+    connection.popups.deinit(gpa);
     connection.events.deinit(gpa);
     connection.texts.deinit(gpa);
     connection.poll_fds.deinit(gpa);
@@ -247,7 +252,12 @@ pub fn wait(connection: *Connection, timeout: Io.Timeout, out: []input.Envelope)
 
 /// Queues `event` for `wait` to hand out.
 pub fn push(connection: *Connection, window: *const Window, event: input.Event) void {
-    connection.events.pushBack(connection.gpa, .{ .envelope = .{ .window = window.id(), .event = event } }) catch |err| connection.fail(err);
+    connection.pushId(window.id(), event);
+}
+
+/// Queues `event` of the window or the pop-up with `id`.
+pub fn pushId(connection: *Connection, id: input.WindowId, event: input.Event) void {
+    connection.events.pushBack(connection.gpa, .{ .envelope = .{ .window = id, .event = event } }) catch |err| connection.fail(err);
 }
 
 /// Queues `event`, which carries text, for `wait` to hand out with a copy
@@ -301,8 +311,23 @@ pub fn fail(connection: *Connection, err: Allocator.Error) void {
     if (connection.failure == null) connection.failure = err;
 }
 
+/// Drops what the connection knows about `popup`, which is closing, and the
+/// events that name it.
+pub fn forgetPopup(connection: *Connection, popup: *Popup) void {
+    const index = std.mem.findScalar(*Popup, connection.popups.items, popup).?;
+    _ = connection.popups.swapRemove(index);
+    connection.seat.forgetSurface(popup.wl_surface);
+    connection.dropEvents(popup.id());
+}
+
 /// Drops what the connection knows about `window`, which is closing.
 pub fn forget(connection: *Connection, window: *Window) void {
+    // A pop-up goes before the window it belongs to.
+    var i = connection.popups.items.len;
+    while (i != 0) {
+        i -= 1;
+        if (connection.popups.items[i].parent == window) connection.popups.items[i].destroy();
+    }
     const index = std.mem.findScalar(*Window, connection.windows.items, window).?;
     _ = connection.windows.swapRemove(index);
     connection.seat.forget(window);
@@ -310,11 +335,16 @@ pub fn forget(connection: *Connection, window: *Window) void {
     connection.transfers.forget(window.id());
     connection.input_method.forget(window);
 
-    // No event may name a window after it closed.
+    connection.dropEvents(window.id());
+}
+
+/// Drops the queued events of the window or pop-up with `id`, which is
+/// closing: no event may name one after it closed.
+fn dropEvents(connection: *Connection, id: input.WindowId) void {
     var remaining = connection.events.len;
     while (remaining != 0) : (remaining -= 1) {
         const queued = connection.events.popFront().?;
-        if (queued.envelope.window != window.id()) {
+        if (queued.envelope.window != id) {
             connection.events.pushBackAssumeCapacity(queued);
         } else if (queued.text != null) {
             connection.queued_texts -= 1;
@@ -519,6 +549,23 @@ pub fn windowOf(connection: *const Connection, surface: ?*wl.Surface) ?*Window {
     }
     return null;
 }
+
+/// The window whose input `surface` takes, and where the surface's origin
+/// is in that window: its own surface at no offset, or one of its pop-ups
+/// where the compositor put it.
+pub fn inputOf(connection: *const Connection, surface: ?*wl.Surface) ?Input {
+    if (connection.windowOf(surface)) |window| return .{ .window = window, .offset = .{} };
+    const wanted = surface orelse return null;
+    for (connection.popups.items) |popup| {
+        if (popup.wl_surface == wanted) return .{ .window = popup.parent, .offset = popup.position() };
+    }
+    return null;
+}
+
+pub const Input = struct {
+    window: *Window,
+    offset: zui.geometry.Point,
+};
 
 test offers {
     const seat: Global = .{ .name = 7, .interface = "wl_seat", .version = 9 };

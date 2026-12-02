@@ -188,6 +188,44 @@ pub fn startDrag(window: anytype, offer: input.Event.Offer, bytes: []const u8) A
     if (std.meta.hasFn(Window, "startDrag")) try window.startDrag(offer, bytes);
 }
 
+/// Where a pop-up window goes: against `anchor`, a rectangle of its window
+/// in the window's logical pixels, on `side` of it, lined up by
+/// `alignment` and `gap` away, as an anchored element stands against its
+/// anchor. The platform asks the system to keep it on the display, which
+/// may flip it to the other side or slide it along, and says where it went.
+pub const PopupPlacement = struct {
+    anchor: geometry.Rect,
+    size: geometry.Size,
+    side: style.Anchor.Side = .bottom,
+    alignment: style.Anchor.Alignment = .start,
+    gap: f32 = 0,
+};
+
+/// Whether `Platform` opens pop-up windows, which it says by declaring
+///
+///     openPopup(platform: *Platform, parent: *Window, placement: PopupPlacement) Allocator.Error!*Popup
+///     closePopup(platform: *Platform, popup: *Popup) void
+///     Popup, with:
+///         id(popup: *const Popup) input.WindowId
+///         size(popup: *const Popup) geometry.Size
+///         scale(popup: *const Popup) f32
+///         position(popup: *const Popup) geometry.Point
+///         surface(popup: *Popup) Surface
+///         requestFrame(popup: *Popup) void
+///
+/// A pop-up is a surface of its own that the system shows beside its
+/// window, past the window's edges where it must. Its events carry its own
+/// id: `resize` once the system has placed it, which says its size, while
+/// `position` says where it went in the window's logical pixels, then
+/// `frame_ready`, and `close_requested` when the system took it away. Its
+/// pointer events come as the window's, in the window's coordinates. A
+/// platform that does not declare these shows an anchored element inside
+/// its window, as the functions of `windowing` do only what a type
+/// declares.
+pub fn hasPopups(comptime Platform: type) bool {
+    return @hasDecl(Platform, "openPopup") and @hasDecl(Platform, "closePopup") and @hasDecl(Platform, "Popup");
+}
+
 /// The displays that `platform`, a pointer to a platform, knows, where it
 /// declares
 ///
