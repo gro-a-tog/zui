@@ -948,7 +948,7 @@ pub fn paint(
     // called it too, and a frame of the benchmark's large grid that changes
     // one cell, whose root paints a hundred slots, cost 400 instructions
     // more.
-    if (tape.decors.items.len == 0 and tape.transforms == null) return @call(.always_inline, paintTape, .{ false, false, scene, gpa, system, frame, tape, index, segments });
+    if (tape.decors.items.len == 0 and tape.transforms == null) return @call(.always_inline, paintTape, .{ false, false, false, scene, gpa, system, frame, tape, index, segments });
     if (tape.transforms) |transforms| {
         if (transforms.items.len != 0) {
             forgetTops(tape);
@@ -974,7 +974,7 @@ noinline fn paintHidingTape(
     index: u32,
     segments: []const u32,
 ) @TypeOf(system.*).Error!void {
-    return paintTape(true, true, scene, gpa, system, frame, tape, index, segments);
+    return paintTape(true, true, false, scene, gpa, system, frame, tape, index, segments);
 }
 
 noinline fn paintDecoratedTape(
@@ -986,7 +986,7 @@ noinline fn paintDecoratedTape(
     index: u32,
     segments: []const u32,
 ) @TypeOf(system.*).Error!void {
-    return paintTape(true, false, scene, gpa, system, frame, tape, index, segments);
+    return paintTape(true, false, false, scene, gpa, system, frame, tape, index, segments);
 }
 
 /// Whether the last layout of `tape` found an element whose `display` is
@@ -1035,6 +1035,12 @@ noinline fn paintPositioned(
     if (tape.declaredPositions().len != 0) return paintStacked(scene, gpa, system, frame, tape, index, segments);
     forgetStacking(&scene.segments.items[index]);
     forgetTops(tape);
+    // A tape with a paragraph has a list of transforms too, so it comes
+    // here, and paints its runs and inline boxes as the lines placed them.
+    if (tape.declaredParagraphs().len != 0) {
+        if (isHiding(tape)) return paintTape(true, true, true, scene, gpa, system, frame, tape, index, segments);
+        return paintTape(true, false, true, scene, gpa, system, frame, tape, index, segments);
+    }
     if (isHiding(tape)) return paintHidingTape(scene, gpa, system, frame, tape, index, segments);
     return paintDecoratedTape(scene, gpa, system, frame, tape, index, segments);
 }
@@ -1193,6 +1199,8 @@ fn paintOwn(
         const decor = &tape.decors.items[found];
         if (decor.opacity != 1) decor.alpha = alpha;
         drawn = try paintDecorated(false, scene, gpa, system, frame, tape, segment, 0, segments, .{ .kind = .decor, .start = n, .end = n + 1, .decor = found, .has_look = has_look }, alpha);
+    } else if (inlineBoxOf(tape, n)) |p| {
+        drawn = try paintInlineBox(scene, gpa, tape, segment, p, n, has_look);
     } else {
         const look = nodes.items(.paint)[n];
         const rect = nodes.items(.rect)[n];
@@ -1210,7 +1218,8 @@ fn paintOwn(
             .box => {},
             .slot => try appendChild(gpa, &nodes, segment, segments, n, rect, alpha),
             .text => {
-                const text_rect = try paintText(scene, gpa, system, frame, tape, segment, n);
+                var paragraphs: InlineCursor = .{ .declared = tape.declaredParagraphs(), .ends = nodes.items(.end) };
+                const text_rect = try paintInlineText(scene, gpa, system, frame, tape, segment, &paragraphs, n);
                 drawn = if (drawn) |inside| hull(inside, text_rect) else text_rect;
             },
             .icon => if (try paintIcon(scene, gpa, system, tape, segment, n)) |icon_rect| {
@@ -1244,10 +1253,13 @@ fn forgetHidden(tape: *Tape, hidden: []const u32) void {
 
 /// `paint` for a tape that has a decor when `decorated` is true, and has
 /// none otherwise. With `hiding`, the tape has elements whose `display` is
-/// `none`, and the walk passes over each with everything inside it.
+/// `none`, and the walk passes over each with everything inside it. With
+/// `inlined`, the tape declares a paragraph, whose runs and inline boxes
+/// paint where its lines put them.
 fn paintTape(
     comptime decorated: bool,
     comptime hiding: bool,
+    comptime inlined: bool,
     scene: *Scene,
     gpa: Allocator,
     system: anytype,
@@ -1284,6 +1296,7 @@ fn paintTape(
         forgetHidden(tape, runs.hidden);
     }
     if (decorated and index < scene.effects.items.len) scene.effects.items[index].groups.clearRetainingCapacity();
+    var paragraphs: InlineCursor = if (inlined) .{ .declared = tape.declaredParagraphs(), .ends = nodes.items(.end) } else undefined;
     // The walk of a tape with no decor calls `next` out of line, as LLVM
     // compiled it before effect groups: inlined into `paint`, it cost a
     // frame of the benchmark's small grid that changes one cell 0.36% more
@@ -1295,6 +1308,15 @@ fn paintTape(
             // Each case is a loop of its own, so that the loop over elements
             // with no look does not ask about one.
             inline .elements, .look => |kind| for (kinds[run.start..run.end], looks[run.start..run.end], rects[run.start..run.end], run.start..) |element, *look, rect, n| {
+                if (inlined and element == .box) {
+                    if (paragraphs.find(n)) |p| {
+                        if (try paintInlineBox(scene, gpa, tape, segment, p, n, kind == .look)) |drawn| {
+                            low = @min(low, @Vector(2, f32){ drawn.x, drawn.y });
+                            high = @max(high, @Vector(2, f32){ drawn.x + drawn.w, drawn.y + drawn.h });
+                        }
+                        continue;
+                    }
+                }
                 if (kind == .look or look.background.a != 0 or (look.border_color.a != 0 and hasBorder(look.border_widths))) {
                     segment.records.appendAssumeCapacity(.quad(.{
                         .rect = rect,
@@ -1310,7 +1332,7 @@ fn paintTape(
                     .box => {},
                     .slot => try appendChild(gpa, &nodes, segment, segments, n, rect, if (decorated) runs.alpha else 1),
                     .text => {
-                        const drawn = try paintText(scene, gpa, system, frame, tape, segment, n);
+                        const drawn = if (inlined) try paintInlineText(scene, gpa, system, frame, tape, segment, &paragraphs, n) else try paintText(scene, gpa, system, frame, tape, segment, n);
                         low = @min(low, @Vector(2, f32){ drawn.x, drawn.y });
                         high = @max(high, @Vector(2, f32){ drawn.x + drawn.w, drawn.y + drawn.h });
                     },
@@ -1759,6 +1781,140 @@ noinline fn paintText(
     run.end_record = @intCast(segment.records.items.len);
     try segment.records.ensureUnusedCapacity(gpa, nodes.len - n + tape.decors.items.len);
     return .{ .x = rect.x, .y = rect.y, .w = @max(rect.w, size.w), .h = @max(rect.h, size.h) };
+}
+
+/// Which paragraph of a tape the elements of a walk in declaration order
+/// are inside.
+const InlineCursor = struct {
+    declared: []const Tape.Paragraph,
+    ends: []const u32,
+    next: usize = 0,
+
+    /// The paragraph that element `n` is inside, as an index into
+    /// `declared`, or null. Each call names an element after the last.
+    fn find(cursor: *InlineCursor, n: usize) ?u32 {
+        while (cursor.next < cursor.declared.len and cursor.ends[cursor.declared[cursor.next].node] <= n) cursor.next += 1;
+        if (cursor.next == cursor.declared.len) return null;
+        const node = cursor.declared[cursor.next].node;
+        return if (node < n) @intCast(cursor.next) else null;
+    }
+};
+
+/// The paragraph that element `n` of `tape` is an inline box of, as an
+/// index into its declared paragraphs, or null. For `paintOwn`, which takes
+/// the elements of a tape that positions one in the order of its stacking
+/// contexts.
+fn inlineBoxOf(tape: *const Tape, n: usize) ?u32 {
+    const declared = tape.declaredParagraphs();
+    if (declared.len == 0 or tape.nodes.items(.kind)[n] != .box) return null;
+    var paragraphs: InlineCursor = .{ .declared = declared, .ends = tape.nodes.items(.end) };
+    return paragraphs.find(n);
+}
+
+/// `paintText` for a tape with a paragraph: the anchor of a paragraph draws
+/// nothing, a run draws its part of the paragraph's lines, and any other
+/// text paints as a text does.
+noinline fn paintInlineText(
+    scene: *Scene,
+    gpa: Allocator,
+    system: anytype,
+    frame: u32,
+    tape: *Tape,
+    segment: *Segment,
+    paragraphs: *InlineCursor,
+    n: usize,
+) @TypeOf(system.*).Error!Rect {
+    const p = paragraphs.find(n) orelse return paintText(scene, gpa, system, frame, tape, segment, n);
+    const nodes = tape.nodes.slice();
+    const rect = nodes.items(.rect)[n];
+    const paragraph = paragraphs.declared[p].node;
+    if (n == paragraph + 1) {
+        const anchor = &tape.texts.items[nodes.items(.payload)[n]];
+        anchor.first_record = @intCast(segment.records.items.len);
+        anchor.end_record = anchor.first_record;
+        return rect;
+    }
+    const box = nodes.items(.rect)[paragraph];
+    const padding = nodes.items(.layout)[paragraph].padding;
+    const origin: Point = .{ .x = box.x + padding.left, .y = box.y + padding.top };
+    try text_element.paintRun(system, gpa, tape, p, @intCast(n), origin, scene, &segment.records);
+    // Not `ensureUnusedCapacity`, which `paintText` calls for every text: a
+    // second caller kept LLVM from inlining it there.
+    try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + nodes.len - n + tape.decors.items.len);
+    return rect;
+}
+
+/// Appends a quad for each fragment of inline box `n` of paragraph `p`, as
+/// css-break-3 §5.4 slices a box across lines: the start edge's border and
+/// corners only on the first fragment, and the end edge's only on the last.
+/// With `always`, the box has a look, and its first fragment has a record
+/// even when it shows nothing, which the look rewrites. Returns a rectangle
+/// that holds the quads, or null when there are none.
+noinline fn paintInlineBox(
+    scene: *Scene,
+    gpa: Allocator,
+    tape: *Tape,
+    segment: *Segment,
+    p: u32,
+    n: usize,
+    always: bool,
+) Allocator.Error!?Rect {
+    const nodes = tape.nodes.slice();
+    const look = nodes.items(.paint)[n];
+    const shows = look.background.a != 0 or (look.border_color.a != 0 and hasBorder(look.border_widths));
+    if (!shows and !always) return null;
+    const paragraphs = tape.paragraphScratch().?;
+    const paragraph = paragraphs.declared.items[p].node;
+    const kept = &paragraphs.kept.items[p];
+    const element: u32 = @intCast(n - paragraph);
+    const boxes = kept.shaped.boxes.items;
+    var b: u32 = 1;
+    while (b < boxes.len and boxes[b].element != element) b += 1;
+    if (b == boxes.len or !kept.is_shaped) return null;
+    const box = nodes.items(.rect)[paragraph];
+    const padding = nodes.items(.layout)[paragraph].padding;
+    const origin: Point = .{ .x = box.x + padding.left, .y = box.y + padding.top };
+    const scale = scene.scale;
+
+    var count: usize = 0;
+    for (kept.lines.fragments.items) |fragment| count += @intFromBool(fragment.box == b);
+    try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + count + nodes.len - n + tape.decors.items.len);
+    var drawn: ?Rect = null;
+    var seen: usize = 0;
+    for (kept.lines.fragments.items) |fragment| {
+        if (fragment.box != b) continue;
+        const is_first = seen == 0;
+        seen += 1;
+        const is_last = seen == count;
+        // The record of a look comes first, at its element's rectangle.
+        const rect: Rect = if (is_first) nodes.items(.rect)[n] else .{
+            .x = origin.x + @round(fragment.rect.x) / scale,
+            .y = origin.y + @round(fragment.rect.y) / scale,
+            .w = (@round(fragment.rect.x + fragment.rect.w) - @round(fragment.rect.x)) / scale,
+            .h = (@round(fragment.rect.y + fragment.rect.h) - @round(fragment.rect.y)) / scale,
+        };
+        var widths = look.border_widths;
+        var radii = look.radius;
+        if (!is_first) {
+            widths.left = 0;
+            radii.top_left = 0;
+            radii.bottom_left = 0;
+        }
+        if (!is_last) {
+            widths.right = 0;
+            radii.top_right = 0;
+            radii.bottom_right = 0;
+        }
+        segment.records.appendAssumeCapacity(.quad(.{
+            .rect = rect,
+            .background = look.background,
+            .border_color = look.border_color,
+            .border_widths = widths,
+            .corner_radii = radii,
+        }));
+        drawn = if (drawn) |inside| hull(inside, rect) else rect;
+    }
+    return drawn;
 }
 
 /// Appends the glyph record of icon element `n` of `tape` to a segment, and

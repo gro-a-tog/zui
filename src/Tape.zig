@@ -19,9 +19,17 @@
 //! grid, and `inherited` for what an element hands down to its descendants.
 //! What elements declare of positioning and `z-index` lives in the layout
 //! scratch, as `LayoutScratch.position`.
+//!
+//! A tape that an event pass reached may keep what it held in a spare tape
+//! as its body runs again, as a segment of the scene keeps what it was
+//! drawn with: `keepInto` empties it into the spare, `eqlKept` then tells
+//! whether the render declared the same, and `restore` gives back the tape
+//! that was laid out and painted, so that the window lays out, paints and
+//! draws nothing for it.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const assert = std.debug.assert;
 const accessibility = @import("accessibility.zig");
 const geometry = @import("geometry.zig");
 const icon = @import("icon.zig");
@@ -30,6 +38,7 @@ const style = @import("style.zig");
 const grid = @import("layout/grid.zig");
 const block = @import("layout/block.zig");
 const image_fit = @import("image/fit.zig");
+const inline_layout = @import("layout/inline.zig");
 const Paths = @import("path/Declared.zig");
 const position = @import("layout/position.zig");
 const text = @import("text.zig");
@@ -319,6 +328,34 @@ pub const Icon = struct {
     /// `Target.no_record` when it draws nothing.
     record: u32 = Target.no_record,
 };
+
+/// What an element that lays its children out as a paragraph declared:
+/// runs of text, inline boxes, icons and views on lines, as an inline
+/// formatting context of css-inline-3 holds them. Its first child is its
+/// anchor, a text of no bytes in the paragraph's own style, which is the
+/// strut of each line, and through which layout asks the text system for
+/// the paragraph's size. Every other text inside it is a run.
+pub const Paragraph = struct {
+    /// The element, as an index into `nodes`.
+    node: u32,
+    key: Key,
+    /// The anchor, as an index into `texts`.
+    anchor: u32,
+    text_align: inline_layout.TextAlign,
+};
+
+/// What an element inside a paragraph declared of its place on the line.
+/// An element that declares none sits on the baseline.
+pub const InlineAlign = struct {
+    /// The element, as an index into `nodes`.
+    node: u32,
+    vertical_align: inline_layout.VerticalAlign,
+};
+
+/// The `max_lines` of a paragraph's anchor. No text asks for that many
+/// rows, and an anchor's size goes the way of a text whose rows are cut,
+/// so that a text of one run never tests for a paragraph.
+pub const paragraph_lines = std.math.maxInt(u32);
 
 /// Which of the inherited properties a text or an icon set itself, one bit
 /// for each field of `style.Inherited`.
@@ -1003,11 +1040,330 @@ pub fn clearRetainingCapacity(tape: *Tape) void {
     if (tape.transforms) |transforms| {
         transforms.clearRetainingCapacity();
         if (tape.positionScratch()) |positions| positions.records.clearRetainingCapacity();
+        if (tape.paragraphScratch()) |paragraphs| {
+            paragraphs.declared.clearRetainingCapacity();
+            paragraphs.alignments.clearRetainingCapacity();
+        }
     }
     tape.accessibles.clearRetainingCapacity();
     tape.inherited.clearRetainingCapacity();
     tape.flexboxes.clearRetainingCapacity();
     tape.grids.clearRetainingCapacity();
+}
+
+/// Empties the tape for the next run of its view's body to render, as
+/// `clearRetainingCapacity` does, and keeps what it held for `eqlKept` and
+/// `restore`: the texts, the bytes and the clips in its lists of the render
+/// before, and every other list in `spare`, whose lists it takes, emptied,
+/// to declare into, as `keepDrawn` in Window.zig swaps the records of a
+/// segment with those it was drawn with. Returns false when the spare had
+/// no room for what the elements declared of positioning, which
+/// `reserveSpare` makes, and the render cannot be compared.
+pub fn keepInto(tape: *Tape, spare: *Tape) bool {
+    const is_whole = swapSpared(tape, spare);
+    // Those records stayed, with no room in the spare for them, and go now.
+    if (!is_whole) tape.positionScratch().?.records.clearRetainingCapacity();
+    tape.clearRetainingCapacity();
+    return is_whole;
+}
+
+/// Takes back what `keepInto` kept, which the render that just ran
+/// declared again, with what layout and paint wrote into it. What the
+/// render declared goes to `spare` and to the lists of the render before.
+pub fn restore(tape: *Tape, spare: *Tape) void {
+    const is_whole = swapSpared(tape, spare);
+    assert(is_whole);
+    swapValues(std.ArrayList(Text), &tape.texts, &tape.last_texts);
+    swapValues(std.ArrayList(u8), &tape.bytes, &tape.last_bytes);
+    swapValues(std.ArrayList(Clip), &tape.clips, &tape.last_clips);
+}
+
+/// Swaps `a` and `b` as wholes. `std.mem.swap` swaps them byte by byte,
+/// which LLVM turns into moves where it inlines it, as
+/// `clearRetainingCapacity` does. Calls of it here, on the same types, made
+/// it outline the swap, and each render of the benchmark's table then
+/// swapped its lists of the render before a byte at a time, which cost a
+/// frame of table past 427 instructions.
+inline fn swapValues(comptime T: type, a: *T, b: *T) void {
+    const held = a.*;
+    a.* = b.*;
+    b.* = held;
+}
+
+/// Gives `spare` room for every list the tape holds that `keepInto` keeps
+/// there, as `notePainted` in Window.zig gives the records a paint swaps in
+/// the capacity this one needed, so that a render that declares into the
+/// spare's lists allocates nothing when it declares no more than the tape
+/// holds now.
+pub fn reserveSpare(tape: *const Tape, spare: *Tape, gpa: Allocator) Allocator.Error!void {
+    const info = @typeInfo(Tape).@"struct";
+    inline for (info.field_names, info.field_types) |name, Field| {
+        if (comptime !isSpared(name)) continue;
+        const kept = &@field(spare, name);
+        const held = &@field(tape, name);
+        if (comptime isList(Field)) {
+            if (kept.capacity < held.capacity) try kept.ensureTotalCapacityPrecise(gpa, held.capacity);
+        } else if (comptime std.mem.eql(u8, name, "nodes")) {
+            // Exactly, as `ensureTotalCapacityPrecise` does for a list: room
+            // to grow on would make the two tapes outgrow each other in turn.
+            if (kept.capacity < held.capacity) try kept.setCapacity(gpa, held.capacity);
+        } else if (comptime std.mem.eql(u8, name, "transforms")) {
+            if (held.*) |transforms| {
+                if (kept.* == null) {
+                    const made = try gpa.create(std.ArrayList(Transform));
+                    made.* = .empty;
+                    kept.* = made;
+                }
+                try kept.*.?.ensureTotalCapacityPrecise(gpa, transforms.capacity);
+            }
+        } else if (comptime std.mem.eql(u8, name, "paths")) {
+            if (held.*) |paths| {
+                const room = try Paths.of(gpa, kept);
+                try room.entries.ensureTotalCapacityPrecise(gpa, paths.entries.capacity);
+                try room.verbs.ensureTotalCapacityPrecise(gpa, paths.verbs.capacity);
+                try room.points.ensureTotalCapacityPrecise(gpa, paths.points.capacity);
+                try room.dashes.ensureTotalCapacityPrecise(gpa, paths.dashes.capacity);
+            }
+        } else {
+            @compileError("reserveSpare does not know the field " ++ name);
+        }
+    }
+    // What the elements declare of positioning, which lives with what
+    // layout keeps, as `swapSpared` says.
+    const positions = tape.positionScratch() orelse return;
+    try spare.ensureLayoutScratch(gpa);
+    const scratch = spare.layout_scratch.?;
+    const room = scratch.position orelse made: {
+        const made = try gpa.create(position.Scratch);
+        made.* = .{ .gpa = gpa };
+        scratch.position = made;
+        break :made made;
+    };
+    try room.records.ensureTotalCapacityPrecise(gpa, positions.records.capacity);
+}
+
+/// Whether the tape declares what it declared before `keepInto` kept it in
+/// `spare`: the same elements in the same order, with every field their
+/// bodies declared, and the same records in every list beside them. What
+/// layout and paint write into them, which `writtenBy` names, does not
+/// count. The lengths come first, and then the colors and the text, which
+/// a render that changes something changes most often.
+pub fn eqlKept(tape: *const Tape, spare: *const Tape) bool {
+    const info = @typeInfo(Tape).@"struct";
+    if (tape.nodes.len != spare.nodes.len) return false;
+    const nodes = tape.nodes.slice();
+    const kept = spare.nodes.slice();
+    if (!eqlItems(Paint, nodes.items(.paint), kept.items(.paint))) return false;
+    if (!eqlItems(u8, tape.bytes.items, tape.last_bytes.items)) return false;
+    if (!eqlItems(Text, tape.texts.items, tape.last_texts.items)) return false;
+    if (!eqlItems(Clip, tape.clips.items, tape.last_clips.items)) return false;
+    inline for (info.field_names, info.field_types) |name, Field| {
+        if (comptime isList(Field) and isSpared(name) and !isLazy(name)) {
+            if (@field(tape, name).items.len != @field(spare, name).items.len) return false;
+        }
+    }
+    inline for (@typeInfo(Element).@"struct".field_names) |name| {
+        if (comptime std.mem.eql(u8, name, "paint") or isWritten(Element, name)) continue;
+        const column = @field(std.MultiArrayList(Element).Field, name);
+        if (!eqlItems(@FieldType(Element, name), nodes.items(column), kept.items(column))) return false;
+    }
+    inline for (info.field_names, info.field_types) |name, Field| {
+        if (comptime !isSpared(name) or isLazy(name)) continue;
+        if (comptime isList(Field)) {
+            if (!eqlItems(@typeInfo(@FieldType(Field, "items")).pointer.child, @field(tape, name).items, @field(spare, name).items)) return false;
+        } else if (comptime std.mem.eql(u8, name, "transforms")) {
+            if (!eqlItems(Transform, tape.declaredTransforms(), spare.declaredTransforms())) return false;
+        } else if (comptime !std.mem.eql(u8, name, "nodes") and !std.mem.eql(u8, name, "paths")) {
+            @compileError("eqlKept does not know the field " ++ name);
+        }
+    }
+    if (!eqlItems(Position, tape.declaredPositions(), spare.declaredPositions())) return false;
+    // A render that declares nothing for selectors leaves the classes, the
+    // attributes and the values of an earlier one.
+    if (tape.selectables.items.len != 0) {
+        if (!eqlItems(Class, tape.classes.items, spare.classes.items)) return false;
+        if (!eqlItems(Attribute, tape.attributes.items, spare.attributes.items)) return false;
+        if (!eqlItems(u8, tape.values.items, spare.values.items)) return false;
+    }
+    return eqlPaths(tape, spare);
+}
+
+/// Whether the paths that the decors of `a` and `b` draw are the same. The
+/// decors are the same already. A render that draws no path leaves the
+/// paths of an earlier one, as `Paths` says.
+fn eqlPaths(a: *const Tape, b: *const Tape) bool {
+    for (a.decors.items) |decor| {
+        if (decor.path != Decor.none) break;
+    } else return true;
+    const a_paths = a.paths.?;
+    const b_paths = b.paths.?;
+    if (a_paths.entries.items.len != b_paths.entries.items.len) return false;
+    for (a_paths.entries.items, b_paths.entries.items) |x, y| {
+        var x_kept = x;
+        var y_kept = y;
+        // The dashes are in their own list, which comes next.
+        if (x_kept.look.stroke) |*stroke| stroke.dashes = no_dashes;
+        if (y_kept.look.stroke) |*stroke| stroke.dashes = no_dashes;
+        if (!eqlBits(x_kept, y_kept)) return false;
+    }
+    return eqlItems(@typeInfo(@FieldType(@FieldType(Paths, "verbs"), "items")).pointer.child, a_paths.verbs.items, b_paths.verbs.items) and
+        eqlItems(geometry.Point, a_paths.points.items, b_paths.points.items) and
+        eqlItems(f32, a_paths.dashes.items, b_paths.dashes.items);
+}
+
+const no_dashes: []const f32 = &.{};
+
+/// Swaps every list that `keepInto` keeps in the spare between `a` and `b`.
+/// What the elements declare of positioning lives with what layout keeps,
+/// which stays with its tape, so those records swap on their own. Returns
+/// whether they did: `a` holds some, and `b` has no room for them.
+fn swapSpared(a: *Tape, b: *Tape) bool {
+    inline for (@typeInfo(Tape).@"struct".field_names) |name| {
+        if (comptime !isSpared(name)) continue;
+        swapValues(@FieldType(Tape, name), &@field(a, name), &@field(b, name));
+    }
+    const a_positions = a.positionScratch() orelse return true;
+    const b_positions = b.positionScratch() orelse return false;
+    swapValues(std.ArrayList(Position), &a_positions.records, &b_positions.records);
+    return true;
+}
+
+/// Whether `keepInto` keeps field `name` in the spare. The texts, the bytes
+/// and the clips it keeps in the tape's own lists of the render before, as
+/// every render does, and what layout keeps stays with the tape.
+fn isSpared(comptime name: []const u8) bool {
+    const stays = [_][]const u8{ "texts", "bytes", "clips", "last_texts", "last_bytes", "last_clips", "layout_scratch" };
+    for (stays) |stay| {
+        if (std.mem.eql(u8, stay, name)) return false;
+    }
+    return true;
+}
+
+/// Whether list `name` holds an earlier render's records when this render
+/// declared none, so that its length says nothing alone.
+fn isLazy(comptime name: []const u8) bool {
+    return std.mem.eql(u8, name, "classes") or std.mem.eql(u8, name, "attributes") or std.mem.eql(u8, name, "values");
+}
+
+/// Whether `Field` is a `std.ArrayList`.
+fn isList(comptime Field: type) bool {
+    return @typeInfo(Field) == .@"struct" and @hasField(Field, "items") and @hasField(Field, "capacity");
+}
+
+/// The fields of a record of type `T` that layout and paint write, or that
+/// a render takes over from the render before for them, which no body
+/// declares. A field a body declares and that is not here counts in
+/// `eqlKept`, so a field added to a record counts until it is named here.
+fn writtenBy(comptime T: type) []const []const u8 {
+    return switch (T) {
+        Element => &.{"rect"},
+        Text => &.{ "has_content", "line", "used", "content", "first_record", "end_record" },
+        Icon => &.{"record"},
+        Target => &.{ "record", "alpha" },
+        Decor => &.{ "alpha", "parent" },
+        Transform => &.{ "role", "outer", "plane" },
+        Grid => &.{ "role", "layout", "first", "last" },
+        Clip => &.{ "rect", "content" },
+        else => &.{},
+    };
+}
+
+fn isWritten(comptime T: type, comptime name: []const u8) bool {
+    for (writtenBy(T)) |written| {
+        if (std.mem.eql(u8, written, name)) return true;
+    }
+    return false;
+}
+
+/// Whether `a` and `b` hold the same records, compared as `eqlBits` does
+/// with the fields `writtenBy` names left out. Records whose bytes are
+/// their value go through `std.mem.eql` on the bytes, as `std.mem.eql`
+/// itself does for a type with a unique representation.
+fn eqlItems(comptime T: type, a: []const T, b: []const T) bool {
+    if (a.len != b.len) return false;
+    if (comptime writtenBy(T).len == 0 and isBitwise(T)) return std.mem.eql(u8, std.mem.sliceAsBytes(a), std.mem.sliceAsBytes(b));
+    for (a, b) |x, y| {
+        if (@typeInfo(T) != .@"struct") {
+            if (!eqlBits(x, y)) return false;
+            continue;
+        }
+        inline for (@typeInfo(T).@"struct".field_names) |name| {
+            if (comptime isWritten(T, name)) continue;
+            if (!eqlBits(@field(x, name), @field(y, name))) return false;
+        }
+    }
+    return true;
+}
+
+/// Whether every value of `T` is its bytes, with no padding and no unused
+/// bits, as `std.meta.hasUniqueRepresentation` asks, except that a float
+/// counts too: `eqlBits` compares a float by its bits.
+fn isBitwise(comptime T: type) bool {
+    return switch (@typeInfo(T)) {
+        .float => @sizeOf(T) * 8 == @bitSizeOf(T),
+        .array => |array| isBitwise(array.child),
+        .@"struct" => |info| {
+            if (info.layout == .@"bitpack") return @sizeOf(T) * 8 == @bitSizeOf(T);
+            var size: usize = 0;
+            inline for (info.field_attrs, info.field_types) |attrs, Field| {
+                if (attrs.@"comptime") continue;
+                if (!isBitwise(Field)) return false;
+                size += @sizeOf(Field);
+            }
+            return @sizeOf(T) == size;
+        },
+        else => std.meta.hasUniqueRepresentation(T),
+    };
+}
+
+/// Whether `a` and `b` are the same, field by field, as `std.meta.eql`
+/// compares them (std/meta.zig), except that a float is compared by its
+/// bits. A body that declares the same declares the same bits, and two
+/// floats that compare equal, as 0 and -0 do, may still draw apart.
+fn eqlBits(a: anytype, b: @TypeOf(a)) bool {
+    const T = @TypeOf(a);
+    switch (@typeInfo(T)) {
+        .@"struct" => |info| {
+            if (info.layout == .@"bitpack") return a == b;
+            inline for (info.field_names) |name| {
+                if (!eqlBits(@field(a, name), @field(b, name))) return false;
+            }
+            return true;
+        },
+        .@"union" => |info| {
+            if (info.layout == .@"bitpack") return a == b;
+            if (info.tag_type == null) @compileError("cannot compare untagged union type " ++ @typeName(T));
+            if (std.meta.activeTag(a) != std.meta.activeTag(b)) return false;
+            return switch (a) {
+                inline else => |value, tag| eqlBits(value, @field(b, @tagName(tag))),
+            };
+        },
+        .array => {
+            for (a, b) |x, y| {
+                if (!eqlBits(x, y)) return false;
+            }
+            return true;
+        },
+        .vector => |info| {
+            if (@typeInfo(info.child) != .float) return @reduce(.And, a == b);
+            const Bits = @Vector(info.len, @Int(.unsigned, @bitSizeOf(info.child)));
+            return @reduce(.And, @as(Bits, @bitCast(a)) == @as(Bits, @bitCast(b)));
+        },
+        .pointer => |info| return switch (info.size) {
+            .one, .many, .c => a == b,
+            .slice => a.ptr == b.ptr and a.len == b.len,
+        },
+        .optional => {
+            const some_a = a orelse return b == null;
+            const some_b = b orelse return false;
+            return eqlBits(some_a, some_b);
+        },
+        .float => {
+            const Bits = @Int(.unsigned, @bitSizeOf(T));
+            return @as(Bits, @bitCast(a)) == @as(Bits, @bitCast(b));
+        },
+        else => return a == b,
+    }
 }
 
 /// What layout keeps for the flexboxes and the grids of a tape.
@@ -1041,6 +1397,9 @@ pub const LayoutScratch = struct {
     /// declared, with what layout and paint keep for them, or null for a
     /// tape that never had one.
     position: ?*position.Scratch = null,
+    /// What the tape's paragraphs declared, with what layout and paint keep
+    /// for them, or null for a tape that never had one.
+    paragraphs: ?*inline_layout.Scratch = null,
 
     pub fn deinit(scratch: *LayoutScratch) void {
         const gpa = scratch.gpa;
@@ -1055,6 +1414,10 @@ pub const LayoutScratch = struct {
         if (scratch.position) |positions| {
             positions.deinit();
             gpa.destroy(positions);
+        }
+        if (scratch.paragraphs) |paragraphs| {
+            paragraphs.deinit();
+            gpa.destroy(paragraphs);
         }
         scratch.* = undefined;
     }
@@ -1111,6 +1474,59 @@ pub fn appendPosition(tape: *Tape, gpa: Allocator, record: Position) Allocator.E
 pub fn positionScratch(tape: *const Tape) ?*position.Scratch {
     const scratch = tape.layout_scratch orelse return null;
     return scratch.position;
+}
+
+/// Keeps what a paragraph declared, in the tape's `layout_scratch`. The tape
+/// gets a list of transforms too, empty or not, as `appendPosition` gives
+/// it one, so that paint takes a tape with a paragraph out of the walk that
+/// every other tape takes, at no cost to them.
+pub fn appendParagraph(tape: *Tape, gpa: Allocator, record: Paragraph) Allocator.Error!void {
+    const paragraphs = try tape.ensureParagraphScratch(gpa);
+    try paragraphs.declared.append(gpa, record);
+    // What layout keeps for a paragraph outlives the render, and a render
+    // that declares more paragraphs than any before makes room once.
+    if (paragraphs.kept.items.len < paragraphs.declared.items.len) try paragraphs.kept.append(gpa, .{});
+}
+
+/// Keeps the vertical alignment an element inside a paragraph declared.
+pub fn appendInlineAlign(tape: *Tape, gpa: Allocator, record: InlineAlign) Allocator.Error!void {
+    const paragraphs = try tape.ensureParagraphScratch(gpa);
+    const alignments = &paragraphs.alignments;
+    // A second alignment for the same element goes over the first.
+    if (alignments.items.len != 0 and alignments.items[alignments.items.len - 1].node == record.node) {
+        alignments.items[alignments.items.len - 1] = record;
+        return;
+    }
+    try alignments.append(gpa, record);
+}
+
+fn ensureParagraphScratch(tape: *Tape, gpa: Allocator) Allocator.Error!*inline_layout.Scratch {
+    try tape.ensureLayoutScratch(gpa);
+    if (tape.transforms == null) {
+        const made = try gpa.create(std.ArrayList(Transform));
+        made.* = .empty;
+        tape.transforms = made;
+    }
+    const scratch = tape.layout_scratch.?;
+    return scratch.paragraphs orelse made: {
+        const made = try gpa.create(inline_layout.Scratch);
+        made.* = .{ .gpa = gpa };
+        scratch.paragraphs = made;
+        break :made made;
+    };
+}
+
+/// What the tape keeps for its paragraphs, or null when it never declared
+/// one.
+pub fn paragraphScratch(tape: *const Tape) ?*inline_layout.Scratch {
+    const scratch = tape.layout_scratch orelse return null;
+    return scratch.paragraphs;
+}
+
+/// The paragraphs the tape declares, in declaration order.
+pub fn declaredParagraphs(tape: *const Tape) []const Paragraph {
+    const paragraphs = tape.paragraphScratch() orelse return &.{};
+    return paragraphs.declared.items;
 }
 
 /// What the elements of the tape declare of positioning and stacking, in
@@ -1411,6 +1827,142 @@ fn orderAccessible(node: u32, record: Accessible) std.math.Order {
 pub fn accessibleName(tape: *const Tape, record: Accessible) ?[]const u8 {
     const name = record.name orelse return null;
     return tape.bytes.items[name.start..][0..name.len];
+}
+
+/// A tape with a box, a text and a target in it, as a body declares them,
+/// for the tests of `keepInto` and `eqlKept`.
+fn declareSample(tape: *Tape, gpa: Allocator) Allocator.Error!void {
+    try tape.nodes.append(gpa, .{
+        .kind = .box,
+        .parent = 0,
+        .end = 2,
+        .key = @fromBackingInt(1),
+        .layout = .{ .direction = .row, .align_main = .start, .align_cross = .start, .width = .{ .fixed = 40 }, .height = .{ .fit = .{} }, .padding = .all(2), .gap = 0, .scroll = .none },
+        .paint = .{ .background = .rgb(0x112233), .border_color = .transparent, .border_widths = .{}, .radius = .{} },
+        .payload = 0,
+        .rect = undefined,
+    });
+    try tape.nodes.append(gpa, .{
+        .kind = .text,
+        .parent = 0,
+        .end = 2,
+        .key = @fromBackingInt(2),
+        .layout = .{ .direction = .column, .align_main = .start, .align_cross = .start, .width = .{ .fit = .{} }, .height = .{ .fit = .{} }, .padding = .{}, .gap = 0, .scroll = .none },
+        .paint = .{ .background = .transparent, .border_color = .transparent, .border_widths = .{}, .radius = .{} },
+        .payload = 0,
+        .rect = undefined,
+    });
+    try tape.bytes.appendSlice(gpa, "hi");
+    try tape.texts.append(gpa, .{ .start = 0, .len = 2, .font = .{}, .size = 16, .line_height = 0, .color = .rgb(0xffffff), .wrap = .words });
+    try tape.targets.append(gpa, .init(0, .{ .clickable = true, .hover = .{ .background = .rgb(0x445566) } }));
+}
+
+/// A tape that declared the sample, was laid out, and was kept in a spare
+/// as its body ran again and declared the sample once more.
+const Kept = struct {
+    tape: Tape = .empty,
+    spare: Tape = .empty,
+
+    fn init(kept: *Kept, gpa: Allocator) !void {
+        kept.* = .{};
+        try declareSample(&kept.tape, gpa);
+        for (kept.tape.nodes.items(.rect)) |*rect| rect.* = .{ .w = 40, .h = 20 };
+        try kept.tape.reserveSpare(&kept.spare, gpa);
+        try std.testing.expect(kept.tape.keepInto(&kept.spare));
+        try std.testing.expectEqual(0, kept.tape.nodes.len);
+        try declareSample(&kept.tape, gpa);
+    }
+
+    fn deinit(kept: *Kept, gpa: Allocator) void {
+        kept.tape.deinit(gpa);
+        kept.spare.deinit(gpa);
+    }
+};
+
+test eqlKept {
+    const gpa = std.testing.allocator;
+    var kept: Kept = undefined;
+    try kept.init(gpa);
+    defer kept.deinit(gpa);
+    const tape = &kept.tape;
+    try std.testing.expect(tape.eqlKept(&kept.spare));
+
+    // What layout and paint write does not count.
+    for (tape.nodes.items(.rect)) |*rect| rect.* = .{ .w = 5 };
+    tape.texts.items[0].first_record = 3;
+    tape.texts.items[0].has_content = true;
+    tape.targets.items[0].record = 4;
+    try std.testing.expect(tape.eqlKept(&kept.spare));
+
+    // Each kind of field a body declares does: layout, paint, text and a
+    // look, and a float by its bits, so that -0 is not 0.
+    const layouts = tape.nodes.items(.layout);
+    layouts[0].gap = -0.0;
+    try std.testing.expect(!tape.eqlKept(&kept.spare));
+    layouts[0].gap = 0;
+    layouts[0].width = .{ .fixed = 41 };
+    try std.testing.expect(!tape.eqlKept(&kept.spare));
+    layouts[0].width = .{ .fixed = 40 };
+    tape.nodes.items(.paint)[0].background = .rgb(0x112234);
+    try std.testing.expect(!tape.eqlKept(&kept.spare));
+    tape.nodes.items(.paint)[0].background = .rgb(0x112233);
+    tape.bytes.items[1] = 'o';
+    try std.testing.expect(!tape.eqlKept(&kept.spare));
+    tape.bytes.items[1] = 'i';
+    tape.texts.items[0].color = .rgb(0xfffffe);
+    try std.testing.expect(!tape.eqlKept(&kept.spare));
+    tape.texts.items[0].color = .rgb(0xffffff);
+    tape.targets.items[0].hover.background = .rgb(0x445567);
+    try std.testing.expect(!tape.eqlKept(&kept.spare));
+    tape.targets.items[0].hover.background = .rgb(0x445566);
+    try std.testing.expect(tape.eqlKept(&kept.spare));
+    try tape.decors.append(gpa, .init(0, .{ .opacity = 0.5 }));
+    try std.testing.expect(!tape.eqlKept(&kept.spare));
+}
+
+test restore {
+    const gpa = std.testing.allocator;
+    var kept: Kept = undefined;
+    try kept.init(gpa);
+    defer kept.deinit(gpa);
+    // The tape takes back what was laid out, with its rectangles, and the
+    // next render carries the texts over from it.
+    kept.tape.restore(&kept.spare);
+    try std.testing.expectEqual(geometry.Rect{ .w = 40, .h = 20 }, kept.tape.nodes.items(.rect)[0]);
+    try std.testing.expectEqualStrings("hi", kept.tape.textBytes(kept.tape.texts.items[0]));
+    try std.testing.expectEqual(2, kept.spare.nodes.len);
+}
+
+test "a change of what an element declares of positioning alone is caught, and the declarations swap with the tape" {
+    const gpa = std.testing.allocator;
+    var tape: Tape = .empty;
+    defer tape.deinit(gpa);
+    var spare: Tape = .empty;
+    defer spare.deinit(gpa);
+    try declareSample(&tape, gpa);
+    try tape.appendPosition(gpa, .{ .node = 0, .position = .relative, .inset = .{ .top = .{ .fixed = 10 } }, .z_index = 1 });
+    // With no room in the spare, the positions cannot be kept.
+    try std.testing.expect(!tape.keepInto(&spare));
+    try std.testing.expectEqual(0, tape.declaredPositions().len);
+
+    try declareSample(&tape, gpa);
+    try tape.appendPosition(gpa, .{ .node = 0, .position = .relative, .inset = .{ .top = .{ .fixed = 10 } }, .z_index = 1 });
+    try tape.reserveSpare(&spare, gpa);
+    try std.testing.expect(tape.keepInto(&spare));
+    try std.testing.expectEqual(0, tape.declaredPositions().len);
+
+    // The render moves the element down by one more pixel and declares
+    // nothing else that differs.
+    try declareSample(&tape, gpa);
+    try tape.appendPosition(gpa, .{ .node = 0, .position = .relative, .inset = .{ .top = .{ .fixed = 11 } }, .z_index = 1 });
+    try std.testing.expect(!tape.eqlKept(&spare));
+    tape.positionScratch().?.records.items[0].inset.top = .{ .fixed = 10 };
+    try std.testing.expect(tape.eqlKept(&spare));
+
+    // Taken back, the tape has the declaration it was laid out with.
+    tape.positionScratch().?.records.items[0].z_index = 2;
+    tape.restore(&spare);
+    try std.testing.expectEqual(1, tape.declaredPositions()[0].z_index);
 }
 
 test hashKey {

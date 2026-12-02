@@ -1,0 +1,37 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; outline: none; }
+}
+</style>
+<style id="sheet">
+/* A click on the page gives each box a transform, and the sheet's
+   transition of `transform` moves it there in a second. Both sides hold
+   the page 250 milliseconds after the click: the first box a quarter of
+   the way to 200 pixels right, the second, 500 milliseconds in by a
+   negative delay, three quarters of the way, the third a quarter of a
+   turn of 120 degrees, and the fourth, eased out, 0.41 of the way to
+   twice its size. */
+.page { width: 400px; height: 300px; padding: 20px; gap: 30px; }
+.row { flex-direction: row; gap: 80px; padding: 0 0 0 20px; }
+.box { width: 50px; height: 50px; background-color: #2563eb; transition: transform 1s linear; }
+.b1 { background-color: #dc2626; transition-delay: -500ms; }
+.b2 { background-color: #16a34a; }
+.b3 { background-color: #9333ea; transition-timing-function: ease-out; }
+.page.on .b0 { transform: translateX(200px); }
+.page.on .b1 { transform: translateX(200px); }
+.page.on .b2 { transform: rotate(120deg); }
+.page.on .b3 { transform: scale(2); }
+</style>
+<meta name="input" content="click 380 280; wait 250">
+<div class="page" onclick="this.classList.toggle('on')">
+  <div class="box b0"></div>
+  <div class="box b1"></div>
+  <div class="row">
+    <div class="box b2"></div>
+    <div class="box b3"></div>
+  </div>
+</div>

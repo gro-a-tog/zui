@@ -504,7 +504,7 @@ fn writePseudoClass(writer: *std.Io.Writer, random: std.Random) std.Io.Writer.Er
         ":scope",                ":defined",        ":disabled",              ":enabled",
         ":checked",              ":open",           ":closed",                ":invalid",
         ":valid",                ":read-only",      ":read-write",            ":placeholder-shown",
-        ":hover",                ":focus-within",   "::before",
+        ":hover",                ":focus-within",
     };
     const choice = random.uintLessThan(usize, pseudo_classes.len + 9);
     if (choice < pseudo_classes.len) return writer.writeAll(pseudo_classes[choice]);

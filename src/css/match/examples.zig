@@ -397,11 +397,11 @@ test "pseudo-classes the tree cannot answer, pseudo-elements, namespaces and col
     // No pointer and no key reached the window, so no element is hovered,
     // active or focused.
     const never = [_][:0]const u8{
-        ":hover {}",    ":active {}",    ":focus {}",    ":focus-visible {}",   ":focus-within {}",
-        ":lang(en) {}", ":dir(ltr) {}",  ":link {}",     ":visited {}",         ":any-link {}",
-        ":target {}",   ":modal {}",     ":playing {}",  ":required {}",        ":nth-col(1) {}",
-        ":host {}",     ":state(on) {}", ":-moz-any {}", "td::before {}",       "td::part(x) {}",
-        "svg|td {}",    "[svg|lang] {}", "col || td {}", "td:indeterminate {}",
+        ":hover {}",                                                 ":active {}",                                                    ":focus {}",    ":focus-visible {}",   ":focus-within {}",
+        ":lang(en) {}",                                              ":dir(ltr) {}",                                                  ":link {}",     ":visited {}",         ":any-link {}",
+        ":target {}",                                                ":modal {}",                                                     ":playing {}",  ":required {}",        ":nth-col(1) {}",
+        ":host {}",                                                  ":state(on) {}",                                                 ":-moz-any {}", "td::before {}",       "td::part(x) {}",
+        "@namespace svg url(http://www.w3.org/2000/svg); svg|td {}", "@namespace svg url(http://www.w3.org/2000/svg); [svg|lang] {}", "col || td {}", "td:indeterminate {}",
     };
     for (never) |source| try outline.expect(source, &.{});
     try outline.expect("*|td, |td {}", &.{"td"});

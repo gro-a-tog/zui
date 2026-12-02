@@ -479,6 +479,9 @@ pub const Animatable = enum(u4) {
     padding,
     gap,
     border_widths,
+    /// The color of the texts and icons that take their color from the
+    /// element, which moves their glyphs' records.
+    color,
 
     pub const Set = std.EnumSet(Animatable);
 
@@ -545,6 +548,11 @@ pub const Transition = struct {
 pub const Transforms = struct {
     /// In logical pixels.
     translate: space.Vec3 = .zero,
+    /// More translation, in fractions of the element's border box, x of its
+    /// width and y of its height, as a percentage in `translate()` gives
+    /// it. `matrix` leaves it out, and the motion that knows the box adds it
+    /// to `translate`.
+    translate_fraction: geometry.Point = .{},
     /// In degrees about x, then y, then z.
     rotate: space.Vec3 = .zero,
     scale: space.Vec3 = .{ .x = 1, .y = 1, .z = 1 },
@@ -585,6 +593,7 @@ pub const Keyframe = struct {
     padding: ?geometry.Edges = null,
     gap: ?f32 = null,
     border_widths: ?geometry.Edges = null,
+    color: ?Color = null,
 
     /// Whether it sets `property`.
     pub fn sets(keyframe: *const Keyframe, property: Animatable) bool {
