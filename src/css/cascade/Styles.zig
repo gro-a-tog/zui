@@ -2998,7 +2998,7 @@ test "a new sheet restyles every view and runs no body" {
     try testing.expect(stats.layouts >= 4);
     try testing.expectEqual(geometry.Edges.all(10), firstStyle(&window, 1).padding);
     try testing.expectEqual(Color.rgb(0xff0000), firstStyle(&window, 3).background);
-    try testing.expectEqual(4, firstStyle(&window, 0).column_gap);
+    try testing.expectEqual(4, firstStyle(&window, 0).column_gap.px);
     // The card's layout took its new padding.
     try testing.expectEqual(width + 16, window.core.views.items(.size)[1].w);
 

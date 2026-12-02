@@ -1729,7 +1729,7 @@ test "declarations directly inside a group rule nested in a style rule apply beh
     try testing.expectEqual(rules.ranks[0].normal.specificity, rules.ranks[4].normal.specificity);
     try testing.expect(rules.ranks[4].normal.layer < rules.ranks[0].normal.layer);
     try testing.expect(rules.ranks[1].normal.layer == rules.ranks[0].normal.layer);
-    try testing.expectEqual(Style.Value{ .length = 4 }, rules.values[rules.applicationsOf(4)[0].value]);
+    try testing.expectEqual(Style.Value{ .gap = .pixels(4) }, rules.values[rules.applicationsOf(4)[0].value]);
 }
 
 test "container-type, container-name and container are kept as container applications" {

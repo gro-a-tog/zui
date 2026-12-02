@@ -15,6 +15,10 @@
 //! lives, the driver stays loaded and the next instance costs nothing of the
 //! reserve. So an app makes one context and keeps it while it has windows.
 //!
+//! The renderers of a context make their pipelines with one pipeline cache,
+//! which `PipelineCache.zig` keeps in a file that every zui program reads
+//! when the context is made with a directory for it.
+//!
 //! The renderers of a context share the device's one queue, and each submits
 //! and presents from a worker of its own. Vulkan lets one thread at a time
 //! use a queue, so every use of it goes through the context, which holds a
@@ -27,9 +31,13 @@ const std = @import("std");
 const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const vk = @import("ffi/vk.zig");
+const PipelineCache = @import("PipelineCache.zig");
 
+gpa: Allocator,
 instance: vk.Instance,
 device: vk.Device,
+/// What every renderer of the context makes its pipelines with.
+pipeline_cache: PipelineCache,
 /// Whether a renderer can draw into a Wayland window. The instance enables
 /// the surface extensions when the loader offers them, and the device the
 /// swapchain when it offers it.
@@ -39,17 +47,30 @@ can_present: bool,
 /// queue.
 queue_lock: std.Io.Mutex = .init,
 
+pub const Options = struct {
+    /// The directory of the pipeline caches, which `PipelineCache.userDir`
+    /// gives for the user. The renderers start from the cache of the device
+    /// there, and `savePipelineCache` writes it back. Null keeps the cache
+    /// in memory, for this context only.
+    pipeline_cache_dir: ?[]const u8 = null,
+};
+
 /// Loads the driver and picks the device that every renderer of the context
-/// draws with. The driver's threads may fire their timers up to
-/// `driver_timer_slack_ns` late, which keeps an idle window asleep.
+/// draws with, with a pipeline cache in memory only. The driver's threads
+/// may fire their timers up to `driver_timer_slack_ns` late, which keeps an
+/// idle window asleep.
 ///
 /// A debug build loads the Khronos validation layer when it is installed and
 /// logs what it reports under the scope `vulkan`.
 pub fn init(gpa: Allocator, io: std.Io) !Context {
-    // Vulkan allocates through the driver and does its own waiting.
-    _ = gpa;
-    _ = io;
+    return initOptions(gpa, io, .{});
+}
 
+/// `init` with the options that it leaves at their defaults, as
+/// `std.Io.Dir.readFileAllocOptions` (std/Io/Dir.zig) stands beside
+/// `readFileAlloc`. Reads the pipeline cache's file, when `options` names a
+/// directory for it, with `io`.
+pub fn initOptions(gpa: Allocator, io: std.Io, options: Options) !Context {
     const wayland = vk.hasWaylandExtensions();
     var instance: vk.Instance = try .init(.{
         .wayland = wayland,
@@ -61,8 +82,9 @@ pub fn init(gpa: Allocator, io: std.Io) !Context {
     const can_present = wayland and physical.has_swapchain;
     var device: vk.Device = try initDevice(physical, .{ .swapchain = can_present });
     errdefer device.deinit();
+    const pipeline_cache: PipelineCache = try .init(gpa, io, device, .of(physical), options.pipeline_cache_dir);
 
-    return .{ .instance = instance, .device = device, .can_present = can_present };
+    return .{ .gpa = gpa, .instance = instance, .device = device, .pipeline_cache = pipeline_cache, .can_present = can_present };
 }
 
 /// How late a timer of the driver's own threads may fire, in nanoseconds.
@@ -101,9 +123,19 @@ fn initDevice(physical: vk.PhysicalDevice, options: vk.Device.Options) vk.Error!
 
 /// Every renderer made from the context must be gone.
 pub fn deinit(context: *Context) void {
+    context.pipeline_cache.deinit(context.gpa, context.device);
     context.device.deinit();
     context.instance.deinit();
     context.* = undefined;
+}
+
+/// Writes the pipeline cache to its file when the driver compiled pipelines
+/// that the file lacks, as on the first launch of a program after its
+/// shaders changed. A context with no directory for it writes nothing.
+///
+/// Threadsafe.
+pub fn savePipelineCache(context: *Context, io: std.Io) !void {
+    return context.pipeline_cache.save(context.gpa, io, context.device);
 }
 
 /// Submits `commands` to the device's queue.
@@ -133,4 +165,45 @@ pub fn waitIdle(context: *Context, io: std.Io) void {
     context.queue_lock.lockUncancelable(io);
     defer context.queue_lock.unlock(io);
     context.device.waitIdle();
+}
+
+const testing = std.testing;
+
+/// Whether every pipeline of `renderer` came from its context's pipeline
+/// cache, and none was compiled.
+fn isEveryPipelineCached(renderer: *const @import("Renderer.zig")) bool {
+    var is_cached = renderer.pipeline.is_cached;
+    for (renderer.effects.reading) |pipeline| is_cached = is_cached and pipeline.is_cached;
+    for (renderer.effects.compositing) |pipeline| is_cached = is_cached and pipeline.is_cached;
+    return is_cached;
+}
+
+/// Makes a context with its pipeline cache in `dir`, and a renderer of it,
+/// and returns whether the renderer took every pipeline from the cache.
+/// Saves the cache when `is_saved`.
+fn makeRenderer(dir: []const u8, is_saved: bool) !bool {
+    var context: Context = try .initOptions(testing.allocator, testing.io, .{ .pipeline_cache_dir = dir });
+    defer context.deinit();
+    var renderer: @import("Renderer.zig") = try .init(testing.allocator, testing.io, &context, .headless, .{ 8, 8 });
+    defer renderer.deinit();
+    if (is_saved) try context.savePipelineCache(testing.io);
+    return isEveryPipelineCached(&renderer);
+}
+
+test "a context makes its pipelines from the file that another context saved, and compiles them when the file is cut short" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const dir = try std.Io.Dir.path.join(testing.allocator, &.{ ".zig-cache", "tmp", &tmp.sub_path });
+    defer testing.allocator.free(dir);
+
+    // With no file, the driver compiles them, and the save writes the file.
+    try testing.expect(!try makeRenderer(dir, true));
+    try testing.expect(try makeRenderer(dir, false));
+
+    var entries = tmp.dir.iterate();
+    const name = (try entries.next(testing.io)).?.name;
+    const bytes = try tmp.dir.readFileAlloc(testing.io, name, testing.allocator, .unlimited);
+    defer testing.allocator.free(bytes);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = name, .data = bytes[0 .. bytes.len - 1] });
+    try testing.expect(!try makeRenderer(dir, false));
 }
