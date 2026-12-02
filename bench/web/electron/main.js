@@ -23,7 +23,7 @@ if (!page) {
 }
 
 const pages = path.join(__dirname, "..", "pages");
-const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css" };
+const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".png": "image/png" };
 
 // A menu bar would take height from the page.
 Menu.setApplicationMenu(null);

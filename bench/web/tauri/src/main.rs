@@ -12,6 +12,11 @@
 //! Tauri app keeps its state in Rust, and every frame the page calls
 //! `grid_advance`, which changes the state as `bench/scenes.md` says and
 //! returns what changed, in binary, for the page to put in the DOM.
+//!
+//! `notes.html` with `state=rust` keeps the notes app's notes here, in
+//! `notes.rs`.
+
+mod notes;
 
 use std::io::Write;
 use std::sync::Mutex;
@@ -109,7 +114,20 @@ fn main() {
     };
     tauri::Builder::default()
         .manage(Mutex::new(Grid::default()))
-        .invoke_handler(tauri::generate_handler![report, noop, grid_init, grid_advance, grid_versions])
+        .manage(Mutex::new(notes::Notes::default()))
+        .invoke_handler(tauri::generate_handler![
+            report,
+            noop,
+            grid_init,
+            grid_advance,
+            grid_versions,
+            notes::notes_list,
+            notes::notes_open,
+            notes::notes_search,
+            notes::notes_select,
+            notes::notes_edit,
+            notes::notes_state
+        ])
         .setup(move |app| {
             let url = format!("tauri://localhost/{page}?{query}").parse()?;
             tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::CustomProtocol(url))

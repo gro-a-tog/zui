@@ -5,7 +5,8 @@
 //! declarations for one element.
 //!
 //! **Keyframes** follow css-animations-1 §3. A `@keyframes` rule at the top
-//! of the sheet or inside `@layer` applies, and the last of one name wins.
+//! of the sheet or inside `@layer` applies, and of one name, the one in the
+//! latest layer wins, and of those the last (css-cascade-5 §layering).
 //! Its keyframe selectors are `from`, `to` and percentages, and keyframes
 //! of one offset merge, the later winning for each property. A declaration
 //! of `animation-timing-function` gives its keyframe's easing. Each other
@@ -111,8 +112,9 @@ pub const Built = struct {
 /// Reads the keyframes and the motion declarations of `rules`, whose sheet
 /// it keeps pointers into, so `rules` outlives it.
 pub fn init(gpa: Allocator, rules: *const Rules) Allocator.Error!Motions {
-    var builder: Builder = .{ .gpa = gpa, .sheet = &rules.sheet, .skipped = rules.skipped, .arena = .init(gpa) };
+    var builder: Builder = .{ .gpa = gpa, .sheet = &rules.sheet, .skipped = rules.skipped, .layers = rules.layers, .arena = .init(gpa) };
     errdefer builder.deinitOutput();
+    defer builder.keyframe_layers.deinit(gpa);
     try builder.readKeyframes();
     try builder.readDeclarations();
     const frames = try builder.frames.toOwnedSlice(gpa);
@@ -491,9 +493,13 @@ const Builder = struct {
     /// What `Rules` skipped, in the order of their declarations, among them
     /// the declarations of every rule that does not apply.
     skipped: []const Rules.Skipped,
+    /// For each rule of the sheet, its layer's place in the layer order.
+    layers: []const u16,
     /// What `Motions` keeps in its own arena.
     arena: std.heap.ArenaAllocator,
     keyframes: std.ArrayList(style.Keyframes) = .empty,
+    /// For each of `keyframes`, its rule's layer's place.
+    keyframe_layers: std.ArrayList(u16) = .empty,
     frames: std.ArrayList(style.Keyframe) = .empty,
     reads: std.ArrayList(Read) = .empty,
     items: std.ArrayList(Item) = .empty,
@@ -579,6 +585,7 @@ const Builder = struct {
                 }
             }
             b.frames.shrinkRetainingCapacity(kept);
+            try b.keyframe_layers.append(b.gpa, if (r < b.layers.len) b.layers[r] else 0);
             try b.keyframes.append(b.gpa, .{ .name = nameOf(sheet, sheet.rules[r]), .frames = &.{} });
             b.keyframes.items[b.keyframes.items.len - 1].frames.len = kept - start;
         }
@@ -853,8 +860,10 @@ const Builder = struct {
             else => return null,
         };
         var found: ?u32 = null;
-        for (b.keyframes.items, 0..) |keyframes, i| {
-            if (std.mem.eql(u8, keyframes.name, name)) found = @intCast(i);
+        for (b.keyframes.items, b.keyframe_layers.items, 0..) |keyframes, layer, i| {
+            if (!std.mem.eql(u8, keyframes.name, name)) continue;
+            if (found) |earlier| if (layer < b.keyframe_layers.items[earlier]) continue;
+            found = @intCast(i);
         }
         return found;
     }
@@ -1282,4 +1291,29 @@ test "a transition inside @media and @container is read, and one inside a false 
     }
     try testing.expectEqual(4, motions.reads.len);
     try testing.expectEqualSlices(std.Io.Duration, &.{ .fromSeconds(1), .fromSeconds(2), .fromSeconds(3), .fromSeconds(5) }, &read);
+}
+
+test "of two keyframes of one name, the one in the later layer wins, css-cascade-5 §layering" {
+    // The example of §layering: the `override` layer comes after
+    // `framework`, so its `slide-left` wins, though `framework`'s comes
+    // later in the sheet. zui maps no `translate` or `margin-left`, so
+    // `width` and `height` stand in.
+    var rules: Rules = undefined;
+    var motions = try motionsOf(
+        \\@layer framework, override;
+        \\@layer override {
+        \\  @keyframes slide-left { from { width: 0px; } to { width: 100px; } }
+        \\}
+        \\@layer framework {
+        \\  @keyframes slide-left { from { height: 0px; } to { height: 100px; } }
+        \\}
+        \\.sidebar { animation: slide-left 300ms; }
+    , &rules);
+    defer rules.deinit(testing.allocator);
+    defer motions.deinit(testing.allocator);
+    const entries = [_]u32{0};
+    const built = try motions.resolve(testing.allocator, &rules, &entries);
+    const sets = built.animation.?.keyframes.properties();
+    try testing.expect(sets.contains(.width));
+    try testing.expect(!sets.contains(.height));
 }

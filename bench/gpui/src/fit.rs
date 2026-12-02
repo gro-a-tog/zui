@@ -22,6 +22,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 
 use anyhow::Result;
 use futures::channel::oneshot;
@@ -42,6 +43,18 @@ use gpui::{
 use raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle,
 };
+
+thread_local! {
+    /// When the window underneath last returned from drawing a scene, which
+    /// is gpui's present.
+    static LAST_PRESENT: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+/// When a window last finished presenting a frame, for the notes app to time
+/// a change up to the present of the frame that shows it.
+pub fn last_present() -> Option<Instant> {
+    LAST_PRESENT.get()
+}
 
 /// A platform whose windows are those of the platform it wraps, each laid out
 /// as if it were `design` logical pixels.
@@ -717,7 +730,8 @@ impl PlatformWindow for FitWindow {
     }
 
     fn draw(&self, scene: &Scene) {
-        self.inner.draw(scene)
+        self.inner.draw(scene);
+        LAST_PRESENT.set(Some(Instant::now()));
     }
 
     fn schedule_frame(&self) {

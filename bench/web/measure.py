@@ -29,7 +29,11 @@ startup prints one JSON line with both, for the session's app. When the
 app printed what its scene holds, as zui's and gpui's windows of each scene
 do once their first frame is up, the line also holds the count of its
 elements and of its rectangles, the rows a table declared, and whether the
-colors match the scene, and a scene in the wrong colors fails the run.
+colors match the scene, and a scene in the wrong colors fails the run. The
+notes app prints, on every side, the rows its list shows, the note it
+shows, its title and the length of its first paragraph, the edits it made,
+and whether what it shows matches its state, and an app that shows what
+its state does not say fails the run.
 
 counters saves to <file> the CPU time and the context switches of every
 thread of the app's processes, and idle prints one JSON line with what each
@@ -79,7 +83,8 @@ def checked(state):
     for line in read(path).splitlines():
         if line.startswith("{"):
             report = json.loads(line)
-            return {key: report[key] for key in ("elements", "rows_declared", "quads", "colors_match") if key in report}
+            keys = ("elements", "rows_declared", "quads", "colors_match", "rows", "shown", "title", "paragraph_bytes", "edits", "output_matches")
+            return {key: report[key] for key in keys if key in report}
     return {}
 
 
@@ -208,6 +213,8 @@ def main():
         scene = checked(state)
         if scene.get("colors_match") is False:
             fail(f"{sys.argv[3]} painted {sys.argv[4]} in colors that are not the scene's; see {state}/out.jsonl")
+        if scene.get("output_matches") is False:
+            fail(f"{sys.argv[3]} showed {sys.argv[4]} other than its state says; see {state}/out.jsonl")
         line.update(scene)
         print(json.dumps(line))
     elif command == "counters" and len(sys.argv) == 4:

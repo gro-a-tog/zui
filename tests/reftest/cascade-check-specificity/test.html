@@ -1,0 +1,36 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div, em, li, p { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; margin: 0; padding: 0; }
+}
+</style>
+<style id="sheet">
+/* Selectors 4 §specificity-rules: :is() counts its most specific argument
+   whatever matched, :where() counts nothing, :nth-child(of) counts its
+   argument and a pseudo-class, and :not() its most specific argument, and
+   each orders the rules it is in against those it beats or loses to. */
+.page { padding: 20px; gap: 10px; }
+.row { flex-direction: row; gap: 10px; }
+.t { width: 50px; height: 50px; background-color: #9ca3af; }
+:is(em, #foo) { background-color: #22c55e; }
+.a.b.c { background-color: #ef4444; }
+em.qux { border: 6px solid #3b82f6; }
+.qux:where(em, #foo#bar#baz) { border: 6px solid #ef4444; }
+:nth-child(even of li, .item) { background-color: #f59e0b; }
+li.item { background-color: #ef4444; }
+:not(em, strong#foo) { border-radius: 12px; }
+.r.a.b.c { border-radius: 0; }
+p.d { background-color: #8b5cf6; }
+.d.d { background-color: #ef4444; }
+</style>
+<div class="page">
+  <div class="row">
+    <em class="t a b c qux"></em>
+    <li class="t item"></li>
+    <li class="t item"></li>
+    <p class="t r a b c d"></p>
+  </div>
+</div>

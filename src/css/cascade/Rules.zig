@@ -52,9 +52,13 @@
 //! **Values.** Each declaration's value is read by `css.compile`, which
 //! reads every value a class of a sheet may hold, from a sheet of one class
 //! for each declaration, so that a value reads the same at run time as in
-//! the compiler. A `var()` takes the custom properties of the sheet's
-//! `:root` rules, as a class's does. A value that `css.compile` leaves
-//! unmapped is listed in `skipped` with its reason, and applies nothing.
+//! the compiler. A value that needs what only the element it applies to
+//! knows at computed-value time, such as `1.2em`, `8vw`, `currentcolor` in
+//! a property other than `color`, or a `var()`, is kept in `contextual`
+//! with what it needs, for `Resolver` to compute per element. Every
+//! `var()` is, since any element may set a custom property of its own. A
+//! value that `css.compile` leaves unmapped otherwise is listed in
+//! `skipped` with its reason, and applies nothing.
 //! A longhand that a class alone cannot compose, such as `row-gap` with no
 //! direction, applies, since the cascade composes it. The sheet of one
 //! class for each declaration and what `css.compile` made of it stay while
@@ -78,6 +82,9 @@ const selector = @import("../selector.zig");
 const Sheet = @import("../Sheet.zig");
 const Style = @import("Style.zig");
 const Tape = @import("../../Tape.zig");
+const tokenizer = @import("../tokenizer.zig");
+const css_values = @import("../values.zig");
+const Token = tokenizer.Token;
 const Rules = @This();
 
 /// The sheet's text, which the window keeps a copy of.
@@ -98,6 +105,13 @@ values: []const Style.Value,
 scaled: []const query.Units.Scaled = &.{},
 /// The rules with an application in container query units.
 scaled_rules: std.bit_set.Dynamic = .{},
+/// The values that need the element they apply to, which an application
+/// whose `value` has `contextual_value` set names by the bits below it.
+contextual: []const Contextual = &.{},
+/// The rules with a contextual application whose value may need the size
+/// of the window, which a resize restyles, and whether there is one.
+viewport_rules: std.bit_set.Dynamic = .{},
+has_viewport: bool = false,
 /// The rules with an application that a record of the element holds, such
 /// as a margin, a flex field or a containment, which a restyle of one
 /// element writes only through a restyle of its view.
@@ -161,7 +175,7 @@ pub const OneClass = struct {
     sheet: Sheet,
     compiled: classes.Compiled,
 
-    fn deinit(one: *OneClass, gpa: Allocator) void {
+    pub fn deinit(one: *OneClass, gpa: Allocator) void {
         one.compiled.deinit(gpa);
         one.sheet.deinit(gpa);
         gpa.free(one.source);
@@ -231,6 +245,74 @@ pub const Ranks = struct {
 /// The bit of an application's `value` that says it names one of
 /// `scaled`.
 pub const scaled_value: u32 = 1 << 31;
+
+/// The bit of an application's `value` that says it names one of
+/// `contextual`.
+pub const contextual_value: u32 = 1 << 30;
+
+/// A declaration's value for one property that needs what only the element
+/// it applies to knows at computed-value time: the element's font for a
+/// font-relative length or a percentage of a font size, the root's font,
+/// the window's size, the element's color for `currentcolor`, or its
+/// custom properties for `var()` (css-values-4 §font-relative-lengths and
+/// §viewport-relative-units, css-color-4 §resolving-other-colors,
+/// css-variables-1 §using-variables).
+pub const Contextual = struct {
+    /// Its declaration's index in the sheet.
+    declaration: u32,
+    /// The property of the declaration's that it sets.
+    property: Style.Property,
+    needs: Needs,
+    /// Whether the declaration's property is a shorthand, which gives the
+    /// property its initial value where its value names none of it.
+    is_shorthand: bool = false,
+};
+
+/// What a contextual value needs to be computed.
+pub const Need = enum {
+    /// The metrics of the element's font, or for `font-size`, its parent's.
+    font,
+    /// The metrics of the root's font.
+    root,
+    /// The size of the window.
+    viewport,
+    /// The element's color, or for `color`, its parent's.
+    color,
+    /// The element's custom properties.
+    customs,
+};
+
+pub const Needs = std.EnumSet(Need);
+
+/// What the value `tokens` of `property` needs of the element: each unit
+/// that resolves at restyle, `currentcolor`, a percentage that a font size
+/// resolves, and `var()`.
+pub fn needsOf(tokens: []const Token, source: []const u8, property: Style.Property) Needs {
+    var needs: Needs = .empty;
+    for (tokens) |token| {
+        const raw = token.loc.slice(source);
+        switch (token.tag) {
+            .dimension => {
+                const unit = css_values.Unit.parse(tokenizer.unit(raw)) orelse continue;
+                if (unit.stage() != .restyle) continue;
+                needs.insert(switch (unit) {
+                    .rem, .rex, .rcap, .rch, .ric, .rlh => .root,
+                    .em, .ex, .cap, .ch, .ic, .lh => .font,
+                    else => .viewport,
+                });
+            },
+            .percentage => if (property == .font_size or property == .line_height) needs.insert(.font),
+            .ident => if (tokenizer.eqlKeyword(raw, "currentcolor")) {
+                needs.insert(.color);
+            } else if (property == .font_size and (tokenizer.eqlKeyword(raw, "smaller") or tokenizer.eqlKeyword(raw, "larger"))) {
+                needs.insert(.font);
+            },
+            .function => if (tokenizer.eqlKeyword(raw[0 .. raw.len - 1], "var")) needs.insert(.customs),
+            else => {},
+        }
+    }
+    return needs;
+}
 
 /// What one declaration says of one property.
 pub const Application = struct {
@@ -315,6 +397,12 @@ pub fn init(rules: *Rules, gpa: Allocator, source: []const u8, diagnostics: ?*Di
     rules.scaled_rules = builder.scaled_rules;
     builder.scaled_rules = .{};
     errdefer rules.scaled_rules.deinit(gpa);
+    rules.contextual = try builder.contextual.toOwnedSlice(gpa);
+    errdefer gpa.free(rules.contextual);
+    rules.viewport_rules = builder.viewport_rules;
+    rules.has_viewport = builder.viewport_rules.count() != 0;
+    builder.viewport_rules = .{};
+    errdefer rules.viewport_rules.deinit(gpa);
     rules.record_rules = builder.record_rules;
     builder.record_rules = .{};
     errdefer rules.record_rules.deinit(gpa);
@@ -335,6 +423,8 @@ pub fn deinit(rules: *Rules, gpa: Allocator) void {
     gpa.free(rules.values);
     gpa.free(rules.scaled);
     rules.scaled_rules.deinit(gpa);
+    gpa.free(rules.contextual);
+    rules.viewport_rules.deinit(gpa);
     rules.record_rules.deinit(gpa);
     gpa.free(rules.skipped);
     gpa.free(rules.layers);
@@ -375,6 +465,18 @@ pub fn applicationsOf(rules: *const Rules, entry: u32) []const Application {
 /// which resolves per element.
 pub fn hasScaled(rules: *const Rules, entry: u32) bool {
     return rules.scaled.len != 0 and rules.scaled_rules.isSet(rules.index.entries[entry].rule);
+}
+
+/// The contextual value that an application's `value` names, which has
+/// `contextual_value` set.
+pub fn contextualOf(rules: *const Rules, value: u32) Contextual {
+    return rules.contextual[value & ~contextual_value];
+}
+
+/// Whether entry `entry` has a contextual application whose value may
+/// need the size of the window, which a resize changes.
+pub fn needsViewport(rules: *const Rules, entry: u32) bool {
+    return rules.contextual.len != 0 and rules.viewport_rules.isSet(rules.index.entries[entry].rule);
 }
 
 /// Whether entry `entry` sets what a record of the element holds.
@@ -569,6 +671,11 @@ const Builder = struct {
     values: std.ArrayList(Style.Value) = .empty,
     scaled: std.ArrayList(query.Units.Scaled) = .empty,
     scaled_rules: std.bit_set.Dynamic = .{},
+    contextual: std.ArrayList(Contextual) = .empty,
+    viewport_rules: std.bit_set.Dynamic = .{},
+    /// Whether a custom property's value holds a viewport length, which a
+    /// `var()` may take.
+    has_viewport_customs: bool = false,
     record_rules: std.bit_set.Dynamic = .{},
     skipped: std.ArrayList(Skipped) = .empty,
     one_class: ?OneClass = null,
@@ -603,6 +710,8 @@ const Builder = struct {
         b.values.deinit(b.gpa);
         b.scaled.deinit(b.gpa);
         b.scaled_rules.deinit(b.gpa);
+        b.contextual.deinit(b.gpa);
+        b.viewport_rules.deinit(b.gpa);
         b.record_rules.deinit(b.gpa);
         b.skipped.deinit(b.gpa);
         b.containers.deinit(b.gpa);
@@ -803,6 +912,10 @@ const Builder = struct {
         container: ContainerApplication,
         /// A value in container query units, read by these classes.
         scaled: ScaledPlan,
+        /// A value with a `var()`, which only the element can substitute.
+        contextual,
+        /// `all` with a CSS-wide keyword, which every property takes.
+        all: Style.Value,
     };
 
     /// The class of a value in container query units with each unit at
@@ -828,8 +941,6 @@ const Builder = struct {
                 plans[d] = try b.plan(@intCast(r), sheet.declarations[d], &text.writer, &classes_len);
             }
         }
-        // The custom properties of the `:root` rules at the top, for `var()`.
-        try writeRootCustoms(sheet, &text.writer);
         const one_class_source = text.toOwnedSliceSentinel(0) catch return error.OutOfMemory;
         var one_class_kept = false;
         defer if (!one_class_kept) b.gpa.free(one_class_source);
@@ -869,7 +980,12 @@ const Builder = struct {
         b.custom_runs = try b.gpa.alloc(Sheet.Range, sheet.rules.len);
         @memset(b.custom_runs, .empty);
         b.scaled_rules = try .initEmpty(b.gpa, sheet.rules.len);
+        b.viewport_rules = try .initEmpty(b.gpa, sheet.rules.len);
         b.record_rules = try .initEmpty(b.gpa, sheet.rules.len);
+        for (sheet.declarations) |d| {
+            if (d.property != .custom) continue;
+            if (needsOf(sheet.tokens[d.value.start..d.value.end], sheet.source, .color).contains(.viewport)) b.has_viewport_customs = true;
+        }
         for (sheet.rules, 0..) |rule, r| {
             if (b.index.hasDeclarations(@intCast(r))) {
                 const start: u32 = @intCast(b.applications.items.len);
@@ -884,6 +1000,9 @@ const Builder = struct {
                 if (b.scaled.items.len != scaled_start) b.scaled_rules.set(r);
                 for (b.applications.items[start..]) |application| {
                     if (isRecordProperty(application.property)) b.record_rules.set(r);
+                    if (application.value & scaled_value != 0 or application.value & contextual_value == 0) continue;
+                    const needs = b.contextual.items[application.value & ~contextual_value].needs;
+                    if (needs.contains(.viewport) or (needs.contains(.customs) and b.has_viewport_customs)) b.viewport_rules.set(r);
                 }
                 for (b.containers.items[containers_start..]) |application| {
                     if (application.sets_kind or application.sets_contain) b.record_rules.set(r);
@@ -907,12 +1026,32 @@ const Builder = struct {
         if (!b.is_live[r]) return .{ .skip = .condition };
         if (d.property == .custom) return .{ .skip = .custom };
         if (containerOf(b.sheet, d)) |found| return found;
+        if (d.property.text()) |name| if (std.mem.eql(u8, name, "all")) {
+            // `all` takes only the CSS-wide keywords, and resets every
+            // property but custom ones (css-cascade-5 §all-shorthand).
+            const value = b.sheet.tokens[d.value.start..d.value.end];
+            if (value.len == 1 and value[0].tag == .ident) {
+                if (Style.Value.keyword(value[0].loc.slice(b.sheet.source))) |keyword| return .{ .all = keyword };
+            }
+            return .{ .skip = if (css_values.hasVar(value, b.sheet.source)) .context else .value };
+        };
         const mapping = properties.mapping(d.property) orelse return .{ .skip = .property };
         if (Style.propertiesOf(mapping.property).len == 0) return .{ .skip = .input };
         const value = b.sheet.tokens[d.value.start..d.value.end];
         if (value.len == 1 and value[0].tag == .ident) {
-            if (Style.Value.keyword(value[0].loc.slice(b.sheet.source))) |keyword| return .{ .keyword = keyword };
+            const word = value[0].loc.slice(b.sheet.source);
+            if (Style.Value.keyword(word)) |keyword| return .{ .keyword = keyword };
+            // `bolder` and `lighter` step from the inherited weight by the
+            // table of css-fonts-4 §relative-weights, which takes each of
+            // zui's weights, 400 to 700, to 700 and to 400.
+            if (std.mem.eql(u8, mapping.property, "font-weight")) {
+                if (tokenizer.eqlKeyword(word, "bolder")) return .{ .keyword = .{ .weight = .bold } };
+                if (tokenizer.eqlKeyword(word, "lighter")) return .{ .keyword = .{ .weight = .regular } };
+            }
+            // `smaller` and `larger` are of the parent's font size.
+            if (std.mem.eql(u8, mapping.property, "font-size") and needsOf(value, b.sheet.source, .font_size).count() != 0) return .contextual;
         }
+        if (css_values.hasVar(value, b.sheet.source)) return .contextual;
         if (query.Units.find(b.sheet, d.value)) |found| {
             // `min()` and its kin of a container's size are no blend of
             // its sizes.
@@ -960,17 +1099,40 @@ const Builder = struct {
                 .class => |class| {
                     // A class lists a longhand it cannot compose, which
                     // the cascade composes, and reads its value all the
-                    // same.
+                    // same. A value that waits for what only the element
+                    // knows applies as a contextual value.
                     const name = properties.mapping(declaration.property).?.property;
                     const read = if (compiled) |c| c.classes[class] else null;
+                    const tokens = b.sheet.tokens[declaration.value.start..declaration.value.end];
                     var applied = false;
-                    if (read) |named| for (Style.propertiesOf(name)) |property| {
-                        const value = valueOf(property, named) orelse continue;
-                        if (reasons[class] != null and !isLonghand(property)) continue;
-                        try b.add(property, declaration.important, order, value);
+                    const longhands = Style.propertiesOf(name);
+                    for (longhands) |property| {
+                        if (read) |named| if (valueOf(property, named)) |value| if (reasons[class] == null or isLonghand(property)) {
+                            try b.add(property, declaration.important, order, value);
+                            applied = true;
+                            continue;
+                        };
+                        // A shorthand sets each longhand its value names
+                        // none of to its initial value (css-cascade-5
+                        // §shorthand).
+                        if (read != null and reasons[class] == null and longhands.len > 1) {
+                            try b.add(property, declaration.important, order, .initial);
+                            continue;
+                        }
+                        if (reasons[class] != .context) continue;
+                        const needs = needsOf(tokens, b.sheet.source, property);
+                        if (needs.count() == 0) continue;
+                        try b.addContextual(property, declaration.important, order, @intCast(d), needs, longhands.len > 1);
                         applied = true;
-                    };
+                    }
                     if (!applied) try b.skipped.append(b.gpa, .{ .declaration = @intCast(d), .reason = reasons[class] orelse .value });
+                },
+                .all => |keyword| for (std.enums.values(Style.Property)) |property| try b.add(property, declaration.important, order, keyword),
+                .contextual => {
+                    const name = properties.mapping(declaration.property).?.property;
+                    const tokens = b.sheet.tokens[declaration.value.start..declaration.value.end];
+                    const longhands = Style.propertiesOf(name);
+                    for (longhands) |property| try b.addContextual(property, declaration.important, order, @intCast(d), needsOf(tokens, b.sheet.source, property), longhands.len > 1);
                 },
                 .scaled => |scaled| {
                     const name = properties.mapping(declaration.property).?.property;
@@ -1014,6 +1176,16 @@ const Builder = struct {
             .is_important = is_important,
             .order = order,
             .value = @intCast(b.values.items.len - 1),
+        });
+    }
+
+    fn addContextual(b: *Builder, property: Style.Property, is_important: bool, order: u22, declaration: u32, needs: Needs, is_shorthand: bool) Allocator.Error!void {
+        try b.contextual.append(b.gpa, .{ .declaration = declaration, .property = property, .needs = needs, .is_shorthand = is_shorthand });
+        try b.applications.append(b.gpa, .{
+            .property = property,
+            .is_important = is_important,
+            .order = order,
+            .value = contextual_value | @as(u32, @intCast(b.contextual.items.len - 1)),
         });
     }
 
@@ -1132,7 +1304,7 @@ const SupportsDecider = struct {
 /// when it sets none, as `background-color` sets no gradient. A property
 /// that is a longhand of `css.Longhands` takes the class's longhand, and
 /// one that is a field of the box the class's field.
-fn valueOf(property: Style.Property, named: classes.Compiled.Named) ?Style.Value {
+pub fn valueOf(property: Style.Property, named: classes.Compiled.Named) ?Style.Value {
     const box = named.class.box;
     const text = named.class.text;
     return switch (property) {
@@ -1157,38 +1329,10 @@ fn valueOf(property: Style.Property, named: classes.Compiled.Named) ?Style.Value
 
 /// Whether `property` is a longhand of `css.Longhands`, which the cascade
 /// composes where a class alone cannot.
-fn isLonghand(property: Style.Property) bool {
+pub fn isLonghand(property: Style.Property) bool {
     return switch (property) {
         inline else => |tag| comptime @hasField(classes.Longhands, @tagName(tag)),
     };
-}
-
-/// Writes the custom properties of the sheet's `:root` rules at the top as
-/// one `:root` rule, which `css.compile` reads for `var()`.
-fn writeRootCustoms(sheet: *const Sheet, text: *std.Io.Writer) Allocator.Error!void {
-    text.writeAll(":root {") catch return error.OutOfMemory;
-    var top = sheet.topLevel();
-    while (top.next()) |r| {
-        const rule = sheet.rules[r];
-        if (rule.kind != .style or !namesRoot(sheet, rule)) continue;
-        for (sheet.declarations[rule.declarations.start..rule.declarations.end]) |d| {
-            if (d.property != .custom) continue;
-            text.print(" {s}: {s};", .{ sheet.propertyName(d), sheet.rangeText(d.value) }) catch return error.OutOfMemory;
-        }
-    }
-    text.writeAll(" }\n") catch return error.OutOfMemory;
-}
-
-/// Whether one of the selectors of style rule `rule` is `:root` alone.
-fn namesRoot(sheet: *const Sheet, rule: Sheet.Rule) bool {
-    var parts = rule.selectors.start;
-    while (parts < rule.selectors.end) {
-        const complex = sheet.selectors[parts].complex;
-        const body = sheet.selectors[parts + 1 .. complex.end];
-        if (body.len == 1 and body[0] == .pseudo_class and body[0].pseudo_class.kind == .root) return true;
-        parts = complex.end;
-    }
-    return false;
 }
 
 /// The segments of the layer names in a `@layer` prelude, `a.b, c`, each
@@ -1329,31 +1473,41 @@ test "important declarations reverse the layers and rank over the element's own 
     try testing.expectEqual(layered.normal.layer, layered.important.normalLayer());
 }
 
-test "declarations read into values, keywords stay keywords, and what applies nothing is listed" {
+test "declarations read into values, keywords stay keywords, values that need the element wait for it, and what applies nothing is listed" {
     var rules: Rules = undefined;
     const source =
         \\:root { --gap: 6px }
         \\.a { padding: 2px 4px; gap: var(--gap); background: #102030; color: revert-layer; cursor: pointer; display: grid; margin: 1em }
         \\@media (width > 1px) { .b { padding: 1px } }
-        \\.c { width: 2em; font-size: unset }
+        \\.c { width: 2em; font-size: unset; height: 10vw; border-color: currentcolor; padding: 10% }
     ;
     try rules.init(testing.allocator, source, null);
     defer rules.deinit(testing.allocator);
     const apps = rules.applicationsOf(1);
-    var found: [7]Style.Property = undefined;
-    for (apps[0..7], &found) |app, *property| property.* = app.property;
-    try testing.expectEqualSlices(Style.Property, &.{ .padding, .row_gap, .column_gap, .background, .gradient, .color, .display }, &found);
+    var found: [11]Style.Property = undefined;
+    for (apps, &found) |app, *property| property.* = app.property;
+    try testing.expectEqualSlices(Style.Property, &.{ .padding, .row_gap, .column_gap, .background, .gradient, .color, .display, .margin_top, .margin_right, .margin_bottom, .margin_left }, &found);
     try testing.expectEqual(Style.Value{ .edges = .symmetric(4, 2) }, rules.values[apps[0].value]);
-    try testing.expectEqual(Style.Value{ .length = 6 }, rules.values[apps[1].value]);
-    try testing.expectEqual(Style.Value{ .length = 6 }, rules.values[apps[2].value]);
     try testing.expectEqual(Style.Value{ .gradient = null }, rules.values[apps[4].value]);
     try testing.expectEqual(Style.Value.revert_layer, rules.values[apps[5].value]);
     try testing.expectEqual(Style.Value{ .display = .grid }, rules.values[apps[6].value]);
+    // Any element may declare `--gap` itself, so `var()` waits for it, and
+    // `1em` for its font size.
+    try testing.expect(rules.contextualOf(apps[1].value).needs.contains(.customs));
+    try testing.expectEqual(Style.Property.column_gap, rules.contextualOf(apps[2].value).property);
+    try testing.expect(rules.contextualOf(apps[7].value).needs.contains(.font));
+    const c = rules.applicationsOf(3);
+    try testing.expectEqual(4, c.len);
+    try testing.expect(rules.contextualOf(c[0].value).needs.contains(.font));
+    try testing.expectEqual(Style.Value.unset, rules.values[c[1].value]);
+    try testing.expect(rules.contextualOf(c[2].value).needs.contains(.viewport));
+    try testing.expect(rules.contextualOf(c[3].value).needs.contains(.color));
+    try testing.expect(rules.needsViewport(3) and !rules.needsViewport(0));
     var reasons: std.ArrayList(Skipped.Reason) = .empty;
     defer reasons.deinit(testing.allocator);
     for (rules.skipped) |skipped| try reasons.append(testing.allocator, skipped.reason);
-    // `1em` in `margin` waits for the element's font size.
-    try testing.expectEqualSlices(Skipped.Reason, &.{ .custom, .input, .context, .context }, reasons.items);
+    // A percentage of padding waits for layout, which zui's field cannot.
+    try testing.expectEqualSlices(Skipped.Reason, &.{ .custom, .input, .context }, reasons.items);
 }
 
 test "rules inside @media and @container apply behind gates, and @supports is decided as the sheet is read" {
