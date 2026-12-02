@@ -24,6 +24,12 @@
 //! element. What the winners make is built the first time an element needs
 //! it and kept by the winners, so that a steady frame allocates nothing.
 //!
+//! In a sheet that declares a transition, each declaration of `transform`
+//! is read too, as its `style.TransformList`, and cascades as a longhand
+//! does, so that `resolve` hands the winning list to an element whose
+//! transition moves its transform, which then moves function by function
+//! (css-transforms-1 §interpolation-of-transforms).
+//!
 //! **Starting styles** follow css-transitions-2
 //! §defining-before-change-style: each declaration inside `@starting-style`
 //! is read as a keyframe's values are, and an element whose transitions
