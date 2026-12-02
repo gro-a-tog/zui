@@ -498,6 +498,35 @@ test "a warm frame allocates nothing while media and container queries style the
     try testing.expectEqual(200, itemRect(&window, 2).w);
 }
 
+test "a warm frame allocates nothing while nested queries, container units, style queries and containment style the window" {
+    var failing: std.testing.FailingAllocator = .init(testing.allocator, .{});
+    var runs: u32 = 0;
+    var window: TestWindow = try .init(failing.allocator(), testing.io, Panel, .{ .runs = &runs }, .{
+        .size = .{ .w = 600, .h = 300 },
+        .sheet =
+        \\.page { --theme: dark }
+        \\.panel { container-type: inline-size; width: 50%; padding: 5px; @media (width > 500px) { padding: 7px } }
+        \\.item { width: 50cqw; height: 4px; contain: size }
+        \\@container style(--theme: dark) { .item { height: 6px } }
+        ,
+    });
+    defer window.deinit();
+    try window.frame();
+    for (0..4) |round| {
+        const before = failing;
+        window.invalidate();
+        for (window.core.views.items(.dirty)[1..]) |*marks| marks.render = true;
+        try window.frame();
+        try window.dispatch(.{ .resize = .{ .size = .{ .w = 600 + @as(f32, @floatFromInt(round % 2)), .h = 300 }, .scale = 1 } });
+        try window.frame();
+        if (round < 2) continue;
+        try testing.expectEqual(before.allocations, failing.allocations);
+        try testing.expectEqual(before.deallocations, failing.deallocations);
+        try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
+    }
+    try testing.expectEqual(6, itemRect(&window, 2).h);
+}
+
 const picked_styles = classes.sheet(
     \\.card { width: 50px; height: 20px }
     \\@media (width >= 600px) { .card { width: 120px } }
