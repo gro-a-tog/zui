@@ -211,9 +211,22 @@ pub const Flexbox = struct {
     max_height: style.Length = .auto,
     aspect_ratio: f32 = 0,
     box_sizing: style.BoxSizing = .border_box,
+    /// The axes along which its size does not depend on its content, which
+    /// a style sheet's `contain` and `container-type` give it.
+    contain: Contain = .none,
 
     /// The `flexbox` of an element that declared none of it.
     pub const none = std.math.maxInt(u32);
+
+    /// Size containment, of css-contain-3 §containment-size and
+    /// §containment-inline-size: along a contained axis, the element is
+    /// sized as if it had no content.
+    pub const Contain = enum(u2) {
+        none,
+        /// Along the inline axis, which is the horizontal one.
+        inline_size,
+        size,
+    };
 
     /// What `box` declares for the element at `node`. Inline, so that
     /// `Ui.open` hands over these fields alone and the box can stay in

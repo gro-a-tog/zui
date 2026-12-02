@@ -73,7 +73,11 @@
 //! entries sit behind a container gate. Style and layout interleave as
 //! css-contain-3 has it: after a layout, `requery` takes each container's
 //! size, and when one changed it restyles the elements whose open entries
-//! changed with it, for the window to lay them out again.
+//! changed with it, for the window to lay them out again. A value in
+//! container query units resolves at restyle from the content box of the
+//! nearest container along its axis, or from the window where there is
+//! none, and an element with one is queried again in the same way, by the
+//! sizes it resolved from.
 //!
 //! Modelled on `match.Matched`, whose lists keep their capacity between
 //! frames as `std.ArrayList.clearRetainingCapacity` lets them, so that a
@@ -152,6 +156,9 @@ flipped: u64 = 0,
 /// Whether a query container changed its size, its type or its names
 /// since the elements that query one were last checked.
 has_container_change: bool = false,
+/// Whether a media gate that opened or shut moved a layer, which ranks
+/// every entry again, since the views were last restyled.
+is_reordered: bool = false,
 /// The entries of the element being restyled whose gates are open.
 open: std.ArrayList(u32) = .empty,
 
@@ -460,21 +467,18 @@ pub fn restyle(styles: *Styles, core: *Core) Allocator.Error!void {
     if (styles.flipped != 0) try styles.restyleReached(core);
 }
 
-/// What a media query reads of `core`.
-fn environmentOf(core: *const Core) query.Environment {
-    return .{ .width = core.scene.viewport.w, .height = core.scene.viewport.h, .scale = core.scene.scale, .preferences = core.preferences };
-}
-
 /// Evaluates the media gates again when the window changed since they
 /// were last evaluated, and returns the bits of those that opened or shut.
 fn followEnvironment(styles: *Styles, core: *const Core) u64 {
     if (!styles.rules.gates.has_media) return 0;
-    const environment = environmentOf(core);
+    const environment = core.environment();
     if (styles.environment) |was| {
         if (was.eql(environment)) return 0;
     }
     styles.environment = environment;
-    return styles.rules.gates.evaluateMedia(environment, styles.media_open);
+    const flipped = styles.rules.gates.evaluateMedia(environment, styles.media_open);
+    if (flipped & styles.rules.layer_order.reach != 0 and styles.rules.placeLayers(styles.media_open)) styles.is_reordered = true;
+    return flipped;
 }
 
 /// Follows a change of the window's size, scale or preferences, which the
@@ -485,15 +489,27 @@ fn followEnvironment(styles: *Styles, core: *const Core) u64 {
 /// memory leaves the change to a restyle after a run of the root.
 pub fn noteEnvironment(styles: *Styles, core: *Core) void {
     styles.flipped |= styles.followEnvironment(core);
-    if (styles.flipped == 0) return;
-    styles.pass +%= 1;
-    styles.restyleReached(core) catch core.invalidate(Core.root);
+    if (styles.flipped != 0) {
+        styles.pass +%= 1;
+        styles.restyleReached(core) catch core.invalidate(Core.root);
+    }
+    // A container query unit with no container measures the window, which
+    // needs no layout to know.
+    if (styles.rules.scaled.len != 0) _ = styles.requeryElements(core) catch core.invalidate(Core.root);
 }
 
 /// Restyles alone each element with an entry behind a gate of `flipped`,
 /// in the views that this pass has not restyled whole and whose bodies did
-/// not run since their last restyle, which restyles them all next.
+/// not run since their last restyle, which restyles them all next. When
+/// the gates moved a layer, every entry ranks anew, and each such view is
+/// restyled whole.
 fn restyleReached(styles: *Styles, core: *Core) Allocator.Error!void {
+    if (styles.is_reordered) {
+        styles.is_reordered = false;
+        styles.flipped = 0;
+        try styles.restyleStale(core, Core.root);
+        return styles.restyleQueued(core);
+    }
     const flipped = styles.flipped;
     const renders = core.views.items(.renders);
     for (0..styles.views.items.len) |i| {
@@ -530,7 +546,7 @@ fn restyleReached(styles: *Styles, core: *Core) Allocator.Error!void {
 /// restyled any, which the window lays out again. A sheet with no
 /// `@container` rule does nothing here.
 pub fn requery(styles: *Styles, core: *Core) Allocator.Error!bool {
-    if (!styles.rules.gates.has_container) return false;
+    if (!styles.rules.gates.has_container and styles.rules.scaled.len == 0) return false;
     const views = core.views.slice();
     for (styles.views.items, 0..) |*view, row| {
         if (view.renders == null or view.containers.items.len == 0) continue;
@@ -544,8 +560,26 @@ pub fn requery(styles: *Styles, core: *Core) Allocator.Error!bool {
             styles.has_container_change = true;
         }
     }
-    if (!styles.has_container_change) return false;
+    // A layout may move what a scroll container holds, which no
+    // container's size tells.
+    if (!styles.has_container_change and !styles.rules.gates.has_scroll_state) return false;
     styles.has_container_change = false;
+    return styles.requeryElements(core);
+}
+
+/// Follows a scroll, which the window tells of: restyles alone, with no
+/// body, each element behind a `scroll-state()` query whose truth the
+/// scroll changed. A sheet with no such query does nothing here.
+pub fn noteScroll(styles: *Styles, core: *Core) void {
+    if (!styles.rules.gates.has_scroll_state) return;
+    _ = styles.requeryElements(core) catch core.invalidate(Core.root);
+}
+
+/// Restyles alone each element behind a container gate, or with a value
+/// in container query units, whose open entries or units changed since it
+/// was last restyled. Returns whether it restyled any.
+fn requeryElements(styles: *Styles, core: *Core) Allocator.Error!bool {
+    const views = core.views.slice();
     styles.pass +%= 1;
     var has_restyled = false;
     for (0..styles.views.items.len) |i| {
@@ -557,7 +591,7 @@ pub fn requery(styles: *Styles, core: *Core) Allocator.Error!bool {
             const record = view.queried.items[k];
             const element: tree.Element = .{ .view = row, .node = record.node };
             const opened = try styles.openOf(core, element, styles.matched.rulesOf(element));
-            if (hashOf(opened.entries) == record.open) continue;
+            if (queryHash(core, element, opened) == record.open) continue;
             styles.stats.requeried += 1;
             has_restyled = true;
             try styles.restyleElement(core, element);
@@ -582,57 +616,217 @@ fn hashOf(entries: []const u32) u64 {
 }
 
 /// The entries of one element whose gates are open, the bits of the gates
-/// any of its entries sit behind, and whether one sat behind a container
-/// gate that asked for a container.
+/// any of its entries sit behind, whether one sat behind a container gate
+/// that asked for a container, and whether an open one has a value in
+/// container query units.
 const Opened = struct {
     entries: []const u32,
     reach: u64 = 0,
     is_queried: bool = false,
+    has_units: bool = false,
+
+    /// Whether a change of a container's size may change what they give
+    /// the element.
+    fn isQueried(opened: Opened) bool {
+        return opened.is_queried or opened.has_units;
+    }
 };
+
+/// What `requery` compares to tell that the open entries of `element`, or
+/// what their container query units resolve to, changed.
+fn queryHash(core: *const Core, element: tree.Element, opened: Opened) u64 {
+    const hash = hashOf(opened.entries);
+    if (!opened.has_units) return hash;
+    return std.hash.Wyhash.hash(hash, std.mem.asBytes(&unitsOf(core, element).sizes));
+}
+
+/// What container query units measure for `element`: the content box of
+/// the nearest ancestor that is a container along each axis, whatever its
+/// name, or the window where none is (css-contain-3 §container-lengths).
+fn unitsOf(core: *const Core, element: tree.Element) query.Units {
+    const styles = core.styles.?;
+    const window = core.scene.viewport;
+    var inline_size: ?f32 = null;
+    var block_size: ?f32 = null;
+    var ancestors: tree.Ancestors = .init(core, element);
+    while (ancestors.next()) |up| {
+        if (up.view >= styles.views.items.len) continue;
+        const list = styles.views.items[up.view].containers.items;
+        const at = std.sort.binarySearch(QueryContainer, list, up.node, orderContainer) orelse continue;
+        const record = list[at];
+        // A container not laid out yet is queried again after its layout.
+        const size = record.size orelse geometry.Size{};
+        if (inline_size == null and record.container.kind != .normal) inline_size = size.w;
+        if (block_size == null and record.container.kind == .size) block_size = size.h;
+        if (inline_size != null and block_size != null) break;
+    }
+    return .init(inline_size orelse window.w, block_size orelse window.h);
+}
 
 /// The entries among `entries` of `element` whose gates are open, which
 /// hold until the next call. A sheet with no gate opens them all.
 fn openOf(styles: *Styles, core: *const Core, element: tree.Element, entries: []const u32) Allocator.Error!Opened {
     const gates = &styles.rules.gates;
-    if (gates.gates.len == 0) return .{ .entries = entries };
+    if (gates.gates.len == 0) return .{ .entries = entries, .has_units = styles.hasUnits(entries) };
     styles.open.clearRetainingCapacity();
     try styles.open.ensureTotalCapacity(core.gpa, entries.len);
     var finder: Finder = .{ .styles = styles, .core = core, .element = element };
     var reach: u64 = 0;
+    var has_units = false;
     for (entries) |entry| {
         const gate = styles.rules.gateOf(entry);
         if (gate != query.Gates.none) {
             reach |= gates.gates[gate].chain;
             if (!gates.isOpen(gate, styles.media_open, &finder)) continue;
         }
+        has_units = has_units or styles.rules.hasScaled(entry);
         styles.open.appendAssumeCapacity(entry);
     }
-    return .{ .entries = styles.open.items, .reach = reach, .is_queried = finder.has_asked };
+    return .{ .entries = styles.open.items, .reach = reach, .is_queried = finder.has_asked, .has_units = has_units };
+}
+
+/// Whether one of `entries` has a value in container query units.
+fn hasUnits(styles: *const Styles, entries: []const u32) bool {
+    if (styles.rules.scaled.len == 0) return false;
+    for (entries) |entry| {
+        if (styles.rules.hasScaled(entry)) return true;
+    }
+    return false;
 }
 
 /// Finds the query container a container condition of `element` asks for:
 /// the nearest ancestor that is one of that name, with containment along
-/// the axes it reads (css-conditional-5 §query-container).
+/// the axes it reads, and of the scroll-state type for a `scroll-state()`
+/// query, or for a `style()` query alone with no name, the nearest
+/// ancestor of all (css-conditional-5 §query-container).
 const Finder = struct {
     styles: *const Styles,
     core: *const Core,
     element: tree.Element,
     has_asked: bool = false,
 
-    pub fn find(finder: *Finder, name: u64, axes: query.Node.Axes) ?geometry.Size {
+    pub fn find(finder: *Finder, wanted: query.Node.Container) ?query.evaluate.Found {
         finder.has_asked = true;
         const views = finder.styles.views.items;
         var ancestors: tree.Ancestors = .init(finder.core, finder.element);
         while (ancestors.next()) |up| {
+            if (wanted.isStyleOnly()) return .{ .element = pack(up) };
             if (up.view >= views.len) continue;
             const list = views[up.view].containers.items;
             const at = std.sort.binarySearch(QueryContainer, list, up.node, orderContainer) orelse continue;
-            if (!list[at].container.answers(name, axes)) continue;
-            return list[at].size;
+            if (!list[at].container.answers(wanted)) continue;
+            return .{
+                .size = list[at].size,
+                .element = pack(up),
+                .scrollable = if (wanted.reads_scroll_state) scrollableOf(finder.core, up) else .{},
+            };
         }
         return null;
     }
+
+    /// Whether the custom property `feature` names has a value other than
+    /// its initial one on the container `found`, or that value is the one
+    /// `feature` names (css-conditional-5 §style-container).
+    pub fn matchesStyle(finder: *Finder, found: query.evaluate.Found, feature: query.Node.StyleFeature) bool {
+        const sheet = &finder.styles.rules.sheet;
+        const value = customValueOf(finder.styles, finder.core, unpack(found.element), sheet.tokenText(feature.name)) orelse return false;
+        return !feature.has_value or eqlTokens(sheet, value, feature.value);
+    }
 };
+
+fn pack(element: tree.Element) u64 {
+    return (@as(u64, element.view) << 32) | element.node;
+}
+
+fn unpack(element: u64) tree.Element {
+    return .{ .view = @intCast(element >> 32), .node = @truncate(element) };
+}
+
+/// Where the scroll container `element` can scroll from its offset, with
+/// its content measured from the last layout as paint measures it in
+/// `scene.measureClip`, so that a query reads the layout that follows a
+/// restyle before any paint.
+fn scrollableOf(core: *const Core, element: tree.Element) query.evaluate.Scrollable {
+    const tape = &core.views.items(.tape)[element.view];
+    const clip = tape.clips.items[tape.clipOf(element.node) orelse return .{}];
+    if (clip.scroll == .none) return .{};
+    const nodes = tape.nodes.slice();
+    const n = element.node;
+    const rect = nodes.items(.rect)[n];
+    const widths = nodes.items(.paint)[n].border_widths;
+    const padding = nodes.items(.layout)[n].padding;
+    const ends = nodes.items(.end);
+    const rects = nodes.items(.rect);
+    const inner_w = @max(rect.w - widths.left - widths.right, 0);
+    const inner_h = @max(rect.h - widths.top - widths.bottom, 0);
+    var right = rect.x + widths.left + inner_w;
+    var bottom = rect.y + widths.top + inner_h;
+    var child = n + 1;
+    while (child < ends[n]) : (child = ends[child]) {
+        right = @max(right, rects[child].x + rects[child].w + padding.right - widths.right);
+        bottom = @max(bottom, rects[child].y + rects[child].h + padding.bottom - widths.bottom);
+    }
+    if (clip.list) |list| {
+        const rows = @as(f32, @floatFromInt(list.count)) * list.row_height;
+        bottom = @max(bottom, rect.y + padding.top + rows + padding.bottom - widths.bottom);
+    }
+    const most_x = if (clip.scroll.isHorizontal()) @max(right - rect.x - widths.left - inner_w, 0) else 0;
+    const most_y = if (clip.scroll.isVertical()) @max(bottom - rect.y - widths.top - inner_h, 0) else 0;
+    const offset: geometry.Point = .{ .x = std.math.clamp(clip.offset.x, 0, most_x), .y = std.math.clamp(clip.offset.y, 0, most_y) };
+    return .{ .top = offset.y > 0, .left = offset.x > 0, .bottom = offset.y < most_y, .right = offset.x < most_x };
+}
+
+/// The computed value of the custom property `name` on `element`: the
+/// value of the declaration of the largest rank among its rules that
+/// apply, or what its parent has where none declares it, since a custom
+/// property inherits (css-variables-1 §defining-variables). Null for the
+/// initial value, which is no value. `var()` in it is not substituted.
+fn customValueOf(styles: *const Styles, core: *const Core, element: tree.Element, name: []const u8) ?Sheet.Range {
+    const rules = &styles.rules;
+    if (rules.custom_applications.len == 0) return null;
+    var at: ?tree.Element = element;
+    while (at) |current| : (at = tree.parent(core, current)) {
+        var best: ?struct { Rules.Rank, Sheet.Range } = null;
+        var finder: Finder = .{ .styles = styles, .core = core, .element = current };
+        for (styles.matched.rulesOf(current)) |entry| {
+            const customs = rules.customsOf(entry);
+            if (customs.len == 0) continue;
+            const gate = rules.gateOf(entry);
+            if (gate != query.Gates.none and !rules.gates.isOpen(gate, styles.media_open, &finder)) continue;
+            const ranks = rules.ranks[entry];
+            for (customs) |custom| {
+                if (!std.mem.eql(u8, rules.sheet.tokenText(custom.name), name)) continue;
+                var rank = if (custom.is_important) ranks.important else ranks.normal;
+                rank.order = custom.order;
+                if (best == null or best.?[0].isBelow(rank)) best = .{ rank, custom.value };
+            }
+        }
+        const value = (best orelse continue)[1];
+        const tokens = rules.sheet.tokens[value.start..value.end];
+        if (tokens.len == 1 and tokens[0].tag == .ident) {
+            const word = rules.sheet.tokenText(value.start);
+            if (std.ascii.eqlIgnoreCase(word, "initial")) return null;
+            // The rest of the CSS-wide keywords leave it to the parent.
+            if (Style.Value.keyword(word) != null) continue;
+        }
+        return value;
+    }
+    return null;
+}
+
+/// Whether two runs of tokens hold the same tokens, whitespace aside.
+fn eqlTokens(sheet: *const Sheet, a: Sheet.Range, b: Sheet.Range) bool {
+    var i = a.start;
+    var k = b.start;
+    while (true) {
+        while (i < a.end and sheet.tokens[i].tag == .whitespace) i += 1;
+        while (k < b.end and sheet.tokens[k].tag == .whitespace) k += 1;
+        if (i == a.end or k == b.end) return i == a.end and k == b.end;
+        if (sheet.tokens[i].tag != sheet.tokens[k].tag or !std.mem.eql(u8, sheet.tokenText(i), sheet.tokenText(k))) return false;
+        i += 1;
+        k += 1;
+    }
+}
 
 fn orderContainer(node: u32, record: QueryContainer) std.math.Order {
     return std.math.order(node, record.node);
@@ -648,21 +842,60 @@ fn orderQueried(node: u32, record: Queried) std.math.Order {
 /// container.
 fn containerOf(rules: *const Rules, entries: []const u32) ?query.Container {
     if (rules.container_applications.len == 0) return null;
-    var kind: ?struct { Rules.Rank, query.Container.Kind } = null;
+    var kind: ?struct { Rules.Rank, query.Container } = null;
     var names: ?struct { Rules.Rank, query.Container } = null;
     for (entries) |entry| {
         const ranks = rules.ranks[entry];
         for (rules.containersOf(entry)) |application| {
             var rank = if (application.is_important) ranks.important else ranks.normal;
             rank.order = application.order;
-            if (application.sets_kind and (kind == null or kind.?[0].isBelow(rank))) kind = .{ rank, application.value.kind };
+            if (application.sets_kind and (kind == null or kind.?[0].isBelow(rank))) kind = .{ rank, application.value };
             if (application.sets_names and (names == null or names.?[0].isBelow(rank))) names = .{ rank, application.value };
         }
     }
     var container: query.Container = if (names) |found| found[1] else .{};
-    container.kind = if (kind) |found| found[1] else .normal;
-    if (container.kind == .normal and container.names_len == 0) return null;
+    container.kind = if (kind) |found| found[1].kind else .normal;
+    container.is_scroll_state = if (kind) |found| found[1].is_scroll_state else false;
+    if (container.kind == .normal and container.names_len == 0 and !container.is_scroll_state) return null;
     return container;
+}
+
+/// The size containment that `contain` among `entries` gives an element,
+/// each declaration taken by its rank, with what the kind of `container`
+/// implies (css-contain-3 §containment-size, css-conditional-5
+/// §container-type).
+fn containmentOf(rules: *const Rules, entries: []const u32, container: ?query.Container) Tape.Flexbox.Contain {
+    const kind: query.Container.Kind = if (container) |found| found.kind else .normal;
+    if (rules.container_applications.len == 0) return .none;
+    var contain: ?struct { Rules.Rank, Tape.Flexbox.Contain } = null;
+    for (entries) |entry| {
+        const ranks = rules.ranks[entry];
+        for (rules.containersOf(entry)) |application| {
+            if (!application.sets_contain) continue;
+            var rank = if (application.is_important) ranks.important else ranks.normal;
+            rank.order = application.order;
+            if (contain == null or contain.?[0].isBelow(rank)) contain = .{ rank, application.contain };
+        }
+    }
+    return query.Container.containment(if (contain) |found| found[1] else .none, kind);
+}
+
+/// Whether a rule that matches `element`, its gates open or shut, sets
+/// what a record holds.
+fn setsRecords(styles: *const Styles, element: tree.Element) bool {
+    for (styles.matched.rulesOf(element)) |entry| {
+        if (styles.rules.setsRecords(entry)) return true;
+    }
+    return false;
+}
+
+/// `records` of element `node` with the size containment `contain` in its
+/// flexbox record, which it gains for a containment.
+fn withContain(records: Style.Records, node: u32, contain: Tape.Flexbox.Contain) Style.Records {
+    var result = records;
+    if (contain != .none and result.flexbox == null) result.flexbox = .{ .node = node };
+    if (result.flexbox) |*record| record.contain = contain;
+    return result;
 }
 
 /// The size a container at `node` of view `row` is queried at: its content
@@ -709,6 +942,18 @@ pub fn restyleAll(styles: *Styles, core: *Core) Allocator.Error!void {
     core.handed.items[Core.root].group = .defaults;
     try styles.restyleTree(core, Core.root);
     core.restyles.queue.clearRetainingCapacity();
+}
+
+/// Restyles view `row` and the views under it that this pass has not, each
+/// before the views under it, with no body. A view whose body ran since its
+/// last restyle is restyled whole by the restyle that follows its body.
+fn restyleStale(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
+    if (row < styles.views.items.len and !styles.hasRun(core, row) and !styles.isRestyled(row) and
+        row < styles.matched.views.items.len and styles.matched.views.items[row].stamp != null)
+    {
+        try styles.restyleView(core, row);
+    }
+    for (core.views.items(.children)[row].items) |child| try styles.restyleStale(core, child);
 }
 
 fn restyleTree(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
@@ -790,10 +1035,12 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
         const opened = try styles.openOf(core, element, styles.matched.rulesOf(element));
         const entries = opened.entries;
         view.reach |= opened.reach;
-        if (opened.is_queried) try view.queried.append(gpa, .{ .node = node, .open = hashOf(entries) });
-        if (containerOf(&styles.rules, entries)) |container| {
-            try view.containers.append(gpa, .{ .node = node, .container = container, .size = sizeOf(core, row, view, node) });
+        if (opened.isQueried()) try view.queried.append(gpa, .{ .node = node, .open = queryHash(core, element, opened) });
+        const container = containerOf(&styles.rules, entries);
+        if (container) |found| {
+            try view.containers.append(gpa, .{ .node = node, .container = found, .size = sizeOf(core, row, view, node) });
         }
+        const contain = containmentOf(&styles.rules, entries, container);
         var looks: ?state_looks.Looks = null;
         if (entries.len != 0 or was_saved) {
             // The decor the element has now: what the last sheet gave it, or
@@ -822,7 +1069,7 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
                 const moves = try styles.motions.resolve(gpa, &styles.rules, applicable);
                 if (moves.transition != null or moves.animation != null) try view.motions.append(gpa, .{ .node = node, .transition = moves.transition, .animation = moves.animation });
             }
-            if (try put(gpa, &styles.rules, tape, view, &declared, &declared_style, found, &computed)) {
+            if (try put(gpa, &styles.rules, tape, view, &declared, &declared_style, found, &computed, contain)) {
                 styles.stats.changed += 1;
                 change = .layout;
             }
@@ -1110,6 +1357,7 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
         .layout = nodes.items(.layout)[node],
         .paint = nodes.items(.paint)[node],
         .decor = if (found) |i| tape.decors.items[i] else null,
+        .records = .of(tape, node),
     };
     const attached: style.Inherited = if (std.sort.binarySearch(Tape.Inherited, tape.inherited.items, node, orderInherited)) |i| tape.inherited.items[i].declared else .{};
     const declared_style = withAttached(declared.style(), attached);
@@ -1119,9 +1367,11 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
     const opened = try styles.openOf(core, element, styles.matched.rulesOf(element));
     const entries = opened.entries;
     view.reach |= opened.reach;
-    try setQueried(gpa, view, node, if (opened.is_queried) hashOf(entries) else null);
-    const has_new_container = try setContainer(gpa, core, row, view, node, containerOf(&styles.rules, entries));
+    try setQueried(gpa, view, node, if (opened.isQueried()) queryHash(core, element, opened) else null);
+    const container = containerOf(&styles.rules, entries);
+    const has_new_container = try setContainer(gpa, core, row, view, node, container);
     if (has_new_container) styles.has_container_change = true;
+    const contain = containmentOf(&styles.rules, entries, container);
     var styled: state_looks.Styled = .{ .computed = declared_style };
     var own = attached;
     if (entries.len != 0) {
@@ -1131,9 +1381,22 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
     }
     const group = if (std.meta.eql(own, style.Inherited{})) outer else try core.groups.step(gpa, outer, own);
     if (group != view.groups.items[node]) return styles.restyleView(core, row);
+    // Only a rule that sets a margin, a flex field, a containment or
+    // another field of a record can change the element's records.
+    var is_records_restyled = false;
+    var has_new_records = false;
+    if (styles.setsRecords(element)) {
+        const current: Style.Records = .of(tape, node);
+        const next_records = withContain(try styled.computed.nextRecords(gpa, &styles.rules, tape, node, &declared_style, declared.records, current), node, contain);
+        is_records_restyled = !next_records.eql(declared.records);
+        if (!next_records.eql(current)) {
+            try Style.writeRecords(tape, gpa, node, next_records, current);
+            has_new_records = true;
+        }
+    }
 
-    var change = try putAlone(gpa, tape, view, &declared, saved_at, &declared_style, found, &styled.computed);
-    if (has_new_container) change = .layout;
+    var change = try putAlone(gpa, tape, view, &declared, saved_at, &declared_style, found, &styled.computed, is_records_restyled);
+    if (has_new_container or has_new_records) change = .layout;
     if (try styles.retarget(gpa, core, tape, view, element, styled.looks)) change = change.max(.paint);
     try setFollower(gpa, view, node, styled.follows);
     if (styled.follows.count() != 0) styles.has_followers = true;
@@ -1261,6 +1524,13 @@ pub const Parent = struct {
     /// sets none.
     color: Color = Style.initial.color.?,
     style: ?Style = null,
+    /// What container query units measure for the element, found once.
+    found_units: ?query.Units = null,
+
+    fn units(parent: *Parent) query.Units {
+        if (parent.found_units == null) parent.found_units = unitsOf(parent.core, parent.element);
+        return parent.found_units.?;
+    }
 
     fn get(parent: *Parent) *const Style {
         if (parent.style == null) {
@@ -1283,6 +1553,7 @@ fn put(
     declared_style: *const Style,
     found: ?u32,
     computed: *const Style,
+    contain: Tape.Flexbox.Contain,
 ) Allocator.Error!bool {
     const node = declared.node;
     const nodes = tape.nodes.slice();
@@ -1296,7 +1567,7 @@ fn put(
 
     const decor: ?Tape.Decor = if (found) |index| tape.decors.items[index] else null;
     const current: Style.Records = .of(tape, node);
-    const next_records = try computed.nextRecords(gpa, rules, tape, node, declared_style, declared.records, current);
+    const next_records = withContain(try computed.nextRecords(gpa, rules, tape, node, declared_style, declared.records, current), node, contain);
     const is_changed = !std.meta.eql(next_layout, layout.*) or !std.meta.eql(next_paint, paint.*) or !eqlDecor(decor, next_decor) or !next_records.eql(current);
     const is_restyled = !std.meta.eql(next_layout, declared.layout) or !std.meta.eql(next_paint, declared.paint) or !eqlDecor(declared.decor, next_decor) or !next_records.eql(declared.records);
     if (is_restyled) try view.saved.ensureUnusedCapacity(gpa, 1);
@@ -1322,8 +1593,9 @@ fn put(
 
 /// Writes `computed` into the columns and decor of one element restyled
 /// alone, whose declared values `declared` holds, kept in `view.saved` at
-/// `saved_at` or not kept, and keeps them there when the two differ.
-/// Returns what changed.
+/// `saved_at` or not kept, and keeps them there when the two differ or
+/// `is_records_restyled` says its records differ from what it declared.
+/// Returns what changed of the columns and decor.
 fn putAlone(
     gpa: Allocator,
     tape: *Tape,
@@ -1333,6 +1605,7 @@ fn putAlone(
     declared_style: *const Style,
     found: ?u32,
     computed: *const Style,
+    is_records_restyled: bool,
 ) Allocator.Error!inherit.Change {
     const node = declared.node;
     const nodes = tape.nodes.slice();
@@ -1345,7 +1618,7 @@ fn putAlone(
     const next_decor: ?Tape.Decor = if (is_decor_kept) declared.decor else .{ .node = node, .shadow = computed.shadow, .gradient = computed.gradient, .opacity = computed.opacity };
 
     const decor: ?Tape.Decor = if (found) |index| tape.decors.items[index] else null;
-    const is_restyled = !std.meta.eql(next_layout, declared.layout) or !std.meta.eql(next_paint, declared.paint) or !eqlDecor(declared.decor, next_decor);
+    const is_restyled = is_records_restyled or !std.meta.eql(next_layout, declared.layout) or !std.meta.eql(next_paint, declared.paint) or !eqlDecor(declared.decor, next_decor);
     if (is_restyled and saved_at == null) {
         try view.saved.insert(gpa, std.sort.lowerBound(Saved, view.saved.items, node, orderSaved), declared.*);
     } else if (!is_restyled) {
@@ -1469,7 +1742,7 @@ fn resolve(
     // The element's own fields rank between the normal and the important
     // declarations of the sheet.
     if (rank.isBelow(Rules.Rank.attached) and !isLeft(declared, property)) return null;
-    var value = rules.values[winners.values[index]];
+    var value = valueAt(rules, winners.values[index], parent);
     while (true) {
         switch (value) {
             .initial => return initialOf(property, color),
@@ -1491,11 +1764,18 @@ fn resolve(
                 }
                 if (!below.set.contains(property)) return Style.agent.get(property);
                 rank = below.ranks[index];
-                value = rules.values[below.values[index]];
+                value = valueAt(rules, below.values[index], parent);
             },
             else => return value,
         }
     }
+}
+
+/// The value an application's `value` names, with a value in container
+/// query units resolved for the element `parent` is the parent of.
+fn valueAt(rules: *const Rules, value: u32, parent: *Parent) Style.Value {
+    if (value & Rules.scaled_value == 0) return rules.values[value];
+    return rules.scaledOf(value).resolve(parent.units());
 }
 
 /// The initial value of `property`, with `currentcolor` as `color`.

@@ -182,8 +182,13 @@ const OneContainer = struct {
     container: Container,
     size: geometry.Size,
 
-    pub fn find(one: OneContainer, name: u64, axes: Node.Axes) ?geometry.Size {
-        return if (one.container.answers(name, axes)) one.size else null;
+    pub fn find(one: OneContainer, wanted: Node.Container) ?evaluate.Found {
+        return if (one.container.answers(wanted)) .{ .size = one.size } else null;
+    }
+
+    /// It declares no custom property.
+    pub fn matchesStyle(_: OneContainer, _: evaluate.Found, _: Node.StyleFeature) bool {
+        return false;
     }
 };
 
@@ -238,7 +243,8 @@ test "size queries against a container, css-conditional-5 §container-rule and �
 
 test "what a container query leaves unknown or refuses, css-conditional-5 §container-rule" {
     const box: OneContainer = .{ .container = named(.size, &.{"card"}), .size = .{ .w = 500, .h = 200 } };
-    // `style()` waits for a later lane, and is unknown.
+    // A `style()` query of a property the container does not declare is
+    // false.
     try testing.expect(!try containerHolds("card (width > 400px) and style(--responsive: true)", box));
     try testing.expect(try containerHolds("card (width > 400px) or style(--responsive: true)", box));
     // A media feature is no size feature.
@@ -248,6 +254,85 @@ test "what a container query leaves unknown or refuses, css-conditional-5 §cont
     try testing.expect(!try containerHolds("none (width > 1px)", box));
     try testing.expect(!try containerHolds("card card (width > 1px)", box));
     try testing.expect(!try containerHolds("(width > 1px) (height > 1px)", box));
+}
+
+/// A container 500 by 200 that declares `--theme: dark` and
+/// `--responsive: true`, and can scroll down from where it stands.
+const Styled = struct {
+    sheet: *const Sheet,
+    /// The tokens of the declarations of the sheet's first rule.
+    declarations: []const Sheet.Declaration,
+    container: Container = named(.size, &.{"card"}),
+
+    pub fn find(styled: Styled, wanted: Node.Container) ?evaluate.Found {
+        if (!wanted.isStyleOnly() and !styled.container.answers(wanted)) return null;
+        return .{ .size = .{ .w = 500, .h = 200 }, .scrollable = .{ .bottom = true } };
+    }
+
+    pub fn matchesStyle(styled: Styled, _: evaluate.Found, feature: Node.StyleFeature) bool {
+        for (styled.declarations) |d| {
+            if (!std.mem.eql(u8, styled.sheet.tokenText(d.name), styled.sheet.tokenText(feature.name))) continue;
+            if (!feature.has_value) return true;
+            return std.mem.eql(u8, styled.sheet.rangeText(d.value), styled.sheet.rangeText(feature.value));
+        }
+        return false;
+    }
+};
+
+fn styledHolds(comptime prelude: []const u8, is_scroll_state: bool) !bool {
+    const source = ".c { --theme: dark; --responsive: true }\n@container " ++ prelude ++ " {}";
+    var sheet = try Sheet.parse(testing.allocator, source, null);
+    defer sheet.deinit(testing.allocator);
+    var room: [64]Node = undefined;
+    var nodes: parse.Buffer = .{ .items = &room };
+    const root = parse.container(&sheet, sheet.rules[1].prelude, &nodes);
+    try testing.expect(nodes.len <= room.len);
+    var counter: parse.Buffer = .{ .items = &.{} };
+    _ = parse.container(&sheet, sheet.rules[1].prelude, &counter);
+    try testing.expectEqual(nodes.len, counter.len);
+    var styled: Styled = .{ .sheet = &sheet, .declarations = sheet.declarations[0..2] };
+    styled.container.is_scroll_state = is_scroll_state;
+    return evaluate.container(room[0..nodes.len], root, styled);
+}
+
+test "style queries of custom properties, css-conditional-5 §style-container" {
+    // The examples of §style-container.
+    try testing.expect(try styledHolds("style(--responsive: true)", false));
+    try testing.expect(try styledHolds("style(--responsive:   true )", false));
+    try testing.expect(!try styledHolds("style(--responsive: false)", false));
+    try testing.expect(try styledHolds("card style(--theme: dark) and (width > 400px)", false));
+    try testing.expect(!try styledHolds("card style(--theme: dark) and (width > 600px)", false));
+    // A custom property in a boolean context holds where it has a value.
+    try testing.expect(try styledHolds("style(--theme)", false));
+    try testing.expect(!try styledHolds("style(--accent)", false));
+    try testing.expect(try styledHolds("style((--theme: dark) and (--responsive: true))", false));
+    try testing.expect(try styledHolds("style((--theme: light) or (--responsive: true))", false));
+    try testing.expect(try styledHolds("style(not (--theme: light))", false));
+    try testing.expect(try styledHolds("not style(--theme: light)", false));
+    // A property that is not custom is unknown, as browsers read it.
+    try testing.expect(!try styledHolds("style(color: red)", false));
+    try testing.expect(!try styledHolds("not style(color: red)", false));
+}
+
+test "scroll-state queries, css-conditional-5 §scroll-state-container" {
+    try testing.expect(try styledHolds("scroll-state(scrollable: bottom)", true));
+    try testing.expect(try styledHolds("scroll-state(scrollable: block-end)", true));
+    try testing.expect(try styledHolds("scroll-state(scrollable: y)", true));
+    try testing.expect(try styledHolds("scroll-state(scrollable)", true));
+    try testing.expect(!try styledHolds("scroll-state(scrollable: top)", true));
+    try testing.expect(!try styledHolds("scroll-state(scrollable: x)", true));
+    try testing.expect(!try styledHolds("scroll-state(scrollable: none)", true));
+    try testing.expect(try styledHolds("scroll-state((scrollable: bottom) and (not (scrollable: top)))", true));
+    // zui does not snap, and does not say whether a sticky element is
+    // stuck.
+    try testing.expect(try styledHolds("scroll-state(snapped: none)", true));
+    try testing.expect(!try styledHolds("scroll-state(snapped: x)", true));
+    try testing.expect(!try styledHolds("scroll-state(stuck: top)", true));
+    try testing.expect(!try styledHolds("not scroll-state(stuck: top)", true));
+    // Only a container whose type says `scroll-state` answers one, and a
+    // size feature is no feature of one.
+    try testing.expect(!try styledHolds("scroll-state(scrollable: bottom)", false));
+    try testing.expect(!try styledHolds("scroll-state(width > 1px)", true));
 }
 
 test "container-type, container-name and container, css-conditional-5 §container-type to §container-shorthand" {
@@ -268,6 +353,27 @@ test "container-type, container-name and container, css-conditional-5 §containe
     try testing.expectEqual(0, Container.parseNames(&sheet, d[5].value).?.names_len);
     try testing.expectEqual(null, Container.parseNames(&sheet, d[6].value));
     try testing.expectEqual(Container.Kind.normal, Container.parseShorthand(&sheet, d[7].value).?.kind);
+    try testing.expect(Container.parseShorthand(&sheet, d[7].value).?.is_scroll_state);
+    try testing.expect(!Container.parseType(&sheet, d[0].value).?.is_scroll_state);
+}
+
+test "the size containment of contain and of a container's type, css-contain-3 §contain-property and css-conditional-5 §container-type" {
+    var sheet = try Sheet.parse(testing.allocator,
+        \\.a { contain: size; contain: inline-size layout; contain: strict; contain: content;
+        \\  contain: none; contain: paint style; contain: size inline-size; contain: layout layout;
+        \\  contain: none size; contain: 4px }
+    , null);
+    defer sheet.deinit(testing.allocator);
+    const d = sheet.declarations;
+    const expected = [_]?@import("../../Tape.zig").Flexbox.Contain{ .size, .inline_size, .size, .none, .none, .none, null, null, null, null };
+    for (d, expected) |declaration, contain| try testing.expectEqual(contain, Container.parseContain(&sheet, declaration.value));
+    // The more of the two: a container of size type has size containment
+    // whatever `contain` says, and one of inline-size type with `contain:
+    // size` has size containment.
+    try testing.expectEqual(.size, Container.containment(.none, .size));
+    try testing.expectEqual(.size, Container.containment(.size, .inline_size));
+    try testing.expectEqual(.inline_size, Container.containment(.none, .inline_size));
+    try testing.expectEqual(.none, Container.containment(.none, .normal));
 }
 
 /// Supports the properties named in `supported`, and every selector.
