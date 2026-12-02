@@ -5,20 +5,21 @@
 //! rest of an app's start together: about 170 ms of the 230 ms to a first
 //! frame on an RTX 2060 with NVIDIA's driver 595, most of it in the kernel,
 //! and the same in a C program that does nothing else
-//! (`.audit/probes/startup-speed/`). So the context makes them on another
-//! thread, and until they are up a window's frames are drawn by
-//! `zui.software.Renderer` into memory shared with the compositor. That
-//! renderer is the reference the Vulkan one is held to, within one step of
-//! a channel (`src/backend/vulkan/software_test.zig`), so the picture does
-//! not change when the GPU takes over.
+//! (`.audit/probes/startup-speed/`). So a window's frames are drawn by
+//! `zui.software.Renderer` into memory shared with the compositor until
+//! they are up, and the context makes them on another thread once the
+//! first of those frames is on screen. That renderer is the reference the Vulkan one is
+//! held to, within one step of a channel
+//! (`src/backend/vulkan/software_test.zig`), so the picture does not change
+//! when the GPU takes over.
 //!
 //! The GPU takes over at the first frame after the context is up. When
 //! nothing changes, the app's loop asks for that frame itself: the thread
 //! that made the context wakes the window's loop through the wake that
 //! `setWake` handed over, and `needsRedraw` says that the last frame should
-//! be drawn again. The Vulkan renderer then takes every
-//! texel the atlases gained so far and draws the whole scene, and the CPU's
-//! renderer and its buffer go.
+//! be drawn again. The Vulkan renderer then takes every texel the atlases
+//! gained so far and draws the whole scene, and the CPU's renderer and its
+//! buffer go.
 //!
 //! A wrapper that forwards to the renderer it holds once there is one, as
 //! `std.testing.FailingAllocator` forwards to its `internal_allocator`
@@ -64,11 +65,19 @@ comptime {
 }
 
 /// What the renderers of an app's windows share: the Vulkan instance and
-/// device, which `init` starts making on another thread through `std.Io`.
+/// device, made on another thread through `std.Io` once a window's first
+/// frame is on screen, or when a renderer needs them before that.
+///
+/// They start then and not in `init`, because loading the driver slows the
+/// thread that draws the first frame: started in `init`, it made the first
+/// calls into FreeType and HarfBuzz take 12 ms instead of 0.1, and started
+/// with the first renderer, it made the first frame's body, paint and
+/// buffer take 7 ms more (`.audit/probes/startup-speed/`).
 pub const Context = struct {
     gpa: Allocator,
     io: Io,
-    future: Io.Future(MakeError!Vulkan.Context),
+    /// Makes the Vulkan context, once a renderer started it.
+    future: ?Io.Future(MakeError!Vulkan.Context) = null,
     /// The Vulkan context, once `future` has been awaited.
     vulkan: Vulkan.Context = undefined,
     is_ready: bool = false,
@@ -85,28 +94,36 @@ pub const Context = struct {
         waiting: std.DoublyLinkedList = .{},
     };
 
-    /// Starts making the Vulkan context, which loads the driver, on another
-    /// thread when `io` has one, and returns. An `io` with none makes it
-    /// before this returns.
     pub fn init(gpa: Allocator, io: Io) Allocator.Error!Context {
         const shared = try gpa.create(Shared);
         shared.* = .{};
-        return .{ .gpa = gpa, .io = io, .shared = shared, .future = io.async(make, .{ gpa, io, shared }) };
+        return .{ .gpa = gpa, .io = io, .shared = shared };
     }
 
     /// Every renderer made from the context must be gone. Waits for the
     /// Vulkan context if it is still being made.
     pub fn deinit(context: *Context) void {
-        if (context.get()) |made| made.deinit() else |_| {}
+        if (context.future != null) {
+            if (context.get()) |made| made.deinit() else |_| {}
+        }
         context.gpa.destroy(context.shared);
         context.* = undefined;
     }
 
-    /// The Vulkan context, waiting for it while it is still being made.
-    /// Call it from one thread.
+    /// Starts making the Vulkan context, which loads the driver, on another
+    /// thread when `io` has one, unless it has started. An `io` with none
+    /// makes it before this returns. Call it from one thread.
+    fn start(context: *Context) void {
+        if (context.future != null) return;
+        context.future = context.io.async(make, .{ context.gpa, context.io, context.shared });
+    }
+
+    /// The Vulkan context, starting it if need be and waiting for it while
+    /// it is still being made. Call it from one thread.
     fn get(context: *Context) MakeError!*Vulkan.Context {
         if (!context.is_ready) {
-            context.vulkan = try context.future.await(context.io);
+            context.start();
+            context.vulkan = try context.future.?.await(context.io);
             context.is_ready = true;
         }
         return &context.vulkan;
@@ -116,6 +133,7 @@ pub const Context = struct {
     /// at once.
     fn isDone(context: *Context) bool {
         if (context.is_ready) return true;
+        if (context.future == null) return false;
         const shared = context.shared;
         shared.mutex.lockUncancelable(context.io);
         defer shared.mutex.unlock(context.io);
@@ -193,7 +211,7 @@ const StandIn = struct {
 
 /// Makes the Vulkan renderer at once on a headless surface, or when the
 /// context is already up. Otherwise draws on the CPU until it is, from the
-/// first frame after `setWake`.
+/// first frame after `setWake`, which starts the context.
 pub fn init(gpa: Allocator, io: Io, context: *Context, surface: zui.backend.Surface, size: [2]u32) !Renderer {
     var renderer: Renderer = .{ .gpa = gpa, .io = io, .context = context, .surface = surface, .size = size, .stand_in = null };
     switch (surface) {
@@ -262,6 +280,7 @@ pub fn draw(renderer: *Renderer, drawn: *const Scene) !void {
     try stand_in.image.?.show(software.pixels(), software.size);
     stand_in.last = drawn;
     renderer.has_present = true;
+    renderer.context.start();
 }
 
 /// Whether the last frame was drawn on the CPU and the Vulkan context is
