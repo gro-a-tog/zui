@@ -37,6 +37,7 @@ const style = @import("style.zig");
 const grid = @import("layout/grid.zig");
 const block = @import("layout/block.zig");
 const image_fit = @import("image/fit.zig");
+const inline_layout = @import("layout/inline.zig");
 const Paths = @import("path/Declared.zig");
 const position = @import("layout/position.zig");
 const text = @import("text.zig");
@@ -326,6 +327,34 @@ pub const Icon = struct {
     /// `Target.no_record` when it draws nothing.
     record: u32 = Target.no_record,
 };
+
+/// What an element that lays its children out as a paragraph declared:
+/// runs of text, inline boxes, icons and views on lines, as an inline
+/// formatting context of css-inline-3 holds them. Its first child is its
+/// anchor, a text of no bytes in the paragraph's own style, which is the
+/// strut of each line, and through which layout asks the text system for
+/// the paragraph's size. Every other text inside it is a run.
+pub const Paragraph = struct {
+    /// The element, as an index into `nodes`.
+    node: u32,
+    key: Key,
+    /// The anchor, as an index into `texts`.
+    anchor: u32,
+    text_align: inline_layout.TextAlign,
+};
+
+/// What an element inside a paragraph declared of its place on the line.
+/// An element that declares none sits on the baseline.
+pub const InlineAlign = struct {
+    /// The element, as an index into `nodes`.
+    node: u32,
+    vertical_align: inline_layout.VerticalAlign,
+};
+
+/// The `max_lines` of a paragraph's anchor. No text asks for that many
+/// rows, and an anchor's size goes the way of a text whose rows are cut,
+/// so that a text of one run never tests for a paragraph.
+pub const paragraph_lines = std.math.maxInt(u32);
 
 /// Which of the inherited properties a text or an icon set itself, one bit
 /// for each field of `style.Inherited`.
@@ -967,6 +996,10 @@ pub fn clearRetainingCapacity(tape: *Tape) void {
     if (tape.transforms) |transforms| {
         transforms.clearRetainingCapacity();
         if (tape.positionScratch()) |positions| positions.records.clearRetainingCapacity();
+        if (tape.paragraphScratch()) |paragraphs| {
+            paragraphs.declared.clearRetainingCapacity();
+            paragraphs.alignments.clearRetainingCapacity();
+        }
     }
     tape.accessibles.clearRetainingCapacity();
     tape.inherited.clearRetainingCapacity();
@@ -1320,6 +1353,9 @@ pub const LayoutScratch = struct {
     /// declared, with what layout and paint keep for them, or null for a
     /// tape that never had one.
     position: ?*position.Scratch = null,
+    /// What the tape's paragraphs declared, with what layout and paint keep
+    /// for them, or null for a tape that never had one.
+    paragraphs: ?*inline_layout.Scratch = null,
 
     pub fn deinit(scratch: *LayoutScratch) void {
         const gpa = scratch.gpa;
@@ -1334,6 +1370,10 @@ pub const LayoutScratch = struct {
         if (scratch.position) |positions| {
             positions.deinit();
             gpa.destroy(positions);
+        }
+        if (scratch.paragraphs) |paragraphs| {
+            paragraphs.deinit();
+            gpa.destroy(paragraphs);
         }
         scratch.* = undefined;
     }
@@ -1390,6 +1430,59 @@ pub fn appendPosition(tape: *Tape, gpa: Allocator, record: Position) Allocator.E
 pub fn positionScratch(tape: *const Tape) ?*position.Scratch {
     const scratch = tape.layout_scratch orelse return null;
     return scratch.position;
+}
+
+/// Keeps what a paragraph declared, in the tape's `layout_scratch`. The tape
+/// gets a list of transforms too, empty or not, as `appendPosition` gives
+/// it one, so that paint takes a tape with a paragraph out of the walk that
+/// every other tape takes, at no cost to them.
+pub fn appendParagraph(tape: *Tape, gpa: Allocator, record: Paragraph) Allocator.Error!void {
+    const paragraphs = try tape.ensureParagraphScratch(gpa);
+    try paragraphs.declared.append(gpa, record);
+    // What layout keeps for a paragraph outlives the render, and a render
+    // that declares more paragraphs than any before makes room once.
+    if (paragraphs.kept.items.len < paragraphs.declared.items.len) try paragraphs.kept.append(gpa, .{});
+}
+
+/// Keeps the vertical alignment an element inside a paragraph declared.
+pub fn appendInlineAlign(tape: *Tape, gpa: Allocator, record: InlineAlign) Allocator.Error!void {
+    const paragraphs = try tape.ensureParagraphScratch(gpa);
+    const alignments = &paragraphs.alignments;
+    // A second alignment for the same element goes over the first.
+    if (alignments.items.len != 0 and alignments.items[alignments.items.len - 1].node == record.node) {
+        alignments.items[alignments.items.len - 1] = record;
+        return;
+    }
+    try alignments.append(gpa, record);
+}
+
+fn ensureParagraphScratch(tape: *Tape, gpa: Allocator) Allocator.Error!*inline_layout.Scratch {
+    try tape.ensureLayoutScratch(gpa);
+    if (tape.transforms == null) {
+        const made = try gpa.create(std.ArrayList(Transform));
+        made.* = .empty;
+        tape.transforms = made;
+    }
+    const scratch = tape.layout_scratch.?;
+    return scratch.paragraphs orelse made: {
+        const made = try gpa.create(inline_layout.Scratch);
+        made.* = .{ .gpa = gpa };
+        scratch.paragraphs = made;
+        break :made made;
+    };
+}
+
+/// What the tape keeps for its paragraphs, or null when it never declared
+/// one.
+pub fn paragraphScratch(tape: *const Tape) ?*inline_layout.Scratch {
+    const scratch = tape.layout_scratch orelse return null;
+    return scratch.paragraphs;
+}
+
+/// The paragraphs the tape declares, in declaration order.
+pub fn declaredParagraphs(tape: *const Tape) []const Paragraph {
+    const paragraphs = tape.paragraphScratch() orelse return &.{};
+    return paragraphs.declared.items;
 }
 
 /// What the elements of the tape declare of positioning and stacking, in

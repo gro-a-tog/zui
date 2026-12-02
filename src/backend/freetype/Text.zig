@@ -436,6 +436,75 @@ pub fn metrics(stack: *Text, font: FontId, px: f32) text.Metrics {
     };
 }
 
+/// The x-height of `font` at `px` device pixels: the `sxHeight` of the
+/// face's OS/2 table, as WebKit and Skia read it, or half the size for a
+/// face whose table has none, as css-values-4 takes `1ex` then.
+pub fn xHeight(stack: *Text, font: FontId, px: f32) f32 {
+    const face = &stack.faces.items[@backingInt(font)];
+    const index: u32 = switch (face.source) {
+        .file => |file| file.index & 0xffff,
+        .bundled => 0,
+    };
+    const units = sfnt.xHeight(face.blob.bytes(), index) orelse return px / 2;
+    return px * units[0] / units[1];
+}
+
+/// What `xHeight` reads of an OpenType font: the table directory of one
+/// face, its `head` table for the units per em, and its OS/2 table. Read as
+/// std/elf.zig reads a header, with `std.mem.readInt` at the offsets the
+/// OpenType specification gives.
+const sfnt = struct {
+    /// The x-height and the units per em of face `index` of `bytes`, or
+    /// null when the font has no OS/2 table of version 2 or later.
+    fn xHeight(bytes: []const u8, index: u32) ?[2]f32 {
+        var directory: usize = 0;
+        if (std.mem.eql(u8, slice(bytes, 0, 4) orelse return null, "ttcf")) {
+            const count = read(u32, bytes, 8) orelse return null;
+            if (index >= count) return null;
+            directory = read(u32, bytes, 12 + 4 * @as(usize, index)) orelse return null;
+        }
+        const head = table(bytes, directory, "head") orelse return null;
+        const os2 = table(bytes, directory, "OS/2") orelse return null;
+        const per_em = read(u16, head, 18) orelse return null;
+        const version = read(u16, os2, 0) orelse return null;
+        if (version < 2 or per_em == 0) return null;
+        const height = read(i16, os2, 86) orelse return null;
+        if (height <= 0) return null;
+        return .{ @floatFromInt(height), @floatFromInt(per_em) };
+    }
+
+    /// The bytes of the table `tag` of the face whose directory starts at
+    /// `directory`.
+    fn table(bytes: []const u8, directory: usize, tag: *const [4]u8) ?[]const u8 {
+        const count = read(u16, bytes, directory + 4) orelse return null;
+        for (0..count) |i| {
+            const record = directory + 12 + 16 * i;
+            const name = slice(bytes, record, 4) orelse return null;
+            if (!std.mem.eql(u8, name, tag)) continue;
+            const offset = read(u32, bytes, record + 8) orelse return null;
+            const length = read(u32, bytes, record + 12) orelse return null;
+            return slice(bytes, offset, length);
+        }
+        return null;
+    }
+
+    fn slice(bytes: []const u8, offset: usize, length: usize) ?[]const u8 {
+        if (offset > bytes.len or length > bytes.len - offset) return null;
+        return bytes[offset..][0..length];
+    }
+
+    fn read(comptime T: type, bytes: []const u8, offset: usize) ?T {
+        const at = slice(bytes, offset, @sizeOf(T)) orelse return null;
+        return std.mem.readInt(T, at[0..@sizeOf(T)], .big);
+    }
+};
+
+test "the x-height of Inter is its OS/2 table's" {
+    // InterVariable.ttf has 2048 units per em and an x-height of 1118.
+    try std.testing.expectEqual([2]f32{ 1118, 2048 }, sfnt.xHeight(inter.upright, 0).?);
+    try std.testing.expectEqual(null, sfnt.xHeight("not a font", 0));
+}
+
 pub const ShapeError = Allocator.Error;
 
 /// Appends the glyphs of `line` to `out`, in visual order, shaped with
@@ -448,7 +517,7 @@ pub const ShapeError = Allocator.Error;
 pub fn shape(stack: *Text, gpa: Allocator, line: []const u8, font: FontId, px: f32, out: *std.ArrayList(text.ShapedGlyph)) ShapeError!void {
     const size = text.GlyphKey.sizeFromPixels(px);
     const primary = stack.faces.items[@backingInt(font)].font;
-    primary.setSize(size);
+    primary.setSize(size * shape_units);
     try stack.buffer.shape(primary, line, 0, line.len, null);
     const glyphs = stack.buffer.glyphs();
     const positions = stack.buffer.positions();
@@ -483,7 +552,7 @@ pub fn shape(stack: *Text, gpa: Allocator, line: []const u8, font: FontId, px: f
             glyph_end = next.glyph_end;
         }
 
-        face.setSize(size);
+        face.setSize(size * shape_units);
         try stack.fallback_buffer.shape(face, line, start, end, direction);
         try pen.append(gpa, out, id, stack.fallback_buffer.glyphs(), stack.fallback_buffer.positions());
         first = glyph_end;
@@ -632,9 +701,9 @@ const Pen = struct {
             out.appendAssumeCapacity(.{
                 .glyph = glyph.codepoint,
                 .font = font,
-                .x = pixels(pen.x + position.x_offset),
-                .y = -pixels(pen.y + position.y_offset),
-                .advance = pixels(position.x_advance),
+                .x = shapedPixels(pen.x + position.x_offset),
+                .y = -shapedPixels(pen.y + position.y_offset),
+                .advance = shapedPixels(position.x_advance),
                 .cluster = glyph.cluster,
             });
             pen.x += position.x_advance;
@@ -646,6 +715,18 @@ const Pen = struct {
 /// Device pixels from sixty-fourths of one.
 fn pixels(units: i64) f32 {
     return @as(f32, @floatFromInt(units)) / 64;
+}
+
+/// How many parts of a sixty-fourth of a pixel HarfBuzz positions glyphs
+/// in. With a scale of sixty-fourths alone, each advance rounds to one, and
+/// across a line of text the error passes half a pixel: "Some text before "
+/// in Inter at 14 pixels sums to 117.484 where its advances make 117.503, as
+/// WebKit keeps them, and an inline box after it starts a pixel sooner.
+const shape_units = 64;
+
+/// Device pixels from the units shaping positions glyphs in.
+fn shapedPixels(units: i64) f32 {
+    return @as(f32, @floatFromInt(units)) / (64 * shape_units);
 }
 
 pub const RasterizeError = Allocator.Error || error{

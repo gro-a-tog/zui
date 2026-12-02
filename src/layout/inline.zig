@@ -1,0 +1,1265 @@
+//! Inline formatting contexts: a paragraph of runs in several styles, with
+//! inline boxes and atomic inlines among them, cut into line boxes.
+//!
+//! Shaping leaves a paragraph's content on one long line, as the line cache
+//! leaves a text: every glyph in logical order with its pen position, each
+//! place a line may end as a `wrap.Break`, and for each glyph the run or the
+//! atomic inline it comes from. That is a `Content`. `Lines.layOut` cuts it
+//! at a width and builds the line boxes, each part as the specification
+//! named says:
+//!
+//! - Lines end at the last opportunity before the width, as css-text-3
+//!   §5.1 asks, and the white space at the end of a line hangs (§4.1.3).
+//! - A line box is as tall as the layout bounds of the inline boxes on it,
+//!   by CSS 2.2 §10.8.1: an inline box's font gives its ascent A and its
+//!   descent D, its line height less A + D is the leading, and half of it
+//!   goes above and half below. The paragraph's own font is the strut that
+//!   starts each line, its root inline box (css-inline-3 §4.2).
+//! - `vertical-align` (CSS 2.2 §10.8.1): `baseline` puts a box's baseline on
+//!   its parent's, `middle` puts the middle of the box half the parent's
+//!   x-height above the parent's baseline, and `top` and `bottom` put the
+//!   top or the bottom of the box's subtree on the line box's, which grows
+//!   to hold it.
+//! - An atomic inline, which is an icon or a view, has no baseline, so the
+//!   bottom of its box stands on the baseline (CSS 2.2 §10.8.1).
+//! - `text-align` (css-text-3 §7.1): `start`, `end` and `center` move a line
+//!   within the width. `justify` (§7.4) shares the room a line leaves among
+//!   its word separators, on every line but the last and those a forced
+//!   break ends. A line too long for the width stays at the start.
+//! - An inline box split across lines has its start edge on its first
+//!   fragment and its end edge on its last, and each fragment paints its
+//!   own background (css-break-3 §5.4, `box-decoration-break: slice`).
+//!
+//! Lengths are in device pixels, as the text stack reports them.
+//!
+//! `Lines` keeps its lists as the unmanaged lists of std/array_list.zig do,
+//! with the allocator on each call that grows them, and `Scratch` keeps the
+//! allocator it grows with, as std/heap/arena_allocator.zig does.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const assert = std.debug.assert;
+const geometry = @import("../geometry.zig");
+const line_break = @import("../text/line_break.zig");
+const scene = @import("../scene.zig");
+const Tape = @import("../Tape.zig");
+const text = @import("../text.zig");
+const wrap = @import("../text/wrap.zig");
+
+/// How a box sits on the line, as CSS's `vertical-align` says.
+pub const VerticalAlign = enum(u8) {
+    baseline,
+    middle,
+    top,
+    bottom,
+};
+
+/// Where a line goes within the paragraph's width, as CSS's `text-align`
+/// says. Text runs from left to right, so `start` is the left.
+pub const TextAlign = enum(u8) {
+    start,
+    end,
+    center,
+    justify,
+};
+
+/// What a paragraph declares beside its box.
+pub const Look = struct {
+    text_align: TextAlign = .start,
+};
+
+/// A run of text or an atomic inline, in the order the paragraph declares
+/// them.
+pub const Unit = struct {
+    /// The element, as its offset from the paragraph's element.
+    element: u32,
+    /// The innermost inline box around it, as an index into `boxes`. The
+    /// paragraph's root inline box is 0.
+    box: u32,
+    /// Its glyphs: the first, and one past the last. An atomic inline is
+    /// one glyph as wide as its box.
+    first: u32,
+    end: u32,
+    /// The height of an atomic inline's box, and 0 for a run.
+    height: f32 = 0,
+    /// The size a run's glyphs rasterize at, as `text.GlyphKey.sizeFromPixels`
+    /// gives it.
+    size: u32 = 0,
+    /// Where it is in the paragraph's text: the first byte, and one past
+    /// the last.
+    text_start: u32 = 0,
+    text_end: u32 = 0,
+    /// The ascent and the descent of a run's font, which bound the area its
+    /// glyphs paint in, and its line height. A run whose font differs from
+    /// its box's is an anonymous inline box of its own, whose layout bounds
+    /// a line holds too.
+    ascent: f32 = 0,
+    descent: f32 = 0,
+    line_height: f32 = 0,
+    is_atomic: bool = false,
+    vertical_align: VerticalAlign = .baseline,
+};
+
+/// An inline box, or the paragraph's root inline box at index 0.
+pub const Box = struct {
+    /// The element, as its offset from the paragraph's element: 0 for the
+    /// root.
+    element: u32,
+    /// The box around it, as an index into `boxes`. The root is its own.
+    parent: u32,
+    vertical_align: VerticalAlign = .baseline,
+    /// The metrics of its font, rounded to whole pixels as a line's are:
+    /// the content area is `ascent` above the baseline and `descent` below.
+    ascent: f32,
+    descent: f32,
+    line_height: f32,
+    x_height: f32,
+    /// Its border and padding on each side, which the content area grows by
+    /// to make a fragment's border box.
+    padding: geometry.Edges = .{},
+    margin_left: f32 = 0,
+    margin_right: f32 = 0,
+    /// The glyphs of the units inside it: the first, and one past the last.
+    first: u32,
+    end: u32,
+    /// The pen on the long line before its start edge and after its end
+    /// edge, margins included.
+    start_x: f32,
+    end_x: f32,
+
+    /// The top and the bottom of its layout bounds, from its baseline,
+    /// with y growing downward. Half the leading goes above and half below,
+    /// unrounded, as WebKit's inline layout keeps them, so that an odd
+    /// leading puts the baseline on a half pixel, which paint rounds.
+    fn bounds(box: Box) [2]f32 {
+        const half = (box.line_height - box.ascent - box.descent) / 2;
+        return .{ -(box.ascent + half), box.descent + half };
+    }
+};
+
+/// A paragraph on one long line, as shaping left it.
+pub const Content = struct {
+    /// The paragraph's text: its runs end to end, with U+FFFC for each
+    /// atomic inline.
+    text: []const u8,
+    /// Every glyph in logical order, with its pen position on the long
+    /// line. A glyph's cluster is its offset in `text`.
+    glyphs: []const text.ShapedGlyph,
+    /// For each glyph, the unit it comes from.
+    owners: []const u32,
+    units: []const Unit,
+    boxes: []const Box,
+    /// Where a line may end. The last is the end of the paragraph.
+    breaks: []const wrap.Break,
+
+    /// Whether glyph `g` stands for a word separator, where `justify` adds
+    /// room, as css-text-3 §7.3 names them.
+    fn isSeparator(content: Content, g: usize) bool {
+        const cluster = content.glyphs[g].cluster;
+        const bytes = content.text;
+        if (cluster >= bytes.len) return false;
+        if (bytes[cluster] == ' ') return true;
+        return std.mem.startsWith(u8, bytes[cluster..], "\u{a0}");
+    }
+};
+
+/// One line box.
+pub const Line = struct {
+    /// Its glyphs: the first, and one past the last.
+    first: u32,
+    end: u32,
+    /// The pen on the long line where the line starts.
+    x: f32,
+    /// The width of its content, the white space that hangs at its end
+    /// left out.
+    width: f32,
+    /// Whether wrapping ended it, where a forced break or the paragraph's
+    /// end did not.
+    is_soft: bool,
+    /// Its top, from the top of the paragraph's content box, and its
+    /// height.
+    top: f32,
+    height: f32,
+    /// The root inline box's baseline, from the line's top.
+    baseline: f32,
+    /// How far `text-align` moved the line from the start.
+    offset: f32,
+    /// What `justify` adds after each word separator.
+    stretch: f32,
+};
+
+/// One line's part of an inline box: its border box, from the corner of the
+/// paragraph's content box.
+pub const Fragment = struct {
+    /// The box, as an index into `boxes`.
+    box: u32,
+    rect: geometry.Rect,
+};
+
+/// A paragraph cut into line boxes at one width, with where each glyph,
+/// each unit and each inline box ends up.
+pub const Lines = struct {
+    lines: std.ArrayList(Line) = .empty,
+    /// For each glyph, its pen on its baseline, from the corner of the
+    /// content box. An atomic inline's is the top-left corner of its box.
+    positions: std.ArrayList(geometry.Point) = .empty,
+    /// Every fragment of every inline box, by line and then by box.
+    fragments: std.ArrayList(Fragment) = .empty,
+    /// For each unit, the rectangle that holds it on every line it reaches.
+    unit_rects: std.ArrayList(geometry.Rect) = .empty,
+    /// For each inline box, its first fragment.
+    box_rects: std.ArrayList(geometry.Rect) = .empty,
+    /// The size of the line boxes: the widest line's content, a whole
+    /// number of pixels as a text's is, and their heights summed.
+    size: geometry.Size = .{},
+    /// Scratch for each line, by box: where it stands from the root's
+    /// baseline, the box whose subtree it aligns with, and that subtree's
+    /// top and bottom.
+    shifts: std.ArrayList(f32) = .empty,
+    roots: std.ArrayList(u32) = .empty,
+    extents: std.ArrayList([2]f32) = .empty,
+    is_present: std.ArrayList(bool) = .empty,
+
+    pub const empty: Lines = .{};
+
+    pub fn deinit(lines: *Lines, gpa: Allocator) void {
+        lines.lines.deinit(gpa);
+        lines.positions.deinit(gpa);
+        lines.fragments.deinit(gpa);
+        lines.unit_rects.deinit(gpa);
+        lines.box_rects.deinit(gpa);
+        lines.shifts.deinit(gpa);
+        lines.roots.deinit(gpa);
+        lines.extents.deinit(gpa);
+        lines.is_present.deinit(gpa);
+        lines.* = undefined;
+    }
+
+    /// Cuts `content` into line boxes no wider than `limit` where it can,
+    /// and aligns each as `text_align` says within `limit`. An infinite
+    /// limit cuts only at forced breaks and aligns every line to the start.
+    ///
+    /// Asserts that `content` has a box at index 0 and ends in a mandatory
+    /// break.
+    pub fn layOut(lines: *Lines, gpa: Allocator, content: Content, limit: f32, text_align: TextAlign) Allocator.Error!void {
+        assert(content.boxes.len != 0);
+        assert(content.breaks[content.breaks.len - 1].mandatory);
+        const box_count = content.boxes.len;
+        try lines.positions.resize(gpa, content.glyphs.len);
+        try lines.unit_rects.resize(gpa, content.units.len);
+        try lines.box_rects.resize(gpa, box_count);
+        // Atomic inlines may align with their own subtree, so the scratch
+        // has a place after the boxes for each unit.
+        const places = box_count + content.units.len;
+        try lines.shifts.resize(gpa, places);
+        try lines.roots.resize(gpa, places);
+        try lines.extents.resize(gpa, places);
+        try lines.is_present.resize(gpa, box_count);
+        @memset(lines.unit_rects.items, empty_rect);
+        @memset(lines.box_rects.items, empty_rect);
+        lines.fragments.clearRetainingCapacity();
+        try cut(gpa, content.breaks, limit, &lines.lines);
+
+        var top: f32 = 0;
+        var widest: f32 = 0;
+        const last = lines.lines.items.len - 1;
+        for (lines.lines.items, 0..) |*line, index| {
+            line.top = top;
+            lines.stack(content, line);
+            alignLine(content, line, limit, text_align, index == last);
+            try lines.place(gpa, content, line.*, index == last);
+            top += line.height;
+            widest = @max(widest, line.width);
+        }
+        lines.size = .{ .w = @ceil(widest - wrap.tolerance), .h = top };
+    }
+
+    /// Sets the height and the baseline of `line` from the boxes on it, as
+    /// CSS 2.2 §10.8.1 stacks them.
+    fn stack(lines: *Lines, content: Content, line: *Line) void {
+        const boxes = content.boxes;
+        const units = content.units;
+        const shifts = lines.shifts.items;
+        const roots = lines.roots.items;
+        const extents = lines.extents.items;
+        const is_present = lines.is_present.items;
+        @memset(is_present, false);
+        is_present[0] = true;
+        for (units) |unit| {
+            if (!touches(unit.first, unit.end, line.*)) continue;
+            var b = unit.box;
+            while (!is_present[b]) : (b = boxes[b].parent) is_present[b] = true;
+        }
+        for (boxes, 0..) |box, b| {
+            if (box.first == box.end and box.first >= line.first and box.first < line.end) {
+                var at: u32 = @intCast(b);
+                while (!is_present[at]) : (at = boxes[at].parent) is_present[at] = true;
+            }
+        }
+
+        // Each box's baseline from the baseline of the subtree it aligns
+        // with, and the extent of that subtree.
+        shifts[0] = 0;
+        roots[0] = 0;
+        extents[0] = boxes[0].bounds();
+        for (boxes[1..], 1..) |box, b| {
+            if (!is_present[b]) continue;
+            const parent = boxes[box.parent];
+            const own = box.bounds();
+            switch (box.vertical_align) {
+                .baseline, .middle => {
+                    shifts[b] = shifts[box.parent];
+                    if (box.vertical_align == .middle) shifts[b] -= parent.x_height / 2 + (own[0] + own[1]) / 2;
+                    roots[b] = roots[box.parent];
+                },
+                .top, .bottom => {
+                    shifts[b] = 0;
+                    roots[b] = @intCast(b);
+                    extents[b] = .{ 0, 0 };
+                },
+            }
+            grow(&extents[roots[b]], shifts[b] + own[0], shifts[b] + own[1]);
+        }
+        for (units, boxes.len..) |unit, at| {
+            if (!touches(unit.first, unit.end, line.*)) continue;
+            if (!unit.is_atomic) {
+                const own = (Box{ .element = 0, .parent = 0, .ascent = unit.ascent, .descent = unit.descent, .line_height = unit.line_height, .x_height = 0, .first = 0, .end = 0, .start_x = 0, .end_x = 0 }).bounds();
+                grow(&extents[roots[unit.box]], shifts[unit.box] + own[0], shifts[unit.box] + own[1]);
+                continue;
+            }
+            const parent = boxes[unit.box];
+            const base = shifts[unit.box];
+            switch (unit.vertical_align) {
+                .baseline => {
+                    shifts[at] = base;
+                    roots[at] = roots[unit.box];
+                },
+                .middle => {
+                    shifts[at] = base - parent.x_height / 2 + unit.height / 2;
+                    roots[at] = roots[unit.box];
+                },
+                .top, .bottom => {
+                    shifts[at] = 0;
+                    roots[at] = @intCast(at);
+                    extents[at] = .{ 0, 0 };
+                },
+            }
+            grow(&extents[roots[at]], shifts[at] - unit.height, shifts[at]);
+        }
+
+        // The subtrees aligned with the top or the bottom grow the line box
+        // when they are taller, as WebKit's `adjustMaxAscentAndDescent` grows
+        // it: one at the top below, and one at the bottom above.
+        var high = extents[0][0];
+        var low = extents[0][1];
+        for (1..lines.roots.items.len) |r| {
+            if (!lines.isAlignRoot(content, r, line.*)) continue;
+            const height = extents[r][1] - extents[r][0];
+            if (low - high >= height) continue;
+            if (alignOf(content, r) == .top) low = high + height else high = low - height;
+        }
+        line.height = low - high;
+        line.baseline = -high;
+        // The offset of each such subtree from the root's baseline, which
+        // takes the place of its extent from here on: see `shiftOf`.
+        for (1..lines.roots.items.len) |r| {
+            if (!lines.isAlignRoot(content, r, line.*)) continue;
+            const offset = if (alignOf(content, r) == .top) high - extents[r][0] else low - extents[r][1];
+            extents[r] = .{ offset, offset };
+        }
+    }
+
+    /// Whether place `r` of the scratch is a box or an atomic inline on
+    /// `line` that aligns with the line box's top or bottom.
+    fn isAlignRoot(lines: *const Lines, content: Content, r: usize, line: Line) bool {
+        const boxes = content.boxes.len;
+        if (r < boxes) return lines.is_present.items[r] and lines.roots.items[r] == r;
+        const unit = content.units[r - boxes];
+        return unit.is_atomic and touches(unit.first, unit.end, line) and lines.roots.items[r] == r;
+    }
+
+    fn alignOf(content: Content, r: usize) VerticalAlign {
+        const boxes = content.boxes.len;
+        return if (r < boxes) content.boxes[r].vertical_align else content.units[r - boxes].vertical_align;
+    }
+
+    /// Where place `p` of the scratch stands from the root's baseline, once
+    /// `stack` has placed the subtrees aligned with the line's edges and
+    /// left each one's offset in its extent.
+    fn shiftOf(lines: *const Lines, p: usize) f32 {
+        const root = lines.roots.items[p];
+        const offset = if (root == 0) 0 else lines.extents.items[root][0];
+        return lines.shifts.items[p] + offset;
+    }
+
+    /// Sets how far `text-align` moves `line` within `limit`.
+    fn alignLine(content: Content, line: *Line, limit: f32, text_align: TextAlign, is_last: bool) void {
+        line.offset = 0;
+        line.stretch = 0;
+        if (std.math.isInf(limit)) return;
+        const free = limit - line.width;
+        if (free <= 0) return;
+        switch (text_align) {
+            .start => {},
+            .end => line.offset = free,
+            .center => line.offset = free / 2,
+            .justify => {
+                if (is_last or !line.is_soft) return;
+                var separators: u32 = 0;
+                const end = contentEnd(content, line.*);
+                for (line.first..end) |g| separators += @intFromBool(content.isSeparator(g));
+                if (separators != 0) line.stretch = free / @as(f32, @floatFromInt(separators));
+            },
+        }
+    }
+
+    /// Writes where each glyph of `line` goes, grows the rectangles of the
+    /// units and boxes on it, and appends the fragments of its boxes.
+    fn place(lines: *Lines, gpa: Allocator, content: Content, line: Line, is_last: bool) Allocator.Error!void {
+        const glyphs = content.glyphs;
+        const baseline = line.top + line.baseline;
+        const boxes = content.boxes.len;
+        // The pen of each glyph: where it stands on the long line, moved to
+        // the line's start and by what the separators before it added.
+        var added: f32 = 0;
+        for (line.first..line.end) |g| {
+            const unit_index = content.owners[g];
+            const unit = content.units[unit_index];
+            const x = glyphs[g].x - line.x + line.offset + added;
+            if (unit.is_atomic) {
+                const bottom = baseline + lines.shiftOf(boxes + unit_index);
+                lines.positions.items[g] = .{ .x = x, .y = bottom - unit.height };
+                cover(&lines.unit_rects.items[unit_index], .{ .x = x, .y = bottom - unit.height, .w = glyphs[g].advance, .h = unit.height });
+            } else {
+                const y = baseline + lines.shiftOf(unit.box);
+                lines.positions.items[g] = .{ .x = x, .y = y };
+                cover(&lines.unit_rects.items[unit_index], .{ .x = x, .y = y - unit.ascent, .w = glyphs[g].advance, .h = unit.ascent + unit.descent });
+            }
+            if (content.isSeparator(g)) added += line.stretch;
+        }
+
+        // A fragment of each box on the line, from its start edge when it
+        // starts here and from the line's first glyph otherwise, to its end
+        // edge when it ends here and to the line's content otherwise.
+        const end = contentEnd(content, line);
+        for (content.boxes[1..], 1..) |box, b| {
+            if (!lines.is_present.items[b]) continue;
+            const starts = box.first >= line.first and (box.first < line.end or (is_last and box.first == line.end));
+            const ends = box.end <= line.end and (box.end > line.first or box.first == box.end);
+            const left = if (starts)
+                penAt(content, line, box.first, box.start_x) + box.margin_left
+            else
+                penAt(content, line, line.first, glyphs[line.first].x);
+            const right = if (ends)
+                penAt(content, line, box.end, box.end_x) - box.margin_right
+            else
+                penAt(content, line, end, lastRight(content, line.first, end));
+            const y = baseline + lines.shiftOf(b);
+            const rect: geometry.Rect = .{
+                .x = left,
+                .y = y - box.ascent - box.padding.top,
+                .w = @max(right - left, 0),
+                .h = box.ascent + box.descent + box.padding.top + box.padding.bottom,
+            };
+            try lines.fragments.append(gpa, .{ .box = @intCast(b), .rect = rect });
+            if (lines.box_rects.items[b].w < 0) lines.box_rects.items[b] = rect;
+        }
+    }
+
+    /// Where the pen at glyph `g` of `line`, which stood at `x` on the long
+    /// line, ends up: moved to the line's start and by the separators
+    /// before `g`.
+    fn penAt(content: Content, line: Line, g: u32, x: f32) f32 {
+        var separators: u32 = 0;
+        if (line.stretch != 0) {
+            for (line.first..@min(g, line.end)) |s| separators += @intFromBool(content.isSeparator(s));
+        }
+        return x - line.x + line.offset + line.stretch * @as(f32, @floatFromInt(separators));
+    }
+};
+
+const empty_rect: geometry.Rect = .{ .x = 0, .y = 0, .w = -1, .h = -1 };
+
+/// Whether a unit with glyphs from `first` up to `end` has any on `line`.
+fn touches(first: u32, end: u32, line: Line) bool {
+    return first < line.end and end > line.first;
+}
+
+fn grow(extent: *[2]f32, high: f32, low: f32) void {
+    extent[0] = @min(extent[0], high);
+    extent[1] = @max(extent[1], low);
+}
+
+/// Grows `into` to hold `rect`. A rectangle of negative width holds
+/// nothing yet.
+fn cover(into: *geometry.Rect, rect: geometry.Rect) void {
+    if (into.w < 0) {
+        into.* = rect;
+        return;
+    }
+    // Read before the write: the literal is built in place.
+    const x = @min(into.x, rect.x);
+    const y = @min(into.y, rect.y);
+    const right = @max(into.x + into.w, rect.x + rect.w);
+    const bottom = @max(into.y + into.h, rect.y + rect.h);
+    into.* = .{ .x = x, .y = y, .w = right - x, .h = bottom - y };
+}
+
+/// The glyph after the last one of `line` that is not white space that
+/// hangs.
+fn contentEnd(content: Content, line: Line) u32 {
+    var end = line.end;
+    while (end > line.first) : (end -= 1) {
+        const cluster = content.glyphs[end - 1].cluster;
+        if (cluster < content.text.len and isBlank(content.text[cluster])) continue;
+        break;
+    }
+    return end;
+}
+
+/// The pen after the last of the glyphs from `first` up to `end`, or at
+/// `first` when there are none.
+fn lastRight(content: Content, first: u32, end: u32) f32 {
+    if (end == first) return if (first < content.glyphs.len) content.glyphs[first].x else 0;
+    const glyph = content.glyphs[end - 1];
+    return glyph.x + glyph.advance;
+}
+
+fn isBlank(byte: u8) bool {
+    return byte == ' ' or byte == '\t';
+}
+
+/// Cuts a long line into lines no wider than `limit` where it can, as
+/// `wrap.rows` does, and keeps where each one's content ends. Only `first`,
+/// `end`, `x`, `width` and `is_soft` are set.
+fn cut(gpa: Allocator, breaks: []const wrap.Break, limit: f32, out: *std.ArrayList(Line)) Allocator.Error!void {
+    out.clearRetainingCapacity();
+    try out.ensureTotalCapacity(gpa, breaks.len);
+    var first: u32 = 0;
+    var x: f32 = 0;
+    var candidate: ?wrap.Break = null;
+    for (breaks) |b| {
+        if (candidate) |at| {
+            if (b.content_end - x > limit + wrap.tolerance) {
+                out.appendAssumeCapacity(started(first, at.glyph, x, @max(0, at.content_end - x), true));
+                first = at.glyph;
+                x = at.x;
+                candidate = null;
+            }
+        }
+        if (b.mandatory) {
+            out.appendAssumeCapacity(started(first, b.glyph, x, @max(0, b.content_end - x), false));
+            first = b.glyph;
+            x = b.x;
+            candidate = null;
+        } else {
+            candidate = b;
+        }
+    }
+}
+
+fn started(first: u32, end: u32, x: f32, width: f32, is_soft: bool) Line {
+    return .{ .first = first, .end = end, .x = x, .width = width, .is_soft = is_soft, .top = 0, .height = 0, .baseline = 0, .offset = 0, .stretch = 0 };
+}
+
+/// A paragraph's content and the lists it lives in, which a paragraph keeps
+/// across renders so that a warm layout allocates nothing.
+pub const Shaped = struct {
+    text: std.ArrayList(u8) = .empty,
+    glyphs: std.ArrayList(text.ShapedGlyph) = .empty,
+    owners: std.ArrayList(u32) = .empty,
+    units: std.ArrayList(Unit) = .empty,
+    boxes: std.ArrayList(Box) = .empty,
+    breaks: std.ArrayList(wrap.Break) = .empty,
+
+    pub const empty: Shaped = .{};
+
+    pub fn deinit(shaped: *Shaped, gpa: Allocator) void {
+        shaped.text.deinit(gpa);
+        shaped.glyphs.deinit(gpa);
+        shaped.owners.deinit(gpa);
+        shaped.units.deinit(gpa);
+        shaped.boxes.deinit(gpa);
+        shaped.breaks.deinit(gpa);
+        shaped.* = undefined;
+    }
+
+    /// Empties every list and keeps its room.
+    pub fn clearRetainingCapacity(shaped: *Shaped) void {
+        shaped.text.clearRetainingCapacity();
+        shaped.glyphs.clearRetainingCapacity();
+        shaped.owners.clearRetainingCapacity();
+        shaped.units.clearRetainingCapacity();
+        shaped.boxes.clearRetainingCapacity();
+        shaped.breaks.clearRetainingCapacity();
+    }
+
+    pub fn content(shaped: *const Shaped) Content {
+        return .{
+            .text = shaped.text.items,
+            .glyphs = shaped.glyphs.items,
+            .owners = shaped.owners.items,
+            .units = shaped.units.items,
+            .boxes = shaped.boxes.items,
+            .breaks = shaped.breaks.items,
+        };
+    }
+};
+
+/// Where an inline box starts or ends in a paragraph's text.
+pub const Edge = struct {
+    /// The byte offset in the paragraph's text.
+    offset: u32,
+    /// The box, as an index into `boxes`.
+    box: u32,
+    is_start: bool,
+};
+
+/// Puts the glyphs of a paragraph on one long line, item by item, and keeps
+/// the places a line may end.
+///
+/// The text, the units and the boxes are in `shaped` before the first item.
+/// An item is a stretch of the text that one font shaped, with clusters
+/// from its start, and comes in the order of the text. Between items stand
+/// the edges of the inline boxes, each moving the pen by its margin, border
+/// and padding. A line that ends at an opportunity keeps the end edges
+/// before it, and the next line takes the start edges after it.
+///
+/// Modelled on `wrap.place`, which does this for the segments of a text.
+pub const Builder = struct {
+    shaped: *Shaped,
+    /// In the order of the text, and at one offset, in the order of the
+    /// elements.
+    edges: []const Edge,
+    /// What `line_break.opportunities` gave for the text.
+    opportunities: []const line_break.Break,
+    next_edge: usize = 0,
+    next_opportunity: usize = 0,
+    next_unit: u32 = 0,
+    pen: f32 = 0,
+    /// The pen after the last glyph that is not white space, and after the
+    /// end edges that followed it.
+    content_end: f32 = 0,
+    /// The pen before the start edges since the last glyph, where a line
+    /// that ends before the next glyph has its end.
+    open_pen: ?f32 = null,
+
+    /// Appends the glyphs of an item that starts at byte `offset` of the
+    /// text, as the stack shaped them.
+    pub fn addItem(builder: *Builder, gpa: Allocator, offset: u32, glyphs: []const text.ShapedGlyph) Allocator.Error!void {
+        const shaped = builder.shaped;
+        try shaped.glyphs.ensureUnusedCapacity(gpa, glyphs.len);
+        try shaped.owners.ensureUnusedCapacity(gpa, glyphs.len);
+        var start = builder.pen;
+        var item_pen: f32 = 0;
+        for (glyphs) |glyph| {
+            const cluster = offset + glyph.cluster;
+            const before = builder.next_edge;
+            try builder.reach(gpa, cluster);
+            // An edge inside an item moves what follows it.
+            if (builder.next_edge != before) {
+                start = builder.pen - item_pen;
+            }
+            const index: u32 = @intCast(shaped.glyphs.items.len);
+            const units = shaped.units.items;
+            while (builder.next_unit + 1 < units.len and units[builder.next_unit].text_end <= cluster) builder.next_unit += 1;
+            const unit = &units[builder.next_unit];
+            if (unit.first == unit.end) unit.first = index;
+            unit.end = index + 1;
+            var placed = glyph;
+            placed.cluster = cluster;
+            placed.x = start + glyph.x;
+            shaped.glyphs.appendAssumeCapacity(placed);
+            shaped.owners.appendAssumeCapacity(builder.next_unit);
+            item_pen += glyph.advance;
+            builder.pen = start + item_pen;
+            builder.open_pen = null;
+            const is_blank = cluster < shaped.text.items.len and isBlank(shaped.text.items[cluster]);
+            if (!is_blank) builder.content_end = builder.pen;
+        }
+    }
+
+    /// Takes the edges and the opportunities up to the end of the text, and
+    /// appends the break that ends it.
+    pub fn finish(builder: *Builder, gpa: Allocator) Allocator.Error!void {
+        const shaped = builder.shaped;
+        try builder.reach(gpa, @intCast(shaped.text.items.len));
+        try shaped.breaks.append(gpa, .{
+            .glyph = @intCast(shaped.glyphs.items.len),
+            .x = builder.pen,
+            .content_end = builder.content_end,
+            .mandatory = true,
+        });
+    }
+
+    /// Takes every edge and opportunity before byte `offset`, and those at
+    /// it: the end edges, then the opportunity, then the start edges.
+    fn reach(builder: *Builder, gpa: Allocator, offset: u32) Allocator.Error!void {
+        const shaped = builder.shaped;
+        const glyph: u32 = @intCast(shaped.glyphs.items.len);
+        while (true) {
+            const edge_offset = if (builder.next_edge < builder.edges.len) builder.edges[builder.next_edge].offset else std.math.maxInt(u32);
+            const opportunity_offset = if (builder.next_opportunity < builder.opportunities.len) builder.opportunities[builder.next_opportunity].offset else std.math.maxInt(u32);
+            if (@min(edge_offset, opportunity_offset) > offset) return;
+            const is_opportunity_first = opportunity_offset < edge_offset or
+                (opportunity_offset == edge_offset and builder.edges[builder.next_edge].is_start);
+            if (is_opportunity_first) {
+                const opportunity = builder.opportunities[builder.next_opportunity];
+                builder.next_opportunity += 1;
+                // A line can end only where a glyph starts, or at the end.
+                if (opportunity.offset != offset) continue;
+                try shaped.breaks.append(gpa, .{
+                    .glyph = glyph,
+                    .x = builder.open_pen orelse builder.pen,
+                    .content_end = builder.content_end,
+                    .mandatory = opportunity.mandatory,
+                });
+                continue;
+            }
+            const edge = builder.edges[builder.next_edge];
+            builder.next_edge += 1;
+            const box = &shaped.boxes.items[edge.box];
+            if (edge.is_start) {
+                if (builder.open_pen == null) builder.open_pen = builder.pen;
+                box.start_x = builder.pen;
+                box.first = glyph;
+                box.end = glyph;
+                builder.pen += box.margin_left + box.padding.left;
+            } else {
+                builder.pen += box.padding.right + box.margin_right;
+                box.end_x = builder.pen;
+                box.end = glyph;
+                builder.content_end = builder.pen;
+            }
+        }
+    }
+};
+
+/// What layout keeps for one paragraph across renders, by the paragraph's
+/// place among those its tape declares, so that a paragraph whose content
+/// and width did not change is neither shaped nor cut again.
+pub const Kept = struct {
+    /// The hash of everything shaping read, which `isShaped` compares.
+    content_hash: u64 = 0,
+    is_shaped: bool = false,
+    shaped: Shaped = .empty,
+    lines: Lines = .empty,
+    /// What `lines` was laid out for: a content, a limit and an alignment.
+    laid_hash: u64 = 0,
+    limit: f32 = std.math.nan(f32),
+    text_align: TextAlign = .start,
+    /// How many times `lines` changed, which tells records made from it
+    /// that they are stale.
+    layouts: u32 = 0,
+    /// For each element inside the paragraph, by its offset less one: the
+    /// size layout gave a view mounted in it, in logical pixels, and the
+    /// rectangle it takes from the corner of the paragraph's content box,
+    /// in logical pixels too.
+    sizes: std.ArrayList(geometry.Size) = .empty,
+    placed: std.ArrayList(geometry.Rect) = .empty,
+    /// The glyph records of the lines, in the order of the glyphs, from
+    /// the corner of the content box, and each unit's part of them.
+    records: std.ArrayList(scene.Record) = .empty,
+    unit_records: std.ArrayList([2]u32) = .empty,
+    /// What the records were made for: a layout, a scale and an atlas's
+    /// generation.
+    records_layouts: u32 = 0,
+    records_scale: f32 = 0,
+    records_generation: u32 = 0,
+
+    pub fn deinit(kept: *Kept, gpa: Allocator) void {
+        kept.shaped.deinit(gpa);
+        kept.lines.deinit(gpa);
+        kept.sizes.deinit(gpa);
+        kept.placed.deinit(gpa);
+        kept.records.deinit(gpa);
+        kept.unit_records.deinit(gpa);
+        kept.* = undefined;
+    }
+};
+
+/// What a tape keeps for its paragraphs.
+pub const Scratch = struct {
+    gpa: Allocator,
+    /// The paragraphs the tape declares, in declaration order.
+    declared: std.ArrayList(Tape.Paragraph) = .empty,
+    /// The elements inside paragraphs that declared a vertical alignment,
+    /// in declaration order.
+    alignments: std.ArrayList(Tape.InlineAlign) = .empty,
+    /// One for each paragraph any render declared, never shorter.
+    kept: std.ArrayList(Kept) = .empty,
+    /// Layout's copy of the tape with the insides of the paragraphs left
+    /// out, which element of the tape each of its elements is, and how
+    /// many of the tape's elements come before each in the copy.
+    copy: Tape = .empty,
+    copy_nodes: std.ArrayList(u32) = .empty,
+    before: std.ArrayList(u32) = .empty,
+    /// The paragraphs layout found in the tape it lays out, which is the
+    /// tape or a part of it.
+    found: std.ArrayList(Found) = .empty,
+    /// What building a paragraph's content works in.
+    opportunities: std.ArrayList(line_break.Break) = .empty,
+    edges: std.ArrayList(Edge) = .empty,
+    open_boxes: std.ArrayList(u32) = .empty,
+
+    pub fn deinit(scratch: *Scratch) void {
+        const gpa = scratch.gpa;
+        scratch.declared.deinit(gpa);
+        scratch.alignments.deinit(gpa);
+        for (scratch.kept.items) |*kept| kept.deinit(gpa);
+        scratch.kept.deinit(gpa);
+        scratch.copy.deinit(gpa);
+        scratch.copy_nodes.deinit(gpa);
+        scratch.before.deinit(gpa);
+        scratch.found.deinit(gpa);
+        scratch.opportunities.deinit(gpa);
+        scratch.edges.deinit(gpa);
+        scratch.open_boxes.deinit(gpa);
+        scratch.* = undefined;
+    }
+
+    /// The paragraph whose anchor is text `anchor` of the tape, as an index
+    /// into `declared`, or null.
+    pub fn paragraphOfAnchor(scratch: *const Scratch, anchor: u32) ?u32 {
+        const found = std.sort.binarySearch(Tape.Paragraph, scratch.declared.items, anchor, orderAnchor) orelse return null;
+        return @intCast(found);
+    }
+
+    /// The vertical alignment element `node` declared.
+    pub fn alignmentOf(scratch: *const Scratch, node: u32) VerticalAlign {
+        const found = std.sort.binarySearch(Tape.InlineAlign, scratch.alignments.items, node, orderAlignment) orelse return .baseline;
+        return scratch.alignments.items[found].vertical_align;
+    }
+};
+
+/// A paragraph in a tape that layout lays out.
+pub const Found = struct {
+    /// The paragraph's element in that tape.
+    node: u32,
+    /// The paragraph, as an index into `declared`.
+    paragraph: u32,
+};
+
+fn orderAnchor(anchor: u32, paragraph: Tape.Paragraph) std.math.Order {
+    return std.math.order(anchor, paragraph.anchor);
+}
+
+fn orderAlignment(node: u32, record: Tape.InlineAlign) std.math.Order {
+    return std.math.order(node, record.node);
+}
+
+const testing = std.testing;
+const TestWindow = @import("../testing.zig").Window;
+const Ui = @import("../Ui.zig");
+const Core = @import("../Window.zig");
+const Rect = geometry.Rect;
+
+/// A view whose root holds one paragraph `width` logical pixels wide, in a
+/// 16 pixel font, whose glyphs the testing stack makes 8 wide, 12 above the
+/// baseline and 4 below, and whose content `declare` writes.
+fn Paragraph(comptime declare: fn (ui: *Ui, props: TestProps) void) type {
+    return struct {
+        pub const Props = TestProps;
+
+        pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
+            const root = ui.open(.{ .width = .fill });
+            defer ui.close(root);
+            const p = ui.openParagraph(.{ .width = .{ .fixed = props.width } }, .{ .text_align = props.text_align });
+            defer ui.closeParagraph(p);
+            ui.styleText(.{ .size = 16 });
+            declare(ui, props);
+        }
+    };
+}
+
+/// What the views of the tests take: the paragraph's width and alignment,
+/// and what each test's content reads.
+const TestProps = struct {
+    width: f32 = 80,
+    text_align: TextAlign = .start,
+    second: text.Font.Weight = .regular,
+    middle: ?*const []const u8 = null,
+    icon_size: f32 = 10,
+    vertical_align: VerticalAlign = .baseline,
+};
+
+fn rectsOf(window: *TestWindow) []const Rect {
+    return window.core.tapeOf(Core.root).nodes.items(.rect);
+}
+
+fn glyphRects(window: *TestWindow, gpa: Allocator) ![]Rect {
+    const records = try window.renderer.records(gpa);
+    defer gpa.free(records);
+    var rects: std.ArrayList(Rect) = .empty;
+    errdefer rects.deinit(gpa);
+    for (records) |record| {
+        if (record.kind == .glyph) try rects.append(gpa, record.rect);
+    }
+    return rects.toOwnedSlice(gpa);
+}
+
+fn declareThreeRuns(ui: *Ui, _: TestProps) void {
+    ui.write("aaa ", .{});
+    ui.write("bbb", .{ .weight = .bold, .color = .rgb(0xff0000) });
+    ui.write(" ccc ddd", .{});
+}
+
+test "runs in several styles wrap as one paragraph, and each run takes its part of the lines" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareThreeRuns), .{}, .{});
+    defer window.deinit();
+    try window.frame();
+
+    // "aaa bbb ccc" is 88 wide, past 80, so the first line ends after
+    // "bbb " and its space hangs: css-text-3 §4.1.3.
+    const tape = window.core.tapeOf(Core.root);
+    try testing.expectEqualSlices(Tape.Kind, &.{ .box, .box, .text, .text, .text, .text }, tape.nodes.items(.kind));
+    try testing.expectEqualSlices(Rect, &.{
+        .{ .w = 80, .h = 32 },
+        .{ .w = 80, .h = 32 },
+        .{ .w = 32, .h = 16 },
+        .{ .x = 32, .w = 24, .h = 16 },
+        .{ .w = 64, .h = 32 },
+    }, rectsOf(&window)[1..]);
+
+    const glyphs = try glyphRects(&window, testing.allocator);
+    defer testing.allocator.free(glyphs);
+    const expected = [_][2]f32{ .{ 0, 0 }, .{ 8, 0 }, .{ 16, 0 }, .{ 32, 0 }, .{ 40, 0 }, .{ 48, 0 }, .{ 0, 16 }, .{ 8, 16 }, .{ 16, 16 }, .{ 32, 16 }, .{ 40, 16 }, .{ 48, 16 } };
+    try testing.expectEqual(expected.len, glyphs.len);
+    for (glyphs, expected) |glyph, at| try testing.expectEqual(Rect{ .x = at[0], .y = at[1], .w = 8, .h = 12 }, glyph);
+}
+
+const red: geometry.Color = .rgb(0xff0000);
+const blue: geometry.Color = .rgb(0x0000ff);
+
+fn glyphRecords(window: *TestWindow, gpa: Allocator) ![]scene.Record {
+    const records = try window.renderer.records(gpa);
+    defer gpa.free(records);
+    var glyphs: std.ArrayList(scene.Record) = .empty;
+    errdefer glyphs.deinit(gpa);
+    for (records) |record| {
+        if (record.kind == .glyph) try glyphs.append(gpa, record);
+    }
+    return glyphs.toOwnedSlice(gpa);
+}
+
+fn declareSplitLigature(ui: *Ui, props: TestProps) void {
+    ui.write("a<", .{ .color = red });
+    ui.write("=b", .{ .color = blue, .weight = props.second });
+}
+
+test "runs of one font shape across their boundary, and runs of two fonts shape apart" {
+    // The testing stack makes "<=" one glyph, as a font ligates two
+    // characters. No line may break between them, so a run boundary there
+    // shapes as one text where the font allows: css-text-3 §2.1.
+    for ([_]text.Font.Weight{ .regular, .bold }, [_]usize{ 3, 4 }) |weight, count| {
+        var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareSplitLigature), .{ .width = 200, .second = weight }, .{});
+        defer window.deinit();
+        try window.frame();
+        const glyphs = try glyphRecords(&window, testing.allocator);
+        defer testing.allocator.free(glyphs);
+        try testing.expectEqual(count, glyphs.len);
+        try testing.expectEqual(count - 2, window.text.stack.shape_calls);
+        // The ligature comes from the first run's "<", and takes its color.
+        try testing.expectEqual(red, glyphs[1].color);
+        try testing.expectEqual(blue, glyphs[glyphs.len - 1].color);
+    }
+}
+
+fn declareChanging(ui: *Ui, props: TestProps) void {
+    ui.write("aaa ", .{});
+    ui.write(props.middle.?.*, .{ .weight = .bold });
+    ui.write(" ccc ddd", .{});
+}
+
+test "a paragraph whose runs and width did not change is neither shaped nor cut again, and a changed run shapes only its item" {
+    var middle: []const u8 = "bbb";
+    var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareChanging), .{ .middle = &middle }, .{});
+    defer window.deinit();
+    try window.frame();
+    const kept = &window.core.tapeOf(Core.root).paragraphScratch().?.kept.items[0];
+    try testing.expectEqual(3, window.text.stack.shape_calls);
+    const layouts = kept.layouts;
+
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(1, window.core.stats.views_rendered);
+    try testing.expectEqual(3, window.text.stack.shape_calls);
+    try testing.expectEqual(layouts, kept.layouts);
+
+    // The bold run is an item of its own: the others hit the line cache.
+    // Its bytes change and its length does not, so the key must hold them.
+    middle = "zzz";
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(4, window.text.stack.shape_calls);
+    try testing.expectEqual(layouts + 1, kept.layouts);
+
+    middle = "bbbb";
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(5, window.text.stack.shape_calls);
+    try testing.expectEqual(layouts + 2, kept.layouts);
+    try testing.expectEqual(Rect{ .x = 32, .w = 32, .h = 16 }, rectsOf(&window)[4]);
+}
+
+fn declareSplitBox(ui: *Ui, _: TestProps) void {
+    ui.write("aaa ", .{});
+    const span = ui.open(.{ .padding = .symmetric(4, 2), .background = blue });
+    ui.write("bbb ccc", .{});
+    ui.close(span);
+    ui.write(" ddd", .{});
+}
+
+test "an inline box across two lines has a fragment on each, with its start edge on the first and its end edge on the last" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareSplitBox), .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var quads: std.ArrayList(Rect) = .empty;
+    defer quads.deinit(testing.allocator);
+    for (records) |record| {
+        if (record.kind == .quad) try quads.append(testing.allocator, record.rect);
+    }
+    // "aaa " is 32 wide and the box's padding 4 more, so "bbb ccc" would
+    // end at 92, past 80. The first fragment runs from the box's border to
+    // "bbb", and the second from "ccc" to the box's end edge, each over the
+    // content area and the vertical padding: css-break-3 §5.4, CSS 2.2
+    // §10.6.1.
+    try testing.expectEqualSlices(Rect, &.{
+        .{ .x = 32, .y = -2, .w = 28, .h = 20 },
+        .{ .x = 0, .y = 14, .w = 28, .h = 20 },
+    }, quads.items);
+    const glyphs = try glyphRects(&window, testing.allocator);
+    defer testing.allocator.free(glyphs);
+    // "ddd" follows the end edge and a space on the second line.
+    try testing.expectEqual(36, glyphs[glyphs.len - 3].x);
+    try testing.expectEqual(16, glyphs[glyphs.len - 3].y);
+}
+
+/// An icon as wide as it is tall. The testing stack draws any icon as solid
+/// coverage.
+const square_icon: @import("../icon.zig").Icon = .{ .tvg = "", .width = 24, .height = 24, .id = 0x5a };
+
+fn declareIcon(ui: *Ui, props: TestProps) void {
+    ui.write("ab", .{});
+    ui.icon(square_icon, .{ .size = props.icon_size });
+    ui.alignInline(props.vertical_align);
+    ui.write("cd", .{});
+}
+
+test "an icon is an atomic inline whose box stands on the baseline, and a taller one makes its line taller" {
+    // The strut is 12 above the baseline and 4 below, CSS 2.2 §10.8.1.
+    for ([_]f32{ 10, 20 }, [_]Rect{ .{ .x = 16, .y = 2, .w = 10, .h = 10 }, .{ .x = 16, .y = 0, .w = 20, .h = 20 } }, [_]f32{ 16, 24 }) |size, icon, height| {
+        var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareIcon), .{ .width = 200, .icon_size = size }, .{});
+        defer window.deinit();
+        try window.frame();
+        const rects = rectsOf(&window);
+        try testing.expectEqual(icon, rects[4]);
+        try testing.expectEqual(height, rects[1].h);
+        // "cd" follows the icon on the same baseline.
+        try testing.expectEqual(Rect{ .x = 16 + size, .y = height - 16, .w = 16, .h = 16 }, rects[5]);
+    }
+}
+
+test "vertical-align places an icon by its middle, by the line's top and by the line's bottom" {
+    const Case = struct { size: f32, value: VerticalAlign, icon_y: f32, height: f32 };
+    // A 10 pixel icon: `middle` puts its middle 4 above the baseline, half
+    // the x-height of 8, so its bottom is 1 below. A 24 pixel one at `top`
+    // hangs from the line's top and grows the line below, and one at
+    // `bottom` stands on its bottom and grows it above: CSS 2.2 §10.8.1.
+    const cases = [_]Case{
+        .{ .size = 10, .value = .middle, .icon_y = 3, .height = 16 },
+        .{ .size = 10, .value = .top, .icon_y = 0, .height = 16 },
+        .{ .size = 10, .value = .bottom, .icon_y = 6, .height = 16 },
+        .{ .size = 24, .value = .top, .icon_y = 0, .height = 24 },
+        .{ .size = 24, .value = .bottom, .icon_y = 0, .height = 24 },
+    };
+    for (cases) |case| {
+        var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareIcon), .{ .width = 200, .icon_size = case.size, .vertical_align = case.value }, .{});
+        defer window.deinit();
+        try window.frame();
+        const rects = rectsOf(&window);
+        try testing.expectEqual(case.icon_y, rects[4].y);
+        try testing.expectEqual(case.height, rects[1].h);
+    }
+    // At `bottom` the line grows above the strut, so the text moves down.
+    var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareIcon), .{ .width = 200, .icon_size = 24, .vertical_align = .bottom }, .{});
+    defer window.deinit();
+    try window.frame();
+    try testing.expectEqual(8, rectsOf(&window)[3].y);
+}
+
+fn declareTwoSizes(ui: *Ui, _: TestProps) void {
+    ui.write("aa ", .{});
+    ui.write("BB", .{ .size = 32 });
+    ui.write(" cc", .{});
+}
+
+test "a run in a larger font makes its line as tall as its layout bounds, and the runs share one baseline" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareTwoSizes), .{ .width = 400 }, .{});
+    defer window.deinit();
+    try window.frame();
+    // At 32 pixels the ascent is 24 and the descent 8, so the line runs from
+    // 24 above the baseline to 8 below.
+    const rects = rectsOf(&window);
+    try testing.expectEqual(32, rects[1].h);
+    try testing.expectEqual(Rect{ .x = 0, .y = 12, .w = 24, .h = 16 }, rects[3]);
+    try testing.expectEqual(Rect{ .x = 24, .y = 0, .w = 32, .h = 32 }, rects[4]);
+    const glyphs = try glyphRects(&window, testing.allocator);
+    defer testing.allocator.free(glyphs);
+    // Every glyph's bottom is the baseline, 24 down.
+    for (glyphs) |glyph| try testing.expectEqual(24, glyph.y + glyph.h);
+}
+
+fn declareShort(ui: *Ui, _: TestProps) void {
+    ui.write("aaa ", .{});
+    ui.write("bb", .{ .weight = .bold });
+}
+
+test "text-align moves a line to the end or to the middle of its width" {
+    for ([_]TextAlign{ .start, .end, .center }, [_]f32{ 0, 32, 16 }) |value, offset| {
+        var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareShort), .{ .text_align = value }, .{});
+        defer window.deinit();
+        try window.frame();
+        const glyphs = try glyphRects(&window, testing.allocator);
+        defer testing.allocator.free(glyphs);
+        try testing.expectEqual(offset, glyphs[0].x);
+        try testing.expectEqual(offset + 32, glyphs[3].x);
+    }
+}
+
+test "justify shares a line's room among its word separators, and leaves the last line at the start" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareThreeRuns), .{ .text_align = .justify }, .{});
+    defer window.deinit();
+    try window.frame();
+    const glyphs = try glyphRects(&window, testing.allocator);
+    defer testing.allocator.free(glyphs);
+    // "aaa bbb" is 56 of 80, and its one separator takes the 24 left:
+    // css-text-3 §7.4. Its last line is "ccc ddd", which stays.
+    try testing.expectEqual(0, glyphs[0].x);
+    try testing.expectEqual(56, glyphs[3].x);
+    try testing.expectEqual(72, glyphs[5].x);
+    try testing.expectEqual(32, glyphs[9].x);
+}
+
+const Badge = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Badge, ui: *Ui, _: Props) !void {
+        const box = ui.open(.{ .width = .{ .fixed = 30 }, .height = .{ .fixed = 10 }, .background = red });
+        ui.close(box);
+    }
+};
+
+fn declareView(ui: *Ui, _: TestProps) void {
+    ui.write("ab ", .{});
+    _ = ui.mount(Badge, .{}, .{});
+    ui.write(" cd", .{});
+}
+
+test "a view mounted in a paragraph is an atomic inline of its content's size, on the baseline" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareView), .{ .width = 400 }, .{});
+    defer window.deinit();
+    try window.frame();
+    const rects = rectsOf(&window);
+    try testing.expectEqual(Rect{ .x = 24, .y = 2, .w = 30, .h = 10 }, rects[4]);
+    try testing.expectEqual(54, rects[5].x);
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var found = false;
+    for (records) |record| {
+        if (record.kind == .quad and std.meta.eql(record.color, red)) {
+            try testing.expectEqual(Rect{ .x = 24, .y = 2, .w = 30, .h = 10 }, record.rect);
+            found = true;
+        }
+    }
+    try testing.expect(found);
+}
+
+test "a warm frame with a paragraph allocates nothing" {
+    var failing: std.testing.FailingAllocator = .init(testing.allocator, .{});
+    var window: TestWindow = try .init(failing.allocator(), testing.io, Paragraph(declareSplitBox), .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    window.invalidate();
+    try window.frame();
+    const before = failing;
+    for (0..8) |_| {
+        window.invalidate();
+        try window.frame();
+        try testing.expectEqual(1, window.core.stats.views_rendered);
+    }
+    try testing.expectEqual(before.allocations, failing.allocations);
+    try testing.expectEqual(before.deallocations, failing.deallocations);
+    try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
+}
+
+const Harness = @import("../testing.zig").Harness;
+
+fn declareLink(ui: *Ui, _: TestProps) void {
+    ui.write("see the ", .{});
+    const link = ui.open(.{ .id = .named("link"), .hover = .{ .color = red, .background = .rgb(0xdddddd) } });
+    ui.write("link", .{ .id = .named("words") });
+    ui.close(link);
+    ui.write(" now", .{});
+}
+
+test "hovering a link in a paragraph gives its runs the color of its look and its box the look's background" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Paragraph(declareLink), .{ .width = 200 }, .{});
+    try driver.hover(.{ .id = .named("link") });
+    const records = try driver.window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var reds: usize = 0;
+    var background = false;
+    for (records) |record| {
+        if (record.kind == .glyph and std.meta.eql(record.color, red)) reds += 1;
+        if (record.kind == .quad and std.meta.eql(record.color, geometry.Color.rgb(0xdddddd))) {
+            try testing.expectEqual(Rect{ .x = 64, .y = 0, .w = 32, .h = 16 }, record.rect);
+            background = true;
+        }
+    }
+    try testing.expectEqual(4, reds);
+    try testing.expect(background);
+    try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
+}
+
+const Positioned = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Positioned, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .position = .relative });
+        defer ui.close(root);
+        const badge = ui.open(.{
+            .position = .absolute,
+            .inset = .{ .top = .{ .fixed = 0 }, .right = .{ .fixed = 0 } },
+            .width = .{ .fixed = 10 },
+            .height = .{ .fixed = 10 },
+            .background = red,
+        });
+        ui.close(badge);
+        const p = ui.openParagraph(.{ .width = .{ .fixed = 80 } }, .{});
+        defer ui.closeParagraph(p);
+        ui.styleText(.{ .size = 16 });
+        declareThreeRuns(ui, .{});
+    }
+};
+
+test "a paragraph in a view that positions an element lays out and paints its runs on their lines" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Positioned, .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    try testing.expectEqualSlices(Rect, &.{
+        .{ .w = 80, .h = 32 },
+        .{ .w = 32, .h = 16 },
+        .{ .x = 32, .w = 24, .h = 16 },
+        .{ .w = 64, .h = 32 },
+    }, rectsOf(&window)[3..]);
+    const glyphs = try glyphRects(&window, testing.allocator);
+    defer testing.allocator.free(glyphs);
+    try testing.expectEqual(12, glyphs.len);
+    try testing.expectEqual(Rect{ .x = 0, .y = 16, .w = 8, .h = 12 }, glyphs[6]);
+    try testing.expectEqual(Rect{ .x = 48, .y = 16, .w = 8, .h = 12 }, glyphs[11]);
+}
