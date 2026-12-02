@@ -1419,6 +1419,44 @@ test "a scroll that runs no body sends the nodes of its view where they moved" {
     );
 }
 
+/// A line, a sticky header and four more lines in a scroll container 40
+/// high.
+const StickyLines = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *StickyLines, ui: *Ui, _: Props) !void {
+        const list = ui.scroll(.{ .id = .named("lines"), .width = .{ .fixed = 100 }, .height = .{ .fixed = 40 } });
+        defer ui.close(list);
+        ui.print("Line 0", .{}, .{});
+        {
+            const head = ui.open(.{ .position = .sticky, .inset = &.{ .top = .{ .fixed = 0 } } });
+            defer ui.close(head);
+            ui.print("Head", .{}, .{});
+        }
+        for (1..5) |line| ui.print("Line {d}", .{line}, .{});
+    }
+};
+
+test "a sticky element's node stands where its inset holds it through a scroll" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const scrolled = try harness.openWindow(StickyLines, .{}, .{ .size = .{ .w = 100, .h = 100 } });
+    try scrolled.enableAccessibility();
+    try scrolled.scroll(.{ .id = .named("lines") }, .{ .y = 20 });
+    // The header lies 15 down, and the scroll would show it 5 above the
+    // top, where its inset holds it at 0.
+    try scrolled.expectAccessible(
+        \\window '' [active] at 0,0 100x100
+        \\  label 'Line 0' [] at 0,-20 42x15
+        \\  label 'Head' [] at 0,0 28x15
+        \\  label 'Line 1' [] at 0,10 42x15
+        \\  label 'Line 2' [] at 0,25 42x15
+        \\  label 'Line 3' [] at 0,40 42x15
+        \\  label 'Line 4' [] at 0,55 42x15
+        \\
+    );
+}
+
 test "a tool that stops listening hears nothing, and one that starts again reads the whole tree" {
     var harness: Harness = .init(testing.allocator, testing.io, .{});
     defer harness.deinit();

@@ -485,6 +485,57 @@ test "a scroll-state() query follows a scroll container's offset, with no body, 
     try testing.expectEqual(0, window.core.stats.views_rendered);
 }
 
+/// A list that scrolls in 50 pixels, with a sticky header and its label
+/// above five rows.
+const Headed = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Headed, ui: *Ui, _: Props) !void {
+        const list = ui.open(.{ .classes = &.{.named("list")}, .height = .{ .fixed = 50 }, .scroll = .vertical });
+        defer ui.close(list);
+        ui.close(ui.open(.{ .classes = &.{.named("row")} }));
+        {
+            const header = ui.open(.{ .classes = &.{.named("header")} });
+            defer ui.close(header);
+            ui.close(ui.open(.{ .classes = &.{.named("label")} }));
+        }
+        for (0..5) |_| ui.close(ui.open(.{ .classes = &.{.named("row")} }));
+    }
+};
+
+test "scroll-state(stuck) holds for a sticky element its inset holds in, and follows a scroll with no body, css-conditional-5 §stuck" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Headed, .{}, .{
+        .size = .{ .w = 400, .h = 300 },
+        .sheet =
+        \\.header { position: sticky; top: 0; container-type: scroll-state }
+        \\.label { width: 10px; height: 10px }
+        \\.row { width: 10px; height: 20px }
+        \\@container scroll-state(stuck: top) { .label { width: 20px } }
+        \\@container scroll-state(stuck: bottom) { .label { height: 5px } }
+        \\@container not scroll-state(stuck) { .label { min-width: 15px } }
+        ,
+    });
+    defer window.deinit();
+    try window.frame();
+    // The header lies 20 down, where the scroll leaves it.
+    const label = 3;
+    try testing.expectEqual(15, window.core.views.items(.tape)[0].nodes.items(.rect)[label].w);
+    try testing.expectEqual(10, window.core.views.items(.tape)[0].nodes.items(.rect)[label].h);
+
+    // Scrolled by 30, it would show 10 above the top, and its inset holds
+    // it at the top: stuck there, and not at the bottom.
+    try testing.expect(window.core.scrollTo(0, 0, .{ .y = 30 }));
+    try window.frame();
+    try testing.expectEqual(0, window.core.stats.views_rendered);
+    try testing.expectEqual(20, window.core.views.items(.tape)[0].nodes.items(.rect)[label].w);
+    try testing.expectEqual(10, window.core.views.items(.tape)[0].nodes.items(.rect)[label].h);
+
+    // Back where it lies, it is stuck nowhere.
+    try testing.expect(window.core.scrollTo(0, 0, .{ .y = 0 }));
+    try window.frame();
+    try testing.expectEqual(15, window.core.views.items(.tape)[0].nodes.items(.rect)[label].w);
+}
+
 test "a container is found by its name and by its containment, nearest first" {
     var runs: u32 = 0;
     var window: TestWindow = try .init(testing.allocator, testing.io, Panel, .{ .runs = &runs }, .{

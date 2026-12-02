@@ -372,7 +372,7 @@ noinline fn findStacked(views: *const Views, drawn: *const scene.Scene, index: u
 /// does for a tape that positions an element or floats one.
 fn isStacked(tape: *const Tape) bool {
     const positions = tape.positionScratch() orelse return false;
-    return (positions.records.items.len != 0 or positions.is_floating) and positions.rank.items.len == tape.nodes.len;
+    return (positions.records.items.len != 0 or positions.is_planned) and positions.rank.items.len == tape.nodes.len;
 }
 
 /// `findIn` for a view whose last paint gave it planes. Its elements that
@@ -711,8 +711,14 @@ const Reacher = struct {
 };
 
 /// How far the scroll containers around the element at `node` move it up
-/// and to the left, all together, as the scene places them at `scale`.
+/// and to the left, all together, as the scene places them at `scale`, less
+/// the offsets of the sticky elements around it or that it is. In a tape
+/// that positions an element, only the clips that apply to it move it, as
+/// `position.reach` has them.
 pub fn shift(tape: *const Tape, node: u32, scale: f32) Point {
+    if (tape.positionScratch()) |positions| {
+        if (positions.records.items.len != 0) return position.shiftOf(tape, node, scale);
+    }
     const clips = tape.clips.items;
     if (clips.len == 0) return .{};
     var total: Point = .{};

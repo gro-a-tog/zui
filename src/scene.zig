@@ -1002,13 +1002,13 @@ fn isHiding(tape: *const Tape) bool {
 }
 
 /// `isHiding`, or whether `tape` has no plane and an element declares a
-/// float: what takes a tape with no list of transforms out of the walk
-/// that `paint` inlines. A tape with no flexbox record pays what it paid
-/// for `isHiding` alone.
+/// float or an `order`: what takes a tape with no list of transforms out of
+/// the walk that `paint` inlines. A tape with no flexbox record pays what
+/// it paid for `isHiding` alone.
 fn isReordered(tape: *const Tape) bool {
     const scratch = tape.layout_scratch orelse return false;
     if (tape.flexboxes.items.len == 0 or tape.declaredTransforms().len != 0) return false;
-    return scratch.block.hidden.items.len != 0 or position.hasFloat(tape);
+    return scratch.block.hidden.items.len != 0 or position.hasFloat(tape) or position.hasOrder(tape);
 }
 
 /// `paint` for a tape that `isReordered` takes out of the walk that `paint`
@@ -1022,13 +1022,15 @@ noinline fn paintReordered(
     index: u32,
     segments: []const u32,
 ) @TypeOf(system.*).Error!void {
-    if (position.hasFloat(tape)) return paintFloated(scene, gpa, system, frame, tape, index, segments);
+    if (position.hasFloat(tape) or position.hasOrder(tape)) return paintFloated(scene, gpa, system, frame, tape, index, segments);
     return paintHidingTape(scene, gpa, system, frame, tape, index, segments);
 }
 
-/// `paint` for a tape with a float and nothing positioned, in the order of
-/// CSS 2.2 Appendix E, which paints a float above the backgrounds of the
-/// blocks in flow around it (step 5), by the steps of `position.plan`. The
+/// `paint` for a tape with a float or an `order` and nothing positioned, in
+/// the order of CSS 2.2 Appendix E, which paints a float above the
+/// backgrounds of the blocks in flow around it (step 5), and flex and grid
+/// items in the order their `order` gives (css-flexbox-1 section 5.4), by
+/// the steps of `position.plan`. The
 /// tape gets the scratch of positioning and an empty list of transforms, as
 /// a tape that positions an element has them, so that each later paint and
 /// hit test takes it to that order by the test it makes already.
@@ -1068,7 +1070,7 @@ fn forgetStacking(segment: *Segment) void {
 fn forgetTops(tape: *Tape) void {
     if (tape.positionScratch()) |scratch| {
         scratch.tops.clearRetainingCapacity();
-        scratch.is_floating = false;
+        scratch.is_planned = false;
     }
 }
 
@@ -1113,7 +1115,7 @@ inline fn paintPositionedTape(
 ) @TypeOf(system.*).Error!void {
     const tabled = try prepareTables(tape, scene.scale);
     if (tape.declaredPositions().len != 0) return paintStacked(scene, gpa, system, frame, tape, index, segments);
-    if (position.hasFloat(tape) or hasParagraphFloat(tape)) return paintFloated(scene, gpa, system, frame, tape, index, segments);
+    if (position.hasFloat(tape) or hasParagraphFloat(tape) or position.hasOrder(tape)) return paintFloated(scene, gpa, system, frame, tape, index, segments);
     forgetStacking(&scene.segments.items[index]);
     forgetTops(tape);
     if (tabled) return paintTabled(scene, gpa, system, frame, tape, index, segments);

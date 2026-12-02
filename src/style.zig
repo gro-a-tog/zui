@@ -1018,8 +1018,8 @@ pub const Box = struct {
     /// and it never gets smaller than its content.
     flex: Flex = .{},
     /// Where it goes among its siblings, which go in ascending order and,
-    /// within one, in declaration order: CSS's `order`. Paint keeps
-    /// declaration order.
+    /// within one, in declaration order: CSS's `order`. Paint and hit
+    /// testing follow it among the items of a flex or a grid container.
     order: i32 = 0,
     margin: Margin = .{},
     /// Bounds on its size, which win over the size and, where they

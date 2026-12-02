@@ -66,8 +66,7 @@
 //!   root view of a window is the window.
 //! - A tape with a transform paints in declaration order, its anchored
 //!   elements too.
-//! - An anchored element ignores its insets and margins, and where it fits
-//!   its content, its content is unbounded.
+//! - Where an anchored element fits its content, its content is unbounded.
 //!
 //! `Scratch` is modelled on `LayoutScratch` in src/Tape.zig, which holds the
 //! allocator it grows with as std/heap/arena_allocator.zig does. `run` takes
@@ -139,10 +138,16 @@ pub const Scratch = struct {
     /// Scratch of paint: the floats that a walk in flow set aside, which
     /// paint after the rest of that walk.
     floats: std.ArrayList(u32) = .empty,
+    /// Scratch of paint: a stack of the children of the flex and grid
+    /// containers that a walk is inside, each container's in the order
+    /// that their `order` gives, and each element's place in the tape's
+    /// order-modified document order.
+    children: std.ArrayList(u32) = .empty,
+    sequence: std.ArrayList(u32) = .empty,
     /// Written by paint: whether the last paint followed `plan` for a tape
-    /// with a float and with nothing positioned, which hit testing then
-    /// follows too.
-    is_floating: bool = false,
+    /// with nothing positioned, one with a float or an `order`, which hit
+    /// testing then follows too.
+    is_planned: bool = false,
 
     pub fn deinit(scratch: *Scratch) void {
         const gpa = scratch.gpa;
@@ -166,6 +171,8 @@ pub const Scratch = struct {
         scratch.pending.deinit(gpa);
         scratch.tops.deinit(gpa);
         scratch.floats.deinit(gpa);
+        scratch.children.deinit(gpa);
+        scratch.sequence.deinit(gpa);
         scratch.* = undefined;
     }
 
@@ -746,10 +753,32 @@ fn placeAnchored(
     _ = try layOutPart(Error, scratch, tape, .{ .width = width, .height = height, .scale = space.scale }, context, leafSize, .{});
     const placed = scratch.part.nodes.items(.rect)[0];
     const target = rects[anchorOf(tape, n, anchored)];
-    const at = anchor.place(target, .{ .w = placed.w, .h = placed.h }, anchored, bounds);
+    const at = anchor.placeSpaced(target, .{ .w = placed.w, .h = placed.h }, anchored, bounds, spacingOf(scratch, tape, n, bounds));
     const scale = space.scale;
     copyBack(scratch, tape, .{ .x = @round((at.x - placed.x) * scale) / scale, .y = @round((at.y - placed.y) * scale) / scale });
     moveRelative(scratch, tape, n, nodes.items(.end)[n], space);
+}
+
+/// The insets and the margins that anchored element `n` keeps from its
+/// anchor, where a percent inset is of `bounds` along its axis and a
+/// percent margin is of its width, as for any element out of flow.
+pub fn spacingOf(scratch: *const Scratch, tape: *const Tape, n: u32, bounds: Rect) anchor.Spacing {
+    const inset = (scratch.recordOf(n) orelse return .{}).inset;
+    const margin = flexboxOf(tape, n).margin;
+    return .{
+        .inset = .{
+            .top = resolveLength(inset.top, bounds.h) orelse 0,
+            .right = resolveLength(inset.right, bounds.w) orelse 0,
+            .bottom = resolveLength(inset.bottom, bounds.h) orelse 0,
+            .left = resolveLength(inset.left, bounds.w) orelse 0,
+        },
+        .margin = .{
+            .top = resolveLength(margin.top, bounds.w) orelse 0,
+            .right = resolveLength(margin.right, bounds.w) orelse 0,
+            .bottom = resolveLength(margin.bottom, bounds.w) orelse 0,
+            .left = resolveLength(margin.left, bounds.w) orelse 0,
+        },
+    };
 }
 
 /// The element that element `n`, anchored by `anchored`, is placed against:
@@ -964,6 +993,18 @@ pub fn portOf(tape: *const Tape, sticky: Sticky, scale: f32) struct { Rect, Poin
     return .{ clip.rect, clip.placed(scale) };
 }
 
+/// How far the scroll of its scrollport, as the last paint left it, moves
+/// element `n` of `tape` from where it lies in flow: its sticky offset, or
+/// zero for an element that is not sticky.
+pub fn stickyOffset(tape: *const Tape, n: u32, scale: f32) Point {
+    const scratch = tape.positionScratch() orelse return .{};
+    if (n >= scratch.index.items.len) return .{};
+    const index = scratch.stickyOf(n) orelse return .{};
+    const sticky = scratch.stickies.items[index];
+    const port, const scroll = portOf(tape, sticky, scale);
+    return sticky.offset(port, scroll, scale);
+}
+
 /// One thing the paint loop does.
 pub const Step = struct {
     kind: Kind,
@@ -1046,7 +1087,8 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
     if (scratch.records.items.len == 0) try forgetLayout(scratch, tape);
     scratch.steps.clearRetainingCapacity();
     const has_floats = hasFloat(tape);
-    scratch.is_floating = has_floats and scratch.records.items.len == 0;
+    const has_order = hasOrder(tape);
+    scratch.is_planned = (has_floats or has_order) and scratch.records.items.len == 0;
     try scratch.rank.resize(gpa, len);
     @memset(scratch.rank.items, none);
     try scratch.clip_of.resize(gpa, len);
@@ -1107,9 +1149,15 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
 
     try scratch.order.resize(gpa, scratch.stacked.items.len);
     for (scratch.order.items, 0..) |*index, i| index.* = @intCast(i);
-    std.mem.sort(u32, scratch.order.items, @as([]const Stacked, scratch.stacked.items), lessStacked);
+    if (has_order and scratch.stacked.items.len > 1) {
+        try numberOrdered(scratch, tape);
+        const sorting: OrderedStacked = .{ .stacked = scratch.stacked.items, .sequence = scratch.sequence.items };
+        std.mem.sort(u32, scratch.order.items, sorting, lessOrderedStacked);
+    } else {
+        std.mem.sort(u32, scratch.order.items, @as([]const Stacked, scratch.stacked.items), lessStacked);
+    }
 
-    var planner: Planner = .{ .scratch = scratch, .tape = tape, .has_floats = has_floats };
+    var planner: Planner = .{ .scratch = scratch, .tape = tape, .has_floats = has_floats, .has_order = has_order };
     try planner.context(0, 1);
     // The top layer: each anchored element in declaration order, faded by
     // nothing around it.
@@ -1133,6 +1181,74 @@ fn lessStacked(stacked: []const Stacked, a: u32, b: u32) bool {
     return left.z < right.z;
 }
 
+/// The stacked elements and each element's place in order-modified
+/// document order, which `lessOrderedStacked` sorts by.
+const OrderedStacked = struct {
+    stacked: []const Stacked,
+    sequence: []const u32,
+};
+
+/// `lessStacked` for a tape with an `order`, where one level keeps
+/// order-modified document order (css-flexbox-1 section 5.4).
+fn lessOrderedStacked(sorting: OrderedStacked, a: u32, b: u32) bool {
+    const left = sorting.stacked[a];
+    const right = sorting.stacked[b];
+    if (left.context != right.context) return left.context < right.context;
+    if (left.z != right.z) return left.z < right.z;
+    return sorting.sequence[left.node] < sorting.sequence[right.node];
+}
+
+/// Whether some element of `tape` declares an `order`, which paint then
+/// follows for the items of flex and grid containers by `plan`.
+pub fn hasOrder(tape: *const Tape) bool {
+    for (tape.flexboxes.items) |flexbox| {
+        if (flexbox.order != 0) return true;
+    }
+    return false;
+}
+
+/// Whether the children of element `n` go in the order their `order`
+/// gives: those of a flex or a grid container (css-flexbox-1 section 5.4,
+/// css-grid-2 section 9).
+fn isOrdering(tape: *const Tape, n: u32) bool {
+    return tape.nodes.items(.kind)[n] == .box and !isBlockContainer(tape, n);
+}
+
+fn lessOrder(tape: *const Tape, a: u32, b: u32) bool {
+    return flexboxOf(tape, a).order < flexboxOf(tape, b).order;
+}
+
+/// Pushes the children of element `n` onto `Scratch.children`, in the
+/// order their `order` gives where `n` is a flex or a grid container, and
+/// in declaration order otherwise, and returns where they start. The sort
+/// is stable, so one `order` keeps declaration order.
+fn pushChildren(scratch: *Scratch, tape: *const Tape, n: u32) Allocator.Error!usize {
+    const ends = tape.nodes.items(.end);
+    const mark = scratch.children.items.len;
+    var c = n + 1;
+    while (c < ends[n]) : (c = ends[c]) try scratch.children.append(scratch.gpa, c);
+    if (isOrdering(tape, n)) std.mem.sort(u32, scratch.children.items[mark..], tape, lessOrder);
+    return mark;
+}
+
+/// Writes each element's place in the order-modified document order of
+/// `tape` to `Scratch.sequence`: the tape's order, with the children of
+/// each flex and grid container in the order their `order` gives.
+fn numberOrdered(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
+    try scratch.sequence.resize(scratch.gpa, tape.nodes.len);
+    var next: u32 = 0;
+    try numberSubtree(scratch, tape, 0, &next);
+}
+
+fn numberSubtree(scratch: *Scratch, tape: *const Tape, n: u32, next: *u32) Allocator.Error!void {
+    scratch.sequence.items[n] = next.*;
+    next.* += 1;
+    const mark = try pushChildren(scratch, tape, n);
+    const end = scratch.children.items.len;
+    for (mark..end) |k| try numberSubtree(scratch, tape, scratch.children.items[k], next);
+    scratch.children.shrinkRetainingCapacity(mark);
+}
+
 /// A stacking context to find among the stacked elements that
 /// `Scratch.order` sorts, as `std.sort.lowerBound` takes a key.
 const ContextKey = struct {
@@ -1150,6 +1266,8 @@ const Planner = struct {
     tape: *const Tape,
     /// Whether some element of the tape declares a float.
     has_floats: bool,
+    /// Whether some element of the tape declares an `order`.
+    has_order: bool,
     /// The next element's place in paint order.
     next_rank: u32 = 0,
 
@@ -1234,6 +1352,7 @@ const Planner = struct {
     /// box's run, inside its clip.
     fn flow(planner: *Planner, n: u32, alpha: f32) Allocator.Error!void {
         if (planner.has_floats) return planner.flowAroundFloats(n, alpha);
+        if (planner.has_order) return planner.flowOrdered(n, alpha);
         const scratch = planner.scratch;
         const ends = planner.tape.nodes.items(.end);
         const mark = scratch.pending.items.len;
@@ -1258,6 +1377,27 @@ const Planner = struct {
             _ = scratch.pending.pop();
             try planner.step(.close, 0);
         }
+    }
+
+    /// `flow` for a tape with an `order` and no float: the children of each
+    /// element in order-modified document order, which puts the items of a
+    /// flex or a grid container in the order their `order` gives
+    /// (css-flexbox-1 section 5.4), each with its clip around the elements
+    /// inside it.
+    fn flowOrdered(planner: *Planner, n: u32, alpha: f32) Allocator.Error!void {
+        const scratch = planner.scratch;
+        const mark = try pushChildren(scratch, planner.tape, n);
+        const end = scratch.children.items.len;
+        for (mark..end) |k| {
+            const c = scratch.children.items[k];
+            if (planner.isSkipped(c)) continue;
+            try planner.own(c, alpha);
+            const clips = scratch.clip_of.items[c] != none;
+            if (clips) try planner.step(.open, c);
+            try planner.flowOrdered(c, alpha);
+            if (clips) try planner.step(.close, 0);
+        }
+        scratch.children.shrinkRetainingCapacity(mark);
     }
 
     /// `flow` for a tape with a float, in the order of CSS 2.2 Appendix E:
@@ -1302,13 +1442,17 @@ const Planner = struct {
         if (clips) try planner.step(.close, 0);
     }
 
-    /// Paints each child of `n`, which lays them out as items, whole.
+    /// Paints each child of `n`, which lays them out as items, whole, in
+    /// the order their `order` gives.
     fn items(planner: *Planner, n: u32, alpha: f32) Allocator.Error!void {
-        const ends = planner.tape.nodes.items(.end);
-        var c = n + 1;
-        while (c < ends[n]) : (c = ends[c]) {
+        const scratch = planner.scratch;
+        const mark = try pushChildren(scratch, planner.tape, n);
+        const end = scratch.children.items.len;
+        for (mark..end) |k| {
+            const c = scratch.children.items[k];
             if (!planner.isSkipped(c)) try planner.whole(c, alpha);
         }
+        scratch.children.shrinkRetainingCapacity(mark);
     }
 
     /// Step 4 inside block container `n`: the backgrounds of its blocks in
@@ -1518,6 +1662,34 @@ pub fn reach(tape: *const Tape, n: u32, point: Point, scale: f32) ?Point {
     return .{ .x = point.x + total.x, .y = point.y + total.y };
 }
 
+/// How far paint moves element `n` up and to the left of where layout put
+/// it, as the last paint placed it: by the scroll of each clip around it
+/// that applies to it, less the offset of each sticky element around it
+/// or that it is. It is what `reach` adds to a point.
+pub fn shiftOf(tape: *const Tape, n: u32, scale: f32) Point {
+    const scratch = tape.positionScratch().?;
+    var total: Point = .{};
+    var walk: Movers = .init(scratch, tape, tape.nodes.items(.parent), n, scale);
+    while (walk.next()) |moved| total = .{ .x = total.x + moved.by.x, .y = total.y + moved.by.y };
+    return total;
+}
+
+/// The offsets of element `n` and of the sticky elements around it, all
+/// together, as the last paint placed them: how far down and to the right
+/// of where layout put it the sticky elements move it.
+pub fn stickyShift(tape: *const Tape, n: u32, scale: f32) Point {
+    const scratch = tape.positionScratch() orelse return .{};
+    if (scratch.stickies.items.len == 0 or n >= scratch.index.items.len) return .{};
+    const parents = tape.nodes.items(.parent);
+    var total: Point = .{};
+    var at = n;
+    while (true) : (at = parents[at]) {
+        const offset = stickyOffset(tape, at, scale);
+        total = .{ .x = total.x + offset.x, .y = total.y + offset.y };
+        if (at == 0) return total;
+    }
+}
+
 /// Whether `point` is in `rect`, its right and bottom edges left out, as
 /// src/hit.zig tests it.
 fn contains(rect: Rect, point: Point) bool {
@@ -1575,6 +1747,7 @@ const TestWindow = @import("../testing.zig").Window;
 const Harness = @import("../testing.zig").Harness;
 const Ui = @import("../Ui.zig");
 const hit = @import("../hit.zig");
+const css_grid = @import("grid.zig");
 const Color = geometry.Color;
 
 const red: Color = .rgb(0xff0000);
@@ -2179,6 +2352,85 @@ test "an anchored element stands on the side of its anchor that it names, lined 
         .{ green, .{ .x = 120, .y = 35, .w = 10, .h = 30 } },
         .{ blue, .{ .x = 90, .y = 62, .w = 30, .h = 10 } },
         .{ yellow, .{ .x = 66, .y = 50, .w = 10, .h = 10 } },
+    });
+}
+
+/// A row of three boxes that overlap by 10, declared red, green, blue, and
+/// ordered green, blue, red by their `order`.
+const Ordered = struct {
+    pub const Props = struct { is_grid: bool = false };
+
+    const template: css_grid.Template = .{ .columns = &.{ .{ .track = .fixed(20) }, .{ .track = .fixed(20) }, .{ .track = .fixed(30) } } };
+
+    pub fn render(_: *Ordered, ui: *Ui, props: Props) !void {
+        const root = ui.open(if (props.is_grid)
+            .{ .grid = &template, .width = .fill, .height = .fill }
+        else
+            .{ .direction = .row, .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const overlap: style.Margin = .{ .right = fixed(if (props.is_grid) 0 else -10) };
+        declare(ui, sized(30, 20, red, .{ .order = 2, .margin = overlap, .clickable = true }));
+        declare(ui, sized(30, 20, green, .{ .margin = overlap, .clickable = true }));
+        declare(ui, sized(30, 20, blue, .{ .order = 1, .margin = overlap, .clickable = true }));
+    }
+};
+
+test "flex and grid items paint and take the pointer in the order their `order` gives (css-flexbox-1 5.4)" {
+    for ([_]bool{ false, true }) |is_grid| {
+        var window: TestWindow = try .init(testing.allocator, testing.io, Ordered, .{ .is_grid = is_grid }, small);
+        defer window.deinit();
+        try window.frame();
+        // Layout puts green first, then blue, then red, each 20 on from
+        // the one before, and paint draws them in the same order, so each
+        // covers the one before where they overlap.
+        try expectDrawn(&window, &.{
+            .{ green, .{ .w = 30, .h = 20 } },
+            .{ blue, .{ .x = 20, .w = 30, .h = 20 } },
+            .{ red, .{ .x = 40, .w = 30, .h = 20 } },
+        });
+        const tape = window.core.tapeOf(0);
+        const over_green = hit.find(&window.core, .{ .x = 25, .y = 10 }, .pointer).?;
+        try testing.expectEqual(3, tape.targets.items[over_green.target].node);
+        const over_blue = hit.find(&window.core, .{ .x = 45, .y = 10 }, .pointer).?;
+        try testing.expectEqual(1, tape.targets.items[over_blue.target].node);
+    }
+}
+
+/// The anchor of `Anchored`, with two boxes anchored to it that declare
+/// insets and margins.
+const AnchoredSpaced = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *AnchoredSpaced, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .align_main = .center, .align_cross = .center });
+        defer ui.close(root);
+        const target = ui.open(sized(40, 20, gray, .{}));
+        ui.close(target);
+        declare(ui, sized(30, 10, red, .{
+            .position = .{ .anchored = .{ .to = target, .side = .bottom, .alignment = .start, .gap = 2 } },
+            .inset = &.{ .top = fixed(5), .left = fixed(6) },
+            .margin = .{ .top = fixed(3), .left = fixed(4) },
+        }));
+        declare(ui, sized(10, 10, green, .{
+            .position = .{ .anchored = .{ .to = target, .side = .right, .alignment = .end } },
+            .inset = &.{ .bottom = fixed(1) },
+            .margin = .{ .left = fixed(2), .bottom = fixed(3) },
+        }));
+    }
+};
+
+test "an anchored element keeps its insets and margins from its anchor (css-anchor-position-1 3.1)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, AnchoredSpaced, .{}, small);
+    defer window.deinit();
+    try window.frame();
+    // The anchor runs from 80,40 to 120,60. Below it, the red box's area
+    // starts the gap down and shrinks by its insets, and its margin box
+    // stands at the area's start. Right of it, the green box lines up its
+    // margin box's bottom with the area's, which its inset raises by 1.
+    try expectDrawn(&window, &.{
+        .{ gray, .{ .x = 80, .y = 40, .w = 40, .h = 20 } },
+        .{ red, .{ .x = 90, .y = 70, .w = 30, .h = 10 } },
+        .{ green, .{ .x = 122, .y = 46, .w = 10, .h = 10 } },
     });
 }
 

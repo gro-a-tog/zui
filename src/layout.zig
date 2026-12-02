@@ -108,7 +108,6 @@
 //!   Blink do, where the specification sums its lines.
 //! - An aspect ratio gives a width only from a `fixed` height, since widths
 //!   are final before any height is known.
-//! - `order` moves a child in layout only. Paint keeps declaration order.
 //!
 //! Modelled on std/sort.zig for the comptime callback and its context, which
 //! `insertion` takes as `lessThanFn` after the type it sorts, as `run` takes
@@ -5698,12 +5697,12 @@ test "a body's flexbox fields reach layout, and a warm frame allocates nothing" 
     // The content box is 190 wide. The first child declared goes last,
     // after the small one, so the first line holds the second and third,
     // and the small one's auto margin takes the free space of the second
-    // line ahead of the first. Records stay in declaration order.
+    // line ahead of the first. Records follow the order too.
     try std.testing.expectEqualSlices(geometry.Rect, &.{
-        .{ .x = 115, .y = 33, .w = 80, .h = 20 },
         .{ .x = 5, .y = 7, .w = 80, .h = 20 },
         .{ .x = 95, .y = 7, .w = 80, .h = 20 },
         .{ .x = 75, .y = 31, .w = 30, .h = 10 },
+        .{ .x = 115, .y = 33, .w = 80, .h = 20 },
     }, &rects);
 
     const before = failing;
