@@ -41,7 +41,7 @@ const text = @import("../text.zig");
 const icon = @import("../icon.zig");
 const Atlas = @This();
 
-glyphs: std.AutoHashMapUnmanaged(text.GlyphKey, Glyph) = .empty,
+glyphs: std.HashMapUnmanaged(text.GlyphKey, Glyph, GlyphContext, std.hash_map.default_max_load_percentage) = .empty,
 icons: std.AutoHashMapUnmanaged(icon.Key, Glyph) = .empty,
 sheets: std.EnumArray(scene.AtlasFormat, Sheet) = .initFill(.{}),
 /// Holds one glyph's bitmap between the stack and the upload.
@@ -52,10 +52,61 @@ bitmap: std.ArrayList(u8) = .empty,
 generation: u32 = 0,
 /// How many times `get` and `getIcon` ran.
 lookups: u64 = 0,
+/// The glyphs `get` found last, each in one of the two slots of the set
+/// that a hash of its key picks, which it reads before `glyphs`: a compare
+/// of one integer for each slot, where the map probes and compares each
+/// field of a key. A key that two later ones share a set with is found in
+/// `glyphs` again. Empty until the first `get`.
+recent: []Recent = &.{},
+/// The last glyph `get` found whose key does not pack.
+wide: Glyph = undefined,
 /// How many cells of pictures `addImage` uploaded.
 images_uploaded: u64 = 0,
 
 pub const empty: Atlas = .{};
+
+/// Hashes a glyph's key as one integer, as `std.hash.int` hashes one, where
+/// `std.hash_map.AutoContext` feeds each field to Wyhash on its own: the
+/// key's two-bit field gives it padding, so it has no unique bytes to hash
+/// in one go. Every glyph of a paragraph laid out again asks the atlas, and
+/// the field-by-field hash took 29% of such a frame.
+pub const GlyphContext = struct {
+    pub fn hash(_: GlyphContext, key: text.GlyphKey) u64 {
+        const face = @as(u64, key.glyph) | (@as(u64, @backingInt(key.font)) << 32) | (@as(u64, key.subpixel_x) << 48);
+        return std.hash.int(face ^ (@as(u64, key.size) *% 0x9e3779b97f4a7c15));
+    }
+
+    pub fn eql(_: GlyphContext, a: text.GlyphKey, b: text.GlyphKey) bool {
+        return a.glyph == b.glyph and a.size == b.size and a.font == b.font and a.subpixel_x == b.subpixel_x;
+    }
+};
+
+/// A glyph that `recent` holds.
+const Recent = struct {
+    /// Its key as `packKey` packs it, or 0 for an empty slot.
+    tag: u64 = 0,
+    glyph: Glyph = undefined,
+};
+
+/// The sets of two slots of `recent` as a power of two: room for the glyphs
+/// of a few faces at a few sizes, at each of the four places within a
+/// pixel, in 48 KiB. With one slot to a hash, the 324 glyphs of a paragraph
+/// in three faces met often enough in a slot to miss 500 times a frame.
+const recent_bits = 10;
+
+/// A glyph's key in one integer that is never 0, or null when its glyph or
+/// its size is too large to fit, and only `glyphs` holds it.
+fn packKey(key: text.GlyphKey) ?u64 {
+    if (key.glyph >= 1 << 24 or key.size >= (1 << 22) - 1) return null;
+    return @as(u64, key.glyph) | (@as(u64, @backingInt(key.font)) << 24) | (@as(u64, key.subpixel_x) << 40) | ((@as(u64, key.size) + 1) << 42);
+}
+
+/// The two slots of `recent` that may hold the key packed in `tag`, the one
+/// found last first.
+fn recentSet(atlas: *Atlas, tag: u64) *[2]Recent {
+    const index: usize = @intCast((tag *% 0x9e3779b97f4a7c15) >> (64 - recent_bits));
+    return atlas.recent[2 * index ..][0..2];
+}
 
 /// The clear texels on each side of a glyph's bitmap.
 pub const border = 1;
@@ -327,6 +378,7 @@ const Sheet = struct {
 
 pub fn deinit(atlas: *Atlas, gpa: Allocator) void {
     atlas.glyphs.deinit(gpa);
+    gpa.free(atlas.recent);
     atlas.icons.deinit(gpa);
     for (&atlas.sheets.values) |*sheet| {
         for (&sheet.pages) |*page| {
@@ -343,6 +395,7 @@ pub fn deinit(atlas: *Atlas, gpa: Allocator) void {
 /// `generation`.
 pub fn clear(atlas: *Atlas) void {
     atlas.glyphs.clearRetainingCapacity();
+    @memset(atlas.recent, .{});
     atlas.icons.clearRetainingCapacity();
     for (&atlas.sheets.values) |*sheet| sheet.clear();
     atlas.generation +%= 1;
@@ -356,8 +409,48 @@ pub fn clear(atlas: *Atlas) void {
 /// before and after to learn that it did.
 ///
 /// A glyph larger than `max_glyph_size` is kept as an empty one.
-pub fn get(atlas: *Atlas, gpa: Allocator, stack: anytype, key: text.GlyphKey, target: *scene.Scene) !Glyph {
+pub inline fn get(atlas: *Atlas, gpa: Allocator, stack: anytype, key: text.GlyphKey, target: *scene.Scene) !Glyph {
     atlas.lookups += 1;
+    // Both ways end in one pointer, so that a caller that inlines this
+    // reads the glyph through it, not through a pointer to each field.
+    const found: *const Glyph = found: {
+        if (packKey(key)) |tag| {
+            if (atlas.recent.len != 0) {
+                const set = atlas.recentSet(tag);
+                if (set[0].tag == tag) break :found &set[0].glyph;
+                if (set[1].tag == tag) break :found &set[1].glyph;
+            }
+        }
+        break :found try atlas.findRecent(gpa, stack, key, target);
+    };
+    return found.*;
+}
+
+/// `get` for a key that `recent` does not hold: finds it in `glyphs` or
+/// rasterizes it, and puts it in its slot of `recent`, or in `wide` for a
+/// key too large to pack. Out of line, so that a lookup that finds its
+/// glyph in `recent` is a few instructions where it is called.
+noinline fn findRecent(atlas: *Atlas, gpa: Allocator, stack: anytype, key: text.GlyphKey, target: *scene.Scene) !*const Glyph {
+    if (atlas.recent.len == 0) {
+        atlas.recent = try gpa.alloc(Recent, 2 << recent_bits);
+        @memset(atlas.recent, .{});
+    }
+    const glyph = try atlas.find(gpa, stack, key, target);
+    const tag = packKey(key) orelse {
+        atlas.wide = glyph;
+        return &atlas.wide;
+    };
+    // `find` may have cleared the slots, and this glyph is of the new
+    // generation. The glyph found before it in the set moves over, and the
+    // one found before that goes.
+    const set = atlas.recentSet(tag);
+    set[1] = set[0];
+    set[0] = .{ .tag = tag, .glyph = glyph };
+    return &set[0].glyph;
+}
+
+/// `get` with no look at `recent`.
+fn find(atlas: *Atlas, gpa: Allocator, stack: anytype, key: text.GlyphKey, target: *scene.Scene) !Glyph {
     if (atlas.glyphs.get(key)) |glyph| return glyph;
 
     try atlas.glyphs.ensureUnusedCapacity(gpa, 1);

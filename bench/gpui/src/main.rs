@@ -1,5 +1,6 @@
 mod fit;
 mod grid;
+mod paragraph;
 mod table;
 mod window;
 
@@ -16,6 +17,7 @@ use grid::{Counters, FONT_FAMILY, Grid, GridView, SCROLL_POINT, Scroller, Style,
 
 const USAGE: &str = "usage: gpui-bench <small|large> <rebuild|one-cell|text|scroll> <frames> <warmup> [styled|plain]\n\
                      \x20      gpui-bench table <frames> <warmup>\n\
+                     \x20      gpui-bench paragraph <cold|warm|unchanged> <frames> <warmup>\n\
                      \x20      gpui-bench window <grid-small|grid-large|table>\n\
                      text is defined for small only";
 
@@ -408,6 +410,88 @@ fn run_table(frames: usize, warmup: usize, cx: &mut App) {
     exit(0)
 }
 
+/// Times the paragraph scene of `scenes.md`: each frame changes what the
+/// variant changes, notifies the view, and draws.
+fn run_paragraph(variant_name: String, variant: paragraph::Variant, frames: usize, warmup: usize, cx: &mut App) {
+    let renders = Rc::new(std::cell::Cell::new(0));
+    let (window, view) = open(cx, |cx| cx.new(|_| paragraph::ParagraphView::new(renders.clone())));
+    renders.set(0);
+
+    let mut draw_ns = Vec::with_capacity(frames);
+    let mut clear_ns = Vec::with_capacity(frames);
+    let mut stats = SceneStats::default();
+    let mut lines = 0;
+
+    for frame in 0..warmup + frames {
+        cx.update_window(window, |_, window, cx| {
+            view.update(cx, |view, cx| view.advance(variant, frame, cx));
+
+            let start = Instant::now();
+            let arena = window.draw(cx);
+            let drawn = Instant::now();
+            arena.clear(cx);
+            let cleared = Instant::now();
+
+            let rendered = renders.replace(0);
+            if rendered != 1 {
+                fail(format!("frame {frame} rendered the view {rendered} times, not once"));
+            }
+            if frame < warmup {
+                return;
+            }
+            draw_ns.push((drawn - start).as_nanos() as u64);
+            clear_ns.push((cleared - drawn).as_nanos() as u64);
+            if frame + 1 == warmup + frames {
+                stats = scene_stats(window, |quads| quads.is_empty());
+                let (text, runs, width) = view.read(cx).text();
+                let shaped = window
+                    .text_system()
+                    .shape_text(text, px(paragraph::FONT_SIZE), &runs, Some(px(width)), None)
+                    .unwrap_or_else(|error| fail(format!("shape_text: {error:#}")));
+                lines = shaped.iter().map(|line| line.wrap_boundaries().len() + 1).sum::<usize>();
+            }
+        })
+        .unwrap_or_else(|error| fail(format!("update_window: {error:#}")));
+    }
+
+    draw_ns.sort_unstable();
+    clear_ns.sort_unstable();
+    println!(
+        "{{\"lib\":\"gpui\",\"scene\":\"paragraph\",\"size\":\"-\",\"variant\":\"{}\",\"style\":\"-\",\"frames\":{},\"warmup\":{},\
+         \"median_ns\":{},\"p10_ns\":{},\"p90_ns\":{},\"min_ns\":{},\"max_ns\":{},\
+         \"runs\":{},\"words\":{},\"lines\":{},\"quads\":{},\"colors_match\":{},\"glyph_sprites\":{},\
+         \"arena_clear_median_ns\":{},\"font\":\"{}\",\"scene_access\":\"{}\"}}",
+        variant_name,
+        frames,
+        warmup,
+        percentile(&draw_ns, 50),
+        percentile(&draw_ns, 10),
+        percentile(&draw_ns, 90),
+        draw_ns[0],
+        draw_ns[draw_ns.len() - 1],
+        paragraph::RUNS,
+        paragraph::RUNS * paragraph::PER_RUN,
+        lines,
+        json(stats.glyph_sprites),
+        json(stats.colors_match),
+        json(stats.glyph_sprites),
+        percentile(&clear_ns, 50),
+        FONT_FAMILY,
+        SCENE_ACCESS,
+    );
+    exit(0)
+}
+
+/// Reads `paragraph <cold|warm|unchanged> <frames> <warmup>`, the paragraph
+/// scene's arguments.
+fn parse_paragraph(mut args: impl Iterator<Item = String>) -> Option<(String, paragraph::Variant, usize, usize)> {
+    let name = args.next()?;
+    let variant = paragraph::Variant::parse(&name)?;
+    let frames = args.next()?.parse().ok().filter(|&frames| frames > 0)?;
+    let warmup = args.next()?.parse().ok()?;
+    args.next().is_none().then_some((name, variant, frames, warmup))
+}
+
 /// Reads `table <frames> <warmup>`, the table scene's arguments.
 fn parse_table(mut args: impl Iterator<Item = String>) -> Option<(usize, usize)> {
     let frames = args.next()?.parse().ok().filter(|&frames| frames > 0)?;
@@ -429,6 +513,13 @@ fn main() {
             fail(USAGE)
         };
         gpui_platform::headless().run(move |cx| run_table(frames, warmup, cx));
+        return;
+    }
+    if args.peek().map(String::as_str) == Some("paragraph") {
+        let Some((name, variant, frames, warmup)) = parse_paragraph(args.skip(1)) else {
+            fail(USAGE)
+        };
+        gpui_platform::headless().run(move |cx| run_paragraph(name, variant, frames, warmup, cx));
         return;
     }
     let Some(args) = Args::parse(args) else {
