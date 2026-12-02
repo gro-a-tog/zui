@@ -45,6 +45,7 @@ const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
 const Core = @import("../Window.zig");
 const anchor = @import("anchor.zig");
+const tooltip = @import("tooltip.zig");
 const Point = geometry.Point;
 const Rect = geometry.Rect;
 const Layer = @This();
@@ -67,12 +68,16 @@ has_popups: bool = false,
 /// Whether a frame leaves the atlas texels it added in the scene, for the
 /// app's `Popups` to hand its pop-ups' renderers, which empties them.
 keeps_uploads: bool = false,
+/// The tooltips that bodies ask for, which src/overlay/tooltip.zig shows
+/// and hides.
+tooltips: tooltip.Store = .empty,
 
 pub const empty: Layer = .{};
 
 pub fn deinit(layer: *Layer, gpa: Allocator) void {
     layer.open.deinit(gpa);
     layer.declared.deinit(gpa);
+    layer.tooltips.deinit(gpa);
     layer.* = undefined;
 }
 

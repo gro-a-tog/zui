@@ -41,6 +41,7 @@ const input = @import("input.zig");
 const Layer = @import("overlay/Layer.zig");
 const layers = @import("scene/layers.zig");
 const looks = @import("looks.zig");
+const measured_list = @import("measured_list.zig");
 const paths = @import("path.zig");
 const Pointer = @import("Pointer.zig");
 const style = @import("style.zig");
@@ -48,6 +49,7 @@ const Tape = @import("Tape.zig");
 const text_element = @import("text/element.zig");
 const TextInput = @import("TextInput.zig");
 const timer = @import("timer.zig");
+const tooltips = @import("overlay/tooltip.zig");
 const view = @import("view.zig");
 const Core = @import("Window.zig");
 const Ui = @This();
@@ -204,14 +206,19 @@ pub const ListOptions = struct {
     box: style.Box = .{ .width = .fill, .height = .fill },
 };
 
-/// A virtual list that `scrollList` opened.
+/// A virtual list that `scrollList` or `measuredList` opened.
 pub const List = struct {
     /// The scroll container, which `close` closes.
     node: Node,
     /// The first row the body declares, and one past the last.
     first: usize,
     end: usize,
+    /// The height of every row, or zero for a list of rows of different
+    /// heights.
     row_height: f32,
+    /// The container's key, for a measured list, by which any body reaches
+    /// its rows with `replaceRows`.
+    key: Tape.Key = @fromBackingInt(0),
 };
 
 /// Opens a virtual list: a scroll container of `options.count` rows of
@@ -241,6 +248,51 @@ pub fn scrollList(ui: *Ui, id: Tape.Id, options: ListOptions) List {
     // Stands for the rows before the first one declared.
     ui.close(ui.open(.{ .height = .{ .fixed = @as(f32, @floatFromInt(rows.first)) * options.row_height } }));
     return .{ .node = node, .first = rows.first, .end = rows.end, .row_height = options.row_height };
+}
+
+/// What `measuredList` takes.
+pub const MeasuredListOptions = measured_list.Options;
+
+/// Opens a virtual list of `options.count` rows whose heights differ, as
+/// gpui's `list()` is: a chat, a log, a list of mail. The body declares
+/// only the rows from `first` up to `end` of the result, in order, one
+/// element to a row, inside it, before it closes `node` with `close`. Each
+/// row sizes itself, and its element's box, from the top of one row to the
+/// top of the next, is its height.
+///
+/// The list measures the rows it lays out, takes each row that no frame
+/// has laid out to be as tall as the mean of those it did, and keeps the
+/// row at its top in place as heights become known. A scroll that stays
+/// inside the rows declared runs no body, and one that leaves them runs
+/// the body of the list's view once. With `.alignment = .bottom`, rows that
+/// do not fill the list stand at its bottom and a new list shows its end.
+/// With `.follow = .end`, a list at its end stays there as rows arrive and
+/// grow, until a scroll up, and again from a scroll back down to the end.
+/// A row is best a mounted view, with a stable `id`, so that a row which
+/// stays declared and whose props did not change keeps its tape.
+///
+/// Rows that arrive or leave at the end need no word: the count says so.
+/// Rows replaced anywhere else are told with `replaceRows`, and
+/// `scrollToRow` brings a row whole into view. zui keeps the rows' heights
+/// and where the list is scrolled under `id`, as it keeps a scroll
+/// container's offset.
+pub fn measuredList(ui: *Ui, id: Tape.Id, options: MeasuredListOptions) List {
+    return measured_list.declare(ui, id, options);
+}
+
+/// Tells measured list `list` that the `len` rows from `start` were
+/// replaced with `count` new ones, as `std.ArrayList.replaceRange` replaces
+/// items: rows inserted where `len` is zero, rows removed where `count` is.
+/// The new rows are measured when they show, and the row at the top stays
+/// in place, under its new number. A body tells it where it changes the
+/// rows, in an event pass, from any view, since `list` carries the list's
+/// key. A render tells nothing, since it would tell again each time it
+/// rendered.
+pub fn replaceRows(ui: *Ui, list: List, start: usize, len: usize, count: usize) void {
+    if (ui.mode != .event or ui.err != null or list.row_height != 0) return;
+    measured_list.replaceRows(ui.core, list.key, start, len, count) catch |err| {
+        ui.err = err;
+    };
 }
 
 /// The rows a body declares in list `node`. To render, they are those
@@ -1713,7 +1765,11 @@ pub fn scrollTo(ui: *Ui, node: Node, offset: geometry.Point) void {
     const located = ui.locateClip(node) orelse return;
     switch (ui.mode) {
         // Paint keeps it within the content once layout has measured it.
-        .render => located.tape.clips.items[located.clip].offset = offset,
+        .render => {
+            const clip = &located.tape.clips.items[located.clip];
+            clip.offset = offset;
+            if (clip.list) |list| if (list.row_height == 0) measured_list.scrollTo(ui.core, clip.key, offset.y);
+        },
         .event => _ = ui.core.scrollTo(ui.current, located.clip, offset),
     }
 }
@@ -1724,6 +1780,7 @@ pub fn scrollTo(ui: *Ui, node: Node, offset: geometry.Point) void {
 /// row goes to its top.
 pub fn scrollToRow(ui: *Ui, list: List, row: usize) void {
     if (ui.err != null) return;
+    if (list.row_height == 0) return measured_list.revealRow(ui.core, list.key, row);
     const located = ui.locateClip(list.node) orelse return;
     const clip = located.tape.clips.items[located.clip];
     const rows = clip.list orelse return;
@@ -1841,6 +1898,31 @@ pub fn runEvery(ui: *Ui, id: Tape.Id, period: Io.Duration) void {
 /// does, which is how an animation runs.
 pub fn runNextFrame(ui: *Ui, id: Tape.Id) void {
     ui.declareTimer(id, .frame, .zero);
+}
+
+/// What `tooltip` and `openTooltip` take.
+pub const TooltipOptions = tooltips.Options;
+
+/// Declares a tooltip of `text` for element `trigger`, which the body
+/// declared before it and which takes the pointer: it is clickable,
+/// focusable, has a hover look or a pointer shape. The tooltip shows beside
+/// the element once the pointer has rested on it for `options.delay`, as
+/// gpui's `tooltip` does, and hides when the pointer leaves, a button goes
+/// down or Escape is pressed. zui waits with a timer of its own, so no body
+/// runs until the tooltip shows, and one runs when it hides. A body asks
+/// for it each time it renders, as it declares an element.
+pub fn tooltip(ui: *Ui, trigger: Node, text: []const u8, options: TooltipOptions) void {
+    const tip = ui.openTooltip(trigger, options) orelse return;
+    defer ui.close(tip);
+    ui.write(text, .{});
+}
+
+/// Declares a tooltip for element `trigger` as `tooltip` does, with what
+/// the body declares inside it: returns the tooltip, an open anchored
+/// element whose texts take the tooltip's look, while it shows, which the
+/// body closes with `close`, and null while it does not.
+pub fn openTooltip(ui: *Ui, trigger: Node, options: TooltipOptions) ?Node {
+    return tooltips.open(ui, trigger, options);
 }
 
 /// Whether the event this body runs for is its timer `id` coming due. The
