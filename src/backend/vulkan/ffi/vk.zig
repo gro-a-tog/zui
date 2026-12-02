@@ -251,6 +251,10 @@ pub const Instance = struct {
                     .queue_family = queue_family,
                     .has_swapchain = hasDeviceExtension(handle, c.VK_KHR_SWAPCHAIN_EXTENSION_NAME),
                     .has_incremental_present = hasDeviceExtension(handle, c.VK_KHR_INCREMENTAL_PRESENT_EXTENSION_NAME),
+                    .vendor_id = properties.vendorID,
+                    .device_id = properties.deviceID,
+                    .driver_version = properties.driverVersion,
+                    .pipeline_cache_uuid = properties.pipelineCacheUUID,
                 };
             }
         }
@@ -343,6 +347,13 @@ pub const PhysicalDevice = struct {
     /// Whether the device offers `VK_KHR_incremental_present`, which tells
     /// the surface what part of an image changed.
     has_incremental_present: bool,
+    /// What a pipeline cache's data is valid for: the PCI vendor and device,
+    /// the driver's version, and the UUID that the driver changes whenever
+    /// its data would no longer fit.
+    vendor_id: u32,
+    device_id: u32,
+    driver_version: u32,
+    pipeline_cache_uuid: [c.VK_UUID_SIZE]u8,
 };
 
 /// The nanoseconds of one tick of a timestamp on the queue family of
@@ -685,6 +696,10 @@ pub const Pipeline = struct {
     /// The binding of the storage buffer, the one after the textures.
     buffer_binding: u32,
     push_constant_size: u32,
+    /// Whether the driver took both pipelines from the cache in
+    /// `Options.cache` and compiled neither, as it reports through
+    /// pipeline creation feedback.
+    is_cached: bool,
 
     /// Which of the two pipelines a draw uses.
     pub const Variant = enum { flat, projective };
@@ -724,6 +739,10 @@ pub const Pipeline = struct {
         sets: u32,
         /// The format of the one color attachment.
         target_format: Format,
+        /// Where the driver looks for the compiled pipelines first, and puts
+        /// what it compiles. Null compiles them with no cache of the
+        /// program's own, though the driver may keep one of its own.
+        cache: ?PipelineCache = null,
     };
 
     pub fn init(device: Device, options: Options) Error!Pipeline {
@@ -898,10 +917,17 @@ pub const Pipeline = struct {
             .colorAttachmentCount = 1,
             .pColorAttachmentFormats = &target_format,
         };
-        var infos: [constants.len]c.VkGraphicsPipelineCreateInfo = undefined;
-        for (&infos, &stages) |*info, *pair| info.* = .{
-            .sType = c.VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
+        var feedbacks: [constants.len]c.VkPipelineCreationFeedback = @splat(.{});
+        var feedback_infos: [constants.len]c.VkPipelineCreationFeedbackCreateInfo = undefined;
+        for (&feedback_infos, &feedbacks) |*feedback_info, *feedback| feedback_info.* = .{
+            .sType = c.VK_STRUCTURE_TYPE_PIPELINE_CREATION_FEEDBACK_CREATE_INFO,
             .pNext = &rendering,
+            .pPipelineCreationFeedback = feedback,
+        };
+        var infos: [constants.len]c.VkGraphicsPipelineCreateInfo = undefined;
+        for (&infos, &stages, &feedback_infos) |*info, *pair, *feedback_info| info.* = .{
+            .sType = c.VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
+            .pNext = feedback_info,
             .stageCount = pair.len,
             .pStages = pair,
             .pVertexInputState = &vertex_input,
@@ -914,7 +940,11 @@ pub const Pipeline = struct {
             .layout = layout,
         };
         var handles: [constants.len]c.VkPipeline = @splat(null);
-        try check(c.vkCreateGraphicsPipelines(device.handle, null, infos.len, &infos, null, &handles));
+        const cache: c.VkPipelineCache = if (options.cache) |given| given.handle else null;
+        try check(c.vkCreateGraphicsPipelines(device.handle, cache, infos.len, &infos, null, &handles));
+        const hit = c.VK_PIPELINE_CREATION_FEEDBACK_VALID_BIT | c.VK_PIPELINE_CREATION_FEEDBACK_APPLICATION_PIPELINE_CACHE_HIT_BIT;
+        var is_cached = options.cache != null;
+        for (feedbacks) |feedback| is_cached = is_cached and (feedback.flags & hit) == hit;
         return .{
             .handle = handles[0],
             .projective = handles[1],
@@ -926,6 +956,7 @@ pub const Pipeline = struct {
             .set_count = options.sets,
             .buffer_binding = texture_count,
             .push_constant_size = options.push_constant_size,
+            .is_cached = is_cached,
         };
     }
 
@@ -955,6 +986,54 @@ pub const Pipeline = struct {
         c.vkDestroyPipelineLayout(device.handle, pipeline.layout, null);
         c.vkDestroyDescriptorSetLayout(device.handle, pipeline.set_layout, null);
         pipeline.* = undefined;
+    }
+};
+
+/// Compiled pipelines that the driver looks in before it compiles one, and
+/// adds what it compiles to. The driver guards it, so pipelines may be made
+/// with one cache from several threads at once.
+pub const PipelineCache = struct {
+    handle: c.VkPipelineCache,
+
+    /// Makes a cache that starts with `initial`, data that `read` gave for
+    /// the same device and driver. The driver ignores data it cannot use.
+    pub fn init(device: Device, initial: []const u8) Error!PipelineCache {
+        const info: c.VkPipelineCacheCreateInfo = .{
+            .sType = c.VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO,
+            .initialDataSize = initial.len,
+            .pInitialData = if (initial.len == 0) null else initial.ptr,
+        };
+        var cache: PipelineCache = .{ .handle = null };
+        try check(c.vkCreatePipelineCache(device.handle, &info, null, &cache.handle));
+        return cache;
+    }
+
+    /// No pipeline may be being made with the cache.
+    pub fn deinit(cache: *PipelineCache, device: Device) void {
+        c.vkDestroyPipelineCache(device.handle, cache.handle, null);
+        cache.* = undefined;
+    }
+
+    /// How many bytes `read` would write now.
+    pub fn len(cache: PipelineCache, device: Device) Error!usize {
+        var size: usize = 0;
+        try check(c.vkGetPipelineCacheData(device.handle, cache.handle, &size, null));
+        return size;
+    }
+
+    /// Writes what the cache holds into `buffer`, which the driver's own
+    /// header starts, and returns the part written, or null when `buffer`
+    /// is too small for all of it.
+    pub fn read(cache: PipelineCache, device: Device, buffer: []u8) Error!?[]u8 {
+        var size: usize = buffer.len;
+        switch (c.vkGetPipelineCacheData(device.handle, cache.handle, &size, buffer.ptr)) {
+            c.VK_SUCCESS => return buffer[0..size],
+            c.VK_INCOMPLETE => return null,
+            else => |result| {
+                try check(result);
+                return unexpectedResult(result);
+            },
+        }
     }
 };
 
