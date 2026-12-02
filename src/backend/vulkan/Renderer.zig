@@ -102,6 +102,7 @@ const scene = zui.scene;
 const space = zui.space;
 const vk = @import("ffi/vk.zig");
 pub const Context = @import("Context.zig");
+const Effects = @import("Effects.zig");
 
 /// The renderer draws only the scene's damage, so the core works it out.
 pub const draws_damage = true;
@@ -123,6 +124,12 @@ sampler: vk.Sampler,
 /// The `a8` and the `rgba8` atlas, in the order of `scene.AtlasFormat`.
 atlases: [atlas_count]vk.Image,
 pipeline: vk.Pipeline,
+/// The layers and pipelines of the effect groups, and what the layers keep.
+effects: Effects,
+/// The stamp of each group the caller's thread last planned, by its segment
+/// and its open record, so that `draw` widens the damage of a group that
+/// will draw again. Only the caller's thread reads and writes it.
+planned: std.ArrayList(Planned) = .empty,
 target: Target,
 frames: [frame_count]Frame,
 /// Counts draws, so that a slot can say which draw last looked at it.
@@ -175,6 +182,9 @@ half_planes: std.ArrayList(space.HalfPlane) = .empty,
 /// context, three rows of its map and its half-planes, as `planes` in
 /// `shaders/record.vert` lays them out. Only the caller's thread uses it.
 plane_vectors: std.ArrayList([4]f32) = .empty,
+
+/// A group as the caller's thread last planned it.
+const Planned = struct { segment: u32, record: u32, stamp: u64 };
 
 /// Whether the worker runs.
 const Worker = union(enum) {
@@ -288,6 +298,9 @@ const Frame = struct {
     planes: vk.Buffer,
     /// The pipeline's descriptor set that holds `planes`.
     set: u32,
+    /// The effect groups the frame draws, and the passes of their steps.
+    plan: Effects.Plan = .{},
+    passes: vk.Buffer,
     /// What the worker records the frame from.
     snapshot: Snapshot = .{},
     /// When the GPU started and finished the frame.
@@ -328,6 +341,8 @@ const Frame = struct {
         errdefer staging.deinit(device);
         var planes: vk.Buffer = try .init(device, initial_plane_capacity, .storage);
         errdefer planes.deinit(device);
+        var passes: vk.Buffer = try .init(device, 64 * @sizeOf(Effects.Pass), .vertex);
+        errdefer passes.deinit(device);
         const timestamps: vk.Timestamps = try .init(device);
         return .{
             .commands = commands,
@@ -337,12 +352,15 @@ const Frame = struct {
             .staging = staging,
             .planes = planes,
             .set = set,
+            .passes = passes,
             .timestamps = timestamps,
         };
     }
 
     fn deinit(frame: *Frame, gpa: Allocator, device: vk.Device) void {
         frame.snapshot.deinit(gpa);
+        frame.plan.deinit(gpa);
+        frame.passes.deinit(device);
         frame.slots.deinit(gpa);
         frame.timestamps.deinit(device);
         frame.planes.deinit(device);
@@ -626,9 +644,11 @@ pub fn init(gpa: Allocator, io: std.Io, context: *Context, surface: zui.backend.
         commands.clear(atlas.view, @splat(0));
         commands.transition(atlas.view, .transfer_destination, .shader_read);
     }
+    var effects: Effects = try .init(device, commands, target.format(), target.size(), effectOptions(sampler));
+    errdefer effects.deinit(gpa, device);
     try setup.finish(context, io);
 
-    var pipeline = try createPipeline(device, target.format(), atlases, sampler);
+    var pipeline = try createPipeline(device, target.format(), atlases, sampler, effects.blank);
     errdefer pipeline.deinit(device);
 
     var frames: [frame_count]Frame = undefined;
@@ -650,6 +670,7 @@ pub fn init(gpa: Allocator, io: std.Io, context: *Context, surface: zui.backend.
         .sampler = sampler,
         .atlases = atlases,
         .pipeline = pipeline,
+        .effects = effects,
         .target = target,
         .frames = frames,
         .must_present = window_surface != null,
@@ -668,6 +689,8 @@ pub fn deinit(renderer: *Renderer) void {
     renderer.context.waitIdle(renderer.io);
     for (&renderer.frames) |*frame| frame.deinit(renderer.gpa, device);
     renderer.pipeline.deinit(device);
+    renderer.effects.deinit(renderer.gpa, device);
+    renderer.planned.deinit(renderer.gpa);
     for (&renderer.atlases) |*atlas| atlas.deinit(device);
     device.destroySampler(renderer.sampler);
     renderer.target.deinit(renderer.gpa, device);
@@ -679,9 +702,12 @@ pub fn deinit(renderer: *Renderer) void {
     renderer.* = undefined;
 }
 
-fn createPipeline(device: vk.Device, target_format: vk.Format, atlases: [atlas_count]vk.Image, sampler: vk.Sampler) !vk.Pipeline {
-    var textures: [atlas_count]vk.Pipeline.Texture = undefined;
-    for (&textures, atlases) |*texture, atlas| texture.* = .{ .view = atlas.view, .sampler = sampler };
+/// The renderer's pipeline, which reads the atlases, and in place of the
+/// layers of the effect groups, which only their passes read, `blank`.
+fn createPipeline(device: vk.Device, target_format: vk.Format, atlases: [atlas_count]vk.Image, sampler: vk.Sampler, blank: vk.Image) !vk.Pipeline {
+    var textures: [4]vk.Pipeline.Texture = undefined;
+    for (textures[0..atlas_count], atlases) |*texture, atlas| texture.* = .{ .view = atlas.view, .sampler = sampler };
+    for (textures[atlas_count..]) |*texture| texture.* = .{ .view = blank.view, .sampler = sampler };
     return .init(device, .{
         .vertex = &vertex_shader,
         .fragment = &fragment_shader,
@@ -692,6 +718,27 @@ fn createPipeline(device: vk.Device, target_format: vk.Format, atlases: [atlas_c
         .sets = frame_count,
         .target_format = target_format,
     });
+}
+
+/// What the effect groups' pipelines are made from: the renderer's shaders
+/// and records.
+fn effectOptions(sampler: vk.Sampler) Effects.Options {
+    return .{
+        .vertex = &vertex_shader,
+        .fragment = &fragment_shader,
+        .stride = @sizeOf(scene.Record),
+        .attributes = &attributes,
+        .push_constant_size = @sizeOf(PushConstants),
+        .sampler = sampler,
+        .sets = frame_count,
+    };
+}
+
+/// Makes the layers of the effect groups again for the target as it is.
+fn resizeEffects(renderer: *Renderer) !void {
+    const commands = try renderer.setup.begin();
+    try renderer.effects.resize(renderer.device, commands, renderer.target.format(), renderer.target.size(), effectOptions(renderer.sampler));
+    try renderer.setup.finish(renderer.context, renderer.io);
 }
 
 /// Makes the target `size` device pixels large. What it showed is gone until
@@ -708,6 +755,7 @@ pub fn resize(renderer: *Renderer, size: [2]u32) !void {
             headless.deinit(device);
             headless.* = replacement;
             renderer.is_kept = false;
+            try renderer.resizeEffects();
         },
         .window => |*window| {
             if (std.mem.eql(u32, &window.swapchain.size, &size)) return;
@@ -725,13 +773,14 @@ fn replaceSwapchain(renderer: *Renderer, window: *Window, size: [2]u32) !void {
     var replacement: Window = try .init(renderer.gpa, device, renderer.surface.?, size, window);
     errdefer replacement.deinit(renderer.gpa, device);
     if (replacement.swapchain.format != window.swapchain.format) {
-        const pipeline = try createPipeline(device, replacement.swapchain.format, renderer.atlases, renderer.sampler);
+        const pipeline = try createPipeline(device, replacement.swapchain.format, renderer.atlases, renderer.sampler, renderer.effects.blank);
         renderer.pipeline.deinit(device);
         renderer.pipeline = pipeline;
     }
     window.deinit(renderer.gpa, device);
     window.* = replacement;
     renderer.is_kept = false;
+    try renderer.resizeEffects();
 }
 
 /// Copies the scene's atlas uploads into the textures, draws the scene's
@@ -765,8 +814,54 @@ pub fn draw(renderer: *Renderer, drawn: *const scene.Scene) !void {
     try ensureCapacity(&frame.staging, device, staged_size, .transfer_source);
     stageUploads(frame, drawn);
     try frame.snapshot.copy(renderer.gpa, drawn);
+    try renderer.planGroups(frame, drawn);
     frame.snapshot.presents = renderer.decidePresent(drawn);
     try renderer.handOff(frame);
+}
+
+/// Plans the effect groups that the items of `drawn` draw, writes their
+/// passes into the frame's buffer and their shapes after the planes, and
+/// widens the snapshot's damage by all of each group that will draw again,
+/// since its filter or its blend spreads a change past the records that
+/// changed, and of each group with a backdrop filter that the damage
+/// reaches, since it reads what is behind it. A scene with no group, drawn
+/// into a frame that planned none, does nothing here.
+fn planGroups(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !void {
+    if (drawn.effects.items.len == 0 and frame.plan.draws.items.len == 0) return;
+    const gpa = renderer.gpa;
+    if (drawn.spatial.items.len == 0) renderer.plane_vectors.clearRetainingCapacity();
+    const shapes_base: u32 = @intCast(renderer.plane_vectors.items.len);
+    try Effects.plan(gpa, &frame.plan, drawn, renderer.target.size(), shapes_base);
+    const plan = &frame.plan;
+    if (plan.draws.items.len == 0) return;
+    try renderer.plane_vectors.appendSlice(gpa, plan.shapes.items);
+    const vectors = std.mem.sliceAsBytes(renderer.plane_vectors.items);
+    try ensureCapacity(&frame.planes, renderer.device, vectors.len, .storage);
+    @memcpy(frame.planes.bytes[0..vectors.len], vectors);
+    const passes = std.mem.sliceAsBytes(plan.passes.items);
+    try ensureCapacity(&frame.passes, renderer.device, passes.len, .vertex);
+    @memcpy(frame.passes.bytes[0..passes.len], passes);
+
+    const damage = &frame.snapshot.damage;
+    const before = damage.*;
+    for (plan.draws.items) |group| {
+        const found = for (renderer.planned.items) |*planned| {
+            if (planned.segment == group.segment and planned.record == group.open_record) break planned;
+        } else null;
+        const is_new = if (found) |planned| planned.stamp != group.stamp else true;
+        if (is_new) damage.add(group.rect);
+        if (group.end_backdrop != group.first_backdrop) {
+            const behind = plan.steps.items[group.first_backdrop].rect;
+            for (before.rects()) |rect| {
+                if (rect.overlaps(behind)) {
+                    damage.add(behind);
+                    break;
+                }
+            }
+        }
+    }
+    renderer.planned.clearRetainingCapacity();
+    for (plan.draws.items) |group| try renderer.planned.append(gpa, .{ .segment = group.segment, .record = group.open_record, .stamp = group.stamp });
 }
 
 /// Whether a frame of `drawn` goes to the window's surface: on a window,
@@ -955,12 +1050,16 @@ fn record(renderer: *Renderer, frame: *Frame) vk.Error!bool {
     // The pipeline may be new since the last frame, if the swapchain was
     // made again in another format.
     renderer.pipeline.useBuffer(device, frame.set, frame.planes);
+    if (frame.plan.draws.items.len != 0) {
+        for (&renderer.effects.reading) |*pipeline| pipeline.useBuffer(device, frame.set, frame.planes);
+        for (&renderer.effects.compositing) |*pipeline| pipeline.useBuffer(device, frame.set, frame.planes);
+    }
     commands.bindPipeline(renderer.pipeline, frame.set, frame.instances);
     const background = premultiply(drawn.background);
     for (drawing.rects()) |rect| {
         const area = areaOf(rect);
         commands.clearArea(area, background);
-        renderer.recordItems(commands, frame, drawn, size, area);
+        try renderer.recordItems(commands, frame, drawn, size, area);
     }
     commands.endRendering();
     commands.transition(canvas, .color_attachment, .transfer_source);
@@ -1323,7 +1422,7 @@ fn recordUploads(renderer: *const Renderer, commands: vk.CommandBuffer, frame: *
 
 /// Records the draw of each item that shows in `area`, from its segment's
 /// copy in the instance buffer, with nothing drawn outside `area`.
-fn recordItems(renderer: *const Renderer, commands: vk.CommandBuffer, frame: *Frame, drawn: *const Snapshot, size: [2]u32, area: vk.Area) void {
+fn recordItems(renderer: *Renderer, commands: vk.CommandBuffer, frame: *Frame, drawn: *const Snapshot, size: [2]u32, area: vk.Area) Allocator.Error!void {
     // The target's size in logical pixels, and not the scene's viewport. The
     // two differ when a window's size is not a whole number of device pixels,
     // or when a scene laid out for one size is drawn on a target of another.
@@ -1339,25 +1438,61 @@ fn recordItems(renderer: *const Renderer, commands: vk.CommandBuffer, frame: *Fr
     var constants: PushConstants = undefined;
     // The first context of `drawn.contexts` that a later item draws.
     var next_context: usize = 0;
+    // The groups, in the order of their open records, and the first one no
+    // item has reached. The records of a group draw into its texture, so
+    // the walk passes over them, up to `resume_at`.
+    const groups = frame.plan.draws.items;
+    var next_group: usize = 0;
+    var resume_at: ?Cursor = null;
     for (drawn.items.items, drawn.bounds.items, 0..) |item, bounds, index| {
         const first_context = next_context;
         while (next_context < drawn.contexts.items.len and drawn.contexts.items[next_context].item == index) next_context += 1;
         if (item.len == 0) continue;
+        var first = item.first;
+        const end = item.first + item.len;
+        if (resume_at) |at| {
+            if (at.item > index) continue;
+            first = at.record;
+            resume_at = null;
+        }
         const placement = drawn.placements.items[item.placement];
         if (placement_index != item.placement) {
             placement_index = item.placement;
             const cut = if (scissor(placement.clip, drawn.scale, size)) |clip| meetArea(clip, area) else null;
             is_visible = cut != null and placement.opacity > 0;
-            if (!is_visible) continue;
-            commands.setScissor(cut.?);
-            constants = .{
-                .viewport = viewport,
-                .offset = placement.offset,
-                .scale = drawn.scale,
-                .opacity = placement.opacity,
-            };
-            commands.pushConstants(renderer.pipeline, std.mem.asBytes(&constants));
+            if (is_visible) {
+                commands.setScissor(cut.?);
+                constants = .{
+                    .viewport = viewport,
+                    .offset = placement.offset,
+                    .scale = drawn.scale,
+                    .opacity = placement.opacity,
+                };
+                commands.pushConstants(renderer.pipeline, std.mem.asBytes(&constants));
+            }
         }
+        // Each group that opens in this item draws whether or not the item
+        // shows, since its records may stand in other items, and the walk
+        // carries on after its close.
+        while (next_group < groups.len and groups[next_group].open_item == index) {
+            const group = groups[next_group];
+            next_group += 1;
+            if (is_visible and group.open_record > first) commands.draw(4, group.open_record - first, frame.slots.items[item.segment].first + first);
+            try renderer.recordGroup(commands, frame, drawn, group, size, area);
+            commands.bindPipeline(renderer.pipeline, frame.set, frame.instances);
+            if (group.close_item != index) {
+                resume_at = .{ .item = group.close_item, .record = group.close_record + 1 };
+                // Whatever item it closes in sets its placement again.
+                placement_index = null;
+                break;
+            }
+            first = group.close_record + 1;
+            if (is_visible) {
+                commands.setScissor((if (scissor(placement.clip, drawn.scale, size)) |clip| meetArea(clip, area) else null).?);
+                commands.pushConstants(renderer.pipeline, std.mem.asBytes(&constants));
+            }
+        }
+        if (resume_at != null) continue;
         if (!is_visible) continue;
         // Everything a segment draws is inside its bounds, so an item whose
         // segment reaches no pixel of the area draws nothing there. A scene
@@ -1368,19 +1503,142 @@ fn recordItems(renderer: *const Renderer, commands: vk.CommandBuffer, frame: *Fr
         const first_instance = frame.slots.items[item.segment].first;
         const contexts = drawn.contexts.items[first_context..next_context];
         if (contexts.len == 0) {
-            commands.draw(4, item.len, first_instance + item.first);
+            if (end > first) commands.draw(4, end - first, first_instance + first);
             continue;
         }
         // The item in parts, and each context in place of its record.
-        var first = item.first;
         for (contexts) |context| {
+            if (context.record < first) continue;
             if (context.record > first) commands.draw(4, context.record - first, first_instance + first);
             first = context.record + 1;
             renderer.recordContext(commands, frame, drawn, context, constants, size, area);
         }
-        const end = item.first + item.len;
         if (end > first) commands.draw(4, end - first, first_instance + first);
     }
+}
+
+/// A place among the records the items name: item `item`, and record
+/// `record` of its segment.
+const Cursor = struct { item: usize, record: u32 };
+
+/// Records effect group `group` of the frame's plan, inside the area
+/// `area` of the target, while the target is being drawn into: its
+/// backdrop filter, its records into its texture and its filters, unless
+/// its layer keeps the texture, and its composite. Leaves the target being
+/// drawn into, with no pipeline of the renderer's bound.
+fn recordGroup(renderer: *Renderer, commands: vk.CommandBuffer, frame: *Frame, drawn: *const Snapshot, group: Effects.Draw, size: [2]u32, area: vk.Area) Allocator.Error!void {
+    const effects = &renderer.effects;
+    const steps = frame.plan.steps.items;
+    const canvas = renderer.target.canvas();
+    commands.endRendering();
+    for (steps[group.first_backdrop..group.end_backdrop]) |step| renderer.recordStep(commands, frame, drawn, step, size, area);
+    if (!effects.isKept(group)) {
+        renderer.recordGroupRecords(commands, frame, drawn, group, size);
+        for (steps[group.first_step..group.end_step]) |step| renderer.recordStep(commands, frame, drawn, step, size, area);
+        try effects.keep(renderer.gpa, group);
+    }
+    for (steps[group.first_composite..group.end_composite]) |step| renderer.recordStep(commands, frame, drawn, step, size, area);
+    commands.beginRendering(canvas, size, .keep);
+}
+
+/// Draws a group's records into the top half of the first layer, and its
+/// mask's into the bottom half of the third, each with its item's
+/// placement, as the plan's runs name them.
+fn recordGroupRecords(renderer: *Renderer, commands: vk.CommandBuffer, frame: *Frame, drawn: *const Snapshot, group: Effects.Draw, size: [2]u32) void {
+    const effects = &renderer.effects;
+    const layer_size: [2]u32 = .{ effects.size[0], 2 * effects.size[1] };
+    const viewport: geometry.Size = .{
+        .w = @as(f32, @floatFromInt(layer_size[0])) / drawn.scale,
+        .h = @as(f32, @floatFromInt(layer_size[1])) / drawn.scale,
+    };
+    const runs = frame.plan.runs.items;
+    const parts = [_]struct { layer: Effects.Layer, runs: []const Effects.Run, down: u32 }{
+        .{ .layer = .first, .runs = runs[group.first_run..group.mask_run], .down = 0 },
+        .{ .layer = .third, .runs = runs[group.mask_run..group.end_run], .down = size[1] },
+    };
+    for (parts, 0..) |part, which| {
+        if (which == 1 and !group.has_mask) break;
+        const view = effects.layers[@backingInt(part.layer)].view;
+        var rect = group.rect;
+        rect.y += part.down;
+        commands.transition(view, .shader_read, .color_attachment);
+        commands.beginRendering(view, layer_size, .keep);
+        commands.setScissor(areaOf(rect));
+        commands.clearArea(areaOf(rect), @splat(0));
+        commands.bindPipeline(renderer.pipeline, frame.set, frame.instances);
+        for (part.runs) |run| {
+            const item = drawn.items.items[run.item];
+            const placement = drawn.placements.items[item.placement];
+            var cut = scissor(placement.clip, drawn.scale, size) orelse continue;
+            cut.y += part.down;
+            const shown = meetArea(cut, areaOf(rect)) orelse continue;
+            commands.setScissor(shown);
+            const constants: PushConstants = .{
+                .viewport = viewport,
+                .offset = .{ .x = placement.offset.x, .y = placement.offset.y + @as(f32, @floatFromInt(part.down)) / drawn.scale },
+                .scale = drawn.scale,
+                .opacity = placement.opacity,
+            };
+            commands.pushConstants(renderer.pipeline, std.mem.asBytes(&constants));
+            commands.draw(4, run.end - run.first, frame.slots.items[item.segment].first + run.first);
+        }
+        commands.endRendering();
+        commands.transition(view, .color_attachment, .shader_read);
+    }
+}
+
+/// Records one step of a group: a copy of what the target holds into the
+/// third layer, or a pass into a layer, which it clears first, or into the
+/// target, cut to `area`.
+fn recordStep(renderer: *Renderer, commands: vk.CommandBuffer, frame: *Frame, drawn: *const Snapshot, step: Effects.Step, size: [2]u32, area: vk.Area) void {
+    const effects = &renderer.effects;
+    const canvas = renderer.target.canvas();
+    const third = effects.layers[2].view;
+    switch (step.what) {
+        .copy_behind => {
+            commands.transition(canvas, .color_attachment, .transfer_source);
+            commands.transition(third, .shader_read, .transfer_destination);
+            commands.copyImage(canvas, third, &.{areaOf(step.rect)});
+            commands.transition(third, .transfer_destination, .shader_read);
+            commands.transition(canvas, .transfer_source, .color_attachment);
+        },
+        .pass => {
+            const pipeline = effects.pipelineOf(step);
+            if (step.to) |layer| {
+                const view = effects.layers[@backingInt(layer)].view;
+                const layer_size: [2]u32 = .{ effects.size[0], 2 * effects.size[1] };
+                commands.transition(view, .shader_read, .color_attachment);
+                commands.beginRendering(view, layer_size, .keep);
+                commands.setScissor(areaOf(step.rect));
+                commands.clearArea(areaOf(step.rect), @splat(0));
+                commands.bindPipeline(pipeline, frame.set, frame.passes);
+                pushPass(commands, pipeline, layer_size, drawn.scale);
+                commands.draw(4, 1, step.pass);
+                commands.endRendering();
+                commands.transition(view, .color_attachment, .shader_read);
+            } else {
+                const shown = meetArea(areaOf(step.rect), area) orelse return;
+                commands.beginRendering(canvas, size, .keep);
+                commands.setScissor(shown);
+                commands.bindPipeline(pipeline, frame.set, frame.passes);
+                pushPass(commands, pipeline, size, drawn.scale);
+                commands.draw(4, 1, step.pass);
+                commands.endRendering();
+            }
+        },
+    }
+}
+
+/// Pushes the constants of a pass into a target `size` device pixels large,
+/// whose rectangle has no offset.
+fn pushPass(commands: vk.CommandBuffer, pipeline: vk.Pipeline, size: [2]u32, scale: f32) void {
+    const constants: PushConstants = .{
+        .viewport = .{ .w = @as(f32, @floatFromInt(size[0])) / scale, .h = @as(f32, @floatFromInt(size[1])) / scale },
+        .offset = .{},
+        .scale = scale,
+        .opacity = 1,
+    };
+    commands.pushConstants(pipeline, std.mem.asBytes(&constants));
 }
 
 /// Records the runs of `context` through their planes, with the scissor
@@ -1477,4 +1735,5 @@ test {
     _ = @import("test.zig");
     _ = @import("software_test.zig");
     _ = @import("space_test.zig");
+    _ = @import("effects_test.zig");
 }

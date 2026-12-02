@@ -63,7 +63,7 @@ layout(push_constant) uniform Frame {
 // the records' logical pixels have them, and `c` times the scale. No
 // inverse map is uploaded, since the rasterizer hands the fragment stage
 // the point of the plane.
-layout(std430, set = 0, binding = 2) readonly buffer Planes {
+layout(std430, set = 0, binding = 4) readonly buffer Planes {
     vec4 planes[];
 };
 
@@ -121,6 +121,9 @@ const uint kind_gradient = 4;
 const uint kind_ramp = 5;
 // A quad whose sides have styles, likewise.
 const uint kind_styled = 6;
+// The first kind of a pass of an effect group, as `Effects.zig` numbers
+// them.
+const uint kind_pass = 16u;
 
 // The number of steps in a turn of a gradient's angle, as `scene.Record`
 // has it.
@@ -301,6 +304,21 @@ void main() {
         // the source in the atlas.
         vec2 inset = min(extent * 0.5, 0.5);
         texel_bounds = vec4(source + inset, source + extent - inset);
+    }
+
+    if (kind >= kind_pass) {
+        // A pass of an effect group, which the renderer writes and no scene
+        // holds: `rect` is where it draws, in logical pixels with no
+        // offset, `a` the source it reads, in the source's texels, and `b`
+        // and `flags` what `record.frag` says each pass reads of them.
+        record_kind = kind;
+        corner = rect.xy + unit * size;
+        texel_bounds = vec4(a);
+        outer = vec4(rect.xy * frame.scale, size * frame.scale);
+        widths = vec4(b);
+        inner = vec4(float(flags), 0.0, 0.0, 0.0);
+        gl_Position = vec4(corner / frame.viewport * 2.0 - 1.0, 0.0, 1.0);
+        return;
     }
 
     if (!is_projective) {
