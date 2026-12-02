@@ -24,12 +24,12 @@ pub fn declare(ui: *zui.Ui) void {
     const container = ui.open(.{ .width = .{ .fixed = 380 }, .grid = &template });
     defer ui.close(container);
     {
-        const item = ui.open(.{ .id = .index(0), .background = .rgb(0xe6194b), .direction = .row, .wrap = .wrap, .grid_column = .{ .start = .{ .span = .{ .count = 3 } }, .end = .auto } });
+        const item = ui.open(.{ .id = .index(0), .background = .rgb(0xe6194b), .direction = .row, .wrap = .wrap, .grid_column = &.{ .start = .{ .span = .{ .count = 3 } }, .end = .auto } });
         defer ui.close(item);
         words(ui, 1);
     }
     {
-        const item = ui.open(.{ .id = .index(1), .background = .rgb(0x3cb44b), .direction = .row, .wrap = .wrap, .grid_column = .{ .start = .{ .span = .{ .count = 2 } }, .end = .auto } });
+        const item = ui.open(.{ .id = .index(1), .background = .rgb(0x3cb44b), .direction = .row, .wrap = .wrap, .grid_column = &.{ .start = .{ .span = .{ .count = 2 } }, .end = .auto } });
         defer ui.close(item);
         words(ui, 1);
     }
@@ -39,7 +39,7 @@ pub fn declare(ui: *zui.Ui) void {
         words(ui, 1);
     }
     {
-        const item = ui.open(.{ .id = .index(3), .background = .rgb(0xf58231), .direction = .row, .wrap = .wrap, .grid_column = .{ .start = .{ .span = .{ .count = 2 } }, .end = .auto }, .grid_row = .{ .start = .{ .span = .{ .count = 2 } }, .end = .auto } });
+        const item = ui.open(.{ .id = .index(3), .background = .rgb(0xf58231), .direction = .row, .wrap = .wrap, .grid_column = &.{ .start = .{ .span = .{ .count = 2 } }, .end = .auto }, .grid_row = &.{ .start = .{ .span = .{ .count = 2 } }, .end = .auto } });
         defer ui.close(item);
         words(ui, 1);
     }

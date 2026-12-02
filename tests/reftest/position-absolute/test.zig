@@ -35,13 +35,13 @@ pub fn declare(ui: *zui.Ui) void {
     }));
     defer ui.close(frame);
     leaf(ui, sized(100, 30, 0xfca5a5, .{}));
-    leaf(ui, sized(40, 40, 0xfdba74, .{ .position = .absolute, .inset = .{ .top = px(0), .left = px(0) } }));
-    leaf(ui, sized(40, 40, 0x86efac, .{ .position = .absolute, .inset = .{ .bottom = px(0), .right = px(0) } }));
-    leaf(ui, .{ .position = .absolute, .inset = .{ .top = px(50), .left = px(20), .right = px(20) }, .height = .{ .fixed = 20 }, .background = .rgb(0x93c5fd) });
-    leaf(ui, .{ .position = .absolute, .inset = .{ .top = px(80), .bottom = px(30), .left = px(60) }, .width = .{ .fixed = 20 }, .background = .rgb(0xc4b5fd) });
-    leaf(ui, sized(60, 30, 0xf9a8d4, .{ .position = .absolute, .inset = .zero, .margin = .auto }));
+    leaf(ui, sized(40, 40, 0xfdba74, .{ .position = .absolute, .inset = &.{ .top = px(0), .left = px(0) } }));
+    leaf(ui, sized(40, 40, 0x86efac, .{ .position = .absolute, .inset = &.{ .bottom = px(0), .right = px(0) } }));
+    leaf(ui, .{ .position = .absolute, .inset = &.{ .top = px(50), .left = px(20), .right = px(20) }, .height = .{ .fixed = 20 }, .background = .rgb(0x93c5fd) });
+    leaf(ui, .{ .position = .absolute, .inset = &.{ .top = px(80), .bottom = px(30), .left = px(60) }, .width = .{ .fixed = 20 }, .background = .rgb(0xc4b5fd) });
+    leaf(ui, sized(60, 30, 0xf9a8d4, .{ .position = .absolute, .inset = &.zero, .margin = .auto }));
     {
-        const fitted = ui.open(.{ .position = .absolute, .inset = .{ .top = px(10), .right = px(10) }, .padding = .all(5), .background = .rgb(0xbe185d) });
+        const fitted = ui.open(.{ .position = .absolute, .inset = &.{ .top = px(10), .right = px(10) }, .padding = .all(5), .background = .rgb(0xbe185d) });
         defer ui.close(fitted);
         leaf(ui, sized(30, 15, 0xfde68a, .{}));
     }

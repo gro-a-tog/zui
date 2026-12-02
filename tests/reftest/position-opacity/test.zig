@@ -32,8 +32,8 @@ pub fn declare(ui: *zui.Ui) void {
         defer ui.close(faded);
         leaf(ui, sized(100, 100, 0x1e40af, .{ .position = .relative, .z_index = 10 }));
     }
-    leaf(ui, sized(100, 100, 0xfca5a5, .{ .position = .absolute, .z_index = 1, .inset = .{ .top = px(50), .left = px(50) } }));
-    leaf(ui, sized(80, 80, 0x86efac, .{ .position = .absolute, .inset = .{ .top = px(20), .left = px(150) } }));
-    leaf(ui, sized(60, 60, 0xfde68a, .{ .opacity = 0.6, .position = .relative, .inset = .{ .left = px(120), .top = px(-40) } }));
+    leaf(ui, sized(100, 100, 0xfca5a5, .{ .position = .absolute, .z_index = 1, .inset = &.{ .top = px(50), .left = px(50) } }));
+    leaf(ui, sized(80, 80, 0x86efac, .{ .position = .absolute, .inset = &.{ .top = px(20), .left = px(150) } }));
+    leaf(ui, sized(60, 60, 0xfde68a, .{ .opacity = 0.6, .position = .relative, .inset = &.{ .left = px(120), .top = px(-40) } }));
     leaf(ui, sized(100, 40, 0xbe185d, .{ .opacity = 0.5, .margin = .{ .top = px(10) } }));
 }

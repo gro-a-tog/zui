@@ -936,9 +936,14 @@ pub const Box = struct {
     /// parent: CSS's `subgrid`.
     subgrid: grid.Axes = .{},
     /// Where the element goes in the grid of its parent: CSS's
-    /// `grid-column` and `grid-row`.
-    grid_column: grid.Placement = .{},
-    grid_row: grid.Placement = .{},
+    /// `grid-column` and `grid-row`, or null for `auto` at both lines. Each
+    /// points at its placement, so that an element in no grid does not
+    /// carry two placements: `&.lines(1, 3)` points at a constant, and a
+    /// placement known only at run time is a variable of the body's,
+    /// `&placement`, which needs to live only until `Ui.open` returns, since
+    /// the tape keeps a copy.
+    grid_column: ?*const grid.Placement = null,
+    grid_row: ?*const grid.Placement = null,
     /// Where the element goes across the width of its grid area: CSS's
     /// `justify-self`. `align_self` places it down the area's height.
     justify_self: grid.SelfAlignment = .auto,
@@ -956,7 +961,8 @@ pub const Box = struct {
     /// the one below shows through the one above.
     opacity: f32 = 1,
     /// A line around its border box that takes no space: CSS's `outline`.
-    outline: ?Outline = null,
+    /// A pointer, as `grid_column` is.
+    outline: ?*const Outline = null,
     /// Layers of gradients and pictures over `background`, the first on
     /// top, as CSS's `background-image` lists them with their sizes,
     /// positions and tiling. The slice must outlive the frame's paint.
@@ -1091,8 +1097,9 @@ pub const Box = struct {
     /// that the fields every element sets keep their places.
     position: Position = .static,
     /// How far its edges stand inside its containing block's, for a
-    /// `position` other than `static`.
-    inset: Inset = .{},
+    /// `position` other than `static`, or null for `auto` on every side:
+    /// `&.zero`, or a pointer as `grid_column` is.
+    inset: ?*const Inset = null,
     /// Its level among the elements of its stacking context, which paint in
     /// ascending order and, within one level, in declaration order: CSS's
     /// `z-index`, with null for `auto`. A level makes the element a
@@ -1204,8 +1211,13 @@ pub const Box = struct {
     /// tape keeps a `Tape.Grid` for it.
     pub inline fn isGrid(box: Box) bool {
         return box.grid != null or box.subgrid.isAny() or box.justify_self != .auto or
-            box.grid_column.start != .auto or box.grid_column.end != .auto or
-            box.grid_row.start != .auto or box.grid_row.end != .auto;
+            isPlaced(box.grid_column) or isPlaced(box.grid_row);
+    }
+
+    /// Whether a placement names a line other than `auto`.
+    inline fn isPlaced(placement: ?*const grid.Placement) bool {
+        const found = placement orelse return false;
+        return found.start != .auto or found.end != .auto;
     }
 
     /// Whether the element paints a shadow, a gradient or an opacity, which
@@ -1271,6 +1283,25 @@ pub const Box = struct {
         return overlay(Box, box, partial);
     }
 };
+
+/// How many bytes a `Box` holds. Every element's declaration copies a whole
+/// box and a class merges into one field by field, so a field kept inline
+/// costs every element, whether it sets the field or not. Lanes added their
+/// groups inline until the box reached 888 bytes, each landing under the
+/// benchmark's tolerance of 0.1% or with a raise of its baseline. A group
+/// that most elements leave unset goes out of line, behind a pointer to a
+/// constant as `transition` is, as "How zui stores them" in
+/// `docs/research/css-engine.md` designs. A change of the size sets this
+/// number in the commit that makes it, and the commit says why. The number
+/// holds on a 64-bit target, where a pointer takes 8 bytes.
+const box_size = 744;
+
+comptime {
+    if (@sizeOf(usize) == 8 and @sizeOf(Box) != box_size) @compileError(std.fmt.comptimePrint(
+        "style.Box is {d} bytes, and box_size in src/style.zig records {d}. Put a group that most elements leave unset behind a pointer to a constant, as Box.transition is (docs/research/css-engine.md, \"How zui stores them\"). If the size must change, set box_size to {d} in the commit that changes it, and say why in its message.",
+        .{ @sizeOf(Box), box_size, @sizeOf(Box) },
+    ));
+}
 
 /// A struct with the fields of `T` in the same order, each unset unless the
 /// partial sets it. A partial of `Box` is a class: the fields it sets go
@@ -1536,6 +1567,29 @@ test "a partial sets only the fields it names inside a struct of styles" {
     // A look's field that a partial sets to null goes back to what the
     // element declared.
     try std.testing.expectEqual(Look{ .border_color = .rgb(0x444444) }, box.with(.{ .hover = .{ .background = @as(?Color, null) } }).hover);
+}
+
+test "a box points at its grid lines, its insets and its outline, which a partial sets whole" {
+    const outline: Outline = .{ .width = 2, .color = .rgb(0x111111) };
+    const base: Box = .{ .grid_column = &.lines(1, 3), .inset = &.{ .top = .{ .fixed = 4 } }, .outline = &outline };
+    // A partial that sets none keeps what the box points at, and one that
+    // sets a placement replaces it whole, as it replaced the value whole
+    // when the box held it.
+    try std.testing.expectEqual(base, base.with(.{ .padding = .all(2) }).with(.{ .padding = .all(0) }));
+    const moved = base.with(.{ .grid_column = &.lines(2, 4), .grid_row = &.span(2), .inset = &.{ .left = .{ .fixed = 1 } } });
+    try std.testing.expectEqual(grid.Placement.lines(2, 4), moved.grid_column.?.*);
+    try std.testing.expectEqual(grid.Placement.span(2), moved.grid_row.?.*);
+    try std.testing.expectEqual(Inset{ .left = .{ .fixed = 1 } }, moved.inset.?.*);
+    try std.testing.expectEqual(&outline, moved.outline.?);
+    // A partial sets one back to none with null, and an element in no grid
+    // and with placements at `auto` keeps no grid record.
+    try std.testing.expectEqual(null, moved.with(.{ .grid_column = @as(?*const grid.Placement, null) }).grid_column);
+    try std.testing.expect(base.isGrid());
+    try std.testing.expect(!(Box{ .grid_column = &.{} }).isGrid());
+    // A merge of classes known at compile time folds to one constant.
+    const folded = comptime (Box{}).with(.{ .inset = &.zero }).with(merge(Box, .{ .grid_row = &.lines(1, 2) }, .{ .outline = &.{ .width = 2 } }));
+    comptime std.debug.assert(folded.inset.?.top.fixed == 0);
+    comptime std.debug.assert(folded.grid_row.?.end.nth.index == 2);
 }
 
 test "a disabled box asks for no input and no look, and keeps its shape" {

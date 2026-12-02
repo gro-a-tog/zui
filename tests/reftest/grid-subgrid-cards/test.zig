@@ -32,7 +32,7 @@ pub fn declare(ui: *zui.Ui) void {
     const container = ui.open(.{ .width = .{ .fixed = 380 }, .grid = &template });
     defer ui.close(container);
     {
-        const item = ui.open(.{ .id = .index(0), .grid = &subgrid_0, .subgrid = .{ .columns = false, .rows = true }, .grid_row = .{ .start = .{ .span = .{ .count = 2 } }, .end = .auto } });
+        const item = ui.open(.{ .id = .index(0), .grid = &subgrid_0, .subgrid = .{ .columns = false, .rows = true }, .grid_row = &.{ .start = .{ .span = .{ .count = 2 } }, .end = .auto } });
         defer ui.close(item);
         {
             const inner = ui.open(.{ .id = .index(1), .background = .rgb(0x3cb44b), .direction = .row, .wrap = .wrap });
@@ -46,7 +46,7 @@ pub fn declare(ui: *zui.Ui) void {
         }
     }
     {
-        const item = ui.open(.{ .id = .index(3), .grid = &subgrid_3, .subgrid = .{ .columns = false, .rows = true }, .grid_row = .{ .start = .{ .span = .{ .count = 2 } }, .end = .auto } });
+        const item = ui.open(.{ .id = .index(3), .grid = &subgrid_3, .subgrid = .{ .columns = false, .rows = true }, .grid_row = &.{ .start = .{ .span = .{ .count = 2 } }, .end = .auto } });
         defer ui.close(item);
         {
             const inner = ui.open(.{ .id = .index(4), .background = .rgb(0x911eb4), .direction = .row, .wrap = .wrap });

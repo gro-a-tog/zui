@@ -27,9 +27,9 @@ pub fn declare(ui: *zui.Ui) void {
     const frame = ui.open(sized(300, 200, 0xe5e7eb, .{ .display = .block, .position = .relative, .margin = .all(10), .padding = .all(20) }));
     defer ui.close(frame);
     leaf(ui, sized(100, 30, 0xfca5a5, .{}));
-    leaf(ui, .{ .position = .absolute, .inset = .{ .left = pct(0.1), .top = pct(0.25) }, .width = .{ .percent = 0.2 }, .height = .{ .percent = 0.1 }, .background = .rgb(0xfdba74) });
-    leaf(ui, sized(50, 50, 0x86efac, .{ .position = .absolute, .inset = .{ .right = pct(0.05), .bottom = pct(0.1) } }));
-    leaf(ui, sized(30, 30, 0x93c5fd, .{ .position = .absolute, .inset = .{ .left = pct(0.5) } }));
-    leaf(ui, sized(40, 20, 0xc4b5fd, .{ .position = .absolute, .inset = .{ .top = pct(0.75) } }));
-    leaf(ui, sized(40, 20, 0xbe185d, .{ .position = .relative, .inset = .{ .left = pct(0.6), .top = pct(0.1) } }));
+    leaf(ui, .{ .position = .absolute, .inset = &.{ .left = pct(0.1), .top = pct(0.25) }, .width = .{ .percent = 0.2 }, .height = .{ .percent = 0.1 }, .background = .rgb(0xfdba74) });
+    leaf(ui, sized(50, 50, 0x86efac, .{ .position = .absolute, .inset = &.{ .right = pct(0.05), .bottom = pct(0.1) } }));
+    leaf(ui, sized(30, 30, 0x93c5fd, .{ .position = .absolute, .inset = &.{ .left = pct(0.5) } }));
+    leaf(ui, sized(40, 20, 0xc4b5fd, .{ .position = .absolute, .inset = &.{ .top = pct(0.75) } }));
+    leaf(ui, sized(40, 20, 0xbe185d, .{ .position = .relative, .inset = &.{ .left = pct(0.6), .top = pct(0.1) } }));
 }

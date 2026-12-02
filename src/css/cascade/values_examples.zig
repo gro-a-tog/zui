@@ -142,7 +142,7 @@ test "viewport lengths are of the window, and a resize computes them again with 
     try window.frame();
     const at = examples.find(&window, .named("vw"));
     const tape = &window.core.views.items(.tape)[0];
-    var vw = @import("Style.zig").declared(tape, at);
+    var vw = try window.core.styles.?.declaredOf(tape, at);
     try expectNear(64, inherited(&window, .named("vw")).size);
     // zui's window shows and hides no interface, so the small, large and
     // dynamic viewports are one.
@@ -157,7 +157,7 @@ test "viewport lengths are of the window, and a resize computes them again with 
 
     try window.resize(.{ .w = 100, .h = 100 }, 1);
     try window.frame();
-    vw = @import("Style.zig").declared(&window.core.views.items(.tape)[0], at);
+    vw = try window.core.styles.?.declaredOf(&window.core.views.items(.tape)[0], at);
     try expectNear(8, inherited(&window, .named("vw")).size);
     // The responsive type of examples 35 and 36 stops at 12 pixels.
     try testing.expectEqual(Edges.symmetric(1, 12), vw.padding);
@@ -167,7 +167,7 @@ test "viewport lengths are of the window, and a resize computes them again with 
 
     try window.resize(.{ .w = 2000, .h = 1500 }, 1);
     try window.frame();
-    vw = @import("Style.zig").declared(&window.core.views.items(.tape)[0], at);
+    vw = try window.core.styles.?.declaredOf(&window.core.views.items(.tape)[0], at);
     try expectNear(100, vw.row_gap);
 }
 
@@ -348,7 +348,7 @@ test "a percentage in top is of the containing block's height (css-values-4 exam
     } };
     var window = try open(&root, ".block { position: relative; width: 300px; height: 200px } .abs { position: absolute; top: 10%; width: 10px; height: 10px }");
     defer window.deinit();
-    try testing.expectEqual(style.Length{ .percent = 0.1 }, computed(&window, .named("abs")).inset_top);
+    try testing.expectEqual(style.Length{ .percent = 0.1 }, computed(&window, .named("abs")).rare(.placement).inset_top);
     try expectNear(20, examples.rect(&window, .named("abs")).y);
 }
 

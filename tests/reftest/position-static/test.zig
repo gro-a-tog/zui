@@ -27,7 +27,7 @@ pub fn declare(ui: *zui.Ui) void {
         leaf(ui, .{ .display = .block, .height = .{ .fixed = 20 }, .margin = .{ .bottom = .{ .fixed = 10 } }, .background = .rgb(0xfca5a5) });
         leaf(ui, sized(30, 30, 0xfdba74, .{ .position = .absolute }));
         leaf(ui, .{ .display = .block, .height = .{ .fixed = 20 }, .background = .rgb(0x86efac) });
-        leaf(ui, sized(20, 20, 0x93c5fd, .{ .position = .absolute, .inset = .{ .left = .{ .fixed = 100 } } }));
+        leaf(ui, sized(20, 20, 0x93c5fd, .{ .position = .absolute, .inset = &.{ .left = .{ .fixed = 100 } } }));
     }
     {
         const centered = ui.open(sized(200, 60, 0xe5e7eb, .{ .direction = .row, .margin = .{ .top = .{ .fixed = 10 } }, .align_main = .center, .align_cross = .center }));
