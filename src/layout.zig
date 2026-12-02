@@ -1026,6 +1026,26 @@ fn Pass(
             rect.h = height;
         }
 
+        /// Cuts the rows of text `c` as CSS cuts them in the border box
+        /// `width` wide that its parent gave it before its edges moved to
+        /// device pixels, when that gives it other rows than its snapped
+        /// width did, and gives it that width, so that paint cuts it alike.
+        /// The line cache still holds a whole line in a box up to a device
+        /// pixel narrower, so a text laid out on one row stays on one. A
+        /// grid's areas give a text such a width.
+        fn cutAt(pass: Self, c: usize, width: f32) Error!void {
+            const columns = pass.columns;
+            const rect = &columns.rect[c];
+            const padding = columns.layout[c].padding;
+            const extra = padding.left + padding.right;
+            if (@abs(rect.w - width) < wrap.tolerance / pass.scale) return;
+            const node: Tape.Node = @fromBackingInt(@intCast(c));
+            const height = pass.flowExtent(c, (try leafSize(pass.context, node, @max(width - extra, 0))).h);
+            if (height == rect.h) return;
+            rect.w = width;
+            rect.h = height;
+        }
+
         /// The margins that child `c` of a block container offers the
         /// children around it, with a percent of `width`, the width of the
         /// container's content box, and `auto` as zero: its own, and those
@@ -1995,10 +2015,10 @@ fn Pass(
             }
 
             pub fn height(sizes: GridSizes, item: usize, known: f32) Error!f32 {
-                _ = known;
                 const c = sizes.nodes[item];
                 // And a height from the width the grid gave the item.
                 if (sizes.pass.transferred(.vertical, c)) |extent| return extent;
+                if (sizes.pass.columns.kind[c] == .text) try sizes.pass.cutAt(c, known);
                 return try sizes.pass.contentOf(.vertical, c);
             }
 

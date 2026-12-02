@@ -1793,17 +1793,17 @@ const Builder = struct {
                 const across = if (direction == .row) l.row_gap else l.column_gap;
                 if (along != null) {
                     box.gap = gaps.gap.px;
-                    box.gap_percent = gaps.gap.percent;
+                    box.gap_percent = @floatCast(gaps.gap.percent);
                 }
                 if (across != null) {
                     box.line_gap = gaps.line_gap.px;
-                    box.line_gap_percent = gaps.line_gap.percent;
+                    box.line_gap_percent = @floatCast(gaps.line_gap.percent);
                 }
             } else if (l.row_gap != null and l.column_gap != null and std.meta.eql(l.row_gap.?, l.column_gap.?)) {
                 box.gap = l.row_gap.?.px;
-                box.gap_percent = l.row_gap.?.percent;
+                box.gap_percent = @floatCast(l.row_gap.?.percent);
                 box.line_gap = l.row_gap.?.px;
-                box.line_gap_percent = l.row_gap.?.percent;
+                box.line_gap_percent = @floatCast(l.row_gap.?.percent);
             } else {
                 // Which of the two is along the direction is the cascade's
                 // to know.
@@ -4698,12 +4698,12 @@ test "a percentage gap is a share of the content box, along the direction and be
     try expectReasons(app, &.{});
     const row = app.class("row").box;
     try expectSome(f32, 4, row.gap);
-    try expectSome(f32, 0, row.gap_percent);
+    try expectSome(f16, 0, row.gap_percent);
     try expectSome(f32, 0, row.line_gap);
-    try expectSome(f32, 0.1, row.line_gap_percent);
+    try expectSome(f16, 0.1, row.line_gap_percent);
     const column = app.class("column").box;
     try expectSome(f32, 0, column.gap);
-    try expectSome(f32, 0.05, column.gap_percent);
+    try expectSome(f16, 0.05, column.gap_percent);
     const template = app.class("grid").box.grid.?.?;
     try std.testing.expectEqual(grid.Length{ .percent = 0.2 }, template.row_gap);
     try std.testing.expectEqual(grid.Length{ .percent = 0.2 }, template.column_gap);

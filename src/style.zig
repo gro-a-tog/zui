@@ -1140,9 +1140,11 @@ pub const Box = struct {
     /// `gap_percent` of 0.05. While the content box is not known, as when
     /// layout measures what the element's content needs, a percentage adds
     /// nothing, as that section has it. A grid takes its gaps from its
-    /// template instead.
-    gap_percent: f32 = 0,
-    line_gap_percent: f32 = 0,
+    /// template instead. Each is kept in 16 bits, close to a ten
+    /// thousandth of the box, so that the box, which every element copies,
+    /// does not grow for what few elements set.
+    gap_percent: f16 = 0,
+    line_gap_percent: f16 = 0,
 
     /// How the columns of a table are sized: CSS's `table-layout`. The
     /// fields of tables come last, so that the fields before them keep
@@ -1304,7 +1306,7 @@ pub const Box = struct {
 /// `docs/research/css-engine.md` designs. A change of the size sets this
 /// number in the commit that makes it, and the commit says why. The number
 /// holds on a 64-bit target, where a pointer takes 8 bytes.
-const box_size = 752;
+const box_size = 744;
 
 comptime {
     if (@sizeOf(usize) == 8 and @sizeOf(Box) != box_size) @compileError(std.fmt.comptimePrint(

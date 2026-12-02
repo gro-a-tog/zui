@@ -950,14 +950,11 @@ pub fn endRender(core: *Self, index: u32) void {
     dirty.has_measured = false;
     dirty.takes_width = false;
     dirty.takes_height = false;
-    const tape = &views.items(.tape)[index];
-    const nodes = &tape.nodes;
+    const nodes = &views.items(.tape)[index].nodes;
     if (nodes.len > 0) {
         const first = &nodes.items(.layout)[0];
         dirty.takes_width = first.width == .grow or first.width == .percent;
         dirty.takes_height = first.height == .grow or first.height == .percent;
-        const flexboxes = tape.flexboxes.items;
-        if (flexboxes.len != 0 and flexboxes[0].node == 0) markFractions(dirty, &flexboxes[0]);
     }
 }
 
@@ -1118,13 +1115,17 @@ fn layoutView(core: *Self, system: anytype, noalias views: *const Rows.Slice, in
 /// `contents`, which `standIn` readied. A root whose flexbox grows or
 /// shrinks it takes the height of the space it lays out in, as the one item
 /// of its slot's column (`layout.run` sizes it so), and so lays out again
-/// when that height changes. Out of line, so that a view with no flexbox
-/// record pays one test for both.
+/// when that height changes, and one with a percent limit or margin lays
+/// out again when the size that percent is of changes, as `markFractions`
+/// marks it. The marks last until the view renders again. Out of line, so
+/// that a view with no flexbox record pays one test for all of it.
 noinline fn prepareFlexboxView(views: *const Rows.Slice, index: u32) bool {
     const tape = &views.items(.tape)[index];
     const flexboxes = tape.flexboxes.items;
-    if (flexboxes[0].node == 0 and (flexboxes[0].flex.grow > 0 or flexboxes[0].flex.shrink > 0)) {
-        views.items(.dirty)[index].takes_height = true;
+    if (flexboxes[0].node == 0) {
+        const dirty = &views.items(.dirty)[index];
+        if (flexboxes[0].flex.grow > 0 or flexboxes[0].flex.shrink > 0) dirty.takes_height = true;
+        markFractions(dirty, &flexboxes[0]);
     }
     return standIn(views, tape);
 }
@@ -2967,6 +2968,35 @@ test "texts in a row stand on their first baselines, and a box on its first text
         try testing.expectEqual(baselines[1], baselines[0]);
         try testing.expectEqual(baselines[1], baselines[2]);
     }
+}
+
+/// A grid of three columns that share 98 pixels, each holding a text of
+/// three words whose first two take 32.5 pixels at the testing stack's
+/// advance of 6.5.
+const Thirds = struct {
+    pub const Props = struct {};
+
+    const template: @import("layout/grid.zig").Template = .{
+        .columns = &.{ .{ .track = .fr(1) }, .{ .track = .fr(1) }, .{ .track = .fr(1) } },
+        .align_items = .start,
+    };
+
+    pub fn render(_: *Thirds, ui: *Ui, _: Props) !void {
+        const grid = ui.open(.{ .width = .{ .fixed = 98 }, .grid = &template });
+        defer ui.close(grid);
+        for (0..3) |index| ui.write("aa bb cc", .{ .id = .index(index), .size = 13, .wrap = .words });
+    }
+};
+
+test "a text in a grid area cuts its rows at the area's width before its edges move to device pixels" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Thirds, .{}, .{ .size = .{ .w = 200, .h = 100 } });
+    defer window.deinit();
+    try window.frame();
+    const nodes = window.core.tapeOf(0).nodes.slice();
+    // Each area is 32.67 wide, which holds "aa bb" as CSS cuts it, though
+    // the middle one snaps to 32 pixels: every text has two rows.
+    const rects = nodes.items(.rect);
+    for (rects[1..4]) |rect| try testing.expectEqual(26, rect.h);
 }
 
 /// A slot that fills the window's width, mounting a view whose root fits
