@@ -48,25 +48,45 @@ input: Input = .{},
 /// The rules that `rematch` finds for one element, before they take the
 /// place of those it kept.
 found: std.ArrayList(u32) = .empty,
-/// The last elements of the view being matched, whose rules a sibling that
+/// Recent elements of the view being matched, whose rules a sibling that
 /// declares the same takes for the entries that read only ancestors and
 /// what an element declares, as Stylo's style sharing cache
-/// (`style/sharing/mod.rs`) keeps an element's recent siblings. They are
-/// taken in turn, the oldest first.
-recent: [recent_capacity]Recent = undefined,
-recent_len: u32 = 0,
-recent_next: u32 = 0,
+/// (`style/sharing/mod.rs`) keeps an element's recent siblings. Each sits
+/// in the slot the hash of what it declares picks, as a cache of one way
+/// does, so that siblings of many kinds in turn find theirs.
+recent: [recent_capacity]Recent = @splat(.{}),
+/// How many views were matched. A slot written in an earlier one holds no
+/// sibling.
+generation: u64 = 0,
 
-/// Enough for each kind of the cells of `.audit/probes/css-cascade`'s rows,
-/// seven classes each with and without a second, to stay.
-const recent_capacity = 16;
+/// Enough for each kind of the cells of the benchmark's sheet scene,
+/// seven classes each with and without a second, to keep its slot.
+const recent_capacity = 64;
 
 /// An element of the view being matched, and what it declares.
 const Recent = struct {
-    node: u32,
-    parent: u32,
-    id: Tape.Id,
-    declared: Tape.Declared,
+    /// The hash of what it declares and its parent, and the view it was
+    /// matched in, or `never`.
+    hash: u64 = 0,
+    generation: u64 = never,
+    node: u32 = 0,
+    parent: u32 = 0,
+    id: Tape.Id = .none,
+    declared: Tape.Declared = .{},
+
+    const never = std.math.maxInt(u64);
+
+    /// The hash of the parent and of the id, the tag, the classes and the
+    /// names of the attributes an element declares. Its states and the
+    /// values of its attributes are compared and not hashed.
+    fn hashOf(parent: u32, declared: Tape.Declared, id: Tape.Id) u64 {
+        var hasher: std.hash.Wyhash = .init(parent);
+        hasher.update(std.mem.asBytes(&id));
+        hasher.update(std.mem.asBytes(&declared.tag));
+        hasher.update(std.mem.sliceAsBytes(declared.classes));
+        for (declared.attributes) |attribute| hasher.update(std.mem.asBytes(&attribute.name));
+        return hasher.final();
+    }
 
     /// Whether an element under `parent` that declares `declared` and `id`
     /// matches what this one matches of the shareable entries.
@@ -227,8 +247,7 @@ pub fn matchView(matched: *Matched, gpa: Allocator, core: *const Core, index: *c
     context.input = &matched.input;
     const filtering = index.has_ancestor_keys;
     matched.stack.clearRetainingCapacity();
-    matched.recent_len = 0;
-    matched.recent_next = 0;
+    matched.generation += 1;
     // A view that has not rendered yet has no element to start from.
     if (filtering and nodes.len != 0) {
         matched.filter.clear();
@@ -252,13 +271,19 @@ pub fn matchView(matched: *Matched, gpa: Allocator, core: *const Core, index: *c
         // The first element of a view has its parent in another view.
         const parent: ?u32 = if (matched.stack.items.len > 0) matched.stack.items[matched.stack.items.len - 1].node else null;
         var sibling: ?Sibling = null;
-        if (parent) |up| if (matched.findRecent(up, declared, id)) |recent| {
-            sibling = .{ .rules = &results.rules, .at = results.starts.items[recent.node], .end = results.starts.items[recent.node + 1] };
-        };
+        if (parent) |up| {
+            const hash = Recent.hashOf(up, declared, id);
+            const recent = &matched.recent[hash % recent_capacity];
+            if (recent.generation == matched.generation and recent.hash == hash and recent.isAlike(up, declared, id)) {
+                sibling = .{ .rules = &results.rules, .at = results.starts.items[recent.node], .end = results.starts.items[recent.node + 1] };
+            } else {
+                // A sibling that took another's rules would give the next
+                // nothing the other does not, so only one that matched
+                // whole takes the slot.
+                recent.* = .{ .hash = hash, .generation = matched.generation, .node = node, .parent = up, .id = id, .declared = declared };
+            }
+        }
         try matched.matchElement(gpa, &context, element, declared, id, &results.rules, if (filtering) &matched.filter else null, if (sibling) |*found| found else null);
-        // A sibling that took another's rules gives the next nothing the
-        // other would not.
-        if (parent) |up| if (sibling == null) matched.noteRecent(.{ .node = node, .parent = up, .id = id, .declared = declared });
         if (ends[node] > node + 1) {
             try matched.stack.append(gpa, .{ .node = node });
             if (filtering) try matched.filter.push(gpa, declared, id);
@@ -301,22 +326,6 @@ pub fn rematch(matched: *Matched, gpa: Allocator, core: *const Core, index: *con
     const grown = @as(i64, @intCast(matched.found.items.len)) - (end - start);
     for (results.starts.items[element.node + 1 ..]) |*after| after.* = @intCast(after.* + grown);
     return true;
-}
-
-/// A recent element of the view being matched under `parent` that
-/// declares what `declared` and `id` say, or null.
-fn findRecent(matched: *const Matched, parent: u32, declared: Tape.Declared, id: Tape.Id) ?*const Recent {
-    for (matched.recent[0..matched.recent_len]) |*recent| {
-        if (recent.isAlike(parent, declared, id)) return recent;
-    }
-    return null;
-}
-
-fn noteRecent(matched: *Matched, recent: Recent) void {
-    const at = matched.recent_next;
-    matched.recent[at] = recent;
-    matched.recent_next = (at + 1) % recent_capacity;
-    matched.recent_len = @max(matched.recent_len, at + 1);
 }
 
 /// Appends to `rules` the entries that match `element`, from the buckets of

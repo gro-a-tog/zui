@@ -357,26 +357,33 @@ fn hasNoRecord(records: Style.Records) bool {
 /// sharing cache (`style/sharing/mod.rs`), which compares an element with
 /// its recent siblings before it cascades. A sheet's rules match runs of
 /// alike siblings, such as the cells of a row, so most of them cascade
-/// nothing. The slots are taken in turn, the oldest first, and their lists
-/// keep their capacity, as `std.ArrayList.clearRetainingCapacity` lets
-/// them, so a steady frame allocates nothing here.
+/// nothing. A style sits in the slot its key's hash picks, as a cache of
+/// one way does, so that siblings of many kinds in turn find theirs, and
+/// the slots' lists keep their capacity, as
+/// `std.ArrayList.clearRetainingCapacity` lets them, so a steady frame
+/// allocates nothing here.
 const Sharing = struct {
     slots: [capacity]Shared = @splat(.{}),
-    /// How many slots a sibling may take a style from, and the slot the
-    /// next cascade writes to.
-    len: u32 = 0,
-    next: u32 = 0,
+    /// The slot of an element that shares with no sibling.
+    lone: Shared = .{},
+    /// How many times the slots were cleared. A slot written before the
+    /// last clear holds nothing a sibling may take.
+    generation: u64 = 0,
 
-    /// Enough for each kind of the cells of `.audit/probes/css-cascade`'s
-    /// rows, seven classes each with and without a second, to stay.
-    const capacity = 16;
+    /// Enough for each kind of cell of a row to keep its slot: the rows of
+    /// the benchmark's sheet scene hold 28 kinds, seven classes, each with
+    /// and without a second, in odd and even places.
+    const capacity = 64;
 
     /// What one element computed, and what a sibling must share with it to
     /// take that.
     const Shared = struct {
-        /// The element's parent, in the view, or `none` for a slot that
-        /// holds nothing a sibling may take.
-        parent: u32 = none,
+        /// The hash of its key, and the clear it was written after, or
+        /// `never` for a slot that holds nothing a sibling may take.
+        hash: u64 = 0,
+        generation: u64 = never,
+        /// The element's parent, in the view.
+        parent: u32 = 0,
         /// Its open entries, its custom properties, what it declared, and
         /// its user action states and whether a view is inside it, which
         /// count only when one of its entries requires a state.
@@ -396,7 +403,7 @@ const Sharing = struct {
         /// none and held none, which a sibling's then need not either.
         writes_no_record: bool = false,
 
-        const none = std.math.maxInt(u32);
+        const never = std.math.maxInt(u64);
 
         fn deinit(shared: *Shared, gpa: Allocator) void {
             shared.entries.deinit(gpa);
@@ -413,29 +420,45 @@ const Sharing = struct {
 
     fn deinit(sharing: *Sharing, gpa: Allocator) void {
         for (&sharing.slots) |*slot| slot.deinit(gpa);
+        sharing.lone.deinit(gpa);
     }
 
     /// Forgets every style, for another view.
     fn clear(sharing: *Sharing) void {
-        sharing.len = 0;
-        sharing.next = 0;
+        sharing.generation += 1;
     }
 
-    fn find(sharing: *Sharing, parent: u32, entries: []const u32, customs: Customs.Map, declared: *const Saved, attached: style.Inherited, now: Input.States, has_view_inside: bool) ?*Shared {
-        for (sharing.slots[0..sharing.len]) |*slot| {
-            if (slot.isFor(parent, entries, customs, declared, attached, now, has_view_inside)) return slot;
-        }
-        return null;
+    /// The hash of what picks the slot of an element under `parent` with
+    /// the open entries `entries`, the custom properties `customs` and the
+    /// user action states `now`, so that a hovered sibling takes no slot
+    /// from the others. The rest of its key is compared and not hashed.
+    fn hashOf(parent: u32, entries: []const u32, customs: Customs.Map, now: Input.States) u64 {
+        var states: u8 = 0;
+        var each = now.iterator();
+        while (each.next()) |state| states |= @as(u8, 1) << @intCast(@backingInt(state));
+        var hasher: std.hash.Wyhash = .init(parent);
+        hasher.update(std.mem.sliceAsBytes(entries));
+        hasher.update(std.mem.asBytes(&customs));
+        hasher.update(std.mem.asBytes(&states));
+        return hasher.final();
     }
 
-    /// The slot the next cascade writes to, which no sibling takes from
-    /// until it is given a parent.
-    fn claim(sharing: *Sharing) *Shared {
-        const index = sharing.next;
-        sharing.next = (index + 1) % capacity;
-        sharing.len = @max(sharing.len, index + 1);
-        const slot = &sharing.slots[index];
-        slot.parent = Shared.none;
+    /// The slot of the key hashed `hash`, which holds a sibling's style
+    /// when it was written since the last clear and `Shared.isFor` the
+    /// element, and is written over otherwise.
+    fn slotOf(sharing: *Sharing, hash: u64) *Shared {
+        return &sharing.slots[hash % capacity];
+    }
+
+    /// Whether `slot` holds a style written since the last clear for the
+    /// key hashed `hash`.
+    fn isLive(sharing: *const Sharing, slot: *const Shared, hash: u64) bool {
+        return slot.generation == sharing.generation and slot.hash == hash;
+    }
+
+    /// The slot of an element that shares with no sibling.
+    fn alone(sharing: *Sharing) *Shared {
+        const slot = &sharing.lone;
         slot.writes_no_record = false;
         return slot;
     }
@@ -1333,7 +1356,7 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
                 .records = .of(tape, node),
             };
             const shared = if (entries.len == 0) shared: {
-                const slot = styles.sharing.claim();
+                const slot = styles.sharing.alone();
                 slot.declared = declared.style();
                 attach(&slot.declared, attached);
                 break :shared slot;
@@ -1410,14 +1433,16 @@ fn shareOrCascade(
     // The first element of a view has its parent in another view, and a
     // decor or a record holds the node it belongs to.
     const is_shareable = parent != element.node and declared.isBare();
-    if (is_shareable) {
-        if (styles.sharing.find(parent, entries, customs, declared, attached, now, has_view_inside)) |shared| {
-            styles.stats.shared += 1;
-            return shared;
-        }
+    const sharing = &styles.sharing;
+    const hash = if (is_shareable) Sharing.hashOf(parent, entries, customs, now) else 0;
+    const slot = if (is_shareable) sharing.slotOf(hash) else sharing.alone();
+    if (is_shareable and sharing.isLive(slot, hash) and slot.isFor(parent, entries, customs, declared, attached, now, has_view_inside)) {
+        styles.stats.shared += 1;
+        return slot;
     }
     const gpa = core.gpa;
-    const slot = styles.sharing.claim();
+    slot.generation = Sharing.Shared.never;
+    slot.writes_no_record = false;
     slot.declared = declared.style();
     attach(&slot.declared, attached);
     var up: Parent = .init(styles, core, element, core.groups.get(outer), customs);
@@ -1435,6 +1460,8 @@ fn shareOrCascade(
         slot.now = now;
         slot.has_view_inside = has_view_inside;
         slot.parent = parent;
+        slot.hash = hash;
+        slot.generation = sharing.generation;
     }
     return slot;
 }
