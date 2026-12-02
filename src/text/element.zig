@@ -131,7 +131,12 @@ pub fn caretEdges(
     const run = &tape.texts.items[index];
     try find(system, gpa, tape, run, scale, frame);
     const line = system.lines.at(run.line);
-    try caret.edges(gpa, line.glyphs, line.text, clusters, out);
+    if (line.levels.len == 0) {
+        try caret.edges(gpa, line.glyphs, &.{}, line.text, clusters, out);
+    } else {
+        const placed = try system.visualGlyphs(gpa, run.line);
+        try caret.edges(gpa, placed, line.levels, line.text, clusters, out);
+    }
     for (out.items) |*edge| edge.x /= scale;
 }
 

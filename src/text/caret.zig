@@ -9,6 +9,12 @@
 //! for each grapheme cluster before it. The end of the text stands at the
 //! trailing edge of the last cluster in text order.
 //!
+//! In text that mixes directions, the glyphs come placed in visual order
+//! with the level UAX #9 gave each, so a cluster reads right to left where
+//! its level is odd. `visualNeighbor` finds the place an arrow key moves a
+//! caret to on screen, as a browser's field moves it: to the nearest place
+//! to its left or right, whichever way the text there reads.
+//!
 //! The caller owns the lists, and each function that grows one takes the
 //! allocator, as std's unmanaged containers do (std/array_list.zig). A
 //! lookup by offset is `std.sort.lowerBound` over the edges in text order
@@ -48,17 +54,20 @@ pub const Cluster = struct {
 
 /// Fills `out` with one edge for each grapheme cluster boundary of `bytes`,
 /// the start and the end included, in text order. `glyphs` are the glyphs
-/// `bytes` shaped to, in visual order, each with the offset of its cluster.
+/// `bytes` shaped to, where they stand on screen, each with the offset of
+/// its cluster. `levels` is the embedding level of each glyph, or empty
+/// for glyphs in visual order whose direction their neighbours tell.
 /// `clusters` is room to work in, which keeps its capacity between calls as
 /// `out` does.
 pub fn edges(
     gpa: Allocator,
     glyphs: []const text.ShapedGlyph,
+    levels: []const u8,
     bytes: []const u8,
     clusters: *std.ArrayList(Cluster),
     out: *std.ArrayList(Edge),
 ) Allocator.Error!void {
-    try merge(gpa, glyphs, clusters);
+    try merge(gpa, glyphs, levels, clusters);
     out.clearRetainingCapacity();
     const sorted = clusters.items;
     // The cluster that holds the boundary: the last one that starts at it or
@@ -114,10 +123,54 @@ fn orderByOffset(offset: usize, edge: Edge) std.math.Order {
     return std.math.order(offset, edge.offset);
 }
 
+/// Which way an arrow key moves a caret on screen.
+pub const Side = enum { left, right };
+
+/// Returns the offset of the place a caret at `offset` moves to with the
+/// arrow key toward `side`: the edge nearest to it on that side, on screen,
+/// whatever order the text has there. Of two edges at one place, the one
+/// nearer to `offset` in the text wins. Null when no edge is on that side.
+pub fn visualNeighbor(list: []const Edge, offset: usize, side: Side) ?u32 {
+    const x = xOf(list, offset);
+    var best: ?Edge = null;
+    for (list) |edge| {
+        const is_beyond = switch (side) {
+            .left => edge.x < x,
+            .right => edge.x > x,
+        };
+        if (!is_beyond) continue;
+        const current = best orelse {
+            best = edge;
+            continue;
+        };
+        const is_nearer = switch (side) {
+            .left => edge.x > current.x,
+            .right => edge.x < current.x,
+        };
+        const is_as_near = edge.x == current.x and textDistance(edge.offset, offset) < textDistance(current.offset, offset);
+        if (is_nearer or is_as_near) best = edge;
+    }
+    return if (best) |edge| edge.offset else null;
+}
+
+fn textDistance(a: usize, b: usize) usize {
+    return if (a > b) a - b else b - a;
+}
+
+/// Whether the places of `list` stand in text order from left to right,
+/// as they do in text that reads one way, left to right.
+pub fn isLeftToRight(list: []const Edge) bool {
+    if (list.len < 2) return true;
+    for (list[0 .. list.len - 1], list[1..]) |edge, after| {
+        if (after.x < edge.x) return false;
+    }
+    return true;
+}
+
 /// Fills `clusters` with the shaped clusters of `glyphs`, in text order.
-fn merge(gpa: Allocator, glyphs: []const text.ShapedGlyph, clusters: *std.ArrayList(Cluster)) Allocator.Error!void {
+fn merge(gpa: Allocator, glyphs: []const text.ShapedGlyph, levels: []const u8, clusters: *std.ArrayList(Cluster)) Allocator.Error!void {
     clusters.clearRetainingCapacity();
-    for (glyphs) |glyph| {
+    for (glyphs, 0..) |glyph, index| {
         if (clusters.items.len > 0) {
             const last = &clusters.items[clusters.items.len - 1];
             if (last.start == glyph.cluster) {
@@ -126,15 +179,16 @@ fn merge(gpa: Allocator, glyphs: []const text.ShapedGlyph, clusters: *std.ArrayL
                 continue;
             }
         }
-        try clusters.append(gpa, .{ .start = glyph.cluster, .left = glyph.x, .right = glyph.x + glyph.advance, .is_rtl = false });
+        const is_rtl = levels.len != 0 and levels[index] & 1 == 1;
+        try clusters.append(gpa, .{ .start = glyph.cluster, .left = glyph.x, .right = glyph.x + glyph.advance, .is_rtl = is_rtl });
     }
-    // A cluster reads right to left where its neighbours on screen come
-    // later in the text on its left or earlier on its right.
+    // Without levels, a cluster reads right to left where its neighbours on
+    // screen come later in the text on its left or earlier on its right.
     const visual = clusters.items;
-    for (visual, 0..) |*cluster, i| {
+    if (levels.len == 0) for (visual, 0..) |*cluster, i| {
         cluster.is_rtl = (i + 1 < visual.len and visual[i + 1].start < cluster.start) or
             (i > 0 and visual[i - 1].start > cluster.start);
-    }
+    };
     // Text that reads one way is in order already, and each run of the other
     // way is one reversal, which insertion sort undoes in place and costs
     // nothing for the rest.
@@ -202,7 +256,7 @@ fn expectEdges(expected: []const Edge, glyphs: []const text.ShapedGlyph, bytes: 
     defer clusters.deinit(testing.allocator);
     var out: std.ArrayList(Edge) = .empty;
     defer out.deinit(testing.allocator);
-    try edges(testing.allocator, glyphs, bytes, &clusters, &out);
+    try edges(testing.allocator, glyphs, &.{}, bytes, &clusters, &out);
     try testing.expectEqualSlices(Edge, expected, out.items);
 }
 
@@ -301,4 +355,40 @@ test clusterAt {
 
     try testing.expectEqual(0, clusterAt(&.{.{ .offset = 0, .x = 0 }}, 5));
     try testing.expectEqual(0, clusterAt(&.{}, 5));
+}
+
+test "a Hebrew letter alone among Latin ones reads right to left by its level" {
+    // "a", Hebrew alef and "b", each 7 wide: with its level the alef is a
+    // right-to-left cluster, so a caret before it stands at its right edge.
+    const bytes = "a\u{5d0}b";
+    var buffer: [8]text.ShapedGlyph = undefined;
+    const glyphs = monospace(bytes, 7, &buffer);
+    var clusters: std.ArrayList(Cluster) = .empty;
+    defer clusters.deinit(testing.allocator);
+    var out: std.ArrayList(Edge) = .empty;
+    defer out.deinit(testing.allocator);
+    try edges(testing.allocator, glyphs, &.{ 0, 1, 0 }, bytes, &clusters, &out);
+    try testing.expectEqualSlices(Edge, &.{
+        .{ .offset = 0, .x = 0 },
+        .{ .offset = 1, .x = 14 },
+        .{ .offset = 3, .x = 14 },
+        .{ .offset = 4, .x = 21 },
+    }, out.items);
+}
+
+test visualNeighbor {
+    // "ab" then two Hebrew letters, which stand reversed: the end of the
+    // text stands at the left of the Hebrew, and the start of the Hebrew at
+    // its right.
+    const list = [_]Edge{ .{ .offset = 0, .x = 0 }, .{ .offset = 1, .x = 7 }, .{ .offset = 2, .x = 28 }, .{ .offset = 4, .x = 21 }, .{ .offset = 6, .x = 14 } };
+    // Rightward on screen from offset 1: 14, which is the end, then 21,
+    // then 28, and nothing past.
+    try testing.expectEqual(6, visualNeighbor(&list, 1, .right));
+    try testing.expectEqual(4, visualNeighbor(&list, 6, .right));
+    try testing.expectEqual(2, visualNeighbor(&list, 4, .right));
+    try testing.expectEqual(null, visualNeighbor(&list, 2, .right));
+    try testing.expectEqual(4, visualNeighbor(&list, 2, .left));
+    try testing.expectEqual(null, visualNeighbor(&list, 0, .left));
+    try testing.expect(!isLeftToRight(&list));
+    try testing.expect(isLeftToRight(list[0..2]));
 }

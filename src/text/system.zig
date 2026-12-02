@@ -45,6 +45,8 @@ pub fn System(comptime Stack: type) type {
         /// resolved last.
         bidi: bidi.Scratch = .empty,
         byte_levels: std.ArrayList(bidi.Level) = .empty,
+        /// The glyphs of a line where they stand on screen, for a caret.
+        placed: std.ArrayList(text.ShapedGlyph) = .empty,
         /// Room for one row in visual order: its glyphs' levels, starts and
         /// advances.
         row_levels: std.ArrayList(bidi.Level) = .empty,
@@ -92,6 +94,7 @@ pub fn System(comptime Stack: type) type {
             system.row_levels.deinit(gpa);
             system.row_xs.deinit(gpa);
             system.row_advances.deinit(gpa);
+            system.placed.deinit(gpa);
             system.ellipses.deinit(gpa);
             system.* = undefined;
         }
@@ -486,6 +489,28 @@ pub fn System(comptime Stack: type) type {
                 return;
             }
             return error.AtlasFull;
+        }
+
+        /// The glyphs of a line that has levels, each moved to where it stands
+        /// on screen with each stretch between hard line breaks on one row,
+        /// as a caret reads them: in the order of the text, with their x
+        /// from the left of the rows. The glyphs are the system's until the
+        /// next call.
+        pub fn visualGlyphs(system: *Self, gpa: Allocator, ref: text.LineRef) Allocator.Error![]const text.ShapedGlyph {
+            const cached = system.lines.at(ref);
+            try system.placed.resize(gpa, cached.glyphs.len);
+            @memcpy(system.placed.items, cached.glyphs);
+            var first: u32 = 0;
+            var x: f32 = 0;
+            for (cached.breaks) |b| {
+                if (!b.mandatory) continue;
+                const row: wrap.Row = .{ .first = first, .end = b.glyph, .x = x, .width = b.x - x };
+                const placed = try system.placeRow(gpa, cached, row, 0);
+                for (system.placed.items[row.first..row.end], placed) |*glyph, at| glyph.x = at;
+                first = b.glyph;
+                x = b.x;
+            }
+            return system.placed.items;
         }
 
         /// Where each glyph of `row` of a line that has levels stands from the
