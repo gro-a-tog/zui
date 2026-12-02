@@ -668,6 +668,7 @@ fn createPipeline(host: *Host, program: Program, shaders: Shaders, is_projective
         .{ .location = 5, .format = vk.VK_FORMAT_R8_UINT, .offset = @offsetOf(Record, "kind") },
         .{ .location = 6, .format = vk.VK_FORMAT_R16_UINT, .offset = @offsetOf(Record, "page") },
         .{ .location = 7, .format = vk.VK_FORMAT_R8G8B8A8_UNORM, .offset = @offsetOf(Record, "end_color") },
+        .{ .location = 8, .format = vk.VK_FORMAT_R8_UINT, .offset = @offsetOf(Record, "padding") },
     };
     const vertex_input: vk.VkPipelineVertexInputStateCreateInfo = .{
         .sType = vk.VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,

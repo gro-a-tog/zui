@@ -35,6 +35,9 @@ layout(location = 4) in vec4 border_color;
 layout(location = 5) in uint kind;
 layout(location = 6) in uint page;
 layout(location = 7) in vec4 end_color;
+// The record's `padding`, which marks a gradient that is a ramp and holds
+// the ramp's shape and flags.
+layout(location = 8) in uint flags;
 
 layout(push_constant) uniform Frame {
     // The size of the target, in logical pixels.
@@ -113,6 +116,11 @@ layout(location = 15) out vec2 plane;
 const uint kind_quad = 0;
 const uint kind_shadow = 3;
 const uint kind_gradient = 4;
+// A gradient record that is a ramp, a span of a gradient of many stops,
+// which only the stages tell apart from a gradient.
+const uint kind_ramp = 5;
+// A quad whose sides have styles, likewise.
+const uint kind_styled = 6;
 
 // The number of steps in a turn of a gradient's angle, as `scene.Record`
 // has it.
@@ -121,6 +129,44 @@ const float angle_steps = 65536.0;
 // The number of fixed-point steps in one logical pixel, as `scene.Record`
 // has it.
 const float fixed_steps = 64.0;
+
+// The steps of a ramp, as `scene.Record.Ramp` has them.
+const float ramp_length_steps = 16.0;
+const float ramp_range_steps = 4096.0;
+const float ramp_turn_steps = 32768.0;
+
+// The relative luminance of WCAG 2, of a color with straight alpha.
+float luminance(vec3 c) {
+    vec3 linear = mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), c));
+    return dot(linear, vec3(0.2126, 0.7152, 0.0722));
+}
+
+// WebKit's `Color::lightened` and `Color::darkened`.
+vec4 lightened(vec4 c) {
+    if (c.r == 0.0 && c.g == 0.0 && c.b == 0.0) return vec4(vec3(84.0 / 255.0), c.a);
+    float v = max(c.r, max(c.g, c.b));
+    return vec4(c.rgb * (min(1.0, v + 0.33) / v), c.a);
+}
+vec4 darkened(vec4 c) {
+    if (c == vec4(1.0)) return vec4(vec3(171.0 / 255.0), 1.0);
+    float v = max(c.r, max(c.g, c.b));
+    return vec4(c.rgb * max(0.0, (v - 0.33) / v), c.a);
+}
+
+// The color an inset, outset, groove or ridge border shows on a side that
+// sinks, or rises when `darker` is false, as WebKit's
+// `calculateBorderStyleColor` shades it.
+vec4 shade(vec4 c, bool darker) {
+    float l = luminance(c.rgb);
+    if (l <= 0.014443844) return darker ? lightened(c) : lightened(lightened(c));
+    if (darker) return darkened(c);
+    return l > 0.83077 ? c : lightened(c);
+}
+
+// A signed number of `steps` from 16 bits as the record holds them.
+float signed16(uint bits) {
+    return float(int(bits) - (bits >= 32768u ? 65536 : 0));
+}
 
 // The largest share of a pixel that a rectangle of this half size can cover.
 // A signed distance alone would report a sliver as half covered.
@@ -150,6 +196,8 @@ void main() {
     // A shadow with no blur or no area is drawn as the shape it is.
     bool is_blurred = kind == kind_shadow && b.x != 0u && min(size.x, size.y) > 0.0;
     record_kind = kind == kind_shadow && !is_blurred ? kind_quad : kind;
+    if (kind == kind_gradient && flags != 0u) record_kind = kind_ramp;
+    if (kind == kind_quad && page != 0u) record_kind = kind_styled;
 
     texel = vec2(0.0);
     texel_bounds = vec4(0.0);
@@ -165,7 +213,7 @@ void main() {
     cuts = uvec2(0);
     plane = vec2(0.0);
 
-    if (record_kind == kind_quad || record_kind == kind_gradient) {
+    if (record_kind == kind_quad || record_kind == kind_gradient || record_kind == kind_ramp || record_kind == kind_styled) {
         vec2 half_size = size * (frame.scale * 0.5);
         vec2 center = (origin + size * 0.5) * frame.scale;
         float to_device = frame.scale / fixed_steps;
@@ -185,6 +233,30 @@ void main() {
         // the centers of some of those lie just outside the rectangle.
         corner += (unit * 2.0 - 1.0) * (0.5 / frame.scale);
 
+        if (record_kind == kind_styled) {
+            // The border's color as each side's style shades it, over the
+            // background: darker in `fill_end` and lighter in `band_end`.
+            vec4 dark = shade(border_color, true);
+            vec4 light = shade(border_color, false);
+            fill_end = (vec4(dark.rgb * dark.a, dark.a) + tint * (1.0 - dark.a)) * frame.opacity;
+            band_end = (vec4(light.rgb * light.a, light.a) + tint * (1.0 - light.a)) * frame.opacity;
+        }
+        if (record_kind == kind_ramp) {
+            // `record.frag` says where each of the ramp's values is: the
+            // origin and the sizes in device pixels, in `texel_bounds`, and
+            // the range, the angle and the flags, in `inner`.
+            uint shape = flags & 3u;
+            vec2 ramp_origin = (origin + vec2(signed16(b.x), signed16(b.y)) / ramp_length_steps) * frame.scale;
+            vec2 ramp_size = shape == 2u ? vec2(float(b.z) / ramp_turn_steps, 0.0) : vec2(b.zw) / ramp_length_steps * frame.scale;
+            texel_bounds = vec4(ramp_origin, ramp_size);
+            uvec4 range_bytes = uvec4(round(border_color * 255.0));
+            float t0 = signed16(range_bytes.x | (range_bytes.y << 8)) / ramp_range_steps;
+            float t1 = signed16(range_bytes.z | (range_bytes.w << 8)) / ramp_range_steps;
+            float turn = float(page) / angle_steps;
+            inner = vec4(t0, t1, shape == 1u ? turn : (shape == 0u ? turn * 6.28318530717959 : turn), float(flags & 31u));
+            fill_end = vec4(end_color.rgb * end_color.a, end_color.a) * frame.opacity;
+            band = vec4(0.0);
+        }
         if (record_kind == kind_gradient) {
             float angle = float(page) * (6.28318530717959 / angle_steps);
             vec2 direction = vec2(sin(angle), -cos(angle));
@@ -250,7 +322,7 @@ void main() {
     vec2 exact = origin + unit * size;
     vec2 grown = exact;
     vec3 at = vec3(dot(map_x, vec3(exact, 1.0)), dot(map_y, vec3(exact, 1.0)), dot(map_w, vec3(exact, 1.0)));
-    bool is_grown = record_kind == kind_quad || record_kind == kind_gradient || is_blurred;
+    bool is_grown = record_kind == kind_quad || record_kind == kind_gradient || record_kind == kind_ramp || record_kind == kind_styled || is_blurred;
     // A corner behind the viewer has no screen to measure on, and the
     // rasterizer cuts the quad where w is zero.
     if (is_grown && at.z > 0.0) {

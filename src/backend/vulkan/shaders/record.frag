@@ -38,6 +38,8 @@ const uint kind_quad = 0;
 const uint kind_glyph = 1;
 const uint kind_shadow = 3;
 const uint kind_gradient = 4;
+const uint kind_ramp = 5;
+const uint kind_styled = 6;
 
 // gpui's approximation of the error function, good to about one part in ten
 // thousand.
@@ -84,6 +86,50 @@ float coverage(vec2 from_corner, vec2 corner_radii, vec2 half_size, float limit)
     // one does, and where both edges of one axis do.
     vec2 along = clamp(0.5 - from_corner, vec2(0.0), span);
     return along.x * along.y;
+}
+
+// The signed distance from a pixel's center to the edge of a rectangle
+// with rounded corners, negative inside, from the terms of `coverage`.
+float edgeDistance(vec2 from_corner, vec2 corner_radii) {
+    vec2 from_center = from_corner + corner_radii;
+    if (min(corner_radii.x, corner_radii.y) > 0.0 && min(from_center.x, from_center.y) > 0.0) {
+        float k0 = length(from_center / corner_radii);
+        float k1 = length(from_center / (corner_radii * corner_radii));
+        return max(k0 * (k0 - 1.0) / k1, max(from_corner.x, from_corner.y));
+    }
+    return max(from_corner.x, from_corner.y);
+}
+
+// Where WebKit's `GraphicsContextSkia::drawLine` starts the dashes of a
+// line `line` long within their pattern of a dash and a gap each `pattern`
+// long, so that they are balanced between its ends.
+float patternOffset(float pattern, float line) {
+    float offset = pattern;
+    float segments = floor(line / pattern);
+    float remainder = line - segments * pattern;
+    bool is_odd = mod(segments, 2.0) == 1.0;
+    if (is_odd && remainder != 0.0) {
+        offset -= remainder / 2.0;
+    } else if (!is_odd) {
+        offset += remainder != 0.0 ? offset - (pattern + remainder) / 2.0 : pattern / 2.0;
+    }
+    return offset;
+}
+
+// How much of a pixel `along` a dashed or dotted side of `side_length` and
+// `width` covers: a whole piece at each corner, then dashes and gaps of one
+// length between them, as `software/Renderer.zig` lays them out after
+// WebKit.
+float dashCoverage(float along, float side_length, float width, bool dotted) {
+    float corner = dotted ? width : min(2.0 * width, max(width, side_length / 3.0));
+    float ends = max(clamp(corner - along + 0.5, 0.0, 1.0), clamp(along - (side_length - corner) + 0.5, 0.0, 1.0));
+    float between = side_length - 2.0 * corner;
+    float pattern = dotted ? width : min(3.0 * width, max(width, between / 3.0));
+    if (between <= pattern + 1.0) return ends;
+    if (along < corner || along > side_length - corner) return ends;
+    float phase = mod(along - corner + patternOffset(pattern, between), 2.0 * pattern);
+    float inside = phase < pattern ? min(phase, pattern - phase) : -min(phase - pattern, 2.0 * pattern - phase);
+    return max(ends, clamp(inside + 0.5, 0.0, 1.0));
 }
 
 // The share of a pixel that a rectangle with rounded corners covers, in a
@@ -145,7 +191,41 @@ void main() {
         at_pixel = point;
     }
 
-    if (record_kind == kind_quad || record_kind == kind_gradient) {
+    if (record_kind == kind_ramp) {
+        // `record.vert` puts the ramp's origin and sizes in `texel_bounds`,
+        // and its range, its angle and its flags in `inner`. The shape is
+        // the quad's, with no border.
+        vec2 from_outer = at_pixel - outer.xy;
+        float covered = is_projective
+            ? coverageInPlane(from_outer, outer.zw, cornerRadius(from_outer), dx, dy)
+            : coverage(abs(from_outer) - outer.zw, vec2(cornerRadius(from_outer)), outer.zw, limits.x);
+        uint flags = uint(inner.w + 0.5);
+        uint shape = flags & 3u;
+        bool repeating = (flags & 4u) != 0u;
+        vec2 from_origin = at_pixel - texel_bounds.xy;
+        float t;
+        if (shape == 0u) {
+            vec2 direction = vec2(sin(inner.z), -cos(inner.z));
+            if (repeating) {
+                t = dot(from_origin, direction) / max(texel_bounds.z, 1e-6);
+            } else {
+                // css-images-3: through the box's center, its ends where
+                // lines across it through the farthest corners cross it.
+                vec2 box_size = texel_bounds.zw;
+                float line = max(abs(box_size.x * direction.x) + abs(box_size.y * direction.y), 1e-6);
+                t = dot(from_origin - box_size * 0.5, direction) / line + 0.5;
+            }
+        } else if (shape == 1u) {
+            t = length(from_origin / max(texel_bounds.zw, vec2(1e-6))) - inner.z;
+        } else {
+            float turn = atan(from_origin.x, -from_origin.y) / 6.28318530717959;
+            t = mod(turn - inner.z, 1.0) / max(texel_bounds.z, 1e-6);
+        }
+        if (repeating) t -= floor(t);
+        bool is_inside = ((flags & 8u) != 0u || t >= inner.x) && ((flags & 16u) != 0u || t < inner.y);
+        float share = inner.y > inner.x ? clamp((t - inner.x) / (inner.y - inner.x), 0.0, 1.0) : (t >= inner.y ? 1.0 : 0.0);
+        pixel = is_inside ? mix(fill, fill_end, share) * covered : vec4(0.0);
+    } else if (record_kind == kind_quad || record_kind == kind_gradient || record_kind == kind_styled) {
         vec2 from_outer = at_pixel - outer.xy;
         float outer_coverage = is_projective
             ? coverageInPlane(from_outer, outer.zw, cornerRadius(from_outer), dx, dy)
@@ -156,15 +236,69 @@ void main() {
         // meet there. In a plane the corner is round, less the wider of the
         // two.
         vec2 from_inner = at_pixel - inner.xy;
-        vec2 width = vec2(
+        vec2 width_at = vec2(
             from_inner.x < 0.0 ? widths.w : widths.y,
             from_inner.y < 0.0 ? widths.x : widths.z);
         float inner_coverage = min(outer_coverage, is_projective
-            ? coverageInPlane(from_inner, inner.zw, max(cornerRadius(from_inner) - max(width.x, width.y), 0.0), dx, dy)
-            : coverage(abs(from_inner) - inner.zw, max(cornerRadius(from_inner) - width, 0.0), inner.zw, limits.y));
+            ? coverageInPlane(from_inner, inner.zw, max(cornerRadius(from_inner) - max(width_at.x, width_at.y), 0.0), dx, dy)
+            : coverage(abs(from_inner) - inner.zw, max(cornerRadius(from_inner) - width_at, 0.0), inner.zw, limits.y));
 
         vec4 background = fill;
         vec4 border = band;
+        if (record_kind == kind_styled && outer_coverage > inner_coverage) {
+            // The side whose edge is nearest, as a share of its width, the
+            // top or the left on a tie, as `software/Renderer.zig` says.
+            vec2 box_min = outer.xy - outer.zw;
+            vec2 box_max = outer.xy + outer.zw;
+            vec4 distances = vec4(at_pixel.y - box_min.y, box_max.x - at_pixel.x, box_max.y - at_pixel.y, at_pixel.x - box_min.x);
+            int side = 0;
+            float best = 1e30;
+            int order[4] = int[4](0, 3, 1, 2);
+            for (int i = 0; i < 4; i++) {
+                int candidate = order[i];
+                if (widths[candidate] <= 0.0) continue;
+                float share = distances[candidate] / widths[candidate];
+                if (share < best) {
+                    best = share;
+                    side = candidate;
+                }
+            }
+            float width = widths[side];
+            // How far into the border the point is, along the way from the
+            // outer shape to the inner one.
+            float into = -edgeDistance(abs(from_outer) - outer.zw, vec2(cornerRadius(from_outer)));
+            float out_of = edgeDistance(abs(from_inner) - inner.zw, max(cornerRadius(from_inner) - width_at, 0.0));
+            float across = into + out_of > 0.0 ? width * clamp(into / (into + out_of), 0.0, 1.0) : 0.0;
+            float along = (side == 0 || side == 2) ? at_pixel.x - box_min.x : at_pixel.y - box_min.y;
+            float side_length = (side == 0 || side == 2) ? box_max.x - box_min.x : box_max.y - box_min.y;
+            uint style = (uint(layer + 0.5) >> (4u * uint(side))) & 15u;
+            // One less than `style.BorderStyle`: 0 none, 1 hidden, 2 solid,
+            // 3 dashed, 4 dotted, 5 double, 6 groove, 7 ridge, 8 inset, 9
+            // outset.
+            style -= 1u;
+            bool is_top_left = side == 0 || side == 3;
+            float shown = 1.0;
+            vec4 color = band;
+            if (style <= 1u) {
+                shown = 0.0;
+            } else if (style == 3u || style == 4u) {
+                shown = dashCoverage(along, side_length, width, style == 4u);
+            } else if (style == 5u && width >= 3.0) {
+                float outer_stripe = floor(width / 3.0);
+                float inner_start = ceil(width * 2.0 / 3.0);
+                shown = max(clamp(outer_stripe - across + 0.5, 0.0, 1.0), clamp(across - inner_start + 0.5, 0.0, 1.0));
+            } else if (style == 8u || style == 9u) {
+                color = (is_top_left == (style == 8u)) ? fill_end : band_end;
+            } else if (style == 6u || style == 7u) {
+                bool outer_darker = is_top_left == (style == 6u);
+                vec4 outer_color = outer_darker ? fill_end : band_end;
+                vec4 inner_color = outer_darker ? band_end : fill_end;
+                color = mix(inner_color, outer_color, clamp(width / 2.0 - across + 0.5, 0.0, 1.0));
+            }
+            // The background reaches under the border, and the side's color
+            // shows over it where its style says.
+            border = mix(background, color, shown);
+        }
         if (record_kind == kind_gradient) {
             // The border over a mix of two colors is the mix of the border
             // over each.
@@ -173,6 +307,8 @@ void main() {
             border = mix(band, band_end, t);
         }
         pixel = background * inner_coverage + border * (outer_coverage - inner_coverage);
+        // A styled border's background reaches under it, where `border`
+        // already holds it.
     } else if (record_kind == kind_shadow) {
         // `record.vert` says where each of the shadow's values is. In a
         // plane the blur is measured there.
