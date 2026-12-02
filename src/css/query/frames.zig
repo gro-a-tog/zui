@@ -396,18 +396,32 @@ test "container query units resolve from the nearest container's content box, an
 test "container query units with no container measure the window" {
     var window: TestWindow = try .init(testing.allocator, testing.io, Swatch, .{}, .{
         .size = .{ .w = 400, .h = 300 },
-        .sheet = ".swatch { width: 10cqw; height: 5cqh; min-width: max(1cqw, 2px) }",
+        .sheet = ".swatch { width: 10cqw; height: 5cqh; min-width: max(1cqw, 50px) }",
     });
     defer window.deinit();
     try window.frame();
-    try testing.expectEqual(geometry.Rect{ .x = 0, .y = 0, .w = 40, .h = 15 }, window.core.views.items(.tape)[0].nodes.items(.rect)[0]);
+    // `max()` takes the larger of its arguments, each a blend of the
+    // container's sizes (css-values-4 §comp-func): 50px over 4px, then the
+    // width of 60px over 50px.
+    try testing.expectEqual(geometry.Rect{ .x = 0, .y = 0, .w = 50, .h = 15 }, window.core.views.items(.tape)[0].nodes.items(.rect)[0]);
     try resize(&window, 600, 200, 1);
     try testing.expectEqual(geometry.Rect{ .x = 0, .y = 0, .w = 60, .h = 10 }, window.core.views.items(.tape)[0].nodes.items(.rect)[0]);
     try testing.expectEqual(0, window.core.stats.views_rendered);
-    // `max()` of a container's size is no blend of its sizes.
-    const skipped = window.core.styles.?.rules.skipped;
-    try testing.expectEqual(1, skipped.len);
-    try testing.expectEqual(.context, skipped[0].reason);
+    try testing.expectEqual(0, window.core.styles.?.rules.skipped.len);
+}
+
+test "min() of container query units takes the smaller of its arguments as the container changes" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Swatch, .{}, .{
+        .size = .{ .w = 400, .h = 300 },
+        .sheet = ".swatch { width: min(20cqw, calc(100px + 1cqh)); height: 10px }",
+    });
+    defer window.deinit();
+    try window.frame();
+    // 80px under 103px.
+    try testing.expectEqual(80, window.core.views.items(.tape)[0].nodes.items(.rect)[0].w);
+    try resize(&window, 800, 200, 1);
+    // 160px over 102px.
+    try testing.expectEqual(102, window.core.views.items(.tape)[0].nodes.items(.rect)[0].w);
 }
 
 test "a style() query reads the custom property its container computes, as it inherits, css-conditional-5 §style-container" {

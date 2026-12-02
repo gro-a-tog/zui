@@ -1284,6 +1284,58 @@ pub const Box = struct {
     /// Where a cell's content sits in its rows: CSS's `vertical-align` on a
     /// cell. An element inside a paragraph takes `Ui.alignInline` instead.
     vertical_align: VerticalAlign = .baseline,
+    /// The fields that `with` put over the box, which a sheet read at run
+    /// time takes as the element's own declarations even where they hold
+    /// zui's default, as CSS takes a style attribute (css-cascade-5
+    /// §style-attr). A field outside it is the element's own where it
+    /// differs from its default: a box literal fills every field it does
+    /// not name with the default, so the value alone cannot tell a field
+    /// written at its default from one left. `attachedBit` names the bits.
+    ///
+    /// Bytes, not one integer, so that the set fills the six bytes at the
+    /// end of the box that its alignment would leave empty, and the box
+    /// keeps its size.
+    attached: Attached = .empty,
+
+    /// One bit for each entry of `attachable`.
+    pub const Attached = std.bit_set.Array(u8, attachable.len);
+
+    /// The fields that a sheet read at run time sets, and the parts of the
+    /// border, which it sets one by one, in the order of the bits of
+    /// `Attached`. The fields of one entry share a bit, as `width_offset`
+    /// holds a part of the width.
+    ///
+    /// A field that holds an optional, such as `shadow` or `grid`, has no
+    /// entry: any value but null is one the element set, so it holds over a
+    /// sheet's rule with no bit, and null leaves it to the sheet. Without
+    /// them the set fits in the box's spare bytes.
+    pub const attachable = [_][]const []const u8{
+        &.{"direction"},                 &.{"align_main"},       &.{"align_cross"},      &.{ "width", "width_offset" },
+        &.{ "height", "height_offset" }, &.{"padding"},          &.{"gap"},              &.{"line_gap"},
+        &.{"reverse"},                   &.{"wrap"},             &.{"align_content"},    &.{"align_self"},
+        &.{"flex"},                      &.{"order"},            &.{"margin"},           &.{"min_width"},
+        &.{"max_width"},                 &.{"min_height"},       &.{"max_height"},       &.{"aspect_ratio"},
+        &.{"box_sizing"},                &.{"justify_self"},     &.{"background"},       &.{"border.widths"},
+        &.{"border.color"},              &.{"border.styles"},    &.{"border.colors"},    &.{"radius"},
+        &.{"opacity"},                   &.{"backgrounds"},      &.{"filter"},           &.{"backdrop_filter"},
+        &.{"blend"},                     &.{"transform_origin"}, &.{"transform_style"},  &.{"perspective_origin"},
+        &.{"backface_visibility"},       &.{"cursor"},           &.{ "clip", "scroll" }, &.{"display"},
+        &.{"position"},                  &.{"float"},            &.{"clear"},            &.{"table_layout"},
+        &.{"border_collapse"},           &.{"border_spacing"},   &.{"vertical_align"},
+    };
+
+    /// The bit of `attached` that stands for `path`, a field of the box or
+    /// a part of its border as `border.color`, or null for a field that no
+    /// sheet sets, such as `id` or `hover`, or that holds an optional.
+    pub fn attachedBit(comptime path: []const u8) ?usize {
+        return comptime bit: {
+            @setEvalBranchQuota(walk_quota * 4);
+            for (attachable, 0..) |entry, i| {
+                for (entry) |name| if (std.mem.eql(u8, name, path)) break :bit i;
+            }
+            break :bit null;
+        };
+    }
 
     /// Whether the element declares a position or a level, which is whether
     /// the tape keeps a `Tape.Position` for it.
@@ -1406,13 +1458,31 @@ pub const Box = struct {
     /// fields the partial sets change: `.with(.{ .border = .{ .color = c } })`
     /// keeps the box's border widths. Every other field is replaced whole.
     ///
+    /// The fields the partial sets join `attached`, so that each holds over
+    /// a sheet's normal rule even at zui's default, as a style attribute
+    /// does.
+    ///
     /// A merge whose values are all known at compile time folds into one
     /// constant where the compiler evaluates it: in a container-level
     /// declaration, or behind `comptime` in a body. Inline, so that a merge
     /// in a body with a partial known only at run time writes only the
     /// fields it sets.
     pub inline fn with(box: Box, partial: Partial(Box)) Box {
-        return overlay(Box, box, partial);
+        @setEvalBranchQuota(walk_quota * 4 * @typeInfo(Box).@"struct".field_names.len);
+        var result = overlay(Box, box, partial);
+        var attached = box.attached;
+        inline for (@typeInfo(Box).@"struct".field_names, @typeInfo(Box).@"struct".field_types) |name, Field| {
+            if (comptime Field == Border) {
+                inline for (@typeInfo(Border).@"struct".field_names) |part| {
+                    if (comptime attachedBit(name ++ "." ++ part)) |bit| if (@field(partial.border, part) != null) attached.set(bit);
+                }
+            } else if (comptime !isStyles(Field)) {
+                if (comptime attachedBit(name)) |bit| if (@field(partial, name) != null) attached.set(bit);
+            }
+        }
+        if (partial.attached) |more| attached = attached.unionWith(more);
+        result.attached = attached;
+        return result;
     }
 };
 
@@ -1707,7 +1777,12 @@ test "a box points at its grid lines, its insets and its outline, which a partia
     // A partial that sets none keeps what the box points at, and one that
     // sets a placement replaces it whole, as it replaced the value whole
     // when the box held it.
-    try std.testing.expectEqual(base, base.with(.{ .padding = .all(2) }).with(.{ .padding = .all(0) }));
+    var padded = base.with(.{ .padding = .all(2) }).with(.{ .padding = .all(0) });
+    // The padding the partials set is the element's own, which `attached`
+    // names.
+    try std.testing.expect(padded.attached.isSet(Box.attachedBit("padding").?));
+    padded.attached = .empty;
+    try std.testing.expectEqual(base, padded);
     const moved = base.with(.{ .grid_column = &.lines(2, 4), .grid_row = &.span(2), .inset = &.{ .left = .{ .fixed = 1 } } });
     try std.testing.expectEqual(grid.Placement.lines(2, 4), moved.grid_column.?.*);
     try std.testing.expectEqual(grid.Placement.span(2), moved.grid_row.?.*);

@@ -1,0 +1,31 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* A rule inside @scope applies to the elements in the scope of each
+   scoping root, the root among them, and not past a limit. Where two
+   scopes reach one element, the nearer root wins over the order of the
+   rules, and any scope over no scope. */
+.page { padding: 20px; gap: 16px; flex-direction: row; }
+.card { padding: 10px; gap: 8px; background-color: #e5e7eb; }
+.content { padding: 6px; background-color: #fde68a; }
+.box { width: 40px; height: 24px; background-color: #9ca3af; }
+.light, .dark { padding: 6px; gap: 6px; }
+@scope (.card) to (.content) {
+  :scope { border: 4px solid #1e3a8a; }
+  .box { background-color: #3b82f6; }
+}
+@scope (.dark) { .box { background-color: #111827; } }
+@scope (.light) { .box { background-color: #f59e0b; } }
+</style>
+<div class="page">
+  <div class="card"><div class="box"></div><div class="content"><div class="box"></div></div></div>
+  <div class="box"></div>
+  <div class="light"><div class="dark"><div class="box"></div></div><div class="box"></div></div>
+</div>

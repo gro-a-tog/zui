@@ -470,8 +470,11 @@ fn textStyle(ui: *Ui) style.Inherited.Resolved {
 /// group, as when its props change, where a view whose body did not read
 /// it is restyled with no body.
 ///
-/// What a sheet gives the elements of the running body itself is not in
-/// it, since a sheet applies once the bodies have run.
+/// Inside the running body's own elements, it holds what the last restyle
+/// gave the innermost open element, a sheet's values among them. A sheet
+/// applies once the bodies have run, so when the restyle of this frame
+/// gives that element other values, the body runs again in the same frame
+/// and reads them.
 pub fn inherited(ui: *Ui) style.Inherited.Resolved {
     if (ui.err != null) return .{};
     const core = ui.core;
@@ -486,7 +489,27 @@ pub fn inherited(ui: *Ui) style.Inherited.Resolved {
 fn inheritedGroup(ui: *Ui) Allocator.Error!inherit.Group {
     const core = ui.core;
     const declared: inherit.Group = if (ui.scope_depth != 0) ui.currentGroup() else .defaults;
-    if (core.styles == null) return declared;
+    const styles = core.styles orelse return declared;
+    const opened = core.open.items;
+    if (opened.len > ui.base) {
+        const node = opened[opened.len - 1].node;
+        if (styles.groupAt(ui.current, node)) |group| {
+            if (ui.mode == .render) try styles.noteRead(core, ui.current, node, group);
+            return group;
+        }
+        // No restyle reached the element yet: the restyle of this frame
+        // compares what the body reads below with what it computes.
+        const below = try ui.declaredGroup();
+        if (ui.mode == .render) try styles.noteRead(core, ui.current, node, below);
+        return below;
+    }
+    return ui.declaredGroup();
+}
+
+/// The group the slot of the running body's view hands it, with what the
+/// body's own elements declared with `styleText` over it.
+fn declaredGroup(ui: *Ui) Allocator.Error!inherit.Group {
+    const core = ui.core;
     // The slot's group holds a sheet's values, and this body's elements go
     // over it.
     var group = core.handed.items[ui.current].group;
@@ -2111,6 +2134,8 @@ inline fn append(ui: *Ui, kind: Tape.Kind, declared: style.Box) Allocator.Error!
         try ui.appendTarget(target);
     }
     if (box.isSelectable()) try ui.appendSelectable(index, box.tag, box.classes, box.attributes, box.states);
+    // A text and an icon put no fields over a box.
+    if (kind == .box or kind == .slot) if (!box.attached.eql(.empty)) try ui.appendAttached(index, box.attached);
     if (box.isClip()) try ui.appendClip(index, key, box.scroll);
     if (box.hasDecor()) try ui.appendDecor(.init(index, box));
     if (box.isFlexbox()) try ui.appendFlexbox(.init(index, box));
@@ -2118,6 +2143,14 @@ inline fn append(ui: *Ui, kind: Tape.Kind, declared: style.Box) Allocator.Error!
     if (box.hasTransform()) try ui.appendTransform(.init(index, box));
     if (box.isPositioned()) try ui.appendPosition(.init(index, box), box.dismiss, box.autofocus);
     return .{ .index = index, .key = key };
+}
+
+/// Keeps which fields an element put over its box with `style.Box.with`.
+/// Out of line for the reason `appendTarget` is.
+noinline fn appendAttached(ui: *Ui, index: u32, fields: style.Box.Attached) Allocator.Error!void {
+    // Only a sheet reads it, and an event pass restyles nothing.
+    if (ui.mode == .event) return;
+    try ui.tape.declareAttached(ui.core.gpa, index, fields);
 }
 
 /// Keeps what an element declared of flexbox. Out of line for the reason

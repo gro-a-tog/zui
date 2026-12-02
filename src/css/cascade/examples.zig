@@ -294,12 +294,13 @@ test "color reaches the texts inside the element, and loses to what is nearer to
     try testing.expectEqual(Color.rgb(0x020202), textColor(&window, .named("forced")));
 }
 
-test "rules inside a condition no lane decides apply nothing" {
+test "a rule inside @starting-style applies nothing to the computed style, and one inside @scope applies in its scope" {
     const root: Element = .{ .box = .{ .id = .named("a"), .classes = classes(&.{"a"}) } };
-    var window = try open(&root, "@scope (.a) { .a { gap: 3px } } @starting-style { .a { gap: 4px } } .a { padding: 1px }");
+    var window = try open(&root, "@scope (.a) { .a { gap: 3px } } @starting-style { .a { padding: 4px } } .a { padding: 1px }");
     defer window.deinit();
     const a = computed(&window, .named("a"));
-    try testing.expectEqual(0, a.row_gap.px);
+    // The scoping root is in its own scope.
+    try testing.expectEqual(3, a.row_gap.px);
     try testing.expectEqual(Edges.all(1), a.padding);
 }
 

@@ -452,6 +452,11 @@ pub const Inherited = struct {
     /// kept apart from `declared`, which the cascade compares for every
     /// element, and which it made 2% dearer in the benchmark's sheet scenes.
     direction: ?text.bidi.Direction = null,
+    /// The fields it put over its box with `style.Box.with`, which a sheet
+    /// read at run time takes as its own declarations even where they hold
+    /// zui's default. A list of its own cost every view that keeps its
+    /// tape, sheet or none, which the benchmark's text scene showed.
+    attached: style.Box.Attached = .empty,
 };
 
 /// An element that input can reach: what it declared past layout and paint.
@@ -1938,6 +1943,13 @@ pub fn inheritedOf(tape: *const Tape, node: u32) ?style.Inherited {
 
 fn orderInherited(node: u32, record: Inherited) std.math.Order {
     return std.math.order(node, record.node);
+}
+
+/// Keeps the fields that element `node` put over its box with
+/// `style.Box.with`, in its record of what it hands down.
+pub fn declareAttached(tape: *Tape, gpa: Allocator, node: u32, fields: style.Box.Attached) Allocator.Error!void {
+    const record = try tape.inheritedRecord(gpa, node);
+    record.attached = fields;
 }
 
 /// The record of the element at `node`, as an index into `accessibles`, or
