@@ -21,5 +21,8 @@
         .{ .name = "paragraph cold", .instructions_per_frame = 5017399 },
         .{ .name = "paragraph warm", .instructions_per_frame = 1187452 },
         .{ .name = "paragraph unchanged", .instructions_per_frame = 153914 },
+        .{ .name = "sheet apply", .instructions_per_frame = 111711163 },
+        .{ .name = "sheet class", .instructions_per_frame = 1737438 },
+        .{ .name = "sheet hover", .instructions_per_frame = 10499 },
     },
 }
