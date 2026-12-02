@@ -3344,6 +3344,8 @@ noinline fn paintSpatial(
 ) @TypeOf(system.*).Error!void {
     // A scroll moves this segment's runs by their indices again.
     forgetStacking(&scene.segments.items[index]);
+    // What its contexts showed goes, wherever the paint puts them now.
+    if (scene.has_damage and index < scene.spatial.items.len) damageContexts(scene, index);
     _ = try prepareTables(tape, scene.scale);
     placePlanes(tape);
     if (scene.spatial.items.len <= index) try scene.spatial.appendNTimes(gpa, .{}, index + 1 - scene.spatial.items.len);
@@ -3370,6 +3372,7 @@ noinline fn paintSpatial(
     try paintPlanes(scene, gpa, system, frame, tape, index, segments);
     try animation.takeIn(scene, gpa, tape, index);
     try sortContexts(scene, index);
+    if (scene.has_damage) damageContexts(scene, index);
 }
 
 /// Works out which elements of `tape` that declare something of CSS's 3D
@@ -4480,6 +4483,37 @@ test "a tape with a plane paints nothing of an element whose display is none, an
             try testing.expect(!std.meta.eql(record.color, blue));
         }
     }
+}
+
+/// A panel 100 by 40 turned a quarter about its middle, with a box 20 by 20
+/// that `at` places along it.
+const TurnedBox = struct {
+    pub const Props = struct { at: *const f32 };
+
+    pub fn render(_: *TurnedBox, ui: *Ui, props: Props) !void {
+        const panel = ui.open(.{ .width = .{ .fixed = 100 }, .height = .{ .fixed = 40 }, .direction = .row, .transform = .rotationZ(std.math.pi / 2.0), .background = gray });
+        defer ui.close(panel);
+        ui.close(ui.open(.{ .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 }, .margin = .{ .left = .{ .fixed = props.at.* } }, .background = red }));
+    }
+};
+
+test "a view with a plane that paints again damages where its planes show, before and after" {
+    const Harness = @import("testing.zig").Harness;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var at: f32 = 40;
+    const driver = try harness.openWindow(TurnedBox, .{ .at = &at }, .{ .has_damage = true, .size = .{ .w = 200, .h = 200 } });
+    const scene = &driver.window.core.scene;
+    scene.damage.clear();
+    // Turned a quarter about (50, 20), the box at 60 along the panel shows
+    // from (50, 30) to (70, 50), where the panel's own coordinates would put
+    // it from (60, 0) to (80, 20).
+    at = 60;
+    driver.window.invalidate();
+    try driver.window.frame();
+    try testing.expect(scene.damage.holds(.of(.{ .x = 50, .y = 30, .w = 20, .h = 20 }, scene.scale, scene.pixelSize())));
+    // Where it showed before, from (50, 10) to (70, 30), is new too.
+    try testing.expect(scene.damage.holds(.of(.{ .x = 50, .y = 10, .w = 20, .h = 20 }, scene.scale, scene.pixelSize())));
 }
 
 const Card = struct {
