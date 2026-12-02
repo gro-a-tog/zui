@@ -123,3 +123,48 @@ frames move an offset and run no body, and every fifth or sixth frame runs
 the table's body and the bodies of the rows that came in. The two kinds of
 frame cost different amounts, so zui reports each kind apart, as `inside`
 and `past`. `zig-out/bin/zui-bench table <frames> <warmup>` runs it.
+
+## The paragraph scene
+
+One paragraph of 1,000 words in 50 runs, whose lines a width cuts, in a
+column of a width the app keeps.
+
+| Element | Count | Layout | Paint |
+|---|---|---|---|
+| Root | 1 | Column. Fills the window. No padding. | Nothing. |
+| Paragraph | 1 | Width 600, or 640 in every other frame of `warm`. Its runs lay out on lines as css-inline-3 lays out an inline formatting context, and break where Unicode allows. | Nothing of its own. |
+| Run | 50 | Twenty words, the first of every run after the first with a space before it. 14 pixels. Run `r` is regular, bold, regular, italic, or bold, by `r % 5`. | A glyph for each character that is not a space, black, or `#B91C1C` for `r % 5 == 2`, or `#1D4ED8` for `r % 5 == 4`. |
+
+Each word is two to nine letters from `a` to `z`. A generator seeded with
+the frame's number picks them: the state starts at `seed * 2654435761 + 1`
+modulo 2^32, each step is `state * 1103515245 + 12345` modulo 2^31, a word
+takes a step for its length, `2 + state mod 8`, and a step for each letter,
+`'a' + state mod 26`. These are the words of `.audit/probes/layout-inline`.
+
+| Variant | What changes between frames | What it shows |
+|---|---|---|
+| `cold` | The words, seeded with the frame's number plus one, which no frame showed before. | The cost of a paragraph built from nothing: shaped, broken into lines, laid out and painted. |
+| `warm` | The width, from 600 to 640 and back, which moves every line. | The cost of a paragraph laid out again from the shapes it kept. |
+| `unchanged` | Nothing, and the app's code runs again: zui's body, and gpui's `render` after a notify. | The cost of a paragraph that the app declares again as it was. |
+
+Each side writes the paragraph as a competent user of that library would:
+`ui.openParagraph` with a `ui.write` for each run in zui, and a
+`StyledText` with a `TextRun` for each run in gpui. A sample covers what
+the variant changes reaching the library and the frame it builds.
+
+The two sides shape with different fonts. zui's side runs on the testing
+text stack, as the grid's `text` variant does: each character is a glyph
+half the font size wide, and shaping costs next to nothing. gpui's side
+shapes Liberation Sans with its own text system. So in `cold`, gpui's
+sample holds shaping that zui's leaves out, and the two are no race. In
+`warm` and `unchanged` neither side shapes, zui because its paragraph keeps
+its shapes, gpui because its line layout cache answers. The race in `cold`,
+with Inter on both sides and Chromium and WebKitGTK beside them, is
+`.audit/probes/layout-inline/times.sh`.
+
+zui prints its glyph records as the rectangles of its finished scene. gpui
+prints its glyph sprites when it is built with `scene-census`, and no count
+otherwise. Both print the lines of the last frame, which the fonts make
+differ: about 100 in zui at 600 pixels, where each glyph is 7 pixels wide.
+`zig-out/bin/zui-bench paragraph <cold|warm|unchanged> <frames> <warmup>`
+runs it.

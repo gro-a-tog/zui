@@ -1293,6 +1293,94 @@ test "a warm frame with a paragraph allocates nothing" {
     try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
 }
 
+/// A view whose root holds one paragraph as wide as `width` points at, in
+/// a 16 pixel font whose glyphs the testing stack makes 8 wide: runs of
+/// 31 letters and spaces, which a width of 80 cuts into four lines and one
+/// of 120 into two.
+const Resized = struct {
+    pub const Props = struct { width: *const f32 };
+
+    pub fn render(_: *Resized, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill });
+        defer ui.close(root);
+        const p = ui.openParagraph(.{ .width = .{ .fixed = props.width.* } }, .{});
+        defer ui.closeParagraph(p);
+        ui.styleText(.{ .size = 16 });
+        ui.write("aaa bbb ccc ", .{});
+        ui.write("ddd eee", .{ .weight = .bold });
+        ui.write(" fff ggg hhh", .{});
+    }
+};
+
+test "a paragraph keeps its glyph records while its lines stand, and makes them again for the lines that move" {
+    var width: f32 = 80;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Resized, .{ .width = &width }, .{});
+    defer window.deinit();
+    try window.frame();
+    const kept = &window.core.tapeOf(Core.root).paragraphScratch().?.kept.items[0];
+    try testing.expectEqual(4, kept.lines.lines.items.len);
+    const lookups = window.text.atlas.lookups;
+    const layouts = kept.layouts;
+
+    // The body runs again and declares the same paragraph: nothing is laid
+    // out again and no record is made again.
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(1, window.core.stats.views_rendered);
+    try testing.expectEqual(layouts, kept.layouts);
+    try testing.expectEqual(lookups, window.text.atlas.lookups);
+
+    // A width that cuts the same lines lays the paragraph out again, and
+    // every line keeps its records.
+    width = 84;
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(layouts + 1, kept.layouts);
+    try testing.expectEqual(4, kept.lines.lines.items.len);
+    try testing.expectEqual(lookups, window.text.atlas.lookups);
+
+    // A width that moves the lines makes the records of each line again:
+    // 24 glyphs that are not spaces, on two lines.
+    width = 120;
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(2, kept.lines.lines.items.len);
+    try testing.expect(window.text.atlas.lookups > lookups);
+    const rects = try glyphRects(&window, testing.allocator);
+    defer testing.allocator.free(rects);
+    try testing.expectEqual(24, rects.len);
+    // "eee" starts the second line, 16 pixels down: the fourth run's glyphs
+    // come after the twelve of "aaa bbb ccc ddd".
+    try testing.expectEqual(0, rects[12].x);
+    try testing.expectEqual(rects[0].y + 16, rects[12].y);
+}
+
+test "a warm frame that cuts a paragraph into other lines allocates nothing" {
+    var failing: std.testing.FailingAllocator = .init(testing.allocator, .{});
+    var width: f32 = 80;
+    var window: TestWindow = try .init(failing.allocator(), testing.io, Resized, .{ .width = &width }, .{});
+    defer window.deinit();
+    // Records are made in a spare list and swapped in, so each of the two
+    // lists grows once before the frames settle.
+    for ([_]f32{ 120, 80, 120 }) |next| {
+        width = next;
+        window.invalidate();
+        try window.frame();
+    }
+    const before = failing;
+    const lookups = window.text.atlas.lookups;
+    for (0..8) |frame| {
+        width = if (frame % 2 == 0) 80 else 120;
+        window.invalidate();
+        try window.frame();
+        try testing.expectEqual(1, window.core.stats.views_rendered);
+    }
+    try testing.expect(window.text.atlas.lookups > lookups);
+    try testing.expectEqual(before.allocations, failing.allocations);
+    try testing.expectEqual(before.deallocations, failing.deallocations);
+    try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
+}
+
 const Harness = @import("../testing.zig").Harness;
 
 fn declareLink(ui: *Ui, _: TestProps) void {
