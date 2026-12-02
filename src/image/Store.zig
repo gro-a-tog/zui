@@ -17,6 +17,11 @@
 //! A picture larger than an atlas page is cut into tiles of `tile_size`, each
 //! a cell of its own and a record of its own.
 //!
+//! A sheet names a picture with `url()`, and `named` loads it by that name
+//! the first time: the bytes of a `data:` URL, decoded off the frame, or a
+//! file at that path in `dir`, read off the frame. The store keeps a named
+//! picture for as long as it lives.
+//!
 //! Loads run as tasks of an `Io.Group` and hand their pictures back through
 //! an `Io.Queue`, as `connectMany` in std/Io/net/HostName.zig hands back its
 //! connections. A task then posts `token` to the window's wake queue, and the
@@ -54,6 +59,12 @@ has_warned: bool = false,
 /// The pictures that bodies named by the bytes of their file, by where the
 /// bytes are.
 by_bytes: std.AutoHashMapUnmanaged(Bytes, u32) = .empty,
+/// The pictures that sheets named with `url()`, by the name, of which the
+/// store keeps a copy.
+by_name: std.StringHashMapUnmanaged(u32) = .empty,
+/// Where a name that is not a `data:` URL is a path from. An app whose
+/// sheet names files beside it sets this to the sheet's directory.
+dir: Io.Dir = .cwd(),
 /// The loads under way.
 group: Io.Group = .init,
 /// Where a load hands its picture back. The first load makes it, because it
@@ -184,6 +195,9 @@ pub fn deinit(store: *Store, gpa: Allocator, io: Io) void {
     store.free.deinit(gpa);
     store.retired.deinit(gpa);
     store.by_bytes.deinit(gpa);
+    var names = store.by_name.keyIterator();
+    while (names.next()) |url| gpa.free(url.*);
+    store.by_name.deinit(gpa);
     store.* = undefined;
 }
 
@@ -246,6 +260,76 @@ pub fn decodeBytes(store: *Store, gpa: Allocator, io: Io, wake: ?*Wake, bytes: [
     if (wake) |queue| {
         store.group.async(io, decodeFile, .{ gpa, io, bytes, index, slot.generation, store.arrivalQueue(), queue });
     } else {
+        settle(gpa, slot, image.decode(gpa, bytes));
+    }
+    return index;
+}
+
+/// The slot of the picture a sheet names with `url()`, as `url`: one whose
+/// bytes a `data:` URL holds, in base64 or as they are, decoded off the
+/// frame as `decodeBytes` decodes, or the file at the path `url` in `dir`, read off
+/// the frame as `load` reads one. The first call starts it, and later calls
+/// return the same slot. A `data:` URL whose bytes are not base64 fails as
+/// bytes that are no image do.
+pub fn named(store: *Store, gpa: Allocator, io: Io, wake: ?*Wake, url: []const u8) Allocator.Error!u32 {
+    if (store.by_name.get(url)) |index| return index;
+    try store.by_name.ensureUnusedCapacity(gpa, 1);
+    const key = try gpa.dupe(u8, url);
+    errdefer gpa.free(key);
+    const index = if (dataOf(url)) |data| try store.decodeData(gpa, io, wake, data) else index: {
+        const handle = try store.load(gpa, io, wake, store.dir, url);
+        break :index handle.index();
+    };
+    store.by_name.putAssumeCapacityNoClobber(key, index);
+    return index;
+}
+
+/// The slot of the picture a sheet named `url`, or null when nothing has
+/// asked `named` for it yet.
+pub fn findNamed(store: *const Store, url: []const u8) ?u32 {
+    return store.by_name.get(url);
+}
+
+/// What follows the comma of a `data:` URL, and whether it is base64, or
+/// null for a name that is no `data:` URL.
+const Data = struct { text: []const u8, is_base64: bool };
+
+fn dataOf(url: []const u8) ?Data {
+    if (!std.ascii.startsWithIgnoreCase(url, "data:")) return null;
+    const comma = std.mem.findScalar(u8, url, ',') orelse return null;
+    const header = url["data:".len..comma];
+    return .{ .text = url[comma + 1 ..], .is_base64 = std.ascii.endsWithIgnoreCase(header, ";base64") };
+}
+
+/// Starts to decode the image file that `data` holds, as `decodeBytes`
+/// does, and returns its slot. The bytes of base64 are made here, on the
+/// frame, since the text is a small part of the picture's cost.
+fn decodeData(store: *Store, gpa: Allocator, io: Io, wake: ?*Wake, data: Data) Allocator.Error!u32 {
+    const index = try store.reserve(gpa);
+    const slot = &store.pictures.items[index];
+    slot.state = .loading;
+    const decoder = std.base64.standard.Decoder;
+    const length = if (data.is_base64) decoder.calcSizeForSlice(data.text) catch null else data.text.len;
+    const bytes = gpa.alloc(u8, length orelse 0) catch |err| {
+        store.release(slot, index);
+        return err;
+    };
+    const is_read = if (!data.is_base64) is_read: {
+        @memcpy(bytes, data.text);
+        break :is_read true;
+    } else if (length != null) is_read: {
+        decoder.decode(bytes, data.text) catch break :is_read false;
+        break :is_read true;
+    } else false;
+    if (!is_read) {
+        gpa.free(bytes);
+        settle(gpa, slot, error.InvalidData);
+        return index;
+    }
+    if (wake) |queue| {
+        store.group.async(io, decodeOwned, .{ gpa, io, bytes, index, slot.generation, store.arrivalQueue(), queue });
+    } else {
+        defer gpa.free(bytes);
         settle(gpa, slot, image.decode(gpa, bytes));
     }
     return index;
@@ -472,6 +556,13 @@ fn loadFile(gpa: Allocator, io: Io, dir: Io.Dir, path: []u8, index: u32, generat
 /// window.
 fn decodeFile(gpa: Allocator, io: Io, bytes: []const u8, index: u32, generation: u32, arrivals: *Io.Queue(Arrival), wake: *Wake) Io.Cancelable!void {
     try handBack(gpa, io, .{ .index = index, .generation = generation, .result = image.decode(gpa, bytes) }, arrivals, wake);
+}
+
+/// A decode's task for bytes that it frees once it has decoded them.
+fn decodeOwned(gpa: Allocator, io: Io, bytes: []u8, index: u32, generation: u32, arrivals: *Io.Queue(Arrival), wake: *Wake) Io.Cancelable!void {
+    const result = image.decode(gpa, bytes);
+    gpa.free(bytes);
+    try handBack(gpa, io, .{ .index = index, .generation = generation, .result = result }, arrivals, wake);
 }
 
 fn handBack(gpa: Allocator, io: Io, arrival: Arrival, arrivals: *Io.Queue(Arrival), wake: *Wake) Io.Cancelable!void {

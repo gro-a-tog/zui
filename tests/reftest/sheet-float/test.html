@@ -1,0 +1,36 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Floats and clear from a sheet read at run time: a float at each side, a
+   flow root that narrows between them, blocks that clear one side or both,
+   and a float that clears the one before it. No block's background lies
+   under a float, since WebKit paints a float over the blocks after it and
+   zui paints in the order of the elements. */
+.page { display: flow-root; width: 300px; padding: 10px; background-color: #f1f5f9 }
+.left { float: left; width: 60px; height: 50px; background-color: #3b82f6 }
+.right { float: right; width: 50px; height: 30px; background-color: #f59e0b }
+.beside { display: flow-root; height: 20px; background-color: #fca5a5 }
+.past-right { display: block; clear: right; height: 12px; margin: 4px 0 6px 70px; background-color: #10b981 }
+.past-both { display: block; clear: both; height: 10px; margin-top: 8px; background-color: #0ea5e9 }
+.small { float: left; width: 30px; height: 15px; background-color: #6366f1 }
+.stacked { float: left; clear: left; width: 30px; height: 15px; background-color: #ec4899 }
+.last { display: block; clear: both; height: 8px; background-color: #a78bfa }
+</style>
+<div class="page">
+  <div class="left"></div>
+  <div class="right"></div>
+  <div class="beside"></div>
+  <div class="past-right"></div>
+  <div class="past-both"></div>
+  <div class="small"></div>
+  <div class="stacked"></div>
+  <div class="last"></div>
+</div>

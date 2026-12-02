@@ -168,3 +168,34 @@ otherwise. Both print the lines of the last frame, which the fonts make
 differ: about 100 in zui at 600 pixels, where each glyph is 7 pixels wide.
 `zig-out/bin/zui-bench paragraph <cold|warm|unchanged> <frames> <warmup>`
 runs it.
+
+## The sheet scene
+
+The large grid's 10,101 elements styled by a sheet read at run time,
+which gives them every size, gap, color, border and corner. The elements
+declare classes, and the root, the rows and the box of each row's cells
+declare that they fill the width. Each row is a view, as in `one-cell`.
+
+| Element | Count | Classes | What the sheet gives it |
+|---|---|---|---|
+| Root | 1 | `grid` | Padding 8, gap 2. |
+| Row | 100, each the slot of a view | `row` | Padding 1, background `#202020`, corner radius 4. |
+| Cells | 1 in each row, the first element of its view | `cells` | A row, gap 2. |
+| Cell | 100 in each row | `cell`, `c<index mod 7>`, `hot` where `(row + index) mod 10` is 0, and `on` once a frame of `class` gives it | Height 6, border 1 pixel, corner radius 3, an equal share of the free width at an odd place and width 8 at an even one, and a background by its classes. |
+
+`bench/zui/sheet.zig` holds the sheet. It puts its rules in two layers,
+an `!important` one, `:nth-child()` on the cells and on the rows, a
+descendant combinator from a row to its cells across views, and
+`.cell:hover`, as the sheets of `.audit/probes/css-cascade/` do.
+
+| Variant | What changes between frames | What it shows |
+|---|---|---|
+| `apply` | The window drops its sheet between two frames, unmeasured, and the frame takes it again. A sample is `setSheet` and the frame after it. | The cost of styling every element from a sheet: matching, the cascade, layout and paint. |
+| `class` | One cell gains or loses the class `on`, a different cell each frame. | How much a class change on one element costs: its row's body, the matching and cascade of that row, and its layout and paint. |
+| `hover` | The pointer moves onto another cell, which `.cell:hover` colors. A sample covers handing the move to the library as well as the frame. | The cost of a hover over a rule, which rewrites two records and restyles nothing. |
+
+A finished scene holds one rectangle per row and one per cell, 10,100.
+gpui has no style sheets, so the scene has no gpui side, and `run.sh`
+does not run it. `zig-out/bin/zui-bench sheet <apply|class|hover>
+<frames> <warmup>` runs it, and `zig build bench-check` counts each
+variant.

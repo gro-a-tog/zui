@@ -70,36 +70,42 @@ pub fn resolve(
     entries: []const u32,
     conditional: Input.States,
     now: Input.States,
-    declared: Style,
+    declared: *const Style,
     parent: *Styles.Parent,
     reaches_views: bool,
     scratch: *std.ArrayList(u32),
-) Allocator.Error!Styled {
-    if (try resolveLooks(gpa, rules, entries, conditional, declared, parent, reaches_views, scratch)) |styled| return styled;
-    return .{ .computed = try cascadeIn(gpa, rules, entries, now, declared, parent, scratch), .follows = conditional };
+    styled: *Styled,
+) Allocator.Error!void {
+    if (try resolveLooks(gpa, rules, entries, conditional, declared, parent, reaches_views, scratch, styled)) return;
+    styled.looks = null;
+    styled.follows = conditional;
+    try cascadeIn(gpa, rules, entries, now, declared, parent, scratch, &styled.computed);
 }
 
-/// The rest style and the looks of an element, or null when its states
-/// need more than looks.
+/// Writes to `styled` the rest style and the looks of an element, and
+/// returns whether looks could stand for its states.
 fn resolveLooks(
     gpa: Allocator,
     rules: *const Rules,
     entries: []const u32,
     conditional: Input.States,
-    declared: Style,
+    declared: *const Style,
     parent: *Styles.Parent,
     reaches_views: bool,
     scratch: *std.ArrayList(u32),
-) Allocator.Error!?Styled {
+    styled: *Styled,
+) Allocator.Error!bool {
     for (std.enums.values(Input.State)) |state| {
-        if (conditional.contains(state) and std.mem.findScalar(Input.State, &looked, state) == null) return null;
+        if (conditional.contains(state) and std.mem.findScalar(Input.State, &looked, state) == null) return false;
     }
-    const base = try cascadeIn(gpa, rules, entries, .empty, declared, parent, scratch);
+    const base = &styled.computed;
+    try cascadeIn(gpa, rules, entries, .empty, declared, parent, scratch, base);
     var looks: Looks = .{};
+    var full: Style = undefined;
     for (looked) |state| {
         if (!conditional.contains(state)) continue;
-        const full = try cascadeIn(gpa, rules, entries, .initOne(state), declared, parent, scratch);
-        lookPtr(&looks, state).* = lookOf(&base, &full, reaches_views) orelse return null;
+        try cascadeIn(gpa, rules, entries, .initOne(state), declared, parent, scratch, &full);
+        lookPtr(&looks, state).* = lookAmong(base, &full, reaches_views, reachOf(rules, entries, state)) orelse return false;
     }
     // Both states at once: the looks over each other must give what the
     // cascade gives, which a later rule of the earlier state can break.
@@ -109,28 +115,32 @@ fn resolveLooks(
             if (mask & (@as(usize, 1) << @intCast(bit)) != 0) states.insert(state);
         }
         if (states.count() < 2 or !states.subsetOf(conditional)) continue;
-        const full = try cascadeIn(gpa, rules, entries, states, declared, parent, scratch);
-        const shown = overlay(base, looks, states);
-        if (!isSame(&shown, &full)) return null;
+        try cascadeIn(gpa, rules, entries, states, declared, parent, scratch, &full);
+        const shown = overlay(base.*, looks, states);
+        if (!isSame(&shown, &full)) return false;
     }
-    return .{ .computed = base, .looks = looks };
+    styled.looks = looks;
+    styled.follows = .empty;
+    return true;
 }
 
-/// The cascade of those of `entries` whose states are all in `states`.
+/// Writes to `computed` the cascade of those of `entries` whose states are
+/// all in `states`.
 fn cascadeIn(
     gpa: Allocator,
     rules: *const Rules,
     entries: []const u32,
     states: Input.States,
-    declared: Style,
+    declared: *const Style,
     parent: *Styles.Parent,
     scratch: *std.ArrayList(u32),
-) Allocator.Error!Style {
+    computed: *Style,
+) Allocator.Error!void {
     scratch.clearRetainingCapacity();
     for (entries) |entry| {
         if (rules.index.entries[entry].requires.subsetOf(states)) try scratch.append(gpa, entry);
     }
-    return Styles.cascade(rules, scratch.items, declared, parent);
+    Styles.cascade(rules, scratch.items, declared, parent, computed);
 }
 
 fn lookPtr(looks: *Looks, state: Input.State) *style.Look {
@@ -141,11 +151,36 @@ fn lookPtr(looks: *Looks, state: Input.State) *style.Look {
     };
 }
 
+/// The properties in which the cascade of `entries` in `state` may differ
+/// from their cascade in no state: those that the entries which require
+/// `state` set, and `border-color`, whose initial `currentcolor` a border
+/// width brings in. It is every property when one of those entries sets
+/// what other values read: the color, the font size, the line height or a
+/// custom property.
+fn reachOf(rules: *const Rules, entries: []const u32, state: Input.State) std.EnumSet(Style.Property) {
+    var reach: std.EnumSet(Style.Property) = .empty;
+    for (entries) |entry| {
+        if (!rules.index.entries[entry].requires.contains(state)) continue;
+        if (rules.customsOf(entry).len != 0) return .full;
+        for (rules.applicationsOf(entry)) |application| reach.insert(application.property);
+    }
+    if (reach.contains(.color) or reach.contains(.font_size) or reach.contains(.line_height)) return .full;
+    if (reach.contains(.border_widths)) reach.insert(.border_color);
+    return reach;
+}
+
 /// The look that turns `base` into `full`, or null when they differ in
 /// something a look cannot rewrite.
 pub fn lookOf(base: *const Style, full: *const Style, reaches_views: bool) ?style.Look {
+    return lookAmong(base, full, reaches_views, .full);
+}
+
+/// `lookOf`, comparing only `properties`, which hold every property in
+/// which `base` and `full` may differ.
+fn lookAmong(base: *const Style, full: *const Style, reaches_views: bool, properties: std.EnumSet(Style.Property)) ?style.Look {
     var look: style.Look = .{};
-    for (std.enums.values(Style.Property)) |property| {
+    var each = properties.iterator();
+    while (each.next()) |property| {
         if (base.eqlProperty(full, property)) continue;
         switch (property) {
             .background => look.background = full.background,

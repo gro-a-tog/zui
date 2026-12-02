@@ -589,6 +589,43 @@ pub const Value = union(enum) {
             },
         }
     }
+
+    /// The length, in pixels, and the fraction of its basis that a
+    /// calculation of lengths and percentages computes to, as
+    /// §calc-computed-value keeps such a sum, with what `context` knows of
+    /// the lengths. Null for any other value, for a calculation whose
+    /// `min()`, `max()` or other function only its basis resolves, and for
+    /// one that needs more than `context` knows. Read the value with a
+    /// range that has no bounds, since the sum may fall below one for some
+    /// basis and not for another.
+    pub fn lengthPercentage(value: Value, nodes: []const Node, context: Context) ?LengthPercentage {
+        const calc = switch (value) {
+            .calc => |calc| calc,
+            .numeric => return null,
+        };
+        if (calc.accepts.percentages != .dimension) return null;
+        for (calc.nodes(nodes)) |node| switch (node.tag) {
+            // Type checking lets a percentage be added, negated and scaled
+            // by a number, and nothing more, so these keep it linear.
+            .value, .sum, .product, .negate, .invert => {},
+            else => return null,
+        };
+        var probe = context;
+        probe.percent_basis = 0;
+        const at_none = value.resolve(nodes, probe, calc.accepts) orelse return null;
+        probe.percent_basis = 100;
+        const at_whole = value.resolve(nodes, probe, calc.accepts) orelse return null;
+        return .{ .length = at_none.value, .fraction = (at_whole.value - at_none.value) / 100 };
+    }
+};
+
+/// A length and a fraction of a basis together, which a length-percentage
+/// computes to when it mixes the two (§mixed-percentages).
+pub const LengthPercentage = struct {
+    /// In the canonical unit of a length, pixels.
+    length: f64,
+    /// Of the basis, from 0 to 1 for 0% to 100%.
+    fraction: f64,
 };
 
 /// A math function that did not simplify to one value: its tree, kept in a

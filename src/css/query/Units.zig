@@ -159,6 +159,10 @@ fn numbersOf(value: Style.Value) ?[4]f32 {
             .fixed => |length| .{ length, 0, 0, 0 },
             else => null,
         },
+        .extent => |extent| if (extent.offset != 0) null else switch (extent.sizing) {
+            .fixed => |length| .{ length, 0, 0, 0 },
+            else => null,
+        },
         .basis => |basis| switch (basis) {
             .fixed => |length| .{ length, 0, 0, 0 },
             else => null,
@@ -176,6 +180,7 @@ fn withNumbers(value: Style.Value, numbers: [4]f32) Style.Value {
         .length => .{ .length = numbers[0] },
         .sizing => .{ .sizing = .{ .fixed = numbers[0] } },
         .size => .{ .size = .{ .fixed = numbers[0] } },
+        .extent => .{ .extent = .{ .sizing = .{ .fixed = numbers[0] } } },
         .basis => .{ .basis = .{ .fixed = numbers[0] } },
         .distance => .{ .distance = numbers[0] },
         .edges => .{ .edges = .{ .top = numbers[0], .right = numbers[1], .bottom = numbers[2], .left = numbers[3] } },

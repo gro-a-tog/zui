@@ -61,7 +61,8 @@ pub const Record = extern struct {
     /// For a quad or a gradient, the border widths as fixed-point lengths:
     /// top, right, bottom, left. For a shadow, its blur as a fixed-point
     /// length first, which is twice the standard deviation of the Gaussian,
-    /// and then zeros.
+    /// and then zeros. For an image, the radii of the corners it is cut by,
+    /// as a quad's are, or zeros for square ones.
     b: [4]u16 = @splat(0),
     /// For a quad, the background. For a gradient, the color where its line
     /// starts. For a shadow, its color. For a glyph, the color of the text.

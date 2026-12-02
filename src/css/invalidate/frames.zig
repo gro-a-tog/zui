@@ -69,6 +69,32 @@ test "hover over a rule that changes only a color rewrites records with no body,
     try testing.expectEqual(0, window.core.styles.?.stats.alone);
 }
 
+/// How many quads have a border of `color`.
+fn borderCount(window: *const TestWindow, color: Color) !usize {
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var count: usize = 0;
+    for (records) |record| {
+        if (record.kind == .quad and std.meta.eql(record.border_color, color)) count += 1;
+    }
+    return count;
+}
+
+test "hover over a rule that sets the color moves a border that takes currentcolor with it" {
+    var runs: u32 = 0;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Bar, .{ .runs = &runs }, .{
+        .sheet = bar_sheet ++ " .button { border: 2px solid; color: #000000 } .button:hover { color: #ff0000 }",
+    });
+    defer window.deinit();
+    try window.frame();
+    try testing.expectEqual(3, try borderCount(&window, .rgb(0x000000)));
+
+    try moveTo(&window, 20, 20);
+    try testing.expectEqual(1, try borderCount(&window, .rgb(0xff0000)));
+    try testing.expectEqual(2, try borderCount(&window, .rgb(0x000000)));
+    try testing.expectEqual(1, runs);
+}
+
 test "hover over a rule that changes padding restyles and lays out, and runs no body" {
     var runs: u32 = 0;
     var window: TestWindow = try .init(testing.allocator, testing.io, Bar, .{ .runs = &runs }, .{

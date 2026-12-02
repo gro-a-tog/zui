@@ -3,10 +3,12 @@
 //!
 //! The picture fits the element's content box as `Tape.Image.fit` and
 //! `.position` say, and what of it reaches past the box is cut away, as CSS
-//! cuts a replaced element's content at its content box. Each tile of the
-//! picture is one image record. A tile cut by the box takes the texels under
-//! what is left of it, to the nearest whole texel, since a record names
-//! whole texels.
+//! cuts a replaced element's content at its content box, rounded where the
+//! element's `radius` rounds it (css-backgrounds-3 §corner-clipping). Each
+//! tile of the picture is one image record. A tile cut by the box takes the
+//! texels under what is left of it, to the nearest whole texel, since a
+//! record names whole texels. A tile at a rounded corner of the content box
+//! holds the corner's radius, which the renderer cuts it by.
 //!
 //! It takes the atlas as `text/element.zig` takes its text system, as a
 //! pointer whose type is known, and the element's entry from its decor.
@@ -43,6 +45,8 @@ pub fn paint(
     const nodes = tape.nodes.slice();
     const rect = nodes.items(.rect)[n];
     const insets = nodes.items(.layout)[n].padding;
+    const radii = contentRadii(nodes.items(.paint)[n].radius, insets);
+    const is_round = radii.top_left > 0 or radii.top_right > 0 or radii.bottom_right > 0 or radii.bottom_left > 0;
     const content: Rect = .{
         .x = rect.x + insets.left,
         .y = rect.y + insets.top,
@@ -67,15 +71,53 @@ pub fn paint(
         for (0..columns) |column| {
             const across = span(placed.x, placed.w, scale.w, column, picture.width, content.x, content.w) orelse continue;
             const cell = picture.tiles[row * columns + column];
-            segment.records.appendAssumeCapacity(.image(
+            var record: scene.Record = .image(
                 .{ .x = across.start, .y = down.start, .w = across.length, .h = down.length },
                 .{ .x = cell.rect.x + across.first, .y = cell.rect.y + down.first, .w = across.texels, .h = down.texels },
                 cell.page,
                 entry.tint,
-            ));
+            );
+            if (is_round) record.b = fixedCorners(cornersAt(record.rect, content, radii));
+            segment.records.appendAssumeCapacity(record);
         }
     }
     return shown;
+}
+
+/// The radii of the content box of an element whose border box has
+/// `radii` and whose content box is `insets` inside it: each less the mean
+/// of the two insets that meet at its corner, as `scene/layers.zig` takes a
+/// background's box in from its border box, and never below zero. A record
+/// rounds a corner by one radius, so a corner whose two insets differ is
+/// round where CSS would make it an ellipse.
+fn contentRadii(radii: geometry.Corners, insets: geometry.Edges) geometry.Corners {
+    return .{
+        .top_left = @max(radii.top_left - (insets.top + insets.left) / 2, 0),
+        .top_right = @max(radii.top_right - (insets.top + insets.right) / 2, 0),
+        .bottom_right = @max(radii.bottom_right - (insets.bottom + insets.right) / 2, 0),
+        .bottom_left = @max(radii.bottom_left - (insets.bottom + insets.left) / 2, 0),
+    };
+}
+
+/// The corners of `box`, with `radii`, that `shown`, a tile cut to it,
+/// shares: those keep their radius, and the others are square.
+fn cornersAt(shown: Rect, box: Rect, radii: geometry.Corners) geometry.Corners {
+    const left = shown.x <= box.x + 0.01;
+    const top = shown.y <= box.y + 0.01;
+    const right = shown.x + shown.w >= box.x + box.w - 0.01;
+    const bottom = shown.y + shown.h >= box.y + box.h - 0.01;
+    return .{
+        .top_left = if (top and left) radii.top_left else 0,
+        .top_right = if (top and right) radii.top_right else 0,
+        .bottom_right = if (bottom and right) radii.bottom_right else 0,
+        .bottom_left = if (bottom and left) radii.bottom_left else 0,
+    };
+}
+
+/// `radii` as an image record holds them in `b`: top-left, top-right,
+/// bottom-right, bottom-left, in fixed point.
+fn fixedCorners(radii: geometry.Corners) [4]u16 {
+    return .{ scene.Record.fixed(radii.top_left), scene.Record.fixed(radii.top_right), scene.Record.fixed(radii.bottom_right), scene.Record.fixed(radii.bottom_left) };
 }
 
 /// What one tile covers along one axis: where its record starts and how

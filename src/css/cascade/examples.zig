@@ -248,7 +248,7 @@ test "revert-layer rolls back to the layers before, and past them to zui's defau
     );
     defer window.deinit();
     const div = computed(&window, .named("div"));
-    try testing.expectEqual(style.Sizing{ .fixed = 100 }, div.width);
+    try testing.expectEqual(style.Sizing{ .fixed = 100 }, div.width.sizing);
     // No layer below sets `gap`, so it falls to the user agent origin.
     try testing.expectEqual(0, div.row_gap);
     // From the outer layer, every explicit layer is below: two's wins.
@@ -596,7 +596,7 @@ test "border-width: inherit takes the parent's computed widths, and an unset wid
     defer window.deinit();
     try testing.expectEqual(Edges.all(4.2), computed(&window, .named("b")).border_widths);
     try testing.expectEqual(Edges.all(0), computed(&window, .named("c")).border_widths);
-    try testing.expectEqual(style.Sizing.auto, computed(&window, .named("c")).width);
+    try testing.expectEqual(style.Sizing.auto, computed(&window, .named("c")).width.sizing);
 }
 
 test "an inherited property takes the parent's computed value, not its specified one (css-cascade-4 §inheriting)" {

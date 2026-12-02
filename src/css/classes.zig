@@ -79,6 +79,7 @@ const grid = @import("../layout/grid.zig");
 const space = @import("../space.zig");
 const style = @import("../style.zig");
 const text = @import("../text.zig");
+const inline_layout = @import("../layout/inline.zig");
 const colors = @import("color.zig");
 const properties = @import("properties.zig");
 const query = @import("query.zig");
@@ -89,20 +90,40 @@ const css_values = @import("values.zig");
 const Color = geometry.Color;
 const Token = tokenizer.Token;
 
-/// What one class sets: the fields of an element's box, and the text
-/// properties the texts inside it inherit.
+/// What one class sets: the fields of an element's box, the text
+/// properties the texts inside it inherit, and where it puts its lines or
+/// stands on one.
 pub const Class = struct {
     box: style.Partial(style.Box) = .{},
     text: style.Inherited = .{},
+    line: Line = .{},
 
     /// The class with `over` put over it, field by field, as `style.merge`
     /// puts one partial over another.
     pub inline fn with(class: Class, over: Class) Class {
-        var result: Class = .{ .box = style.merge(style.Box, class.box, over.box), .text = class.text };
+        var result: Class = .{ .box = style.merge(style.Box, class.box, over.box), .text = class.text, .line = class.line };
         inline for (@typeInfo(style.Inherited).@"struct".field_names) |name| {
             if (@field(over.text, name)) |value| @field(result.text, name) = value;
         }
+        inline for (@typeInfo(Line).@"struct".field_names) |name| {
+            if (@field(over.line, name)) |value| @field(result.line, name) = value;
+        }
         return result;
+    }
+};
+
+/// What a class says of lines, null where it says nothing: where a
+/// paragraph puts each of its lines, which `Ui.openParagraph` takes in its
+/// look, and where an element inside a paragraph stands on its line, which
+/// `Ui.alignInline` takes (css-text-3 §text-align-property, css-inline-3
+/// §transverse-alignment).
+pub const Line = struct {
+    text_align: ?inline_layout.TextAlign = null,
+    vertical_align: ?inline_layout.VerticalAlign = null,
+
+    /// The look of a paragraph that this class styles.
+    pub fn look(line: Line) inline_layout.Look {
+        return .{ .text_align = line.text_align orelse .start };
     }
 };
 
@@ -1048,10 +1069,12 @@ const Builder = struct {
             box.border.color = null;
             return;
         }
-        // The style or the color of sides leaves the rest of the border
-        // alone.
+        // The style, the color or the width of sides, and a side of the
+        // padding, leave the rest of the border and of the padding alone.
         if (std.mem.startsWith(u8, mapping.property, "border-") and
-            (std.mem.endsWith(u8, mapping.property, "-style") or std.mem.endsWith(u8, mapping.property, "-color"))) return;
+            (std.mem.endsWith(u8, mapping.property, "-style") or std.mem.endsWith(u8, mapping.property, "-color") or
+                std.mem.endsWith(u8, mapping.property, "-width") or sideOf(mapping.property["border-".len..]) != null)) return;
+        if (std.mem.startsWith(u8, mapping.property, "padding-")) return;
         for (mapping.fields) |name| switch (mapping.target) {
             .box => inline for (@typeInfo(style.Box).@"struct".field_names) |field| {
                 if (eql(u8, name, field)) {
@@ -1065,6 +1088,9 @@ const Builder = struct {
             },
             .inherited => inline for (@typeInfo(style.Inherited).@"struct".field_names) |field| {
                 if (eql(u8, name, field)) @field(entry.class.text, field) = null;
+            },
+            .line => inline for (@typeInfo(Line).@"struct".field_names) |field| {
+                if (eql(u8, name, field)) @field(entry.class.line, field) = null;
             },
         };
     }
@@ -1123,6 +1149,7 @@ const Builder = struct {
         for ([_][]const u8{ "padding", "gap", "row-gap", "column-gap", "border-radius", "font-size" }) |name| {
             if (eql(u8, property, name)) values.percentages = true;
         }
+        if (std.mem.startsWith(u8, property, "padding-")) values.percentages = true;
     }
 
     /// Reads the value of `property` in a state's rule and sets what it maps
@@ -1184,8 +1211,18 @@ const Builder = struct {
         if (eql(u8, property, "padding")) {
             box.padding = values.edges() orelse return false;
         } else if (eql(u8, property, "width") or eql(u8, property, "height")) {
-            const sizing = values.sizing() orelse return false;
-            if (eql(u8, property, "width")) box.width = sizing else box.height = sizing;
+            // A percent sets what it adds too, so that it takes away what
+            // a class under it added. Any other size ignores what a percent
+            // adds.
+            const read = values.boxSize() orelse return false;
+            const is_percent = read.sizing == .percent;
+            if (eql(u8, property, "width")) {
+                box.width = read.sizing;
+                if (is_percent) box.width_offset = read.offset;
+            } else {
+                box.height = read.sizing;
+                if (is_percent) box.height_offset = read.offset;
+            }
         } else if (eql(u8, property, "background-color")) {
             box.background = values.color() orelse return false;
         } else if (eql(u8, property, "background")) {
@@ -1238,6 +1275,40 @@ const Builder = struct {
         } else if (eql(u8, property, "border-radius")) {
             const l = values.lengths() orelse return false;
             box.radius = .{ .top_left = l[0], .top_right = l[1], .bottom_right = l[2], .bottom_left = l[3] };
+        } else if (std.mem.startsWith(u8, property, "padding-")) {
+            box.padding = values.paddingSides(box.padding orelse .{}, property["padding-".len..]) orelse return false;
+        } else if (std.mem.startsWith(u8, property, "border-") and std.mem.endsWith(u8, property, "-width")) {
+            const side = sideOf(property["border-".len .. property.len - "-width".len]).?;
+            var widths = box.border.widths orelse geometry.Edges{};
+            side.set(&widths, values.length() orelse return false);
+            box.border.widths = widths;
+        } else if (std.mem.startsWith(u8, property, "border-") and sideOf(property["border-".len..]) != null) {
+            // A side's shorthand gives what it leaves out its initial value,
+            // as `border` does: no width, `solid`, zui's default, and the
+            // border's own color.
+            const side = sideOf(property["border-".len..]).?;
+            const parts = values.border() orelse return false;
+            var widths = box.border.widths orelse geometry.Edges{};
+            side.set(&widths, parts.width orelse 0);
+            box.border.widths = widths;
+            const at = values.declaration;
+            const named = parts.border_style orelse .solid;
+            switch (side) {
+                inline else => |tag| {
+                    setLonghand(entry, @field(Longhands.Name, "border_" ++ @tagName(tag) ++ "_style"), named, at);
+                    setLonghand(entry, @field(Longhands.Name, "border_" ++ @tagName(tag) ++ "_color"), @as(?Color, parts.color), at);
+                },
+            }
+        } else if (eql(u8, property, "text-align")) {
+            entry.class.line.text_align = values.keyword(inline_layout.TextAlign, &.{
+                .{ "start", .start }, .{ "left", .start },    .{ "end", .end },
+                .{ "right", .end },   .{ "center", .center }, .{ "justify", .justify },
+            }) orelse return false;
+        } else if (eql(u8, property, "vertical-align")) {
+            entry.class.line.vertical_align = values.keyword(inline_layout.VerticalAlign, &.{
+                .{ "baseline", .baseline }, .{ "middle", .middle }, .{ "top", .top },
+                .{ "bottom", .bottom },     .{ "text-top", .top },  .{ "text-bottom", .bottom },
+            }) orelse return false;
         } else if (eql(u8, property, "cursor")) {
             box.cursor = values.cursor() orelse return false;
         } else if (eql(u8, property, "color")) {
@@ -1980,6 +2051,10 @@ pub fn longhandsOf(property: []const u8) []const Longhands.Name {
 const paint_longhands = std.StaticStringMap([]const Longhands.Name).initComptime(.{
     .{ "border", &[_]Longhands.Name{ .border_top_style, .border_right_style, .border_bottom_style, .border_left_style, .border_top_color, .border_right_color, .border_bottom_color, .border_left_color } },
     .{ "border-style", &[_]Longhands.Name{ .border_top_style, .border_right_style, .border_bottom_style, .border_left_style } },
+    .{ "border-top", &[_]Longhands.Name{ .border_top_style, .border_top_color } },
+    .{ "border-right", &[_]Longhands.Name{ .border_right_style, .border_right_color } },
+    .{ "border-bottom", &[_]Longhands.Name{ .border_bottom_style, .border_bottom_color } },
+    .{ "border-left", &[_]Longhands.Name{ .border_left_style, .border_left_color } },
     .{ "border-top-style", &[_]Longhands.Name{.border_top_style} },
     .{ "border-right-style", &[_]Longhands.Name{.border_right_style} },
     .{ "border-bottom-style", &[_]Longhands.Name{.border_bottom_style} },
@@ -2113,6 +2188,40 @@ fn alignContent(alignment: Alignment) ?struct { flex: style.AlignContent, grid: 
 /// The enum field that a CSS keyword names, with `_` for `-`, compared as
 /// CSS compares keywords.
 /// The border style a keyword names, or null.
+/// What a string token says inside its quotes, as a slice of the sheet, or
+/// null for one that holds an escape or ends at the end of the sheet.
+fn unquoted(raw: []const u8) ?[]const u8 {
+    if (raw.len < 2 or raw[raw.len - 1] != raw[0] or std.mem.findScalar(u8, raw, '\\') != null) return null;
+    return raw[1 .. raw.len - 1];
+}
+
+/// A side of a box, as the longhands of `padding` and of a border name it.
+const Side = enum {
+    top,
+    right,
+    bottom,
+    left,
+
+    fn set(side: Side, edges: *geometry.Edges, length: f32) void {
+        switch (side) {
+            inline else => |tag| @field(edges, @tagName(tag)) = length,
+        }
+    }
+};
+
+/// The side that `name` names, physically or as the start or the end of a
+/// line or of the block, or null for any other name.
+fn sideOf(name: []const u8) ?Side {
+    const names = [_]struct { []const u8, Side }{
+        .{ "top", .top },         .{ "right", .right },      .{ "bottom", .bottom },    .{ "left", .left },
+        .{ "block-start", .top }, .{ "inline-end", .right }, .{ "block-end", .bottom }, .{ "inline-start", .left },
+    };
+    for (names) |entry| {
+        if (std.mem.eql(u8, name, entry[0])) return entry[1];
+    }
+    return null;
+}
+
 fn borderStyleOf(raw: []const u8) ?style.BorderStyle {
     const names = [_]struct { []const u8, style.BorderStyle }{
         .{ "none", .none },     .{ "hidden", .hidden }, .{ "solid", .solid },   .{ "dashed", .dashed },
@@ -2291,8 +2400,36 @@ const Values = struct {
         return resolved;
     }
 
+    /// A calculation of lengths and a percentage that the token just read
+    /// starts, as the sum of a length and a fraction that layout resolves,
+    /// which it reads past. Null, with nothing read past the token, for any
+    /// other value and for a sum with no percentage in it.
+    fn calcSum(v: *Values) ?css_values.LengthPercentage {
+        var reader = v.readerAt(v.index - 1);
+        var nodes: [css_values.max_nodes]css_values.Node = undefined;
+        var table: css_values.Table = .{ .nodes = &nodes };
+        const value = css_values.parse(&reader, .length_percentage, &table) orelse return null;
+        const sum = value.lengthPercentage(nodes[0..@min(table.len, nodes.len)], .{ .font = v.font }) orelse return null;
+        if (sum.fraction == 0) return null;
+        v.index = @intCast(reader.index);
+        return sum;
+    }
+
     fn textOf(v: *const Values, token: Token) []const u8 {
         return token.loc.slice(v.sheet.source);
+    }
+
+    /// The URL of an unquoted `url(...)` token: what lies between its
+    /// parentheses, past the whitespace at each end, as a slice of the
+    /// sheet, or null for one that holds an escape, which only a copy
+    /// could decode.
+    fn urlOf(v: *const Values, token: Token) ?[]const u8 {
+        const raw = v.textOf(token);
+        const open = std.mem.findScalar(u8, raw, '(') orelse return null;
+        const inner = std.mem.trim(u8, raw[open + 1 ..], " \t\n\r\x0c");
+        const url = if (std.mem.endsWith(u8, inner, ")")) std.mem.trimEnd(u8, inner[0 .. inner.len - 1], " \t\n\r\x0c") else inner;
+        if (std.mem.findScalar(u8, url, '\\') != null) return null;
+        return url;
     }
 
     fn isKeyword(v: *Values, word: []const u8) bool {
@@ -2367,12 +2504,38 @@ const Values = struct {
         return .{ .top = l[0], .right = l[1], .bottom = l[2], .left = l[3] };
     }
 
-    fn sizing(v: *Values) ?style.Sizing {
-        if (v.isKeyword("auto") or v.isKeyword("fit-content")) return .auto;
+    /// `padding` with the sides that the longhand `padding-<name>` sets put
+    /// over it: one side, or the two of `block` or `inline`, which take one
+    /// length for both or one each. Text runs from left to right and lines
+    /// from top to bottom, so the start of a line is its left.
+    fn paddingSides(v: *Values, padding: geometry.Edges, name: []const u8) ?geometry.Edges {
+        var result = padding;
+        if (std.mem.eql(u8, name, "block") or std.mem.eql(u8, name, "inline")) {
+            const first = v.length() orelse return null;
+            const second = if (v.isEnd()) first else v.length() orelse return null;
+            if (std.mem.eql(u8, name, "block")) {
+                result.top = first;
+                result.bottom = second;
+            } else {
+                result.left = first;
+                result.right = second;
+            }
+            return result;
+        }
+        const side = sideOf(name) orelse return null;
+        side.set(&result, v.length() orelse return null);
+        return result;
+    }
+
+    /// A width or a height: its sizing, and what it adds to a percent,
+    /// which a calculation of a length and a percentage gives.
+    fn boxSize(v: *Values) ?struct { sizing: style.Sizing, offset: f32 = 0 } {
+        if (v.isKeyword("auto") or v.isKeyword("fit-content")) return .{ .sizing = .auto };
         _ = v.next() orelse return null;
+        if (v.calcSum()) |sum| return .{ .sizing = .{ .percent = @floatCast(sum.fraction) }, .offset = @floatCast(sum.length) };
         const numeric = v.numericOf(css_values.Accepts.length_percentage.nonNegative(), null) orelse return null;
-        if (numeric.unit == .percent) return .{ .percent = @floatCast(numeric.value / 100) };
-        return .{ .fixed = @floatCast(numeric.value) };
+        if (numeric.unit == .percent) return .{ .sizing = .{ .percent = @floatCast(numeric.value / 100) } };
+        return .{ .sizing = .{ .fixed = @floatCast(numeric.value) } };
     }
 
     fn keyword(v: *Values, T: type, comptime names: []const struct { []const u8, T }) ?T {
@@ -2561,10 +2724,9 @@ const Values = struct {
     }
 
     /// A list of `background-image` or `mask-image`, kept: `none`, or
-    /// images apart by commas, each `none` or a gradient of css-images-3 or
-    /// css-images-4 that zui draws. A layer that is `none` draws nothing,
-    /// and the list leaves it out. A `url()` names a picture that only
-    /// `image.Store` holds, and reads as null.
+    /// images apart by commas, each `none`, a gradient of css-images-3 or
+    /// css-images-4 that zui draws, or a picture that `url()` names. A
+    /// layer that is `none` draws nothing, and the list leaves it out.
     fn images(v: *Values) ?[]const style.paint.Image {
         var read: [16]style.paint.Image = undefined;
         var len: usize = 0;
@@ -2580,11 +2742,19 @@ const Values = struct {
         return v.builder.keep(style.paint.Image, read[0..len]);
     }
 
-    /// One gradient function and its arguments.
+    /// One gradient function and its arguments, or a picture that `url()`
+    /// names.
     fn image(v: *Values) ?style.paint.Image {
         const token = v.next() orelse return null;
+        if (token.tag == .url) return .{ .url = v.urlOf(token) orelse return null };
         if (token.tag != .function) return null;
         const name = v.textOf(token);
+        if (tokenizer.eqlKeyword(name, "url(")) {
+            // A quoted URL is a function whose one argument is a string.
+            const string = v.next() orelse return null;
+            if (string.tag != .string or !v.isClose()) return null;
+            return .{ .url = unquoted(v.textOf(string)) orelse return null };
+        }
         const Kind = enum { linear, radial, conic };
         const functions = [_]struct { []const u8, Kind, bool }{
             .{ "linear-gradient(", .linear, false }, .{ "repeating-linear-gradient(", .linear, true },
@@ -2909,7 +3079,7 @@ const Values = struct {
                 if (final != null) return null;
                 if (v.isKeyword("none")) continue;
                 const token = v.peek().?;
-                if (token.tag == .function and isImageFunction(v.textOf(token))) {
+                if ((token.tag == .function and isImageFunction(v.textOf(token))) or token.tag == .url) {
                     if (layer_image != null) return null;
                     layer_image = v.image() orelse return null;
                 } else if (v.isAtPositionPart()) {
@@ -3871,6 +4041,9 @@ test "a sheet compiled in the compiler equals the same styles written in Zig" {
             .border = .{ .widths = .all(1), .color = .rgba(0xffffff80) },
             .radius = .all(6),
             .width = .{ .percent = 0.5 },
+            // A percent width sets what it adds, as `flex-direction` sets
+            // `reverse`, so that it takes away a sum of a class under it.
+            .width_offset = 0,
             .height = .auto,
             .hover = .{ .background = .rgb(0x223344), .border_color = .rgb(0xff0000) },
             .active = .{ .background = .rgb(0x000000) },
@@ -4377,6 +4550,30 @@ test "a math function that waits keeps its tree in the side table" {
     try std.testing.expectEqual(css_values.Numeric.init(64, .px), height.resolve(app.calc_nodes, .{ .viewport = .init(.{ .width = 800, .height = 600 }) }, accepts));
 }
 
+test "a calculation of a length and a percentage is a size of both, and one that only its basis resolves waits" {
+    const app = comptime sheet(
+        \\.a { width: calc(500px + 50%); height: calc(100% - 10px) } .b { width: calc(10px + 5px) } .c { width: calc(50% + 0px) }
+        \\.d { width: calc((25% - 4px) * 2) } .e { width: min(50%, 20px) }
+    );
+    try expectSome(style.Sizing, .{ .percent = 0.5 }, app.class("a").box.width);
+    try expectSome(f32, 500, app.class("a").box.width_offset);
+    try expectSome(style.Sizing, .{ .percent = 1 }, app.class("a").box.height);
+    try expectSome(f32, -10, app.class("a").box.height_offset);
+    try expectSome(style.Sizing, .{ .fixed = 15 }, app.class("b").box.width);
+    // A width that is no percent leaves alone what a percent adds, which
+    // it ignores.
+    try std.testing.expectEqual(null, app.class("b").box.width_offset);
+    try expectSome(style.Sizing, .{ .percent = 0.5 }, app.class("c").box.width);
+    try expectSome(f32, 0, app.class("c").box.width_offset);
+    try expectSome(style.Sizing, .{ .percent = 0.5 }, app.class("d").box.width);
+    try expectSome(f32, -8, app.class("d").box.width_offset);
+    // A later percent takes away what the sum added.
+    try std.testing.expectEqual(0, (style.Box{}).with(app.class("a").box).with(app.class("c").box).width_offset);
+    // `min()` of a length and a percentage keeps its tree until layout
+    // knows the basis, which zui's field cannot hold.
+    try expectReasons(app, &.{.context});
+}
+
 test "a percentage waits for layout where zui's field holds pixels" {
     // A percentage of `padding`, `gap` and `border-radius` is of the box's
     // size, and of `font-size` of the parent's font size, which the class
@@ -4500,6 +4697,56 @@ test "margin and its longhands, physical and logical" {
     try expectSome(style.Margin, .{ .left = .auto, .right = .auto }, app.class("inline").box.margin);
     try expectSome(style.Margin, .{ .left = .{ .fixed = 7 }, .bottom = .{ .fixed = 8 } }, app.class("start").box.margin);
     try expectReasons(app, &.{});
+}
+
+test "padding's longhands, physical and logical, go over the sides the class set before them" {
+    const app = comptime sheet(
+        \\.left { padding-left: 7px } .late { padding: 4px; padding-left: 10px } .early { padding-left: 10px; padding: 4px }
+        \\.block { padding-block: 2px 3px } .inline { padding-inline: 5px } .ends { padding-inline-start: 1px; padding-block-end: 2px; padding-top: 3px; padding-right: 4px }
+        \\.share { padding-bottom: 10% }
+    );
+    try expectSome(geometry.Edges, .{ .left = 7 }, app.class("left").box.padding);
+    try expectSome(geometry.Edges, .{ .top = 4, .right = 4, .bottom = 4, .left = 10 }, app.class("late").box.padding);
+    try expectSome(geometry.Edges, .all(4), app.class("early").box.padding);
+    try expectSome(geometry.Edges, .{ .top = 2, .bottom = 3 }, app.class("block").box.padding);
+    try expectSome(geometry.Edges, .{ .left = 5, .right = 5 }, app.class("inline").box.padding);
+    try expectSome(geometry.Edges, .{ .top = 3, .right = 4, .bottom = 2, .left = 1 }, app.class("ends").box.padding);
+    // A percentage is of a size that only layout knows.
+    try expectReasons(app, &.{.context});
+}
+
+test "a border's sides and their widths, with each side's style and color" {
+    const app = comptime sheet(
+        \\.top { border-top: 2px dashed #ff0000 } .right { border: 1px solid #000000; border-right-width: 5px }
+        \\.bottom { border-bottom: 3px } .left { border-left-width: 4px; border-left: solid #00ff00 }
+    );
+    const top = app.class("top").box;
+    try expectSome(geometry.Edges, .{ .top = 2 }, top.border.widths);
+    try std.testing.expectEqual(style.BorderStyle.dashed, top.border.styles.?.top);
+    try std.testing.expectEqual(style.BorderStyle.solid, top.border.styles.?.left);
+    try expectSome(geometry.Edges, .{ .top = 1, .right = 5, .bottom = 1, .left = 1 }, app.class("right").box.border.widths);
+    try expectSome(geometry.Edges, .{ .bottom = 3 }, app.class("bottom").box.border.widths);
+    // The side's shorthand gives what it leaves out its initial value.
+    try expectSome(geometry.Edges, .{}, app.class("left").box.border.widths);
+    // A side's own color over a border that the class gives none waits
+    // for the cascade, as `border-top-color` does.
+    try expectReasons(app, &.{ .context, .context });
+}
+
+test "text-align and vertical-align set where a paragraph puts its lines and where an element stands on one" {
+    const app = comptime sheet(
+        \\.a { text-align: center; vertical-align: middle } .b { text-align: right; vertical-align: text-bottom } .c { text-align: justify }
+        \\.d { text-align: start; vertical-align: top } .e { text-align: match-parent; vertical-align: 3px }
+    );
+    try std.testing.expectEqual(inline_layout.TextAlign.center, app.class("a").line.text_align.?);
+    try std.testing.expectEqual(inline_layout.VerticalAlign.middle, app.class("a").line.vertical_align.?);
+    try std.testing.expectEqual(inline_layout.TextAlign.end, app.class("b").line.text_align.?);
+    try std.testing.expectEqual(inline_layout.VerticalAlign.bottom, app.class("b").line.vertical_align.?);
+    try std.testing.expectEqual(inline_layout.Look{ .text_align = .justify }, app.class("c").line.look());
+    try std.testing.expectEqual(inline_layout.Look{}, app.class("d").line.look());
+    try std.testing.expectEqual(inline_layout.VerticalAlign.top, app.class("a").with(app.class("d")).line.vertical_align.?);
+    try std.testing.expectEqual(inline_layout.TextAlign.center, app.class("a").with(app.class("e")).line.text_align.?);
+    try expectReasons(app, &.{ .value, .value });
 }
 
 test "minimums, maximums, aspect-ratio and box-sizing" {
@@ -4826,6 +5073,22 @@ test "background layers, clip paths, masks, a border's sides and drop shadows ma
         .{ .drop_shadow = .{ .offset = .{ .x = 2, .y = -3 }, .blur = 4, .color = .rgba(0x00000080) } },
         .{ .drop_shadow = .{ .offset = .{ .x = 1, .y = 1 }, .color = .rgb(0xff0000) } },
     }, compiled.class("shadow").box.filter.?);
+}
+
+test "url() names a picture as a layer's image, quoted or not, and an escape in it waits for no copy" {
+    const app = comptime sheet(
+        \\.a { background-image: url(pictures/a.png), linear-gradient(red, blue) } .b { background: url( "b c.png" ) center / cover no-repeat #102030 }
+        \\.c { mask-image: url('m.png') } .d { background-image: url(a\\62.png) }
+    );
+    const a = app.class("a").box.backgrounds.?;
+    try std.testing.expectEqual(2, a.len);
+    try std.testing.expectEqualStrings("pictures/a.png", a[0].image.url);
+    const b = app.class("b").box;
+    try std.testing.expectEqualStrings("b c.png", b.backgrounds.?[0].image.url);
+    try std.testing.expectEqual(style.paint.LayerSize.cover, b.backgrounds.?[0].size);
+    try expectSome(Color, .rgb(0x102030), b.background);
+    try std.testing.expectEqualStrings("m.png", app.class("c").box.mask.?.?.image.url);
+    try expectReasons(app, &.{.value});
 }
 
 test "border styles, outlines, blend modes and filters map as css-backgrounds-3, css-ui-4, compositing-1 and filter-effects-1 read them" {

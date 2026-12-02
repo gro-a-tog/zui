@@ -200,6 +200,10 @@ pub const Image = union(enum) {
     /// A picture that `image.Store` holds, by its handle. One that is not
     /// ready draws nothing.
     picture: images.Handle,
+    /// A picture that a sheet names with `url()`: a `data:` URL, or the
+    /// path of a file, which `image.Store.named` loads. The text outlives
+    /// the frame, as the sheet's does. One that is not ready draws nothing.
+    url: []const u8,
 };
 
 /// One side of the size of a background layer's image.

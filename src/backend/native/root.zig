@@ -15,10 +15,12 @@
 const zui = @import("zui");
 
 pub const Platform = @import("Platform.zig");
-// The annotations are for the linter. It looks a named import up among the
-// imports of the program's root module, finds neither of these there, and
-// would take each for a value that wants a snake_case name.
-pub const Renderer: type = @import("vulkan");
+/// Vulkan, with a window's first frames drawn on the CPU while the GPU's
+/// driver loads.
+pub const Renderer = @import("Renderer.zig");
+// The annotation is for the linter. It looks a named import up among the
+// imports of the program's root module, does not find this one there, and
+// would take it for a value that wants a snake_case name.
 pub const Text: type = @import("text");
 /// Every window of an app is a frame of one application that a screen
 /// reader finds. While no tool listens, which a desktop says on its session
@@ -32,6 +34,7 @@ comptime {
 
 test {
     _ = Platform;
+    _ = Renderer;
 }
 
 test "a screen reader can read the windows of the native backend" {

@@ -1,0 +1,36 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* One side of a border and of the padding at a time, from a sheet read at
+   run time: each side's shorthand, each side's width, the logical
+   longhands of the padding, and sides over the shorthand that set them all,
+   or under one that outranks them. */
+.page { flex-direction: row; flex-wrap: wrap; padding: 20px; gap: 16px; width: 400px }
+.box { background-color: #e2e8f0; border: 0 solid #0f172a }
+.inner { width: 30px; height: 20px; background-color: #f97316 }
+.top { border-top: 6px solid #dc2626; padding-top: 12px }
+.right { border-right: 4px solid #16a34a; padding-right: 20px }
+.bottom { border-bottom-width: 8px; border-bottom-color: #2563eb; padding-bottom: 5px }
+.left { border-left: 10px solid #ca8a04; padding-left: 14px }
+.mixed { padding: 4px; padding-inline: 18px 2px; border: 2px solid #7c3aed; border-right-width: 9px }
+.block { padding-block: 10px 3px; border-top: 3px solid #0891b2; border-bottom: 5px solid #be185d }
+.page .ranked { border-width: 1px; padding: 6px }
+.ranked { border-left-width: 12px; padding-left: 30px }
+</style>
+<div class="page">
+  <div class="box top"><div class="inner"></div></div>
+  <div class="box right"><div class="inner"></div></div>
+  <div class="box bottom"><div class="inner"></div></div>
+  <div class="box left"><div class="inner"></div></div>
+  <div class="box mixed"><div class="inner"></div></div>
+  <div class="box block"><div class="inner"></div></div>
+  <div class="box ranked"><div class="inner"></div></div>
+</div>
