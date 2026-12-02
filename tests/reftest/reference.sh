@@ -15,7 +15,9 @@ here=$(cd "$(dirname "$0")" && pwd)
 compositor=$here/../../.claude/skills/verify-zui/scripts/compositor.sh
 out=$1
 mkdir -p "$out"
-rm -f "$out/status"
+# The build keeps this directory between runs, so a page removed or renamed
+# would leave its picture, and the run would fail for a page that is gone.
+rm -f "$out/status" "$out"/*.png
 state=$(mktemp -d "${TMPDIR:-/tmp}/zui-reftest.XXXXXX")
 trap '"$compositor" stop "$state" >/dev/null 2>&1 || true; rm -rf "$state"' EXIT INT TERM
 
