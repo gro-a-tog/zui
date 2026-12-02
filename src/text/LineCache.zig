@@ -21,6 +21,8 @@ const assert = std.debug.assert;
 const geometry = @import("../geometry.zig");
 const scene = @import("../scene.zig");
 const text = @import("../text.zig");
+const bidi = @import("bidi.zig");
+const utf8 = @import("../edit/utf8.zig");
 const wrap = @import("wrap.zig");
 const LineCache = @This();
 
@@ -65,24 +67,29 @@ pub const Key = struct {
     line_height: u32,
     /// The length of the text in bytes.
     len: u32,
+    /// How UAX #9 reads the text: the bits of the `bidi.Properties` of a
+    /// text, or a hash of the levels a paragraph gave a stretch of its
+    /// text, and 0 for text that is all left to right either way.
+    reading: u64,
 
-    /// One pass over the bytes. The font, the size and the line height seed
-    /// it.
-    pub fn init(bytes: []const u8, font: text.Font, size: u32, line_height: u32) Key {
+    /// One pass over the bytes. The font, the size, the line height and the
+    /// reading seed it.
+    pub fn init(bytes: []const u8, font: text.Font, size: u32, line_height: u32, reading: u64) Key {
         const face = (@as(u64, @backingInt(font.family)) << 32) | size;
         const look = (@as(u64, line_height) << 9) | (@as(u64, @backingInt(font.weight)) << 1) | @intFromBool(font.italic);
         return .{
-            .hash = std.hash.Wyhash.hash(face ^ (look *% 0x9e3779b97f4a7c15), bytes),
+            .hash = std.hash.Wyhash.hash(face ^ (look *% 0x9e3779b97f4a7c15) ^ reading, bytes),
             .font = font,
             .size = size,
             .line_height = line_height,
             .len = @intCast(bytes.len),
+            .reading = reading,
         };
     }
 
     pub fn eql(a: Key, b: Key) bool {
         return a.hash == b.hash and a.len == b.len and a.size == b.size and a.line_height == b.line_height and
-            std.meta.eql(a.font, b.font);
+            a.reading == b.reading and std.meta.eql(a.font, b.font);
     }
 };
 
@@ -108,8 +115,17 @@ pub const Line = struct {
 
     /// The bytes that were shaped.
     text: []u8,
-    /// Every glyph, in visual order, on one long line.
+    /// Every glyph on one long line, in the order of the text, run by run.
+    /// A glyph of a run that reads right to left stands at its pen less the
+    /// offset the stack gave it, so that mirroring the run's room, as
+    /// `placeRow` does, puts it where the stack put it.
     glyphs: []text.ShapedGlyph,
+    /// The embedding level of each glyph, by UAX #9, or nothing when every
+    /// level is 0 and the glyphs are in visual order already.
+    levels: []bidi.Level,
+    /// The level of the paragraph: odd for text that reads right to left,
+    /// whose rows stand at the right of the widest one.
+    base_level: bidi.Level,
     /// Where the line may be cut. The last one is the end of the text.
     breaks: []wrap.Break,
     /// Room for the most rows the line can have. The first `row_count` are
@@ -148,10 +164,46 @@ pub const Line = struct {
     records_generation: u32,
 
     /// Whether this is the line of these bytes in this font at this size,
-    /// with rows this far apart.
-    pub fn isFor(line: *const Line, bytes: []const u8, font: text.Font, size: u32, line_height: u32) bool {
-        return line.key.size == size and line.key.line_height == line_height and
+    /// with rows this far apart, read this way.
+    pub fn isFor(line: *const Line, bytes: []const u8, font: text.Font, size: u32, line_height: u32, reading: u64) bool {
+        return line.key.size == size and line.key.line_height == line_height and line.key.reading == reading and
             std.meta.eql(line.key.font, font) and std.mem.eql(u8, line.text, bytes);
+    }
+
+    /// Whether the paragraph reads right to left.
+    pub fn isRightToLeft(line: *const Line) bool {
+        return line.base_level & 1 == 1;
+    }
+
+    /// How far right of the left of the rows `row` starts: at the left in
+    /// text that reads left to right, and so that it ends where the widest
+    /// row ends in text that reads right to left.
+    pub fn rowOffset(line: *const Line, row: wrap.Row) f32 {
+        return if (line.isRightToLeft()) line.wrapped.w - row.width else 0;
+    }
+
+    /// Fills `xs` with where each glyph of `row` stands from the left of
+    /// the rows, once the row is in visual order by rules L1 and L2 of UAX
+    /// #9, with `levels` and `advances` as room for the row's levels and
+    /// widths. `ellipsis_width` is the width of the ellipsis that ends the
+    /// row, or 0. Asserts that the line has levels.
+    ///
+    /// In text that reads right to left, the white space that hangs at the
+    /// row's end goes past its start, on the left, the ellipsis stands
+    /// first, and the row ends where the widest one does.
+    pub fn placeRow(line: *const Line, row: wrap.Row, ellipsis_width: f32, levels: []bidi.Level, xs: []f32, advances: []f32) void {
+        const glyphs = line.glyphs[row.first..row.end];
+        var right: f32 = 0;
+        for (glyphs, xs, advances) |glyph, *x, *advance| {
+            x.* = glyph.x - row.x;
+            advance.* = glyph.advance;
+            right = @max(right, x.* + advance.*);
+        }
+        lineLevels(line.text, glyphs, line.levels[row.first..row.end], line.base_level, levels);
+        bidi.reorderSpans(levels, xs, advances);
+        if (!line.isRightToLeft()) return;
+        const shift = line.rowOffset(row) + ellipsis_width - @max(0, right - (row.width - ellipsis_width));
+        for (xs) |*x| x.* += shift;
     }
 
     /// The rows for the last limit asked.
@@ -232,7 +284,36 @@ pub const Shaped = struct {
     breaks: []const wrap.Break,
     /// Of the font the text asked for, at its size.
     metrics: text.Metrics,
+    /// The level of each glyph, or nothing when all are 0.
+    levels: []const bidi.Level = &.{},
+    base_level: bidi.Level = 0,
 };
+
+/// Rule L1 of UAX #9 for the glyphs of one row: copies `glyph_levels` to
+/// `out`, with the paragraph's level for the white space and the isolate
+/// controls at the row's end, and for each segment separator with the white
+/// space before it. A glyph's class is that of the first character of its
+/// cluster in `bytes`.
+pub fn lineLevels(bytes: []const u8, glyphs: []const text.ShapedGlyph, glyph_levels: []const bidi.Level, paragraph: bidi.Level, out: []bidi.Level) void {
+    @memcpy(out, glyph_levels);
+    var is_trailing = true;
+    var i = glyphs.len;
+    while (i > 0) {
+        i -= 1;
+        const cluster = glyphs[i].cluster;
+        const class: bidi.Class = if (cluster < bytes.len) bidi.classOf(utf8.decodeFirst(bytes[cluster..]).value) else .whitespace;
+        switch (class) {
+            .segment_separator, .paragraph_separator => {
+                out[i] = paragraph;
+                is_trailing = true;
+            },
+            .whitespace, .boundary_neutral, .left_to_right_isolate, .right_to_left_isolate, .first_strong_isolate, .pop_directional_isolate => {
+                if (is_trailing) out[i] = paragraph;
+            },
+            else => is_trailing = false,
+        }
+    }
+}
 
 pub fn init(budget: usize) LineCache {
     return .{ .budget = budget };
@@ -311,6 +392,8 @@ pub fn insert(cache: *LineCache, gpa: Allocator, key: Key, bytes: []const u8, sh
     errdefer gpa.free(glyphs);
     const breaks = try gpa.dupe(wrap.Break, shaped.breaks);
     errdefer gpa.free(breaks);
+    const levels = try gpa.dupe(bidi.Level, shaped.levels);
+    errdefer gpa.free(levels);
     const rows = try gpa.alloc(wrap.Row, breaks.len);
     errdefer comptime unreachable;
 
@@ -339,9 +422,11 @@ pub fn insert(cache: *LineCache, gpa: Allocator, key: Key, bytes: []const u8, sh
         .generation = line.generation,
         .newer = none,
         .older = none,
-        .bytes = @sizeOf(Line) + kept_text.len + @sizeOf(text.ShapedGlyph) * glyphs.len + (@sizeOf(wrap.Break) + @sizeOf(wrap.Row)) * breaks.len,
+        .bytes = @sizeOf(Line) + kept_text.len + @sizeOf(text.ShapedGlyph) * glyphs.len + levels.len + (@sizeOf(wrap.Break) + @sizeOf(wrap.Row)) * breaks.len,
         .text = kept_text,
         .glyphs = glyphs,
+        .levels = levels,
+        .base_level = shaped.base_level,
         .breaks = breaks,
         .rows = rows,
         .row_count = 0,
@@ -422,6 +507,7 @@ fn evict(cache: *LineCache, gpa: Allocator, slot: u32) void {
 fn release(gpa: Allocator, line: *Line) void {
     gpa.free(line.text);
     gpa.free(line.glyphs);
+    gpa.free(line.levels);
     gpa.free(line.breaks);
     gpa.free(line.rows);
     gpa.free(line.records);
@@ -475,11 +561,11 @@ fn testLineBytes(text_len: usize, glyph_count: usize) usize {
 
 /// Inserts `bytes` in the test font at 16 pixels.
 fn testInsert(cache: *LineCache, gpa: Allocator, bytes: []const u8, shaped: Shaped) !text.LineRef {
-    return cache.insert(gpa, .init(bytes, test_font, 1024, font_line_height), bytes, shaped);
+    return cache.insert(gpa, .init(bytes, test_font, 1024, font_line_height, 0), bytes, shaped);
 }
 
 fn testFind(cache: *LineCache, bytes: []const u8) ?text.LineRef {
-    return cache.find(.init(bytes, test_font, 1024, font_line_height), bytes);
+    return cache.find(.init(bytes, test_font, 1024, font_line_height, 0), bytes);
 }
 
 test "a line is found by its bytes and by its reference" {
@@ -493,10 +579,10 @@ test "a line is found by its bytes and by its reference" {
     try std.testing.expect(cache.touch(ref));
     try std.testing.expectEqual(5, cache.at(ref).glyphs.len);
     try std.testing.expectEqualStrings("hello", cache.at(ref).text);
-    try std.testing.expect(cache.at(ref).isFor("hello", test_font, 1024, font_line_height));
-    try std.testing.expect(!cache.at(ref).isFor("hellp", test_font, 1024, font_line_height));
-    try std.testing.expect(!cache.at(ref).isFor("hello", test_font, 1025, font_line_height));
-    try std.testing.expect(!cache.at(ref).isFor("hello", test_font, 1024, 1280));
+    try std.testing.expect(cache.at(ref).isFor("hello", test_font, 1024, font_line_height, 0));
+    try std.testing.expect(!cache.at(ref).isFor("hellp", test_font, 1024, font_line_height, 0));
+    try std.testing.expect(!cache.at(ref).isFor("hello", test_font, 1025, font_line_height, 0));
+    try std.testing.expect(!cache.at(ref).isFor("hello", test_font, 1024, 1280, 0));
     try std.testing.expectEqual(1, cache.count());
     try std.testing.expectEqual(testLineBytes(5, 5), cache.bytes);
 
@@ -521,11 +607,11 @@ test "the bytes, the font and the size each tell two lines apart" {
     };
     var refs: [cases.len]text.LineRef = undefined;
     for (cases, &refs) |case, *ref| {
-        ref.* = try cache.insert(gpa, .init(case.bytes, case.font, case.size, case.line_height), case.bytes, testShaped(5, &.{}));
+        ref.* = try cache.insert(gpa, .init(case.bytes, case.font, case.size, case.line_height, 0), case.bytes, testShaped(5, &.{}));
     }
     try std.testing.expectEqual(cases.len, cache.count());
     for (cases, refs, 0..) |case, ref, index| {
-        try std.testing.expectEqual(ref, cache.find(.init(case.bytes, case.font, case.size, case.line_height), case.bytes).?);
+        try std.testing.expectEqual(ref, cache.find(.init(case.bytes, case.font, case.size, case.line_height, 0), case.bytes).?);
         for (refs[0..index]) |earlier| try std.testing.expect(earlier.index != ref.index);
     }
 }
@@ -536,7 +622,7 @@ test "two texts with one hash are never taken for each other" {
     defer cache.deinit(gpa);
 
     // No two such texts are at hand, so the test gives both one key.
-    const key: Key = .init("Count: 5", test_font, 1024, font_line_height);
+    const key: Key = .init("Count: 5", test_font, 1024, font_line_height, 0);
     const five = try cache.insert(gpa, key, "Count: 5", testShaped(8, &.{}));
     try std.testing.expectEqual(five, cache.find(key, "Count: 5").?);
     try std.testing.expectEqual(null, cache.find(key, "Count: 6"));
@@ -605,7 +691,7 @@ test "many lines through a small cache leave it whole" {
         const which = random.uintLessThan(u32, refs.len);
         const bytes = try std.mem.print(&name, "{d:0>2}", .{which});
         if (cache.touch(refs[which])) {
-            try std.testing.expect(cache.at(refs[which]).isFor(bytes, test_font, 1024, font_line_height));
+            try std.testing.expect(cache.at(refs[which]).isFor(bytes, test_font, 1024, font_line_height, 0));
             continue;
         }
         try std.testing.expectEqual(null, testFind(&cache, bytes));

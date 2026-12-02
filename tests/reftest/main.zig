@@ -76,6 +76,15 @@ const Backend = struct {
 /// family is the Inter that the pages load with `@font-face`.
 const text_options: zui.text.System(Backend.Text).Options = .{ .stack = .{ .system_fonts = false } };
 
+/// The text options of test `Test`: the machine's fonts stay on for a test
+/// that declares `system_fonts`, whose text needs a script Inter lacks, as
+/// Hebrew and Arabic do, so that both sides fall back to the same installed
+/// face. Such a test names Inter for the rest of its text.
+fn textOptions(comptime Test: type) zui.text.System(Backend.Text).Options {
+    if (@hasDecl(Test, "system_fonts") and Test.system_fonts) return .{};
+    return text_options;
+}
+
 /// The root view of a test's window: the page's body, a column as large as
 /// the window whose children start at its top left and fit their content,
 /// and inside it the test's elements. Every page styles its body the same:
@@ -174,7 +183,7 @@ fn run(gpa: Allocator, io: Io, references: Io.Dir, out: Io.Dir, comptime name: [
         .background = white,
         .sheet = comptime pageSheet(name),
         .preferences = comptime pagePreferences(name),
-    }, text_options);
+    }, textOptions(Test));
     defer window.deinit();
     try window.frame();
     try act(&window, comptime pageInput(name));

@@ -60,7 +60,7 @@ test "a label's rectangle is the measured size of its text, and its glyphs are p
     // Five glyphs of 8 by a line of 16, inside a padding of 10.
     try testing.expectEqual(Rect{ .x = 10, .y = 10, .w = 40, .h = 16 }, rectOf(&window, 1));
     try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 60, .h = 36 }, rectOf(&window, 0));
-    try testing.expectEqual(geometry.Size{ .w = 40, .h = 16 }, window.text.measure(try window.text.line(gpa, .none, "hello", .{}, 16, null), null, .{}));
+    try testing.expectEqual(geometry.Size{ .w = 40, .h = 16 }, window.text.measure(try window.text.line(gpa, .none, "hello", .{}, 16, null, .{}), null, .{}));
 
     // The box, then a glyph for each letter: a box of 8 by 12 that stands on
     // the baseline, 12 below the top of the line. The two "l" share texels.
@@ -830,8 +830,8 @@ const Shades = struct {
         return stack.inner.metrics(font, px);
     }
 
-    pub fn shape(stack: *Shades, gpa: Allocator, line: []const u8, font: text.FontId, px: f32, out: *std.ArrayList(text.ShapedGlyph)) !void {
-        return stack.inner.shape(gpa, line, font, px, out);
+    pub fn shape(stack: *Shades, gpa: Allocator, line: []const u8, font: text.FontId, px: f32, direction: text.Direction, out: *std.ArrayList(text.ShapedGlyph)) !void {
+        return stack.inner.shape(gpa, line, font, px, direction, out);
     }
 
     pub fn rasterize(stack: *Shades, gpa: Allocator, key: text.GlyphKey, out: *std.ArrayList(u8)) !text.GlyphImage {

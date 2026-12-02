@@ -1311,8 +1311,8 @@ const Builder = struct {
             }
         } else if (eql(u8, property, "text-align")) {
             entry.class.line.text_align = values.keyword(inline_layout.TextAlign, &.{
-                .{ "start", .start }, .{ "left", .start },    .{ "end", .end },
-                .{ "right", .end },   .{ "center", .center }, .{ "justify", .justify },
+                .{ "start", .start }, .{ "left", .left },     .{ "end", .end },
+                .{ "right", .right }, .{ "center", .center }, .{ "justify", .justify },
             }) orelse return false;
         } else if (eql(u8, property, "vertical-align")) {
             const vertical_align = values.keyword(inline_layout.VerticalAlign, &.{
@@ -4810,7 +4810,7 @@ test "text-align and vertical-align set where a paragraph puts its lines and whe
     );
     try std.testing.expectEqual(inline_layout.TextAlign.center, app.class("a").line.text_align.?);
     try std.testing.expectEqual(inline_layout.VerticalAlign.middle, app.class("a").line.vertical_align.?);
-    try std.testing.expectEqual(inline_layout.TextAlign.end, app.class("b").line.text_align.?);
+    try std.testing.expectEqual(inline_layout.TextAlign.right, app.class("b").line.text_align.?);
     try std.testing.expectEqual(inline_layout.VerticalAlign.bottom, app.class("b").line.vertical_align.?);
     try std.testing.expectEqual(inline_layout.Look{ .text_align = .justify }, app.class("c").line.look());
     try std.testing.expectEqual(inline_layout.Look{}, app.class("d").line.look());

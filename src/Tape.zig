@@ -16,7 +16,8 @@
 //! what `style/paint.zig` holds,
 //! `transforms` for 3D transforms, `accessibles` for what a tool that reads
 //! the window sees, `flexboxes` and `grids` for flexbox, `display` and CSS
-//! grid, and `inherited` for what an element hands down to its descendants.
+//! grid, and `inherited` for what an element hands down to its descendants,
+//! the direction its texts read in among it.
 //! What elements declare of positioning and `z-index` lives in the layout
 //! scratch, as `LayoutScratch.position`.
 //!
@@ -333,6 +334,9 @@ pub const Text = struct {
     /// itself. A restyle keeps those and takes the rest from the elements
     /// around it again.
     own: Own = .{},
+    /// How UAX #9 reads the text: its resolved direction and the
+    /// `unicode-bidi` it declared as a block.
+    bidi: text.bidi.Properties = .{},
     wrap: style.Wrap,
     overflow: style.Text.Overflow = .visible,
     max_lines: ?u32 = null,
@@ -385,6 +389,9 @@ pub const Paragraph = struct {
     /// The anchor, as an index into `texts`.
     anchor: u32,
     text_align: inline_layout.TextAlign,
+    /// The `unicode-bidi` of the paragraph as a block: `plaintext` or an
+    /// override, or `normal`.
+    unicode_bidi: text.bidi.UnicodeBidi = .normal,
 };
 
 /// What an element inside a paragraph declared of its place on the line.
@@ -392,7 +399,10 @@ pub const Paragraph = struct {
 pub const InlineAlign = struct {
     /// The element, as an index into `nodes`.
     node: u32,
-    vertical_align: inline_layout.VerticalAlign,
+    vertical_align: inline_layout.VerticalAlign = .baseline,
+    /// The embedding or isolate an inline box opens, as CSS's
+    /// `unicode-bidi` does on an inline box.
+    unicode_bidi: text.bidi.UnicodeBidi = .normal,
 };
 
 /// The `max_lines` of a paragraph's anchor. No text asks for that many
@@ -432,6 +442,10 @@ pub const Inherited = struct {
     /// The element, as an index into `nodes`.
     node: u32,
     declared: style.Inherited,
+    /// The direction it declared with `Ui.styleDirection`, or null. It is
+    /// kept apart from `declared`, which the cascade compares for every
+    /// element, and which it made 2% dearer in the benchmark's sheet scenes.
+    direction: ?text.bidi.Direction = null,
 };
 
 /// An element that input can reach: what it declared past layout and paint.
@@ -1302,7 +1316,7 @@ fn isList(comptime Field: type) bool {
 fn writtenBy(comptime T: type) []const []const u8 {
     return switch (T) {
         Element => &.{"rect"},
-        Text => &.{ "has_content", "line", "used", "content", "first_record", "end_record" },
+        Text => &.{ "has_content", "line", "used", "content", "first_record", "end_record", "bidi" },
         Icon => &.{"record"},
         Target => &.{ "record", "alpha" },
         Decor => &.{ "alpha", "parent" },
@@ -1857,6 +1871,27 @@ pub fn describe(tape: *Tape, gpa: Allocator, node: u32, description: accessibili
 
 /// Keeps `declared` as what the element at `node` hands down to its
 /// descendants, in place of what it declared before in this render.
+/// Keeps the direction element `node` declared with `Ui.styleDirection`,
+/// in its record of what it hands down. A second declaration for the same
+/// element goes over the first.
+pub fn declareDirection(tape: *Tape, gpa: Allocator, node: u32, direction: text.bidi.Direction) Allocator.Error!void {
+    const record = try tape.inheritedRecord(gpa, node);
+    record.direction = direction;
+}
+
+/// The record of element `node` in `inherited`, made empty when it has
+/// none.
+fn inheritedRecord(tape: *Tape, gpa: Allocator, node: u32) Allocator.Error!*Inherited {
+    const records = &tape.inherited;
+    if (records.items.len == 0 or records.items[records.items.len - 1].node < node) {
+        try records.append(gpa, .{ .node = node, .declared = .{} });
+        return &records.items[records.items.len - 1];
+    }
+    const at = std.sort.lowerBound(Inherited, records.items, node, orderInherited);
+    if (at == records.items.len or records.items[at].node != node) try records.insert(gpa, at, .{ .node = node, .declared = .{} });
+    return &records.items[at];
+}
+
 pub fn declareInherited(tape: *Tape, gpa: Allocator, node: u32, declared: style.Inherited) Allocator.Error!void {
     const records = &tape.inherited;
     // An element mostly declares it as soon as it opens, after every

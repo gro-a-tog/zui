@@ -8,6 +8,9 @@ const std = @import("std");
 const geometry = @import("geometry.zig");
 const scene = @import("scene.zig");
 
+/// Which way a run of text reads, which `shape` takes.
+pub const Direction = bidi.Direction;
+
 /// A face that a stack loaded. A stack hands these out from `matchFont` and
 /// from shaping, when a glyph comes from a fallback face.
 pub const FontId = enum(u16) { _ };
@@ -91,12 +94,17 @@ pub const GlyphImage = struct {
 ///     deinit(stack: *Stack) void
 ///     matchFont(stack: *Stack, font: Font) !FontId
 ///     metrics(stack: *Stack, font: FontId, px: f32) Metrics
-///     shape(stack: *Stack, gpa: Allocator, line: []const u8, font: FontId, px: f32, out: *std.ArrayList(ShapedGlyph)) !void
+///     shape(stack: *Stack, gpa: Allocator, line: []const u8, font: FontId, px: f32, direction: Direction, out: *std.ArrayList(ShapedGlyph)) !void
 ///     rasterize(stack: *Stack, gpa: Allocator, key: GlyphKey, out: *std.ArrayList(u8)) !GlyphImage
 ///
 /// `px` is the font size in device pixels. `shape` appends the glyphs of one
-/// line of UTF-8 with no line break in it. `rasterize` appends the bitmap row
-/// by row: one byte a texel for `a8`, four for `rgba8`.
+/// run of UTF-8 with no line break in it, all at one embedding level, which
+/// reads in `direction`: in visual order, so a run that reads right to left
+/// comes out with its last character first, and with each character that
+/// has a Bidi_Mirroring_Glyph drawn as that glyph in such a run, as rule L4
+/// of UAX #9 asks. The core finds the runs and puts them in order.
+/// `rasterize` appends the bitmap row by row: one byte a texel for `a8`,
+/// four for `rgba8`.
 pub fn check(comptime Stack: type) void {
     inline for (.{ "Options", "init", "deinit", "matchFont", "metrics", "shape", "rasterize" }) |name| {
         if (!@hasDecl(Stack, name)) @compileError(@typeName(Stack) ++ " is not a text stack: it has no `" ++ name ++ "`");
@@ -136,6 +144,7 @@ pub const EmitOptions = struct {
 pub const System = @import("text/system.zig").System;
 pub const Atlas = @import("text/Atlas.zig");
 pub const LineCache = @import("text/LineCache.zig");
+pub const bidi = @import("text/bidi.zig");
 pub const line_break = @import("text/line_break.zig");
 pub const wrap = @import("text/wrap.zig");
 
@@ -153,6 +162,7 @@ test GlyphKey {
 test {
     _ = Atlas;
     _ = LineCache;
+    _ = bidi;
     _ = @import("text/element.zig");
     _ = @import("text/system.zig");
     _ = @import("text/test.zig");

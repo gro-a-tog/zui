@@ -493,6 +493,12 @@ fn react(ui: *Ui, box: Ui.Node, model: *Model, options: Options) Result {
             if (focused.element != key) return .{};
             restartBlink(core, key);
             const before = model.selection(options.text.items);
+            if (core.text_fields.states.getPtr(key)) |state| {
+                if (moveVisually(state, model, options.text.items, action)) {
+                    if (!std.meta.eql(before, model.selection(options.text.items))) copyPrimary(ui, model, options.text.items);
+                    return .{};
+                }
+            }
             const result = run(ui, model, options, action);
             if (!std.meta.eql(before, model.selection(options.text.items))) copyPrimary(ui, model, options.text.items);
             return result;
@@ -642,6 +648,31 @@ fn run(ui: *Ui, model: *Model, options: Options, action: input.Action) Result {
         else => {},
     }
     return .{};
+}
+
+/// Moves the caret in visual order for the arrow keys, as a browser's field
+/// does, when the text the field shows mixes directions, and returns
+/// whether `action` was such a move. Elsewhere visual order is the order of
+/// the text, and the model moves as it does for every other command.
+fn moveVisually(state: *const State, model: *Model, bytes: []const u8, action: input.Action) bool {
+    const side: caret.Side, const mode: Model.Mode = if (action == actions.move(.backward))
+        .{ .left, .collapse }
+    else if (action == actions.move(.forward))
+        .{ .right, .collapse }
+    else if (action == actions.select(.backward))
+        .{ .left, .extend }
+    else if (action == actions.select(.forward))
+        .{ .right, .extend }
+    else
+        return false;
+    const edges = state.edges.items;
+    if (caret.isLeftToRight(edges)) return false;
+    // A collapsing move with text selected goes to an end of the selection,
+    // as the model's does.
+    if (mode == .collapse and model.selection(bytes).len() != 0) return false;
+    const target = caret.visualNeighbor(edges, state.caret_offset, side) orelse return true;
+    model.moveTo(bytes, state.authorOffset(target), mode);
+    return true;
 }
 
 /// Replaces the selection with `bytes`, and returns whether the text
@@ -1052,6 +1083,49 @@ test "the keys move the caret as a desktop text field does" {
     // A move changes no text.
     try testing.expectEqualStrings("one two three", log.text.items);
     try testing.expectEqual(1, log.changes);
+}
+
+test "the arrow keys move the caret in visual order across a run of Hebrew" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const window = try openForm(&harness, &log);
+
+    try window.click(name_field);
+    // "ab " then three Hebrew letters of two bytes each, then " c". The
+    // Hebrew stands reversed, so from the space before it the right arrow
+    // walks it from its left end to its right end, which is the text's
+    // order backward, and then goes on past it. Each press moves the caret
+    // one place to the right on screen. The end of the Hebrew, offset 9,
+    // stands where the space after it starts, so the left end of the
+    // Hebrew is no place for a caret.
+    try window.typeText("ab \u{5d0}\u{5d1}\u{5d2} c");
+    try window.key("home");
+    const moves = [_]struct { []const u8, usize }{
+        .{ "right", 1 },
+        .{ "right", 2 },
+        .{ "right", 7 },
+        .{ "right", 5 },
+        .{ "right", 3 },
+        .{ "right", 10 },
+        .{ "right", 11 },
+        .{ "right", 11 },
+        .{ "left", 10 },
+        .{ "left", 9 },
+        .{ "left", 5 },
+        .{ "left", 7 },
+        .{ "left", 2 },
+    };
+    inline for (moves) |step| {
+        try window.key(step[0]);
+        try testing.expectEqual(step[1], log.model.caret);
+        try testing.expectEqual(step[1], log.model.anchor);
+    }
+    // Shift with an arrow extends the selection the same way.
+    try window.key("shift+right");
+    try testing.expectEqual(7, log.model.caret);
+    try testing.expectEqual(2, log.model.anchor);
 }
 
 test "shift with a move selects, and the selection shows behind the text" {

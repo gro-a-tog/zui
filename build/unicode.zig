@@ -8,13 +8,19 @@ const std = @import("std");
 
 /// The file that tells uucode what to build, in the form its own build
 /// script writes for a list of fields. `src/edit/grapheme.zig` reads the
-/// first three fields, and `src/edit/word.zig` reads the last.
+/// first three fields of table "0", and `src/edit/word.zig` reads the last.
+/// `src/text/bidi.zig` reads table "1".
 ///
-/// uucode would give these four fields a table of two stages, which keeps
-/// four bytes for each code point of every distinct block and made a small
-/// release program 156 KB larger than zui's own table had. With a third
-/// stage each distinct row is kept once. That costs 18 KB over the old
-/// table, and the walks over a megabyte of text took about the same time.
+/// uucode would give the four fields of table "0" a table of two stages,
+/// which keeps four bytes for each code point of every distinct block and
+/// made a small release program 156 KB larger than zui's own table had.
+/// With a third stage each distinct row is kept once. That costs 18 KB over
+/// the old table, and the walks over a megabyte of text took about the same
+/// time.
+///
+/// The bidirectional properties have a table of their own, so that a row of
+/// table "0" stays as small as it was, and a text that is all left to right
+/// never reads table "1" past its first byte at or over 0x80.
 const build_config =
     \\const config = @import("config.zig");
     \\
@@ -22,7 +28,7 @@ const build_config =
     \\pub const build_components = config.build_components;
     \\pub const get_components = config.get_components;
     \\
-    \\pub const tables: []const config.Table = &.{.{
+    \\pub const tables: []const config.Table = &.{ .{
     \\    .stages = .three,
     \\    .fields = &.{
     \\        "original_grapheme_break",
@@ -30,7 +36,14 @@ const build_config =
     \\        "indic_conjunct_break",
     \\        "general_category",
     \\    },
-    \\}};
+    \\}, .{
+    \\    .stages = .three,
+    \\    .fields = &.{
+    \\        "bidi_class",
+    \\        "bidi_paired_bracket",
+    \\        "bidi_mirroring",
+    \\    },
+    \\} };
     \\
 ;
 

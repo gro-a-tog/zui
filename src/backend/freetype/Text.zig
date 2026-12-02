@@ -14,8 +14,10 @@
 //! that the binary holds, upright and italic.
 //!
 //! The stack reads fonts in an OpenType container and no others, as HarfBuzz
-//! does. A line is shaped in one direction, guessed from its text: nothing
-//! here reorders a line that mixes left-to-right and right-to-left text.
+//! does. A run is shaped in the direction the core found for it by UAX #9,
+//! and HarfBuzz mirrors the brackets of a run that reads right to left and
+//! guesses its script. The core breaks a paragraph into such runs and puts
+//! them in order on each line.
 
 const Text = @This();
 
@@ -507,21 +509,25 @@ test "the x-height of Inter is its OS/2 table's" {
 
 pub const ShapeError = Allocator.Error;
 
-/// Appends the glyphs of `line` to `out`, in visual order, shaped with
-/// `font` at `px` device pixels. HarfBuzz guesses the direction and the
-/// script from the text. Where `font` lacks a character, the run is shaped
-/// with the first face Fontconfig prefers that has it, and its glyphs name
-/// that face. A character no installed face has keeps glyph 0 of `font`,
-/// and so does every character `font` lacks when the installed fonts are
-/// off.
-pub fn shape(stack: *Text, gpa: Allocator, line: []const u8, font: FontId, px: f32, out: *std.ArrayList(text.ShapedGlyph)) ShapeError!void {
+/// Appends the glyphs of `line`, a run that reads in `direction`, to `out`,
+/// in visual order, shaped with `font` at `px` device pixels. HarfBuzz
+/// guesses the script from the text, and mirrors what rule L4 of UAX #9
+/// mirrors in a run that reads right to left. Where `font` lacks a
+/// character, the run is shaped with the first face Fontconfig prefers that
+/// has it, and its glyphs name that face. A character no installed face has
+/// keeps glyph 0 of `font`, and so does every character `font` lacks when
+/// the installed fonts are off.
+pub fn shape(stack: *Text, gpa: Allocator, line: []const u8, font: FontId, px: f32, way: text.Direction, out: *std.ArrayList(text.ShapedGlyph)) ShapeError!void {
     const size = text.GlyphKey.sizeFromPixels(px);
     const primary = stack.faces.items[@backingInt(font)].font;
     primary.setSize(size * shape_units);
-    try stack.buffer.shape(primary, line, 0, line.len, null);
+    const direction: harfbuzz.Direction = switch (way) {
+        .left_to_right => .left_to_right,
+        .right_to_left => .right_to_left,
+    };
+    try stack.buffer.shape(primary, line, 0, line.len, direction);
     const glyphs = stack.buffer.glyphs();
     const positions = stack.buffer.positions();
-    const direction = stack.buffer.direction();
 
     var pen: Pen = .{};
     var first: usize = 0;
@@ -943,7 +949,7 @@ test "shaping Hello gives five glyphs with positive advances and rising clusters
 
     var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
     defer glyphs.deinit(gpa);
-    try stack.shape(gpa, hello, font, 16, &glyphs);
+    try stack.shape(gpa, hello, font, 16, .left_to_right, &glyphs);
 
     try testing.expectEqual(hello.len, glyphs.items.len);
     var pen: f32 = 0;
@@ -964,7 +970,7 @@ test "shaping Hello gives five glyphs with positive advances and rising clusters
     // size.
     var doubled: std.ArrayList(text.ShapedGlyph) = .empty;
     defer doubled.deinit(gpa);
-    try stack.shape(gpa, hello, font, 32, &doubled);
+    try stack.shape(gpa, hello, font, 32, .left_to_right, &doubled);
     try testing.expectApproxEqAbs(pen * 2, lineWidth(doubled.items), 1.0 / 8.0);
 }
 
@@ -976,10 +982,10 @@ test "shape appends to what the list holds" {
 
     var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
     defer glyphs.deinit(gpa);
-    try stack.shape(gpa, "", font, 16, &glyphs);
+    try stack.shape(gpa, "", font, 16, .left_to_right, &glyphs);
     try testing.expectEqual(0, glyphs.items.len);
-    try stack.shape(gpa, "ab", font, 16, &glyphs);
-    try stack.shape(gpa, "c", font, 16, &glyphs);
+    try stack.shape(gpa, "ab", font, 16, .left_to_right, &glyphs);
+    try stack.shape(gpa, "c", font, 16, .left_to_right, &glyphs);
     try testing.expectEqual(3, glyphs.items.len);
     try testing.expectEqual(0, glyphs.items[2].cluster);
     try testing.expectEqual(0, glyphs.items[2].x);
@@ -996,7 +1002,7 @@ test "a line with a Latin letter, an accented letter and a CJK character has no 
 
     var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
     defer glyphs.deinit(gpa);
-    try stack.shape(gpa, line, font, 16, &glyphs);
+    try stack.shape(gpa, line, font, 16, .left_to_right, &glyphs);
 
     var bitmap: std.ArrayList(u8) = .empty;
     defer bitmap.deinit(gpa);
@@ -1033,7 +1039,7 @@ test "a character no installed face has keeps the missing glyph of the font" {
     // U+10FFFF is a noncharacter, which no font maps.
     var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
     defer glyphs.deinit(gpa);
-    try stack.shape(gpa, "a\u{10ffff}b", font, 16, &glyphs);
+    try stack.shape(gpa, "a\u{10ffff}b", font, 16, .left_to_right, &glyphs);
 
     try testing.expectEqual(3, glyphs.items.len);
     try testing.expectEqual(0, glyphs.items[1].glyph);
@@ -1051,14 +1057,14 @@ test "bytes that are not UTF-8 shape without a crash" {
 
     var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
     defer glyphs.deinit(gpa);
-    try stack.shape(gpa, "a\xff\xfeb\xc3", font, 16, &glyphs);
+    try stack.shape(gpa, "a\xff\xfeb\xc3", font, 16, .left_to_right, &glyphs);
 
     try testing.expect(glyphs.items.len >= 2);
     try testing.expectEqual(0, glyphs.items[0].cluster);
     for (glyphs.items) |glyph| try testing.expect(glyph.cluster < 5);
 }
 
-test "a right-to-left line comes in visual order with falling clusters" {
+test "a right-to-left run comes in visual order with falling clusters" {
     const gpa = testing.allocator;
     const line = "\u{5e9}\u{5dc}\u{5d5}\u{5dd}";
     try skipUnlessInstalled(line);
@@ -1069,7 +1075,7 @@ test "a right-to-left line comes in visual order with falling clusters" {
 
     var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
     defer glyphs.deinit(gpa);
-    try stack.shape(gpa, line, font, 16, &glyphs);
+    try stack.shape(gpa, line, font, 16, .right_to_left, &glyphs);
 
     try testing.expectEqual(4, glyphs.items.len);
     var pen: f32 = 0;
@@ -1095,7 +1101,7 @@ test "a right-to-left run that the font lacks keeps its order" {
 
     var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
     defer glyphs.deinit(gpa);
-    try stack.shape(gpa, line, font, 16, &glyphs);
+    try stack.shape(gpa, line, font, 16, .right_to_left, &glyphs);
 
     try testing.expectEqual(4, glyphs.items.len);
     var pen: f32 = 0;
@@ -1106,6 +1112,25 @@ test "a right-to-left run that the font lacks keeps its order" {
         try testing.expectApproxEqAbs(pen, glyph.x, 1.0);
         pen += glyph.advance;
     }
+}
+
+test "a bracket in a run that reads right to left draws as its mirror" {
+    const gpa = testing.allocator;
+    var stack: Text = try .init(gpa, testing.io, .{ .system_fonts = false });
+    defer stack.deinit();
+    const font = try stack.matchFont(.{});
+
+    var opening: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer opening.deinit(gpa);
+    var closing: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer closing.deinit(gpa);
+    try stack.shape(gpa, "(", font, 16, .right_to_left, &opening);
+    try stack.shape(gpa, ")", font, 16, .left_to_right, &closing);
+    try testing.expectEqual(closing.items[0].glyph, opening.items[0].glyph);
+
+    closing.clearRetainingCapacity();
+    try stack.shape(gpa, "(", font, 16, .left_to_right, &closing);
+    try testing.expect(closing.items[0].glyph != opening.items[0].glyph);
 }
 
 test "a bold face shapes wider than a regular one" {
@@ -1121,10 +1146,10 @@ test "a bold face shapes wider than a regular one" {
 
     var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
     defer glyphs.deinit(gpa);
-    try stack.shape(gpa, hello, regular, 16, &glyphs);
+    try stack.shape(gpa, hello, regular, 16, .left_to_right, &glyphs);
     const regular_width = lineWidth(glyphs.items);
     glyphs.clearRetainingCapacity();
-    try stack.shape(gpa, hello, bold, 16, &glyphs);
+    try stack.shape(gpa, hello, bold, 16, .left_to_right, &glyphs);
     try testing.expect(lineWidth(glyphs.items) > regular_width);
 }
 
@@ -1136,7 +1161,7 @@ test "rasterizing A at 16 pixels gives a bitmap that is neither empty nor solid"
 
     var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
     defer glyphs.deinit(gpa);
-    try stack.shape(gpa, "A", font, 16, &glyphs);
+    try stack.shape(gpa, "A", font, 16, .left_to_right, &glyphs);
     try testing.expectEqual(1, glyphs.items.len);
     const key: text.GlyphKey = .{
         .font = font,
@@ -1184,7 +1209,7 @@ test "a glyph with no ink has an empty image" {
 
     var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
     defer glyphs.deinit(gpa);
-    try stack.shape(gpa, " ", font, 16, &glyphs);
+    try stack.shape(gpa, " ", font, 16, .left_to_right, &glyphs);
     try testing.expectEqual(1, glyphs.items.len);
     try testing.expect(glyphs.items[0].advance > 0);
 
@@ -1209,7 +1234,7 @@ test "a glyph at size zero has an empty image, and a glyph the face lacks is an 
 
     var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
     defer glyphs.deinit(gpa);
-    try stack.shape(gpa, "A", font, 0, &glyphs);
+    try stack.shape(gpa, "A", font, 0, .left_to_right, &glyphs);
     try testing.expectEqual(1, glyphs.items.len);
     try testing.expectEqual(0, glyphs.items[0].advance);
 
@@ -1238,7 +1263,7 @@ test "a color glyph rasterizes at the key's size with straight alpha" {
 
     var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
     defer glyphs.deinit(gpa);
-    try stack.shape(gpa, line, font, 16, &glyphs);
+    try stack.shape(gpa, line, font, 16, .left_to_right, &glyphs);
     try testing.expectEqual(1, glyphs.items.len);
     try testing.expect(glyphs.items[0].glyph != 0);
 
@@ -1323,7 +1348,7 @@ fn expectWarmRequestsAllocateNothing(options: Options, request: text.Font) !void
         glyphs.clearRetainingCapacity();
         const font = try stack.matchFont(request);
         _ = stack.metrics(font, 16);
-        try stack.shape(gpa, line, font, 16, &glyphs);
+        try stack.shape(gpa, line, font, 16, .left_to_right, &glyphs);
         for (glyphs.items) |glyph| {
             bitmap.clearRetainingCapacity();
             _ = try stack.rasterize(gpa, .{
@@ -1371,7 +1396,7 @@ test "Latin text shapes and rasterizes from Inter without the installed fonts" {
 
     var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
     defer glyphs.deinit(gpa);
-    try stack.shape(gpa, hello, font, 16, &glyphs);
+    try stack.shape(gpa, hello, font, 16, .left_to_right, &glyphs);
     try testing.expectEqual(hello.len, glyphs.items.len);
     // The font is the same bytes on every machine, so the line is as wide
     // on every machine.
@@ -1411,7 +1436,7 @@ test "each heavier weight of Inter shapes wider and draws darker" {
     for ([_]text.Font.Weight{ .regular, .medium, .semibold, .bold }) |weight| {
         const font = try stack.matchFont(.{ .weight = weight });
         glyphs.clearRetainingCapacity();
-        try stack.shape(gpa, hello, font, 32, &glyphs);
+        try stack.shape(gpa, hello, font, 32, .left_to_right, &glyphs);
         const width = lineWidth(glyphs.items);
         try testing.expect(width > lighter_width);
         lighter_width = width;
@@ -1445,7 +1470,7 @@ test "italic Inter leans" {
     for (&widths, [_]bool{ false, true }) |*width, italic| {
         const font = try stack.matchFont(.{ .italic = italic });
         glyphs.clearRetainingCapacity();
-        try stack.shape(gpa, "l", font, 32, &glyphs);
+        try stack.shape(gpa, "l", font, 32, .left_to_right, &glyphs);
         bitmap.clearRetainingCapacity();
         const image = try stack.rasterize(gpa, .{
             .font = font,
@@ -1469,7 +1494,7 @@ test "a character Inter lacks draws the missing glyph without the installed font
     // Inter has no CJK.
     var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
     defer glyphs.deinit(gpa);
-    try stack.shape(gpa, "a\u{4e2d}b", font, 16, &glyphs);
+    try stack.shape(gpa, "a\u{4e2d}b", font, 16, .left_to_right, &glyphs);
 
     try testing.expectEqual(3, glyphs.items.len);
     try testing.expectEqual(0, glyphs.items[1].glyph);
@@ -1508,7 +1533,7 @@ test "the family named Inter comes from the binary, listed or not" {
     defer for (&lines) |*line| line.deinit(gpa);
     for (&stacks, &lines) |*stack, *line| {
         const font = try stack.matchFont(.{ .family = .named("Inter"), .weight = .semibold });
-        try stack.shape(gpa, hello, font, 16, line);
+        try stack.shape(gpa, hello, font, 16, .left_to_right, line);
     }
     try testing.expectEqual(hello.len, lines[0].items.len);
     for (lines[0].items, lines[1].items) |installed, bundled| {
@@ -1529,7 +1554,7 @@ test "Inter takes a character it lacks from an installed face" {
 
     var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
     defer glyphs.deinit(gpa);
-    try stack.shape(gpa, line, font, 16, &glyphs);
+    try stack.shape(gpa, line, font, 16, .left_to_right, &glyphs);
     try testing.expectEqual(2, glyphs.items.len);
     try testing.expectEqual(font, glyphs.items[0].font);
     try testing.expect(glyphs.items[1].glyph != 0);
@@ -1565,7 +1590,7 @@ test "a request that no installed font serves gets Inter" {
     for (requests) |request| {
         for (&stacks, &lines) |*stack, *line| {
             line.clearRetainingCapacity();
-            try stack.shape(gpa, hello, try stack.matchFont(request), 16, line);
+            try stack.shape(gpa, hello, try stack.matchFont(request), 16, .left_to_right, line);
         }
         try testing.expectEqual(hello.len, lines[0].items.len);
         for (lines[0].items, lines[1].items) |fallen, bundled| {
@@ -1588,7 +1613,7 @@ test "the ink of a drawn line sits on its baseline" {
     var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
     defer glyphs.deinit(gpa);
     // A capital reaches up, and three of the letters hang below the line.
-    try stack.shape(gpa, "Hxgjy", font, px, &glyphs);
+    try stack.shape(gpa, "Hxgjy", font, px, .left_to_right, &glyphs);
 
     const baseline: usize = @ceil(margin + line_metrics.ascent);
     const line_width: usize = @ceil(lineWidth(glyphs.items));
@@ -1660,7 +1685,7 @@ test "a specimen of drawn lines, written when ZUI_TEXT_SPECIMEN names a file" {
         };
         const font = try stack.matchFont(line.font);
         glyphs.clearRetainingCapacity();
-        try stack.shape(gpa, line.string, font, line.px, &glyphs);
+        try stack.shape(gpa, line.string, font, line.px, .left_to_right, &glyphs);
         const baseline: f32 = @floatFromInt(((row + 1) * row_height) - 8);
         try canvas.draw(gpa, stack, glyphs.items, line.px, margin, baseline);
     }

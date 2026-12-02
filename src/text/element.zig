@@ -28,6 +28,7 @@ const inline_layout = @import("../layout/inline.zig");
 const scene = @import("../scene.zig");
 const text = @import("../text.zig");
 const Tape = @import("../Tape.zig");
+const bidi = @import("bidi.zig");
 const caret = @import("caret.zig");
 const line_break = @import("line_break.zig");
 const wrap = @import("wrap.zig");
@@ -130,8 +131,62 @@ pub fn caretEdges(
     const run = &tape.texts.items[index];
     try find(system, gpa, tape, run, scale, frame);
     const line = system.lines.at(run.line);
-    try caret.edges(gpa, line.glyphs, line.text, clusters, out);
+    if (line.levels.len == 0) {
+        try caret.edges(gpa, line.glyphs, &.{}, line.text, clusters, out);
+    } else {
+        const placed = try system.visualGlyphs(gpa, run.line);
+        try caret.edges(gpa, placed, line.levels, line.text, clusters, out);
+    }
     for (out.items) |*edge| edge.x /= scale;
+}
+
+/// Which way a run of text reads.
+pub const Direction = bidi.Direction;
+
+/// Whether an element of `tape` declared a direction. Few elements keep a
+/// record of what they hand down, so the walk is short.
+pub fn declaresDirection(tape: *const Tape) bool {
+    for (tape.inherited.items) |record| {
+        if (record.direction != null) return true;
+    }
+    return false;
+}
+
+/// Gives each text of `tape` the direction the elements around it hand
+/// down: the innermost that declared one with `Ui.styleDirection`, or left
+/// to right. One pass over the elements, with the elements that declared a
+/// direction kept by where they end.
+pub fn assignDirections(tape: *Tape) void {
+    const nodes = tape.nodes.slice();
+    const kinds = nodes.items(.kind);
+    const ends = nodes.items(.end);
+    const payloads = nodes.items(.payload);
+    const records = tape.inherited.items;
+    var open: [64][2]u32 = undefined;
+    var depth: usize = 0;
+    var next_record: usize = 0;
+    for (0..nodes.len) |i| {
+        const n: u32 = @intCast(i);
+        while (depth > 0 and open[depth - 1][0] <= n) depth -= 1;
+        while (next_record < records.len and records[next_record].node < n) next_record += 1;
+        if (next_record < records.len and records[next_record].node == n) {
+            if (records[next_record].direction) |direction| {
+                // Past the room, the deepest stay as they were declared.
+                if (depth == open.len) depth -= 1;
+                open[depth] = .{ ends[n], @backingInt(direction) };
+                depth += 1;
+            }
+        }
+        if (kinds[n] != .text) continue;
+        const direction: bidi.Direction = if (depth > 0) @fromBackingInt(@as(u1, @intCast(open[depth - 1][1]))) else .left_to_right;
+        const run = &tape.texts.items[payloads[n]];
+        if (run.bidi.direction == direction) continue;
+        run.bidi.direction = direction;
+        // The shaped line and the size were for the other direction.
+        run.line = .none;
+        run.used = 0;
+        run.has_content = false;
+    }
 }
 
 /// Leaves in `run.line` the shaped line of a text, good until the next call
@@ -150,7 +205,7 @@ fn find(
     // In line: a paragraph shapes its items through `line` too, and with a
     // second caller LLVM kept it out of line here, on the path of every
     // text.
-    run.line = try @call(.always_inline, @TypeOf(system.*).line, .{ system, gpa, run.line, tape.textBytes(run.*), run.font, run.size * scale, line_height });
+    run.line = try @call(.always_inline, @TypeOf(system.*).line, .{ system, gpa, run.line, tape.textBytes(run.*), run.font, run.size * scale, line_height, run.bidi });
     if (run.overflow == .ellipsis) try system.shapeEllipsis(gpa, run.line);
     run.used = frame;
 }
@@ -253,10 +308,18 @@ fn visitInputs(tape: *const Tape, paragraphs: *const inline_layout.Scratch, p: u
     const ends = nodes.items(.end);
     const payloads = nodes.items(.payload);
     const layouts = nodes.items(.layout);
+    // Where an element declared a direction, each run may read its own way,
+    // and the runs' directions are inputs too. Elsewhere every run reads as
+    // the anchor does.
+    if (declaresDirection(tape)) {
+        for (declared.node + 1..ends[declared.node]) |n| {
+            if (kinds[n] == .text) sinkValue(sink, @as(u8, @bitCast(tape.texts.items[payloads[n]].bidi)));
+        }
+    }
     sinkValue(sink, scale);
-    sinkValue(sink, @backingInt(declared.text_align));
+    sinkValue(sink, [3]u8{ @backingInt(declared.text_align), @backingInt(declared.unicode_bidi), @as(u8, @bitCast(tape.texts.items[declared.anchor].bidi)) });
     for (declared.node + 1..ends[declared.node]) |n| {
-        const head: [3]u32 = .{ @backingInt(kinds[n]), ends[n] - @as(u32, @intCast(n)), @backingInt(paragraphs.alignmentOf(@intCast(n))) };
+        const head: [3]u32 = .{ @backingInt(kinds[n]), ends[n] - @as(u32, @intCast(n)), paragraphs.placeOf(@intCast(n)) };
         sinkValue(sink, head);
         switch (kinds[n]) {
             .text => {
@@ -490,6 +553,7 @@ fn buildParagraph(
                 made.padding = scaled(layouts[n].padding, scale);
                 made.margin_left = margin[0] * scale;
                 made.margin_right = margin[1] * scale;
+                made.direction = boxDirection(tape, n, tape.texts.items[declared.anchor].bidi.direction);
                 const index: u32 = @intCast(shaped.boxes.items.len);
                 try shaped.boxes.append(own_gpa, made);
                 try edges.append(own_gpa, .{ .offset = offset, .box = index, .is_start = true });
@@ -515,6 +579,8 @@ fn buildParagraph(
         }
     }
     try closeBoxes(own_gpa, shaped, edges, open, ends, first, ends[first]);
+    try resolveLevels(tape, paragraphs, p);
+    const byte_levels = paragraphs.byte_levels.items;
 
     const opportunities = &paragraphs.opportunities;
     opportunities.clearRetainingCapacity();
@@ -538,7 +604,8 @@ fn buildParagraph(
             item_end = shaped.units.items[end].text_end;
         }
         if (item_end > unit.text_start) {
-            const ref = try system.item(gpa, shaped.text.items[unit.text_start..item_end], run.font, run.size * scale, opportunities.items, unit.text_start);
+            const levels = if (byte_levels.len == 0) byte_levels else byte_levels[unit.text_start..item_end];
+            const ref = try system.item(gpa, shaped.text.items[unit.text_start..item_end], run.font, run.size * scale, opportunities.items, unit.text_start, levels);
             try builder.addItem(own_gpa, unit.text_start, system.lines.at(ref).glyphs);
         }
         u = end;
@@ -546,6 +613,55 @@ fn buildParagraph(
     try builder.finish(own_gpa);
     shaped.boxes.items[0].end = @intCast(shaped.glyphs.items.len);
     shaped.boxes.items[0].end_x = builder.pen;
+    if (byte_levels.len != 0) {
+        try shaped.levels.resize(own_gpa, shaped.glyphs.items.len);
+        for (shaped.levels.items, shaped.glyphs.items) |*level, glyph| level.* = byte_levels[glyph.cluster];
+    }
+}
+
+/// Gives each byte of paragraph `p`'s text its embedding level by UAX #9,
+/// in `paragraphs.byte_levels`, and the paragraph its level, with the
+/// controls that the `unicode-bidi` of the paragraph and of its inline
+/// boxes place in its text (css-writing-modes-4 §2.4.2). The levels stay
+/// empty when every one is 0.
+fn resolveLevels(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32) Allocator.Error!void {
+    const own_gpa = paragraphs.gpa;
+    const declared = paragraphs.declared.items[p];
+    const shaped = &paragraphs.kept.items[p].shaped;
+    const properties: bidi.Properties = .{
+        .direction = tape.texts.items[declared.anchor].bidi.direction,
+        .unicode_bidi = declared.unicode_bidi,
+    };
+    const controls = &paragraphs.controls;
+    controls.clearRetainingCapacity();
+    const end: u32 = @intCast(shaped.text.items.len);
+    var block: [2]bidi.Control = undefined;
+    const around = properties.blockControls(0, end, &block);
+    if (around.len != 0) try controls.append(own_gpa, around[0]);
+    for (paragraphs.edges.items) |edge| {
+        const box = shaped.boxes.items[edge.box];
+        const embedding = paragraphs.embeddingOf(declared.node + box.element);
+        if (embedding == .normal) continue;
+        const inline_properties: bidi.Properties = .{ .direction = box.direction, .unicode_bidi = embedding };
+        var classes: [2]bidi.Class = undefined;
+        const placed = if (edge.is_start) inline_properties.inlineStart(&classes) else inline_properties.inlineEnd(&classes);
+        for (placed) |class| try controls.append(own_gpa, .{ .offset = edge.offset, .class = class });
+    }
+    if (around.len != 0) try controls.append(own_gpa, around[1]);
+    shaped.base_level = try bidi.resolve(own_gpa, &paragraphs.bidi, shaped.text.items, properties.base(), controls.items, &paragraphs.byte_levels);
+}
+
+/// The direction of the inline box at element `n`: that of the first text
+/// inside it, which takes the box's own, or `outer`, the paragraph's, for
+/// a box with no text.
+fn boxDirection(tape: *const Tape, n: u32, outer: bidi.Direction) bidi.Direction {
+    const nodes = tape.nodes.slice();
+    const kinds = nodes.items(.kind);
+    const payloads = nodes.items(.payload);
+    for (n + 1..nodes.items(.end)[n]) |c| {
+        if (kinds[c] == .text) return tape.texts.items[payloads[c]].bidi.direction;
+    }
+    return outer;
 }
 
 /// U+FFFC, which stands for an atomic inline in a paragraph's text, as

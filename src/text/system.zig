@@ -20,6 +20,7 @@ const scene = @import("../scene.zig");
 const text = @import("../text.zig");
 const Atlas = @import("Atlas.zig");
 const LineCache = @import("LineCache.zig");
+const bidi = @import("bidi.zig");
 const line_break = @import("line_break.zig");
 const wrap = @import("wrap.zig");
 
@@ -36,6 +37,21 @@ pub fn System(comptime Stack: type) type {
         glyphs: std.ArrayList(text.ShapedGlyph) = .empty,
         opportunities: std.ArrayList(line_break.Break) = .empty,
         breaks: std.ArrayList(wrap.Break) = .empty,
+        /// The embedding level of each glyph the last miss shaped, or
+        /// nothing when all are 0, and the level of its paragraph.
+        glyph_levels: std.ArrayList(bidi.Level) = .empty,
+        base_level: bidi.Level = 0,
+        /// Where UAX #9 works, and the level of each byte of the segment it
+        /// resolved last.
+        bidi: bidi.Scratch = .empty,
+        byte_levels: std.ArrayList(bidi.Level) = .empty,
+        /// The glyphs of a line where they stand on screen, for a caret.
+        placed: std.ArrayList(text.ShapedGlyph) = .empty,
+        /// Room for one row in visual order: its glyphs' levels, starts and
+        /// advances.
+        row_levels: std.ArrayList(bidi.Level) = .empty,
+        row_xs: std.ArrayList(f32) = .empty,
+        row_advances: std.ArrayList(f32) = .empty,
         /// The ellipsis of each font at each size that a cut asked for.
         ellipses: std.AutoHashMapUnmanaged(EllipsisKey, wrap.Ellipsis) = .empty,
 
@@ -72,13 +88,21 @@ pub fn System(comptime Stack: type) type {
             system.glyphs.deinit(gpa);
             system.opportunities.deinit(gpa);
             system.breaks.deinit(gpa);
+            system.glyph_levels.deinit(gpa);
+            system.bidi.deinit(gpa);
+            system.byte_levels.deinit(gpa);
+            system.row_levels.deinit(gpa);
+            system.row_xs.deinit(gpa);
+            system.row_advances.deinit(gpa);
+            system.placed.deinit(gpa);
             system.ellipses.deinit(gpa);
             system.* = undefined;
         }
 
         /// Finds or shapes a text in a font at a size of `px` device pixels,
         /// with its rows `line_height` device pixels apart, or as far apart
-        /// as the font's metrics put them when that is null.
+        /// as the font's metrics put them when that is null, and read as a
+        /// block container with `properties` reads its text by UAX #9.
         ///
         /// `ref` is `.none`, or what an earlier call returned for the same
         /// bytes, font, size and line height. While that line is still cached the lookup
@@ -87,7 +111,8 @@ pub fn System(comptime Stack: type) type {
         /// the lines used longest ago.
         ///
         /// The text may hold hard line breaks. Each stretch between them is
-        /// shaped on its own and starts a row.
+        /// a paragraph of its own, shaped in runs at the levels UAX #9 gives
+        /// it, and starts a row.
         ///
         /// The reference is good for `measure` and `emit` until the next
         /// call that misses. A caller that kept one from an earlier frame
@@ -106,24 +131,28 @@ pub fn System(comptime Stack: type) type {
             font: text.Font,
             px: f32,
             line_height: ?f32,
+            properties: bidi.Properties,
         ) Error!text.LineRef {
             const size = text.GlyphKey.sizeFromPixels(px);
             const row_distance = rowDistance(line_height);
             if (system.lines.touch(ref)) {
-                if (builtin.mode.runtimeSafety()) assert(system.lines.at(ref).isFor(bytes, font, size, row_distance));
+                if (builtin.mode.runtimeSafety()) assert(system.lines.at(ref).isFor(bytes, font, size, row_distance, @as(u8, @bitCast(properties))));
                 return ref;
             }
-            const key: LineCache.Key = .init(bytes, font, size, row_distance);
+            const reading: u64 = @as(u8, @bitCast(properties));
+            const key: LineCache.Key = .init(bytes, font, size, row_distance, reading);
             if (system.lines.find(key, bytes)) |found| return found;
 
             const face = try system.matchFont(gpa, font);
             // Two sizes that share a key must shape alike.
             const shaped_px = @as(f32, @floatFromInt(size)) / 64;
-            try system.shape(gpa, bytes, face, shaped_px);
+            try system.shape(gpa, bytes, face, shaped_px, properties);
             return system.lines.insert(gpa, key, bytes, .{
                 .glyphs = system.glyphs.items,
                 .breaks = system.breaks.items,
                 .metrics = system.stack.metrics(face, shaped_px),
+                .levels = system.glyph_levels.items,
+                .base_level = system.base_level,
             });
         }
 
@@ -136,6 +165,12 @@ pub fn System(comptime Stack: type) type {
         /// takes them, and line breaking reads the text once. Its line has
         /// a key of its own, so a text with the same bytes finds its own
         /// line, with its own breaks.
+        ///
+        /// `levels` are the embedding levels UAX #9 gave each byte of the
+        /// stretch in its paragraph, or empty when all of the paragraph's
+        /// are 0. The stretch is shaped in a run for each level, and its
+        /// key holds a hash of them, so that the same bytes read another
+        /// way are another line.
         pub fn item(
             system: *Self,
             gpa: Allocator,
@@ -144,9 +179,11 @@ pub fn System(comptime Stack: type) type {
             px: f32,
             opportunities: []const line_break.Break,
             start: u32,
+            levels: []const bidi.Level,
         ) Error!text.LineRef {
             const size = text.GlyphKey.sizeFromPixels(px);
-            const key: LineCache.Key = .init(bytes, font, size, LineCache.paragraph_item);
+            const reading: u64 = if (levels.len == 0) 0 else std.hash.Wyhash.hash(1, levels);
+            const key: LineCache.Key = .init(bytes, font, size, LineCache.paragraph_item, reading);
             if (system.lines.find(key, bytes)) |found| return found;
 
             const face = try system.matchFont(gpa, font);
@@ -158,11 +195,17 @@ pub fn System(comptime Stack: type) type {
                 if (opportunity.offset > end) break;
                 try system.opportunities.append(gpa, .{ .offset = opportunity.offset - start, .mandatory = opportunity.mandatory });
             }
-            try system.shapeSegments(gpa, bytes, face, shaped_px);
+            if (levels.len == 0) {
+                try system.shapeSegments(gpa, bytes, face, shaped_px, .left_to_right);
+            } else {
+                try system.shapeSegments(gpa, bytes, face, shaped_px, .{ .given = levels });
+            }
             return system.lines.insert(gpa, key, bytes, .{
                 .glyphs = system.glyphs.items,
                 .breaks = system.breaks.items,
                 .metrics = system.stack.metrics(face, shaped_px),
+                .levels = system.glyph_levels.items,
+                .base_level = system.base_level,
             });
         }
 
@@ -190,7 +233,7 @@ pub fn System(comptime Stack: type) type {
             var ellipsis: wrap.Ellipsis = .fromGlyphs(&.{});
             for ([_][]const u8{ "\u{2026}", "..." }) |candidate| {
                 system.glyphs.clearRetainingCapacity();
-                try system.stack.shape(gpa, candidate, face, px, &system.glyphs);
+                try system.stack.shape(gpa, candidate, face, px, .left_to_right, &system.glyphs);
                 const glyphs = system.glyphs.items;
                 if (glyphs.len > wrap.Ellipsis.max_len) continue;
                 ellipsis = .fromGlyphs(glyphs);
@@ -295,36 +338,116 @@ pub fn System(comptime Stack: type) type {
             return face;
         }
 
-        /// Shapes a text into `glyphs` and `breaks`.
-        fn shape(system: *Self, gpa: Allocator, bytes: []const u8, face: text.FontId, px: f32) !void {
+        /// Shapes a text into `glyphs`, `breaks` and `glyph_levels`.
+        fn shape(system: *Self, gpa: Allocator, bytes: []const u8, face: text.FontId, px: f32, properties: bidi.Properties) !void {
             system.opportunities.clearRetainingCapacity();
             try line_break.opportunities(gpa, bytes, &system.opportunities);
-            try system.shapeSegments(gpa, bytes, face, px);
+            try system.shapeSegments(gpa, bytes, face, px, .{ .resolve = properties });
         }
 
-        /// Shapes a text into `glyphs` and `breaks`, with the places a line
-        /// may break in it that `opportunities` holds. Inline, so that
-        /// `shape` compiles as it did before `item` shared this with it:
-        /// out of line, a frame of the benchmark's text scene, which shapes
-        /// nothing, cost 4,000 instructions more, as `zig build bench-check`
-        /// counted them.
-        inline fn shapeSegments(system: *Self, gpa: Allocator, bytes: []const u8, face: text.FontId, px: f32) !void {
+        /// Where the levels of a text's bytes come from: UAX #9 over each of
+        /// its segments, which a block container with these properties
+        /// reads, or a paragraph that resolved them already.
+        const Levels = union(enum) {
+            resolve: bidi.Properties,
+            given: []const bidi.Level,
+            /// Every level is 0.
+            left_to_right,
+        };
+
+        /// Shapes a text into `glyphs`, `breaks` and `glyph_levels`, with the
+        /// places a line may break in it that `opportunities` holds. Inline,
+        /// so that `shape` compiles as it did before `item` shared this with
+        /// it: out of line, a frame of the benchmark's text scene, which
+        /// shapes nothing, cost 4,000 instructions more, as `zig build
+        /// bench-check` counted them.
+        ///
+        /// The glyphs of a segment are in the order of its text, run by run,
+        /// so that wrapping cuts the logical text, and a row is put in
+        /// visual order only when it is painted.
+        inline fn shapeSegments(system: *Self, gpa: Allocator, bytes: []const u8, face: text.FontId, px: f32, levels: Levels) !void {
             system.glyphs.clearRetainingCapacity();
             system.breaks.clearRetainingCapacity();
+            system.glyph_levels.clearRetainingCapacity();
+            system.base_level = 0;
             var segments: wrap.SegmentIterator = .{ .bytes = bytes, .opportunities = system.opportunities.items };
             var pen: f32 = 0;
+            var is_first = true;
             while (segments.next()) |segment| {
                 const first = system.glyphs.items.len;
                 if (segment.end > segment.start) {
-                    try system.stack.shape(gpa, bytes[segment.start..segment.end], face, px, &system.glyphs);
+                    const content = bytes[segment.start..segment.end];
+                    const segment_levels = switch (levels) {
+                        .resolve => |properties| resolved: {
+                            var controls: [2]bidi.Control = undefined;
+                            const level = try bidi.resolve(gpa, &system.bidi, content, properties.base(), properties.blockControls(0, @intCast(content.len), &controls), &system.byte_levels);
+                            if (is_first) system.base_level = level;
+                            break :resolved system.byte_levels.items;
+                        },
+                        .given => |given| given[segment.start..segment.end],
+                        .left_to_right => &.{},
+                    };
+                    if (segment_levels.len == 0) {
+                        try system.stack.shape(gpa, content, face, px, .left_to_right, &system.glyphs);
+                        if (system.glyph_levels.items.len != 0) try system.glyph_levels.appendNTimes(gpa, 0, system.glyphs.items.len - first);
+                    } else {
+                        try system.shapeRuns(gpa, content, face, px, segment_levels);
+                    }
                 }
+                is_first = false;
                 pen = try wrap.place(gpa, bytes, segment, system.glyphs.items[first..], @intCast(first), pen, &system.breaks);
+            }
+        }
+
+        /// Shapes one segment, `content`, in a run for each stretch of
+        /// `levels`, one for each of its bytes, in its direction, and keeps
+        /// each glyph's level. A run that reads right to left comes from the
+        /// stack in visual order and goes into `glyphs` in the order of the
+        /// text, each glyph at its pen less the offset the stack gave it, so
+        /// that mirroring the run's room puts every glyph where the stack
+        /// put it.
+        fn shapeRuns(system: *Self, gpa: Allocator, content: []const u8, face: text.FontId, px: f32, levels: []const bidi.Level) !void {
+            const segment_first = system.glyphs.items.len;
+            if (system.glyph_levels.items.len < segment_first) try system.glyph_levels.appendNTimes(gpa, 0, segment_first - system.glyph_levels.items.len);
+            var run_pen: f32 = 0;
+            var start: usize = 0;
+            while (start < content.len) {
+                const level = levels[start];
+                var end = start + 1;
+                while (end < content.len and levels[end] == level) end += 1;
+                const first = system.glyphs.items.len;
+                const direction: bidi.Direction = .ofLevel(level);
+                try system.stack.shape(gpa, content[start..end], face, px, direction, &system.glyphs);
+                const run = system.glyphs.items[first..];
+                var width: f32 = 0;
+                switch (direction) {
+                    .left_to_right => for (run) |*glyph| {
+                        glyph.x += run_pen;
+                        width += glyph.advance;
+                    },
+                    .right_to_left => {
+                        for (run) |*glyph| {
+                            glyph.x -= width;
+                            width += glyph.advance;
+                        }
+                        std.mem.reverse(text.ShapedGlyph, run);
+                        var pen: f32 = 0;
+                        for (run) |*glyph| {
+                            glyph.x = run_pen + pen - glyph.x;
+                            pen += glyph.advance;
+                        }
+                    },
+                }
+                for (run) |*glyph| glyph.cluster += @intCast(start);
+                try system.glyph_levels.appendNTimes(gpa, level, run.len);
+                run_pen += width;
+                start = end;
             }
         }
 
         /// Makes the records of a line for its rows, relative to the top-left
         /// corner of the first row.
-        fn makeRecords(system: *Self, gpa: Allocator, cached: *LineCache.Line, scale: f32, target: *scene.Scene) !void {
+        noinline fn makeRecords(system: *Self, gpa: Allocator, cached: *LineCache.Line, scale: f32, target: *scene.Scene) !void {
             const ellipsis: *const wrap.Ellipsis = system.ellipses.getPtr(.{ .font = cached.key.font, .size = cached.key.size }) orelse &no_ellipsis;
             try system.lines.reserveRecords(gpa, cached, cached.recordsNeeded(ellipsis.len));
             cached.records_scale = 0;
@@ -337,14 +460,22 @@ pub fn System(comptime Stack: type) type {
                 var count: u32 = 0;
                 for (cached.rowSlice(), 0..) |row, row_index| {
                     const baseline = cached.baseline + cached.line_height * @as(f32, @floatFromInt(row_index));
-                    for (cached.glyphs[row.first..row.end]) |shaped| {
+                    if (cached.levels.len != 0) {
+                        const placed = try system.placeRow(gpa, cached, row, if (row.ellipsis) ellipsis.width else 0);
+                        for (cached.glyphs[row.first..row.end], placed) |shaped, x| {
+                            const record = try system.glyphRecord(gpa, cached.key.size, shaped, x, baseline, scale, target);
+                            if (system.atlas.generation != generation) continue :attempt;
+                            cached.records[count] = record orelse continue;
+                            count += 1;
+                        }
+                    } else for (cached.glyphs[row.first..row.end]) |shaped| {
                         const record = try system.glyphRecord(gpa, cached.key.size, shaped, shaped.x - row.x, baseline, scale, target);
                         if (system.atlas.generation != generation) continue :attempt;
                         cached.records[count] = record orelse continue;
                         count += 1;
                     }
                     if (!row.ellipsis) continue;
-                    const start = row.width - ellipsis.width;
+                    const start = if (cached.isRightToLeft()) cached.rowOffset(row) else row.width - ellipsis.width;
                     for (ellipsis.slice()) |shaped| {
                         const record = try system.glyphRecord(gpa, cached.key.size, shaped, start + shaped.x, baseline, scale, target);
                         if (system.atlas.generation != generation) continue :attempt;
@@ -358,6 +489,42 @@ pub fn System(comptime Stack: type) type {
                 return;
             }
             return error.AtlasFull;
+        }
+
+        /// The glyphs of a line that has levels, each moved to where it stands
+        /// on screen with each stretch between hard line breaks on one row,
+        /// as a caret reads them: in the order of the text, with their x
+        /// from the left of the rows. The glyphs are the system's until the
+        /// next call.
+        pub fn visualGlyphs(system: *Self, gpa: Allocator, ref: text.LineRef) Allocator.Error![]const text.ShapedGlyph {
+            const cached = system.lines.at(ref);
+            try system.placed.resize(gpa, cached.glyphs.len);
+            @memcpy(system.placed.items, cached.glyphs);
+            var first: u32 = 0;
+            var x: f32 = 0;
+            for (cached.breaks) |b| {
+                if (!b.mandatory) continue;
+                const row: wrap.Row = .{ .first = first, .end = b.glyph, .x = x, .width = b.x - x };
+                const placed = try system.placeRow(gpa, cached, row, 0);
+                for (system.placed.items[row.first..row.end], placed) |*glyph, at| glyph.x = at;
+                first = b.glyph;
+                x = b.x;
+            }
+            return system.placed.items;
+        }
+
+        /// Where each glyph of `row` of a line that has levels stands from the
+        /// left of the line's rows once the row is in visual order, as
+        /// `LineCache.Line.placeRow` puts it, in room the system keeps.
+        /// `ellipsis_width` is the width of the ellipsis that ends the row,
+        /// or 0.
+        fn placeRow(system: *Self, gpa: Allocator, cached: *const LineCache.Line, row: wrap.Row, ellipsis_width: f32) Allocator.Error![]const f32 {
+            const len = row.end - row.first;
+            try system.row_levels.resize(gpa, len);
+            try system.row_xs.resize(gpa, len);
+            try system.row_advances.resize(gpa, len);
+            cached.placeRow(row, ellipsis_width, system.row_levels.items, system.row_xs.items, system.row_advances.items);
+            return system.row_xs.items;
         }
 
         /// The record of one glyph whose pen stands `x` from the start of
@@ -475,26 +642,26 @@ test "a line shapes once, and a second lookup hits" {
     var system: TestSystem = try .init(gpa, std.testing.io, .{});
     defer system.deinit(gpa);
 
-    const first = try system.line(gpa, .none, "hello", .{}, 16, null);
+    const first = try system.line(gpa, .none, "hello", .{}, 16, null, .{});
     try std.testing.expectEqual(1, system.stack.shape_calls);
     try std.testing.expectEqual(1, system.stack.match_calls);
 
     // Found by its hash, then by its reference.
-    try std.testing.expectEqual(first, try system.line(gpa, .none, "hello", .{}, 16, null));
-    try std.testing.expectEqual(first, try system.line(gpa, first, "hello", .{}, 16, null));
+    try std.testing.expectEqual(first, try system.line(gpa, .none, "hello", .{}, 16, null, .{}));
+    try std.testing.expectEqual(first, try system.line(gpa, first, "hello", .{}, 16, null, .{}));
     try std.testing.expectEqual(1, system.stack.shape_calls);
     try std.testing.expectEqual(1, system.stack.match_calls);
 
     // Other bytes, another size and another font are other lines.
-    const other_bytes = try system.line(gpa, .none, "hellp", .{}, 16, null);
-    const other_size = try system.line(gpa, .none, "hello", .{}, 18, null);
-    const other_font = try system.line(gpa, .none, "hello", .{ .weight = .bold }, 16, null);
+    const other_bytes = try system.line(gpa, .none, "hellp", .{}, 16, null, .{});
+    const other_size = try system.line(gpa, .none, "hello", .{}, 18, null, .{});
+    const other_font = try system.line(gpa, .none, "hello", .{ .weight = .bold }, 16, null, .{});
     try std.testing.expectEqual(4, system.stack.shape_calls);
     try std.testing.expectEqual(2, system.stack.match_calls);
     for ([_]text.LineRef{ other_bytes, other_size, other_font }) |other| {
         try std.testing.expect(other.index != first.index);
     }
-    try std.testing.expectEqual(first, try system.line(gpa, .none, "hello", .{}, 16, null));
+    try std.testing.expectEqual(first, try system.line(gpa, .none, "hello", .{}, 16, null, .{}));
     try std.testing.expectEqual(4, system.stack.shape_calls);
 }
 
@@ -504,15 +671,15 @@ test "a stale reference misses and the line is shaped again" {
     var system: TestSystem = try .init(gpa, std.testing.io, .{ .line_budget = 1 });
     defer system.deinit(gpa);
 
-    const first = try system.line(gpa, .none, "first", .{}, 16, null);
-    try std.testing.expectEqual(first, try system.line(gpa, first, "first", .{}, 16, null));
+    const first = try system.line(gpa, .none, "first", .{}, 16, null, .{});
+    try std.testing.expectEqual(first, try system.line(gpa, first, "first", .{}, 16, null, .{}));
     try std.testing.expectEqual(1, system.stack.shape_calls);
 
-    _ = try system.line(gpa, .none, "second", .{}, 16, null);
+    _ = try system.line(gpa, .none, "second", .{}, 16, null, .{});
     try std.testing.expectEqual(2, system.stack.shape_calls);
     try std.testing.expectEqual(1, system.lines.count());
 
-    const again = try system.line(gpa, first, "first", .{}, 16, null);
+    const again = try system.line(gpa, first, "first", .{}, 16, null, .{});
     try std.testing.expectEqual(3, system.stack.shape_calls);
     try std.testing.expect(!std.meta.eql(first, again));
     try std.testing.expectEqual(geometry.Size{ .w = 40, .h = 16 }, system.measure(again, null, .{}));
@@ -524,7 +691,7 @@ test "wrapping to the width of seven glyphs gives two rows and shapes nothing" {
     defer system.deinit(gpa);
 
     // At 16 pixels a glyph advances by 8 and a line is 16 tall.
-    const ref = try system.line(gpa, .none, "aaa bbb ccc", .{}, 16, null);
+    const ref = try system.line(gpa, .none, "aaa bbb ccc", .{}, 16, null, .{});
     try std.testing.expectEqual(geometry.Size{ .w = 11 * 8, .h = 16 }, system.measure(ref, null, .{}));
 
     // "aaa bbb" is seven glyphs, the space after it hangs, and "ccc" is three.
@@ -540,6 +707,110 @@ test "wrapping to the width of seven glyphs gives two rows and shapes nothing" {
     try std.testing.expectEqual(1, system.stack.shape_calls);
 }
 
+/// The left edge of each record, in the order `emit` appended them, which
+/// is the order of the text.
+fn expectLefts(expected: []const f32, records: []const scene.Record) !void {
+    try std.testing.expectEqual(expected.len, records.len);
+    for (expected, records) |x, record| try std.testing.expectEqual(x, record.rect.x);
+}
+
+const rtl: bidi.Properties = .{ .direction = .right_to_left };
+
+test "a line of Hebrew reads right to left, and text that is all left to right keeps no levels" {
+    const gpa = std.testing.allocator;
+    var system: TestSystem = try .init(gpa, std.testing.io, .{});
+    defer system.deinit(gpa);
+    var target: scene.Scene = .empty;
+    defer target.deinit(gpa);
+    var out: std.ArrayList(scene.Record) = .empty;
+    defer out.deinit(gpa);
+
+    // Three letters 8 wide: the first of the text stands at the right.
+    const ref = try system.line(gpa, .none, "\u{5d0}\u{5d1}\u{5d2}", .{}, 16, null, rtl);
+    try system.emit(gpa, ref, .{ .color = red }, &target, &out);
+    try expectLefts(&.{ 16, 8, 0 }, out.items);
+    try std.testing.expectEqual(geometry.Size{ .w = 24, .h = 16 }, system.measure(ref, null, .{}));
+
+    const latin = try system.line(gpa, .none, "abc", .{}, 16, null, .{});
+    try std.testing.expectEqual(0, system.lines.at(latin).levels.len);
+    // The same bytes read right to left are another line.
+    const latin_rtl = try system.line(gpa, .none, "abc", .{}, 16, null, rtl);
+    try std.testing.expect(latin_rtl.index != latin.index);
+}
+
+test "a Hebrew word inside a Latin line stands reversed in its place" {
+    const gpa = std.testing.allocator;
+    var system: TestSystem = try .init(gpa, std.testing.io, .{});
+    defer system.deinit(gpa);
+    var target: scene.Scene = .empty;
+    defer target.deinit(gpa);
+    var out: std.ArrayList(scene.Record) = .empty;
+    defer out.deinit(gpa);
+
+    // "ab " then two Hebrew letters, then " cd". White space has no record.
+    const ref = try system.line(gpa, .none, "ab \u{5d0}\u{5d1} cd", .{}, 16, null, .{});
+    try system.emit(gpa, ref, .{ .color = red }, &target, &out);
+    try expectLefts(&.{ 0, 8, 32, 24, 48, 56 }, out.items);
+}
+
+test "a paragraph that reads right to left wraps on its logical text, and each row is reordered" {
+    const gpa = std.testing.allocator;
+    var system: TestSystem = try .init(gpa, std.testing.io, .{});
+    defer system.deinit(gpa);
+    var target: scene.Scene = .empty;
+    defer target.deinit(gpa);
+    var out: std.ArrayList(scene.Record) = .empty;
+    defer out.deinit(gpa);
+
+    // Two words of two letters, three glyphs wide: the first word is the
+    // first row, its space hangs past the row's start on the left, and each
+    // row reads from the right.
+    const ref = try system.line(gpa, .none, "\u{5d0}\u{5d1} \u{5d2}\u{5d3}", .{}, 16, null, rtl);
+    try std.testing.expectEqual(geometry.Size{ .w = 16, .h = 32 }, system.measure(ref, 24, .{}));
+    try system.emit(gpa, ref, .{ .color = red, .width = 24 }, &target, &out);
+    try expectLefts(&.{ 8, 0, 8, 0 }, out.items);
+    try std.testing.expectEqual(16, out.items[2].rect.y - out.items[0].rect.y);
+
+    // A shorter last row stands at the right, where the first one ends.
+    out.clearRetainingCapacity();
+    const uneven = try system.line(gpa, .none, "\u{5d0}\u{5d1}\u{5d2} \u{5d3}", .{}, 16, null, rtl);
+    try system.emit(gpa, uneven, .{ .color = red, .width = 32 }, &target, &out);
+    try expectLefts(&.{ 16, 8, 0, 16 }, out.items);
+}
+
+test "a number in right-to-left text keeps its digits in order" {
+    const gpa = std.testing.allocator;
+    var system: TestSystem = try .init(gpa, std.testing.io, .{});
+    defer system.deinit(gpa);
+    var target: scene.Scene = .empty;
+    defer target.deinit(gpa);
+    var out: std.ArrayList(scene.Record) = .empty;
+    defer out.deinit(gpa);
+
+    // A letter, a space and "12": the number stands left of the letter and
+    // reads left to right.
+    const ref = try system.line(gpa, .none, "\u{5d0} 12", .{}, 16, null, rtl);
+    try system.emit(gpa, ref, .{ .color = red }, &target, &out);
+    try expectLefts(&.{ 24, 0, 8 }, out.items);
+}
+
+test "a bracket in right-to-left text is shaped as its mirror" {
+    const gpa = std.testing.allocator;
+    var system: TestSystem = try .init(gpa, std.testing.io, .{});
+    defer system.deinit(gpa);
+
+    // L4: at an odd level "(" draws as ")" and ")" as "(".
+    const ref = try system.line(gpa, .none, "\u{5d0}(\u{5d1})", .{}, 16, null, rtl);
+    const glyphs = system.lines.at(ref).glyphs;
+    try std.testing.expectEqual(4, glyphs.len);
+    try std.testing.expectEqual(')', glyphs[1].glyph);
+    try std.testing.expectEqual('(', glyphs[3].glyph);
+
+    // At an even level they stay.
+    const latin = try system.line(gpa, .none, "a(b)", .{}, 16, null, .{});
+    try std.testing.expectEqual('(', system.lines.at(latin).glyphs[1].glyph);
+}
+
 test "hard line breaks start rows, and the last one opens an empty row" {
     const gpa = std.testing.allocator;
     var system: TestSystem = try .init(gpa, std.testing.io, .{});
@@ -549,7 +820,7 @@ test "hard line breaks start rows, and the last one opens an empty row" {
     var out: std.ArrayList(scene.Record) = .empty;
     defer out.deinit(gpa);
 
-    const ref = try system.line(gpa, .none, "ab\r\ncde\n", .{}, 16, null);
+    const ref = try system.line(gpa, .none, "ab\r\ncde\n", .{}, 16, null, .{});
     // One call for "ab" and one for "cde": a terminator is never shaped.
     try std.testing.expectEqual(2, system.stack.shape_calls);
     try std.testing.expectEqual(5, system.lines.at(ref).glyphs.len);
@@ -564,7 +835,7 @@ test "hard line breaks start rows, and the last one opens an empty row" {
         .{ .x = 16, .y = 16, .w = 8, .h = 12 },
     }, out.items);
 
-    const empty = try system.line(gpa, .none, "", .{}, 16, null);
+    const empty = try system.line(gpa, .none, "", .{}, 16, null, .{});
     try std.testing.expectEqual(2, system.stack.shape_calls);
     try std.testing.expectEqual(geometry.Size{ .w = 0, .h = 16 }, system.measure(empty, null, .{}));
 }
@@ -580,22 +851,22 @@ test "a stated line height sets the rows apart and puts the text in the middle o
 
     // At 16 pixels the ascent is 12 and the descent 4. A line of 24 has 8
     // more, of which 4 go above the text.
-    const spaced = try system.line(gpa, .none, "a\nb", .{}, 16, 24);
+    const spaced = try system.line(gpa, .none, "a\nb", .{}, 16, 24, .{});
     try std.testing.expectEqual(geometry.Size{ .w = 8, .h = 2 * 24 }, system.measure(spaced, null, .{}));
     try system.emit(gpa, spaced, .{ .color = red }, &target, &out);
     try expectRects(&.{ .{ .x = 0, .y = 4, .w = 8, .h = 12 }, .{ .x = 0, .y = 28, .w = 8, .h = 12 } }, out.items);
 
     // The same text with the font's own line height is another line.
-    const natural = try system.line(gpa, .none, "a\nb", .{}, 16, null);
+    const natural = try system.line(gpa, .none, "a\nb", .{}, 16, null, .{});
     try std.testing.expect(natural.index != spaced.index);
     try std.testing.expectEqual(geometry.Size{ .w = 8, .h = 2 * 16 }, system.measure(natural, null, .{}));
-    try std.testing.expectEqual(spaced, try system.line(gpa, .none, "a\nb", .{}, 16, 24));
-    try std.testing.expectEqual(spaced, try system.line(gpa, spaced, "a\nb", .{}, 16, 24));
+    try std.testing.expectEqual(spaced, try system.line(gpa, .none, "a\nb", .{}, 16, 24, .{}));
+    try std.testing.expectEqual(spaced, try system.line(gpa, spaced, "a\nb", .{}, 16, 24, .{}));
 
     // A line height lands on a whole pixel, and one smaller than the font
     // lets the rows overlap: 10 is 6 less, of which 3 come off the top.
     out.clearRetainingCapacity();
-    const tight = try system.line(gpa, .none, "a\nb", .{}, 16, 10.4);
+    const tight = try system.line(gpa, .none, "a\nb", .{}, 16, 10.4, .{});
     try std.testing.expectEqual(geometry.Size{ .w = 8, .h = 2 * 10 }, system.measure(tight, null, .{}));
     try system.emit(gpa, tight, .{ .color = red }, &target, &out);
     try expectRects(&.{ .{ .x = 0, .y = -3, .w = 8, .h = 12 }, .{ .x = 0, .y = 7, .w = 8, .h = 12 } }, out.items);
@@ -610,7 +881,7 @@ test "a second emit copies the records to its origin and asks the stack and the 
     var out: std.ArrayList(scene.Record) = .empty;
     defer out.deinit(gpa);
 
-    const ref = try system.line(gpa, .none, "ab a", .{}, 16, null);
+    const ref = try system.line(gpa, .none, "ab a", .{}, 16, null, .{});
     try system.emit(gpa, ref, .{ .origin = .{ .x = 10, .y = 20 }, .color = red }, &target, &out);
 
     // A box is 8 by 12 and stands on the baseline, 12 below the top. The
@@ -660,8 +931,8 @@ test "a warm line, measure and emit allocate nothing" {
         out.clearRetainingCapacity();
         const before = failing;
 
-        ref = try system.line(gpa, ref, bytes, .{}, 16, null);
-        try std.testing.expectEqual(ref, try system.line(gpa, .none, bytes, .{}, 16, null));
+        ref = try system.line(gpa, ref, bytes, .{}, 16, null, .{});
+        try std.testing.expectEqual(ref, try system.line(gpa, .none, bytes, .{}, 16, null, .{}));
         frame.* = .{ system.measure(ref, null, .{}), system.measure(ref, width, .{}) };
         try system.emit(gpa, ref, .{ .color = red, .width = width }, &target, &out);
 
@@ -690,7 +961,7 @@ test "wrapped rows are emitted one line height apart, each from the left" {
     var out: std.ArrayList(scene.Record) = .empty;
     defer out.deinit(gpa);
 
-    const ref = try system.line(gpa, .none, "aa bb", .{}, 16, null);
+    const ref = try system.line(gpa, .none, "aa bb", .{}, 16, null, .{});
     try system.emit(gpa, ref, .{ .color = red, .width = 3 * 8 }, &target, &out);
     try expectRects(&.{
         .{ .x = 0, .y = 0, .w = 8, .h = 12 },
@@ -726,7 +997,7 @@ test "records are in logical pixels at any scale" {
     defer out.deinit(gpa);
 
     // A 16 pixel font on a display of scale 2 is shaped at 32 device pixels.
-    const ref = try system.line(gpa, .none, "ab", .{}, 32, null);
+    const ref = try system.line(gpa, .none, "ab", .{}, 32, null, .{});
     try std.testing.expectEqual(geometry.Size{ .w = 32, .h = 32 }, system.measure(ref, null, .{}));
     try system.emit(gpa, ref, .{ .origin = .{ .x = 5, .y = 7 }, .color = red, .scale = 2 }, &target, &out);
     try std.testing.expectEqualSlices(scene.Record, &.{
@@ -750,7 +1021,7 @@ test "a color glyph is an image record that takes only the alpha of the text col
     var out: std.ArrayList(scene.Record) = .empty;
     defer out.deinit(gpa);
 
-    const ref = try system.line(gpa, .none, "a\u{1F600}", .{}, 16, null);
+    const ref = try system.line(gpa, .none, "a\u{1F600}", .{}, 16, null, .{});
     try system.emit(gpa, ref, .{ .color = .rgba(0xff000080) }, &target, &out);
     try std.testing.expectEqualSlices(scene.Record, &.{
         .glyph(.{ .x = 0, .y = 0, .w = 8, .h = 12 }, .{ .x = 1, .y = 1, .w = 8, .h = 12 }, 0, .rgba(0xff000080)),
@@ -784,9 +1055,9 @@ const Quarters = struct {
         return stack.inner.metrics(font, px);
     }
 
-    pub fn shape(stack: *Quarters, gpa: Allocator, bytes: []const u8, font: text.FontId, px: f32, out: *std.ArrayList(text.ShapedGlyph)) !void {
+    pub fn shape(stack: *Quarters, gpa: Allocator, bytes: []const u8, font: text.FontId, px: f32, direction: text.Direction, out: *std.ArrayList(text.ShapedGlyph)) !void {
         const first = out.items.len;
-        try stack.inner.shape(gpa, bytes, font, px, out);
+        try stack.inner.shape(gpa, bytes, font, px, direction, out);
         for (out.items[first..], 0..) |*glyph, index| {
             glyph.advance = 1.25;
             glyph.x = 1.25 * @as(f32, @floatFromInt(index));
@@ -809,7 +1080,7 @@ test "a pen between pixels picks the bitmap for its quarter" {
     var out: std.ArrayList(scene.Record) = .empty;
     defer out.deinit(gpa);
 
-    const ref = try system.line(gpa, .none, "aaaaa", .{}, 16, null);
+    const ref = try system.line(gpa, .none, "aaaaa", .{}, 16, null, .{});
     // Five advances of 1.25 keep their fraction.
     try std.testing.expectEqual(geometry.Size{ .w = 6.25, .h = 16 }, system.measure(ref, null, .{}));
     try system.emit(gpa, ref, .{ .color = red }, &target, &out);
@@ -837,13 +1108,13 @@ test "a line is painted again after the atlas starts over" {
     // At 2,000 pixels a box is 1,000 by 1,500, so a page holds two and the
     // atlas holds eight.
     const px = 2000;
-    const eight = try system.line(gpa, .none, "abcdefgh", .{}, px, null);
+    const eight = try system.line(gpa, .none, "abcdefgh", .{}, px, null, .{});
     try system.emit(gpa, eight, .{ .color = red }, &target, &out);
     try std.testing.expectEqual(0, system.atlas.generation);
     try std.testing.expectEqual(scene.atlas_max_pages - 1, out.items[7].page);
 
     out.clearRetainingCapacity();
-    const two = try system.line(gpa, .none, "ab", .{}, px, null);
+    const two = try system.line(gpa, .none, "ab", .{}, px, null, .{});
     try system.emit(gpa, two, .{ .color = red }, &target, &out);
     try std.testing.expectEqual(0, system.atlas.generation);
     try std.testing.expectEqual([2]u16{ 0, 1 }, .{ out.items[0].page, out.items[0].a[0] });
@@ -853,7 +1124,7 @@ test "a line is painted again after the atlas starts over" {
     // and the line is made again from its first glyph, so no record points
     // at a cleared page.
     out.clearRetainingCapacity();
-    const four = try system.line(gpa, .none, "abxy", .{}, px, null);
+    const four = try system.line(gpa, .none, "abxy", .{}, px, null, .{});
     try system.emit(gpa, four, .{ .color = red }, &target, &out);
     try std.testing.expectEqual(1, system.atlas.generation);
     try std.testing.expectEqual(4, out.items.len);
@@ -878,7 +1149,7 @@ test "a line is painted again after the atlas starts over" {
 
     target.uploads.clearRetainingCapacity();
     target.upload_bytes.clearRetainingCapacity();
-    const nine = try system.line(gpa, .none, "abcdefghi", .{}, px, null);
+    const nine = try system.line(gpa, .none, "abcdefghi", .{}, px, null, .{});
     try std.testing.expectError(error.AtlasFull, system.emit(gpa, nine, .{ .color = red }, &target, &out));
 }
 
@@ -904,9 +1175,9 @@ const NoEllipsis = struct {
         return stack.inner.metrics(font, px);
     }
 
-    pub fn shape(stack: *NoEllipsis, gpa: Allocator, bytes: []const u8, font: text.FontId, px: f32, out: *std.ArrayList(text.ShapedGlyph)) !void {
+    pub fn shape(stack: *NoEllipsis, gpa: Allocator, bytes: []const u8, font: text.FontId, px: f32, direction: text.Direction, out: *std.ArrayList(text.ShapedGlyph)) !void {
         const first = out.items.len;
-        try stack.inner.shape(gpa, bytes, font, px, out);
+        try stack.inner.shape(gpa, bytes, font, px, direction, out);
         for (out.items[first..]) |*glyph| {
             if (glyph.glyph == 0x2026) glyph.glyph = 0;
         }
@@ -926,12 +1197,12 @@ test "an ellipsis is shaped once for each font and size, and is three dots where
     var out: std.ArrayList(scene.Record) = .empty;
     defer out.deinit(gpa);
 
-    const ref = try system.line(gpa, .none, "aaaa bbbb", .{}, 16, null);
+    const ref = try system.line(gpa, .none, "aaaa bbbb", .{}, 16, null, .{});
     try system.shapeEllipsis(gpa, ref);
     // One line, then U+2026 and "...".
     try std.testing.expectEqual(3, system.stack.inner.shape_calls);
     try system.shapeEllipsis(gpa, ref);
-    const other = try system.line(gpa, .none, "cccc dddd", .{}, 16, null);
+    const other = try system.line(gpa, .none, "cccc dddd", .{}, 16, null, .{});
     try system.shapeEllipsis(gpa, other);
     try std.testing.expectEqual(4, system.stack.inner.shape_calls);
 
@@ -949,7 +1220,7 @@ test "an ellipsis is shaped once for each font and size, and is three dots where
     }, out.items);
 
     // Another size is another ellipsis.
-    const larger = try system.line(gpa, .none, "aaaa bbbb", .{}, 20, null);
+    const larger = try system.line(gpa, .none, "aaaa bbbb", .{}, 20, null, .{});
     try system.shapeEllipsis(gpa, larger);
     try std.testing.expectEqual(7, system.stack.inner.shape_calls);
 }
@@ -959,7 +1230,7 @@ test "one line cut two ways at one width gives each cut its own rows" {
     var system: TestSystem = try .init(gpa, std.testing.io, .{});
     defer system.deinit(gpa);
 
-    const ref = try system.line(gpa, .none, "aaaa bbbb", .{}, 16, null);
+    const ref = try system.line(gpa, .none, "aaaa bbbb", .{}, 16, null, .{});
     try system.shapeEllipsis(gpa, ref);
     const ellipsis: wrap.Cut = .{ .wrap = false, .ellipsis = true };
     try std.testing.expectEqual(geometry.Size{ .w = 40, .h = 16 }, system.measure(ref, 48, ellipsis));
