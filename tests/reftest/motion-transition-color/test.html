@@ -1,0 +1,32 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; outline: none; }
+  span { white-space: nowrap; flex-shrink: 0; }
+}
+</style>
+<style id="sheet">
+/* A click on the page turns each tile from red with black text to blue
+   with white text in a second at an even pace, the first from its start
+   and the others from 250, 500 and 750 milliseconds in, by a negative
+   delay. Both sides hold the page 100 milliseconds after the click, so
+   the tiles show 100, 350, 600 and 850 milliseconds in, with the colors
+   mixed in gamma-encoded sRGB. */
+.page { width: 400px; height: 300px; flex-direction: row; padding: 20px; gap: 12px; }
+.tile { width: 76px; height: 76px; padding: 8px; background-color: #ff0000; color: #000000; font-size: 24px; transition: background-color 1s linear, color 1s linear; }
+.t1 { transition-delay: -250ms; }
+.t2 { transition-delay: -500ms; }
+.t3 { transition-delay: -750ms; }
+.page.on .tile { background-color: #0000ff; color: #ffffff; }
+</style>
+<meta name="input" content="click 380 280; wait 100">
+<div class="page" onclick="this.classList.toggle('on')">
+  <div class="tile"><span>Aa</span></div>
+  <div class="tile t1"><span>Aa</span></div>
+  <div class="tile t2"><span>Aa</span></div>
+  <div class="tile t3"><span>Aa</span></div>
+</div>

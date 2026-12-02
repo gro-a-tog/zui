@@ -17,12 +17,16 @@
 //! what was declared into the table and writes over it what moves, so that
 //! the layout and paint after it draw the element where it shows. Each frame
 //! after, `step` samples what moves at the window's clock. No body runs.
-//! What paint alone reads, a color, a radius, a shadow or the opacity of an
-//! element with nothing inside it, is rewritten in the element's records, as
-//! a look rewrites them, and nothing is laid out or painted. What layout
-//! reads lays out the element's view again. A transform moves a plane. An
-//! element that paint cannot rewrite, because what it draws changed shape or
-//! is inside a plane, has its view painted again with no layout.
+//! What paint alone reads, a color, a radius, a shadow or an opacity, is
+//! rewritten in the element's records, as a look rewrites them, and nothing
+//! is laid out or painted: a text color in the glyph records of the texts
+//! and icons that take their color from the element, and an opacity in the
+//! records of what is inside it too, as `looks.fadeInside` finds them. What
+//! layout reads lays out the element's view again. A transform moves a
+//! plane, which a sheet's transition or animation of the transform gives
+//! the element as a body's does. An element that paint cannot rewrite,
+//! because what it draws changed shape, is inside a plane, or holds what
+//! paint kept no note of, has its view painted again with no layout.
 //!
 //! A body declares a transition or an animation as it declares its element,
 //! and keeps it as long as its renders declare it. A view that goes takes
@@ -214,8 +218,13 @@ const Moved = struct {
     node: u32,
     /// A property that layout reads moved.
     layout: bool = false,
+    /// A property that the element's own records show moved.
+    own: bool = false,
     /// Its opacity moved, which fades what is inside it too.
     opacity: bool = false,
+    /// Its text color moved, which the glyph records of the texts and
+    /// icons that take their color from it show.
+    recolor: bool = false,
     /// What it draws changed shape: a shadow came or went.
     reshaped: bool = false,
 };
@@ -328,7 +337,7 @@ pub noinline fn takeDeclared(core: *Core, everything: bool) Allocator.Error!void
 fn takeInView(core: *Core, row: u32) Allocator.Error!void {
     const table = &core.scene.animations;
     const tape = &core.views.items(.tape)[row];
-    const records = tape.declaredTransforms();
+    var records = tape.declaredTransforms();
     const sheet = sheetOf(core, row);
     var r: usize = 0;
     var s: usize = 0;
@@ -350,6 +359,12 @@ fn takeInView(core: *Core, row: u32) Allocator.Error!void {
         }
         if (transition == null and animated == null) continue;
         try takeInElement(core, row, node, transition, animated);
+        // A record given to an element that a sheet moves the transform of
+        // goes where the walk stands.
+        if (tape.declaredTransforms().len != records.len) {
+            records = tape.declaredTransforms();
+            r += 1;
+        }
     }
     // What this take-in did not find, the view no longer declares.
     var at = table.entries.count();
@@ -384,18 +399,29 @@ fn takeInElement(core: *Core, row: u32, node: u32, transition: ?*const style.Tra
     const key = tape.nodes.items(.key)[node];
     const now = table.now;
 
-    var fresh: [property_count]Shown = undefined;
-    for (std.enums.values(Property)) |property| {
-        if (property != .transform) fresh[@backingInt(property)] = read(tape, node, property);
-    }
     var needs_decor = false;
-    if (transition) |list| needs_decor = list.moves(.shadow) or list.moves(.opacity);
+    var needs_color = false;
+    if (transition) |list| {
+        needs_decor = list.moves(.shadow) or list.moves(.opacity);
+        needs_color = list.moves(.color);
+    }
     var item_at = animated;
     while (item_at) |item| : (item_at = item.next) {
         const sets = item.keyframes.properties();
         if (sets.contains(.shadow) or sets.contains(.opacity)) needs_decor = true;
+        if (sets.contains(.color)) needs_color = true;
     }
     if (needs_decor) try ensureDecor(tape, gpa, node);
+    const moves_transform = (if (transition) |list| list.moves(.transform) else false) or
+        (if (animated) |list| list.sets(.transform) else false);
+    if (moves_transform) try giveMotion(tape, gpa, node, transition, animated);
+    var fresh: [property_count]Shown = undefined;
+    for (std.enums.values(Property)) |property| {
+        if (property != .transform and property != .color) fresh[@backingInt(property)] = read(tape, node, property);
+    }
+    // Finding the color walks what is inside the element, which only a
+    // motion of the color needs.
+    fresh[@backingInt(Property.color)] = if (needs_color) read(tape, node, .color) else .{ .class = .discrete };
 
     if (transition) |list| for (std.enums.values(Property)) |property| {
         if (property == .transform) continue;
@@ -478,6 +504,39 @@ fn takeInElement(core: *Core, row: u32, node: u32, transition: ?*const style.Tra
         }
         applyKeyframes(tape, keyframed, now);
     }
+}
+
+/// Gives the 3D record of the element at `node` of `tape` the transition
+/// and the animation that a sheet gives the element, where its body gave
+/// it none, and a record when it has none, so that paint makes it a plane
+/// whose motion moves the plane, as it makes one of an element whose body
+/// declares the motion. The cascade writes the records of a restyled
+/// element without them, and the take-in after each restyle gives them
+/// again.
+fn giveMotion(tape: *Tape, gpa: Allocator, node: u32, transition: ?*const style.Transition, animated: ?*const style.Animation) Allocator.Error!void {
+    if (tape.transformOf(node)) |found| {
+        const record = &tape.declaredTransforms()[found];
+        if (record.transition == null) record.transition = transition;
+        if (record.animation == null) record.animation = animated;
+        return;
+    }
+    const record: Tape.Transform = .{
+        .node = node,
+        .matrix = null,
+        .origin = .{},
+        .style = .flat,
+        .perspective = null,
+        .perspective_origin = .{},
+        .backface = .visible,
+        .transition = transition,
+        .animation = animated,
+    };
+    const list = tape.transforms orelse return tape.appendTransform(gpa, record);
+    try list.insert(gpa, std.sort.lowerBound(Tape.Transform, list.items, node, orderTransform), record);
+}
+
+fn orderTransform(node: u32, transform: Tape.Transform) std.math.Order {
+    return std.math.order(node, transform.node);
 }
 
 /// The transform the element at `node` of `tape` declares, or identity.
@@ -582,10 +641,22 @@ const Turn = union(enum) {
     }
 };
 
-/// The transform that `keyframed` gives at `at`. Two lists of functions
-/// move function by function, and a list and the element's own matrix
-/// move as css-transforms-2 interpolates two matrices.
-fn keyframeTransform(keyframed: *const Keyframed, at: f32) Mat4 {
+/// `transforms` with its translation in fractions of the border box added
+/// to its translation in pixels, for a box of `size`.
+fn inBox(transforms: style.Transforms, size: geometry.Size) style.Transforms {
+    var resolved = transforms;
+    resolved.translate.x += transforms.translate_fraction.x * size.w;
+    resolved.translate.y += transforms.translate_fraction.y * size.h;
+    resolved.translate_fraction = .{};
+    return resolved;
+}
+
+/// The transform that `keyframed` gives at `at` to an element whose border
+/// box is of `size`. Two lists of functions move function by function, and
+/// a list and the element's own matrix move as css-transforms-2
+/// interpolates two matrices. A percentage of a translation is of the box
+/// as it is, so two of them move as the lengths they come to.
+fn keyframeTransform(keyframed: *const Keyframed, at: f32, size: geometry.Size) Mat4 {
     var stops: [max_stops]css.Stop = undefined;
     var values: [max_stops]Turn = undefined;
     var len: usize = 0;
@@ -600,7 +671,7 @@ fn keyframeTransform(keyframed: *const Keyframed, at: f32) Mat4 {
         }
         if (len == max_stops - 1) break;
         stops[len] = .{ .offset = frame.offset, .easing = frame.easing orelse keyframed.easing };
-        values[len] = .{ .functions = functions };
+        values[len] = .{ .functions = inBox(functions, size) };
         len += 1;
     }
     if (len == 0) return own;
@@ -630,9 +701,10 @@ fn keyframeTransform(keyframed: *const Keyframed, at: f32) Mat4 {
     return matrix.recompose(matrix.interpolate(a, b, t));
 }
 
-/// The transform of the element with `key` that an animation of its
-/// transform gives it at the table's clock, or null when none applies.
-fn animatedTransform(table: *const Table, key: Tape.Key) ?Mat4 {
+/// The transform of the element with `key`, whose border box is of `size`,
+/// that an animation of its transform gives it at the table's clock, or
+/// null when none applies.
+fn animatedTransform(table: *const Table, key: Tape.Key, size: geometry.Size) ?Mat4 {
     var shown: ?Mat4 = null;
     var index: u8 = 1;
     while (table.entries.getPtr(.{ .element = key, .property = .transform, .animation = index })) |entry| : (index +%= 1) {
@@ -640,7 +712,7 @@ fn animatedTransform(table: *const Table, key: Tape.Key) ?Mat4 {
         const keyframed = &entry.value.keyframes;
         if (!keyframed.keyframes.properties().contains(.transform)) continue;
         const at = css.sample(keyframed.timing, keyframed.elapsed(table.now)) orelse continue;
-        shown = keyframeTransform(keyframed, at);
+        shown = keyframeTransform(keyframed, at, size);
     }
     return shown;
 }
@@ -654,7 +726,8 @@ pub fn shownOf(table: *const Table, tape: *const Tape, declared: Tape.Transform)
     const own = declared.matrix orelse Mat4.identity;
     if (declared.transition == null and table.entries.count() == 0) return own;
     const key = tape.nodes.items(.key)[declared.node];
-    if (animatedTransform(table, key)) |matrix| return matrix;
+    const rect = tape.nodes.items(.rect)[declared.node];
+    if (animatedTransform(table, key, .{ .w = rect.w, .h = rect.h })) |matrix| return matrix;
     const transition = declared.transition orelse return own;
     if (!transition.moves(.transform)) return own;
     const entry = table.entries.getPtr(.{ .element = key, .property = .transform }) orelse return own;
@@ -866,7 +939,8 @@ pub fn step(core: *Core) Allocator.Error!void {
             var properties = keyframed.keyframes.properties().iterator();
             while (properties.next()) |property| {
                 if (property == .transform) {
-                    const value = if (at) |progress| keyframeTransform(keyframed, progress) else keyframed.base_transform;
+                    const rect = core.views.items(.tape)[keyframed.view].nodes.items(.rect)[keyframed.node];
+                    const value = if (at) |progress| keyframeTransform(keyframed, progress, .{ .w = rect.w, .h = rect.h }) else keyframed.base_transform;
                     if (!scene.setPlane(&core.scene, entry.segment, keyframed.plane, value)) continue;
                     if (moved != entry.segment) {
                         if (moved != none) try scene.sortPlanes(&core.scene, moved);
@@ -909,17 +983,24 @@ fn move(core: *Core, view: u32, node: u32, property: Property, shown: Shown) All
         break :added &table.moved.items[table.moved.items.len - 1];
     };
     element.layout = element.layout or property.isLayout();
+    element.own = element.own or (!property.isLayout() and property != .color);
     element.opacity = element.opacity or property == .opacity;
+    element.recolor = element.recolor or property == .color;
     element.reshaped = element.reshaped or reshaped;
 }
 
 /// Rewrites the records of `element` to what its columns hold, with the
 /// looks that apply over what does not move, as `looks.apply` rewrites
-/// them, and returns whether it could: an element whose records paint did
-/// not keep, whose shadow came or went, or whose opacity fades what is
-/// inside it, is painted again instead.
+/// them, the glyph records of the texts and icons that take their color
+/// from it, and, when its opacity moved, the records of what is inside it,
+/// as `looks.fadeInside` fades them. Returns whether it could: an element
+/// whose records paint did not keep, whose shadow came or went, or inside
+/// which `looks.fadeInside` finds no note of a record, is painted again
+/// instead.
 fn rewrite(core: *Core, element: Moved) bool {
     if (element.reshaped) return false;
+    if (element.recolor) _ = recolorTexts(core, element.view, element.node);
+    if (!element.own) return true;
     const views = core.views.slice();
     const tape = &views.items(.tape)[element.view];
     const found = tape.targetOf(element.node) orelse return false;
@@ -927,11 +1008,14 @@ fn rewrite(core: *Core, element: Moved) bool {
     if (target.record == Tape.Target.no_record) return false;
     const nodes = tape.nodes.slice();
     if (element.opacity) {
-        if (nodes.items(.end)[element.node] != element.node + 1 or nodes.items(.kind)[element.node] != .box) return false;
+        if (nodes.items(.kind)[element.node] != .box) return false;
         const decor = &tape.decors.items[tape.decorOf(element.node) orelse return false];
         const around = if (nodes.items(.parent)[element.node] == element.node) 1 else looks.alphaOf(tape, element.node);
         decor.alpha = around * decor.opacity;
         target.alpha = decor.alpha;
+        // What is inside fades with it, as a group of its own would, where
+        // paint left a note of where each record is.
+        if (nodes.items(.end)[element.node] != element.node + 1 and !looks.fadeInside(core, element.view, element.node)) return false;
     }
     const key = nodes.items(.key)[element.node];
     const shown = paintOf(core, tape, element.node, target.*, looks.stateOf(core, key));
@@ -971,24 +1055,72 @@ fn isAnimated(table: *const Table, key: Tape.Key, property: Property) bool {
     return false;
 }
 
+/// Gives the glyph records of the texts and icons inside element `node` of
+/// the view at row `view` that take their color from it or from around it
+/// the color their runs hold, as `looks` colors them, and returns whether
+/// a record changed.
+fn recolorTexts(core: *Core, view: u32, node: u32) bool {
+    const views = core.views.slice();
+    const tape = &views.items(.tape)[view];
+    const segment = &core.scene.segments.items[views.items(.segment)[view]];
+    const records = segment.records.items;
+    const nodes = tape.nodes.slice();
+    var changed = false;
+    for (node + 1..nodes.items(.end)[node]) |n| {
+        const payload = nodes.items(.payload)[n];
+        switch (nodes.items(.kind)[n]) {
+            .box, .slot => {},
+            .text => {
+                const run = tape.texts.items[payload];
+                if (run.color_source > node) continue;
+                changed = looks.recolor(records, run.first_record, run.end_record, run.color, looks.alphaOf(tape, n)) or changed;
+            },
+            .icon => {
+                const drawn = tape.icons.items[payload];
+                if (drawn.color_source > node or drawn.record == Tape.Target.no_record) continue;
+                changed = looks.recolor(records, drawn.record, drawn.record + 1, drawn.color, looks.alphaOf(tape, n)) or changed;
+            },
+        }
+    }
+    if (changed) segment.generation +%= 1;
+    return changed;
+}
+
+/// The properties a look sets, which `restate` moves.
+const look_properties = [_]Property{ .background, .border_color, .shadow, .color };
+
+/// Whether a transition moves a property that a look of the element with
+/// `key` sets, so that `looks.apply` hands the look to `restate`, as it
+/// does for an element whose body declared a transition. An element that a
+/// sheet gives a transition has no flag that says so.
+pub fn movesLook(table: *const Table, key: Tape.Key) bool {
+    if (table.entries.count() == 0) return false;
+    for (look_properties) |property| {
+        if (table.entries.contains(.{ .element = key, .property = property })) return true;
+    }
+    return false;
+}
+
 /// Takes in what the pointer and the keyboard now do to the element `at`
 /// names, which declares a transition or an animation: each property that
 /// a look of it sets and that a transition moves goes on toward what the
-/// element shows in `state`, and the record shows where it is now. Returns
-/// whether the record changed. `looks.apply` calls it in place of rewriting
-/// the record itself.
+/// element shows in `state`, and the records show where it is now. Returns
+/// whether a record changed. `looks.apply` calls it in place of rewriting
+/// the records itself.
 pub fn restate(core: *Core, at: hit.Hit, state: looks.State) bool {
     const table = &core.scene.animations;
     const tape = &core.views.items(.tape)[at.view];
     const target = &tape.targets.items[at.target];
     const node = target.node;
     const key = tape.nodes.items(.key)[node];
+    var has_color = false;
     if (target.flags.hasAny(.{ .hover = true, .active = true, .focus = true })) {
         var is_moved = false;
-        for ([_]Property{ .background, .border_color, .shadow }) |property| {
+        for (look_properties) |property| {
             const entry = table.entries.getPtr(.{ .element = key, .property = property }) orelse continue;
             if (entry.value != .property) continue;
             const moving = &entry.value.property;
+            has_color = has_color or property == .color;
             const after = lookOver(tape, node, target.*, state, property, moving.declared);
             if (moving.target.eql(after)) continue;
             restart(moving, after, table.now);
@@ -997,10 +1129,13 @@ pub fn restate(core: *Core, at: hit.Hit, state: looks.State) bool {
         }
         if (is_moved) count(table);
     }
-    if (target.record == Tape.Target.no_record) return false;
+    // A look's color colored the texts where it goes, and they show where
+    // the transition has them.
+    const recolored = has_color and recolorTexts(core, at.view, node);
+    if (target.record == Tape.Target.no_record) return recolored;
     const shown = paintOf(core, tape, node, target.*, state);
     const segment = &core.scene.segments.items[core.views.items(.segment)[at.view]];
-    return scene.repaint(segment, target.record, tape.nodes.items(.rect)[node], shown.paint, shown.decor.shadow, shown.decor.gradient, target.alpha);
+    return scene.repaint(segment, target.record, tape.nodes.items(.rect)[node], shown.paint, shown.decor.shadow, shown.decor.gradient, target.alpha) or recolored;
 }
 
 /// The value of `property` that an element which declared `declared` shows
@@ -1030,6 +1165,10 @@ fn lookOver(tape: *const Tape, node: u32, target: Tape.Target, state: looks.Stat
             if (declared.is_none) return declared;
             const decor: Tape.Decor = .{ .node = node, .shadow = shadowOf(declared.vector), .gradient = null, .opacity = 1 };
             return shadowShown(looks.resolveDecor(decor, target, state).shadow);
+        },
+        .color => {
+            if (declared.class == .discrete) return declared;
+            return colorShown(looks.colorOf(target, state) orelse colorOf(declared.vector, 0));
         },
         else => return declared,
     }
@@ -1125,7 +1264,52 @@ fn read(tape: *const Tape, node: u32, property: Property) Shown {
         .padding => edgesShown(minus(layout.padding, paint.border_widths)),
         .gap => numbers(1, .{layout.gap}),
         .border_widths => edgesShown(paint.border_widths),
+        .color => textColorShown(tape, node),
     };
+}
+
+/// The color that the texts and icons inside element `node` of `tape` take
+/// from it or from around it, as the first of them holds it, or a value
+/// that does not move for an element with none of them: their colors are
+/// what a transition of `color` moves (css-color-4 §3.2, `color`, which they
+/// inherit).
+fn textColorShown(tape: *const Tape, node: u32) Shown {
+    const nodes = tape.nodes.slice();
+    for (node + 1..nodes.items(.end)[node]) |n| {
+        const payload = nodes.items(.payload)[n];
+        switch (nodes.items(.kind)[n]) {
+            .box, .slot => {},
+            .text => {
+                const run = tape.texts.items[payload];
+                if (run.color_source <= node) return colorShown(run.color);
+            },
+            .icon => {
+                const drawn = tape.icons.items[payload];
+                if (drawn.color_source <= node) return colorShown(drawn.color);
+            },
+        }
+    }
+    return .{ .class = .discrete };
+}
+
+/// Gives `color` to the texts and icons inside element `node` of `tape`
+/// that take their color from it or from around it.
+fn writeTextColor(tape: *Tape, node: u32, color: Color) void {
+    const nodes = tape.nodes.slice();
+    for (node + 1..nodes.items(.end)[node]) |n| {
+        const payload = nodes.items(.payload)[n];
+        switch (nodes.items(.kind)[n]) {
+            .box, .slot => {},
+            .text => {
+                const run = &tape.texts.items[payload];
+                if (run.color_source <= node) run.color = color;
+            },
+            .icon => {
+                const drawn = &tape.icons.items[payload];
+                if (drawn.color_source <= node) drawn.color = color;
+            },
+        }
+    }
 }
 
 /// Writes `shown` as `property` into the columns of element `node` of
@@ -1162,6 +1346,7 @@ fn write(tape: *Tape, node: u32, property: Property, shown: Shown) bool {
             paint.border_widths = edgesOf(v);
             layout.padding = plus(paint.border_widths, padding);
         },
+        .color => if (shown.class != .discrete) writeTextColor(tape, node, colorOf(v, 0)),
     }
     return false;
 }
@@ -1269,6 +1454,7 @@ fn encodeKeyframe(keyframe: *const style.Keyframe, property: Property) Shown {
         .padding => edgesShown(keyframe.padding.?),
         .gap => numbers(1, .{keyframe.gap.?}),
         .border_widths => edgesShown(keyframe.border_widths.?),
+        .color => colorShown(keyframe.color.?),
     };
 }
 
@@ -1854,5 +2040,351 @@ test "a sheet's keyframes, paused part of the way in by a negative delay, show t
     // way from 100 to 300.
     try testing.expectEqual(Color.rgb(0x800080), (try sheetedSwatch(driver)).record.color);
     try testing.expectEqual(@as(f32, 150), (try sheetedSwatch(driver)).rect.w);
+    try testing.expect(!driver.window.hasFrameTimers());
+}
+
+/// A transition of the text color alone, in a second, at an even pace.
+const color_text_second: style.Transition = .{ .properties = .initOne(.color), .timing = .{ .eased = .{ .duration = .fromSeconds(1), .easing = .linear } } };
+
+/// A label whose text turns from red to blue when `on` says, with a text
+/// of its own color beside, which takes no part.
+const Label = struct {
+    pub const Props = struct { on: *const bool, renders: *u32 };
+
+    pub fn render(_: *Label, ui: *Ui, props: Props) !void {
+        props.renders.* += 1;
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        const label = ui.open(.{ .id = .named("label"), .direction = .row, .padding = .all(4), .transition = &color_text_second });
+        defer ui.close(label);
+        ui.styleText(.{ .color = if (props.on.*) .rgb(0x0000ff) else .rgb(0xff0000), .size = 10 });
+        ui.write("ok", .{});
+        ui.write("!", .{ .color = .rgb(0x00ff00) });
+    }
+};
+
+/// The colors of the glyph records `driver`'s window draws, in order.
+fn glyphColors(driver: *const Harness.Driver, out: []Color) ![]const Color {
+    const records = try driver.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var len: usize = 0;
+    for (records) |record| {
+        if (record.kind != .glyph) continue;
+        out[len] = record.color;
+        len += 1;
+    }
+    return out[0..len];
+}
+
+test "the frames of a text color transition rewrite the glyphs' records as CSS interpolates the color, and run no body, no layout and no paint" {
+    var on = false;
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Label, .{ .on = &on, .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 } });
+    const red: Color = .rgb(0xff0000);
+    const green: Color = .rgb(0x00ff00);
+    var buffer: [4]Color = undefined;
+    try testing.expectEqualSlices(Color, &.{ red, red, green }, try glyphColors(driver, &buffer));
+    try testing.expect(!driver.window.hasFrameTimers());
+
+    on = true;
+    driver.window.invalidate();
+    try harness.advance(.zero);
+    // The frame that starts it runs the body, and paints the text red.
+    try testing.expectEqual(1, driver.lastFrame().stats.views_rendered);
+    try testing.expectEqualSlices(Color, &.{ red, red, green }, try glyphColors(driver, &buffer));
+    try testing.expect(driver.window.hasFrameTimers());
+    // css-color-4 §12 mixes the legacy colors in gamma-encoded sRGB.
+    for ([_]Color{ .rgb(0xbf0040), .rgb(0x800080), .rgb(0x4000bf) }) |color| {
+        try harness.advance(.fromMilliseconds(250));
+        const frame = driver.lastFrame();
+        try testing.expectEqual(1, frame.frames);
+        try testing.expectEqual(0, frame.stats.views_rendered);
+        try testing.expectEqual(0, frame.stats.layouts);
+        try testing.expectEqual(0, frame.stats.segments_painted);
+        try testing.expectEqualSlices(Color, &.{ color, color, green }, try glyphColors(driver, &buffer));
+    }
+    try harness.advance(.fromMilliseconds(250));
+    const blue: Color = .rgb(0x0000ff);
+    try testing.expectEqualSlices(Color, &.{ blue, blue, green }, try glyphColors(driver, &buffer));
+    try testing.expect(!driver.window.hasFrameTimers());
+    try testing.expectEqual(2, renders);
+}
+
+/// A label styled by the window's sheet, whose text a hover rule colors.
+const SheetedLabel = struct {
+    pub const Props = struct { renders: *u32 };
+
+    pub fn render(_: *SheetedLabel, ui: *Ui, props: Props) !void {
+        props.renders.* += 1;
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        const label = ui.open(.{ .id = .named("label"), .classes = &.{.named("label")} });
+        defer ui.close(label);
+        ui.write("ok", .{});
+    }
+};
+
+test "a sheet's transition of the text color moves what a hover rule colors, there and back, with no body" {
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(SheetedLabel, .{ .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet =
+        \\.label { width: 100px; height: 40px; font-size: 10px; color: #ff0000; background-color: #ffffff; transition: color 1s linear, background-color 1s linear; }
+        \\.label:hover { color: #0000ff; background-color: #000000; }
+    });
+    var buffer: [4]Color = undefined;
+    try testing.expectEqualSlices(Color, &.{ .rgb(0xff0000), .rgb(0xff0000) }, try glyphColors(driver, &buffer));
+    try driver.hover(.{ .id = .named("label") });
+    try harness.advance(.zero);
+    try testing.expectEqualSlices(Color, &.{ .rgb(0xff0000), .rgb(0xff0000) }, try glyphColors(driver, &buffer));
+    try harness.advance(.fromMilliseconds(500));
+    try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
+    try testing.expectEqual(0, driver.lastFrame().stats.layouts);
+    try testing.expectEqual(0, driver.lastFrame().stats.segments_painted);
+    try testing.expectEqualSlices(Color, &.{ .rgb(0x800080), .rgb(0x800080) }, try glyphColors(driver, &buffer));
+    try testing.expectEqual(Color.rgb(0x808080), (try sheetedLabel(driver)).color);
+    try driver.leave();
+    try harness.advance(.fromMilliseconds(250));
+    // Back from half way, in the half second it ran.
+    try testing.expectEqualSlices(Color, &.{ .rgb(0xbf0040), .rgb(0xbf0040) }, try glyphColors(driver, &buffer));
+    try testing.expectEqual(Color.rgb(0xbfbfbf), (try sheetedLabel(driver)).color);
+    try harness.advance(.fromMilliseconds(250));
+    try testing.expectEqualSlices(Color, &.{ .rgb(0xff0000), .rgb(0xff0000) }, try glyphColors(driver, &buffer));
+    try testing.expect(!driver.window.hasFrameTimers());
+    try testing.expectEqual(1, renders);
+}
+
+/// The quad of the label of `driver`'s window, found by its rectangle.
+fn sheetedLabel(driver: *const Harness.Driver) !scene.Record {
+    const found = try driver.find(.{ .id = .named("label") });
+    const records = try driver.records(testing.allocator);
+    defer testing.allocator.free(records);
+    for (records) |record| {
+        if (record.kind == .quad and std.meta.eql(record.rect, found.rect)) return record;
+    }
+    return error.TestUnexpectedResult;
+}
+
+/// The plane of the swatch of `driver`'s window, the first of its view, or
+/// an error when the view has none.
+fn swatchPlane(driver: *const Harness.Driver) !Mat4 {
+    const core = &driver.window.core;
+    const segment = core.views.items(.segment)[0];
+    if (segment >= core.scene.spatial.items.len) return error.TestExpectedPlane;
+    const planes = core.scene.spatial.items[segment].planes.items;
+    if (planes.len == 0) return error.TestExpectedPlane;
+    return planes[0].transform;
+}
+
+test "a sheet's transition of the transform moves the plane it gives the element, and runs no body, no layout and no paint" {
+    var on = false;
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Sheeted, .{ .on = &on, .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet =
+        \\.swatch { width: 100px; height: 50px; background-color: #ff0000; transition: transform 1s linear; }
+        \\.swatch:open { transform: translateX(100px); }
+    });
+    // At rest it has a plane already, at no transform.
+    try expectNear(.identity, try swatchPlane(driver));
+    on = true;
+    driver.window.invalidate();
+    try harness.advance(.zero);
+    try testing.expectEqual(1, driver.lastFrame().stats.views_rendered);
+    try expectNear(.identity, try swatchPlane(driver));
+    for ([_]f32{ 25, 50, 75 }) |x| {
+        try harness.advance(.fromMilliseconds(250));
+        const frame = driver.lastFrame();
+        try testing.expectEqual(0, frame.stats.views_rendered);
+        try testing.expectEqual(0, frame.stats.layouts);
+        try testing.expectEqual(0, frame.stats.segments_painted);
+        try expectNear(.translation(.{ .x = x, .y = 0, .z = 0 }), try swatchPlane(driver));
+    }
+    try harness.advance(.fromMilliseconds(250));
+    try expectNear(.translation(.{ .x = 100, .y = 0, .z = 0 }), try swatchPlane(driver));
+    try testing.expect(!driver.window.hasFrameTimers());
+    // Back, from where it rests.
+    on = false;
+    driver.window.invalidate();
+    try harness.advance(.zero);
+    try harness.advance(.fromMilliseconds(500));
+    try expectNear(.translation(.{ .x = 50, .y = 0, .z = 0 }), try swatchPlane(driver));
+    try testing.expectEqual(3, renders);
+}
+
+test "a sheet's animation of the transform gives an element with none a plane, and moves it by a percentage of its box" {
+    var on = false;
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Sheeted, .{ .on = &on, .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet =
+        \\@keyframes slide { from { transform: translateX(0); } to { transform: translate(50%, 10px); } }
+        \\.swatch { width: 100px; height: 50px; background-color: #ff0000; animation: slide 1s linear; }
+    });
+    try expectNear(.identity, try swatchPlane(driver));
+    try harness.advance(.fromMilliseconds(500));
+    try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
+    try testing.expectEqual(0, driver.lastFrame().stats.segments_painted);
+    // Half way to half of its width, and to 10 down.
+    try expectNear(.translation(.{ .x = 25, .y = 5, .z = 0 }), try swatchPlane(driver));
+    try harness.advance(.fromMilliseconds(250));
+    try expectNear(.translation(.{ .x = 37.5, .y = 7.5, .z = 0 }), try swatchPlane(driver));
+    try testing.expectEqual(1, renders);
+}
+
+/// A transition of the opacity alone, in a second, at an even pace.
+const fade_second: style.Transition = .{ .properties = .initOne(.opacity), .timing = .{ .eased = .{ .duration = .fromSeconds(1), .easing = .linear } } };
+
+/// A panel that fades from opaque to a fifth when `on` goes, with a text,
+/// a box that draws nothing and a button with a hover look inside.
+const Panel = struct {
+    pub const Props = struct { on: *const bool, renders: *u32 };
+
+    const fill: Color = .rgb(0x202020);
+    const button_fill: Color = .rgb(0x2563eb);
+    const button_hover: Color = .rgb(0xff0000);
+
+    pub fn render(_: *Panel, ui: *Ui, props: Props) !void {
+        props.renders.* += 1;
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        const panel = ui.open(.{
+            .id = .named("panel"),
+            .width = .{ .fixed = 200 },
+            .height = .{ .fixed = 100 },
+            .padding = .all(8),
+            .gap = 4,
+            .background = fill,
+            .opacity = if (props.on.*) 1 else 0.2,
+            .transition = &fade_second,
+        });
+        defer ui.close(panel);
+        ui.styleText(.{ .color = .rgb(0xffffff), .size = 10 });
+        ui.write("ok", .{});
+        ui.close(ui.open(.{ .width = .{ .fixed = 10 }, .height = .{ .fixed = 10 } }));
+        ui.close(ui.open(.{ .id = .named("button"), .width = .{ .fixed = 60 }, .height = .{ .fixed = 20 }, .background = button_fill, .hover = .{ .background = button_hover } }));
+    }
+};
+
+/// The alpha of the quad of the element `target` names, and of every glyph
+/// record of `driver`'s window, which are all the same.
+fn alphas(driver: *const Harness.Driver, target: Harness.Target) !struct { quad: u8, glyphs: u8 } {
+    const rect = (try driver.find(target)).rect;
+    const records = try driver.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var quad: ?u8 = null;
+    var glyphs: ?u8 = null;
+    for (records) |record| switch (record.kind) {
+        .quad => if (std.meta.eql(record.rect, rect)) {
+            quad = record.color.a;
+        },
+        .glyph => {
+            if (glyphs) |seen| try testing.expectEqual(seen, record.color.a);
+            glyphs = record.color.a;
+        },
+        else => {},
+    };
+    return .{ .quad = quad.?, .glyphs = glyphs.? };
+}
+
+test "the frames of an opacity transition fade what is inside the element in its records, and paint nothing" {
+    var on = true;
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Panel, .{ .on = &on, .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 } });
+    try testing.expectEqual(255, (try alphas(driver, .{ .id = .named("panel") })).quad);
+    on = false;
+    driver.window.invalidate();
+    try harness.advance(.zero);
+    try testing.expectEqual(1, driver.lastFrame().stats.views_rendered);
+    for ([_]u8{ 204, 153, 102 }) |alpha| {
+        try harness.advance(.fromMilliseconds(250));
+        const frame = driver.lastFrame();
+        try testing.expectEqual(0, frame.stats.views_rendered);
+        try testing.expectEqual(0, frame.stats.layouts);
+        try testing.expectEqual(0, frame.stats.segments_painted);
+        const panel = try alphas(driver, .{ .id = .named("panel") });
+        try testing.expectEqual(alpha, panel.quad);
+        try testing.expectEqual(alpha, panel.glyphs);
+        try testing.expectEqual(alpha, (try alphas(driver, .{ .id = .named("button") })).quad);
+    }
+    // A look inside shows at the alpha the fade has come to.
+    try driver.hover(.{ .id = .named("button") });
+    const hovered = try recordOf(driver, .{ .id = .named("button") });
+    try testing.expectEqual(Color{ .r = 255, .g = 0, .b = 0, .a = 102 }, hovered.color);
+    try harness.advance(.fromMilliseconds(250));
+    try testing.expectEqual(0, driver.lastFrame().stats.segments_painted);
+    try testing.expectEqual(Color{ .r = 255, .g = 0, .b = 0, .a = 51 }, (try recordOf(driver, .{ .id = .named("button") })).color);
+    try testing.expectEqual(51, (try alphas(driver, .{ .id = .named("panel") })).glyphs);
+    try testing.expect(!driver.window.hasFrameTimers());
+    try testing.expectEqual(2, renders);
+}
+
+/// The quad of the element `target` names in `driver`'s window.
+fn recordOf(driver: *const Harness.Driver, target: Harness.Target) !scene.Record {
+    const rect = (try driver.find(target)).rect;
+    const records = try driver.records(testing.allocator);
+    defer testing.allocator.free(records);
+    for (records) |record| {
+        if (record.kind == .quad and std.meta.eql(record.rect, rect)) return record;
+    }
+    return error.TestUnexpectedResult;
+}
+
+/// Turns `on` three times in a window of `View`, and checks that each
+/// frame of the third turn but the first allocates nothing.
+fn expectWarmFramesAllocateNothing(comptime View: type) !void {
+    var failing: testing.FailingAllocator = .init(testing.allocator, .{});
+    var on = false;
+    var renders: u32 = 0;
+    var window: TestWindow = try .init(failing.allocator(), testing.io, View, .{ .on = &on, .renders = &renders }, .{});
+    defer window.deinit();
+    try window.frame();
+    var now: Io.Timestamp = .zero;
+    for (0..3) |turn| {
+        on = !on;
+        window.invalidate();
+        for (0..12) |step_index| {
+            const before = failing;
+            try window.runTimers(now);
+            try window.runFrameTimers();
+            try window.frame();
+            if (turn == 2 and step_index != 0) {
+                try testing.expectEqual(step_index < 10, window.hasFrameTimers());
+                try testing.expectEqual(before.allocations, failing.allocations);
+                try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
+            }
+            now = now.addDuration(.fromMilliseconds(100));
+        }
+    }
+}
+
+test "a warm frame in the middle of a text color or an opacity transition allocates nothing" {
+    try expectWarmFramesAllocateNothing(Label);
+    try expectWarmFramesAllocateNothing(Panel);
+}
+
+test "a sheet's transition along a linear() easing moves as its points say" {
+    var on = false;
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Sheeted, .{ .on = &on, .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet =
+        \\.swatch { width: 100px; height: 50px; background-color: #ff0000; transition: width 1s linear(0, 0.25 75%, 1); }
+        \\.swatch:open { width: 200px; }
+    });
+    on = true;
+    driver.window.invalidate();
+    try harness.advance(.zero);
+    // css-easing-2 §2.1.2: a quarter of the change in three quarters of the
+    // time, and the rest in the last quarter.
+    for ([_]struct { i64, f32 }{ .{ 600, 120 }, .{ 150, 125 }, .{ 150, 170 }, .{ 100, 200 } }) |sample| {
+        try harness.advance(.fromMilliseconds(sample[0]));
+        try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
+        try testing.expectApproxEqAbs(sample[1], (try sheetedSwatch(driver)).rect.w, 1e-3);
+    }
     try testing.expect(!driver.window.hasFrameTimers());
 }

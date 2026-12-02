@@ -21,6 +21,7 @@ const accessibility = @import("accessibility.zig");
 const animation = @import("animation.zig");
 const backend = @import("backend.zig");
 const cascade = @import("css/cascade.zig");
+const classes = @import("css/classes.zig");
 const geometry = @import("geometry.zig");
 const image = @import("image.zig");
 const inherit = @import("inherit.zig");
@@ -28,6 +29,7 @@ const input = @import("input.zig");
 const layout = @import("layout.zig");
 const Layer = @import("overlay/Layer.zig");
 const Pointer = @import("Pointer.zig");
+const query = @import("css/query.zig");
 const Scene = @import("scene.zig").Scene;
 const paintSegment = @import("scene.zig").paint;
 const moveClip = @import("scene.zig").moveClip;
@@ -141,6 +143,14 @@ lit: Lit = .{},
 /// The sheet read at run time that styles the window, and what the cascade
 /// keeps for it, or null for none.
 styles: ?*cascade.Styles = null,
+/// What the user asked of every program, which a sheet's media queries
+/// read.
+preferences: query.Preferences = .{},
+/// The outcomes of compile-time classes' `@media` rules that bodies picked
+/// with `query.pick`, each of which runs its body again when the window
+/// crosses one of its conditions. A record a later run or a destroyed view
+/// left stale takes the next pick.
+picked: std.ArrayList(Picked) = .empty,
 
 /// By view, as an index into `views`: the spare tape that keeps what the
 /// view's tape held while its body runs again, which only a view that an
@@ -163,6 +173,17 @@ pub const root = 0;
 
 /// The key of the root view, which no slot mounts.
 pub const root_key: Tape.Key = @fromBackingInt(1);
+
+/// An outcome of a compile-time class's `@media` rules that a body picked:
+/// the view, its key and its `renders` when it picked, the class's
+/// conditions, and which of them held.
+pub const Picked = struct {
+    view: u32,
+    key: Tape.Key,
+    renders: u32,
+    conditions: []const classes.Queried.Condition,
+    holds: usize,
+};
 
 /// What one frame did.
 pub const FrameStats = struct {
@@ -209,6 +230,8 @@ pub const Options = struct {
     /// A sheet in CSS that styles the window's elements at run time, over
     /// what each declares, as `setSheet` sets one. The window keeps a copy.
     sheet: ?[]const u8 = null,
+    /// What the user asked of every program, as `setPreferences` sets it.
+    preferences: query.Preferences = .{},
 };
 
 /// Creates a window whose root view is a `Root`. The first frame runs its
@@ -221,6 +244,7 @@ pub fn init(gpa: Allocator, io: Io, comptime Root: type, props: Root.Props, opti
     core.scene.scale = options.scale;
     core.scene.background = options.background;
     core.scene.has_damage = options.has_damage;
+    core.preferences = options.preferences;
     // A new window shows nothing yet.
     if (options.has_damage) core.scene.damageAll();
 
@@ -272,6 +296,7 @@ pub fn deinit(core: *Self) void {
     core.timers.deinit(gpa);
     core.text_input.deinit(gpa);
     core.accessible.deinit(gpa);
+    core.picked.deinit(gpa);
     core.* = undefined;
 }
 
@@ -315,6 +340,7 @@ pub fn scrollTo(core: *Self, index: u32, clip: u32, offset: geometry.Point) bool
         core.is_stale = true;
     }
     core.wakeWatching(views.items(.key)[index], .{ .scroll = true });
+    if (core.styles) |styles| styles.noteScroll(core);
     if (entry.list) |list| {
         if (!list.covers(next.y, entry.rect.h)) core.invalidate(index);
     }
@@ -351,6 +377,56 @@ pub fn setViewport(core: *Self, size: geometry.Size, scale: f32) void {
     scene.scale = scale;
     if (scene.has_damage) scene.damageAll();
     core.is_stale = true;
+    if (core.styles) |styles| styles.noteEnvironment(core);
+    core.followPicked();
+}
+
+/// Gives the window the user's preferences, which a sheet's media queries
+/// read, and restyles with no body what a query that changed reaches.
+pub fn setPreferences(core: *Self, preferences: query.Preferences) void {
+    if (std.meta.eql(core.preferences, preferences)) return;
+    core.preferences = preferences;
+    if (core.styles) |styles| styles.noteEnvironment(core);
+    core.followPicked();
+}
+
+/// What a media query reads of the window: its size, its scale and the
+/// user's preferences.
+pub fn environment(core: *const Self) query.Environment {
+    return .{ .width = core.scene.viewport.w, .height = core.scene.viewport.h, .scale = core.scene.scale, .preferences = core.preferences };
+}
+
+/// Notes that the body of view `index`, which is rendering, picked the
+/// outcome `holds` of `conditions`, so that a crossing of one of them runs
+/// it again. A pick of the same class in the same run notes nothing more.
+pub fn notePicked(core: *Self, index: u32, conditions: []const classes.Queried.Condition, holds: usize) Allocator.Error!void {
+    const views = core.views.slice();
+    const record: Picked = .{ .view = index, .key = views.items(.key)[index], .renders = views.items(.renders)[index], .conditions = conditions, .holds = holds };
+    var stale: ?usize = null;
+    for (core.picked.items, 0..) |*picked, i| {
+        if (picked.view == index and picked.key == record.key and picked.renders == record.renders and picked.conditions.ptr == conditions.ptr) return;
+        if (stale == null and !core.isPickedLive(picked.*)) stale = i;
+    }
+    if (stale) |i| core.picked.items[i] = record else try core.picked.append(core.gpa, record);
+}
+
+/// Whether the view that picked `picked` stands and has not run since.
+fn isPickedLive(core: *const Self, picked: Picked) bool {
+    const index = core.by_key.get(picked.key) orelse return false;
+    return index == picked.view and core.views.items(.renders)[index] == picked.renders;
+}
+
+/// Marks to run each view whose pick the window's environment changed.
+fn followPicked(core: *Self) void {
+    if (core.picked.items.len == 0) return;
+    const now = core.environment();
+    for (core.picked.items) |*picked| {
+        if (!core.isPickedLive(picked.*)) continue;
+        const holds = query.outcome.holdsOf(picked.conditions, now);
+        if (holds == picked.holds) continue;
+        picked.holds = holds;
+        core.invalidate(picked.view);
+    }
 }
 
 /// Brings the scene up to date with the views: runs the bodies of the
@@ -381,7 +457,7 @@ pub fn update(core: *Self, system: anytype) @TypeOf(system.*).Error!bool {
         }
     }
     core.is_stale = true;
-    _ = try core.layoutView(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
+    try core.layoutRoot(system);
     if (core.overlays.is_active) {
         @branchHint(.unlikely);
         try Layer.sync(core);
@@ -415,6 +491,30 @@ pub fn update(core: *Self, system: anytype) @TypeOf(system.*).Error!bool {
     core.takePending();
     core.is_stale = false;
     return true;
+}
+
+/// Lays out the root view in the window, and then what the sheet's
+/// container queries restyle once layout knows the size of each query
+/// container. A frame whose root is laid out, such as a scroll, returns at
+/// the test `layoutView` would make first, so it pays nothing for a sheet.
+fn layoutRoot(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
+    const views = core.views.slice();
+    const width = core.scene.viewport.w;
+    const height = core.scene.viewport.h;
+    if (isLaidOut(&views, root, width, height)) return;
+    _ = try core.layoutView(system, &views, root, width, height);
+    if (core.styles != null) try core.requery(system);
+}
+
+/// Restyles what the sheet's container queries reach and lays it out
+/// again, at most three times over. Out of line, so that a window with no
+/// sheet pays only the check before the call.
+noinline fn requery(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
+    const styles = core.styles.?;
+    for (0..3) |_| {
+        if (!try styles.requery(core)) return;
+        _ = try core.layoutView(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
+    }
 }
 
 /// Whether a view has work to do or the scene is behind the views, which is
@@ -1343,6 +1443,12 @@ pub fn Window(comptime Backend: type) type {
         pub fn resize(window: *@This(), size: geometry.Size, scale: f32) !void {
             try window.renderer.resize(deviceSize(size, scale));
             window.core.setViewport(size, scale);
+        }
+
+        /// Gives the window the user's preferences, such as a dark color
+        /// scheme, which a sheet's media queries read.
+        pub fn setPreferences(window: *@This(), preferences: query.Preferences) void {
+            window.core.setPreferences(preferences);
         }
 
         /// Takes one event that a platform reported for this window. An app

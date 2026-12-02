@@ -22,10 +22,32 @@
 //! pseudo-class counts as nothing.
 //!
 //! **What applies.** Style rules at the top, nested in other style rules,
-//! and inside `@layer` blocks apply. Rules inside `@media`, `@supports`,
-//! `@container`, `@scope`, `@starting-style` and every other group rule
-//! wait for the lanes that decide their conditions, and are listed in
-//! `skipped` with the reason `condition`.
+//! and inside `@layer` blocks apply. A rule inside `@media` or
+//! `@container` applies while the condition of each holds, as `gates`
+//! keeps them for the cascade to decide (css-conditional-3 §processing).
+//! A rule inside `@supports` applies when zui supports what its condition
+//! tests, which is decided here, once: a declaration is supported when zui
+//! maps its property and reads its value, and a selector when it parses.
+//! Rules inside `@scope`, `@starting-style` and every other group rule wait
+//! for the lanes that decide them, and are listed in `skipped` with the
+//! reason `condition`. A layer first named inside a `@media` rule takes no
+//! place in the layer order while the condition is false, as
+//! css-cascade-5 §layer-ordering has it, and `placeLayers` places the
+//! layers again and ranks the entries again when the window opens or
+//! shuts such a rule's gate. A `@container` condition holds for one
+//! element and not another, so a layer named inside one takes its place
+//! as if the condition held.
+//!
+//! **Containers.** `container-type`, `container-name` and `container` make
+//! an element a query container. zui keeps no field for them, so their
+//! declarations go to `container_applications`, which the cascade ranks
+//! as it ranks the others.
+//!
+//! **Container units.** A value in `cqw` and its kin needs the query
+//! container of the element it applies to, so it is read as a
+//! `query.Units.Scaled` from classes with each unit in pixels, and its
+//! application names it in `scaled` with `scaled_value` set, for the
+//! cascade to resolve per element.
 //!
 //! **Values.** Each declaration's value is read by `css.compile`, which
 //! reads every value a class of a sheet may hold, from a sheet of one class
@@ -51,9 +73,11 @@ const Diagnostics = @import("../Diagnostics.zig");
 const grid = @import("../../layout/grid.zig");
 const Index = @import("../match/Index.zig");
 const properties = @import("../properties.zig");
+const query = @import("../query.zig");
 const selector = @import("../selector.zig");
 const Sheet = @import("../Sheet.zig");
 const Style = @import("Style.zig");
+const Tape = @import("../../Tape.zig");
 const Rules = @This();
 
 /// The sheet's text, which the window keeps a copy of.
@@ -62,23 +86,73 @@ sheet: Sheet,
 index: Index,
 /// For each entry of `index`, the ranks its declarations take, with their
 /// order still to add.
-ranks: []const Ranks,
+ranks: []Ranks,
 /// For each rule of the sheet, its applications: those of its own
 /// declarations and of the `nested_declarations` rules inside it. Empty for
 /// every rule that is no style rule.
 runs: []const Sheet.Range,
 applications: []const Application,
 values: []const Style.Value,
+/// The values in container query units, which an application whose
+/// `value` has `scaled_value` set names by the bits below it.
+scaled: []const query.Units.Scaled = &.{},
+/// The rules with an application in container query units.
+scaled_rules: std.bit_set.Dynamic = .{},
+/// The rules with an application that a record of the element holds, such
+/// as a margin, a flex field or a containment, which a restyle of one
+/// element writes only through a restyle of its view.
+record_rules: std.bit_set.Dynamic = .{},
 /// The declarations that apply nothing, in the sheet's order.
 skipped: []const Skipped,
 /// For each rule of the sheet, the place of its layer in the layer order:
 /// the larger, the later. Declarations in no layer take the largest.
-layers: []const u16,
+layers: []u16,
+/// The layers and every rule that names one, which `placeLayers` places
+/// them again from.
+layer_order: LayerOrder = .{},
 /// The sheet of one class for each declaration, and its classes, which the
 /// grid's lists and names in `values` point into.
 one_class: ?OneClass = null,
 /// The grid templates that restyles composed, each once.
 templates: std.ArrayList(*const grid.Template) = .empty,
+/// The `@media` and `@container` rules, and the innermost of them around
+/// each rule.
+gates: query.Gates = .{},
+/// What the declarations of `container-type`, `container-name` and
+/// `container` in rules that apply say, and for each rule of the sheet,
+/// its own, as `runs` holds its applications.
+container_applications: []const ContainerApplication = &.{},
+container_runs: []const Sheet.Range = &.{},
+/// The custom properties the rules that apply declare, which a `style()`
+/// query reads, and for each rule of the sheet, its own.
+custom_applications: []const CustomApplication = &.{},
+custom_runs: []const Sheet.Range = &.{},
+
+/// What one declaration of a custom property says, in the sheet's tokens.
+pub const CustomApplication = struct {
+    /// The token of its name.
+    name: u32,
+    /// The tokens of its value.
+    value: Sheet.Range,
+    is_important: bool,
+    /// Its declaration's index in the sheet.
+    order: u22,
+};
+
+/// What one declaration of `container-type`, `container-name`,
+/// `container` or `contain` says.
+pub const ContainerApplication = struct {
+    is_important: bool,
+    /// Its declaration's index in the sheet.
+    order: u22,
+    /// Whether it sets the type, the names, or both, as the shorthand does,
+    /// or the size containment of `contain`.
+    sets_kind: bool,
+    sets_names: bool,
+    sets_contain: bool = false,
+    value: query.Container,
+    contain: Tape.Flexbox.Contain = .none,
+};
 
 /// The sheet that `css.compile` read the values from, its text, and what
 /// it compiled.
@@ -154,6 +228,10 @@ pub const Ranks = struct {
     }
 };
 
+/// The bit of an application's `value` that says it names one of
+/// `scaled`.
+pub const scaled_value: u32 = 1 << 31;
+
 /// What one declaration says of one property.
 pub const Application = struct {
     property: Style.Property,
@@ -182,7 +260,7 @@ pub const Skipped = struct {
         /// restyle leaves as the body declared it.
         input,
         /// A custom property, which only a `var()` of a `:root` rule's
-        /// reads.
+        /// reads, and a `style()` query, from `custom_applications`.
         custom,
         /// Its rule is inside a group rule whose condition no lane decides
         /// yet, such as `@media`, or inside `@scope`.
@@ -212,20 +290,38 @@ pub fn init(rules: *Rules, gpa: Allocator, source: []const u8, diagnostics: ?*Di
     rules.index = try .init(gpa, &rules.sheet);
     errdefer rules.index.deinit(gpa);
 
-    var builder: Builder = .{ .gpa = gpa, .sheet = &rules.sheet, .index = &rules.index };
+    var builder: Builder = .{ .gpa = gpa, .sheet = &rules.sheet, .index = &rules.index, .gates = .{ .gpa = gpa } };
     defer builder.deinitScratch();
     errdefer builder.deinitOutput();
     try builder.findContexts();
     try builder.rankEntries();
     try builder.readValues();
+    rules.gates = try builder.gates.finish(builder.of_rule);
+    builder.of_rule = &.{};
+    errdefer rules.gates.deinit(gpa);
     rules.one_class = builder.one_class;
     rules.ranks = builder.ranks;
     rules.layers = builder.layers;
+    rules.layer_order = builder.layer_order;
     rules.runs = builder.runs;
+    rules.container_runs = builder.container_runs;
+    rules.custom_runs = builder.custom_runs;
     rules.applications = try builder.applications.toOwnedSlice(gpa);
     errdefer gpa.free(rules.applications);
     rules.values = try builder.values.toOwnedSlice(gpa);
     errdefer gpa.free(rules.values);
+    rules.scaled = try builder.scaled.toOwnedSlice(gpa);
+    errdefer gpa.free(rules.scaled);
+    rules.scaled_rules = builder.scaled_rules;
+    builder.scaled_rules = .{};
+    errdefer rules.scaled_rules.deinit(gpa);
+    rules.record_rules = builder.record_rules;
+    builder.record_rules = .{};
+    errdefer rules.record_rules.deinit(gpa);
+    rules.container_applications = try builder.containers.toOwnedSlice(gpa);
+    errdefer gpa.free(rules.container_applications);
+    rules.custom_applications = try builder.customs.toOwnedSlice(gpa);
+    errdefer gpa.free(rules.custom_applications);
     rules.skipped = try builder.skipped.toOwnedSlice(gpa);
 }
 
@@ -237,8 +333,17 @@ pub fn deinit(rules: *Rules, gpa: Allocator) void {
     gpa.free(rules.runs);
     gpa.free(rules.applications);
     gpa.free(rules.values);
+    gpa.free(rules.scaled);
+    rules.scaled_rules.deinit(gpa);
+    rules.record_rules.deinit(gpa);
     gpa.free(rules.skipped);
     gpa.free(rules.layers);
+    rules.layer_order.deinit(gpa);
+    gpa.free(rules.container_applications);
+    gpa.free(rules.container_runs);
+    gpa.free(rules.custom_applications);
+    gpa.free(rules.custom_runs);
+    rules.gates.deinit(gpa);
     rules.index.deinit(gpa);
     rules.sheet.deinit(gpa);
     gpa.free(rules.source);
@@ -266,6 +371,172 @@ pub fn applicationsOf(rules: *const Rules, entry: u32) []const Application {
     return rules.applications[run.start..run.end];
 }
 
+/// Whether entry `entry` has an application in container query units,
+/// which resolves per element.
+pub fn hasScaled(rules: *const Rules, entry: u32) bool {
+    return rules.scaled.len != 0 and rules.scaled_rules.isSet(rules.index.entries[entry].rule);
+}
+
+/// Whether entry `entry` sets what a record of the element holds.
+pub fn setsRecords(rules: *const Rules, entry: u32) bool {
+    return rules.record_rules.isSet(rules.index.entries[entry].rule);
+}
+
+/// Whether `property` lives outside the element's columns and decor, in a
+/// record: every property but those of the layout and paint columns that
+/// no record reads, and the inherited ones. A property this list does not
+/// know counts as one, which costs a restyle and errs on the safe side.
+fn isRecordProperty(property: Style.Property) bool {
+    return switch (property) {
+        .align_main, .align_cross, .width, .height, .padding => false,
+        .background, .gradient, .border_widths, .border_color, .radius, .shadow => false,
+        .color, .font_size, .font_weight, .line_height => false,
+        else => true,
+    };
+}
+
+/// The value in container query units that an application's `value`
+/// names, which has `scaled_value` set.
+pub fn scaledOf(rules: *const Rules, value: u32) query.Units.Scaled {
+    return rules.scaled[value & ~scaled_value];
+}
+
+/// The custom properties the rule that entry `entry` belongs to declares.
+pub fn customsOf(rules: *const Rules, entry: u32) []const CustomApplication {
+    const run = rules.custom_runs[rules.index.entries[entry].rule];
+    return rules.custom_applications[run.start..run.end];
+}
+
+/// The container applications of the rule that entry `entry` belongs to.
+pub fn containersOf(rules: *const Rules, entry: u32) []const ContainerApplication {
+    const run = rules.container_runs[rules.index.entries[entry].rule];
+    return rules.container_applications[run.start..run.end];
+}
+
+/// Places the layers again for the media gates that `media_open` says are
+/// open, and ranks each entry by its layer's new place. Returns whether a
+/// place changed, after which every element is to be restyled. A change
+/// of no gate in `layer_order.reach` changes no place.
+pub fn placeLayers(rules: *Rules, media_open: []const bool) bool {
+    const open: MediaOpen = .{ .gates = rules.gates.gates, .media_open = media_open };
+    if (!rules.layer_order.place(open)) return false;
+    rules.layer_order.writePlaces(rules.layers);
+    for (rules.index.entries, rules.ranks) |entry, *ranks| {
+        ranks.normal.layer = rules.layers[entry.rule];
+        ranks.important.layer = std.math.maxInt(u16) - rules.layers[entry.rule];
+    }
+    return true;
+}
+
+/// The layers of a sheet and each rule that names one, in the sheet's
+/// order. css-cascade-5 §layer-ordering places a layer by the first rule
+/// that names it among those that apply, its sublayers before it, so a
+/// layer first named inside a `@media` rule whose condition is false takes
+/// no place until the condition holds. Its rules sit behind that same
+/// condition, so the place it would take matters to none of them.
+///
+/// Modelled on std/zig/Ast.zig, lists that index each other. `place`
+/// sorts with `std.sort.insertion`, which allocates nothing, in room kept
+/// for it, so that placing the layers again on a resize allocates nothing.
+pub const LayerOrder = struct {
+    /// For each layer, the layer it is inside. The implicit outermost
+    /// layer, which holds the declarations in no layer, is first and is
+    /// its own.
+    parents: []const u32 = &.{},
+    /// Each naming of a layer by a `@layer` rule that applies, in the
+    /// sheet's order.
+    namings: []const Naming = &.{},
+    /// For each rule of the sheet, its layer.
+    of_rule: []const u32 = &.{},
+    /// For each layer, its place in the order.
+    places: []u16 = &.{},
+    /// The bits of the gates around a naming that sits behind a media
+    /// gate, which a change of the layer order needs one of to flip.
+    reach: u64 = 0,
+    /// Room for `place`: the first naming of each layer that applies, and
+    /// the layers in the order of it.
+    first: []u32 = &.{},
+    sorted: []u32 = &.{},
+
+    pub const Naming = struct {
+        layer: u32,
+        /// The innermost gate around the `@layer` rule, or `Gates.none`.
+        gate: u32,
+    };
+
+    const unnamed = std.math.maxInt(u32);
+
+    pub fn deinit(order: *LayerOrder, gpa: Allocator) void {
+        gpa.free(order.parents);
+        gpa.free(order.namings);
+        gpa.free(order.of_rule);
+        gpa.free(order.places);
+        gpa.free(order.first);
+        gpa.free(order.sorted);
+        order.* = undefined;
+    }
+
+    /// Places each layer that a naming `open.isOpen(gate)` lets apply
+    /// names. A layer that none names keeps its place. Returns whether a
+    /// place changed.
+    fn place(order: *LayerOrder, open: anytype) bool {
+        @memset(order.first, unnamed);
+        for (order.namings, 0..) |naming, i| {
+            if (order.first[naming.layer] != unnamed) continue;
+            if (naming.gate != query.Gates.none and !open.isOpen(naming.gate)) continue;
+            order.first[naming.layer] = @intCast(i);
+        }
+        for (order.sorted, 0..) |*slot, i| slot.* = @intCast(i);
+        std.sort.insertion(u32, order.sorted, @as([]const u32, order.first), isNamedBefore);
+        var next: u16 = 0;
+        var is_changed = false;
+        order.placeLayer(0, &next, &is_changed);
+        return is_changed;
+    }
+
+    fn isNamedBefore(first: []const u32, a: u32, b: u32) bool {
+        return first[a] < first[b];
+    }
+
+    /// Gives each named layer under `layer`, and then `layer`, its place:
+    /// sublayers first, in the order they were first named.
+    fn placeLayer(order: *LayerOrder, layer: u32, next: *u16, is_changed: *bool) void {
+        for (order.sorted) |child| {
+            if (child == 0 or order.parents[child] != layer or order.first[child] == unnamed) continue;
+            order.placeLayer(child, next, is_changed);
+        }
+        if (order.places[layer] != next.*) is_changed.* = true;
+        order.places[layer] = next.*;
+        next.* +|= 1;
+    }
+
+    /// Writes into `layers` the place of each rule's layer.
+    fn writePlaces(order: *const LayerOrder, layers: []u16) void {
+        for (layers, order.of_rule) |*slot, layer| slot.* = order.places[layer];
+    }
+};
+
+/// Whether a gate's media gates, and those around it, are open, as the
+/// window found them. A container gate leaves the layer order alone.
+const MediaOpen = struct {
+    gates: []const query.Gates.Gate,
+    media_open: []const bool,
+
+    pub fn isOpen(open: MediaOpen, gate: u32) bool {
+        var at = gate;
+        while (at != query.Gates.none) : (at = open.gates[at].parent) {
+            if (open.gates[at].kind == .media and (at >= open.media_open.len or !open.media_open[at])) return false;
+        }
+        return true;
+    }
+};
+
+/// The innermost gate around the rule of entry `entry`, or `Gates.none`.
+pub fn gateOf(rules: *const Rules, entry: u32) u32 {
+    if (rules.gates.of_rule.len == 0) return query.Gates.none;
+    return rules.gates.of_rule[rules.index.entries[entry].rule];
+}
+
 /// The specificity of a selector as `Rank` holds it.
 pub fn packSpecificity(specificity: selector.Specificity) u24 {
     const a: u24 = @min(specificity.a, 255);
@@ -274,31 +545,21 @@ pub fn packSpecificity(specificity: selector.Specificity) u24 {
     return (a << 16) | (b << 8) | c;
 }
 
-/// A layer while the layers are found: its name within its parent and its
-/// sublayers, in the order of their first appearance.
-const Layer = struct {
-    /// Empty for an anonymous layer, which no other block names.
-    name: []const u8,
-    first_child: u32 = none,
-    last_child: u32 = none,
-    next_sibling: u32 = none,
-    /// Its place in the layer order.
-    place: u16 = 0,
-
-    const none = std.math.maxInt(u32);
-};
-
 const Builder = struct {
     gpa: Allocator,
     sheet: *const Sheet,
     index: *const Index,
-    /// For each rule, whether it applies, and the layer it is in, as an
-    /// index into `tree` until `placeLayers` makes it a place.
+    /// For each rule, whether it applies, the layer it is in, and its
+    /// layer's place.
     is_live: []bool = &.{},
-    layers: []u16 = &.{},
     layer_nodes: []u32 = &.{},
-    /// The layers, the implicit outermost one first.
-    tree: std.ArrayList(Layer) = .empty,
+    layers: []u16 = &.{},
+    /// The name of each layer within its parent, empty for an anonymous
+    /// one, and its parent, the implicit outermost one first.
+    layer_names: std.ArrayList([]const u8) = .empty,
+    layer_parents: std.ArrayList(u32) = .empty,
+    namings: std.ArrayList(LayerOrder.Naming) = .empty,
+    layer_order: LayerOrder = .{},
     ranks: []Ranks = &.{},
     /// For each rule, the largest specificity among its selectors, as `&`
     /// in the rules inside it counts it.
@@ -306,123 +567,183 @@ const Builder = struct {
     runs: []Sheet.Range = &.{},
     applications: std.ArrayList(Application) = .empty,
     values: std.ArrayList(Style.Value) = .empty,
+    scaled: std.ArrayList(query.Units.Scaled) = .empty,
+    scaled_rules: std.bit_set.Dynamic = .{},
+    record_rules: std.bit_set.Dynamic = .{},
     skipped: std.ArrayList(Skipped) = .empty,
     one_class: ?OneClass = null,
+    gates: query.Gates.Builder,
+    /// For each rule, the innermost gate around it.
+    of_rule: []u32 = &.{},
+    containers: std.ArrayList(ContainerApplication) = .empty,
+    container_runs: []Sheet.Range = &.{},
+    customs: std.ArrayList(CustomApplication) = .empty,
+    custom_runs: []Sheet.Range = &.{},
 
     fn deinitScratch(b: *Builder) void {
         b.gpa.free(b.is_live);
         b.gpa.free(b.layer_nodes);
         b.gpa.free(b.rule_specificity);
-        b.tree.deinit(b.gpa);
+        b.layer_names.deinit(b.gpa);
+        b.layer_parents.deinit(b.gpa);
+        b.namings.deinit(b.gpa);
+        b.gates.deinit();
     }
 
     fn deinitOutput(b: *Builder) void {
         b.gpa.free(b.layers);
         b.gpa.free(b.ranks);
+        b.layer_order.deinit(b.gpa);
         b.gpa.free(b.runs);
+        b.gpa.free(b.of_rule);
+        b.gpa.free(b.container_runs);
+        b.gpa.free(b.custom_runs);
+        b.customs.deinit(b.gpa);
         b.applications.deinit(b.gpa);
         b.values.deinit(b.gpa);
+        b.scaled.deinit(b.gpa);
+        b.scaled_rules.deinit(b.gpa);
+        b.record_rules.deinit(b.gpa);
         b.skipped.deinit(b.gpa);
+        b.containers.deinit(b.gpa);
         if (b.one_class) |*one| one.deinit(b.gpa);
     }
 
     /// An at-rule or style rule whose block is open, and what held outside
     /// it.
-    const Open = struct { end: u32, layer: u32, is_live: bool };
+    const Open = struct { end: u32, layer: u32, is_live: bool, gate: u32 };
 
-    /// Finds the layer of each rule and whether it applies, as
-    /// `Index.Builder.findParents` finds the rule around each.
+    /// Finds the layer of each rule, whether it can apply, and the gate
+    /// around it, as `Index.Builder.findParents` finds the rule around each.
     fn findContexts(b: *Builder) Allocator.Error!void {
         const rules = b.sheet.rules;
         b.is_live = try b.gpa.alloc(bool, rules.len);
         b.layer_nodes = try b.gpa.alloc(u32, rules.len);
         b.layers = try b.gpa.alloc(u16, rules.len);
-        try b.tree.append(b.gpa, .{ .name = "" });
+        b.of_rule = try b.gpa.alloc(u32, rules.len);
+        try b.layer_names.append(b.gpa, "");
+        try b.layer_parents.append(b.gpa, 0);
         var open: std.ArrayList(Open) = .empty;
         defer open.deinit(b.gpa);
+        var decider: SupportsDecider = .{ .gpa = b.gpa };
         var layer: u32 = 0;
         var is_live = true;
+        var gate: u32 = query.Gates.none;
         for (rules, 0..) |rule, i| {
             while (open.items.len > 0 and open.items[open.items.len - 1].end <= i) {
                 const closed = open.pop().?;
                 layer = closed.layer;
                 is_live = closed.is_live;
+                gate = closed.gate;
             }
             b.layer_nodes[i] = layer;
             b.is_live[i] = is_live;
+            b.of_rule[i] = gate;
             var inner_layer = layer;
             var inner_live = is_live;
+            var inner_gate = gate;
             if (rule.kind == .at) switch (rule.at) {
                 // A layer inside a group rule whose condition is false takes
-                // no place in the layer order (§layer-ordering), and no
-                // condition is true until a lane decides them.
+                // no place in the layer order (§layer-ordering).
                 .layer => if (!is_live) {} else if (rule.block == null) {
-                    try b.declareLayers(layer, rule.prelude);
+                    try b.declareLayers(layer, rule.prelude, gate);
                 } else {
-                    inner_layer = try b.enterLayer(layer, rule.prelude);
+                    inner_layer = try b.enterLayer(layer, rule.prelude, gate);
+                },
+                .media => if (is_live) {
+                    inner_gate = try b.gates.addMedia(b.sheet, rule.prelude, gate);
+                },
+                .container => if (is_live) {
+                    inner_gate = try b.gates.addContainer(b.sheet, rule.prelude, gate);
+                },
+                .supports => if (is_live) {
+                    inner_live = query.Gates.decideSupports(b.sheet, rule.prelude, &decider);
+                    if (decider.failure) |failure| return failure;
                 },
                 else => inner_live = false,
             };
+            // A group rule nested in a style rule applies the declarations
+            // directly inside it in its own context (CSS Nesting
+            // §nested-group-rules).
+            if (b.index.nested_groups.isSet(i)) {
+                b.layer_nodes[i] = inner_layer;
+                b.is_live[i] = inner_live;
+                b.of_rule[i] = inner_gate;
+            }
             if (rule.end > i + 1) {
-                try open.append(b.gpa, .{ .end = rule.end, .layer = layer, .is_live = is_live });
+                try open.append(b.gpa, .{ .end = rule.end, .layer = layer, .is_live = is_live, .gate = gate });
                 layer = inner_layer;
                 is_live = inner_live;
+                gate = inner_gate;
             }
         }
-        var place: u16 = 0;
-        b.placeLayer(0, &place);
-        for (b.layer_nodes, b.layers) |node, *slot| slot.* = b.tree.items[node].place;
+        try b.orderLayers();
     }
 
-    /// Gives each layer under `node`, and then `node`, its place in the
-    /// layer order: sublayers first, in the order they first appeared.
-    fn placeLayer(b: *Builder, node: u32, place: *u16) void {
-        var child = b.tree.items[node].first_child;
-        while (child != Layer.none) : (child = b.tree.items[child].next_sibling) b.placeLayer(child, place);
-        b.tree.items[node].place = place.*;
-        place.* +|= 1;
-    }
-
-    /// The layer named `name` inside `parent`, added after its siblings when
-    /// it is new. An empty name is an anonymous layer, always new.
-    fn layerIn(b: *Builder, parent: u32, name: []const u8) Allocator.Error!u32 {
-        if (name.len != 0) {
-            var child = b.tree.items[parent].first_child;
-            while (child != Layer.none) : (child = b.tree.items[child].next_sibling) {
-                if (std.mem.eql(u8, b.tree.items[child].name, name)) return child;
-            }
+    /// Takes the layers and their namings as a `LayerOrder`, and places
+    /// them as the window's styles find them before their first look at
+    /// the window: with every media gate shut, so that each gate the window
+    /// finds open flips and places them again.
+    fn orderLayers(b: *Builder) Allocator.Error!void {
+        const count = b.layer_parents.items.len;
+        const order = &b.layer_order;
+        order.places = try b.gpa.alloc(u16, count);
+        @memset(order.places, 0);
+        order.first = try b.gpa.alloc(u32, count);
+        order.sorted = try b.gpa.alloc(u32, count);
+        const shut: MediaOpen = .{ .gates = b.gates.gates.items, .media_open = &.{} };
+        for (b.namings.items) |naming| {
+            if (naming.gate != query.Gates.none and !shut.isOpen(naming.gate)) order.reach |= b.gates.gates.items[naming.gate].chain;
         }
-        const added: u32 = @intCast(b.tree.items.len);
-        try b.tree.append(b.gpa, .{ .name = name });
-        const last = b.tree.items[parent].last_child;
-        if (last == Layer.none) b.tree.items[parent].first_child = added else b.tree.items[last].next_sibling = added;
-        b.tree.items[parent].last_child = added;
-        return added;
+        order.parents = try b.layer_parents.toOwnedSlice(b.gpa);
+        order.namings = try b.namings.toOwnedSlice(b.gpa);
+        order.of_rule = b.layer_nodes;
+        b.layer_nodes = &.{};
+        _ = order.place(shut);
+        order.writePlaces(b.layers);
+    }
+
+    /// The layer named `name` inside `parent`, added when it is new, and
+    /// a naming of it behind `gate`. An empty name is an anonymous layer,
+    /// always new.
+    fn layerIn(b: *Builder, parent: u32, name: []const u8, gate: u32) Allocator.Error!u32 {
+        try b.namings.ensureUnusedCapacity(b.gpa, 1);
+        const found: ?u32 = if (name.len == 0) null else for (b.layer_parents.items, b.layer_names.items, 0..) |up, known, i| {
+            if (i != 0 and up == parent and std.mem.eql(u8, known, name)) break @as(u32, @intCast(i));
+        } else null;
+        const layer: u32 = found orelse added: {
+            try b.layer_names.ensureUnusedCapacity(b.gpa, 1);
+            try b.layer_parents.append(b.gpa, parent);
+            b.layer_names.appendAssumeCapacity(name);
+            break :added @intCast(b.layer_parents.items.len - 1);
+        };
+        b.namings.appendAssumeCapacity(.{ .layer = layer, .gate = gate });
+        return layer;
     }
 
     /// The layer a `@layer` block's prelude names inside `parent`: a name
     /// of segments joined by `.`, or none for an anonymous layer.
-    fn enterLayer(b: *Builder, parent: u32, prelude: Sheet.Range) Allocator.Error!u32 {
+    fn enterLayer(b: *Builder, parent: u32, prelude: Sheet.Range, gate: u32) Allocator.Error!u32 {
         var names: LayerNames = .{ .sheet = b.sheet, .at = prelude.start, .end = prelude.end };
         var layer = parent;
         var segments: u32 = 0;
         while (names.next()) |segment| : (segments += 1) {
             if (segment.starts_name and segments > 0) break;
-            layer = try b.layerIn(layer, segment.text);
+            layer = try b.layerIn(layer, segment.text, gate);
         }
-        if (segments == 0) layer = try b.layerIn(parent, "");
+        if (segments == 0) layer = try b.layerIn(parent, "", gate);
         return layer;
     }
 
     /// Adds the layers a `@layer` statement names, `@layer a, b.c;`,
     /// inside `parent`, in order, so that they take their places before any
     /// block names them.
-    fn declareLayers(b: *Builder, parent: u32, prelude: Sheet.Range) Allocator.Error!void {
+    fn declareLayers(b: *Builder, parent: u32, prelude: Sheet.Range, gate: u32) Allocator.Error!void {
         var names: LayerNames = .{ .sheet = b.sheet, .at = prelude.start, .end = prelude.end };
         var layer = parent;
         while (names.next()) |segment| {
             if (segment.starts_name) layer = parent;
-            layer = try b.layerIn(layer, segment.text);
+            layer = try b.layerIn(layer, segment.text, gate);
         }
     }
 
@@ -478,6 +799,18 @@ const Builder = struct {
         /// Read by the class at this index of the sheet of one class for
         /// each declaration.
         class: u32,
+        /// A declaration that makes an element a query container.
+        container: ContainerApplication,
+        /// A value in container query units, read by these classes.
+        scaled: ScaledPlan,
+    };
+
+    /// The class of a value in container query units with each unit at
+    /// nothing, and by `query.Units.Basis`, the class with that size at
+    /// 100 pixels, or null for a size it has no unit of.
+    const ScaledPlan = struct {
+        base: u32,
+        probes: [4]?u32,
     };
 
     /// Reads every declaration of a rule that applies into applications,
@@ -490,7 +823,7 @@ const Builder = struct {
         defer text.deinit();
         var classes_len: u32 = 0;
         for (sheet.rules, 0..) |rule, r| {
-            if (rule.kind != .style and rule.kind != .nested_declarations) continue;
+            if (rule.kind != .nested_declarations and !b.index.hasDeclarations(@intCast(r))) continue;
             for (rule.declarations.start..rule.declarations.end) |d| {
                 plans[d] = try b.plan(@intCast(r), sheet.declarations[d], &text.writer, &classes_len);
             }
@@ -531,15 +864,33 @@ const Builder = struct {
 
         b.runs = try b.gpa.alloc(Sheet.Range, sheet.rules.len);
         @memset(b.runs, .empty);
+        b.container_runs = try b.gpa.alloc(Sheet.Range, sheet.rules.len);
+        @memset(b.container_runs, .empty);
+        b.custom_runs = try b.gpa.alloc(Sheet.Range, sheet.rules.len);
+        @memset(b.custom_runs, .empty);
+        b.scaled_rules = try .initEmpty(b.gpa, sheet.rules.len);
+        b.record_rules = try .initEmpty(b.gpa, sheet.rules.len);
         for (sheet.rules, 0..) |rule, r| {
-            if (rule.kind == .style) {
+            if (b.index.hasDeclarations(@intCast(r))) {
                 const start: u32 = @intCast(b.applications.items.len);
+                const containers_start: u32 = @intCast(b.containers.items.len);
+                const customs_start: u32 = @intCast(b.customs.items.len);
+                const scaled_start = b.scaled.items.len;
                 try b.apply(plans, reasons, compiled, rule.declarations);
                 var inside = sheet.children(@intCast(r));
                 while (inside.next()) |child| {
                     if (sheet.rules[child].kind == .nested_declarations) try b.apply(plans, reasons, compiled, sheet.rules[child].declarations);
                 }
+                if (b.scaled.items.len != scaled_start) b.scaled_rules.set(r);
+                for (b.applications.items[start..]) |application| {
+                    if (isRecordProperty(application.property)) b.record_rules.set(r);
+                }
+                for (b.containers.items[containers_start..]) |application| {
+                    if (application.sets_kind or application.sets_contain) b.record_rules.set(r);
+                }
                 b.runs[r] = .{ .start = start, .end = @intCast(b.applications.items.len) };
+                b.container_runs[r] = .{ .start = containers_start, .end = @intCast(b.containers.items.len) };
+                b.custom_runs[r] = .{ .start = customs_start, .end = @intCast(b.customs.items.len) };
             } else if (rule.kind == .at and rule.at == .page) {
                 // `@page` holds declarations of the page, which zui has not.
                 for (rule.declarations.start..rule.declarations.end) |d| try b.skipped.append(b.gpa, .{ .declaration = @intCast(d), .reason = .condition });
@@ -555,16 +906,35 @@ const Builder = struct {
         // does.
         if (!b.is_live[r]) return .{ .skip = .condition };
         if (d.property == .custom) return .{ .skip = .custom };
+        if (containerOf(b.sheet, d)) |found| return found;
         const mapping = properties.mapping(d.property) orelse return .{ .skip = .property };
         if (Style.propertiesOf(mapping.property).len == 0) return .{ .skip = .input };
         const value = b.sheet.tokens[d.value.start..d.value.end];
         if (value.len == 1 and value[0].tag == .ident) {
             if (Style.Value.keyword(value[0].loc.slice(b.sheet.source))) |keyword| return .{ .keyword = keyword };
         }
+        if (query.Units.find(b.sheet, d.value)) |found| {
+            // `min()` and its kin of a container's size are no blend of
+            // its sizes.
+            if (!found.is_affine) return .{ .skip = .context };
+            var scaled: ScaledPlan = .{ .base = try b.writeClass(d, null, text, classes_len), .probes = @splat(null) };
+            var bases = found.bases.iterator();
+            while (bases.next()) |basis| scaled.probes[@backingInt(basis)] = try b.writeClass(d, basis, text, classes_len);
+            return .{ .scaled = scaled };
+        }
+        return .{ .class = try b.writeClass(d, null, text, classes_len) };
+    }
+
+    /// Writes declaration `d` to `text` as a class of its own, with its
+    /// container query units in pixels as `query.Units.writeValue` writes
+    /// them for `probe`, and returns the class's index.
+    fn writeClass(b: *Builder, d: Sheet.Declaration, probe: ?query.Units.Basis, text: *std.Io.Writer, classes_len: *u32) Allocator.Error!u32 {
         const class = classes_len.*;
         classes_len.* += 1;
-        text.print(".d{d} {{ {s}: {s} }}\n", .{ class, b.sheet.propertyName(d), b.sheet.rangeText(d.value) }) catch return error.OutOfMemory;
-        return .{ .class = class };
+        text.print(".d{d} {{ {s}: ", .{ class, b.sheet.propertyName(d) }) catch return error.OutOfMemory;
+        query.Units.writeValue(text, b.sheet, d.value, probe) catch return error.OutOfMemory;
+        text.writeAll(" }\n") catch return error.OutOfMemory;
+        return class;
     }
 
     /// Appends the applications of the declarations in `range`, as their
@@ -574,7 +944,15 @@ const Builder = struct {
             const declaration = b.sheet.declarations[d];
             const order: u22 = @intCast(@min(d, std.math.maxInt(u22)));
             switch (plans[d]) {
-                .skip => |reason| try b.skipped.append(b.gpa, .{ .declaration = @intCast(d), .reason = reason }),
+                .skip => |reason| {
+                    try b.skipped.append(b.gpa, .{ .declaration = @intCast(d), .reason = reason });
+                    if (reason == .custom) try b.customs.append(b.gpa, .{ .name = declaration.name, .value = declaration.value, .is_important = declaration.important, .order = order });
+                },
+                .container => |container| {
+                    var application = container;
+                    application.order = order;
+                    try b.containers.append(b.gpa, application);
+                },
                 .keyword => |keyword| {
                     const name = properties.mapping(declaration.property).?.property;
                     for (Style.propertiesOf(name)) |property| try b.add(property, declaration.important, order, keyword);
@@ -594,8 +972,39 @@ const Builder = struct {
                     };
                     if (!applied) try b.skipped.append(b.gpa, .{ .declaration = @intCast(d), .reason = reasons[class] orelse .value });
                 },
+                .scaled => |scaled| {
+                    const name = properties.mapping(declaration.property).?.property;
+                    var applied = false;
+                    if (compiled) |c| for (Style.propertiesOf(name)) |property| {
+                        const value = readScaled(c, reasons, scaled, property) orelse continue;
+                        try b.scaled.append(b.gpa, value);
+                        try b.applications.append(b.gpa, .{
+                            .property = property,
+                            .is_important = declaration.important,
+                            .order = order,
+                            .value = scaled_value | @as(u32, @intCast(b.scaled.items.len - 1)),
+                        });
+                        applied = true;
+                    };
+                    if (!applied) try b.skipped.append(b.gpa, .{ .declaration = @intCast(d), .reason = .context });
+                },
             }
         }
+    }
+
+    /// What the classes of `plan` say of `property`, as a value in
+    /// container query units, or null when one of them reads it not, or
+    /// as a value no blend can scale.
+    fn readScaled(compiled: classes.Compiled, reasons: []const ?Skipped.Reason, plan_of: ScaledPlan, property: Style.Property) ?query.Units.Scaled {
+        if (reasons[plan_of.base] != null) return null;
+        const base = valueOf(property, compiled.classes[plan_of.base]) orelse return null;
+        var probes: [4]?Style.Value = @splat(null);
+        for (plan_of.probes, &probes) |probe, *slot| {
+            const class = probe orelse continue;
+            if (reasons[class] != null) return null;
+            slot.* = valueOf(property, compiled.classes[class]) orelse return null;
+        }
+        return .init(base, probes);
     }
 
     fn add(b: *Builder, property: Style.Property, is_important: bool, order: u22, value: Style.Value) Allocator.Error!void {
@@ -610,6 +1019,112 @@ const Builder = struct {
 
     fn skippedBefore(_: void, x: Skipped, y: Skipped) bool {
         return x.declaration < y.declaration;
+    }
+};
+
+/// What a declaration of `container-type`, `container-name`, `container`
+/// or `contain` says, or null for a declaration of another property. A
+/// value that is not valid, or a CSS-wide keyword other than one that
+/// gives the initial value, applies nothing.
+fn containerOf(sheet: *const Sheet, d: Sheet.Declaration) ?Builder.Plan {
+    const name = d.property.text() orelse return null;
+    const Which = enum { kind, names, both, contain };
+    const which: Which = if (std.mem.eql(u8, name, "container-type")) .kind else if (std.mem.eql(u8, name, "container-name")) .names else if (std.mem.eql(u8, name, "container")) .both else if (std.mem.eql(u8, name, "contain")) .contain else return null;
+    var application: ContainerApplication = .{
+        .is_important = d.important,
+        .order = 0,
+        .sets_kind = which == .kind or which == .both,
+        .sets_names = which == .names or which == .both,
+        .sets_contain = which == .contain,
+        .value = .{},
+    };
+    const value = sheet.tokens[d.value.start..d.value.end];
+    if (value.len == 1 and value[0].tag == .ident) {
+        const word = value[0].loc.slice(sheet.source);
+        for ([_][]const u8{ "initial", "unset", "revert", "revert-layer" }) |keyword| {
+            if (std.ascii.eqlIgnoreCase(word, keyword)) return .{ .container = application };
+        }
+        if (std.ascii.eqlIgnoreCase(word, "inherit")) return .{ .skip = .context };
+    }
+    switch (which) {
+        .kind => {
+            const found = query.Container.parseType(sheet, d.value) orelse return .{ .skip = .value };
+            application.value.kind = found.kind;
+            application.value.is_scroll_state = found.is_scroll_state;
+        },
+        .names => application.value = query.Container.parseNames(sheet, d.value) orelse return .{ .skip = .value },
+        .both => application.value = query.Container.parseShorthand(sheet, d.value) orelse return .{ .skip = .value },
+        .contain => application.contain = query.Container.parseContain(sheet, d.value) orelse return .{ .skip = .value },
+    }
+    return .{ .container = application };
+}
+
+/// Decides for `@supports` whether zui supports a declaration, by reading
+/// it as a class of a sheet of its own, as the values of the rules are
+/// read, and a selector, by parsing it as a rule's.
+const SupportsDecider = struct {
+    gpa: Allocator,
+    /// The first allocation that failed, after which every test is false.
+    failure: ?Allocator.Error = null,
+
+    pub fn declaration(decider: *SupportsDecider, sheet: *const Sheet, name: u32, value: Sheet.Range) bool {
+        const raw = sheet.tokenText(name);
+        const property = properties.lookup(raw) orelse return false;
+        switch (property) {
+            .custom => return true,
+            .vendor, .descriptor => return false,
+            _ => {},
+        }
+        const declared: Sheet.Declaration = .{ .property = property, .name = name, .value = value, .important = false };
+        if (containerOf(sheet, declared)) |plan| return plan == .container;
+        if (properties.mapping(property) == null) return false;
+        const tokens = sheet.tokens[value.start..value.end];
+        if (tokens.len == 1 and tokens[0].tag == .ident and Style.Value.keyword(tokens[0].loc.slice(sheet.source)) != null) return true;
+        return decider.compiles(raw, sheet.rangeText(value));
+    }
+
+    pub fn selector(decider: *SupportsDecider, sheet: *const Sheet, tokens: Sheet.Range) bool {
+        const text = sheet.rangeText(tokens);
+        if (text.len == 0) return false;
+        var source: std.Io.Writer.Allocating = .init(decider.gpa);
+        defer source.deinit();
+        source.writer.print("{s} {{}}", .{text}) catch return decider.fail();
+        const owned = source.toOwnedSliceSentinel(0) catch return decider.fail();
+        defer decider.gpa.free(owned);
+        var parsed = Sheet.parse(decider.gpa, owned, null) catch |err| return switch (err) {
+            error.OutOfMemory => decider.fail(),
+            error.ParseCss => false,
+        };
+        defer parsed.deinit(decider.gpa);
+        return parsed.rules.len == 1 and parsed.rules[0].kind == .style;
+    }
+
+    /// Whether `name: value` reads as a class's declaration that zui maps.
+    fn compiles(decider: *SupportsDecider, name: []const u8, value: []const u8) bool {
+        if (decider.failure != null) return false;
+        var source: std.Io.Writer.Allocating = .init(decider.gpa);
+        defer source.deinit();
+        source.writer.print(".s {{ {s}: {s} }}", .{ name, value }) catch return decider.fail();
+        const owned = source.toOwnedSliceSentinel(0) catch return decider.fail();
+        defer decider.gpa.free(owned);
+        var parsed = Sheet.parse(decider.gpa, owned, null) catch |err| return switch (err) {
+            error.OutOfMemory => decider.fail(),
+            error.ParseCss => false,
+        };
+        defer parsed.deinit(decider.gpa);
+        var compiled = classes.compile(decider.gpa, &parsed) catch return decider.fail();
+        defer compiled.deinit(decider.gpa);
+        if (compiled.classes.len != 1) return false;
+        for (compiled.unmapped) |unmapped| switch (unmapped.reason) {
+            .property, .value, .look => return false,
+            .context => {},
+        };
+        return true;
+    }
+
+    fn fail(decider: *SupportsDecider) bool {
+        decider.failure = error.OutOfMemory;
+        return false;
     }
 };
 
@@ -732,7 +1247,41 @@ test "the layer order of the example in css-cascade-5 §layer-ordering" {
     // reset.type, reset, framework.theme, framework, then the outer layer.
     try expectLayers(source, &.{ 4, 0, 3, 2, 1 });
     // A layer inside a condition that is not true takes no place.
-    try expectLayers("@media (width > 1px) { @layer late { .a {} } } @layer first { .b {} } .c {}", &.{ 1, 0, 1 });
+    try expectLayers("@supports (float: left) { @layer late { .a {} } } @layer first { .b {} } .c {}", &.{ 1, 0, 1 });
+}
+
+test "a layer first named inside @media takes its place only while the condition holds, css-cascade-5 §layer-ordering" {
+    var rules: Rules = undefined;
+    const source =
+        \\@media (width > 600px) { @layer late { .a { color: red } } }
+        \\@layer first { .b { color: blue } }
+        \\@layer late { .c { color: green } }
+        \\@container (width > 1px) { @layer boxed { .d { color: gray } } }
+        \\.e { color: black }
+    ;
+    try rules.init(testing.allocator, source, null);
+    defer rules.deinit(testing.allocator);
+    // Before the window is seen, every media gate is shut: `first`, then
+    // `late` where the sheet names it later, then `boxed`, which a
+    // container's condition leaves in the order, and no layer last.
+    const a, const b, const c, const d, const e = .{ 2, 4, 6, 9, 10 };
+    try testing.expectEqualSlices(u16, &.{ 0, 1, 2, 3 }, &.{ rules.layers[b], rules.layers[c], rules.layers[d], rules.layers[e] });
+    try testing.expectEqual(rules.layers[c], rules.layers[a]);
+    // The window opens the gate: `late` comes first now.
+    try testing.expect(rules.placeLayers(&.{ true, false }));
+    try testing.expectEqualSlices(u16, &.{ 0, 1, 0, 2, 3 }, &.{ rules.layers[a], rules.layers[b], rules.layers[c], rules.layers[d], rules.layers[e] });
+    // And every entry takes its rule's new place.
+    for (rules.index.entries, rules.ranks) |entry, ranks| {
+        try testing.expectEqual(rules.layers[entry.rule], ranks.normal.layer);
+        try testing.expectEqual(rules.layers[entry.rule], ranks.important.normalLayer());
+    }
+    // The container's gate changes nothing, and shutting the media gate
+    // puts the first order back.
+    try testing.expect(!rules.placeLayers(&.{ true, true }));
+    try testing.expect(rules.placeLayers(&.{ false, true }));
+    try testing.expectEqualSlices(u16, &.{ 1, 0, 1, 2, 3 }, &.{ rules.layers[a], rules.layers[b], rules.layers[c], rules.layers[d], rules.layers[e] });
+    try testing.expect(rules.layer_order.reach & query.Gates.bit(0) != 0);
+    try testing.expect(rules.layer_order.reach & query.Gates.bit(1) == 0);
 }
 
 test "layers take their places by first appearance, sublayers before their layer's own rules" {
@@ -804,5 +1353,92 @@ test "declarations read into values, keywords stay keywords, and what applies no
     defer reasons.deinit(testing.allocator);
     for (rules.skipped) |skipped| try reasons.append(testing.allocator, skipped.reason);
     // `1em` in `margin` waits for the element's font size.
-    try testing.expectEqualSlices(Skipped.Reason, &.{ .custom, .input, .context, .condition, .context }, reasons.items);
+    try testing.expectEqualSlices(Skipped.Reason, &.{ .custom, .input, .context, .context }, reasons.items);
+}
+
+test "rules inside @media and @container apply behind gates, and @supports is decided as the sheet is read" {
+    var rules: Rules = undefined;
+    const source =
+        \\.a { padding: 1px }
+        \\@media (width > 600px) {
+        \\  .b { padding: 2px }
+        \\  @container card (width > 300px) { .c { padding: 3px } }
+        \\}
+        \\@supports (display: grid) and (not (float: left)) { .d { padding: 4px } }
+        \\@supports (float: left) { .e { padding: 5px } }
+        \\@supports selector(.x > .y) { .f { padding: 6px } }
+        \\@scope (.x) { .g { padding: 7px } }
+    ;
+    try rules.init(testing.allocator, source, null);
+    defer rules.deinit(testing.allocator);
+    const gates = &rules.gates;
+    try testing.expect(gates.has_media and gates.has_container);
+    try testing.expectEqual(2, gates.gates.len);
+    try testing.expectEqual(query.Gates.none, rules.gateOf(0));
+    try testing.expectEqual(0, rules.gateOf(1));
+    try testing.expectEqual(1, rules.gateOf(2));
+    try testing.expectEqual(0, gates.gates[1].parent);
+    try testing.expectEqual(query.Gates.bit(0) | query.Gates.bit(1), gates.gates[1].chain);
+    // Every rule but the one inside the false `@supports` and the one
+    // inside `@scope` applies its padding.
+    for (0..rules.index.entries.len) |entry| {
+        const apps = rules.applicationsOf(@intCast(entry));
+        const letter = rules.sheet.rangeText(rules.sheet.rules[rules.index.entries[entry].rule].prelude)[1];
+        try testing.expectEqual(letter != 'e' and letter != 'g', apps.len == 1);
+    }
+    var conditions: u32 = 0;
+    for (rules.skipped) |skipped| conditions += @intFromBool(skipped.reason == .condition);
+    // `.e` and `.g`, which the index does not file.
+    try testing.expectEqual(2, conditions);
+}
+
+test "declarations directly inside a group rule nested in a style rule apply behind its gate and in its layer, CSS Nesting §nested-group-rules" {
+    var rules: Rules = undefined;
+    // The example of CSS Nesting §conditionals, and its kin.
+    const source =
+        \\@layer base, top;
+        \\.foo {
+        \\  display: grid;
+        \\  @media (orientation: landscape) {
+        \\    grid-auto-flow: column;
+        \\    .x { } padding: 2px;
+        \\  }
+        \\  @supports (float: left) { padding: 3px }
+        \\  @layer top { gap: 4px }
+        \\}
+    ;
+    try rules.init(testing.allocator, source, null);
+    defer rules.deinit(testing.allocator);
+    // `.foo`, the `@media` rule as `.foo`, `.x`, the `@supports` rule and
+    // the `@layer` rule as `.foo`.
+    try testing.expectEqual(5, rules.index.entries.len);
+    try testing.expectEqual(query.Gates.none, rules.gateOf(0));
+    try testing.expectEqual(0, rules.gateOf(1));
+    // Its own declarations and those after `.x`.
+    var found: [2]Style.Property = undefined;
+    for (rules.applicationsOf(1), &found) |app, *property| property.* = app.property;
+    try testing.expectEqualSlices(Style.Property, &.{ .grid_auto_flow, .padding }, &found);
+    try testing.expectEqual(Style.Value{ .edges = .all(2) }, rules.values[rules.applicationsOf(1)[1].value]);
+    // zui does not float, so the `@supports` rule applies nothing.
+    try testing.expectEqual(0, rules.applicationsOf(3).len);
+    // The same selector, and so the same specificity, in the layer `top`.
+    try testing.expectEqual(rules.ranks[0].normal.specificity, rules.ranks[4].normal.specificity);
+    try testing.expect(rules.ranks[4].normal.layer < rules.ranks[0].normal.layer);
+    try testing.expect(rules.ranks[1].normal.layer == rules.ranks[0].normal.layer);
+    try testing.expectEqual(Style.Value{ .length = 4 }, rules.values[rules.applicationsOf(4)[0].value]);
+}
+
+test "container-type, container-name and container are kept as container applications" {
+    var rules: Rules = undefined;
+    try rules.init(testing.allocator, ".a { container: card / inline-size; padding: 1px } .b { container-type: size !important; container-name: bogus 1 }", null);
+    defer rules.deinit(testing.allocator);
+    const a = rules.containersOf(0);
+    try testing.expectEqual(1, a.len);
+    try testing.expect(a[0].sets_kind and a[0].sets_names);
+    try testing.expectEqual(query.Container.Kind.inline_size, a[0].value.kind);
+    try testing.expect(a[0].value.hasName(query.parse.atom("card")));
+    const b = rules.containersOf(1);
+    try testing.expectEqual(1, b.len);
+    try testing.expect(b[0].is_important and b[0].sets_kind and !b[0].sets_names);
+    try testing.expectEqual(Skipped.Reason.value, rules.skipped[0].reason);
 }

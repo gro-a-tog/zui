@@ -1,0 +1,31 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="sizes" content="360x300 560x300 800x300">
+<style>
+html, body { margin: 0; width: 100%; height: 100%; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Conditions inside layers and layers inside conditions keep the
+   cascade's order: a later layer wins while its condition holds, an
+   important declaration behind a query wins over a later normal one, and
+   a nested rule inside a query applies through its parent. */
+@layer base, theme;
+.page { width: 100%; padding: 12px; gap: 12px; flex-direction: row; }
+@layer base { .box { width: 100px; height: 60px; background-color: #ef4444; } }
+@media (width >= 500px) { @layer theme { .box { background-color: #3b82f6; } } }
+.box { border: 4px solid #111827; }
+@media (width >= 700px) { .box { width: 160px !important; } }
+.wide { width: 130px; }
+@media (width < 500px) { .page { flex-direction: column; } }
+.card { padding: 6px; background-color: #fde68a; }
+@media (width >= 500px) { .card { & > .box { height: 90px; } } }
+</style>
+<div class="page">
+  <div class="box"></div>
+  <div class="box wide"></div>
+  <div class="card"><div class="box"></div></div>
+</div>

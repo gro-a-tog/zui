@@ -53,7 +53,7 @@ items: []const Item,
 runs: []const Sheet.Range,
 /// What the winners of an element's longhands built, by the winners.
 built: std.AutoHashMapUnmanaged(Winners, Built) = .empty,
-/// What `built` holds.
+/// What `built` holds, and the points of each `linear()` easing.
 arena: std.heap.ArenaAllocator,
 
 /// A longhand of `transition` or `animation`.
@@ -111,7 +111,7 @@ pub const Built = struct {
 /// Reads the keyframes and the motion declarations of `rules`, whose sheet
 /// it keeps pointers into, so `rules` outlives it.
 pub fn init(gpa: Allocator, rules: *const Rules) Allocator.Error!Motions {
-    var builder: Builder = .{ .gpa = gpa, .sheet = &rules.sheet };
+    var builder: Builder = .{ .gpa = gpa, .sheet = &rules.sheet, .skipped = rules.skipped, .arena = .init(gpa) };
     errdefer builder.deinitOutput();
     try builder.readKeyframes();
     try builder.readDeclarations();
@@ -133,7 +133,7 @@ pub fn init(gpa: Allocator, rules: *const Rules) Allocator.Error!Motions {
         .reads = reads,
         .items = try builder.items.toOwnedSlice(gpa),
         .runs = builder.runs,
-        .arena = .init(gpa),
+        .arena = builder.arena,
     };
 }
 
@@ -252,6 +252,7 @@ fn animatedBy(name: []const u8) style.Animatable.Set {
         .{ "border-radius", &.{.radius} },
         .{ "border-width", &.{.border_widths} },
         .{ "box-shadow", &.{.shadow} },
+        .{ "color", &.{.color} },
         .{ "column-gap", &.{.gap} },
         .{ "gap", &.{.gap} },
         .{ "height", &.{.height} },
@@ -346,9 +347,9 @@ fn timeOf(cursor: Cursor, part: Cursor.Part) ?std.Io.Duration {
     return motion.time.fromSeconds(@floatCast(numeric.value));
 }
 
-/// An easing function of css-easing-1: a keyword, `cubic-bezier()` or
-/// `steps()`.
-fn easingOf(cursor: Cursor, part: Cursor.Part) ?motion.Easing {
+/// An easing function of css-easing-2: a keyword, `cubic-bezier()`,
+/// `steps()` or `linear()`, whose points go in `arena`.
+fn easingOf(arena: Allocator, cursor: Cursor, part: Cursor.Part) Allocator.Error!?motion.Easing {
     const keywords = [_]struct { []const u8, motion.Easing }{
         .{ "linear", .linear },
         .{ "ease", .ease },
@@ -373,6 +374,7 @@ fn easingOf(cursor: Cursor, part: Cursor.Part) ?motion.Easing {
         if (x1 < 0 or x1 > 1 or x2 < 0 or x2 > 1) return null;
         return .{ .bezier = .{ .x1 = x1, .y1 = @floatCast(numbers[1].value), .x2 = x2, .y2 = @floatCast(numbers[3].value) } };
     }
+    if (std.ascii.eqlIgnoreCase(name, "linear(")) return linearOf(arena, cursor, part);
     if (std.ascii.eqlIgnoreCase(name, "steps(")) {
         var count: ?u32 = null;
         var jump: motion.Steps.Jump = .end;
@@ -404,6 +406,47 @@ fn easingOf(cursor: Cursor, part: Cursor.Part) ?motion.Easing {
         return .{ .steps = .{ .count = steps, .jump = jump } };
     }
     return null;
+}
+
+/// A `linear()` function, as css-easing-2 §2.1 writes it: items split by
+/// commas, each a number with up to two percentages before it or after it,
+/// with its points made canonical. Null for one that is not valid.
+fn linearOf(arena: Allocator, cursor: Cursor, part: Cursor.Part) Allocator.Error!?motion.Easing {
+    const Point = motion.Easing.Points.Point;
+    var points: std.ArrayList(Point) = .empty;
+    var output: ?f32 = null;
+    var inputs: [2]f32 = undefined;
+    var before: u8 = 0;
+    var after: u8 = 0;
+    var at = part.start + 1;
+    while (true) : (at += 1) {
+        const tag: Token.Tag = if (at + 1 < part.end) cursor.tag(at) else .comma;
+        switch (tag) {
+            .whitespace => {},
+            .number => {
+                if (output != null) return null;
+                output = @floatCast(tokenizer.numberValue(cursor.text(at)));
+            },
+            .percentage => {
+                if (output != null) after += 1 else before += 1;
+                if (before + after > 2 or (before != 0 and after != 0)) return null;
+                inputs[before + after - 1] = @floatCast(tokenizer.numberValue(cursor.text(at)) / 100);
+            },
+            .comma => {
+                const value = output orelse return null;
+                const count = before + after;
+                try points.append(arena, .{ .input = if (count == 0) Point.missing else inputs[0], .output = value });
+                if (count == 2) try points.append(arena, .{ .input = inputs[1], .output = value });
+                if (at + 1 >= part.end) break;
+                output = null;
+                before = 0;
+                after = 0;
+            },
+            else => return null,
+        }
+    }
+    motion.Easing.Points.canonicalize(points.items);
+    return .{ .linear_points = .{ .points = points.items } };
 }
 
 /// The value of one keyword of `options`, by its CSS name.
@@ -445,6 +488,11 @@ fn countOf(cursor: Cursor, part: Cursor.Part) ?f32 {
 const Builder = struct {
     gpa: Allocator,
     sheet: *const Sheet,
+    /// What `Rules` skipped, in the order of their declarations, among them
+    /// the declarations of every rule that does not apply.
+    skipped: []const Rules.Skipped,
+    /// What `Motions` keeps in its own arena.
+    arena: std.heap.ArenaAllocator,
     keyframes: std.ArrayList(style.Keyframes) = .empty,
     frames: std.ArrayList(style.Keyframe) = .empty,
     reads: std.ArrayList(Read) = .empty,
@@ -457,6 +505,7 @@ const Builder = struct {
         b.reads.deinit(b.gpa);
         b.items.deinit(b.gpa);
         b.gpa.free(b.runs);
+        b.arena.deinit();
     }
 
     /// Reads every `@keyframes` rule that applies and their keyframes,
@@ -576,7 +625,7 @@ const Builder = struct {
         var cursor: Cursor = .{ .sheet = sheet, .at = d.value.start, .end = d.value.end };
         if (std.ascii.eqlIgnoreCase(name, "animation-timing-function")) {
             const part = cursor.next() orelse return;
-            if (easingOf(cursor, part)) |easing| frame.easing = easing;
+            if (try easingOf(b.arena.allocator(), cursor, part)) |easing| frame.easing = easing;
             return;
         }
         if (std.ascii.eqlIgnoreCase(name, "transform")) {
@@ -609,6 +658,7 @@ const Builder = struct {
         for (targets) |target| {
             if (target.class >= compiled.classes.len) continue;
             const box = compiled.classes[target.class].class.box;
+            const inherited = compiled.classes[target.class].class.text;
             const frame = &frames[target.frame];
             switch (target.property) {
                 .background => frame.background = box.background orelse frame.background,
@@ -626,22 +676,23 @@ const Builder = struct {
                 .height => frame.height = box.height orelse frame.height,
                 .padding => frame.padding = box.padding orelse frame.padding,
                 .gap => frame.gap = box.gap orelse frame.gap,
+                .color => frame.color = inherited.color orelse frame.color,
                 .transform => {},
             }
         }
     }
 
     /// Reads every declaration of motion in a style rule that applies, rule
-    /// by rule.
+    /// by rule: the rules that `Rules` applies, those inside `@media` and
+    /// `@container` among them, whose entries the cascade passes on to
+    /// `resolve` only while their conditions hold (css-conditional-3
+    /// §processing).
     fn readDeclarations(b: *Builder) Allocator.Error!void {
         const sheet = b.sheet;
         b.runs = try b.gpa.alloc(Sheet.Range, sheet.rules.len);
         @memset(b.runs, .empty);
-        const live = try b.gpa.alloc(bool, sheet.rules.len);
-        defer b.gpa.free(live);
-        markLive(sheet, sheet.topLevel(), true, live);
         for (sheet.rules, 0..) |rule, r| {
-            if (rule.kind != .style or !live[r]) continue;
+            if (rule.kind != .style) continue;
             const start: u32 = @intCast(b.reads.items.len);
             try b.readRun(rule.declarations);
             var inside = sheet.children(@intCast(r));
@@ -653,7 +704,21 @@ const Builder = struct {
     }
 
     fn readRun(b: *Builder, range: Sheet.Range) Allocator.Error!void {
+        if (range.start == range.end or b.isConditioned(range.start)) return;
         for (range.start..range.end) |d| try b.readDeclaration(@intCast(d));
+    }
+
+    /// Whether `Rules` skipped declaration `d` because its rule does not
+    /// apply, as one inside `@supports` whose condition is false, or inside
+    /// a group rule no lane decides yet. Every declaration of such a rule is
+    /// skipped so, and a rule with none applies nothing either way.
+    fn isConditioned(b: *const Builder, d: u32) bool {
+        const found = std.sort.binarySearch(Rules.Skipped, b.skipped, d, orderSkipped) orelse return false;
+        return b.skipped[found].reason == .condition;
+    }
+
+    fn orderSkipped(d: u32, skipped: Rules.Skipped) std.math.Order {
+        return std.math.order(d, skipped.declaration);
     }
 
     /// Reads declaration `d`, when it is one of motion and its value is
@@ -758,7 +823,7 @@ const Builder = struct {
                     .transition_property => unreachable,
                     .transition_duration, .animation_duration => .{ .time = (timeOf(cursor, part) orelse return false) },
                     .transition_delay, .animation_delay => .{ .time = timeOf(cursor, part) orelse return false },
-                    .transition_timing_function, .animation_timing_function => .{ .easing = easingOf(cursor, part) orelse return false },
+                    .transition_timing_function, .animation_timing_function => .{ .easing = (try easingOf(b.arena.allocator(), cursor, part)) orelse return false },
                     .animation_name => .{ .keyframes = b.keyframesNamed(cursor, part) orelse return false },
                     .animation_iteration_count => .{ .count = countOf(cursor, part) orelse return false },
                     .animation_direction => .{ .direction = keywordOf(motion.css.Direction, cursor, part, &direction_names) orelse return false },
@@ -817,7 +882,7 @@ const Builder = struct {
                         if (time.nanoseconds < 0) return false;
                         duration = time;
                     } else if (delay == null) delay = time else return false;
-                } else if (easingOf(cursor, part)) |found| {
+                } else if (try easingOf(b.arena.allocator(), cursor, part)) |found| {
                     if (easing != null) return false;
                     easing = found;
                 } else if (cursor.tag(part.start) == .ident and part.end == part.start + 1) {
@@ -858,13 +923,14 @@ const Builder = struct {
         while (true) {
             var item: [8]?Item = @splat(null);
             while (cursor.next()) |part| {
+                const easing = if (item[2] == null and timeOf(cursor, part) == null) try easingOf(b.arena.allocator(), cursor, part) else null;
                 if (timeOf(cursor, part)) |time| {
                     if (item[1] == null) {
                         if (time.nanoseconds < 0) return false;
                         item[1] = .{ .time = time };
                     } else if (item[3] == null) item[3] = .{ .time = time } else return false;
-                } else if (item[2] == null and easingOf(cursor, part) != null) {
-                    item[2] = .{ .easing = easingOf(cursor, part).? };
+                } else if (easing) |found| {
+                    item[2] = .{ .easing = found };
                 } else if (item[4] == null and countOf(cursor, part) != null) {
                     item[4] = .{ .count = countOf(cursor, part).? };
                 } else if (item[5] == null and keywordOf(motion.css.Direction, cursor, part, &direction_names) != null) {
@@ -889,23 +955,6 @@ const Builder = struct {
         return true;
     }
 };
-
-/// Marks the rules among `rules`, and those inside them, that apply: style
-/// rules at the top, nested in style rules and inside `@layer` blocks, as
-/// `Rules` applies them.
-fn markLive(sheet: *const Sheet, rules: Sheet.Children, is_live: bool, live: []bool) void {
-    var it = rules;
-    while (it.next()) |r| {
-        const rule = sheet.rules[r];
-        live[r] = is_live;
-        const inner = switch (rule.kind) {
-            .style => is_live,
-            .at => is_live and rule.at == .layer,
-            else => false,
-        };
-        if (rule.end > r + 1) markLive(sheet, sheet.children(r), inner, live);
-    }
-}
 
 /// The name of a `@keyframes` rule: an identifier or a string.
 fn nameOf(sheet: *const Sheet, rule: Sheet.Rule) []const u8 {
@@ -933,8 +982,9 @@ fn merge(earlier: *style.Keyframe, later: style.Keyframe) void {
 
 /// A transform of functions in the order `style.Transforms` holds them:
 /// translations, then rotations about x, y and z, then scales, each at
-/// most once, in pixels and in angles. `none` is no transform. Null for a
-/// list that does not fit.
+/// most once, in pixels and in angles, and a translation along x or y in
+/// percentages of the border box too (css-transforms-1 §7.1, `translate()`).
+/// `none` is no transform. Null for a list that does not fit.
 fn transformsOf(cursor: *Cursor) ?style.Transforms {
     var transforms: style.Transforms = .identity;
     // How far along the order the list has come.
@@ -1001,23 +1051,34 @@ fn fraction(numeric: values.Numeric) ?f32 {
     };
 }
 
+/// Sets the translation along x, or along y, to a length or a percentage
+/// of the border box. Returns whether it is either.
+fn translateAlong(t: *style.Transforms, comptime axis: []const u8, numeric: values.Numeric) bool {
+    if (numeric.unit == .percent) {
+        @field(t.translate_fraction, axis) = @floatCast(numeric.value / 100);
+        @field(t.translate, axis) = 0;
+        return true;
+    }
+    @field(t.translate, axis) = pixels(numeric) orelse return false;
+    @field(t.translate_fraction, axis) = 0;
+    return true;
+}
+
 fn translate2(t: *style.Transforms, args: []const values.Numeric) bool {
     if (args.len < 1 or args.len > 2) return false;
-    t.translate.x = pixels(args[0]) orelse return false;
-    if (args.len == 2) t.translate.y = pixels(args[1]) orelse return false;
+    if (!translateAlong(t, "x", args[0])) return false;
+    if (args.len == 2 and !translateAlong(t, "y", args[1])) return false;
     return true;
 }
 
 fn translateX(t: *style.Transforms, args: []const values.Numeric) bool {
     if (args.len != 1) return false;
-    t.translate.x = pixels(args[0]) orelse return false;
-    return true;
+    return translateAlong(t, "x", args[0]);
 }
 
 fn translateY(t: *style.Transforms, args: []const values.Numeric) bool {
     if (args.len != 1) return false;
-    t.translate.y = pixels(args[0]) orelse return false;
-    return true;
+    return translateAlong(t, "y", args[0]);
 }
 
 fn translateZ(t: *style.Transforms, args: []const values.Numeric) bool {
@@ -1028,7 +1089,8 @@ fn translateZ(t: *style.Transforms, args: []const values.Numeric) bool {
 
 fn translate3(t: *style.Transforms, args: []const values.Numeric) bool {
     if (args.len != 3) return false;
-    t.translate = .{ .x = pixels(args[0]) orelse return false, .y = pixels(args[1]) orelse return false, .z = pixels(args[2]) orelse return false };
+    if (!translateAlong(t, "x", args[0]) or !translateAlong(t, "y", args[1])) return false;
+    t.translate.z = pixels(args[2]) orelse return false;
     return true;
 }
 
@@ -1175,4 +1237,49 @@ test "a declaration of motion that is not valid applies nothing" {
     defer rules.deinit(testing.allocator);
     defer motions.deinit(testing.allocator);
     try testing.expectEqual(0, motions.reads.len);
+}
+
+test "a linear() easing reads its points, on either side of their number, and makes them canonical" {
+    var rules: Rules = undefined;
+    var motions = try motionsOf(
+        \\.a { transition: width 1s linear(0, 0.25 75%, 1); }
+        \\.b { transition-timing-function: linear(0, 25% 75% 0.5, 1 90%, 1); }
+        \\.c { transition: width 1s linear(0, 0.5 10% 20% 30%, 1); }
+        \\.d { transition-timing-function: linear(0 10% 0.5); }
+    , &rules);
+    defer rules.deinit(testing.allocator);
+    defer motions.deinit(testing.allocator);
+    // The last two are not valid and apply nothing: three percentages, and
+    // percentages on both sides of the number.
+    try testing.expectEqual(2, motions.reads.len);
+    const Point = motion.Easing.Points.Point;
+    const a = motions.items[motions.reads[0].lists.get(.transition_timing_function).start].easing.linear_points.points;
+    try testing.expectEqualSlices(Point, &.{ .{ .input = 0, .output = 0 }, .{ .input = 0.75, .output = 0.25 }, .{ .input = 1, .output = 1 } }, a);
+    const b = motions.items[motions.reads[1].lists.get(.transition_timing_function).start].easing.linear_points.points;
+    try testing.expectEqual(5, b.len);
+    try testing.expectEqual(@as(f32, 0), b[0].input);
+    try testing.expectEqual(Point{ .input = 0.25, .output = 0.5 }, b[1]);
+    try testing.expectEqual(Point{ .input = 0.75, .output = 0.5 }, b[2]);
+    try testing.expectApproxEqAbs(@as(f32, 0.9), b[3].input, 1e-6);
+    try testing.expectEqual(@as(f32, 1), b[4].input);
+}
+
+test "a transition inside @media and @container is read, and one inside a false @supports is not" {
+    var rules: Rules = undefined;
+    var motions = try motionsOf(
+        \\@media (min-width: 100px) { .a { transition: width 1s; } }
+        \\@container (min-width: 100px) { .b { transition: width 2s; } }
+        \\@supports (display: flex) { .c { transition: width 3s; } }
+        \\@supports (display: no-such-thing) { .d { transition: width 4s; } }
+        \\@layer base { .e { animation-duration: 5s; } }
+    , &rules);
+    defer rules.deinit(testing.allocator);
+    defer motions.deinit(testing.allocator);
+    var read: [4]std.Io.Duration = undefined;
+    for (motions.reads, 0..) |found, i| {
+        const list = found.lists.get(if (i == 3) .animation_duration else .transition_duration);
+        read[i] = motions.items[list.start].time;
+    }
+    try testing.expectEqual(4, motions.reads.len);
+    try testing.expectEqualSlices(std.Io.Duration, &.{ .fromSeconds(1), .fromSeconds(2), .fromSeconds(3), .fromSeconds(5) }, &read);
 }

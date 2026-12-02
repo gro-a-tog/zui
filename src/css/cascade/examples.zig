@@ -276,7 +276,7 @@ test "color reaches the texts inside the element, and loses to what is nearer to
 
 test "rules inside a condition no lane decides apply nothing" {
     const root: Element = .{ .box = .{ .id = .named("a"), .classes = classes(&.{"a"}) } };
-    var window = try open(&root, "@media (width > 1px) { .a { gap: 3px } } @supports (display: grid) { .a { gap: 4px } } .a { padding: 1px }");
+    var window = try open(&root, "@scope (.a) { .a { gap: 3px } } @starting-style { .a { gap: 4px } } .a { padding: 1px }");
     defer window.deinit();
     const a = computed(&window, .named("a"));
     try testing.expectEqual(0, a.row_gap);

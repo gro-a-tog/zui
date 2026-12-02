@@ -1,0 +1,38 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="sizes" content="360x300 560x300 800x300">
+<style>
+html, body { margin: 0; width: 100%; height: 100%; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Tiles colored by feature queries that zui and WebKit decide alike, and
+   feature queries and media queries inside each other. */
+.page { width: 100%; padding: 10px; gap: 10px; flex-direction: row; flex-wrap: wrap; }
+.t { width: 60px; height: 60px; background-color: #e5e7eb; }
+@supports (display: grid) { .a { background-color: #22c55e; } }
+@supports (display: grid) and (gap: 4px) { .b { background-color: #0ea5e9; } }
+@supports (width: banana) { .c { background-color: #ef4444; } }
+@supports not (width: banana) { .d { background-color: #a855f7; } }
+@supports (not-a-property: 1) or (opacity: 0.5) { .e { background-color: #f59e0b; } }
+@supports selector(.x > .y) { .f { background-color: #14b8a6; } }
+@supports (--custom: anything) { .g { background-color: #f43f5e; } }
+@supports ((display: flex) and (not (display: banana))) { .h { background-color: #84cc16; } }
+@supports (display: grid) { @media (width >= 500px) { .i { background-color: #6366f1; } } }
+@media (width >= 700px) { @supports (gap: 1px) { .j { width: 120px; } } }
+</style>
+<div class="page">
+  <div class="t a"></div>
+  <div class="t b"></div>
+  <div class="t c"></div>
+  <div class="t d"></div>
+  <div class="t e"></div>
+  <div class="t f"></div>
+  <div class="t g"></div>
+  <div class="t h"></div>
+  <div class="t i"></div>
+  <div class="t j"></div>
+</div>

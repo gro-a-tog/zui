@@ -1,0 +1,29 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="sizes" content="360x300 560x300 800x300">
+<style>
+html, body { margin: 0; width: 100%; height: 100%; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Lengths in container query units: inline-size containers half the
+   page wide, a size container of a fixed height, and units with no
+   container, which take the window's size. */
+.page { width: 100%; padding: 10px; flex-direction: row; flex-wrap: wrap; }
+.shelf { container-type: inline-size; width: 50%; padding: 5px; gap: 5px; background-color: #e2e8f0; }
+.bar { width: 50cqw; height: calc(4px + 5cqi); background-color: #1d4ed8; }
+.chip { width: 25cqi; padding: 5cqw; background-color: #f59e0b; }
+.pip { width: 10px; height: 10px; background-color: #7c2d12; }
+.box { container-type: size; width: 50%; height: 120px; padding: 5px; gap: 4px; background-color: #fef3c7; }
+.tall { width: 20cqmin; height: 50cqh; background-color: #059669; }
+.wide { width: 25cqmax; height: 10cqb; background-color: #be123c; }
+.free { width: 10cqw; height: 4cqh; margin-top: 4px; background-color: #6d28d9; }
+</style>
+<div class="page">
+  <div class="shelf"><div class="bar"></div><div class="chip"><div class="pip"></div></div></div>
+  <div class="box"><div class="tall"></div><div class="wide"></div></div>
+  <div class="free"></div>
+</div>
