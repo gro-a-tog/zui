@@ -1201,7 +1201,16 @@ fn Pass(
                     const content = try pass.walkBlocks(c, inner_top, floats);
                     if (columns.layout[c].height != .percent) columns.rect[c].h = pass.flowExtent(c, content);
                 } else if (columns.kind[c] == .text) {
-                    columns.rect[c].h = pass.flowExtent(c, try pass.linesAround(c, inner_top, floats));
+                    const lines = try pass.linesAround(c, inner_top, floats);
+                    if (floats.is_heard) {
+                        columns.rect[c].h = pass.flowExtent(c, lines);
+                    } else {
+                        const beside = try pass.textBesideFloats(c, top + at, lines, floats) - top;
+                        if (beside > at) {
+                            at = beside;
+                            is_cleared = true;
+                        }
+                    }
                 } else if (columns.kind[c] == .box) {
                     const beside = try pass.besideFloats(c, top + at, left, width, floats) - top;
                     if (beside > at) {
@@ -1282,7 +1291,8 @@ fn Pass(
         /// The height of the content of leaf `c` laid out around the floats
         /// of the walk, with its content box starting `top` below the root's,
         /// which the leaf callback hands to a paragraph through the float
-        /// scratch. A text that is no paragraph takes no notice.
+        /// scratch. A text that is no paragraph takes no notice, and the
+        /// scratch says so in `is_heard`.
         fn linesAround(pass: Self, c: usize, top: f32, floats: *css_float.Scratch) Error!f32 {
             const columns = pass.columns;
             const layout = &columns.layout[c];
@@ -1293,8 +1303,63 @@ fn Pass(
                 if (area.bottom > top) try floats.asked.append(pass.scratch.gpa, area.seenFrom(x, top, pass.scale));
             }
             floats.is_asking = true;
+            floats.is_heard = false;
             defer floats.is_asking = false;
             return (try leafSize(pass.context, @fromBackingInt(@intCast(c)), width)).h;
+        }
+
+        /// Places text `c`, a leaf that is no paragraph, whose top border
+        /// edge the flow puts at `flow` and whose content is `content` high
+        /// at the width of its content box. A text cuts all its lines at one
+        /// width, so where a float stands beside it, its content box narrows
+        /// to the room the floats beside all its lines leave, which CSS 2.2
+        /// section 9.5 leaves each line box beside a float, and the text is
+        /// cut again for that room. Where the room holds no line of it, it
+        /// moves down past the floats beside it, as a line box with no room
+        /// for its content does. Returns where its top border edge goes,
+        /// from the top of the root's content box, and leaves its new
+        /// width and height in its rectangle.
+        ///
+        /// Where zui departs from CSS: the lines below the floats keep the
+        /// width of those beside them, where CSS widens each line box that
+        /// no float stands beside.
+        fn textBesideFloats(pass: Self, c: usize, flow: f32, content: f32, floats: *css_float.Scratch) Error!f32 {
+            const columns = pass.columns;
+            const rect = &columns.rect[c];
+            const padding = columns.layout[c].padding;
+            const node: Tape.Node = @fromBackingInt(@intCast(c));
+            const start = rect.x + padding.left;
+            const end = rect.x + rect.w - padding.right;
+            const above = padding.top;
+            var y = flow;
+            var height = content;
+            var band = css_float.room(floats.current(), y + above, y + above + height, start, end);
+            if (!band.has_beside) {
+                rect.h = pass.flowExtent(c, content);
+                return flow;
+            }
+            const least = (try leafSize(pass.context, node, 0)).w;
+            // Each turn narrows the room or moves past a float, so a few
+            // turns settle it; the last stands where floats keep narrowing.
+            for (0..8) |_| {
+                if (band.has_beside and band.width() + css_float.tolerance < least) {
+                    y = (css_float.below(floats.current(), y + above, y + above + height) orelse break) - above;
+                } else {
+                    const cut = @max(band.width(), 0);
+                    height = (try leafSize(pass.context, node, cut)).h;
+                }
+                const next = css_float.room(floats.current(), y + above, y + above + height, start, end);
+                if (next.left == band.left and next.right == band.right and next.has_beside == band.has_beside) break;
+                band = next;
+            }
+            const scale = pass.scale;
+            const left = @round(band.left * scale) / scale;
+            const right = @max(@round(band.right * scale) / scale, left);
+            height = (try leafSize(pass.context, node, right - left)).h;
+            rect.x = left - padding.left;
+            rect.w = right - left + padding.left + padding.right;
+            rect.h = pass.flowExtent(c, height);
+            return y;
         }
 
         /// The extent down of element `c` whose content is `content` high,
@@ -2475,9 +2540,10 @@ fn leastOf(
 /// moved lays no line out again: the pass going up, which measures each
 /// paragraph as if no float were there, has its heights replaced by the
 /// walk's wherever a float stands.
-fn aroundFloats(paragraphs: *inline_layout.Scratch, floats: *const css_float.Scratch, node: u32) Allocator.Error!void {
+fn aroundFloats(paragraphs: *inline_layout.Scratch, floats: *css_float.Scratch, node: u32) Allocator.Error!void {
     if (!floats.is_asking) return;
     const index = std.sort.binarySearch(inline_layout.Found, paragraphs.found.items, node, orderFound) orelse return;
+    floats.is_heard = true;
     const lines = &paragraphs.kept.items[paragraphs.found.items[index].paragraph].lines;
     lines.is_asked = true;
     const asked = floats.asked.items;

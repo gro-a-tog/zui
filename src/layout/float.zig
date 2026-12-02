@@ -23,6 +23,8 @@
 //! its widths are known, placing each float and each block in turn and
 //! laying the paragraphs out around the floats before them, and
 //! src/layout/inline.zig cuts each line box in the room `room` leaves it.
+//! A text written straight into a block cuts every line at one width, so
+//! the walk narrows it to the room beside all its lines.
 //!
 //! The functions over a list of areas take a slice and are O(n) in it, as
 //! `std.mem.min` and `std.mem.max` are. `Scratch` is modelled on
@@ -209,6 +211,10 @@ pub const Scratch = struct {
     /// device pixels.
     asked: std.ArrayList(Area) = .empty,
     is_asking: bool = false,
+    /// Whether the leaf asked while `is_asking` was a paragraph, which took
+    /// the floats. A plain text takes none, and layout places it beside
+    /// them.
+    is_heard: bool = false,
 
     /// The floats of the walk inside the others.
     pub fn current(scratch: *const Scratch) []const Area {
@@ -415,6 +421,41 @@ test "a line with no room for its first word beside the floats moves down past t
     defer testing.allocator.free(corners);
     try testing.expectEqualSlices([2]f32, &.{ .{ 0, 20 }, .{ 8, 20 }, .{ 16, 20 }, .{ 24, 20 }, .{ 40, 20 }, .{ 48, 20 } }, corners);
     try testing.expectEqual(36, rectsOf(&window)[3].h);
+}
+
+fn declarePlainBeside(ui: *Ui) void {
+    ui.close(ui.open(box(30, 20, .{ .float = .left })));
+    ui.write("aaa bbb ccc", .{ .wrap = .words });
+}
+
+fn declarePlainBelow(ui: *Ui) void {
+    ui.close(ui.open(box(80, 20, .{ .float = .left })));
+    ui.write("aaa bbb", .{});
+}
+
+test "a text written straight into a block stands beside a float, and one with no room beside it goes below (CSS 2.2 9.5)" {
+    {
+        var window: TestWindow = try .init(testing.allocator, testing.io, Flow(declarePlainBeside), .{}, .{});
+        defer window.deinit();
+        try window.frame();
+        // The 70 beside the float holds "aaa bbb", and "ccc" wraps to a
+        // second line, which the float still stands beside.
+        const corners = try glyphCorners(&window);
+        defer testing.allocator.free(corners);
+        try testing.expectEqualSlices([2]f32, &.{
+            .{ 30, 0 },  .{ 38, 0 },  .{ 46, 0 },  .{ 62, 0 }, .{ 70, 0 }, .{ 78, 0 },
+            .{ 30, 16 }, .{ 38, 16 }, .{ 46, 16 },
+        }, corners);
+        try testing.expectEqual(Rect{ .x = 30, .w = 70, .h = 32 }, rectsOf(&window)[2]);
+    }
+    {
+        var window: TestWindow = try .init(testing.allocator, testing.io, Flow(declarePlainBelow), .{}, .{});
+        defer window.deinit();
+        try window.frame();
+        // "aaa bbb" does not wrap and is 56 wide, where 20 is left.
+        try testing.expectEqual(Rect{ .y = 20, .w = 100, .h = 16 }, rectsOf(&window)[2]);
+        try testing.expectEqual(36, rectsOf(&window)[0].h);
+    }
 }
 
 /// Blocks in flow, which overlap a float where nothing clears it, where a
