@@ -151,6 +151,26 @@ test "a groove draws its outer half as inset and its inner half as outset" {
     try drawn.expect(20, 33, .rgb(0x2c2c2c));
 }
 
+test "a border with a color for each side draws each side in its color, the left before the top and the bottom on a corner's diagonal" {
+    // css-backgrounds-3 §border-color gives each side its own color.
+    const gray: Color = .rgb(0x808080);
+    const box = sized(40, 40, .{ .background = white, .border = .{ .widths = .all(6), .color = red, .colors = .{ .top = red, .right = green, .bottom = blue, .left = gray } } });
+    var drawn = try draw(.{ .box = &box }, .{ .w = 40, .h = 40 });
+    defer drawn.deinit();
+    try drawn.expect(20, 2, red);
+    try drawn.expect(37, 20, green);
+    try drawn.expect(20, 37, blue);
+    try drawn.expect(2, 20, gray);
+    try drawn.expect(20, 20, white);
+    // On the diagonals the left takes a pixel from the top and the bottom,
+    // and they take one from the right, as WebKit draws sides of different
+    // colors.
+    try drawn.expect(2, 2, gray);
+    try drawn.expect(2, 37, gray);
+    try drawn.expect(37, 2, red);
+    try drawn.expect(37, 37, blue);
+}
+
 test "an outline draws outside the border box by its offset and takes no space" {
     const outline: style.Box = sized(20, 20, .{ .background = blue, .outline = .{ .width = 2, .color = red, .offset = 3 } });
     const under: style.Box = .{ .width = .fill, .height = .fill, .padding = .all(10) };
@@ -306,6 +326,48 @@ test "a clip path cuts the element and what is inside it to its shape" {
     try drawn.expect(34, 20, red);
     try drawn.expect(2, 2, white);
     try drawn.expect(45, 20, white);
+}
+
+test "a clip path cuts in a tape that positions an element, the positioned element inside it too" {
+    // css-masking-1 makes the element a stacking context, so its
+    // positioned child paints inside its group.
+    const circle: style.ClipPath = .{ .circle = .{} };
+    const child: style.Box = sized(60, 60, .{ .background = red, .position = .relative });
+    const box = sized(40, 40, .{ .background = blue, .clip_path = &circle, .position = .relative });
+    var drawn = try draw(.{ .box = &box, .child = &child }, .{ .w = 60, .h = 60 });
+    defer drawn.deinit();
+    try drawn.expect(20, 20, red);
+    try drawn.expect(34, 20, red);
+    try drawn.expect(2, 2, white);
+    try drawn.expect(45, 20, white);
+}
+
+/// A view of an element that clips its child to a circle, beside an element
+/// with a 3D transform, so that its tape walks its planes.
+const Spatial = struct {
+    pub const Props = struct {};
+
+    const circle: style.ClipPath = .{ .circle = .{} };
+
+    pub fn render(_: *Spatial, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .direction = .row });
+        defer ui.close(root);
+        const clipped = ui.open(sized(40, 40, .{ .background = blue, .clip_path = &circle }));
+        ui.close(ui.open(sized(60, 60, .{ .background = red })));
+        ui.close(clipped);
+        ui.close(ui.open(sized(10, 10, .{ .background = green, .transform = .rotationY(0.5) })));
+    }
+};
+
+test "a clip path cuts in a tape with a 3D transform" {
+    var window: Window = try .init(testing.allocator, testing.io, Spatial, .{}, .{ .size = .{ .w = 60, .h = 60 } });
+    defer window.deinit();
+    window.core.scene.background = .rgb(0xffffff);
+    try window.frame();
+    const drawn: Drawn = .{ .window = window };
+    try drawn.expect(20, 20, red);
+    try drawn.expect(2, 2, white);
+    try drawn.expect(38, 38, white);
 }
 
 test "a group whose records did not change composites its kept texture" {

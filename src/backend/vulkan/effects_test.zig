@@ -1,8 +1,8 @@
 //! Effect groups drawn by this renderer and by `zui.software.Renderer`,
 //! and compared pixel by pixel: blurs, color functions, a backdrop blur, a
-//! mask, the shapes of a clip path and blend modes, in one window at two
-//! scales, and the same picture drawn again from the textures the layers
-//! kept.
+//! mask, the shapes of a clip path and blend modes, then drop shadows and
+//! groups inside groups, each in one window at two scales, and the same
+//! picture drawn again from the textures the layers kept.
 //!
 //! The software renderer keeps a group's texture in floats, and this one in
 //! bytes, between the steps of its filters. The two are held to the
@@ -42,6 +42,10 @@ const inset: style.ClipPath = .{ .inset = .{ .top = .pixels(6), .right = .pixels
 const blur = [_]style.Filter{.{ .blur = 3 }};
 const colors = [_]style.Filter{ .{ .grayscale = 0.5 }, .{ .hue_rotate = 90 }, .{ .contrast = 1.5 } };
 const frost = [_]style.Filter{.{ .blur = 4 }};
+const soft_shadow = [_]style.Filter{.{ .drop_shadow = .{ .offset = .{ .x = 4, .y = 6 }, .blur = 3, .color = .rgba(0x000000a0) } }};
+const sharp_shadow = [_]style.Filter{.{ .drop_shadow = .{ .offset = .{ .x = -5, .y = 4 }, .color = blue } }};
+const gray = [_]style.Filter{.{ .grayscale = 1 }};
+const faint = [_]style.Filter{.{ .opacity = 0.7 }};
 
 /// Every effect, in a grid of boxes over stripes.
 const Effects = struct {
@@ -83,13 +87,60 @@ const Effects = struct {
     }
 };
 
+/// Drop shadows, and groups inside groups: a filter around a blur, a clip
+/// path around a blend mode, a mask around a drop shadow, a filter around
+/// a backdrop blur, and three deep.
+const Nested = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Nested, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .backgrounds = &stripes, .padding = .all(16), .gap = 16 });
+        defer ui.close(root);
+        {
+            const row = ui.open(.{ .direction = .row, .gap = 20 });
+            defer ui.close(row);
+            Effects.box(ui, .{ .background = amber, .radius = .all(8), .filter = &soft_shadow });
+            Effects.box(ui, .{ .background = ink, .filter = &sharp_shadow });
+            {
+                const outer = ui.open(Effects.sized(.{ .background = amber, .filter = &gray, .padding = .all(12) }));
+                defer ui.close(outer);
+                ui.close(ui.open(.{ .width = .{ .fixed = 32 }, .height = .{ .fixed = 32 }, .background = red, .filter = &blur }));
+            }
+            {
+                const outer = ui.open(Effects.sized(.{ .background = amber, .clip_path = &circle, .padding = .all(8) }));
+                defer ui.close(outer);
+                ui.close(ui.open(.{ .width = .{ .fixed = 40 }, .height = .{ .fixed = 40 }, .background = .rgb(0x808080), .blend = .multiply }));
+            }
+        }
+        const row = ui.open(.{ .direction = .row, .gap = 20 });
+        defer ui.close(row);
+        {
+            const outer = ui.open(Effects.sized(.{ .background = .rgb(0xffffff), .mask = &fade, .padding = .all(10) }));
+            defer ui.close(outer);
+            ui.close(ui.open(.{ .width = .{ .fixed = 30 }, .height = .{ .fixed = 30 }, .background = blue, .filter = &soft_shadow }));
+        }
+        {
+            const outer = ui.open(Effects.sized(.{ .backgrounds = &stripes, .filter = &gray, .padding = .all(10) }));
+            defer ui.close(outer);
+            ui.close(ui.open(.{ .width = .{ .fixed = 36 }, .height = .{ .fixed = 36 }, .radius = .all(8), .background = .rgba(0xffffff4d), .backdrop_filter = &frost }));
+        }
+        {
+            const outer = ui.open(Effects.sized(.{ .background = amber, .filter = &faint, .padding = .all(6) }));
+            defer ui.close(outer);
+            const middle = ui.open(.{ .width = .{ .fixed = 44 }, .height = .{ .fixed = 44 }, .background = blue, .blend = .screen, .padding = .all(6) });
+            defer ui.close(middle);
+            ui.close(ui.open(.{ .width = .{ .fixed = 32 }, .height = .{ .fixed = 32 }, .background = ink, .clip_path = &triangle }));
+        }
+    }
+};
+
 const Difference = struct { largest: u8 = 0, x: usize = 0, y: usize = 0, over: u32 = 0 };
 
 /// Draws `drawn` with both renderers, saves the pictures as `name`, and
 /// returns how far apart they are. Draws it with this renderer a second
 /// time, from what its layers kept, and fails unless that is the same
-/// picture.
-fn compare(drawn: *zui.scene.Scene, name: []const u8, report: *std.Io.Writer) !Difference {
+/// picture and the layers keep `groups` textures.
+fn compare(drawn: *zui.scene.Scene, name: []const u8, groups: usize, report: *std.Io.Writer) !Difference {
     const io = testing.io;
     const size = drawn.pixelSize();
     var vulkan: Renderer = try .init(gpa, io, try test_context.get(), .headless, size);
@@ -105,7 +156,7 @@ fn compare(drawn: *zui.scene.Scene, name: []const u8, report: *std.Io.Writer) !D
     defer gpa.free(again);
     Renderer.unpremultiply(again);
     try testing.expectEqualSlices(u8, vulkan_pixels, again);
-    try testing.expectEqual(9, vulkan.effects.kept.items.len);
+    try testing.expectEqual(groups, vulkan.effects.kept.items.len);
 
     var software: zui.software.Renderer = try .init(gpa, io, .headless, size);
     defer software.deinit();
@@ -142,12 +193,35 @@ test "effect groups match the software renderer's pictures to within two steps, 
         defer window.deinit();
         try window.frame();
         var name_buffer: [32]u8 = undefined;
-        const difference = try compare(&window.core.scene, try std.mem.print(&name_buffer, "scale-{d}", .{scale}), &report.writer);
+        const difference = try compare(&window.core.scene, try std.mem.print(&name_buffer, "scale-{d}", .{scale}), 9, &report.writer);
         failed = failed or difference.over != 0;
     }
     const cwd = std.Io.Dir.cwd();
     var path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const path = try std.mem.print(&path_buffer, "{s}/effects-vs-software.txt", .{build_options.images_dir});
+    try cwd.writeFile(testing.io, .{ .sub_path = path, .data = report.written() });
+    if (failed) {
+        std.debug.print("{s}", .{report.written()});
+        return error.TestUnexpectedResult;
+    }
+}
+
+test "drop shadows and groups inside groups match the software renderer's pictures to within two steps" {
+    var report: std.Io.Writer.Allocating = .init(gpa);
+    defer report.deinit();
+    var failed = false;
+    for ([_]f32{ 1, 2 }) |scale| {
+        var window: zui.testing.Window = try .init(gpa, testing.io, Nested, .{}, .{ .size = .{ .w = 400, .h = 200 }, .scale = scale, .background = .rgb(0xffffff) });
+        defer window.deinit();
+        try window.frame();
+        var name_buffer: [32]u8 = undefined;
+        // Each group has a texture of its own, those inside others too.
+        const difference = try compare(&window.core.scene, try std.mem.print(&name_buffer, "nested-scale-{d}", .{scale}), 13, &report.writer);
+        failed = failed or difference.over != 0;
+    }
+    const cwd = std.Io.Dir.cwd();
+    var path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const path = try std.mem.print(&path_buffer, "{s}/nested-vs-software.txt", .{build_options.images_dir});
     try cwd.writeFile(testing.io, .{ .sub_path = path, .data = report.written() });
     if (failed) {
         std.debug.print("{s}", .{report.written()});

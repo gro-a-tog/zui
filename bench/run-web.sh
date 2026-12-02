@@ -1,10 +1,10 @@
 #!/bin/sh
-# usage: run-web.sh [rounds] [frames|startup|idle|all]
+# usage: run-web.sh [rounds] [frames|startup|idle|all] [scenes|app|both]
 #
 # Runs the scenes of scenes.md on zui, in Electron and in Tauri, and for
-# start-up and idle in gpui's windows too, and prints one JSON object per
-# run on stdout. Pipe it into web/summarize.py, or save it and summarize the
-# file.
+# start-up and idle in gpui's windows too, and the notes app on all four,
+# and prints one JSON object per run on stdout. Pipe it into
+# web/summarize.py, or save it and summarize the file.
 #
 # frames  runs every configuration of the grid and the table once per round
 #         on each side, as run.sh does for zui and gpui: zui-bench on the
@@ -19,6 +19,17 @@
 #         round at once, and counts the wakeups and the CPU time of their
 #         threads over one minute in which nothing changes.
 # all     does the three, in that order. It is the default, with 5 rounds.
+#
+# The third word picks what the rounds run: the scenes, the notes app, or
+# both, which is the default. The app is examples/notes.zig on zui,
+# `gpui-bench notes` on gpui and pages/notes.html on the web, and runs in a
+# window on every side. Its frames are a keystroke in the search field, a
+# selection of a note and an edit of its text, each timed in the app from
+# the change of state to the end of the frame that shows it, on zui, gpui,
+# Electron, Tauri and Tauri with its notes in Rust. Its start-up opens the
+# app as `notes`, and again as `notes-edited`, which makes a hundred edits
+# after its first frame, so that its memory is the memory after them. Its
+# idle round opens `notes`.
 #
 # Every window opens inside the isolated compositor of the verify-zui
 # skill, one compositor to a run, and never on the desktop. What each
@@ -39,6 +50,7 @@ set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 rounds=${1:-5}
 what=${2:-all}
+which=${3:-both}
 V=$root/.claude/skills/verify-zui/scripts
 state_root=${WEB_BENCH_STATE:-$root/.verify/web-bench/$(date -u +%Y%m%dT%H%M%SZ)}
 zui=$root/zig-out/bin/zui-bench
@@ -49,20 +61,34 @@ gpui=$root/bench/gpui/target/release/gpui-bench
 # each is zig-out/bin/bench-window-<scene>, and gpui's is `gpui-bench window
 # <scene>`.
 scenes="grid-small grid-large table"
+notes=$root/zig-out/bin/example-notes
+usage="usage: run-web.sh [rounds] [frames|startup|idle|all] [scenes|app|both]"
 
 case $rounds in
     '' | *[!0-9]* | 0)
-        echo "usage: run-web.sh [rounds] [frames|startup|idle|all]" >&2
+        echo "$usage" >&2
         exit 2
         ;;
 esac
 case $what in
     frames | startup | idle | all) ;;
     *)
-        echo "usage: run-web.sh [rounds] [frames|startup|idle|all]" >&2
+        echo "$usage" >&2
         exit 2
         ;;
 esac
+case $which in
+    scenes | app | both) ;;
+    *)
+        echo "$usage" >&2
+        exit 2
+        ;;
+esac
+# Whether the rounds run the scenes, and whether they run the app.
+has_scenes=true
+has_app=true
+[ "$which" = app ] && has_scenes=false
+[ "$which" = scenes ] && has_app=false
 
 rust_bin=${RUST_BIN:-$HOME/opt/rust-1.100.0/toolchain/bin}
 if [ -d "$rust_bin" ]; then
@@ -78,14 +104,23 @@ if ! command -v cargo >/dev/null 2>&1; then
     exit 1
 fi
 echo "run-web.sh: building zui's side and the Tauri app from the source as it is" >&2
-(cd "$root" && zig build bench) >&2
-if [ "$what" != frames ]; then
-    steps=
+if $has_scenes; then
+    (cd "$root" && zig build bench) >&2
+fi
+steps=
+if $has_scenes && [ "$what" != frames ]; then
     for scene in $scenes; do
         steps="$steps bench-window-$scene"
     done
+fi
+if $has_app; then
+    steps="$steps example-notes"
+fi
+if [ -n "$steps" ]; then
     # One word to a step, split on purpose.
     (cd "$root" && zig build $steps -Doptimize=fast) >&2
+fi
+if $has_app || [ "$what" != frames ]; then
     cargo build --release --quiet --manifest-path "$root/bench/gpui/Cargo.toml" >&2
 fi
 # The Tauri app holds the pages in its binary, so a page that changed
@@ -109,22 +144,30 @@ stop() {
 # Runs <page>?<query> in a window on <lib> and prints the page's line.
 run_web() {
     lib=$1 page=$2 query=$3 name=$4
-    state=$state_root/$name
     # The command is several words, split on purpose.
-    "$V/compositor.sh" start "$state" -- "$root/bench/web/session.sh" "$state" $(web_command "$lib") "$page" "$query" >/dev/null
+    run_window "$lib" "$page?$query" "$name" $(web_command "$lib") "$page" "$query"
+}
+
+# Runs <command...> in a window until it ends, and prints its line, which
+# says it is done. <what> names the run in a message.
+run_window() {
+    lib=$1 what_ran=$2 name=$3
+    shift 3
+    state=$state_root/$name
+    "$V/compositor.sh" start "$state" -- "$root/bench/web/session.sh" "$state" "$@" >/dev/null
     tries=0
     until grep -q '^client exit' "$state/cage.log" 2>/dev/null; do
         tries=$((tries + 1))
         if [ $tries -gt 1200 ]; then
             stop "$state"
-            echo "run-web.sh: $lib did not finish $page?$query in 10 minutes; see $state/cage.log" >&2
+            echo "run-web.sh: $lib did not finish $what_ran in 10 minutes; see $state/cage.log" >&2
             exit 1
         fi
         sleep 0.5
     done
     stop "$state"
     if ! grep -q '^client exit 0' "$state/cage.log" || ! grep -q '"done":true' "$state/out.jsonl"; then
-        echo "run-web.sh: $lib failed on $page?$query:" >&2
+        echo "run-web.sh: $lib failed on $what_ran:" >&2
         grep -a -E 'web-bench|client exit' "$state/cage.log" >&2 || true
         exit 1
     fi
@@ -148,6 +191,30 @@ order() {
 }
 
 frames_round() {
+    round=$1
+    $has_scenes && scene_frames_round "$round"
+    $has_app && app_frames_round "$round"
+    return 0
+}
+
+# The app's frames: a keystroke, a selection and an edit, 300 of each after
+# 30 more, on every side, each in a window.
+app_frames_round() {
+    round=$1
+    for action in search select edit; do
+        for lib in $(order "$round"); do
+            name=r$round-$lib-notes-$action
+            case $lib in
+                zui) run_window zui "notes $action" "$name" "$notes" --bench "$action" 300 30 ;;
+                gpui) run_window gpui "notes $action" "$name" "$gpui" notes "$action" 300 30 ;;
+                tauri-ipc) run_web "$lib" notes.html "mode=frames&action=$action&frames=300&warmup=30&state=rust" "$name" ;;
+                *) run_web "$lib" notes.html "mode=frames&action=$action&frames=300&warmup=30" "$name" ;;
+            esac
+        done
+    done
+}
+
+scene_frames_round() {
     round=$1
     for size in small large; do
         case $size in
@@ -198,13 +265,55 @@ open_scene() {
         fi
         sleep 0.1
     done
+    # The app's edits run after its first frame, and it says when they are
+    # done.
+    if [ "$app" = notes-edited ]; then
+        tries=0
+        until grep -q '"edits"' "$state/out.jsonl" 2>/dev/null; do
+            tries=$((tries + 1))
+            if [ $tries -gt 600 ] || grep -q '^client exit' "$state/cage.log"; then
+                stop "$state"
+                echo "run-web.sh: $app on $lib did not finish its edits; see $state/cage.log" >&2
+                exit 1
+            fi
+            sleep 0.1
+        done
+    fi
     "$V/compositor.sh" settle "$state" "$state/scene.png" 10 >/dev/null || true
 }
 
 # Calls <function> <lib> <app> <command...> for every app of round <n>:
-# zui's and gpui's window of each scene, and the startup page of each scene
-# on each web side.
+# zui's and gpui's window of each scene, the startup page of each scene on
+# each web side, and the notes app on every side as each <app> of the
+# words after <n>, `notes` or `notes-edited`.
 each_app() {
+    function=$1 round=$2
+    shift 2
+    if $has_scenes; then
+        each_scene "$function" "$round"
+    fi
+    if $has_app; then
+        for app in "$@"; do
+            case $app in
+                notes) mode=startup ;;
+                notes-edited) mode=edits ;;
+            esac
+            for lib in $(order "$round"); do
+                case $lib in
+                    zui) "$function" zui "$app" "$notes" --bench "$mode" ;;
+                    gpui) "$function" gpui "$app" "$gpui" notes "$mode" ;;
+                    tauri-ipc) "$function" "$lib" "$app" "$tauri" notes.html "mode=$mode&state=rust" ;;
+                    *)
+                        # The command is several words, split on purpose.
+                        "$function" "$lib" "$app" $(web_command "$lib") notes.html "mode=$mode"
+                        ;;
+                esac
+            done
+        done
+    fi
+}
+
+each_scene() {
     function=$1 round=$2
     for lib in $(order "$round"); do
         case $lib in
@@ -218,6 +327,9 @@ each_app() {
                     "$function" gpui "$scene" "$gpui" window "$scene"
                 done
                 ;;
+            # The scenes have no page that keeps its state in Rust at
+            # start-up.
+            tauri-ipc) ;;
             electron | tauri)
                 for scene in $scenes; do
                     case $scene in
@@ -258,7 +370,7 @@ idle_open() {
 
 idle_round() {
     idle_sessions=
-    each_app idle_open "$round"
+    each_app idle_open "$round" notes
     # A session that failed to come up ended its own subshell, and shows as
     # a session whose counters cannot be read.
     wait
@@ -295,7 +407,7 @@ fi
 round=0
 if [ "$what" = startup ] || [ "$what" = all ]; then
     while [ "$round" -lt "$rounds" ]; do
-        each_app startup_one "$round"
+        each_app startup_one "$round" notes notes-edited
         round=$((round + 1))
     done
 fi

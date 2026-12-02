@@ -1,0 +1,25 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* mask-image from a sheet read at run time: a linear fade over a box and
+   its child, a radial spot, and a mask sized, placed and not repeated. */
+.page { flex-direction: row; padding: 20px; gap: 20px }
+.box { width: 100px; height: 100px }
+.faded { background-color: #7c3aed; mask-image: linear-gradient(black, transparent) }
+.inner { width: 60px; height: 60px; margin: 20px; background-color: #facc15 }
+.spot { background-color: #0891b2; mask-image: radial-gradient(circle closest-side, black 60%, transparent) }
+.half { background-color: #dc2626; mask-image: linear-gradient(90deg, black, transparent); mask-size: 50% 100%; mask-position: right top; mask-repeat: no-repeat }
+</style>
+<div class="page">
+  <div class="box faded"><div class="inner"></div></div>
+  <div class="box spot"></div>
+  <div class="box half"></div>
+</div>
