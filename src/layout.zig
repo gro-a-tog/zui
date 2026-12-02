@@ -38,6 +38,9 @@
 //!   children unless it fits its content. One that grows is then as large
 //!   as its share and its padding, its children are laid out as they would
 //!   be anywhere and run past its far edge, and paint measures how far.
+//! - The space a tape lays out in is the content box of its view's slot, a
+//!   column whose one item is the root, so a root whose flexbox grows or
+//!   shrinks it takes its share of the space's height by section 9.7.
 //! - Every edge moves to the nearest device pixel by itself, and a size is
 //!   the distance between two snapped edges. Children are placed from their
 //!   parent's edges as they were before snapping, so edges that coincide
@@ -1483,11 +1486,35 @@ fn Pass(
                 .percent => available,
                 .fit, .grow, .fixed => available - before - after,
             };
-            const extent = rootExtent(axis.sizing(layout), room, axis.extent(root).*, content);
+            var extent = rootExtent(axis.sizing(layout), room, axis.extent(root).*, content);
+            if (axis == .vertical and std.math.isFinite(room)) extent = flexDown(layout, flexbox, extent, room);
             const extra = boxExtra(flexbox, axis.leading(layout.padding) + axis.trailing(layout.padding));
             const bound: ?f32 = if (std.math.isFinite(available)) available else null;
             axis.position(root).* = before;
             axis.extent(root).* = clampLimits(axis, flexbox, extra, bound, extent);
+        }
+
+        /// The height of a root `extent` high in a space `room` high, which
+        /// is the content box of the slot of the root's view: a column whose
+        /// one item is the root. By CSS Flexible Box Layout section 9.7, a
+        /// root that grows takes its share of the room its height leaves,
+        /// all of it with a factor of one or more, and one that shrinks
+        /// gives back what the room lacks, down to its automatic minimum,
+        /// which is its content unless it scrolls or declares a minimum
+        /// (section 4.5).
+        fn flexDown(layout: *const Tape.Layout, flexbox: *const Tape.Flexbox, extent: f32, room: f32) f32 {
+            const flex = flexbox.flex;
+            const base = switch (flex.basis) {
+                .auto, .content => extent,
+                .fixed => |length| @max(length, 0),
+                .percent => |fraction| @max(fraction * room, 0),
+            };
+            if (base < room and flex.grow > 0) return base + (room - base) * @min(flex.grow, 1);
+            if (base > room and flex.shrink > 0) {
+                const least = if (flexbox.min_height == .auto and layout.scroll == .none) base else 0;
+                return @max(room, least);
+            }
+            return base;
         }
 
         /// The root's size with its margins.
@@ -2652,6 +2679,7 @@ fn gatherBoxes(scratch: *Tape.LayoutScratch, tape: *Tape) Allocator.Error!void {
     const ends = nodes.items(.end);
     const parents = nodes.items(.parent);
     const rects = nodes.items(.rect);
+    const kinds = nodes.items(.kind);
     // A tape's records need not follow its elements, so each element finds
     // its own through an index.
     const index = &scratch.flexbox_index;
@@ -2670,7 +2698,9 @@ fn gatherBoxes(scratch: *Tape.LayoutScratch, tape: *Tape) Allocator.Error!void {
             hidden_end = ends[i];
             try kept.hidden.append(gpa, @intCast(i));
         }
-        if (i < hidden_end or (display == .contents and i != 0)) {
+        // A slot whose `display` is `contents` stays, as the leaf that the
+        // first element of its view stands in for.
+        if (i < hidden_end or (display == .contents and i != 0 and kinds[i] != .slot)) {
             rects[i] = .{};
             continue;
         }
