@@ -28,9 +28,13 @@
 //! A rule inside `@supports` applies when zui supports what its condition
 //! tests, which is decided here, once: a declaration is supported when zui
 //! maps its property and reads its value, and a selector when it parses.
-//! Rules inside `@scope`, `@starting-style` and every other group rule wait
-//! for the lanes that decide them, and are listed in `skipped` with the
-//! reason `condition`. A layer first named inside a `@media` rule takes no
+//! A rule inside `@starting-style`, at the top or nested in a style rule,
+//! applies only to the style an element's transitions start from, which
+//! `Motions` reads (css-transitions-2 §defining-before-change-style): it is
+//! in `starting_rules`, and its declarations are listed in `skipped` with
+//! the reason `starting`. Rules inside `@scope` and every other group rule
+//! wait for the lanes that decide them, and are listed in `skipped` with
+//! the reason `condition`. A layer first named inside a `@media` rule takes no
 //! place in the layer order while the condition is false, as
 //! css-cascade-5 §layer-ordering has it, and `placeLayers` places the
 //! layers again and ranks the entries again when the window opens or
@@ -117,6 +121,10 @@ has_viewport: bool = false,
 /// as a margin, a flex field or a containment, which a restyle of one
 /// element writes only through a restyle of its view.
 record_rules: std.bit_set.Dynamic = .{},
+/// The rules inside `@starting-style`, and a `@starting-style` rule nested
+/// in a style rule, whose declarations apply only to the style an
+/// element's transitions start from.
+starting_rules: std.bit_set.Dynamic = .{},
 /// Whether a layer's image that a declaration sets may be a picture named
 /// by `url()`, which a restyle then asks the window's store to load: one
 /// that a value names, or any that waits for its element.
@@ -356,6 +364,10 @@ pub const Skipped = struct {
         /// Its rule is inside a group rule whose condition no lane decides
         /// yet, such as `@media`, or inside `@scope`.
         condition,
+        /// Its rule is inside `@starting-style`, whose declarations apply
+        /// only to the style an element's transitions start from, which
+        /// `Motions` reads.
+        starting,
     };
 };
 
@@ -415,6 +427,9 @@ pub fn init(rules: *Rules, gpa: Allocator, source: []const u8, diagnostics: ?*Di
     rules.record_rules = builder.record_rules;
     builder.record_rules = .{};
     errdefer rules.record_rules.deinit(gpa);
+    rules.starting_rules = builder.starting;
+    builder.starting = .{};
+    errdefer rules.starting_rules.deinit(gpa);
     rules.container_applications = try builder.containers.toOwnedSlice(gpa);
     errdefer gpa.free(rules.container_applications);
     rules.custom_applications = try builder.customs.toOwnedSlice(gpa);
@@ -454,6 +469,7 @@ pub fn deinit(rules: *Rules, gpa: Allocator) void {
     gpa.free(rules.contextual);
     rules.viewport_rules.deinit(gpa);
     rules.record_rules.deinit(gpa);
+    rules.starting_rules.deinit(gpa);
     gpa.free(rules.skipped);
     gpa.free(rules.layers);
     rules.layer_order.deinit(gpa);
@@ -696,6 +712,8 @@ const Builder = struct {
     /// For each rule, whether it applies, the layer it is in, and its
     /// layer's place.
     is_live: []bool = &.{},
+    /// For each rule, whether it is inside `@starting-style`.
+    starting: std.bit_set.Dynamic = .{},
     layer_nodes: []u32 = &.{},
     layers: []u16 = &.{},
     /// The name of each layer within its parent, empty for an anonymous
@@ -755,6 +773,7 @@ const Builder = struct {
         b.contextual.deinit(b.gpa);
         b.viewport_rules.deinit(b.gpa);
         b.record_rules.deinit(b.gpa);
+        b.starting.deinit(b.gpa);
         b.skipped.deinit(b.gpa);
         b.containers.deinit(b.gpa);
         if (b.one_class) |*one| one.deinit(b.gpa);
@@ -762,13 +781,14 @@ const Builder = struct {
 
     /// An at-rule or style rule whose block is open, and what held outside
     /// it.
-    const Open = struct { end: u32, layer: u32, is_live: bool, gate: u32 };
+    const Open = struct { end: u32, layer: u32, is_live: bool, is_starting: bool, gate: u32 };
 
     /// Finds the layer of each rule, whether it can apply, and the gate
     /// around it, as `Index.Builder.findParents` finds the rule around each.
     fn findContexts(b: *Builder) Allocator.Error!void {
         const rules = b.sheet.rules;
         b.is_live = try b.gpa.alloc(bool, rules.len);
+        b.starting = try .initEmpty(b.gpa, rules.len);
         b.layer_nodes = try b.gpa.alloc(u32, rules.len);
         b.layers = try b.gpa.alloc(u16, rules.len);
         b.of_rule = try b.gpa.alloc(u32, rules.len);
@@ -779,19 +799,23 @@ const Builder = struct {
         var decider: SupportsDecider = .{ .gpa = b.gpa };
         var layer: u32 = 0;
         var is_live = true;
+        var is_starting = false;
         var gate: u32 = query.Gates.none;
         for (rules, 0..) |rule, i| {
             while (open.items.len > 0 and open.items[open.items.len - 1].end <= i) {
                 const closed = open.pop().?;
                 layer = closed.layer;
                 is_live = closed.is_live;
+                is_starting = closed.is_starting;
                 gate = closed.gate;
             }
             b.layer_nodes[i] = layer;
             b.is_live[i] = is_live;
+            b.starting.setValue(i, is_starting);
             b.of_rule[i] = gate;
             var inner_layer = layer;
             var inner_live = is_live;
+            var inner_starting = is_starting;
             var inner_gate = gate;
             if (rule.kind == .at) switch (rule.at) {
                 // A layer inside a group rule whose condition is false takes
@@ -811,6 +835,9 @@ const Builder = struct {
                     inner_live = query.Gates.decideSupports(b.sheet, rule.prelude, &decider);
                     if (decider.failure) |failure| return failure;
                 },
+                // What is inside applies, to the style an element's
+                // transitions start from alone.
+                .starting_style => inner_starting = true,
                 else => inner_live = false,
             };
             // A group rule nested in a style rule applies the declarations
@@ -819,12 +846,14 @@ const Builder = struct {
             if (b.index.nested_groups.isSet(i)) {
                 b.layer_nodes[i] = inner_layer;
                 b.is_live[i] = inner_live;
+                b.starting.setValue(i, inner_starting);
                 b.of_rule[i] = inner_gate;
             }
             if (rule.end > i + 1) {
-                try open.append(b.gpa, .{ .end = rule.end, .layer = layer, .is_live = is_live, .gate = gate });
+                try open.append(b.gpa, .{ .end = rule.end, .layer = layer, .is_live = is_live, .is_starting = is_starting, .gate = gate });
                 layer = inner_layer;
                 is_live = inner_live;
+                is_starting = inner_starting;
                 gate = inner_gate;
             }
         }
@@ -1106,6 +1135,7 @@ const Builder = struct {
         // A nested_declarations rule applies where the style rule around it
         // does.
         if (!b.is_live[r]) return .{ .skip = .condition };
+        if (b.starting.isSet(r)) return .{ .skip = .starting };
         if (d.property == .custom) return .{ .skip = .custom };
         if (containerOf(b.sheet, d)) |found| return found;
         if (d.property.text()) |name| if (std.mem.eql(u8, name, "all")) {
@@ -1715,4 +1745,32 @@ test "container-type, container-name and container are kept as container applica
     try testing.expectEqual(1, b.len);
     try testing.expect(b[0].is_important and b[0].sets_kind and !b[0].sets_names);
     try testing.expectEqual(Skipped.Reason.value, rules.skipped[0].reason);
+}
+
+test "a rule inside @starting-style, at the top or nested, applies nothing and is kept for the starting style, css-transitions-2 §defining-before-change-style" {
+    var rules: Rules = undefined;
+    const source =
+        \\@starting-style { .a { opacity: 0 } }
+        \\.b { opacity: 1; @starting-style { opacity: 0.5 } }
+        \\@starting-style { @supports (column-count: 2) { .c { opacity: 0 } } }
+    ;
+    try rules.init(testing.allocator, source, null);
+    defer rules.deinit(testing.allocator);
+    // `.a`, `.b` and the nested `@starting-style` rule as `.b`, and `.c`.
+    try testing.expectEqual(4, rules.index.entries.len);
+    var reasons: [3]u32 = @splat(0);
+    for (rules.skipped) |skipped| switch (skipped.reason) {
+        .starting => reasons[0] += 1,
+        .condition => reasons[1] += 1,
+        else => reasons[2] += 1,
+    };
+    // The declarations of `.a` and of the nested rule, and `.c`'s, inside
+    // a false `@supports`, which applies nowhere.
+    try testing.expectEqualSlices(u32, &.{ 2, 1, 0 }, &reasons);
+    for (0..rules.index.entries.len) |entry| {
+        const rule = rules.index.entries[entry].rule;
+        // Rule 2 is `.b`, the one outside `@starting-style`.
+        try testing.expectEqual(rule != 2, rules.starting_rules.isSet(rule));
+        try testing.expectEqual(rule == 2, rules.applicationsOf(@intCast(entry)).len == 1);
+    }
 }

@@ -27,7 +27,7 @@ const usage = "usage: zui-bench <small|large> <rebuild|one-cell|text|scroll> <fr
     "       zui-bench table <frames> <warmup>\n" ++
     "       zui-bench paragraph <cold|warm|unchanged> <frames> <warmup>\n" ++
     "       zui-bench sheet <apply|class|hover> <frames> <warmup>\n" ++
-    "       zui-bench check <baseline> [<new baseline>]";
+    "       zui-bench check <baseline> [<new baseline> [all|gains]]";
 
 /// The exit code for a variant this program knows of and does not run.
 const not_implemented = 3;
@@ -76,8 +76,9 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const argv = try init.minimal.args.toSlice(init.arena.allocator());
     if (argv.len > 1 and std.mem.eql(u8, argv[1], "check")) {
-        if (argv.len != 3 and argv.len != 4) fail("{s}", .{usage});
-        return check(gpa, io, argv[2], if (argv.len == 4) argv[3] else null);
+        if (argv.len < 3 or argv.len > 5) fail("{s}", .{usage});
+        const update: Update = if (argv.len == 5) std.meta.stringToEnum(Update, argv[4]) orelse fail("{s}", .{usage}) else .all;
+        return check(gpa, io, argv[2], if (argv.len >= 4) argv[3] else null, update);
     }
     // Without a counter the program still times frames, and prints null
     // for the instructions.
@@ -238,11 +239,16 @@ fn measureGrid(gpa: std.mem.Allocator, io: Io, args: Args, meter: Samples.Meter)
 /// ones `bench/run.sh` gives it.
 const check_frames: std.StaticStringMap(usize) = .initComptime(.{ .{ "small", 300 }, .{ "large", 100 }, .{ "table", 300 }, .{ "paragraph", 50 } });
 
+/// What `check` writes as the new baseline: every count it measured, for a
+/// cost a commit means, or each scene's lower count, for a gain, so that a
+/// gain goes in with no cost beside it.
+const Update = enum { all, gains };
+
 /// Measures the instructions per frame of every scene, compares them with
 /// the baseline at `baseline_path`, and fails the program when a scene
 /// costs more than the baseline allows. With `update_path`, it writes the
-/// counts there as the new baseline and does not fail.
-fn check(gpa: std.mem.Allocator, io: Io, baseline_path: []const u8, update_path: ?[]const u8) !void {
+/// new baseline there, as `update` says, and does not fail.
+fn check(gpa: std.mem.Allocator, io: Io, baseline_path: []const u8, update_path: ?[]const u8, update: Update) !void {
     var counter = Counter.init() catch |err|
         fail("no counter of instructions could be opened ({t}), so there is nothing to check. Counting needs /proc/sys/kernel/perf_event_paranoid at 2 or lower, and a CPU or virtual machine that counts instructions.", .{err});
     defer counter.deinit();
@@ -313,14 +319,24 @@ fn check(gpa: std.mem.Allocator, io: Io, baseline_path: []const u8, update_path:
         defer file.close(io);
         var file_buffer: [4096]u8 = undefined;
         var writer = file.writer(io, &file_buffer);
-        try now.write(&writer.interface);
+        const written = switch (update) {
+            .all => now,
+            .gains => baseline.gains(now, arena) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.Incomparable => fail("the baseline was measured by a program another compiler built, or one built for another CPU, so its counts and this run's do not compare. Record every count with `zig build bench-check -Dupdate` in a commit of its own.", .{}),
+            },
+        };
+        try written.write(&writer.interface);
         try writer.interface.flush();
-        std.debug.print("zui-bench: wrote the counts of {d} scenes as the new baseline. Commit {s} with the change that moved them, and say why in the message.\n", .{ now.scenes.len, baseline_path });
+        switch (update) {
+            .all => std.debug.print("zui-bench: wrote the counts of {d} scenes as the new baseline. Commit {s} with the change that moved them, and say why in the message.\n", .{ now.scenes.len, baseline_path }),
+            .gains => std.debug.print("zui-bench: wrote each scene's lower count, the baseline's or this run's, as the new baseline, and no cost. Commit {s} with the change that gained them, and say why in the message.\n", .{baseline_path}),
+        }
         return;
     }
     if (verdict.isPass()) {
         std.debug.print("zui-bench: every one of {d} scenes is within {d}% of {s}\n", .{ now.scenes.len, Baseline.tolerance_percent, baseline_path });
-        if (verdict.cheaper != 0) std.debug.print("zui-bench: {d} of {d} scenes cost less than {s} by more than {d}%. Record the gain with `zig build bench-check -Dupdate`, so that a later change cannot spend it unnoticed.\n", .{ verdict.cheaper, now.scenes.len, baseline_path, Baseline.tolerance_percent });
+        if (verdict.cheaper != 0) std.debug.print("zui-bench: {d} of {d} scenes cost less than {s} by more than {d}%. Record the gain with `zig build bench-check -Dgains`, which writes only what costs less, so that a later change cannot spend it unnoticed.\n", .{ verdict.cheaper, now.scenes.len, baseline_path, Baseline.tolerance_percent });
         return;
     }
     std.debug.print("zui-bench: {d} of {d} scenes fail against {s}, which allows {d}% more than its counts:\n{s}" ++
