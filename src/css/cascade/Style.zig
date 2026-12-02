@@ -158,6 +158,14 @@ cursor: style.Cursor = .default,
 /// paragraph stands on its line.
 text_align: inline_layout.TextAlign = .start,
 vertical_align: inline_layout.VerticalAlign = .baseline,
+/// What a table, a part of one or a caption reads, as the fields of
+/// `style.Box` of the same names say. A cell takes `vertical_align` for
+/// where its content sits.
+table_layout: style.TableLayout = .auto,
+border_collapse: style.BorderCollapse = .separate,
+border_spacing: style.BorderSpacing = .{},
+caption_side: style.CaptionSide = .top,
+empty_cells: style.EmptyCells = .show,
 /// A width or a height as the cascade holds it: its sizing, and what a
 /// `percent` adds, as `style.Box.width_offset` says, which one declaration
 /// sets together, as `calc(50% - 20px)` computes to both.
@@ -268,6 +276,11 @@ pub const Property = enum(u8) {
     cursor,
     text_align,
     vertical_align,
+    table_layout,
+    border_collapse,
+    border_spacing,
+    caption_side,
+    empty_cells,
     // The parts of a field that a longhand sets on its own, one side of
     // the padding or of a border's widths, after the fields. A part
     // cascades on its own, and goes over its field only where it ranks
@@ -382,6 +395,11 @@ pub fn propertiesOf(name: []const u8) []const Property {
         .{ "padding-inline", &.{ .padding_left, .padding_right } },
         .{ "text-align", &.{.text_align} },
         .{ "vertical-align", &.{.vertical_align} },
+        .{ "table-layout", &.{.table_layout} },
+        .{ "border-collapse", &.{.border_collapse} },
+        .{ "border-spacing", &.{.border_spacing} },
+        .{ "caption-side", &.{.caption_side} },
+        .{ "empty-cells", &.{.empty_cells} },
         .{ "align-content", &.{ .align_content, .grid_align_content } },
         .{ "align-items", &.{ .align_cross, .grid_align_items } },
         .{ "align-self", &.{.align_self} },
@@ -526,6 +544,11 @@ pub const Value = union(enum) {
     text_align: inline_layout.TextAlign,
     vertical_align: inline_layout.VerticalAlign,
     extent: Size,
+    table_layout: style.TableLayout,
+    border_collapse: style.BorderCollapse,
+    spacing: style.BorderSpacing,
+    caption_side: style.CaptionSide,
+    empty_cells: style.EmptyCells,
 
     /// The CSS-wide keyword `name` is, compared as CSS compares keywords,
     /// or null for any other value.
@@ -593,6 +616,9 @@ pub const Value = union(enum) {
             .{ style.Float, .float },                          .{ style.Clear, .clear },
             .{ style.Cursor, .cursor },                        .{ inline_layout.TextAlign, .text_align },
             .{ inline_layout.VerticalAlign, .vertical_align }, .{ Size, .extent },
+            .{ style.TableLayout, .table_layout },             .{ style.BorderCollapse, .border_collapse },
+            .{ style.BorderSpacing, .spacing },                .{ style.CaptionSide, .caption_side },
+            .{ style.EmptyCells, .empty_cells },
         };
         inline for (kinds) |kind| {
             if (kind[0] == T) return kind[1];
@@ -907,6 +933,12 @@ pub fn withRecords(s: Style, records: Records) Style {
         result.clear = flexbox.clear;
         result.width.offset = flexbox.width_offset;
         result.height.offset = flexbox.height_offset;
+        result.table_layout = flexbox.table_layout;
+        result.border_collapse = flexbox.border_collapse;
+        result.border_spacing = flexbox.border_spacing;
+        result.caption_side = flexbox.caption_side;
+        result.empty_cells = flexbox.empty_cells;
+        if (flexbox.display == .table_cell) result.vertical_align = inlineAlignOf(flexbox.vertical_align);
         if (flexbox.line_gap != 0) {
             const along = if (s.direction == .row) s.column_gap else s.row_gap;
             result.setGaps(along, flexbox.line_gap);
@@ -959,6 +991,17 @@ pub fn withRecords(s: Style, records: Records) Style {
     if (records.text_align) |text_align| result.text_align = text_align;
     if (records.vertical_align) |vertical_align| result.vertical_align = vertical_align;
     return result;
+}
+
+/// The `vertical-align` that puts an element on its line where a cell's
+/// puts its content.
+fn inlineAlignOf(vertical_align: style.VerticalAlign) inline_layout.VerticalAlign {
+    return switch (vertical_align) {
+        .baseline => .baseline,
+        .middle => .middle,
+        .top => .top,
+        .bottom => .bottom,
+    };
 }
 
 /// A gutter of a template as the cascade holds one: in pixels, and 0 for a
@@ -1155,6 +1198,16 @@ pub fn nextRecords(
         .clear = s.clear,
         .width_offset = s.width.offset,
         .height_offset = s.height.offset,
+        .table_layout = s.table_layout,
+        .border_collapse = s.border_collapse,
+        .border_spacing = s.border_spacing,
+        .caption_side = s.caption_side,
+        .empty_cells = s.empty_cells,
+        .column_span = if (declared_records.flexbox) |own| own.column_span else 1,
+        .row_span = if (declared_records.flexbox) |own| own.row_span else 1,
+        // Only a cell reads where its content sits, so no other element
+        // keeps a record for it.
+        .vertical_align = if (s.display == .table_cell) classes.cellAlignOf(s.vertical_align) else .baseline,
     };
     if (declared_records.flexbox != null or !std.meta.eql(flexbox, Tape.Flexbox{ .node = node })) result.flexbox = flexbox;
 
@@ -1248,6 +1301,7 @@ pub fn writeRecords(tape: *Tape, gpa: Allocator, node: u32, next: Records, curre
             try tape.appendFlexbox(gpa, record);
             moveIntoPlace(Tape.Flexbox, tape.flexboxes.items);
         }
+        if (record.display.isTable()) try tape.markTable(gpa);
     } else if (current.flexbox != null) _ = tape.flexboxes.orderedRemove(find(Tape.Flexbox, tape.flexboxes.items, node).?);
 
     if (next.grid) |record| {

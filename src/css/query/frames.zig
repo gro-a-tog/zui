@@ -512,8 +512,8 @@ test "rules inside @supports apply when zui supports what they test" {
         .sheet =
         \\.swatch { width: 10px; height: 10px }
         \\@supports (display: grid) and (gap: 4px) { .swatch { width: 20px } }
-        \\@supports (table-layout: fixed) { .swatch { height: 30px } }
-        \\@supports not (table-layout: fixed) { .swatch { background-color: #00ff00 } }
+        \\@supports (column-count: 2) { .swatch { height: 30px } }
+        \\@supports not (column-count: 2) { .swatch { background-color: #00ff00 } }
         ,
     });
     defer window.deinit();

@@ -163,7 +163,47 @@ pub fn apply(core: *Core, at: hit.Hit, state: State) bool {
     const none: Tape.Decor = .{ .node = target.node, .shadow = null, .gradient = null, .opacity = 1 };
     const base = if (tape.decorOf(target.node)) |index| tape.decors.items[index] else none;
     const decor = resolveDecor(base, target, state);
+    // A tape with a paragraph has a list of transforms, so another pays one
+    // test for an inline box.
+    if (tape.transforms != null) {
+        if (recolorInlineBox(tape, segment, target, paint)) |changed| return changed or tinted;
+    }
     return scene.repaint(segment, target.record, nodes.items(.rect)[target.node], paint, decor.shadow, decor.gradient, target.alpha) or tinted;
+}
+
+/// `recolorFragments` for the element of `target` when it is an inline box
+/// of a paragraph with no decor, which paints a quad for each line it
+/// reaches, and null for any other element. Out of line, so that `apply`
+/// pays one test for it.
+noinline fn recolorInlineBox(tape: *const Tape, segment: *scene.Segment, target: Tape.Target, paint: Tape.Paint) ?bool {
+    if (tape.decorOf(target.node) != null) return null;
+    const paragraphs = tape.paragraphScratch() orelse return null;
+    const fragments = paragraphs.fragmentsOf(tape, target.node) orelse return null;
+    return recolorFragments(segment, target.record, fragments.count(), paint, target.alpha);
+}
+
+/// Gives the `count` quads from record `first` of `segment`, the fragments
+/// of an inline box that paint drew one after another, the background and
+/// the border's color of `look`, faded by `alpha`, and returns whether a
+/// record changed. Each keeps its rectangle and the edges that
+/// css-break-3 section 5.4 gave it, so a look shows on every line the box
+/// reaches. A range that a failed paint left behind changes nothing.
+fn recolorFragments(segment: *scene.Segment, first: u32, count: usize, look: Tape.Paint, alpha: f32) bool {
+    const records = segment.records.items;
+    if (first > records.len or records.len - first < count) return false;
+    var changed = false;
+    for (records[first..][0..count]) |*record| {
+        if (record.kind != .quad) break;
+        var painted = record.*;
+        painted.color = look.background;
+        painted.border_color = look.border_color;
+        const faded = painted.faded(alpha);
+        if (std.meta.eql(record.*, faded)) continue;
+        record.* = faded;
+        changed = true;
+    }
+    if (changed) segment.generation +%= 1;
+    return changed;
 }
 
 /// Rewrites the glyph records of the texts and icons inside element `node`

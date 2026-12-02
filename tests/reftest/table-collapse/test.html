@@ -1,0 +1,30 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Collapsed borders from a sheet read at run time, and how CSS 2.2 section
+   17.6.2.1 chooses between the borders that meet at an edge: the table's
+   wide border wins at its edges, a column's border over the cells' thinner
+   ones, a cell's wide border over its neighbours', and of two borders of
+   one width a solid one over a dashed one. */
+.page { padding: 10px }
+.table { display: table; border-collapse: collapse; border: 4px solid #1e3a8a; background-color: #ffffff }
+.row { display: table-row }
+.cell { display: table-cell; border: 1px solid #94a3b8; padding: 4px; vertical-align: top }
+.hot { border: 3px solid #dc2626; background-color: #fee2e2 }
+.dash { border-right: 3px dashed #2563eb }
+.solid { border-left: 3px solid #16a34a }
+.col { display: table-column }
+.marked { border-right: 2px solid #9333ea }
+.box { width: 30px; height: 10px; background-color: #cbd5e1 }
+</style>
+<div class="page">
+<div class="table"><div class="col"></div><div class="col marked"></div><div class="col"></div><div class="row"><div class="cell"><div class="box"></div></div><div class="cell"><div class="box"></div></div><div class="cell"><div class="box"></div></div></div><div class="row"><div class="cell"><div class="box"></div></div><div class="cell hot"><div class="box"></div></div><div class="cell"><div class="box"></div></div></div><div class="row"><div class="cell"><div class="box"></div></div><div class="cell"><div class="box"></div></div><div class="cell"><div class="box"></div></div></div><div class="row"><div class="cell dash"><div class="box"></div></div><div class="cell solid"><div class="box"></div></div><div class="cell"><div class="box"></div></div></div></div>
+</div>

@@ -1,0 +1,27 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Captions from a sheet read at run time: one above the table box and one
+   below it, as caption-side says, each as wide as the table box, outside
+   the table's border and background. The second table sets the side on
+   itself, which its caption takes. */
+.page { padding: 10px; gap: 12px }
+.table { display: table; border-spacing: 3px; border: 2px solid #334155; background-color: #cbd5e1 }
+.below { caption-side: bottom }
+.row { display: table-row }
+.cell { display: table-cell; padding: 3px; background-color: #ffffff; vertical-align: top }
+.caption { display: table-caption; padding: 4px; background-color: #fde68a }
+.box { width: 40px; height: 10px; background-color: #6366f1 }
+</style>
+<div class="page">
+<div class="table"><div class="caption">Above</div><div class="caption below">Below</div><div class="row"><div class="cell"><div class="box"></div></div><div class="cell"><div class="box"></div></div><div class="cell"><div class="box"></div></div></div><div class="row"><div class="cell"><div class="box"></div></div><div class="cell"><div class="box"></div></div><div class="cell"><div class="box"></div></div></div></div>
+<div class="table below"><div class="caption">Under</div><div class="row"><div class="cell"><div class="box"></div></div><div class="cell"><div class="box"></div></div></div></div>
+</div>

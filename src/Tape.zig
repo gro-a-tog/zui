@@ -41,6 +41,7 @@ const block = @import("layout/block.zig");
 const float = @import("layout/float.zig");
 const image_fit = @import("image/fit.zig");
 const inline_layout = @import("layout/inline.zig");
+const css_table = @import("layout/table.zig");
 const Paths = @import("path/Declared.zig");
 const position = @import("layout/position.zig");
 const text = @import("text.zig");
@@ -222,6 +223,16 @@ pub const Flexbox = struct {
     /// and `height_offset` say.
     width_offset: f32 = 0,
     height_offset: f32 = 0,
+    /// What a table, a part of one or a caption declares, as the fields of
+    /// `style.Box` of the same names say.
+    table_layout: style.TableLayout = .auto,
+    border_collapse: style.BorderCollapse = .separate,
+    border_spacing: style.BorderSpacing = .{},
+    caption_side: style.CaptionSide = .top,
+    empty_cells: style.EmptyCells = .show,
+    column_span: u16 = 1,
+    row_span: u16 = 1,
+    vertical_align: style.VerticalAlign = .baseline,
 
     /// The `flexbox` of an element that declared none of it.
     pub const none = std.math.maxInt(u32);
@@ -261,6 +272,14 @@ pub const Flexbox = struct {
             .clear = box.clear,
             .width_offset = box.width_offset,
             .height_offset = box.height_offset,
+            .table_layout = box.table_layout,
+            .border_collapse = box.border_collapse,
+            .border_spacing = box.border_spacing,
+            .caption_side = box.caption_side,
+            .empty_cells = box.empty_cells,
+            .column_span = box.column_span,
+            .row_span = box.row_span,
+            .vertical_align = box.vertical_align,
         };
     }
 };
@@ -1443,6 +1462,9 @@ pub const LayoutScratch = struct {
     /// What layout keeps for the floats, or null for a tape that never laid
     /// one out.
     floats: ?*float.Scratch = null,
+    /// What layout and paint keep for the tables, or null for a tape that
+    /// never laid one out.
+    tables: ?*css_table.Scratch = null,
 
     pub fn deinit(scratch: *LayoutScratch) void {
         const gpa = scratch.gpa;
@@ -1466,6 +1488,10 @@ pub const LayoutScratch = struct {
             floats.deinit(gpa);
             gpa.destroy(floats);
         }
+        if (scratch.tables) |tables| {
+            tables.deinit();
+            gpa.destroy(tables);
+        }
         scratch.* = undefined;
     }
 };
@@ -1482,7 +1508,19 @@ fn ensureLayoutScratch(tape: *Tape, gpa: Allocator) Allocator.Error!void {
 /// grows its scratch with.
 pub fn appendFlexbox(tape: *Tape, gpa: Allocator, flexbox: Flexbox) Allocator.Error!void {
     try tape.ensureLayoutScratch(gpa);
+    if (flexbox.display.isTable()) try tape.markTable(gpa);
     try tape.flexboxes.append(gpa, flexbox);
+}
+
+/// Gives a tape that declares a table a list of transforms, empty or not,
+/// as `appendPosition` gives it one, so that paint takes the tape out of
+/// the walk that every other tape takes, where the cells of a collapsing
+/// table paint their collapsed borders, at no cost to the others.
+pub fn markTable(tape: *Tape, gpa: Allocator) Allocator.Error!void {
+    if (tape.transforms != null) return;
+    const made = try gpa.create(std.ArrayList(Transform));
+    made.* = .empty;
+    tape.transforms = made;
 }
 
 /// Keeps what an element declared of CSS grid, and the allocator that

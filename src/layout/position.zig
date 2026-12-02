@@ -23,9 +23,10 @@
 //! steps that the paint loop of src/scene.zig carries out one after the
 //! other. A stacking context paints its own records, then the stacking
 //! contexts inside it whose `z-index` is negative, then its elements in
-//! flow in declaration order, then its positioned elements whose `z-index`
-//! is `auto` or zero in declaration order, then those whose `z-index` is
-//! positive: steps 1, 2, 3 to 7, 8 and 9 of Appendix E. Each anchored
+//! flow in declaration order, then its floats in declaration order, each
+//! with what is inside it, then its positioned elements whose `z-index` is
+//! `auto` or zero in declaration order, then those whose `z-index` is
+//! positive: steps 1, 2, 3 to 7, 5, 8 and 9 of Appendix E. Each anchored
 //! element then paints, with what is inside it, in a run of its own, which
 //! src/scene.zig composes above every view: the top layer. A stacking context
 //! comes from a `z-index` on a positioned element or on a flex or grid
@@ -47,16 +48,20 @@
 //!
 //! Where zui departs from CSS:
 //!
-//! - Steps 3 to 7 of Appendix E are one: an element in flow paints with
-//!   everything in flow inside it, as a flex item paints (css-flexbox-1
-//!   section 5.4), where a block container paints the backgrounds of all
-//!   its blocks before any text in them.
+//! - Steps 3, 4, 6 and 7 of Appendix E are one: an element in flow paints
+//!   with everything in flow inside it, as a flex item paints
+//!   (css-flexbox-1 section 5.4), where a block container paints the
+//!   backgrounds of all its blocks before any text in them. The floats of
+//!   step 5 paint after all of it, so a float covers the text of a block
+//!   in flow where step 7 paints that text over it. A line box beside a
+//!   float is shortened, so the two meet only where content overflows.
+//!   A float inside a box that clips paints at the end of that box's run,
+//!   inside its clip, where step 5 paints it with the stacking context's
+//!   other floats.
 //! - A view is a stacking context: a `z-index` orders the elements of its
 //!   own view, and a mounted view paints where its slot does.
 //! - `fixed` places against the space its view lays out in, which for the
 //!   root view of a window is the window.
-//! - A width that shrinks to fit is the content's width bounded by the room
-//!   the insets leave, and not raised to the content's least width.
 //! - A tape with a transform paints in declaration order, its anchored
 //!   elements too.
 //! - An anchored element ignores its insets and margins, and where it fits
@@ -128,6 +133,13 @@ pub const Scratch = struct {
     /// Written by paint: the run of each anchored element in its view's
     /// segment, in declaration order.
     tops: std.ArrayList(Top) = .empty,
+    /// Scratch of paint: the floats that a walk in flow set aside, which
+    /// paint after the rest of that walk.
+    floats: std.ArrayList(u32) = .empty,
+    /// Written by paint: whether the last paint followed `plan` for a tape
+    /// with a float and with nothing positioned, which hit testing then
+    /// follows too.
+    is_floating: bool = false,
 
     pub fn deinit(scratch: *Scratch) void {
         const gpa = scratch.gpa;
@@ -150,6 +162,7 @@ pub const Scratch = struct {
         scratch.order.deinit(gpa);
         scratch.pending.deinit(gpa);
         scratch.tops.deinit(gpa);
+        scratch.floats.deinit(gpa);
         scratch.* = undefined;
     }
 
@@ -326,6 +339,30 @@ fn positionedAround(scratch: *const Scratch, parents: []const u32, n: u32) ?u32 
         if (scratch.positionOf(at) != .static) return at;
         if (at == 0) return null;
     }
+}
+
+/// The far corner of the border boxes of the `absolute` elements whose
+/// containing block is element `n` or inside it, by the last layout, which
+/// add to the scrollable overflow of `n` (css-overflow-3 section 2.2), or
+/// null when there are none. A `fixed` or anchored element, or an absolute
+/// one placed against an element around `n`, scrolls with none of it.
+pub fn farCornerOut(scratch: *const Scratch, tape: *const Tape, n: u32) ?Point {
+    const nodes = tape.nodes.slice();
+    const ends = nodes.items(.end);
+    const parents = nodes.items(.parent);
+    const rects = nodes.items(.rect);
+    const outs = scratch.outs.items;
+    var corner: ?Point = null;
+    for (outs[std.sort.upperBound(u32, outs, n, orderU32)..]) |out| {
+        if (out >= ends[n]) break;
+        if (scratch.positionOf(out) != .absolute) continue;
+        const around = positionedAround(scratch, parents, out) orelse continue;
+        if (around < n) continue;
+        const rect = rects[out];
+        const far: Point = .{ .x = rect.x + rect.w, .y = rect.y + rect.h };
+        corner = if (corner) |known| .{ .x = @max(known.x, far.x), .y = @max(known.y, far.y) } else far;
+    }
+    return corner;
 }
 
 /// Lays out `tape`, whose elements declare at least one `Tape.Position`, as
@@ -513,6 +550,24 @@ fn layOutPart(
     return size;
 }
 
+/// The least width of the root of the part that `layOutPart` laid out last
+/// in `space`, as `layout.leastWidth` finds it.
+fn leastWidthOfPart(
+    comptime Error: type,
+    scratch: *Scratch,
+    tape: *Tape,
+    space: layout.Space,
+    context: anytype,
+    comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
+) Error!f32 {
+    const part = &scratch.part;
+    const Leaf = Part(Error, @TypeOf(context), leafSize);
+    const leaf: Leaf = .{ .context = context, .nodes = scratch.part_nodes.items };
+    part.layout_scratch = tape.layout_scratch;
+    defer part.layout_scratch = null;
+    return layout.leastWidth(Error, part, space, leaf, Leaf.size);
+}
+
 /// Copies each rectangle of the part back to the element of the tape it
 /// stands for, moved by `by`.
 fn copyBack(scratch: *Scratch, tape: *Tape, by: Point) void {
@@ -620,7 +675,19 @@ fn placeOut(
     const down = along(root.height, cb.h, top, bottom, top orelse if (bottom == null) start.y else 0, (margin_top orelse 0) + (margin_bottom orelse 0));
     root.width = across.sizing;
     root.height = down.sizing;
-    _ = try layOutPart(Error, scratch, tape, .{ .width = across.space, .height = down.space, .scale = space.scale }, context, leafSize, .{});
+    const room: layout.Space = .{ .width = across.space, .height = down.space, .scale = space.scale };
+    _ = try layOutPart(Error, scratch, tape, room, context, leafSize, .{});
+    // A width that shrinks to fit is the content's, bounded by the room the
+    // insets leave but never narrower than the content's least width (CSS
+    // 2.2 section 10.3.7). Only a box the room cut short asks for that.
+    if (across.sizing == .fit and declared_width == .fit) {
+        const cut = across.sizing.fit.max;
+        if (cut < declared_width.fit.max and scratch.part.nodes.items(.rect)[0].w >= cut) {
+            const least = try leastWidthOfPart(Error, scratch, tape, room, context, leafSize);
+            root.width = .{ .fit = .{ .min = across.sizing.fit.min, .max = @min(declared_width.fit.max, @max(cut, least)) } };
+            _ = try layOutPart(Error, scratch, tape, room, context, leafSize, .{});
+        }
+    }
 
     const placed = scratch.part.nodes.items(.rect)[0];
     const static = staticPosition(scratch, tape, n, parent, content, .{
@@ -720,7 +787,10 @@ fn placeLeaf(scratch: *const Scratch, tape: *Tape, n: u32, space: layout.Space) 
     const content = inside(rects[parent], nodes.items(.layout)[parent].padding);
     const across = along(own.width, cb.w, left, right, left orelse if (right == null) content.x - cb.x else 0, 0);
     const down = along(own.height, cb.h, top, bottom, top orelse if (bottom == null) content.y - cb.y else 0, 0);
-    const w = leafExtent(across.sizing, across.space, own.padding.left + own.padding.right);
+    var w = leafExtent(across.sizing, across.space, own.padding.left + own.padding.right);
+    // Its least width is its padding, which shrinking to fit never goes
+    // below (CSS 2.2 section 10.3.7).
+    if (own.width == .fit) w = @max(w, @min(own.padding.left + own.padding.right, own.width.fit.max));
     const h = leafExtent(down.sizing, down.space, own.padding.top + own.padding.bottom);
     const static = staticPosition(scratch, tape, n, parent, content, .{ .w = w, .h = h }, left == null and right == null, top == null and bottom == null);
     const is_wide = own.width == .fixed or own.width == .percent;
@@ -964,6 +1034,8 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
     const len = nodes.len;
     if (scratch.records.items.len == 0) try forgetLayout(scratch, tape);
     scratch.steps.clearRetainingCapacity();
+    const has_floats = hasFloat(tape);
+    scratch.is_floating = has_floats and scratch.records.items.len == 0;
     try scratch.rank.resize(gpa, len);
     @memset(scratch.rank.items, none);
     try scratch.clip_of.resize(gpa, len);
@@ -1026,7 +1098,7 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
     for (scratch.order.items, 0..) |*index, i| index.* = @intCast(i);
     std.mem.sort(u32, scratch.order.items, @as([]const Stacked, scratch.stacked.items), lessStacked);
 
-    var planner: Planner = .{ .scratch = scratch, .tape = tape };
+    var planner: Planner = .{ .scratch = scratch, .tape = tape, .has_floats = has_floats };
     try planner.context(0, 1);
     // The top layer: each anchored element in declaration order, faded by
     // nothing around it.
@@ -1065,6 +1137,8 @@ fn orderContext(key: ContextKey, index: u32) std.math.Order {
 const Planner = struct {
     scratch: *Scratch,
     tape: *const Tape,
+    /// Whether some element of the tape declares a float.
+    has_floats: bool,
     /// The next element's place in paint order.
     next_rank: u32 = 0,
 
@@ -1142,7 +1216,13 @@ const Planner = struct {
 
     /// Paints the elements inside `n` that are in flow and not stacked, in
     /// declaration order, each with its clip around the elements inside it.
+    /// The floats among them paint after the rest, in declaration order,
+    /// each with what is inside it as though it made a stacking context:
+    /// step 5 of Appendix E, after the backgrounds of the blocks in flow of
+    /// step 4. A float inside a box that clips paints at the end of that
+    /// box's run, inside its clip.
     fn flow(planner: *Planner, n: u32, alpha: f32) Allocator.Error!void {
+        if (planner.has_floats) return planner.flowAroundFloats(n, alpha);
         const scratch = planner.scratch;
         const ends = planner.tape.nodes.items(.end);
         const mark = scratch.pending.items.len;
@@ -1168,7 +1248,70 @@ const Planner = struct {
             try planner.step(.close, 0);
         }
     }
+
+    /// `flow` for a tape with a float. A box that clips walks the elements
+    /// inside it as a flow of its own, so that the floats inside it paint
+    /// at the end of its run.
+    fn flowAroundFloats(planner: *Planner, n: u32, alpha: f32) Allocator.Error!void {
+        const scratch = planner.scratch;
+        const tape = planner.tape;
+        const ends = tape.nodes.items(.end);
+        const mark = scratch.floats.items.len;
+        var i = n + 1;
+        while (i < ends[n]) {
+            if (scratch.member.items[i] != none or scratch.isHidden(ends, i)) {
+                i = ends[i];
+                continue;
+            }
+            if (isFloating(tape, i)) {
+                try scratch.floats.append(scratch.gpa, i);
+                i = ends[i];
+                continue;
+            }
+            try planner.own(i, alpha);
+            if (scratch.clip_of.items[i] != none) {
+                try planner.step(.open, i);
+                try planner.flowAroundFloats(i, alpha);
+                try planner.step(.close, 0);
+                i = ends[i];
+                continue;
+            }
+            i += 1;
+        }
+        // The floats this walk set aside, each of which may set aside more
+        // and paint them before it returns.
+        var f = mark;
+        while (f < scratch.floats.items.len) : (f += 1) {
+            const float = scratch.floats.items[f];
+            try planner.own(float, alpha);
+            const clips = scratch.clip_of.items[float] != none;
+            if (clips) try planner.step(.open, float);
+            try planner.flowAroundFloats(float, alpha);
+            if (clips) try planner.step(.close, 0);
+        }
+        scratch.floats.shrinkRetainingCapacity(mark);
+    }
 };
+
+/// Whether some element of `tape` declares a float, which paint then orders
+/// by `plan`. A tape that no layout found a float in has no scratch for
+/// floats, and pays one test.
+pub fn hasFloat(tape: *const Tape) bool {
+    const scratch = tape.layout_scratch orelse return false;
+    if (scratch.floats == null) return false;
+    for (tape.flexboxes.items) |flexbox| {
+        if (flexbox.float != .none) return true;
+    }
+    return false;
+}
+
+/// Whether element `n` of `tape` floats: it declares a float, and its
+/// parent is a block container, where a float in a flex or a grid container
+/// is an item (css-flexbox-1 section 3).
+fn isFloating(tape: *const Tape, n: u32) bool {
+    if (flexboxOf(tape, n).float == .none) return false;
+    return isBlockContainer(tape, boxParent(tape, n));
+}
 
 /// The elements around an element, from the innermost out, each with
 /// whether its clip applies to the element: every one does, but those
@@ -1339,7 +1482,7 @@ const small: TestWindow.Options = .{ .size = .{ .w = 200, .h = 100 } };
 
 /// Checks that the window draws one record of each color, in this order,
 /// at these rectangles.
-fn expectDrawn(window: *const TestWindow, expected: []const struct { Color, Rect }) !void {
+fn expectDrawn(window: anytype, expected: []const struct { Color, Rect }) !void {
     const records = try window.renderer.records(testing.allocator);
     defer testing.allocator.free(records);
     try testing.expectEqual(expected.len, records.len);
@@ -1468,6 +1611,38 @@ test "insets on both sides stretch an auto size, auto margins center a sized box
         .{ green, .{ .x = 70, .y = 30, .w = 60, .h = 40 } },
         .{ blue, .{ .x = 165, .y = 75, .w = 35, .h = 25 } },
         .{ yellow, .{ .x = 170, .y = 80, .w = 25, .h = 15 } },
+    });
+}
+
+const Shrunk = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Shrunk, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const holder = ui.open(sized(100, 60, gray, .{ .position = .relative }));
+        defer ui.close(holder);
+        {
+            const fitted = ui.open(.{ .position = .absolute, .inset = .{ .left = fixed(60), .top = fixed(0) }, .padding = .all(5), .background = blue });
+            defer ui.close(fitted);
+            declare(ui, sized(70, 10, yellow, .{}));
+        }
+        declare(ui, .{ .position = .absolute, .inset = .{ .left = fixed(70), .top = fixed(40) }, .padding = .symmetric(30, 5), .background = red });
+    }
+};
+
+test "a width that shrinks to fit is never narrower than the content's least width (CSS 2.2 10.3.7)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Shrunk, .{}, small);
+    defer window.deinit();
+    try window.frame();
+    // The insets leave 40 and 30 of the holder's 100, and the content's
+    // least widths are 80 and the padding's 60, so both boxes run past the
+    // holder: min(max(least, room), content).
+    try expectDrawn(&window, &.{
+        .{ gray, .{ .w = 100, .h = 60 } },
+        .{ blue, .{ .x = 60, .w = 80, .h = 20 } },
+        .{ yellow, .{ .x = 65, .y = 5, .w = 70, .h = 10 } },
+        .{ red, .{ .x = 70, .y = 40, .w = 60, .h = 10 } },
     });
 }
 
@@ -1717,6 +1892,87 @@ test "a clip holds a relative element inside it, and leaves out an absolute one 
     const inside_clip = hit.find(&window.core, .{ .x = 50, .y = 20 }, .pointer).?;
     try testing.expectEqual(2, tape.targets.items[inside_clip.target].node);
     try testing.expectEqual(null, hit.find(&window.core, .{ .x = 70, .y = 20 }, .pointer));
+}
+
+/// A flow root with a float, then a block in flow under it, inside a box
+/// that clips with a float of its own, then a block after that box.
+const Floated = struct {
+    pub const State = struct { clicked: ?enum { float, block } = null };
+    pub const Props = struct { state: *State };
+
+    pub fn render(_: *Floated, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .display = .flow_root, .width = .{ .fixed = 100 } });
+        defer ui.close(root);
+        const float = ui.open(sized(30, 20, blue, .{ .float = .left, .clickable = true }));
+        ui.close(float);
+        const block = ui.open(.{ .display = .block, .height = .{ .fixed = 40 }, .background = green, .clickable = true });
+        ui.close(block);
+        if (ui.wasClicked(float)) props.state.clicked = .float;
+        if (ui.wasClicked(block)) props.state.clicked = .block;
+        {
+            const clipped = ui.open(.{ .display = .flow_root, .clip = true, .background = gray });
+            defer ui.close(clipped);
+            declare(ui, sized(20, 10, red, .{ .float = .right }));
+            declare(ui, .{ .display = .block, .height = .{ .fixed = 10 }, .background = yellow });
+        }
+    }
+};
+
+test "a float paints above the backgrounds of the blocks in flow after it, and takes the pointer there (CSS 2.2 Appendix E, step 5)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var state: Floated.State = .{};
+    const driver = try harness.openWindow(Floated, .{ .state = &state }, small);
+    // The block's background runs under the float, and the float paints
+    // after every block in flow of its stacking context. The float inside
+    // the box that clips paints last in that box's run, inside its clip.
+    try expectDrawn(&driver.window, &.{
+        .{ green, .{ .w = 100, .h = 40 } },
+        .{ gray, .{ .y = 40, .w = 100, .h = 10 } },
+        .{ yellow, .{ .y = 40, .w = 100, .h = 10 } },
+        .{ red, .{ .x = 80, .y = 40, .w = 20, .h = 10 } },
+        .{ blue, .{ .w = 30, .h = 20 } },
+    });
+    const at: Point = .{ .x = 10, .y = 10 };
+    try driver.act(&.{
+        .{ .pointer_move = at },
+        .{ .pointer_button = .{ .position = at, .button = .left, .pressed = true } },
+        .{ .pointer_button = .{ .position = at, .button = .left, .pressed = false } },
+    });
+    try testing.expectEqual(.float, state.clicked.?);
+}
+
+/// Two scroll containers 100 high whose rows end at 60, each with an
+/// absolute box 150 down inside a wrapper in flow. The first is positioned,
+/// so it is that box's containing block, and the second is not.
+const Reaching = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Reaching, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .direction = .row, .width = .fill, .height = .fill });
+        defer ui.close(root);
+        for ([_]style.Position{ .relative, .static }, 0..) |position, i| {
+            const list = ui.open(.{ .id = .index(i), .width = .{ .fixed = 100 }, .height = .{ .fixed = 100 }, .scroll = .vertical, .position = position });
+            defer ui.close(list);
+            declare(ui, sized(50, 60, blue, .{}));
+            const wrapper = ui.open(.{});
+            defer ui.close(wrapper);
+            declare(ui, sized(30, 40, green, .{ .position = .absolute, .inset = .{ .top = fixed(150), .left = fixed(10) } }));
+        }
+    }
+};
+
+test "an absolute box adds to the scrollable overflow of the scroll container it is placed in, and of no other (css-overflow-3 2.2)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Reaching, .{}, .{ .size = .{ .w = 200, .h = 100 } });
+    // The first scrolls down to the box's bottom, 190, less its 100.
+    try driver.scroll(.{ .id = .index(0) }, .{ .y = 500 });
+    try testing.expectEqual(Point{ .y = 90 }, try driver.scrollOffset(.{ .id = .index(0) }));
+    // The second is not the box's containing block, so the box neither
+    // scrolls with it nor makes it scroll.
+    try driver.scroll(.{ .id = .index(1) }, .{ .y = 500 });
+    try testing.expectEqual(Point{}, try driver.scrollOffset(.{ .id = .index(1) }));
 }
 
 const Hidden = struct {

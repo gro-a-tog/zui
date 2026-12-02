@@ -41,6 +41,22 @@
 //!   paragraph's strut, and a line with no room for its first piece of
 //!   content moves down past the floats beside it (CSS 2.2 §9.5). `Lines`
 //!   holds those floats in `around`, which layout fills.
+//! - A float declared among the runs leaves the line, and a unit of no
+//!   width marks its place. It goes to the top of the line that holds it
+//!   where the room there holds it beside the content before it, and to
+//!   the top of the next line otherwise (§9.5.1), and the lines beside it
+//!   are cut in the room it leaves. In the walk of a block formatting
+//!   context, layout adds it to that context's floats.
+//!
+//! Where zui departs from CSS:
+//!
+//! - A float among the runs is sized before the paragraph's width is
+//!   known, so a width that fits its content is not bounded by the
+//!   paragraph's, and a percent is of nothing and fits its content.
+//! - A float among the runs that holds a paragraph stays an inline box.
+//! - A paragraph that no walk of a block formatting context asks holds its
+//!   own floats in its height, as a flow root does, where CSS lets them run
+//!   past a paragraph that is a block in flow.
 //!
 //! Lengths are in device pixels, as the text stack reports them.
 //!
@@ -57,6 +73,7 @@ const bidi = @import("../text/bidi.zig");
 const line_break = @import("../text/line_break.zig");
 const LineCache = @import("../text/LineCache.zig");
 const scene = @import("../scene.zig");
+const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
 const text = @import("../text.zig");
 const wrap = @import("../text/wrap.zig");
@@ -135,6 +152,11 @@ pub const Unit = struct {
     line_height: f32 = 0,
     is_atomic: bool = false,
     vertical_align: VerticalAlign = .baseline,
+    /// The side a float declared among the runs floats to, which leaves the
+    /// line (CSS 2.2 §9.5): its unit is an atomic inline of no width and no
+    /// height that marks its place, and `Lines` places the float. `none`
+    /// for any other unit.
+    float: style.Float = .none,
 };
 
 /// An inline box, or the paragraph's root inline box at index 0.
@@ -288,6 +310,15 @@ pub const Lines = struct {
     row_levels: std.ArrayList(bidi.Level) = .empty,
     row_xs: std.ArrayList(f32) = .empty,
     row_advances: std.ArrayList(f32) = .empty,
+    /// The margin box of each float the paragraph declares among its runs,
+    /// in device pixels, in the order of their units, which layout sets
+    /// before it asks for the paragraph's size, and where `layOut` placed
+    /// each, from the corner of the content box. `own` is what the last
+    /// layout with floats left, which only a paragraph with floats reads.
+    float_sizes: std.ArrayList(geometry.Size) = .empty,
+    own: std.ArrayList(float.Area) = .empty,
+    /// Scratch of `layOutFloating`: the floats of `around` and of `own`.
+    areas: std.ArrayList(float.Area) = .empty,
 
     pub const empty: Lines = .{};
 
@@ -305,6 +336,9 @@ pub const Lines = struct {
         lines.row_levels.deinit(gpa);
         lines.row_xs.deinit(gpa);
         lines.row_advances.deinit(gpa);
+        lines.float_sizes.deinit(gpa);
+        lines.own.deinit(gpa);
+        lines.areas.deinit(gpa);
         lines.* = undefined;
     }
 
@@ -332,7 +366,7 @@ pub const Lines = struct {
         @memset(lines.box_rects.items, empty_rect);
         lines.fragments.clearRetainingCapacity();
         const side = text_align.physical(content.isRightToLeft());
-        if (lines.around.items.len != 0) return @call(.never_inline, layOutAround, .{ lines, gpa, content, limit, side });
+        if (lines.around.items.len != 0 or lines.float_sizes.items.len != 0) return @call(.never_inline, layOutAround, .{ lines, gpa, content, limit, side });
         if (content.levels.len != 0) return @call(.never_inline, layOutReordered, .{ lines, gpa, content, limit, side });
         try cut(gpa, content.breaks, limit, &lines.lines);
 
@@ -383,6 +417,7 @@ pub const Lines = struct {
     /// not fit its room moves down to where the next float beside it ends,
     /// as CSS 2.2 §9.5 moves a line box with no room for its content.
     fn layOutAround(lines: *Lines, gpa: Allocator, content: Content, limit: f32, text_align: TextAlign) Allocator.Error!void {
+        if (lines.float_sizes.items.len != 0) return layOutFloating(lines, gpa, content, limit, text_align);
         lines.lines.clearRetainingCapacity();
         try lines.lines.ensureTotalCapacity(gpa, content.breaks.len);
         const around = lines.around.items;
@@ -414,6 +449,91 @@ pub const Lines = struct {
             widest = @max(widest, line.offset + line.width);
         }
         lines.size = .{ .w = @ceil(widest - wrap.tolerance), .h = top };
+    }
+
+    /// `layOutAround` for a paragraph that declares floats among its runs,
+    /// which it places as it cuts the lines that hold them, by CSS 2.2
+    /// §9.5.1: a float goes to the top of its line, beside the content
+    /// before it on that line, where the room there holds both, and to the
+    /// top of the next line otherwise, which is no higher than the line of
+    /// the content before it (rule 6). A line it is placed beside is cut
+    /// again in the room it leaves, and each line after it is cut beside it
+    /// as beside the floats of `around`. The paragraph's height holds its
+    /// floats, as a flow root's holds them, unless the walk of its block
+    /// formatting context asked for it, which places them among its own.
+    fn layOutFloating(lines: *Lines, gpa: Allocator, content: Content, limit: f32, text_align: TextAlign) Allocator.Error!void {
+        lines.lines.clearRetainingCapacity();
+        try lines.lines.ensureTotalCapacity(gpa, content.breaks.len);
+        lines.own.clearRetainingCapacity();
+        try lines.own.ensureTotalCapacity(gpa, lines.float_sizes.items.len);
+        lines.areas.clearRetainingCapacity();
+        try lines.areas.ensureTotalCapacity(gpa, lines.around.items.len + lines.float_sizes.items.len);
+        lines.areas.appendSliceAssumeCapacity(lines.around.items);
+        const strut = content.boxes[0].line_height;
+        var cutter: Cutter = .{ .breaks = content.breaks };
+        var floats: FloatCursor = .{ .units = content.units };
+        var top: f32 = 0;
+        var widest: f32 = 0;
+        var on: OnLine = .start;
+        while (true) {
+            const before = cutter;
+            var band = float.room(lines.areas.items, top, top + strut, 0, limit);
+            var made = cutter.next(band.width()) orelse break;
+            while (made.width > band.width() + wrap.tolerance and band.has_beside) {
+                top = float.below(lines.areas.items, top, top + strut) orelse break;
+                cutter = before;
+                band = float.room(lines.areas.items, top, top + strut, 0, limit);
+                made = cutter.next(band.width()).?;
+            }
+            // The floats on the line that fit beside the content before
+            // them go to its top, and the line is cut again beside them.
+            var is_placed = false;
+            while (floats.peek()) |unit| {
+                if (unit.first >= made.end) break;
+                const size = lines.float_sizes.items[floats.placed];
+                const ahead = content.glyphs[unit.first].x - made.x;
+                if (ahead > wrap.tolerance and ahead + size.w > band.width() + wrap.tolerance) break;
+                lines.placeFloat(unit.float, size, top, limit);
+                floats.advance();
+                is_placed = true;
+            }
+            if (is_placed) {
+                cutter = before;
+                continue;
+            }
+            const is_last = cutter.isDone();
+            lines.lines.appendAssumeCapacity(made);
+            const line = &lines.lines.items[lines.lines.items.len - 1];
+            line.top = top;
+            @call(.always_inline, OnLine.advance, .{ &on, content.units, line.* });
+            @call(.always_inline, stack, .{ lines, content, line, on });
+            @call(.always_inline, alignLine, .{ content, line, band.width(), text_align, is_last });
+            line.offset += band.left;
+            if (content.levels.len != 0) {
+                try lines.placeReordered(gpa, content, line.*, is_last, on);
+            } else {
+                try @call(.always_inline, place, .{ lines, gpa, content, line.*, is_last, on });
+            }
+            top += line.height;
+            widest = @max(widest, line.offset + line.width);
+            // The floats left on the line go to the top of the next one.
+            while (floats.peek()) |unit| {
+                if (unit.first >= made.end) break;
+                lines.placeFloat(unit.float, lines.float_sizes.items[floats.placed], top, limit);
+                floats.advance();
+            }
+        }
+        const height = if (lines.is_asked) top else @max(top, float.lowest(lines.own.items));
+        lines.size = .{ .w = @ceil(widest - wrap.tolerance), .h = height };
+    }
+
+    /// Places a float of the paragraph whose margin box is `size`, where the
+    /// flow puts its top at `top`, among the floats placed before it, as
+    /// `float.place` does, and has the lines after it go around it.
+    fn placeFloat(lines: *Lines, side: style.Float, size: geometry.Size, top: f32, limit: f32) void {
+        const area = float.place(lines.areas.items, .{ .side = side, .width = size.w, .height = size.h, .top = top }, 0, limit);
+        lines.own.appendAssumeCapacity(area);
+        lines.areas.appendAssumeCapacity(area);
     }
 
     /// Sets the height and the baseline of `line` from the boxes on it, as
@@ -920,6 +1040,32 @@ const Cutter = struct {
     }
 };
 
+/// The floats among a paragraph's units that are not placed yet, in order.
+/// An iterator whose `peek` looks at the next without taking it, as
+/// `std.mem.TokenIterator.peek` does, and whose `advance` takes it.
+const FloatCursor = struct {
+    units: []const Unit,
+    /// The next unit to look at.
+    index: usize = 0,
+    /// How many floats were placed.
+    placed: usize = 0,
+
+    /// The next float not placed, or null.
+    fn peek(cursor: *FloatCursor) ?Unit {
+        while (cursor.index < cursor.units.len) : (cursor.index += 1) {
+            const unit = cursor.units[cursor.index];
+            if (unit.float != .none) return unit;
+        }
+        return null;
+    }
+
+    /// Notes that the float `peek` returned is placed.
+    fn advance(cursor: *FloatCursor) void {
+        cursor.index += 1;
+        cursor.placed += 1;
+    }
+};
+
 fn started(first: u32, end: u32, x: f32, width: f32, is_soft: bool) Line {
     return .{ .first = first, .end = end, .x = x, .width = width, .is_soft = is_soft, .top = 0, .height = 0, .baseline = 0, .offset = 0, .stretch = 0 };
 }
@@ -1155,6 +1301,18 @@ pub const Kept = struct {
     records_contents: u32 = 0,
     records_scale: f32 = 0,
     records_generation: u32 = 0,
+    /// The floats among the paragraph's runs, as offsets from its element,
+    /// in order, which building its content notes.
+    floats: std.ArrayList(u32) = .empty,
+    /// For each element inside the paragraph, by its offset less one: for
+    /// an element inside a float, the rectangle layout gave it from the
+    /// corner of the float's margin box, and for a float, the size of its
+    /// margin box. Zero elsewhere.
+    float_rects: std.ArrayList(geometry.Rect) = .empty,
+    float_extents: std.ArrayList(geometry.Size) = .empty,
+    /// Whether layout met a float of the paragraph as it sized floats in
+    /// the layout running now.
+    is_float_met: bool = false,
 
     pub fn deinit(kept: *Kept, gpa: Allocator) void {
         kept.inputs.deinit(gpa);
@@ -1162,6 +1320,9 @@ pub const Kept = struct {
         kept.lines.deinit(gpa);
         kept.sizes.deinit(gpa);
         kept.placed.deinit(gpa);
+        kept.floats.deinit(gpa);
+        kept.float_rects.deinit(gpa);
+        kept.float_extents.deinit(gpa);
         kept.records.deinit(gpa);
         kept.unit_records.deinit(gpa);
         kept.glyph_records.deinit(gpa);
@@ -1200,6 +1361,10 @@ pub const Scratch = struct {
     bidi: bidi.Scratch = .empty,
     controls: std.ArrayList(bidi.Control) = .empty,
     byte_levels: std.ArrayList(bidi.Level) = .empty,
+    /// Layout's tape of the elements of one float inside a paragraph, and
+    /// which element of the tape each of its elements is.
+    float_part: Tape = .empty,
+    float_part_nodes: std.ArrayList(u32) = .empty,
 
     pub fn deinit(scratch: *Scratch) void {
         const gpa = scratch.gpa;
@@ -1211,6 +1376,11 @@ pub const Scratch = struct {
         scratch.copy_nodes.deinit(gpa);
         scratch.before.deinit(gpa);
         scratch.found.deinit(gpa);
+        // The part borrows the scratch of the tape it is made from while it
+        // is laid out, and holds none of its own.
+        assert(scratch.float_part.layout_scratch == null);
+        scratch.float_part.deinit(gpa);
+        scratch.float_part_nodes.deinit(gpa);
         scratch.opportunities.deinit(gpa);
         scratch.edges.deinit(gpa);
         scratch.open_boxes.deinit(gpa);
@@ -1247,7 +1417,111 @@ pub const Scratch = struct {
         const record = scratch.alignments.items[found];
         return @backingInt(record.vertical_align) | (@as(u32, @backingInt(record.unicode_bidi)) << 8);
     }
+
+    /// Whether element `n` of `tape` is a float among the runs of paragraph
+    /// `p`, or inside one, as building the paragraph's content noted them.
+    pub fn isInFloat(scratch: *const Scratch, tape: *const Tape, p: u32, n: usize) bool {
+        const kept = &scratch.kept.items[p];
+        if (kept.floats.items.len == 0) return false;
+        const paragraph = scratch.declared.items[p].node;
+        const ends = tape.nodes.items(.end);
+        for (kept.floats.items) |offset| {
+            const element = paragraph + offset;
+            if (n >= element and n < ends[element]) return true;
+        }
+        return false;
+    }
+
+    /// The fragments of element `n` of `tape`, an inline box of a paragraph
+    /// the tape declares, as the paragraph's last layout cut them, or null
+    /// for any other element.
+    pub fn fragmentsOf(scratch: *const Scratch, tape: *const Tape, n: u32) ?Fragments {
+        const declared = scratch.declared.items;
+        const after = std.sort.lowerBound(Tape.Paragraph, declared, n, orderNode);
+        if (after == 0) return null;
+        const p = after - 1;
+        const paragraph = declared[p].node;
+        if (n >= tape.nodes.items(.end)[paragraph] or n == paragraph + 1) return null;
+        const kept = &scratch.kept.items[p];
+        if (!kept.is_shaped) return null;
+        const element = n - paragraph;
+        for (kept.shaped.boxes.items[1..], 1..) |box, b| {
+            if (box.element == element) return .{ .all = kept.lines.fragments.items, .box = @intCast(b), .paragraph = paragraph };
+        }
+        return null;
+    }
 };
+
+/// The side element `n` of `tape`, inside a paragraph, floats to: what its
+/// box declares, or `none` for an element that is no box. A float that
+/// holds a paragraph of its own stays an inline box, since layout sizes a
+/// float inside a paragraph on its own before it lays out any paragraph.
+pub fn floatOf(tape: *const Tape, n: u32) style.Float {
+    const nodes = tape.nodes.slice();
+    if (nodes.items(.kind)[n] != .box) return .none;
+    const flexboxes = tape.flexboxes.items;
+    const found = std.sort.binarySearch(Tape.Flexbox, flexboxes, n, orderFlexbox) orelse return .none;
+    const side = flexboxes[found].float;
+    if (side == .none) return .none;
+    const kinds = nodes.items(.kind);
+    const payloads = nodes.items(.payload);
+    for (n + 1..nodes.items(.end)[n]) |c| {
+        if (kinds[c] == .text and tape.texts.items[payloads[c]].max_lines == Tape.paragraph_lines) return .none;
+    }
+    return side;
+}
+
+fn orderFlexbox(node: u32, flexbox: Tape.Flexbox) std.math.Order {
+    return std.math.order(node, flexbox.node);
+}
+
+/// The fragments of one inline box, among those of its paragraph.
+pub const Fragments = struct {
+    /// Every fragment of the paragraph, by line and then by box.
+    all: []const Fragment,
+    /// The box, as an index into the paragraph's boxes.
+    box: u32,
+    /// The paragraph's element.
+    paragraph: u32,
+
+    /// How many fragments the box has, one for each line it reaches.
+    pub fn count(fragments: Fragments) usize {
+        var result: usize = 0;
+        for (fragments.all) |fragment| result += @intFromBool(fragment.box == fragments.box);
+        return result;
+    }
+
+    /// The rectangle where paint draws `fragment` of a paragraph whose
+    /// content box has its corner at `origin`, in logical pixels, with each
+    /// edge on the nearest device pixel, as src/scene.zig draws each
+    /// fragment but the first.
+    pub fn rectOf(fragment: Fragment, origin: geometry.Point, scale: f32) geometry.Rect {
+        const rect = fragment.rect;
+        return .{
+            .x = origin.x + @round(rect.x) / scale,
+            .y = origin.y + @round(rect.y) / scale,
+            .w = (@round(rect.x + rect.w) - @round(rect.x)) / scale,
+            .h = (@round(rect.y + rect.h) - @round(rect.y)) / scale,
+        };
+    }
+
+    /// Whether `point`, in the coordinates of the paragraph's tape, is on a
+    /// fragment of the box, whose paragraph has its content box's corner at
+    /// `origin`. A box split across lines takes the pointer on each line,
+    /// where its element's rectangle is its first fragment alone.
+    pub fn holds(fragments: Fragments, origin: geometry.Point, scale: f32, point: geometry.Point) bool {
+        for (fragments.all) |fragment| {
+            if (fragment.box != fragments.box) continue;
+            const rect = rectOf(fragment, origin, scale);
+            if (point.x >= rect.x and point.x < rect.x + rect.w and point.y >= rect.y and point.y < rect.y + rect.h) return true;
+        }
+        return false;
+    }
+};
+
+fn orderNode(node: u32, paragraph: Tape.Paragraph) std.math.Order {
+    return std.math.order(node, paragraph.node);
+}
 
 /// A paragraph in a tape that layout lays out.
 pub const Found = struct {
@@ -1269,6 +1543,8 @@ const testing = std.testing;
 const TestWindow = @import("../testing.zig").Window;
 const Ui = @import("../Ui.zig");
 const Core = @import("../Window.zig");
+const hit = @import("../hit.zig");
+const Point = geometry.Point;
 const Rect = geometry.Rect;
 
 /// A view whose root holds one paragraph `width` logical pixels wide, in a
@@ -1709,6 +1985,24 @@ test "a warm frame with a paragraph allocates nothing" {
     try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
 }
 
+test "a warm frame with floats among a paragraph's runs allocates nothing" {
+    var failing: std.testing.FailingAllocator = .init(testing.allocator, .{});
+    var window: TestWindow = try .init(failing.allocator(), testing.io, Paragraph(declareLateFloat), .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    window.invalidate();
+    try window.frame();
+    const before = failing;
+    for (0..8) |_| {
+        window.invalidate();
+        try window.frame();
+        try testing.expectEqual(1, window.core.stats.views_rendered);
+    }
+    try testing.expectEqual(before.allocations, failing.allocations);
+    try testing.expectEqual(before.deallocations, failing.deallocations);
+    try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
+}
+
 /// A view whose root holds one paragraph as wide as `width` points at, in
 /// a 16 pixel font whose glyphs the testing stack makes 8 wide: runs of
 /// 31 letters and spaces, which a width of 80 cuts into four lines and one
@@ -1825,6 +2119,137 @@ test "hovering a link in a paragraph gives its runs the color of its look and it
     }
     try testing.expectEqual(4, reds);
     try testing.expect(background);
+    try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
+}
+
+fn declareFloat(ui: *Ui, _: TestProps) void {
+    ui.write("aaa ", .{});
+    ui.close(ui.open(.{ .float = .left, .width = .{ .fixed = 16 }, .height = .{ .fixed = 20 }, .background = red }));
+    ui.write("bbb ccc ddd", .{});
+}
+
+fn declareLateFloat(ui: *Ui, _: TestProps) void {
+    ui.write("aaa bbb ", .{});
+    ui.close(ui.open(.{ .float = .right, .width = .{ .fixed = 30 }, .height = .{ .fixed = 20 }, .background = red }));
+    ui.write("ccc ddd eee", .{});
+}
+
+test "a float among a paragraph's runs leaves the line and goes to the top of its line, and the lines beside it are shortened (CSS 2.2 9.5.1)" {
+    {
+        var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareFloat), .{}, .{});
+        defer window.deinit();
+        try window.frame();
+        // "aaa " and the float fit on the first line, 32 and 16 of the 80,
+        // so the float goes to the top of that line and its left side, and
+        // the line starts after it. The second line, at 16, is beside it
+        // too, and the paragraph holds it.
+        const rects = rectsOf(&window);
+        try testing.expectEqual(Rect{ .w = 16, .h = 20 }, rects[4]);
+        try testing.expectEqual(Rect{ .w = 80, .h = 32 }, rects[1]);
+        const glyphs = try glyphRects(&window, testing.allocator);
+        defer testing.allocator.free(glyphs);
+        try testing.expectEqual(12, glyphs.len);
+        try testing.expectEqual(16, glyphs[0].x);
+        try testing.expectEqual(48, glyphs[3].x);
+        try testing.expectEqual(Rect{ .x = 16, .y = 16, .w = 8, .h = 12 }, glyphs[6]);
+        // It paints as a box does, where it stands.
+        const records = try window.renderer.records(testing.allocator);
+        defer testing.allocator.free(records);
+        var floated: ?Rect = null;
+        for (records) |record| {
+            if (record.kind == .quad and std.meta.eql(record.color, red)) floated = record.rect;
+        }
+        try testing.expectEqual(Rect{ .w = 16, .h = 20 }, floated.?);
+    }
+    {
+        var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareLateFloat), .{}, .{});
+        defer window.deinit();
+        try window.frame();
+        // "aaa bbb " takes 56 of the first line, which leaves no room for
+        // the float's 30, so it goes to the top of the second line, at 16,
+        // and the lines beside it end at 50.
+        const rects = rectsOf(&window);
+        try testing.expectEqual(Rect{ .x = 50, .y = 16, .w = 30, .h = 20 }, rects[4]);
+        const glyphs = try glyphRects(&window, testing.allocator);
+        defer testing.allocator.free(glyphs);
+        // "ccc" fits beside it, "ddd" goes to the third line, still beside
+        // it, and "eee" to the fourth, below it.
+        try testing.expectEqual(Rect{ .y = 16, .w = 8, .h = 12 }, glyphs[6]);
+        try testing.expectEqual(Rect{ .y = 32, .w = 8, .h = 12 }, glyphs[9]);
+        try testing.expectEqual(Rect{ .y = 48, .w = 8, .h = 12 }, glyphs[12]);
+    }
+}
+
+/// A paragraph whose float the test changes between frames.
+const Changing = struct {
+    pub const Props = struct { side: *const style.Float, width: *const f32 };
+
+    pub fn render(_: *Changing, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill });
+        defer ui.close(root);
+        const p = ui.openParagraph(.{ .width = .{ .fixed = 80 } }, .{});
+        defer ui.closeParagraph(p);
+        ui.styleText(.{ .size = 16 });
+        ui.close(ui.open(.{ .float = props.side.*, .width = .{ .fixed = props.width.* }, .height = .{ .fixed = 20 }, .background = red }));
+        ui.write("aaa bbb", .{});
+    }
+};
+
+test "a float among a paragraph's runs that changes its size or goes lays the lines out again" {
+    var side: style.Float = .left;
+    var width: f32 = 16;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Changing, .{ .side = &side, .width = &width }, .{});
+    defer window.deinit();
+    try window.frame();
+    const first_x = struct {
+        fn x(w: *TestWindow) !f32 {
+            const glyphs = try glyphRects(w, testing.allocator);
+            defer testing.allocator.free(glyphs);
+            return glyphs[0].x;
+        }
+    }.x;
+    try testing.expectEqual(16, try first_x(&window));
+    width = 24;
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(24, try first_x(&window));
+    // With no float, the empty box is an inline box again, of no width.
+    side = .none;
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(0, try first_x(&window));
+}
+
+fn declareSplitLink(ui: *Ui, _: TestProps) void {
+    ui.write("aaa ", .{});
+    const link = ui.open(.{ .id = .named("link"), .padding = .symmetric(4, 2), .background = blue, .clickable = true, .hover = .{ .background = .rgb(0xdddddd) } });
+    ui.write("bbb ccc", .{});
+    ui.close(link);
+    ui.write(" ddd", .{});
+}
+
+test "an inline box split across lines takes the pointer on its second line, and its look shows on every fragment" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Paragraph(declareSplitLink), .{}, .{});
+    // Its fragments are 32 to 60 across on the first line and 0 to 28 on
+    // the second, as the test of fragments above finds them, and the point
+    // is on the second alone.
+    const at: Point = .{ .x = 10, .y = 26 };
+    const found = hit.find(&driver.window.core, at, .pointer) orelse return error.TestExpectedHit;
+    try testing.expectEqual((try driver.find(.{ .id = .named("link") })).key, hit.keyOf(&driver.window.core, found));
+    try driver.act(&.{.{ .pointer_move = at }});
+    const records = try driver.window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var looked: std.ArrayList(Rect) = .empty;
+    defer looked.deinit(testing.allocator);
+    for (records) |record| {
+        if (record.kind == .quad and std.meta.eql(record.color, geometry.Color.rgb(0xdddddd))) try looked.append(testing.allocator, record.rect);
+    }
+    try testing.expectEqualSlices(Rect, &.{
+        .{ .x = 32, .y = -2, .w = 28, .h = 20 },
+        .{ .x = 0, .y = 14, .w = 28, .h = 20 },
+    }, looked.items);
     try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
 }
 

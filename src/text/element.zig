@@ -492,9 +492,12 @@ fn buildParagraph(
     root.element = 0;
     try shaped.boxes.append(own_gpa, root);
     try open.append(own_gpa, 0);
+    kept.floats.clearRetainingCapacity();
+    var floated_end: u32 = 0;
     // The anchor is the first element inside, and is no run.
     for (first + 2..ends[first]) |c| {
         const n: u32 = @intCast(c);
+        if (n < floated_end) continue;
         try closeBoxes(own_gpa, shaped, edges, open, ends, first, n);
         const box = open.items[open.items.len - 1];
         const offset: u32 = @intCast(shaped.text.items.len);
@@ -517,6 +520,25 @@ fn buildParagraph(
                 try shaped.text.appendSlice(own_gpa, tape.textBytes(run));
             },
             .box => {
+                const side = inline_layout.floatOf(tape, n);
+                if (side != .none) {
+                    // A float leaves the line, whose layout places it where
+                    // this unit stands (CSS 2.2 §9.5).
+                    try shaped.units.append(own_gpa, .{
+                        .element = n - first,
+                        .box = box,
+                        .first = 0,
+                        .end = 0,
+                        .is_atomic = true,
+                        .float = side,
+                        .text_start = offset,
+                        .text_end = offset + @as(u32, object_replacement.len),
+                    });
+                    try shaped.text.appendSlice(own_gpa, object_replacement);
+                    try kept.floats.append(own_gpa, n - first);
+                    floated_end = ends[n];
+                    continue;
+                }
                 var made: inline_layout.Box = if (boxRun(tape, n)) |run| try boxMetrics(system, gpa, run, scale) else shaped.boxes.items[box];
                 const margin = horizontalMargins(tape, n);
                 made.element = n - first;
@@ -563,7 +585,7 @@ fn buildParagraph(
         const unit = shaped.units.items[u];
         if (unit.is_atomic) {
             const node = first + unit.element;
-            const size = if (kinds[node] == .icon) iconSize(layouts[node]) else kept.sizes.items[unit.element - 1];
+            const size = if (unit.float != .none) geometry.Size{} else if (kinds[node] == .icon) iconSize(layouts[node]) else kept.sizes.items[unit.element - 1];
             const placeholder: text.ShapedGlyph = .{ .glyph = 0, .font = @fromBackingInt(0), .x = 0, .y = 0, .advance = size.w * scale, .cluster = 0 };
             try builder.addItem(own_gpa, unit.text_start, &.{placeholder});
             u += 1;
@@ -706,6 +728,7 @@ fn layOutParagraph(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32
     const kept = &paragraphs.kept.items[p];
     if (kept.laid_contents == kept.contents and kept.limit == limit and kept.text_align == declared.text_align) return;
     const content_view = kept.shaped.content();
+    if (kept.floats.items.len != 0 or kept.lines.float_sizes.items.len != 0) try setFloatSizes(own_gpa, kept, scale);
     try kept.lines.layOut(own_gpa, content_view, limit, declared.text_align);
     kept.laid_contents = kept.contents;
     kept.limit = limit;
@@ -723,6 +746,38 @@ fn layOutParagraph(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32
     }
     for (content_view.boxes[1..], kept.lines.box_rects.items[1..]) |box, rect| {
         if (rect.w >= 0) kept.placed.items[box.element - 1] = snapped(rect, scale);
+    }
+    if (kept.floats.items.len != 0) placeFloats(tape, kept, declared.node, scale);
+}
+
+/// Gives the lines of a paragraph the margin box of each float among its
+/// runs, in device pixels, as layout sized it. Out of line and asked for
+/// only by a paragraph that has floats or had them, so that one with none
+/// pays one test.
+noinline fn setFloatSizes(gpa: Allocator, kept: *inline_layout.Kept, scale: f32) Allocator.Error!void {
+    const sizes = &kept.lines.float_sizes;
+    sizes.clearRetainingCapacity();
+    try sizes.ensureTotalCapacity(gpa, kept.floats.items.len);
+    for (kept.floats.items) |offset| {
+        const extent: geometry.Size = if (offset - 1 < kept.float_extents.items.len) kept.float_extents.items[offset - 1] else .{};
+        sizes.appendAssumeCapacity(.{ .w = extent.w * scale, .h = extent.h * scale });
+    }
+}
+
+/// Puts each element of each float among a paragraph's runs where the
+/// paragraph's lines placed the float, from the corner of its content box,
+/// in logical pixels on device pixels: layout laid each float out from the
+/// corner of its margin box.
+noinline fn placeFloats(tape: *const Tape, kept: *inline_layout.Kept, paragraph: u32, scale: f32) void {
+    const ends = tape.nodes.items(.end);
+    for (kept.floats.items, kept.lines.own.items) |offset, area| {
+        const x = @round(area.left) / scale;
+        const y = @round(area.top) / scale;
+        for (offset..ends[paragraph + offset] - paragraph) |e| {
+            if (e - 1 >= kept.float_rects.items.len) break;
+            const rect = kept.float_rects.items[e - 1];
+            kept.placed.items[e - 1] = .{ .x = x + rect.x, .y = y + rect.y, .w = rect.w, .h = rect.h };
+        }
     }
 }
 

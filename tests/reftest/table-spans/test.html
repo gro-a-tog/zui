@@ -1,0 +1,26 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Cells that span columns and rows, from HTML's colspan and rowspan and
+   zui's column_span and row_span, in a table a sheet read at run time
+   styles: a wide cell widens the columns it spans by their largest widths,
+   and a tall one adds what its rows lack to its last row. */
+.page { padding: 10px }
+.table { display: table; border-spacing: 4px; background-color: #cbd5e1 }
+.row { display: table-row }
+.cell { display: table-cell; padding: 4px; background-color: #ffffff; vertical-align: top }
+.box { height: 10px; background-color: #6366f1 }
+.tall { height: 50px; background-color: #059669 }
+.w20 { width: 20px } .w30 { width: 30px } .w40 { width: 40px } .w120 { width: 120px } .w200 { width: 200px }
+</style>
+<div class="page">
+<table class="table"><tr class="row"><td class="cell" rowspan="2"><div class="box tall w30"></div></td><td class="cell" colspan="2"><div class="box w120"></div></td></tr><tr class="row"><td class="cell"><div class="box w20"></div></td><td class="cell"><div class="box w40"></div></td></tr><tr class="row"><td class="cell" colspan="3"><div class="box w200"></div></td></tr></table>
+</div>
