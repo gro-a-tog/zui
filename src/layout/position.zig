@@ -23,10 +23,12 @@
 //! steps that the paint loop of src/scene.zig carries out one after the
 //! other. A stacking context paints its own records, then the stacking
 //! contexts inside it whose `z-index` is negative, then its elements in
-//! flow in declaration order, then its floats in declaration order, each
-//! with what is inside it, then its positioned elements whose `z-index` is
-//! `auto` or zero in declaration order, then those whose `z-index` is
-//! positive: steps 1, 2, 3 to 7, 5, 8 and 9 of Appendix E. Each anchored
+//! flow, then its positioned elements whose `z-index` is `auto` or zero in
+//! declaration order, then those whose `z-index` is positive: steps 1, 2, 3
+//! to 7, 8 and 9 of Appendix E. In a tape with a float, a block container
+//! paints the backgrounds of its blocks in flow, then its floats, each with
+//! what is inside it, then the content of its lines: steps 4, 5 and 7.
+//! Each anchored
 //! element then paints, with what is inside it, in a run of its own, which
 //! src/scene.zig composes above every view: the top layer. A stacking context
 //! comes from a `z-index` on a positioned element or on a flex or grid
@@ -48,14 +50,14 @@
 //!
 //! Where zui departs from CSS:
 //!
-//! - Steps 3, 4, 6 and 7 of Appendix E are one: an element in flow paints
-//!   with everything in flow inside it, as a flex item paints
-//!   (css-flexbox-1 section 5.4), where a block container paints the
-//!   backgrounds of all its blocks before any text in them. The floats of
-//!   step 5 paint after all of it, so a float covers the text of a block
-//!   in flow where step 7 paints that text over it. A line box beside a
-//!   float is shortened, so the two meet only where content overflows.
-//!   A float inside a box that clips paints at the end of that box's run,
+//! - In a tape with no float, steps 3, 4, 6 and 7 of Appendix E are one:
+//!   an element in flow paints with everything in flow inside it, as a flex
+//!   item paints (css-flexbox-1 section 5.4), where a block container
+//!   paints the backgrounds of all its blocks before any text in them. Only
+//!   a float can come between the two, and a tape with one paints them
+//!   apart. Step 6, inline-level boxes that make a stacking context of
+//!   their own, paints within step 7, in tree order.
+//! - A float inside a box that clips paints at the end of that box's run,
 //!   inside its clip, where step 5 paints it with the stacking context's
 //!   other floats.
 //! - A view is a stacking context: a `z-index` orders the elements of its
@@ -81,6 +83,7 @@ const Allocator = std.mem.Allocator;
 const geometry = @import("../geometry.zig");
 const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
+const inline_layout = @import("inline.zig");
 const layout = @import("../layout.zig");
 const anchor = @import("../overlay/anchor.zig");
 const Point = geometry.Point;
@@ -1249,49 +1252,160 @@ const Planner = struct {
         }
     }
 
-    /// `flow` for a tape with a float. A box that clips walks the elements
-    /// inside it as a flow of its own, so that the floats inside it paint
-    /// at the end of its run.
+    /// `flow` for a tape with a float, in the order of CSS 2.2 Appendix E:
+    /// inside a block container, the backgrounds of the blocks in flow of
+    /// its block formatting context (step 4), then its floats, each as
+    /// though it made a stacking context (step 5), then the content of its
+    /// lines (step 7). An element whose parent lays it out as a flex, a
+    /// grid or a table item, an atomic inline, and a box that clips paint
+    /// whole, as css-flexbox-1 section 5.4 paints a flex item, and a box
+    /// that clips paints in step 4, with the floats inside it at the end
+    /// of its run.
     fn flowAroundFloats(planner: *Planner, n: u32, alpha: f32) Allocator.Error!void {
-        const scratch = planner.scratch;
         const tape = planner.tape;
-        const ends = tape.nodes.items(.end);
+        if (isParagraphBox(tape, n)) return planner.inlineContent(n, alpha);
+        if (!isBlockContainer(tape, n)) return planner.items(n, alpha);
+        const scratch = planner.scratch;
         const mark = scratch.floats.items.len;
+        try planner.blockBackgrounds(n, alpha);
+        // The floats this walk set aside, each of which may set aside more
+        // and paint them before it returns.
+        var f = mark;
+        while (f < scratch.floats.items.len) : (f += 1) try planner.whole(scratch.floats.items[f], alpha);
+        scratch.floats.shrinkRetainingCapacity(mark);
+        try planner.blockForeground(n, alpha);
+    }
+
+    /// Whether the walk passes over element `i` and everything inside it:
+    /// a stacked element, which its stacking context paints, and one whose
+    /// `display` is `none`.
+    fn isSkipped(planner: *const Planner, i: u32) bool {
+        const scratch = planner.scratch;
+        return scratch.member.items[i] != none or scratch.isHidden(planner.tape.nodes.items(.end), i);
+    }
+
+    /// Paints element `c` and everything inside it, inside its clip, as
+    /// though it made a stacking context.
+    fn whole(planner: *Planner, c: u32, alpha: f32) Allocator.Error!void {
+        try planner.own(c, alpha);
+        const clips = planner.scratch.clip_of.items[c] != none;
+        if (clips) try planner.step(.open, c);
+        try planner.flowAroundFloats(c, alpha);
+        if (clips) try planner.step(.close, 0);
+    }
+
+    /// Paints each child of `n`, which lays them out as items, whole.
+    fn items(planner: *Planner, n: u32, alpha: f32) Allocator.Error!void {
+        const ends = planner.tape.nodes.items(.end);
+        var c = n + 1;
+        while (c < ends[n]) : (c = ends[c]) {
+            if (!planner.isSkipped(c)) try planner.whole(c, alpha);
+        }
+    }
+
+    /// Step 4 inside block container `n`: the backgrounds of its blocks in
+    /// flow and of those inside them, in tree order, which sets the floats
+    /// among them aside, and those among the runs of its paragraphs.
+    fn blockBackgrounds(planner: *Planner, n: u32, alpha: f32) Allocator.Error!void {
+        const tape = planner.tape;
+        const scratch = planner.scratch;
+        const nodes = tape.nodes.slice();
+        const ends = nodes.items(.end);
+        const kinds = nodes.items(.kind);
+        var c = n + 1;
+        while (c < ends[n]) : (c = ends[c]) {
+            if (planner.isSkipped(c)) continue;
+            if (isFloating(tape, c)) {
+                try scratch.floats.append(scratch.gpa, c);
+                continue;
+            }
+            if (kinds[c] != .box) continue;
+            if (scratch.clip_of.items[c] != none) {
+                try planner.whole(c, alpha);
+                continue;
+            }
+            try planner.own(c, alpha);
+            if (isParagraphBox(tape, c)) {
+                try planner.paragraphFloats(c);
+            } else if (isBlockContainer(tape, c) or flexboxOf(tape, c).display == .contents) {
+                try planner.blockBackgrounds(c, alpha);
+            }
+        }
+    }
+
+    /// Sets aside the floats among the runs of paragraph `n`.
+    fn paragraphFloats(planner: *Planner, n: u32) Allocator.Error!void {
+        const scratch = planner.scratch;
+        const ends = planner.tape.nodes.items(.end);
         var i = n + 1;
         while (i < ends[n]) {
-            if (scratch.member.items[i] != none or scratch.isHidden(ends, i)) {
-                i = ends[i];
-                continue;
-            }
-            if (isFloating(tape, i)) {
+            if (!planner.isSkipped(i) and inline_layout.floatOf(planner.tape, i) != .none) {
                 try scratch.floats.append(scratch.gpa, i);
-                i = ends[i];
-                continue;
-            }
-            try planner.own(i, alpha);
-            if (scratch.clip_of.items[i] != none) {
-                try planner.step(.open, i);
-                try planner.flowAroundFloats(i, alpha);
-                try planner.step(.close, 0);
                 i = ends[i];
                 continue;
             }
             i += 1;
         }
-        // The floats this walk set aside, each of which may set aside more
-        // and paint them before it returns.
-        var f = mark;
-        while (f < scratch.floats.items.len) : (f += 1) {
-            const float = scratch.floats.items[f];
-            try planner.own(float, alpha);
-            const clips = scratch.clip_of.items[float] != none;
-            if (clips) try planner.step(.open, float);
-            try planner.flowAroundFloats(float, alpha);
-            if (clips) try planner.step(.close, 0);
+    }
+
+    /// Step 7 inside block container `n`: the content of the lines of its
+    /// paragraphs, its texts and the views it mounts, and the items of the
+    /// flex, grid and table containers among its blocks, in tree order.
+    fn blockForeground(planner: *Planner, n: u32, alpha: f32) Allocator.Error!void {
+        const tape = planner.tape;
+        const nodes = tape.nodes.slice();
+        const ends = nodes.items(.end);
+        const kinds = nodes.items(.kind);
+        var c = n + 1;
+        while (c < ends[n]) : (c = ends[c]) {
+            if (planner.isSkipped(c) or isFloating(tape, c)) continue;
+            if (kinds[c] != .box) {
+                try planner.whole(c, alpha);
+            } else if (planner.scratch.clip_of.items[c] != none) {
+                // Step 4 painted it whole.
+            } else if (isParagraphBox(tape, c)) {
+                try planner.inlineContent(c, alpha);
+            } else if (isBlockContainer(tape, c) or flexboxOf(tape, c).display == .contents) {
+                try planner.blockForeground(c, alpha);
+            } else {
+                try planner.flowAroundFloats(c, alpha);
+            }
         }
-        scratch.floats.shrinkRetainingCapacity(mark);
+    }
+
+    /// The content of paragraph `n` in tree order: its inline boxes, its
+    /// runs, and its atomic inlines and boxes that clip whole, leaving out
+    /// the floats among its runs, which step 5 painted.
+    fn inlineContent(planner: *Planner, n: u32, alpha: f32) Allocator.Error!void {
+        const tape = planner.tape;
+        const nodes = tape.nodes.slice();
+        const ends = nodes.items(.end);
+        const kinds = nodes.items(.kind);
+        var i = n + 1;
+        while (i < ends[n]) {
+            if (planner.isSkipped(i) or inline_layout.floatOf(tape, i) != .none) {
+                i = ends[i];
+                continue;
+            }
+            if (kinds[i] == .box and (planner.scratch.clip_of.items[i] != none or inline_layout.isAtomic(tape, i))) {
+                try planner.whole(i, alpha);
+                i = ends[i];
+                continue;
+            }
+            try planner.own(i, alpha);
+            i += 1;
+        }
     }
 };
+
+/// Whether element `n` of `tape` is a paragraph: a box whose first child is
+/// the anchor of a paragraph, as `inline_layout.floatOf` tells one.
+fn isParagraphBox(tape: *const Tape, n: u32) bool {
+    const nodes = tape.nodes.slice();
+    const kinds = nodes.items(.kind);
+    if (kinds[n] != .box or n + 1 >= nodes.items(.end)[n] or kinds[n + 1] != .text) return false;
+    return tape.texts.items[nodes.items(.payload)[n + 1]].max_lines == Tape.paragraph_lines;
+}
 
 /// Whether some element of `tape` declares a float, which paint then orders
 /// by `plan`. A tape that no layout found a float in has no scratch for

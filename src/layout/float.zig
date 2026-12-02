@@ -523,6 +523,38 @@ test "a float among a paragraph's runs shrinks to fit the paragraph's width, and
     try testing.expectEqual(Rect{ .y = 16, .w = 100, .h = 32 }, rectsOf(&window)[4]);
 }
 
+const float_blue: geometry.Color = .rgb(0x3b82f6);
+const block_green: geometry.Color = .rgb(0x86efac);
+
+fn declareUnderText(ui: *Ui) void {
+    ui.close(ui.open(box(60, 40, .{ .float = .left, .margin = .{ .right = .{ .fixed = -30 } }, .background = float_blue })));
+    ui.close(ui.open(box(100, 10, .{ .display = .block, .background = block_green })));
+    const p = ui.openParagraph(.{}, .{});
+    defer ui.closeParagraph(p);
+    ui.write("aaa", .{});
+}
+
+test "a float paints over the backgrounds of the blocks after it and under their text (CSS 2.2 Appendix E, steps 4, 5 and 7)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Flow(declareUnderText), .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    // The float's margin box ends at 30, so the paragraph's line starts
+    // there, over the float's right half.
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var green: ?usize = null;
+    var blue: ?usize = null;
+    var glyph: ?usize = null;
+    for (records, 0..) |record, i| {
+        if (record.kind == .quad and std.meta.eql(record.color, block_green)) green = i;
+        if (record.kind == .quad and std.meta.eql(record.color, float_blue)) blue = i;
+        if (record.kind == .glyph and glyph == null) glyph = i;
+    }
+    try testing.expectEqual(30, records[glyph.?].rect.x);
+    try testing.expect(green.? < blue.?);
+    try testing.expect(blue.? < glyph.?);
+}
+
 /// Blocks in flow, which overlap a float where nothing clears it, where a
 /// flex container would start a formatting context and stand clear of it.
 fn declareClearance(ui: *Ui) void {
