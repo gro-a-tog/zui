@@ -720,6 +720,14 @@ const Script = struct {
             defer window.requests_len = 0;
             return window.requests[0..window.requests_len];
         }
+
+        /// The one request `control` was handed since the last call, and
+        /// fails when there was none or more than one.
+        fn takeRequest(window: *Window) !windowing.Request {
+            const asked = window.takeRequests();
+            try testing.expectEqual(1, asked.len);
+            return asked[0];
+        }
     };
 
     /// The displays a test says the platform knows.
@@ -2371,15 +2379,15 @@ test "zui draws the title bar while the decorations are its own, and its bar and
 
     // A drag of the bar starts a move once it has gone far enough.
     try wake(&app, &.{ frameReady(0), pointerMoved(0, 100, 10), leftButton(0, 100, 10, true), pointerMoved(0, 140, 30) });
-    try testing.expectEqual(.move, std.meta.activeTag(platform.takeRequests()[0]));
+    try testing.expectEqual(.move, std.meta.activeTag((try platform.takeRequest())));
     try wake(&app, &.{ leftButton(0, 140, 30, false), frameReady(0) });
     _ = platform.takeRequests();
 
     // A double click maximizes, and a right click opens the window menu.
     try wake(&app, &(click(0, 100, 10) ++ click(0, 100, 10)));
-    try testing.expectEqual(true, platform.takeRequests()[0].maximized);
+    try testing.expectEqual(true, (try platform.takeRequest()).maximized);
     try wake(&app, &.{ pointerMoved(0, 120, 12), rightButton(0, 120, 12, true), rightButton(0, 120, 12, false) });
-    try testing.expectEqual(geometry.Point{ .x = 120, .y = 12 }, platform.takeRequests()[0].menu);
+    try testing.expectEqual(geometry.Point{ .x = 120, .y = 12 }, (try platform.takeRequest()).menu);
 
     // The close button asks the root's body, which lets the window close.
     try wake(&app, &.{frameReady(0)});
@@ -2397,11 +2405,11 @@ test "a drag of an edge resizes a window whose decorations are zui's, unless it 
     try wake(&app, &.{ resized(0, 400, 300), stateChanged(0, .{ .decorations = .client }) });
     try wake(&app, &.{frameReady(0)});
     try wake(&app, &.{ pointerMoved(0, 399, 150), leftButton(0, 399, 150, true), pointerMoved(0, 420, 150) });
-    try testing.expectEqual(windowing.ResizeEdge.right, platform.takeRequests()[0].resize);
+    try testing.expectEqual(windowing.ResizeEdge.right, (try platform.takeRequest()).resize);
     try testing.expectEqual(.e_resize, window.cursor);
     try wake(&app, &.{ leftButton(0, 420, 150, false), frameReady(0) });
     try wake(&app, &.{ pointerMoved(0, 399, 299), leftButton(0, 399, 299, true), pointerMoved(0, 420, 320) });
-    try testing.expectEqual(windowing.ResizeEdge.bottom_right, platform.takeRequests()[0].resize);
+    try testing.expectEqual(windowing.ResizeEdge.bottom_right, (try platform.takeRequest()).resize);
     try wake(&app, &.{ leftButton(0, 420, 320, false), frameReady(0) });
 
     try wake(&app, &.{stateChanged(0, .{ .decorations = .client, .maximized = true })});
