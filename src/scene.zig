@@ -1118,6 +1118,15 @@ fn prepareTables(tape: *Tape, scale: f32) Allocator.Error!bool {
     return tables.preparePaint(tape, scale);
 }
 
+/// How many records element `n` of `tape` paints its background with, when
+/// it is a part of a table that paints it under each cell it holds, or
+/// null for any other element.
+pub fn tablePieces(tape: *const Tape, n: u32) ?u32 {
+    const tables = substitutesOf(tape) orelse return null;
+    const substitute = tables.substituteOf(n) orelse return null;
+    return if (substitute.kind == .cells) substitute.backgroundCount() else null;
+}
+
 /// What the elements of the tables of `tape` paint in place of what they
 /// declared, once `prepareTables` found some, or null.
 fn substitutesOf(tape: *const Tape) ?*const css_table.Scratch {
@@ -1149,8 +1158,10 @@ noinline fn paintTabled(
 /// Appends the records of an element of a table that paints `substitute`
 /// in place of its declared background and border, with `look` its paint
 /// columns, and makes room first for them and for `room` records more.
-/// An element with a look has a first record, which the look rewrites.
-/// Returns a rectangle that holds what the records draw, or null.
+/// An element with a look has as many records first as
+/// `Substitute.backgroundCount` says, which the look rewrites: one, or one
+/// for each cell that a row, a group or a column paints its background
+/// under. Returns a rectangle that holds what the records draw, or null.
 fn paintSubstitute(
     gpa: Allocator,
     segment: *Segment,
@@ -1161,7 +1172,7 @@ fn paintSubstitute(
     room: usize,
 ) Allocator.Error!?Rect {
     const borders = tables.segments.items[substitute.first..substitute.end];
-    try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + 1 + borders.len + room);
+    try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + substitute.backgroundCount() + borders.len + room);
     var drawn: ?Rect = null;
     switch (substitute.kind) {
         .hidden => if (has_look) segment.records.appendAssumeCapacity(.quad(.{ .rect = .{} })),
@@ -1169,12 +1180,39 @@ fn paintSubstitute(
             segment.records.appendAssumeCapacity(.quad(.{ .rect = substitute.rect, .background = look.background, .corner_radii = look.radius }));
             drawn = substitute.rect;
         },
+        .cells => if (has_look or look.background.a != 0) {
+            const pieces = tables.pieces.items[substitute.first_piece..substitute.end_piece];
+            if (pieces.len == 0) segment.records.appendAssumeCapacity(.quad(.{ .rect = .{} }));
+            for (pieces) |piece| {
+                segment.records.appendAssumeCapacity(.quad(.{ .rect = piece, .background = look.background }));
+                drawn = if (drawn) |inside| hull(inside, piece) else piece;
+            }
+        },
     }
     for (borders) |border| {
-        segment.records.appendAssumeCapacity(.quad(.{ .rect = border.rect, .background = border.color }));
+        segment.records.appendAssumeCapacity(collapsedBorder(border));
         drawn = if (drawn) |inside| hull(inside, border.rect) else border.rect;
     }
     return drawn;
+}
+
+/// The record of a piece of a collapsed border: a quad that `border`
+/// fills, or, of another style than `solid`, a quad with no background
+/// whose top side, along a row line, or left side, down a column line, is
+/// as thick as the quad and draws in that style, which `Record.styledQuad`
+/// draws as css-backgrounds-3 §border-style draws a side.
+fn collapsedBorder(border: css_table.Segment) Record {
+    if (border.style == .solid) return .quad(.{ .rect = border.rect, .background = border.color });
+    var styles: style.BorderStyles = .all(.hidden);
+    var widths: geometry.Edges = .{};
+    if (border.is_down) {
+        styles.left = border.style;
+        widths.left = border.rect.w;
+    } else {
+        styles.top = border.style;
+        widths.top = border.rect.h;
+    }
+    return .styledQuad(.{ .rect = border.rect, .border_color = border.color, .border_widths = widths }, styles);
 }
 
 /// The substitutes of a tape's tables in the order of their elements, met
