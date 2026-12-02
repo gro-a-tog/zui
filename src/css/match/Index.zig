@@ -269,12 +269,14 @@ pub fn hasDeclarations(index: *const Index, rule: u32) bool {
 }
 
 /// Whether a group rule nested in a style rule hands the declarations
-/// directly inside it to what that style rule matches. Every other group
-/// rule there waits for the lanes that decide it, and `@scope` is not
-/// filed.
+/// directly inside it to what that style rule matches: a nested
+/// `@starting-style` hands them on for the style an element's transitions
+/// start from. Every other group rule there waits for the lanes that decide
+/// it, and `@scope` is not filed.
 fn isNestingGroup(at: Sheet.AtRule) bool {
     return switch (at) {
         .media, .supports, .container, .layer => true,
+        .starting_style => true,
         else => false,
     };
 }

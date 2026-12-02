@@ -333,6 +333,47 @@ fn markPaint(core: *Core, row: u32) Allocator.Error!void {
     marks.paint = true;
 }
 
+/// What a table reads of its captions and cells that CSS inherits:
+/// `caption-side` (CSS 2.2 §17.4.1) and `empty-cells` (§17.6.1.1). Each
+/// field's default is CSS's initial value.
+pub const TableValues = struct {
+    caption_side: style.CaptionSide = .top,
+    empty_cells: style.EmptyCells = .show,
+};
+
+/// Writes into `out` the `TableValues` each element of a tape takes: what it
+/// declares of each, or else what the element around it takes, and the
+/// initial values at the first element of the view. `ends` holds each
+/// element's end, and `index` each element's record in `flexboxes`, which
+/// holds what it declares, or `Tape.Flexbox.none`. A table and the parts
+/// it holds are always in one tape, since a slot is no part of a table, so
+/// the walk needs no group: one pass over the elements, with those that
+/// declare either kept by where they end, as
+/// `text.element.assignDirections` hands a direction down.
+pub fn handDownTable(ends: []const u32, index: []const u32, flexboxes: []const Tape.Flexbox, out: []TableValues) void {
+    const Open = struct { end: u32, values: TableValues };
+    var open: [64]Open = undefined;
+    var depth: usize = 0;
+    for (out, 0..) |*taken, i| {
+        while (depth > 0 and open[depth - 1].end <= i) depth -= 1;
+        var values: TableValues = if (depth > 0) open[depth - 1].values else .{};
+        if (index[i] != Tape.Flexbox.none) {
+            const record = flexboxes[index[i]];
+            if (record.caption_side != null or record.empty_cells != null) {
+                values = .{
+                    .caption_side = record.caption_side orelse values.caption_side,
+                    .empty_cells = record.empty_cells orelse values.empty_cells,
+                };
+                // Past the room, the deepest stays as it was declared.
+                if (depth == open.len) depth -= 1;
+                open[depth] = .{ .end = ends[i], .values = values };
+                depth += 1;
+            }
+        }
+        taken.* = values;
+    }
+}
+
 const testing = std.testing;
 const geometry = @import("geometry.zig");
 const Ui = @import("Ui.zig");

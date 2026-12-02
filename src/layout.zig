@@ -363,14 +363,15 @@ const Columns = struct {
     }
 
     /// Whether element `n` stacks its children as blocks, as `block` lays
-    /// them out: a box whose `display` is `block` or `flow_root`, or the
-    /// first element when it is `contents`, as css-display-3 makes the
-    /// root, and which a grid template does not make a grid container.
+    /// them out: a box whose `display` is `block` or `flow_root`, a part of
+    /// a table that no table places, as `style.Display.isBlockOrPart` says,
+    /// or the first element when it is `contents`, as css-display-3 makes
+    /// the root, and which a grid template does not make a grid container.
     fn isBlock(columns: Columns, n: usize) bool {
         const index = columns.flexbox[n];
         if (index == Tape.Flexbox.none or columns.kind[n] != .box) return false;
         const display = columns.flexboxes[index].display;
-        if (!display.isBlockContainer() and !(n == 0 and display == .contents)) return false;
+        if (!display.isBlockOrPart() and !(n == 0 and display == .contents)) return false;
         const record = if (columns.grid.len == 0) null else columns.gridOf(n);
         return record == null or record.?.template == null;
     }
@@ -2207,7 +2208,7 @@ fn Pass(
         /// hold nothing the table does not place.
         fn tablePartArrange(pass: Self, comptime axis: Axis, n: usize, start: f32, inner: f32) Error!bool {
             switch (pass.tables.?.placeOf(n).role) {
-                .none, .content => return false,
+                .none, .content, .block => return false,
                 .table, .host => try pass.tableArrange(axis, n),
                 .cell => try pass.cellArrange(axis, n),
                 .caption => try pass.blockArrange(axis, n, start, inner),

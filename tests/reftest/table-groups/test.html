@@ -13,9 +13,10 @@ body { display: flex; flex-direction: column; align-items: flex-start; }
    is declared first and goes last, the header is declared after the body
    and goes first, and a column group, a column, the groups and a row paint
    their backgrounds under the cells, in the order CSS 2.2 section 17.5.1
-   layers them. The cells in the middle column paint none of their own. */
+   layers them, under each cell and not in the spacing between the cells.
+   The cells in the middle column paint none of their own. */
 .page { padding: 10px }
-.table { display: table; background-color: #f1f5f9 }
+.table { display: table; border-spacing: 3px; background-color: #f1f5f9 }
 .cols { display: table-column-group; background-color: #fde68a }
 .col { display: table-column }
 .mid { background-color: #bbf7d0 }

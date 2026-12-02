@@ -1,0 +1,44 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Collapsed borders in each style from a sheet read at run time, each
+   edge drawn in the style that won it (CSS 2.2 sections 17.6.2.1 and
+   17.6.3): dashed, dotted and double lines, groove and ridge, and inset
+   and outset, which a collapsed border draws as ridge and groove. A cell's
+   background reaches under the halves of its borders, so the gaps of a
+   dashed border show it. The last table gives one cell a double border
+   wider than the solid ones around it, which wins its four edges. The
+   wide cell is the table's last, since zui paints the collapsed borders
+   before the last cell's content, where WebKit paints them over it. The
+   dashed table's boxes are 26 by 16, so that every dash starts and ends on
+   a whole pixel: WebKit draws a dashed line with no antialiasing, and zui
+   blends a pixel that a dash covers in part. */
+.page { padding: 8px; gap: 10px }
+.line { flex-direction: row; gap: 12px }
+.table { display: table; border-collapse: collapse; background-color: #f1f5f9 }
+.row { display: table-row }
+.cell { display: table-cell; background-color: #fef3c7; vertical-align: top }
+.box { width: 24px; height: 12px; background-color: #94a3b8 }
+.dashed .cell { border: 4px dashed #2563eb }
+.dashed .box { width: 26px; height: 16px }
+.dotted .cell { border: 4px dotted #dc2626 }
+.double .cell { border: 6px double #16a34a }
+.groove .cell { border: 6px groove #f59e0b }
+.ridge .cell { border: 6px ridge #8b5cf6 }
+.inset .cell { border: 6px inset #0ea5e9 }
+.outset .cell { border: 6px outset #ec4899 }
+.mixed .cell { border: 2px solid #475569 }
+.mixed .cell.wide { border: 6px double #b91c1c; background-color: #fee2e2 }
+</style>
+<div class="page">
+<div class="line"><div class="table dashed"><div class="row"><div class="cell"><div class="box"></div></div><div class="cell"><div class="box"></div></div></div><div class="row"><div class="cell"><div class="box"></div></div><div class="cell"><div class="box"></div></div></div></div><div class="table dotted"><div class="row"><div class="cell"><div class="box"></div></div><div class="cell"><div class="box"></div></div></div><div class="row"><div class="cell"><div class="box"></div></div><div class="cell"><div class="box"></div></div></div></div><div class="table double"><div class="row"><div class="cell"><div class="box"></div></div><div class="cell"><div class="box"></div></div></div><div class="row"><div class="cell"><div class="box"></div></div><div class="cell"><div class="box"></div></div></div></div><div class="table groove"><div class="row"><div class="cell"><div class="box"></div></div><div class="cell"><div class="box"></div></div></div><div class="row"><div class="cell"><div class="box"></div></div><div class="cell"><div class="box"></div></div></div></div></div>
+<div class="line"><div class="table ridge"><div class="row"><div class="cell"><div class="box"></div></div><div class="cell"><div class="box"></div></div></div><div class="row"><div class="cell"><div class="box"></div></div><div class="cell"><div class="box"></div></div></div></div><div class="table inset"><div class="row"><div class="cell"><div class="box"></div></div><div class="cell"><div class="box"></div></div></div><div class="row"><div class="cell"><div class="box"></div></div><div class="cell"><div class="box"></div></div></div></div><div class="table outset"><div class="row"><div class="cell"><div class="box"></div></div><div class="cell"><div class="box"></div></div></div><div class="row"><div class="cell"><div class="box"></div></div><div class="cell"><div class="box"></div></div></div></div><div class="table mixed"><div class="row"><div class="cell"><div class="box"></div></div><div class="cell"><div class="box"></div></div><div class="cell"><div class="box"></div></div></div><div class="row"><div class="cell"><div class="box"></div></div><div class="cell"><div class="box"></div></div><div class="cell"><div class="box"></div></div></div><div class="row"><div class="cell"><div class="box"></div></div><div class="cell"><div class="box"></div></div><div class="cell wide"><div class="box"></div></div></div></div></div>
+</div>
