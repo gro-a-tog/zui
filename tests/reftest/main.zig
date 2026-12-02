@@ -34,7 +34,12 @@
 //!
 //! A page whose `<meta name="input" content="...">` holds steps has them
 //! done to both sides before the pictures are taken, as `pageInput` reads
-//! them, so that a test can show what hover, press and focus match.
+//! them, so that a test can show what hover, press, a click and focus
+//! match. A step `wait <ms>` holds both sides that long into what the steps
+//! before it started: zui's window takes a frame on a clock moved on by
+//! that much, and `reference.py` pauses WebKit's transitions and
+//! animations at that time, so that a page shows a transition at a sampled
+//! time.
 //!
 //! A test whose two sides differ for a reason zui has yet to fix declares
 //! `pub const known_difference`, a sentence that says the reason. The run
@@ -292,16 +297,20 @@ fn pagePreferences(comptime name: []const u8) zui.css.query.Preferences {
 }
 
 /// A step of a page's input: put the pointer at a point, put it there and
-/// hold the left button down, or press Tab.
+/// hold the left button down, click there, press Tab, or let a number of
+/// milliseconds pass.
 const Step = union(enum) {
     move: zui.geometry.Point,
     press: zui.geometry.Point,
+    click: zui.geometry.Point,
     tab,
+    wait: u32,
 };
 
 /// The steps of the `<meta name="input" content="...">` of test `name`'s
-/// page, split by `;`: `move <x> <y>`, `press <x> <y>` and `tab`, with whole
-/// pixels. `reference.py` reads the same line and does the same to WebKit.
+/// page, split by `;`: `move <x> <y>`, `press <x> <y>`, `click <x> <y>` and
+/// `tab`, with whole pixels, and `wait <ms>`. `reference.py` reads the same
+/// line and does the same to WebKit.
 fn pageInput(comptime name: []const u8) []const Step {
     comptime {
         const page = @embedFile(name ++ "/test.html");
@@ -314,12 +323,15 @@ fn pageInput(comptime name: []const u8) []const Step {
         while (parts.next()) |part| {
             var words = std.mem.tokenizeScalar(u8, part, ' ');
             const verb = words.next() orelse continue;
-            const step: Step = if (std.mem.eql(u8, verb, "tab")) .tab else point: {
+            const step: Step = if (std.mem.eql(u8, verb, "tab")) .tab else if (std.mem.eql(u8, verb, "wait")) .{
+                .wait = std.fmt.parseInt(u32, words.next() orelse @compileError(name ++ ": " ++ part ++ " needs a time"), 10) catch @compileError(name ++ ": " ++ part),
+            } else point: {
                 const x = std.fmt.parseInt(u16, words.next() orelse @compileError(name ++ ": " ++ part ++ " needs a point"), 10) catch @compileError(name ++ ": " ++ part);
                 const y = std.fmt.parseInt(u16, words.next() orelse @compileError(name ++ ": " ++ part ++ " needs a point"), 10) catch @compileError(name ++ ": " ++ part);
                 const at: zui.geometry.Point = .{ .x = x, .y = y };
                 if (std.mem.eql(u8, verb, "move")) break :point .{ .move = at };
                 if (std.mem.eql(u8, verb, "press")) break :point .{ .press = at };
+                if (std.mem.eql(u8, verb, "click")) break :point .{ .click = at };
                 @compileError(name ++ "/test.html: no input step is named " ++ verb);
             };
             steps = steps ++ .{step};
@@ -330,16 +342,32 @@ fn pageInput(comptime name: []const u8) []const Step {
 }
 
 /// Does `steps` to `window`, and draws frames until it needs none, as an
-/// app draws one for each that a change asks for.
+/// app draws one for each that a change asks for. The window's clock starts
+/// at zero, and each `wait` draws the frame of what came before it, moves
+/// the clock on and draws the frame of that time, as an app does when the
+/// platform takes a frame.
 fn act(window: anytype, steps: []const Step) !void {
     if (steps.len == 0) return;
+    var now: Io.Timestamp = .zero;
     for (steps) |step| switch (step) {
         .move => |at| try window.dispatch(.{ .pointer_move = at }),
         .press => |at| {
             try window.dispatch(.{ .pointer_move = at });
             try window.dispatch(.{ .pointer_button = .{ .position = at, .button = .left, .pressed = true } });
         },
+        .click => |at| {
+            try window.dispatch(.{ .pointer_move = at });
+            try window.dispatch(.{ .pointer_button = .{ .position = at, .button = .left, .pressed = true } });
+            try window.dispatch(.{ .pointer_button = .{ .position = at, .button = .left, .pressed = false } });
+        },
         .tab => try window.dispatch(.{ .key = .{ .keystroke = .{ .key = .tab }, .pressed = true, .repeat = false } }),
+        .wait => |milliseconds| {
+            try window.frame();
+            now = now.addDuration(.fromMilliseconds(milliseconds));
+            try window.runTimers(now);
+            try window.runFrameTimers();
+            try window.frame();
+        },
     };
     for (0..4) |_| {
         try window.frame();
