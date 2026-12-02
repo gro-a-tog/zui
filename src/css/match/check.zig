@@ -272,7 +272,7 @@ pub const Context = struct {
     fn matchLeft(context: *Context, complex: Index.Complex, left: ?u32, element: tree.Element, scope: Scope) Result {
         if (left) |at| return context.matchFrom(complex, at, element, scope);
         const is_match = switch (complex.lead) {
-            .none => unreachable,
+            .none, .scope => unreachable,
             .parent => context.matchesNesting(element, scope),
             .anchor => std.meta.eql(element, scope.anchor.?),
         };

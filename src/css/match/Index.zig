@@ -164,6 +164,11 @@ pub const Lead = enum(u8) {
     parent,
     /// The element whose `:has()` holds the selector.
     anchor,
+    /// Of a list alone, never of a complex selector: the rules inside
+    /// `@scope`, whose selector that starts with a combinator relates to the
+    /// scoping root, which `&` there names, and one that does not stands
+    /// alone (css-cascade-6 §scope-syntax).
+    scope,
 };
 
 pub const Compound = struct {
@@ -552,7 +557,7 @@ const Builder = struct {
         @memset(b.complexes, .empty);
         for (b.sheet.rules, 0..) |rule, i| {
             if (rule.kind != .style) continue;
-            const lead: Lead = if (b.parents[i] != none) .parent else .none;
+            const lead: Lead = if (b.parents[i] != none) .parent else if (b.is_scoped.isSet(i)) .scope else .none;
             try b.fileList(rule.selectors, lead);
         }
         for (b.scopes) |known| {
@@ -611,6 +616,7 @@ const Builder = struct {
         const lead: Lead = switch (list_lead) {
             .none => .none,
             .anchor => .anchor,
+            .scope => if (lead_combinator != null) .parent else .none,
             .parent => if (lead_combinator != null or !has_nesting) .parent else .none,
         };
         if (lead != .none) b.compounds.items[first].combinator = lead_combinator orelse .descendant;

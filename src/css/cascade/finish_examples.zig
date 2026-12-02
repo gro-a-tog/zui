@@ -312,3 +312,14 @@ test "a style() query in a view whose body does not run is asked again when a cu
     try testing.expectEqual(Edges.all(5), window.core.views.items(.tape)[titled].nodes.items(.layout)[0].padding);
     try testing.expectEqual(renders, window.core.views.items(.renders)[titled]);
 }
+
+test "a selector inside @scope that starts with a combinator relates to the scoping root (css-cascade-6 §scope-syntax)" {
+    var window = try examples.open(&scoped_root,
+        \\@scope (.card) { > .title { padding: 6px } > .content > .title { margin: 1px } }
+    );
+    defer window.deinit();
+    try testing.expectEqual(Edges.all(6), examples.computed(&window, .named("title")).padding);
+    try testing.expectEqual(Edges.all(0), examples.computed(&window, .named("inner")).padding);
+    try testing.expectEqual(style.Length{ .fixed = 1 }, examples.computed(&window, .named("inner")).margin_top);
+    try testing.expectEqual(Edges.all(0), examples.computed(&window, .named("outside")).padding);
+}
