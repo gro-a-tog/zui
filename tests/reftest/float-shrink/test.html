@@ -1,0 +1,18 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+@font-face { font-family: Inter; font-style: italic; font-weight: 100 900; src: url("InterVariable-Italic.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+div { display: block; box-sizing: border-box; flex-shrink: 0; }
+p { display: block; margin: 0; box-sizing: border-box; }
+.l { float: left; }
+.r { float: right; }
+</style>
+<div style="display: flow-root; width: 300px; padding: 10px; background: #f1f5f9">
+  <div class="l" style="padding: 6px 10px; margin-right: 8px; background: #dbeafe">Badge</div>
+  <p>The float fits its word, and these lines start past its right edge, which falls between two pixels.</p>
+  <div class="r" style="max-width: 150px; padding: 6px; margin: 8px 0 0 8px; background: #fde68a"><p>A float whose text is wider than its maximum wraps inside it.</p></div>
+  <p>Lines beside a float that shrank to fit its text wrap at its left margin edge.</p>
+</div>

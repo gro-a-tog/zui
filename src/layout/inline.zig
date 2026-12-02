@@ -29,6 +29,11 @@
 //! - An inline box split across lines has its start edge on its first
 //!   fragment and its end edge on its last, and each fragment paints its
 //!   own background (css-break-3 §5.4, `box-decoration-break: slice`).
+//! - Beside the floats of its block formatting context, a line box is
+//!   shortened to the room they leave at its top, as tall as the
+//!   paragraph's strut, and a line with no room for its first piece of
+//!   content moves down past the floats beside it (CSS 2.2 §9.5). `Lines`
+//!   holds those floats in `around`, which layout fills.
 //!
 //! Lengths are in device pixels, as the text stack reports them.
 //!
@@ -39,6 +44,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const assert = std.debug.assert;
+const float = @import("float.zig");
 const geometry = @import("../geometry.zig");
 const line_break = @import("../text/line_break.zig");
 const scene = @import("../scene.zig");
@@ -227,6 +233,10 @@ pub const Lines = struct {
     roots: std.ArrayList(u32) = .empty,
     extents: std.ArrayList([2]f32) = .empty,
     is_present: std.ArrayList(bool) = .empty,
+    /// The margin boxes of the floats that the lines go around, from the
+    /// corner of the content box, which layout sets before it asks for the
+    /// paragraph's size. Empty for a paragraph with no float beside it.
+    around: std.ArrayList(float.Area) = .empty,
 
     pub const empty: Lines = .{};
 
@@ -240,6 +250,7 @@ pub const Lines = struct {
         lines.roots.deinit(gpa);
         lines.extents.deinit(gpa);
         lines.is_present.deinit(gpa);
+        lines.around.deinit(gpa);
         lines.* = undefined;
     }
 
@@ -266,20 +277,63 @@ pub const Lines = struct {
         @memset(lines.unit_rects.items, empty_rect);
         @memset(lines.box_rects.items, empty_rect);
         lines.fragments.clearRetainingCapacity();
+        if (lines.around.items.len != 0) return @call(.never_inline, layOutAround, .{ lines, gpa, content, limit, text_align });
         try cut(gpa, content.breaks, limit, &lines.lines);
 
         var top: f32 = 0;
         var widest: f32 = 0;
         const last = lines.lines.items.len - 1;
         var on: OnLine = .start;
+        // In line, as they were before `layOutAround` called them too, which
+        // left them out of line here and cost the benchmark's warm
+        // paragraph 1% more instructions a frame.
         for (lines.lines.items, 0..) |*line, index| {
             line.top = top;
             on.advance(content.units, line.*);
-            lines.stack(content, line, on);
-            alignLine(content, line, limit, text_align, index == last);
-            try lines.place(gpa, content, line.*, index == last, on);
+            @call(.always_inline, stack, .{ lines, content, line, on });
+            @call(.always_inline, alignLine, .{ content, line, limit, text_align, index == last });
+            try @call(.always_inline, place, .{ lines, gpa, content, line.*, index == last, on });
             top += line.height;
             widest = @max(widest, line.width);
+        }
+        lines.size = .{ .w = @ceil(widest - wrap.tolerance), .h = top };
+    }
+
+    /// `layOut` for a paragraph beside floats: each line in turn is cut to
+    /// the room that the floats of `around` leave beside its top, as tall as
+    /// the strut, and placed and aligned within that room. A line that does
+    /// not fit its room moves down to where the next float beside it ends,
+    /// as CSS 2.2 §9.5 moves a line box with no room for its content.
+    fn layOutAround(lines: *Lines, gpa: Allocator, content: Content, limit: f32, text_align: TextAlign) Allocator.Error!void {
+        lines.lines.clearRetainingCapacity();
+        try lines.lines.ensureTotalCapacity(gpa, content.breaks.len);
+        const around = lines.around.items;
+        const strut = content.boxes[0].line_height;
+        var cutter: Cutter = .{ .breaks = content.breaks };
+        var top: f32 = 0;
+        var widest: f32 = 0;
+        var on: OnLine = .start;
+        while (true) {
+            const before = cutter;
+            var band = float.room(around, top, top + strut, 0, limit);
+            var made = cutter.next(band.width()) orelse break;
+            while (made.width > band.width() + wrap.tolerance and band.has_beside) {
+                top = float.below(around, top, top + strut) orelse break;
+                cutter = before;
+                band = float.room(around, top, top + strut, 0, limit);
+                made = cutter.next(band.width()).?;
+            }
+            const is_last = cutter.isDone();
+            lines.lines.appendAssumeCapacity(made);
+            const line = &lines.lines.items[lines.lines.items.len - 1];
+            line.top = top;
+            on.advance(content.units, line.*);
+            lines.stack(content, line, on);
+            alignLine(content, line, band.width(), text_align, is_last);
+            line.offset += band.left;
+            try lines.place(gpa, content, line.*, is_last, on);
+            top += line.height;
+            widest = @max(widest, line.offset + line.width);
         }
         lines.size = .{ .w = @ceil(widest - wrap.tolerance), .h = top };
     }
@@ -632,6 +686,56 @@ fn cut(gpa: Allocator, breaks: []const wrap.Break, limit: f32, out: *std.ArrayLi
         }
     }
 }
+
+/// Cuts a long line into lines one at a time, each no wider than the limit
+/// it is asked with where it can, as `cut` cuts them all at one limit. It is
+/// a value, so a copy cuts again from where the copy was made.
+///
+/// Modelled on `std.mem.TokenIterator`: `next` returns the next line or
+/// null, and the state is a few fields.
+const Cutter = struct {
+    breaks: []const wrap.Break,
+    /// The next break to look at.
+    index: usize = 0,
+    /// The first glyph of the next line, and the pen where it starts.
+    first: u32 = 0,
+    x: f32 = 0,
+    /// The last break before the limit since the line started.
+    candidate: ?wrap.Break = null,
+
+    /// The next line, no wider than `limit` where a break allows it, with
+    /// only `first`, `end`, `x`, `width` and `is_soft` set, or null after
+    /// the last.
+    fn next(cutter: *Cutter, limit: f32) ?Line {
+        while (cutter.index < cutter.breaks.len) {
+            const b = cutter.breaks[cutter.index];
+            if (cutter.candidate) |at| {
+                if (b.content_end - cutter.x > limit + wrap.tolerance) {
+                    const line = started(cutter.first, at.glyph, cutter.x, @max(0, at.content_end - cutter.x), true);
+                    cutter.first = at.glyph;
+                    cutter.x = at.x;
+                    cutter.candidate = null;
+                    return line;
+                }
+            }
+            cutter.index += 1;
+            if (b.mandatory) {
+                const line = started(cutter.first, b.glyph, cutter.x, @max(0, b.content_end - cutter.x), false);
+                cutter.first = b.glyph;
+                cutter.x = b.x;
+                cutter.candidate = null;
+                return line;
+            }
+            cutter.candidate = b;
+        }
+        return null;
+    }
+
+    /// Whether the line returned last was the last.
+    fn isDone(cutter: *const Cutter) bool {
+        return cutter.index == cutter.breaks.len and cutter.candidate == null;
+    }
+};
 
 fn started(first: u32, end: u32, x: f32, width: f32, is_soft: bool) Line {
     return .{ .first = first, .end = end, .x = x, .width = width, .is_soft = is_soft, .top = 0, .height = 0, .baseline = 0, .offset = 0, .stretch = 0 };

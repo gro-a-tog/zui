@@ -37,6 +37,7 @@ const space = @import("space.zig");
 const style = @import("style.zig");
 const grid = @import("layout/grid.zig");
 const block = @import("layout/block.zig");
+const float = @import("layout/float.zig");
 const image_fit = @import("image/fit.zig");
 const inline_layout = @import("layout/inline.zig");
 const Paths = @import("path/Declared.zig");
@@ -214,6 +215,8 @@ pub const Flexbox = struct {
     /// The axes along which its size does not depend on its content, which
     /// a style sheet's `contain` and `container-type` give it.
     contain: Contain = .none,
+    float: style.Float = .none,
+    clear: style.Clear = .none,
 
     /// The `flexbox` of an element that declared none of it.
     pub const none = std.math.maxInt(u32);
@@ -249,6 +252,8 @@ pub const Flexbox = struct {
             .max_height = box.max_height,
             .aspect_ratio = box.aspect_ratio,
             .box_sizing = box.box_sizing,
+            .float = box.float,
+            .clear = box.clear,
         };
     }
 };
@@ -1413,6 +1418,9 @@ pub const LayoutScratch = struct {
     /// What the tape's paragraphs declared, with what layout and paint keep
     /// for them, or null for a tape that never had one.
     paragraphs: ?*inline_layout.Scratch = null,
+    /// What layout keeps for the floats, or null for a tape that never laid
+    /// one out.
+    floats: ?*float.Scratch = null,
 
     pub fn deinit(scratch: *LayoutScratch) void {
         const gpa = scratch.gpa;
@@ -1431,6 +1439,10 @@ pub const LayoutScratch = struct {
         if (scratch.paragraphs) |paragraphs| {
             paragraphs.deinit();
             gpa.destroy(paragraphs);
+        }
+        if (scratch.floats) |floats| {
+            floats.deinit(gpa);
+            gpa.destroy(floats);
         }
         scratch.* = undefined;
     }
