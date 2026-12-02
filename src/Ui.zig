@@ -1998,7 +1998,11 @@ inline fn append(ui: *Ui, kind: Tape.Kind, declared: style.Box) Allocator.Error!
 
     const key = Tape.hashKey(parent_key, box.id, ordinal);
     ui.nodes.len += 1;
-    ui.nodes.set(index, .{
+    // `set` through a copy of the slice: through `ui.nodes`, each field it
+    // stores could have moved the slice, so it read the slice again for the
+    // next one.
+    var nodes = ui.nodes;
+    nodes.set(index, .{
         .kind = kind,
         .parent = parent,
         .end = index + 1,
