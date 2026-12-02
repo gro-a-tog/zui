@@ -1856,10 +1856,11 @@ pub fn wasBlurred(ui: *Ui, node: Node) bool {
 /// Whether the window has the keyboard's focus, as the platform last said:
 /// whether it is the window its user works in. A window whose platform
 /// never says counts as focused. A body that asks this runs again when the
-/// window takes the focus or loses it, and the element that has the focus
+/// window takes the focus or loses it, and when the modifiers held change,
+/// which share its bit in `view.Watches`. The element that has the focus
 /// inside the window keeps it either way.
 pub fn isWindowFocused(ui: *Ui) bool {
-    ui.watchWindow(.{ .window_focus = true });
+    ui.watchWindow(.{ .window = true });
     return ui.core.accessible.is_window_focused;
 }
 
@@ -1887,9 +1888,11 @@ pub fn releasedKey(ui: *Ui, node: Node) ?input.Keystroke {
 }
 
 /// The modifier keys held now. A body that asks this runs again when they
-/// change, and a body that does not runs for no change of them.
+/// change, and when the window takes the keyboard's focus or loses it,
+/// which shares their bit in `view.Watches`. A body that asks neither runs
+/// for no change of them.
 pub fn modifiers(ui: *Ui) input.Mods {
-    ui.watchWindow(.{ .modifiers = true });
+    ui.watchWindow(.{ .window = true });
     return ui.core.modifiers;
 }
 

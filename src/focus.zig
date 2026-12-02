@@ -434,7 +434,7 @@ pub noinline fn keyUp(core: *Core, keystroke: input.Keystroke) Allocator.Error!v
 pub noinline fn setModifiers(core: *Core, mods: input.Mods) void {
     if (core.modifiers == mods) return;
     core.modifiers = mods;
-    wakeEvery(core, .{ .modifiers = true });
+    wakeEvery(core, .{ .window = true });
 }
 
 /// The window took the keyboard's focus, or lost it. A body that asked
@@ -443,7 +443,7 @@ pub noinline fn setModifiers(core: *Core, mods: input.Mods) void {
 pub noinline fn setWindowFocused(core: *Core, is_focused: bool) void {
     if (core.accessible.is_window_focused == is_focused) return;
     accessibility.setWindowFocused(core, is_focused);
-    wakeEvery(core, .{ .window_focus = true });
+    wakeEvery(core, .{ .window = true });
 }
 
 /// Marks to run every view whose body asked about a state of `what`, a

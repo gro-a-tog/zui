@@ -175,9 +175,11 @@ pub const Dirty = bitpack struct(u8) {
 /// of these on an element of the view runs the body again, and a view that
 /// asked about none is left alone, which is how a look costs no app code.
 ///
-/// Sixteen bits, since the eight that fit a byte ran out. Each view keeps
-/// its own column of them, so the width costs a frame nothing.
-pub const Watches = bitpack struct(u16) {
+/// It stays one byte, since a wider column moves the others of a view's
+/// row and costs every frame instructions where it reads them. So the two
+/// states of the whole window share a bit, which changes too seldom for a
+/// body that asked one to mind running for the other.
+pub const Watches = bitpack struct(u8) {
     /// It called `Ui.isHovered`.
     hover: bool = false,
     /// It called `Ui.isPressed`.
@@ -191,14 +193,12 @@ pub const Watches = bitpack struct(u16) {
     /// It called `Ui.wasFocused` or `Ui.wasBlurred`, so a move of the focus
     /// onto or off an element of the view runs the body in an event pass.
     focus_move: bool = false,
-    /// It called `Ui.isWindowFocused`.
-    window_focus: bool = false,
-    /// It called `Ui.modifiers`.
-    modifiers: bool = false,
-    /// It called `Ui.wasKeyReleased`, so the release of a key while an
-    /// element of the view has the focus runs the body in an event pass.
+    /// It called `Ui.isWindowFocused` or `Ui.modifiers`.
+    window: bool = false,
+    /// It called `Ui.wasKeyReleased` or `Ui.releasedKey`, so the release of
+    /// a key while an element of the view has the focus runs the body in an
+    /// event pass.
     key_release: bool = false,
-    _: u7 = 0,
 
     /// Whether any state of `what` is watched.
     pub fn hasAny(watches: Watches, what: Watches) bool {
