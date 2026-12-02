@@ -278,6 +278,12 @@ const parts = parts: {
                 .shadow(.{ .rect = .{ .x = 30, .y = 44, .w = 20, .h = 0 }, .blur = 3, .color = white }),
             },
         },
+        .{ .name = "inset shadow", .records = &.{
+            .insetShadow(.{ .rect = .{ .x = 4, .y = 4, .w = 26, .h = 24 }, .border_widths = .all(2), .offset = .{ .y = 5 }, .spread = 2, .color = yellow }),
+            .insetShadow(.{ .rect = .{ .x = 34.5, .y = 4.25, .w = 26, .h = 26 }, .corner_radii = .all(9), .border_widths = .{ .top = 1, .right = 3, .bottom = 2, .left = 4 }, .offset = .{ .x = -2, .y = 1 }, .blur = 5, .spread = -1, .color = .rgba(0xffffffc0) }),
+            .insetShadow(.{ .rect = .{ .x = 4, .y = 34, .w = 26, .h = 26 }, .corner_radii = .all(6), .offset = .{ .x = 3 }, .blur = 3, .spread = 3, .color = orange }),
+            .insetShadow(.{ .rect = .{ .x = 36, .y = 36, .w = 22, .h = 22 }, .corner_radii = .all(5), .spread = 20, .blur = 2, .color = white }),
+        } },
         .{ .name = "gradient", .records = &.{
             .gradient(.{ .rect = .{ .x = 4, .y = 4, .w = 26, .h = 18 } }, .{ .angle = 90, .from = orange, .to = blue }),
             .gradient(.{ .rect = .{ .x = 34, .y = 4, .w = 26, .h = 18 } }, .{ .angle = 0, .from = orange, .to = blue }),

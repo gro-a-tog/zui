@@ -1742,14 +1742,18 @@ fn shadowShown(shadow: ?style.Shadow) Shown {
     var vector: Vector = @splat(0);
     vector[0] = cast.offset.x;
     vector[1] = cast.offset.y;
-    vector[2] = cast.blur;
+    // An inset shadow keeps its blur below -1, so that a move between an
+    // inset shadow and an outer one flips half way, as a discrete value
+    // does (css-backgrounds-3 §box-shadow).
+    vector[2] = if (cast.inset) -1 - @max(cast.blur, 0) else cast.blur;
     vector[3] = cast.spread;
     writeColor(&vector, 4, cast.color);
     return .{ .vector = vector };
 }
 
 fn shadowOf(vector: Vector) style.Shadow {
-    return .{ .offset = .{ .x = vector[0], .y = vector[1] }, .blur = @max(vector[2], 0), .spread = vector[3], .color = colorOf(vector, 4) };
+    const inset = vector[2] < -0.5;
+    return .{ .offset = .{ .x = vector[0], .y = vector[1] }, .blur = if (inset) @max(-1 - vector[2], 0) else @max(vector[2], 0), .spread = vector[3], .color = colorOf(vector, 4), .inset = inset };
 }
 
 fn edgesShown(edges: geometry.Edges) Shown {

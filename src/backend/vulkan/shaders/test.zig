@@ -366,6 +366,21 @@ const scenes = struct {
         },
     };
 
+    pub const insets: Scene = .{
+        .name = "insets",
+        .records = &.{
+            // No blur: the padding box from 4 to 30 across and 4 to 26
+            // down, less a hole moved down by 6 and shrunk by 2.
+            .insetShadow(.{ .rect = .{ .x = 2, .y = 2, .w = 30, .h = 26 }, .border_widths = .all(2), .offset = .{ .y = 6 }, .spread = 2, .color = yellow }),
+            // Blurred, with rounded corners, a hole moved left and grown.
+            .insetShadow(.{ .rect = .{ .x = 34, .y = 2, .w = 28, .h = 28 }, .corner_radii = .all(8), .border_widths = .{ .top = 1, .right = 3, .bottom = 2, .left = 4 }, .offset = .{ .x = -2 }, .blur = 4, .spread = -1, .color = .rgba(0xffffffc0) }),
+            // A hole with no area fills the padding box.
+            .insetShadow(.{ .rect = .{ .x = 2, .y = 34, .w = 28, .h = 28 }, .corner_radii = .all(6), .spread = 20, .blur = 2, .color = orange }),
+            // A hole pushed out of the box by its offset.
+            .insetShadow(.{ .rect = .{ .x = 34, .y = 34, .w = 28, .h = 28 }, .offset = .{ .x = 40 }, .color = orange }),
+        },
+    };
+
     pub const gradient: Scene = .{
         .name = "gradient",
         .records = &.{
@@ -890,6 +905,27 @@ test "a shadow fades as a Gaussian does across a straight edge" {
         .{ 8, 36, nothing },
         // Past three standard deviations from a rounded corner, nothing.
         .{ 59, 59, nothing },
+    });
+}
+
+test "an inset shadow fills its padding box outside its hole, blurred or not" {
+    const drawing: Drawing = try .init(scenes.insets);
+    try drawing.expectPixels(&.{
+        // Above the hole, and beside it by the spread.
+        .{ 16, 5, yellow_pixel },
+        .{ 16, 11, yellow_pixel },
+        .{ 5, 20, yellow_pixel },
+        // In the hole, and on the border, nothing.
+        .{ 16, 20, nothing },
+        .{ 16, 2, nothing },
+        // The blurred hole: nothing far inside it, all of the color at the
+        // padding box's edge far from the hole.
+        .{ 47, 16, nothing },
+        // The closed hole fills the padding box, and the hole moved out of
+        // the box leaves all of it shadowed.
+        .{ 16, 48, .{ 255, 128, 0, 255 } },
+        .{ 48, 48, .{ 255, 128, 0, 255 } },
+        .{ 1, 48, nothing },
     });
 }
 

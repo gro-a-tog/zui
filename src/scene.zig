@@ -59,11 +59,12 @@ pub const Record = extern struct {
     /// lengths: top-left, top-right, bottom-right, bottom-left. For a glyph
     /// or an image, the source texels: x, y, width, height.
     a: [4]u16,
-    /// For a quad or a gradient, the border widths as fixed-point lengths:
-    /// top, right, bottom, left. For a shadow, its blur as a fixed-point
-    /// length first, which is twice the standard deviation of the Gaussian,
-    /// and then zeros. For an image, the radii of the corners it is cut by,
-    /// as a quad's are, or zeros for square ones.
+    /// For a quad, a gradient or an inset shadow, the border widths as
+    /// fixed-point lengths: top, right, bottom, left. For an outer shadow,
+    /// its blur as a fixed-point length first, which is twice the standard
+    /// deviation of the Gaussian, and then zeros. For an image, the radii
+    /// of the corners it is cut by, as a quad's are, or zeros for square
+    /// ones.
     b: [4]u16 = @splat(0),
     /// For a quad, the background. For a gradient, the color where its line
     /// starts. For a shadow, its color. For a glyph, the color of the text.
@@ -89,7 +90,9 @@ pub const Record = extern struct {
         /// A rectangle with rounded corners, blurred by a Gaussian, in one
         /// color. It draws over its rectangle grown on every side by three
         /// standard deviations and half a device pixel. With no blur it
-        /// draws as a quad with no border does.
+        /// draws as a quad with no border does. With `inset_flag` in
+        /// `padding`, it is an inset shadow, as `insetShadow` says, which
+        /// draws inside its rectangle.
         shadow,
         /// A quad whose background changes along a line from `color` to
         /// `end_color`. The line runs through the center of the rectangle,
@@ -155,6 +158,83 @@ pub const Record = extern struct {
         };
     }
 
+    /// An inset shadow, as css-backgrounds-3 §shadow-shape draws one: what
+    /// of the padding box lies outside a hole, blurred. The padding box is
+    /// the border box of `rect` and `corner_radii` less `border_widths`, as
+    /// a quad's border surrounds it. The hole is the padding box moved by
+    /// `offset` and shrunk by `spread` on every side, each rounded corner
+    /// with it, as WebKit's `RoundedRect::inflateWithRadii` shrinks one.
+    pub const InsetShadow = struct {
+        rect: Rect,
+        corner_radii: geometry.Corners = .{},
+        border_widths: geometry.Edges = .{},
+        offset: Point = .{},
+        /// Twice the standard deviation of the Gaussian, in logical pixels.
+        blur: f32 = 0,
+        spread: f32 = 0,
+        color: Color,
+    };
+
+    /// The bit of a shadow's `padding` that marks it as an inset shadow.
+    pub const inset_flag: u8 = 0x01;
+    /// The bit of a shadow's `padding` that marks a shadow past the first
+    /// of its element's list, which a look does not rewrite.
+    pub const later_flag: u8 = 0x02;
+    /// Steps of a logical pixel in an inset shadow's offset and spread.
+    pub const inset_steps = 16;
+
+    /// A record of an inset shadow, in the fields as a quad's for its
+    /// border box and padding box, with the blur as a fixed-point length in
+    /// `page`, the offset in `border_color` and the spread in `end_color`,
+    /// each a signed number of `inset_steps`, two bytes each from the
+    /// lowest.
+    pub fn insetShadow(options: InsetShadow) Record {
+        const radii = options.corner_radii;
+        const widths = options.border_widths;
+        const x = signedSteps(options.offset.x * inset_steps);
+        const y = signedSteps(options.offset.y * inset_steps);
+        const spread = signedSteps(options.spread * inset_steps);
+        return .{
+            .rect = options.rect,
+            .a = .{ fixed(radii.top_left), fixed(radii.top_right), fixed(radii.bottom_right), fixed(radii.bottom_left) },
+            .b = .{ fixed(widths.top), fixed(widths.right), fixed(widths.bottom), fixed(widths.left) },
+            .color = options.color,
+            .border_color = .{ .r = @truncate(x), .g = @truncate(x >> 8), .b = @truncate(y), .a = @truncate(y >> 8) },
+            .kind = .shadow,
+            .padding = inset_flag,
+            .page = fixed(options.blur),
+            .end_color = .{ .r = @truncate(spread), .g = @truncate(spread >> 8), .b = 0, .a = 0 },
+        };
+    }
+
+    /// Whether the record is an inset shadow.
+    pub fn isInset(record: Record) bool {
+        return record.kind == .shadow and record.padding & inset_flag != 0;
+    }
+
+    /// The inset shadow a record of `insetShadow` holds, as nearly as its
+    /// steps keep it.
+    pub fn insetOf(record: Record) InsetShadow {
+        const steps: f32 = inset_steps;
+        const x: i16 = @bitCast(@as(u16, record.border_color.r) | (@as(u16, record.border_color.g) << 8));
+        const y: i16 = @bitCast(@as(u16, record.border_color.b) | (@as(u16, record.border_color.a) << 8));
+        const spread: i16 = @bitCast(@as(u16, record.end_color.r) | (@as(u16, record.end_color.g) << 8));
+        const length = struct {
+            fn of(value: u16) f32 {
+                return @as(f32, @floatFromInt(value)) / fixed_steps;
+            }
+        }.of;
+        return .{
+            .rect = record.rect,
+            .corner_radii = .{ .top_left = length(record.a[0]), .top_right = length(record.a[1]), .bottom_right = length(record.a[2]), .bottom_left = length(record.a[3]) },
+            .border_widths = .{ .top = length(record.b[0]), .right = length(record.b[1]), .bottom = length(record.b[2]), .left = length(record.b[3]) },
+            .offset = .{ .x = @as(f32, @floatFromInt(x)) / steps, .y = @as(f32, @floatFromInt(y)) / steps },
+            .blur = length(record.page),
+            .spread = @as(f32, @floatFromInt(spread)) / steps,
+            .color = record.color,
+        };
+    }
+
     /// A quad whose background is `linear` in place of `options.background`.
     pub fn gradient(options: Quad, linear: style.Gradient) Record {
         var record: Record = .quad(options);
@@ -180,8 +260,10 @@ pub const Record = extern struct {
             const color = &@field(result, name);
             color.a = @round(@as(f32, @floatFromInt(color.a)) * alpha);
         }
-        // A ramp keeps its range where a border's color would be.
-        if (record.isRamp()) result.border_color = record.border_color;
+        // A ramp keeps its range where a border's color would be, and an
+        // inset shadow its offset and spread.
+        if (record.isRamp() or record.isInset()) result.border_color = record.border_color;
+        if (record.isInset()) result.end_color = record.end_color;
         return result;
     }
 
@@ -1759,11 +1841,13 @@ noinline fn paintDecorated(
 }
 
 /// Appends the records of an element with a decor to `out`, which has room
-/// for two: a shadow, when `shadow` is not null, and then a quad, or a
+/// for two: an outer shadow, when `shadow` is one, and then a quad, or a
 /// gradient when `gradient` is not null, when it shows anything or when
-/// `always` is true. An element with a look always has the second, so that
-/// the look has a record to rewrite. Returns a rectangle that holds what
-/// the records draw, or null when there are none.
+/// `always` is true, and then an inset shadow, when `shadow` is one, which
+/// paints over the background, as css-backgrounds-3 §shadow-layers orders
+/// them. An element with a look always has the quad, so that the look has
+/// a record to rewrite. Returns a rectangle that holds what the records
+/// draw, or null when there are none.
 pub fn appendDecorated(
     out: *std.ArrayList(Record),
     rect: Rect,
@@ -1774,29 +1858,7 @@ pub fn appendDecorated(
 ) ?Rect {
     var drawn: ?Rect = null;
     if (shadow) |cast| {
-        const spread = cast.spread;
-        const radii = look.radius;
-        const shape: Rect = .{
-            .x = rect.x + cast.offset.x - spread,
-            .y = rect.y + cast.offset.y - spread,
-            .w = @max(rect.w + 2 * spread, 0),
-            .h = @max(rect.h + 2 * spread, 0),
-        };
-        const blur = @max(cast.blur, 0);
-        out.appendAssumeCapacity(.shadow(.{
-            .rect = shape,
-            .corner_radii = .{
-                .top_left = grownRadius(radii.top_left, spread),
-                .top_right = grownRadius(radii.top_right, spread),
-                .bottom_right = grownRadius(radii.bottom_right, spread),
-                .bottom_left = grownRadius(radii.bottom_left, spread),
-            },
-            .blur = blur,
-            .color = cast.color,
-        }));
-        // Three standard deviations, as the renderers draw it.
-        const reach = 1.5 * blur;
-        drawn = .{ .x = shape.x - reach, .y = shape.y - reach, .w = shape.w + 2 * reach, .h = shape.h + 2 * reach };
+        if (!cast.inset) drawn = appendShadow(out, rect, look, cast, false);
     }
     const shows = gradient != null or look.background.a != 0 or (look.border_color.a != 0 and hasBorder(look.border_widths));
     if (always or shows) {
@@ -1810,25 +1872,36 @@ pub fn appendDecorated(
         out.appendAssumeCapacity(if (gradient) |linear| .gradient(quad, linear) else .quad(quad));
         drawn = if (drawn) |inside| hull(inside, rect) else rect;
     }
+    if (shadow) |cast| {
+        if (cast.inset) {
+            appendInset(out, rect, look, cast, false);
+            drawn = if (drawn) |inside| hull(inside, rect) else rect;
+        }
+    }
     return drawn;
 }
 
 /// Whether an effect paints records of the element's own, past its shadow
 /// and its quad: a border that is not solid or has a color for each side,
-/// an outline, or background layers.
+/// an outline, background layers, or more shadows.
 fn hasOwnEffect(effect: Tape.Effect) bool {
-    return !effect.border_styles.isSolid() or effect.border_colors != null or effect.outline != null or effect.backgrounds.len != 0;
+    return !effect.border_styles.isSolid() or effect.border_colors != null or effect.outline != null or effect.backgrounds.len != 0 or effect.more_shadows.len != 0;
 }
 
 /// Appends the records of an element with a decor whose effect paints
-/// records of its own, in CSS's order: its shadow, its background color or
-/// gradient, its background layers, its border, and its outline. An
-/// element with no layers draws its border in its quad, with the styles of
-/// its sides, so that a look that rewrites the quad recolors it. One with
-/// layers draws its border in a quad of its own over them. A side whose
-/// color differs from the border's draws in a quad of its own for that
-/// color, in which every other side is hidden. With `always`, the quad is
-/// there even when it shows nothing, for a look to rewrite.
+/// records of its own, in the order of css-backgrounds-3 §shadow-layers and
+/// CSS 2's appendix E: its outer shadows, its background color or
+/// gradient, its background layers, its inset shadows, its border, and its
+/// outline. Of the shadows, the first of the list paints on top, so each
+/// kind goes from the last to the first. An element with no layers and no
+/// inset shadow draws its border in its quad, with the styles of its sides,
+/// so that a look that rewrites the quad recolors it. One with either draws
+/// its border in a quad of its own over them. A side whose color differs
+/// from the border's draws in a quad of its own for that color, in which
+/// every other side is hidden. With `always`, the quad is there even when
+/// it shows nothing, for a look to rewrite. The shadows past the first are
+/// marked with `Record.later_flag`, so that a look finds its element's own
+/// records past them, as `repaint` does.
 /// Returns a rectangle that holds what the records draw, or null when
 /// there are none.
 fn appendEffect(
@@ -1844,14 +1917,31 @@ fn appendEffect(
 ) Allocator.Error!?Rect {
     const effect = decor.effect;
     const records = &segment.records;
-    try records.ensureTotalCapacity(gpa, records.items.len + 4);
+    const more = effect.more_shadows;
+    try records.ensureTotalCapacity(gpa, records.items.len + 4 + more.len);
     var drawn: ?Rect = null;
-    if (decor.shadow) |cast| drawn = appendShadow(records, rect, look, cast);
+    var has_inset = false;
+    var at = more.len;
+    while (at > 0) {
+        at -= 1;
+        has_inset = has_inset or more[at].inset;
+        if (more[at].inset) continue;
+        const shadow_rect = appendShadow(records, rect, look, more[at], true);
+        drawn = if (drawn) |inside| hull(inside, shadow_rect) else shadow_rect;
+    }
+    if (decor.shadow) |cast| {
+        has_inset = has_inset or cast.inset;
+        if (!cast.inset) {
+            const shadow_rect = appendShadow(records, rect, look, cast, false);
+            drawn = if (drawn) |inside| hull(inside, shadow_rect) else shadow_rect;
+        }
+    }
     const has_layers = effect.backgrounds.len != 0;
     const has_border = hasColor(look.border_color, effect.border_colors) and hasBorder(look.border_widths) and !allNone(effect.border_styles);
     // A gradient record draws its border solid in one color, so a border of
-    // other styles or colors goes in quads of its own over it.
-    const border_apart = has_layers or (decor.gradient != null and (!effect.border_styles.isSolid() or effect.border_colors != null));
+    // other styles or colors goes in quads of its own over it. An inset
+    // shadow paints under the border, so the border goes over it.
+    const border_apart = has_layers or has_inset or (decor.gradient != null and (!effect.border_styles.isSolid() or effect.border_colors != null));
     const shows = decor.gradient != null or look.background.a != 0 or (has_border and !border_apart);
     if (always or shows) {
         const quad: Record.Quad = .{
@@ -1874,7 +1964,16 @@ fn appendEffect(
             drawn = if (drawn) |inside| hull(inside, layer_rect) else layer_rect;
         }
     }
-    try records.ensureTotalCapacity(gpa, records.items.len + 5);
+    try records.ensureTotalCapacity(gpa, records.items.len + 6 + more.len);
+    if (has_inset) {
+        at = more.len;
+        while (at > 0) {
+            at -= 1;
+            if (more[at].inset) appendInset(records, rect, look, more[at], true);
+        }
+        if (decor.shadow) |cast| if (cast.inset) appendInset(records, rect, look, cast, false);
+        drawn = if (drawn) |inside| hull(inside, rect) else rect;
+    }
     if (has_border and border_apart) {
         appendSides(records, rect, look, effect, true);
         drawn = if (drawn) |inside| hull(inside, rect) else rect;
@@ -1952,9 +2051,12 @@ fn allNone(styles: style.BorderStyles) bool {
     return styles.top.isNone() and styles.right.isNone() and styles.bottom.isNone() and styles.left.isNone();
 }
 
-/// Appends an element's shadow, as `appendDecorated` draws it, to `out`,
-/// which has room, and returns a rectangle that holds it.
-fn appendShadow(out: *std.ArrayList(Record), rect: Rect, look: Tape.Paint, cast: style.Shadow) Rect {
+/// Appends an element's outer shadow `cast`, the element's border box
+/// moved, grown by the spread and blurred, as css-backgrounds-3
+/// §shadow-shape draws one, to `out`, which has room, and returns a
+/// rectangle that holds it. With `later`, it is a shadow past the first of
+/// its element's list.
+fn appendShadow(out: *std.ArrayList(Record), rect: Rect, look: Tape.Paint, cast: style.Shadow, later: bool) Rect {
     const spread = cast.spread;
     const radii = look.radius;
     const shape: Rect = .{
@@ -1964,7 +2066,7 @@ fn appendShadow(out: *std.ArrayList(Record), rect: Rect, look: Tape.Paint, cast:
         .h = @max(rect.h + 2 * spread, 0),
     };
     const blur = @max(cast.blur, 0);
-    out.appendAssumeCapacity(.shadow(.{
+    var record: Record = .shadow(.{
         .rect = shape,
         .corner_radii = .{
             .top_left = grownRadius(radii.top_left, spread),
@@ -1974,9 +2076,30 @@ fn appendShadow(out: *std.ArrayList(Record), rect: Rect, look: Tape.Paint, cast:
         },
         .blur = blur,
         .color = cast.color,
-    }));
+    });
+    if (later) record.padding = Record.later_flag;
+    out.appendAssumeCapacity(record);
+    // Three standard deviations, as the renderers draw it.
     const reach = 1.5 * blur;
     return .{ .x = shape.x - reach, .y = shape.y - reach, .w = shape.w + 2 * reach, .h = shape.h + 2 * reach };
+}
+
+/// Appends an element's inset shadow `cast` to `out`, which has room. It
+/// draws inside the element's padding box, which `Record.insetShadow`
+/// takes from its border box and its border's widths. With `later`, it is
+/// a shadow past the first of its element's list.
+fn appendInset(out: *std.ArrayList(Record), rect: Rect, look: Tape.Paint, cast: style.Shadow, later: bool) void {
+    var record: Record = .insetShadow(.{
+        .rect = rect,
+        .corner_radii = look.radius,
+        .border_widths = look.border_widths,
+        .offset = cast.offset,
+        .blur = @max(cast.blur, 0),
+        .spread = cast.spread,
+        .color = cast.color,
+    });
+    if (later) record.padding |= Record.later_flag;
+    out.appendAssumeCapacity(record);
 }
 
 /// Opens the effect group of `decor`, an element of `tape` painted into
@@ -2077,10 +2200,22 @@ pub fn repaint(
     var buffer: [2]Record = undefined;
     var next: std.ArrayList(Record) = .initBuffer(&buffer);
     _ = appendDecorated(&next, rect, look, shadow, gradient, true);
-    if (first >= segment.records.items.len or segment.records.items.len - first < next.items.len) return false;
-    const records = segment.records.items[first..][0..next.items.len];
+    const all = segment.records.items;
+    // The shadows past the first of the element's list paint first, and a
+    // look rewrites none of them.
+    var start = first;
+    while (start < all.len and all[start].kind == .shadow and all[start].padding & Record.later_flag != 0) start += 1;
+    if (start >= all.len or all.len - start < next.items.len) return false;
     var is_changed = false;
-    for (records, next.items) |*record, painted| {
+    for (next.items, 0..) |painted, i| {
+        var at = start + i;
+        // An inset shadow paints over the element's background layers and
+        // its later inset shadows, which come between it and the quad.
+        if (painted.isInset()) {
+            while (at < all.len and !(all[at].isInset() and all[at].padding & Record.later_flag == 0)) at += 1;
+            if (at == all.len) break;
+        }
+        const record = &all[at];
         var faded = painted.faded(alpha);
         // A look never changes the styles of a border's sides.
         if (record.kind == .quad and faded.kind == .quad) faded.page = record.page;
@@ -3062,10 +3197,10 @@ pub fn shownRecord(scene: *const Scene, index: u32, record: u32) Rect {
 }
 
 /// A rectangle that holds every pixel `record` draws, in its segment's
-/// coordinates. A shadow draws three standard deviations of its blur past
-/// its rectangle, as `appendDecorated` measures it.
+/// coordinates. An outer shadow draws three standard deviations of its blur
+/// past its rectangle, as `appendDecorated` measures it.
 pub fn drawnRect(record: Record) Rect {
-    if (record.kind != .shadow) return record.rect;
+    if (record.kind != .shadow or record.isInset()) return record.rect;
     const blur = @as(f32, @floatFromInt(record.b[0])) / Record.fixed_steps;
     const reach = 1.5 * blur;
     return .{ .x = record.rect.x - reach, .y = record.rect.y - reach, .w = record.rect.w + 2 * reach, .h = record.rect.h + 2 * reach };
@@ -4380,6 +4515,7 @@ test "fading a record scales the alpha of each of its colors and nothing else" {
 
 test {
     _ = layers;
+    _ = @import("scene/shadows_test.zig");
 }
 
 const testing = std.testing;

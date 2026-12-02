@@ -45,6 +45,7 @@ const uint kind_shadow = 3;
 const uint kind_gradient = 4;
 const uint kind_ramp = 5;
 const uint kind_styled = 6;
+const uint kind_inset = 7;
 // The passes of an effect group, as `Effects.zig` numbers them.
 const uint kind_blur_across = 16u;
 const uint kind_blur_down = 17u;
@@ -74,6 +75,31 @@ float cornerRadius(vec2 p) {
     return p.x < 0.0
         ? (p.y < 0.0 ? radii.x : radii.w)
         : (p.y < 0.0 ? radii.y : radii.z);
+}
+
+// The value of `corners` for the corner in the quadrant that `p` is in, as
+// `cornerRadius` picks one of `radii`.
+float cornerOf(vec4 corners, vec2 p) {
+    return p.x < 0.0
+        ? (p.y < 0.0 ? corners.x : corners.w)
+        : (p.y < 0.0 ? corners.y : corners.z);
+}
+
+// The alpha of a blurred rounded rectangle at `p`, from what `record.vert`
+// worked out for its corners in `outer`, `radii`, `widths`, `inner` and
+// `limits`.
+float blurredAlpha(vec2 p) {
+    vec2 from_center = p - outer.xy;
+    int corner = from_center.x < 0.0 ? (from_center.y < 0.0 ? 0 : 3) : (from_center.y < 0.0 ? 1 : 2);
+    float radius = radii[corner];
+    float exponent = widths[corner];
+    vec2 p0 = abs(from_center) - (outer.zw - radius);
+    vec2 p1 = max(p0, 0.0);
+    float outside = p1.x > 0.0 && p1.y > 0.0
+        ? pow(pow(p1.x, exponent) + pow(p1.y, exponent), 1.0 / exponent)
+        : p1.x + p1.y;
+    float distance = outside + min(max(p0.x, p0.y), 0.0) - radius;
+    return inner[corner] * (erf7(limits.x * (limits.y + distance)) - erf7(limits.x * distance));
 }
 
 // The share of a pixel that a rectangle with rounded corners covers, near
@@ -531,17 +557,36 @@ void main() {
     } else if (record_kind == kind_shadow) {
         // `record.vert` says where each of the shadow's values is. In a
         // plane the blur is measured there.
-        vec2 from_center = at_pixel - outer.xy;
-        int corner = from_center.x < 0.0 ? (from_center.y < 0.0 ? 0 : 3) : (from_center.y < 0.0 ? 1 : 2);
-        float radius = radii[corner];
-        float exponent = widths[corner];
-        vec2 p0 = abs(from_center) - (outer.zw - radius);
-        vec2 p1 = max(p0, 0.0);
-        float outside = p1.x > 0.0 && p1.y > 0.0
-            ? pow(pow(p1.x, exponent) + pow(p1.y, exponent), 1.0 / exponent)
-            : p1.x + p1.y;
-        float distance = outside + min(max(p0.x, p0.y), 0.0) - radius;
-        pixel = fill * (inner[corner] * (erf7(limits.x * (limits.y + distance)) - erf7(limits.x * distance)));
+        pixel = fill * blurredAlpha(at_pixel);
+    } else if (record_kind == kind_inset) {
+        // css-backgrounds-3 §shadow-shape: the padding box less the hole,
+        // blurred. The blur of what is outside the hole is one less the
+        // blur of the hole. The padding box cuts it as a quad's border
+        // surrounds it, from the border box and its widths in
+        // `texel_bounds`, `fill_end` and `band_end`.
+        vec2 from_box = at_pixel - texel_bounds.xy;
+        float box_coverage = is_projective
+            ? coverageInPlane(from_box, texel_bounds.zw, cornerOf(fill_end, from_box), dx, dy)
+            : coverage(abs(from_box) - texel_bounds.zw, vec2(cornerOf(fill_end, from_box)), texel_bounds.zw, band.x);
+        vec2 padding_center = texel_bounds.xy + vec2(band_end.w - band_end.y, band_end.x - band_end.z) * 0.5;
+        vec2 padding_half = texel_bounds.zw - vec2(band_end.w + band_end.y, band_end.x + band_end.z) * 0.5;
+        vec2 from_padding = at_pixel - padding_center;
+        vec2 width_at = vec2(
+            from_padding.x < 0.0 ? band_end.w : band_end.y,
+            from_padding.y < 0.0 ? band_end.x : band_end.z);
+        float inside = min(box_coverage, is_projective
+            ? coverageInPlane(from_padding, padding_half, max(cornerOf(fill_end, from_padding) - max(width_at.x, width_at.y), 0.0), dx, dy)
+            : coverage(abs(from_padding) - padding_half, max(vec2(cornerOf(fill_end, from_padding)) - width_at, 0.0), padding_half, band.y));
+        float hole;
+        if (layer > 0.5) {
+            hole = blurredAlpha(at_pixel);
+        } else {
+            vec2 from_hole = at_pixel - outer.xy;
+            hole = is_projective
+                ? coverageInPlane(from_hole, outer.zw, cornerRadius(from_hole), dx, dy)
+                : coverage(abs(from_hole) - outer.zw, vec2(cornerRadius(from_hole)), outer.zw, limits.x);
+        }
+        pixel = fill * (inside * (1.0 - hole));
     } else {
         vec2 at = clamp(texel, texel_bounds.xy, texel_bounds.zw);
         // The atlases have one level, and naming it keeps the lookup free of

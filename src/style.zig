@@ -577,9 +577,13 @@ pub const Border = struct {
     colors: ?BorderColors = null,
 };
 
-/// A shadow under an element: the element's rounded rectangle, moved, grown
-/// and blurred, as `box-shadow` is in CSS. It is drawn under the element
-/// and is not cut away there, so a translucent background shows it.
+/// A shadow of an element, as one shadow of CSS's `box-shadow` is
+/// (css-backgrounds-3 §box-shadow). An outer shadow is the element's
+/// rounded border box, moved, grown and blurred, drawn under the element's
+/// background and not cut away there, so a translucent background shows it.
+/// An inset shadow is drawn inside the padding box, over the background and
+/// under the border: everything of the padding box outside a hole, which is
+/// the padding box moved, shrunk by the spread and blurred.
 pub const Shadow = struct {
     /// How far the shadow is moved from the element, in logical pixels.
     offset: geometry.Point = .{},
@@ -588,9 +592,13 @@ pub const Shadow = struct {
     blur: f32 = 0,
     /// How far the shadow's rectangle reaches past the element's on every
     /// side before the blur, in logical pixels. A rounded corner grows by
-    /// as much. A negative spread shrinks the rectangle.
+    /// as much. A negative spread shrinks the rectangle. An inset shadow's
+    /// hole shrinks by it instead, and its corners with it.
     spread: f32 = 0,
     color: Color = .rgba(0x00000040),
+    /// Whether the shadow is drawn inside the padding box, as CSS's `inset`
+    /// keyword draws one.
+    inset: bool = false,
 };
 
 /// A background that changes from one color to another along a line, as
@@ -1059,8 +1067,15 @@ pub const Box = struct {
     background: Color = .transparent,
     border: Border = .{},
     radius: geometry.Corners = .{},
-    /// A shadow under it, or none.
+    /// A shadow of it, or none: the first of CSS's `box-shadow` list,
+    /// which paints over the others, and the one that a look recolors and
+    /// a transition or an animation moves.
     shadow: ?Shadow = null,
+    /// The shadows of CSS's `box-shadow` list after `shadow`, each painted
+    /// under the one before it. Few elements have more than one shadow, so
+    /// the list is out of line, and the slice must outlive the frame's
+    /// paint, as `backgrounds` must.
+    more_shadows: []const Shadow = &.{},
     /// A background that changes along a line, drawn in place of
     /// `background`.
     gradient: ?Gradient = null,
@@ -1352,10 +1367,11 @@ pub const Box = struct {
             (box.states.contains(.disabled) and box.disabled.gradient != null) or box.hasEffect()) and box.display != .contents;
     }
 
-    /// Whether the element paints anything of `style/paint.zig`: a border
-    /// that is not solid, an outline, background layers, or an effect.
+    /// Whether the element paints anything of `style/paint.zig`, or more
+    /// than one shadow: a border that is not solid, an outline, background
+    /// layers, shadows past the first, or an effect.
     pub inline fn hasEffect(box: Box) bool {
-        return !box.border.styles.isSolid() or box.border.colors != null or box.outline != null or box.backgrounds.len != 0 or box.isGroup();
+        return !box.border.styles.isSolid() or box.border.colors != null or box.outline != null or box.backgrounds.len != 0 or box.more_shadows.len != 0 or box.isGroup();
     }
 
     /// Whether what the element and everything inside it paint draws into a
@@ -1417,7 +1433,7 @@ pub const Box = struct {
 /// `docs/research/css-engine.md` designs. A change of the size sets this
 /// number in the commit that makes it, and the commit says why. The number
 /// holds on a 64-bit target, where a pointer takes 8 bytes.
-const box_size = 752;
+const box_size = 768;
 
 comptime {
     if (@sizeOf(usize) == 8 and @sizeOf(Box) != box_size) @compileError(std.fmt.comptimePrint(

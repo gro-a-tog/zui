@@ -61,7 +61,7 @@ const Style = @This();
 /// size sets this number in the commit that makes it, and the commit says
 /// why. The number holds on a 64-bit target, where a pointer takes 8
 /// bytes.
-const style_size = 368;
+const style_size = 376;
 
 comptime {
     if (@sizeOf(usize) == 8 and @sizeOf(Style) != style_size) @compileError(std.fmt.comptimePrint(
@@ -201,6 +201,8 @@ pub const Layers = struct {
     /// sets: a sheet's layers come from the longhands after it, and stand
     /// in their place once a sheet gives an image.
     backgrounds: []const style.Background = &.{},
+    /// The shadows of `box-shadow` after the first, which `shadow` holds.
+    more_shadows: []const style.Shadow = &.{},
     background_image: []const style.paint.Image = &.{},
     background_size: []const style.paint.LayerSize = &.{},
     background_position: []const style.paint.Position = &.{},
@@ -377,6 +379,7 @@ pub const Property = enum(u8) {
     outline_color,
     outline_offset,
     backgrounds,
+    more_shadows,
     background_image,
     background_size,
     background_position,
@@ -464,7 +467,7 @@ pub const Property = enum(u8) {
             .border_widths => "border-width",
             .border_color => "border-color",
             .radius => "border-radius",
-            .shadow => "box-shadow",
+            .shadow, .more_shadows => "box-shadow",
             .wrap => "flex-wrap",
             .inset_top => "top",
             .inset_right => "right",
@@ -552,7 +555,7 @@ pub fn propertiesOf(name: []const u8) []const Property {
         .{ "border-color", &.{ .border_color, .border_top_color, .border_right_color, .border_bottom_color, .border_left_color } },
         .{ "border-radius", &.{.radius} },
         .{ "border-width", &.{.border_widths} },
-        .{ "box-shadow", &.{.shadow} },
+        .{ "box-shadow", &.{ .shadow, .more_shadows } },
         .{ "box-sizing", &.{.box_sizing} },
         .{ "clip-path", &.{.clip_path} },
         .{ "color", &.{.color} },
@@ -668,6 +671,7 @@ pub const Value = union(enum) {
     border_style: style.BorderStyle,
     side_color: ?Color,
     layers: []const style.Background,
+    shadows: []const style.Shadow,
     images: []const style.paint.Image,
     layer_sizes: []const style.paint.LayerSize,
     positions: []const style.paint.Position,
@@ -762,7 +766,7 @@ pub const Value = union(enum) {
             .{ style.TableLayout, .table_layout },             .{ style.BorderCollapse, .border_collapse },
             .{ style.BorderSpacing, .spacing },                .{ style.CaptionSide, .caption_side },
             .{ style.EmptyCells, .empty_cells },               .{ text.bidi.UnicodeBidi, .unicode_bidi },
-            .{ style.Distance, .gap },
+            .{ style.Distance, .gap },                         .{ []const style.Shadow, .shadows },
         };
         inline for (kinds) |kind| {
             if (kind[0] == T) return kind[1];
@@ -874,9 +878,10 @@ fn setEffect(s: *Style, arena: Allocator, effect: Tape.Effect) Allocator.Error!v
         s.outline_color = outline.color;
         s.outline_offset = outline.offset;
     }
-    if (effect.backgrounds.len == 0 and !effect.isGroup()) return;
+    if (effect.backgrounds.len == 0 and effect.more_shadows.len == 0 and !effect.isGroup()) return;
     var layers = s.rare(.layers).*;
     layers.backgrounds = effect.backgrounds;
+    layers.more_shadows = effect.more_shadows;
     layers.clip_path = effect.clip_path;
     layers.filter = effect.filter;
     layers.backdrop_filter = effect.backdrop_filter;
@@ -907,6 +912,7 @@ pub fn nextDecor(computed: *const Style, gpa: Allocator, rules: *Rules, declared
         .border_colors = classes.sideColors(s.border_color, .{ s.border_top_color, s.border_right_color, s.border_bottom_color, s.border_left_color }),
         .outline = if (s.outline_style.isNone()) null else .{ .width = s.outline_width, .style = s.outline_style, .color = s.outline_color, .offset = s.outline_offset },
         .backgrounds = l.backgrounds,
+        .more_shadows = l.more_shadows,
         .clip_path = l.clip_path,
         .filter = l.filter,
         .backdrop_filter = l.backdrop_filter,
