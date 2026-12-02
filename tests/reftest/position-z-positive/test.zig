@@ -11,10 +11,12 @@ fn px(length: f32) style.Length {
     return .{ .fixed = length };
 }
 
-fn placed(top: f32, left: f32, z: ?i32, color: u24) style.Box {
+/// A box points at its insets, which here are constants, since the box
+/// outlives this call.
+fn placed(comptime top: f32, comptime left: f32, z: ?i32, color: u24) style.Box {
     return .{
         .position = .absolute,
-        .inset = &.{ .top = px(top), .left = px(left) },
+        .inset = comptime &.{ .top = px(top), .left = px(left) },
         .z_index = z,
         .width = .{ .fixed = 100 },
         .height = .{ .fixed = 80 },
