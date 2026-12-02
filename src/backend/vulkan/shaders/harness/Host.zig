@@ -61,6 +61,9 @@ sampler: vk.VkSampler = null,
 set_layout: vk.VkDescriptorSetLayout = null,
 descriptor_pool: vk.VkDescriptorPool = null,
 descriptor_set: vk.VkDescriptorSet = null,
+/// The same, with the `rgba8` atlas in place of every texture, for the
+/// passes of an effect group that read colors, as `Frame.source` picks.
+color_set: vk.VkDescriptorSet = null,
 pipeline_layout: vk.VkPipelineLayout = null,
 
 pub const Options = struct {
@@ -104,6 +107,14 @@ pub const Frame = struct {
     background: zui.geometry.Color = .transparent,
     /// The plane the records are drawn through, or null to draw them flat.
     plane: ?Plane = null,
+    /// The shapes of clip paths and backdrops that the passes of an effect
+    /// group read from the buffer of planes, from its first vector on, as
+    /// `Effects.zig` lays them out. Only a flat frame has them.
+    shapes: []const [4]f32 = &.{},
+    /// The atlas every texture of the shaders reads: `a8` holds the glyphs
+    /// and the passes' sources beside `rgba8`, and `rgba8` alone gives the
+    /// passes colors, as the layers of an effect group hold them.
+    source: AtlasFormat = .a8,
 };
 
 /// A plane of a 3D rendering context, as a renderer hands one to the
@@ -282,15 +293,23 @@ pub fn upload(host: *Host, format: AtlasFormat, page: u16, rect: AtlasRect, texe
 /// Clears the target to the frame's background, draws `records` in order
 /// with `program`, and copies the target into `pixels`: four bytes for each
 /// pixel, red first, row by row from the top, with premultiplied alpha.
-pub fn draw(host: *Host, program: Program, frame: Frame, records: []const Record, pixels: []u8) Error!void {
-    assert(records.len <= host.options.max_records);
+/// `records` are laid out as `scene.Record` is, or as an effect group's
+/// passes, whose kinds `scene.Record.Kind` does not name.
+pub fn draw(host: *Host, program: Program, frame: Frame, records: []const u8, pixels: []u8) Error!void {
+    assert(records.len % @sizeOf(Record) == 0);
+    const count = records.len / @sizeOf(Record);
+    assert(count <= host.options.max_records);
     assert(pixels.len == host.readback.bytes.len);
     const width = host.options.width;
     const height = host.options.height;
 
-    const bytes = std.mem.sliceAsBytes(records);
-    @memcpy(host.records.bytes[0..bytes.len], bytes);
+    @memcpy(host.records.bytes[0..records.len], records);
     var half_planes: u32 = 0;
+    if (frame.shapes.len != 0) {
+        assert(frame.plane == null);
+        assert(frame.shapes.len <= 3 + host.options.max_half_planes);
+        @memcpy(std.mem.bytesAsSlice([4]f32, host.planes.bytes)[0..frame.shapes.len], frame.shapes);
+    }
     if (frame.plane) |plane| {
         assert(plane.half_planes.len <= host.options.max_half_planes);
         // As `planes` in `record.vert` lays them out: the map and the
@@ -330,12 +349,16 @@ pub fn draw(host: *Host, program: Program, frame: Frame, records: []const Record
         .pColorAttachments = &attachment,
     };
     vk.vkCmdBeginRendering(host.commands, &rendering);
-    if (records.len != 0) {
+    if (count != 0) {
         vk.vkCmdBindPipeline(host.commands, vk.VK_PIPELINE_BIND_POINT_GRAPHICS, if (frame.plane != null) program.projective else program.pipeline);
         const viewport: vk.VkViewport = .{ .width = @floatFromInt(width), .height = @floatFromInt(height), .maxDepth = 1 };
         vk.vkCmdSetViewport(host.commands, 0, 1, &viewport);
         vk.vkCmdSetScissor(host.commands, 0, 1, &area);
-        vk.vkCmdBindDescriptorSets(host.commands, vk.VK_PIPELINE_BIND_POINT_GRAPHICS, host.pipeline_layout, 0, 1, &host.descriptor_set, 0, null);
+        const set = switch (frame.source) {
+            .a8 => &host.descriptor_set,
+            .rgba8 => &host.color_set,
+        };
+        vk.vkCmdBindDescriptorSets(host.commands, vk.VK_PIPELINE_BIND_POINT_GRAPHICS, host.pipeline_layout, 0, 1, set, 0, null);
         const offset: vk.VkDeviceSize = 0;
         vk.vkCmdBindVertexBuffers(host.commands, 0, 1, &host.records.handle, &offset);
         const constants: Constants = .{
@@ -346,7 +369,7 @@ pub fn draw(host: *Host, program: Program, frame: Frame, records: []const Record
             .half_planes = half_planes,
         };
         vk.vkCmdPushConstants(host.commands, host.pipeline_layout, vk.VK_SHADER_STAGE_VERTEX_BIT, 0, @sizeOf(Constants), &constants);
-        vk.vkCmdDraw(host.commands, 4, @intCast(records.len), 0, 0);
+        vk.vkCmdDraw(host.commands, 4, @intCast(count), 0, 0);
     }
     vk.vkCmdEndRendering(host.commands);
 
@@ -524,6 +547,38 @@ fn clearAtlases(host: *Host, from: Use) Error!void {
     try host.submit();
 }
 
+/// Points the four textures of `set` at the atlases that `atlases` names
+/// by `AtlasFormat`, and its buffer at the planes.
+fn writeSet(host: *Host, set: vk.VkDescriptorSet, atlases: [4]u1) void {
+    var images: [4]vk.VkDescriptorImageInfo = undefined;
+    var writes: [5]vk.VkWriteDescriptorSet = undefined;
+    for (&images, writes[0..4], atlases, 0..) |*image, *write, atlas, index| {
+        image.* = .{
+            .sampler = host.sampler,
+            .imageView = host.atlases[atlas].view,
+            .imageLayout = vk.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        };
+        write.* = .{
+            .sType = vk.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            .dstSet = set,
+            .dstBinding = @intCast(index),
+            .descriptorCount = 1,
+            .descriptorType = vk.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+            .pImageInfo = image,
+        };
+    }
+    const planes: vk.VkDescriptorBufferInfo = .{ .buffer = host.planes.handle, .range = vk.VK_WHOLE_SIZE };
+    writes[4] = .{
+        .sType = vk.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        .dstSet = set,
+        .dstBinding = 4,
+        .descriptorCount = 1,
+        .descriptorType = vk.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+        .pBufferInfo = &planes,
+    };
+    vk.vkUpdateDescriptorSets(host.device, writes.len, &writes, 0, null);
+}
+
 /// Creates the descriptor set that holds the atlases and the planes, and the
 /// pipeline layout every program shares. The shaders read four textures,
 /// the last two only for an effect group's passes, which take the atlases
@@ -550,12 +605,12 @@ fn createLayouts(host: *Host) Error!void {
     try check(vk.vkCreateDescriptorSetLayout(host.device, &set_layout_info, null, &host.set_layout));
 
     const pool_sizes = [_]vk.VkDescriptorPoolSize{
-        .{ .type = vk.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .descriptorCount = 4 },
-        .{ .type = vk.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = 1 },
+        .{ .type = vk.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .descriptorCount = 8 },
+        .{ .type = vk.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = 2 },
     };
     const pool_info: vk.VkDescriptorPoolCreateInfo = .{
         .sType = vk.VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-        .maxSets = 1,
+        .maxSets = 2,
         .poolSizeCount = pool_sizes.len,
         .pPoolSizes = &pool_sizes,
     };
@@ -567,34 +622,9 @@ fn createLayouts(host: *Host) Error!void {
         .pSetLayouts = &host.set_layout,
     };
     try check(vk.vkAllocateDescriptorSets(host.device, &set_info, &host.descriptor_set));
-
-    var images: [4]vk.VkDescriptorImageInfo = undefined;
-    var writes: [5]vk.VkWriteDescriptorSet = undefined;
-    for (&images, writes[0..4], 0..) |*image, *write, index| {
-        image.* = .{
-            .sampler = host.sampler,
-            .imageView = host.atlases[index % 2].view,
-            .imageLayout = vk.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-        };
-        write.* = .{
-            .sType = vk.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-            .dstSet = host.descriptor_set,
-            .dstBinding = @intCast(index),
-            .descriptorCount = 1,
-            .descriptorType = vk.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-            .pImageInfo = image,
-        };
-    }
-    const planes: vk.VkDescriptorBufferInfo = .{ .buffer = host.planes.handle, .range = vk.VK_WHOLE_SIZE };
-    writes[4] = .{
-        .sType = vk.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-        .dstSet = host.descriptor_set,
-        .dstBinding = 4,
-        .descriptorCount = 1,
-        .descriptorType = vk.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-        .pBufferInfo = &planes,
-    };
-    vk.vkUpdateDescriptorSets(host.device, writes.len, &writes, 0, null);
+    try check(vk.vkAllocateDescriptorSets(host.device, &set_info, &host.color_set));
+    host.writeSet(host.descriptor_set, .{ 0, 1, 0, 1 });
+    host.writeSet(host.color_set, .{ 1, 1, 1, 1 });
 
     const constants: vk.VkPushConstantRange = .{
         .stageFlags = vk.VK_SHADER_STAGE_VERTEX_BIT,

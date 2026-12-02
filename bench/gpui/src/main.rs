@@ -1,5 +1,6 @@
 mod fit;
 mod grid;
+mod notes;
 mod paragraph;
 mod table;
 mod window;
@@ -19,6 +20,7 @@ const USAGE: &str = "usage: gpui-bench <small|large> <rebuild|one-cell|text|scro
                      \x20      gpui-bench table <frames> <warmup>\n\
                      \x20      gpui-bench paragraph <cold|warm|unchanged> <frames> <warmup>\n\
                      \x20      gpui-bench window <grid-small|grid-large|table>\n\
+                     \x20      gpui-bench notes <startup|edits | search|select|edit <frames> <warmup>>\n\
                      text is defined for small only";
 
 struct Args {
@@ -320,7 +322,9 @@ fn colors_are(quads: &[gpui::Quad], expected: &[u32]) -> bool {
 /// and every frame is of one kind.
 fn run_table(frames: usize, warmup: usize, cx: &mut App) {
     let rows_built = Rc::new(table::RowsBuilt::default());
-    let (window, view) = open(cx, |cx| cx.new(|_| table::TableView::new(rows_built.clone())));
+    let (window, view) = open(cx, |cx| {
+        cx.new(|_| table::TableView::new(rows_built.clone()))
+    });
     rows_built.take();
 
     let mut draw_ns = Vec::with_capacity(frames);
@@ -501,6 +505,13 @@ fn parse_table(mut args: impl Iterator<Item = String>) -> Option<(usize, usize)>
 
 fn main() {
     let mut args = std::env::args().skip(1).peekable();
+    if args.peek().map(String::as_str) == Some("notes") {
+        let Some(mode) = notes::Mode::parse(args.skip(1)) else {
+            fail(USAGE)
+        };
+        notes::run(mode);
+        return;
+    }
     if args.peek().map(String::as_str) == Some("window") {
         let Some(scene) = window::Scene::parse(args.skip(1)) else {
             fail(USAGE)

@@ -52,6 +52,12 @@ const uint kind_color = 18u;
 const uint kind_bake = 19u;
 const uint kind_composite = 20u;
 const uint kind_backdrop = 21u;
+const uint kind_drop = 22u;
+
+// A signed number of steps from 16 bits, as `record.vert` reads one.
+float signed16(uint bits) {
+    return float(int(bits) - (bits >= 32768u ? 65536 : 0));
+}
 
 // gpui's approximation of the error function, good to about one part in ten
 // thousand.
@@ -363,6 +369,12 @@ void main() {
                 vec3 mixed = vec3(blendChannel(mode, cb.r, cs.r), blendChannel(mode, cb.g, cs.g), blendChannel(mode, cb.b, cs.b));
                 pixel = vec4(source.a * ((1.0 - backdrop.a) * cs + backdrop.a * mixed), source.a);
             }
+        } else if (record_kind == kind_drop) {
+            // A drop shadow's first step: the source's alpha under the
+            // pixel the shadow moves to this one, by `b.xy`, signed device
+            // pixels, in the pass's color.
+            vec2 offset = vec2(signed16(uint(widths.x + 0.5)), signed16(uint(widths.y + 0.5)));
+            pixel = fill * sourceAt(at - offset).a;
         } else {
             // A backdrop filter's picture, in place of what is behind it
             // inside the element's rounded border box.
@@ -453,13 +465,14 @@ void main() {
         vec4 border = band;
         if (record_kind == kind_styled && outer_coverage > inner_coverage) {
             // The side whose edge is nearest, as a share of its width, the
-            // top or the left on a tie, as `software/Renderer.zig` says.
+            // left, then the top and the bottom, on a tie, as
+            // `software/Renderer.zig` says.
             vec2 box_min = outer.xy - outer.zw;
             vec2 box_max = outer.xy + outer.zw;
             vec4 distances = vec4(at_pixel.y - box_min.y, box_max.x - at_pixel.x, box_max.y - at_pixel.y, at_pixel.x - box_min.x);
             int side = 0;
             float best = 1e30;
-            int order[4] = int[4](0, 3, 1, 2);
+            int order[4] = int[4](3, 0, 2, 1);
             for (int i = 0; i < 4; i++) {
                 int candidate = order[i];
                 if (widths[candidate] <= 0.0) continue;

@@ -1345,13 +1345,14 @@ const Styled = struct {
 /// The side of a border box a point of its border belongs to, 0 to 3 for
 /// top, right, bottom and left: the one whose edge is nearest, as a share
 /// of that side's width. A side with no width is never nearest. A point as
-/// near to two sides belongs to the top or the left, as the aliased mitres
-/// of WebKit's `clipBorderSidePolygon` give it.
+/// near to two sides belongs to the left over the top and the bottom, and to
+/// those over the right, as the aliased mitres of WebKit's
+/// `clipBorderSidePolygon` give it where the two sides' colors differ.
 fn sideAt(box: Box, widths: [4]f32, point: Vec2) usize {
     const distances: [4]f32 = .{ point[1] - box.min[1], box.max[0] - point[0], box.max[1] - point[1], point[0] - box.min[0] };
     var best: usize = 0;
     var best_share = std.math.inf(f32);
-    for ([4]usize{ 0, 3, 1, 2 }) |side| {
+    for ([4]usize{ 3, 0, 2, 1 }) |side| {
         const width = widths[side];
         if (width <= 0) continue;
         const share = distances[side] / width;

@@ -1,0 +1,254 @@
+/* The notes app of the benchmark: examples/notes.zig reads this file while
+   it runs, and bench/web/pages/notes.html links the same file, so that zui,
+   Electron and Tauri style the app from one sheet. gpui has no sheet, and
+   bench/gpui/src/notes.rs writes the same values in Rust.
+
+   Every container says its display, its direction and how it aligns its
+   children, because zui's defaults and CSS's differ there. zui reads what
+   it can and keeps the rest: font-family, white-space, overflow,
+   text-overflow and border-style reach only the web pages, and zui sets how
+   a text wraps or ends in an ellipsis where it declares the text. A border
+   on one side is a border-width of four values, since zui reads no
+   border-top and its kin. */
+
+.app {
+  display: grid;
+  grid-template-columns: 300px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  width: 100%;
+  height: 100%;
+  background-color: #ffffff;
+  color: #1f2328;
+  font-family: "Liberation Sans", sans-serif;
+  font-size: 14px;
+}
+
+/* The sidebar: a head with the app's name and the search field, the list of
+   notes, and a foot that counts what the list shows. A row stands 2 pixels
+   over the next by its margin, and the list has no gap, because zui's
+   virtual list places its rows itself. */
+.sidebar {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  min-height: 0;
+  background-color: #f6f8fa;
+  border-style: solid;
+  border-width: 0 1px 0 0;
+  border-color: #d0d7de;
+}
+
+.sidebar-head {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  padding: 14px 12px 10px 12px;
+}
+
+.brand {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  font-size: 18px;
+  font-weight: bold;
+}
+
+.search {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  flex-grow: 1;
+  min-height: 0;
+  padding: 0px 8px 8px 8px;
+  overflow-y: auto;
+}
+
+.note-row {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  flex-shrink: 0;
+  gap: 3px;
+  margin-bottom: 2px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.note-row:hover {
+  background-color: #eaeef2;
+}
+
+.note-row:active {
+  background-color: #d8dee4;
+}
+
+.note-row.selected {
+  background-color: #ddf4ff;
+}
+
+.row-title {
+  display: block;
+  font-weight: bold;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.row-snippet {
+  display: block;
+  color: #59636e;
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sidebar-foot {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  padding: 8px 12px;
+  border-style: solid;
+  border-width: 1px 0 0 0;
+  border-color: #d0d7de;
+  color: #59636e;
+  font-size: 12px;
+}
+
+/* The main pane: the toolbar over the note. */
+.main {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  min-width: 0;
+  min-height: 0;
+}
+
+.toolbar {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px;
+  border-style: solid;
+  border-width: 0 0 1px 0;
+  border-color: #d0d7de;
+}
+
+.spacer {
+  display: flex;
+  flex-grow: 1;
+}
+
+.tool {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  padding: 6px 12px;
+  border: 1px solid #d0d7de;
+  border-radius: 6px;
+  background-color: #f6f8fa;
+  cursor: pointer;
+}
+
+.tool:hover {
+  background-color: #eaeef2;
+  border-color: #afb8c1;
+}
+
+.tool:active {
+  background-color: #d0d7de;
+  border-color: #8c959f;
+}
+
+.tool.primary {
+  background-color: #1f883d;
+  border-color: #1a7f37;
+  color: #ffffff;
+}
+
+.tool.primary:hover {
+  background-color: #1a7f37;
+  border-color: #116329;
+}
+
+.tool.primary:active {
+  background-color: #116329;
+  border-color: #0d4d21;
+}
+
+/* The menu that the last button of the toolbar opens under itself. */
+.menu {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  width: 200px;
+  padding: 4px;
+  background-color: #ffffff;
+  border: 1px solid #d0d7de;
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(140, 149, 159, 0.4);
+}
+
+.menu-item {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  padding: 6px 10px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.menu-item:hover {
+  background-color: #ddf4ff;
+}
+
+.menu-item:active {
+  background-color: #b6e3ff;
+}
+
+/* The note: its title, a line about it, a picture in some notes, and its
+   paragraphs. */
+.editor {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  flex-grow: 1;
+  min-height: 0;
+  gap: 14px;
+  padding: 24px 40px;
+  overflow-y: auto;
+}
+
+.note-title {
+  display: block;
+  font-size: 26px;
+  font-weight: bold;
+}
+
+.note-meta {
+  display: block;
+  color: #59636e;
+  font-size: 12px;
+}
+
+.picture {
+  width: 320px;
+  height: 200px;
+  flex-shrink: 0;
+  border-radius: 8px;
+}
+
+.paragraph {
+  display: block;
+  font-size: 15px;
+  line-height: 24px;
+}

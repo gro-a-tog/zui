@@ -37,6 +37,7 @@ const images = @import("image.zig");
 const inherit = @import("inherit.zig");
 const input = @import("input.zig");
 const Layer = @import("overlay/Layer.zig");
+const layers = @import("scene/layers.zig");
 const looks = @import("looks.zig");
 const paths = @import("path.zig");
 const Pointer = @import("Pointer.zig");
@@ -1823,6 +1824,9 @@ noinline fn appendDecor(ui: *Ui, decor: Tape.Decor) Allocator.Error!void {
     // An event pass paints nothing.
     if (ui.mode == .event) return;
     try ui.tape.decors.append(ui.core.gpa, decor);
+    if (decor.effect.backgrounds.len != 0 or decor.effect.mask != null) {
+        try layers.waitForPictures(&ui.core.scene.images, ui.core.gpa, decor.effect, ui.core.views.items(.key)[ui.current]);
+    }
 }
 
 /// Keeps what an element declared past layout and paint. Out of line, so

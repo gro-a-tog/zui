@@ -110,6 +110,42 @@ inset_right: style.Length = .auto,
 inset_bottom: style.Length = .auto,
 inset_left: style.Length = .auto,
 z_index: ?i32 = null,
+/// The style of each side of a border, and its color, or null where the
+/// side takes `border_color`.
+border_top_style: style.BorderStyle = .solid,
+border_right_style: style.BorderStyle = .solid,
+border_bottom_style: style.BorderStyle = .solid,
+border_left_style: style.BorderStyle = .solid,
+border_top_color: ?Color = null,
+border_right_color: ?Color = null,
+border_bottom_color: ?Color = null,
+border_left_color: ?Color = null,
+/// The parts of an outline, which draws only with a style.
+outline_width: f32 = 3,
+outline_style: style.BorderStyle = .none,
+outline_color: Color = .rgb(0x000000),
+outline_offset: f32 = 0,
+/// The background layers the element's body declared, which no sheet
+/// sets: a sheet's layers come from the longhands after it, and stand in
+/// their place once a sheet gives an image.
+backgrounds: []const style.Background = &.{},
+background_image: []const style.paint.Image = &.{},
+background_size: []const style.paint.LayerSize = &.{},
+background_position: []const style.paint.Position = &.{},
+background_repeat: []const classes.Repeats = &.{},
+background_clip: []const style.paint.BoxEdge = &.{},
+background_origin: []const style.paint.BoxEdge = &.{},
+clip_path: ?*const style.ClipPath = null,
+filter: []const style.Filter = &.{},
+backdrop_filter: []const style.Filter = &.{},
+/// The mask the element's body declared, which a sheet's mask image
+/// stands in place of, as `backgrounds` does for layers.
+mask: ?*const style.Background = null,
+mask_image: []const style.paint.Image = &.{},
+mask_size: []const style.paint.LayerSize = &.{},
+mask_position: []const style.paint.Position = &.{},
+mask_repeat: []const classes.Repeats = &.{},
+blend: style.Blend = .normal,
 
 /// A property the cascade sets, one for each field.
 pub const Property = enum(u8) {
@@ -180,6 +216,34 @@ pub const Property = enum(u8) {
     inset_bottom,
     inset_left,
     z_index,
+    border_top_style,
+    border_right_style,
+    border_bottom_style,
+    border_left_style,
+    border_top_color,
+    border_right_color,
+    border_bottom_color,
+    border_left_color,
+    outline_width,
+    outline_style,
+    outline_color,
+    outline_offset,
+    backgrounds,
+    background_image,
+    background_size,
+    background_position,
+    background_repeat,
+    background_clip,
+    background_origin,
+    clip_path,
+    filter,
+    backdrop_filter,
+    mask,
+    mask_image,
+    mask_size,
+    mask_position,
+    mask_repeat,
+    blend,
 
     pub const count = @typeInfo(Property).@"enum".field_names.len;
 
@@ -211,6 +275,7 @@ pub const Property = enum(u8) {
             .inset_right => "right",
             .inset_bottom => "bottom",
             .inset_left => "left",
+            .blend => "mix-blend-mode",
             inline else => |tag| comptime name: {
                 var name: [@tagName(tag).len]u8 = @tagName(tag).*;
                 std.mem.replaceScalar(u8, &name, '_', '-');
@@ -237,16 +302,19 @@ pub fn propertiesOf(name: []const u8) []const Property {
         .{ "align-self", &.{.align_self} },
         .{ "aspect-ratio", &.{.aspect_ratio} },
         .{ "backface-visibility", &.{.backface_visibility} },
-        .{ "background", &.{ .background, .gradient } },
+        .{ "backdrop-filter", &.{.backdrop_filter} },
+        .{ "background", &.{ .background, .gradient, .background_image, .background_size, .background_position, .background_repeat, .background_clip, .background_origin } },
         .{ "background-color", &.{.background} },
-        .{ "background-image", &.{.gradient} },
-        .{ "border", &.{ .border_widths, .border_color } },
-        .{ "border-color", &.{.border_color} },
+        .{ "background-image", &.{ .gradient, .background_image } },
+        .{ "border", &.{ .border_widths, .border_color, .border_top_style, .border_right_style, .border_bottom_style, .border_left_style, .border_top_color, .border_right_color, .border_bottom_color, .border_left_color } },
+        .{ "border-color", &.{ .border_color, .border_top_color, .border_right_color, .border_bottom_color, .border_left_color } },
         .{ "border-radius", &.{.radius} },
         .{ "border-width", &.{.border_widths} },
         .{ "box-shadow", &.{.shadow} },
         .{ "box-sizing", &.{.box_sizing} },
+        .{ "clip-path", &.{.clip_path} },
         .{ "color", &.{.color} },
+        .{ "filter", &.{.filter} },
         .{ "flex-direction", &.{ .direction, .reverse } },
         .{ "flex-flow", &.{ .direction, .reverse, .wrap } },
         .{ "flex-wrap", &.{.wrap} },
@@ -260,6 +328,7 @@ pub fn propertiesOf(name: []const u8) []const Property {
         .{ "max-width", &.{.max_width} },
         .{ "min-height", &.{.min_height} },
         .{ "min-width", &.{.min_width} },
+        .{ "mix-blend-mode", &.{.blend} },
         .{ "opacity", &.{.opacity} },
         .{ "order", &.{.order} },
         .{ "padding", &.{.padding} },
@@ -317,6 +386,8 @@ pub const Value = union(enum) {
     revert,
     /// The value of the layers before the declaration's own.
     revert_layer,
+    /// The value as if the declaration's style rule were not there.
+    revert_rule,
     direction: style.Direction,
     align_main: style.AlignMain,
     align_cross: style.AlignCross,
@@ -352,6 +423,18 @@ pub const Value = union(enum) {
     overflow: classes.Overflow,
     position: style.Position,
     level: ?i32,
+    border_style: style.BorderStyle,
+    side_color: ?Color,
+    layers: []const style.Background,
+    images: []const style.paint.Image,
+    layer_sizes: []const style.paint.LayerSize,
+    positions: []const style.paint.Position,
+    repeats: []const classes.Repeats,
+    box_edges: []const style.paint.BoxEdge,
+    clip_path: ?*const style.ClipPath,
+    filters: []const style.Filter,
+    mask: ?*const style.Background,
+    blend: style.Blend,
 
     /// The CSS-wide keyword `name` is, compared as CSS compares keywords,
     /// or null for any other value.
@@ -362,6 +445,7 @@ pub const Value = union(enum) {
             .{ "unset", .unset },
             .{ "revert", .revert },
             .{ "revert-layer", .revert_layer },
+            .{ "revert-rule", .revert_rule },
         };
         for (keywords) |entry| {
             if (std.ascii.eqlIgnoreCase(entry[0], name)) return entry[1];
@@ -372,7 +456,7 @@ pub const Value = union(enum) {
     /// Whether it is a CSS-wide keyword, which the cascade resolves.
     pub fn isKeyword(value: Value) bool {
         return switch (value) {
-            .initial, .inherit, .unset, .revert, .revert_layer => true,
+            .initial, .inherit, .unset, .revert, .revert_layer, .revert_rule => true,
             else => false,
         };
     }
@@ -392,23 +476,29 @@ pub const Value = union(enum) {
     /// The kind of value that a field of type `T` takes.
     fn kindOf(comptime T: type) std.meta.Tag(Value) {
         const kinds = .{
-            .{ style.Direction, .direction },               .{ style.AlignMain, .align_main },
-            .{ style.AlignCross, .align_cross },            .{ style.Sizing, .sizing },
-            .{ geometry.Edges, .edges },                    .{ f32, .length },
-            .{ Color, .color },                             .{ ?style.Gradient, .gradient },
-            .{ geometry.Corners, .corners },                .{ ?style.Shadow, .shadow },
-            .{ classes.Display, .display },                 .{ bool, .flag },
-            .{ style.FlexWrap, .wrap },                     .{ style.AlignContent, .align_content },
-            .{ style.AlignSelf, .align_self },              .{ style.Basis, .basis },
-            .{ i32, .integer },                             .{ style.Length, .size },
-            .{ style.BoxSizing, .box_sizing },              .{ classes.Tracks, .tracks },
-            .{ []const []const u8, .areas },                .{ []const grid.TrackSize, .track_sizes },
-            .{ classes.AutoFlow, .auto_flow },              .{ grid.SelfAlignment, .self_alignment },
-            .{ grid.ContentAlignment, .content_alignment }, .{ grid.Line, .line },
-            .{ ?space.Mat4, .matrix },                      .{ style.Origin, .origin },
-            .{ style.TransformStyle, .transform_style },    .{ ?f32, .distance },
-            .{ style.BackfaceVisibility, .backface },       .{ classes.Overflow, .overflow },
-            .{ style.Position, .position },                 .{ ?i32, .level },
+            .{ style.Direction, .direction },                 .{ style.AlignMain, .align_main },
+            .{ style.AlignCross, .align_cross },              .{ style.Sizing, .sizing },
+            .{ geometry.Edges, .edges },                      .{ f32, .length },
+            .{ Color, .color },                               .{ ?style.Gradient, .gradient },
+            .{ geometry.Corners, .corners },                  .{ ?style.Shadow, .shadow },
+            .{ classes.Display, .display },                   .{ bool, .flag },
+            .{ style.FlexWrap, .wrap },                       .{ style.AlignContent, .align_content },
+            .{ style.AlignSelf, .align_self },                .{ style.Basis, .basis },
+            .{ i32, .integer },                               .{ style.Length, .size },
+            .{ style.BoxSizing, .box_sizing },                .{ classes.Tracks, .tracks },
+            .{ []const []const u8, .areas },                  .{ []const grid.TrackSize, .track_sizes },
+            .{ classes.AutoFlow, .auto_flow },                .{ grid.SelfAlignment, .self_alignment },
+            .{ grid.ContentAlignment, .content_alignment },   .{ grid.Line, .line },
+            .{ ?space.Mat4, .matrix },                        .{ style.Origin, .origin },
+            .{ style.TransformStyle, .transform_style },      .{ ?f32, .distance },
+            .{ style.BackfaceVisibility, .backface },         .{ classes.Overflow, .overflow },
+            .{ style.Position, .position },                   .{ ?i32, .level },
+            .{ style.BorderStyle, .border_style },            .{ ?Color, .side_color },
+            .{ []const style.Background, .layers },           .{ []const style.paint.Image, .images },
+            .{ []const style.paint.LayerSize, .layer_sizes }, .{ []const style.paint.Position, .positions },
+            .{ []const classes.Repeats, .repeats },           .{ []const style.paint.BoxEdge, .box_edges },
+            .{ ?*const style.ClipPath, .clip_path },          .{ []const style.Filter, .filters },
+            .{ ?*const style.Background, .mask },             .{ style.Blend, .blend },
         };
         inline for (kinds) |kind| {
             if (kind[0] == T) return kind[1];
@@ -441,6 +531,10 @@ pub const initial: Style = .{
     .line_height = 0,
     .flex_shrink = 1,
     .box_sizing = .content_box,
+    .border_top_style = .none,
+    .border_right_style = .none,
+    .border_bottom_style = .none,
+    .border_left_style = .none,
 };
 
 /// What the body of an element's view declared for the element at `node`,
@@ -479,8 +573,114 @@ pub fn fromColumns(layout: Tape.Layout, paint: Tape.Paint, decor: ?Tape.Decor) S
         result.gradient = found.gradient;
         result.shadow = found.shadow;
         result.opacity = found.opacity;
+        result.setEffect(found.effect);
     }
+    result.setSideColors(if (decor) |found| found.effect.border_colors else null);
     return result;
+}
+
+/// Sets the color of each side from `colors`, or from the border's color
+/// when the body gave it one: a body that colors its border gives the color
+/// to each side, as CSS's `border-color` does, so that the sides are
+/// declarations of the element's own too, which no normal rule's side wins
+/// over.
+fn setSideColors(s: *Style, colors: ?style.BorderColors) void {
+    if (colors == null and s.border_color.a == 0) return;
+    const each = colors orelse style.BorderColors.all(s.border_color);
+    s.border_top_color = each.top;
+    s.border_right_color = each.right;
+    s.border_bottom_color = each.bottom;
+    s.border_left_color = each.left;
+}
+
+/// Sets what an element's decor holds of `style/paint.zig`.
+fn setEffect(s: *Style, effect: Tape.Effect) void {
+    s.border_top_style = effect.border_styles.top;
+    s.border_right_style = effect.border_styles.right;
+    s.border_bottom_style = effect.border_styles.bottom;
+    s.border_left_style = effect.border_styles.left;
+    if (effect.outline) |outline| {
+        s.outline_width = outline.width;
+        s.outline_style = outline.style;
+        s.outline_color = outline.color;
+        s.outline_offset = outline.offset;
+    }
+    s.backgrounds = effect.backgrounds;
+    s.clip_path = effect.clip_path;
+    s.filter = effect.filter;
+    s.backdrop_filter = effect.backdrop_filter;
+    s.mask = effect.mask;
+    s.blend = effect.blend;
+}
+
+/// The decor of the element at `node` that this style computed, where
+/// `declared_style` is what its body declared and `declared_decor` its
+/// decor:
+/// that one when the two paint the same, and otherwise one that keeps its
+/// picture and its path. A sheet's layers and mask, composed from their
+/// longhands, are kept in `rules` while the sheet stands, and layers that
+/// are one gradient of two colors are the decor's gradient, as
+/// `css.compile` makes them.
+pub fn nextDecor(computed: *const Style, gpa: Allocator, rules: *Rules, declared_style: *const Style, node: u32, declared_decor: ?Tape.Decor) Allocator.Error!?Tape.Decor {
+    if (declared_style.paintsAs(computed)) return declared_decor;
+    var decor: Tape.Decor = .{ .node = node, .shadow = computed.shadow, .gradient = computed.gradient, .opacity = computed.opacity };
+    if (declared_decor) |own| {
+        decor.image = own.image;
+        decor.path = own.path;
+    }
+    const s = computed;
+    decor.effect = .{
+        .border_styles = .{ .top = s.border_top_style, .right = s.border_right_style, .bottom = s.border_bottom_style, .left = s.border_left_style },
+        .border_colors = classes.sideColors(s.border_color, .{ s.border_top_color, s.border_right_color, s.border_bottom_color, s.border_left_color }),
+        .outline = if (s.outline_style.isNone()) null else .{ .width = s.outline_width, .style = s.outline_style, .color = s.outline_color, .offset = s.outline_offset },
+        .backgrounds = s.backgrounds,
+        .clip_path = s.clip_path,
+        .filter = s.filter,
+        .backdrop_filter = s.backdrop_filter,
+        .mask = s.mask,
+        .blend = s.blend,
+    };
+    var layers: [16]style.Background = undefined;
+    if (s.background_image.len != 0) {
+        const made = classes.layersOf(&layers, s.background_image[0..@min(s.background_image.len, layers.len)], s.background_size, s.background_position, s.background_repeat, s.background_clip, s.background_origin, .padding_box);
+        if (classes.simpleGradient(made)) |gradient| {
+            decor.gradient = gradient;
+            decor.effect.backgrounds = &.{};
+        } else {
+            decor.gradient = null;
+            decor.effect.backgrounds = try rules.internLayers(gpa, made);
+        }
+    }
+    if (s.mask_image.len != 0) {
+        const made = classes.layersOf(&layers, s.mask_image[0..1], s.mask_size, s.mask_position, s.mask_repeat, &.{}, &.{}, .border_box);
+        decor.effect.mask = &(try rules.internLayers(gpa, made))[0];
+    }
+    return decor;
+}
+
+/// Whether an element of this style paints as one of `other`: the same
+/// shadow, gradient, opacity and everything of `style/paint.zig`.
+pub fn paintsAs(s: *const Style, other: *const Style) bool {
+    if (!std.meta.eql(s.shadow, other.shadow) or !std.meta.eql(s.gradient, other.gradient) or s.opacity != other.opacity) return false;
+    inline for (.{
+        "border_top_style",  "border_right_style", "border_bottom_style", "border_left_style",
+        "border_top_color",  "border_right_color", "border_bottom_color", "border_left_color",
+        "outline_width",     "outline_style",      "outline_color",       "outline_offset",
+        "backgrounds",       "background_image",   "background_size",     "background_position",
+        "background_repeat", "background_clip",    "background_origin",   "clip_path",
+        "filter",            "backdrop_filter",    "mask",                "mask_image",
+        "mask_size",         "mask_position",      "mask_repeat",         "blend",
+    }) |name| {
+        if (!eqlDeep(@field(s, name), @field(other, name))) return false;
+    }
+    return true;
+}
+
+/// Whether two decors, or none, paint the same.
+pub fn eqlDecor(a: ?Tape.Decor, b: ?Tape.Decor) bool {
+    const x = a orelse return b == null;
+    const y = b orelse return false;
+    return std.meta.eql(x.shadow, y.shadow) and std.meta.eql(x.gradient, y.gradient) and x.opacity == y.opacity and eqlDeep(x.effect, y.effect);
 }
 
 /// Sets the row and column gaps from a flex container's gap along its
@@ -761,10 +961,11 @@ pub fn paintColumn(s: *const Style) Tape.Paint {
     };
 }
 
-/// Whether an element of this style paints a shadow, a gradient or an
-/// opacity, as `style.Box.hasDecor` says of a box.
+/// Whether an element of this style paints a shadow, a gradient, an
+/// opacity or anything of `style/paint.zig`, as `style.Box.hasDecor` says
+/// of a box.
 pub fn hasDecor(s: *const Style) bool {
-    return s.shadow != null or s.gradient != null or s.opacity != 1;
+    return s.shadow != null or s.gradient != null or s.opacity != 1 or !s.paintsAs(&.{ .shadow = s.shadow, .gradient = s.gradient, .opacity = s.opacity });
 }
 
 /// The longhands of the grid this style computed, for its template.
@@ -1142,7 +1343,86 @@ test "a run-time sheet sets the fields and lays out as the classes compiled from
     try testing.expectEqual(2, Records.of(actual, 13).position.?.z_index);
 }
 
-/// Expects records that declare the same, with the names and lists of a
+/// A sheet of every property of `style/paint.zig`, each class composable
+/// alone, so that a class and a run-time rule of it must paint the same.
+const paint_sheet =
+    \\.layers { background: radial-gradient(circle at 30% 40%, #fbbf24, #2563eb 70%) 0 0 / 20px 20px repeat, conic-gradient(from 45deg, red, blue) center / 50% 50% no-repeat; width: 40px; height: 40px }
+    \\.sized { background-image: repeating-linear-gradient(45deg, red 0 4px, blue 4px 8px); background-size: 12px 12px; background-position: center; background-repeat: space round; background-clip: padding-box; background-origin: content-box; width: 30px; height: 30px; padding: 2px }
+    \\.triangle { clip-path: polygon(50% 0, 100% 100%, 0 100%); width: 20px; height: 20px; background-color: #123456 }
+    \\.inset { clip-path: inset(4px 2px round 3px); width: 20px; height: 20px; background-color: #123456 }
+    \\.oval { clip-path: ellipse(40% 30% at 50% 50%); width: 20px; height: 20px; background-color: #123456 }
+    \\.round { clip-path: circle(40%); width: 20px; height: 20px; background-color: #123456 }
+    \\.masked { mask-image: linear-gradient(black, transparent); mask-size: 100% 50%; mask-repeat: no-repeat; width: 20px; height: 20px; background-color: #654321 }
+    \\.sides { border-width: 4px; border-style: solid dashed; border-color: red green blue black; width: 30px; height: 30px }
+    \\.top { border: 3px solid #111111; border-top-color: #ff0000; border-left-style: dotted; width: 30px; height: 30px }
+    \\.effects { filter: blur(2px) drop-shadow(1px 2px 3px #000000) grayscale(0.5); backdrop-filter: blur(4px); mix-blend-mode: multiply; outline: 2px dashed #333333; outline-offset: 3px; width: 20px; height: 20px }
+;
+
+const paint_classes = classes.sheet(paint_sheet);
+
+/// The page of `paint_sheet` both ways, as `MappedPage` lays out its own.
+fn PaintPage(comptime compiled: bool) type {
+    return struct {
+        pub const Props = struct {};
+
+        fn element(ui: *Ui, comptime name: []const u8) void {
+            if (compiled) return ui.close(ui.open((style.Box{}).with(comptime paint_classes.class(name).box)));
+            ui.close(ui.open(.{ .classes = &.{.named(name)} }));
+        }
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const root = ui.open(.{ .direction = .row, .gap = 4 });
+            defer ui.close(root);
+            inline for (.{ "layers", "sized", "triangle", "inset", "oval", "round", "masked", "sides", "top", "effects" }) |name| element(ui, name);
+        }
+    };
+}
+
+test "a run-time sheet paints every property of style/paint.zig as the classes compiled from it" {
+    try testing.expectEqual(0, paint_classes.unmapped.len);
+    var compiled: TestWindow = try .init(testing.allocator, testing.io, PaintPage(true), .{}, .{});
+    defer compiled.deinit();
+    try compiled.frame();
+    var cascaded: TestWindow = try .init(testing.allocator, testing.io, PaintPage(false), .{}, .{ .sheet = paint_sheet });
+    defer cascaded.deinit();
+    try cascaded.frame();
+    const expected = &compiled.core.views.items(.tape)[0];
+    const actual = &cascaded.core.views.items(.tape)[0];
+    try testing.expectEqual(expected.nodes.len, actual.nodes.len);
+    for (0..expected.nodes.len) |i| {
+        const node: u32 = @intCast(i);
+        const want = declared(expected, node);
+        const got = declared(actual, node);
+        inline for (@typeInfo(Style).@"struct".field_names) |name| {
+            // A class's shape and mask are constants, and a sheet's are
+            // read at run time, so what they point at is compared.
+            const is_same = switch (@typeInfo(@FieldType(Style, name))) {
+                .optional => |info| if (@typeInfo(info.child) == .pointer and @typeInfo(info.child).pointer.size == .one)
+                    (if (@field(want, name)) |a| (if (@field(got, name)) |b| eqlDeep(a.*, b.*) else false) else @field(got, name) == null)
+                else
+                    eqlDeep(@field(want, name), @field(got, name)),
+                else => eqlDeep(@field(want, name), @field(got, name)),
+            };
+            if (!is_same) {
+                std.debug.print("element {d}: {s} differs\n", .{ node, name });
+                return error.TestExpectedEqual;
+            }
+        }
+        try testing.expectEqual(expected.nodes.items(.rect)[node], actual.nodes.items(.rect)[node]);
+    }
+    // The sheet reached each element's decor.
+    const decors = actual.decors.items;
+    try testing.expectEqual(10, decors.len);
+    try testing.expectEqual(2, decors[0].effect.backgrounds.len);
+    try testing.expect(decors[2].effect.clip_path.?.* == .polygon);
+    try testing.expect(decors[6].effect.mask != null);
+    try testing.expectEqual(Color.rgb(0x008000), decors[7].effect.border_colors.?.right);
+    try testing.expectEqual(style.BorderStyle.dashed, decors[7].effect.border_styles.left);
+    try testing.expectEqual(3, decors[9].effect.filter.len);
+    try testing.expectEqual(style.Blend.multiply, decors[9].effect.blend);
+}
+
+/// Expects records that declare the same, with the names and lists of a/// Expects records that declare the same, with the names and lists of a
 /// grid compared by what they hold, since a class's are constants and a
 /// sheet's are read at run time.
 fn expectSameRecords(want: Records, got: Records) !void {
