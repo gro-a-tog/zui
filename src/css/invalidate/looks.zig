@@ -105,7 +105,7 @@ fn resolveLooks(
     for (looked) |state| {
         if (!conditional.contains(state)) continue;
         try cascadeIn(gpa, rules, entries, .initOne(state), declared, parent, scratch, &full);
-        lookPtr(&looks, state).* = lookOf(base, &full, reaches_views) orelse return false;
+        lookPtr(&looks, state).* = lookAmong(base, &full, reaches_views, reachOf(rules, entries, state)) orelse return false;
     }
     // Both states at once: the looks over each other must give what the
     // cascade gives, which a later rule of the earlier state can break.
@@ -151,11 +151,36 @@ fn lookPtr(looks: *Looks, state: Input.State) *style.Look {
     };
 }
 
+/// The properties in which the cascade of `entries` in `state` may differ
+/// from their cascade in no state: those that the entries which require
+/// `state` set, and `border-color`, whose initial `currentcolor` a border
+/// width brings in. It is every property when one of those entries sets
+/// what other values read: the color, the font size, the line height or a
+/// custom property.
+fn reachOf(rules: *const Rules, entries: []const u32, state: Input.State) std.EnumSet(Style.Property) {
+    var reach: std.EnumSet(Style.Property) = .empty;
+    for (entries) |entry| {
+        if (!rules.index.entries[entry].requires.contains(state)) continue;
+        if (rules.customsOf(entry).len != 0) return .full;
+        for (rules.applicationsOf(entry)) |application| reach.insert(application.property);
+    }
+    if (reach.contains(.color) or reach.contains(.font_size) or reach.contains(.line_height)) return .full;
+    if (reach.contains(.border_widths)) reach.insert(.border_color);
+    return reach;
+}
+
 /// The look that turns `base` into `full`, or null when they differ in
 /// something a look cannot rewrite.
 pub fn lookOf(base: *const Style, full: *const Style, reaches_views: bool) ?style.Look {
+    return lookAmong(base, full, reaches_views, .full);
+}
+
+/// `lookOf`, comparing only `properties`, which hold every property in
+/// which `base` and `full` may differ.
+fn lookAmong(base: *const Style, full: *const Style, reaches_views: bool, properties: std.EnumSet(Style.Property)) ?style.Look {
     var look: style.Look = .{};
-    for (std.enums.values(Style.Property)) |property| {
+    var each = properties.iterator();
+    while (each.next()) |property| {
         if (base.eqlProperty(full, property)) continue;
         switch (property) {
             .background => look.background = full.background,
