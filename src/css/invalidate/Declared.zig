@@ -35,6 +35,12 @@ attributes: std.ArrayList(Attribute) = .empty,
 hashes: std.ArrayList(u64) = .empty,
 /// Whether the lists hold a run of the view's body.
 is_kept: bool = false,
+/// The view's `renders` and key when its run was kept, which tell a tape
+/// that is still the one kept, as `Matched.View.stamp` does. It holds
+/// while `is_kept` does.
+stamp: Stamp = undefined,
+
+pub const Stamp = struct { renders: u32, key: Tape.Key };
 
 /// What one element declared.
 pub const Element = struct {
@@ -90,6 +96,9 @@ pub fn take(
     keys: *std.AutoHashMapUnmanaged(Tape.Key, u32),
     out: *std.ArrayList(Change),
 ) Allocator.Error!void {
+    // A view whose body did not run since, which a new sheet matches again
+    // with every other, changed nothing, and its run is kept already.
+    if (declared.is_kept and std.meta.eql(declared.stamp, stampOf(core, row))) return;
     if (declared.is_kept) {
         keys.clearRetainingCapacity();
         try keys.ensureTotalCapacity(gpa, @intCast(declared.elements.items.len));
@@ -171,9 +180,14 @@ fn add(gpa: Allocator, sets: *const Sets, element: tree.Element, feature: Sets.F
     try out.append(gpa, .{ .element = element, .feature = feature });
 }
 
+fn stampOf(core: *const Core, row: u32) Stamp {
+    return .{ .renders = core.views.items(.renders)[row], .key = core.views.items(.key)[row] };
+}
+
 /// Keeps what the elements of view `row` declare now.
 fn keep(declared: *Declared, gpa: Allocator, core: *const Core, row: u32) Allocator.Error!void {
     declared.forget();
+    declared.stamp = stampOf(core, row);
     const tape = &core.views.items(.tape)[row];
     try hashChildren(gpa, tape, &declared.hashes);
     const nodes = tape.nodes.slice();
