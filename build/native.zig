@@ -13,6 +13,7 @@ const examples = [_][]const u8{
     "drag",
     "field",
     "focus",
+    "glass",
     "icons",
     "images",
     "inspector",
