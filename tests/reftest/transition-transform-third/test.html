@@ -1,0 +1,34 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; outline: none; }
+}
+</style>
+<style id="sheet">
+/* A click sends each box toward a first transform, and a second click 500
+   milliseconds later toward a third, which is not where it came from.
+   css-transitions-1 §3 starts a new transition from where the box shows,
+   with its whole duration, from rest along its timing function, and both
+   sides hold the page 250 milliseconds after the second click. The first
+   box, linear over a second, was 100 pixels right and is a quarter of the
+   way from there to 200 right and 60 down, at 125 and 15. The second
+   eases in, so it was 63 right and has come 9.3% of the way, as an ease
+   in starts slowly; with the speed it had carried over it would be
+   further. The third, whose first list does not pair with the others,
+   moves by matrices from the matrix it shows. */
+.page { width: 400px; height: 300px; padding: 20px; gap: 30px; }
+.box { width: 50px; height: 50px; background-color: #2563eb; transition: transform 1s linear; }
+.b1 { background-color: #dc2626; transition-timing-function: ease-in; }
+.b2 { background-color: #16a34a; transform: rotate(0deg); }
+.page.one .box { transform: translateX(200px); }
+.page.two .box { transform: translate(200px, 60px); }
+</style>
+<meta name="input" content="click 380 280; wait 500; click 380 280; wait 250">
+<div class="page" onclick="this.className = this.classList.contains('one') ? 'page two' : 'page one'">
+  <div class="box b0"></div>
+  <div class="box b1"></div>
+  <div class="box b2"></div>
+</div>
