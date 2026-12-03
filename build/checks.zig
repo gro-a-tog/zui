@@ -61,6 +61,10 @@ pub fn add(b: *std.Build, lint_step: *std.Build.Step) void {
     // The owner takes no Rust software into zui, so Rust lives only as a
     // rival that the benchmark or a probe measures.
     lint_step.dependOn(&script(b, "lint/checks/no-rust.sh").step);
+
+    // Meniscus is a product of the CSS engine, so zui's code draws it by no
+    // special case and never names it.
+    lint_step.dependOn(&script(b, "lint/checks/no-meniscus-in-code.sh").step);
 }
 
 /// Runs a shell script from the repository root.
