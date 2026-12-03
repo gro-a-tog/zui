@@ -12,6 +12,9 @@ const geometry = @import("../../geometry.zig");
 const style = @import("../../style.zig");
 const Ui = @import("../../Ui.zig");
 const TestWindow = @import("../../testing.zig").Window;
+const Harness = @import("../../testing/Harness.zig");
+const Core = @import("../../Window.zig");
+const Tape = @import("../../Tape.zig");
 const examples = @import("examples.zig");
 const Color = geometry.Color;
 const classes = examples.classes;
@@ -174,6 +177,59 @@ test "a changed custom property restyles its element and the views inside it wit
 fn isRestyled(window: *const TestWindow, row: u32) bool {
     const styles = window.core.styles.?;
     return styles.views.items[row].pass == styles.pass;
+}
+
+/// A page whose element a click gives the next of `colors` as `--c`, which
+/// the sheet paints it with, and whose body counts its renders.
+const Painter = struct {
+    clicks: usize = 0,
+
+    pub const Props = struct { colors: []const []const u8, renders: *u32 };
+
+    pub fn render(self: *Painter, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .id = .named("page"), .classes = classes(&.{"page"}), .clickable = true });
+        defer ui.close(page);
+        if (ui.wasClicked(page)) self.clicks += 1;
+        if (ui.mode == .render) props.renders.* += 1;
+        ui.setCustom(page, "--c", props.colors[self.clicks % props.colors.len]);
+    }
+};
+
+test "a click that changes a custom property restyles its element, and one that gives the same value draws nothing" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var renders: u32 = 0;
+    const colors = [_][]const u8{ "#ff0000", "#0000ff", "#0000ff" };
+    const driver = try harness.openWindow(Painter, .{ .colors = &colors, .renders = &renders }, .{
+        .sheet = ".page { width: 100px; height: 100px; background-color: var(--c) }",
+    });
+    try testing.expectEqual(Color.rgb(0xff0000), backgroundOf(&driver.window.core, .named("page")));
+
+    try driver.click(.{ .id = .named("page") });
+    try testing.expectEqual(Color.rgb(0x0000ff), backgroundOf(&driver.window.core, .named("page")));
+
+    // The body runs for the click and gives the value it gave before, so
+    // the window keeps what it drew.
+    const rendered = renders;
+    const undrawn = driver.window.undrawn_frames;
+    try driver.click(.{ .id = .named("page") });
+    try testing.expectEqual(rendered + 1, renders);
+    try testing.expectEqual(undrawn + 1, driver.window.undrawn_frames);
+    try testing.expectEqual(Color.rgb(0x0000ff), backgroundOf(&driver.window.core, .named("page")));
+}
+
+/// The background the cascade computed for the element named `id` in the
+/// root view of a window of any backend.
+fn backgroundOf(core: *const Core, id: Tape.Id) Color {
+    const tape = &core.views.items(.tape)[Core.root];
+    const nodes = tape.nodes.slice();
+    for (nodes.items(.key), nodes.items(.parent), 0..) |key, parent, n| {
+        const parent_key = if (parent != n) nodes.items(.key)[parent] else core.views.items(.key)[Core.root];
+        if (key != Tape.hashKey(parent_key, id, 0)) continue;
+        const declared = core.styles.?.declaredOf(tape, @intCast(n)) catch @panic("out of memory");
+        return declared.background;
+    }
+    @panic("no element has the id");
 }
 
 /// A page of three elements, each of which takes its width from a custom
