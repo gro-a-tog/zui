@@ -14,6 +14,19 @@
 # positioning and layout gaps recipes said "shows 1 failed" or "shows 3
 # failed" after other lanes had added tests that caught them as well.
 #
+# It also fails when a recipe quotes an exact count of instructions as what a
+# command prints, such as `median 1092656 instructions`. Every lane that
+# changes a frame, a layout or `style.Box` moves such a count, and the quote
+# then fails a run that proves the feature as well as it ever did. Between
+# 2026-12-01 and 2026-12-02 six commits did nothing but quote the new counts
+# of a box's probes, the paragraph's and the sheet scene's, and a pass of the
+# whole map found about thirty steps that printed something else. The cost
+# itself has its guard: `zig build bench-check` against `bench/baseline.zon`.
+# A recipe says what the count shows, such as that five runs print the same
+# count or that one count is below another, and gives its size in prose with
+# "about". A count read from a file kept under `.audit/probes/` does not
+# move, and the prose may give it exactly.
+#
 # With no file named, it reads every recipe under the map. Run from the
 # repository root.
 set -u
@@ -42,9 +55,27 @@ hits=$(awk '
             }
         }
     }' "$@")
+instructions=$(awk '
+    {
+        n = split($0, piece, "`")
+        for (i = 2; i <= n; i += 2) {
+            if (piece[i] ~ /[0-9] instructions/) {
+                printf "%s:%d: `%s`\n", FILENAME, FNR, piece[i]
+                break
+            }
+        }
+    }' "$@")
+status=0
 if [ -n "$hits" ]; then
     echo "These lines pin an exact test count, which goes stale whenever any lane adds a test:" >&2
     printf '%s\n' "$hits" | sed 's/^/  /' >&2
     echo "Write the count as a floor, such as \"at least 40 passed and none failed\", and in a break recipe name a test that must fail and write \"shows at least 2 failed\". .claude/skills/verify-zui/features/README.md has the rule." >&2
-    exit 1
+    status=1
 fi
+if [ -n "$instructions" ]; then
+    echo "These lines quote an exact count of instructions, which goes stale whenever any lane changes what the code costs:" >&2
+    printf '%s\n' "$instructions" | sed 's/^/  /' >&2
+    echo "Quote the words around the count, such as \`warm: 50 frames, median\`, say what the count shows, such as \"the same in all five runs\", and give its size in prose with \"about\". zig build bench-check guards the cost against bench/baseline.zon. .claude/skills/verify-zui/features/README.md has the rule." >&2
+    status=1
+fi
+exit "$status"
