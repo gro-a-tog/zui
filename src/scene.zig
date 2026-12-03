@@ -1337,7 +1337,7 @@ inline fn paintPositionedTape(
     segments: []const u32,
 ) @TypeOf(system.*).Error!void {
     const tabled = try prepareTables(tape, scene.scale);
-    if (tape.declaredPositions().len != 0 or hasLifts(tape)) return paintStacked(scene, gpa, system, frame, tape, index, segments);
+    if (tape.declaredPositions().len != 0 or hasLifts(scene, tape)) return paintStacked(scene, gpa, system, frame, tape, index, segments);
     if (position.hasFloat(tape) or hasParagraphFloat(tape) or position.isOrdered(tape)) return paintFloated(scene, gpa, system, frame, tape, index, segments);
     forgetStacking(&scene.segments.items[index]);
     forgetTops(tape);
@@ -1354,8 +1354,10 @@ inline fn paintPositionedTape(
 }
 
 /// Whether a view mounted in a slot of `tape` handed it something at its
-/// last paint, as the window says.
-fn hasLifts(tape: *const Tape) bool {
+/// last paint, as the window says. A scene in which no view ever handed
+/// anything answers from one length.
+inline fn hasLifts(scene: *const Scene, tape: *const Tape) bool {
+    if (scene.lifted.items.len == 0) return false;
     const scratch = tape.positionScratch() orelse return false;
     return scratch.has_lifts;
 }
