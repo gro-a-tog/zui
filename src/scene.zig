@@ -1518,7 +1518,7 @@ fn paintStacked(
 ) @TypeOf(system.*).Error!void {
     const scratch = tape.positionScratch().?;
     try gatherProxies(scene, gpa, tape, scratch, segments);
-    scratch.is_nested = index != root_segment;
+    scratch.is_nested = index != root_segment and !scratch.is_kept;
     scratch.hands = scratch.is_nested and !position.rootMakesContext(scratch, tape);
     try position.plan(scratch, tape);
     try readyLifts(scene, gpa, scratch, index);

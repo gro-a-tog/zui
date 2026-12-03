@@ -65,10 +65,7 @@ pub fn refresh(core: *Core, ref: Pointer.Ref) void {
     // left at rest as it left the field's own look. A field's box always
     // has a focus look.
     if (target.key_context == field.context) field.showFocus(core, ref.element);
-    const state = stateOf(core, ref.element);
-    // A record that a plane holds, or that the view hands to the view
-    // around it, is in no segment of the view.
-    if (apply(core, at, state) or (target.record == Tape.Target.no_record and applyHeld(core, at, state))) core.pending.records_patched += 1;
+    if (apply(core, at, stateOf(core, ref.element))) core.pending.records_patched += 1;
 }
 
 /// What the pointer and the keyboard are doing to the element with `key`.
@@ -156,10 +153,13 @@ pub fn apply(core: *Core, at: hit.Hit, state: State) bool {
     const target = tape.targets.items[at.target];
     const segment = &core.scene.segments.items[views.items(.segment)[at.view]];
     // This holds for `no_record`, which an element with no look keeps, as
-    // does one whose record a plane holds, which `refresh` hands to
-    // `applyHeld`, and for the record of a paint that failed before it
-    // reached the element again.
-    if (target.record >= segment.records.items.len) return false;
+    // does one whose record a plane or what its view hands holds, which
+    // `applyHeld` finds, and for the record of a paint that failed before
+    // it reached the element again.
+    if (target.record >= segment.records.items.len) {
+        @branchHint(.unlikely);
+        return target.record == Tape.Target.no_record and applyHeld(core, at, state);
+    }
 
     const tinted = target.flags.tints and tintInside(core, at.view, target.node, state);
     if (target.flags.animates or animation.movesLook(&core.scene.animations, tape.nodes.items(.key)[target.node])) return animation.restate(core, at, state) or tinted;
@@ -182,10 +182,11 @@ pub fn apply(core: *Core, at: hit.Hit, state: State) bool {
 /// in a segment of that, where `scene.heldLook` finds it. Damage covers
 /// where the view's 3D contexts show, since `compose` never places the
 /// plane segment, or where the handed segment showed. Returns false for an
-/// element that neither holds. Out of line, and called from `refresh` when `apply` changed nothing, so
-/// that a look outside every plane pays nothing for it: called from
-/// `apply`, it cost a frame of the benchmark's `sheet hover` 12
-/// instructions more.
+/// element that neither holds. Out of line, so that a look outside every
+/// plane pays nothing for it. Called from `refresh` instead, past `apply`,
+/// it made `refresh` too large for LLVM to inline what a sheet's restyle
+/// on hover calls, and a frame of the benchmark's `sheet hover` cost about
+/// 195 instructions more.
 noinline fn applyHeld(core: *Core, at: hit.Hit, state: State) bool {
     @branchHint(.cold);
     const views = core.views.slice();

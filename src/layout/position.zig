@@ -182,6 +182,10 @@ pub const Scratch = struct {
     /// handed it something at its last paint, which takes the tape to the
     /// order of `plan`.
     has_lifts: bool = false,
+    /// Written by the window: whether the view keeps what it would hand,
+    /// since the view around it has a transform, paints its planes in
+    /// declaration order and places nothing handed to it.
+    is_kept: bool = false,
     /// Written by `run`, from its context: the window's size, which a
     /// `fixed` element of a nested view is placed against, or null for a
     /// root view, whose space is the window's.
@@ -1997,6 +2001,7 @@ const Movers = struct {
 const testing = std.testing;
 const TestWindow = @import("../testing.zig").Window;
 const Harness = @import("../testing.zig").Harness;
+const TestCore = @import("../Window.zig");
 const Ui = @import("../Ui.zig");
 const hit = @import("../hit.zig");
 const css_grid = @import("grid.zig");
@@ -2874,6 +2879,36 @@ test "a fixed element of a view mounted in a scroll container stands against the
     }
     try clickPoint(driver, .{ .x = 165, .y = 80 });
     try testing.expectEqual(1, state.toasted);
+}
+
+/// A root whose box, moved by a transform, mounts a `Handing` view.
+const Translated = struct {
+    pub const Props = struct { child: Handing.Props };
+
+    pub fn render(_: *Translated, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const box = ui.open(sized(120, 90, gray, .{ .transform = .translation(.{ .x = 10, .y = 0, .z = 0 }) }));
+        defer ui.close(box);
+        _ = ui.mount(Handing, props.child, .{ .width = .{ .fixed = 100 }, .height = .{ .fixed = 80 } });
+    }
+};
+
+test "a view mounted in a box with a transform keeps the positioned elements it would hand, which that box places nothing of" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var child_state: Handing.State = .{};
+    const driver = try harness.openWindow(Translated, .{ .child = .{ .z = 2, .state = &child_state } }, small);
+    // A plane draws what it holds through a record of its own, which the
+    // test renderer does not look inside, so the view's segment shows it.
+    const core = &driver.window.core;
+    const views = core.views.slice();
+    const child = views.items(.children)[TestCore.root].items[0];
+    const segment = views.items(.segment)[child];
+    try testing.expectEqual(Rect{ .w = 60, .h = 40 }, try rectOf(core.scene.segments.items[segment].records.items, blue));
+    try testing.expectEqual(0, core.scene.lifted.items[segment].hands.items.len);
+    try clickPoint(driver, .{ .x = 40, .y = 20 });
+    try testing.expectEqual(1, child_state.clicked);
 }
 
 test "a warm frame of a view that hands its positioned elements to the view around it allocates nothing" {
