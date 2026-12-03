@@ -101,10 +101,13 @@ pub const Record = extern struct {
         /// draws inside its rectangle.
         shadow,
         /// A quad whose background changes along a line from `color` to
-        /// `end_color`. The line runs through the center of the rectangle,
-        /// and its two ends are where lines across it through the corners
-        /// farthest along it cross it. The colors mix with their alpha
-        /// multiplied in.
+        /// `end_color`. The line runs through the center of what the
+        /// border surrounds, the background positioning area of
+        /// css-backgrounds-3 §background-origin, and its two ends are where
+        /// lines across it through the corners of that box farthest along
+        /// it cross it. Under the border the gradient starts again at each
+        /// multiple of that box's size, as §background-repeat tiles an
+        /// image. The colors mix with their alpha multiplied in.
         gradient,
     };
 
@@ -118,6 +121,11 @@ pub const Record = extern struct {
     pub fn fixed(length: f32) u16 {
         const largest: f32 = std.math.maxInt(u16);
         return @round(std.math.clamp(length * fixed_steps, 0, largest));
+    }
+
+    /// A fixed-point length in logical pixels, as `fixed` made it.
+    pub fn lengthOf(steps: u16) f32 {
+        return @as(f32, @floatFromInt(steps)) / fixed_steps;
     }
 
     pub const Quad = struct {
@@ -448,8 +456,42 @@ pub const Record = extern struct {
         range: [2]f32,
         from: Color,
         to: Color,
+        /// The corner of the box the span paints in that cuts it, or null
+        /// for a span whose own corners are its `radii`.
+        cut: ?Cut = null,
 
         pub const Shape = enum(u2) { linear, radial, conic };
+
+        /// One rounded corner of the box a span paints in, which cuts a
+        /// span whose rectangle reaches into the corner's curve without
+        /// sharing the box's corner, as css-backgrounds-3
+        /// §corner-clipping clips a background to its box's curve and not
+        /// each tile to its own. The span's own corners are then square.
+        /// A tile that reaches into the curves of two corners is drawn as
+        /// one span for each, which meet at `seams`.
+        pub const Cut = struct {
+            corner: Corner,
+            /// The corner's radius, in logical pixels.
+            radius: f32,
+            /// How far the box's corner is past the same corner of the
+            /// span's rectangle, across and then down, in logical pixels.
+            reach: [2]f32,
+            /// The sides of the span's rectangle where another span of the
+            /// same tile goes on. A side that is a seam cuts hard at the
+            /// pixel's center, the left and the top side keeping a center
+            /// on them and the right and the bottom not, so that every
+            /// pixel takes one of the two spans.
+            seams: Sides = .{},
+
+            pub const Corner = enum(u2) { top_left, top_right, bottom_right, bottom_left };
+
+            pub const Sides = bitpack struct(u4) {
+                left: bool = false,
+                top: bool = false,
+                right: bool = false,
+                bottom: bool = false,
+            };
+        };
 
         /// Steps of a logical pixel in `origin` and `size`.
         pub const length_steps = 16;
@@ -464,6 +506,8 @@ pub const Record = extern struct {
     /// steps of `Ramp.length_steps`, the origin signed, `border_color` the
     /// range as two signed steps of `Ramp.range_steps`, and `padding` its
     /// shape and flags with the highest bit set.
+    /// A span with a cut holds it in `a` in place of its radii, as
+    /// `cut_flag` says.
     pub fn ramp(rect: Rect, radii: geometry.Corners, options: Ramp) Record {
         const steps: f32 = Ramp.length_steps;
         const size_steps: [2]f32 = if (options.shape == .conic) .{ options.size[0] * Ramp.turn_steps, 0 } else .{ options.size[0] * steps, options.size[1] * steps };
@@ -473,15 +517,20 @@ pub const Record = extern struct {
             .linear, .conic => angleOf(options.angle),
             .radial => @trunc(@mod(@round(options.angle * angle_steps), angle_steps)),
         };
+        const a: [4]u16 = if (options.cut) |cut|
+            .{ fixed(cut.radius), fixed(cut.reach[0]), fixed(cut.reach[1]), @as(u16, @backingInt(cut.corner)) | (@as(u16, @as(u4, @bitCast(cut.seams))) << 2) }
+        else
+            .{ fixed(radii.top_left), fixed(radii.top_right), fixed(radii.bottom_right), fixed(radii.bottom_left) };
         return .{
             .rect = rect,
-            .a = .{ fixed(radii.top_left), fixed(radii.top_right), fixed(radii.bottom_right), fixed(radii.bottom_left) },
+            .a = a,
             .b = .{ signedSteps(options.origin.x * steps), signedSteps(options.origin.y * steps), unsignedSteps(size_steps[0]), unsignedSteps(size_steps[1]) },
             .color = options.from,
             .border_color = .{ .r = @truncate(t0), .g = @truncate(t0 >> 8), .b = @truncate(t1), .a = @truncate(t1 >> 8) },
             .kind = .gradient,
             .padding = ramp_flag | @as(u8, @backingInt(options.shape)) | (@as(u8, @intFromBool(options.repeating)) << 2) |
-                (@as(u8, @intFromBool(options.extends_before)) << 3) | (@as(u8, @intFromBool(options.extends_after)) << 4),
+                (@as(u8, @intFromBool(options.extends_before)) << 3) | (@as(u8, @intFromBool(options.extends_after)) << 4) |
+                (if (options.cut != null) cut_flag else 0),
             .page = page,
             .end_color = options.to,
         };
@@ -489,6 +538,13 @@ pub const Record = extern struct {
 
     /// The bit of `padding` that marks a gradient record as a ramp.
     pub const ramp_flag: u8 = 0x80;
+
+    /// The bit of a ramp's `padding` that marks it as cut by a corner of
+    /// its box, as `Ramp.Cut` says. Its `a` then holds the corner's radius
+    /// and its reach across and down, as fixed-point lengths, and last the
+    /// corner in the lowest two bits and the seams in the four above them,
+    /// left, top, right and bottom from the lowest.
+    pub const cut_flag: u8 = 0x20;
 
     /// Whether the record is a ramp: a span of a gradient of many stops.
     pub fn isRamp(record: Record) bool {
@@ -518,6 +574,12 @@ pub const Record = extern struct {
             .range = .{ @as(f32, @floatFromInt(t0)) / Ramp.range_steps, @as(f32, @floatFromInt(t1)) / Ramp.range_steps },
             .from = record.color,
             .to = record.end_color,
+            .cut = if (record.padding & cut_flag != 0) .{
+                .corner = @fromBackingInt(@as(u2, @truncate(record.a[3]))),
+                .radius = lengthOf(record.a[0]),
+                .reach = .{ lengthOf(record.a[1]), lengthOf(record.a[2]) },
+                .seams = @bitCast(@as(u4, @truncate(record.a[3] >> 2))),
+            } else null,
         };
     }
 
@@ -2388,14 +2450,22 @@ fn appendEffect(
     // shadow paints under the border, so the border goes over it.
     const border_apart = has_layers or has_inset or (decor.gradient != null and (!effect.border_styles.isSolid() or effect.border_colors != null));
     const shows = decor.gradient != null or look.background.a != 0 or (has_border and !border_apart);
+    const boxes: layers.Boxes = if (has_layers) layers.Boxes.of(rect, look.radius, look.border_widths, insets).shrunk(bleedInset(look, effect, scene.scale)) else undefined;
     if (always or shows) {
-        const quad: Record.Quad = .{
+        var quad: Record.Quad = .{
             .rect = rect,
             .background = look.background,
             .border_color = if (border_apart) .transparent else look.border_color,
             .border_widths = if (has_layers) .{} else look.border_widths,
             .corner_radii = look.radius,
         };
+        if (has_layers) {
+            // css-backgrounds-3 §background-color: the color is clipped
+            // as the bottom layer is.
+            const clip = effect.backgrounds[effect.backgrounds.len - 1].clip;
+            quad.rect = boxes.clipOf(clip);
+            quad.corner_radii = boxes.radiiOf(clip);
+        }
         var record: Record = if (decor.gradient) |linear| .gradient(quad, linear) else .styledQuad(quad, ownStyles(effect, look.border_color));
         if (record.kind == .quad and record.page != 0 and has_border and !border_apart) {
             record.padding = cornerFlags(sideOwners(look, effect, true), 0, effect.border_styles, look.radius);
@@ -2408,7 +2478,6 @@ fn appendEffect(
         appendSides(records, rect, look, effect, false);
     }
     if (has_layers) {
-        const boxes: layers.Boxes = .of(rect, look.radius, look.border_widths, insets);
         if (try layers.append(gpa, records, .{ .target = scene, .atlas = atlas }, boxes, effect.backgrounds)) |layer_rect| {
             drawn = if (drawn) |inside| hull(inside, layer_rect) else layer_rect;
         }
@@ -2449,6 +2518,34 @@ fn appendEffect(
         }
     }
     return drawn;
+}
+
+/// How far the background of an element with layers keeps inside its
+/// border box: one device pixel when its corners are round and its border
+/// hides the background's edge, and nothing otherwise, as WebKit's
+/// `BorderEdge::obscuresBackgroundEdge` and `shrinkRectByOneDevicePixel`
+/// decide. A side hides it when it is opaque, drawn whole, and two device
+/// pixels wide or more, five for a double line, at a scale of one or
+/// less. The layers then do not show through the smoothed outer edge of
+/// the border, which a quad that draws its background and its border
+/// together never lets them.
+fn bleedInset(look: Tape.Paint, effect: Tape.Effect, scale: f32) f32 {
+    const r = look.radius;
+    if (!(r.top_left > 0 or r.top_right > 0 or r.bottom_right > 0 or r.bottom_left > 0)) return 0;
+    const least = 2 / (scale * @min(scale, 1));
+    const widths = look.border_widths;
+    const colors = (effect.border_colors orelse style.BorderColors.all(look.border_color)).sides();
+    const styles = effect.border_styles;
+    const sides = [4]style.BorderStyle{ styles.top, styles.right, styles.bottom, styles.left };
+    for ([4]f32{ widths.top, widths.right, widths.bottom, widths.left }, colors, sides) |width, color, side| {
+        if (width < least or color.a != 255) return 0;
+        switch (side) {
+            .solid, .groove, .ridge, .inset, .outset => {},
+            .double => if (width < least * 2.5) return 0,
+            .none, .hidden, .dashed, .dotted => return 0,
+        }
+    }
+    return 1 / scale;
 }
 
 /// The styles of the sides whose color is `color`, the border's own, with
@@ -5237,6 +5334,7 @@ test "fading a record scales the alpha of each of its colors and nothing else" {
 test {
     _ = layers;
     _ = @import("scene/shadows_test.zig");
+    _ = @import("scene/gradients_test.zig");
     _ = @import("scene/text_decoration.zig");
 }
 

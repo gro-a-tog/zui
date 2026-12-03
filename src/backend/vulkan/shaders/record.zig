@@ -270,16 +270,42 @@ export fn vertex() callconv(.spirv_vertex) void {
             const t0 = signed16(range_bytes[0] | (range_bytes[1] << 8)) / ramp_range_steps;
             const t1 = signed16(range_bytes[2] | (range_bytes[3] << 8)) / ramp_range_steps;
             const turn = @as(f32, @floatFromInt(page)) / angle_steps;
-            inner = .{ t0, t1, if (shape == 1) turn else (if (shape == 0) turn * 6.28318530717959 else turn), @floatFromInt(flags & 31) };
+            inner = .{ t0, t1, if (shape == 1) turn else (if (shape == 0) turn * 6.28318530717959 else turn), @floatFromInt(flags & 63) };
             fill_end = premultiplied(record.end_color.*) * vec4(frame.opacity);
             band = vec4(0);
+            if (flags & 32 != 0) {
+                // A ramp cut by a corner of its box, as `record.vert`
+                // places the box that cuts it.
+                const raw_a = record.a.*;
+                const corner = raw_a[3] & 3;
+                const outward: Vec2 = .{ if (corner == 1 or corner == 2) 1.0 else -1.0, if (corner >= 2) 1.0 else -1.0 };
+                const radius = a[0] * to_device;
+                const near = center + outward * half_size + outward * Vec2{ a[1], a[2] } * vec2(to_device);
+                const extent = @abs(center - outward * half_size - near);
+                const cut_half = vec2(2.0) * @max(extent, vec2(radius)) + vec2(1.0);
+                const cut_center = near - outward * cut_half;
+                widths = .{ cut_center[0], cut_center[1], cut_half[0], cut_half[1] };
+                radii = .{
+                    if (corner == 0) radius else 0.0,
+                    if (corner == 1) radius else 0.0,
+                    if (corner == 2) radius else 0.0,
+                    if (corner == 3) radius else 0.0,
+                };
+                limits[1] = coverageLimit(cut_half);
+                band = .{ @floatFromInt((raw_a[3] >> 2) & 15), 0.0, 0.0, 0.0 };
+            }
         }
         if (drawn_kind == kind_gradient) {
+            // The line goes across what the border surrounds, and its
+            // direction divided by its length goes in `texel_bounds`, as
+            // `record.vert` puts them.
             const angle = @as(f32, @floatFromInt(page)) * (6.28318530717959 / angle_steps);
             const direction: Vec2 = .{ @sin(angle), -@cos(angle) };
-            const line = @max(@abs(2.0 * half_size[0] * direction[0]) + @abs(2.0 * half_size[1] * direction[1]), 1e-6);
-            const from_center = corner * vec2(frame.scale) - center;
+            const tile = @max(inner_half_size * vec2(2.0), vec2(0.0));
+            const line = @max(@abs(tile[0] * direction[0]) + @abs(tile[1] * direction[1]), 1e-6);
+            const from_center = corner * vec2(frame.scale) - inner_center;
             const step = direction / vec2(line);
+            texel_bounds = .{ step[0], step[1], 0.0, 0.0 };
             along = from_center[0] * step[0] + from_center[1] * step[1] + 0.5;
             const end_tint = premultiplied(record.end_color.*);
             fill_end = end_tint * vec4(frame.opacity);
@@ -416,12 +442,8 @@ export fn vertex() callconv(.spirv_vertex) void {
         grown = exact + (unit * vec2(2.0) - vec2(1.0)) * (vec2(blur) + vec2(0.5) * reach);
     }
     if (drawn_kind == kind_gradient) {
-        const angle = @as(f32, @floatFromInt(page)) * (6.28318530717959 / angle_steps);
-        const direction: Vec2 = .{ @sin(angle), -@cos(angle) };
-        const line = @max(@abs(2.0 * outer[2] * direction[0]) + @abs(2.0 * outer[3] * direction[1]), 1e-6);
-        const from_center = grown * vec2(frame.scale) - Vec2{ outer[0], outer[1] };
-        const step = direction / vec2(line);
-        out.along.* = from_center[0] * step[0] + from_center[1] * step[1] + 0.5;
+        const from_center = grown * vec2(frame.scale) - Vec2{ inner[0], inner[1] };
+        out.along.* = from_center[0] * texel_bounds[0] + from_center[1] * texel_bounds[1] + 0.5;
     }
     out.cuts.* = .{ frame.plane + 3, frame.half_planes };
     out.plane.* = grown * vec2(frame.scale);
@@ -498,7 +520,9 @@ export fn fragment() callconv(.{ .spirv_fragment = .{} }) void {
             border = styledSide(at, background, from_outer, from_inner, width);
         }
         if (kind == kind_gradient) {
-            const t = vec4(clamp(in.along.*, 0.0, 1.0));
+            // Past what the border surrounds, the gradient starts again at
+            // each multiple of its size, as `record.frag` has it.
+            const t = vec4(clamp(in.along.* - tileShift(at, inner, widths, in.texel_bounds.*), 0.0, 1.0));
             background = fill + (in.fill_end.* - fill) * t;
             border = border + (in.band_end.* - border) * t;
         }
@@ -565,6 +589,22 @@ export fn fragment() callconv(.{ .spirv_fragment = .{} }) void {
     }
 }
 
+/// How far along a gradient's line the tile under the point starts, from
+/// the tile that is what the border surrounds, as `tileShift` of
+/// `record.frag` finds it over the tiles that reach into the border box.
+fn tileShift(at: Vec2, inner: Vec4, widths: Vec4, step: Vec4) f32 {
+    const half_size: Vec2 = .{ inner[2], inner[3] };
+    const tile = @max(half_size * vec2(2.0), vec2(0.0));
+    const safe = @max(tile, vec2(1e-6));
+    const first = -@ceil(Vec2{ widths[3], widths[0] } / safe);
+    const last = @ceil(Vec2{ widths[1], widths[2] } / safe);
+    var tiles = @floor((at - (Vec2{ inner[0], inner[1] } - half_size)) / safe);
+    tiles = @min(@max(tiles, first), last);
+    if (tile[0] <= 0.0) tiles[0] = 0.0;
+    if (tile[1] <= 0.0) tiles[1] = 0.0;
+    return tiles[0] * tile[0] * step[0] + tiles[1] * tile[1] * step[1];
+}
+
 /// The color of a ramp at `at`, as `record.frag` draws it: `record.vert`
 /// puts its origin and sizes in `texel_bounds`, and its range, its angle
 /// and its flags in `inner`.
@@ -575,11 +615,13 @@ fn ramp(at: Vec2, is_projective: bool, dx: Vec2, dy: Vec2) Vec4 {
     const radii = in.radii.*;
     const from_outer = at - Vec2{ outer[0], outer[1] };
     const outer_half_size: Vec2 = .{ outer[2], outer[3] };
-    const covered = if (is_projective)
+    const flags: u32 = @intFromFloat(inner[3] + 0.5);
+    const covered = if (flags & 32 != 0)
+        cutCoverage(at, from_outer, is_projective, dx, dy)
+    else if (is_projective)
         coverageInPlane(from_outer, outer_half_size, cornerRadius(from_outer, radii), dx, dy)
     else
         coverage(@abs(from_outer) - outer_half_size, vec2(cornerRadius(from_outer, radii)), outer_half_size, in.limits.*[0]);
-    const flags: u32 = @intFromFloat(inner[3] + 0.5);
     const shape = flags & 3;
     const repeating = flags & 4 != 0;
     const from_origin = at - Vec2{ bounds[0], bounds[1] };
@@ -603,6 +645,46 @@ fn ramp(at: Vec2, is_projective: bool, dx: Vec2, dy: Vec2) Vec4 {
     const is_inside = (flags & 8 != 0 or t >= inner[0]) and (flags & 16 != 0 or t < inner[1]);
     const share = if (inner[1] > inner[0]) clamp((t - inner[0]) / (inner[1] - inner[0]), 0.0, 1.0) else (if (t >= inner[1]) @as(f32, 1.0) else 0.0);
     return if (is_inside) mix(in.fill.*, in.fill_end.*, share) * vec4(covered) else vec4(0);
+}
+
+/// The share of a pixel that a ramp cut by a corner of its box covers, as
+/// `cutCoverage` in `record.frag` measures it.
+fn cutCoverage(at: Vec2, from_outer: Vec2, is_projective: bool, dx: Vec2, dy: Vec2) f32 {
+    const outer = in.outer.*;
+    const radii = in.radii.*;
+    const box = in.widths.*;
+    const seams: u32 = @intFromFloat(in.band.*[0] + 0.5);
+    const half_size: Vec2 = .{ outer[2], outer[3] };
+    const past = @abs(from_outer) - half_size;
+    const is_seam_x = if (from_outer[0] < 0.0) seams & 1 != 0 else seams & 4 != 0;
+    const is_seam_y = if (from_outer[1] < 0.0) seams & 2 != 0 else seams & 8 != 0;
+    const is_inside_x = if (from_outer[0] < 0.0) past[0] <= 0.0 else past[0] < 0.0;
+    const is_inside_y = if (from_outer[1] < 0.0) past[1] <= 0.0 else past[1] < 0.0;
+    var covered: f32 = undefined;
+    if (is_projective) {
+        if ((is_seam_x and !is_inside_x) or (is_seam_y and !is_inside_y)) return 0.0;
+        var low = Vec2{ outer[0], outer[1] } - half_size;
+        var high = Vec2{ outer[0], outer[1] } + half_size;
+        if (seams & 1 != 0) low[0] -= 4096.0;
+        if (seams & 2 != 0) low[1] -= 4096.0;
+        if (seams & 4 != 0) high[0] += 4096.0;
+        if (seams & 8 != 0) high[1] += 4096.0;
+        const grown_half = (high - low) * vec2(0.5);
+        covered = coverageInPlane(at - (low + grown_half), grown_half, 0.0, dx, dy);
+    } else {
+        var along = @min(@max(vec2(0.5) - past, vec2(0.0)), @min(@max(half_size * vec2(2.0), vec2(0.0)), vec2(1.0)));
+        if (is_seam_x) along[0] = if (is_inside_x) 1.0 else 0.0;
+        if (is_seam_y) along[1] = if (is_inside_y) 1.0 else 0.0;
+        covered = along[0] * along[1];
+    }
+    if (!(@max(@max(radii[0], radii[1]), @max(radii[2], radii[3])) > 0.0)) return covered;
+    const from_cut = at - Vec2{ box[0], box[1] };
+    const box_half: Vec2 = .{ box[2], box[3] };
+    const cut = if (is_projective)
+        coverageInPlane(from_cut, box_half, cornerRadius(from_cut, radii), dx, dy)
+    else
+        coverage(@abs(from_cut) - box_half, vec2(cornerRadius(from_cut, radii)), box_half, in.limits.*[1]);
+    return @min(covered, cut);
 }
 
 /// What a styled border shows at `at`, over `background`: the side whose
