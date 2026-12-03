@@ -127,6 +127,91 @@ pub const Look = struct {
     unicode_bidi: UnicodeBidi = .normal,
 };
 
+/// What a typographic pseudo-element of css-pseudo-4 §2 puts over the text
+/// it reaches: each field null where the text keeps what it takes from the
+/// elements around it.
+pub const FirstLook = struct {
+    /// The font size in logical pixels.
+    size: ?f32 = null,
+    weight: ?text.Font.Weight = null,
+    /// The distance from one baseline to the next in logical pixels, or 0
+    /// for what the font's metrics give.
+    line_height: ?f32 = null,
+    color: ?geometry.Color = null,
+
+    /// Whether it changes where a glyph goes, and not only its color.
+    pub fn isSized(look: FirstLook) bool {
+        return look.size != null or look.weight != null or look.line_height != null;
+    }
+
+    /// `look` with what `over` sets put over it.
+    pub fn with(look: FirstLook, over: FirstLook) FirstLook {
+        return .{
+            .size = over.size orelse look.size,
+            .weight = over.weight orelse look.weight,
+            .line_height = over.line_height orelse look.line_height,
+            .color = over.color orelse look.color,
+        };
+    }
+
+    /// The font, size and line height of `run` with the look put over it.
+    pub fn apply(look: FirstLook, run: Tape.Text) Tape.Text {
+        var made = run;
+        if (look.size) |size| made.size = size;
+        if (look.weight) |weight| made.font.weight = weight;
+        if (look.line_height) |line_height| made.line_height = line_height;
+        if (look.color) |color| made.color = color;
+        return made;
+    }
+};
+
+/// What a sheet gives the first formatted line of a paragraph with
+/// `::first-line` (css-pseudo-4 §2.3): the properties of a font, a color
+/// and a background. The font and the color reach each run on the line
+/// that takes them from the paragraph, and a run inside an inline box that
+/// sets its own keeps it.
+pub const FirstLine = struct {
+    look: FirstLook = .{},
+    /// Painted behind the content of the line, as tall as the paragraph's
+    /// font, as WebKit paints the root inline box of a first line.
+    background: geometry.Color = .transparent,
+};
+
+/// What a sheet gives the first letter of a paragraph with
+/// `::first-letter` (css-pseudo-4 §2.4): a box of its own around the first
+/// typographic letter unit and the punctuation beside it, with a font, a
+/// color, a background, a border, padding and margins, which floats where
+/// `float` says.
+pub const FirstLetter = struct {
+    look: FirstLook = .{},
+    background: geometry.Color = .transparent,
+    border_color: geometry.Color = .transparent,
+    border_widths: geometry.Edges = .{},
+    radius: geometry.Corners = .{},
+    padding: geometry.Edges = .{},
+    /// In logical pixels. A margin that is `auto` or a fraction takes no
+    /// room, as an inline box's takes none.
+    margin: geometry.Edges = .{},
+    float: style.Float = .none,
+    vertical_align: VerticalAlign = .baseline,
+
+    /// Whether it paints a box behind its letter.
+    pub fn hasBox(letter: FirstLetter) bool {
+        const widths = letter.border_widths;
+        const has_border = letter.border_color.a != 0 and (widths.top > 0 or widths.right > 0 or widths.bottom > 0 or widths.left > 0);
+        return letter.background.a != 0 or has_border;
+    }
+};
+
+/// What a sheet gives the first line and the first letter of one paragraph,
+/// as the cascade computed them.
+pub const Firsts = struct {
+    /// The paragraph, as an index into the tape's `nodes`.
+    node: u32,
+    line: ?FirstLine = null,
+    letter: ?FirstLetter = null,
+};
+
 /// A run of text or an atomic inline, in the order the paragraph declares
 /// them.
 pub const Unit = struct {
@@ -1501,6 +1586,11 @@ pub const Scratch = struct {
     /// The elements inside paragraphs that declared a vertical alignment,
     /// in declaration order.
     alignments: std.ArrayList(Tape.InlineAlign) = .empty,
+    /// What a sheet gives the first lines and the first letters of the
+    /// paragraphs, by paragraph in declaration order, which the cascade
+    /// writes after each restyle of the tape's view and layout and paint
+    /// read. Empty when the sheet styles neither.
+    firsts: std.ArrayList(Firsts) = .empty,
     /// One for each paragraph any render declared, never shorter.
     kept: std.ArrayList(Kept) = .empty,
     /// Layout's copy of the tape with the insides of the paragraphs left
@@ -1530,6 +1620,7 @@ pub const Scratch = struct {
         const gpa = scratch.gpa;
         scratch.declared.deinit(gpa);
         scratch.alignments.deinit(gpa);
+        scratch.firsts.deinit(gpa);
         for (scratch.kept.items) |*kept| kept.deinit(gpa);
         scratch.kept.deinit(gpa);
         scratch.copy.deinit(gpa);
@@ -1550,11 +1641,26 @@ pub const Scratch = struct {
         scratch.* = undefined;
     }
 
+    /// The paragraph at element `node` of the tape, as an index into
+    /// `declared`, or null.
+    pub fn paragraphOfNode(scratch: *const Scratch, node: u32) ?u32 {
+        const found = std.sort.binarySearch(Tape.Paragraph, scratch.declared.items, node, orderNode) orelse return null;
+        return @intCast(found);
+    }
+
     /// The paragraph whose anchor is text `anchor` of the tape, as an index
     /// into `declared`, or null.
     pub fn paragraphOfAnchor(scratch: *const Scratch, anchor: u32) ?u32 {
         const found = std.sort.binarySearch(Tape.Paragraph, scratch.declared.items, anchor, orderAnchor) orelse return null;
         return @intCast(found);
+    }
+
+    /// What a sheet gives the first line and the first letter of the
+    /// paragraph at element `node`, or null for neither.
+    pub fn firstsOf(scratch: *const Scratch, node: u32) ?Firsts {
+        if (scratch.firsts.items.len == 0) return null;
+        const found = std.sort.binarySearch(Firsts, scratch.firsts.items, node, orderFirsts) orelse return null;
+        return scratch.firsts.items[found];
     }
 
     /// The vertical alignment element `node` declared.
@@ -1781,6 +1887,10 @@ pub const Found = struct {
     /// The paragraph, as an index into `declared`.
     paragraph: u32,
 };
+
+fn orderFirsts(node: u32, firsts: Firsts) std.math.Order {
+    return std.math.order(node, firsts.node);
+}
 
 fn orderAnchor(anchor: u32, paragraph: Tape.Paragraph) std.math.Order {
     return std.math.order(anchor, paragraph.anchor);
