@@ -32,13 +32,27 @@
 //! calls once `isFull`, forgets them while the sheet stays, since values
 //! that change in every frame would grow them for as long as they change.
 //!
+//! A registered property of a typed syntax that a motion moves takes a new
+//! value at every frame, and a map that held each would make a new map at
+//! every frame. So such a value is live: `openLive` gives it a region of
+//! `text` as wide as any value of its syntax writes, tokenized once, and
+//! `setLive` writes each frame's value over it, in a form whose tokens never
+//! change (`writeLive`). A map that holds the region's tokens stays the same
+//! map from frame to frame, and every reader of its tokens reads the value
+//! of now. A map is found again by the region a live value's tokens point
+//! into, not by its bytes. The value of a property that inherits takes two
+//! regions in turn, one for each pass, so that its map changes and the
+//! elements and views inside it, which inherit it, are restyled with it.
+//!
 //! Modelled on `inherit.Groups`, which follows std/array_hash_map.zig: an
 //! entry's index names it, and a hash finds it again, so a frame that finds
 //! every map from the frame before allocates nothing. The maps' properties
 //! and tokens live in a `std.heap.ArenaAllocator`, as `classes.Compiled`
 //! keeps the grid's lists, since a map is never freed alone. The values in
 //! `text` are found by their bytes with `std.hash_map.StringIndexContext`,
-//! as std's own string tables find theirs.
+//! as std's own string tables find theirs. The live values are slots that
+//! a closed one leaves for the next to take, as std/heap/memory_pool.zig
+//! keeps a free list of its items.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -81,8 +95,40 @@ with_initials: std.ArrayList(values.Custom) = .empty,
 /// How many maps the customs keep before `isFull`, and how many bytes of
 /// values past the sheet's source are 16 times as many.
 limit: usize = 4096,
+/// The live values, by their `Slot`, open or left for the next.
+live: std.ArrayList(Live) = .empty,
+/// Where in `text` the first region of a live value starts, so that a token
+/// before it is no live value's without a search.
+live_floor: u32 = std.math.maxInt(u32),
 
 pub const empty: Customs = .{};
+
+/// A live value, by its index in `live`.
+pub const Slot = enum(u32) { _ };
+
+/// A value that a motion moves, written over its region of `text` at each
+/// frame.
+pub const Live = struct {
+    syntax: registered.Syntax,
+    /// What it holds now.
+    typed: registered.Typed,
+    /// The regions of `text` that hold its value: one, or two taken in turn.
+    regions: [2]Region,
+    count: u8,
+    /// The region that holds the value now.
+    current: u8 = 0,
+    /// The pass that wrote it last.
+    stamp: u32,
+    is_open: bool = true,
+
+    /// The region that holds the value now.
+    pub fn region(live: *const Live) Region {
+        return live.regions[live.current];
+    }
+};
+
+/// Where a live value's text starts in `text`, and its run of `tokens`.
+pub const Region = struct { at: u32, run: Sheet.Range };
 
 /// A map of `Customs`, by its index.
 pub const Map = enum(u32) {
@@ -147,24 +193,31 @@ pub fn deinit(customs: *Customs, gpa: Allocator) void {
     customs.by_bytes.deinit(gpa);
     gpa.free(customs.registrations);
     customs.with_initials.deinit(gpa);
+    customs.live.deinit(gpa);
     customs.* = undefined;
 }
 
 /// Forgets every map, whose tokens point into a sheet that went, every
-/// value and every registration, and keeps the room.
+/// value, every live value and every registration, and keeps the room.
 pub fn reset(customs: *Customs, gpa: Allocator) void {
     customs.forgetMaps(gpa);
+    customs.live.clearRetainingCapacity();
     gpa.free(customs.registrations);
     customs.registrations = &.{};
 }
 
 /// Forgets every map and every value, as `reset` does, and keeps the
 /// registrations of `sheet`, the sheet they came from, with their initial
-/// values computed again.
+/// values computed again, and the live values, in regions of their own
+/// again.
 pub fn forget(customs: *Customs, gpa: Allocator, sheet: *const Sheet) Allocator.Error!void {
     customs.forgetMaps(gpa);
     for (customs.registrations) |*registration| registration.initial = null;
     try customs.computeInitials(gpa, sheet);
+    for (customs.live.items) |*live| {
+        if (!live.is_open) continue;
+        for (live.regions[0..live.count]) |*place| place.* = try customs.addRegion(gpa, sheet.source, live.typed);
+    }
 }
 
 fn forgetMaps(customs: *Customs, gpa: Allocator) void {
@@ -177,6 +230,7 @@ fn forgetMaps(customs: *Customs, gpa: Allocator) void {
     customs.tokens.clearRetainingCapacity();
     customs.by_bytes.clearRetainingCapacity();
     customs.sheet_len = 0;
+    customs.live_floor = std.math.maxInt(u32);
 }
 
 /// Whether the customs hold more maps or values than `limit` allows, after
@@ -298,6 +352,176 @@ pub fn declare(customs: *Customs, gpa: Allocator, sheet_source: []const u8, valu
     return run;
 }
 
+/// Opens a live value that holds `typed` now, in one region, or in two
+/// taken in turn when `is_turned`, for a property that inherits. A slot
+/// that a closed value left of the same syntax and count is taken first,
+/// so that motions that start and end allocate nothing once warm.
+pub fn openLive(customs: *Customs, gpa: Allocator, sheet_source: []const u8, typed: registered.Typed, is_turned: bool, stamp: u32) Allocator.Error!Slot {
+    const syntax = typed.syntaxOf();
+    const count: u8 = if (is_turned) 2 else 1;
+    for (customs.live.items, 0..) |*live, i| {
+        if (live.is_open or live.syntax != syntax or live.count != count) continue;
+        live.is_open = true;
+        live.stamp = stamp;
+        const slot: Slot = @fromBackingInt(@intCast(i));
+        customs.setLive(slot, typed, stamp);
+        return slot;
+    }
+    try customs.live.ensureUnusedCapacity(gpa, 1);
+    var live: Live = .{ .syntax = syntax, .typed = typed, .regions = undefined, .count = count, .stamp = stamp };
+    for (live.regions[0..count]) |*place| place.* = try customs.addRegion(gpa, sheet_source, typed);
+    customs.live.appendAssumeCapacity(live);
+    return @fromBackingInt(@intCast(customs.live.items.len - 1));
+}
+
+/// Writes `typed` over the live value of `slot`. In the first write of a
+/// pass `stamp`, a value of two regions moves to the other one.
+pub fn setLive(customs: *Customs, slot: Slot, typed: registered.Typed, stamp: u32) void {
+    const live = &customs.live.items[@backingInt(slot)];
+    if (live.stamp != stamp) {
+        live.stamp = stamp;
+        live.current = (live.current + 1) % live.count;
+    }
+    live.typed = typed;
+    const at = live.region().at;
+    _ = writeLive(typed, customs.text.items[at..][0..liveWidth(live.syntax)]);
+}
+
+/// The run of `tokens` that holds the live value of `slot` now.
+pub fn liveRun(customs: *const Customs, slot: Slot) Sheet.Range {
+    return customs.live.items[@backingInt(slot)].region().run;
+}
+
+/// Leaves `slot` for the next live value to take.
+pub fn closeLive(customs: *Customs, slot: Slot) void {
+    customs.live.items[@backingInt(slot)].is_open = false;
+}
+
+/// The live value whose region `tokens`, a value's tokens, are, or null.
+pub fn liveOf(customs: *const Customs, tokens: []const Token) ?*const Live {
+    if (tokens.len == 0 or tokens[0].loc.start < customs.live_floor) return null;
+    for (customs.live.items) |*live| {
+        for (live.regions[0..live.count]) |place| {
+            if (place.at == tokens[0].loc.start and place.run.len() == tokens.len) return live;
+        }
+    }
+    return null;
+}
+
+/// Whether any live value is open, which a value must have to read one.
+pub fn hasLive(customs: *const Customs) bool {
+    for (customs.live.items) |live| {
+        if (live.is_open) return true;
+    }
+    return false;
+}
+
+/// Where the region that the token starting at `start` lies in begins, or
+/// null when it lies in none.
+fn regionAt(customs: *const Customs, start: u32) ?u32 {
+    if (start < customs.live_floor) return null;
+    for (customs.live.items) |live| {
+        for (live.regions[0..live.count]) |place| {
+            if (start >= place.at and start < place.at + liveWidth(live.syntax)) return place.at;
+        }
+    }
+    return null;
+}
+
+/// Puts a region for a live value that holds `typed` after the text, and
+/// tokenizes it once.
+fn addRegion(customs: *Customs, gpa: Allocator, sheet_source: []const u8, typed: registered.Typed) Allocator.Error!Region {
+    var out: [max_live]u8 = undefined;
+    const written = writeLive(typed, out[0..liveWidth(typed.syntaxOf())]);
+    if (customs.text.items.len == 0) {
+        try customs.text.ensureTotalCapacity(gpa, sheet_source.len + 1 + written.len + 1);
+        customs.text.appendSliceAssumeCapacity(sheet_source);
+        customs.text.appendAssumeCapacity(0);
+        customs.sheet_len = @intCast(customs.text.items.len);
+    }
+    const start: u32 = @intCast(customs.text.items.len);
+    try customs.text.ensureUnusedCapacity(gpa, written.len + 1);
+    customs.text.appendSliceAssumeCapacity(written);
+    customs.text.appendAssumeCapacity(0);
+    const first: u32 = @intCast(customs.tokens.items.len);
+    var t: tokenizer.Tokenizer = .initRange(customs.text.items[0 .. customs.text.items.len - 1 :0], .{ .start = start, .end = start + @as(u32, @intCast(written.len)) });
+    while (true) {
+        const token = t.next();
+        if (token.tag == .eof) break;
+        try customs.tokens.append(gpa, token);
+    }
+    customs.live_floor = @min(customs.live_floor, start);
+    return .{ .at = start, .run = .{ .start = first, .end = @intCast(customs.tokens.items.len) } };
+}
+
+/// The widest text `writeLive` writes.
+const max_live = 48;
+
+/// How wide the text of every live value of `syntax` is.
+fn liveWidth(syntax: registered.Syntax) usize {
+    return switch (syntax) {
+        .universal => unreachable,
+        .length => fixed_width + "px".len,
+        .number => fixed_width,
+        .integer => integer_width,
+        .percentage => fixed_width + "%".len,
+        .length_percentage => "calc(".len + fixed_width + "px + ".len + fixed_width + "%)".len,
+        .color => "#rrggbbaa".len,
+        .angle => fixed_width + "deg".len,
+        .time => fixed_width + "s".len,
+    };
+}
+
+/// A sign, a digit, a point, eight digits, an `e`, a sign and two digits:
+/// enough for any `f32` to read back as itself (css-syntax-3 §consume-number).
+const fixed_width = 15;
+/// A sign and ten digits, with no fraction, so that it reads as an integer.
+const integer_width = 11;
+
+/// Writes `typed` as CSS text as wide as `out`, which `liveWidth` gives,
+/// whose tokens are the same for every value of its syntax: a number with
+/// a sign, eight digits after its point and an exponent of two, and a
+/// color as eight hex digits, as `registered.Typed.format` writes one.
+fn writeLive(typed: registered.Typed, out: []u8) []const u8 {
+    var w: std.Io.Writer = .fixed(out);
+    switch (typed) {
+        .length => |px| writeFixed(&w, px, "px"),
+        .number => |number| writeFixed(&w, number, ""),
+        .percentage => |percent| writeFixed(&w, percent, "%"),
+        .angle => |degrees| writeFixed(&w, degrees, "deg"),
+        .time => |seconds| writeFixed(&w, seconds, "s"),
+        .integer => |number| {
+            // The integers an `f32` holds exactly reach past 2^24, and ten
+            // digits hold 2^31.
+            const limit: f32 = 2147483648.0;
+            const whole: i64 = @intFromFloat(std.math.clamp(if (std.math.isFinite(number)) @round(number) else 0, -limit, limit));
+            const sign: u8 = if (whole < 0) '-' else '+';
+            w.print("{c}{d:0>10}", .{ sign, @abs(whole) }) catch unreachable;
+        },
+        .length_percentage => |mixed| {
+            w.writeAll("calc(") catch unreachable;
+            writeFixed(&w, mixed.px, "px + ");
+            writeFixed(&w, mixed.percent, "%)");
+        },
+        .color => typed.format(&w) catch unreachable,
+    }
+    return w.buffered();
+}
+
+/// Writes `value` in `fixed_width` bytes, then `unit`.
+fn writeFixed(w: *std.Io.Writer, value: f32, unit: []const u8) void {
+    var scratch: [32]u8 = undefined;
+    const finite = if (std.math.isFinite(value)) value else 0;
+    // std writes `d.dddddddde[-]x`, which takes a sign before it and
+    // an exponent of two digits.
+    const written = std.mem.print(&scratch, "{e:.8}", .{@abs(finite)}) catch unreachable;
+    const e = std.mem.findScalar(u8, written, 'e').?;
+    const exponent = std.fmt.parseInt(i8, written[e + 1 ..], 10) catch unreachable;
+    const sign: u8 = if (std.math.signbit(finite)) '-' else '+';
+    const exponent_sign: u8 = if (exponent < 0) '-' else '+';
+    w.print("{c}{s}e{c}{d:0>2}{s}", .{ sign, written[0..e], exponent_sign, @abs(exponent), unit }) catch unreachable;
+}
+
 /// The properties of `map`, each named once.
 pub fn get(customs: *const Customs, map: Map) []const values.Custom {
     if (map == .empty) return &.{};
@@ -366,6 +590,8 @@ fn computeRegistered(customs: *Customs, gpa: Allocator, sheet_source: []const u8
     for (customs.found.items[first..], first..) |property, at| {
         const registration = customs.registrationOf(property.name) orelse continue;
         if (registration.syntax == .universal) continue;
+        // A live value is a computed value already.
+        if (customs.liveOf(property.value.?) != null) continue;
         var out: [max_written]u8 = undefined;
         const run: ?Sheet.Range = switch (registered.compute(registration.syntax, property.value.?, customs.sourceOf(sheet_source))) {
             .typed => |typed| try customs.declare(gpa, sheet_source, writeTyped(typed, &out) orelse continue),
@@ -450,10 +676,10 @@ fn isNamedBefore(_: void, a: values.Custom, b: values.Custom) bool {
 /// body's names live in its tape.
 fn intern(customs: *Customs, gpa: Allocator, source: []const u8, properties: []const values.Custom) Allocator.Error!Map {
     if (properties.len == 0) return .empty;
-    const hash = hashOf(source, properties);
+    const hash = customs.hashOf(source, properties);
     var at = customs.by_hash.get(hash);
     while (at) |map| : (at = customs.maps.items[@backingInt(map) - 1].next) {
-        if (eqlProperties(source, customs.get(map), properties)) return map;
+        if (customs.eqlProperties(source, customs.get(map), properties)) return map;
     }
     try customs.maps.ensureUnusedCapacity(gpa, 1);
     try customs.by_hash.ensureUnusedCapacity(gpa, 1);
@@ -472,26 +698,42 @@ fn intern(customs: *Customs, gpa: Allocator, source: []const u8, properties: []c
     return map;
 }
 
-/// A hash of the names and the tokens of `properties`, whitespace as one.
-fn hashOf(source: []const u8, properties: []const values.Custom) u64 {
+/// A hash of the names and the tokens of `properties`, whitespace as one,
+/// and a token of a live value by the region it lies in, whose bytes
+/// change from frame to frame.
+fn hashOf(customs: *const Customs, source: []const u8, properties: []const values.Custom) u64 {
     var hasher: std.hash.Wyhash = .init(0);
     for (properties) |property| {
         hasher.update(property.name);
         hasher.update(&.{0});
         for (property.value.?) |token| {
             hasher.update(&.{@backingInt(token.tag)});
-            if (token.tag != .whitespace) hasher.update(token.loc.slice(source));
+            if (customs.regionAt(token.loc.start)) |at| {
+                hasher.update(std.mem.asBytes(&at));
+                hasher.update(std.mem.asBytes(&token.loc.start));
+            } else if (token.tag != .whitespace) hasher.update(token.loc.slice(source));
         }
         hasher.update(&.{0});
     }
     return hasher.final();
 }
 
-fn eqlProperties(source: []const u8, a: []const values.Custom, b: []const values.Custom) bool {
+/// Whether two lists of properties are the same, as `hashOf` reads them.
+fn eqlProperties(customs: *const Customs, source: []const u8, a: []const values.Custom, b: []const values.Custom) bool {
     if (a.len != b.len) return false;
     for (a, b) |x, y| {
         if (!std.mem.eql(u8, x.name, y.name)) return false;
-        if (!eqlTokens(source, x.value.?, y.value.?)) return false;
+        const tokens = x.value.?;
+        const others = y.value.?;
+        if (tokens.len != others.len) return false;
+        for (tokens, others) |p, q| {
+            if (p.tag != q.tag) return false;
+            const live_p = customs.regionAt(p.loc.start) != null;
+            const live_q = customs.regionAt(q.loc.start) != null;
+            if (live_p or live_q) {
+                if (p.loc.start != q.loc.start) return false;
+            } else if (p.tag != .whitespace and !std.mem.eql(u8, p.loc.slice(source), q.loc.slice(source))) return false;
+        }
     }
     return true;
 }
@@ -659,6 +901,83 @@ test "a registered property that does not inherit resets inside its element, has
     const wrong = (try customs.declare(testing.allocator, sheet.source, "12px")).?;
     const inner = try customs.step(testing.allocator, sheet.source, parent, &.{.{ .name = "--c", .value = customs.tokensOf(wrong) }});
     try expectValue(customs.sourceOf(sheet.source), &customs, inner, "--c", "#0000ffff");
+}
+
+test "a live value keeps its element's map from frame to frame, reads back as the value written last, and one that inherits takes two regions in turn" {
+    const sheet_text =
+        \\@property --r { syntax: '<length>'; inherits: false; initial-value: 0px }
+        \\@property --c { syntax: '<color>'; inherits: true; initial-value: red }
+    ;
+    var sheet = try Sheet.parse(testing.allocator, sheet_text, null);
+    defer sheet.deinit(testing.allocator);
+    var customs: Customs = .empty;
+    defer customs.deinit(testing.allocator);
+    try customs.register(testing.allocator, &sheet);
+    const gpa = testing.allocator;
+    const r = try customs.openLive(gpa, sheet.source, .{ .length = 12.5 }, false, 1);
+    const own = [_]Own{.{ .name = "--r", .value = customs.tokensOf(customs.liveRun(r)) }};
+    const first = try customs.step(gpa, sheet.source, .empty, &own);
+    const maps = customs.maps.items.len;
+    const bytes = customs.text.items.len;
+    for ([_]f32{ 13.25, 800, 0.1, -3.75, 0 }, 2..) |px, stamp| {
+        customs.setLive(r, .{ .length = px }, @intCast(stamp));
+        const again = [_]Own{.{ .name = "--r", .value = customs.tokensOf(customs.liveRun(r)) }};
+        try testing.expectEqual(first, try customs.step(gpa, sheet.source, .empty, &again));
+        const read = (try customs.declare(gpa, sheet.source, "var(--r)")).?;
+        const substituted = try customs.substitute(gpa, sheet.source, first, customs.tokensOf(read));
+        const computed = registered.compute(.length, substituted.tokens, customs.sourceOf(sheet.source));
+        try testing.expectEqual(px, computed.typed.length);
+    }
+    // A value is found again by its region, so no frame kept another map.
+    try testing.expectEqual(maps, customs.maps.items.len);
+    try testing.expect(customs.text.items.len - bytes <= "var(--r)".len + 1);
+
+    // A value that inherits moves to its other region in each pass, and its
+    // map with it, and comes back to the first map in the pass after.
+    const c = try customs.openLive(gpa, sheet.source, .{ .color = .rgb(0xff0000) }, true, 1);
+    const in_first = try customs.step(gpa, sheet.source, .empty, &.{.{ .name = "--c", .value = customs.tokensOf(customs.liveRun(c)) }});
+    customs.setLive(c, .{ .color = .rgb(0x00ff00) }, 2);
+    customs.setLive(c, .{ .color = .rgb(0x0000ff) }, 2);
+    const in_second = try customs.step(gpa, sheet.source, .empty, &.{.{ .name = "--c", .value = customs.tokensOf(customs.liveRun(c)) }});
+    try testing.expect(in_first != in_second);
+    customs.setLive(c, .{ .color = .rgb(0x00ff00) }, 3);
+    try testing.expectEqual(in_first, try customs.step(gpa, sheet.source, .empty, &.{.{ .name = "--c", .value = customs.tokensOf(customs.liveRun(c)) }}));
+
+    // A closed slot is taken again by the next value of its syntax.
+    customs.closeLive(r);
+    try testing.expectEqual(r, try customs.openLive(gpa, sheet.source, .{ .length = 1 }, false, 4));
+}
+
+test "a live value of each syntax reads back as the value written, in tokens that never change" {
+    var customs: Customs = .empty;
+    defer customs.deinit(testing.allocator);
+    const source = "";
+    const cases = [_][2]registered.Typed{
+        .{ .{ .length = 0 }, .{ .length = -123.456 } },
+        .{ .{ .number = 1.5 }, .{ .number = 3.4e38 } },
+        .{ .{ .integer = 7 }, .{ .integer = -2_000_000 } },
+        .{ .{ .percentage = 50 }, .{ .percentage = 1e-30 } },
+        .{ .{ .length_percentage = .{ .px = 4, .percent = 0 } }, .{ .length_percentage = .{ .px = -0.25, .percent = 37.5 } } },
+        .{ .{ .color = .rgba(0x3584e4a0) }, .{ .color = .transparent } },
+        .{ .{ .angle = 180 }, .{ .angle = -0.001 } },
+        .{ .{ .time = 0.25 }, .{ .time = 1200 } },
+    };
+    for (cases) |case| {
+        const slot = try customs.openLive(testing.allocator, source, case[0], false, 0);
+        const tokens = customs.tokensOf(customs.liveRun(slot));
+        const tags = try testing.allocator.alloc(tokenizer.Token.Tag, tokens.len);
+        defer testing.allocator.free(tags);
+        for (tokens, tags) |token, *tag| tag.* = token.tag;
+        for (case) |typed| {
+            customs.setLive(slot, typed, 0);
+            const again = customs.tokensOf(customs.liveRun(slot));
+            var t: tokenizer.Tokenizer = .initRange(customs.text.items[0 .. customs.text.items.len - 1 :0], .{ .start = again[0].loc.start, .end = again[again.len - 1].loc.end });
+            for (tags) |tag| try testing.expectEqual(tag, t.next().tag);
+            try testing.expectEqual(tokenizer.Token.Tag.eof, t.next().tag);
+            const computed = registered.compute(typed.syntaxOf(), again, customs.text.items);
+            try testing.expectEqualDeep(typed, computed.typed);
+        }
+    }
 }
 
 test {

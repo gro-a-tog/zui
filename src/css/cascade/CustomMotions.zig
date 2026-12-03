@@ -42,6 +42,10 @@
 //! animation applies starts no transition, since its after-change style
 //! holds the animated value.
 //!
+//! A typed property under way shows its value through a live value of
+//! `Customs`, which `show` writes over at each frame, so that the element's
+//! map stays the same and nothing is kept for a value it shows once.
+//!
 //! Modelled on `animation.Table`, whose entries are keyed by element and
 //! property: `running` and `animated` are `std.ArrayList`s that a frame
 //! walks in order and that keep their capacity when a motion ends, and
@@ -87,6 +91,8 @@ pub const Running = struct {
     name_len: u32,
     from_len: u32 = 0,
     way: Way,
+    /// The live value of `Customs` that a typed one shows, once shown.
+    slot: ?Customs.Slot = null,
 
     pub const Way = union(enum) {
         typed: Typed,
@@ -240,13 +246,12 @@ pub fn hasElement(motions: *const CustomMotions, element: Tape.Key) bool {
 }
 
 /// Ends every transition of element `element`, which is gone.
-pub fn dropElement(motions: *CustomMotions, gpa: Allocator, element: Tape.Key) void {
+pub fn dropElement(motions: *CustomMotions, gpa: Allocator, customs: *Customs, element: Tape.Key) void {
     var i = motions.running.items.len;
     while (i > 0) {
         i -= 1;
         if (motions.running.items[i].element != element) continue;
-        gpa.free(motions.running.items[i].text);
-        _ = motions.running.orderedRemove(i);
+        motions.remove(gpa, customs, i);
     }
     i = motions.animated.items.len;
     while (i > 0) {
@@ -313,8 +318,7 @@ pub fn follow(
     while (i < motions.running.items.len) {
         const running = &motions.running.items[i];
         if (running.element == place.element and !try change(gpa, customs, source, running, list, target, now)) {
-            gpa.free(running.text);
-            _ = motions.running.orderedRemove(i);
+            motions.remove(gpa, customs, i);
             continue;
         }
         i += 1;
@@ -340,7 +344,15 @@ pub fn follow(
             }
         }
     };
-    return motions.show(gpa, customs, sheet_source, place.element, now);
+    return motions.show(gpa, customs, sheet_source, place, now);
+}
+
+/// Ends the transition at `i` of `running`, and leaves its live value.
+fn remove(motions: *CustomMotions, gpa: Allocator, customs: *Customs, i: usize) void {
+    const running = motions.running.items[i];
+    gpa.free(running.text);
+    if (running.slot) |slot| customs.closeLive(slot);
+    _ = motions.running.orderedRemove(i);
 }
 
 /// Changes the transition `running` of an element whose declarations now
@@ -634,29 +646,35 @@ fn typedOf(customs: *Customs, gpa: Allocator, sheet_source: []const u8, syntax: 
     };
 }
 
-/// Ends each transition of `element` that is done by `now`, and returns the
-/// value each other one shows, kept in `customs`.
-fn show(motions: *CustomMotions, gpa: Allocator, customs: *Customs, sheet_source: []const u8, element: Tape.Key, now: Io.Timestamp) Allocator.Error![]const Shown {
+/// Ends each transition of the element at `place` that is done by `now`,
+/// and returns the value each other one shows, kept in `customs`: a typed
+/// one's in its live value, written over in each frame.
+fn show(motions: *CustomMotions, gpa: Allocator, customs: *Customs, sheet_source: []const u8, place: Place, now: Io.Timestamp) Allocator.Error![]const Shown {
     var i: usize = 0;
     while (i < motions.running.items.len) {
         const running = &motions.running.items[i];
-        if (running.element != element) {
+        if (running.element != place.element) {
             i += 1;
             continue;
         }
         if (running.isDone(now)) {
-            gpa.free(running.text);
-            _ = motions.running.orderedRemove(i);
+            motions.remove(gpa, customs, i);
             continue;
         }
-        motions.text.clearRetainingCapacity();
         const value: []const u8 = switch (running.way) {
-            .typed => |typed| written: {
-                var out: Io.Writer.Allocating = .fromArrayList(gpa, &motions.text);
-                defer motions.text = out.toArrayList();
+            .typed => |typed| {
                 const shown_value = registered.Typed.fromVector(typed.syntax, typed.transition.at(now));
-                shown_value.format(&out.writer) catch return error.OutOfMemory;
-                break :written out.written();
+                if (running.slot) |slot| {
+                    customs.setLive(slot, shown_value, place.stamp);
+                } else {
+                    // A property that inherits hands its value on, so its
+                    // map changes with it, as `Customs.openLive` says.
+                    const inherits = if (customs.registrationOf(running.nameOf())) |registration| registration.inherits else true;
+                    running.slot = try customs.openLive(gpa, sheet_source, shown_value, inherits, place.stamp);
+                }
+                try motions.shown.append(gpa, .{ .name = running.nameOf(), .run = customs.liveRun(running.slot.?) });
+                i += 1;
+                continue;
             },
             .discrete => |run| if (run.output(now) >= 0.5) running.toOf() else running.fromOf(),
         };
