@@ -33,6 +33,7 @@ const Layer = @import("overlay/Layer.zig");
 const tooltip = @import("overlay/tooltip.zig");
 const Pointer = @import("Pointer.zig");
 const query = @import("css/query.zig");
+const css_values = @import("css/values.zig");
 const Scene = @import("scene.zig").Scene;
 const paintSegment = @import("scene.zig").paint;
 const moveClip = @import("scene.zig").moveClip;
@@ -178,6 +179,10 @@ lit: Lit = .{},
 /// The sheet read at run time that styles the window, and what the cascade
 /// keeps for it, or null for none.
 styles: ?*cascade.Styles = null,
+/// What the font of the window's text measures for each pixel of its size,
+/// which a sheet's `cap` and `lh` take, read from the text system when the
+/// window first has a sheet, or null before.
+font_proportions: ?css_values.Proportions = null,
 /// What the user asked of every program, which a sheet's media queries
 /// read: the app's choice over what the desktop said.
 preferences: query.Preferences = .{},
@@ -1611,6 +1616,23 @@ fn countsUploads(comptime Renderer: type) bool {
     return @hasField(Renderer, "stats") and @hasField(@FieldType(Renderer, "stats"), "records_uploaded");
 }
 
+/// What the default font of `system`, a pointer to a `text.System`,
+/// measures for each pixel of its size, read at a size of 100 pixels, or
+/// null when the text stack cannot match the font, which leaves a sheet's
+/// `cap` and `lh` to wait as they did.
+fn proportionsOf(system: anytype, gpa: Allocator) ?css_values.Proportions {
+    const size = 100;
+    const font: text.Font = .{};
+    const metrics = system.fontMetrics(gpa, font, size) catch return null;
+    const cap_height = system.capHeight(gpa, font, size) catch return null;
+    return .{
+        .cap_height = cap_height / size,
+        .ascent = metrics.ascent / size,
+        .descent = metrics.descent / size,
+        .line_gap = metrics.line_gap / size,
+    };
+}
+
 /// The size in device pixels of `size` logical pixels at `scale`.
 fn deviceSize(size: geometry.Size, scale: f32) [2]u32 {
     return .{ @round(size.w * scale), @round(size.h * scale) };
@@ -1717,6 +1739,7 @@ pub fn Window(comptime Backend: type) type {
             var system: text.System(Backend.Text) = try .init(gpa, io, text_options);
             errdefer system.deinit(gpa);
             trace.mark("text-init");
+            if (core.styles != null) core.font_proportions = proportionsOf(&system, gpa);
             var provider: Provider = if (AccessibilityContext == void)
                 try .init(gpa, io, options.wake)
             else
@@ -1751,6 +1774,7 @@ pub fn Window(comptime Backend: type) type {
         /// null. The next frame restyles every view and runs no body. A
         /// sheet that is not valid CSS changes nothing.
         pub fn setSheet(window: *@This(), source: ?[]const u8, diagnostics: ?*cascade.Diagnostics) cascade.Styles.Error!void {
+            if (source != null and window.core.font_proportions == null) window.core.font_proportions = proportionsOf(&window.text, window.core.gpa);
             try window.core.setSheet(source, diagnostics);
         }
 

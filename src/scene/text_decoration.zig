@@ -325,10 +325,11 @@ pub fn place(kind: Kind, declared: TextDecoration, inherited: Inherited, span: S
     const y: f32 = switch (kind) {
         .underline => underline: {
             const gap = @max(1, @ceil(auto / 2));
+            // WebKit moves the line by whole device pixels, the nearest.
             const offset: ?f32 = switch (inherited.underline_offset) {
                 .auto => null,
-                .length => |length| length * span.scale,
-                .percent => |share| share * span.size,
+                .length => |length| @round(length * span.scale),
+                .percent => |share| @round(share * span.size),
             };
             break :underline switch (inherited.underline_position) {
                 .auto => span.baseline + (offset orelse gap),

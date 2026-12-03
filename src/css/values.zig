@@ -343,6 +343,24 @@ pub const Font = struct {
     }
 };
 
+/// What the font of a window's text measures for each logical pixel of its
+/// size, read from the text stack once, as `text.Metrics` gives a face's
+/// metrics at one size: the height of its capitals, which is `cap`, and
+/// its ascent, descent and gap, which make the line height of
+/// `line-height: normal`, which is `lh` there.
+pub const Proportions = struct {
+    cap_height: f64,
+    ascent: f64,
+    descent: f64,
+    line_gap: f64,
+
+    /// The line height of `line-height: normal` at `size`, whose parts land
+    /// on whole pixels, as the text stack's lines do.
+    pub fn normalLineHeight(p: Proportions, size: f64) f64 {
+        return @round(p.ascent * size) + @round(p.descent * size) + @round(p.line_gap * size);
+    }
+};
+
 /// The three sizes of the viewport that §viewport-variants defines. zui's
 /// window has no interface that shows and hides, so the three are the same
 /// size there, but a platform may tell them apart.
