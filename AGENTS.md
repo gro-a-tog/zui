@@ -138,6 +138,7 @@ A directory that would need a list of its files keeps none: `docs/research/`, `.
 | Name things as std does, with no prefix. | `declaration_naming`, `function_naming`, `field_naming`, `file_naming` and `no_name_prefix`, over every Zig file. |
 | No runtime interface without approval. | `no_unapproved_vtable`. |
 | Raw C stays in an FFI directory. | `no_c_outside_ffi`. |
+| zui and its app take no Rust software. Rust lives only as a rival that zui is measured against, under `bench/` or `.audit/probes/<lane>/`, and only a benchmark step builds it. | `lint/checks/no-rust.sh`, which fails on a Rust source, a cargo manifest, lock or toolchain file anywhere else, and on a build file that runs cargo or rustc or fetches a crate. Agents offered Rust twice while the rule lived only in `docs/roadmap.md`: AccessKit for the screen reader on 2026-12-01, and vodozemac for the Matrix client's encryption on 2026-12-02. An answer that recommends a Rust library is the same mistake, and no check reads an answer. |
 | A steady frame allocates nothing. | The test "a warm frame allocates nothing" in `src/Window.zig`. |
 | A build step has an entry in the verification map. | `lint/checks/steps-in-map.sh`. |
 | A project that fetches zui can build it, so the build reads only files that `.paths` of `build.zig.zon` names. | `lint/checks/package.sh`. |

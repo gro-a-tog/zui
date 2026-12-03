@@ -57,6 +57,10 @@ pub fn add(b: *std.Build, lint_step: *std.Build.Step) void {
     // A patch of prints stops applying when its files move, so a probe
     // marks the stages it times with zui.trace in the source instead.
     lint_step.dependOn(&script(b, "lint/checks/probe-patches.sh").step);
+
+    // The owner takes no Rust software into zui, so Rust lives only as a
+    // rival that the benchmark or a probe measures.
+    lint_step.dependOn(&script(b, "lint/checks/no-rust.sh").step);
 }
 
 /// Runs a shell script from the repository root.
