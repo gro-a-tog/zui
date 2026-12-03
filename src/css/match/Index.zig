@@ -45,6 +45,7 @@ const Allocator = std.mem.Allocator;
 const Sheet = @import("../Sheet.zig");
 const selector = @import("../selector.zig");
 const tokenizer = @import("../tokenizer.zig");
+const Generated = @import("Generated.zig");
 const Input = @import("Input.zig");
 const scope = @import("scope.zig");
 const Tape = @import("../../Tape.zig");
@@ -91,6 +92,9 @@ universal: Sheet.Range,
 /// the filter rejects nothing and costs more than it saves, so matching
 /// keeps one only for a sheet with such entries.
 has_ancestor_keys: bool,
+/// The entries that make the boxes of `::before` and `::after`, filed apart
+/// from those of elements.
+generated: Generated = .empty,
 
 pub const none = std.math.maxInt(u32);
 
@@ -149,6 +153,12 @@ pub const Complex = struct {
     /// Whether some part outside an argument can never match, such as a
     /// pseudo-element or `:target`, so that the selector matches nothing.
     is_never: bool,
+    /// The box its subject compound names when it ends with `::before` or
+    /// `::after`, which is that compound's last part, or null. Such a
+    /// selector matches no element. `Generated` files it, and matching
+    /// reads it without its last part against the element the box belongs
+    /// to (css-pseudo-4 §generated-content).
+    generates: ?Tape.Generated = null,
 
     pub const empty: Complex = .{ .compounds = .empty, .lead = .none, .is_never = true };
 };
@@ -248,7 +258,10 @@ pub fn initScoped(gpa: Allocator, sheet: *const Sheet, scopes: []const scope.Sco
     try builder.findParents();
     try builder.fileComplexes();
     try builder.addEntries();
-    return builder.finish();
+    var index = try builder.finish();
+    errdefer index.deinit(gpa);
+    index.generated = try .init(gpa, &index);
+    return index;
 }
 
 pub fn deinit(index: *Index, gpa: Allocator) void {
@@ -266,6 +279,7 @@ pub fn deinit(index: *Index, gpa: Allocator) void {
     index.classes.deinit(gpa);
     index.attributes.deinit(gpa);
     index.tags.deinit(gpa);
+    index.generated.deinit(gpa);
     index.* = undefined;
 }
 
@@ -580,6 +594,7 @@ const Builder = struct {
         const parts = b.sheet.selectors;
         const end = parts[at].complex.end;
         const first: u32 = @intCast(b.compounds.items.len);
+        const generates = generatesOf(parts[end - 1]);
         var lead_combinator: ?selector.Combinator = null;
         var is_never = false;
         var start = at + 1;
@@ -587,7 +602,9 @@ const Builder = struct {
         var has_nesting = false;
         var i = at + 1;
         while (i < end) {
-            is_never = is_never or b.prepared[i].isNever();
+            // A pseudo-element that names a generated box at the end is
+            // left to `Generated`.
+            if (generates == null or i != end - 1) is_never = is_never or b.prepared[i].isNever();
             switch (parts[i]) {
                 .combinator => |found| {
                     if (i == start and b.compounds.items.len == first) {
@@ -624,6 +641,7 @@ const Builder = struct {
             .compounds = .{ .start = first, .end = @intCast(b.compounds.items.len) },
             .lead = lead,
             .is_never = is_never,
+            .generates = generates,
         };
         // The lists in the arguments of its pseudo-classes, whose compounds
         // follow its own, which must stay in one run.
@@ -635,6 +653,18 @@ const Builder = struct {
                 else => {},
             }
         }
+    }
+
+    /// The box that `last`, the last part of a complex selector, names:
+    /// `::before` or `::after`, written bare, or null. Nothing may follow
+    /// either in a selector that makes a box.
+    fn generatesOf(last: selector.Part) ?Tape.Generated {
+        if (last != .pseudo_element) return null;
+        return switch (last.pseudo_element.kind) {
+            .before => .before,
+            .after => .after,
+            else => null,
+        };
     }
 
     fn hasNesting(parts: []const selector.Part) bool {
@@ -663,7 +693,11 @@ const Builder = struct {
                 const complex = b.complexes[at];
                 const in_scope = b.scope_of[i];
                 const is_out_of_scope = b.is_scoped.isSet(i) and (in_scope == none or b.scopes[in_scope].is_invalid);
-                if (is_out_of_scope or complex.is_never) {
+                if (is_out_of_scope or complex.is_never or complex.generates != null) {
+                    // `Generated` files the entries of generated boxes,
+                    // whose user action states the cascade decides from
+                    // the element the box belongs to.
+                    if (complex.generates != null and !complex.is_never) entry.requires = b.userStatesOf(b.compounds.items[complex.compounds.end - 1]);
                     try b.entries.append(b.gpa, entry);
                     continue;
                 }
@@ -874,7 +908,7 @@ pub const whitespace = " \t\n\r\x0c";
 /// Appends the value of an attribute selector, an ident or a string token,
 /// with a string's quotes taken off and the escapes of either decoded, by
 /// sections 4.3.4 and 4.3.7 of CSS Syntax Level 3.
-fn decodeValue(gpa: Allocator, out: *std.ArrayList(u8), raw: []const u8) Allocator.Error!void {
+pub fn decodeValue(gpa: Allocator, out: *std.ArrayList(u8), raw: []const u8) Allocator.Error!void {
     var text = raw;
     if (text.len > 0 and (text[0] == '"' or text[0] == '\'')) {
         const quote = text[0];
