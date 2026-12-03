@@ -1,0 +1,27 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; outline: none; }
+  span { white-space: nowrap; flex-shrink: 0; }
+  ::before, ::after { white-space: nowrap; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* `display: none` on a pseudo-element and `content: none` both leave no
+   box (css-display-3 section 2.5, css-content-3 section 2), so only the
+   first tag shows its mark. */
+.page { padding: 20px; gap: 12px; }
+.tag { flex-direction: row; gap: 4px; padding: 6px; background-color: #f3f4f6; }
+.tag::before { content: "#"; color: #6b7280; }
+.tag.plain::before { display: none; }
+.tag.off::before { content: none; }
+</style>
+<div class="page">
+  <div class="tag"><span>marked</span></div>
+  <div class="tag plain"><span>plain</span></div>
+  <div class="tag off"><span>off</span></div>
+</div>

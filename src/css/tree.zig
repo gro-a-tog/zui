@@ -10,7 +10,10 @@
 //!
 //! A text is no element to selectors, as a text node is none in a document.
 //! It has no children, so no walk out of an element meets one, and the
-//! walks and counts over siblings pass over it.
+//! walks and counts over siblings pass over it. A box that `::before` or
+//! `::after` generates is none either, as css-pseudo-4 says a pseudo-element
+//! is no element of the tree: it is only ever the first or the last child,
+//! and the walks pass over it there.
 //!
 //! Modelled on `hit.Ancestors` in src/hit.zig, which walks out of a view
 //! through its slot, and on `ComponentIterator` in std/fs/path.zig: a
@@ -88,9 +91,32 @@ pub fn nextSibling(core: *const Core, element: Element) ?Element {
     if (up == element.node) return null;
     var at = ends[element.node];
     while (at < ends[up]) : (at = ends[at]) {
-        if (kinds[at] != .text) return .{ .view = element.view, .node = at };
+        if (kinds[at] == .text) continue;
+        if (ends[at] == ends[up] and generates(core) and isGenerated(nodes, at)) return null;
+        return .{ .view = element.view, .node = at };
     }
     return null;
+}
+
+/// Whether the element at `node` of `nodes` is a box that `::before` or
+/// `::after` generates.
+pub fn isGenerated(nodes: std.MultiArrayList(Tape.Element).Slice, node: u32) bool {
+    return Tape.generatedOf(nodes, node) != null;
+}
+
+/// Whether the window's sheet makes boxes for `::before` or `::after`, so
+/// that its tapes may hold one. A window whose sheet makes none pays this
+/// test, and no key of a box is hashed to ask.
+fn generates(core: *const Core) bool {
+    const styles = core.styles orelse return false;
+    return !styles.rules.index.generated.isEmpty();
+}
+
+/// Whether the child at `node` of the element at `up` is the box that
+/// `::before` makes: it comes first, or after the anchor text that a
+/// paragraph declares first.
+fn isGeneratedFirst(core: *const Core, nodes: std.MultiArrayList(Tape.Element).Slice, up: u32, node: u32) bool {
+    return node <= up + 2 and generates(core) and isGenerated(nodes, node);
 }
 
 /// The nearest sibling declared before `element` that is no text, or null
@@ -107,7 +133,10 @@ pub fn previousSibling(core: *const Core, element: Element) ?Element {
         // last element inside that sibling.
         var before = at - 1;
         while (parents[before] != up) before = parents[before];
-        if (kinds[before] != .text) return .{ .view = element.view, .node = before };
+        if (kinds[before] != .text) {
+            if (isGeneratedFirst(core, nodes, up, before)) return null;
+            return .{ .view = element.view, .node = before };
+        }
         at = before;
     }
     return null;
@@ -146,9 +175,13 @@ pub const Siblings = struct {
     first: u32,
     /// How many of them are no text.
     count: u32,
-    /// The sibling the cursor is at, and how many before it are no text.
+    /// The sibling the cursor is at, and how many before it are no text,
+    /// less one where the first of them is the box that `::before`
+    /// generates, which is no element. The count wraps there, and `start`
+    /// is where it starts.
     cursor: u32,
     before: u32,
+    start: u32 = 0,
 
     /// Counts the siblings of `element`, itself among them.
     pub fn init(core: *const Core, element: Element) Siblings {
@@ -164,7 +197,26 @@ pub const Siblings = struct {
         while (at < end) : (at = ends[at]) {
             if (kinds[at] != .text) count += 1;
         }
-        return .{ .view = element.view, .first = first, .count = count, .cursor = first, .before = 0 };
+        var siblings: Siblings = .{ .view = element.view, .first = first, .count = count, .cursor = first, .before = 0 };
+        if (generates(core)) siblings.leaveOutGenerated(nodes, element.node);
+        return siblings;
+    }
+
+    /// Leaves out of the count the boxes that `::before` and `::after`
+    /// generate among the siblings of the element at `node`: the first that
+    /// is no text, and the last. Out of line, as few sheets make one.
+    noinline fn leaveOutGenerated(siblings: *Siblings, nodes: std.MultiArrayList(Tape.Element).Slice, node: u32) void {
+        const up = nodes.items(.parent)[node];
+        if (up == node) return;
+        const boxes = Tape.generatedBoxes(nodes, up);
+        if (boxes[0]) |before| if (before != node) {
+            siblings.count -= 1;
+            siblings.start = 0 -% @as(u32, 1);
+            siblings.before = siblings.start;
+        };
+        if (boxes[1]) |after| if (after != node) {
+            siblings.count -= 1;
+        };
     }
 
     /// Whether `element` is one of these siblings.
@@ -183,13 +235,13 @@ pub const Siblings = struct {
         assert(kinds[element.node] != .text);
         if (element.node < siblings.cursor) {
             siblings.cursor = siblings.first;
-            siblings.before = 0;
+            siblings.before = siblings.start;
         }
         while (siblings.cursor < element.node) : (siblings.cursor = ends[siblings.cursor]) {
-            if (kinds[siblings.cursor] != .text) siblings.before += 1;
+            if (kinds[siblings.cursor] != .text) siblings.before +%= 1;
         }
         assert(siblings.cursor == element.node);
-        return .{ .index = siblings.before + 1, .count = siblings.count };
+        return .{ .index = siblings.before +% 1, .count = siblings.count };
     }
 
     /// The first sibling of the element at `node`, given its tape's parents.

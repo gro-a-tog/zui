@@ -225,6 +225,14 @@ pub fn reset(matched: *Matched) void {
 
 /// Finds the rules of every element of view `row`.
 pub fn matchView(matched: *Matched, gpa: Allocator, core: *const Core, index: *const Index, row: u32) Allocator.Error!void {
+    // A sheet that makes boxes for `::before` and `::after` matches in a
+    // copy of its own, as `Styles.restyleView` restyles in one, so that
+    // a sheet that makes none pays nothing for them.
+    if (!index.generated.isEmpty()) return @call(.never_inline, matchViewIn, .{ matched, gpa, core, index, row, true });
+    return @call(.always_inline, matchViewIn, .{ matched, gpa, core, index, row, false });
+}
+
+fn matchViewIn(matched: *Matched, gpa: Allocator, core: *const Core, index: *const Index, row: u32, comptime generates: bool) Allocator.Error!void {
     if (matched.views.items.len <= row) try matched.views.appendNTimes(gpa, .{}, row + 1 - matched.views.items.len);
     const results = &matched.views.items[row];
     const tape = &core.views.items(.tape)[row];
@@ -263,6 +271,13 @@ pub fn matchView(matched: *Matched, gpa: Allocator, core: *const Core, index: *c
         }
         results.starts.appendAssumeCapacity(@intCast(results.rules.items.len));
         if (kinds[node] == .text) continue;
+        if (generates) if (Tape.generatedOf(nodes, node)) |which| {
+            // The siblings counted last may have moved with the stack.
+            context.subject = null;
+            context.subject_siblings = null;
+            try matchGenerated(gpa, &context, .{ .view = row, .node = nodes.items(.parent)[node] }, which, &results.rules);
+            continue;
+        };
         const element: tree.Element = .{ .view = row, .node = node };
         context.subject = element;
         context.subject_siblings = if (matched.stack.items.len > 0) &matched.stack.items[matched.stack.items.len - 1].children else null;
@@ -272,9 +287,11 @@ pub fn matchView(matched: *Matched, gpa: Allocator, core: *const Core, index: *c
         const parent: ?u32 = if (matched.stack.items.len > 0) matched.stack.items[matched.stack.items.len - 1].node else null;
         var sibling: ?Sibling = null;
         if (parent) |up| {
-            const hash = Recent.hashOf(up, declared, id);
+            // Inlined in each copy of the loop, as LLVM inlines them into
+            // one caller and calls them from two.
+            const hash = @call(.always_inline, Recent.hashOf, .{ up, declared, id });
             const recent = &matched.recent[hash % recent_capacity];
-            if (recent.generation == matched.generation and recent.hash == hash and recent.isAlike(up, declared, id)) {
+            if (recent.generation == matched.generation and recent.hash == hash and @call(.always_inline, Recent.isAlike, .{ recent, up, declared, id })) {
                 sibling = .{ .rules = &results.rules, .at = results.starts.items[recent.node], .end = results.starts.items[recent.node + 1] };
             } else {
                 // A sibling that took another's rules would give the next
@@ -312,11 +329,16 @@ pub fn rematch(matched: *Matched, gpa: Allocator, core: *const Core, index: *con
     context.records_view = element.view;
     context.kept = matched.views.items;
     context.input = &matched.input;
-    context.subject = element;
-    const declared = context.declaredOf(element);
-    const id = if (index.ids.count() != 0) context.idOf(element) else .none;
     matched.found.clearRetainingCapacity();
-    try matched.matchElement(gpa, &context, element, declared, id, &matched.found, null, null);
+    const generated = if (index.generated.isEmpty()) null else Tape.generatedOf(nodes, element.node);
+    if (generated) |which| {
+        try matchGenerated(gpa, &context, .{ .view = element.view, .node = nodes.items(.parent)[element.node] }, which, &matched.found);
+    } else {
+        context.subject = element;
+        const declared = context.declaredOf(element);
+        const id = if (index.ids.count() != 0) context.idOf(element) else .none;
+        try matched.matchElement(gpa, &context, element, declared, id, &matched.found, null, null);
+    }
 
     const start = results.starts.items[element.node];
     const end = results.starts.items[element.node + 1];
@@ -363,6 +385,13 @@ fn matchElement(
     var states = declared.states.iterator();
     while (states.next()) |state| try matched.matchBucket(gpa, context, element, index.stateBucket(state), rules, filter, sibling);
     try matched.matchBucket(gpa, context, element, index.universalBucket(), rules, filter, sibling);
+}
+
+/// Appends to `rules` the entries that make the box `which` of `element`
+/// and match it. A generated box is no element to selectors: it takes the
+/// rules of its pseudo-element, matched against the element it belongs to.
+fn matchGenerated(gpa: Allocator, context: *check.Context, element: tree.Element, which: Tape.Generated, rules: *std.ArrayList(u32)) Allocator.Error!void {
+    try context.index.generated.match(gpa, context, element, which, rules);
 }
 
 fn hasClass(classes: []const Tape.Class, class: Tape.Class) bool {
