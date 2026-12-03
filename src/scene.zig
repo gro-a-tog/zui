@@ -2065,15 +2065,16 @@ fn paintHeldStep(
 }
 
 /// Opens a run of kind `kind` inside a plane, for `paintHeldStep`: in
-/// `view`, a run that holds nothing and shows nothing, at `origin`, whose
-/// source for a scroll is `source`, and in `spatial`, a run of `held` cut
-/// by `rect` that reads that run's origin. With `is_slot`, the run is the
-/// clip of a slot, whose view is the child just added to `held`.
+/// `view`, a run that holds nothing, at `origin`, whose source for a scroll
+/// is `source`, and in `spatial`, a run of `held` cut by `rect` that reads
+/// that run's origin. With `is_slot`, the run is the clip of a slot, whose
+/// view is the child just added to `held`. The run in `view` reaches
+/// `everywhere`, as `paintPlanes` makes one.
 fn openHeldRun(gpa: Allocator, view: *Segment, held: *Segment, spatial: *Spatial, pending: *std.ArrayList(u32), kind: PlaneRun.Kind, origin: Point, rect: Rect, source: u32, is_slot: bool) Allocator.Error!void {
     const run: u32 = @intCast(view.clips.items.len);
     const records: u32 = @intCast(view.records.items.len);
     const children: u32 = @intCast(view.children.items.len);
-    view.clips.appendAssumeCapacity(.{ .first = records, .end = records, .first_child = children, .end_child = children, .end_clip = run + 1, .origin = origin, .rect = .{} });
+    view.clips.appendAssumeCapacity(.{ .first = records, .end = records, .first_child = children, .end_child = children, .end_clip = run + 1, .origin = origin, .rect = everywhere });
     view.stacking.sources.appendAssumeCapacity(source);
     pending.appendAssumeCapacity(held_mark | @as(u32, @intCast(spatial.runs.items.len)));
     try spatial.runs.append(gpa, .{
@@ -4445,7 +4446,11 @@ fn paintPlanes(
                 if (is_held) {
                     // The clip's records and children go to the plane
                     // segment, and its run in the view's segment holds
-                    // nothing and shows nothing.
+                    // nothing. That run reaches everywhere, so that a
+                    // scroll, which moves it, damages all the view shows:
+                    // the plane draws what the clip holds through a matrix
+                    // that a transition changes with no paint, and compose
+                    // passes over a run with no records whatever it cuts.
                     const kept = &view.clips.items[view.clips.items.len - 1];
                     const is_slot = kinds[tape.clips.items[clip].node] == .slot;
                     spatial.clip_runs.items[clip] = @intCast(spatial.runs.items.len);
@@ -4466,7 +4471,7 @@ fn paintPlanes(
                         .end_child = @intCast(view.children.items.len),
                         .end_clip = @intCast(view.clips.items.len),
                         .origin = kept.origin,
-                        .rect = .{},
+                        .rect = everywhere,
                     };
                 } else {
                     low = @min(low, @Vector(2, f32){ rect.x, rect.y });

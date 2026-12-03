@@ -3204,16 +3204,18 @@ test "a transformed element is the containing block of a fixed element inside it
 /// A box moved 10 right by a transform, which holds a list that scrolls
 /// with a sticky header at its top.
 const StickyInside = struct {
-    pub const Props = struct {};
+    /// With `is_sticky` false the header stays in flow, and the tape
+    /// positions nothing.
+    pub const Props = struct { is_sticky: bool = true };
 
-    pub fn render(_: *StickyInside, ui: *Ui, _: Props) !void {
+    pub fn render(_: *StickyInside, ui: *Ui, props: Props) !void {
         const root = ui.open(.{ .width = .fill, .height = .fill });
         defer ui.close(root);
         const box = ui.open(sized(120, 100, gray, .{ .display = .block, .transform = .translation(.{ .x = 10, .y = 0, .z = 0 }) }));
         defer ui.close(box);
         const list = ui.open(sized(100, 60, gray, .{ .id = .named("list"), .display = .block, .scroll = .vertical }));
         defer ui.close(list);
-        declare(ui, .{ .display = .block, .position = .sticky, .inset = &.{ .top = fixed(0) }, .width = .fill, .height = .{ .fixed = 20 }, .background = yellow, .clickable = true });
+        declare(ui, .{ .display = .block, .position = if (props.is_sticky) .sticky else .static, .inset = &.{ .top = fixed(0) }, .width = .fill, .height = .{ .fixed = 20 }, .background = yellow, .clickable = true });
         for (0..5) |i| declare(ui, .{ .id = .index(i), .display = .block, .width = .fill, .height = .{ .fixed = 30 }, .background = if (i % 2 == 0) blue else green, .clickable = true });
     }
 };
@@ -3236,6 +3238,22 @@ test "a sticky element in a scroll container inside a transformed element draws,
     try testing.expectEqual(1, stickies.len);
     try testing.expectEqual(Point{ .y = 40 }, view.clips.items[stickies[0].run].origin);
     try testing.expectEqual(keyOfNode(driver, 3), keyAt(driver, .{ .x = 20, .y = 5 }));
+}
+
+test "a scroll of a container inside a transformed element damages what its view shows, whether the view positions elements or none" {
+    for ([_]bool{ true, false }) |is_sticky| {
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        const driver = try harness.openWindow(StickyInside, .{ .is_sticky = is_sticky }, .{ .has_damage = true, .size = small.size });
+        const drawn = &driver.window.core.scene;
+        drawn.damage.clear();
+        try driver.scroll(.{ .id = .named("list") }, .{ .y = 40 });
+        try testing.expectEqual(0, driver.lastFrame().stats.segments_painted);
+        // The plane draws the list's rows through its matrix, which a
+        // transition changes with no paint, so the scroll damages all that
+        // the view shows: the whole window.
+        try testing.expectEqualSlices(scene.PixelRect, &.{.{ .w = 200, .h = 100 }}, drawn.damage.rects());
+    }
 }
 
 test "a warm frame of a transformed element that orders positioned and sticky elements allocates nothing" {
