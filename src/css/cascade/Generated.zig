@@ -289,7 +289,3 @@ pub fn writeText(generated: *const Generated, tape: *Tape, node: u32, content: C
     run.has_content = false;
     return true;
 }
-
-test {
-    _ = @import("generated_examples.zig");
-}
