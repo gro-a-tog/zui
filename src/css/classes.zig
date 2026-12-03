@@ -216,6 +216,10 @@ fn initialLonghand(comptime name: Longhands.Name) @FieldType(Longhands, @tagName
         .overflow_x, .overflow_y => .visible,
         .border_top_style, .border_right_style, .border_bottom_style, .border_left_style => .none,
         .border_top_color, .border_right_color, .border_bottom_color, .border_left_color => @as(?Color, null),
+        .text_decoration_line => .none,
+        .text_decoration_style => .solid,
+        .text_decoration_color => @as(?Color, null),
+        .text_decoration_thickness => .auto,
         else => null,
     };
 }
@@ -438,8 +442,22 @@ pub const Longhands = struct {
     mask_size: ?[]const style.paint.LayerSize = null,
     mask_position: ?[]const style.paint.Position = null,
     mask_repeat: ?[]const Repeats = null,
+    /// The longhands of css-text-decor-4's `text-decoration`, and the three
+    /// properties of an underline that CSS inherits. No field of the box
+    /// holds a decoration, which `Ui.decorateText` declares, so the
+    /// cascade composes them. A color that is null is `currentcolor`.
+    text_decoration_line: ?style.text_decoration.Lines = null,
+    text_decoration_style: ?style.text_decoration.LineStyle = null,
+    text_decoration_color: ??Color = null,
+    text_decoration_thickness: ?style.text_decoration.Thickness = null,
+    text_underline_offset: ?style.text_decoration.Offset = null,
+    text_underline_position: ?style.text_decoration.UnderlinePosition = null,
+    text_decoration_skip_ink: ?style.text_decoration.SkipInk = null,
 
     pub const Name = std.meta.FieldEnum(Longhands);
+
+    /// The longhands of a decoration, which no class composes.
+    pub const of_decoration = [_]Name{ .text_decoration_line, .text_decoration_style, .text_decoration_color, .text_decoration_thickness, .text_underline_offset, .text_underline_position, .text_decoration_skip_ink };
 
     /// The longhands that only a grid container reads.
     pub const of_grid = [_]Name{ .grid_template_columns, .grid_template_rows, .grid_template_areas, .grid_auto_columns, .grid_auto_rows, .grid_auto_flow, .justify_items };
@@ -1415,7 +1433,7 @@ const Builder = struct {
                 .none => return .look,
             };
             const own = (box.shadow orelse return .look) orelse return .look;
-            if (box.more_shadows) |more| if (more.len != 0) return .look;
+            if (box.more_shadows) |more| if (more != null) return .look;
             if (!std.meta.eql(own.offset, shadow.offset) or own.blur != shadow.blur or own.spread != shadow.spread or own.inset != shadow.inset) return .look;
             look.shadow_color = shadow.color;
         } else if (eql(u8, property, "border")) {
@@ -1484,11 +1502,13 @@ const Builder = struct {
             switch (values.shadow() orelse return false) {
                 .shadows => |list| {
                     box.shadow = @as(?style.Shadow, list.first);
-                    box.more_shadows = list.more;
+                    // The builder runs in the compiler, so the group is a
+                    // constant that outlives every body.
+                    box.more_shadows = if (list.more.len == 0) @as(?*const style.Shadows, null) else &.{ .list = list.more };
                 },
                 .none => {
                     box.shadow = @as(?style.Shadow, null);
-                    box.more_shadows = &.{};
+                    box.more_shadows = @as(?*const style.Shadows, null);
                 },
             }
         } else if (eql(u8, property, "opacity")) {
@@ -1710,7 +1730,68 @@ const Builder = struct {
             if (eql(u8, property, "filter")) box.filter = functions else box.backdrop_filter = functions;
             return true;
         }
-        return null;
+        return applyDecoration(entry, property, values);
+    }
+
+    /// Reads `text-decoration`, its longhands, and the properties of an
+    /// underline, as css-text-decor-4 §2 and §3 write them, into the
+    /// longhands. Returns null when `property` is none of them, and false
+    /// when zui cannot read the value.
+    fn applyDecoration(entry: *Entry, property: []const u8, values: *Values) ?bool {
+        const eql = std.mem.eql;
+        const at = values.declaration;
+        if (eql(u8, property, "text-decoration")) {
+            // Each part at most once, in any order, and what it leaves out
+            // at its initial value (css-text-decor-4 §2.4).
+            var drawn: ?style.text_decoration.Lines = null;
+            var line_style: ?style.text_decoration.LineStyle = null;
+            var color: ??Color = null;
+            var thickness: ?style.text_decoration.Thickness = null;
+            while (!values.isEnd()) {
+                if (drawn == null) if (values.decorationLines()) |read| {
+                    drawn = read;
+                    continue;
+                };
+                if (line_style == null) if (values.maybeKeyword(style.text_decoration.LineStyle, &decoration_styles)) |read| {
+                    line_style = read;
+                    continue;
+                };
+                if (thickness == null and (values.isAtDistance() or values.isAtKeyword("auto") or values.isAtKeyword("from-font"))) {
+                    thickness = values.decorationThickness() orelse return false;
+                    continue;
+                }
+                if (color != null) return false;
+                color = if (values.isKeyword("currentcolor")) @as(?Color, null) else values.color() orelse return false;
+            }
+            if (drawn == null and line_style == null and color == null and thickness == null) return false;
+            setLonghand(entry, .text_decoration_line, drawn orelse .none, at);
+            setLonghand(entry, .text_decoration_style, line_style orelse .solid, at);
+            setLonghand(entry, .text_decoration_color, color orelse @as(?Color, null), at);
+            setLonghand(entry, .text_decoration_thickness, thickness orelse .auto, at);
+            return true;
+        }
+        if (eql(u8, property, "text-decoration-line")) {
+            setLonghand(entry, .text_decoration_line, values.decorationLines() orelse return false, at);
+        } else if (eql(u8, property, "text-decoration-style")) {
+            setLonghand(entry, .text_decoration_style, values.keyword(style.text_decoration.LineStyle, &decoration_styles) orelse return false, at);
+        } else if (eql(u8, property, "text-decoration-color")) {
+            setLonghand(entry, .text_decoration_color, if (values.isKeyword("currentcolor")) null else values.color() orelse return false, at);
+        } else if (eql(u8, property, "text-decoration-thickness")) {
+            setLonghand(entry, .text_decoration_thickness, values.decorationThickness() orelse return false, at);
+        } else if (eql(u8, property, "text-underline-offset")) {
+            const offset: style.text_decoration.Offset = if (values.isKeyword("auto")) .auto else offset: {
+                const distance = values.lengthPercentage() orelse return false;
+                break :offset if (distance.percent != 0) .{ .percent = distance.percent } else .{ .length = distance.px };
+            };
+            setLonghand(entry, .text_underline_offset, offset, at);
+        } else if (eql(u8, property, "text-underline-position")) {
+            setLonghand(entry, .text_underline_position, values.underlinePosition() orelse return false, at);
+        } else if (eql(u8, property, "text-decoration-skip-ink")) {
+            setLonghand(entry, .text_decoration_skip_ink, values.keyword(style.text_decoration.SkipInk, &.{
+                .{ "auto", .auto }, .{ "none", .none }, .{ "all", .all },
+            }) orelse return false, at);
+        } else return null;
+        return values.isEnd();
     }
 
     /// Reads a property of layout, 3D or overflow, and sets the fields or
@@ -2101,6 +2182,11 @@ const Builder = struct {
         } else for ([_]Longhands.Name{ .mask_size, .mask_position, .mask_repeat }) |name| switch (name) {
             inline else => |tag| if (@field(l, @tagName(tag)) != null) b.skipLonghand(entry, tag),
         };
+        // No field of the box holds a decoration, so the cascade composes
+        // it, as `Ui.decorateText` declares one.
+        for (Longhands.of_decoration) |name| switch (name) {
+            inline else => |tag| if (@field(l, @tagName(tag)) != null) b.skipLonghand(entry, tag),
+        };
     }
 
     fn isPlaceItems(b: *const Builder, declaration_index: u32) bool {
@@ -2358,6 +2444,14 @@ const paint_longhands = std.StaticStringMap([]const Longhands.Name).initComptime
     .{ "mask-size", &[_]Longhands.Name{.mask_size} },
     .{ "mask-position", &[_]Longhands.Name{.mask_position} },
     .{ "mask-repeat", &[_]Longhands.Name{.mask_repeat} },
+    .{ "text-decoration", &[_]Longhands.Name{ .text_decoration_line, .text_decoration_style, .text_decoration_color, .text_decoration_thickness } },
+    .{ "text-decoration-line", &[_]Longhands.Name{.text_decoration_line} },
+    .{ "text-decoration-style", &[_]Longhands.Name{.text_decoration_style} },
+    .{ "text-decoration-color", &[_]Longhands.Name{.text_decoration_color} },
+    .{ "text-decoration-thickness", &[_]Longhands.Name{.text_decoration_thickness} },
+    .{ "text-underline-offset", &[_]Longhands.Name{.text_underline_offset} },
+    .{ "text-underline-position", &[_]Longhands.Name{.text_underline_position} },
+    .{ "text-decoration-skip-ink", &[_]Longhands.Name{.text_decoration_skip_ink} },
 });
 
 /// Sets longhand `name` of `entry` from the declaration at `declaration`.
@@ -2365,6 +2459,11 @@ fn setLonghand(entry: *Entry, comptime name: Longhands.Name, value: @typeInfo(@F
     @field(entry.longhands, @tagName(name)) = value;
     entry.sources[@backingInt(name)] = declaration;
 }
+
+/// The keywords of `text-decoration-style`.
+const decoration_styles = [_]struct { []const u8, style.text_decoration.LineStyle }{
+    .{ "solid", .solid }, .{ "double", .double }, .{ "dotted", .dotted }, .{ "dashed", .dashed }, .{ "wavy", .wavy },
+};
 
 /// The edge of a grid area that a placement shorthand leaves out: the name
 /// of the edge it gives, or `auto`.
@@ -2874,6 +2973,50 @@ const Values = struct {
                 return null;
             },
         }
+    }
+
+    /// The lines of `text-decoration-line`: `none`, or each of
+    /// `underline`, `overline` and `line-through` at most once, in any
+    /// order, with `blink`, which zui does not draw (css-text-decor-4
+    /// §2.1). Null, with nothing read, when the next token is none of them.
+    fn decorationLines(v: *Values) ?style.text_decoration.Lines {
+        if (v.isKeyword("none")) return .none;
+        const Name = enum { underline, overline, line_through, blink };
+        var drawn: style.text_decoration.Lines = .none;
+        var seen: std.EnumSet(Name) = .empty;
+        while (v.maybeKeyword(Name, &.{ .{ "underline", .underline }, .{ "overline", .overline }, .{ "line-through", .line_through }, .{ "blink", .blink } })) |name| {
+            if (seen.contains(name)) return null;
+            seen.insert(name);
+            switch (name) {
+                .underline => drawn.underline = true,
+                .overline => drawn.overline = true,
+                .line_through => drawn.line_through = true,
+                .blink => {},
+            }
+        }
+        return if (seen.count() == 0) null else drawn;
+    }
+
+    /// A `text-decoration-thickness`: `auto`, `from-font`, or a length or
+    /// a percentage of the font size, which is not negative.
+    fn decorationThickness(v: *Values) ?style.text_decoration.Thickness {
+        if (v.isKeyword("auto")) return .auto;
+        if (v.isKeyword("from-font")) return .from_font;
+        const distance = v.lengthPercentage() orelse return null;
+        if (distance.px < 0 or distance.percent < 0) return null;
+        return if (distance.percent != 0) .{ .percent = distance.percent } else .{ .length = distance.px };
+    }
+
+    /// A `text-underline-position` in a horizontal writing mode: `auto`,
+    /// `from-font`, or `under`, with `left` or `right` beside, which name
+    /// the side in a vertical one (css-text-decor-4 §3.3).
+    fn underlinePosition(v: *Values) ?style.text_decoration.UnderlinePosition {
+        if (v.isKeyword("auto")) return .auto;
+        if (v.isKeyword("from-font")) return .from_font;
+        const side = v.isKeyword("left") or v.isKeyword("right");
+        if (!v.isKeyword("under")) return if (side) .auto else null;
+        if (!side) _ = v.isKeyword("left") or v.isKeyword("right");
+        return .under;
     }
 
     fn isDelim(v: *Values, c: u8) bool {
@@ -4615,7 +4758,7 @@ test "box-shadow maps a list of outer and inset shadows with their colors, and l
     // The first shadow of a list is `shadow`, and the rest follow it.
     const two = app.class("two").box;
     try std.testing.expectEqual(style.Shadow{ .offset = .{ .y = 1 }, .blur = 2, .color = .rgb(0x000000) }, two.shadow.?.?);
-    try std.testing.expectEqualSlices(style.Shadow, &.{.{ .offset = .{ .x = 2, .y = 2 }, .blur = 4, .spread = 1, .color = .rgb(0xff0000), .inset = true }}, two.more_shadows.?);
+    try std.testing.expectEqualSlices(style.Shadow, &.{.{ .offset = .{ .x = 2, .y = 2 }, .blur = 4, .spread = 1, .color = .rgb(0xff0000), .inset = true }}, two.more_shadows.?.?.list);
     // A shadow with no color takes the class's own, and waits for the
     // cascade in a class that sets none.
     const inked: style.Shadow = .{ .offset = .{ .y = 1 }, .blur = 2, .color = .rgb(0x654321) };

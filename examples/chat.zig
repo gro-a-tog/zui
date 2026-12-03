@@ -7,7 +7,8 @@
 //! bottom and pushes the others up. A scroll up stops that, so that a
 //! person reads in peace while messages arrive, and a scroll back down to
 //! the end starts it again. Messages arrive one at a time with the `Add`
-//! button or the N key, and every half second while `Live` is on.
+//! button, the N key or the underlined link at the foot of the window, and
+//! every half second while `Live` is on.
 //!
 //! Each button shows a tooltip once the pointer has rested on it for half a
 //! second, and hides it when the pointer leaves, a button goes down or
@@ -62,6 +63,7 @@ const look = struct {
     const button: Color = .rgb(0x2b3240);
     const button_hover: Color = .rgb(0x394254);
     const live: Color = .rgb(0x30a46c);
+    const link: Color = .rgb(0x7cb8ff);
     /// The bubbles of each author, in turn.
     const bubbles = [_]Color{ .rgb(0x262b35), .rgb(0x1e3a5f), .rgb(0x3b2f4a) };
     const authors = [_][]const u8{ "Ada", "Grace", "Linus" };
@@ -127,9 +129,16 @@ const Chat = struct {
         }
         ui.close(list.node);
 
-        const footer = ui.open(.{ .width = .fill, .padding = .symmetric(16, 8), .background = look.bar, .border = .{ .widths = .{ .top = 1 }, .color = look.edge } });
+        const footer = ui.open(.{ .direction = .row, .width = .fill, .padding = .symmetric(16, 8), .gap = 12, .background = look.bar, .border = .{ .widths = .{ .top = 1 }, .color = look.edge } });
         defer ui.close(footer);
         ui.print("{d} messages", .{log.count}, .{ .size = 14, .color = look.muted });
+        // A link: text underlined in its own color, as a browser draws one.
+        const more = ui.open(.{ .id = .named("more"), .clickable = true, .cursor = .pointer });
+        ui.styleText(.{ .color = look.link });
+        ui.decorateText(.underline);
+        ui.write("add one more", .{ .size = 14 });
+        ui.close(more);
+        if (ui.wasClicked(more)) log.count += 1;
     }
 };
 

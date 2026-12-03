@@ -21,13 +21,13 @@ pub fn declare(ui: *zui.Ui) void {
             .background = .rgb(0xffffff),
             .radius = .all(10),
             .shadow = .{ .offset = .{ .x = 4, .y = 6 }, .blur = 8, .color = .rgba(0x00000080) },
-            .more_shadows = &.{.{ .spread = 4, .color = .rgb(0x2563eb), .inset = true }},
+            .more_shadows = comptime &.{ .list = &.{.{ .spread = 4, .color = .rgb(0x2563eb), .inset = true }} },
         })));
         ui.close(ui.open(box(.{
             .background = .rgb(0xffffff),
             .radius = .all(8),
             .shadow = .{ .offset = .{ .x = 6, .y = 6 }, .color = .rgb(0xf97316) },
-            .more_shadows = &.{.{ .offset = .{ .x = -6, .y = -6 }, .color = .rgb(0x16a34a) }},
+            .more_shadows = comptime &.{ .list = &.{.{ .offset = .{ .x = -6, .y = -6 }, .color = .rgb(0x16a34a) }} },
         })));
         ui.close(ui.open(box(.{
             .background = .rgb(0xe5e7eb),
@@ -41,13 +41,13 @@ pub fn declare(ui: *zui.Ui) void {
     ui.close(ui.open(box(.{
         .background = .rgb(0xfef3c7),
         .shadow = .{ .offset = .{ .x = 8, .y = 8 }, .spread = -2, .color = .rgb(0xdc2626), .inset = true },
-        .more_shadows = &.{.{ .spread = 3, .color = .rgb(0x111827) }},
+        .more_shadows = comptime &.{ .list = &.{.{ .spread = 3, .color = .rgb(0x111827) }} },
     })));
     ui.close(ui.open(box(.{
         .background = .rgb(0xffffff),
         .border = .{ .widths = .all(3), .color = .rgb(0x0f172a) },
         .radius = .all(16),
         .shadow = .{ .offset = .{ .x = -6, .y = -4 }, .color = .rgb(0xa855f7), .inset = true },
-        .more_shadows = &.{.{ .offset = .{ .x = 2, .y = 3 }, .spread = 2, .color = .rgb(0x64748b) }},
+        .more_shadows = comptime &.{ .list = &.{.{ .offset = .{ .x = 2, .y = 3 }, .spread = 2, .color = .rgb(0x64748b) }} },
     })));
 }

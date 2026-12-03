@@ -48,6 +48,19 @@ pub const Metrics = struct {
     line_gap: f32,
 };
 
+/// What a face says, at one size in device pixels, of the lines CSS Text
+/// Decoration draws with its text, as OpenType's `post` and `OS/2` tables
+/// give them and Skia reads them for WebKit. A thickness of 0 is one the
+/// face does not give, and its position is then 0 too.
+pub const DecorationMetrics = struct {
+    /// How far below the baseline the top of the underline lies.
+    underline_position: f32 = 0,
+    underline_thickness: f32 = 0,
+    /// How far above the baseline the top of the strikeout lies.
+    strikeout_position: f32 = 0,
+    strikeout_thickness: f32 = 0,
+};
+
 /// One glyph of a shaped line, in visual order. Positions are in device
 /// pixels from the line's origin on the baseline, with y growing downward.
 pub const ShapedGlyph = struct {

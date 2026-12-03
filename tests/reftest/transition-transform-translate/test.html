@@ -1,0 +1,36 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; outline: none; }
+}
+</style>
+<style id="sheet">
+/* A click sends each box 200 pixels right, and a second click 500
+   milliseconds later sends it back. css-transitions-1 §3 reverses it
+   from where it shows in the part of its duration that its output has
+   come, and both sides hold the page 250 milliseconds after the second
+   click. The first box, linear over a second, is half way back from
+   half way, at 50. The second eases in, so it came 63 pixels and
+   returns in 315 milliseconds, at 20. The third waits 200 milliseconds
+   each way, so it came 60 and is a sixth of the way back, at 50. The
+   fourth, 200 milliseconds in by a negative delay, came 140 and returns
+   in 700 milliseconds, 140 of them spent by the shortened delay, at 62.
+   Taking its whole second again, as with the speed it had carried over,
+   the first box would stand near 117. */
+.page { width: 400px; height: 300px; padding: 20px; gap: 20px; }
+.box { width: 50px; height: 50px; background-color: #2563eb; transition: transform 1s linear; }
+.b1 { background-color: #dc2626; transition-timing-function: ease-in; }
+.b2 { background-color: #16a34a; transition-delay: 200ms; }
+.b3 { background-color: #9333ea; transition-delay: -200ms; }
+.page.on .box { transform: translateX(200px); }
+</style>
+<meta name="input" content="click 380 280; wait 500; click 380 280; wait 250">
+<div class="page" onclick="this.classList.toggle('on')">
+  <div class="box b0"></div>
+  <div class="box b1"></div>
+  <div class="box b2"></div>
+  <div class="box b3"></div>
+</div>

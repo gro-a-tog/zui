@@ -1,0 +1,16 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+@font-face { font-family: Inter; font-style: italic; font-weight: 100 900; src: url("InterVariable-Italic.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+span { white-space: nowrap; flex-shrink: 0; }
+p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+</style>
+<div style="padding: 10px; gap: 10px">
+<p style="width: 300px">Plain text, then <span style="white-space: normal; text-decoration: underline; color: #1d4ed8">an underlined span with <span style="white-space: normal; color: #dc2626; text-decoration: line-through">a struck red span</span> inside it</span>, and plain again.</p>
+<p style="width: 220px; text-decoration: underline; color: #14532d">A whole paragraph underlined, its lines wrapped at a width, each line its own.</p>
+<p style="width: 300px">A link: <span style="white-space: normal; color: #1d4ed8; text-decoration: underline">read the guide</span> before you write.</p>
+</div>

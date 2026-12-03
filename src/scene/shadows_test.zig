@@ -39,10 +39,10 @@ const Shadowed = struct {
             .border = .{ .widths = .all(2), .color = dark },
             .radius = .all(6),
             .shadow = .{ .offset = .{ .y = 2 }, .blur = 4, .color = red },
-            .more_shadows = &.{
+            .more_shadows = &.{ .list = &.{
                 .{ .offset = .{ .x = 1, .y = -1 }, .blur = 3, .spread = 1, .color = green, .inset = true },
                 .{ .offset = .{ .x = 3 }, .color = blue },
-            },
+            } },
             .hover = .{ .background = dark, .shadow_color = white },
         }));
     }

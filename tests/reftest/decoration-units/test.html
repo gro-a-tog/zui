@@ -1,0 +1,27 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  span { white-space: nowrap; flex-shrink: 0; }
+}
+</style>
+<style id="sheet">
+/* Lengths in cap and lh, which take Inter's metrics. */
+.column { padding: 12px; gap: 8px }
+.thick { text-decoration: underline; text-decoration-thickness: 0.2cap }
+.lowered { text-decoration: underline; text-underline-offset: 0.25lh }
+.struck { font-size: 20px; text-decoration: line-through; text-decoration-thickness: 0.1cap }
+.bar { width: 10cap; height: 1lh; background-color: #93c5fd }
+.root-bar { width: 10rcap; height: 1rlh; background-color: #fca5a5 }
+</style>
+<div class="column">
+<div class="thick"><span>An underline a fifth of a cap thick</span></div>
+<div class="lowered"><span>An underline a quarter of a line below</span></div>
+<div class="struck"><span>A line through a tenth of a cap, in 20px</span></div>
+<div class="bar"></div>
+<div class="root-bar"></div>
+</div>
