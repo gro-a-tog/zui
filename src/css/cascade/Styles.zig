@@ -2371,8 +2371,10 @@ pub const Parent = struct {
     }
 
     /// What the contextual value of `rules` that `value` names computes
-    /// to for the element, or null when zui cannot compute it.
-    fn contextual(parent: *Parent, rules: *const Rules, value: u32) ?Style.Value {
+    /// to for the element, or null when zui cannot compute it. Out of
+    /// line, as few values are contextual, and the font it measures would
+    /// otherwise load its constants on every value `resolve` reads.
+    noinline fn contextual(parent: *Parent, rules: *const Rules, value: u32) ?Style.Value {
         const styles = parent.styles orelse return null;
         if (parent.failure != null) return null;
         const index = value & ~Rules.contextual_value;
@@ -2823,7 +2825,12 @@ fn restoreAll(styles: *Styles, core: *Core) void {
 /// are apart, so that the declared values stay readable while the
 /// computed ones are written.
 pub fn cascade(rules: *const Rules, entries: []const u32, declared: *const Style, parent: *Parent, computed: *Style) Allocator.Error!void {
-    var winners: Winners = .{};
+    // A rank and a value are read only where `set` holds their property,
+    // so they stay undefined, as `std.EnumArray.initUndefined` leaves its
+    // values: a table of defaults would be filled for each element, at a
+    // cost that grows with each property.
+    var winners: Winners = undefined;
+    winners.set = .empty;
     if (rules.index.scopes.len == 0) {
         for (entries) |entry| {
             const ranks = rules.ranks[entry];
