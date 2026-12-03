@@ -2218,16 +2218,14 @@ inline fn append(ui: *Ui, kind: Tape.Kind, declared: style.Box, payload: u32) Al
     }
 
     const key = Tape.hashKey(parent_key, box.id, ordinal);
-    // Written column by column through a constant copy, as
-    // `MultiArrayList.Slice.set` writes them with `items`. A store into a
-    // column could alias `ui.nodes`, so writing through it would read the
+    // Written by `setRow` from a copy of `ui.nodes`. A store into a column
+    // could alias `ui.nodes`, so writing through it would read the
     // column's pointer and test the capacity again for each field. Calling
-    // `set` on a copy, which takes it by pointer, cost more instructions
-    // and cycles in the benchmark than this loop.
+    // `MultiArrayList.Slice.set` on a copy, which takes it by pointer, cost
+    // more instructions and cycles in the benchmark than `setRow`.
     assert(ui.nodes.len < ui.nodes.capacity);
     ui.nodes.len += 1;
-    const nodes = ui.nodes;
-    const element: Tape.Element = .{
+    setRow(ui.nodes, index, .{
         .kind = kind,
         .parent = parent,
         .end = index + 1,
@@ -2250,10 +2248,7 @@ inline fn append(ui: *Ui, kind: Tape.Kind, declared: style.Box, payload: u32) Al
         },
         .payload = if (kind == .box) @backingInt(hit.Handle.init(box)) else payload,
         .rect = undefined,
-    };
-    inline for (@typeInfo(Tape.Element).@"struct".field_names, 0..) |name, i| {
-        nodes.items(@fromBackingInt(i))[index] = @field(element, name);
-    }
+    });
     if (box.isTarget()) {
         var target: Tape.Target = .init(index, box);
         // A slot's payload is its view, not a `hit.Handle`.
@@ -2381,6 +2376,17 @@ fn reserveNode(ui: *Ui) Allocator.Error!void {
     nodes.len = ui.nodes.len;
     try nodes.ensureUnusedCapacity(ui.core.gpa, 1);
     ui.nodes = nodes.slice();
+}
+
+/// Writes `element` into row `index` of `nodes` column by column with
+/// `items`, as `MultiArrayList.Slice.set` writes it, from a slice taken by
+/// value. It is an ordinary function, as `set` is, so that its loop counts
+/// against the branch quota once and not in each body that declares an
+/// element, which inlines `append`.
+fn setRow(nodes: std.MultiArrayList(Tape.Element).Slice, index: u32, element: Tape.Element) void {
+    inline for (@typeInfo(Tape.Element).@"struct".field_names, 0..) |name, i| {
+        nodes.items(@fromBackingInt(i))[index] = @field(element, name);
+    }
 }
 
 /// Makes room for one more open element.
