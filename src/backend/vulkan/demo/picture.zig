@@ -142,7 +142,7 @@ const Declared = struct {
     pub fn render(_: *Declared, ui: *zui.Ui, _: Props) !void {
         const row = ui.open(.{ .direction = .row, .width = .fill, .height = .fill, .gap = 24, .align_cross = .center });
         defer ui.close(row);
-        for ([_]f32{ 2, 8, 20 }, 0..) |blur, index| {
+        for ([_]f16{ 2, 8, 20 }, 0..) |blur, index| {
             ui.close(ui.open(.{
                 .id = .index(index),
                 .width = .{ .fixed = 80 },

@@ -50,4 +50,23 @@ pub fn build(b: *std.Build) void {
     @import("build/native.zig").add(b, zui, test_step);
 
     @import("build/checks.zig").add(b, lint_step);
+    // Last, so that it finds every step above.
+    addPrograms(b);
+}
+
+/// The step `programs`, which builds every executable that a top-level step
+/// installs. `.audit/swarm/land.sh` runs it, since the tests, the linters and
+/// the reference pages each build only the programs they run: on 2026-12-02
+/// lane paint-gaps made a shadow's blur `f16`, and `vulkan-demo` stopped
+/// compiling while every check of a landing passed.
+fn addPrograms(b: *std.Build) void {
+    const programs = b.step("programs", "Build every program that a step installs into zig-out/bin, as land.sh does at each landing");
+    for (b.top_level_steps.values()) |top_level| {
+        // Its own list grows below, so it is not read while it grows.
+        if (&top_level.step == programs) continue;
+        for (top_level.step.dependencies.items) |dependency| {
+            const install = dependency.cast(std.Build.Step.InstallArtifact) orelse continue;
+            if (install.artifact.kind == .exe) programs.dependOn(dependency);
+        }
+    }
 }
