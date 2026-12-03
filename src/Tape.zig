@@ -663,13 +663,14 @@ pub const Effect = struct {
     blend: style.Blend = .normal,
 
     pub fn init(box: style.Box) Effect {
+        const more: []const style.Shadow = if (box.more_shadows) |shadows| shadows.list else &.{};
         return .{
             .border_styles = box.border.styles,
             .border_colors = box.border.colors,
             .outline = if (box.outline) |outline| outline.* else null,
             .backgrounds = box.backgrounds,
-            .more_shadows_ptr = box.more_shadows.ptr,
-            .more_shadows_len = @intCast(box.more_shadows.len),
+            .more_shadows_ptr = more.ptr,
+            .more_shadows_len = @intCast(more.len),
             .clip_path = box.clip_path,
             .filter = box.filter,
             .backdrop_filter = box.backdrop_filter,

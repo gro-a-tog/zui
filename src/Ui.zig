@@ -2746,3 +2746,29 @@ test "moving the focus into a scroll container scrolls the focused element into 
     try testing.expect(try column.isFocused(.{ .id = .index(9) }));
     try testing.expectEqual(Point{ .y = 200 }, try column.scrollOffset(target));
 }
+
+test "an element whose only paint past its box is a further shadow paints it under its background" {
+    const Lone = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const page = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(10) });
+            defer ui.close(page);
+            ui.close(ui.open(.{
+                .width = .{ .fixed = 40 },
+                .height = .{ .fixed = 30 },
+                .background = .rgb(0x808080),
+                .more_shadows = comptime &.{ .list = &.{.{ .offset = .{ .x = 3 }, .color = .rgb(0x0000ff) }} },
+            }));
+        }
+    };
+    var window: TestWindow = try .init(testing.allocator, testing.io, Lone, .{}, .{ .size = .{ .w = 100, .h = 60 } });
+    defer window.deinit();
+    try window.frame();
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    const Record = @import("scene.zig").Record;
+    var shadow: Record = .shadow(.{ .rect = .{ .x = 13, .y = 10, .w = 40, .h = 30 }, .color = .rgb(0x0000ff) });
+    shadow.padding = Record.later_flag;
+    try testing.expectEqualSlices(Record, &.{ shadow, .quad(.{ .rect = .{ .x = 10, .y = 10, .w = 40, .h = 30 }, .background = .rgb(0x808080) }) }, records);
+}
