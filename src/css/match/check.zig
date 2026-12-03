@@ -89,6 +89,28 @@ pub const Context = struct {
         return context.matchesComplex(filed.selector, element, .{ .rule = filed.rule, .anchor = null });
     }
 
+    /// Whether entry `entry`, whose selector ends with `::before` or
+    /// `::after`, matches `element`, the element its box belongs to: its
+    /// subject compound without that last part matches `element`, and the
+    /// rest of it what stands around `element`. The user action
+    /// pseudo-classes of that compound are left to the cascade, as
+    /// `matchesEntry` leaves them, which reads them of `element`.
+    pub fn matchesGenerated(context: *Context, entry: u32, element: tree.Element) bool {
+        const filed = context.index.entries[entry];
+        const complex = context.index.complexes[filed.selector];
+        if (complex.is_never or complex.generates == null) return false;
+        const at = complex.compounds.end - 1;
+        var subject = context.index.compounds[at];
+        subject.end -= 1;
+        if (filed.requires.count() != 0) context.deferred = .{ .element = element, .compound = subject.start };
+        defer context.deferred = null;
+        const scope: Scope = .{ .rule = filed.rule, .anchor = null };
+        if (!context.matchesCompound(subject, element, scope)) return false;
+        const left: ?u32 = if (at > complex.compounds.start) at - 1 else null;
+        if (left == null and complex.lead == .none) return true;
+        return context.matchCombinator(complex, subject.combinator, element, left, scope) == .matched;
+    }
+
     /// Whether entry `entry` matches `element` as the pointer and the
     /// keyboard stand now, every part of it checked.
     pub fn matchesEntryNow(context: *Context, entry: u32, element: tree.Element) bool {
@@ -471,6 +493,7 @@ pub const Context = struct {
                 continue;
             }
             if (kinds[at] == .text) continue;
+            if ((at == up + 1 or ends[at] == ends[up]) and context.isGenerated(nodes, at)) continue;
             if (from_end and at < element.node) continue;
             const sibling: tree.Element = .{ .view = element.view, .node = at };
             const counts = switch (among) {
@@ -491,7 +514,10 @@ pub const Context = struct {
         const ends = nodes.items(.end);
         var at = element.node + 1;
         while (at < ends[element.node]) : (at = ends[at]) {
-            if (nodes.items(.kind)[at] != .text) return false;
+            if (nodes.items(.kind)[at] != .text) {
+                if (context.isGenerated(nodes, at)) continue;
+                return false;
+            }
             const text = tape.texts.items[nodes.items(.payload)[at]];
             const bytes = tape.bytes.items[text.start..][0..text.len];
             if (std.mem.findNone(u8, bytes, Index.whitespace) != null) return false;
@@ -538,10 +564,17 @@ pub const Context = struct {
         const ends = nodes.items(.end);
         var at = element.node + 1;
         while (at < ends[element.node]) : (at = ends[at]) {
-            if (nodes.items(.kind)[at] == .text) continue;
+            if (nodes.items(.kind)[at] == .text or context.isGenerated(nodes, at)) continue;
             if (context.matchesComplex(part, .{ .view = element.view, .node = at }, scope)) return true;
         }
         return false;
+    }
+
+    /// Whether the element at `node` of `nodes` is a box that `::before` or
+    /// `::after` generates, which is no element to selectors. A sheet that
+    /// makes no box has none.
+    fn isGenerated(context: *const Context, nodes: std.MultiArrayList(Tape.Element).Slice, node: u32) bool {
+        return !context.index.generated.isEmpty() and tree.isGenerated(nodes, node);
     }
 
     fn anyDescendantMatches(context: *Context, part: u32, element: tree.Element, scope: Scope) bool {
@@ -569,7 +602,7 @@ pub const Context = struct {
                     if (context.matchesComplex(part, .{ .view = index, .node = node }, scope)) return true;
                     if (context.anyInView(part, nodes.items(.payload)[node], scope)) return true;
                 },
-                .box, .icon => if (context.matchesComplex(part, .{ .view = index, .node = node }, scope)) return true,
+                .box, .icon => if (!context.isGenerated(nodes, node) and context.matchesComplex(part, .{ .view = index, .node = node }, scope)) return true,
             }
         }
         return false;
