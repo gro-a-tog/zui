@@ -1,0 +1,25 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+div { display: block; box-sizing: border-box; flex-shrink: 0; }
+.row { display: flex; flex-direction: row; align-items: flex-start; }
+.case { position: relative; width: 160px; height: 160px; margin: 20px; background: #e5e7eb; }
+.own { position: absolute; left: 40px; top: 40px; width: 80px; height: 60px; background: #fca5a5; }
+.slot { position: relative; width: 120px; height: 120px; margin: 10px; }
+.root { width: 120px; height: 120px; }
+.handed { position: absolute; left: 0; top: 0; width: 80px; height: 60px; z-index: 2; background: #93c5fd; }
+.inner { position: absolute; left: 20px; top: 50px; width: 40px; height: 40px; z-index: 3; background: #86efac; }
+</style>
+<div class="row">
+  <div class="case">
+    <div class="own" style="z-index: 1"></div>
+    <div class="slot"><div class="root" style="position: relative; z-index: 0"><div class="handed"></div><div class="inner"></div></div></div>
+  </div>
+  <div class="case">
+    <div class="own" style="z-index: 1"></div>
+    <div class="slot"><div class="root"><div class="handed"></div><div class="inner"></div></div></div>
+  </div>
+</div>

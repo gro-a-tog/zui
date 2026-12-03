@@ -37,6 +37,8 @@ const Scene = @import("scene.zig").Scene;
 const FilterElement = @import("style/paint.zig").FilterElement;
 const paintSegment = @import("scene.zig").paint;
 const moveClip = @import("scene.zig").moveClip;
+const readyHost = @import("scene.zig").readyHost;
+const dropLifts = @import("scene.zig").dropLifts;
 const moveScenePlane = @import("scene.zig").movePlane;
 const shownRecord = @import("scene.zig").shownRecord;
 const composeScene = @import("scene.zig").compose;
@@ -393,7 +395,7 @@ pub fn scrollTo(core: *Self, index: u32, clip: u32, offset: geometry.Point) bool
     entry.offset = next;
     const placed = entry.placed(core.scene.scale);
     if (!std.meta.eql(placed, before)) {
-        moveClip(&core.scene.segments.items[views.items(.segment)[index]], clip, placed);
+        moveClip(&core.scene, views.items(.segment)[index], clip, placed);
         core.is_stale = true;
     }
     core.wakeWatching(views.items(.key)[index], .{ .scroll = true });
@@ -432,6 +434,20 @@ pub fn setViewport(core: *Self, size: geometry.Size, scale: f32) void {
     }
     scene.viewport = size;
     scene.scale = scale;
+    // A nested view that placed a `fixed` element against the window lays
+    // out again, whatever space its slot gives it, and so do the views on
+    // the way to it, whose layout reaches it.
+    const views = core.views.slice();
+    for (views.items(.tape), 0..) |*tape, index| {
+        // A row with no view has an empty tape.
+        const positions = tape.positionScratch() orelse continue;
+        if (positions.viewport == null or tape.nodes.len == 0) continue;
+        var at: u32 = @intCast(index);
+        while (!views.items(.dirty)[at].layout) : (at = views.items(.parent)[at]) {
+            views.items(.dirty)[at].layout = true;
+            if (at == root) break;
+        }
+    }
     if (scene.has_damage) scene.damageAll();
     core.is_stale = true;
     if (core.styles) |styles| styles.noteEnvironment(core);
@@ -1105,6 +1121,15 @@ fn Leaf(comptime System: type, comptime standing_in: bool) type {
                 .box, .icon, .slot => null,
             };
         }
+
+        /// What a `fixed` element of the view is placed against, as
+        /// src/layout/position.zig asks a context for it: the window's
+        /// size for a view mounted in another, and null for the root,
+        /// whose space is the window's.
+        pub fn viewport(leaf: @This()) ?geometry.Size {
+            if (leaf.tape == &leaf.views.items(.tape)[root]) return null;
+            return leaf.core.scene.viewport;
+        }
     };
 }
 
@@ -1415,10 +1440,50 @@ fn paint(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
         if (core.scene.images.is_starved) try core.makeRoomForImages(system, index);
         marks.paint = false;
         core.stats.segments_painted += 1;
+        if (core.scene.is_lift_changed) try core.handUp(system, index);
         core.checkLists(index);
     }
     core.repaint.clearRetainingCapacity();
     if (system.atlas.generation != core.atlas_generation) try core.repaintText(system);
+}
+
+/// Paints again the view around view `index`, whose paint changed what it
+/// hands that view, so that it places the positioned elements and stacking
+/// contexts it was handed among its own, and so on up while each paint
+/// changes what its view hands. A view painted later in the frame is
+/// painted here instead. A view whose parent has a transform keeps what it
+/// would hand, and paints again with it.
+noinline fn handUp(core: *Self, system: anytype, index: u32) @TypeOf(system.*).Error!void {
+    @branchHint(.cold);
+    const views = core.views.slice();
+    const segments = views.items(.segment);
+    var at = index;
+    while (core.scene.is_lift_changed) {
+        core.scene.is_lift_changed = false;
+        const parent = views.items(.parent)[at];
+        // The root's parent is itself, and the root hands nothing on.
+        if (parent == at) return;
+        const tape = &views.items(.tape)[parent];
+        if (tape.transforms) |transforms| if (transforms.items.len != 0) {
+            // A tape with a transform paints its planes in declaration order
+            // and places nothing handed to it, so the view keeps it all.
+            const own = &views.items(.tape)[at];
+            own.positionScratch().?.is_kept = true;
+            if (core.scene.has_damage) core.keepDrawn(segments[at]);
+            try paintSegment(&core.scene, core.gpa, system, core.frame, own, segments[at], segments);
+            if (core.scene.has_damage) try core.notePainted(segments[at]);
+            core.stats.segments_painted += 1;
+            core.scene.is_lift_changed = false;
+            return;
+        };
+        try readyHost(core.gpa, tape);
+        if (core.scene.has_damage) core.keepDrawn(segments[parent]);
+        try paintSegment(&core.scene, core.gpa, system, core.frame, tape, segments[parent], segments);
+        if (core.scene.has_damage) try core.notePainted(segments[parent]);
+        views.items(.dirty)[parent].paint = false;
+        core.stats.segments_painted += 1;
+        at = parent;
+    }
 }
 
 /// Marks view `index` to run when a virtual list of its tape, as paint just
@@ -1587,14 +1652,19 @@ fn destroyView(core: *Self, index: u32) void {
     core.removed_keys += 1;
     const tape = &views.items(.tape)[index];
     tape.clearRetainingCapacity();
-    // The next view in this row starts with no offsets.
+    // The next view in this row starts with no offsets, and hands what its
+    // host can place.
     tape.last_clips.clearRetainingCapacity();
+    if (tape.positionScratch()) |positions| positions.is_kept = false;
     views.items(.dirty)[index] = .{};
     const segment = &core.scene.segments.items[views.items(.segment)[index]];
     segment.records.clearRetainingCapacity();
     segment.children.clearRetainingCapacity();
     segment.clips.clearRetainingCapacity();
     segment.generation +%= 1;
+    // Its parent's body unmounted it, so the parent paints again and places
+    // nothing of what it handed.
+    dropLifts(&core.scene, views.items(.segment)[index]);
     // No compose reaches the segment again to say that what it showed went,
     // and the next view in this row compares its first paint with nothing.
     if (core.scene.has_damage) {

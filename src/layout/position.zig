@@ -30,7 +30,16 @@
 //! what is inside it, then the content of its lines: steps 4, 5 and 7.
 //! Each anchored
 //! element then paints, with what is inside it, in a run of its own, which
-//! src/scene.zig composes above every view: the top layer. A stacking context
+//! src/scene.zig composes above every view: the top layer.
+//!
+//! Views. A view mounted in a slot of another whose root makes no stacking
+//! context hands the positioned elements and stacking contexts of its
+//! root's context to the view around it, as `Lift`s, and `plan` of that
+//! view orders each among its own as a `Proxy`, so that one `z-index`
+//! orders them all, as CSS orders the positioned elements of an element
+//! that makes no stacking context. A view that makes one keeps them. A
+//! `fixed` element goes on up to the root, which places it against the
+//! window, the initial containing block of css-position-3 section 2.1. A stacking context
 //! comes from a `z-index` on a positioned element or on a flex or grid
 //! item, from `fixed` and `sticky`, and from an opacity under one
 //! (css-position-3 section 4, css-flexbox-1 section 5.4, css-color-4
@@ -60,10 +69,17 @@
 //! - A float inside a box that clips paints at the end of that box's run,
 //!   inside its clip, where step 5 paints it with the stacking context's
 //!   other floats.
-//! - A view is a stacking context: a `z-index` orders the elements of its
-//!   own view, and a mounted view paints where its slot does.
-//! - `fixed` places against the space its view lays out in, which for the
-//!   root view of a window is the window.
+//! - A view's root element paints where its slot does, even when it is
+//!   positioned, and zui has no `isolation`: an opacity under one, a
+//!   transform, a `z-index` or a position that makes a stacking context on
+//!   it makes the view one.
+//! - A `fixed` element of a view mounted in another goes to the root view
+//!   whatever stacking context stands between, and no opacity of the views
+//!   between fades it. Along an axis where both its insets are `auto` it
+//!   keeps the static position that layout gave it in its view, where the
+//!   view's slot stands, and no scroll container around the slot moves it.
+//! - A text color that a look gives a text does not reach text that a
+//!   view hands to the view around it.
 //! - A tape with a transform paints in declaration order, its anchored
 //!   elements too.
 //! - Where an anchored element fits its content, its content is unbounded.
@@ -149,6 +165,38 @@ pub const Scratch = struct {
     /// testing then follows too.
     is_planned: bool = false,
 
+    /// Written by the caller of `plan`: what the views mounted in the tape's
+    /// slots hand to it, in declaration order of their slots, which `plan`
+    /// orders among the tape's own stacked elements.
+    proxies: std.ArrayList(Proxy) = .empty,
+    /// Written by the caller of `plan`: whether the view is mounted in
+    /// another, and not a window's root, which places every `fixed` element
+    /// of its tape against the window and hands it to the view around it.
+    is_nested: bool = false,
+    /// Written by the caller of `plan`: whether the view hands the
+    /// positioned elements and stacking contexts of its root's stacking
+    /// context to the view around it, which it does when it is nested and
+    /// its root makes no stacking context of its own.
+    hands: bool = false,
+    /// Written by the window: whether a view mounted in a slot of the tape
+    /// handed it something at its last paint, which takes the tape to the
+    /// order of `plan`.
+    has_lifts: bool = false,
+    /// Written by the window: whether the view keeps what it would hand,
+    /// since the view around it has a transform, paints its planes in
+    /// declaration order and places nothing handed to it.
+    is_kept: bool = false,
+    /// Written by `run`, from its context: the window's size, which a
+    /// `fixed` element of a nested view is placed against, or null for a
+    /// root view, whose space is the window's.
+    viewport: ?geometry.Size = null,
+    /// Written by `plan`: what the view hands to the view around it, in
+    /// the order of the steps `lift_open` and `forward` that name them.
+    lifts: std.ArrayList(Lift) = .empty,
+    /// Written by `plan`: each proxy's place in the order of the last
+    /// paint, or `none` for one that paints elsewhere or nowhere.
+    proxy_rank: std.ArrayList(u32) = .empty,
+
     pub fn deinit(scratch: *Scratch) void {
         const gpa = scratch.gpa;
         scratch.records.deinit(gpa);
@@ -173,7 +221,34 @@ pub const Scratch = struct {
         scratch.floats.deinit(gpa);
         scratch.children.deinit(gpa);
         scratch.sequence.deinit(gpa);
+        scratch.proxies.deinit(gpa);
+        scratch.lifts.deinit(gpa);
+        scratch.proxy_rank.deinit(gpa);
         scratch.* = undefined;
+    }
+
+    /// The lift that element `n` paints in by the last `plan`, as an index
+    /// into `lifts`: the innermost element of the view's own that the view
+    /// hands to the view around it with `n` inside it or `n` itself, or
+    /// `none` when `n` paints in the view's own segment.
+    pub fn liftOf(scratch: *const Scratch, ends: []const u32, n: u32) u32 {
+        var found: u32 = none;
+        // In declaration order, so that the last that holds `n` is the
+        // innermost.
+        for (scratch.lifts.items, 0..) |lift, i| {
+            if (lift.node > n) break;
+            if (lift.proxy == none and n < ends[lift.node]) found = @intCast(i);
+        }
+        return found;
+    }
+
+    /// Whether the view hands proxy `p` on to the view around it, by the
+    /// last `plan`, which places it there and not here.
+    pub fn isHanded(scratch: *const Scratch, p: u32) bool {
+        for (scratch.lifts.items) |lift| {
+            if (lift.proxy == p) return true;
+        }
+        return false;
     }
 
     /// Whether element `n` is inside an element whose `display` is `none`,
@@ -203,6 +278,43 @@ pub const Scratch = struct {
         const index = std.sort.binarySearch(Sticky, scratch.stickies.items, n, orderSticky) orelse return null;
         return @intCast(index);
     }
+};
+
+/// A positioned element or a stacking context of a view mounted in a slot,
+/// which that view hands to the view around it to order among its own.
+pub const Proxy = struct {
+    /// The slot, as an index into the tape's `nodes`.
+    node: u32,
+    /// Its level.
+    z: i32,
+    /// Whether it is `fixed`, which no clip of the tape applies to.
+    is_fixed: bool,
+    /// The segment that holds what it paints, and where that segment's
+    /// origin is in the coordinates of the view the slot mounts.
+    segment: u32,
+    origin: Point,
+    /// Along which axes a `fixed` element keeps its static position, since
+    /// both its insets there are `auto`.
+    is_static: [2]bool = .{ false, false },
+    /// Its index among what the mounted view hands, which hit testing
+    /// follows into that view.
+    hand: u32,
+};
+
+/// What a view hands to the view around it: one of its own stacked
+/// elements, with what is inside it, or a proxy that it hands on.
+pub const Lift = struct {
+    /// The element, or for a proxy its slot, as an index into `nodes`.
+    node: u32,
+    /// The proxy, as an index into `Scratch.proxies`, or `none` for an
+    /// element of the view's own.
+    proxy: u32,
+    /// Its level.
+    z: i32,
+    /// Whether it is `fixed`, and along which axes it keeps its static
+    /// position, as `Proxy` says.
+    is_fixed: bool = false,
+    is_static: [2]bool = .{ false, false },
 };
 
 /// The run an anchored element paints in, which src/scene.zig composes
@@ -338,6 +450,9 @@ fn containingBlock(scratch: *const Scratch, tape: *const Tape, n: u32, position:
             return inside(nodes.items(.rect)[at], nodes.items(.paint)[at].border_widths);
         }
     }
+    // The window's viewport is the initial containing block of a nested
+    // view's `fixed` element, which the root places against the window.
+    if (position == .fixed) if (scratch.viewport) |viewport| return .{ .w = viewport.w, .h = viewport.h };
     return initialBlock(space, nodes.items(.rect)[0]);
 }
 
@@ -389,6 +504,10 @@ pub fn run(
     const nodes = tape.nodes.slice();
     if (nodes.len == 0) return .{};
     const ends = nodes.items(.end);
+    // A context with a `viewport` method, as one with a `baseline` method
+    // tells where baselines lie, says what a `fixed` element is placed
+    // against in a view mounted in another.
+    scratch.viewport = if (comptime std.meta.hasMethod(@TypeOf(context), "viewport")) context.viewport() else null;
 
     try findHidden(scratch, tape);
     try scratch.index.resize(gpa, nodes.len);
@@ -1032,6 +1151,16 @@ pub const Step = struct {
         /// Open the run of an anchored element, which src/scene.zig
         /// composes above every view.
         top,
+        /// Place what proxy `index` paints, faded by `alpha`.
+        lift,
+        /// Start the segment of what the view hands as lift `index`, which
+        /// takes every step up to the `lift_close` after it.
+        lift_open,
+        /// End the segment that `lift_open` started.
+        lift_close,
+        /// Hand on as lift `index` what a proxy paints, unplaced: a
+        /// `fixed` element, which only the root places.
+        forward,
     };
 };
 
@@ -1051,7 +1180,36 @@ pub const Stacked = struct {
     context: u32 = 0,
     /// Its index in `Scratch.stickies`, or `none`.
     sticky: u32 = none,
+    /// For what a mounted view hands, its index in `Scratch.proxies`, and
+    /// `none` for an element of the tape's own.
+    proxy: u32 = none,
+    /// Whether the view hands it to the view around it, which paints it in
+    /// its own stacking context, and the view's own passes over it.
+    is_lifted: bool = false,
 };
+
+/// Whether the root of `tape` makes a stacking context of its own: one
+/// whose opacity is under one or that groups what it paints, one that is
+/// transformed, and one whose `z-index` applies to it or whose position
+/// makes one (css-position-3 section 4, css-color-4 section 15). A view
+/// whose root makes none hands the stacked elements of its root's context
+/// to the view around it.
+pub fn rootMakesContext(scratch: *const Scratch, tape: *const Tape) bool {
+    if (tape.nodes.len == 0) return false;
+    if (tape.decorOf(0)) |found| {
+        const decor = tape.decors.items[found];
+        if (decor.opacity < 1 or decor.isGroup()) return true;
+    }
+    if (tape.transformOf(0) != null) return true;
+    const records = scratch.records.items;
+    if (records.len == 0 or records[0].node != 0) return false;
+    const record = records[0];
+    return switch (record.position) {
+        .fixed, .sticky, .anchored => true,
+        .relative, .absolute => record.z_index != null,
+        .static => false,
+    };
+}
 
 /// The opacity of element `n`, between 0 and 1.
 fn opacityOf(tape: *const Tape, n: u32) f32 {
@@ -1088,7 +1246,10 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
     scratch.steps.clearRetainingCapacity();
     const has_floats = hasFloat(tape);
     const has_order = hasOrder(tape);
-    scratch.is_planned = (has_floats or has_order) and scratch.records.items.len == 0;
+    scratch.is_planned = (has_floats or has_order or scratch.proxies.items.len != 0) and scratch.records.items.len == 0;
+    scratch.lifts.clearRetainingCapacity();
+    try scratch.proxy_rank.resize(gpa, scratch.proxies.items.len);
+    @memset(scratch.proxy_rank.items, none);
     try scratch.rank.resize(gpa, len);
     @memset(scratch.rank.items, none);
     try scratch.clip_of.resize(gpa, len);
@@ -1098,17 +1259,33 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
     @memset(scratch.member.items, none);
     if (len == 0 or scratch.isHidden(ends, 0)) return;
 
-    // The stacked elements, from the records and the opacities under one,
-    // both in declaration order.
+    // The stacked elements, from the records, the opacities under one and
+    // the proxies, all in declaration order. A slot's own record comes
+    // before what its view hands, which is inside it.
     scratch.stacked.clearRetainingCapacity();
     const records = scratch.records.items;
     const decors = tape.decors.items;
+    const proxies = scratch.proxies.items;
     var r: usize = 0;
     var d: usize = 0;
-    while (r < records.len or d < decors.len) {
+    var p: usize = 0;
+    while (r < records.len or d < decors.len or p < proxies.len) {
         const record_node: u32 = if (r < records.len) records[r].node else none;
         const decor_node: u32 = if (d < decors.len) decors[d].node else none;
         const n = @min(record_node, decor_node);
+        if (p < proxies.len and proxies[p].node < n) {
+            const proxy = proxies[p];
+            p += 1;
+            if (scratch.isHidden(ends, proxy.node)) continue;
+            try scratch.stacked.append(gpa, .{
+                .node = proxy.node,
+                .z = proxy.z,
+                .is_context = false,
+                .position = if (proxy.is_fixed) .fixed else .absolute,
+                .proxy = @intCast(p - 1),
+            });
+            continue;
+        }
         const record: ?Tape.Position = if (record_node == n) records[r] else null;
         const is_faded = decor_node == n and (decors[d].opacity < 1 or decors[d].isGroup());
         if (record_node == n) r += 1;
@@ -1144,6 +1321,11 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
         // and sorts after every element that does.
         if (stacked.position == .anchored) stacked.context = none;
         if (stacked.is_context) try scratch.pending.append(gpa, stacked.node);
+        // A nested view hands its `fixed` elements to the root, wherever
+        // they stand, and the elements of its root's context to the view
+        // around it when its root makes no stacking context.
+        stacked.is_lifted = scratch.is_nested and stacked.position != .anchored and
+            (stacked.position == .fixed or (scratch.hands and stacked.context == 0));
     }
     scratch.pending.clearRetainingCapacity();
 
@@ -1159,6 +1341,28 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
 
     var planner: Planner = .{ .scratch = scratch, .tape = tape, .has_floats = has_floats, .has_order = has_order };
     try planner.context(0, 1);
+    // What the view hands to the view around it, each in a segment of its
+    // own, in declaration order, which the view around it orders. A
+    // `fixed` element that a mounted view handed goes on as it is.
+    for (scratch.stacked.items, 0..) |stacked, i| {
+        if (!stacked.is_lifted) continue;
+        const ordinal: u32 = @intCast(scratch.lifts.items.len);
+        var lift: Lift = .{ .node = stacked.node, .proxy = stacked.proxy, .z = stacked.z, .is_fixed = stacked.position == .fixed };
+        if (stacked.proxy != none) {
+            lift.is_static = proxies[stacked.proxy].is_static;
+        } else if (lift.is_fixed) {
+            const inset = scratch.recordOf(stacked.node).?.inset;
+            lift.is_static = .{ inset.left == .auto and inset.right == .auto, inset.top == .auto and inset.bottom == .auto };
+        }
+        try scratch.lifts.append(gpa, lift);
+        if (stacked.proxy != none and stacked.position == .fixed) {
+            try planner.step(.forward, ordinal);
+            continue;
+        }
+        try planner.step(.lift_open, ordinal);
+        try planner.member(@intCast(i), none, 1);
+        try planner.step(.lift_close, 0);
+    }
     // The top layer: each anchored element in declaration order, faded by
     // nothing around it.
     for (scratch.stacked.items) |stacked| {
@@ -1307,22 +1511,30 @@ const Planner = struct {
         const first = std.sort.lowerBound(u32, scratch.order.items, key, orderContext);
         const last = std.sort.upperBound(u32, scratch.order.items, key, orderContext);
         var at = first;
-        // Step 2: the stacking contexts with a negative level.
-        while (at < last and stacked[scratch.order.items[at]].z < 0) : (at += 1) try planner.member(scratch.order.items[at], n, alpha);
+        // Step 2: the stacking contexts with a negative level. What the
+        // view hands to the view around it paints there instead.
+        while (at < last and stacked[scratch.order.items[at]].z < 0) : (at += 1) {
+            if (!stacked[scratch.order.items[at]].is_lifted) try planner.member(scratch.order.items[at], n, alpha);
+        }
         // Steps 3 to 7: the elements in flow.
         try planner.flow(n, alpha);
         // Steps 8 and 9: the positioned elements and stacking contexts at
         // level 0, then those above.
-        while (at < last) : (at += 1) try planner.member(scratch.order.items[at], n, alpha);
+        while (at < last) : (at += 1) {
+            if (!stacked[scratch.order.items[at]].is_lifted) try planner.member(scratch.order.items[at], n, alpha);
+        }
         if (clips) try planner.step(.close, 0);
     }
 
     /// Paints stacked element `index` among the stacked elements of stacking
     /// context `around`, inside copies of the clips between the two that
-    /// apply to it, and the run of its sticky offset.
+    /// apply to it, and the run of its sticky offset. With `around` of
+    /// `none`, every clip around it that applies to it is copied, as for
+    /// what the view hands to the view around it.
     fn member(planner: *Planner, index: u32, around: u32, alpha: f32) Allocator.Error!void {
         const scratch = planner.scratch;
         const stacked = scratch.stacked.items[index];
+        if (stacked.proxy != none) return planner.proxy(stacked, around, alpha);
         const parents = planner.tape.nodes.items(.parent);
         const mark = scratch.pending.items.len;
         var walk: Applying = .init(scratch, parents, stacked.node);
@@ -1352,6 +1564,38 @@ const Planner = struct {
             try planner.flow(stacked.node, alpha);
             if (clips) try planner.step(.close, 0);
         }
+        while (opened != 0) : (opened -= 1) try planner.step(.close, 0);
+    }
+
+    /// Places what a mounted view hands, the proxy `stacked`, among the
+    /// stacked elements of stacking context `around`, inside copies of the
+    /// clips that apply to its slot's content: the slot's own, when the
+    /// slot is not `around`, whose run is open already, and those between
+    /// the slot and `around`. No clip applies to a `fixed` element.
+    fn proxy(planner: *Planner, stacked: Stacked, around: u32, alpha: f32) Allocator.Error!void {
+        const scratch = planner.scratch;
+        const slot = stacked.node;
+        const mark = scratch.pending.items.len;
+        if (stacked.position != .fixed and slot != around) {
+            if (scratch.clip_of.items[slot] != none) try scratch.pending.append(scratch.gpa, scratch.clip_of.items[slot]);
+            var walk: Applying = .init(scratch, planner.tape.nodes.items(.parent), slot);
+            while (walk.next()) |outer| {
+                if (outer.node == around) break;
+                const clip = scratch.clip_of.items[outer.node];
+                if (outer.applies and clip != none) try scratch.pending.append(scratch.gpa, clip);
+            }
+        }
+        var opened: u32 = 0;
+        var i = scratch.pending.items.len;
+        while (i > mark) {
+            i -= 1;
+            try planner.step(.copy, scratch.pending.items[i]);
+            opened += 1;
+        }
+        scratch.pending.shrinkRetainingCapacity(mark);
+        scratch.proxy_rank.items[stacked.proxy] = planner.next_rank;
+        planner.next_rank += 1;
+        try scratch.steps.append(scratch.gpa, .{ .kind = .lift, .index = stacked.proxy, .alpha = alpha });
         while (opened != 0) : (opened -= 1) try planner.step(.close, 0);
     }
 
@@ -1757,6 +2001,7 @@ const Movers = struct {
 const testing = std.testing;
 const TestWindow = @import("../testing.zig").Window;
 const Harness = @import("../testing.zig").Harness;
+const TestCore = @import("../Window.zig");
 const Ui = @import("../Ui.zig");
 const hit = @import("../hit.zig");
 const css_grid = @import("grid.zig");
@@ -2456,6 +2701,231 @@ test "a warm frame of positioned elements allocates nothing" {
     const before = failing;
     window.invalidate();
     try window.frame();
+    try testing.expectEqual(before.allocations, failing.allocations);
+    try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
+}
+
+/// A view that positions a clickable box at level `z` in the corner of its
+/// slot, and whose root makes a stacking context when `is_context`.
+const Handing = struct {
+    pub const State = struct { runs: u32 = 0, clicked: u32 = 0 };
+    pub const Props = struct { z: i32, is_context: bool = false, tick: u32 = 0, state: *State };
+
+    pub fn render(_: *Handing, ui: *Ui, props: Props) !void {
+        props.state.runs += 1;
+        const root = ui.open(.{
+            .width = .fill,
+            .height = .fill,
+            .position = if (props.is_context) .relative else .static,
+            .z_index = if (props.is_context) 0 else null,
+        });
+        defer ui.close(root);
+        const box = ui.open(sized(60, 40, blue, .{ .id = .named("handed"), .position = .absolute, .inset = &.{ .left = fixed(0), .top = fixed(0) }, .z_index = props.z, .clickable = true }));
+        ui.close(box);
+        if (ui.wasClicked(box)) props.state.clicked += 1;
+    }
+};
+
+/// A root that positions a clickable red box at level `z`, which overlaps
+/// the box of the `Handing` view it mounts 10 from its left edge.
+const Hosting = struct {
+    pub const State = struct { ticks: u32 = 0, clicked: u32 = 0 };
+    pub const Props = struct { z: i32, child: Handing.Props, state: *State, is_ticking: bool = false };
+
+    pub fn render(_: *Hosting, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .direction = .row });
+        defer ui.close(root);
+        const own = ui.open(sized(60, 40, red, .{ .id = .named("own"), .position = .absolute, .inset = &.{ .left = fixed(20), .top = fixed(10) }, .z_index = props.z, .clickable = true }));
+        ui.close(own);
+        if (ui.wasClicked(own)) props.state.clicked += 1;
+        var child = props.child;
+        if (props.is_ticking) {
+            props.state.ticks += 1;
+            child.tick = props.state.ticks;
+        }
+        _ = ui.mount(Handing, child, .{ .width = .{ .fixed = 100 }, .height = .{ .fixed = 80 }, .margin = .{ .left = fixed(10) } });
+    }
+};
+
+fn clickPoint(driver: anytype, at: Point) !void {
+    try driver.act(&.{
+        .{ .pointer_move = at },
+        .{ .pointer_button = .{ .position = at, .button = .left, .pressed = true } },
+        .{ .pointer_button = .{ .position = at, .button = .left, .pressed = false } },
+    });
+}
+
+test "a z-index orders the positioned elements of a view whose root makes no stacking context among those of the view around it, each way, in paint and in hits (CSS 2.2 Appendix E)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    // The mounted view's box at level 2 paints over the root's at level 1,
+    // though the root's is its own and the view's slot is in flow, and it
+    // takes the click where the two overlap.
+    var child_state: Handing.State = .{};
+    var state: Hosting.State = .{};
+    const over = try harness.openWindow(Hosting, .{ .z = 1, .child = .{ .z = 2, .state = &child_state }, .state = &state }, small);
+    {
+        const records = try over.records(testing.allocator);
+        defer testing.allocator.free(records);
+        try testing.expectEqual(2, records.len);
+        try testing.expectEqual(red, records[0].color);
+        try testing.expectEqual(blue, records[1].color);
+        try testing.expectEqual(Rect{ .x = 10, .w = 60, .h = 40 }, records[1].rect);
+    }
+    try clickPoint(over, .{ .x = 40, .y = 20 });
+    try testing.expectEqual(1, child_state.clicked);
+    try testing.expectEqual(0, state.clicked);
+    // Where only the root's box is, the root's box takes it.
+    try clickPoint(over, .{ .x = 75, .y = 45 });
+    try testing.expectEqual(1, state.clicked);
+
+    // At level 1 under the root's at level 2, it paints under it, and the
+    // root's takes the click.
+    var under_child: Handing.State = .{};
+    var under_state: Hosting.State = .{};
+    const under = try harness.openWindow(Hosting, .{ .z = 2, .child = .{ .z = 1, .state = &under_child }, .state = &under_state }, small);
+    {
+        const records = try under.records(testing.allocator);
+        defer testing.allocator.free(records);
+        try testing.expectEqual(2, records.len);
+        try testing.expectEqual(blue, records[0].color);
+        try testing.expectEqual(red, records[1].color);
+    }
+    try clickPoint(under, .{ .x = 40, .y = 20 });
+    try testing.expectEqual(0, under_child.clicked);
+    try testing.expectEqual(1, under_state.clicked);
+}
+
+test "a view whose root makes a stacking context keeps its positioned elements, whose levels order nothing of the view around it (css-position-3 4)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var child_state: Handing.State = .{};
+    var state: Hosting.State = .{};
+    const driver = try harness.openWindow(Hosting, .{ .z = 1, .child = .{ .z = 2, .is_context = true, .state = &child_state }, .state = &state }, small);
+    const records = try driver.records(testing.allocator);
+    defer testing.allocator.free(records);
+    // The view paints at its slot, in flow, under the root's box at level 1.
+    try testing.expectEqual(2, records.len);
+    try testing.expectEqual(blue, records[0].color);
+    try testing.expectEqual(red, records[1].color);
+    try clickPoint(driver, .{ .x = 40, .y = 20 });
+    try testing.expectEqual(0, child_state.clicked);
+    try testing.expectEqual(1, state.clicked);
+}
+
+/// A list of ten rows, each 30 high, with a clickable toast fixed 10 from
+/// the window's bottom right corner.
+const Feed = struct {
+    pub const State = struct { runs: u32 = 0, toasted: u32 = 0 };
+    pub const Props = struct { state: *State };
+
+    const toast: Color = .rgb(0xff8000);
+
+    pub fn render(_: *Feed, ui: *Ui, props: Props) !void {
+        props.state.runs += 1;
+        const root = ui.open(.{ .width = .fill });
+        defer ui.close(root);
+        for (0..10) |i| declare(ui, .{ .id = .index(i), .width = .fill, .height = .{ .fixed = 30 }, .background = if (i % 2 == 0) blue else green });
+        const box = ui.open(sized(50, 20, toast, .{ .id = .named("toast"), .position = .fixed, .inset = &.{ .right = fixed(10), .bottom = fixed(10) }, .clickable = true }));
+        ui.close(box);
+        if (ui.wasClicked(box)) props.state.toasted += 1;
+    }
+};
+
+/// A root whose scroll container, as high as the window, mounts a `Feed`.
+const Scrolled = struct {
+    pub const Props = struct { feed: Feed.Props };
+
+    pub fn render(_: *Scrolled, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const list = ui.open(.{ .id = .named("list"), .width = .fill, .height = .{ .fixed = 100 }, .scroll = .vertical });
+        defer ui.close(list);
+        _ = ui.mount(Feed, props.feed, .{ .width = .fill });
+    }
+};
+
+/// Where the one record of `color` among `records` is.
+fn rectOf(records: []const scene.Record, color: Color) !Rect {
+    var found: ?Rect = null;
+    for (records) |record| {
+        if (!std.meta.eql(record.color, color)) continue;
+        if (found != null) return error.TestUnexpectedResult;
+        found = record.rect;
+    }
+    return found orelse error.TestUnexpectedResult;
+}
+
+test "a fixed element of a view mounted in a scroll container stands against the window, stays there while the container scrolls with no body, layout or paint, and takes the click (css-position-3 2.1)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var state: Feed.State = .{};
+    const driver = try harness.openWindow(Scrolled, .{ .feed = .{ .state = &state } }, small);
+    const at: Rect = .{ .x = 140, .y = 70, .w = 50, .h = 20 };
+    {
+        const records = try driver.records(testing.allocator);
+        defer testing.allocator.free(records);
+        try testing.expectEqual(at, try rectOf(records, Feed.toast));
+    }
+    try driver.scroll(.{ .id = .named("list") }, .{ .y = 60 });
+    try testing.expectEqual(Point{ .y = 60 }, try driver.scrollOffset(.{ .id = .named("list") }));
+    try testing.expectEqual(1, state.runs);
+    try testing.expectEqual(0, driver.lastFrame().stats.layouts);
+    try testing.expectEqual(0, driver.lastFrame().stats.segments_painted);
+    {
+        const records = try driver.records(testing.allocator);
+        defer testing.allocator.free(records);
+        try testing.expectEqual(at, try rectOf(records, Feed.toast));
+    }
+    try clickPoint(driver, .{ .x = 165, .y = 80 });
+    try testing.expectEqual(1, state.toasted);
+}
+
+/// A root whose box, moved by a transform, mounts a `Handing` view.
+const Translated = struct {
+    pub const Props = struct { child: Handing.Props };
+
+    pub fn render(_: *Translated, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const box = ui.open(sized(120, 90, gray, .{ .transform = .translation(.{ .x = 10, .y = 0, .z = 0 }) }));
+        defer ui.close(box);
+        _ = ui.mount(Handing, props.child, .{ .width = .{ .fixed = 100 }, .height = .{ .fixed = 80 } });
+    }
+};
+
+test "a view mounted in a box with a transform keeps the positioned elements it would hand, which that box places nothing of" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var child_state: Handing.State = .{};
+    const driver = try harness.openWindow(Translated, .{ .child = .{ .z = 2, .state = &child_state } }, small);
+    // A plane draws what it holds through a record of its own, which the
+    // test renderer does not look inside, so the view's segment shows it.
+    const core = &driver.window.core;
+    const views = core.views.slice();
+    const child = views.items(.children)[TestCore.root].items[0];
+    const segment = views.items(.segment)[child];
+    try testing.expectEqual(Rect{ .w = 60, .h = 40 }, try rectOf(core.scene.segments.items[segment].records.items, blue));
+    try testing.expectEqual(0, core.scene.lifted.items[segment].hands.items.len);
+    try clickPoint(driver, .{ .x = 40, .y = 20 });
+    try testing.expectEqual(1, child_state.clicked);
+}
+
+test "a warm frame of a view that hands its positioned elements to the view around it allocates nothing" {
+    var failing: std.testing.FailingAllocator = .init(testing.allocator, .{});
+    var child_state: Handing.State = .{};
+    var state: Hosting.State = .{};
+    var window: TestWindow = try .init(failing.allocator(), testing.io, Hosting, .{ .z = 1, .child = .{ .z = 2, .state = &child_state }, .state = &state, .is_ticking = true }, small);
+    defer window.deinit();
+    try window.frame();
+    window.invalidate();
+    try window.frame();
+    const runs = child_state.runs;
+    const before = failing;
+    window.invalidate();
+    try window.frame();
+    // The mounted view ran and painted again, and so did the root.
+    try testing.expect(child_state.runs > runs);
     try testing.expectEqual(before.allocations, failing.allocations);
     try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
 }
