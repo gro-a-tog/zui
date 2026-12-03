@@ -33,6 +33,7 @@ const bidi = @import("bidi.zig");
 const caret = @import("caret.zig");
 const line_break = @import("line_break.zig");
 const text_system = @import("system.zig");
+const typographic = @import("typographic.zig");
 const wrap = @import("wrap.zig");
 
 /// The size of text `index` of `tape` in logical pixels, as the leaf
@@ -300,9 +301,18 @@ fn measureParagraph(
 ) @TypeOf(system.*).Error!geometry.Size {
     const paragraphs = tape.paragraphScratch() orelse return .{};
     const p = paragraphs.paragraphOfAnchor(index) orelse return .{};
-    try shapeParagraph(system, gpa, tape, paragraphs, p, scale);
     const limit = if (width) |logical| logical * scale else std.math.inf(f32);
-    try layOutParagraph(tape, paragraphs, p, limit, scale);
+    // A first line whose look moves glyphs takes the content laid out
+    // more than once, as `typographic.isLineEndMoved` says. One call of
+    // each pass, inlined here as LLVM inlined them before the loop: in it,
+    // LLVM left `shapeParagraph` out of line and folded this function into
+    // `cutMeasure`, which cost a paragraph that did not change about 380
+    // instructions a frame.
+    while (true) {
+        try @call(.always_inline, shapeParagraph, .{ system, gpa, tape, paragraphs, p, scale });
+        try @call(.always_inline, layOutParagraph, .{ tape, paragraphs, p, limit, scale });
+        if (paragraphs.firsts.items.len == 0 or !typographic.isLineEndMoved(paragraphs, p, limit)) break;
+    }
     const size = paragraphs.kept.items[p].lines.size;
     return .{ .w = size.w / scale, .h = size.h / scale };
 }
@@ -393,6 +403,7 @@ fn visitInputs(tape: *const Tape, paragraphs: *const inline_layout.Scratch, p: u
             },
         }
     }
+    if (paragraphs.firsts.items.len != 0) typographic.visitInputs(paragraphs, p, sink);
 }
 
 fn sinkValue(sink: anytype, value: anytype) void {
@@ -405,7 +416,7 @@ const Compare = struct {
     at: usize = 0,
     is_different: bool = false,
 
-    fn update(compare: *Compare, bytes: []const u8) void {
+    pub fn update(compare: *Compare, bytes: []const u8) void {
         if (compare.is_different) return;
         const end = compare.at + bytes.len;
         if (end > compare.noted.len or !std.mem.eql(u8, compare.noted[compare.at..end], bytes)) {
@@ -429,7 +440,7 @@ const Note = struct {
     inputs: *std.ArrayList(u8),
     failure: ?Allocator.Error = null,
 
-    fn update(note: *Note, bytes: []const u8) void {
+    pub fn update(note: *Note, bytes: []const u8) void {
         if (note.failure != null) return;
         note.inputs.appendSlice(note.gpa, bytes) catch |err| {
             note.failure = err;
@@ -478,7 +489,7 @@ fn fixedLength(length: anytype) f32 {
 /// The metrics of the font of `run` at `scale`, as a box of
 /// `layout/inline.zig` holds them: rounded to whole pixels as a line rounds
 /// them, with the line height the run states or the font's own.
-fn boxMetrics(system: anytype, gpa: Allocator, run: Tape.Text, scale: f32) @TypeOf(system.*).Error!inline_layout.Box {
+pub fn boxMetrics(system: anytype, gpa: Allocator, run: Tape.Text, scale: f32) @TypeOf(system.*).Error!inline_layout.Box {
     const px = run.size * scale;
     const metrics = try system.fontMetrics(gpa, run.font, px);
     const ascent = @round(metrics.ascent);
@@ -514,7 +525,12 @@ fn boxRun(tape: *const Tape, n: u32) ?Tape.Text {
 
 /// Builds the content of paragraph `p` of `tape`: its text, its units and
 /// boxes from the elements inside it, and its glyphs and breaks from
-/// shaping each item.
+/// shaping each item. A paragraph with a first line or a first letter has
+/// its runs split for them by `typographic.splitUnits`, and shapes each
+/// part in its look. One function for both: two copies, one for such a
+/// paragraph, gave each function they call a second caller, and LLVM
+/// stopped inlining `System.item` and others into the copy every other
+/// paragraph builds with.
 fn buildParagraph(
     system: anytype,
     gpa: Allocator,
@@ -631,6 +647,8 @@ fn buildParagraph(
         }
     }
     try closeBoxes(own_gpa, shaped, edges, open, ends, first, ends[first]);
+    const firsts: ?inline_layout.Firsts = if (paragraphs.firsts.items.len != 0) paragraphs.firstsOf(first) else null;
+    if (firsts) |given| try typographic.splitUnits(system, gpa, tape, paragraphs, p, given, scale);
     try resolveLevels(tape, paragraphs, p);
     const byte_levels = paragraphs.byte_levels.items;
 
@@ -649,10 +667,12 @@ fn buildParagraph(
             u += 1;
             continue;
         }
-        const run = tape.texts.items[payloads[first + unit.element]];
+        const run = if (unit.pseudo != .none) typographic.runOf(tape, declared, firsts.?, unit) else tape.texts.items[payloads[first + unit.element]];
         var end = u + 1;
         var item_end = unit.text_end;
         while (end < shaped.units.items.len and canJoin(tape, shaped, edges.items, opportunities.items, first, end)) : (end += 1) {
+            // Two parts of one run in two looks shape apart.
+            if (shaped.units.items[end].pseudo != unit.pseudo) break;
             item_end = shaped.units.items[end].text_end;
         }
         if (item_end > unit.text_start) {
@@ -663,6 +683,7 @@ fn buildParagraph(
         u = end;
     }
     try builder.finish(own_gpa);
+    if (firsts) |given| typographic.forceLineEnd(shaped, typographic.lineEnd(kept, given));
     shaped.boxes.items[0].end = @intCast(shaped.glyphs.items.len);
     shaped.boxes.items[0].end_x = builder.pen;
     if (byte_levels.len != 0) {
@@ -842,20 +863,38 @@ fn layOutParagraph(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32
     }
     if (kept.floats.items.len != 0) placeFloats(tape, kept, declared.node, scale);
     if (kept.atomics.items.len != 0) kept.placeAtomics(tape, declared.node, scale);
+    if (paragraphs.firsts.items.len != 0) try placeFirsts(paragraphs, p, scale);
+}
+
+/// Places the floating first letter of paragraph `p` and gives each run
+/// split into parts the rectangle of all of them. Out of line, and asked
+/// for only in a tape whose sheet styles a first line or a first letter.
+noinline fn placeFirsts(paragraphs: *inline_layout.Scratch, p: u32, scale: f32) Allocator.Error!void {
+    const firsts = paragraphs.firstsOf(paragraphs.declared.items[p].node) orelse return;
+    const kept = &paragraphs.kept.items[p];
+    if (firsts.letter) |letter| try typographic.placeLetter(paragraphs.gpa, kept, letter, scale);
+    typographic.placeParts(kept, scale);
 }
 
 /// Gives the lines of a paragraph the margin box of each float among its
 /// runs, in device pixels, as layout sized it. Out of line and asked for
 /// only by a paragraph that has floats or had them, so that one with none
 /// pays one test.
+///
+/// A floating first letter is a float among them too, at its place in
+/// their order, whose margin box building the content sized.
 noinline fn setFloatSizes(gpa: Allocator, kept: *inline_layout.Kept, scale: f32) Allocator.Error!void {
     const sizes = &kept.lines.float_sizes;
     sizes.clearRetainingCapacity();
-    try sizes.ensureTotalCapacity(gpa, kept.floats.items.len);
-    for (kept.floats.items) |offset| {
+    const letter = &kept.typographic;
+    const has_letter = letter.isLetterFloating();
+    try sizes.ensureTotalCapacity(gpa, kept.floats.items.len + @intFromBool(has_letter));
+    for (kept.floats.items, 0..) |offset, i| {
+        if (has_letter and i == letter.letter_float) sizes.appendAssumeCapacity(letter.letter_extent);
         const extent: geometry.Size = if (offset - 1 < kept.float_extents.items.len) kept.float_extents.items[offset - 1] else .{};
         sizes.appendAssumeCapacity(.{ .w = extent.w * scale, .h = extent.h * scale });
     }
+    if (has_letter and letter.letter_float >= kept.floats.items.len) sizes.appendAssumeCapacity(letter.letter_extent);
 }
 
 /// Puts each element of each float among a paragraph's runs where the
@@ -864,7 +903,13 @@ noinline fn setFloatSizes(gpa: Allocator, kept: *inline_layout.Kept, scale: f32)
 /// corner of its margin box.
 noinline fn placeFloats(tape: *const Tape, kept: *inline_layout.Kept, paragraph: u32, scale: f32) void {
     const ends = tape.nodes.items(.end);
-    for (kept.floats.items, kept.lines.own.items) |offset, area| {
+    // A floating first letter's float is among them, and holds no element.
+    const letter = &kept.typographic;
+    const has_letter = letter.isLetterFloating();
+    const own = kept.lines.own.items;
+    if (own.len != kept.floats.items.len + @intFromBool(has_letter)) return;
+    for (kept.floats.items, 0..) |offset, i| {
+        const area = own[i + @intFromBool(has_letter and i >= letter.letter_float)];
         const x = @round(area.left) / scale;
         const y = @round(area.top) / scale;
         for (offset..ends[paragraph + offset] - paragraph) |e| {
@@ -877,7 +922,7 @@ noinline fn placeFloats(tape: *const Tape, kept: *inline_layout.Kept, paragraph:
 
 /// A rectangle in device pixels with each edge moved to the nearest one,
 /// in logical pixels.
-fn snapped(rect: geometry.Rect, scale: f32) geometry.Rect {
+pub fn snapped(rect: geometry.Rect, scale: f32) geometry.Rect {
     const left = @round(rect.x);
     const top = @round(rect.y);
     const right = @round(rect.x + rect.w);
@@ -914,6 +959,7 @@ pub fn paintRun(
     if (kept.records_layouts != kept.layouts or kept.records_scale != target.scale or kept.records_generation != system.atlas.generation) {
         try makeParagraphRecords(system, gpa, paragraphs.gpa, kept, target);
     }
+    if (paragraphs.firsts.items.len != 0) return typographic.paintRun(gpa, tape, paragraphs, p, n, origin, target.scale, out);
     const element = n - paragraphs.declared.items[p].node;
     const u = paintedUnit(kept, element) orelse return;
     const range = kept.unit_records.items[u];
@@ -970,7 +1016,7 @@ fn makeParagraphRecords(
     const lines = kept.lines.lines.items;
     const positions = kept.lines.positions.items;
     const glyph_count = content_view.glyphs.len;
-    try kept.spare_records.ensureTotalCapacity(own_gpa, glyph_count);
+    try kept.spare_records.ensureTotalCapacity(own_gpa, glyph_count + kept.typographic.letter_glyphs.items.len);
     try kept.spare_glyph_records.resize(own_gpa, glyph_count + 1);
     try kept.unit_records.resize(own_gpa, content_view.units.len);
     try kept.records_lines.ensureTotalCapacity(own_gpa, lines.len);
@@ -1015,6 +1061,13 @@ fn makeParagraphRecords(
             }
         }
         firsts[glyph_count] = @intCast(made.items.len);
+        // A floating first letter's records come after every glyph's.
+        if (kept.typographic.isLetterFloating() and
+            (!try typographic.appendLetterRecords(system, gpa, own_gpa, kept, target, made) or system.atlas.generation != generation))
+        {
+            can_keep = false;
+            continue :attempt;
+        }
         std.mem.swap(std.ArrayList(scene.Record), &kept.records, &kept.spare_records);
         std.mem.swap(std.ArrayList(u32), &kept.glyph_records, &kept.spare_glyph_records);
         kept.records_lines.clearRetainingCapacity();
@@ -1036,4 +1089,5 @@ fn makeParagraphRecords(
 
 test {
     _ = caret;
+    _ = typographic;
 }

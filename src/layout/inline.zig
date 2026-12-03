@@ -249,6 +249,13 @@ pub const Unit = struct {
     /// height that marks its place, and `Lines` places the float. `none`
     /// for any other unit.
     float: style.Float = .none,
+    /// The typographic pseudo-element whose look the unit's run takes, as
+    /// `text/typographic.zig` splits a run at the end of a first line whose
+    /// look moves glyphs and around a first letter. A first letter that
+    /// floats is a float of its own whose glyphs `Typographic` keeps.
+    pseudo: Pseudo = .none,
+
+    pub const Pseudo = enum(u8) { none, first_line, first_letter };
 };
 
 /// An inline box, or the paragraph's root inline box at index 0.
@@ -1531,6 +1538,9 @@ pub const Kept = struct {
     /// shrinks to fit and a percent are of, or infinity before layout knew
     /// it.
     part_limit: f32 = std.math.inf(f32),
+    /// What building and laying out the content of a paragraph with a
+    /// first line or a first letter keeps, which nothing else reads.
+    typographic: Typographic = .{},
 
     /// The order of a paragraph's records: each inline box's fragments
     /// together before its runs, or by line.
@@ -1574,7 +1584,80 @@ pub const Kept = struct {
         kept.records_lines.deinit(gpa);
         kept.spare_records.deinit(gpa);
         kept.spare_glyph_records.deinit(gpa);
+        kept.typographic.deinit(gpa);
         kept.* = undefined;
+    }
+};
+
+/// What a paragraph whose first line or first letter a sheet styles keeps
+/// of its content and its lines, in device pixels, from the corner of its
+/// content box.
+pub const Typographic = struct {
+    /// The byte of the text where a first line whose look moves glyphs
+    /// ends, where its break is forced: where it ended when every run was
+    /// laid out in its look, as the first line's style lays it out
+    /// (css-pseudo-4 §2.3.2). `whole` while that layout is to come, which
+    /// gives every run the look.
+    line_end: u32 = whole,
+    /// How far finding `line_end` has come, which `text/typographic.zig`'s
+    /// `isLineEndMoved` steps once each time the lines are laid out.
+    line_state: LineState = .finding,
+    /// The content and the limit the lines had when `line_end` was found.
+    line_contents: u32 = 0,
+    line_limit: f32 = std.math.nan(f32),
+    /// The ascent and the descent of the first line's root inline box,
+    /// whose content area its background fills.
+    line_ascent: f32 = 0,
+    line_descent: f32 = 0,
+    /// The unit of the first letter, as an index into the units, or `none`.
+    letter_unit: u32 = none,
+    /// Of a first letter that floats: its glyphs, shaped apart from the
+    /// lines with their clusters from its first byte, the size they
+    /// rasterize at, their pens once laid out, the margin box of its float
+    /// and its border box, and its records among the paragraph's records.
+    letter_glyphs: std.ArrayList(text.ShapedGlyph) = .empty,
+    letter_size: u32 = 0,
+    letter_pens: std.ArrayList(geometry.Point) = .empty,
+    letter_extent: geometry.Size = .{},
+    letter_rect: geometry.Rect = .{},
+    letter_records: [2]u32 = .{ 0, 0 },
+    /// The metrics of the floating letter's font, rounded, and the height
+    /// of its one line.
+    letter_ascent: f32 = 0,
+    letter_descent: f32 = 0,
+    letter_line_height: f32 = 0,
+    /// How many floats among the runs come before the floating letter,
+    /// which is where its float is among `Lines.float_sizes` and
+    /// `Lines.own`.
+    letter_float: u32 = 0,
+    /// For each glyph of the letter, where its records start, which making
+    /// them writes.
+    letter_firsts: std.ArrayList(u32) = .empty,
+
+    pub const whole = std.math.maxInt(u32);
+    pub const none = std.math.maxInt(u32);
+
+    pub const LineState = enum(u8) {
+        /// The lines were laid out with every run in the first line's
+        /// look, and `line_end` is to be read from them.
+        finding,
+        /// The content was split at `line_end`, and the lines laid out
+        /// from it are the first line's.
+        splitting,
+        /// `line_end` stands while the content and the limit stand.
+        found,
+    };
+
+    pub fn deinit(typographic: *Typographic, gpa: Allocator) void {
+        typographic.letter_glyphs.deinit(gpa);
+        typographic.letter_pens.deinit(gpa);
+        typographic.letter_firsts.deinit(gpa);
+        typographic.* = undefined;
+    }
+
+    /// Whether the first letter floats.
+    pub fn isLetterFloating(typographic: *const Typographic) bool {
+        return typographic.letter_glyphs.items.len != 0;
     }
 };
 
