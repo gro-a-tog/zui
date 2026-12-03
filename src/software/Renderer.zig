@@ -698,6 +698,14 @@ fn drawRecord(renderer: *Renderer, record: Record, placement: Placement, scale: 
             }
         },
         .shadow => {
+            if (record.isInset()) {
+                const inset: InsetShadow = .init(record, placement.offset, scale);
+                var it = renderer.pixelsInside(box.grown(0.5), clip);
+                while (it.next()) |pixel| {
+                    renderer.blend(pixel, inset.colorAt(pixel.center) * opacity);
+                }
+                return;
+            }
             const shadow = Shadow.init(record, box, scale) orelse {
                 // With no blur, or with no area, the shape is drawn as it is.
                 const quad: Quad = .init(record, box, scale);
@@ -727,11 +735,12 @@ fn drawRecord(renderer: *Renderer, record: Record, placement: Placement, scale: 
             var it = renderer.pixelsInside(box, clip);
             if (!std.mem.allEqual(u16, &record.b, 0)) {
                 // Cut by the rounded corners that `b` holds, as a quad of
-                // those radii covers its pixels.
+                // those radii over the box that `Record.cutBy` puts around
+                // it covers its pixels.
                 var shape = record;
                 shape.a = record.b;
                 shape.b = @splat(0);
-                const corners: Quad = .init(shape, box, scale);
+                const corners: Quad = .init(shape, .init(record.cutOf(), placement.offset, scale), scale);
                 while (it.next()) |pixel| {
                     const covered, _ = corners.coverageAt(pixel.center);
                     const straight = renderer.sample(.rgba8, record.page, source.positionUnder(pixel.center));
@@ -799,6 +808,37 @@ fn drawPlaneItem(renderer: *Renderer, scene: *const Scene, item: PlaneItem, plac
                 }
             },
             .shadow => {
+                if (record.isInset()) {
+                    // The padding box cuts it as a quad's border surrounds
+                    // it, and the hole is measured in the plane, as a
+                    // blur is.
+                    var cut = record;
+                    cut.kind = .quad;
+                    const padding: Projected = .init(cut);
+                    const cast = record.insetOf();
+                    const hole = holeOf(cast);
+                    const shape: Record = .shadow(.{ .rect = hole.rect, .corner_radii = hole.radii, .blur = cast.blur, .color = cast.color });
+                    const hole_box: Box = .{ .min = .{ hole.rect.x, hole.rect.y }, .max = .{ hole.rect.x + hole.rect.w, hole.rect.y + hole.rect.h } };
+                    const blurred = Shadow.init(shape, hole_box, 1);
+                    const sharp: Projected = .init(shape);
+                    const is_closed = !(hole.rect.w > 0 and hole.rect.h > 0);
+                    const color = premultiply(record.color);
+                    while (it.next()) |pixel| {
+                        const local = planeAt(back, pixel.center) orelse continue;
+                        if (!holds(item.half_planes, local.point)) continue;
+                        const outer = Projected.coverage(local, padding.center, padding.half, padding.radii);
+                        const inside = @min(outer, Projected.coverage(local, padding.inner_center, padding.inner_half, padding.inner_radii));
+                        if (inside <= 0) continue;
+                        const covered: f32 = if (is_closed)
+                            0
+                        else if (blurred) |found|
+                            found.alphaAt(local.point)
+                        else
+                            Projected.coverage(local, sharp.center, sharp.half, sharp.radii);
+                        renderer.blend(pixel, color * splat4(inside * (1 - covered)) * opacity);
+                    }
+                    continue;
+                }
                 // A blur measured in the plane is smooth already, and goes
                 // through the matrix with the plane.
                 const shadow = Shadow.init(record, box, 1) orelse {
@@ -821,6 +861,15 @@ fn drawPlaneItem(renderer: *Renderer, scene: *const Scene, item: PlaneItem, plac
                 const source = Source.init(record, box) orelse continue;
                 const tint = unit(.{ record.color.r, record.color.g, record.color.b, record.color.a });
                 const color = premultiply(record.color);
+                // An image cut by rounded corners takes a quad's coverage
+                // of the box that `Record.cutBy` puts around it, in the
+                // plane.
+                const is_cut = record.kind == .image and !std.mem.allEqual(u16, &record.b, 0);
+                var cut = record;
+                cut.rect = record.cutOf();
+                cut.a = record.b;
+                cut.b = @splat(0);
+                const corners: Projected = .init(cut);
                 while (it.next()) |pixel| {
                     const local = planeAt(back, pixel.center) orelse continue;
                     const p = local.point;
@@ -831,7 +880,8 @@ fn drawPlaneItem(renderer: *Renderer, scene: *const Scene, item: PlaneItem, plac
                         color * splat4(renderer.sample(.a8, record.page, under)[0])
                     else
                         premultiplyUnit(renderer.sample(.rgba8, record.page, under) * tint);
-                    renderer.blend(pixel, shade * opacity);
+                    const covered: f32 = if (is_cut) Projected.coverage(local, corners.center, corners.half, corners.radii) else 1;
+                    renderer.blend(pixel, shade * splat4(covered) * opacity);
                 }
             },
         }
@@ -1326,6 +1376,9 @@ const Styled = struct {
     box: Box,
     /// Top, right, bottom, left.
     styles: [4]style.BorderStyle,
+    /// The corners whose two sides blend, as `Record.corner_blend` marks
+    /// them in the record's `padding`.
+    corners: u8,
     /// The border's color as each style shades it, over the background:
     /// as it is, darker and lighter.
     plain: Premultiplied,
@@ -1338,6 +1391,7 @@ const Styled = struct {
             .quad = quad,
             .box = box,
             .styles = .{ sides.top, sides.right, sides.bottom, sides.left },
+            .corners = record.padding,
             .plain = quad.band,
             .dark = over(premultiply(shadeOf(record.border_color, .darken)), quad.background),
             .light = over(premultiply(shadeOf(record.border_color, .lighten)), quad.background),
@@ -1349,15 +1403,71 @@ const Styled = struct {
         const outer, const inner = quad.coverageAt(point);
         const band = outer - inner;
         if (band <= 0) return quad.background * splat4(outer);
-        const side = sideAt(styled.box, quad.border_widths, point);
-        const width = quad.border_widths[side];
-        const across = acrossBorder(quad, point, width);
+        return quad.background * splat4(inner) + styled.borderAt(point) * splat4(band);
+    }
+
+    /// The border at `point`, over the background. A pixel belongs to the
+    /// side `sideAt` gives it, but at a corner the record marks, the line
+    /// between the two sides is antialiased, as WebKit's
+    /// `clipBorderSidePolygon` clips each side, and the sides are drawn one
+    /// after the other, the top or the bottom first, as its
+    /// `paintBorderSides` draws them. A side that another record of the
+    /// border draws is drawn as its share of that order: the record's bit
+    /// for the corner says whether it comes after that one.
+    fn borderAt(styled: Styled, point: Vec2) Premultiplied {
+        const background = styled.quad.background;
+        const from_center = point - styled.quad.outer.center;
+        const corner: u3 = if (from_center[0] < 0) (if (from_center[1] < 0) 0 else 3) else (if (from_center[1] < 0) 1 else 2);
+        if (styled.corners & (@as(u8, 1) << corner) != 0) {
+            const h: usize = if (corner < 2) 0 else 2;
+            const v: usize = if (corner == 0 or corner == 3) 3 else 1;
+            const s = mitreShare(styled.box, styled.quad.border_widths, h, v, point);
+            const look_h = styled.lookOf(h, point);
+            const look_v = styled.lookOf(v, point);
+            const has_h = !styled.styles[h].isNone();
+            const has_v = !styled.styles[v].isNone();
+            const is_after = styled.corners & (@as(u8, 0x10) << corner) != 0;
+            if (has_h and has_v) return mixOver(mixOver(background, look_h.color, s * look_h.coverage), look_v.color, (1 - s) * look_v.coverage);
+            if (has_h) return mixOver(background, look_h.color, (if (is_after) s * s else s) * look_h.coverage);
+            if (has_v) {
+                const y = (1 - s) * look_v.coverage;
+                return mixOver(background, look_v.color, if (is_after) y else y / @max(1 - s * (1 - y), 1e-6));
+            }
+            return background;
+        }
+        const shown = styled.lookOf(sideAt(styled.box, styled.quad.border_widths, point), point);
+        return mixOver(background, shown.color, shown.coverage);
+    }
+
+    /// What side `side` shows at `point`, as `sideColor` says.
+    fn lookOf(styled: Styled, side: usize, point: Vec2) Shown {
+        const width = styled.quad.border_widths[side];
+        const across = acrossBorder(styled.quad, point, width);
         const along, const side_length = alongSide(styled.box, side, point);
-        const shown = sideColor(styled.styles[side], side, width, across, along, side_length, .{ styled.plain, styled.dark, styled.light });
-        const border = quad.background + (shown.color - quad.background) * splat4(shown.coverage);
-        return quad.background * splat4(inner) + border * splat4(band);
+        return sideColor(styled.styles[side], side, width, across, along, side_length, .{ styled.plain, styled.dark, styled.light });
     }
 };
+
+/// `from` with `to` over it by `share`, as GLSL's `mix` mixes them.
+fn mixOver(from: Premultiplied, to: Premultiplied, share: f32) Premultiplied {
+    return from + (to - from) * splat4(share);
+}
+
+/// The share of the pixel centered on `point` that lies on the side of the
+/// top or the bottom, `h`, of the line between it and the left or the
+/// right, `v`, at their corner: the line from the outer corner to the inner
+/// one, which passes where a point is as far from each edge as a share of
+/// each side's width, as `sideAt` divides them. A side with no width has
+/// none of the corner.
+fn mitreShare(box: Box, widths: [4]f32, h: usize, v: usize, point: Vec2) f32 {
+    const distances: [4]f32 = .{ point[1] - box.min[1], box.max[0] - point[0], box.max[1] - point[1], point[0] - box.min[0] };
+    const width_h = widths[h];
+    const width_v = widths[v];
+    if (width_v <= 0) return 1;
+    if (width_h <= 0) return 0;
+    const distance = (distances[v] / width_v - distances[h] / width_h) / @sqrt(1 / (width_h * width_h) + 1 / (width_v * width_v));
+    return std.math.clamp(0.5 + distance, 0, 1);
+}
 
 /// The side of a border box a point of its border belongs to, 0 to 3 for
 /// top, right, bottom and left: the one whose edge is nearest, as a share
@@ -1655,6 +1765,12 @@ const Shadow = struct {
     }
 
     fn colorAt(shadow: Shadow, point: Vec2) Premultiplied {
+        return shadow.color * splat4(shadow.alphaAt(point));
+    }
+
+    /// The share of the shadow's color that the pixel centered on `point`
+    /// takes.
+    fn alphaAt(shadow: Shadow, point: Vec2) f32 {
         const from_center = point - shadow.center;
         const is_left = from_center[0] < 0;
         const corner: usize = if (from_center[1] < 0) (if (is_left) 0 else 1) else (if (is_left) 3 else 2);
@@ -1667,10 +1783,86 @@ const Shadow = struct {
         else
             p1[0] + p1[1];
         const distance = outside + @min(@max(p0[0], p0[1]), 0) - radius;
-        const alpha = shadow.scales[corner] * (erf7(shadow.s_inv * (shadow.min_edge + distance)) - erf7(shadow.s_inv * distance));
-        return shadow.color * splat4(alpha);
+        return shadow.scales[corner] * (erf7(shadow.s_inv * (shadow.min_edge + distance)) - erf7(shadow.s_inv * distance));
     }
 };
+
+/// An inset shadow, as `Record.insetShadow` holds one: what of the padding
+/// box lies outside the hole, blurred, as css-backgrounds-3 §shadow-shape
+/// draws one. The blur of everything outside the hole is one less the blur
+/// of the hole, since a Gaussian's weights add up to one, so the hole is a
+/// `Shadow` and the padding box a quad's inner shape, which antialiases it
+/// as a quad's border surrounds it. A hole's corner is round, of the mean
+/// of the two radii the padding box's corner has there, shrunk by the
+/// spread, as WebKit's `RoundedRect::inflateWithRadii` shrinks it.
+const InsetShadow = struct {
+    /// The border box, whose border surrounds the padding box.
+    box: Quad,
+    /// The hole, blurred, or null when it has no blur or no area.
+    blurred: ?Shadow,
+    /// The hole as a quad, with no blur.
+    sharp: Quad,
+    /// Whether the hole has no area, so that the shadow fills the padding
+    /// box.
+    is_closed: bool,
+    color: Premultiplied,
+
+    fn init(record: Record, offset: Point, scale: f32) InsetShadow {
+        const cast = record.insetOf();
+        const hole = holeOf(cast);
+        const shape: Record = .shadow(.{ .rect = hole.rect, .corner_radii = hole.radii, .blur = cast.blur, .color = cast.color });
+        const hole_box: Box = .init(hole.rect, offset, scale);
+        return .{
+            .box = .init(record, .init(record.rect, offset, scale), scale),
+            .blurred = Shadow.init(shape, hole_box, scale),
+            .sharp = .init(shape, hole_box, scale),
+            .is_closed = !(hole.rect.w > 0 and hole.rect.h > 0),
+            .color = premultiply(record.color),
+        };
+    }
+
+    fn colorAt(inset: InsetShadow, point: Vec2) Premultiplied {
+        _, const inside = inset.box.coverageAt(point);
+        if (inside <= 0) return @splat(0);
+        const hole: f32 = if (inset.is_closed)
+            0
+        else if (inset.blurred) |blurred|
+            blurred.alphaAt(point)
+        else
+            inset.sharp.coverageAt(point)[0];
+        return inset.color * splat4(inside * (1 - hole));
+    }
+};
+
+/// The hole of an inset shadow, in logical pixels: its padding box moved by
+/// the offset and shrunk by the spread, with each corner's radius.
+fn holeOf(cast: Record.InsetShadow) struct { rect: Rect, radii: geometry.Corners } {
+    const rect = cast.rect;
+    const w = cast.border_widths;
+    const spread = cast.spread;
+    const hole: Rect = .{
+        .x = rect.x + w.left + cast.offset.x + spread,
+        .y = rect.y + w.top + cast.offset.y + spread,
+        .w = rect.w - w.left - w.right - 2 * spread,
+        .h = rect.h - w.top - w.bottom - 2 * spread,
+    };
+    const r = cast.corner_radii;
+    return .{ .rect = hole, .radii = .{
+        .top_left = holeRadius(r.top_left, w.left, w.top, spread),
+        .top_right = holeRadius(r.top_right, w.right, w.top, spread),
+        .bottom_right = holeRadius(r.bottom_right, w.right, w.bottom, spread),
+        .bottom_left = holeRadius(r.bottom_left, w.left, w.bottom, spread),
+    } };
+}
+
+/// The radius of a hole's corner whose border box has `radius` there, with
+/// borders `across` and `down` wide.
+fn holeRadius(radius: f32, across: f32, down: f32, spread: f32) f32 {
+    if (!(radius > 0)) return 0;
+    const inner = @max(radius - (across + down) / 2, 0);
+    if (!(inner > 0)) return 0;
+    return @max(inner - spread, 0);
+}
 
 /// An approximation of the error function, gpui's `erf7`, good to about
 /// one part in ten thousand.

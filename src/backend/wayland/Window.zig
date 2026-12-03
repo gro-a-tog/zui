@@ -9,6 +9,10 @@
 //! the compositor through `control`, as the xdg-shell request of the same
 //! name, and a request for attention through xdg-activation.
 //!
+//! A window exports its toplevel with `zxdg_exporter_v2.export_toplevel`
+//! of xdg-foreign, and the handle that `zxdg_exported_v2.handle` brings is
+//! how the desktop portal puts a dialog above it.
+//!
 //! A window lives at one address from `create` to `destroy`, because its
 //! listeners hold a pointer to it.
 
@@ -86,6 +90,12 @@ reported: ?windowing.State = null,
 entered: windowing.DisplaySet = .empty,
 /// The token that a request for attention waits for.
 activation_token: ?*xdg.ActivationTokenV1 = null,
+/// The window's toplevel as xdg-foreign exports it, or null on a
+/// compositor without `zxdg_exporter_v2`.
+exported: ?*zxdg.ExportedV2 = null,
+/// `wayland:` and the handle that `zxdg_exported_v2.handle` gave, which
+/// `windowIdentifier` hands out, or empty until the handle comes.
+identifier: std.ArrayList(u8) = .empty,
 /// The shape the pointer takes over the window.
 cursor: zui.backend.Cursor = .default,
 /// What the window asks of the input method. Null keeps it off.
@@ -159,6 +169,10 @@ pub fn create(connection: *Connection, options: zui.backend.WindowOptions) Alloc
         try manager.getFractionalScale(wl_surface)
     else
         null;
+    errdefer if (fractional_scale) |object| object.destroy();
+    // The compositor sends the handle at once, so it is there by the first
+    // configure, before any body can ask for a dialog.
+    const exported = if (connection.exporter) |exporter| try exporter.exportToplevel(wl_surface) else null;
 
     window.* = .{
         .connection = connection,
@@ -170,6 +184,7 @@ pub fn create(connection: *Connection, options: zui.backend.WindowOptions) Alloc
         .decorations = if (decoration == null) .client else .server,
         .viewport = viewport,
         .fractional_scale = fractional_scale,
+        .exported = exported,
         .extent = .{
             .width = @max(1, std.math.lossyCast(u31, @round(options.size.w))),
             .height = @max(1, std.math.lossyCast(u31, @round(options.size.h))),
@@ -196,6 +211,7 @@ pub fn create(connection: *Connection, options: zui.backend.WindowOptions) Alloc
         listen(object, window, onDecoration);
         object.setMode(.server_side);
     }
+    if (exported) |object| listen(object, window, onExported);
     // A commit with no buffer asks the compositor to configure the window.
     wl_surface.commit();
     return window;
@@ -205,6 +221,8 @@ pub fn destroy(window: *Window) void {
     const connection = window.connection;
     connection.forget(window);
     if (window.activation_token) |token| token.destroy();
+    if (window.exported) |exported| exported.destroy();
+    window.identifier.deinit(connection.gpa);
     if (window.frame_callback) |callback| callback.destroy();
     if (window.fill_buffer) |buffer| buffer.destroy();
     if (window.fractional_scale) |object| object.destroy();
@@ -300,7 +318,32 @@ fn askFrame(window: *Window) Allocator.Error!void {
     window.is_frame_committed = false;
 }
 
-/// Makes `wait` return. Any thread may call this.
+/// The identifier by which the desktop portal puts a dialog above the
+/// window, in the form its "Window Identifiers" give: `wayland:` and the
+/// handle xdg-foreign exported. It is empty on a compositor without
+/// xdg-foreign and until the compositor has sent the handle, and the slice
+/// holds until the window is destroyed.
+pub fn windowIdentifier(window: *Window) []const u8 {
+    return window.identifier.items;
+}
+
+fn onExported(window: *Window, event: zxdg.ExportedV2.Event) void {
+    switch (event) {
+        .handle => |exported| {
+            const gpa = window.connection.gpa;
+            const handle = std.mem.span(exported.handle);
+            window.identifier.clearRetainingCapacity();
+            window.identifier.ensureTotalCapacity(gpa, prefix.len + handle.len) catch |err| return window.connection.fail(err);
+            window.identifier.appendSliceAssumeCapacity(prefix);
+            window.identifier.appendSliceAssumeCapacity(handle);
+        },
+    }
+}
+
+/// What "Window Identifiers" of the XDG desktop portal put before a
+/// Wayland handle.
+const prefix = "wayland:";
+
 /// Puts a copy of `text` on `selection`, as of the last input event the
 /// seat reported. Nothing happens where the compositor lacks the selection.
 pub fn copy(window: *Window, selection: input.Selection, text: []const u8) Allocator.Error!void {
@@ -315,6 +358,16 @@ pub fn requestPaste(window: *Window, selection: input.Selection) void {
     window.connection.selections.requestPaste(window.number, selection);
 }
 
+/// Hands the compositor a drag of `bytes`, files or text as `offer` says,
+/// that left the window, with `wl_data_device.start_drag` and the serial
+/// of the press that started it. The compositor takes the pointer, which
+/// ends the window's own drag, and carries the drag on to whatever program
+/// the user takes it to.
+pub fn startDrag(window: *Window, offer: input.Event.Offer, bytes: []const u8) Allocator.Error!void {
+    const connection = window.connection;
+    try connection.selections.drags.start(window, offer, bytes, connection.seat.press_serial);
+}
+
 /// Turns the input method on for the window, with its caret, or off with
 /// null. It is on only while the compositor has put it on this window.
 pub fn setTextInput(window: *Window, text_input: ?input.TextInput) void {
@@ -322,6 +375,7 @@ pub fn setTextInput(window: *Window, text_input: ?input.TextInput) void {
     if (window.connection.input_method.focus == window) window.connection.input_method.update();
 }
 
+/// Makes `wait` return. Any thread may call this.
 pub fn wake(window: *Window) void {
     window.connection.wake.set();
 }
@@ -907,7 +961,7 @@ test "the platform lists the compositor's display, and a window that shows says 
     try std.testing.expect(on.contains(display.id));
 }
 
-test "a request for attention does nothing on a compositor with no xdg-activation" {
+test "a request for attention takes a token from xdg-activation and activates the window with it, and does nothing without" {
     var platform = try display_test.connect();
     defer platform.deinit();
     const window = try platform.openWindow(.{ .title = "attention" });
@@ -915,7 +969,15 @@ test "a request for attention does nothing on a compositor with no xdg-activatio
     _ = try display_test.expectEvent(&platform, window, .resize);
     try window.control(.attention);
     try std.testing.expectEqual(platform.connection.activation != null, window.activation_token != null);
+    // A second request while the first waits for its token adds none.
+    const waiting = window.activation_token;
+    try window.control(.attention);
+    try std.testing.expectEqual(waiting, window.activation_token);
+    // The compositor answers with `done`, and the window hands the token
+    // to `activate` and lets it go.
     try display_test.roundtrip(&platform);
+    try display_test.roundtrip(&platform);
+    try std.testing.expectEqual(null, window.activation_token);
 }
 
 test "fullscreen goes to the compositor, and comes back as the window's state" {
@@ -930,4 +992,30 @@ test "fullscreen goes to the compositor, and comes back as the window's state" {
     while (!(try display_test.expectEvent(&platform, window, .state)).fullscreen) {}
     try window.control(.{ .fullscreen = false });
     while ((try display_test.expectEvent(&platform, window, .state)).fullscreen) {}
+}
+
+test "a window's identifier for the desktop portal is the handle xdg-foreign exported" {
+    var platform = try display_test.connect();
+    defer platform.deinit();
+    const window = try platform.openWindow(.{ .title = "exported" });
+    defer platform.closeWindow(window);
+    _ = try display_test.expectEvent(&platform, window, .resize);
+    // A window exports itself where the compositor can, and has no handle
+    // before the compositor sends one.
+    try std.testing.expectEqual(platform.connection.exporter != null, window.exported != null);
+    if (window.exported == null) {
+        try std.testing.expectEqualStrings("", zui.desktop.windowIdentifier(window));
+    } else {
+        try display_test.roundtrip(&platform);
+        const identifier = zui.desktop.windowIdentifier(window);
+        try std.testing.expect(std.mem.startsWith(u8, identifier, prefix) and identifier.len > prefix.len);
+    }
+
+    // cage 0.3.1 offers no `zxdg_exporter_v2`, as
+    // .audit/probes/wayland-follow/cage-globals.txt lists, so this hands the
+    // window what `zxdg_exported_v2.handle` brings. A second handle takes
+    // the place of the first.
+    onExported(window, .{ .handle = .{ .handle = "first" } });
+    onExported(window, .{ .handle = .{ .handle = "8c1f5e2a-7b1d-4c55-9e43-0f6a2d9b7e10" } });
+    try std.testing.expectEqualStrings("wayland:8c1f5e2a-7b1d-4c55-9e43-0f6a2d9b7e10", zui.desktop.windowIdentifier(window));
 }

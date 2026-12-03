@@ -1813,6 +1813,9 @@ pub fn Window(comptime Backend: type) type {
                 .focus => |is_focused| focus.setWindowFocused(core, is_focused),
                 .state => |state| windowing.setState(core, state),
                 .displays => |on| windowing.setWindowDisplays(core, on),
+                .drag_over => |over| try Pointer.dragOver(core, over.position, over.offer),
+                .drag_leave => try Pointer.dragLeave(core),
+                .drop => |dropped| try Pointer.drop(core, dropped),
                 .frame_ready, .close_requested => {},
             }
         }
@@ -1932,8 +1935,14 @@ pub fn Window(comptime Backend: type) type {
             if (comptime countsUploads(Backend.Renderer)) trace.plot("frame.records_uploaded", window.records_uploaded);
             trace.plotFields("frame", core.stats);
             trace.plot("frame.draw_items", core.scene.items.items.len);
-            core.scene.uploads.clearRetainingCapacity();
-            core.scene.upload_bytes.clearRetainingCapacity();
+            // While the window has pop-ups, their renderers take them after,
+            // and a backend that opens none tests nothing for them. A
+            // backend with no platform, as the reference harness's has only
+            // a renderer and a text stack, opens none.
+            if (!(comptime @hasDecl(Backend, "Platform") and backend.hasPopups(Backend.Platform)) or !core.overlays.keeps_uploads) {
+                core.scene.uploads.clearRetainingCapacity();
+                core.scene.upload_bytes.clearRetainingCapacity();
+            }
             // A renderer that draws all of every frame never reads the
             // damage, and a test that asks for it reads and empties it.
             if (comptime draws_damage) core.scene.damage.clear();

@@ -15,10 +15,13 @@
 //! path that changes leaves no raster behind, and one drawn the same in
 //! every frame keeps its own.
 //!
-//! A segment whose paint draws no path, as when its view stops drawing
-//! one or goes, keeps its rasters until the atlas lacks room for another.
-//! Then `sweep` finds which of them no record draws any more, and gives
-//! their room back. An atlas that starts over drops every raster.
+//! A segment whose paint draws no path because its tape declares none, as
+//! when its view stops drawing one, lets go of its rasters at that paint,
+//! which `forget` does once a body has declared a path. A segment whose
+//! view goes, or whose paths all hide, keeps them until the atlas lacks
+//! room for another. Then `sweep` finds which of them no record draws any
+//! more, and gives their room back. An atlas that starts over drops every
+//! raster.
 //!
 //! The container follows std/hash_map.zig: `empty`, and the allocator on
 //! each call that needs one.
@@ -74,6 +77,10 @@ pub const Raster = struct {
     cell: ?Atlas.ImageCell,
     x: u16,
     y: u16,
+    /// How many device pixels each of its pixels takes on a side: more than
+    /// one for a path larger than an atlas page, whose raster is coarser so
+    /// that it fits one. `x` and `y` count such pixels.
+    shrink: u8 = 1,
     /// How many times the segments' records draw it.
     users: u32 = 0,
 };
@@ -122,6 +129,19 @@ pub fn leave(cache: *Cache, atlas: *Atlas) void {
     cache.sync(atlas);
     for (cache.releasing.items) |key| cache.release(atlas, key);
     cache.releasing.clearRetainingCapacity();
+}
+
+/// Lets go of the rasters segment `index` holds, whose paint draws no path
+/// since its tape declares none, and gives back the room of each that no
+/// segment holds any more.
+pub fn forget(cache: *Cache, atlas: *Atlas, index: u32) void {
+    if (index >= cache.held.items.len) return;
+    const held = &cache.held.items[index];
+    if (held.keys.items.len == 0) return;
+    cache.sync(atlas);
+    for (held.keys.items) |key| cache.release(atlas, key);
+    held.keys.clearRetainingCapacity();
+    held.generation = null;
 }
 
 /// Gives back the room of each raster that a segment other than the one
@@ -264,6 +284,33 @@ test "a raster lives while some segment draws it, and its room goes back once no
     try testing.expect(cache.contains(&atlas, testKey(2)));
     try testing.expectEqual(1, cache.given_back);
     try testing.expectEqual(cell, try place(&cache, &atlas, &target, testKey(1)));
+}
+
+test "a segment that forgets its rasters gives back the room of those no other segment holds" {
+    const gpa = testing.allocator;
+    var atlas: Atlas = .empty;
+    defer atlas.deinit(gpa);
+    var target: scene.Scene = .empty;
+    defer target.deinit(gpa);
+    var cache: Cache = .empty;
+    defer cache.deinit(gpa);
+    try cache.enter(gpa, &atlas, 0, 1);
+    _ = try place(&cache, &atlas, &target, testKey(1));
+    _ = try cache.hold(gpa, testKey(1));
+    _ = try place(&cache, &atlas, &target, testKey(2));
+    _ = try cache.hold(gpa, testKey(2));
+    cache.leave(&atlas);
+    try cache.enter(gpa, &atlas, 1, 1);
+    _ = try cache.hold(gpa, testKey(2));
+    cache.leave(&atlas);
+    cache.forget(&atlas, 0);
+    try testing.expect(!cache.contains(&atlas, testKey(1)));
+    try testing.expect(cache.contains(&atlas, testKey(2)));
+    try testing.expectEqual(1, cache.given_back);
+    // Forgetting what a segment does not hold does nothing.
+    cache.forget(&atlas, 0);
+    cache.forget(&atlas, 9);
+    try testing.expectEqual(1, cache.given_back);
 }
 
 test "a paint whose last path never drew lets go at the next paint, and an atlas that starts over drops every raster" {

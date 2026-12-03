@@ -93,8 +93,9 @@ pub const WindowOptions = struct {
 /// them. `setTextInput` turns the input method on for the window, or off
 /// with null.
 ///
-/// A window may also declare `isSuspended`, `requestFrameOnPresent` and
-/// `control`, which the functions of the same names below read and call,
+/// A window may also declare `isSuspended`, `requestFrameOnPresent`,
+/// `control` and `startDrag`, which the functions of the same names below
+/// read and call,
 /// and a platform may declare `displays`, which `displays` below reads.
 pub fn checkPlatform(comptime Platform: type) void {
     inline for (.{ "Options", "init", "deinit", "openWindow", "closeWindow", "wait", "Window" }) |name| {
@@ -170,6 +171,61 @@ pub fn control(window: anytype, request: windowing.Request) Allocator.Error!void
     if (std.meta.hasFn(Window, "control")) try window.control(request);
 }
 
+/// Hands the system a drag of text or files that left `window`, a pointer
+/// to a platform's window, so that it carries the drag on to other
+/// programs, where the window declares
+///
+///     startDrag(window: *Window, offer: input.Event.Offer, bytes: []const u8) Allocator.Error!void
+///
+/// `bytes` is the text, or for files each path followed by a NUL, and the
+/// platform copies it. The system takes the pointer from the window, which
+/// reports `pointer_leave` and so ends the window's own drag, and the drag
+/// comes back as `drag_over` events where it crosses a window of the app. A
+/// window that does not declare it keeps the drag to itself, as `control`
+/// calls only what a type declares.
+pub fn startDrag(window: anytype, offer: input.Event.Offer, bytes: []const u8) Allocator.Error!void {
+    const Window = @typeInfo(@TypeOf(window)).pointer.child;
+    if (std.meta.hasFn(Window, "startDrag")) try window.startDrag(offer, bytes);
+}
+
+/// Where a pop-up window goes: against `anchor`, a rectangle of its window
+/// in the window's logical pixels, on `side` of it, lined up by
+/// `alignment` and `gap` away, as an anchored element stands against its
+/// anchor. The platform asks the system to keep it on the display, which
+/// may flip it to the other side or slide it along, and says where it went.
+pub const PopupPlacement = struct {
+    anchor: geometry.Rect,
+    size: geometry.Size,
+    side: style.Anchor.Side = .bottom,
+    alignment: style.Anchor.Alignment = .start,
+    gap: f32 = 0,
+};
+
+/// Whether `Platform` opens pop-up windows, which it says by declaring
+///
+///     openPopup(platform: *Platform, parent: *Window, placement: PopupPlacement) Allocator.Error!*Popup
+///     closePopup(platform: *Platform, popup: *Popup) void
+///     Popup, with:
+///         id(popup: *const Popup) input.WindowId
+///         size(popup: *const Popup) geometry.Size
+///         scale(popup: *const Popup) f32
+///         position(popup: *const Popup) geometry.Point
+///         surface(popup: *Popup) Surface
+///         requestFrame(popup: *Popup) void
+///
+/// A pop-up is a surface of its own that the system shows beside its
+/// window, past the window's edges where it must. Its events carry its own
+/// id: `resize` once the system has placed it, which says its size, while
+/// `position` says where it went in the window's logical pixels, then
+/// `frame_ready`, and `close_requested` when the system took it away. Its
+/// pointer events come as the window's, in the window's coordinates. A
+/// platform that does not declare these shows an anchored element inside
+/// its window, as the functions of `windowing` do only what a type
+/// declares.
+pub fn hasPopups(comptime Platform: type) bool {
+    return @hasDecl(Platform, "openPopup") and @hasDecl(Platform, "closePopup") and @hasDecl(Platform, "Popup");
+}
+
 /// The displays that `platform`, a pointer to a platform, knows, where it
 /// declares
 ///
@@ -193,6 +249,7 @@ test control {
     var plain: Plain = .{};
     try control(&kept, .{ .fullscreen = true });
     try control(&plain, .{ .fullscreen = true });
+    try startDrag(&plain, .text, "kept to the window");
     try std.testing.expectEqual(true, kept.last.?.fullscreen);
     try std.testing.expectEqual(0, displays(&plain).list.len);
 }

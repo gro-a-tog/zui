@@ -60,19 +60,24 @@ pub const Record = extern struct {
     /// lengths: top-left, top-right, bottom-right, bottom-left. For a glyph
     /// or an image, the source texels: x, y, width, height.
     a: [4]u16,
-    /// For a quad or a gradient, the border widths as fixed-point lengths:
-    /// top, right, bottom, left. For a shadow, its blur as a fixed-point
-    /// length first, which is twice the standard deviation of the Gaussian,
-    /// and then zeros. For an image, the radii of the corners it is cut by,
-    /// as a quad's are, or zeros for square ones.
+    /// For a quad, a gradient or an inset shadow, the border widths as
+    /// fixed-point lengths: top, right, bottom, left. For an outer shadow,
+    /// its blur as a fixed-point length first, which is twice the standard
+    /// deviation of the Gaussian, and then zeros. For an image, the radii
+    /// of the corners it is cut by, as a quad's are, or zeros for square
+    /// ones.
     b: [4]u16 = @splat(0),
     /// For a quad, the background. For a gradient, the color where its line
     /// starts. For a shadow, its color. For a glyph, the color of the text.
     /// For an image, a tint that multiplies every texel.
     color: Color,
-    /// For a quad or a gradient, the color of its border.
+    /// For a quad or a gradient, the color of its border. For an image cut
+    /// by a box, how far the box reaches past it, as `cutBy` says.
     border_color: Color = .transparent,
     kind: Kind,
+    /// For a shadow, `inset_flag` and `later_flag`. For a styled quad, the
+    /// corners whose two sides blend, as `corner_blend` says. For a ramp,
+    /// its shape and flags.
     padding: u8 = 0,
     /// For a glyph or an image, the atlas page. For a gradient, where its
     /// line points, in steps of `angle_steps` to a turn clockwise from up.
@@ -90,7 +95,9 @@ pub const Record = extern struct {
         /// A rectangle with rounded corners, blurred by a Gaussian, in one
         /// color. It draws over its rectangle grown on every side by three
         /// standard deviations and half a device pixel. With no blur it
-        /// draws as a quad with no border does.
+        /// draws as a quad with no border does. With `inset_flag` in
+        /// `padding`, it is an inset shadow, as `insetShadow` says, which
+        /// draws inside its rectangle.
         shadow,
         /// A quad whose background changes along a line from `color` to
         /// `end_color`. The line runs through the center of the rectangle,
@@ -156,6 +163,83 @@ pub const Record = extern struct {
         };
     }
 
+    /// An inset shadow, as css-backgrounds-3 §shadow-shape draws one: what
+    /// of the padding box lies outside a hole, blurred. The padding box is
+    /// the border box of `rect` and `corner_radii` less `border_widths`, as
+    /// a quad's border surrounds it. The hole is the padding box moved by
+    /// `offset` and shrunk by `spread` on every side, each rounded corner
+    /// with it, as WebKit's `RoundedRect::inflateWithRadii` shrinks one.
+    pub const InsetShadow = struct {
+        rect: Rect,
+        corner_radii: geometry.Corners = .{},
+        border_widths: geometry.Edges = .{},
+        offset: Point = .{},
+        /// Twice the standard deviation of the Gaussian, in logical pixels.
+        blur: f32 = 0,
+        spread: f32 = 0,
+        color: Color,
+    };
+
+    /// The bit of a shadow's `padding` that marks it as an inset shadow.
+    pub const inset_flag: u8 = 0x01;
+    /// The bit of a shadow's `padding` that marks a shadow past the first
+    /// of its element's list, which a look does not rewrite.
+    pub const later_flag: u8 = 0x02;
+    /// Steps of a logical pixel in an inset shadow's offset and spread.
+    pub const inset_steps = 16;
+
+    /// A record of an inset shadow, in the fields as a quad's for its
+    /// border box and padding box, with the blur as a fixed-point length in
+    /// `page`, the offset in `border_color` and the spread in `end_color`,
+    /// each a signed number of `inset_steps`, two bytes each from the
+    /// lowest.
+    pub fn insetShadow(options: InsetShadow) Record {
+        const radii = options.corner_radii;
+        const widths = options.border_widths;
+        const x = signedSteps(options.offset.x * inset_steps);
+        const y = signedSteps(options.offset.y * inset_steps);
+        const spread = signedSteps(options.spread * inset_steps);
+        return .{
+            .rect = options.rect,
+            .a = .{ fixed(radii.top_left), fixed(radii.top_right), fixed(radii.bottom_right), fixed(radii.bottom_left) },
+            .b = .{ fixed(widths.top), fixed(widths.right), fixed(widths.bottom), fixed(widths.left) },
+            .color = options.color,
+            .border_color = .{ .r = @truncate(x), .g = @truncate(x >> 8), .b = @truncate(y), .a = @truncate(y >> 8) },
+            .kind = .shadow,
+            .padding = inset_flag,
+            .page = fixed(options.blur),
+            .end_color = .{ .r = @truncate(spread), .g = @truncate(spread >> 8), .b = 0, .a = 0 },
+        };
+    }
+
+    /// Whether the record is an inset shadow.
+    pub fn isInset(record: Record) bool {
+        return record.kind == .shadow and record.padding & inset_flag != 0;
+    }
+
+    /// The inset shadow a record of `insetShadow` holds, as nearly as its
+    /// steps keep it.
+    pub fn insetOf(record: Record) InsetShadow {
+        const steps: f32 = inset_steps;
+        const x: i16 = @bitCast(@as(u16, record.border_color.r) | (@as(u16, record.border_color.g) << 8));
+        const y: i16 = @bitCast(@as(u16, record.border_color.b) | (@as(u16, record.border_color.a) << 8));
+        const spread: i16 = @bitCast(@as(u16, record.end_color.r) | (@as(u16, record.end_color.g) << 8));
+        const length = struct {
+            fn of(value: u16) f32 {
+                return @as(f32, @floatFromInt(value)) / fixed_steps;
+            }
+        }.of;
+        return .{
+            .rect = record.rect,
+            .corner_radii = .{ .top_left = length(record.a[0]), .top_right = length(record.a[1]), .bottom_right = length(record.a[2]), .bottom_left = length(record.a[3]) },
+            .border_widths = .{ .top = length(record.b[0]), .right = length(record.b[1]), .bottom = length(record.b[2]), .left = length(record.b[3]) },
+            .offset = .{ .x = @as(f32, @floatFromInt(x)) / steps, .y = @as(f32, @floatFromInt(y)) / steps },
+            .blur = length(record.page),
+            .spread = @as(f32, @floatFromInt(spread)) / steps,
+            .color = record.color,
+        };
+    }
+
     /// A quad whose background is `linear` in place of `options.background`.
     pub fn gradient(options: Quad, linear: style.Gradient) Record {
         var record: Record = .quad(options);
@@ -181,8 +265,22 @@ pub const Record = extern struct {
             const color = &@field(result, name);
             color.a = @round(@as(f32, @floatFromInt(color.a)) * alpha);
         }
-        // A ramp keeps its range where a border's color would be.
-        if (record.isRamp()) result.border_color = record.border_color;
+        // A ramp keeps its range where a border's color would be, an inset
+        // shadow its offset and spread, and an image its cut.
+        switch (record.kind) {
+            .gradient => if (record.padding & ramp_flag != 0) {
+                result.border_color = record.border_color;
+            },
+            .shadow => if (record.padding & inset_flag != 0) {
+                result.border_color = record.border_color;
+                result.end_color = record.end_color;
+            },
+            .image => {
+                result.border_color = record.border_color;
+                result.end_color = record.end_color;
+            },
+            .quad, .glyph => {},
+        }
         return result;
     }
 
@@ -194,6 +292,43 @@ pub const Record = extern struct {
     /// A bitmap from the `rgba8` atlas, multiplied by `tint`.
     pub fn image(rect: Rect, source: AtlasRect, page: u16, tint: Color) Record {
         return .{ .rect = rect, .a = .{ source.x, source.y, source.w, source.h }, .color = tint, .kind = .image, .page = page };
+    }
+
+    /// Steps of a logical pixel in how far an image's cut reaches past its
+    /// rectangle.
+    pub const cut_steps = 16;
+
+    /// The image record `record` cut by `box`, which holds its rectangle,
+    /// rounded by `radii`, as css-backgrounds-3 §corner-clipping cuts a
+    /// background picture's tiles by the box it paints in: `b` holds the
+    /// radii, and `border_color` and `end_color` how far the box reaches
+    /// past the rectangle to the left, up, to the right and down, two bytes
+    /// each from the lowest, in steps of `cut_steps`. A reach past what two
+    /// bytes hold is cut short, which moves only an edge too far away to
+    /// touch the record and keeps a corner whose radius is under half of
+    /// that.
+    pub fn cutBy(record: Record, box: Rect, radii: geometry.Corners) Record {
+        var result = record;
+        result.b = .{ fixed(radii.top_left), fixed(radii.top_right), fixed(radii.bottom_right), fixed(radii.bottom_left) };
+        const left = unsignedSteps((record.rect.x - box.x) * cut_steps);
+        const top = unsignedSteps((record.rect.y - box.y) * cut_steps);
+        const right = unsignedSteps((box.x + box.w - record.rect.x - record.rect.w) * cut_steps);
+        const bottom = unsignedSteps((box.y + box.h - record.rect.y - record.rect.h) * cut_steps);
+        result.border_color = .{ .r = @truncate(left), .g = @truncate(left >> 8), .b = @truncate(top), .a = @truncate(top >> 8) };
+        result.end_color = .{ .r = @truncate(right), .g = @truncate(right >> 8), .b = @truncate(bottom), .a = @truncate(bottom >> 8) };
+        return result;
+    }
+
+    /// The box an image record is cut by, as `cutBy` holds it: its own
+    /// rectangle when it reaches no further.
+    pub fn cutOf(record: Record) Rect {
+        const steps: f32 = cut_steps;
+        const left: f32 = @floatFromInt(@as(u16, record.border_color.r) | (@as(u16, record.border_color.g) << 8));
+        const top: f32 = @floatFromInt(@as(u16, record.border_color.b) | (@as(u16, record.border_color.a) << 8));
+        const right: f32 = @floatFromInt(@as(u16, record.end_color.r) | (@as(u16, record.end_color.g) << 8));
+        const bottom: f32 = @floatFromInt(@as(u16, record.end_color.b) | (@as(u16, record.end_color.a) << 8));
+        const rect = record.rect;
+        return .{ .x = rect.x - left / steps, .y = rect.y - top / steps, .w = rect.w + (left + right) / steps, .h = rect.h + (top + bottom) / steps };
     }
 
     /// The record that stands where 3D context `index` of its segment
@@ -235,6 +370,14 @@ pub const Record = extern struct {
         record.page = styleCode(styles);
         return record;
     }
+
+    /// The bits of a styled quad's `padding` that mark the corners where the
+    /// line between its two sides is antialiased and the two are drawn one
+    /// after the other, top-left, top-right, bottom-right and bottom-left
+    /// from the lowest. The four bits above them mark each such corner whose
+    /// other side another record draws before this one.
+    pub const corner_blend: u8 = 0x0f;
+    pub const corner_after: u8 = 0xf0;
 
     /// The styles as the `page` of a quad: a side in each four bits from
     /// the lowest, top, right, bottom and left, each one more than its
@@ -939,6 +1082,8 @@ pub fn paint(
 ) @TypeOf(system.*).Error!void {
     const zone = trace.Zone.begin(.{ .src = @src(), .name = "paint segment" });
     defer zone.end();
+    // A view that stopped drawing paths lets go of their rasters.
+    if (scene.paths.is_used and !path.Declared.drawsAny(tape.paths, tape.decors.items)) scene.paths.forget(&system.atlas, index);
     // A tape with no decor walks as it did before decors existed: no group
     // of elements under an opacity to track, and no alpha to apply. Each
     // has a copy of the walk, as `std/crypto/tls/Client.zig` has one of its
@@ -1005,13 +1150,13 @@ fn isHiding(tape: *const Tape) bool {
 }
 
 /// `isHiding`, or whether `tape` has no plane and an element declares a
-/// float: what takes a tape with no list of transforms out of the walk
-/// that `paint` inlines. A tape with no flexbox record pays what it paid
-/// for `isHiding` alone.
+/// float or an `order`: what takes a tape with no list of transforms out of
+/// the walk that `paint` inlines. A tape with no flexbox record pays what
+/// it paid for `isHiding` alone.
 fn isReordered(tape: *const Tape) bool {
     const scratch = tape.layout_scratch orelse return false;
     if (tape.flexboxes.items.len == 0 or tape.declaredTransforms().len != 0) return false;
-    return scratch.block.hidden.items.len != 0 or position.hasFloat(tape);
+    return scratch.block.hidden.items.len != 0 or position.hasFloat(tape) or position.isOrdered(tape);
 }
 
 /// `paint` for a tape that `isReordered` takes out of the walk that `paint`
@@ -1025,13 +1170,15 @@ noinline fn paintReordered(
     index: u32,
     segments: []const u32,
 ) @TypeOf(system.*).Error!void {
-    if (position.hasFloat(tape)) return paintFloated(scene, gpa, system, frame, tape, index, segments);
+    if (position.hasFloat(tape) or position.isOrdered(tape)) return paintFloated(scene, gpa, system, frame, tape, index, segments);
     return paintHidingTape(scene, gpa, system, frame, tape, index, segments);
 }
 
-/// `paint` for a tape with a float and nothing positioned, in the order of
-/// CSS 2.2 Appendix E, which paints a float above the backgrounds of the
-/// blocks in flow around it (step 5), by the steps of `position.plan`. The
+/// `paint` for a tape with a float or an `order` and nothing positioned, in
+/// the order of CSS 2.2 Appendix E, which paints a float above the
+/// backgrounds of the blocks in flow around it (step 5), and flex and grid
+/// items in the order their `order` gives (css-flexbox-1 section 5.4), by
+/// the steps of `position.plan`. The
 /// tape gets the scratch of positioning and an empty list of transforms, as
 /// a tape that positions an element has them, so that each later paint and
 /// hit test takes it to that order by the test it makes already.
@@ -1071,7 +1218,7 @@ fn forgetStacking(segment: *Segment) void {
 fn forgetTops(tape: *Tape) void {
     if (tape.positionScratch()) |scratch| {
         scratch.tops.clearRetainingCapacity();
-        scratch.is_floating = false;
+        scratch.is_planned = false;
     }
 }
 
@@ -1116,7 +1263,7 @@ inline fn paintPositionedTape(
 ) @TypeOf(system.*).Error!void {
     const tabled = try prepareTables(tape, scene.scale);
     if (tape.declaredPositions().len != 0) return paintStacked(scene, gpa, system, frame, tape, index, segments);
-    if (position.hasFloat(tape) or hasParagraphFloat(tape)) return paintFloated(scene, gpa, system, frame, tape, index, segments);
+    if (position.hasFloat(tape) or hasParagraphFloat(tape) or position.isOrdered(tape)) return paintFloated(scene, gpa, system, frame, tape, index, segments);
     forgetStacking(&scene.segments.items[index]);
     forgetTops(tape);
     if (tabled) return paintTabled(scene, gpa, system, frame, tape, index, segments);
@@ -1509,7 +1656,7 @@ fn paintOwn(
         }
     }
     if (has_look) {
-        target.?.record = @intCast(first);
+        target.?.record = @intCast(first + laterShadows(segment.records.items[first..]));
         target.?.alpha = alpha;
     }
     if (alpha != 1) {
@@ -1736,6 +1883,7 @@ noinline fn paintDecorated(
     if (hasOwnEffect(decor.effect)) {
         drawn = try appendEffect(scene, gpa, &system.atlas, segment, rect, nodes.items(.paint)[n], nodes.items(.layout)[n].padding, decor, run.has_look);
         try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + nodes.len - n + tape.decors.items.len);
+        if (run.has_look and decor.effect.more_shadows_len != 0) passLaterShadows(tape, n, decor.effect);
     } else {
         drawn = appendDecorated(&segment.records, rect, nodes.items(.paint)[n], decor.shadow, decor.gradient, run.has_look);
     }
@@ -1762,11 +1910,13 @@ noinline fn paintDecorated(
 }
 
 /// Appends the records of an element with a decor to `out`, which has room
-/// for two: a shadow, when `shadow` is not null, and then a quad, or a
+/// for two: an outer shadow, when `shadow` is one, and then a quad, or a
 /// gradient when `gradient` is not null, when it shows anything or when
-/// `always` is true. An element with a look always has the second, so that
-/// the look has a record to rewrite. Returns a rectangle that holds what
-/// the records draw, or null when there are none.
+/// `always` is true. An inset shadow paints over the background, as
+/// css-backgrounds-3 §shadow-layers orders them, so its element always has
+/// its quad first, and then the shadow. An element with a look always has
+/// the quad, so that the look has a record to rewrite. Returns a rectangle
+/// that holds what the records draw, or null when there are none.
 pub fn appendDecorated(
     out: *std.ArrayList(Record),
     rect: Rect,
@@ -1777,29 +1927,8 @@ pub fn appendDecorated(
 ) ?Rect {
     var drawn: ?Rect = null;
     if (shadow) |cast| {
-        const spread = cast.spread;
-        const radii = look.radius;
-        const shape: Rect = .{
-            .x = rect.x + cast.offset.x - spread,
-            .y = rect.y + cast.offset.y - spread,
-            .w = @max(rect.w + 2 * spread, 0),
-            .h = @max(rect.h + 2 * spread, 0),
-        };
-        const blur = @max(cast.blur, 0);
-        out.appendAssumeCapacity(.shadow(.{
-            .rect = shape,
-            .corner_radii = .{
-                .top_left = grownRadius(radii.top_left, spread),
-                .top_right = grownRadius(radii.top_right, spread),
-                .bottom_right = grownRadius(radii.bottom_right, spread),
-                .bottom_left = grownRadius(radii.bottom_left, spread),
-            },
-            .blur = blur,
-            .color = cast.color,
-        }));
-        // Three standard deviations, as the renderers draw it.
-        const reach = 1.5 * blur;
-        drawn = .{ .x = shape.x - reach, .y = shape.y - reach, .w = shape.w + 2 * reach, .h = shape.h + 2 * reach };
+        if (cast.inset) return appendInsetDecorated(out, rect, look, cast, gradient);
+        drawn = appendShadow(out, rect, look, cast, false);
     }
     const shows = gradient != null or look.background.a != 0 or (look.border_color.a != 0 and hasBorder(look.border_widths));
     if (always or shows) {
@@ -1816,22 +1945,43 @@ pub fn appendDecorated(
     return drawn;
 }
 
+/// `appendDecorated` for an element whose shadow is an inset one: its quad,
+/// always, and the shadow over it. Out of line, so that an element with an
+/// outer shadow or none pays nothing for it.
+noinline fn appendInsetDecorated(out: *std.ArrayList(Record), rect: Rect, look: Tape.Paint, cast: style.Shadow, gradient: ?style.Gradient) Rect {
+    const quad: Record.Quad = .{
+        .rect = rect,
+        .background = look.background,
+        .border_color = look.border_color,
+        .border_widths = look.border_widths,
+        .corner_radii = look.radius,
+    };
+    out.appendAssumeCapacity(if (gradient) |linear| .gradient(quad, linear) else .quad(quad));
+    appendInset(out, rect, look, cast, false);
+    return rect;
+}
+
 /// Whether an effect paints records of the element's own, past its shadow
 /// and its quad: a border that is not solid or has a color for each side,
-/// an outline, or background layers.
+/// an outline, background layers, or more shadows.
 fn hasOwnEffect(effect: Tape.Effect) bool {
-    return !effect.border_styles.isSolid() or effect.border_colors != null or effect.outline != null or effect.backgrounds.len != 0;
+    return !effect.border_styles.isSolid() or effect.border_colors != null or effect.outline != null or effect.backgrounds.len != 0 or effect.more_shadows_len != 0;
 }
 
 /// Appends the records of an element with a decor whose effect paints
-/// records of its own, in CSS's order: its shadow, its background color or
-/// gradient, its background layers, its border, and its outline. An
-/// element with no layers draws its border in its quad, with the styles of
-/// its sides, so that a look that rewrites the quad recolors it. One with
-/// layers draws its border in a quad of its own over them. A side whose
-/// color differs from the border's draws in a quad of its own for that
-/// color, in which every other side is hidden. With `always`, the quad is
-/// there even when it shows nothing, for a look to rewrite.
+/// records of its own, in the order of css-backgrounds-3 §shadow-layers and
+/// CSS 2's appendix E: its outer shadows, its background color or
+/// gradient, its background layers, its inset shadows, its border, and its
+/// outline. Of the shadows, the first of the list paints on top, so each
+/// kind goes from the last to the first. An element with no layers and no
+/// inset shadow draws its border in its quad, with the styles of its sides,
+/// so that a look that rewrites the quad recolors it. One with either draws
+/// its border in a quad of its own over them. A side whose color differs
+/// from the border's draws in a quad of its own for that color, in which
+/// every other side is hidden. With `always`, the quad is there even when
+/// it shows nothing, for a look to rewrite. The shadows past the first are
+/// marked with `Record.later_flag`, so that a look finds its element's own
+/// records past them, as `repaint` does.
 /// Returns a rectangle that holds what the records draw, or null when
 /// there are none.
 fn appendEffect(
@@ -1847,14 +1997,31 @@ fn appendEffect(
 ) Allocator.Error!?Rect {
     const effect = decor.effect;
     const records = &segment.records;
-    try records.ensureTotalCapacity(gpa, records.items.len + 4);
+    const more = effect.moreShadows();
+    try records.ensureTotalCapacity(gpa, records.items.len + 4 + more.len);
     var drawn: ?Rect = null;
-    if (decor.shadow) |cast| drawn = appendShadow(records, rect, look, cast);
+    var has_inset = false;
+    var at = more.len;
+    while (at > 0) {
+        at -= 1;
+        has_inset = has_inset or more[at].inset;
+        if (more[at].inset) continue;
+        const shadow_rect = appendShadow(records, rect, look, more[at], true);
+        drawn = if (drawn) |inside| hull(inside, shadow_rect) else shadow_rect;
+    }
+    if (decor.shadow) |cast| {
+        has_inset = has_inset or cast.inset;
+        if (!cast.inset) {
+            const shadow_rect = appendShadow(records, rect, look, cast, false);
+            drawn = if (drawn) |inside| hull(inside, shadow_rect) else shadow_rect;
+        }
+    }
     const has_layers = effect.backgrounds.len != 0;
     const has_border = hasColor(look.border_color, effect.border_colors) and hasBorder(look.border_widths) and !allNone(effect.border_styles);
     // A gradient record draws its border solid in one color, so a border of
-    // other styles or colors goes in quads of its own over it.
-    const border_apart = has_layers or (decor.gradient != null and (!effect.border_styles.isSolid() or effect.border_colors != null));
+    // other styles or colors goes in quads of its own over it. An inset
+    // shadow paints under the border, so the border goes over it.
+    const border_apart = has_layers or has_inset or (decor.gradient != null and (!effect.border_styles.isSolid() or effect.border_colors != null));
     const shows = decor.gradient != null or look.background.a != 0 or (has_border and !border_apart);
     if (always or shows) {
         const quad: Record.Quad = .{
@@ -1864,7 +2031,11 @@ fn appendEffect(
             .border_widths = if (has_layers) .{} else look.border_widths,
             .corner_radii = look.radius,
         };
-        records.appendAssumeCapacity(if (decor.gradient) |linear| .gradient(quad, linear) else .styledQuad(quad, ownStyles(effect, look.border_color)));
+        var record: Record = if (decor.gradient) |linear| .gradient(quad, linear) else .styledQuad(quad, ownStyles(effect, look.border_color));
+        if (record.kind == .quad and record.page != 0 and has_border and !border_apart) {
+            record.padding = cornerFlags(sideOwners(look, effect, true), 0, effect.border_styles, look.radius);
+        }
+        records.appendAssumeCapacity(record);
         drawn = if (drawn) |inside| hull(inside, rect) else rect;
     }
     if (has_border and !border_apart and effect.border_colors != null) {
@@ -1877,7 +2048,16 @@ fn appendEffect(
             drawn = if (drawn) |inside| hull(inside, layer_rect) else layer_rect;
         }
     }
-    try records.ensureTotalCapacity(gpa, records.items.len + 5);
+    try records.ensureTotalCapacity(gpa, records.items.len + 6 + more.len);
+    if (has_inset) {
+        at = more.len;
+        while (at > 0) {
+            at -= 1;
+            if (more[at].inset) appendInset(records, rect, look, more[at], true);
+        }
+        if (decor.shadow) |cast| if (cast.inset) appendInset(records, rect, look, cast, false);
+        drawn = if (drawn) |inside| hull(inside, rect) else rect;
+    }
     if (has_border and border_apart) {
         appendSides(records, rect, look, effect, true);
         drawn = if (drawn) |inside| hull(inside, rect) else rect;
@@ -1928,10 +2108,13 @@ fn hasColor(color: Color, colors: ?style.BorderColors) bool {
 /// Appends a styled quad with no background for each color of the sides
 /// of an element's border, which has room for four, that draws the sides
 /// of that color in their styles and hides the rest, and leaves out the
-/// sides whose color is the border's own unless `with_own` is true.
+/// sides whose color is the border's own unless `with_own` is true. Each
+/// marks the corners it blends, as `cornerFlags` says.
 fn appendSides(out: *std.ArrayList(Record), rect: Rect, look: Tape.Paint, effect: Tape.Effect, with_own: bool) void {
     const colors = (effect.border_colors orelse style.BorderColors.all(look.border_color)).sides();
     const styles: [4]style.BorderStyle = .{ effect.border_styles.top, effect.border_styles.right, effect.border_styles.bottom, effect.border_styles.left };
+    const owners = sideOwners(look, effect, !with_own);
+    var index: u8 = if (with_own) 0 else 1;
     var done: [4]bool = @splat(false);
     for (colors, 0..) |color, side| {
         if (done[side]) continue;
@@ -1942,22 +2125,112 @@ fn appendSides(out: *std.ArrayList(Record), rect: Rect, look: Tape.Paint, effect
             picked[at] = styles[at];
         }
         if (color.a == 0 or (!with_own and std.meta.eql(color, look.border_color))) continue;
-        out.appendAssumeCapacity(.styledQuad(.{
+        var record: Record = .styledQuad(.{
             .rect = rect,
             .border_color = color,
             .border_widths = look.border_widths,
             .corner_radii = look.radius,
-        }, .{ .top = picked[0], .right = picked[1], .bottom = picked[2], .left = picked[3] }));
+        }, .{ .top = picked[0], .right = picked[1], .bottom = picked[2], .left = picked[3] });
+        record.padding = cornerFlags(owners, index, effect.border_styles, look.radius);
+        out.appendAssumeCapacity(record);
+        index += 1;
     }
+}
+
+/// A side that no record of its border draws.
+const no_owner = std.math.maxInt(u8);
+
+/// Which record of an element's border draws each side, top, right, bottom
+/// and left, numbered in the order they paint, or `no_owner` for a side
+/// that shows nothing. With `in_quad`, the element's quad draws the sides
+/// of the border's own color, as record 0, and `appendSides` the other
+/// colors after it, in the order it meets them.
+fn sideOwners(look: Tape.Paint, effect: Tape.Effect, in_quad: bool) [4]u8 {
+    const colors = (effect.border_colors orelse style.BorderColors.all(look.border_color)).sides();
+    const styles: [4]style.BorderStyle = .{ effect.border_styles.top, effect.border_styles.right, effect.border_styles.bottom, effect.border_styles.left };
+    const widths: [4]f32 = .{ look.border_widths.top, look.border_widths.right, look.border_widths.bottom, look.border_widths.left };
+    var owners: [4]u8 = @splat(no_owner);
+    var next: u8 = if (in_quad) 1 else 0;
+    var done: [4]bool = @splat(false);
+    for (colors, 0..) |color, side| {
+        if (done[side]) continue;
+        if (color.a == 0) continue;
+        const owner = if (in_quad and std.meta.eql(color, look.border_color)) 0 else owner: {
+            next += 1;
+            break :owner next - 1;
+        };
+        for (colors, 0..) |other, at| {
+            if (!std.meta.eql(other, color)) continue;
+            done[at] = true;
+            if (!styles[at].isNone() and widths[at] > 0) owners[at] = owner;
+        }
+    }
+    return owners;
+}
+
+/// The bits of `Record.corner_blend` and `Record.corner_after` for record
+/// `record` of a border whose sides `owners` draw, as WebKit's
+/// `BorderPainter` draws its corners. At a rounded corner, the line between
+/// two sides is antialiased where their colors there differ: two colors,
+/// or the two shades of a groove, a ridge, an inset or an outset at its
+/// top-right and bottom-left corners. A border of more than one color
+/// draws each side on its own, so every rounded corner of it is
+/// antialiased, even between two sides of one color, which leaves a seam
+/// that WebKit's picture shows. A square corner stays hard, as `sideAt`
+/// gives each pixel to one side: WebKit draws one so between solid sides,
+/// and between sides of two styles it draws a seam at some corners and not
+/// at others, by a rule `.audit/probes/paint-gaps/README.md` did not find.
+fn cornerFlags(owners: [4]u8, record: u8, styles: style.BorderStyles, radii: geometry.Corners) u8 {
+    const sides: [4]style.BorderStyle = .{ styles.top, styles.right, styles.bottom, styles.left };
+    const rounded: [4]bool = .{ radii.top_left > 0, radii.top_right > 0, radii.bottom_right > 0, radii.bottom_left > 0 };
+    // The two sides at each corner: the top or the bottom, and the left or
+    // the right.
+    const pairs: [4][2]usize = .{ .{ 0, 3 }, .{ 0, 1 }, .{ 2, 1 }, .{ 2, 3 } };
+    // Whether the border's visible sides take more than one record.
+    var first_owner: u8 = no_owner;
+    var several = false;
+    for (owners) |owner| {
+        if (owner == no_owner) continue;
+        if (first_owner == no_owner) first_owner = owner else if (owner != first_owner) several = true;
+    }
+    var flags: u8 = 0;
+    for (pairs, 0..) |pair, corner| {
+        const h, const v = pair;
+        const owner_h = owners[h];
+        const owner_v = owners[v];
+        if (owner_h == no_owner or owner_v == no_owner) continue;
+        if (owner_h != record and owner_v != record) continue;
+        const is_apart = owner_h != owner_v;
+        const shades_differ = !is_apart and sides[h] == sides[v] and isShaded(sides[h]) and corner % 2 == 1;
+        const blends = rounded[corner] and (is_apart or shades_differ or several);
+        if (!blends) continue;
+        const bit = @as(u8, 1) << @intCast(corner);
+        flags |= bit;
+        const other = if (owner_h == record) owner_v else owner_h;
+        if (is_apart and other < record) flags |= bit << 4;
+    }
+    return flags;
+}
+
+/// Whether a side of this style is shaded darker on one side of the box
+/// and lighter on the other.
+fn isShaded(border_style: style.BorderStyle) bool {
+    return switch (border_style) {
+        .groove, .ridge, .inset, .outset => true,
+        else => false,
+    };
 }
 
 fn allNone(styles: style.BorderStyles) bool {
     return styles.top.isNone() and styles.right.isNone() and styles.bottom.isNone() and styles.left.isNone();
 }
 
-/// Appends an element's shadow, as `appendDecorated` draws it, to `out`,
-/// which has room, and returns a rectangle that holds it.
-fn appendShadow(out: *std.ArrayList(Record), rect: Rect, look: Tape.Paint, cast: style.Shadow) Rect {
+/// Appends an element's outer shadow `cast`, the element's border box
+/// moved, grown by the spread and blurred, as css-backgrounds-3
+/// §shadow-shape draws one, to `out`, which has room, and returns a
+/// rectangle that holds it. With `later`, it is a shadow past the first of
+/// its element's list.
+fn appendShadow(out: *std.ArrayList(Record), rect: Rect, look: Tape.Paint, cast: style.Shadow, later: bool) Rect {
     const spread = cast.spread;
     const radii = look.radius;
     const shape: Rect = .{
@@ -1967,7 +2240,7 @@ fn appendShadow(out: *std.ArrayList(Record), rect: Rect, look: Tape.Paint, cast:
         .h = @max(rect.h + 2 * spread, 0),
     };
     const blur = @max(cast.blur, 0);
-    out.appendAssumeCapacity(.shadow(.{
+    var record: Record = .shadow(.{
         .rect = shape,
         .corner_radii = .{
             .top_left = grownRadius(radii.top_left, spread),
@@ -1977,9 +2250,30 @@ fn appendShadow(out: *std.ArrayList(Record), rect: Rect, look: Tape.Paint, cast:
         },
         .blur = blur,
         .color = cast.color,
-    }));
+    });
+    if (later) record.padding = Record.later_flag;
+    out.appendAssumeCapacity(record);
+    // Three standard deviations, as the renderers draw it.
     const reach = 1.5 * blur;
     return .{ .x = shape.x - reach, .y = shape.y - reach, .w = shape.w + 2 * reach, .h = shape.h + 2 * reach };
+}
+
+/// Appends an element's inset shadow `cast` to `out`, which has room. It
+/// draws inside the element's padding box, which `Record.insetShadow`
+/// takes from its border box and its border's widths. With `later`, it is
+/// a shadow past the first of its element's list.
+fn appendInset(out: *std.ArrayList(Record), rect: Rect, look: Tape.Paint, cast: style.Shadow, later: bool) void {
+    var record: Record = .insetShadow(.{
+        .rect = rect,
+        .corner_radii = look.radius,
+        .border_widths = look.border_widths,
+        .offset = cast.offset,
+        .blur = @max(cast.blur, 0),
+        .spread = cast.spread,
+        .color = cast.color,
+    });
+    if (later) record.padding |= Record.later_flag;
+    out.appendAssumeCapacity(record);
 }
 
 /// Opens the effect group of `decor`, an element of `tape` painted into
@@ -2063,6 +2357,26 @@ fn hull(a: Rect, b: Rect) Rect {
     return .{ .x = x, .y = y, .w = @max(a.x + a.w, b.x + b.w) - x, .h = @max(a.y + a.h, b.y + b.h) - y };
 }
 
+/// Moves the record of element `n`'s look past the outer shadows after the
+/// first of its list, which paint before its own records and which a look
+/// does not rewrite, so that `repaint` finds the element's own records at
+/// it.
+noinline fn passLaterShadows(tape: *Tape, n: usize, effect: Tape.Effect) void {
+    @branchHint(.cold);
+    const found = tape.targetOf(@intCast(n)) orelse return;
+    var outer: u32 = 0;
+    for (effect.moreShadows()) |cast| outer += @intFromBool(!cast.inset);
+    tape.targets.items[found].record += outer;
+}
+
+/// How many of `records` from the first are outer shadows after the first
+/// of their element's list, as `passLaterShadows` counts them.
+fn laterShadows(records: []const Record) usize {
+    var count: usize = 0;
+    while (count < records.len and records[count].kind == .shadow and records[count].padding & Record.later_flag != 0) count += 1;
+    return count;
+}
+
 /// Rewrites the records of an element with a look, which start at `first`
 /// in `segment`, to what `look`, `shadow` and `gradient` paint, faded by
 /// `alpha`, and returns whether that changed them. An element whose records
@@ -2081,15 +2395,45 @@ pub fn repaint(
     var next: std.ArrayList(Record) = .initBuffer(&buffer);
     _ = appendDecorated(&next, rect, look, shadow, gradient, true);
     if (first >= segment.records.items.len or segment.records.items.len - first < next.items.len) return false;
+    if (shadow) |cast| if (cast.inset) return repaintApart(segment, first, next.items, alpha);
     const records = segment.records.items[first..][0..next.items.len];
     var is_changed = false;
     for (records, next.items) |*record, painted| {
-        var faded = painted.faded(alpha);
-        // A look never changes the styles of a border's sides.
-        if (record.kind == .quad and faded.kind == .quad) faded.page = record.page;
-        if (std.meta.eql(record.*, faded)) continue;
-        record.* = faded;
-        is_changed = true;
+        if (rewrite(record, painted, alpha)) is_changed = true;
+    }
+    if (is_changed) segment.generation +%= 1;
+    return is_changed;
+}
+
+/// Rewrites `record` to `painted` faded by `alpha`, and returns whether
+/// that changed it. A look never changes the styles of a border's sides,
+/// nor the corners they blend.
+inline fn rewrite(record: *Record, painted: Record, alpha: f32) bool {
+    var faded = painted.faded(alpha);
+    if (record.kind == .quad and faded.kind == .quad) {
+        faded.page = record.page;
+        faded.padding = record.padding;
+    }
+    if (std.meta.eql(record.*, faded)) return false;
+    record.* = faded;
+    return true;
+}
+
+/// `repaint` for an element whose shadow is an inset one, which paints
+/// after its background layers and its later inset shadows, so that its
+/// records do not follow one another. Out of line, so that an element with
+/// an outer shadow or none pays nothing for it.
+noinline fn repaintApart(segment: *Segment, first: u32, next: []const Record, alpha: f32) bool {
+    @branchHint(.cold);
+    const all = segment.records.items;
+    var is_changed = false;
+    for (next, 0..) |painted, i| {
+        var at = first + i;
+        if (painted.isInset()) {
+            while (at < all.len and !(all[at].isInset() and all[at].padding & Record.later_flag == 0)) at += 1;
+            if (at == all.len) break;
+        }
+        if (rewrite(&all[at], painted, alpha)) is_changed = true;
     }
     if (is_changed) segment.generation +%= 1;
     return is_changed;
@@ -3067,10 +3411,10 @@ pub fn shownRecord(scene: *const Scene, index: u32, record: u32) Rect {
 }
 
 /// A rectangle that holds every pixel `record` draws, in its segment's
-/// coordinates. A shadow draws three standard deviations of its blur past
-/// its rectangle, as `appendDecorated` measures it.
+/// coordinates. An outer shadow draws three standard deviations of its blur
+/// past its rectangle, as `appendDecorated` measures it.
 pub fn drawnRect(record: Record) Rect {
-    if (record.kind != .shadow) return record.rect;
+    if (record.kind != .shadow or record.isInset()) return record.rect;
     const blur = @as(f32, @floatFromInt(record.b[0])) / Record.fixed_steps;
     const reach = 1.5 * blur;
     return .{ .x = record.rect.x - reach, .y = record.rect.y - reach, .w = record.rect.w + 2 * reach, .h = record.rect.h + 2 * reach };
@@ -3347,6 +3691,8 @@ noinline fn paintSpatial(
 ) @TypeOf(system.*).Error!void {
     // A scroll moves this segment's runs by their indices again.
     forgetStacking(&scene.segments.items[index]);
+    // What its contexts showed goes, wherever the paint puts them now.
+    if (scene.has_damage and index < scene.spatial.items.len) damageContexts(scene, index);
     _ = try prepareTables(tape, scene.scale);
     placePlanes(tape);
     if (scene.spatial.items.len <= index) try scene.spatial.appendNTimes(gpa, .{}, index + 1 - scene.spatial.items.len);
@@ -3373,6 +3719,7 @@ noinline fn paintSpatial(
     try paintPlanes(scene, gpa, system, frame, tape, index, segments);
     try animation.takeIn(scene, gpa, tape, index);
     try sortContexts(scene, index);
+    if (scene.has_damage) damageContexts(scene, index);
 }
 
 /// Works out which elements of `tape` that declare something of CSS's 3D
@@ -3384,14 +3731,25 @@ noinline fn paintSpatial(
 /// plane of its own. A transformed element in no context draws through its
 /// transform alone, and a context inside a plane it is not part of draws
 /// flat into that plane.
+///
+/// An element inside an element whose `display` is `none`, or that is one,
+/// has no plane, since paint passes over it (css-display-3 section 2.4).
 fn placePlanes(tape: *Tape) void {
     const transforms = tape.declaredTransforms();
     const parents = tape.nodes.items(.parent);
     const ends = tape.nodes.items(.end);
     const none = Tape.Transform.none;
+    var hidden = hiddenOf(tape);
     var innermost: u32 = none;
     for (transforms, 0..) |*declared, i| {
         while (innermost != none and ends[transforms[innermost].node] <= declared.node) innermost = transforms[innermost].outer;
+        while (hidden.len != 0 and ends[hidden[0]] <= declared.node) hidden = hidden[1..];
+        if (hidden.len != 0 and hidden[0] <= declared.node) {
+            declared.outer = innermost;
+            declared.plane = none;
+            declared.role = .none;
+            continue;
+        }
         const parent = parents[declared.node];
         const is_participant = parent != declared.node and if (tape.transformOf(parent)) |found|
             transforms[found].style == .preserve_3d
@@ -3411,6 +3769,15 @@ fn placePlanes(tape: *Tape) void {
             .none;
         if (declared.role != .none) innermost = @intCast(i);
     }
+}
+
+/// The elements of `tape` whose `display` is `none` and that are inside no
+/// other such element, by its last layout, which keeps the list only for a
+/// tape with a flexbox record.
+fn hiddenOf(tape: *const Tape) []const u32 {
+    const scratch = tape.layout_scratch orelse return &.{};
+    if (tape.flexboxes.items.len == 0) return &.{};
+    return scratch.block.hidden.items;
 }
 
 /// The walk of `paint` for a tape with planes: `paintTape`'s walk of a tape
@@ -3448,11 +3815,14 @@ fn paintPlanes(
     const kinds = nodes.items(.kind);
     const looks = nodes.items(.paint);
     const rects = nodes.items(.rect);
+    const hidden = hiddenOf(tape);
+    if (hidden.len != 0) forgetHidden(tape, hidden);
     var runs: PlaneRuns = .{
         .targets = tape.targets.items,
         .decors = tape.decors.items,
         .clips = tape.clips.items,
         .transforms = declared,
+        .hidden = hidden,
         .ends = nodes.items(.end),
         .len = nodes.len,
     };
@@ -3546,6 +3916,11 @@ fn paintPlanes(
                     low = @min(low, @Vector(2, f32){ rect.x, rect.y });
                     high = @max(high, @Vector(2, f32){ rect.x + rect.w, rect.y + rect.h });
                 }
+            },
+            .hidden => for (run.start..run.end) |_| {
+                const records_len: u32 = @intCast(view.records.items.len);
+                const children_len: u32 = @intCast(view.children.items.len);
+                view.clips.appendAssumeCapacity(.{ .first = records_len, .end = records_len, .first_child = children_len, .end_child = children_len, .end_clip = @intCast(view.clips.items.len + 1), .origin = .{}, .rect = .{} });
             },
             .open_plane => try openPlane(gpa, tape, view, held, spatial, &scene.animations, @intCast(run.start)),
             .close_plane => closePlane(tape, held, spatial, @intCast(run.start)),
@@ -3915,6 +4290,9 @@ const PlaneRuns = struct {
     clips: []const Tape.Clip,
     /// The 3D records, which `placePlanes` gave their roles.
     transforms: []const Tape.Transform,
+    /// The elements whose `display` is `none` that the walk has not passed
+    /// over yet, each with everything inside it.
+    hidden: []const u32 = &.{},
     ends: []const u32,
     len: usize,
     start: usize = 0,
@@ -3938,7 +4316,22 @@ const PlaneRuns = struct {
         has_look: bool = false,
     };
 
-    const Kind = enum { elements, look, decor, open, close, ungroup, open_plane, close_plane };
+    const Kind = enum { elements, look, decor, open, close, ungroup, open_plane, close_plane, hidden };
+
+    /// Passes over the element whose `display` is `none` where the walk
+    /// stands, with everything inside it: its clip, its decors, its targets and
+    /// its 3D records, which `placePlanes` gave no plane. The run it returns
+    /// names the clips it passed over, each of which keeps an empty run in
+    /// the view's segment, so that a run's index is still its clip's.
+    fn skipHidden(runs: *PlaneRuns) void {
+        const stop = runs.ends[runs.hidden[0]];
+        runs.hidden = runs.hidden[1..];
+        while (runs.next_clip < runs.clips.len and runs.clips[runs.next_clip].node < stop) runs.next_clip += 1;
+        while (runs.next_plane < runs.transforms.len and runs.transforms[runs.next_plane].node < stop) runs.next_plane += 1;
+        while (runs.next_decor < runs.decors.len and runs.decors[runs.next_decor].node < stop) runs.next_decor += 1;
+        while (runs.targets.len != 0 and runs.targets[0].node < stop) runs.targets = runs.targets[1..];
+        runs.start = stop;
+    }
 
     fn next(runs: *PlaneRuns, record: usize) ?Run {
         const start = runs.start;
@@ -3979,6 +4372,11 @@ const PlaneRuns = struct {
             runs.innermost = runs.clips[clip].parent;
             return .{ .kind = .close, .start = clip, .end = clip };
         }
+        if (runs.hidden.len != 0 and runs.hidden[0] == start) {
+            const first_clip = runs.next_clip;
+            runs.skipHidden();
+            return .{ .kind = .hidden, .start = first_clip, .end = runs.next_clip };
+        }
         if (plane_open == start) {
             const plane = runs.next_plane;
             runs.next_plane += 1;
@@ -3986,7 +4384,8 @@ const PlaneRuns = struct {
             return .{ .kind = .open_plane, .start = plane, .end = plane };
         }
         if (start == runs.len) return null;
-        const stop = @min(@min(end, group_end), @min(clip_open, plane_open));
+        const hidden_open: usize = if (runs.hidden.len != 0) runs.hidden[0] else unbounded;
+        const stop = @min(@min(@min(end, group_end), @min(clip_open, plane_open)), hidden_open);
         // From here as `Runs.next` walks a tape with decors.
         var opens = false;
         while (true) {
@@ -4385,6 +4784,7 @@ test "fading a record scales the alpha of each of its colors and nothing else" {
 
 test {
     _ = layers;
+    _ = @import("scene/shadows_test.zig");
 }
 
 const testing = std.testing;
@@ -4400,6 +4800,70 @@ const gray: Color = .rgb(0x808080);
 
 /// A card with a shadow and a gradient, whose hover look darkens the shadow
 /// and turns the gradient green.
+/// A turned stage in a 3D context beside an element whose `display` is
+/// `none`, which holds a box, a turned box with a plane of its own, and a
+/// text.
+const HiddenInSpace = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *HiddenInSpace, ui: *Ui, _: Props) !void {
+        const stage = ui.open(.{ .width = .{ .fixed = 100 }, .height = .{ .fixed = 60 }, .transform_style = .preserve_3d, .transform = .rotationY(0.3), .background = gray });
+        defer ui.close(stage);
+        const hidden = ui.open(.{ .display = .none, .transform_style = .preserve_3d, .background = red });
+        defer ui.close(hidden);
+        ui.close(ui.open(.{ .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 }, .background = red }));
+        ui.close(ui.open(.{ .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 }, .background = blue, .transform = .rotationY(0.2), .clickable = true }));
+        ui.print("hidden", .{}, .{ .color = red });
+    }
+};
+
+test "a tape with a plane paints nothing of an element whose display is none, and gives what is inside it no plane" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, HiddenInSpace, .{}, .{ .size = .{ .w = 200, .h = 100 } });
+    defer window.deinit();
+    try window.frame();
+    var planes: usize = 0;
+    for (window.core.scene.spatial.items) |spatial| planes += spatial.planes.items.len;
+    // The stage alone has a plane.
+    try testing.expectEqual(1, planes);
+    for (window.core.scene.segments.items) |segment| {
+        for (segment.records.items) |record| {
+            try testing.expect(!std.meta.eql(record.color, red));
+            try testing.expect(!std.meta.eql(record.color, blue));
+        }
+    }
+}
+
+/// A panel 100 by 40 turned a quarter about its middle, with a box 20 by 20
+/// that `at` places along it.
+const TurnedBox = struct {
+    pub const Props = struct { at: *const f32 };
+
+    pub fn render(_: *TurnedBox, ui: *Ui, props: Props) !void {
+        const panel = ui.open(.{ .width = .{ .fixed = 100 }, .height = .{ .fixed = 40 }, .direction = .row, .transform = .rotationZ(std.math.pi / 2.0), .background = gray });
+        defer ui.close(panel);
+        ui.close(ui.open(.{ .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 }, .margin = .{ .left = .{ .fixed = props.at.* } }, .background = red }));
+    }
+};
+
+test "a view with a plane that paints again damages where its planes show, before and after" {
+    const Harness = @import("testing.zig").Harness;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var at: f32 = 40;
+    const driver = try harness.openWindow(TurnedBox, .{ .at = &at }, .{ .has_damage = true, .size = .{ .w = 200, .h = 200 } });
+    const scene = &driver.window.core.scene;
+    scene.damage.clear();
+    // Turned a quarter about (50, 20), the box at 60 along the panel shows
+    // from (50, 30) to (70, 50), where the panel's own coordinates would put
+    // it from (60, 0) to (80, 20).
+    at = 60;
+    driver.window.invalidate();
+    try driver.window.frame();
+    try testing.expect(scene.damage.holds(.of(.{ .x = 50, .y = 30, .w = 20, .h = 20 }, scene.scale, scene.pixelSize())));
+    // Where it showed before, from (50, 10) to (70, 30), is new too.
+    try testing.expect(scene.damage.holds(.of(.{ .x = 50, .y = 10, .w = 20, .h = 20 }, scene.scale, scene.pixelSize())));
+}
+
 const Card = struct {
     pub const Props = struct { runs: *u32 };
 

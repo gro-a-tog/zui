@@ -11,6 +11,17 @@
 //! runs that paint left for them to `scene.composeTop`, in the order they
 //! opened, with where each view's origin is.
 //!
+//! On a platform that opens pop-up windows, an element that does not fit
+//! inside its window, or whose body asked with `Ui.popOut`, is a pop-up:
+//! the app's `Popups` shows it in a surface of its own, which the system
+//! places past the window's edges where it must. The element stands where
+//! the system put it, in the window's coordinates, so the pointer finds it
+//! there, and the window's own top layer leaves it out.
+//!
+//! An element that `Ui.dragPreview` names shows the payload of a drag: it
+//! composes moved as far as the pointer moved since the drag started, so
+//! it follows the pointer with no body run, and it takes no pointer.
+//!
 //! zui keeps no state of the app's: whether an element is open is whatever
 //! its body declares. A press outside an element that asks for it, and the
 //! action `dismiss`, run an event pass in which `Ui.wasDismissed` names the
@@ -46,9 +57,17 @@ declared: std.ArrayList(Declared) = .empty,
 /// The element that the event pass under way dismisses, which
 /// `Ui.wasDismissed` names, or null.
 dismissing: ?Tape.Key = null,
+/// An element a body asked to pop out before it first opened, which the
+/// next `sync` gives the wish when it opens it.
+pending_popup: ?Pointer.Ref = null,
 /// Whether `sync` has anything to do: a body declared an anchored element
 /// since, or one is open.
 is_active: bool = false,
+/// Whether the window's platform opens pop-up windows, which the app says.
+has_popups: bool = false,
+/// Whether a frame leaves the atlas texels it added in the scene, for the
+/// app's `Popups` to hand its pop-ups' renderers, which empties them.
+keeps_uploads: bool = false,
 /// The tooltips that bodies ask for, which src/overlay/tooltip.zig shows
 /// and hides.
 tooltips: tooltip.Store = .empty,
@@ -83,6 +102,13 @@ pub const Open = struct {
     origin: Point = .{},
     /// Its top run in `scene.top_layer` at the last `compose`, or null.
     top: ?u32 = null,
+    /// Whether its body asked for a pop-up window with `Ui.popOut`.
+    wants_popup: bool = false,
+    /// Whether it shows in a pop-up window, by the last `sync`.
+    is_popup: bool = false,
+    /// Where the system put its pop-up window, in the window's logical
+    /// pixels, or null before it said.
+    popup_at: ?Point = null,
     /// What of the window it covered when it was last composed, and its
     /// segment's generation then, which tell what to add to the damage.
     covered: Rect = .{},
@@ -97,6 +123,13 @@ pub const Open = struct {
         if (views.items(.dirty)[entry.view].layout) return false;
         const keys = views.items(.tape)[entry.view].nodes.items(.key);
         return entry.node < keys.len and keys[entry.node] == entry.key;
+    }
+
+    /// Whether it shows the payload of the drag under way, which the
+    /// pointer passes through.
+    pub fn isPreview(entry: Open, core: *const Core) bool {
+        const preview = core.pointer.payload.preview orelse return false;
+        return preview.view == entry.view_key and preview.element == entry.key;
     }
 };
 
@@ -150,9 +183,11 @@ pub fn sync(core: *Core) Allocator.Error!void {
             .dismiss = declared.dismiss,
             .wants_focus = declared.autofocus,
             .focus_before = core.focused,
+            .wants_popup = if (layer.pending_popup) |asked| asked.view == view_key and asked.element == key else false,
         });
     }
     layer.declared.clearRetainingCapacity();
+    layer.pending_popup = null;
 
     var i = layer.open.items.len;
     while (i != 0) {
@@ -214,7 +249,9 @@ fn close(core: *Core, index: usize) void {
 
 /// Moves `entry` to where `anchor.place` puts it against its anchor inside
 /// the window, on device pixels, and marks its view to paint when that
-/// moves it.
+/// moves it. Where the window opens pop-ups and the entry asks for one or
+/// fits on no side inside the window, it is a pop-up, which stands where
+/// the system put it, or against its anchor as asked until the system says.
 fn place(core: *Core, entry: *Open) Allocator.Error!void {
     const views = core.views.slice();
     if (views.items(.dirty)[entry.view].layout) return;
@@ -227,12 +264,18 @@ fn place(core: *Core, entry: *Open) Allocator.Error!void {
     // A scroll moves the anchor, and no clip moves the anchored element.
     const moved = hit.shift(tape, anchor_node, scale);
     const target = rects[anchor_node];
-    const at = anchor.place(
-        .{ .x = entry.origin.x + target.x - moved.x, .y = entry.origin.y + target.y - moved.y, .w = target.w, .h = target.h },
-        .{ .w = rects[entry.node].w, .h = rects[entry.node].h },
-        entry.anchored,
-        .{ .w = core.scene.viewport.w, .h = core.scene.viewport.h },
-    );
+    const anchor_rect: Rect = .{ .x = entry.origin.x + target.x - moved.x, .y = entry.origin.y + target.y - moved.y, .w = target.w, .h = target.h };
+    const size: geometry.Size = .{ .w = rects[entry.node].w, .h = rects[entry.node].h };
+    const window: Rect = .{ .w = core.scene.viewport.w, .h = core.scene.viewport.h };
+    const spacing = position.spacingOf(tape.positionScratch().?, tape, entry.node, window);
+    var at = anchor.placeSpaced(anchor_rect, size, entry.anchored, window, spacing);
+    entry.is_popup = core.overlays.has_popups and (entry.wants_popup or !isInside(.{ .x = at.x, .y = at.y, .w = size.w, .h = size.h }, window));
+    if (entry.is_popup) {
+        // No bound stops the first option, the one the body asked for.
+        const unbounded: Rect = .{ .x = -std.math.floatMax(f32) / 4, .y = -std.math.floatMax(f32) / 4, .w = std.math.floatMax(f32) / 2, .h = std.math.floatMax(f32) / 2 };
+        const asked = anchor.placeSpaced(anchor_rect, size, entry.anchored, unbounded, spacing);
+        at = entry.popup_at orelse asked;
+    }
     const by: Point = .{
         .x = @round((at.x - entry.origin.x - rects[entry.node].x) * scale) / scale,
         .y = @round((at.y - entry.origin.y - rects[entry.node].y) * scale) / scale,
@@ -247,6 +290,68 @@ fn place(core: *Core, entry: *Open) Allocator.Error!void {
         try core.repaint.append(core.gpa, entry.view);
         marks.paint = true;
     }
+}
+
+fn isInside(rect: Rect, bounds: Rect) bool {
+    return rect.x >= bounds.x and rect.y >= bounds.y and rect.x + rect.w <= bounds.x + bounds.w and rect.y + rect.h <= bounds.y + bounds.h;
+}
+
+/// Where the anchored element of `entry` stands against its anchor, in the
+/// window's logical pixels, as a pop-up's placement names it.
+pub fn popupPlacement(core: *const Core, entry: Open) ?@import("../backend.zig").PopupPlacement {
+    if (!entry.isPlaced(core)) return null;
+    const tape = &core.views.items(.tape)[entry.view];
+    const rects = tape.nodes.items(.rect);
+    const anchor_node = position.anchorOf(tape, entry.node, entry.anchored);
+    const moved = hit.shift(tape, anchor_node, core.scene.scale);
+    const target = rects[anchor_node];
+    return .{
+        .anchor = .{ .x = entry.origin.x + target.x - moved.x, .y = entry.origin.y + target.y - moved.y, .w = target.w, .h = target.h },
+        .size = .{ .w = rects[entry.node].w, .h = rects[entry.node].h },
+        .side = entry.anchored.side,
+        .alignment = entry.anchored.alignment,
+        .gap = entry.anchored.gap,
+    };
+}
+
+/// Where the anchored element of `entry` is now, in the window's logical
+/// pixels: its top-left corner.
+pub fn placedAt(core: *const Core, entry: Open) Point {
+    const rect = core.views.items(.tape)[entry.view].nodes.items(.rect)[entry.node];
+    return .{ .x = entry.origin.x + rect.x, .y = entry.origin.y + rect.y };
+}
+
+/// Says that the system put the pop-up of the open element with `key` in
+/// the view with `view_key` at `at`, in the window's logical pixels. The
+/// next `sync` moves the element there.
+pub fn setPopupAt(core: *Core, view_key: Tape.Key, key: Tape.Key, at: Point) void {
+    const layer = &core.overlays;
+    const found = layer.find(view_key, key) orelse return;
+    const entry = &layer.open.items[found];
+    if (entry.popup_at) |was| if (std.meta.eql(was, at)) return;
+    entry.popup_at = at;
+    layer.is_active = true;
+    core.is_stale = true;
+}
+
+/// Asks that the anchored element with `key` in the view with `view_key`,
+/// which a body is declaring, show in a pop-up window where the platform
+/// opens them. `Ui.popOut` calls this.
+pub fn askPopup(core: *Core, view_key: Tape.Key, key: Tape.Key) void {
+    const layer = &core.overlays;
+    const found = layer.find(view_key, key) orelse {
+        layer.pending_popup = .{ .view = view_key, .element = key };
+        return;
+    };
+    layer.open.items[found].wants_popup = true;
+}
+
+/// Dismisses the open element with `key` in the view with `view_key`, as
+/// a press outside it does, because the system took its pop-up away.
+pub fn dismissPopup(core: *Core, view_key: Tape.Key, key: Tape.Key) Allocator.Error!void {
+    const found = core.overlays.find(view_key, key) orelse return;
+    const entry = core.overlays.open.items[found];
+    try dismissEntry(core, entry, entry.view);
 }
 
 /// Where view `index` has its origin in the window, through the slots it
@@ -280,11 +385,18 @@ pub fn compose(core: *Core) Allocator.Error!void {
     tops.clearRetainingCapacity();
     for (core.overlays.open.items) |*entry| {
         entry.top = null;
+        // Its pop-up window draws it.
+        if (entry.is_popup) continue;
         const scratch = views.items(.tape)[entry.view].positionScratch() orelse continue;
         for (scratch.tops.items) |top| {
             if (top.node != entry.node) continue;
             entry.top = @intCast(tops.items.len);
-            try tops.append(core.gpa, .{ .segment = views.items(.segment)[entry.view], .run = top.run, .offset = entry.origin });
+            var offset = entry.origin;
+            if (entry.isPreview(core)) if (core.pointer.previewShift()) |shift| {
+                offset.x += shift.x;
+                offset.y += shift.y;
+            };
+            try tops.append(core.gpa, .{ .segment = views.items(.segment)[entry.view], .run = top.run, .offset = offset });
             break;
         }
     }
@@ -312,7 +424,7 @@ pub fn pressOutside(core: *Core, at: Point) Allocator.Error!bool {
     while (i != 0) {
         i -= 1;
         const entry = core.overlays.open.items[i];
-        if (!entry.isPlaced(core)) continue;
+        if (!entry.isPlaced(core) or entry.isPreview(core)) continue;
         const rect = core.views.items(.tape)[entry.view].nodes.items(.rect)[entry.node];
         const local: Point = .{ .x = at.x - entry.origin.x, .y = at.y - entry.origin.y };
         if (local.x >= rect.x and local.x < rect.x + rect.w and local.y >= rect.y and local.y < rect.y + rect.h) break;

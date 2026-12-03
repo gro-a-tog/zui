@@ -396,18 +396,32 @@ test "container query units resolve from the nearest container's content box, an
 test "container query units with no container measure the window" {
     var window: TestWindow = try .init(testing.allocator, testing.io, Swatch, .{}, .{
         .size = .{ .w = 400, .h = 300 },
-        .sheet = ".swatch { width: 10cqw; height: 5cqh; min-width: max(1cqw, 2px) }",
+        .sheet = ".swatch { width: 10cqw; height: 5cqh; min-width: max(1cqw, 50px) }",
     });
     defer window.deinit();
     try window.frame();
-    try testing.expectEqual(geometry.Rect{ .x = 0, .y = 0, .w = 40, .h = 15 }, window.core.views.items(.tape)[0].nodes.items(.rect)[0]);
+    // `max()` takes the larger of its arguments, each a blend of the
+    // container's sizes (css-values-4 §comp-func): 50px over 4px, then the
+    // width of 60px over 50px.
+    try testing.expectEqual(geometry.Rect{ .x = 0, .y = 0, .w = 50, .h = 15 }, window.core.views.items(.tape)[0].nodes.items(.rect)[0]);
     try resize(&window, 600, 200, 1);
     try testing.expectEqual(geometry.Rect{ .x = 0, .y = 0, .w = 60, .h = 10 }, window.core.views.items(.tape)[0].nodes.items(.rect)[0]);
     try testing.expectEqual(0, window.core.stats.views_rendered);
-    // `max()` of a container's size is no blend of its sizes.
-    const skipped = window.core.styles.?.rules.skipped;
-    try testing.expectEqual(1, skipped.len);
-    try testing.expectEqual(.context, skipped[0].reason);
+    try testing.expectEqual(0, window.core.styles.?.rules.skipped.len);
+}
+
+test "min() of container query units takes the smaller of its arguments as the container changes" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Swatch, .{}, .{
+        .size = .{ .w = 400, .h = 300 },
+        .sheet = ".swatch { width: min(20cqw, calc(100px + 1cqh)); height: 10px }",
+    });
+    defer window.deinit();
+    try window.frame();
+    // 80px under 103px.
+    try testing.expectEqual(80, window.core.views.items(.tape)[0].nodes.items(.rect)[0].w);
+    try resize(&window, 800, 200, 1);
+    // 160px over 102px.
+    try testing.expectEqual(102, window.core.views.items(.tape)[0].nodes.items(.rect)[0].w);
 }
 
 test "a style() query reads the custom property its container computes, as it inherits, css-conditional-5 §style-container" {
@@ -483,6 +497,57 @@ test "a scroll-state() query follows a scroll container's offset, with no body, 
     try window.frame();
     try testing.expectEqual(geometry.Rect{ .x = 0, .y = 0, .w = 10, .h = 30 }, window.core.views.items(.tape)[0].nodes.items(.rect)[1]);
     try testing.expectEqual(0, window.core.stats.views_rendered);
+}
+
+/// A list that scrolls in 50 pixels, with a sticky header and its label
+/// above five rows.
+const Headed = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Headed, ui: *Ui, _: Props) !void {
+        const list = ui.open(.{ .classes = &.{.named("list")}, .height = .{ .fixed = 50 }, .scroll = .vertical });
+        defer ui.close(list);
+        ui.close(ui.open(.{ .classes = &.{.named("row")} }));
+        {
+            const header = ui.open(.{ .classes = &.{.named("header")} });
+            defer ui.close(header);
+            ui.close(ui.open(.{ .classes = &.{.named("label")} }));
+        }
+        for (0..5) |_| ui.close(ui.open(.{ .classes = &.{.named("row")} }));
+    }
+};
+
+test "scroll-state(stuck) holds for a sticky element its inset holds in, and follows a scroll with no body, css-conditional-5 §stuck" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Headed, .{}, .{
+        .size = .{ .w = 400, .h = 300 },
+        .sheet =
+        \\.header { position: sticky; top: 0; container-type: scroll-state }
+        \\.label { width: 10px; height: 10px }
+        \\.row { width: 10px; height: 20px }
+        \\@container scroll-state(stuck: top) { .label { width: 20px } }
+        \\@container scroll-state(stuck: bottom) { .label { height: 5px } }
+        \\@container not scroll-state(stuck) { .label { min-width: 15px } }
+        ,
+    });
+    defer window.deinit();
+    try window.frame();
+    // The header lies 20 down, where the scroll leaves it.
+    const label = 3;
+    try testing.expectEqual(15, window.core.views.items(.tape)[0].nodes.items(.rect)[label].w);
+    try testing.expectEqual(10, window.core.views.items(.tape)[0].nodes.items(.rect)[label].h);
+
+    // Scrolled by 30, it would show 10 above the top, and its inset holds
+    // it at the top: stuck there, and not at the bottom.
+    try testing.expect(window.core.scrollTo(0, 0, .{ .y = 30 }));
+    try window.frame();
+    try testing.expectEqual(0, window.core.stats.views_rendered);
+    try testing.expectEqual(20, window.core.views.items(.tape)[0].nodes.items(.rect)[label].w);
+    try testing.expectEqual(10, window.core.views.items(.tape)[0].nodes.items(.rect)[label].h);
+
+    // Back where it lies, it is stuck nowhere.
+    try testing.expect(window.core.scrollTo(0, 0, .{ .y = 0 }));
+    try window.frame();
+    try testing.expectEqual(15, window.core.views.items(.tape)[0].nodes.items(.rect)[label].w);
 }
 
 test "a container is found by its name and by its containment, nearest first" {

@@ -196,6 +196,18 @@ fn printEnvelope(out: *Io.Writer, envelope: input.Envelope) Io.Writer.Error!void
         },
         .resize => |resize| try out.print("resize {d}x{d} scale {d}", .{ resize.size.w, resize.size.h, resize.scale }),
         .focus => |is_focused| try out.writeAll(if (is_focused) "focus in" else "focus out"),
+        .drag_over => |over| try out.print("drag_over {t} at {d},{d}", .{ over.offer, over.position.x, over.position.y }),
+        .drag_leave => try out.writeAll("drag_leave"),
+        .drop => |dropped| {
+            try out.print("drop {t} at {d},{d}", .{ dropped.offer, dropped.position.x, dropped.position.y });
+            switch (dropped.offer) {
+                .text => try out.print(" \"{s}\"", .{dropped.bytes}),
+                .files => {
+                    var paths = (zui.desktop.Paths{ .bytes = dropped.bytes }).iterator();
+                    while (paths.next()) |path| try out.print(" \"{s}\"", .{path});
+                },
+            }
+        },
         .frame_ready => try out.writeAll("frame_ready"),
         .close_requested => try out.writeAll("close_requested"),
         .state, .displays => unreachable,

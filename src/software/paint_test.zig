@@ -382,3 +382,107 @@ test "a group whose records did not change composites its kept texture" {
     try testing.expectEqual(1, drawn.window.renderer.groups_kept);
     try drawn.expect(10, 10, black);
 }
+
+test "an inset shadow fills its padding box outside a hole moved by its offset and shrunk by its spread" {
+    // css-backgrounds-3 §shadow-shape: with no blur, the shadow is the
+    // padding box less the hole, and nothing outside the padding box.
+    const gray: Color = .rgb(0x808080);
+    const box = sized(60, 40, .{ .background = white, .border = .{ .widths = .all(4), .color = gray }, .shadow = .{ .offset = .{ .y = 6 }, .spread = 3, .color = black, .inset = true } });
+    const under: style.Box = .{ .width = .fill, .height = .fill, .padding = .all(10) };
+    var drawn = try draw(.{ .box = &box, .under = &under }, .{ .w = 80, .h = 60 });
+    defer drawn.deinit();
+    // The padding box runs from 14 to 66 across and from 14 to 46 down.
+    // The hole runs from 17 to 63 across and from 23 to 49 down.
+    try drawn.expect(40, 15, black);
+    try drawn.expect(40, 22, black);
+    try drawn.expect(15, 30, black);
+    try drawn.expect(64, 30, black);
+    try drawn.expect(40, 30, white);
+    // Moved down, the hole reaches past the padding box's bottom.
+    try drawn.expect(40, 44, white);
+    // The border and the outside take none of it.
+    try drawn.expect(40, 11, gray);
+    try drawn.expect(40, 5, white);
+}
+
+test "a blurred inset shadow fades into the padding box from its edges" {
+    const box = sized(60, 40, .{ .background = white, .shadow = .{ .blur = 8, .color = black, .inset = true } });
+    var drawn = try draw(.{ .box = &box }, .{ .w = 60, .h = 40 });
+    defer drawn.deinit();
+    // Half the blur at the edge, as one less a blurred hole's half there,
+    // and nothing in the middle, three standard deviations in.
+    try expectNear(.rgb(0x808080), drawn.at(30, 0), 12);
+    try drawn.expect(30, 20, white);
+    const near = drawn.at(30, 2).r;
+    const far = drawn.at(30, 6).r;
+    try testing.expect(near < far);
+}
+
+test "of two outer shadows the first paints over the second" {
+    // css-backgrounds-3 §shadow-layers: the first shadow is on top.
+    const box = sized(20, 20, .{ .background = white, .shadow = .{ .offset = .{ .x = 10, .y = 10 }, .color = red }, .more_shadows = &.{.{ .offset = .{ .x = 5, .y = 15 }, .color = blue }} });
+    var drawn = try draw(.{ .box = &box }, .{ .w = 40, .h = 40 });
+    defer drawn.deinit();
+    try drawn.expect(25, 25, red);
+    try drawn.expect(8, 32, blue);
+    try drawn.expect(27, 15, red);
+    try drawn.expect(10, 10, white);
+}
+
+test "a rounded corner between two colors blends them along the line from its outer corner to its inner one" {
+    // WebKit's `BorderPainter` clips each side to its half of a rounded
+    // corner with an antialiased edge and draws the top before the right.
+    // The center of pixel (33, 6) lies on the line from the outer corner
+    // (40, 0) to the inner one (34, 6), so each side covers half of it:
+    // half of the top over white, then half of the right over that.
+    const blended: Color = .rgb(0x8040bf);
+    const own_top = sized(40, 40, .{ .background = white, .radius = .all(14), .border = .{ .widths = .all(6), .color = red, .colors = .{ .top = red, .right = blue, .bottom = red, .left = red } } });
+    var first = try draw(.{ .box = &own_top }, .{ .w = 40, .h = 40 });
+    defer first.deinit();
+    try first.expect(33, 6, blended);
+    try first.expect(20, 2, red);
+    try first.expect(37, 20, blue);
+    // With the right's color the border's own, the right's record draws
+    // first, and each side takes the share that gives the same pixel.
+    const own_right = sized(40, 40, .{ .background = white, .radius = .all(14), .border = .{ .widths = .all(6), .color = blue, .colors = .{ .top = red, .right = blue, .bottom = blue, .left = blue } } });
+    var second = try draw(.{ .box = &own_right }, .{ .w = 40, .h = 40 });
+    defer second.deinit();
+    try second.expect(33, 6, blended);
+    // A square corner between two colors stays hard, as WebKit draws it.
+    const square = sized(40, 40, .{ .background = white, .border = .{ .widths = .all(6), .color = red, .colors = .{ .top = red, .right = blue, .bottom = red, .left = red } } });
+    var third = try draw(.{ .box = &square }, .{ .w = 40, .h = 40 });
+    defer third.deinit();
+    try third.expect(37, 2, red);
+}
+
+/// A picture of `width` by `height` texels, every texel `color`, that a
+/// window takes.
+fn solidPicture(width: u32, height: u32, color: Color) !@import("../image.zig").Image {
+    const pixels = try testing.allocator.alloc(u8, @as(usize, width) * height * 4);
+    var i: usize = 0;
+    while (i < pixels.len) : (i += 4) pixels[i..][0..4].* = .{ color.r, color.g, color.b, color.a };
+    return .{ .width = width, .height = height, .pixels = pixels };
+}
+
+test "a background picture is cut by its box's rounded corners, whatever the size of its tiles" {
+    // css-backgrounds-3 §corner-clipping clips the background to the
+    // curve of the box it paints in. With tiles of 8 texels and corners of
+    // 18, a corner reaches past the tile under it.
+    var box = sized(60, 40, .{ .background = white, .radius = .all(18) });
+    var drawn = try draw(.{ .box = &box }, .{ .w = 60, .h = 40 });
+    defer drawn.deinit();
+    const handle = try drawn.window.addImage(try solidPicture(8, 8, red));
+    const layer = [_]style.Background{.{ .image = .{ .picture = handle } }};
+    box.backgrounds = &layer;
+    drawn.window.invalidate();
+    try drawn.window.frame();
+    try drawn.expect(30, 20, red);
+    try drawn.expect(4, 20, red);
+    // Outside each corner's arc, nothing of the picture.
+    try drawn.expect(1, 1, white);
+    try drawn.expect(58, 1, white);
+    try drawn.expect(58, 38, white);
+    try drawn.expect(2, 37, white);
+    // Inside the arc, all of it.
+    try drawn.expect(7, 7, red);
+}

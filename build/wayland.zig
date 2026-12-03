@@ -20,6 +20,7 @@ const protocols = [_][]const u8{
     "unstable/text-input/text-input-unstable-v3.xml",
     "staging/xdg-activation/xdg-activation-v1.xml",
     "unstable/xdg-output/xdg-output-unstable-v1.xml",
+    "unstable/xdg-foreign/xdg-foreign-unstable-v2.xml",
 };
 
 /// A global the platform binds, and the newest version of it that the
@@ -48,8 +49,8 @@ const globals = [_]Global{
     // Version 3 ends a group of its events with `wl_output.done`.
     .{ .interface = "zxdg_output_manager_v1", .version = 3 },
     .{ .interface = "xdg_activation_v1", .version = 1 },
-    // Version 3 is the newest. Its additions are for dragging, which the
-    // platform does not do.
+    .{ .interface = "zxdg_exporter_v2", .version = 1 },
+    // Version 3 is the newest. It lets a drag say which actions it offers.
     .{ .interface = "wl_data_device_manager", .version = 3 },
     .{ .interface = "zwp_primary_selection_device_manager_v1", .version = 1 },
     // Version 2 changes when the cursor rectangle applies and adds requests

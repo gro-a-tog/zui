@@ -577,20 +577,33 @@ pub const Border = struct {
     colors: ?BorderColors = null,
 };
 
-/// A shadow under an element: the element's rounded rectangle, moved, grown
-/// and blurred, as `box-shadow` is in CSS. It is drawn under the element
-/// and is not cut away there, so a translucent background shows it.
+/// A shadow of an element, as one shadow of CSS's `box-shadow` is
+/// (css-backgrounds-3 §box-shadow). An outer shadow is the element's
+/// rounded border box, moved, grown and blurred, drawn under the element's
+/// background and not cut away there, so a translucent background shows it.
+/// An inset shadow is drawn inside the padding box, over the background and
+/// under the border: everything of the padding box outside a hole, which is
+/// the padding box moved, shrunk by the spread and blurred.
 pub const Shadow = struct {
     /// How far the shadow is moved from the element, in logical pixels.
     offset: geometry.Point = .{},
     /// How far the shadow fades past its edge, in logical pixels. The blur
     /// is a Gaussian whose standard deviation is half of this, as in CSS.
-    blur: f32 = 0,
+    /// Half a float, as `spread` is, so that the shadow with its `inset`
+    /// takes the 20 bytes it took before it had one: every box and every
+    /// style of the cascade carries a shadow, and four bytes more cost a
+    /// restyle of a sheet 0.14% more instructions. A half keeps a length
+    /// to a thirty-second of a pixel up to 64 pixels.
+    blur: f16 = 0,
     /// How far the shadow's rectangle reaches past the element's on every
     /// side before the blur, in logical pixels. A rounded corner grows by
-    /// as much. A negative spread shrinks the rectangle.
-    spread: f32 = 0,
+    /// as much. A negative spread shrinks the rectangle. An inset shadow's
+    /// hole shrinks by it instead, and its corners with it.
+    spread: f16 = 0,
     color: Color = .rgba(0x00000040),
+    /// Whether the shadow is drawn inside the padding box, as CSS's `inset`
+    /// keyword draws one.
+    inset: bool = false,
 };
 
 /// A background that changes from one color to another along a line, as
@@ -1018,8 +1031,8 @@ pub const Box = struct {
     /// and it never gets smaller than its content.
     flex: Flex = .{},
     /// Where it goes among its siblings, which go in ascending order and,
-    /// within one, in declaration order: CSS's `order`. Paint keeps
-    /// declaration order.
+    /// within one, in declaration order: CSS's `order`. Paint and hit
+    /// testing follow it among the items of a flex or a grid container.
     order: i32 = 0,
     margin: Margin = .{},
     /// Bounds on its size, which win over the size and, where they
@@ -1059,8 +1072,15 @@ pub const Box = struct {
     background: Color = .transparent,
     border: Border = .{},
     radius: geometry.Corners = .{},
-    /// A shadow under it, or none.
+    /// A shadow of it, or none: the first of CSS's `box-shadow` list,
+    /// which paints over the others, and the one that a look recolors and
+    /// a transition or an animation moves.
     shadow: ?Shadow = null,
+    /// The shadows of CSS's `box-shadow` list after `shadow`, each painted
+    /// under the one before it. Few elements have more than one shadow, so
+    /// the list is out of line, and the slice must outlive the frame's
+    /// paint, as `backgrounds` must.
+    more_shadows: []const Shadow = &.{},
     /// A background that changes along a line, drawn in place of
     /// `background`.
     gradient: ?Gradient = null,
@@ -1284,6 +1304,58 @@ pub const Box = struct {
     /// Where a cell's content sits in its rows: CSS's `vertical-align` on a
     /// cell. An element inside a paragraph takes `Ui.alignInline` instead.
     vertical_align: VerticalAlign = .baseline,
+    /// The fields that `with` put over the box, which a sheet read at run
+    /// time takes as the element's own declarations even where they hold
+    /// zui's default, as CSS takes a style attribute (css-cascade-5
+    /// §style-attr). A field outside it is the element's own where it
+    /// differs from its default: a box literal fills every field it does
+    /// not name with the default, so the value alone cannot tell a field
+    /// written at its default from one left. `attachedBit` names the bits.
+    ///
+    /// Bytes, not one integer, so that the set fills the six bytes at the
+    /// end of the box that its alignment would leave empty, and the box
+    /// keeps its size.
+    attached: Attached = .empty,
+
+    /// One bit for each entry of `attachable`.
+    pub const Attached = std.bit_set.Array(u8, attachable.len);
+
+    /// The fields that a sheet read at run time sets, and the parts of the
+    /// border, which it sets one by one, in the order of the bits of
+    /// `Attached`. The fields of one entry share a bit, as `width_offset`
+    /// holds a part of the width.
+    ///
+    /// A field that holds an optional, such as `shadow` or `grid`, has no
+    /// entry: any value but null is one the element set, so it holds over a
+    /// sheet's rule with no bit, and null leaves it to the sheet. Without
+    /// them the set fits in the box's spare bytes.
+    pub const attachable = [_][]const []const u8{
+        &.{"direction"},                 &.{"align_main"},       &.{"align_cross"},      &.{ "width", "width_offset" },
+        &.{ "height", "height_offset" }, &.{"padding"},          &.{"gap"},              &.{"line_gap"},
+        &.{"reverse"},                   &.{"wrap"},             &.{"align_content"},    &.{"align_self"},
+        &.{"flex"},                      &.{"order"},            &.{"margin"},           &.{"min_width"},
+        &.{"max_width"},                 &.{"min_height"},       &.{"max_height"},       &.{"aspect_ratio"},
+        &.{"box_sizing"},                &.{"justify_self"},     &.{"background"},       &.{"border.widths"},
+        &.{"border.color"},              &.{"border.styles"},    &.{"border.colors"},    &.{"radius"},
+        &.{"opacity"},                   &.{"backgrounds"},      &.{"filter"},           &.{"backdrop_filter"},
+        &.{"blend"},                     &.{"transform_origin"}, &.{"transform_style"},  &.{"perspective_origin"},
+        &.{"backface_visibility"},       &.{"cursor"},           &.{ "clip", "scroll" }, &.{"display"},
+        &.{"position"},                  &.{"float"},            &.{"clear"},            &.{"table_layout"},
+        &.{"border_collapse"},           &.{"border_spacing"},   &.{"vertical_align"},
+    };
+
+    /// The bit of `attached` that stands for `path`, a field of the box or
+    /// a part of its border as `border.color`, or null for a field that no
+    /// sheet sets, such as `id` or `hover`, or that holds an optional.
+    pub fn attachedBit(comptime path: []const u8) ?usize {
+        return comptime bit: {
+            @setEvalBranchQuota(walk_quota * 4);
+            for (attachable, 0..) |entry, i| {
+                for (entry) |name| if (std.mem.eql(u8, name, path)) break :bit i;
+            }
+            break :bit null;
+        };
+    }
 
     /// Whether the element declares a position or a level, which is whether
     /// the tape keeps a `Tape.Position` for it.
@@ -1319,7 +1391,12 @@ pub const Box = struct {
     /// a `display` other than zui's default, a float, a clear, the length a
     /// percent size adds, a span, which no sheet can give a cell whose
     /// `display` a sheet sets, and a `caption_side` or `empty_cells`, which
-    /// the elements inside take.
+    /// the elements inside take. Every field that `Tape.Flexbox.init`
+    /// reads is here, the table's and `vertical_align` too, since a sheet
+    /// can make a table or a cell of an element whose body declared them,
+    /// and only a kept record hands them to the cascade. The test "a field
+    /// that changes a box's record is one whose predicate keeps the record"
+    /// in Tape.zig fails when one is left out.
     pub inline fn isFlexbox(box: Box) bool {
         return box.display != .flex or box.align_cross == .baseline or box.align_cross == .last_baseline or box.reverse or box.wrap != .nowrap or box.line_gap != 0 or box.align_content != .stretch or
             box.align_self != .auto or box.flex.grow != 0 or box.flex.shrink != 0 or box.flex.basis != .auto or
@@ -1327,7 +1404,9 @@ pub const Box = struct {
             box.min_height != .auto or box.max_height != .auto or box.aspect_ratio != 0 or box.box_sizing != .border_box or
             box.float != .none or box.clear != .none or box.width_offset != 0 or box.height_offset != 0 or
             box.gap_percent != 0 or box.line_gap_percent != 0 or
-            box.column_span != 1 or box.row_span != 1 or box.caption_side != null or box.empty_cells != null;
+            box.column_span != 1 or box.row_span != 1 or box.caption_side != null or box.empty_cells != null or
+            box.table_layout != .auto or box.border_collapse != .separate or !std.meta.eql(box.border_spacing, BorderSpacing{}) or
+            box.vertical_align != .baseline;
     }
 
     /// Whether the element declares any of CSS grid, which is whether the
@@ -1352,10 +1431,11 @@ pub const Box = struct {
             (box.states.contains(.disabled) and box.disabled.gradient != null) or box.hasEffect()) and box.display != .contents;
     }
 
-    /// Whether the element paints anything of `style/paint.zig`: a border
-    /// that is not solid, an outline, background layers, or an effect.
+    /// Whether the element paints anything of `style/paint.zig`, or more
+    /// than one shadow: a border that is not solid, an outline, background
+    /// layers, shadows past the first, or an effect.
     pub inline fn hasEffect(box: Box) bool {
-        return !box.border.styles.isSolid() or box.border.colors != null or box.outline != null or box.backgrounds.len != 0 or box.isGroup();
+        return !box.border.styles.isSolid() or box.border.colors != null or box.outline != null or box.backgrounds.len != 0 or box.more_shadows.len != 0 or box.isGroup();
     }
 
     /// Whether what the element and everything inside it paint draws into a
@@ -1366,12 +1446,14 @@ pub const Box = struct {
     }
 
     /// Whether the element declares a transform, a 3D transform style, a
-    /// perspective, a hidden back, a transition or an animation, which is
+    /// perspective, a hidden back, a transition, an animation, or an origin
+    /// for a transform or a perspective that a sheet may give it, which is
     /// whether the tape keeps a `Tape.Transform` for it. One that makes no
     /// box of its own has nothing to transform or animate.
     pub inline fn hasTransform(box: Box) bool {
         return (box.transform != null or box.transform_style != .flat or box.perspective != null or
-            box.backface_visibility != .visible or box.transition != null or box.animation != null) and box.display != .contents;
+            box.backface_visibility != .visible or box.transition != null or box.animation != null or
+            !std.meta.eql(box.transform_origin, Origin{}) or !std.meta.eql(box.perspective_origin, Origin{})) and box.display != .contents;
     }
 
     /// Whether the element clips its children, which is whether the tape
@@ -1397,13 +1479,31 @@ pub const Box = struct {
     /// fields the partial sets change: `.with(.{ .border = .{ .color = c } })`
     /// keeps the box's border widths. Every other field is replaced whole.
     ///
+    /// The fields the partial sets join `attached`, so that each holds over
+    /// a sheet's normal rule even at zui's default, as a style attribute
+    /// does.
+    ///
     /// A merge whose values are all known at compile time folds into one
     /// constant where the compiler evaluates it: in a container-level
     /// declaration, or behind `comptime` in a body. Inline, so that a merge
     /// in a body with a partial known only at run time writes only the
     /// fields it sets.
     pub inline fn with(box: Box, partial: Partial(Box)) Box {
-        return overlay(Box, box, partial);
+        @setEvalBranchQuota(walk_quota * 4 * @typeInfo(Box).@"struct".field_names.len);
+        var result = overlay(Box, box, partial);
+        var attached = box.attached;
+        inline for (@typeInfo(Box).@"struct".field_names, @typeInfo(Box).@"struct".field_types) |name, Field| {
+            if (comptime Field == Border) {
+                inline for (@typeInfo(Border).@"struct".field_names) |part| {
+                    if (comptime attachedBit(name ++ "." ++ part)) |bit| if (@field(partial.border, part) != null) attached.set(bit);
+                }
+            } else if (comptime !isStyles(Field)) {
+                if (comptime attachedBit(name)) |bit| if (@field(partial, name) != null) attached.set(bit);
+            }
+        }
+        if (partial.attached) |more| attached = attached.unionWith(more);
+        result.attached = attached;
+        return result;
     }
 };
 
@@ -1417,7 +1517,7 @@ pub const Box = struct {
 /// `docs/research/css-engine.md` designs. A change of the size sets this
 /// number in the commit that makes it, and the commit says why. The number
 /// holds on a 64-bit target, where a pointer takes 8 bytes.
-const box_size = 752;
+const box_size = 768;
 
 comptime {
     if (@sizeOf(usize) == 8 and @sizeOf(Box) != box_size) @compileError(std.fmt.comptimePrint(
@@ -1698,7 +1798,12 @@ test "a box points at its grid lines, its insets and its outline, which a partia
     // A partial that sets none keeps what the box points at, and one that
     // sets a placement replaces it whole, as it replaced the value whole
     // when the box held it.
-    try std.testing.expectEqual(base, base.with(.{ .padding = .all(2) }).with(.{ .padding = .all(0) }));
+    var padded = base.with(.{ .padding = .all(2) }).with(.{ .padding = .all(0) });
+    // The padding the partials set is the element's own, which `attached`
+    // names.
+    try std.testing.expect(padded.attached.isSet(Box.attachedBit("padding").?));
+    padded.attached = .empty;
+    try std.testing.expectEqual(base, padded);
     const moved = base.with(.{ .grid_column = &.lines(2, 4), .grid_row = &.span(2), .inset = &.{ .left = .{ .fixed = 1 } } });
     try std.testing.expectEqual(grid.Placement.lines(2, 4), moved.grid_column.?.*);
     try std.testing.expectEqual(grid.Placement.span(2), moved.grid_row.?.*);

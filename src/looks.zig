@@ -240,9 +240,9 @@ fn recolorFragments(segment: *scene.Segment, first: u32, count: usize, look: Tap
 
 /// Rewrites the glyph records of the texts and icons inside element `node`
 /// of view `index` that take their color from the element or from one
-/// around it, each to the color it shows now. `state` is what the pointer
-/// and the keyboard are doing to element `node`. Returns whether a record
-/// changed.
+/// around it, each to the color it shows now, those of the views mounted
+/// inside it among them. `state` is what the pointer and the keyboard are
+/// doing to element `node`. Returns whether a record changed.
 fn tintInside(core: *Core, index: u32, node: u32, state: State) bool {
     const views = core.views.slice();
     const tape = &views.items(.tape)[index];
@@ -252,7 +252,8 @@ fn tintInside(core: *Core, index: u32, node: u32, state: State) bool {
     for (node + 1..nodes.items(.end)[node]) |n| {
         const payload = nodes.items(.payload)[n];
         switch (nodes.items(.kind)[n]) {
-            .box, .slot => {},
+            .box => {},
+            .slot => changed = tintSlot(core, index, @intCast(n), node, state) or changed,
             .text => {
                 const run = tape.texts.items[payload];
                 if (run.color_source > node) continue;
@@ -263,6 +264,94 @@ fn tintInside(core: *Core, index: u32, node: u32, state: State) bool {
                 const drawn = tape.icons.items[payload];
                 if (drawn.color_source > node or drawn.record == Tape.Target.no_record) continue;
                 const color = lookColor(core, tape, n, drawn.color_source, node, state) orelse drawn.color;
+                changed = recolor(segment.records.items, drawn.record, drawn.record + 1, color, alphaOf(tape, n)) or changed;
+            },
+        }
+    }
+    if (changed) segment.generation +%= 1;
+    return changed;
+}
+
+/// Rewrites the glyph records of the texts and icons of the view that slot
+/// `slot` of view `index` mounts, and of the views mounted in it, that take
+/// their color from the slot, after the look of element `looked` around the
+/// slot changed to `state`. A look inside the mounted view, nearer the
+/// text, colors it first, and an element between `looked` and the slot
+/// that set a text color keeps the look from it, as `color_source` keeps
+/// it inside one view. Out of line, as few elements with a look mount a
+/// view. Returns whether a record changed.
+noinline fn tintSlot(core: *Core, index: u32, slot: u32, looked: u32, state: State) bool {
+    const views = core.views.slice();
+    const tape = &views.items(.tape)[index];
+    if (slotSource(tape, slot) > looked) return false;
+    const around = slotLookColor(core, tape, slot, looked, state);
+    return tintMounted(core, tape.nodes.items(.payload)[slot], around);
+}
+
+/// The color the looks around slot `slot` of `tape` give the texts that
+/// take their color from it, nearest first, or null where none sets one.
+fn slotLookColor(core: *const Core, tape: *const Tape, slot: u32, looked: u32, state: State) ?Color {
+    if (tape.targetOf(slot)) |found| {
+        const target = &tape.targets.items[found];
+        if (target.flags.tints) {
+            if (colorOf(target.*, stateOf(core, tape.nodes.items(.key)[slot]))) |color| return color;
+        }
+    }
+    return lookColor(core, tape, slot, slotSource(tape, slot), looked, state);
+}
+
+/// The innermost element around slot `slot` of `tape` that set a text
+/// color with `Ui.styleText`, or the root, as `Tape.Text.color_source`
+/// names it for a text.
+fn slotSource(tape: *const Tape, slot: u32) u32 {
+    const parents = tape.nodes.items(.parent);
+    var at = parents[slot];
+    while (true) : (at = parents[at]) {
+        if (std.sort.binarySearch(Tape.Inherited, tape.inherited.items, at, orderRecord)) |i| {
+            if (tape.inherited.items[i].declared.color != null) return at;
+        }
+        if (parents[at] == at) return at;
+    }
+}
+
+fn orderRecord(node: u32, record: Tape.Inherited) std.math.Order {
+    return std.math.order(node, record.node);
+}
+
+/// Rewrites the records of the texts and icons of view `row` that take
+/// their color from its slot, to what a look inside the view gives them or
+/// else to `around`, or to their own color where neither sets one, and
+/// goes on into the views it mounts where no element sets a color between.
+fn tintMounted(core: *Core, row: u32, around: ?Color) bool {
+    const views = core.views.slice();
+    const tape = &views.items(.tape)[row];
+    // A root that set a text color itself keeps every look around the slot
+    // from what is inside it.
+    if (std.sort.binarySearch(Tape.Inherited, tape.inherited.items, @as(u32, 0), orderRecord)) |i| {
+        if (tape.inherited.items[i].declared.color != null) return false;
+    }
+    const segment = &core.scene.segments.items[views.items(.segment)[row]];
+    const nodes = tape.nodes.slice();
+    var changed = false;
+    for (0..nodes.len) |n| {
+        const payload = nodes.items(.payload)[n];
+        switch (nodes.items(.kind)[n]) {
+            .box => {},
+            .slot => {
+                if (slotSource(tape, @intCast(n)) != 0) continue;
+                const color = slotLookColor(core, tape, @intCast(n), 0, stateOf(core, nodes.items(.key)[0])) orelse around;
+                changed = tintMounted(core, payload, color) or changed;
+            },
+            .text => {
+                const run = tape.texts.items[payload];
+                if (run.color_source != 0) continue;
+                const color = lookColor(core, tape, n, 0, 0, stateOf(core, nodes.items(.key)[0])) orelse around orelse run.color;
+                changed = recolor(segment.records.items, run.first_record, run.end_record, color, alphaOf(tape, n)) or changed;
+            },
+            .icon => {
+                const drawn = tape.icons.items[payload];
+                if (drawn.color_source != 0 or drawn.record == Tape.Target.no_record) continue;
+                const color = lookColor(core, tape, n, 0, 0, stateOf(core, nodes.items(.key)[0])) orelse around orelse drawn.color;
                 changed = recolor(segment.records.items, drawn.record, drawn.record + 1, color, alphaOf(tape, n)) or changed;
             },
         }
@@ -692,6 +781,51 @@ test "a look's color reaches the texts and icons that take their color from arou
     // The body ran for the first frame, and for the click in an event pass
     // and then to render. The hover and the press ran nothing.
     try testing.expectEqual(3, runs);
+}
+
+/// A button whose look colors a label in a view it mounts, beside a view
+/// that sets a text color of its own.
+const Mounting = struct {
+    pub const Props = struct {};
+
+    const ink: Color = .rgb(0x101010);
+    const lit: Color = .rgb(0x2080f0);
+    const own: Color = .rgb(0x00ff00);
+
+    pub fn render(_: *Mounting, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(10) });
+        defer ui.close(root);
+        ui.styleText(.{ .color = ink, .size = 10 });
+        const button = ui.open(.{ .id = .named("button"), .direction = .row, .gap = 4, .padding = .all(4), .hover = .{ .color = lit }, .clickable = true });
+        defer ui.close(button);
+        _ = ui.mount(Label, .{ .color = null }, .{ .id = .named("plain") });
+        _ = ui.mount(Label, .{ .color = own }, .{ .id = .named("own") });
+    }
+
+    const Label = struct {
+        pub const Props = struct { color: ?Color };
+
+        pub fn render(_: *Label, ui: *Ui, props: Label.Props) !void {
+            const root = ui.open(.{});
+            defer ui.close(root);
+            if (props.color) |color| ui.styleText(.{ .color = color });
+            ui.write("a", .{});
+        }
+    };
+};
+
+test "a look's color reaches the texts of a view mounted inside the element, and not one that sets its own" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Mounting, .{}, .{ .size = .{ .w = 200, .h = 60 } });
+    const M = Mounting;
+    var buffer: [4]Color = undefined;
+    try testing.expectEqualSlices(Color, &.{ M.ink, M.own }, try glyphColors(driver, &buffer));
+    try driver.hover(.{ .id = .named("button") });
+    try testing.expectEqualSlices(Color, &.{ M.lit, M.own }, try glyphColors(driver, &buffer));
+    try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
+    try driver.leave();
+    try testing.expectEqualSlices(Color, &.{ M.ink, M.own }, try glyphColors(driver, &buffer));
 }
 
 test "a look's color fades with the opacity around the text" {

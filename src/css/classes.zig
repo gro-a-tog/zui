@@ -45,9 +45,10 @@
 //! custom property that another rule declares, another class's included,
 //! depends on where the element sits, so its `var()` waits for the cascade.
 //! A `var()` whose value is the guaranteed-invalid value makes its property
-//! invalid at computed-value time, which CSS treats as `unset`: the class
-//! then leaves the property's fields to what lies under it, having no
-//! initial values of its own.
+//! invalid at computed-value time, which CSS treats as `unset`
+//! (css-variables-1 §invalid-variables): the class sets a property that
+//! does not inherit to its initial value, and gives an inherited one back
+//! to the element's parent with `Class.inherits`, over any class under it.
 //!
 //! A class reads each property that `style.Box` holds a field for, and
 //! the longhands of the properties whose fields depend on each other into
@@ -57,8 +58,11 @@
 //! means one thing in either. A longhand whose field depends on what the
 //! class does not say, such as `row-gap` with no `flex-direction` or a
 //! template with no `display: grid`, waits with the reason `context`, and
-//! the run-time cascade, which knows, takes it. A class sets a field whole,
-//! so a longhand such as `margin-top` gives the other sides zui's defaults.
+//! the run-time cascade, which knows, takes it. A longhand such as
+//! `margin-top` gives the other sides zui's defaults in the class's own
+//! field, and `Class.parts` names the sides it set, so that `Class.with`
+//! puts it over another class on that side alone, as CSS cascades each
+//! longhand on its own.
 //!
 //! `compile` does at run time what `sheet` does in the compiler, for a
 //! sheet that `Sheet.parse` read, so that a tool can count what real
@@ -97,20 +101,169 @@ pub const Class = struct {
     box: style.Partial(style.Box) = .{},
     text: style.Inherited = .{},
     line: Line = .{},
+    /// The sides and parts of the box's fields that the class's
+    /// declarations set, each of which is a longhand of CSS: a class that
+    /// sets `margin-top` alone goes over another class's margin on that
+    /// side alone.
+    parts: Parts = .empty,
+    /// The inherited properties the class gives back to the element's
+    /// parent, as a `var()` that fails does to an inherited property: null
+    /// in `text` or `line`, and still over a class under it.
+    inherits: Inherits = .empty,
+
+    /// A side or a part of a field of the box that a longhand
+    /// of CSS sets on its own.
+    pub const Part = enum {
+        padding_top,
+        padding_right,
+        padding_bottom,
+        padding_left,
+        margin_top,
+        margin_right,
+        margin_bottom,
+        margin_left,
+        border_top_width,
+        border_right_width,
+        border_bottom_width,
+        border_left_width,
+        flex_grow,
+        flex_shrink,
+        flex_basis,
+    };
+    pub const Parts = std.EnumSet(Part);
+
+    /// An inherited property, of `text` or of `line`.
+    pub const Inheritable = enum { font, weight, size, line_height, color, text_align, direction };
+    pub const Inherits = std.EnumSet(Inheritable);
 
     /// The class with `over` put over it, field by field, as `style.merge`
-    /// puts one partial over another.
+    /// puts one partial over another, and side by side inside a field that
+    /// `over` set some sides of, as CSS cascades each longhand on its own.
     pub inline fn with(class: Class, over: Class) Class {
-        var result: Class = .{ .box = style.merge(style.Box, class.box, over.box), .text = class.text, .line = class.line };
+        var result: Class = .{
+            .box = style.merge(style.Box, class.box, over.box),
+            .text = class.text,
+            .line = class.line,
+            .parts = class.parts.unionWith(over.parts),
+            .inherits = class.inherits,
+        };
+        const sides = .{ "top", "right", "bottom", "left" };
+        result.box.padding = mergeParts(geometry.Edges, class.box.padding, over.box.padding, over.parts, sides, .{ .padding_top, .padding_right, .padding_bottom, .padding_left });
+        result.box.margin = mergeParts(style.Margin, class.box.margin, over.box.margin, over.parts, sides, .{ .margin_top, .margin_right, .margin_bottom, .margin_left });
+        result.box.border.widths = mergeParts(geometry.Edges, class.box.border.widths, over.box.border.widths, over.parts, sides, .{ .border_top_width, .border_right_width, .border_bottom_width, .border_left_width });
+        result.box.flex = mergeParts(style.Flex, class.box.flex, over.box.flex, over.parts, .{ "grow", "shrink", "basis" }, .{ .flex_grow, .flex_shrink, .flex_basis });
         inline for (@typeInfo(style.Inherited).@"struct".field_names) |name| {
-            if (@field(over.text, name)) |value| @field(result.text, name) = value;
+            const property = @field(Inheritable, name);
+            if (@field(over.text, name)) |value| {
+                @field(result.text, name) = value;
+                result.inherits.remove(property);
+            } else if (over.inherits.contains(property)) {
+                @field(result.text, name) = null;
+                result.inherits.insert(property);
+            }
         }
         inline for (@typeInfo(Line).@"struct".field_names) |name| {
-            if (@field(over.line, name)) |value| @field(result.line, name) = value;
+            const property = std.meta.stringToEnum(Inheritable, name);
+            if (@field(over.line, name)) |value| {
+                @field(result.line, name) = value;
+                if (property) |inherited| result.inherits.remove(inherited);
+            } else if (property) |inherited| if (over.inherits.contains(inherited)) {
+                @field(result.line, name) = null;
+                result.inherits.insert(inherited);
+            };
+        }
+        return result;
+    }
+
+    /// The field `over` with the parts it does not set taken from `under`,
+    /// or `over` whole when it sets every part or names none, as a
+    /// shorthand or a value set in Zig does.
+    inline fn mergeParts(comptime T: type, under: ?T, over: ?T, set: Parts, comptime names: anytype, comptime tags: anytype) ?T {
+        const top = over orelse return under;
+        const bottom = under orelse return over;
+        const all: Parts = comptime parts: {
+            var each: Parts = .empty;
+            for (tags) |tag| each.insert(tag);
+            break :parts each;
+        };
+        const named = set.intersectWith(all);
+        if (named.count() == 0 or named.eql(all)) return top;
+        var result = bottom;
+        inline for (names, tags) |name, tag| {
+            if (set.contains(tag)) @field(result, name) = @field(top, name);
         }
         return result;
     }
 };
+
+/// A box of CSS's initial values where they differ from zui's defaults
+/// (css-flexbox-1 §flex-direction-property, §align-items-property,
+/// §flex-shrink-property, css-sizing-3 §box-sizing), which a class gives a
+/// property whose `var()` fails.
+const initial_box: style.Box = .{ .direction = .row, .align_cross = .stretch, .flex = .{ .shrink = 1 }, .box_sizing = .content_box };
+
+/// The initial value of longhand `name`, or null for one that keeps no
+/// value of its own here, such as a grid's template, which the class then
+/// leaves to what lies under it.
+fn initialLonghand(comptime name: Longhands.Name) @FieldType(Longhands, @tagName(name)) {
+    return switch (name) {
+        .row_gap, .column_gap => .{},
+        .flex_grow => 0,
+        .flex_shrink => 1,
+        .flex_basis => .auto,
+        .margin_top, .margin_right, .margin_bottom, .margin_left => .zero,
+        .inset_top, .inset_right, .inset_bottom, .inset_left => .auto,
+        .overflow_x, .overflow_y => .visible,
+        .border_top_style, .border_right_style, .border_bottom_style, .border_left_style => .none,
+        .border_top_color, .border_right_color, .border_bottom_color, .border_left_color => @as(?Color, null),
+        else => null,
+    };
+}
+
+/// `edges` with the sides of `parts` that `tags` name, top, right, bottom
+/// and left, at 0.
+fn zeroParts(edges: geometry.Edges, parts: Class.Parts, tags: [4]Class.Part) geometry.Edges {
+    var result = edges;
+    inline for (.{ "top", "right", "bottom", "left" }, tags) |side, tag| {
+        if (parts.contains(tag)) @field(result, side) = 0;
+    }
+    return result;
+}
+
+/// The parts of the box's fields that a declaration of `property` sets,
+/// in a horizontal writing mode that reads left to right, where a logical
+/// side is a physical one (css-logical-1 §box).
+fn partsOf(property: []const u8) Class.Parts {
+    const eql = std.mem.eql;
+    if (eql(u8, property, "flex")) return .initMany(&.{ .flex_grow, .flex_shrink, .flex_basis });
+    if (eql(u8, property, "flex-grow")) return .initOne(.flex_grow);
+    if (eql(u8, property, "flex-shrink")) return .initOne(.flex_shrink);
+    if (eql(u8, property, "flex-basis")) return .initOne(.flex_basis);
+    if (eql(u8, property, "border") or eql(u8, property, "border-width")) return sidesOf("", .{ .border_top_width, .border_right_width, .border_bottom_width, .border_left_width });
+    if (std.mem.startsWith(u8, property, "border-") and std.mem.endsWith(u8, property, "-width")) {
+        return sidesOf(property["border-".len .. property.len - "-width".len], .{ .border_top_width, .border_right_width, .border_bottom_width, .border_left_width });
+    }
+    for ([_]struct { []const u8, [4]Class.Part }{
+        .{ "padding", .{ .padding_top, .padding_right, .padding_bottom, .padding_left } },
+        .{ "margin", .{ .margin_top, .margin_right, .margin_bottom, .margin_left } },
+    }) |field| {
+        if (eql(u8, property, field[0])) return sidesOf("", field[1]);
+        if (std.mem.startsWith(u8, property, field[0]) and property.len > field[0].len and property[field[0].len] == '-') return sidesOf(property[field[0].len + 1 ..], field[1]);
+    }
+    return .empty;
+}
+
+/// The parts of `parts`, top, right, bottom and left, that the sides
+/// `name` names: every side for an empty name, two for `block` or
+/// `inline`, and one for a side or a logical side.
+fn sidesOf(name: []const u8, parts: [4]Class.Part) Class.Parts {
+    const eql = std.mem.eql;
+    if (name.len == 0) return .initMany(&parts);
+    if (eql(u8, name, "block")) return .initMany(&.{ parts[0], parts[2] });
+    if (eql(u8, name, "inline")) return .initMany(&.{ parts[3], parts[1] });
+    const side = sideOf(name) orelse return .empty;
+    return .initOne(parts[@backingInt(side)]);
+}
 
 /// What a class says of lines, null where it says nothing: where a
 /// paragraph puts each of its lines, which `Ui.openParagraph` takes in its
@@ -441,7 +594,7 @@ pub const Unmapped = struct {
         /// zui maps no field from the property yet.
         property,
         /// zui maps the property, but not this value of it, such as
-        /// `max-content` or a second shadow.
+        /// `max-content`.
         value,
         /// A state's look cannot set the property or this value of it,
         /// since a look runs no layout and keeps what it does not set: a
@@ -1086,9 +1239,13 @@ const Builder = struct {
     }
 
     /// What a declaration that is invalid at computed-value time does. CSS
-    /// makes it `unset`, and a class leaves the fields it maps to what lies
-    /// under the class.
+    /// makes it `unset` (css-variables-1 §invalid-variables): an inherited
+    /// property takes its parent's value, which the class gives back with
+    /// `Class.inherits`, and any other takes its initial value, which the
+    /// class sets over what lies under it. A state's look leaves the field
+    /// to the element's look at rest.
     fn unset(b: *Builder, class: usize, state: ?State, mapping: *const properties.Mapping) void {
+        @setEvalBranchQuota(20_000);
         const eql = std.mem.eql;
         const entry = &b.entries[class];
         const box = &entry.class.box;
@@ -1103,43 +1260,66 @@ const Builder = struct {
             }
             return;
         }
+        const parts = partsOf(mapping.property);
+        entry.class.parts.setUnion(parts);
         // A composed field takes its value from the longhands in `finish`.
         for (longhandsOf(mapping.property)) |name| switch (name) {
-            inline else => |tag| @field(entry.longhands, @tagName(tag)) = null,
+            inline else => |tag| @field(entry.longhands, @tagName(tag)) = initialLonghand(tag),
         };
-        // A border's longhand leaves the other half of the border alone.
-        if (eql(u8, mapping.property, "border-width")) {
-            box.border.widths = null;
+        // The sides of the padding and of a border's widths that the
+        // declaration names go to 0, and the rest stay.
+        if (std.mem.startsWith(u8, mapping.property, "padding")) {
+            box.padding = zeroParts(box.padding orelse .{}, parts, .{ .padding_top, .padding_right, .padding_bottom, .padding_left });
             return;
         }
+        if ((std.mem.startsWith(u8, mapping.property, "border-") and std.mem.endsWith(u8, mapping.property, "-width")) or eql(u8, mapping.property, "border-width")) {
+            box.border.widths = zeroParts(box.border.widths orelse .{}, parts, .{ .border_top_width, .border_right_width, .border_bottom_width, .border_left_width });
+            return;
+        }
+        // zui keeps no field for the initial `currentcolor` of a border,
+        // and a side's style or color is a longhand, set above.
         if (eql(u8, mapping.property, "border-color")) {
             box.border.color = null;
             return;
         }
-        // The style, the color or the width of sides, and a side of the
-        // padding, leave the rest of the border and of the padding alone.
         if (std.mem.startsWith(u8, mapping.property, "border-") and
             (std.mem.endsWith(u8, mapping.property, "-style") or std.mem.endsWith(u8, mapping.property, "-color") or
-                std.mem.endsWith(u8, mapping.property, "-width") or sideOf(mapping.property["border-".len..]) != null)) return;
-        if (std.mem.startsWith(u8, mapping.property, "padding-")) return;
+                sideOf(mapping.property["border-".len..]) != null)) return;
         for (mapping.fields) |name| switch (mapping.target) {
-            .box => inline for (@typeInfo(style.Box).@"struct".field_names) |field| {
-                if (eql(u8, name, field)) {
+            .box => inline for (@typeInfo(style.Box).@"struct".field_names, @typeInfo(style.Box).@"struct".field_types) |field, Field| {
+                // These are composed from their longhands, and `grid`
+                // holds what other properties give a grid container too.
+                const is_composed = comptime for ([_][]const u8{ "grid", "grid_column", "grid_row", "inset", "margin", "flex" }) |composed| {
+                    if (std.mem.eql(u8, field, composed)) break true;
+                } else false;
+                if (!is_composed and eql(u8, name, field)) {
                     const slot = &@field(box, field);
                     if (comptime @typeInfo(@TypeOf(slot.*)) == .optional) {
-                        slot.* = null;
-                    } else {
-                        slot.* = .{};
+                        slot.* = @field(initial_box, field);
+                    } else inline for (@typeInfo(Field).@"struct".field_names) |part| {
+                        @field(slot.*, part) = @field(@field(initial_box, field), part);
                     }
                 }
             },
             .inherited => inline for (@typeInfo(style.Inherited).@"struct".field_names) |field| {
-                if (eql(u8, name, field)) @field(entry.class.text, field) = null;
+                if (eql(u8, name, field)) {
+                    @field(entry.class.text, field) = null;
+                    entry.class.inherits.insert(@field(Class.Inheritable, field));
+                }
             },
             .line => inline for (@typeInfo(Line).@"struct".field_names) |field| {
-                if (eql(u8, name, field)) @field(entry.class.line, field) = null;
+                if (eql(u8, name, field)) {
+                    @field(entry.class.line, field) = null;
+                    if (comptime std.meta.stringToEnum(Class.Inheritable, field)) |inherited| entry.class.inherits.insert(inherited);
+                }
             },
         };
+        // A line's properties that do not inherit start at their initial
+        // values.
+        if (mapping.target == .line) {
+            if (eql(u8, mapping.property, "vertical-align")) entry.class.line.vertical_align = .baseline;
+            if (eql(u8, mapping.property, "unicode-bidi")) entry.class.line.unicode_bidi = .normal;
+        }
     }
 
     fn skip(b: *Builder, index: u32, reason: Unmapped.Reason) void {
@@ -1169,7 +1349,8 @@ const Builder = struct {
             if (applyLook(box, lookOf(box, s), mapping.property, &values)) |reason| b.skip(index, reason);
             return;
         }
-        if (!b.apply(class, mapping.property, &values) or !values.isEnd()) b.skip(index, values.reason());
+        if (!b.apply(class, mapping.property, &values) or !values.isEnd()) return b.skip(index, values.reason());
+        b.entries[class].class.parts.setUnion(partsOf(mapping.property));
     }
 
     /// Gives a value's reader what the class knows: its own font size and
@@ -1228,12 +1409,14 @@ const Builder = struct {
                 .none => return .look,
             }
         } else if (eql(u8, property, "box-shadow")) {
+            // A look colors the first shadow alone.
             const shadow = switch (values.shadow() orelse return values.reason()) {
-                .one => |one| one,
+                .shadows => |list| if (list.more.len == 0) list.first else return .look,
                 .none => return .look,
             };
             const own = (box.shadow orelse return .look) orelse return .look;
-            if (!std.meta.eql(own.offset, shadow.offset) or own.blur != shadow.blur or own.spread != shadow.spread) return .look;
+            if (box.more_shadows) |more| if (more.len != 0) return .look;
+            if (!std.meta.eql(own.offset, shadow.offset) or own.blur != shadow.blur or own.spread != shadow.spread or own.inset != shadow.inset) return .look;
             look.shadow_color = shadow.color;
         } else if (eql(u8, property, "border")) {
             const parts = values.border() orelse return values.reason();
@@ -1298,10 +1481,16 @@ const Builder = struct {
         } else if (eql(u8, property, "background-image")) {
             setLonghand(entry, .background_image, values.images() orelse return false, values.declaration);
         } else if (eql(u8, property, "box-shadow")) {
-            box.shadow = switch (values.shadow() orelse return false) {
-                .one => |shadow| shadow,
-                .none => @as(?style.Shadow, null),
-            };
+            switch (values.shadow() orelse return false) {
+                .shadows => |list| {
+                    box.shadow = @as(?style.Shadow, list.first);
+                    box.more_shadows = list.more;
+                },
+                .none => {
+                    box.shadow = @as(?style.Shadow, null);
+                    box.more_shadows = &.{};
+                },
+            }
         } else if (eql(u8, property, "opacity")) {
             box.opacity = values.fraction() orelse return false;
         } else if (eql(u8, property, "border")) {
@@ -3305,31 +3494,51 @@ const Values = struct {
         return found;
     }
 
-    /// A value of `box-shadow` that zui draws: `none`, or one outer shadow
-    /// of two to four lengths and a color, the lengths together and before
-    /// or after the color, and nothing after it. `inset` and a second
-    /// shadow after a comma read as null. A shadow with no color takes
-    /// `currentcolor` (css-backgrounds-3 §box-shadow), which is the class's
-    /// own color, and waits for context when the class sets none.
+    /// A value of `box-shadow`: `none`, or a list of shadows apart by
+    /// commas, each of two to four lengths, a color and the keyword
+    /// `inset`, in any order with the lengths together (css-backgrounds-3
+    /// §box-shadow). A shadow with no color takes `currentcolor`, which is
+    /// the class's own color, and waits for context when the class sets
+    /// none.
     fn shadow(v: *Values) ?Shadowed {
         if (v.isKeyword("none")) return if (v.isEnd()) .none else null;
+        var read: [16]style.Shadow = undefined;
+        var len: usize = 0;
+        while (true) {
+            if (len == read.len) return null;
+            read[len] = v.oneShadow() orelse return null;
+            len += 1;
+            if (v.isEnd()) break;
+            if (!v.isDelim(',')) return null;
+        }
+        return .{ .shadows = .{ .first = read[0], .more = v.builder.keep(style.Shadow, read[1..len]) orelse return null } };
+    }
+
+    /// One shadow of a `box-shadow` list, up to the comma after it or the
+    /// end.
+    fn oneShadow(v: *Values) ?style.Shadow {
         var measures: [4]f32 = undefined;
         var count: usize = 0;
         var found_color: ?Color = null;
-        // How many lengths came before the color.
-        var before_color: usize = 0;
+        var inset = false;
+        // Whether a color or `inset` came after the lengths, which no
+        // length may follow.
+        var is_closed = false;
         while (v.peek()) |token| {
-            if (token.tag == .comma) return null;
+            if (token.tag == .comma) break;
             v.index += 1;
             if (v.signedLengthOf(token)) |measure| {
-                if (count == measures.len) return null;
-                if (found_color != null and before_color != 0) return null;
+                if (count == measures.len or is_closed) return null;
                 measures[count] = measure;
                 count += 1;
+            } else if (token.tag == .ident and tokenizer.eqlKeyword(v.textOf(token), "inset")) {
+                if (inset) return null;
+                inset = true;
+                is_closed = count != 0;
             } else {
                 if (found_color != null) return null;
                 found_color = v.colorOf(token) orelse return null;
-                before_color = count;
+                is_closed = count != 0;
             }
         }
         if (count < 2) return null;
@@ -3339,12 +3548,13 @@ const Values = struct {
             v.context = true;
             return null;
         });
-        return .{ .one = .{
+        return .{
             .offset = .{ .x = measures[0], .y = measures[1] },
-            .blur = blur,
-            .spread = if (count > 3) measures[3] else 0,
+            .blur = @floatCast(blur),
+            .spread = @floatCast(if (count > 3) measures[3] else 0),
             .color = shadow_color,
-        } };
+            .inset = inset,
+        };
     }
 
     /// A value of `display` zui lays out: one keyword, or the two of
@@ -4137,10 +4347,11 @@ const Layer = union(enum) {
     gradient: style.Gradient,
 };
 
-/// The value of `box-shadow`, as zui draws it.
+/// The value of `box-shadow`: no shadow, or the first of the list and
+/// those after it, as `style.Box.shadow` and `more_shadows` hold them.
 const Shadowed = union(enum) {
     none,
-    one: style.Shadow,
+    shadows: struct { first: style.Shadow, more: []const style.Shadow },
 };
 
 test "a sheet compiled in the compiler equals the same styles written in Zig" {
@@ -4190,6 +4401,8 @@ test "a sheet compiled in the compiler equals the same styles written in Zig" {
             .focus = .{ .border_color = .rgb(0xffffff) },
         },
         .text = .{ .color = .rgb(0xffffff), .size = 18, .weight = .semibold, .line_height = 24 },
+        // `padding` and `border` set every side of their fields.
+        .parts = .initMany(&.{ .padding_top, .padding_right, .padding_bottom, .padding_left, .border_top_width, .border_right_width, .border_bottom_width, .border_left_width }),
     };
     try std.testing.expectEqualDeep(written, app.class("card"));
     try std.testing.expectEqual(0, app.unmapped.len);
@@ -4200,7 +4413,9 @@ test "a sheet compiled in the compiler equals the same styles written in Zig" {
 
 test "a box built from a class equals the box written out" {
     const app = comptime sheet(".button { padding: 6px 12px; border-radius: 6px; background: #333 } .button:hover { background: #444 }");
-    const from_css = (style.Box{ .clickable = true }).with(app.class("button").box);
+    var from_css = (style.Box{ .clickable = true }).with(app.class("button").box);
+    // What the class set is the element's own, which `attached` names.
+    from_css.attached = .empty;
     const written: style.Box = .{
         .clickable = true,
         .padding = .symmetric(12, 6),
@@ -4356,16 +4571,17 @@ test "a class that sets only a border's color keeps the widths of the class unde
     try std.testing.expectEqual(style.Border{ .widths = .{ .top = 1, .right = 2, .bottom = 1, .left = 2 }, .color = .rgb(0xff0000) }, wide.border);
 }
 
-test "box-shadow maps one outer shadow with its color, and lists what zui cannot draw" {
+test "box-shadow maps a list of outer and inset shadows with their colors, and lists what zui cannot draw" {
     const app = comptime sheet(
         \\.raised { box-shadow: 0 4px 12px -2px rgba(0, 0, 0, 0.25) }
         \\.left { box-shadow: #123456 -3px 2px }
         \\.flat { box-shadow: none }
         \\.inset { box-shadow: inset 0 1px 2px black }
-        \\.two { box-shadow: 0 1px 2px black, 0 2px 4px black }
+        \\.two { box-shadow: 0 1px 2px black, 2px 2px 4px 1px red inset }
         \\.plain { box-shadow: 0 1px 2px }
         \\.split { box-shadow: 1px red 2px }
         \\.inked { color: #654321; box-shadow: 0 1px 2px }
+        \\.twice { box-shadow: inset inset 0 1px }
     );
     const raised: style.Shadow = .{ .offset = .{ .y = 4 }, .blur = 12, .spread = -2, .color = .rgba(0x00000040) };
     try std.testing.expectEqual(raised, app.class("raised").box.shadow.?.?);
@@ -4374,11 +4590,17 @@ test "box-shadow maps one outer shadow with its color, and lists what zui cannot
     // `none` takes away a shadow that a class under it gives.
     try std.testing.expectEqual(@as(?style.Shadow, null), app.class("flat").box.shadow.?);
     try std.testing.expectEqual(null, (style.Box{}).with(app.class("raised").with(app.class("flat")).box).shadow);
+    const inset: style.Shadow = .{ .offset = .{ .y = 1 }, .blur = 2, .color = .rgb(0x000000), .inset = true };
+    try std.testing.expectEqual(inset, app.class("inset").box.shadow.?.?);
+    // The first shadow of a list is `shadow`, and the rest follow it.
+    const two = app.class("two").box;
+    try std.testing.expectEqual(style.Shadow{ .offset = .{ .y = 1 }, .blur = 2, .color = .rgb(0x000000) }, two.shadow.?.?);
+    try std.testing.expectEqualSlices(style.Shadow, &.{.{ .offset = .{ .x = 2, .y = 2 }, .blur = 4, .spread = 1, .color = .rgb(0xff0000), .inset = true }}, two.more_shadows.?);
     // A shadow with no color takes the class's own, and waits for the
     // cascade in a class that sets none.
     const inked: style.Shadow = .{ .offset = .{ .y = 1 }, .blur = 2, .color = .rgb(0x654321) };
     try expectSome(?style.Shadow, inked, app.class("inked").box.shadow);
-    try expectReasons(app, &.{ .value, .value, .context, .value });
+    try expectReasons(app, &.{ .context, .value, .value });
 }
 
 test "linear-gradient maps two stops at any angle or side as a background, more as layers, and lists the rest" {
@@ -4648,7 +4870,7 @@ test "var() reads the custom properties of the class, then those of :root" {
     try std.testing.expectEqualStrings("border-width", app.sheet.propertyName(app.sheet.declarations[app.unmapped[0].declaration]));
 }
 
-test "a cycle or a missing custom property unsets the property" {
+test "a cycle or a missing custom property gives the property its initial value" {
     // css-variables-1 §using-variables and css-values-5 §substitution: every
     // custom property in a cycle is guaranteed-invalid, a fallback or not.
     const app = comptime sheet(
@@ -4662,8 +4884,8 @@ test "a cycle or a missing custom property unsets the property" {
         \\.b { border: 2px solid red; border-color: var(--nowhere); &:hover { background: blue; background: var(--nowhere) } }
     );
     const a = app.class("a");
-    try std.testing.expectEqual(null, a.box.padding);
-    try std.testing.expectEqual(null, a.box.gap);
+    try std.testing.expectEqual(geometry.Edges{}, a.box.padding.?);
+    try std.testing.expectEqual(0, a.box.gap.?);
     // A border's color goes back to what lies under the class and leaves
     // its widths, and a look's background goes back to the element's own.
     const b = app.class("b").box;
@@ -5297,4 +5519,54 @@ test "border styles, outlines, blend modes and filters map as css-backgrounds-3,
     try std.testing.expectEqualSlices(style.Filter, &.{ .{ .blur = 4 }, .{ .brightness = 1.5 }, .{ .hue_rotate = 90 }, .{ .grayscale = 1 } }, compiled.class("soft").box.filter.?);
     try std.testing.expectEqualSlices(style.Filter, &.{ .{ .blur = 6 }, .{ .saturate = 2 } }, compiled.class("frost").box.backdrop_filter.?);
     try std.testing.expectEqual(0, compiled.class("plain").box.filter.?.len);
+}
+
+/// Checks a class of `.a` with `.b` over it, as the test below compiles
+/// them: each side and part that `.b` sets is its own, and the rest
+/// stay `.a`'s.
+fn expectSidesMerged(merged: Class) !void {
+    const box = merged.box;
+    try std.testing.expectEqual(style.Margin{ .top = .{ .fixed = 4 }, .right = .{ .fixed = 10 }, .bottom = .{ .fixed = 10 }, .left = .{ .fixed = 10 } }, box.margin.?);
+    try std.testing.expectEqual(geometry.Edges{ .top = 10, .right = 10, .bottom = 10, .left = 2 }, box.padding.?);
+    try std.testing.expectEqual(geometry.Edges{ .top = 3, .right = 3, .bottom = 1, .left = 3 }, box.border.widths.?);
+    try std.testing.expectEqual(style.Flex{ .grow = 2, .shrink = 0, .basis = .{ .fixed = 4 } }, box.flex.?);
+}
+
+test "a class that sets one side goes over another class on that side alone, at compile time and at run time" {
+    const source =
+        \\.a { margin: 10px; padding: 10px; border-width: 3px; flex: 2 3 4px }
+        \\.b { margin-top: 4px; padding-inline-start: 2px; border-bottom-width: 1px; flex-shrink: 0 }
+    ;
+    const app = comptime sheet(source);
+    try expectSidesMerged(comptime app.class("a").with(app.class("b")));
+    var parsed = try Sheet.parse(std.testing.allocator, source, null);
+    defer parsed.deinit(std.testing.allocator);
+    var at_run_time = try compile(std.testing.allocator, &parsed);
+    defer at_run_time.deinit(std.testing.allocator);
+    try expectSidesMerged(at_run_time.classes[0].class.with(at_run_time.classes[1].class));
+    // A shorthand over a side sets every side.
+    const whole = comptime sheet(".s { margin-top: 4px } .w { margin: 1px }");
+    try std.testing.expectEqual(style.Margin.all(1), (comptime whole.class("s").with(whole.class("w"))).box.margin.?);
+}
+
+test "a var() that fails gives a class's property its initial value, or its inherited value for an inherited property (css-variables-1 §invalid-variables)" {
+    const source =
+        \\.a { padding: 10px; flex-direction: row; color: red; font-size: 20px }
+        \\.b { padding: var(--none); flex-direction: var(--none); color: var(--none); font-size: var(--none) }
+    ;
+    const app = comptime sheet(source);
+    var parsed = try Sheet.parse(std.testing.allocator, source, null);
+    defer parsed.deinit(std.testing.allocator);
+    var at_run_time = try compile(std.testing.allocator, &parsed);
+    defer at_run_time.deinit(std.testing.allocator);
+    for ([_]Class{ comptime app.class("a").with(app.class("b")), at_run_time.classes[0].class.with(at_run_time.classes[1].class) }) |merged| {
+        // `padding` and `flex-direction` are not inherited: their initial
+        // values, 0 and `row`.
+        try std.testing.expectEqual(geometry.Edges{}, merged.box.padding.?);
+        try std.testing.expectEqual(style.Direction.row, merged.box.direction.?);
+        // `color` and `font-size` inherit, so the class leaves them to the
+        // element's parent, over `.a`'s.
+        try std.testing.expectEqual(null, merged.text.color);
+        try std.testing.expectEqual(null, merged.text.size);
+    }
 }

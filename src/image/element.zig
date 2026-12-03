@@ -10,6 +10,11 @@
 //! record names whole texels. A tile at a rounded corner of the content box
 //! holds the corner's radius, which the renderer cuts it by.
 //!
+//! A picture drawn smaller than half its size draws the level of its
+//! mipmaps that `Store.uploadFor` picks for its size in device pixels, and
+//! one larger than the atlas a level that fits in it. Its records take that
+//! level's texels.
+//!
 //! It takes the atlas as `text/element.zig` takes its text system, as a
 //! pointer whose type is known, and the element's entry from its decor.
 
@@ -57,20 +62,20 @@ pub fn paint(
     const placed = fit.place(entry.fit, entry.position, size, content);
     const shown = scene.intersect(placed, content);
     if (!(shown.w > 0 and shown.h > 0)) return null;
-    if (!try store.upload(gpa, atlas, entry.picture, target)) return null;
+    const level = try store.uploadFor(gpa, atlas, entry.picture, placed.w * target.scale, placed.h * target.scale, target) orelse return null;
 
-    const columns, const rows = picture.tileCounts();
+    const columns, const rows = level.tileCounts();
     // Room for the records of every tile, and back for the elements after
     // this one, as `paintText` gives it back. Through `ensureTotalCapacity`:
     // one more call of `ensureUnusedCapacity` took it out of line, and text
     // then cost 1.7% more on the benchmark's grid of labels.
     try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + columns * rows + (nodes.len - n) + tape.decors.items.len);
-    const scale: geometry.Size = .{ .w = placed.w / size.w, .h = placed.h / size.h };
+    const scale: geometry.Size = .{ .w = placed.w / @as(f32, @floatFromInt(level.width)), .h = placed.h / @as(f32, @floatFromInt(level.height)) };
     for (0..rows) |row| {
-        const down = span(placed.y, placed.h, scale.h, row, picture.height, content.y, content.h) orelse continue;
+        const down = span(placed.y, placed.h, scale.h, row, level.height, content.y, content.h) orelse continue;
         for (0..columns) |column| {
-            const across = span(placed.x, placed.w, scale.w, column, picture.width, content.x, content.w) orelse continue;
-            const cell = picture.tiles[row * columns + column];
+            const across = span(placed.x, placed.w, scale.w, column, level.width, content.x, content.w) orelse continue;
+            const cell = level.tiles[row * columns + column];
             var record: scene.Record = .image(
                 .{ .x = across.start, .y = down.start, .w = across.length, .h = down.length },
                 .{ .x = cell.rect.x + across.first, .y = cell.rect.y + down.first, .w = across.texels, .h = down.texels },

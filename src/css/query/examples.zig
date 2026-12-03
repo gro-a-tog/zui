@@ -323,12 +323,13 @@ test "scroll-state queries, css-conditional-5 §scroll-state-container" {
     try testing.expect(!try styledHolds("scroll-state(scrollable: x)", true));
     try testing.expect(!try styledHolds("scroll-state(scrollable: none)", true));
     try testing.expect(try styledHolds("scroll-state((scrollable: bottom) and (not (scrollable: top)))", true));
-    // zui does not snap, and does not say whether a sticky element is
-    // stuck.
+    // zui does not snap, and a container that no inset moves is stuck
+    // nowhere.
     try testing.expect(try styledHolds("scroll-state(snapped: none)", true));
     try testing.expect(!try styledHolds("scroll-state(snapped: x)", true));
     try testing.expect(!try styledHolds("scroll-state(stuck: top)", true));
-    try testing.expect(!try styledHolds("not scroll-state(stuck: top)", true));
+    try testing.expect(try styledHolds("not scroll-state(stuck: top)", true));
+    try testing.expect(try styledHolds("scroll-state(stuck: none)", true));
     // Only a container whose type says `scroll-state` answers one, and a
     // size feature is no feature of one.
     try testing.expect(!try styledHolds("scroll-state(scrollable: bottom)", false));

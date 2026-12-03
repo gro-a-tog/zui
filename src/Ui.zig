@@ -471,8 +471,11 @@ fn textStyle(ui: *Ui) style.Inherited.Resolved {
 /// group, as when its props change, where a view whose body did not read
 /// it is restyled with no body.
 ///
-/// What a sheet gives the elements of the running body itself is not in
-/// it, since a sheet applies once the bodies have run.
+/// Inside the running body's own elements, it holds what the last restyle
+/// gave the innermost open element, a sheet's values among them. A sheet
+/// applies once the bodies have run, so when the restyle of this frame
+/// gives that element other values, the body runs again in the same frame
+/// and reads them.
 pub fn inherited(ui: *Ui) style.Inherited.Resolved {
     if (ui.err != null) return .{};
     const core = ui.core;
@@ -487,7 +490,27 @@ pub fn inherited(ui: *Ui) style.Inherited.Resolved {
 fn inheritedGroup(ui: *Ui) Allocator.Error!inherit.Group {
     const core = ui.core;
     const declared: inherit.Group = if (ui.scope_depth != 0) ui.currentGroup() else .defaults;
-    if (core.styles == null) return declared;
+    const styles = core.styles orelse return declared;
+    const opened = core.open.items;
+    if (opened.len > ui.base) {
+        const node = opened[opened.len - 1].node;
+        if (styles.groupAt(ui.current, node)) |group| {
+            if (ui.mode == .render) try styles.noteRead(core, ui.current, node, group);
+            return group;
+        }
+        // No restyle reached the element yet: the restyle of this frame
+        // compares what the body reads below with what it computes.
+        const below = try ui.declaredGroup();
+        if (ui.mode == .render) try styles.noteRead(core, ui.current, node, below);
+        return below;
+    }
+    return ui.declaredGroup();
+}
+
+/// The group the slot of the running body's view hands it, with what the
+/// body's own elements declared with `styleText` over it.
+fn declaredGroup(ui: *Ui) Allocator.Error!inherit.Group {
+    const core = ui.core;
     // The slot's group holds a sheet's values, and this body's elements go
     // over it.
     var group = core.handed.items[ui.current].group;
@@ -1492,7 +1515,7 @@ pub fn wasClicked(ui: *const Ui, node: Node) bool {
         .click => |key| key == ui.keyOf(node),
         .pointer => |delivered| delivered.target == ui.keyOf(node) and switch (delivered.event) {
             .click => |click| click.button == .left,
-            .drag => false,
+            .drag, .drop => false,
         },
         else => false,
     };
@@ -1505,7 +1528,7 @@ pub fn clicked(ui: *const Ui, node: Node) ?Pointer.Click {
     const delivered = ui.pointerEvent(node) orelse return null;
     return switch (delivered) {
         .click => |click| click,
-        .drag => null,
+        .drag, .drop => null,
     };
 }
 
@@ -1517,7 +1540,105 @@ pub fn dragged(ui: *const Ui, node: Node) ?Pointer.Drag {
     const delivered = ui.pointerEvent(node) orelse return null;
     return switch (delivered) {
         .drag => |drag| drag,
-        .click => null,
+        .click, .drop => null,
+    };
+}
+
+/// Makes `node` droppable: a drag that carries a payload drops it on the
+/// innermost droppable element under the pointer, `isDragOver` says so
+/// while it is over it, and `dropped` hands its body the payload. A
+/// droppable element takes the pointer, as a clickable one does. It is a
+/// call and not a field of `style.Box`, since every element pays for each
+/// field of the box and few are droppable.
+pub fn acceptDrops(ui: *Ui, node: Node) void {
+    // An event pass tests nothing against what its bodies declare.
+    if (ui.mode != .render or ui.err != null) return;
+    const index = @backingInt(node);
+    const targets = &ui.tape.targets;
+    if (ui.tape.targetOf(index)) |found| {
+        targets.items[found].flags.droppable = true;
+        return;
+    }
+    const target: Tape.Target = .{ .node = index, .flags = .{ .droppable = true }, .hover = .{}, .active = .{}, .focus = .{}, .key_context = .none };
+    // Called before the element's children, as it most often is, the
+    // target goes after every other.
+    var at = targets.items.len;
+    while (at != 0 and targets.items[at - 1].node > index) at -= 1;
+    targets.insert(ui.core.gpa, at, target) catch |err| {
+        ui.err = err;
+    };
+}
+
+/// Gives the drag of `node` a payload: `value`, which a droppable element's
+/// body takes with `dropped`. Call it in an event of the drag, such as its
+/// start, which `dragged` reports. Text is a `[]const u8` and files are a
+/// `Pointer.Files`, and the window keeps a copy of what they point at, so a
+/// drag of either that leaves the window goes on to other programs. A value
+/// of any other type is copied as its bytes, so what it points at must stay
+/// alive until the drop. A later call takes the place of an earlier one.
+pub fn carry(ui: *Ui, node: Node, value: anytype) void {
+    if (ui.mode != .event or ui.err != null) return;
+    // A string literal is text.
+    const T: type = comptime if (isText(@TypeOf(value))) []const u8 else @TypeOf(value);
+    const kept: T = value;
+    Pointer.carry(ui.core, ui.keyOf(node), Pointer.kindOf(T), Pointer.bytesOf(T, &kept)) catch |err| {
+        ui.err = err;
+    };
+}
+
+/// Whether a value of type `T` is UTF-8 that `carry` takes as text: a slice
+/// of bytes, or a pointer to an array of them, as a string literal is.
+fn isText(comptime T: type) bool {
+    const info = @typeInfo(T);
+    if (info != .pointer) return false;
+    const child = info.pointer.child;
+    return switch (info.pointer.size) {
+        .slice => child == u8,
+        .one => @typeInfo(child) == .array and @typeInfo(child).array.child == u8,
+        else => false,
+    };
+}
+
+/// Names `node`, an anchored element this body declares while the drag of
+/// one of its elements carries a payload, as what shows the payload: it
+/// follows the pointer from where it was placed for the rest of the drag,
+/// with no body run, and takes no pointer, so that the pointer reaches the
+/// element a drop would land on under it.
+pub fn dragPreview(ui: *Ui, node: Node) void {
+    if (ui.mode != .render or ui.err != null) return;
+    Pointer.setPreview(ui.core, .{ .view = ui.core.views.items(.key)[ui.current], .element = ui.keyOf(node) });
+}
+
+/// Asks that `node`, an anchored element this body declares, show in a
+/// pop-up window of its own, which the system may place past the window's
+/// edges, where the platform opens pop-ups. An anchored element that fits
+/// on no side inside its window becomes one without asking. Its input
+/// reaches this body as the window's does.
+pub fn popOut(ui: *Ui, node: Node) void {
+    if (ui.mode != .render or ui.err != null) return;
+    Layer.askPopup(ui.core, ui.core.views.items(.key)[ui.current], ui.keyOf(node));
+}
+
+/// Whether a drag that carries a value of type `T` is over `node`, which
+/// `acceptDrops` made droppable, and a release now would drop it there. A
+/// body that asks this runs again when the answer may have changed, as
+/// `isHovered` does.
+pub fn isDragOver(ui: *Ui, node: Node, comptime T: type) bool {
+    if (ui.err != null) return false;
+    ui.watch(.{ .hover = true });
+    return ui.core.pointer.isDragOver(ui.keyOf(node), Pointer.kindOf(T));
+}
+
+/// The payload that the event this body runs for dropped on `node`, when
+/// it is a value of type `T`, as `carry` gave it or a drag from another
+/// program brought it. Text and files point into the window's copy, which
+/// holds until the event pass ends. Null for a payload of another type, for
+/// any other event, and whenever the body runs to render.
+pub fn dropped(ui: *const Ui, node: Node, comptime T: type) ?T {
+    const delivered = ui.pointerEvent(node) orelse return null;
+    return switch (delivered) {
+        .drop => |landed| if (landed.kind == Pointer.kindOf(T)) Pointer.payloadAs(&ui.core.pointer.payload, T) else null,
+        .click, .drag => null,
     };
 }
 
@@ -2114,6 +2235,8 @@ inline fn append(ui: *Ui, kind: Tape.Kind, declared: style.Box) Allocator.Error!
         try ui.appendTarget(target);
     }
     if (box.isSelectable()) try ui.appendSelectable(index, box.tag, box.classes, box.attributes, box.states);
+    // A text and an icon put no fields over a box.
+    if (kind == .box or kind == .slot) if (!box.attached.eql(.empty)) try ui.appendAttached(index, box.attached);
     if (box.isClip()) try ui.appendClip(index, key, box.scroll);
     if (box.hasDecor()) try ui.appendDecor(.init(index, box));
     if (box.isFlexbox()) try ui.appendFlexbox(.init(index, box));
@@ -2121,6 +2244,14 @@ inline fn append(ui: *Ui, kind: Tape.Kind, declared: style.Box) Allocator.Error!
     if (box.hasTransform()) try ui.appendTransform(.init(index, box));
     if (box.isPositioned()) try ui.appendPosition(.init(index, box), box.dismiss, box.autofocus);
     return .{ .index = index, .key = key };
+}
+
+/// Keeps which fields an element put over its box with `style.Box.with`.
+/// Out of line for the reason `appendTarget` is.
+noinline fn appendAttached(ui: *Ui, index: u32, fields: style.Box.Attached) Allocator.Error!void {
+    // Only a sheet reads it, and an event pass restyles nothing.
+    if (ui.mode == .event) return;
+    try ui.tape.declareAttached(ui.core.gpa, index, fields);
 }
 
 /// Keeps what an element declared of flexbox. Out of line for the reason

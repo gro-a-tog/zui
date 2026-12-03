@@ -16,10 +16,13 @@
 //! Every style rule of the sheet is filed, at the top, nested in another
 //! style rule, or inside `@media`, `@supports`, `@layer`, `@container` and
 //! the other group rules, whose conditions the cascade decides. A rule
-//! inside `@scope` is not filed: its `:scope` and `&` name the scoping root
-//! and its limits leave elements out, which the cascade adds. A
-//! `nested_declarations` rule has no selector of its own and applies to
-//! what the style rule around it matches.
+//! inside `@scope` is filed when `initScoped` has the scope, which `scope`
+//! parsed, and its entry names it, so that `check` reads its `:scope` and
+//! `&` against a scoping root and leaves out what the scope's limits
+//! leave out (css-cascade-6 §scoped-styles). Without the scope, as `init`
+//! has it, such a rule is not filed. A `nested_declarations` rule has no
+//! selector of its own and applies to what the style rule around it
+//! matches.
 //!
 //! A `@media`, `@supports`, `@container` or `@layer` rule nested in a style
 //! rule applies the declarations directly inside it to what that style rule
@@ -43,6 +46,7 @@ const Sheet = @import("../Sheet.zig");
 const selector = @import("../selector.zig");
 const tokenizer = @import("../tokenizer.zig");
 const Input = @import("Input.zig");
+const scope = @import("scope.zig");
 const Tape = @import("../../Tape.zig");
 const Index = @This();
 
@@ -67,6 +71,12 @@ parents: []const u32,
 /// The group rules nested in a style rule that hold declarations of their
 /// own, each of which has entries.
 nested_groups: std.bit_set.Dynamic,
+/// The `@scope` rules of the sheet.
+scopes: []const scope.Scope = &.{},
+/// For each rule, the innermost `@scope` around it, as an index into
+/// `scopes`, or `none`. Empty when the sheet has no scope, so that an entry
+/// stays as small as it was and matching tests one length.
+rule_scopes: []const u32 = &.{},
 /// The entries of every bucket, each bucket's in one run.
 order: []const u32,
 ids: Buckets,
@@ -154,6 +164,11 @@ pub const Lead = enum(u8) {
     parent,
     /// The element whose `:has()` holds the selector.
     anchor,
+    /// Of a list alone, never of a complex selector: the rules inside
+    /// `@scope`, whose selector that starts with a combinator relates to the
+    /// scoping root, which `&` there names, and one that does not stands
+    /// alone (css-cascade-6 §scope-syntax).
+    scope,
 };
 
 pub const Compound = struct {
@@ -219,7 +234,14 @@ const Key = struct {
 };
 
 pub fn init(gpa: Allocator, sheet: *const Sheet) Allocator.Error!Index {
-    var builder: Builder = .{ .gpa = gpa, .sheet = sheet };
+    return initScoped(gpa, sheet, &.{});
+}
+
+/// Files the rules of `sheet`, those inside `@scope` among them, with
+/// `scopes` as `scope.parse` returned them for the sheet. The index owns
+/// `scopes`.
+pub fn initScoped(gpa: Allocator, sheet: *const Sheet, scopes: []const scope.Scope) Allocator.Error!Index {
+    var builder: Builder = .{ .gpa = gpa, .sheet = sheet, .scopes = scopes };
     defer builder.deinitScratch();
     errdefer builder.deinitOutput();
     try builder.prepare();
@@ -237,6 +259,8 @@ pub fn deinit(index: *Index, gpa: Allocator) void {
     gpa.free(index.values);
     gpa.free(index.parents);
     index.nested_groups.deinit(gpa);
+    gpa.free(index.scopes);
+    gpa.free(index.rule_scopes);
     gpa.free(index.order);
     index.ids.deinit(gpa);
     index.classes.deinit(gpa);
@@ -260,6 +284,12 @@ pub fn stateBucket(index: *const Index, state: Tape.Selectable.State) []const u3
 /// The entries that every element checks.
 pub fn universalBucket(index: *const Index) []const u32 {
     return index.order[index.universal.start..index.universal.end];
+}
+
+/// The innermost `@scope` around rule `rule`, as an index into `scopes`,
+/// or `none`.
+pub fn scopeOf(index: *const Index, rule: u32) u32 {
+    return if (index.rule_scopes.len == 0) none else index.rule_scopes[rule];
 }
 
 /// Whether rule `rule` of the sheet applies declarations to the elements its
@@ -337,6 +367,25 @@ pub fn isAnswered(kind: selector.PseudoClass) bool {
     };
 }
 
+/// The innermost `@scope` rule among the open rules `open`, as an index
+/// into `scopes`, or `none` when `scopes` does not have it.
+fn innermostScope(scopes: []const scope.Scope, rules: []const Sheet.Rule, open: []const u32) u32 {
+    var depth = open.len;
+    while (depth > 0) {
+        depth -= 1;
+        const around = open[depth];
+        if (rules[around].kind != .at or rules[around].at != .scope) continue;
+        // `scope.parse` lists the scopes in the order of their rules.
+        const k = std.sort.binarySearch(scope.Scope, scopes, around, orderScope) orelse return none;
+        return @intCast(k);
+    }
+    return none;
+}
+
+fn orderScope(rule: u32, known: scope.Scope) std.math.Order {
+    return std.math.order(rule, known.rule);
+}
+
 const Builder = struct {
     gpa: Allocator,
     sheet: *const Sheet,
@@ -350,8 +399,12 @@ const Builder = struct {
     /// For each group rule in `nested_groups`, the style rule around it,
     /// whose selectors its entries take.
     owners: []u32 = &.{},
-    /// Rules inside `@scope`, which are not filed.
+    /// Rules inside `@scope`, which are filed only with `scopes`.
     is_scoped: std.bit_set.Dynamic = .{},
+    scopes: []const scope.Scope = &.{},
+    /// For each rule, the innermost `@scope` around it, as an index into
+    /// `scopes`, or `none`.
+    scope_of: []u32 = &.{},
     /// Each filed entry with its key, sorted by the key into `order`.
     filings: std.ArrayList(Filing) = .empty,
     /// A name with its escapes decoded.
@@ -362,11 +415,13 @@ const Builder = struct {
     fn deinitScratch(b: *Builder) void {
         b.gpa.free(b.owners);
         b.is_scoped.deinit(b.gpa);
+        if (b.scopes.len == 0) b.gpa.free(b.scope_of);
         b.filings.deinit(b.gpa);
         b.name.deinit(b.gpa);
     }
 
     fn deinitOutput(b: *Builder) void {
+        if (b.scopes.len != 0) b.gpa.free(b.scope_of);
         b.entries.deinit(b.gpa);
         b.gpa.free(b.complexes);
         b.compounds.deinit(b.gpa);
@@ -451,18 +506,27 @@ const Builder = struct {
         @memset(b.owners, none);
         b.is_scoped = try .initEmpty(b.gpa, rules.len);
         b.nested_groups = try .initEmpty(b.gpa, rules.len);
+        b.scope_of = try b.gpa.alloc(u32, rules.len);
+        @memset(b.scope_of, none);
         var open: std.ArrayList(u32) = .empty;
         defer open.deinit(b.gpa);
         for (rules, 0..) |rule, i| {
             while (open.items.len > 0 and rules[open.items[open.items.len - 1]].end <= i) open.items.len -= 1;
             b.parents[i] = none;
             var depth = open.items.len;
+            // Inside `@scope`, `&` stands for `:where(:scope)`, not for a
+            // style rule around the `@scope` (css-cascade-6 §scope-scope).
+            var is_past_scope = false;
             while (depth > 0) {
                 depth -= 1;
                 const around = open.items[depth];
-                if (rules[around].kind == .style and b.parents[i] == none) b.parents[i] = around;
-                if (rules[around].kind == .at and rules[around].at == .scope) b.is_scoped.set(i);
+                if (rules[around].kind == .style and b.parents[i] == none and !is_past_scope) b.parents[i] = around;
+                if (rules[around].kind == .at and rules[around].at == .scope) {
+                    b.is_scoped.set(i);
+                    is_past_scope = true;
+                }
             }
+            if (b.is_scoped.isSet(i)) b.scope_of[i] = innermostScope(b.scopes, rules, open.items);
             if (rule.end > i + 1) try open.append(b.gpa, @intCast(i));
         }
         // A rule comes after the style rule around it, whose own `parents`
@@ -493,8 +557,13 @@ const Builder = struct {
         @memset(b.complexes, .empty);
         for (b.sheet.rules, 0..) |rule, i| {
             if (rule.kind != .style) continue;
-            const lead: Lead = if (b.parents[i] != none) .parent else .none;
+            const lead: Lead = if (b.parents[i] != none) .parent else if (b.is_scoped.isSet(i)) .scope else .none;
             try b.fileList(rule.selectors, lead);
+        }
+        for (b.scopes) |known| {
+            if (known.is_invalid) continue;
+            try b.fileList(known.start, .none);
+            try b.fileList(known.limit, .none);
         }
     }
 
@@ -547,6 +616,7 @@ const Builder = struct {
         const lead: Lead = switch (list_lead) {
             .none => .none,
             .anchor => .anchor,
+            .scope => if (lead_combinator != null) .parent else .none,
             .parent => if (lead_combinator != null or !has_nesting) .parent else .none,
         };
         if (lead != .none) b.compounds.items[first].combinator = lead_combinator orelse .descendant;
@@ -591,14 +661,19 @@ const Builder = struct {
                 const index: u32 = @intCast(b.entries.items.len);
                 var entry: Entry = .{ .rule = @intCast(i), .selector = at };
                 const complex = b.complexes[at];
-                if (b.is_scoped.isSet(i) or complex.is_never) {
+                const in_scope = b.scope_of[i];
+                const is_out_of_scope = b.is_scoped.isSet(i) and (in_scope == none or b.scopes[in_scope].is_invalid);
+                if (is_out_of_scope or complex.is_never) {
                     try b.entries.append(b.gpa, entry);
                     continue;
                 }
                 const subject = b.compounds.items[complex.compounds.end - 1];
                 const key = b.keyOf(subject);
-                entry.is_full = complex.lead == .none and complex.compounds.len() == 1 and b.isOnlyKey(subject, key);
-                entry.is_shareable = b.isShareable(complex, 0);
+                // A scoped entry is checked whole, and a sibling that is a
+                // scoping root matches it where another does not.
+                const is_scoped = in_scope != none;
+                entry.is_full = !is_scoped and complex.lead == .none and complex.compounds.len() == 1 and b.isOnlyKey(subject, key);
+                entry.is_shareable = !is_scoped and b.isShareable(complex, 0);
                 entry.requires = b.userStatesOf(subject);
                 b.noteAncestors(&entry, complex);
                 try b.entries.append(b.gpa, entry);
@@ -734,6 +809,8 @@ const Builder = struct {
             .values = &.{},
             .parents = b.parents,
             .nested_groups = b.nested_groups,
+            .scopes = b.scopes,
+            .rule_scopes = if (b.scopes.len == 0) &.{} else b.scope_of,
             .order = order,
             .ids = .empty,
             .classes = .empty,
