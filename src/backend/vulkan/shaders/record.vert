@@ -321,16 +321,43 @@ void main() {
             float t0 = signed16(range_bytes.x | (range_bytes.y << 8)) / ramp_range_steps;
             float t1 = signed16(range_bytes.z | (range_bytes.w << 8)) / ramp_range_steps;
             float turn = float(page) / angle_steps;
-            inner = vec4(t0, t1, shape == 1u ? turn : (shape == 0u ? turn * 6.28318530717959 : turn), float(flags & 31u));
+            inner = vec4(t0, t1, shape == 1u ? turn : (shape == 0u ? turn * 6.28318530717959 : turn), float(flags & 63u));
             fill_end = vec4(end_color.rgb * end_color.a, end_color.a) * frame.opacity;
             band = vec4(0.0);
+            if ((flags & 32u) != 0u) {
+                // A ramp cut by a corner of its box, as
+                // `scene.Record.Ramp.Cut` says, keeps its corner, radius,
+                // reach and seams in `a`. Its own corners are square. The
+                // box that cuts it goes from that corner far past the
+                // ramp's other sides, rounded at that corner alone, as
+                // `RampShape` in `software/Renderer.zig` makes it: its
+                // center and half size go in `widths`, its radii in
+                // `radii`, the most of a pixel it covers in `limits.y`,
+                // and the seams in `band.x`.
+                uint corner = a.w & 3u;
+                vec2 outward = vec2(corner == 1u || corner == 2u ? 1.0 : -1.0, corner >= 2u ? 1.0 : -1.0);
+                float radius = float(a.x) * to_device;
+                vec2 near = center + outward * half_size + outward * vec2(a.y, a.z) * to_device;
+                vec2 extent = abs(center - outward * half_size - near);
+                vec2 cut_half = 2.0 * max(extent, vec2(radius)) + 1.0;
+                widths = vec4(near - outward * cut_half, cut_half);
+                radii = vec4(0.0);
+                radii[corner] = radius;
+                limits.y = coverageLimit(cut_half);
+                band = vec4(float((a.w >> 2u) & 15u), 0.0, 0.0, 0.0);
+            }
         }
         if (record_kind == kind_gradient) {
+            // The line goes across what the border surrounds and reaches
+            // its corners farthest along it. The direction divided by the
+            // line's length goes in `texel_bounds.xy`, where `record.frag`
+            // finds how far along the line each tile past that box starts.
             float angle = float(page) * (6.28318530717959 / angle_steps);
             vec2 direction = vec2(sin(angle), -cos(angle));
-            // The line reaches the corners farthest along it.
-            float line = max(abs(2.0 * half_size.x * direction.x) + abs(2.0 * half_size.y * direction.y), 1e-6);
-            along = dot(corner * frame.scale - center, direction / line) + 0.5;
+            vec2 tile = max(2.0 * inner.zw, 0.0);
+            float line = max(abs(tile.x * direction.x) + abs(tile.y * direction.y), 1e-6);
+            texel_bounds = vec4(direction / line, 0.0, 0.0);
+            along = dot(corner * frame.scale - inner.xy, texel_bounds.xy) + 0.5;
             vec4 end_tint = vec4(end_color.rgb * end_color.a, end_color.a);
             fill_end = end_tint * frame.opacity;
             band_end = (edge + end_tint * (1.0 - edge.a)) * frame.opacity;
@@ -455,10 +482,7 @@ void main() {
         // How far along its line the grown corner is, as for a flat quad.
         // It is affine in the plane, so the rasterizer's interpolation with
         // perspective gives it exactly at each pixel.
-        float angle = float(page) * (6.28318530717959 / angle_steps);
-        vec2 direction = vec2(sin(angle), -cos(angle));
-        float line = max(abs(2.0 * outer.z * direction.x) + abs(2.0 * outer.w * direction.y), 1e-6);
-        along = dot(grown * frame.scale - outer.xy, direction / line) + 0.5;
+        along = dot(grown * frame.scale - inner.xy, texel_bounds.xy) + 0.5;
     }
     cuts = uvec2(frame.plane + 3u, frame.half_planes);
     plane = grown * frame.scale;

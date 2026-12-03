@@ -696,17 +696,16 @@ fn drawRecord(renderer: *Renderer, record: Record, placement: Placement, scale: 
         },
         .gradient => {
             if (record.isRamp()) {
-                const quad: Quad = .init(record, box, scale);
+                const shape: RampShape = .init(record, box, scale);
                 const span: RampFill = .init(record, box, scale);
                 var it = renderer.pixelsInside(box.grown(0.5), clip);
                 while (it.next()) |pixel| {
-                    const outer, _ = quad.coverageAt(pixel.center);
-                    renderer.blend(pixel, span.colorAt(pixel.center) * splat4(outer) * opacity);
+                    renderer.blend(pixel, span.colorAt(pixel.center) * splat4(shape.coverageAt(pixel.center)) * opacity);
                 }
                 return;
             }
             const quad: Quad = .init(record, box, scale);
-            const gradient: Gradient = .init(record, box);
+            const gradient: Gradient = .init(record, box, scale);
             var it = renderer.pixelsInside(box.grown(0.5), clip);
             while (it.next()) |pixel| {
                 renderer.blend(pixel, quad.colorOver(pixel.center, gradient.colorAt(pixel.center)) * opacity);
@@ -814,8 +813,21 @@ fn drawPlaneItem(renderer: *Renderer, scene: *const Scene, item: PlaneItem, plac
                 }
             },
             .gradient => {
+                if (record.isRamp()) {
+                    // The span's `t` and its shape are measured in the
+                    // plane, as a quad's edge is.
+                    const shape: RampShape = .init(record, box, 1);
+                    const span: RampFill = .init(record, box, 1);
+                    while (it.next()) |pixel| {
+                        const local = planeAt(back, pixel.center) orelse continue;
+                        if (!holds(item.half_planes, local.point)) continue;
+                        const color = span.colorAt(local.point) * splat4(shape.coverageInPlane(local));
+                        if (color[3] > 0) renderer.blend(pixel, color * opacity);
+                    }
+                    continue;
+                }
                 const quad: Projected = .init(record);
-                const gradient: Gradient = .init(record, box);
+                const gradient: Gradient = .init(record, box, 1);
                 while (it.next()) |pixel| {
                     const local = planeAt(back, pixel.center) orelse continue;
                     if (!holds(item.half_planes, local.point)) continue;
@@ -1403,35 +1415,67 @@ const Quad = struct {
     }
 };
 
-/// The background of a gradient: its two colors, mixed along its line.
+/// The background of a gradient: its two colors, mixed along its line,
+/// which goes across what the border surrounds and starts again past it at
+/// each multiple of its size, as `scene.Record.Kind.gradient` says.
 const Gradient = struct {
-    /// The center of the record's rectangle, in device pixels.
+    /// The center of what the border surrounds, in the units of the box.
     center: Vec2,
     /// The direction of the line divided by its length, so that the dot
     /// product with a vector from `center` is how far along the line the
     /// vector reaches, as a share of the line.
     step: Vec2,
+    /// The top-left corner and the size of what the border surrounds, the
+    /// tile that repeats.
+    origin: Vec2,
+    tile: Vec2,
+    /// The first and the last tile, from the one at `origin`, that reach
+    /// into the record's rectangle along each axis.
+    first: Vec2,
+    last: Vec2,
     from: Premultiplied,
     to: Premultiplied,
 
-    fn init(record: Record, box: Box) Gradient {
+    fn init(record: Record, box: Box, scale: f32) Gradient {
         const turn: f32 = @as(f32, @floatFromInt(record.page)) / Record.angle_steps;
         const angle = turn * std.math.tau;
         const direction: Vec2 = .{ @sin(angle), -@cos(angle) };
-        const size = box.max - box.min;
+        var widths: [4]f32 = undefined;
+        for (&widths, record.b) |*width, b| width.* = @as(f32, @floatFromInt(b)) / Record.fixed_steps * scale;
+        const top, const right, const bottom, const left = widths;
+        const origin = box.min + @as(Vec2, .{ left, top });
+        // What the border surrounds, which a border wider than the box
+        // turns inside out, as the GPU renderers measure it.
+        const inside = box.max - box.min - @as(Vec2, .{ left + right, top + bottom });
+        const tile = @max(inside, zero2);
         // The line reaches the corners farthest along it.
-        const line = @max(@abs(size[0] * direction[0]) + @abs(size[1] * direction[1]), 1e-6);
+        const line = @max(@abs(tile[0] * direction[0]) + @abs(tile[1] * direction[1]), 1e-6);
+        const safe = @max(tile, @as(Vec2, @splat(1e-6)));
         return .{
-            .center = box.min + size / @as(Vec2, @splat(2)),
+            .center = origin + inside / @as(Vec2, @splat(2)),
             .step = direction / @as(Vec2, @splat(line)),
+            .origin = origin,
+            .tile = tile,
+            .first = -@ceil(@as(Vec2, .{ left, top }) / safe),
+            .last = @ceil(@as(Vec2, .{ right, bottom }) / safe),
             .from = premultiply(record.color),
             .to = premultiply(record.end_color),
         };
     }
 
     fn colorAt(gradient: Gradient, point: Vec2) Premultiplied {
-        const along = std.math.clamp(@reduce(.Add, (point - gradient.center) * gradient.step) + 0.5, 0, 1);
+        const along = std.math.clamp(@reduce(.Add, (point - gradient.center) * gradient.step) + 0.5 - gradient.shiftAt(point), 0, 1);
         return gradient.from + (gradient.to - gradient.from) * splat4(along);
+    }
+
+    /// How far along the line the tile under `point` starts, from the one
+    /// at `origin`.
+    fn shiftAt(gradient: Gradient, point: Vec2) f32 {
+        var tiles: Vec2 = zero2;
+        inline for (0..2) |axis| {
+            if (gradient.tile[axis] > 0) tiles[axis] = std.math.clamp(@floor((point[axis] - gradient.origin[axis]) / gradient.tile[axis]), gradient.first[axis], gradient.last[axis]);
+        }
+        return @reduce(.Add, tiles * gradient.tile * gradient.step);
     }
 };
 
@@ -1707,6 +1751,121 @@ fn relativeLuminance(color: Color) f32 {
         out.* = if (c <= 0.04045) c / 12.92 else std.math.pow(f32, (c + 0.055) / 1.055, 2.4);
     }
     return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
+}
+
+/// The shape one span of a gradient covers: its rectangle with its own
+/// corners, or, when a corner of the box it paints in cuts it, its
+/// rectangle with square corners and hard seams inside the curve of that
+/// corner, as `scene.Record.Ramp.Cut` says. In the units of the box it is
+/// made from: device pixels when drawn flat, and the plane's logical
+/// pixels when drawn through a plane.
+const RampShape = struct {
+    center: Vec2,
+    half_size: Vec2,
+    /// The radius of each corner of the rectangle, top-left, top-right,
+    /// bottom-right, bottom-left, or of the box that cuts it.
+    radii: [4]f32,
+    cut: ?Cut,
+
+    const Cut = struct {
+        seams: Record.Ramp.Cut.Sides,
+        /// The box that cuts the span: from the corner of the box it
+        /// paints in, far enough past the span's other sides that only
+        /// the corner's curve and its two sides cut it.
+        center: Vec2,
+        half_size: Vec2,
+        radius: f32,
+
+        /// Whether the side of the span that `from`, a vector from its
+        /// center along `axis`, points to is a seam.
+        fn isSeam(cut: Cut, comptime axis: usize, from: f32) bool {
+            return if (axis == 0)
+                (if (from < 0) cut.seams.left else cut.seams.right)
+            else
+                (if (from < 0) cut.seams.top else cut.seams.bottom);
+        }
+    };
+
+    fn init(record: Record, box: Box, scale: f32) RampShape {
+        const half_size = (box.max - box.min) / @as(Vec2, @splat(2));
+        const center = box.min + half_size;
+        const cut = record.rampOf().cut orelse {
+            // A corner cannot be rounder than half the shorter side.
+            const largest = @min(half_size[0], half_size[1]);
+            var radii: [4]f32 = undefined;
+            for (&radii, record.a) |*radius, a| radius.* = @min(@as(f32, @floatFromInt(a)) / Record.fixed_steps * scale, largest);
+            return .{ .center = center, .half_size = half_size, .radii = radii, .cut = null };
+        };
+        const corner = @backingInt(cut.corner);
+        const outward: Vec2 = .{ if (corner == 1 or corner == 2) 1 else -1, if (corner >= 2) 1 else -1 };
+        const radius = cut.radius * scale;
+        const near = center + outward * half_size + outward * @as(Vec2, .{ cut.reach[0], cut.reach[1] }) * @as(Vec2, @splat(scale));
+        const extent = @abs(center - outward * half_size - near);
+        const half = @as(Vec2, @splat(2)) * @max(extent, @as(Vec2, @splat(radius))) + @as(Vec2, @splat(1));
+        var radii: [4]f32 = @splat(0);
+        radii[corner] = radius;
+        return .{ .center = center, .half_size = half_size, .radii = radii, .cut = .{
+            .seams = cut.seams,
+            .center = near - outward * half,
+            .half_size = half,
+            .radius = radius,
+        } };
+    }
+
+    /// The share of the pixel centered on `point` that the span covers,
+    /// drawn flat.
+    fn coverageAt(shape: RampShape, point: Vec2) f32 {
+        const from = point - shape.center;
+        const past = @abs(from) - shape.half_size;
+        const cut = shape.cut orelse {
+            const own: Quad.Rectangle = .init(shape.center, shape.half_size);
+            return own.coverage(past, @splat(cornerOf(shape.radii, from)));
+        };
+        var along = std.math.clamp(@as(Vec2, @splat(0.5)) - past, zero2, spanOf(shape.half_size));
+        inline for (0..2) |axis| {
+            if (cut.isSeam(axis, from[axis])) along[axis] = if (isInsideSeam(from[axis], past[axis])) 1 else 0;
+        }
+        const covered = along[0] * along[1];
+        if (!(cut.radius > 0)) return covered;
+        const from_cut = point - cut.center;
+        const corners: Quad.Rectangle = .init(cut.center, cut.half_size);
+        return @min(covered, corners.coverage(@abs(from_cut) - cut.half_size, @splat(cornerOf(shape.radii, from_cut))));
+    }
+
+    /// The share of the pixel whose center is at `local` in a plane that
+    /// the span covers, measured in the plane as a quad's is.
+    fn coverageInPlane(shape: RampShape, local: Local) f32 {
+        const cut = shape.cut orelse return Projected.coverage(local, shape.center, shape.half_size, shape.radii);
+        const from = local.point - shape.center;
+        const past = @abs(from) - shape.half_size;
+        // A seam cuts hard, and the edge past it is too far to smooth.
+        var low = shape.center - shape.half_size;
+        var high = shape.center + shape.half_size;
+        const far: f32 = 1e6;
+        inline for (0..2) |axis| {
+            if (cut.isSeam(axis, from[axis]) and !isInsideSeam(from[axis], past[axis])) return 0;
+            if (if (axis == 0) cut.seams.left else cut.seams.top) low[axis] -= far;
+            if (if (axis == 0) cut.seams.right else cut.seams.bottom) high[axis] += far;
+        }
+        const half = (high - low) / @as(Vec2, @splat(2));
+        const covered = Projected.coverage(local, low + half, half, @splat(0));
+        if (!(cut.radius > 0)) return covered;
+        return @min(covered, Projected.coverage(local, cut.center, cut.half_size, shape.radii));
+    }
+
+    /// Whether a center `past` the edge of a seam on the side `from`
+    /// points to is the span's: one on a left or a top seam is, and one on
+    /// a right or a bottom seam is not.
+    fn isInsideSeam(from: f32, past: f32) bool {
+        return if (from < 0) past <= 0 else past < 0;
+    }
+};
+
+/// The value of `corners`, top-left, top-right, bottom-right, bottom-left,
+/// for the corner of the quarter that `from_center` points into.
+fn cornerOf(corners: [4]f32, from_center: Vec2) f32 {
+    const is_left = from_center[0] < 0;
+    return corners[if (from_center[1] < 0) (if (is_left) 0 else 1) else (if (is_left) 3 else 2)];
 }
 
 /// The background of one span of a gradient of many stops, as

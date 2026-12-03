@@ -1,0 +1,21 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* A pill button with a border and two linear gradient layers over a
+   color: every layer is clipped to the curve of the border box's corners,
+   as css-backgrounds-3 §corner-clipping clips a background. */
+.stage { flex-direction: row; gap: 24px; padding: 40px 30px; background-color: #1a5fb4; }
+.pill { width: 140px; height: 40px; border-radius: 20px; border: 1.25px solid rgba(255, 255, 255, 0.98); background-color: rgba(255, 255, 255, 0.4); background-image: linear-gradient(rgba(255, 255, 255, 0.62), rgba(255, 255, 255, 0) 50%), linear-gradient(rgba(255, 255, 255, 0.88), rgba(255, 255, 255, 0.52)); }
+.thick { width: 160px; height: 60px; border-radius: 30px; border: 4px solid #0f172a; background-color: #fde68a; background-image: linear-gradient(90deg, #ef4444, #22c55e), linear-gradient(#ffffff, #000000); background-size: 50% 100%, auto; background-repeat: no-repeat; }
+</style>
+<div class="stage">
+  <div class="pill"></div>
+  <div class="thick"></div>
+</div>
