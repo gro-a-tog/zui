@@ -2200,7 +2200,10 @@ fn paintOwn(
             .slot => try appendChild(gpa, &nodes, segment, segments, n, rect, alpha),
             .text => {
                 var paragraphs: InlineCursor = .{ .declared = tape.declaredParagraphs(), .ends = nodes.items(.end) };
-                const text_rect = if (isInParagraphFloat(tape, n))
+                const in_float = isInParagraphFloat(tape, n);
+                const text_rect = if (tape.decorations != null)
+                    try paintLinedText(scene, gpa, system, frame, tape, segment, if (in_float) null else &paragraphs, n)
+                else if (in_float)
                     try paintText(scene, gpa, system, frame, tape, segment, n)
                 else
                     try paintInlineText(scene, gpa, system, frame, tape, segment, &paragraphs, n);
@@ -2328,7 +2331,12 @@ fn paintTape(
                     .box => {},
                     .slot => try appendChild(gpa, &nodes, segment, segments, n, rect, if (decorated) runs.alpha else 1),
                     .text => {
-                        const drawn = if (inlined) try paintInlineText(scene, gpa, system, frame, tape, segment, &paragraphs, n) else try paintText(scene, gpa, system, frame, tape, segment, n);
+                        const drawn = if (decorated and runs.lines != 0)
+                            try paintLinedText(scene, gpa, system, frame, tape, segment, if (inlined) &paragraphs else null, n)
+                        else if (inlined)
+                            try paintInlineText(scene, gpa, system, frame, tape, segment, &paragraphs, n)
+                        else
+                            try paintText(scene, gpa, system, frame, tape, segment, n);
                         low = @min(low, @Vector(2, f32){ drawn.x, drawn.y });
                         high = @max(high, @Vector(2, f32){ drawn.x + drawn.w, drawn.y + drawn.h });
                     },
@@ -2362,12 +2370,7 @@ fn paintTape(
             },
             .ungroup => if (decorated) {
                 const decor = &tape.decors.items[run.start];
-                if (decor.effect.text_decoration != 0) {
-                    if (try text_decoration.paint(scene, gpa, system, tape, segment, @intCast(run.start))) |drawn| {
-                        low = @min(low, @Vector(2, f32){ drawn.x, drawn.y });
-                        high = @max(high, @Vector(2, f32){ drawn.x + drawn.w, drawn.y + drawn.h });
-                    }
-                }
+                if (decor.effect.text_decoration != 0) runs.lines -= 1;
                 if (decor.group != Tape.Decor.none) {
                     const drawn = try closeGroup(scene, gpa, system, tape, segment, index, decor);
                     low = @min(low, @Vector(2, f32){ drawn.x, drawn.y });
@@ -2461,7 +2464,7 @@ noinline fn paintDecorated(
         },
         .slot => try appendChild(gpa, &nodes, segment, segments, n, rect, alpha),
         .text => {
-            const text_rect = try paintText(scene, gpa, system, frame, tape, segment, n);
+            const text_rect = if (tape.decorations != null) try paintLinedText(scene, gpa, system, frame, tape, segment, null, n) else try paintText(scene, gpa, system, frame, tape, segment, n);
             drawn = if (drawn) |inside| hull(inside, text_rect) else text_rect;
         },
         .icon => if (try paintIcon(scene, gpa, system, tape, segment, n)) |icon_rect| {
@@ -3066,6 +3069,30 @@ noinline fn paintText(
     return .{ .x = rect.x, .y = rect.y, .w = @max(rect.w, size.w), .h = @max(rect.h, size.h) };
 }
 
+/// Paints text element `n` of `tape` with the lines that the elements
+/// around it draw: their underlines and overlines, then its glyphs, as
+/// `paintInlineText` paints them with `paragraphs` and `paintText` without,
+/// then their lines through, as `text_decoration.paintAround` says. Returns
+/// a rectangle that holds them all. Out of line, as `paintText` is, so
+/// that a text with no decoration around it pays one test for it.
+noinline fn paintLinedText(
+    scene: *Scene,
+    gpa: Allocator,
+    system: anytype,
+    frame: u32,
+    tape: *Tape,
+    segment: *Segment,
+    paragraphs: ?*InlineCursor,
+    n: usize,
+) @TypeOf(system.*).Error!Rect {
+    const element: u32 = @intCast(n);
+    const under = try text_decoration.paintAround(scene, gpa, system, tape, segment, element, .under);
+    var drawn = if (paragraphs) |cursor| try paintInlineText(scene, gpa, system, frame, tape, segment, cursor, n) else try paintText(scene, gpa, system, frame, tape, segment, n);
+    if (under) |lines| drawn = hull(drawn, lines);
+    if (try text_decoration.paintAround(scene, gpa, system, tape, segment, element, .over)) |lines| drawn = hull(drawn, lines);
+    return drawn;
+}
+
 /// Which paragraph of a tape the elements of a walk in declaration order
 /// are inside.
 const InlineCursor = struct {
@@ -3496,6 +3523,11 @@ const Runs = struct {
     /// What multiplies the alpha of what the next run paints: the opacity
     /// of `group` and of every such element around it.
     alpha: f32 = 1,
+    /// How many elements that decorate text the walk is inside: those of
+    /// the groups it has reached whose decor has a `text_decoration`, which
+    /// the walk leaves at their `ungroup`. A text paints its lines while
+    /// it is not 0.
+    lines: u32 = 0,
     /// The elements whose `display` is `none` that no run has reached, in
     /// the order of their elements, each inside no other.
     hidden: []const u32 = &.{},
@@ -3613,14 +3645,16 @@ const Runs = struct {
                 runs.next_decor += 1;
                 const decor = &runs.decors[index];
                 // The element's own records take its opacity. A group ends
-                // where its descendants end, as an opacity does, and so do
-                // the lines of a decoration, which paint there.
+                // where its descendants end, as an opacity does, and so
+                // does an element that decorates the texts inside it, for
+                // `lines`.
                 const is_group = decor.isGroup();
                 if (decor.opacity != 1 or is_group or decor.effect.text_decoration != 0) {
                     decor.parent = runs.group;
                     runs.group = index;
                     runs.alpha *= std.math.clamp(decor.opacity, 0, 1);
                     decor.alpha = runs.alpha;
+                    if (decor.effect.text_decoration != 0) runs.lines += 1;
                 }
                 // The record that opens a group comes before the element's.
                 opens = is_group;
@@ -4600,12 +4634,6 @@ fn paintPlanes(
             },
             .ungroup => {
                 const decor = &tape.decors.items[run.start];
-                if (decor.effect.text_decoration != 0) {
-                    if (try text_decoration.paint(scene, gpa, system, tape, view, @intCast(run.start))) |rect| {
-                        low = @min(low, @Vector(2, f32){ rect.x, rect.y });
-                        high = @max(high, @Vector(2, f32){ rect.x + rect.w, rect.y + rect.h });
-                    }
-                }
                 if (decor.group != Tape.Decor.none) {
                     const rect = try closeGroup(scene, gpa, system, tape, view, index, decor);
                     low = @min(low, @Vector(2, f32){ rect.x, rect.y });
@@ -4662,7 +4690,7 @@ inline fn paintContent(
         .box => {},
         .slot => try appendChild(gpa, &nodes, out, segments, n, nodes.items(.rect)[n], alpha),
         .text => {
-            const drawn = try paintText(scene, gpa, system, frame, tape, out, n);
+            const drawn = if (tape.decorations != null) try paintLinedText(scene, gpa, system, frame, tape, out, null, n) else try paintText(scene, gpa, system, frame, tape, out, n);
             if (is_held) {
                 const run = &tape.texts.items[nodes.items(.payload)[n]];
                 run.first_record = 0;
