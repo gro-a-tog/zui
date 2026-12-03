@@ -1,0 +1,25 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+  span { display: inline; box-sizing: border-box; }
+  ::before, ::after { box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* A color and a background on the first line of a paragraph, which
+   recolor it and lay out nothing again (css-pseudo-4 section 2.3). */
+.column { padding: 12px; gap: 14px }
+.para { width: 260px }
+.red::first-line { color: #b91c1c }
+.marked::first-line { background-color: #fde68a }
+</style>
+<div class="column">
+<p class="para red">The first line of this paragraph is red, and the lines after it keep the color of the paragraph.</p>
+<p class="para marked">A background marks the first line of this paragraph and leaves the rest of it plain.</p>
+</div>

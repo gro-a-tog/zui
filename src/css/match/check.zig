@@ -96,9 +96,26 @@ pub const Context = struct {
     /// pseudo-classes of that compound are left to the cascade, as
     /// `matchesEntry` leaves them, which reads them of `element`.
     pub fn matchesGenerated(context: *Context, entry: u32, element: tree.Element) bool {
+        const complex = context.index.complexes[context.index.entries[entry].selector];
+        if (complex.is_never or complex.generates == null) return false;
+        return context.matchesWithoutLast(entry, element);
+    }
+
+    /// Whether entry `entry`, whose selector ends with `::first-line` or
+    /// `::first-letter`, matches `element`, the block whose first line or
+    /// first letter it styles, as `matchesGenerated` matches the element a
+    /// box belongs to.
+    pub fn matchesTypographic(context: *Context, entry: u32, element: tree.Element) bool {
+        const complex = context.index.complexes[context.index.entries[entry].selector];
+        if (complex.is_never or complex.typographic == null) return false;
+        return context.matchesWithoutLast(entry, element);
+    }
+
+    /// Whether the selector of entry `entry` with the last part of its
+    /// subject compound left out, a pseudo-element, matches `element`.
+    fn matchesWithoutLast(context: *Context, entry: u32, element: tree.Element) bool {
         const filed = context.index.entries[entry];
         const complex = context.index.complexes[filed.selector];
-        if (complex.is_never or complex.generates == null) return false;
         const at = complex.compounds.end - 1;
         var subject = context.index.compounds[at];
         subject.end -= 1;

@@ -139,7 +139,7 @@ const Matcher = struct {
 
 /// The key of the parts from `start` to `end` of a subject compound, as
 /// `Index` picks the key of a compound.
-fn keyOf(index: *const Index, start: u32, end: u32) Key {
+pub fn keyOf(index: *const Index, start: u32, end: u32) Key {
     var best: Key = .{ .kind = .universal, .atom = 0 };
     var i = start;
     while (i < end) : (i = index.prepared[i].next) {
@@ -160,7 +160,7 @@ fn keyOf(index: *const Index, start: u32, end: u32) Key {
 }
 
 /// For each rule of the sheet, whether it is inside `@scope`.
-fn scopedRules(gpa: Allocator, index: *const Index) Allocator.Error![]bool {
+pub fn scopedRules(gpa: Allocator, index: *const Index) Allocator.Error![]bool {
     const rules = index.sheet.rules;
     const scoped = try gpa.alloc(bool, rules.len);
     @memset(scoped, false);

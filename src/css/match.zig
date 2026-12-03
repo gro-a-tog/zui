@@ -26,6 +26,11 @@
 //!     `:valid` and `:read-write`. zui knows no element that lacks such a
 //!     state, so a negative matches every element that does not declare its
 //!     positive, where HTML matches only the elements that have the state.
+//!   - `::before` and `::after`, which `Generated` files for the boxes the
+//!     sheet makes, and `::first-line` and `::first-letter`, which
+//!     `Typographic` files for the cascade of a block's first line and
+//!     first letter. Each matches what its selector without the
+//!     pseudo-element matches, and never an element itself.
 //!   - The user action pseudo-classes `:hover`, `:active`, `:focus`,
 //!     `:focus-visible` and `:focus-within`, from what `Input` says the
 //!     pointer and the keyboard are doing. Those in an entry's subject
@@ -46,9 +51,10 @@
 //!     `:user-invalid`, `:nth-col()`, `:nth-last-col()`, `:host`,
 //!     `:host-context()`, `:state()` and a vendor's pseudo-classes. The
 //!     element tree holds nothing they read.
-//!   - A selector with a pseudo-element, which names no element, a type or
-//!     an attribute with a namespace prefix, since zui's elements are in no
-//!     namespace, and the column combinator.
+//!   - A selector with any other pseudo-element, or with a pseudo-element
+//!     before its last part, a type or an attribute with a namespace
+//!     prefix, since zui's elements are in no namespace, and the column
+//!     combinator.
 //!   - Rules inside `@scope`, which the cascade adds with its scoping roots.
 //!
 //! A pseudo-class that matches nothing makes `:not()` around it match
@@ -60,6 +66,7 @@ pub const Context = @import("match/check.zig").Context;
 pub const Index = @import("match/Index.zig");
 pub const Input = @import("match/Input.zig");
 pub const Matched = @import("match/Matched.zig");
+pub const Typographic = @import("match/Typographic.zig");
 
 /// An element of a window, as matching names it.
 pub const Element = tree.Element;
@@ -70,6 +77,7 @@ test {
     _ = Index;
     _ = Input;
     _ = Matched;
+    _ = Typographic;
     _ = @import("match/check.zig");
     _ = @import("match/Filter.zig");
     _ = @import("match/examples.zig");
