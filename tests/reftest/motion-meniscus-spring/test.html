@@ -1,0 +1,36 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; outline: none; }
+}
+</style>
+<style id="sheet">
+/* Meniscus's spring of section 6.2, 13 rad/s damped by 5.5 a second,
+   which spring(1 199.25 11 5.5) names: a mass of one, a stiffness of
+   13² + 5.5², a drag of 11, and a start toward rest at 5.5 a second, so
+   that what is left of the change is e^(−5.5t)·cos(13t). A click grows
+   each bar from a quarter of its width to all of it, and both sides hold
+   the page 100 milliseconds after the click, each bar further in by a
+   negative delay: at 100, 200, 242, 300, 400 and 600 milliseconds, where
+   the spring has come 85%, 128%, 126%, 114%, 95% and 100% of the way. */
+.page { width: 400px; height: 300px; padding: 20px; gap: 12px; }
+.bar { width: 240px; height: 24px; border-radius: 12px; background-color: #3584e4; transform-origin: 0 50%; transform: scaleX(0.25); transition: transform 1.2s spring(1 199.25 11 5.5); }
+.b1 { transition-delay: -100ms; }
+.b2 { transition-delay: -142ms; }
+.b3 { transition-delay: -200ms; }
+.b4 { transition-delay: -300ms; }
+.b5 { transition-delay: -500ms; }
+.page.on .bar { transform: scaleX(1); }
+</style>
+<meta name="input" content="click 380 280; wait 100">
+<div class="page" onclick="this.classList.toggle('on')">
+  <div class="bar b0"></div>
+  <div class="bar b1"></div>
+  <div class="bar b2"></div>
+  <div class="bar b3"></div>
+  <div class="bar b4"></div>
+  <div class="bar b5"></div>
+</div>
