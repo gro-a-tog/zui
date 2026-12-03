@@ -354,7 +354,12 @@ pub fn close(ui: *Ui, node: Node) void {
     assert(core.open.items.len > ui.base);
     const innermost = core.open.pop().?;
     assert(innermost.node == @backingInt(node));
-    ui.nodes.items(.end)[innermost.node] = @intCast(ui.nodes.len);
+    // The asserts tell the compiler that the capacity is not zero, which
+    // `items` would otherwise test.
+    const nodes = ui.nodes;
+    assert(innermost.node < nodes.len);
+    assert(nodes.len <= nodes.capacity);
+    nodes.items(.end)[innermost.node] = @intCast(nodes.len);
 }
 
 /// Sets what the texts and icons inside the innermost open element take,
@@ -541,13 +546,19 @@ pub fn mount(ui: *Ui, comptime V: type, props: V.Props, box: style.Box) Node {
     }
     const mounted = core.mountView(V, slot.key, ui.current, slot.index);
     // The rows may have moved even where the mount then failed, and the
-    // body's end writes through this pointer.
-    ui.tape = core.tapeOf(ui.current);
+    // body's end writes through this pointer. One slice serves it and the
+    // test of the props below, as `core.tapeOf` would find the columns
+    // again.
+    const views = core.views.slice();
+    ui.tape = &views.items(.tape)[ui.current];
     const child = mounted catch |err| return ui.fail(err);
-    ui.nodes.items(.payload)[slot.index] = child;
+    // The asserts tell the compiler what they do in `close`.
+    const nodes = ui.nodes;
+    assert(slot.index < nodes.len);
+    assert(nodes.len <= nodes.capacity);
+    nodes.items(.payload)[slot.index] = child;
 
     const hash = ui.hashMount(props);
-    const views = core.views.slice();
     if (views.items(.dirty)[child].render or views.items(.props_hash)[child] != hash) {
         views.items(.props_hash)[child] = hash;
         // With no scope, the hash is that of the props alone.
@@ -2203,8 +2214,15 @@ inline fn append(ui: *Ui, kind: Tape.Kind, declared: style.Box) Allocator.Error!
     }
 
     const key = Tape.hashKey(parent_key, box.id, ordinal);
-    ui.nodes.len += 1;
-    ui.nodes.set(index, .{
+    // Written through a copy, as `MultiArrayList.appendAssumeCapacity`
+    // writes through the slice it makes: a store into a column could
+    // alias `ui.nodes`, so writing through it reads the column's pointer
+    // and tests the capacity again for each field.
+    var nodes = ui.nodes;
+    assert(nodes.len < nodes.capacity);
+    nodes.len += 1;
+    ui.nodes.len = nodes.len;
+    nodes.set(index, .{
         .kind = kind,
         .parent = parent,
         .end = index + 1,
