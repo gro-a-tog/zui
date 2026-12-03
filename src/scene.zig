@@ -5488,6 +5488,7 @@ test {
     _ = layers;
     _ = @import("scene/shadows_test.zig");
     _ = @import("scene/gradients_test.zig");
+    _ = @import("scene/layers_test.zig");
     _ = @import("scene/text_decoration.zig");
 }
 
