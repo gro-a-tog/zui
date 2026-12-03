@@ -64,6 +64,8 @@ On 2026-12-01 the owner also decided that zui runs on Wayland alone until the re
 
 On 2026-12-02 the owner decided that zui has an OpenGL renderer beside Vulkan, built in phase 9 with the platforms. A window takes Vulkan first and OpenGL when Vulkan is missing, as gpui ranks its backends: at the commit the benchmark uses, gpui's Linux renderer asks wgpu for `Backends::VULKAN | Backends::GL` (`gpui_wgpu/src/wgpu_context.rs:488`) and prefers Vulkan. Today a zui window with no Vulkan driver draws its first frames on the CPU and then exits with `DriverUnavailable`, since `takeOver` in `src/backend/native/Renderer.zig` drops the CPU's renderer before it asks for the GPU's.
 
+On 2026-12-02 the owner chose zui's real-world application: a Matrix client like GNOME's Fractal, styled by the Meniscus design language (`github.com/retblast/rshell`, `docs/design/meniscus/`) written as CSS for zui. A real app finds what the examples miss. The app takes no Rust software, so its end-to-end encryption, Olm and Megolm with the keys, verification and backup that Matrix builds on them, is written in Zig on `std.crypto`. No Zig Matrix library exists, and the forge has none. libolm, the C library, was deprecated in July 2024, and vodozemac, which matrix.org recommends, is Rust. The installed std has every primitive Olm needs but AES's CBC mode: X25519, Ed25519, AES-256 with CTR, HMAC-SHA-256, HKDF, PBKDF2 and unpadded base64. The client-server API is HTTPS and JSON, which `std.http.Client` and `std.json` speak, and the forge's `sqlite` and `zig-sqlite3` can hold its store.
+
 ## Decisions that wait for the owner
 
 | Decision | What is known |
