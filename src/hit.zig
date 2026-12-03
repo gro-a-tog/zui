@@ -323,11 +323,23 @@ fn isOnFragment(tape: *const Tape, n: u32, point: Point, scale: f32) bool {
 /// line, as `findSpatial` is, so that a view with no positioned element pays
 /// for none of it.
 noinline fn findStacked(views: *const Views, drawn: *const scene.Scene, index: u32, point: Point, wanted: Tape.Target.Flags, scale: f32) ?Hit {
+    return findAmong(views, drawn, index, position.none, point, wanted, scale);
+}
+
+/// `findStacked` among the elements of view `index` that paint in what it
+/// hands as lift `lift`, by the order of its last paint, or with `lift` of
+/// `none`, among those that paint in its own segment. What the views in its
+/// slots hand it stands at the place that paint gave it, as a slot does.
+fn findAmong(views: *const Views, drawn: *const scene.Scene, index: u32, lift: u32, point: Point, wanted: Tape.Target.Flags, scale: f32) ?Hit {
     const tape = &views.tape[index];
-    const rank = tape.positionScratch().?.rank.items;
+    const scratch = tape.positionScratch().?;
+    const rank = scratch.rank.items;
     const nodes = tape.nodes.slice();
     const rects = nodes.items(.rect);
+    const ends = nodes.items(.end);
     const targets = tape.targets.items;
+    // What a view hands paints in the view around it, which hits it there.
+    const has_lifts = scratch.lifts.items.len != 0;
 
     var own: ?u32 = null;
     var best: u32 = 0;
@@ -335,6 +347,7 @@ noinline fn findStacked(views: *const Views, drawn: *const scene.Scene, index: u
         if (!target.flags.hasAny(wanted)) continue;
         const place = rank[target.node];
         if (place == position.none or (own != null and place < best)) continue;
+        if (has_lifts and scratch.liftOf(ends, target.node) != lift) continue;
         const at = position.reach(tape, target.node, point, scale) orelse continue;
         if (contains(rects[target.node], at)) {
             own = @intCast(i);
@@ -349,6 +362,7 @@ noinline fn findStacked(views: *const Views, drawn: *const scene.Scene, index: u
         const slot = views.slot[child];
         const place = rank[slot];
         if (place == position.none or ((own != null or under != null) and place < best)) continue;
+        if (has_lifts and scratch.liftOf(ends, slot) != lift) continue;
         const at = position.reach(tape, slot, point, scale) orelse continue;
         if (tape.clipOf(slot)) |clip| {
             if (!contains(tape.clips.items[clip].rect, at)) continue;
@@ -364,8 +378,57 @@ noinline fn findStacked(views: *const Views, drawn: *const scene.Scene, index: u
             best = place;
         }
     }
+    for (scratch.proxy_rank.items, 0..) |place, p| {
+        if (place == position.none or ((own != null or under != null) and place < best)) continue;
+        if (has_lifts and (scratch.liftOf(ends, scratch.proxies.items[p].node) != lift or scratch.isHanded(@intCast(p)))) continue;
+        if (findProxy(views, drawn, index, @intCast(p), point, wanted, scale)) |hit| {
+            under = hit;
+            best = place;
+        }
+    }
     if (under) |hit| return hit;
     return if (own) |target| .{ .view = index, .target = target } else null;
+}
+
+/// The element on top at `point`, in the coordinates of view `index`, among
+/// what proxy `p` of its tape places: what the view in the proxy's slot
+/// hands it, which that view's segment hit as it is drawn there, moved by
+/// the scroll containers around the slot, or for a `fixed` element, by
+/// nothing along the axes where the window places it.
+fn findProxy(views: *const Views, drawn: *const scene.Scene, index: u32, p: u32, point: Point, wanted: Tape.Target.Flags, scale: f32) ?Hit {
+    const tape = &views.tape[index];
+    const proxy = tape.positionScratch().?.proxies.items[p];
+    const child = tape.nodes.items(.payload)[proxy.node];
+    if (proxy.is_fixed) {
+        const nodes = tape.nodes.slice();
+        const rect = nodes.items(.rect)[proxy.node];
+        const padding = nodes.items(.layout)[proxy.node].padding;
+        const inside: Point = .{
+            .x = if (proxy.is_static[0]) point.x - rect.x - padding.left - proxy.origin.x else point.x,
+            .y = if (proxy.is_static[1]) point.y - rect.y - padding.top - proxy.origin.y else point.y,
+        };
+        return findHand(views, drawn, child, proxy.hand, inside, wanted, scale);
+    }
+    const at = position.reach(tape, proxy.node, point, scale) orelse return null;
+    const in_slot = slotPoint(tape, proxy.node, at) orelse return null;
+    return findHand(views, drawn, child, proxy.hand, .{ .x = in_slot.x - proxy.origin.x, .y = in_slot.y - proxy.origin.y }, wanted, scale);
+}
+
+/// The element on top at `point` among what view `index` hands as lift
+/// `hand`, with `point` in the coordinates of the segment that holds it:
+/// an element of its own, with what is inside it, a proxy that it orders in
+/// a lift of its own, or a `fixed` element that it hands on as it was
+/// handed, whose segment keeps its coordinates.
+fn findHand(views: *const Views, drawn: *const scene.Scene, index: u32, hand: u32, point: Point, wanted: Tape.Target.Flags, scale: f32) ?Hit {
+    if (views.dirty[index].layout) return null;
+    const tape = &views.tape[index];
+    const scratch = tape.positionScratch() orelse return null;
+    if (hand >= scratch.lifts.items.len) return null;
+    const lift = scratch.lifts.items[hand];
+    if (lift.proxy == position.none) return findAmong(views, drawn, index, hand, point, wanted, scale);
+    if (!lift.is_fixed) return findProxy(views, drawn, index, lift.proxy, point, wanted, scale);
+    const proxy = scratch.proxies.items[lift.proxy];
+    return findHand(views, drawn, tape.nodes.items(.payload)[proxy.node], proxy.hand, point, wanted, scale);
 }
 
 /// Whether the last paint of `tape` followed its stacking contexts, as it
