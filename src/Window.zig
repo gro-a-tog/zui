@@ -1994,11 +1994,13 @@ pub fn Window(comptime Backend: type) type {
 
         /// Runs the views that asked to run at the next frame, and moves
         /// the plane of each transition under way to where it is on the
-        /// clock `runTimers` reads, which runs no body. An app calls this
-        /// when the platform takes a frame, before `frame`.
+        /// clock `runTimers` reads, and the custom properties a sheet's
+        /// transition moves, which runs no body. An app calls this when the
+        /// platform takes a frame, before `frame`.
         pub fn runFrameTimers(window: *@This()) !void {
             try timer.runFrame(&window.core);
             try animation.step(&window.core);
+            if (window.core.styles) |styles| try styles.stepCustomMotions(&window.core);
         }
 
         /// When the first timer that has a time comes due, or the focused
@@ -2014,7 +2016,8 @@ pub fn Window(comptime Backend: type) type {
         /// Whether a view waits for the next frame, or a transition is
         /// under way and moves at it.
         pub fn hasFrameTimers(window: *@This()) bool {
-            return timer.hasFrame(&window.core) or animation.isRunning(&window.core.scene.animations);
+            const moves_customs = if (window.core.styles) |styles| styles.isMovingCustoms() else false;
+            return timer.hasFrame(&window.core) or animation.isRunning(&window.core.scene.animations) or moves_customs;
         }
 
         /// Whether the next `frame` may have anything to draw, or anything

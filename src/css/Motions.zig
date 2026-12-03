@@ -30,6 +30,14 @@
 //! transition moves its transform, which then moves function by function
 //! (css-transforms-1 §interpolation-of-transforms).
 //!
+//! **Custom properties** move as css-properties-values-api-1 §animation
+//! and css-transitions-2 §transition-behavior-property say: an item of
+//! `transition-property` may name one, `all` names each one, and the
+//! `transition-behavior` longhand, or `allow-discrete` in the shorthand,
+//! lets an item move one whose values interpolate only discretely. What an
+//! element's winners give its custom properties is `Built.customs`, which
+//! `cascade.CustomMotions` runs.
+//!
 //! **Starting styles** follow css-transitions-2
 //! §defining-before-change-style: each declaration inside `@starting-style`
 //! is read as a keyframe's values are, and an element whose transitions
@@ -78,6 +86,12 @@ starting_runs: []const Sheet.Range,
 built: std.AutoHashMapUnmanaged(Key, Built) = .empty,
 /// What `built` holds, and the points of each `linear()` easing.
 arena: std.heap.ArenaAllocator,
+/// Whether the sheet declares a longhand of `transition` or the shorthand.
+has_transitions: bool = false,
+/// Whether an item of `transition-property` names a custom property, or
+/// one of `transition-behavior` allows discrete motion, which may move
+/// custom properties where the sheet registers none.
+moves_customs: bool = false,
 
 /// A longhand of `transition` or `animation`.
 pub const Longhand = enum(u4) {
@@ -85,6 +99,7 @@ pub const Longhand = enum(u4) {
     transition_duration,
     transition_timing_function,
     transition_delay,
+    transition_behavior,
     animation_name,
     animation_duration,
     animation_timing_function,
@@ -113,6 +128,12 @@ pub const Read = struct {
 /// One item of a longhand's list.
 pub const Item = union(enum) {
     properties: style.Animatable.Set,
+    /// A custom property that `transition-property` names, as the sheet
+    /// writes it.
+    custom: []const u8,
+    /// Whether a transition moves a property whose values interpolate only
+    /// discretely: `allow-discrete` of `transition-behavior`.
+    allows_discrete: bool,
     time: std.Io.Duration,
     easing: motion.Easing,
     /// An index into `keyframes`, or null for `none` or a name no rule has.
@@ -167,6 +188,36 @@ pub const Built = struct {
     transform: ?*const style.TransformList = null,
     /// What `@starting-style` gives the element, when it has a transition.
     starting: ?*const animation.Starting = null,
+    /// The items of its transition that move custom properties, in the
+    /// order of its lists.
+    customs: []const CustomTransition = &.{},
+};
+
+/// An item of an element's transition that moves custom properties.
+pub const CustomTransition = struct {
+    /// The custom property it moves, as the sheet names it, or null for
+    /// `all`, which moves every one whose values interpolate, and with
+    /// `allows_discrete` every one.
+    name: ?[]const u8,
+    timing: motion.Timing,
+    delay: std.Io.Duration,
+    allows_discrete: bool,
+
+    /// The item of `list` that moves the custom property `name`, whose
+    /// values interpolate when `is_typed`: the last one that names it or
+    /// is `all`, as a later item of a transition wins for a property, or
+    /// null when that one moves no value that interpolates only
+    /// discretely.
+    pub fn of(list: []const CustomTransition, name: []const u8, is_typed: bool) ?*const CustomTransition {
+        var i = list.len;
+        while (i > 0) {
+            i -= 1;
+            const item = &list[i];
+            if (item.name) |named| if (!values.eqlCustomName(named, name)) continue;
+            return if (is_typed or item.allows_discrete) item else null;
+        }
+        return null;
+    }
 };
 
 /// Reads the keyframes and the motion declarations of `rules`, whose sheet
@@ -201,6 +252,8 @@ pub fn init(gpa: Allocator, rules: *const Rules) Allocator.Error!Motions {
         .startings = startings,
         .starting_runs = builder.starting_runs,
         .arena = builder.arena,
+        .has_transitions = builder.reads_transforms,
+        .moves_customs = builder.moves_customs,
     };
 }
 
@@ -327,7 +380,7 @@ fn listOf(motions: *const Motions, winners: Winners, longhand: Longhand, initial
 
 /// Whether a longhand of `transition` has a winner.
 fn hasTransition(winners: Winners) bool {
-    for (winners[0..4]) |winner| {
+    for (winners[0..5]) |winner| {
         if (winner != none) return true;
     }
     return false;
@@ -359,9 +412,14 @@ fn build(motions: *Motions, key: Key) Allocator.Error!Built {
         const durations = motions.listOf(winners, .transition_duration, &.{.{ .time = .zero }});
         const easings = motions.listOf(winners, .transition_timing_function, &.{.{ .easing = .ease }});
         const delays = motions.listOf(winners, .transition_delay, &.{.{ .time = .zero }});
+        const behaviors = motions.listOf(winners, .transition_behavior, &.{.{ .allows_discrete = false }});
         const list = try arena.alloc(style.Transition, names.len);
         for (list, 0..) |*item, i| item.* = .{
-            .properties = names[i].properties,
+            // An item that names a custom property moves no other.
+            .properties = switch (names[i]) {
+                .properties => |set| set,
+                else => .empty,
+            },
             .timing = .{ .eased = .{ .duration = durations[i % durations.len].time, .easing = timed(easings[i % easings.len].easing, durations[i % durations.len].time) } },
             .delay = delays[i % delays.len].time,
             .next = if (i + 1 < list.len) &list[i + 1] else null,
@@ -371,6 +429,7 @@ fn build(motions: *Motions, key: Key) Allocator.Error!Built {
             if (item.properties.contains(.transform)) break true;
         } else false;
         if (moves_transform) built.transform = motions.listOf(winners, .transform, &.{.{ .transform = null }})[0].transform;
+        built.customs = try customTransitions(arena, names, list, behaviors);
     }
     const has_animation = winners[@backingInt(Longhand.animation_name)] != none;
     if (has_animation) {
@@ -406,6 +465,44 @@ fn build(motions: *Motions, key: Key) Allocator.Error!Built {
         built.animation = first;
     }
     return built;
+}
+
+/// The items of a transition that move custom properties: each that names
+/// one, and each `all`, with the timing of `list` and the behavior of
+/// `behaviors` at its index.
+fn customTransitions(arena: Allocator, names: []const Item, list: []const style.Transition, behaviors: []const Item) Allocator.Error![]const CustomTransition {
+    var count: usize = 0;
+    for (names) |name| {
+        if (customName(name) != null) count += 1;
+    }
+    if (count == 0) return &.{};
+    const customs = try arena.alloc(CustomTransition, count);
+    var at: usize = 0;
+    for (names, list, 0..) |name, item, i| {
+        const named = customName(name) orelse continue;
+        customs[at] = .{ .name = named, .timing = item.timing, .delay = item.delay, .allows_discrete = behaviors[i % behaviors.len].allows_discrete };
+        at += 1;
+    }
+    return customs;
+}
+
+/// What an item of `transition-property` names of custom properties: one
+/// by its name, every one as `all` (the inner null), or none.
+fn customName(item: Item) ??[]const u8 {
+    return switch (item) {
+        .custom => |name| name,
+        .properties => |set| if (set.eql(.full)) @as(?[]const u8, null) else null,
+        else => null,
+    };
+}
+
+/// The item of `transition-property` that `word`, one identifier, names:
+/// `all`, `none`, a custom property, or the properties it moves.
+fn propertyItem(word: []const u8) Item {
+    if (std.ascii.eqlIgnoreCase(word, "all")) return .{ .properties = .full };
+    if (std.ascii.eqlIgnoreCase(word, "none")) return .{ .properties = .empty };
+    if (std.mem.startsWith(u8, word, "--")) return .{ .custom = word };
+    return .{ .properties = animatedBy(word) };
 }
 
 /// `easing`, which runs over `duration`: a spring's progress spans that
@@ -687,6 +784,11 @@ const play_state_names = [_]struct { []const u8, style.Animation.PlayState }{
     .{ "paused", .paused },
 };
 
+const behavior_names = [_]struct { []const u8, bool }{
+    .{ "normal", false },
+    .{ "allow-discrete", true },
+};
+
 /// An iteration count: a number not below zero, or `infinite`.
 fn countOf(cursor: Cursor, part: Cursor.Part) ?f32 {
     if (cursor.isIdent(part, "infinite")) return std.math.inf(f32);
@@ -715,6 +817,8 @@ const Builder = struct {
     /// Whether the sheet declares a transition, without which no
     /// declaration of `transform` is read.
     reads_transforms: bool = false,
+    /// Whether an item names a custom property or allows discrete motion.
+    moves_customs: bool = false,
     keyframes: std.ArrayList(style.Keyframes) = .empty,
     /// For each of `keyframes`, its rule's layer's place.
     keyframe_layers: std.ArrayList(u16) = .empty,
@@ -1073,6 +1177,7 @@ const Builder = struct {
             .transition_property => .{ .properties = .full },
             .transition_duration, .transition_delay, .animation_duration, .animation_delay => .{ .time = .zero },
             .transition_timing_function, .animation_timing_function => .{ .easing = .ease },
+            .transition_behavior => .{ .allows_discrete = false },
             .animation_name => .{ .keyframes = null },
             .animation_iteration_count => .{ .count = 1 },
             .animation_direction => .{ .direction = .normal },
@@ -1100,15 +1205,11 @@ const Builder = struct {
         while (true) {
             if (longhand == .transition_property) {
                 // `none` alone, or names, each moving what it names.
-                var set: style.Animatable.Set = .empty;
-                var parts: u32 = 0;
-                while (cursor.next()) |part| : (parts += 1) {
-                    if (cursor.tag(part.start) != .ident or part.end != part.start + 1) return false;
-                    const word = cursor.text(part.start);
-                    if (std.ascii.eqlIgnoreCase(word, "all")) set = .full else if (!std.ascii.eqlIgnoreCase(word, "none")) set.setUnion(animatedBy(word));
-                }
-                if (parts != 1) return false;
-                try b.items.append(b.gpa, .{ .properties = set });
+                const part = cursor.next() orelse return false;
+                if (cursor.tag(part.start) != .ident or part.end != part.start + 1 or cursor.next() != null) return false;
+                const item = propertyItem(cursor.text(part.start));
+                if (item == .custom) b.moves_customs = true;
+                try b.items.append(b.gpa, item);
             } else {
                 const part = cursor.next() orelse return false;
                 const item: Item = switch (longhand) {
@@ -1116,6 +1217,7 @@ const Builder = struct {
                     .transition_duration, .animation_duration => .{ .time = (timeOf(cursor, part) orelse return false) },
                     .transition_delay, .animation_delay => .{ .time = timeOf(cursor, part) orelse return false },
                     .transition_timing_function, .animation_timing_function => .{ .easing = (try easingOf(b.arena.allocator(), cursor, part)) orelse return false },
+                    .transition_behavior => .{ .allows_discrete = keywordOf(bool, cursor, part, &behavior_names) orelse return false },
                     .animation_name => .{ .keyframes = b.keyframesNamed(cursor, part) orelse return false },
                     .animation_iteration_count => .{ .count = countOf(cursor, part) orelse return false },
                     .animation_direction => .{ .direction = keywordOf(motion.css.Direction, cursor, part, &direction_names) orelse return false },
@@ -1125,6 +1227,7 @@ const Builder = struct {
                 };
                 if (item == .time and item.time.nanoseconds < 0 and (longhand == .transition_duration or longhand == .animation_duration)) return false;
                 if (cursor.next() != null) return false;
+                if (item == .allows_discrete and item.allows_discrete) b.moves_customs = true;
                 try b.items.append(b.gpa, item);
             }
             if (!cursor.nextItem()) break;
@@ -1187,22 +1290,23 @@ const Builder = struct {
     }
 
     /// Reads the `transition` shorthand, whose items each hold a property,
-    /// a duration, an easing and a delay in any order. Returns whether it is
-    /// valid.
+    /// a duration, an easing, a delay and a behavior in any order. Returns
+    /// whether it is valid.
     fn readTransition(b: *Builder, value: Sheet.Range, read: *Read) Allocator.Error!bool {
-        const longhands = [_]Longhand{ .transition_property, .transition_duration, .transition_timing_function, .transition_delay };
+        const longhands = [_]Longhand{ .transition_property, .transition_duration, .transition_timing_function, .transition_delay, .transition_behavior };
         if (b.isWideKeyword(value)) {
             for (longhands) |longhand| try b.setInitial(read, longhand);
             return true;
         }
-        var lists: [4]std.ArrayList(Item) = @splat(.empty);
+        var lists: [longhands.len]std.ArrayList(Item) = @splat(.empty);
         defer for (&lists) |*list| list.deinit(b.gpa);
         var cursor: Cursor = .{ .sheet = b.sheet, .at = value.start, .end = value.end };
         while (true) {
-            var property: ?style.Animatable.Set = null;
+            var property: ?Item = null;
             var duration: ?std.Io.Duration = null;
             var easing: ?motion.Easing = null;
             var delay: ?std.Io.Duration = null;
+            var behavior: ?bool = null;
             while (cursor.next()) |part| {
                 if (timeOf(cursor, part)) |time| {
                     if (duration == null) {
@@ -1212,16 +1316,21 @@ const Builder = struct {
                 } else if (try easingOf(b.arena.allocator(), cursor, part)) |found| {
                     if (easing != null) return false;
                     easing = found;
+                } else if (keywordOf(bool, cursor, part, &behavior_names)) |allows| {
+                    if (behavior != null) return false;
+                    behavior = allows;
                 } else if (cursor.tag(part.start) == .ident and part.end == part.start + 1) {
                     if (property != null) return false;
-                    const word = cursor.text(part.start);
-                    property = if (std.ascii.eqlIgnoreCase(word, "all")) .full else if (std.ascii.eqlIgnoreCase(word, "none")) .empty else animatedBy(word);
+                    property = propertyItem(cursor.text(part.start));
                 } else return false;
             }
-            try lists[0].append(b.gpa, .{ .properties = property orelse .full });
+            const item = property orelse Item{ .properties = .full };
+            if (item == .custom or behavior == true) b.moves_customs = true;
+            try lists[0].append(b.gpa, item);
             try lists[1].append(b.gpa, .{ .time = duration orelse .zero });
             try lists[2].append(b.gpa, .{ .easing = easing orelse .ease });
             try lists[3].append(b.gpa, .{ .time = delay orelse .zero });
+            try lists[4].append(b.gpa, .{ .allows_discrete = behavior orelse false });
             if (!cursor.nextItem()) break;
         }
         for (longhands, &lists) |longhand, *list| {
@@ -1537,6 +1646,56 @@ test "a transition shorthand and its longhands cascade one by one and pair up by
     try testing.expectEqual(null, second.next);
     // The same winners find what was built, and allocate nothing.
     try testing.expectEqual(built, try motions.resolve(testing.failing_allocator, &rules, &entries));
+}
+
+test "a transition names custom properties one by one and as all, and allow-discrete lets it move those whose values interpolate only discretely" {
+    var rules: Rules = undefined;
+    var motions = try motionsOf(
+        \\.a { transition: --r 1s ease-in 250ms, opacity 2s, --flag 3s allow-discrete; }
+        \\.b { transition-property: all, --x; transition-duration: 1s, 2s; transition-behavior: normal, allow-discrete; }
+    , &rules);
+    defer rules.deinit(testing.allocator);
+    defer motions.deinit(testing.allocator);
+    try testing.expect(motions.moves_customs);
+    var entries: [2]u32 = undefined;
+    for (rules.index.entries, 0..) |entry, i| entries[entry.rule] = @intCast(i);
+    const a = try motions.resolve(testing.allocator, &rules, entries[0..1]);
+    // An item that names a custom property moves no other.
+    try testing.expect(a.transition.?.properties.eql(.empty));
+    try testing.expect(a.transition.?.next.?.properties.eql(.initOne(.opacity)));
+    try testing.expectEqual(2, a.customs.len);
+    try testing.expectEqualStrings("--r", a.customs[0].name.?);
+    try testing.expectEqual(std.Io.Duration.fromSeconds(1), a.customs[0].timing.eased.duration);
+    try testing.expectEqual(std.Io.Duration.fromMilliseconds(250), a.customs[0].delay);
+    try testing.expect(!a.customs[0].allows_discrete);
+    try testing.expectEqualStrings("--flag", a.customs[1].name.?);
+    try testing.expect(a.customs[1].allows_discrete);
+    // A value that interpolates only discretely moves only by an item that
+    // allows it.
+    try testing.expectEqual(&a.customs[0], CustomTransition.of(a.customs, "--r", true).?);
+    try testing.expectEqual(null, CustomTransition.of(a.customs, "--r", false));
+    try testing.expectEqual(&a.customs[1], CustomTransition.of(a.customs, "--flag", false).?);
+    try testing.expectEqual(null, CustomTransition.of(a.customs, "--other", true));
+
+    const b = try motions.resolve(testing.allocator, &rules, entries[1..2]);
+    try testing.expectEqual(2, b.customs.len);
+    try testing.expectEqual(null, b.customs[0].name);
+    try testing.expect(!b.customs[0].allows_discrete);
+    try testing.expectEqual(&b.customs[0], CustomTransition.of(b.customs, "--y", true).?);
+    try testing.expectEqual(null, CustomTransition.of(b.customs, "--y", false));
+    try testing.expectEqual(&b.customs[1], CustomTransition.of(b.customs, "--x", false).?);
+    try testing.expectEqual(std.Io.Duration.fromSeconds(2), b.customs[1].timing.eased.duration);
+}
+
+test "a sheet whose transitions name no custom property and allow no discrete motion moves none" {
+    var rules: Rules = undefined;
+    var motions = try motionsOf(".a { transition: opacity 1s, width 2s normal; }", &rules);
+    defer rules.deinit(testing.allocator);
+    defer motions.deinit(testing.allocator);
+    try testing.expect(motions.has_transitions);
+    try testing.expect(!motions.moves_customs);
+    const built = try motions.resolve(testing.allocator, &rules, &.{0});
+    try testing.expectEqual(0, built.customs.len);
 }
 
 test "an animation shorthand reads its parts in any order, with a keyword of a longhand taken as the name only when the longhand has one" {

@@ -220,3 +220,97 @@ test "a warm frame whose custom properties change among values it met before all
     try testing.expectEqual(10, bars[2].w);
     try testing.expectEqual(20, bars[3].w);
 }
+
+/// A page whose element takes the class `on` while `is_on` holds, with a
+/// view mounted inside it whose body counts its runs.
+const Toggle = struct {
+    pub const Props = struct { is_on: *const bool, runs: *u32 };
+
+    pub fn render(_: *Toggle, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .id = .named("page"), .classes = if (props.is_on.*) classes(&.{ "page", "on" }) else classes(&.{"page"}) });
+        defer ui.close(page);
+        _ = ui.mount(Ripple.Inner, .{ .runs = props.runs }, .{});
+    }
+};
+
+const toggle_sheet =
+    \\@property --r { syntax: "<length>"; inherits: true; initial-value: 0px }
+    \\@property --c { syntax: "<color>"; inherits: true; initial-value: black }
+    \\.page { --r: 0px; --c: #ff0000; --w: 10px; transition: --r 1s linear, --c 1s linear, --w 1s linear allow-discrete; width: var(--r); height: 4px; background-color: var(--c) }
+    \\.page.on { --r: 100px; --c: #0000ff; --w: 20px }
+    \\.inner { width: var(--w); height: 2px }
+;
+
+/// Moves the window's clock to `seconds` and takes the frame there, as an
+/// app does when the platform takes a frame.
+fn frameAt(window: *TestWindow, seconds: f64) !void {
+    try window.runTimers(.fromNanoseconds(@intFromFloat(seconds * std.time.ns_per_s)));
+    try window.runFrameTimers();
+    try window.frame();
+}
+
+test "a registered custom property moves by its computed value through a transition, which runs no body, and an unregistered one flips at the midpoint" {
+    var is_on = false;
+    var runs: u32 = 0;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Toggle, .{ .is_on = &is_on, .runs = &runs }, .{ .sheet = toggle_sheet });
+    defer window.deinit();
+    try window.frame();
+    try testing.expectEqual(0, examples.rect(&window, .named("page")).w);
+    try testing.expect(!window.hasFrameTimers());
+
+    is_on = true;
+    window.invalidate();
+    try window.frame();
+    try testing.expect(window.hasFrameTimers());
+    // At the change, each shows where it started.
+    try testing.expectEqual(0, examples.rect(&window, .named("page")).w);
+    try testing.expectEqual(Color.rgb(0xff0000), computed(&window, .named("page")).background);
+
+    try frameAt(&window, 0.25);
+    try testing.expectEqual(0, window.core.stats.views_rendered);
+    try testing.expectEqual(25, examples.rect(&window, .named("page")).w);
+    // A var() in the view inside reads the start value before the
+    // midpoint.
+    try testing.expectEqual(10, window.core.views.items(.tape)[1].nodes.items(.rect)[0].w);
+
+    try frameAt(&window, 0.5);
+    try testing.expectEqual(50, examples.rect(&window, .named("page")).w);
+    // Red to blue meets halfway in sRGB.
+    try testing.expectEqual(Color.rgb(0x800080), computed(&window, .named("page")).background);
+
+    try frameAt(&window, 0.75);
+    try testing.expectEqual(0, window.core.stats.views_rendered);
+    try testing.expectEqual(75, examples.rect(&window, .named("page")).w);
+    try testing.expectEqual(20, window.core.views.items(.tape)[1].nodes.items(.rect)[0].w);
+
+    try frameAt(&window, 1.25);
+    try testing.expectEqual(100, examples.rect(&window, .named("page")).w);
+    try testing.expectEqual(Color.rgb(0x0000ff), computed(&window, .named("page")).background);
+    try testing.expect(!window.hasFrameTimers());
+    // Neither body ran while the properties moved.
+    try testing.expectEqual(1, runs);
+}
+
+test "a change back while a registered custom property moves reverses it in the time it has run" {
+    var is_on = false;
+    var runs: u32 = 0;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Toggle, .{ .is_on = &is_on, .runs = &runs }, .{ .sheet = toggle_sheet });
+    defer window.deinit();
+    try window.frame();
+    is_on = true;
+    window.invalidate();
+    try window.frame();
+    try frameAt(&window, 0.25);
+    try testing.expectEqual(25, examples.rect(&window, .named("page")).w);
+
+    is_on = false;
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(25, examples.rect(&window, .named("page")).w);
+    // Back to 0 in the quarter of a second it ran.
+    try frameAt(&window, 0.35);
+    try testing.expectEqual(15, examples.rect(&window, .named("page")).w);
+    try frameAt(&window, 0.5);
+    try testing.expectEqual(0, examples.rect(&window, .named("page")).w);
+    try testing.expect(!window.hasFrameTimers());
+}

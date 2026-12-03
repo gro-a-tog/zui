@@ -120,6 +120,7 @@ const tokenizer = @import("../tokenizer.zig");
 const trace = @import("../../trace.zig");
 const css_values = @import("../values.zig");
 const attached_fields = @import("attached.zig");
+const CustomMotions = @import("CustomMotions.zig");
 const Customs = @import("Customs.zig");
 const Generated = @import("Generated.zig");
 const Resolver = @import("Resolver.zig");
@@ -223,6 +224,11 @@ own_ranks: std.ArrayList(CustomDeclaration) = .empty,
 /// `Ui.setCustom`. Set for each view, so that an element of a view with
 /// neither pays one test.
 steps_customs: bool = false,
+/// The transitions of custom properties, and whether the sheet's
+/// transitions may move any: an item names one or allows discrete motion,
+/// or the sheet registers properties, which `all` moves.
+custom_motions: CustomMotions = .{},
+moves_customs: bool = false,
 /// Whether a restyle with no body put back what the window's transitions
 /// and animations show to what the elements declared, which the take-in
 /// after it takes in whole, and whether the caller does that take-in, as
@@ -702,6 +708,7 @@ pub fn create(gpa: Allocator, source: []const u8, diagnostics: ?*Diagnostics) Er
     errdefer styles.generated.deinit(gpa);
     styles.motions = try .init(gpa, &styles.rules);
     errdefer styles.motions.deinit(gpa);
+    styles.moves_customs = styles.movesCustoms();
     styles.sets = try .init(gpa, &styles.rules.index);
     errdefer styles.sets.deinit(gpa);
     styles.media_open = try gpa.alloc(bool, styles.rules.gates.gates.len);
@@ -727,6 +734,7 @@ pub fn destroy(styles: *Styles, gpa: Allocator) void {
     styles.targets_before.deinit(gpa);
     styles.open.deinit(gpa);
     styles.customs.deinit(gpa);
+    styles.custom_motions.deinit(gpa);
     styles.resolver.deinit(gpa);
     styles.own_customs.deinit(gpa);
     styles.own_ranks.deinit(gpa);
@@ -855,6 +863,8 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics) Er
     // The index points at the sheet, which moved with the rest.
     styles.rules.index.sheet = &styles.rules.sheet;
     try styles.customs.register(gpa, &styles.rules.sheet);
+    styles.custom_motions.reset(gpa);
+    styles.moves_customs = styles.movesCustoms();
     styles.matched.reset();
     styles.seen.reset();
     styles.has_followers = false;
@@ -934,10 +944,65 @@ pub fn restyle(styles: *Styles, core: *Core) Allocator.Error!void {
 /// forgets the groups. Every view is then restyled, which runs no body.
 fn forgetCustoms(styles: *Styles, core: *Core) Allocator.Error!void {
     try styles.customs.forget(core.gpa, &styles.rules.sheet);
+    styles.custom_motions.forgetMaps();
     for (styles.views.items) |*view| {
         view.customs.clearRetainingCapacity();
         view.handed_customs = .empty;
     }
+}
+
+/// Whether the sheet's transitions may move custom properties.
+fn movesCustoms(styles: *const Styles) bool {
+    return styles.motions.moves_customs or (styles.motions.has_transitions and styles.customs.registrations.len != 0);
+}
+
+/// Whether a transition of custom properties is under way, which the
+/// window moves at each frame with `stepCustomMotions`.
+pub fn isMovingCustoms(styles: *const Styles) bool {
+    return styles.custom_motions.isMoving();
+}
+
+/// Restyles each element whose custom properties move, with no body, so
+/// that they show where they are on the window's clock, as `followInput`
+/// restyles the elements whose states changed, and marks their views for
+/// what that changed. An element that went ends its transitions.
+pub fn stepCustomMotions(styles: *Styles, core: *Core) Allocator.Error!void {
+    const motions = &styles.custom_motions;
+    if (!motions.isMoving()) return;
+    const gpa = core.gpa;
+    styles.pass +%= 1;
+    if (styles.customs.isFull()) {
+        try styles.forgetCustoms(core);
+        try styles.restyleAll(core);
+        return styles.takeInMotions(core);
+    }
+    var i: usize = 0;
+    while (i < motions.running.items.len) {
+        const running = motions.running.items[i];
+        const element = movingElement(core, motions, running.element, running.view) orelse {
+            motions.dropElement(gpa, running.element);
+            i = 0;
+            continue;
+        };
+        i += 1;
+        const last = styles.stated.items.len;
+        if (last != 0 and std.meta.eql(styles.stated.items[last - 1], element)) continue;
+        try styles.stated.append(gpa, element);
+    }
+    try styles.settle(core);
+    try styles.takeInMotions(core);
+}
+
+/// Where the element `key` of the view `view` is now, or null when it is
+/// gone.
+fn movingElement(core: *const Core, motions: *const CustomMotions, key: Tape.Key, view: Tape.Key) ?tree.Element {
+    const row = core.by_key.get(view) orelse return null;
+    const keys = core.views.items(.tape)[row].nodes.items(.key);
+    if (motions.showed.get(key)) |showed| {
+        if (showed.node < keys.len and keys[showed.node] == key) return .{ .view = row, .node = showed.node };
+    }
+    const node = std.mem.findScalar(Tape.Key, keys, key) orelse return null;
+    return .{ .view = row, .node = @intCast(node) };
 }
 
 /// Evaluates the media gates again when the window changed since they
@@ -1728,6 +1793,9 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     if (!has_run and styles.haveTargetsMoved(extended, tape, view)) change = change.max(.paint);
     try inherit.mark(core, row, change);
     if (view.motions.items.len != 0) try animation.note(&core.scene.animations, gpa, row);
+    // Each element whose transition moves custom properties noted what it
+    // showed in this pass, and those that did not went.
+    if (styles.custom_motions.showed.count() != 0) styles.custom_motions.sweep(core.views.items(.key)[row], styles.pass);
 }
 
 /// What the body of view `tape` declared for the element at `node`, with
@@ -2803,7 +2871,63 @@ fn stepCustoms(styles: *Styles, core: *const Core, element: tree.Element, entrie
             _ = styles.own_ranks.swapRemove(i);
         }
     }
-    return styles.customs.step(gpa, sheet.source, outer, styles.own_customs.items);
+    const target = try styles.customs.step(gpa, sheet.source, outer, styles.own_customs.items);
+    if (!styles.moves_customs) return target;
+    return styles.followCustomMotions(core, element, entries, outer, target);
+}
+
+/// The custom properties `element` shows, whose declarations make
+/// `target` over its parent's `outer`: those its transitions move at the
+/// window's clock in the place of its own declarations, which then make the
+/// rest, so that a `var()` of one reads the value under way.
+fn followCustomMotions(styles: *Styles, core: *const Core, element: tree.Element, entries: []const u32, outer: Customs.Map, target: Customs.Map) Allocator.Error!Customs.Map {
+    const gpa = core.gpa;
+    const motions = &styles.custom_motions;
+    const built = try styles.motions.resolve(gpa, &styles.rules, entries);
+    const place: CustomMotions.Place = .{
+        .element = core.views.items(.tape)[element.view].nodes.items(.key)[element.node],
+        .view = core.views.items(.key)[element.view],
+        .node = element.node,
+    };
+    if (built.customs.len == 0 and !motions.isMovingElement(place.element)) return target;
+    const sheet_source = styles.rules.sheet.source;
+    const tokens_before = styles.customs.tokens.items;
+    const shown = try motions.follow(gpa, &styles.customs, sheet_source, place, built.customs, target, core.scene.animations.now);
+    var map = target;
+    if (shown.len != 0) {
+        // Keeping the values shown may have moved the tokens of the values
+        // the body declared.
+        rebase(styles.own_customs.items, tokens_before, styles.customs.tokens.items);
+        for (shown) |one| {
+            const value = styles.customs.tokensOf(one.run);
+            const at = for (styles.own_customs.items, 0..) |own, i| {
+                if (css_values.eqlCustomName(own.name, one.name)) break i;
+            } else null;
+            if (at) |i| {
+                styles.own_customs.items[i].value = value;
+            } else {
+                try styles.own_customs.append(gpa, .{ .name = one.name, .value = value });
+                try styles.own_ranks.append(gpa, .{ .value = value, .rank = Rules.Rank.attached, .rule = std.math.maxInt(u32) });
+            }
+        }
+        map = try styles.customs.step(gpa, sheet_source, outer, styles.own_customs.items);
+    }
+    if (built.customs.len != 0) try motions.noteShowed(gpa, place, map, styles.pass);
+    return map;
+}
+
+/// Points each value of `own` that pointed into `before` at the same
+/// tokens of `after`, where `Customs.declare` moved them.
+fn rebase(own: []Customs.Own, before: []const Token, after: []const Token) void {
+    if (before.ptr == after.ptr) return;
+    const start = @intFromPtr(before.ptr);
+    const end = start + before.len * @sizeOf(Token);
+    for (own) |*one| {
+        const value = one.value orelse continue;
+        const at = @intFromPtr(value.ptr);
+        if (value.len == 0 or at < start or at >= end) continue;
+        one.value = after[(at - start) / @sizeOf(Token) ..][0..value.len];
+    }
 }
 
 /// Whether the elements of `tape` may declare custom properties, with a
