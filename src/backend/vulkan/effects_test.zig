@@ -276,3 +276,93 @@ test "a filter element of a blur and a color matrix joins droplets as the softwa
         return error.TestUnexpectedResult;
     }
 }
+
+/// Whether the blob and the swatch of `Moving` have gone to their places.
+var is_moved = false;
+
+/// A droplet inside a stage drawn through the filter element `goo`, and a
+/// box before the stage and one after it, each of which a sheet's
+/// transition of `transform` moves, so that each is a plane: one inside an
+/// effect group, which draws into the group's texture, and two outside
+/// every group, on either side of where the group's records stand.
+const Moving = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Moving, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        ui.close(ui.open(.{ .classes = &.{.named("box")}, .states = .init(.{ .open = is_moved }) }));
+        {
+            const stage = ui.open(.{ .classes = &.{.named("stage")} });
+            defer ui.close(stage);
+            ui.close(ui.open(.{ .classes = &.{.named("blob")}, .states = .init(.{ .open = is_moved }) }));
+        }
+        ui.close(ui.open(.{ .classes = &.{.named("box")}, .states = .init(.{ .open = is_moved }) }));
+    }
+};
+
+test "a plane inside a filter element's group draws into the group's texture as the software renderer draws it, frame by frame as it moves" {
+    const io = testing.io;
+    is_moved = false;
+    var window: zui.testing.Window = try .init(gpa, io, Moving, .{}, .{ .size = .{ .w = 320, .h = 200 }, .background = .rgb(0xffffff), .filters = &goo, .sheet =
+        \\.stage { width: 200px; height: 60px; padding: 6px; filter: url(#goo); }
+        \\.blob { width: 48px; height: 48px; border-radius: 24px; background-color: #0000ff; transition: transform 1s linear; }
+        \\.blob:open { transform: translateX(100px); }
+        \\.box { width: 100px; height: 40px; background-color: #ff0000; transition: transform 1s linear; }
+        \\.box:open { transform: translateX(100px); }
+    });
+    defer window.deinit();
+    // A window draws only what changed, as the Vulkan renderer's own does.
+    window.core.scene.has_damage = true;
+    try window.frame();
+    const size = window.core.scene.pixelSize();
+    var vulkan: Renderer = try .init(gpa, io, try test_context.get(), .headless, size);
+    defer vulkan.deinit();
+    try vulkan.draw(&window.core.scene);
+    is_moved = true;
+    window.invalidate();
+    try window.frame();
+    try vulkan.draw(&window.core.scene);
+    // Half way, after a frame every 16 milliseconds.
+    var milliseconds: i96 = 16;
+    while (milliseconds <= 512) : (milliseconds += 16) {
+        try window.runTimers(.{ .nanoseconds = milliseconds * std.time.ns_per_ms });
+        try window.runFrameTimers();
+        try window.frame();
+        try vulkan.draw(&window.core.scene);
+    }
+    const vulkan_pixels = try vulkan.readPixels(gpa);
+    defer gpa.free(vulkan_pixels);
+    Renderer.unpremultiply(vulkan_pixels);
+    var software: zui.software.Renderer = try .init(gpa, io, .headless, size);
+    defer software.deinit();
+    try software.draw(&window.core.scene);
+    const software_pixels = software.pixels();
+    var largest: u8 = 0;
+    var over: usize = 0;
+    var droplet: usize = 0;
+    for (0..size[0] * size[1]) |i| {
+        var most: u8 = 0;
+        for (vulkan_pixels[i * 4 ..][0..4], software_pixels[i * 4 ..][0..4]) |a, b| most = @max(most, @max(a, b) - @min(a, b));
+        largest = @max(largest, most);
+        over += @intFromBool(most > tolerance);
+        droplet += @intFromBool(vulkan_pixels[i * 4 + 2] > 200 and vulkan_pixels[i * 4] < 50);
+    }
+    // Half way across, the first box covers 50 to 150 of its row.
+    const row = 20 * size[0];
+    for ([_]usize{ 10, 140 }, [_]bool{ false, true }) |x, is_red| try testing.expectEqual(is_red, vulkan_pixels[(row + x) * 4] > 200 and vulkan_pixels[(row + x) * 4 + 1] < 50);
+    const cwd = std.Io.Dir.cwd();
+    try cwd.createDirPath(io, build_options.images_dir);
+    inline for (.{ "vulkan", "software" }, .{ vulkan_pixels, software_pixels }) |kind, pixels| {
+        try zui.image.writePngFile(gpa, io, cwd, build_options.images_dir ++ "/effects-moving." ++ kind ++ ".png", size[0], size[1], pixels);
+    }
+    // The droplet shows, about the area of a disc of 48 pixels, where it
+    // was gone when a group passed over the planes inside it, and a box
+    // before the group shows where it moved, which it did not when a group
+    // that opened after it drew its records flat.
+    try testing.expect(droplet > 1500);
+    // The matrix multiplies alpha by 24 at the edge of the droplet, as in
+    // the test of the droplets above.
+    try testing.expect(largest <= 26);
+    try testing.expect(over * 20 <= size[0] * size[1]);
+}

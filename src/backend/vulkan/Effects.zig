@@ -209,11 +209,15 @@ pub const Draw = struct {
 };
 
 /// A run of one item's records that draws into a group's texture or its
-/// mask, as indices into the item's segment, or the place among a group's
-/// runs where a group inside it draws.
+/// mask, as indices into the item's segment, the place among a group's
+/// runs where a group inside it draws, or a 3D context that draws into a
+/// group's texture through its planes.
 pub const Run = struct {
     item: u32,
     /// For `nested`, the inner group, as an index into the plan's draws.
+    /// For `context`, the context's record, until the renderer gives the
+    /// context maps moved to the group's home and names its pieces here,
+    /// as a range of its own list of them.
     first: u32,
     end: u32,
     /// The group whose texture or mask it draws into, as an index into the
@@ -221,7 +225,7 @@ pub const Run = struct {
     owner: u32,
     part: Part,
 
-    pub const Part = enum { records, mask, nested };
+    pub const Part = enum { records, mask, nested, context };
 };
 
 /// A group's texture that the layers keep.
@@ -438,6 +442,9 @@ pub fn plan(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, size: [2]u32,
             if (depth != 0 and (mark != null or is_context)) {
                 if (run_start) |run| try appendRun(gpa, out, .{ .item = @intCast(item_index), .first = run, .end = index, .owner = open[depth - 1], .part = if (masking[depth - 1]) .mask else .records });
                 run_start = null;
+                // A 3D context inside a group draws into its texture, as
+                // the software renderer draws it, and moves with its planes.
+                if (is_context and skipping == 0 and !masking[depth - 1]) try appendRun(gpa, out, .{ .item = @intCast(item_index), .first = index, .end = index + 1, .owner = open[depth - 1], .part = .context });
             }
             if (mark == null) {
                 if (depth != 0 and skipping == 0 and !is_context and run_start == null) run_start = index;
