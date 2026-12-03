@@ -35,6 +35,7 @@ const Pointer = @import("Pointer.zig");
 const query = @import("css/query.zig");
 const css_values = @import("css/values.zig");
 const Scene = @import("scene.zig").Scene;
+const FilterElement = @import("style/paint.zig").FilterElement;
 const paintSegment = @import("scene.zig").paint;
 const moveClip = @import("scene.zig").moveClip;
 const moveScenePlane = @import("scene.zig").movePlane;
@@ -285,6 +286,10 @@ pub const Options = struct {
     /// What the app chooses over the desktop's preferences, every one of
     /// them, or null to follow the desktop's. `setPreferences` chooses some.
     preferences: ?query.Preferences = null,
+    /// The filter elements a `filter` names with `url(#id)`, as a page
+    /// declares its `<filter>` elements once. The window keeps the slice,
+    /// so it lives as long as the window.
+    filters: []const FilterElement = &.{},
 };
 
 /// Creates a window whose root view is a `Root`. The first frame runs its
@@ -297,6 +302,7 @@ pub fn init(gpa: Allocator, io: Io, comptime Root: type, props: Root.Props, opti
     core.scene.scale = options.scale;
     core.scene.background = options.background;
     core.scene.has_damage = options.has_damage;
+    core.scene.filters = options.filters;
     if (options.preferences) |chosen| core.chosen_preferences = .all(chosen);
     core.preferences = core.chosen_preferences.over(core.desktop_preferences);
     // A new window shows nothing yet.

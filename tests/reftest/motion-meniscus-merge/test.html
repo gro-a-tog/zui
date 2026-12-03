@@ -1,0 +1,42 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; outline: none; }
+}
+</style>
+<style id="sheet">
+/* Meniscus's merge, section 6.3 study 2. A click moves each pair of 48
+   pixel droplets from 180 pixels apart to 40 apart in a second, eased in
+   and out by cubic-bezier(0.65, 0, 0.35, 1). The stage draws them through
+   the filter element #goo, a blur of 6.5 pixels and then a color matrix
+   that takes alpha a to 24a - 10, so that two droplets close enough join
+   with a neck. Both sides hold the page 500 milliseconds after the click:
+   the first pair half way, 110 pixels apart and still two, the second, 250
+   milliseconds further in by a negative delay, 49 pixels apart and joined
+   by a neck, and the third at rest 40 apart, one blob. */
+.page { width: 400px; height: 300px; align-items: center; justify-content: center; }
+.stage { padding: 30px 40px; gap: 30px; filter: url(#goo); }
+.row { flex-direction: row; gap: 132px; }
+.drop { width: 48px; height: 48px; border-radius: 24px; background-color: #3584e4; transition: transform 1s cubic-bezier(0.65, 0, 0.35, 1); }
+.r1 .drop { transition-delay: -250ms; }
+.r2 .drop { transition-delay: -500ms; }
+.page.on .l { transform: translateX(70px); }
+.page.on .r { transform: translateX(-70px); }
+</style>
+<meta name="input" content="click 380 280; wait 500">
+<svg width="0" height="0" style="position: absolute">
+  <filter id="goo" color-interpolation-filters="sRGB">
+    <feGaussianBlur stdDeviation="6.5"/>
+    <feColorMatrix type="matrix" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 24 -10"/>
+  </filter>
+</svg>
+<div class="page" onclick="this.classList.toggle('on')">
+  <div class="stage">
+    <div class="row r0"><div class="drop l"></div><div class="drop r"></div></div>
+    <div class="row r1"><div class="drop l"></div><div class="drop r"></div></div>
+    <div class="row r2"><div class="drop l"></div><div class="drop r"></div></div>
+  </div>
+</div>

@@ -1,0 +1,93 @@
+/* The motion studies of examples/motion.zig, after Meniscus's design
+   language, section 6.3, at the times its motion sheet gives them.
+   Everything that moves here moves by this sheet: the program changes a
+   class when a click lands and runs no code while a study moves. */
+
+.page { width: 100%; height: 100%; padding: 24px; gap: 24px; background-color: #e6e9ee; }
+.row { flex-direction: row; gap: 24px; }
+.card { width: 260px; height: 250px; padding: 16px; gap: 12px; border-radius: 14px; background-color: #ffffff; align-items: center; }
+.stage { flex-grow: 1; width: 228px; align-items: center; justify-content: center; position: relative; }
+.caption { color: #2e3436; }
+
+/* Study 1, press. The droplet squashes about its bottom center in 120
+   milliseconds while it is pressed and springs back when it is let go,
+   with ω = 13 and a damping of 5.5 a second: stiffness 13² + 5.5², and a
+   start speed of 5.5 that makes the spring a cosine. */
+.drop { width: 160px; height: 48px; border-radius: 24px; background-color: #3584e4; transform-origin: 50% 100%; transition: transform 1.2s spring(1 199.25 11 5.5); }
+.drop:active { transform: scale(1.045, 0.93); transition: transform 120ms cubic-bezier(0.33, 1, 0.68, 1); }
+
+/* Study 2, merge. Two droplets move from 180 pixels apart to 40 in a
+   second and back, drawn through #goo, a blur of 6.5 pixels and a color
+   matrix that takes alpha a to 24a - 10, so that they join with a neck. */
+.merge { filter: url(#goo); }
+.pair { flex-direction: row; gap: 132px; }
+.blob { width: 48px; height: 48px; border-radius: 24px; background-color: #3584e4; transition: transform 1s cubic-bezier(0.65, 0, 0.35, 1); }
+.card.on .pair .l { transform: translateX(70px); }
+.card.on .pair .r { transform: translateX(-70px); }
+.ghost { display: none; }
+
+/* Study 3, emerge. The popover starts as a 24 pixel circle on the middle
+   of its button's top edge and grows to full size in 0.7 of a second
+   while it rises 20 pixels clear, eased out with an overshoot k of 1.1,
+   joined to the button by a neck while they are close. It goes back in
+   0.65 of a second, eased in and out. */
+.emerge { gap: 20px; justify-content: flex-end; filter: url(#goo); }
+.pop { width: 24px; height: 24px; border-radius: 12px; background-color: #99c1f1; transform: translateY(32px);
+  transition: width 0.65s cubic-bezier(0.65, 0, 0.35, 1), height 0.65s cubic-bezier(0.65, 0, 0.35, 1), border-radius 0.65s cubic-bezier(0.65, 0, 0.35, 1), transform 0.65s cubic-bezier(0.65, 0, 0.35, 1); }
+.card.on .pop { width: 160px; height: 100px; border-radius: 14px; transform: none;
+  transition: width 0.7s cubic-bezier(0.3333, 1.3667, 0.6667, 1), height 0.7s cubic-bezier(0.3333, 1.3667, 0.6667, 1), border-radius 0.7s cubic-bezier(0.3333, 1.3667, 0.6667, 1), transform 0.7s cubic-bezier(0.3333, 1.3667, 0.6667, 1); }
+.button { width: 96px; height: 36px; border-radius: 18px; background-color: #3584e4; }
+
+/* Study 4, stretch. The knob lies between two spacers whose widths move
+   on curves of their own: the leading edge over 0.5 / 1.18 of a second,
+   the trailing edge 90 milliseconds late over 0.41, so the knob stretches
+   toward where it goes. A click before it arrives sends it back from
+   where it stands, in the time it had run. */
+.track { flex-direction: row; width: 200px; height: 48px; padding: 4px; border-radius: 24px; background-color: #d0d6de; position: relative; }
+.knob { flex-grow: 1; height: 40px; border-radius: 20px; background-color: #3584e4; }
+.track .a { width: 0; height: 40px; transition: width 0.42373s cubic-bezier(0.65, 0, 0.35, 1); }
+.track .b { width: 152px; height: 40px; transition: width 0.41s cubic-bezier(0.65, 0, 0.35, 1) 0.09s; }
+.card.on .track .a { width: 152px; transition: width 0.41s cubic-bezier(0.65, 0, 0.35, 1) 0.09s; }
+.card.on .track .b { width: 0; transition: width 0.42373s cubic-bezier(0.65, 0, 0.35, 1); }
+
+/* Study 5, flow. The selection lies between two spacers whose heights
+   move on curves of their own: its leading edge arrives at 80% of the
+   move's 0.7 of a second and its trailing edge starts 20% late. */
+.list { width: 200px; height: 160px; border-radius: 10px; background-color: #e6e9ee; position: relative; }
+.sel { width: 200px; height: 160px; }
+.selection { flex-grow: 1; width: 200px; border-radius: 8px; border: 1px solid rgba(53, 132, 228, 0.38); background-color: rgba(255, 255, 255, 0.82); }
+.sel .a, .sel .b { width: 200px; }
+.at0 .a { height: 0; } .at0 .b { height: 120px; }
+.at1 .a { height: 40px; } .at1 .b { height: 80px; }
+.at2 .a { height: 80px; } .at2 .b { height: 40px; }
+.at3 .a { height: 120px; } .at3 .b { height: 0; }
+.down .a, .up .b { transition: height 0.56s cubic-bezier(0.65, 0, 0.35, 1) 0.14s; }
+.down .b, .up .a { transition: height 0.56s cubic-bezier(0.33, 1, 0.68, 1); }
+.items { position: absolute; top: 0; left: 0; width: 200px; height: 160px; }
+.item { width: 200px; height: 40px; padding: 0 12px; justify-content: center; color: #2e3436; }
+
+/* Section 6.5: under reduced motion each study is a 120 millisecond
+   crossfade between its end states, with no squash, stretch or neck. A
+   second copy of what moves stands at its other end and fades in while
+   the first fades out. */
+@media (prefers-reduced-motion: reduce) {
+  .drop:active { transform: none; }
+  .merge, .emerge { filter: none; }
+  .pair, .pop, .sel { display: none; }
+  .ghost { display: flex; position: absolute; opacity: 0; transition: opacity 120ms linear; }
+  .ghost.rest, .card.on .ghost.moved { opacity: 1; }
+  .card.on .ghost.rest { opacity: 0; }
+  .ghost .blob { position: absolute; top: 0; transition: none; }
+  .pairs { top: 70px; left: 0; width: 228px; height: 48px; }
+  .apart .l { left: 0; } .apart .r { left: 180px; }
+  .together .l { left: 70px; } .together .r { left: 110px; }
+  .full { bottom: 56px; left: 34px; width: 160px; height: 100px; border-radius: 14px; background-color: #99c1f1; }
+  .card.on .track .a { width: 0; }
+  .card.on .track .b { width: 152px; }
+  .knob { transition: opacity 120ms linear; }
+  .card.on .knob { opacity: 0; }
+  .end { top: 4px; left: 156px; width: 40px; height: 40px; border-radius: 20px; background-color: #3584e4; }
+  .row-sel { left: 0; width: 200px; height: 40px; border-radius: 8px; border: 1px solid rgba(53, 132, 228, 0.38); background-color: rgba(255, 255, 255, 0.82); }
+  .g0 { top: 0; } .g1 { top: 40px; } .g2 { top: 80px; } .g3 { top: 120px; }
+  .at0 .g0, .at1 .g1, .at2 .g2, .at3 .g3 { opacity: 1; }
+}

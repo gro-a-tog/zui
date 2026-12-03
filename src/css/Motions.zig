@@ -362,7 +362,7 @@ fn build(motions: *Motions, key: Key) Allocator.Error!Built {
         const list = try arena.alloc(style.Transition, names.len);
         for (list, 0..) |*item, i| item.* = .{
             .properties = names[i].properties,
-            .timing = .{ .eased = .{ .duration = durations[i % durations.len].time, .easing = easings[i % easings.len].easing } },
+            .timing = .{ .eased = .{ .duration = durations[i % durations.len].time, .easing = timed(easings[i % easings.len].easing, durations[i % durations.len].time) } },
             .delay = delays[i % delays.len].time,
             .next = if (i + 1 < list.len) &list[i + 1] else null,
         };
@@ -389,10 +389,11 @@ fn build(motions: *Motions, key: Key) Allocator.Error!Built {
             // nothing and keeps its place in the lists.
             const index = name.keyframes orelse continue;
             const item = try arena.create(style.Animation);
+            const duration = durations[i % durations.len].time;
             item.* = .{
-                .keyframes = &motions.keyframes[index],
-                .duration = durations[i % durations.len].time,
-                .easing = easings[i % easings.len].easing,
+                .keyframes = try timedKeyframes(arena, &motions.keyframes[index], duration),
+                .duration = duration,
+                .easing = timed(easings[i % easings.len].easing, duration),
                 .delay = delays[i % delays.len].time,
                 .iterations = counts[i % counts.len].count,
                 .direction = directions[i % directions.len].direction,
@@ -405,6 +406,34 @@ fn build(motions: *Motions, key: Key) Allocator.Error!Built {
         built.animation = first;
     }
     return built;
+}
+
+/// `easing`, which runs over `duration`: a spring's progress spans that
+/// much real time, as WebKit times one.
+fn timed(easing: motion.Easing, duration: std.Io.Duration) motion.Easing {
+    var spring = switch (easing) {
+        .spring => |curve| curve,
+        else => return easing,
+    };
+    spring.seconds = motion.time.toSeconds(duration);
+    return .{ .spring = spring };
+}
+
+/// `keyframes`, or a copy in `arena` whose keyframes' springs run over
+/// `duration`, the animation's iteration, as WebKit times a keyframe's
+/// spring.
+fn timedKeyframes(arena: Allocator, keyframes: *const style.Keyframes, duration: std.Io.Duration) Allocator.Error!*const style.Keyframes {
+    const has_spring = for (keyframes.frames) |frame| {
+        if (frame.easing) |easing| if (easing == .spring) break true;
+    } else false;
+    if (!has_spring) return keyframes;
+    const frames = try arena.dupe(style.Keyframe, keyframes.frames);
+    for (frames) |*frame| {
+        if (frame.easing) |easing| frame.easing = timed(easing, duration);
+    }
+    const copy = try arena.create(style.Keyframes);
+    copy.* = .{ .name = keyframes.name, .frames = frames };
+    return copy;
 }
 
 /// The properties of `style.Animatable` that a property named in
@@ -514,7 +543,8 @@ fn timeOf(cursor: Cursor, part: Cursor.Part) ?std.Io.Duration {
 }
 
 /// An easing function of css-easing-2: a keyword, `cubic-bezier()`,
-/// `steps()` or `linear()`, whose points go in `arena`.
+/// `steps()` or `linear()`, whose points go in `arena`, or WebKit's
+/// `spring()`, which `timed` gives its duration.
 fn easingOf(arena: Allocator, cursor: Cursor, part: Cursor.Part) Allocator.Error!?motion.Easing {
     const keywords = [_]struct { []const u8, motion.Easing }{
         .{ "linear", .linear },
@@ -539,6 +569,21 @@ fn easingOf(arena: Allocator, cursor: Cursor, part: Cursor.Part) Allocator.Error
         const x2: f32 = @floatCast(numbers[2].value);
         if (x1 < 0 or x1 > 1 or x2 < 0 or x2 > 1) return null;
         return .{ .bezier = .{ .x1 = x1, .y1 = @floatCast(numbers[1].value), .x2 = x2, .y2 = @floatCast(numbers[3].value) } };
+    }
+    if (std.ascii.eqlIgnoreCase(name, "spring(")) {
+        // WebKit's `spring(mass stiffness damping velocity)`, which
+        // WebKitGTK reads with its SpringTimingFunction feature on.
+        const numbers = cursor.arguments(part, &buffer) orelse return null;
+        if (numbers.len != 4) return null;
+        for (numbers) |number| if (number.unit != .number) return null;
+        const mass: f32 = @floatCast(numbers[0].value);
+        const stiffness: f32 = @floatCast(numbers[1].value);
+        const damping: f32 = @floatCast(numbers[2].value);
+        if (!(mass > 0) or !(stiffness > 0) or !(damping >= 0)) return null;
+        return .{ .spring = .{
+            .spring = .{ .mass = mass, .stiffness = stiffness, .damping = damping },
+            .velocity = @floatCast(numbers[3].value),
+        } };
     }
     if (std.ascii.eqlIgnoreCase(name, "linear(")) return linearOf(arena, cursor, part);
     if (std.ascii.eqlIgnoreCase(name, "steps(")) {
@@ -1679,4 +1724,39 @@ test "@starting-style gives a value where its declaration wins the cascade among
     try testing.expectEqual(null, c.starting.?.values.opacity);
     // An element with no transition takes no starting style.
     try testing.expectEqual(null, (try motions.resolve(testing.allocator, &rules, &.{of_rule[1]})).starting);
+}
+
+test "a spring() easing reads as WebKit's and runs over its transition's or its animation's duration" {
+    var rules: Rules = undefined;
+    var motions = try motionsOf(
+        \\.a { transition: transform 1.2s spring(1 199.25 11 5.5); animation: swing 2s spring(2 50 4 -1); }
+        \\@keyframes swing { from { width: 0px; animation-timing-function: spring(1 100 10 0); } to { width: 10px; } }
+        \\.b { transition-timing-function: spring(0 100 10 0); }
+        \\.c { transition-timing-function: spring(1 100 -1 0); }
+        \\.d { transition-timing-function: spring(1 100 10); }
+        \\.e { transition-timing-function: spring(1 100px 10 0); }
+    , &rules);
+    defer rules.deinit(testing.allocator);
+    defer motions.deinit(testing.allocator);
+    // A mass of none, a negative damping, three numbers and a length are
+    // not valid, and apply nothing.
+    try testing.expectEqual(2, motions.reads.len);
+    // The entry of `.a`, the first rule.
+    var entries: [1]u32 = undefined;
+    for (rules.index.entries, 0..) |entry, i| {
+        if (entry.rule == 0) entries[0] = @intCast(i);
+    }
+    const built = try motions.resolve(testing.allocator, &rules, &entries);
+    const press = built.transition.?.timing.eased.easing.spring;
+    try testing.expectEqual(motion.Spring{ .stiffness = 199.25, .damping = 11 }, press.spring);
+    try testing.expectEqual(@as(f32, 5.5), press.velocity);
+    try testing.expectApproxEqAbs(@as(f32, 1.2), press.seconds, 1e-6);
+    const swing = built.animation.?;
+    try testing.expectEqual(motion.Spring{ .mass = 2, .stiffness = 50, .damping = 4 }, swing.easing.spring.spring);
+    try testing.expectEqual(@as(f32, -1), swing.easing.spring.velocity);
+    try testing.expectEqual(@as(f32, 2), swing.easing.spring.seconds);
+    // A keyframe's spring runs over the iteration, in a copy of the
+    // keyframes, which the sheet's own keep at a second.
+    try testing.expectEqual(@as(f32, 2), swing.keyframes.frames[0].easing.?.spring.seconds);
+    try testing.expectEqual(@as(f32, 1), motions.keyframes[0].frames[0].easing.?.spring.seconds);
 }

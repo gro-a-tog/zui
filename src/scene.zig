@@ -78,7 +78,7 @@ pub const Record = extern struct {
     kind: Kind,
     /// For a shadow, `inset_flag` and `later_flag`. For a styled quad, the
     /// corners whose two sides blend, as `corner_blend` says. For a ramp,
-    /// its shape and flags.
+    /// its shape and flags. For a glyph, `corrected_flag`.
     padding: u8 = 0,
     /// For a glyph or an image, the atlas page. For a gradient, where its
     /// line points, in steps of `angle_steps` to a turn clockwise from up.
@@ -284,6 +284,11 @@ pub const Record = extern struct {
         }
         return result;
     }
+
+    /// The bit of a glyph's `padding` that asks a renderer to correct its
+    /// coverage by the luminance of its color, as text with darkened stems
+    /// is drawn.
+    pub const corrected_flag: u8 = 0x01;
 
     /// One glyph bitmap from the `a8` atlas, drawn in `color`.
     pub fn glyph(rect: Rect, source: AtlasRect, page: u16, color: Color) Record {
@@ -968,6 +973,9 @@ pub const Group = struct {
 pub const Scene = struct {
     /// The window's size in logical pixels.
     viewport: Size = .{},
+    /// The filter elements that a group's `url(#id)` names, which the
+    /// window's program declares.
+    filters: []const style.paint.FilterElement = &.{},
     /// Device pixels for each logical pixel.
     scale: f32 = 1,
     /// What the window shows where nothing is drawn.
@@ -2332,8 +2340,7 @@ noinline fn closeGroup(scene: *Scene, gpa: Allocator, system: anytype, tape: *Ta
     const rects = nodes.items(.rect);
     for (rects[n..nodes.items(.end)[n]]) |inside| bounds = hull(bounds, inside);
     const effect = decor.effect;
-    var reach: f32 = 0;
-    for (effect.filter) |filter| reach += filter.reach();
+    const reach = style.Filter.reachOf(effect.filter, scene.filters);
     bounds = .{ .x = bounds.x - reach, .y = bounds.y - reach, .w = bounds.w + 2 * reach, .h = bounds.h + 2 * reach };
     // A clip path and a mask paint nothing outside the border box.
     if (effect.clip_path != null or effect.mask != null) bounds = intersect(bounds, rect);

@@ -124,6 +124,7 @@ layout(location = 14) flat out uvec2 cuts;
 layout(location = 15) out vec2 plane;
 
 const uint kind_quad = 0;
+const uint kind_glyph = 1;
 const uint kind_image = 2;
 const uint kind_shadow = 3;
 const uint kind_gradient = 4;
@@ -134,6 +135,8 @@ const uint kind_ramp = 5;
 const uint kind_styled = 6;
 // A shadow with `scene.Record.inset_flag` in its flags, likewise.
 const uint kind_inset = 7;
+// A glyph with `scene.Record.corrected_flag` in its flags, likewise.
+const uint kind_corrected = 8;
 // The first kind of a pass of an effect group, as `Effects.zig` numbers
 // them.
 const uint kind_pass = 16u;
@@ -259,6 +262,7 @@ void main() {
     if (is_inset) record_kind = kind_inset;
     if (kind == kind_gradient && flags != 0u) record_kind = kind_ramp;
     if (kind == kind_quad && page != 0u) record_kind = kind_styled;
+    if (kind == kind_glyph && (flags & 1u) != 0u) record_kind = kind_corrected;
 
     texel = vec2(0.0);
     texel_bounds = vec4(0.0);

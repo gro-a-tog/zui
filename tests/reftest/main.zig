@@ -30,7 +30,13 @@
 //! that name, so that a page of media and container queries is checked on
 //! each side of its breakpoints. A page whose
 //! `<meta name="prefers" content="dark">` asks for a dark color scheme
-//! gives zui's window that preference, as `pagePreferences` reads it.
+//! gives zui's window that preference, as `pagePreferences` reads it, and
+//! one whose preferences hold `reduce` asks for less motion.
+//!
+//! A test whose page declares `<filter>` elements that its sheet names with
+//! `url(#id)` declares the same in `pub const filters`, a slice of
+//! `zui.style.paint.FilterElement`, which the window takes as
+//! `Options.filters`.
 //!
 //! A page whose `<meta name="input" content="...">` holds steps has them
 //! done to both sides before the pictures are taken, as `pageInput` reads
@@ -73,16 +79,21 @@ const Backend = struct {
 };
 
 /// The window's text stack has the machine's fonts turned off, so that every
-/// family is the Inter that the pages load with `@font-face`.
-const text_options: zui.text.System(Backend.Text).Options = .{ .stack = .{ .system_fonts = false } };
+/// family is the Inter that the pages load with `@font-face`, and draws
+/// glyphs with no stem darkening and no correction of their coverage, as
+/// WebKitGTK draws them.
+const text_options: zui.text.System(Backend.Text).Options = .{ .stack = .{ .system_fonts = false, .stem_darkening = false } };
 
 /// The text options of test `Test`: the machine's fonts stay on for a test
 /// that declares `system_fonts`, whose text needs a script Inter lacks, as
 /// Hebrew and Arabic do, so that both sides fall back to the same installed
-/// face. Such a test names Inter for the rest of its text.
+/// face. Such a test names Inter for the rest of its text. A test that
+/// declares `stem_darkening` draws text as zui draws it by default.
 fn textOptions(comptime Test: type) zui.text.System(Backend.Text).Options {
-    if (@hasDecl(Test, "system_fonts") and Test.system_fonts) return .{};
-    return text_options;
+    var options = text_options;
+    if (@hasDecl(Test, "system_fonts") and Test.system_fonts) options.stack.system_fonts = true;
+    if (@hasDecl(Test, "stem_darkening") and Test.stem_darkening) options.stack.stem_darkening = true;
+    return options;
 }
 
 /// The root view of a test's window: the page's body, a column as large as
@@ -183,6 +194,7 @@ fn run(gpa: Allocator, io: Io, references: Io.Dir, out: Io.Dir, comptime name: [
         .background = white,
         .sheet = comptime pageSheet(name),
         .preferences = comptime pagePreferences(name),
+        .filters = if (@hasDecl(Test, "filters")) Test.filters else &.{},
     }, textOptions(Test));
     defer window.deinit();
     try window.frame();
@@ -299,6 +311,8 @@ fn pagePreferences(comptime name: []const u8) zui.css.query.Preferences {
         while (words.next()) |word| {
             if (std.mem.eql(u8, word, "dark")) {
                 preferences.color_scheme = .dark;
+            } else if (std.mem.eql(u8, word, "reduce")) {
+                preferences.is_motion_reduced = true;
             } else @compileError(name ++ "/test.html: no preference is named " ++ word);
         }
         return preferences;

@@ -58,6 +58,8 @@ bundled: [2]std.EnumArray(text.Font.Weight, ?FontId),
 icons: Icons = .{},
 /// Rasterizes the paths a view's code builds with the same FreeType.
 paths: Paths = .{},
+/// Whether FreeType darkens stems, as `Options.stem_darkening` asked.
+is_darkened: bool,
 
 pub const Options = struct {
     /// The names that `text.Family.named` may ask for. `Inter` needs no
@@ -67,7 +69,17 @@ pub const Options = struct {
     /// machine. Without them every family resolves to Inter, listed here or
     /// not, and the fonts of the machine change nothing about the text.
     system_fonts: bool = true,
+    /// Whether FreeType darkens the stems of small glyphs, and a renderer
+    /// corrects a glyph's coverage by the luminance of its color, which
+    /// darkening assumes. Off, a glyph is FreeType's plain coverage,
+    /// blended as every other record is.
+    stem_darkening: bool = true,
 };
+
+/// How much the stack darkens a stem of each width, for every module of
+/// FreeType that darkens. `.audit/probes/stem-darkening/README.md` says why
+/// these values.
+pub const darkening: freetype.Library.Darkening = .freetype;
 
 /// The typeface the stack carries. The build takes the two files from the
 /// `inter` package.
@@ -200,6 +212,7 @@ pub fn init(gpa: Allocator, io: std.Io, options: Options) InitError!Text {
     errdefer if (config) |*installed| installed.deinit();
     var library: freetype.Library = try .init();
     errdefer library.deinit();
+    if (options.stem_darkening) darkenStems(library);
     var buffer: harfbuzz.Buffer = try .init();
     errdefer buffer.deinit();
     const fallback_buffer: harfbuzz.Buffer = try .init();
@@ -215,7 +228,25 @@ pub fn init(gpa: Allocator, io: std.Io, options: Options) InitError!Text {
         .preferences = .empty,
         .faces = .empty,
         .bundled = @splat(.initFill(null)),
+        .is_darkened = options.stem_darkening,
     };
+}
+
+/// Turns on stem darkening in each module of `library` that has it. A
+/// FreeType built without a module, or too old for its darkening, draws
+/// that module's glyphs as they are.
+fn darkenStems(library: freetype.Library) void {
+    for (std.enums.values(freetype.Library.Module)) |module| {
+        library.setStemDarkening(module, darkening) catch |err| log.debug("FreeType's {t} keeps its stems: {t}", .{ module, err });
+    }
+}
+
+/// Whether a renderer corrects the coverage of this stack's glyphs by the
+/// luminance of their color, the gamma-correct blending that darkened stems
+/// assume. `text.System` asks, and marks each glyph record it makes with
+/// `scene.Record.corrected_flag` when it does.
+pub fn isCoverageCorrected(stack: *const Text) bool {
+    return stack.is_darkened;
 }
 
 pub fn deinit(stack: *Text) void {
@@ -1556,6 +1587,72 @@ test "each heavier weight of Inter shapes wider and draws darker" {
         // the weight before it.
         try testing.expect(ink * 10 > lighter_ink * 11);
         lighter_ink = ink;
+    }
+}
+
+test "stem darkening is on in each module of FreeType that has it, unless the options turn it off" {
+    const gpa = testing.allocator;
+    var darkened: Text = try .init(gpa, testing.io, .{ .system_fonts = false });
+    defer darkened.deinit();
+    var plain: Text = try .init(gpa, testing.io, .{ .system_fonts = false, .stem_darkening = false });
+    defer plain.deinit();
+
+    try testing.expect(darkened.isCoverageCorrected());
+    try testing.expect(!plain.isCoverageCorrected());
+    var modules: usize = 0;
+    for (std.enums.values(freetype.Library.Module)) |module| {
+        const got = darkened.library.getStemDarkening(module) catch |err| switch (err) {
+            // A FreeType built without the module.
+            error.ModuleMissing => continue,
+            else => return err,
+        };
+        try testing.expectEqual(@as(?freetype.Library.Darkening, darkening), got);
+        try testing.expectEqual(null, try plain.library.getStemDarkening(module));
+        modules += 1;
+    }
+    // Every FreeType has the auto-hinter and the CFF driver.
+    try testing.expect(modules >= 2);
+}
+
+test "a darkened glyph covers more than a plain one at 12 pixels, and the same at 48" {
+    const gpa = testing.allocator;
+    var darkened: Text = try .init(gpa, testing.io, .{ .system_fonts = false });
+    defer darkened.deinit();
+    var plain: Text = try .init(gpa, testing.io, .{ .system_fonts = false, .stem_darkening = false });
+    defer plain.deinit();
+
+    var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+    var darkened_bitmap: std.ArrayList(u8) = .empty;
+    defer darkened_bitmap.deinit(gpa);
+    var plain_bitmap: std.ArrayList(u8) = .empty;
+    defer plain_bitmap.deinit(gpa);
+    for ([_]f32{ 12, 48 }) |px| {
+        // Both stacks load Inter alike, so a glyph has one id in both.
+        const font = try darkened.matchFont(.{});
+        try testing.expectEqual(font, try plain.matchFont(.{}));
+        glyphs.clearRetainingCapacity();
+        try darkened.shape(gpa, "Hamburg", font, px, .left_to_right, &glyphs);
+        var darkened_ink: usize = 0;
+        var plain_ink: usize = 0;
+        for (glyphs.items) |glyph| {
+            const key: text.GlyphKey = .{ .font = font, .glyph = glyph.glyph, .size = text.GlyphKey.sizeFromPixels(px), .subpixel_x = 0 };
+            darkened_bitmap.clearRetainingCapacity();
+            _ = try darkened.rasterize(gpa, key, &darkened_bitmap);
+            plain_bitmap.clearRetainingCapacity();
+            _ = try plain.rasterize(gpa, key, &plain_bitmap);
+            for (darkened_bitmap.items) |coverage| darkened_ink += coverage;
+            for (plain_bitmap.items) |coverage| plain_ink += coverage;
+        }
+        // At 12 pixels Inter's stems are about a pixel wide, which FreeType
+        // grows by about a quarter of a pixel, and the ink grows by about a
+        // tenth. At 48 they are past the widest stem it darkens, and only
+        // the auto-hinter's margin of 8 units of the em, by which it
+        // shrinks every darkened outline's height, is left.
+        switch (@as(u8, @intFromFloat(px))) {
+            12 => try testing.expect(darkened_ink * 100 > plain_ink * 105),
+            else => try testing.expect(@max(darkened_ink, plain_ink) * 1000 < @min(darkened_ink, plain_ink) * 1005),
+        }
     }
 }
 

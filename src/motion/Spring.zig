@@ -54,6 +54,40 @@ pub const Response = struct {
     }
 };
 
+/// A spring as an easing, as WebKit reads CSS's `spring(mass stiffness
+/// damping velocity)`: how far a spring released from the start toward
+/// the end has come, at the time that the progress is of `seconds`. The
+/// time is real, so the spring swings at its own pace whatever the
+/// duration, and a duration too short to settle in jumps to the end, as
+/// any easing ends at 1.
+///
+/// Modelled on `Bezier`: a plain value whose `at` and `slope` read one
+/// progress.
+pub const Curve = struct {
+    spring: Spring,
+    /// How fast the value already moves toward the end when it starts, in
+    /// changes a second, as `spring()`'s initial velocity is.
+    velocity: f32 = 0,
+    /// How many seconds a progress from 0 to 1 spans: the duration of the
+    /// transition or the iteration it eases, which `css.Motions` gives it.
+    seconds: f32 = 1,
+
+    /// The change that has happened when `progress` of the time has
+    /// passed. It is 0 at and before 0, and 1 at and after 1.
+    pub fn at(curve: Curve, progress: f32) f32 {
+        if (progress <= 0) return 0;
+        if (progress >= 1) return 1;
+        return 1 - curve.spring.responseAt(progress * curve.seconds).displacement(@as(f32, 1), -curve.velocity);
+    }
+
+    /// How fast the change happens at `progress`, for each unit of
+    /// progress: the derivative of `at`.
+    pub fn slope(curve: Curve, progress: f32) f32 {
+        const seconds = std.math.clamp(progress, 0, 1) * curve.seconds;
+        return -curve.seconds * curve.spring.responseAt(seconds).velocity(@as(f32, 1), -curve.velocity);
+    }
+};
+
 /// What the spring makes of a start after `elapsed`.
 pub fn response(spring: Spring, elapsed: Duration) Response {
     return spring.responseAt(time.toSeconds(elapsed));
@@ -333,4 +367,34 @@ test "a tighter tolerance settles later" {
         tight.tolerance = spring.tolerance / 100;
         try std.testing.expect(tight.settleTime(@as(f32, 1), 0).nanoseconds > spring.settleTime(@as(f32, 1), 0).nanoseconds);
     }
+}
+
+test "a curve is the closed form of the spring it names, sampled at every hundredth of a second" {
+    // A mass of one on a stiffness of 13² + 5.5² with a drag of 11 swings at
+    // 13 radians a second inside an envelope of e^(−5.5t). Released toward
+    // rest at 5.5 a second, its sine cancels, and what is left of the change
+    // is q = e^(−5.5t)·cos(13t), as WebKit's SpringSolver gives it.
+    const curve: Curve = .{ .spring = .{ .stiffness = 199.25, .damping = 11 }, .velocity = 5.5, .seconds = 1.2 };
+    for (0..120) |hundredth| {
+        const t = @as(f32, @floatFromInt(hundredth)) / 100;
+        const q = @exp(-5.5 * t) * @cos(13 * t);
+        const expected: f32 = if (hundredth == 0) 0 else 1 - q;
+        try std.testing.expectApproxEqAbs(expected, curve.at(t / curve.seconds), 1e-5);
+    }
+    // Its first swing passes the end by about 29% of the change, and the
+    // end of its duration holds the end.
+    try std.testing.expectApproxEqAbs(@as(f32, 1.2852), curve.at(0.2 / 1.2), 1e-4);
+    try std.testing.expectEqual(@as(f32, 1), curve.at(1));
+}
+
+test "a curve's time is real, whatever the duration" {
+    const long: Curve = .{ .spring = under_damped, .seconds = 2 };
+    const short: Curve = .{ .spring = under_damped, .seconds = 0.5 };
+    try std.testing.expectEqual(long.at(0.1), short.at(0.4));
+    // Its slope is the derivative of `at`, for each unit of progress.
+    const h: f32 = 1e-3;
+    const numeric = (long.at(0.3 + h) - long.at(0.3 - h)) / (2 * h);
+    try std.testing.expectApproxEqRel(numeric, long.slope(0.3), 1e-2);
+    // Released from rest, it leaves with no speed.
+    try std.testing.expectEqual(@as(f32, 0), long.slope(0));
 }
