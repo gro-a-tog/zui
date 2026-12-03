@@ -673,13 +673,14 @@ const Builder = struct {
     }
 
     /// The box that `last`, the last part of a complex selector, names:
-    /// `::before` or `::after`, written bare, or null. Nothing may follow
-    /// either in a selector that makes a box.
+    /// `::before`, `::after` or `::marker`, written bare, or null. Nothing
+    /// may follow one in a selector that makes a box.
     fn generatesOf(last: selector.Part) ?Tape.Generated {
         if (last != .pseudo_element) return null;
         return switch (last.pseudo_element.kind) {
             .before => .before,
             .after => .after,
+            .marker => .marker,
             else => null,
         };
     }

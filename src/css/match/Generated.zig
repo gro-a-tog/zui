@@ -1,10 +1,17 @@
-//! The entries of a sheet whose selectors end with `::before` or `::after`,
-//! which name the boxes css-pseudo-4 §generated-content makes, filed by a
-//! key of their subject compound as `Index` files the entries of elements:
-//! an id before a class before an attribute's name before a tag, then a
-//! declared state, then no key. `Ui` asks it of each element that declares
-//! something selectors read whether the sheet may give the element a box,
-//! and matching finds the rules of each box from the element it belongs to.
+//! The entries of a sheet whose selectors end with `::before`, `::after`
+//! or `::marker`, which name the boxes css-pseudo-4 §generated-content
+//! makes, filed by a key of their subject compound as `Index` files the
+//! entries of elements: an id before a class before an attribute's name
+//! before a tag, then a declared state, then no key. `Ui` asks it of each
+//! element that declares something selectors read whether the sheet may
+//! give the element a box, and matching finds the rules of each box from
+//! the element it belongs to.
+//!
+//! A marker is the box of a list item (css-lists-3 §3.1), so the entries
+//! of elements whose rule declares a `display` of `list-item` are filed
+//! the same way, apart, in `items`: an element that one of them may match
+//! may be a list item, and `Ui` declares it a marker, which the cascade
+//! hides where the element's `display` turns out to be another.
 //!
 //! An entry inside `@scope`, or whose selector holds a part that matches
 //! nothing, is not filed, and makes no box.
@@ -17,7 +24,10 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Index = @import("Index.zig");
 const check = @import("check.zig");
+const properties = @import("../properties.zig");
+const tokenizer = @import("../tokenizer.zig");
 const tree = @import("../tree.zig");
+const Sheet = @import("../Sheet.zig");
 const Tape = @import("../../Tape.zig");
 const Generated = @This();
 
@@ -27,6 +37,10 @@ filings: []const Filing = &.{},
 /// is not among what `Tape.Declared` holds, so every element that declares
 /// anything is then asked about.
 is_unkeyed: bool = false,
+/// The entries of elements whose rule may make them list items, by key as
+/// `filings` are, each with `generated` set to `marker`.
+items: []const Filing = &.{},
+is_unkeyed_item: bool = false,
 
 pub const empty: Generated = .{};
 
@@ -60,22 +74,84 @@ pub fn init(gpa: Allocator, index: *const Index) Allocator.Error!Generated {
         try filings.append(gpa, .{ .key = keyOf(index, subject.start, subject.end - 1), .entry = @intCast(i), .generated = generated });
     }
     std.mem.sort(Filing, filings.items, {}, orderFiling);
-    var is_unkeyed = false;
-    for (filings.items) |filing| {
-        if (filing.key.kind == .id or filing.key.kind == .universal) is_unkeyed = true;
-    }
-    return .{ .filings = try filings.toOwnedSlice(gpa), .is_unkeyed = is_unkeyed };
+    const owned = try filings.toOwnedSlice(gpa);
+    errdefer gpa.free(owned);
+    const items = try itemFilings(gpa, index, scoped);
+    return .{ .filings = owned, .is_unkeyed = hasUnkeyed(owned), .items = items, .is_unkeyed_item = hasUnkeyed(items) };
 }
 
 pub fn deinit(generated: *Generated, gpa: Allocator) void {
     gpa.free(generated.filings);
+    gpa.free(generated.items);
     generated.* = undefined;
 }
 
-/// Whether the sheet makes no box.
+/// Whether the sheet makes no box, and no list item.
 pub fn isEmpty(generated: *const Generated) bool {
-    return generated.filings.len == 0;
+    return generated.filings.len == 0 and generated.items.len == 0;
 }
+
+fn hasUnkeyed(filings: []const Filing) bool {
+    for (filings) |filing| {
+        if (filing.key.kind == .id or filing.key.kind == .universal) return true;
+    }
+    return false;
+}
+
+/// Files the entries of elements whose rule declares a `display` that
+/// names `list-item`, which may make them list items, by key.
+fn itemFilings(gpa: Allocator, index: *const Index, scoped: []const bool) Allocator.Error![]const Filing {
+    const sheet = index.sheet;
+    const display = properties.lookup("display").?;
+    const makes = try gpa.alloc(bool, sheet.rules.len);
+    defer gpa.free(makes);
+    for (sheet.rules, makes, 0..) |rule, *made, r| {
+        made.* = false;
+        if (rule.kind != .style) continue;
+        made.* = declaresItem(sheet, display, rule.declarations);
+        var inside = sheet.children(@intCast(r));
+        while (inside.next()) |child| {
+            if (sheet.rules[child].kind == .nested_declarations) made.* = made.* or declaresItem(sheet, display, sheet.rules[child].declarations);
+        }
+    }
+    var filings: std.ArrayList(Filing) = .empty;
+    defer filings.deinit(gpa);
+    for (index.entries, 0..) |entry, i| {
+        if (!makes[entry.rule] or scoped[entry.rule]) continue;
+        const complex = index.complexes[entry.selector];
+        if (complex.is_never or complex.generates != null or complex.typographic != null) continue;
+        const subject = index.compounds[complex.compounds.end - 1];
+        try filings.append(gpa, .{ .key = keyOf(index, subject.start, subject.end), .entry = @intCast(i), .generated = .marker });
+    }
+    std.mem.sort(Filing, filings.items, {}, orderFiling);
+    return filings.toOwnedSlice(gpa);
+}
+
+/// Whether a declaration among those in `range` sets `display` to a value
+/// that names `list-item`.
+fn declaresItem(sheet: *const Sheet, display: properties.Name, range: Sheet.Range) bool {
+    for (sheet.declarations[range.start..range.end]) |declaration| {
+        if (declaration.property != display) continue;
+        for (sheet.tokens[declaration.value.start..declaration.value.end]) |token| {
+            if (token.tag == .ident and tokenizer.eqlKeyword(token.loc.slice(sheet.source), "list-item")) return true;
+        }
+    }
+    return false;
+}
+
+/// Whether an entry filed under a key of an element that declares
+/// `declared` may make it a list item, so that `Ui` declares its marker.
+pub fn mayBeItem(generated: *const Generated, declared: Tape.Declared) bool {
+    var finder: ItemFinder = .{};
+    reachIn(generated.items, generated.is_unkeyed_item, declared, &finder) catch return true;
+    return false;
+}
+
+const ItemFinder = struct {
+    pub fn visit(_: *ItemFinder, _: Filing) error{Found}!void {
+        return error.Found;
+    }
+};
 
 /// Calls `visitor.visit(filing)` for each entry filed under a key of an
 /// element that declares `declared`: those its classes, attributes, tag and
@@ -83,28 +159,32 @@ pub fn isEmpty(generated: *const Generated) bool {
 /// element may match. Each entry comes once, in one order, so that two
 /// calls for the same element find the same entries in the same order.
 pub fn reach(generated: *const Generated, declared: Tape.Declared, visitor: anytype) !void {
-    if (generated.filings.len == 0) return;
+    return reachIn(generated.filings, generated.is_unkeyed, declared, visitor);
+}
+
+fn reachIn(filings: []const Filing, is_unkeyed: bool, declared: Tape.Declared, visitor: anytype) !void {
+    if (filings.len == 0) return;
     for (declared.classes, 0..) |class, i| {
         // A class declared twice reaches its entries once.
         if (std.mem.findScalar(Tape.Class, declared.classes[0..i], class) != null) continue;
-        try generated.visitRun(.{ .kind = .class, .atom = @backingInt(class) }, visitor);
+        try visitRun(filings, .{ .kind = .class, .atom = @backingInt(class) }, visitor);
     }
     for (declared.attributes, 0..) |attribute, i| {
         if (hasName(declared.attributes[0..i], attribute.name)) continue;
-        try generated.visitRun(.{ .kind = .attribute, .atom = @backingInt(attribute.name) }, visitor);
+        try visitRun(filings, .{ .kind = .attribute, .atom = @backingInt(attribute.name) }, visitor);
     }
-    if (declared.tag != .none) try generated.visitRun(.{ .kind = .tag, .atom = @backingInt(declared.tag) }, visitor);
+    if (declared.tag != .none) try visitRun(filings, .{ .kind = .tag, .atom = @backingInt(declared.tag) }, visitor);
     var states = declared.states.iterator();
-    while (states.next()) |state| try generated.visitRun(.{ .kind = .state, .atom = @backingInt(state) }, visitor);
-    if (!generated.is_unkeyed) return;
-    for (generated.filings) |filing| {
+    while (states.next()) |state| try visitRun(filings, .{ .kind = .state, .atom = @backingInt(state) }, visitor);
+    if (!is_unkeyed) return;
+    for (filings) |filing| {
         if (filing.key.kind == .id or filing.key.kind == .universal) try visitor.visit(filing);
     }
 }
 
-fn visitRun(generated: *const Generated, key: Key, visitor: anytype) !void {
-    const start, const end = std.sort.equalRange(Filing, generated.filings, key, orderKey);
-    for (generated.filings[start..end]) |filing| try visitor.visit(filing);
+fn visitRun(filings: []const Filing, key: Key, visitor: anytype) !void {
+    const start, const end = std.sort.equalRange(Filing, filings, key, orderKey);
+    for (filings[start..end]) |filing| try visitor.visit(filing);
 }
 
 /// Appends to `rules` the entries that make the box `which` of `element`

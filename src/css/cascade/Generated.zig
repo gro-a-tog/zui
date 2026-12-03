@@ -1,7 +1,7 @@
-//! What a sheet gives the boxes that `::before` and `::after` make: each
-//! declaration of `content` (css-content-3 §content-property), read once,
-//! so that restyling a box ranks the `content` of its rules as the cascade
-//! ranks any declaration, and the text the winner gives.
+//! What a sheet gives the boxes that `::before`, `::after` and `::marker`
+//! make: each declaration of `content` (css-content-3 §content-property),
+//! read once, so that restyling a box ranks the `content` of its rules as
+//! the cascade ranks any declaration, and the text the winner gives.
 //!
 //! A box is made when its `content` computes to a string, and `""` makes a
 //! box with no text. `normal`, which on `::before` and `::after` computes
@@ -9,27 +9,36 @@
 //! none`, which lays out and paints nothing. A value of strings, one or
 //! several end to end, gives their text, and alternative text after a `/`
 //! is left out. The CSS-wide keywords make no box, since the element the
-//! box belongs to makes none of its own. `attr()`, counters, quotes and
-//! images are read as no value, so the declaration applies nothing.
+//! box belongs to makes none of its own. A value may hold `counter()` and
+//! `counters()` (css-lists-3 §4.8) and `attr()` of the string type
+//! (css-values-5 §7.7) among its strings: then each element has a text of
+//! its own, which `writeParts` writes. Quotes and images are read as no
+//! value, so the declaration applies nothing. On `::marker`, `normal` gives
+//! the marker that `list-style-type` says, which `Counters` writes.
 //!
 //! `Ui` declares a box for an element that the sheet may give one, as
 //! `plan` decides from the element's keys, and with it a text child as long
-//! as the longest text a rule that may match gives. Restyling writes the
-//! winner's text into that room, which `Rooms` keeps for each view between
-//! the runs of its body, so that a text that a hover changes allocates
-//! nothing.
+//! as the longest text a rule that may match gives. A value with a counter
+//! or an attribute takes the room the longest text it may give needs, which
+//! for an attribute is that of the element's own value. Restyling writes
+//! the winner's text into that room, which `Rooms` keeps for each view
+//! between the runs of its body, so that a text that a hover changes
+//! allocates nothing.
 //!
 //! Modelled on `Rules`, and so on std/zig/Ast.zig: lists that index each
 //! other, built once by `init` and freed by `deinit`.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const Writer = std.Io.Writer;
+const lists = @import("../lists.zig");
 const Index = @import("../match/Index.zig");
 const properties = @import("../properties.zig");
 const Sheet = @import("../Sheet.zig");
 const tokenizer = @import("../tokenizer.zig");
 const Tape = @import("../../Tape.zig");
 const Rules = @import("Rules.zig");
+const Token = tokenizer.Token;
 const Generated = @This();
 
 /// For each rule of the sheet, its declarations of `content` that apply,
@@ -38,16 +47,59 @@ runs: []const Sheet.Range = &.{},
 declarations: []const Declaration = &.{},
 /// The texts the declarations give, end to end.
 bytes: []const u8 = "",
+/// The parts of the values that hold a counter or an attribute.
+parts: []const Part = &.{},
+/// The room a marker's text needs: a counter's value and its suffix, or the
+/// longest string a `list-style-type` of the sheet gives.
+marker_room: u32 = 0,
 
 pub const empty: Generated = .{};
 
 /// What `content` computes to on `::before` and `::after`.
 pub const Content = union(enum) {
-    /// No box: `normal` and `none`.
+    /// No box: `none`, and the CSS-wide keywords.
     none,
+    /// No box on `::before` and `::after`, and on `::marker` the marker
+    /// that `list-style-type` gives.
+    normal,
     /// A box with the text in `bytes`, which may be empty.
     text: Sheet.Range,
+    /// A box with a text of its own for each element, from the parts in
+    /// `parts`.
+    parts: Sheet.Range,
 };
+
+/// A piece of a value of `content` that holds a counter or an attribute.
+pub const Part = union(enum) {
+    /// A string, in `bytes`.
+    text: Sheet.Range,
+    /// `counter(name, style)`: the innermost counter of that name.
+    counter: Counter,
+    /// `counters(name, separator, style)`: every counter of that name in
+    /// scope, outermost first, with the separator, in `bytes`, between.
+    counters: Counter,
+    /// `attr(name, fallback)`: the element's attribute of that name, or
+    /// the fallback, in `bytes`, where it has none.
+    attr: Attr,
+
+    pub const Counter = struct {
+        name: lists.Name,
+        style: lists.Style,
+        separator: Sheet.Range = .empty,
+    };
+
+    pub const Attr = struct {
+        name: Tape.Attribute.Name,
+        fallback: Sheet.Range = .empty,
+    };
+};
+
+/// The most bytes a text of parts takes in a box: a longer one is cut.
+pub const max_room = 1024;
+
+/// What fills the room of a text whose bytes are not known until the
+/// cascade or the walk over counters writes them.
+const blanks: [max_room]u8 = @splat(' ');
 
 /// A declaration of `content` that applies.
 pub const Declaration = struct {
@@ -62,6 +114,7 @@ pub const Declaration = struct {
 pub const Plan = struct {
     before: ?Box = null,
     after: ?Box = null,
+    marker: ?Box = null,
 
     pub const Box = struct {
         /// The longest text a rule that may make the box gives, which its
@@ -72,7 +125,7 @@ pub const Plan = struct {
 
     /// Whether the sheet may give the element no box.
     pub fn isEmpty(planned: Plan) bool {
-        return planned.before == null and planned.after == null;
+        return planned.before == null and planned.after == null and planned.marker == null;
     }
 };
 
@@ -82,62 +135,258 @@ pub fn init(gpa: Allocator, rules: *const Rules) Allocator.Error!Generated {
     // A sheet that makes no box reads no `content`.
     if (rules.index.generated.isEmpty()) return .empty;
     const sheet = &rules.sheet;
-    const name = properties.lookup("content").?;
     const runs = try gpa.alloc(Sheet.Range, sheet.rules.len);
     errdefer gpa.free(runs);
     @memset(runs, .empty);
-    var declarations: std.ArrayList(Declaration) = .empty;
-    defer declarations.deinit(gpa);
-    var bytes: std.ArrayList(u8) = .empty;
-    defer bytes.deinit(gpa);
+    var reader: Reader = .{
+        .gpa = gpa,
+        .rules = rules,
+        .content = properties.lookup("content").?,
+        .list_style_type = properties.lookup("list-style-type").?,
+        .list_style = properties.lookup("list-style").?,
+    };
+    defer reader.deinit();
     for (sheet.rules, 0..) |rule, r| {
         if (!rules.index.hasDeclarations(@intCast(r))) continue;
-        const start: u32 = @intCast(declarations.items.len);
-        try readRun(gpa, rules, name, rule.declarations, &declarations, &bytes);
+        const start: u32 = @intCast(reader.declarations.items.len);
+        try reader.readRun(rule.declarations);
         // The declarations after a rule nested in it are its own too.
         var inside = sheet.children(@intCast(r));
         while (inside.next()) |child| {
-            if (sheet.rules[child].kind == .nested_declarations) try readRun(gpa, rules, name, sheet.rules[child].declarations, &declarations, &bytes);
+            if (sheet.rules[child].kind == .nested_declarations) try reader.readRun(sheet.rules[child].declarations);
         }
-        runs[r] = .{ .start = start, .end = @intCast(declarations.items.len) };
+        runs[r] = .{ .start = start, .end = @intCast(reader.declarations.items.len) };
     }
-    const owned_declarations = try declarations.toOwnedSlice(gpa);
+    const owned_declarations = try reader.declarations.toOwnedSlice(gpa);
     errdefer gpa.free(owned_declarations);
-    return .{ .runs = runs, .declarations = owned_declarations, .bytes = try bytes.toOwnedSlice(gpa) };
+    const owned_parts = try reader.parts.toOwnedSlice(gpa);
+    errdefer gpa.free(owned_parts);
+    return .{
+        .runs = runs,
+        .declarations = owned_declarations,
+        .parts = owned_parts,
+        .bytes = try reader.bytes.toOwnedSlice(gpa),
+        .marker_room = reader.marker_room,
+    };
 }
 
 pub fn deinit(generated: *Generated, gpa: Allocator) void {
     gpa.free(generated.runs);
     gpa.free(generated.declarations);
     gpa.free(generated.bytes);
+    gpa.free(generated.parts);
     generated.* = undefined;
 }
 
-/// Reads the declarations of `content` among the declarations in `range`
-/// that apply, which `Rules` lists as skipped for their property alone.
-fn readRun(
+/// What `init` reads the sheet into.
+const Reader = struct {
     gpa: Allocator,
     rules: *const Rules,
-    name: properties.Name,
-    range: Sheet.Range,
-    declarations: *std.ArrayList(Declaration),
-    bytes: *std.ArrayList(u8),
-) Allocator.Error!void {
-    const sheet = &rules.sheet;
-    for (range.start..range.end) |d| {
-        const declaration = sheet.declarations[d];
-        if (declaration.property != name or !isLive(rules, @intCast(d))) continue;
-        const content = try read(gpa, sheet, declaration.value, bytes) orelse continue;
-        try declarations.append(gpa, .{ .order = @intCast(d), .is_important = declaration.important, .content = content });
+    content: properties.Name,
+    list_style_type: properties.Name,
+    list_style: properties.Name,
+    declarations: std.ArrayList(Declaration) = .empty,
+    bytes: std.ArrayList(u8) = .empty,
+    parts: std.ArrayList(Part) = .empty,
+    marker_room: u32 = lists.Style.longest + 2,
+
+    fn deinit(reader: *Reader) void {
+        reader.declarations.deinit(reader.gpa);
+        reader.bytes.deinit(reader.gpa);
+        reader.parts.deinit(reader.gpa);
     }
+
+    /// Reads the declarations of `content` among the declarations in
+    /// `range` that apply, which `Rules` lists as skipped for their
+    /// property alone, and the room the strings of `list-style-type` and
+    /// `list-style` among them need.
+    fn readRun(reader: *Reader, range: Sheet.Range) Allocator.Error!void {
+        const sheet = &reader.rules.sheet;
+        for (range.start..range.end) |d| {
+            const declaration = sheet.declarations[d];
+            if (!isLive(reader.rules, @intCast(d))) continue;
+            if (declaration.property == reader.list_style_type or declaration.property == reader.list_style) {
+                for (sheet.tokens[declaration.value.start..declaration.value.end]) |token| {
+                    if (token.tag == .string) reader.marker_room = @max(reader.marker_room, @min(token.loc.end - token.loc.start, max_room));
+                }
+                continue;
+            }
+            if (declaration.property != reader.content) continue;
+            const content = try reader.read(declaration.value) orelse continue;
+            try reader.declarations.append(reader.gpa, .{ .order = @intCast(d), .is_important = declaration.important, .content = content });
+        }
+    }
+
+    /// What the value in `range` of the sheet's tokens gives, with the
+    /// texts of its strings appended to `bytes` and its parts to `parts`,
+    /// or null for a value zui does not read.
+    fn read(reader: *Reader, range: Sheet.Range) Allocator.Error!?Content {
+        const sheet = &reader.rules.sheet;
+        const tokens = sheet.tokens[range.start..range.end];
+        const source = sheet.source;
+        if (tokens.len == 1 and tokens[0].tag == .ident) {
+            const word = tokens[0].loc.slice(source);
+            if (tokenizer.eqlKeyword(word, "normal")) return .normal;
+            for ([_][]const u8{ "none", "initial", "inherit", "unset", "revert", "revert-layer" }) |keyword| {
+                if (tokenizer.eqlKeyword(word, keyword)) return .none;
+            }
+            return null;
+        }
+        const gpa = reader.gpa;
+        const start: u32 = @intCast(reader.bytes.items.len);
+        const first_part: u32 = @intCast(reader.parts.items.len);
+        var pieces: u32 = 0;
+        // Where the string after the last function starts in `bytes`.
+        var run = start;
+        var i: usize = 0;
+        while (i < tokens.len) {
+            const token = tokens[i];
+            i += 1;
+            switch (token.tag) {
+                .whitespace => {},
+                .string => {
+                    try Index.decodeValue(gpa, &reader.bytes, token.loc.slice(source));
+                    pieces += 1;
+                },
+                .function => {
+                    const close = closeOf(tokens, i) orelse return reader.unread(start, first_part);
+                    const part = try reader.readFunction(token.loc.slice(source), tokens[i..close]) orelse return reader.unread(start, first_part);
+                    const end: u32 = @intCast(reader.bytes.items.len);
+                    if (end > run) try reader.parts.append(gpa, .{ .text = .{ .start = run, .end = end } });
+                    try reader.parts.append(gpa, part);
+                    run = @intCast(reader.bytes.items.len);
+                    pieces += 1;
+                    i = close + 1;
+                },
+                // What follows the slash is the alternative text, which a
+                // tool that reads the window would take.
+                .delim => if (source[token.loc.start] == '/' and pieces != 0) break else return reader.unread(start, first_part),
+                else => return reader.unread(start, first_part),
+            }
+        }
+        if (pieces == 0) return reader.unread(start, first_part);
+        const end: u32 = @intCast(reader.bytes.items.len);
+        if (reader.parts.items.len == first_part) return .{ .text = .{ .start = start, .end = end } };
+        if (end > run) try reader.parts.append(gpa, .{ .text = .{ .start = run, .end = end } });
+        return .{ .parts = .{ .start = first_part, .end = @intCast(reader.parts.items.len) } };
+    }
+
+    /// Reads `counter()`, `counters()` or `attr()`, whose name and `(` are
+    /// `function` and whose arguments are `arguments`, with the strings of
+    /// its arguments appended to `bytes`, or gives null.
+    fn readFunction(reader: *Reader, function: []const u8, arguments: []const Token) Allocator.Error!?Part {
+        const source = reader.rules.sheet.source;
+        const name = function[0 .. function.len - 1];
+        var args = Arguments{ .tokens = arguments, .source = source };
+        const first = args.ident() orelse return null;
+        if (tokenizer.eqlKeyword(name, "counter") or tokenizer.eqlKeyword(name, "counters")) {
+            if (lists.isWideKeyword(first) or tokenizer.eqlKeyword(first, "none")) return null;
+            var counter: Part.Counter = .{ .name = .fromName(first), .style = .decimal };
+            const is_list = tokenizer.eqlKeyword(name, "counters");
+            if (is_list) {
+                if (!args.comma()) return null;
+                const separator = args.string() orelse return null;
+                const at: u32 = @intCast(reader.bytes.items.len);
+                try Index.decodeValue(reader.gpa, &reader.bytes, separator);
+                counter.separator = .{ .start = at, .end = @intCast(reader.bytes.items.len) };
+            }
+            if (args.comma()) counter.style = .fromKeyword(args.ident() orelse return null);
+            if (!args.isEnd()) return null;
+            return if (is_list) .{ .counters = counter } else .{ .counter = counter };
+        }
+        if (!tokenizer.eqlKeyword(name, "attr")) return null;
+        var attr: Part.Attr = .{ .name = .fromName(try reader.decoded(first)) };
+        // css-values-5 §7.7: the type of a text is `string`, or the raw
+        // string that `raw-string` names.
+        if (args.ident()) |kind| {
+            if (!tokenizer.eqlKeyword(kind, "string") and !tokenizer.eqlKeyword(kind, "raw-string")) return null;
+        }
+        if (args.comma()) {
+            const fallback = args.string() orelse return null;
+            const at: u32 = @intCast(reader.bytes.items.len);
+            try Index.decodeValue(reader.gpa, &reader.bytes, fallback);
+            attr.fallback = .{ .start = at, .end = @intCast(reader.bytes.items.len) };
+        }
+        if (!args.isEnd()) return null;
+        return .{ .attr = attr };
+    }
+
+    /// The name `raw` with its escapes decoded, as an element declares the
+    /// name of an attribute, for as long as the next call.
+    fn decoded(reader: *Reader, raw: []const u8) Allocator.Error![]const u8 {
+        const at = reader.bytes.items.len;
+        try Index.decodeValue(reader.gpa, &reader.bytes, raw);
+        defer reader.bytes.shrinkRetainingCapacity(at);
+        return reader.bytes.items[at..];
+    }
+
+    /// Takes back the bytes and the parts a value zui does not read
+    /// appended from `start` and `first_part`.
+    fn unread(reader: *Reader, start: u32, first_part: u32) ?Content {
+        reader.bytes.shrinkRetainingCapacity(start);
+        reader.parts.shrinkRetainingCapacity(first_part);
+        return null;
+    }
+};
+
+/// The index of the `)` that closes the function whose arguments start at
+/// `from`, or null when none does.
+fn closeOf(tokens: []const Token, from: usize) ?usize {
+    var depth: u32 = 0;
+    for (tokens[from..], from..) |token, i| {
+        switch (token.tag) {
+            .function, .l_paren => depth += 1,
+            .r_paren => {
+                if (depth == 0) return i;
+                depth -= 1;
+            },
+            else => {},
+        }
+    }
+    return null;
 }
+
+/// The arguments of a function, read one at a time past white space.
+const Arguments = struct {
+    tokens: []const Token,
+    source: []const u8,
+    at: usize = 0,
+
+    fn peek(args: *Arguments) ?Token {
+        while (args.at < args.tokens.len and args.tokens[args.at].tag == .whitespace) args.at += 1;
+        return if (args.at < args.tokens.len) args.tokens[args.at] else null;
+    }
+
+    fn take(args: *Arguments, tag: Token.Tag) ?[]const u8 {
+        const token = args.peek() orelse return null;
+        if (token.tag != tag) return null;
+        args.at += 1;
+        return token.loc.slice(args.source);
+    }
+
+    fn ident(args: *Arguments) ?[]const u8 {
+        return args.take(.ident);
+    }
+
+    fn string(args: *Arguments) ?[]const u8 {
+        return args.take(.string);
+    }
+
+    fn comma(args: *Arguments) bool {
+        return args.take(.comma) != null;
+    }
+
+    fn isEnd(args: *Arguments) bool {
+        return args.peek() == null;
+    }
+};
 
 /// Whether declaration `d` of the sheet applies where its rule matches:
 /// `Rules` lists every declaration of a property it maps no field from as
 /// skipped, for its property where its rule applies and for its condition
 /// where the rule sits in `@starting-style` or behind a condition that is
 /// false.
-fn isLive(rules: *const Rules, d: u32) bool {
+pub fn isLive(rules: *const Rules, d: u32) bool {
     const at = std.sort.binarySearch(Rules.Skipped, rules.skipped, d, orderSkipped) orelse return false;
     return rules.skipped[at].reason == .property;
 }
@@ -146,48 +395,17 @@ fn orderSkipped(d: u32, skipped: Rules.Skipped) std.math.Order {
     return std.math.order(d, skipped.declaration);
 }
 
-/// What the value in `range` of the sheet's tokens gives, with the texts
-/// of its strings appended to `bytes`, or null for a value zui does not
-/// read.
-fn read(gpa: Allocator, sheet: *const Sheet, range: Sheet.Range, bytes: *std.ArrayList(u8)) Allocator.Error!?Content {
-    const tokens = sheet.tokens[range.start..range.end];
-    const source = sheet.source;
-    if (tokens.len == 1 and tokens[0].tag == .ident) {
-        const word = tokens[0].loc.slice(source);
-        for ([_][]const u8{ "none", "normal", "initial", "inherit", "unset", "revert", "revert-layer" }) |keyword| {
-            if (tokenizer.eqlKeyword(word, keyword)) return .none;
-        }
-        return null;
-    }
-    const start: u32 = @intCast(bytes.items.len);
-    var strings: u32 = 0;
-    for (tokens) |token| {
-        switch (token.tag) {
-            .whitespace => {},
-            .string => {
-                try Index.decodeValue(gpa, bytes, token.loc.slice(source));
-                strings += 1;
-            },
-            // What follows the slash is the alternative text, which a tool
-            // that reads the window would take.
-            .delim => if (source[token.loc.start] == '/' and strings != 0) break else return unread(bytes, start),
-            else => return unread(bytes, start),
-        }
-    }
-    if (strings == 0) return unread(bytes, start);
-    return .{ .text = .{ .start = start, .end = @intCast(bytes.items.len) } };
-}
-
-/// Takes back the bytes a value zui does not read appended from `start`.
-fn unread(bytes: *std.ArrayList(u8), start: u32) ?Content {
-    bytes.shrinkRetainingCapacity(start);
-    return null;
-}
-
 /// The `content` of the declaration that wins among those of the rules of
 /// `entries`, ranked as `Rules` ranks the declarations of an entry, or
 /// `none` where no rule sets it.
 pub fn contentOf(generated: *const Generated, rules: *const Rules, entries: []const u32) Content {
+    return generated.winnerOf(rules, entries) orelse .none;
+}
+
+/// The `content` of the declaration that wins among those of the rules of
+/// `entries`, or null where no rule sets it, which on a marker is
+/// `normal`.
+pub fn winnerOf(generated: *const Generated, rules: *const Rules, entries: []const u32) ?Content {
     var best: ?Content = null;
     var best_rank: u64 = 0;
     for (entries) |entry| {
@@ -202,41 +420,109 @@ pub fn contentOf(generated: *const Generated, rules: *const Rules, entries: []co
             }
         }
     }
-    return best orelse .none;
+    return best;
 }
 
-/// The text `content` gives, or null for no box.
+/// The text `content` gives where it is the same for every element, or
+/// null for no box and for a text of parts.
 pub fn textOf(generated: *const Generated, content: Content) ?[]const u8 {
     return switch (content) {
-        .none => null,
+        .none, .normal, .parts => null,
         .text => |range| generated.bytes[range.start..range.end],
     };
 }
 
+/// Whether a text of parts holds a counter, which the walk over counters
+/// writes, where the cascade writes one of strings and attributes.
+pub fn hasCounters(generated: *const Generated, range: Sheet.Range) bool {
+    for (generated.parts[range.start..range.end]) |part| {
+        switch (part) {
+            .counter, .counters => return true,
+            .text, .attr => {},
+        }
+    }
+    return false;
+}
+
+/// Writes the text of the parts in `range` for an element that declares
+/// `declared`: each string, each attribute's value or its fallback, and
+/// each counter as `values` gives it. `values.counter(name)` gives the
+/// value of the innermost counter of that name, and
+/// `values.counters(name)` the values of all of them in scope, outermost
+/// first.
+pub fn writeParts(generated: *const Generated, range: Sheet.Range, declared: Tape.Declared, values: anytype, w: *Writer) Writer.Error!void {
+    for (generated.parts[range.start..range.end]) |part| {
+        switch (part) {
+            .text => |text| try w.writeAll(generated.bytes[text.start..text.end]),
+            .attr => |attr| try w.writeAll(declared.attribute(attr.name) orelse generated.bytes[attr.fallback.start..attr.fallback.end]),
+            .counter => |counter| try counter.style.write(values.counter(counter.name), w),
+            .counters => |counter| for (values.counters(counter.name), 0..) |value, i| {
+                if (i != 0) try w.writeAll(generated.bytes[counter.separator.start..counter.separator.end]);
+                try counter.style.write(value, w);
+            },
+        }
+    }
+}
+
+/// The room a box's text needs for `content` on an element that declares
+/// `declared`: its text, or what its parts may write, at most `max_room`.
+fn roomOf(generated: *const Generated, content: Content, declared: Tape.Declared) ?usize {
+    const range = switch (content) {
+        .none, .normal => return null,
+        .text => |text| return text.len(),
+        .parts => |range| range,
+    };
+    var room: usize = 0;
+    for (generated.parts[range.start..range.end]) |part| {
+        room += switch (part) {
+            .text => |text| text.len(),
+            .attr => |attr| if (declared.attribute(attr.name)) |value| value.len else attr.fallback.len(),
+            .counter => lists.Style.longest,
+            // Room for eight counters deep, which is cut past that.
+            .counters => |counter| 8 * (lists.Style.longest + counter.separator.len()),
+        };
+    }
+    return @min(room, max_room);
+}
+
 /// The boxes that the entries of `index` filed under the keys of an element
-/// that declares `declared` may give it, as `Ui` declares them.
+/// that declares `declared` may give it, as `Ui` declares them. A marker
+/// comes only to an element that may be a list item, with room for what
+/// `list-style-type` may give it and for the `content` of its rules.
 pub fn plan(generated: *const Generated, index: *const Index, declared: Tape.Declared) Plan {
-    var planner: Planner = .{ .generated = generated, .index = index };
+    var planner: Planner = .{ .generated = generated, .index = index, .declared = declared };
     index.generated.reach(declared, &planner) catch |err| switch (err) {};
+    if (!index.generated.mayBeItem(declared)) {
+        planner.plan.marker = null;
+        return planner.plan;
+    }
+    const room = @max(planner.marker_room, generated.marker_room);
+    planner.plan.marker = .{ .text = blanks[0..room] };
     return planner.plan;
 }
 
 const Planner = struct {
     generated: *const Generated,
     index: *const Index,
+    declared: Tape.Declared,
     plan: Plan = .{},
+    marker_room: usize = 0,
 
     pub fn visit(planner: *Planner, filing: @import("../match/Generated.zig").Filing) error{}!void {
         const box = switch (filing.generated) {
             .before => &planner.plan.before,
             .after => &planner.plan.after,
+            .marker => &planner.plan.marker,
         };
         if (box.* == null) box.* = .{};
         const run = planner.generated.runs[planner.index.entries[filing.entry].rule];
         for (planner.generated.declarations[run.start..run.end]) |declaration| {
-            const text = planner.generated.textOf(declaration.content) orelse continue;
+            const room = planner.generated.roomOf(declaration.content, planner.declared) orelse continue;
+            if (filing.generated == .marker) planner.marker_room = @max(planner.marker_room, room);
             const longest: usize = if (box.*.?.text) |held| held.len else 0;
-            if (text.len > longest) box.*.?.text = text;
+            if (room > longest) {
+                box.*.?.text = planner.generated.textOf(declaration.content) orelse blanks[0..room];
+            }
         }
     }
 };
@@ -270,15 +556,14 @@ pub const Rooms = struct {
     }
 };
 
-/// Writes the text `content` gives into the text child of the generated box
-/// at `node` of `tape`, within the room `room` that its body declared, and
-/// returns whether the text changed. A box with no text child shows none.
-pub fn writeText(generated: *const Generated, tape: *Tape, node: u32, content: Content, room: u32) bool {
+/// Writes `text` into the text child of the generated box at `node` of
+/// `tape`, within the room `room` that its body declared, and returns
+/// whether the text changed. A box with no text child shows none.
+pub fn writeText(tape: *Tape, node: u32, text: []const u8, room: u32) bool {
     const nodes = tape.nodes.slice();
     const child = node + 1;
     if (nodes.items(.end)[node] <= child or nodes.items(.kind)[child] != .text) return false;
     const run = &tape.texts.items[nodes.items(.payload)[child]];
-    const text = generated.textOf(content) orelse "";
     const len: u32 = @intCast(@min(text.len, room));
     const shown = tape.bytes.items[run.start..][0..len];
     if (run.len == len and std.mem.eql(u8, shown, text[0..len])) return false;

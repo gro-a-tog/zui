@@ -510,7 +510,7 @@ pub const Context = struct {
                 continue;
             }
             if (kinds[at] == .text) continue;
-            if ((at == up + 1 or ends[at] == ends[up]) and context.isGenerated(nodes, at)) continue;
+            if ((at <= up + 4 or ends[at] == ends[up]) and context.isGenerated(nodes, at)) continue;
             if (from_end and at < element.node) continue;
             const sibling: tree.Element = .{ .view = element.view, .node = at };
             const counts = switch (among) {
@@ -587,8 +587,8 @@ pub const Context = struct {
         return false;
     }
 
-    /// Whether the element at `node` of `nodes` is a box that `::before` or
-    /// `::after` generates, which is no element to selectors. A sheet that
+    /// Whether the element at `node` of `nodes` is a box that `::before`,
+    /// `::after` or `::marker` generates, which is no element to selectors. A sheet that
     /// makes no box has none.
     fn isGenerated(context: *const Context, nodes: std.MultiArrayList(Tape.Element).Slice, node: u32) bool {
         return !context.index.generated.isEmpty() and tree.isGenerated(nodes, node);
