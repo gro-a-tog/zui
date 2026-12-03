@@ -182,10 +182,6 @@ pub const Scratch = struct {
     /// handed it something at its last paint, which takes the tape to the
     /// order of `plan`.
     has_lifts: bool = false,
-    /// Written by the window: whether the view keeps what it would hand,
-    /// since the view around it has a transform, paints its planes in
-    /// declaration order and places nothing handed to it.
-    is_kept: bool = false,
     /// Written by `run`, from its context: the window's size, which a
     /// `fixed` element of a nested view is placed against, or null for a
     /// root view, whose space is the window's.
@@ -441,12 +437,12 @@ fn initialBlock(space: layout.Space, root: Rect) Rect {
 }
 
 /// The containing block of element `n`, which is out of flow: the padding
-/// box of the nearest positioned element around an `absolute` element, and
-/// the initial containing block otherwise (css-position-3 section 2.1).
+/// box of the element that `containerAround` finds, and the initial
+/// containing block when it finds none (css-position-3 section 2.1).
 fn containingBlock(scratch: *const Scratch, tape: *const Tape, n: u32, position: style.Position, space: layout.Space) Rect {
     const nodes = tape.nodes.slice();
-    if (position == .absolute) {
-        if (positionedAround(scratch, nodes.items(.parent), n)) |at| {
+    if (position == .absolute or position == .fixed) {
+        if (containerAround(scratch, tape, n, position)) |at| {
             return inside(nodes.items(.rect)[at], nodes.items(.paint)[at].border_widths);
         }
     }
@@ -454,6 +450,38 @@ fn containingBlock(scratch: *const Scratch, tape: *const Tape, n: u32, position:
     // view's `fixed` element, which the root places against the window.
     if (position == .fixed) if (scratch.viewport) |viewport| return .{ .w = viewport.w, .h = viewport.h };
     return initialBlock(space, nodes.items(.rect)[0]);
+}
+
+/// The element around `n`, which is `absolute` or `fixed` by `position`,
+/// whose padding box is its containing block: the nearest element around
+/// an `absolute` element that is positioned or that `isTransformContainer`
+/// says contains it, and the nearest that `isTransformContainer` says
+/// contains a `fixed` one (css-position-3 section 2.1, css-transforms-1
+/// section 2). Null when the initial containing block is its containing
+/// block. A tape with no transform answers as it did before transforms
+/// contained anything.
+pub fn containerAround(scratch: *const Scratch, tape: *const Tape, n: u32, position: style.Position) ?u32 {
+    const parents = tape.nodes.items(.parent);
+    if (tape.declaredTransforms().len == 0) return if (position == .absolute) positionedAround(scratch, parents, n) else null;
+    if (n == 0) return null;
+    var at = parents[n];
+    while (true) : (at = parents[at]) {
+        if (position == .absolute and scratch.positionOf(at) != .static) return at;
+        if (isTransformContainer(tape, at)) return at;
+        if (at == 0) return null;
+    }
+}
+
+/// Whether element `n` of `tape` is the containing block of the `absolute`
+/// and `fixed` elements inside it by what it declares of CSS's 3D space: a
+/// transform other than `none` (css-transforms-1 section 2), a perspective,
+/// or `preserve-3d` (css-transforms-2 sections 8 and 9). A transition or an
+/// animation of its transform, with none declared, makes it no containing
+/// block, as `transform: none` makes none.
+pub fn isTransformContainer(tape: *const Tape, n: u32) bool {
+    const found = tape.transformOf(n) orelse return false;
+    const declared = tape.declaredTransforms()[found];
+    return declared.matrix != null or declared.perspective != null or declared.style == .preserve_3d;
 }
 
 /// The nearest positioned element around `n`, or null when none is.
@@ -474,14 +502,13 @@ fn positionedAround(scratch: *const Scratch, parents: []const u32, n: u32) ?u32 
 pub fn farCornerOut(scratch: *const Scratch, tape: *const Tape, n: u32) ?Point {
     const nodes = tape.nodes.slice();
     const ends = nodes.items(.end);
-    const parents = nodes.items(.parent);
     const rects = nodes.items(.rect);
     const outs = scratch.outs.items;
     var corner: ?Point = null;
     for (outs[std.sort.upperBound(u32, outs, n, orderU32)..]) |out| {
         if (out >= ends[n]) break;
         if (scratch.positionOf(out) != .absolute) continue;
-        const around = positionedAround(scratch, parents, out) orelse continue;
+        const around = containerAround(scratch, tape, out, .absolute) orelse continue;
         if (around < n) continue;
         const rect = rects[out];
         const far: Point = .{ .x = rect.x + rect.w, .y = rect.y + rect.h };
@@ -1129,7 +1156,9 @@ pub const Step = struct {
     kind: Kind,
     /// For `own`, `open` and `top`, the element, as an index into `nodes`. For
     /// `copy`, the clip, as an index into `clips`. For `sticky`, the sticky
-    /// element, as an index into `Scratch.stickies`.
+    /// element, as an index into `Scratch.stickies`. For `plane_open` and
+    /// `plane_close`, the element's 3D record, as an index into the tape's
+    /// `transforms`.
     index: u32,
     /// For `own`, what multiplies the alpha of the element's records: its
     /// opacity and that of every element around it.
@@ -1161,6 +1190,13 @@ pub const Step = struct {
         /// Hand on as lift `index` what a proxy paints, unplaced: a
         /// `fixed` element, which only the root places.
         forward,
+        /// Open the plane of the element whose 3D record is `index`, as an
+        /// index into the tape's `transforms`, before its own records:
+        /// every step up to the `plane_close` that names it draws in it.
+        plane_open,
+        /// Close the plane that `plane_open` opened, after the last step of
+        /// its element's stacking context.
+        plane_close,
     };
 };
 
@@ -1223,6 +1259,77 @@ fn isItem(tape: *const Tape, n: u32) bool {
     return !isBlockContainer(tape, boxParent(tape, n));
 }
 
+/// The 3D record of element `n` of `tape` when paint gave it a plane, as
+/// an index into the tape's `transforms`, or `none`.
+fn planeOf(tape: *const Tape, n: u32) u32 {
+    const found = tape.transformOf(n) orelse return none;
+    return if (tape.declaredTransforms()[found].role != .none) found else none;
+}
+
+/// The 3D record of the innermost element with a plane whose element holds
+/// the element at `node`, the element itself included, as an index into
+/// `declared`, or `Tape.Transform.none`. `declared` holds the roles and the
+/// records around of the last paint, which `ends` of the tape goes with.
+pub fn planeAround(declared: []const Tape.Transform, ends: []const u32, node: u32) u32 {
+    const after = std.sort.upperBound(Tape.Transform, declared, node, orderTransform);
+    if (after == 0) return Tape.Transform.none;
+    var record: u32 = @intCast(after - 1);
+    while (record != Tape.Transform.none) {
+        const around = declared[record];
+        if (around.role != .none and node < ends[around.node]) return record;
+        record = around.outer;
+    }
+    return Tape.Transform.none;
+}
+
+fn orderTransform(node: u32, transform: Tape.Transform) std.math.Order {
+    return std.math.order(node, transform.node);
+}
+
+/// Whether element `n` of `tape` has a plane, is inside an element with
+/// one, or holds one, by the roles of the last paint.
+fn touchesPlane(tape: *const Tape, n: u32) bool {
+    const declared = tape.declaredTransforms();
+    const ends = tape.nodes.items(.end);
+    const first = std.sort.lowerBound(Tape.Transform, declared, n, orderTransform);
+    for (declared[first..]) |record| {
+        if (record.node >= ends[n]) break;
+        if (record.role != .none) return true;
+    }
+    return planeAround(declared, ends, n) != Tape.Transform.none;
+}
+
+/// Whether a nested view may hand stacked element `stacked` to the view
+/// around it, in a tape with 3D records: the view around it places what a
+/// view hands as a flat segment, so no element that touches a plane goes,
+/// and no `fixed` element that a transformed element contains, since that
+/// element places it. What a mounted view handed holds no plane.
+fn isLiftable(scratch: *const Scratch, tape: *const Tape, stacked: Stacked) bool {
+    if (stacked.proxy != none) return true;
+    if (touchesPlane(tape, stacked.node)) return false;
+    return stacked.position != .fixed or containerAround(scratch, tape, stacked.node, .fixed) == null;
+}
+
+/// The stacking context that a `fixed` element a mounted view handed, in
+/// slot `slot` whose nearest stacking context is `context`, paints in:
+/// the nearest stacking context around the outermost plane around the
+/// slot, since its view placed it against the window and no plane may draw
+/// it there. `scratch.pending` holds the stacking contexts around the slot,
+/// the innermost last.
+fn contextOutsidePlanes(scratch: *const Scratch, tape: *const Tape, slot: u32, context: u32) u32 {
+    const declared = tape.declaredTransforms();
+    var record = planeAround(declared, tape.nodes.items(.end), slot);
+    if (record == Tape.Transform.none) return context;
+    while (declared[record].outer != Tape.Transform.none) record = declared[record].outer;
+    const outermost = declared[record].node;
+    var k = scratch.pending.items.len;
+    while (k != 0) {
+        k -= 1;
+        if (scratch.pending.items[k] < outermost) return scratch.pending.items[k];
+    }
+    return 0;
+}
+
 /// Leaves in the scratch what layout leaves of a tape that positions
 /// nothing, which `run` did not lay out: no record for any element, no
 /// sticky element, and the hidden elements that `layout.run` found.
@@ -1266,13 +1373,16 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
     const records = scratch.records.items;
     const decors = tape.decors.items;
     const proxies = scratch.proxies.items;
+    const transforms = tape.declaredTransforms();
     var r: usize = 0;
     var d: usize = 0;
     var p: usize = 0;
-    while (r < records.len or d < decors.len or p < proxies.len) {
+    var t: usize = 0;
+    while (r < records.len or d < decors.len or p < proxies.len or t < transforms.len) {
         const record_node: u32 = if (r < records.len) records[r].node else none;
         const decor_node: u32 = if (d < decors.len) decors[d].node else none;
-        const n = @min(record_node, decor_node);
+        const transform_node: u32 = if (t < transforms.len) transforms[t].node else none;
+        const n = @min(@min(record_node, decor_node), transform_node);
         if (p < proxies.len and proxies[p].node < n) {
             const proxy = proxies[p];
             p += 1;
@@ -1288,8 +1398,14 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
         }
         const record: ?Tape.Position = if (record_node == n) records[r] else null;
         const is_faded = decor_node == n and (decors[d].opacity < 1 or decors[d].isGroup());
+        // css-transforms-1 section 2 and css-transforms-2 section 3.1: an
+        // element with a plane, and one that contains what is positioned
+        // inside it by what it declares of 3D space, makes a stacking
+        // context, which keeps what its plane draws together.
+        const is_transformed = transform_node == n and (transforms[t].role != .none or isTransformContainer(tape, n));
         if (record_node == n) r += 1;
         if (decor_node == n) d += 1;
+        if (transform_node == n) t += 1;
         if (n == 0 or scratch.isHidden(ends, n) or flexboxOf(tape, n).display == .contents) continue;
         const position: style.Position = if (record) |found| found.position else .static;
         const z_index: ?i32 = if (record) |found| found.z_index else null;
@@ -1299,7 +1415,7 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
         // under one, and filter-effects-1, css-masking-1 and compositing-1:
         // so do a filter, a clip path, a mask and a blend mode.
         const is_leveled = z_index != null and (position != .static or isItem(tape, n));
-        const is_context = is_leveled or position == .fixed or position == .sticky or position == .anchored or is_faded;
+        const is_context = is_leveled or position == .fixed or position == .sticky or position == .anchored or is_faded or is_transformed;
         if (position == .static and !is_context) continue;
         scratch.member.items[n] = @intCast(scratch.stacked.items.len);
         try scratch.stacked.append(gpa, .{
@@ -1318,14 +1434,17 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
         while (scratch.pending.items.len != 0 and ends[scratch.pending.items[scratch.pending.items.len - 1]] <= stacked.node) _ = scratch.pending.pop();
         stacked.context = if (scratch.pending.items.len == 0) 0 else scratch.pending.items[scratch.pending.items.len - 1];
         // An anchored element belongs to no stacking context of the view,
-        // and sorts after every element that does.
-        if (stacked.position == .anchored) stacked.context = none;
+        // and sorts after every element that does, unless a plane holds it
+        // or it holds one, which only its place in the view can draw.
+        if (stacked.position == .anchored and (transforms.len == 0 or !touchesPlane(tape, stacked.node))) stacked.context = none;
+        if (transforms.len != 0 and stacked.proxy != none and stacked.position == .fixed) stacked.context = contextOutsidePlanes(scratch, tape, stacked.node, stacked.context);
         if (stacked.is_context) try scratch.pending.append(gpa, stacked.node);
         // A nested view hands its `fixed` elements to the root, wherever
         // they stand, and the elements of its root's context to the view
         // around it when its root makes no stacking context.
         stacked.is_lifted = scratch.is_nested and stacked.position != .anchored and
-            (stacked.position == .fixed or (scratch.hands and stacked.context == 0));
+            (stacked.position == .fixed or (scratch.hands and stacked.context == 0)) and
+            (transforms.len == 0 or isLiftable(scratch, tape, stacked.*));
     }
     scratch.pending.clearRetainingCapacity();
 
@@ -1366,7 +1485,7 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
     // The top layer: each anchored element in declaration order, faded by
     // nothing around it.
     for (scratch.stacked.items) |stacked| {
-        if (stacked.position != .anchored) continue;
+        if (stacked.position != .anchored or stacked.context != none) continue;
         try planner.step(.top, stacked.node);
         try planner.context(stacked.node, 1);
         try planner.step(.close, 0);
@@ -1503,6 +1622,10 @@ const Planner = struct {
     fn context(planner: *Planner, n: u32, outer: f32) Allocator.Error!void {
         const scratch = planner.scratch;
         const alpha = outer * opacityOf(planner.tape, n);
+        // A plane holds its element and the whole of its stacking context,
+        // which nothing else paints into.
+        const plane = planeOf(planner.tape, n);
+        if (plane != none) try planner.step(.plane_open, plane);
         try planner.own(n, alpha);
         const clips = scratch.clip_of.items[n] != none;
         if (clips) try planner.step(.open, n);
@@ -1524,6 +1647,7 @@ const Planner = struct {
             if (!stacked[scratch.order.items[at]].is_lifted) try planner.member(scratch.order.items[at], n, alpha);
         }
         if (clips) try planner.step(.close, 0);
+        if (plane != none) try planner.step(.plane_close, plane);
     }
 
     /// Paints stacked element `index` among the stacked elements of stacking
@@ -1535,9 +1659,8 @@ const Planner = struct {
         const scratch = planner.scratch;
         const stacked = scratch.stacked.items[index];
         if (stacked.proxy != none) return planner.proxy(stacked, around, alpha);
-        const parents = planner.tape.nodes.items(.parent);
         const mark = scratch.pending.items.len;
-        var walk: Applying = .init(scratch, parents, stacked.node);
+        var walk: Applying = .init(scratch, planner.tape, stacked.node);
         while (walk.next()) |outer| {
             if (outer.node == around) break;
             const clip = scratch.clip_of.items[outer.node];
@@ -1578,7 +1701,7 @@ const Planner = struct {
         const mark = scratch.pending.items.len;
         if (stacked.position != .fixed and slot != around) {
             if (scratch.clip_of.items[slot] != none) try scratch.pending.append(scratch.gpa, scratch.clip_of.items[slot]);
-            var walk: Applying = .init(scratch, planner.tape.nodes.items(.parent), slot);
+            var walk: Applying = .init(scratch, planner.tape, slot);
             while (walk.next()) |outer| {
                 if (outer.node == around) break;
                 const clip = scratch.clip_of.items[outer.node];
@@ -1842,6 +1965,7 @@ fn isFloating(tape: *const Tape, n: u32) bool {
 /// element, those around it. An iterator with a `next`, as `std.mem.TokenIterator` is.
 pub const Applying = struct {
     scratch: *const Scratch,
+    tape: *const Tape,
     parents: []const u32,
     /// The element whose parent comes next.
     at: u32,
@@ -1857,19 +1981,21 @@ pub const Applying = struct {
         applies: bool,
     };
 
-    pub fn init(scratch: *const Scratch, parents: []const u32, n: u32) Applying {
-        var walk: Applying = .{ .scratch = scratch, .parents = parents, .at = n };
+    pub fn init(scratch: *const Scratch, tape: *const Tape, n: u32) Applying {
+        var walk: Applying = .{ .scratch = scratch, .tape = tape, .parents = tape.nodes.items(.parent), .at = n };
         walk.skipFor(n);
         return walk;
     }
 
     /// Leaves out the clips that do not apply past element `n` when it is
-    /// out of flow.
+    /// out of flow: those up to its containing block, which a transformed
+    /// element may be for a `fixed` element too.
     fn skipFor(walk: *Applying, n: u32) void {
         if (walk.resume_at != none) return;
-        switch (walk.scratch.positionOf(n)) {
-            .absolute => walk.resume_at = positionedAround(walk.scratch, walk.parents, n) orelse all,
-            .fixed, .anchored => walk.resume_at = all,
+        const placed = walk.scratch.positionOf(n);
+        switch (placed) {
+            .absolute, .fixed => walk.resume_at = containerAround(walk.scratch, walk.tape, n, placed) orelse all,
+            .anchored => walk.resume_at = all,
             .static, .relative, .sticky => {},
         }
     }
@@ -1896,16 +2022,24 @@ pub const Applying = struct {
 /// clip of one of those leaves the point out. Reads the scratch of the last
 /// paint of the tape.
 pub fn reach(tape: *const Tape, n: u32, point: Point, scale: f32) ?Point {
+    return reachWithin(tape, n, point, scale, none);
+}
+
+/// `reach` inside the plane of the element at `outermost`, which draws what
+/// it holds in its own coordinates: only the clips from `n` out to the
+/// clip of `outermost` itself, and the sticky offsets inside it, move and
+/// cut the point, since those around the plane moved and cut it before it
+/// came into the plane. With `outermost` of `none`, every one does.
+pub fn reachWithin(tape: *const Tape, n: u32, point: Point, scale: f32, outermost: u32) ?Point {
     const scratch = tape.positionScratch().?;
-    const parents = tape.nodes.items(.parent);
     const clips = tape.clips.items;
     // What every mover around the element adds, then each clip's rectangle
     // checked in the coordinates of the movers around it alone.
     var total: Point = .{};
-    var walk: Movers = .init(scratch, tape, parents, n, scale);
+    var walk: Movers = .init(scratch, tape, n, scale, outermost);
     while (walk.next()) |moved| total = .{ .x = total.x + moved.by.x, .y = total.y + moved.by.y };
     var within: Point = .{};
-    walk = .init(scratch, tape, parents, n, scale);
+    walk = .init(scratch, tape, n, scale, outermost);
     while (walk.next()) |moved| {
         if (moved.clip) |clip| {
             within = .{ .x = within.x + moved.by.x, .y = within.y + moved.by.y };
@@ -1923,9 +2057,15 @@ pub fn reach(tape: *const Tape, n: u32, point: Point, scale: f32) ?Point {
 /// that applies to it, less the offset of each sticky element around it
 /// or that it is. It is what `reach` adds to a point.
 pub fn shiftOf(tape: *const Tape, n: u32, scale: f32) Point {
+    return shiftWithin(tape, n, scale, none);
+}
+
+/// `shiftOf` inside the plane of the element at `outermost`, by what
+/// `reachWithin` moves a point with.
+pub fn shiftWithin(tape: *const Tape, n: u32, scale: f32, outermost: u32) Point {
     const scratch = tape.positionScratch().?;
     var total: Point = .{};
-    var walk: Movers = .init(scratch, tape, tape.nodes.items(.parent), n, scale);
+    var walk: Movers = .init(scratch, tape, n, scale, outermost);
     while (walk.next()) |moved| total = .{ .x = total.x + moved.by.x, .y = total.y + moved.by.y };
     return total;
 }
@@ -1963,6 +2103,8 @@ const Movers = struct {
     scale: f32,
     /// The element whose sticky offset comes next, or `none`.
     sticky_at: u32,
+    /// The element past whose clip nothing moves, or `none`.
+    stop: u32,
 
     const Moved = struct {
         /// What it adds to a point of the window to find the point among
@@ -1973,8 +2115,8 @@ const Movers = struct {
         clip: ?u32,
     };
 
-    fn init(scratch: *const Scratch, tape: *const Tape, parents: []const u32, n: u32, scale: f32) Movers {
-        return .{ .scratch = scratch, .tape = tape, .walk = .init(scratch, parents, n), .scale = scale, .sticky_at = n };
+    fn init(scratch: *const Scratch, tape: *const Tape, n: u32, scale: f32, stop: u32) Movers {
+        return .{ .scratch = scratch, .tape = tape, .walk = .init(scratch, tape, n), .scale = scale, .sticky_at = n, .stop = stop };
     }
 
     fn next(movers: *Movers) ?Moved {
@@ -1982,6 +2124,7 @@ const Movers = struct {
             if (movers.sticky_at != none) {
                 const n = movers.sticky_at;
                 movers.sticky_at = none;
+                if (n == movers.stop) return null;
                 if (movers.scratch.stickyOf(n)) |index| {
                     const sticky = movers.scratch.stickies.items[index];
                     const port, const scroll = portOf(movers.tape, sticky, movers.scale);
@@ -2881,34 +3024,57 @@ test "a fixed element of a view mounted in a scroll container stands against the
     try testing.expectEqual(1, state.toasted);
 }
 
-/// A root whose box, moved by a transform, mounts a `Handing` view.
+/// A root whose box, moved 10 right by a transform, holds a clickable red
+/// box at level 1 and mounts a `Handing` view whose box overlaps it.
 const Translated = struct {
-    pub const Props = struct { child: Handing.Props };
+    pub const State = struct { clicked: u32 = 0 };
+    pub const Props = struct { child: Handing.Props, state: *State };
 
     pub fn render(_: *Translated, ui: *Ui, props: Props) !void {
         const root = ui.open(.{ .width = .fill, .height = .fill });
         defer ui.close(root);
         const box = ui.open(sized(120, 90, gray, .{ .transform = .translation(.{ .x = 10, .y = 0, .z = 0 }) }));
         defer ui.close(box);
+        const own = ui.open(sized(60, 40, red, .{ .position = .absolute, .inset = &.{ .left = fixed(20), .top = fixed(10) }, .z_index = 1, .clickable = true }));
+        ui.close(own);
+        if (ui.wasClicked(own)) props.state.clicked += 1;
         _ = ui.mount(Handing, props.child, .{ .width = .{ .fixed = 100 }, .height = .{ .fixed = 80 } });
     }
 };
 
-test "a view mounted in a box with a transform keeps the positioned elements it would hand, which that box places nothing of" {
-    var harness: Harness = .init(testing.allocator, testing.io, .{});
-    defer harness.deinit();
-    var child_state: Handing.State = .{};
-    const driver = try harness.openWindow(Translated, .{ .child = .{ .z = 2, .state = &child_state } }, small);
-    // A plane draws what it holds through a record of its own, which the
-    // test renderer does not look inside, so the view's segment shows it.
-    const core = &driver.window.core;
-    const views = core.views.slice();
-    const child = views.items(.children)[TestCore.root].items[0];
-    const segment = views.items(.segment)[child];
-    try testing.expectEqual(Rect{ .w = 60, .h = 40 }, try rectOf(core.scene.segments.items[segment].records.items, blue));
-    try testing.expectEqual(0, core.scene.lifted.items[segment].hands.items.len);
-    try clickPoint(driver, .{ .x = 40, .y = 20 });
-    try testing.expectEqual(1, child_state.clicked);
+test "a view mounted in a box with a transform hands its positioned elements to that box, which orders them among its own inside its plane, each way, in paint and in hits (css-transforms-1 2)" {
+    for ([_]i32{ 2, 0 }) |z| {
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        var child_state: Handing.State = .{};
+        var state: Translated.State = .{};
+        const driver = try harness.openWindow(Translated, .{ .child = .{ .z = z, .state = &child_state }, .state = &state }, small);
+        const core = &driver.window.core;
+        const views = core.views.slice();
+        const child = views.items(.children)[TestCore.root].items[0];
+        const segment = views.items(.segment)[child];
+        try testing.expectEqual(1, core.scene.lifted.items[segment].hands.items.len);
+        const lift = core.scene.lifted.items[segment].segments.items[0];
+        // The box's plane draws its records, the red box's among them, and
+        // the blue box the view handed, under the red one at level 0 and
+        // over it at level 2, both at the box's origin.
+        const held = &core.scene.segments.items[core.scene.spatial.items[views.items(.segment)[TestCore.root]].segment];
+        try testing.expectEqual(Rect{ .x = 20, .y = 10, .w = 60, .h = 40 }, try rectOf(held.records.items, red));
+        var red_record: u32 = 0;
+        for (held.records.items, 0..) |record, i| {
+            if (std.meta.eql(record.color, red)) red_record = @intCast(i);
+        }
+        const placed = for (held.children.items) |placed| {
+            if (placed.segment == lift) break placed;
+        } else return error.TestUnexpectedResult;
+        try testing.expectEqual(Point{}, placed.origin);
+        try testing.expectEqual(z > 1, placed.before > red_record);
+        // Where the two overlap, 50,20 through the transform, the click goes
+        // to the one on top.
+        try clickPoint(driver, .{ .x = 50, .y = 20 });
+        try testing.expectEqual(@as(u32, @intFromBool(z > 1)), child_state.clicked);
+        try testing.expectEqual(@as(u32, @intFromBool(z <= 1)), state.clicked);
+    }
 }
 
 test "a warm frame of a view that hands its positioned elements to the view around it allocates nothing" {

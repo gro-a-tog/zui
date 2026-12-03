@@ -1451,8 +1451,7 @@ fn paint(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
 /// hands that view, so that it places the positioned elements and stacking
 /// contexts it was handed among its own, and so on up while each paint
 /// changes what its view hands. A view painted later in the frame is
-/// painted here instead. A view whose parent has a transform keeps what it
-/// would hand, and paints again with it.
+/// painted here instead.
 noinline fn handUp(core: *Self, system: anytype, index: u32) @TypeOf(system.*).Error!void {
     @branchHint(.cold);
     const views = core.views.slice();
@@ -1464,18 +1463,6 @@ noinline fn handUp(core: *Self, system: anytype, index: u32) @TypeOf(system.*).E
         // The root's parent is itself, and the root hands nothing on.
         if (parent == at) return;
         const tape = &views.items(.tape)[parent];
-        if (tape.transforms) |transforms| if (transforms.items.len != 0) {
-            // A tape with a transform paints its planes in declaration order
-            // and places nothing handed to it, so the view keeps it all.
-            const own = &views.items(.tape)[at];
-            own.positionScratch().?.is_kept = true;
-            if (core.scene.has_damage) core.keepDrawn(segments[at]);
-            try paintSegment(&core.scene, core.gpa, system, core.frame, own, segments[at], segments);
-            if (core.scene.has_damage) try core.notePainted(segments[at]);
-            core.stats.segments_painted += 1;
-            core.scene.is_lift_changed = false;
-            return;
-        };
         try readyHost(core.gpa, tape);
         if (core.scene.has_damage) core.keepDrawn(segments[parent]);
         try paintSegment(&core.scene, core.gpa, system, core.frame, tape, segments[parent], segments);
@@ -1652,10 +1639,8 @@ fn destroyView(core: *Self, index: u32) void {
     core.removed_keys += 1;
     const tape = &views.items(.tape)[index];
     tape.clearRetainingCapacity();
-    // The next view in this row starts with no offsets, and hands what its
-    // host can place.
+    // The next view in this row starts with no offsets.
     tape.last_clips.clearRetainingCapacity();
-    if (tape.positionScratch()) |positions| positions.is_kept = false;
     views.items(.dirty)[index] = .{};
     const segment = &core.scene.segments.items[views.items(.segment)[index]];
     segment.records.clearRetainingCapacity();

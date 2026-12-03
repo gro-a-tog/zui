@@ -1285,7 +1285,7 @@ fn paintFloated(
         made.* = .empty;
         tape.transforms = made;
     }
-    return paintStacked(scene, gpa, system, frame, tape, index, segments);
+    return paintStacked(false, scene, gpa, system, frame, tape, index, segments);
 }
 
 /// Says that segment `segment` was not painted in the order of stacking
@@ -1345,7 +1345,7 @@ inline fn paintPositionedTape(
     segments: []const u32,
 ) @TypeOf(system.*).Error!void {
     const tabled = try prepareTables(tape, scene.scale);
-    if (tape.declaredPositions().len != 0 or hasLifts(scene, tape)) return paintStacked(scene, gpa, system, frame, tape, index, segments);
+    if (tape.declaredPositions().len != 0 or hasLifts(scene, tape)) return paintStacked(false, scene, gpa, system, frame, tape, index, segments);
     if (position.hasFloat(tape) or hasParagraphFloat(tape) or position.isOrdered(tape)) return paintFloated(scene, gpa, system, frame, tape, index, segments);
     forgetStacking(&scene.segments.items[index]);
     forgetTops(tape);
@@ -1517,7 +1517,17 @@ fn SubstituteCursor(comptime is_active: bool) type {
 /// at the place `plan` gives it. What the view hands to the view around it
 /// paints into segments of its own, which `Lifted` keeps, and when that
 /// differs from what it handed before, `Scene.is_lift_changed` says so.
+///
+/// With `planes`, the tape has 3D records, and `paintSpatial` has readied
+/// its `Spatial`: what the steps between a `plane_open` and its
+/// `plane_close` write goes to the view's plane segment, as `paintPlanes`
+/// writes what a plane holds, and each run they open there stands in the
+/// view's segment as a run that holds nothing, whose origin a scroll moves
+/// and the plane's run reads. A copy of the walk for each, as `paint` has
+/// one of `paintTape` for each kind of tape, so that a tape with no plane
+/// pays nothing for them.
 fn paintStacked(
+    comptime planes: bool,
     scene: *Scene,
     gpa: Allocator,
     system: anytype,
@@ -1528,7 +1538,7 @@ fn paintStacked(
 ) @TypeOf(system.*).Error!void {
     const scratch = tape.positionScratch().?;
     try gatherProxies(scene, gpa, tape, scratch, segments);
-    scratch.is_nested = index != root_segment and !scratch.is_kept;
+    scratch.is_nested = index != root_segment;
     scratch.hands = scratch.is_nested and !position.rootMakesContext(scratch, tape);
     try position.plan(scratch, tape);
     try readyLifts(scene, gpa, scratch, index);
@@ -1546,8 +1556,16 @@ fn paintStacked(
         tops += @intFromBool(step.kind == .top);
     }
     const nodes = tape.nodes.slice();
-    const reserve: Reserve = .{ .records = nodes.len + tape.decors.items.len, .runs = runs, .stickies = scratch.stickies.items.len };
+    // A context's record in the view's segment stands for each plane.
+    const contexts = if (planes) tape.declaredTransforms().len else 0;
+    const reserve: Reserve = .{ .records = nodes.len + tape.decors.items.len + contexts, .runs = runs, .stickies = scratch.stickies.items.len };
     try reserve.ready(gpa, view);
+    const spatial = if (planes) &scene.spatial.items[index] else {};
+    const held = if (planes) &scene.segments.items[spatial.segment] else {};
+    if (planes) {
+        try reserve.ready(gpa, held);
+        held.clearRetainingCapacity();
+    }
     try scratch.pending.ensureTotalCapacity(gpa, runs);
     try scratch.tops.ensureTotalCapacity(gpa, tops);
     scratch.tops.clearRetainingCapacity();
@@ -1571,6 +1589,9 @@ fn paintStacked(
     // where its context ends.
     var groups: [max_stacked_groups]StackedGroup = undefined;
     var open_groups: usize = 0;
+    // The 3D record of the innermost plane open, whose segment the steps
+    // write to.
+    var inner_plane: u32 = Tape.Transform.none;
     for (steps) |step| {
         while (open_groups != 0 and groups[open_groups - 1].endsAt(tape, scratch, step)) {
             open_groups -= 1;
@@ -1579,12 +1600,19 @@ fn paintStacked(
             low = @min(low, @Vector(2, f32){ rect.x, rect.y });
             high = @max(high, @Vector(2, f32){ rect.x + rect.w, rect.y + rect.h });
         }
-        if (step.kind == .own and open_groups < groups.len) if (tape.decorOf(step.index)) |found| if (tape.decors.items[found].isGroup()) {
+        const is_held = planes and inner_plane != Tape.Transform.none;
+        // A group opens where no plane holds it, as in `paintPlanes`.
+        if (step.kind == .own and !is_held and open_groups < groups.len) if (tape.decorOf(step.index)) |found| if (tape.decors.items[found].isGroup()) {
             try openGroup(scene, gpa, tape, out, out_index, &tape.decors.items[found]);
             try out.records.ensureTotalCapacity(gpa, out.records.items.len + nodes.len + tape.decors.items.len);
             groups[open_groups] = .{ .decor = found, .depth = @intCast(scratch.pending.items.len) };
             open_groups += 1;
         };
+        if (is_held) {
+            try paintHeldStep(scene, gpa, system, frame, tape, view, held, spatial, segments, step);
+            if (step.kind == .plane_close) inner_plane = tape.declaredTransforms()[step.index].outer;
+            continue;
+        }
         const drawn: ?Rect = switch (step.kind) {
             .own => try paintOwn(scene, gpa, system, frame, tape, out, segments, step.index, step.alpha),
             .open => drawn: {
@@ -1670,6 +1698,14 @@ fn paintStacked(
                 });
                 break :drawn null;
             },
+            .plane_open => drawn: {
+                if (!planes) unreachable;
+                try openPlane(gpa, tape, view, held, spatial, &scene.animations, step.index);
+                inner_plane = step.index;
+                break :drawn null;
+            },
+            // Only a plane that is open closes, and it holds the step.
+            .plane_close => unreachable,
         };
         if (drawn) |rect| {
             low = @min(low, @Vector(2, f32){ rect.x, rect.y });
@@ -1690,6 +1726,13 @@ fn paintStacked(
     }
     const is_empty = view.records.items.len == 0 and tape.targets.items.len == 0;
     view.bounds = if (is_empty) .{} else .{ .x = low[0], .y = low[1], .w = high[0] - low[0], .h = high[1] - low[1] };
+    if (planes) {
+        // An element inside a plane has no record in the view's segment for
+        // a look to rewrite, and the plane segment's record goes to `looks`.
+        try forgetPlanes(gpa, tape, spatial);
+        spatial.flat_bounds = view.bounds;
+        held.bounds = .{};
+    }
     if (scratch.lifts.items.len != 0 or (index < scene.lifted.items.len and scene.lifted.items[index].hands.items.len != 0)) try endLifts(scene, gpa, tape, scratch, index);
     // A scroll finds the runs of the view's lifts through the view's own
     // sources, which hold at least one when its lifts hold a run. Its
@@ -1935,6 +1978,10 @@ const StackedGroup = struct {
             .top, .lift_open, .lift_close, .forward => return true,
             .close => return scratch.pending.items.len == group.depth,
             .lift => scratch.proxies.items[step.index].node,
+            .plane_open => tape.declaredTransforms()[step.index].node,
+            // No group opens inside a plane, so a plane that closes opened
+            // inside the group.
+            .plane_close => return false,
         };
         return element < node or element >= end;
     }
@@ -1950,6 +1997,93 @@ fn openRun(segment: *Segment, origin: Point, rect: Rect) void {
         .end_child = 0,
         .end_clip = 0,
         .origin = origin,
+        .rect = rect,
+    });
+}
+
+/// Marks an index in `position.Scratch.pending` as a run of the plane
+/// segment, in `Spatial.runs`, rather than a run of the segment written to.
+const held_mark: u32 = 1 << 31;
+
+/// Carries out `step` of `position.plan` inside a plane, for `paintStacked`
+/// with planes: what it paints goes to `held`, the view's plane segment,
+/// where it moves nothing of the view's bounds and forgets where its
+/// records are, as `paintPlanes` has an element inside a plane do. A run it
+/// opens is a run of `spatial` that reads its origin from a run of `view`
+/// that holds nothing, which a scroll moves by the run's source as it
+/// moves any other, and `pending` keeps the plane's run, marked by
+/// `held_mark`. Nothing that a view hands, and no top layer, stands inside
+/// a plane.
+fn paintHeldStep(
+    scene: *Scene,
+    gpa: Allocator,
+    system: anytype,
+    frame: u32,
+    tape: *Tape,
+    view: *Segment,
+    held: *Segment,
+    spatial: *Spatial,
+    segments: []const u32,
+    step: position.Step,
+) @TypeOf(system.*).Error!void {
+    const scratch = tape.positionScratch().?;
+    switch (step.kind) {
+        .own => {
+            _ = try paintOwn(scene, gpa, system, frame, tape, held, segments, step.index, step.alpha);
+            forgetHeld(tape, step.index);
+        },
+        .open => {
+            const clip = scratch.clip_of.items[step.index];
+            const rect = measureClip(tape, clip);
+            const placed = tape.clips.items[clip].placed(scene.scale);
+            const is_slot = tape.nodes.items(.kind)[step.index] == .slot;
+            try openHeldRun(gpa, view, held, spatial, &scratch.pending, .clip, .{ .x = -placed.x, .y = -placed.y }, rect, clip, is_slot);
+        },
+        .copy => {
+            const rect = measureClip(tape, step.index);
+            const placed = tape.clips.items[step.index].placed(scene.scale);
+            try openHeldRun(gpa, view, held, spatial, &scratch.pending, .clip, .{ .x = -placed.x, .y = -placed.y }, rect, step.index, false);
+        },
+        .sticky => {
+            const sticky = scratch.stickies.items[step.index];
+            const port, const scroll = position.portOf(tape, sticky, scene.scale);
+            const run: u32 = @intCast(view.clips.items.len);
+            try openHeldRun(gpa, view, held, spatial, &scratch.pending, .sticky, sticky.offset(port, scroll, scene.scale), everywhere, position.none, false);
+            view.stacking.stickies.?.appendAssumeCapacity(.{ .run = run, .clip = sticky.clip, .sticky = sticky, .port = port, .scale = scene.scale });
+        },
+        .close => {
+            const closed = &spatial.runs.items[scratch.pending.pop().? & ~held_mark];
+            closed.end = @intCast(held.records.items.len);
+            closed.end_child = @intCast(held.children.items.len);
+            closed.end_run = @intCast(spatial.runs.items.len);
+        },
+        .lift => _ = try placeProxy(gpa, tape, held, scratch.proxies.items[step.index], step.alpha),
+        .plane_open => try openPlane(gpa, tape, view, held, spatial, &scene.animations, step.index),
+        .plane_close => closePlane(tape, held, spatial, step.index),
+        .top, .lift_open, .lift_close, .forward => unreachable,
+    }
+}
+
+/// Opens a run of kind `kind` inside a plane, for `paintHeldStep`: in
+/// `view`, a run that holds nothing and shows nothing, at `origin`, whose
+/// source for a scroll is `source`, and in `spatial`, a run of `held` cut
+/// by `rect` that reads that run's origin. With `is_slot`, the run is the
+/// clip of a slot, whose view is the child just added to `held`.
+fn openHeldRun(gpa: Allocator, view: *Segment, held: *Segment, spatial: *Spatial, pending: *std.ArrayList(u32), kind: PlaneRun.Kind, origin: Point, rect: Rect, source: u32, is_slot: bool) Allocator.Error!void {
+    const run: u32 = @intCast(view.clips.items.len);
+    const records: u32 = @intCast(view.records.items.len);
+    const children: u32 = @intCast(view.children.items.len);
+    view.clips.appendAssumeCapacity(.{ .first = records, .end = records, .first_child = children, .end_child = children, .end_clip = run + 1, .origin = origin, .rect = .{} });
+    view.stacking.sources.appendAssumeCapacity(source);
+    pending.appendAssumeCapacity(held_mark | @as(u32, @intCast(spatial.runs.items.len)));
+    try spatial.runs.append(gpa, .{
+        .first = @intCast(held.records.items.len),
+        .end = 0,
+        .first_child = @intCast(held.children.items.len - @intFromBool(is_slot)),
+        .end_child = 0,
+        .end_run = 0,
+        .kind = kind,
+        .index = run,
         .rect = rect,
     });
 }
@@ -3952,15 +4086,19 @@ pub const PlaneRun = struct {
     /// One past the last run inside this one.
     end_run: u32,
     kind: Kind,
-    /// For a plane's run, the plane, and for a clip's, the clip's index
-    /// among the view's clips. The view's segment keeps a run that holds
-    /// nothing at that index, whose origin a scroll moves.
+    /// For a plane's run, the plane, and for a clip's or a sticky
+    /// element's, the run of the view's segment that holds nothing, whose
+    /// origin a scroll moves: in a view painted in declaration order, at
+    /// the clip's index among the view's clips.
     index: u32,
     /// For a clip's run, nothing in it draws outside this, in the plane's
     /// coordinates before the scroll moves anything.
     rect: Rect,
 
-    pub const Kind = enum(u8) { plane, clip };
+    /// A plane's run, a clip's, or a sticky element's, which moves what it
+    /// holds by the origin of its run in the view's segment, as a clip's
+    /// does, and cuts nothing.
+    pub const Kind = enum(u8) { plane, clip, sticky };
 };
 
 /// One 3D rendering context of a view, sorted.
@@ -4116,9 +4254,15 @@ noinline fn paintSpatial(
     index: u32,
     segments: []const u32,
 ) @TypeOf(system.*).Error!void {
-    // A scroll moves this segment's runs by their indices again.
-    forgetStacking(&scene.segments.items[index]);
-    dropHands(scene, index);
+    // A tape that positions an element, or that a view mounted in it hands
+    // something, walks the steps of `position.plan`, and the rest walk in
+    // declaration order, where a scroll moves this segment's runs by their
+    // indices again.
+    const is_stacked = tape.declaredPositions().len != 0 or hasLifts(scene, tape);
+    if (!is_stacked) {
+        forgetStacking(&scene.segments.items[index]);
+        dropHands(scene, index);
+    }
     // What its contexts showed goes, wherever the paint puts them now.
     if (scene.has_damage and index < scene.spatial.items.len) damageContexts(scene, index);
     _ = try prepareTables(tape, scene.scale);
@@ -4144,7 +4288,11 @@ noinline fn paintSpatial(
     spatial.runs.clearRetainingCapacity();
     spatial.contexts.clearRetainingCapacity();
     @memset(spatial.clip_runs.items, Plane.none);
-    try paintPlanes(scene, gpa, system, frame, tape, index, segments);
+    if (is_stacked) {
+        try paintStacked(true, scene, gpa, system, frame, tape, index, segments);
+    } else {
+        try paintPlanes(scene, gpa, system, frame, tape, index, segments);
+    }
     try animation.takeIn(scene, gpa, tape, index);
     try sortContexts(scene, index);
     if (scene.has_damage) damageContexts(scene, index);
@@ -4970,9 +5118,9 @@ fn Emitter(comptime Visitor: type) type {
                 const inner = runs[next];
                 if (inner.first > first) try self.item(frame, spatial.segment, first, inner.first - first);
                 switch (inner.kind) {
-                    .clip => {
+                    .clip, .sticky => {
                         const origin = self.scene.segments.items[self.index].clips.items[inner.index].origin;
-                        var shifted = try self.moved(frame, origin, inner.rect);
+                        var shifted = try self.moved(frame, origin, if (inner.kind == .clip) inner.rect else null);
                         try self.plane(&shifted, next, .paint_order);
                     },
                     .plane => {
