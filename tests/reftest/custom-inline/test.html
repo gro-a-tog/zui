@@ -1,0 +1,29 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* The program gives elements custom properties at run time, as an inline
+   style attribute does. On `.a` the value wins over the sheet's normal
+   declaration, and the element inside it inherits it. On `.b` the sheet's
+   important declaration wins. `.w` takes its width from a value printed at
+   run time, and `.v` reads the sheet's --base through a var() in the value
+   the program gives it. */
+.page { padding: 20px; gap: 12px; --base: #8b5cf6; }
+.a { --c: #ff0000; width: 160px; height: 60px; padding: 10px; background-color: var(--c); }
+.inner { width: 40px; height: 40px; border: 4px solid #000000; background-color: var(--c); }
+.b { --c: #0000ff !important; width: 160px; height: 40px; background-color: var(--c); }
+.w { --w: 20px; width: var(--w); height: 30px; background-color: #f59e0b; }
+.v { width: 100px; height: 30px; background-color: var(--k, #ff0000); }
+</style>
+<div class="page">
+  <div class="a" style="--c: #22c55e"><div class="inner"></div></div>
+  <div class="b" style="--c: #22c55e"></div>
+  <div class="w" style="--w: 240px"></div>
+  <div class="v" style="--k: var(--base)"></div>
+</div>

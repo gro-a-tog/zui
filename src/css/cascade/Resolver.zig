@@ -20,7 +20,10 @@
 //! when it holds more than `limit` values, at the start of a restyle, as
 //! `inherit.Groups` forgets its groups. A value that holds the grid's lists
 //! keeps the class it was read from while the sheet stays, since the tape
-//! points into it.
+//! points into it, until more than `kept_limit` are kept: values that change
+//! at every frame, as a transition of a custom property that an image reads
+//! makes them, would keep a class for each. Then the cascade calls `forget`,
+//! restyles every view, and frees the classes with `freeForgotten`.
 //!
 //! Modelled on `query.Units.Scaled`, which resolves a value for an element
 //! from what it measured, with the memo a `std.AutoHashMapUnmanaged` as in
@@ -43,10 +46,15 @@ const Resolver = @This();
 memo: std.AutoHashMapUnmanaged(Key, Outcome) = .empty,
 /// The classes the values that hold the grid's lists were read from.
 kept: std.ArrayList(Rules.OneClass) = .empty,
+/// The classes `forget` took from `kept`, which tapes point into until the
+/// cascade restyled every view.
+forgotten: std.ArrayList(Rules.OneClass) = .empty,
 /// Room for the sheet of one class that a value is read from.
 text: std.ArrayList(u8) = .empty,
 /// How many values the memo keeps before `trim` forgets them all.
 limit: usize = 4096,
+/// How many classes `kept` holds before `isFull`.
+kept_limit: usize = 256,
 
 /// A contextual value, by its index in `Rules.contextual`, and a hash of
 /// what it read of the element.
@@ -83,6 +91,8 @@ pub fn deinit(resolver: *Resolver, gpa: Allocator) void {
     resolver.memo.deinit(gpa);
     for (resolver.kept.items) |*one| one.deinit(gpa);
     resolver.kept.deinit(gpa);
+    resolver.freeForgotten(gpa);
+    resolver.forgotten.deinit(gpa);
     resolver.text.deinit(gpa);
     resolver.* = undefined;
 }
@@ -92,6 +102,27 @@ pub fn reset(resolver: *Resolver, gpa: Allocator) void {
     resolver.memo.clearRetainingCapacity();
     for (resolver.kept.items) |*one| one.deinit(gpa);
     resolver.kept.clearRetainingCapacity();
+}
+
+/// Whether more classes are kept than `kept_limit`, after which the
+/// cascade forgets them.
+pub fn isFull(resolver: *const Resolver) bool {
+    return resolver.kept.items.len > resolver.kept_limit;
+}
+
+/// Forgets every value while the sheet stays, and the classes kept for
+/// them, which tapes point into until the cascade has restyled every view
+/// and calls `freeForgotten`.
+pub fn forget(resolver: *Resolver, gpa: Allocator) Allocator.Error!void {
+    try resolver.forgotten.appendSlice(gpa, resolver.kept.items);
+    resolver.kept.clearRetainingCapacity();
+    resolver.memo.clearRetainingCapacity();
+}
+
+/// Frees the classes that `forget` took, once no tape points into them.
+pub fn freeForgotten(resolver: *Resolver, gpa: Allocator) void {
+    for (resolver.forgotten.items) |*one| one.deinit(gpa);
+    resolver.forgotten.clearRetainingCapacity();
 }
 
 /// Forgets every value once the memo holds more than `limit`, so that
@@ -109,19 +140,22 @@ pub fn resolve(resolver: *Resolver, gpa: Allocator, rules: *const Rules, customs
     const declaration = sheet.declarations[contextual.declaration];
     var tokens = sheet.tokens[declaration.value.start..declaration.value.end];
     var needs = contextual.needs;
+    // The tokens of the custom properties may point past the sheet's source,
+    // into the text the customs keep, which begins with it.
+    const source = customs.sourceOf(sheet.source);
     if (needs.contains(.customs)) {
         switch (try customs.substitute(gpa, sheet.source, context.customs, tokens)) {
             .tokens => |substituted| tokens = substituted,
             .invalid, .context => return .unset,
         }
         // What the custom properties brought may need more.
-        needs = Rules.needsOf(tokens, sheet.source, contextual.property);
+        needs = Rules.needsOf(tokens, source, contextual.property);
         needs.insert(.customs);
     }
-    const key: Key = .{ .contextual = index, .digest = digestOf(sheet.source, tokens, needs, context) };
+    const key: Key = .{ .contextual = index, .digest = digestOf(source, tokens, needs, context) };
     if (resolver.memo.get(key)) |outcome| return outcome;
     try resolver.memo.ensureUnusedCapacity(gpa, 1);
-    const outcome = try resolver.read(gpa, sheet, contextual, tokens, needs.contains(.customs), context);
+    const outcome = try resolver.read(gpa, sheet, source, contextual, tokens, needs.contains(.customs), context);
     resolver.memo.putAssumeCapacity(key, outcome);
     return outcome;
 }
@@ -158,16 +192,16 @@ fn hashFont(hasher: *std.hash.Wyhash, font: css_values.Font) void {
 /// `context` knows put in place, from a sheet of one class.
 /// `has_substituted` says that a `var()` made the tokens, which makes a
 /// value the property does not take invalid at computed-value time.
-fn read(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, contextual: Rules.Contextual, tokens: []const Token, has_substituted: bool, context: Context) Allocator.Error!Outcome {
+fn read(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, source: []const u8, contextual: Rules.Contextual, tokens: []const Token, has_substituted: bool, context: Context) Allocator.Error!Outcome {
     resolver.text.clearRetainingCapacity();
     var out: std.Io.Writer.Allocating = .fromArrayList(gpa, &resolver.text);
     defer resolver.text = out.toArrayList();
-    const is_written = write(&out.writer, sheet, contextual, tokens, context) catch return error.OutOfMemory;
+    const is_written = write(&out.writer, sheet, source, contextual, tokens, context) catch return error.OutOfMemory;
     if (!is_written) return .skip;
     const invalid: Outcome = if (has_substituted) .unset else .skip;
     const written = out.written();
-    const source: [:0]const u8 = written[0 .. written.len - 1 :0];
-    var parsed = Sheet.parse(gpa, source, null) catch |err| return switch (err) {
+    const one_class: [:0]const u8 = written[0 .. written.len - 1 :0];
+    var parsed = Sheet.parse(gpa, one_class, null) catch |err| return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         error.ParseCss => invalid,
     };
@@ -185,7 +219,7 @@ fn read(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, contextual: Ru
     // The tape will point into the class's lists, which stay while the
     // sheet does.
     try resolver.kept.ensureUnusedCapacity(gpa, 1);
-    const copy = try gpa.dupeSentinel(u8, source, 0);
+    const copy = try gpa.dupeSentinel(u8, one_class, 0);
     errdefer gpa.free(copy);
     var kept_sheet = Sheet.parse(gpa, copy, null) catch |err| return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
@@ -197,19 +231,20 @@ fn read(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, contextual: Ru
     return .{ .value = valueOf(kept_compiled, contextual.property).? };
 }
 
-/// Writes a sheet of one class that declares `tokens` for the property of
-/// `contextual`, with what `context` knows in the place of what they need,
-/// and a NUL after it. Returns false when the element cannot give a unit
-/// what it needs, such as `cap` with no metrics of its font.
-fn write(writer: *std.Io.Writer, sheet: *const Sheet, contextual: Rules.Contextual, tokens: []const Token, context: Context) std.Io.Writer.Error!bool {
+/// Writes a sheet of one class that declares `tokens`, which point into
+/// `source`, for the property of `contextual`, with what `context` knows in
+/// the place of what they need, and a NUL after it. Returns false when the
+/// element cannot give a unit what it needs, such as `cap` with no metrics
+/// of its font.
+fn write(writer: *std.Io.Writer, sheet: *const Sheet, source: []const u8, contextual: Rules.Contextual, tokens: []const Token, context: Context) std.Io.Writer.Error!bool {
     const declaration = sheet.declarations[contextual.declaration];
     const units: css_values.Context = .{ .font = context.font, .root = context.root, .viewport = context.viewport };
     const is_font_percent = contextual.property == .font_size or contextual.property == .line_height;
     try writer.print(".d {{ {s}: ", .{sheet.propertyName(declaration)});
     for (tokens) |token| {
-        const raw = token.loc.slice(sheet.source);
+        const raw = token.loc.slice(source);
         switch (token.tag) {
-            .dimension => if (css_values.Numeric.fromToken(token, sheet.source)) |numeric| {
+            .dimension => if (css_values.Numeric.fromToken(token, source)) |numeric| {
                 if (numeric.unit.stage() == .restyle) {
                     const pixels = numeric.resolve(units) orelse return false;
                     try writer.print("{d}px", .{pixels.value});

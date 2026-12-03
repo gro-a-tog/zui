@@ -17,7 +17,8 @@
 //! `transforms` for 3D transforms, `accessibles` for what a tool that reads
 //! the window sees, `flexboxes` and `grids` for flexbox, `display` and CSS
 //! grid, and `inherited` for what an element hands down to its descendants,
-//! the direction its texts read in among it.
+//! the direction its texts read in among it, and `customs` for the custom
+//! properties its body gives it at run time.
 //! What elements declare of positioning and `z-index` lives in the layout
 //! scratch, as `LayoutScratch.position`.
 //!
@@ -44,6 +45,7 @@ const inline_layout = @import("layout/inline.zig");
 const css_table = @import("layout/table.zig");
 const Paths = @import("path/Declared.zig");
 const Decorations = @import("scene/text_decoration.zig").Declared;
+pub const CustomValues = @import("CustomValues.zig");
 const position = @import("layout/position.zig");
 const text = @import("text.zig");
 const Tape = @This();
@@ -1157,6 +1159,12 @@ accessibles: std.ArrayList(Accessible) = .empty,
 /// The elements that declared what their descendants inherit, in
 /// declaration order.
 inherited: std.ArrayList(Inherited) = .empty,
+/// The custom properties the elements declared with `Ui.setCustom`, or
+/// null for a tape that never had one. A tape that has them has a list of
+/// transforms too, empty or not, as `putCustom` says, so that
+/// `clearRetainingCapacity` empties them behind the test it makes for the
+/// transforms.
+customs: ?*CustomValues = null,
 
 pub const empty: Tape = .{};
 
@@ -1195,6 +1203,10 @@ pub fn deinit(tape: *Tape, gpa: Allocator) void {
         decorations.deinit(gpa);
         gpa.destroy(decorations);
     }
+    if (tape.customs) |customs| {
+        customs.deinit(gpa);
+        gpa.destroy(customs);
+    }
     tape.* = undefined;
 }
 
@@ -1219,6 +1231,7 @@ pub fn clearRetainingCapacity(tape: *Tape) void {
             paragraphs.declared.clearRetainingCapacity();
             paragraphs.alignments.clearRetainingCapacity();
         }
+        if (tape.customs) |customs| customs.clearRetainingCapacity();
     }
     tape.accessibles.clearRetainingCapacity();
     tape.inherited.clearRetainingCapacity();
@@ -1304,6 +1317,8 @@ pub fn reserveSpare(tape: *const Tape, spare: *Tape, gpa: Allocator) Allocator.E
                 const room = try Decorations.of(gpa, kept);
                 try room.entries.ensureTotalCapacityPrecise(gpa, decorations.entries.capacity);
             }
+        } else if (comptime std.mem.eql(u8, name, "customs")) {
+            if (held.*) |customs| try customs.reserve(gpa, kept);
         } else {
             @compileError("reserveSpare does not know the field " ++ name);
         }
@@ -1353,6 +1368,8 @@ pub fn eqlKept(tape: *const Tape, spare: *const Tape) bool {
             if (!eqlItems(@typeInfo(@FieldType(Field, "items")).pointer.child, @field(tape, name).items, @field(spare, name).items)) return false;
         } else if (comptime std.mem.eql(u8, name, "transforms")) {
             if (!eqlItems(Transform, tape.declaredTransforms(), spare.declaredTransforms())) return false;
+        } else if (comptime std.mem.eql(u8, name, "customs")) {
+            if (!CustomValues.eql(tape.customs, spare.customs)) return false;
         } else if (comptime !std.mem.eql(u8, name, "nodes") and !std.mem.eql(u8, name, "paths") and !std.mem.eql(u8, name, "decorations")) {
             @compileError("eqlKept does not know the field " ++ name);
         }
@@ -1991,6 +2008,38 @@ pub fn describe(tape: *Tape, gpa: Allocator, node: u32, description: accessibili
     } else {
         records.insertAssumeCapacity(at, record);
     }
+}
+
+/// Keeps `value` as the custom property `name` of the element at `node`,
+/// over the value it gave it before in this render. The tape gets a list of
+/// transforms too, empty or not, as `appendPosition` gives it one, so that
+/// `clearRetainingCapacity` empties the custom properties behind the test
+/// it makes for the transforms, at no cost to a tape with neither.
+pub fn putCustom(tape: *Tape, gpa: Allocator, node: u32, name: []const u8, value: []const u8) Allocator.Error!void {
+    const customs = try tape.ensureCustoms(gpa);
+    try customs.put(gpa, node, name, value);
+}
+
+/// `putCustom` for the value `args` formatted by `fmt`.
+pub fn printCustom(tape: *Tape, gpa: Allocator, node: u32, name: []const u8, comptime fmt: []const u8, args: anytype) Allocator.Error!void {
+    const customs = try tape.ensureCustoms(gpa);
+    try customs.print(gpa, node, name, fmt, args);
+}
+
+fn ensureCustoms(tape: *Tape, gpa: Allocator) Allocator.Error!*CustomValues {
+    if (tape.transforms == null) {
+        const made = try gpa.create(std.ArrayList(Transform));
+        made.* = .empty;
+        tape.transforms = made;
+    }
+    return CustomValues.of(gpa, &tape.customs);
+}
+
+/// The custom properties that element `node` declared, in the order it
+/// declared them.
+pub fn customsOf(tape: *const Tape, node: u32) []const CustomValues.Entry {
+    const customs = tape.customs orelse return &.{};
+    return customs.ofNode(node);
 }
 
 /// Keeps `declared` as what the element at `node` hands down to its

@@ -1,0 +1,26 @@
+/* The ripples of examples/ripple.zig. The program gives each layer the
+   place of the click that started it, --x and --y, and the layer of the
+   last click the class grow. Everything that moves here moves by this
+   sheet: registered as a <length> and a <color>, --r and --tint move by
+   their computed values, and each layer reads them with var() in its
+   gradient. A layer that loses grow takes its start values at once, since
+   its transition then takes no time. */
+
+@property --r { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@property --tint { syntax: "<color>"; inherits: false; initial-value: #3584e4a0; }
+
+.surface { width: 100%; height: 100%; align-items: center; justify-content: center; background-color: #f6f5f4; }
+
+.ripple {
+  position: absolute; top: 0; left: 0; right: 0; bottom: 0;
+  --x: 0px; --y: 0px; --r: 0px; --tint: #3584e4a0;
+  background-image: radial-gradient(circle var(--r) at var(--x) var(--y), var(--tint) 0%, var(--tint) 97%, transparent 100%);
+  transition: --r 0s, --tint 0s;
+}
+
+.ripple.grow {
+  --r: 800px; --tint: #3584e400;
+  transition: --r 1.2s cubic-bezier(0.2, 0, 0, 1), --tint 1.2s cubic-bezier(0.4, 0, 1, 1);
+}
+
+.caption { color: #2e3436; font-size: 20px; }
