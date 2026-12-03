@@ -121,6 +121,7 @@ const trace = @import("../../trace.zig");
 const css_values = @import("../values.zig");
 const attached_fields = @import("attached.zig");
 const Customs = @import("Customs.zig");
+const Generated = @import("Generated.zig");
 const Resolver = @import("Resolver.zig");
 const Rules = @import("Rules.zig");
 const Style = @import("Style.zig");
@@ -140,6 +141,12 @@ const Token = tokenizer.Token;
 const Styles = @This();
 
 rules: Rules,
+/// What the sheet's `content` gives the boxes of `::before` and `::after`.
+generated: Generated = .empty,
+/// The elements of the running bodies whose `::after` box waits until
+/// they have closed, innermost last, which `Ui` keeps here, where a steady
+/// frame finds the capacity it had.
+afters: std.ArrayList(After) = .empty,
 /// What the sheet says of transitions and animations.
 motions: Motions,
 matched: Matched = .{},
@@ -226,6 +233,18 @@ sharing: Sharing = .{},
 /// allocates nothing, and no style outlives the restyle that computed it.
 rare: std.heap.ArenaAllocator,
 
+/// An element whose `::after` box `Ui` declares once the element has
+/// closed, at the next append of its body or at the end of the body.
+pub const After = struct {
+    /// The view whose body declared it, and its index in that view's tape.
+    view: u32,
+    node: u32,
+    /// Where the element stands in `Core.open` while it is open.
+    depth: u32,
+    /// What `Generated.Plan` gives the box.
+    box: Generated.Plan.Box,
+};
+
 pub const View = struct {
     /// The view's `renders` when its elements were last restyled, or null
     /// for a row never restyled or whose view was destroyed since.
@@ -282,8 +301,12 @@ pub const View = struct {
     /// Whether its last restyle weighed each box's own `cursor` against the
     /// sheet's rules, as it does where a rule of the sheet sets one.
     weighs_cursor: bool = false,
+    /// The room of the text of each box that `::before` and `::after`
+    /// generate, from the restyle after its body last ran.
+    rooms: Generated.Rooms = .{},
 
     fn deinit(view: *View, gpa: Allocator) void {
+        view.rooms.deinit(gpa);
         view.customs.deinit(gpa);
         view.aligns.deinit(gpa);
         view.directions.deinit(gpa);
@@ -668,6 +691,8 @@ pub fn create(gpa: Allocator, source: []const u8, diagnostics: ?*Diagnostics) Er
     styles.* = .{ .rules = undefined, .motions = undefined, .sets = undefined, .rare = .init(gpa) };
     try styles.rules.init(gpa, source, diagnostics);
     errdefer styles.rules.deinit(gpa);
+    styles.generated = try .init(gpa, &styles.rules);
+    errdefer styles.generated.deinit(gpa);
     styles.motions = try .init(gpa, &styles.rules);
     errdefer styles.motions.deinit(gpa);
     styles.sets = try .init(gpa, &styles.rules.index);
@@ -701,6 +726,8 @@ pub fn destroy(styles: *Styles, gpa: Allocator) void {
     styles.sharing.deinit(gpa);
     styles.rare.deinit();
     gpa.free(styles.media_open);
+    styles.generated.deinit(gpa);
+    styles.afters.deinit(gpa);
     styles.rules.deinit(gpa);
     gpa.destroy(styles);
 }
@@ -753,6 +780,7 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics) Er
     const gpa = core.gpa;
     const text = source orelse {
         const styles = core.styles orelse return;
+        if (styles.makesBoxes()) runAll(core, Core.root);
         styles.restoreAll(core);
         styles.destroy(gpa);
         core.styles = null;
@@ -762,6 +790,7 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics) Er
     const styles = core.styles orelse {
         const made = try create(gpa, text, diagnostics);
         core.styles = made;
+        if (made.makesBoxes()) runAll(core, Core.root);
         // Even a sheet that matches nothing takes a frame, so that the
         // caller sees one.
         inherit.markLayout(core, Core.root);
@@ -785,6 +814,19 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics) Er
         next.deinit(gpa);
         return err;
     };
+    const next_generated = Generated.init(gpa, &next) catch |err| {
+        gpa.free(next_open);
+        var sets = next_sets;
+        sets.deinit(gpa);
+        next_motions.deinit(gpa);
+        next.deinit(gpa);
+        return err;
+    };
+    // The boxes of `::before` and `::after` are declared by the bodies,
+    // for the elements the sheet may give one.
+    if (styles.makesBoxes() or !next.index.generated.isEmpty()) runAll(core, Core.root);
+    styles.generated.deinit(gpa);
+    styles.generated = next_generated;
     @memset(next_open, false);
     gpa.free(styles.media_open);
     styles.media_open = next_open;
@@ -810,6 +852,18 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics) Er
     styles.has_followers = false;
     inherit.markLayout(core, Core.root);
     try styles.restyle(core);
+}
+
+/// Whether the sheet makes boxes for `::before` and `::after`, which the
+/// bodies then declare.
+pub fn makesBoxes(styles: *const Styles) bool {
+    return !styles.rules.index.generated.isEmpty();
+}
+
+/// Marks view `row` and every view under it to run its body.
+fn runAll(core: *Core, row: u32) void {
+    core.invalidate(row);
+    for (core.views.items(.children)[row].items) |child| runAll(core, child);
 }
 
 /// What the sheet gives the elements of view `row` that a transition or an
@@ -1423,11 +1477,13 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
 /// Whether view `row` needs the work that few views need in the loop over
 /// its elements: an element that put fields over its box with
 /// `style.Box.with`, a rule of the sheet that sets `cursor`, `text-align`
-/// or `direction`, or a slot that hands the view, or handed it, another
-/// alignment or direction than the initial ones.
+/// or `direction`, a slot that hands the view, or handed it, another
+/// alignment or direction than the initial ones, or a sheet that makes
+/// boxes for `::before` and `::after`.
 fn isExtended(styles: *const Styles, core: *const Core, row: u32) bool {
     const sets = styles.rules.sets;
     if (sets.contains(.cursor) or sets.contains(.text_align) or sets.contains(.text_direction)) return true;
+    if (styles.makesBoxes()) return true;
     const view = &styles.views.items[row];
     if (view.handed_align != .start or view.handed_direction != .left_to_right) return true;
     const aligned, const direction = styles.handedLine(core, row);
@@ -1485,6 +1541,11 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     if (tracks_align) try view.aligns.resize(gpa, nodes.len) else view.aligns.clearRetainingCapacity();
     if (tracks_direction) try view.directions.resize(gpa, nodes.len) else view.directions.clearRetainingCapacity();
     const tracks_line = tracks_align or tracks_direction;
+    // Only a sheet that makes boxes for `::before` and `::after` has any
+    // in the tape, and the room of their texts is that of the last run.
+    // Such a sheet restyles every view in the extended copy.
+    const generates = if (extended) styles.makesBoxes() else false;
+    if (generates and has_run) view.rooms.list.clearRetainingCapacity();
     const groups = core.restyles.groups.items;
     const sources = core.restyles.sources.items;
     const base = core.handed.items[row].group;
@@ -1550,7 +1611,8 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
         var pointer: ?Pointer = null;
         // What the cascade aligned the element to, when a rule names it.
         var own_align: ?inline_layout.TextAlign = null;
-        if (entries.len != 0 or was_saved or takes_align) {
+        const generated: ?Tape.Generated = if (generates) Tape.generatedOf(nodes, node) else null;
+        if (entries.len != 0 or was_saved or takes_align or generated != null) {
             // The decor the element has now: what the last sheet gave it, or
             // what it declared.
             const found = tape.decorOf(node);
@@ -1561,7 +1623,12 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
                 .decor = if (found) |index| tape.decors.items[index] else null,
                 .records = try Style.Records.of(tape, node).kept(styles.rare.allocator()),
             };
-            const shared = if (entries.len == 0) shared: {
+            var content: Generated.Content = .none;
+            const shared = if (generated != null) shared: {
+                const made = try styles.styleGenerated(core, element, parent, outer, entries, own_customs, declared, attached);
+                content = made.content;
+                break :shared made.shared;
+            } else if (entries.len == 0) shared: {
                 const slot = styles.sharing.alone();
                 slot.declared = try declared.style(styles.rare.allocator());
                 slot.pointer = null;
@@ -1572,10 +1639,11 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
                 if (tracks_align) styles.outer_align = outer_align;
                 break :shared try styles.shareOrCascade(extended, core, element, parent, outer, entries, own_customs, declared, attached, fields);
             };
-            const computed = if (entries.len == 0) &shared.declared else &shared.styled.computed;
-            if (tracks_align and entries.len != 0) own_align = computed.text_align;
+            const is_styled = entries.len != 0 or generated != null;
+            const computed = if (!is_styled) &shared.declared else &shared.styled.computed;
+            if (tracks_align and is_styled) own_align = computed.text_align;
             pointer = shared.pointer;
-            if (entries.len != 0) {
+            if (is_styled) {
                 looks = shared.styled.looks;
                 if (shared.styled.follows.count() != 0) {
                     try view.followers.append(gpa, .{ .node = node, .states = shared.styled.follows });
@@ -1592,6 +1660,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
                 change = .layout;
                 if (styles.rules.has_pictures) try loadPictures(core, row, node);
             }
+            if (generated != null and try styles.writeGenerated(gpa, tape, view, node, content, has_run)) change = .layout;
             // A record the sheet's direction added for this element goes
             // where the next one was to be read.
             next_record += tape.inherited.items.len - directions;
@@ -1711,6 +1780,75 @@ fn shareOrCascade(
         slot.generation = sharing.generation;
     }
     return slot;
+}
+
+/// What the sheet gives a box that `::before` or `::after` generates.
+const GeneratedStyle = struct {
+    /// The slot of `styles.sharing` that holds its style, until the next
+    /// call.
+    shared: *Sharing.Shared,
+    /// What its `content` computes to.
+    content: Generated.Content,
+};
+
+/// Writes to the lone slot of `styles.sharing` what the sheet gives the box
+/// `element`, which `::before` or `::after` generates for its parent
+/// `parent`, whose rules are `entries`. A user action pseudo-class before
+/// the pseudo-element is its element's (css-pseudo-4 §3), so the rules
+/// whose states hold on `parent` apply. Where its `content` makes no box,
+/// as `normal` and `none` make none (css-content-3 §2), its `display` is
+/// `none`. No look reaches a box its body did not declare, so the box
+/// follows every state its rules read, which restyles it alone.
+fn styleGenerated(
+    styles: *Styles,
+    core: *const Core,
+    element: tree.Element,
+    parent: u32,
+    outer: inherit.Group,
+    entries: []const u32,
+    customs: Customs.Map,
+    declared: *const Saved,
+    attached: style.Inherited,
+) Allocator.Error!GeneratedStyle {
+    styles.stats.elements += 1;
+    const gpa = core.gpa;
+    const index = &styles.rules.index;
+    const slot = styles.sharing.alone();
+    slot.generation = Sharing.Shared.never;
+    slot.declared = try declared.style(styles.rare.allocator());
+    attach(&slot.declared, attached);
+    const conditional = conditionalOf(index, entries);
+    const now: Input.States = if (conditional.count() == 0) .empty else styles.matched.input.of(.{ .view = element.view, .node = parent });
+    slot.applicable.clearRetainingCapacity();
+    for (entries) |entry| {
+        if (index.entries[entry].requires.subsetOf(now)) try slot.applicable.append(gpa, entry);
+    }
+    var up: Parent = .init(styles, core, element, core.groups.get(outer), customs);
+    try cascade(&styles.rules, slot.applicable.items, &slot.declared, &up, &slot.styled.computed);
+    if (up.failure) |err| return err;
+    slot.styled.looks = null;
+    slot.styled.follows = conditional;
+    const content = styles.generated.contentOf(&styles.rules, slot.applicable.items);
+    if (content == .none) slot.styled.computed.display = .none;
+    slot.pointer = .of(&slot.declared, &slot.styled.computed);
+    return .{ .shared = slot, .content = content };
+}
+
+/// Writes the text `content` gives into the text child of the box at
+/// `node`, which `::before` or `::after` generates, within the room its
+/// body declared: the length the text has after a run of the body, which
+/// `view.rooms` keeps for the restyles with no body. Returns whether the
+/// text changed.
+fn writeGenerated(styles: *const Styles, gpa: Allocator, tape: *Tape, view: *View, node: u32, content: Generated.Content, has_run: bool) Allocator.Error!bool {
+    const nodes = tape.nodes.slice();
+    const child = node + 1;
+    if (nodes.items(.end)[node] <= child or nodes.items(.kind)[child] != .text) return false;
+    const room = if (has_run) room: {
+        const len = tape.texts.items[nodes.items(.payload)[child]].len;
+        try view.rooms.list.append(gpa, .{ .node = child, .len = len });
+        break :room len;
+    } else view.rooms.of(child);
+    return styles.generated.writeText(tape, node, content, room);
 }
 
 /// Every user action state that one of `entries` requires.
@@ -1986,6 +2124,7 @@ pub fn followInput(styles: *Styles, core: *Core) Allocator.Error!void {
     try styles.seen.take(gpa, core, input, &styles.changes);
     if (styles.changes.items.len == 0) return;
     styles.pass +%= 1;
+    const generates = styles.makesBoxes();
     for (styles.changes.items) |change| {
         var states = change.states.iterator();
         while (states.next()) |state| {
@@ -1995,9 +2134,27 @@ pub fn followInput(styles: *Styles, core: *Core) Allocator.Error!void {
                 try styles.sets.collect(gpa, core, .userState(state), change.element, &styles.pending);
             }
             if (styles.followsState(core, change.element, state)) try styles.stated.append(gpa, change.element);
+            // A box that `::before` or `::after` generates takes the states
+            // of its element.
+            if (generates) for (styles.generatedBoxes(core, change.element)) |found| if (found) |box| {
+                if (styles.followsState(core, box, state)) try styles.stated.append(gpa, box);
+            };
         }
     }
     try styles.settle(core);
+}
+
+/// The boxes that `::before` and `::after` generate for `element`, where
+/// its view's tape holds the body's last run.
+fn generatedBoxes(styles: *const Styles, core: *const Core, element: tree.Element) [2]?tree.Element {
+    var boxes: [2]?tree.Element = @splat(null);
+    if (element.view >= styles.views.items.len) return boxes;
+    const tape = &core.views.items(.tape)[element.view];
+    if (element.node >= tape.nodes.len) return boxes;
+    for (Tape.generatedBoxes(tape.nodes.slice(), element.node), &boxes) |found, *box| {
+        if (found) |node| box.* = .{ .view = element.view, .node = node };
+    }
+    return boxes;
 }
 
 /// Whether the columns of `element` follow `state`.
@@ -2016,6 +2173,7 @@ fn followsState(styles: *const Styles, core: *const Core, element: tree.Element,
 fn settle(styles: *Styles, core: *Core) Allocator.Error!void {
     const gpa = core.gpa;
     std.mem.sort(tree.Element, styles.pending.items, {}, orderElement);
+    const generates = styles.makesBoxes();
     var last: ?tree.Element = null;
     for (styles.pending.items) |element| {
         if (last != null and std.meta.eql(last.?, element)) continue;
@@ -2023,6 +2181,10 @@ fn settle(styles: *Styles, core: *Core) Allocator.Error!void {
         if (styles.isRestyled(element.view)) continue;
         styles.stats.rematched += 1;
         if (try styles.matched.rematch(gpa, core, &styles.rules.index, element)) try styles.restyleElement(core, element);
+        // The rules of the boxes generated for the element match from it.
+        if (generates) for (styles.generatedBoxes(core, element)) |found| if (found) |box| {
+            if (try styles.matched.rematch(gpa, core, &styles.rules.index, box)) try styles.restyleElement(core, box);
+        };
     }
     for (styles.stated.items) |element| {
         if (!styles.isRestyled(element.view)) try styles.restyleElement(core, element);
@@ -2095,7 +2257,15 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
     var styled: state_looks.Styled = undefined;
     var own = attached;
     var applicable: []const u32 = &.{};
-    if (entries.len != 0) {
+    const generated: ?Tape.Generated = if (styles.makesBoxes()) Tape.generatedOf(nodes, node) else null;
+    var content: Generated.Content = .none;
+    if (generated != null) {
+        const made = try styles.styleGenerated(core, element, parent, outer, entries, own_customs, &declared, attached);
+        styled = made.shared.styled;
+        applicable = made.shared.applicable.items;
+        content = made.content;
+        own = ownOf(attached, &styled.computed);
+    } else if (entries.len != 0) {
         const conditional = conditionalOf(&styles.rules.index, entries);
         const now: Input.States = if (conditional.count() == 0) .empty else styles.matched.input.of(element);
         var up: Parent = .init(styles, core, element, core.groups.get(outer), own_customs);
@@ -2119,10 +2289,11 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
     const group = if (std.meta.eql(own, style.Inherited{})) outer else try core.groups.step(gpa, outer, own);
     if (group != view.groups.items[node]) return styles.restyleView(core, row);
     // Only a rule that sets a margin, a flex field, a containment or
-    // another field of a record can change the element's records.
+    // another field of a record can change the element's records, and a
+    // generated box's `content`, which gives it its `display`.
     var is_records_restyled = false;
     var has_new_records = false;
-    if (styles.setsRecords(element)) {
+    if (generated != null or styles.setsRecords(element)) {
         const current: Style.Records = .of(tape, node);
         const next_records = withContain(try styled.computed.nextRecords(gpa, styles.rare.allocator(), &styles.rules, tape, node, &declared_style, declared.records, current), node, contain);
         is_records_restyled = !next_records.eql(declared.records);
@@ -2138,6 +2309,7 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
     var change = try putAlone(gpa, &styles.rules, tape, view, &declared, saved_at, &declared_style, found, &styled.computed, is_records_restyled);
     if (change != .none and styles.rules.has_pictures) try loadPictures(core, row, node);
     if (has_new_container or has_new_records) change = .layout;
+    if (generated != null and try styles.writeGenerated(gpa, tape, view, node, content, false)) change = .layout;
     if (try styles.retarget(gpa, core, tape, view, element, styled.looks, .of(&declared_style, &styled.computed))) change = change.max(.paint);
     try setFollower(gpa, view, node, styled.follows);
     if (styled.follows.count() != 0) styles.has_followers = true;

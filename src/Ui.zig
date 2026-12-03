@@ -53,6 +53,7 @@ const timer = @import("timer.zig");
 const tooltips = @import("overlay/tooltip.zig");
 const view = @import("view.zig");
 const Core = @import("Window.zig");
+const Generated = @import("css/cascade/Generated.zig");
 const Ui = @This();
 
 pub const Node = Tape.Node;
@@ -110,6 +111,24 @@ directions: u32 = 0,
 /// costs nothing for the many elements that set nothing, and the list
 /// keeps those past the depth until the next push.
 scope_depth: u32 = 0,
+/// Whether the window's sheet makes boxes for `::before` and `::after`,
+/// which an element that declares something selectors read may then have.
+/// The first such element of a frame finds out, so that a body that
+/// declares none pays nothing for it.
+generates: Generates = .unknown,
+/// Whether the element being opened is a paragraph, whose `::before` box
+/// goes after its anchor, and that box until it does.
+defers_before: bool = false,
+deferred_before: ?Generated.Plan.Box = null,
+/// Whether the box being appended is replaced, a picture or a path, which
+/// takes no `::before` or `::after` box, as an `img` takes none in a
+/// browser (CSS 2.1 §12.1 leaves it to them).
+is_replaced: bool = false,
+/// Whether the bodies of this frame pushed onto `Styles.afters`, which a
+/// frame that failed may have left full.
+has_afters: bool = false,
+
+pub const Generates = enum { unknown, no, yes };
 
 /// An open element that declared what its descendants inherit, which
 /// `styleText` pushes onto the window's `scopes`. It names the element as
@@ -1113,7 +1132,9 @@ fn appendKnown(ui: *Ui, start: usize, comptime look: style.Text) Allocator.Error
 /// content does not set: `fill`, `fixed`, `percent`, or a `fit` with a
 /// `max`, as a text that wraps does.
 pub fn openParagraph(ui: *Ui, box: style.Box, look: paragraph.Look) Node {
+    ui.defers_before = true;
     const node = ui.open(box);
+    ui.defers_before = false;
     if (ui.err != null) return node;
     ui.declareParagraph(node, look) catch |err| return ui.fail(err);
     return node;
@@ -1131,6 +1152,13 @@ fn declareParagraph(ui: *Ui, node: Node, look: paragraph.Look) Allocator.Error!v
         .text_align = look.text_align,
         .unicode_bidi = look.unicode_bidi,
     });
+    // Its `::before` box comes after the anchor, which stays the first
+    // child and the last text before the record.
+    if (ui.deferred_before) |box| {
+        ui.deferred_before = null;
+        try ui.appendGenerated(index, .before, box);
+        ui.awaitAfters(0);
+    }
 }
 
 /// Closes a paragraph that `openParagraph` opened. Its strut takes the text
@@ -1316,7 +1344,10 @@ fn appendImage(ui: *Ui, source: images.Source, box: style.Box, look: images.Look
         .ready => {},
     }
     const sized = imageBox(box, @floatFromInt(picture.width), @floatFromInt(picture.height));
-    const element = try ui.append(.box, sized);
+    ui.is_replaced = true;
+    const appended = ui.append(.box, sized);
+    ui.is_replaced = false;
+    const element = try appended;
     // An event pass paints nothing and keeps no decor.
     if (ui.mode == .render) {
         if (!sized.hasDecor()) try ui.appendDecor(.init(element.index, sized));
@@ -1349,7 +1380,10 @@ fn appendPath(ui: *Ui, drawn: paths.Path, box: style.Box, look: paths.Look) Allo
     const fits = box.width == .fit or box.height == .fit;
     const content = if (fits) paths.contentSize(drawn, look) else geometry.Size{};
     const sized = if (content.w > 0 and content.h > 0) imageBox(box, content.w, content.h) else box;
-    const element = try ui.append(.box, sized);
+    ui.is_replaced = true;
+    const appended = ui.append(.box, sized);
+    ui.is_replaced = false;
+    const element = try appended;
     // An event pass paints nothing and keeps no path.
     if (ui.mode != .render) return;
     const core = ui.core;
@@ -1467,6 +1501,11 @@ pub fn run(ui: *Ui, comptime V: type, state: *V, index: u32, props: V.Props) All
     const result: Allocator.Error!void = state.render(ui, props);
     result catch |err| {
         if (ui.err == null) ui.err = err;
+    };
+    // Every element of the body has closed, and those whose `::after` box
+    // waits for an append that never came get it here.
+    if (ui.generates == .yes and ui.err == null) ui.closeAfters() catch |err| {
+        ui.err = err;
     };
     // A mount that failed may have moved the rows and left `ui.tape` behind,
     // and a body that failed further in left its own view in `ui.current`.
@@ -2346,15 +2385,159 @@ noinline fn appendSelectable(
     // An event pass matches no selector against what its bodies declare.
     if (ui.mode == .event) return;
     try ui.tape.appendSelectable(ui.core.gpa, index, tag, classes, attributes, states);
+    if (ui.generates != .no) try ui.generate(index);
 }
 
-/// Makes room in the tape for one more element.
+/// Declares the boxes that the sheet's `::before` and `::after` may give
+/// the box at `index`, which declared something selectors read, as
+/// `Generated.plan` finds them: the `::before` box now, as its first child,
+/// and the `::after` box once the box has closed, as its last
+/// (css-pseudo-4 §4.1). The cascade gives each its style and its text, and
+/// `display: none` where no rule gives it a `content` that makes a box.
+noinline fn generate(ui: *Ui, index: u32) Allocator.Error!void {
+    if (ui.generates == .unknown) {
+        const has_boxes = if (ui.core.styles) |styles| styles.makesBoxes() else false;
+        ui.generates = if (has_boxes) .yes else .no;
+        if (!has_boxes) return;
+    }
+    // A slot's content is a view.
+    if (ui.nodes.items(.kind)[index] != .box or ui.is_replaced) return;
+    const styles = ui.core.styles.?;
+    const plan = styles.generated.plan(&styles.rules.index, ui.tape.declaredBy(index));
+    if (plan.before) |before| {
+        if (ui.defers_before) {
+            ui.deferred_before = before;
+        } else {
+            try ui.appendGenerated(index, .before, before);
+        }
+    }
+    const after = plan.after orelse return;
+    if (!ui.has_afters) styles.afters.clearRetainingCapacity();
+    ui.has_afters = true;
+    try styles.afters.append(ui.core.gpa, .{
+        .view = ui.current,
+        .node = index,
+        .depth = @intCast(ui.core.open.items.len),
+        .box = after,
+    });
+    ui.awaitAfters(0);
+}
+
+/// Makes the next append of the running body go out of line, through
+/// `reserveNode`, while one of its elements waits for its `::after` box:
+/// the columns claim room for `extra` more elements than they hold. So
+/// `close` and the append of every element that waits for nothing do what
+/// they did before the sheet made a box, as `std.Io.Writer.writeByte`
+/// fills its buffer and calls `drain` only when it is full.
+fn awaitAfters(ui: *Ui, extra: u32) void {
+    const afters = ui.core.styles.?.afters.items;
+    if (afters.len == 0 or afters[afters.len - 1].view != ui.current) return;
+    ui.nodes.capacity = ui.nodes.len + extra;
+}
+
+/// Appends the `::after` box of each element of the running body that has
+/// closed since `generate` planned it, innermost first, as the element's
+/// last child. The element, and each one around it that closed with
+/// nothing after it, then ends after the box.
+noinline fn closeAfters(ui: *Ui) Allocator.Error!void {
+    const core = ui.core;
+    const afters = &core.styles.?.afters;
+    while (afters.getLastOrNull()) |last| {
+        if (last.view != ui.current) return;
+        const opened = core.open.items;
+        if (opened.len > last.depth and opened[last.depth].node == last.node) return;
+        afters.items.len -= 1;
+        const at: u32 = @intCast(ui.nodes.len);
+        try ui.appendGenerated(last.node, .after, last.box);
+        const ends = ui.nodes.items(.end);
+        const parents = ui.nodes.items(.parent);
+        var node = last.node;
+        while (ends[node] == at) : (node = parents[node]) {
+            ends[node] = @intCast(ui.nodes.len);
+            if (parents[node] == node) break;
+        }
+    }
+}
+
+/// Appends the box `which` of the element at `parent`, with a text child
+/// that holds `box.text` where it has one. The two take what an element
+/// that sets nothing declares, as `style.Box` and `style.Text` default.
+fn appendGenerated(ui: *Ui, parent: u32, which: Tape.Generated, box: Generated.Plan.Box) Allocator.Error!void {
+    const gpa = ui.core.gpa;
+    const tape = ui.tape;
+    tape.nodes.len = ui.nodes.len;
+    try tape.nodes.ensureUnusedCapacity(gpa, 2);
+    ui.nodes = tape.nodes.slice();
+    const key = Tape.generatedKey(ui.nodes.items(.key)[parent], which);
+    const index: u32 = @intCast(ui.nodes.len);
+    ui.nodes.len += 1;
+    ui.nodes.set(index, defaultElement(.box, parent, index, key));
+    const text = box.text orelse return;
+    try tape.texts.ensureUnusedCapacity(gpa, 1);
+    const start: u32 = @intCast(tape.bytes.items.len);
+    try tape.bytes.appendSlice(gpa, text);
+    const outer: style.Inherited.Resolved = if (ui.scope_depth != 0) ui.textStyle() else .{};
+    const look: style.Text = .{};
+    const child = index + 1;
+    ui.nodes.len += 1;
+    ui.nodes.set(child, defaultElement(.text, index, child, Tape.hashKey(key, .none, 0)));
+    ui.nodes.items(.payload)[child] = tape.appendTextAssumeCapacity(.{
+        .start = start,
+        .len = @intCast(text.len),
+        .font = outer.font,
+        .size = outer.size,
+        .line_height = outer.line_height,
+        .color = outer.color,
+        .color_source = if (ui.scope_depth != 0) ui.color_source else 0,
+        .own = .of(look.inherited()),
+        .wrap = look.wrap,
+        .overflow = look.overflow,
+        .max_lines = look.max_lines,
+    });
+    ui.nodes.items(.end)[index] = child + 1;
+}
+
+/// The columns of an element of `kind` at `index`, inside `parent`, that
+/// declares what `style.Box` defaults.
+fn defaultElement(kind: Tape.Kind, parent: u32, index: u32, key: Tape.Key) Tape.Element {
+    const box: style.Box = .{};
+    return .{
+        .kind = kind,
+        .parent = parent,
+        .end = index + 1,
+        .key = key,
+        .layout = .{
+            .direction = box.direction,
+            .align_main = box.align_main,
+            .align_cross = box.align_cross,
+            .width = box.width,
+            .height = box.height,
+            .padding = box.insets(),
+            .gap = box.gap,
+            .scroll = box.scroll,
+        },
+        .paint = .{
+            .background = box.background,
+            .border_color = box.border.color,
+            .border_widths = box.border.widths,
+            .radius = box.radius,
+        },
+        .payload = if (kind == .box) @backingInt(hit.Handle.init(box)) else 0,
+        .rect = undefined,
+    };
+}
+
+/// Makes room in the tape for one more element, and puts in first the
+/// `::after` boxes of the elements that closed since `awaitAfters` sent the
+/// appends here.
 fn reserveNode(ui: *Ui) Allocator.Error!void {
     @branchHint(.cold);
+    if (ui.generates == .yes) try ui.closeAfters();
     const nodes = &ui.tape.nodes;
     nodes.len = ui.nodes.len;
     try nodes.ensureUnusedCapacity(ui.core.gpa, 1);
     ui.nodes = nodes.slice();
+    if (ui.generates == .yes) ui.awaitAfters(1);
 }
 
 /// Makes room for one more open element.
