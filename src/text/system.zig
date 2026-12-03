@@ -29,7 +29,7 @@ pub fn System(comptime Stack: type) type {
     return struct {
         stack: Stack,
         /// The face the stack matched for each font that was asked for.
-        fonts: std.AutoHashMapUnmanaged(text.Font, text.FontId) = .empty,
+        fonts: std.HashMapUnmanaged(text.Font, text.FontId, FontContext, std.hash_map.default_max_load_percentage) = .empty,
         lines: LineCache,
         /// One atlas feeds one renderer: see `Atlas`.
         atlas: Atlas = .empty,
@@ -158,13 +158,15 @@ pub fn System(comptime Stack: type) type {
 
         /// Finds or shapes a stretch of a paragraph's text, `bytes`, in a
         /// font at a size of `px` device pixels, as `line` does a text, with
-        /// the places a line may break in it that the paragraph found:
+        /// the places a line may break that the paragraph found:
         /// `opportunities`, what `line_break.opportunities` gave for the
         /// paragraph's text, in which the stretch starts at byte `start`. A
-        /// paragraph's breaks follow from all of its text, so the stretch
-        /// takes them, and line breaking reads the text once. Its line has
-        /// a key of its own, so a text with the same bytes finds its own
-        /// line, with its own breaks.
+        /// paragraph's breaks follow from all of its text, so line breaking
+        /// reads the text once. The paragraph cuts its lines from them and
+        /// reads only the glyphs of the stretch's line, so the line keeps
+        /// the mandatory ones alone, where its segments end. Its line has a
+        /// key of its own, so a text with the same bytes finds its own line,
+        /// with its own breaks.
         ///
         /// `levels` are the embedding levels UAX #9 gave each byte of the
         /// stretch in its paragraph, or empty when all of the paragraph's
@@ -193,7 +195,8 @@ pub fn System(comptime Stack: type) type {
             const first = std.sort.lowerBound(line_break.Break, opportunities, start + 1, orderBreak);
             for (opportunities[first..]) |opportunity| {
                 if (opportunity.offset > end) break;
-                try system.opportunities.append(gpa, .{ .offset = opportunity.offset - start, .mandatory = opportunity.mandatory });
+                if (!opportunity.mandatory) continue;
+                try system.opportunities.append(gpa, .{ .offset = opportunity.offset - start, .mandatory = true });
             }
             if (levels.len == 0) {
                 try system.shapeSegments(gpa, bytes, face, shaped_px, .left_to_right);
@@ -292,17 +295,7 @@ pub fn System(comptime Stack: type) type {
                 try system.makeRecords(gpa, cached, options.scale, target);
             }
             const records = cached.records[0..cached.record_count];
-            const image_tint: geometry.Color = .{ .r = 255, .g = 255, .b = 255, .a = options.color.a };
-            const placed = try out.addManyAsSlice(gpa, records.len);
-            // One copy of them all, then a pass that reads the kept records
-            // and writes only what differs. Changing each record as it is
-            // copied compiles to stores that stall the loads after them.
-            @memcpy(placed, records);
-            for (placed, records) |*to, from| {
-                to.rect.x = from.rect.x + options.origin.x;
-                to.rect.y = from.rect.y + options.origin.y;
-                to.color = if (from.kind == .glyph) options.color else image_tint;
-            }
+            placeRecords(try out.addManyAsSlice(gpa, records.len), records, options.origin, options.color);
         }
 
         /// What `makeRecords` reads for a line whose font has no ellipsis
@@ -575,10 +568,18 @@ pub fn System(comptime Stack: type) type {
             target: *scene.Scene,
             out: *std.ArrayList(scene.Record),
         ) Error!bool {
-            assert(out.unusedCapacitySlice().len >= glyphs.len);
+            const room = out.unusedCapacitySlice();
+            assert(room.len >= glyphs.len);
             const generation = system.atlas.generation;
+            const base: u32 = @intCast(out.items.len);
+            // The records go into the room and `out` takes them at the end,
+            // as `addManyAsSliceAssumeCapacity` hands out room: appending
+            // each one loaded the list's length and pointer again after
+            // every record it stored, 14 instructions a glyph.
+            var count: u32 = 0;
+            defer out.items.len += count;
             for (glyphs, pens, firsts) |shaped, pen, *first| {
-                first.* = @intCast(out.items.len);
+                first.* = base + count;
                 const quarters: i32 = @round(pen.x * 4);
                 const glyph = try system.atlas.get(gpa, &system.stack, .{
                     .font = shaped.font,
@@ -588,11 +589,36 @@ pub fn System(comptime Stack: type) type {
                 }, target);
                 if (system.atlas.generation != generation) return false;
                 if (glyph.isEmpty()) continue;
-                out.appendAssumeCapacity(recordOf(glyph, quarters, pen.y + shaped.y, scale));
+                room[count] = recordOf(glyph, quarters, pen.y + shaped.y, scale);
+                count += 1;
             }
             return true;
         }
     };
+}
+
+/// Writes `records` into `placed` moved by `origin`, each glyph in `color`
+/// and each image tinted by its alpha, in one pass of three vectors to a
+/// record. A copy and then a pass that writes the fields reads and writes
+/// each record twice: it took two thirds of the frame of a paragraph that
+/// did not change, and in `System.emit` 120 instructions of each text of
+/// the grid's `text` scene, where this takes 50.
+pub fn placeRecords(placed: []scene.Record, records: []const scene.Record, origin: geometry.Point, color: geometry.Color) void {
+    const Lanes = @Vector(4, u32);
+    const Floats = @Vector(4, f32);
+    const glyph_color = std.mem.bytesToValue(u32, std.mem.asBytes(&color));
+    const tint: geometry.Color = .{ .r = 255, .g = 255, .b = 255, .a = color.a };
+    const image_tint = std.mem.bytesToValue(u32, std.mem.asBytes(&tint));
+    const moved: Floats = .{ origin.x, origin.y, 0, 0 };
+    const glyph_kind: u32 = @backingInt(scene.Record.Kind.glyph);
+    for (placed, records) |*to, *from| {
+        const parts = std.mem.bytesToValue([3]Lanes, std.mem.asBytes(from));
+        const rect: Floats = @bitCast(parts[0]);
+        var rest = parts[2];
+        rest[0] = if (rest[2] & 0xff == glyph_kind) glyph_color else image_tint;
+        const written: [3]Lanes = .{ @bitCast(rect + moved), parts[1], rest };
+        to.* = std.mem.bytesToValue(scene.Record, std.mem.asBytes(&written));
+    }
 }
 
 /// The record of `glyph` with its pen `quarters` quarters of a device pixel
@@ -620,6 +646,21 @@ inline fn recordOf(glyph: Atlas.Glyph, quarters: i32, baseline: f32, scale: f32)
         .page = glyph.page,
     };
 }
+
+/// Hashes a font as one integer, as `Atlas.GlyphContext` hashes a glyph's
+/// key, where `std.hash_map.AutoContext` feeds each field to Wyhash on its
+/// own, since the font's padding leaves it no unique bytes. A paragraph
+/// asks for the face of each run three times as it is built, and the
+/// field-by-field hash cost 200 instructions an ask.
+const FontContext = struct {
+    pub fn hash(_: FontContext, font: text.Font) u64 {
+        return std.hash.int(@as(u64, @backingInt(font.family)) | (@as(u64, @backingInt(font.weight)) << 32) | (@as(u64, @intFromBool(font.italic)) << 40));
+    }
+
+    pub fn eql(_: FontContext, a: text.Font, b: text.Font) bool {
+        return a.family == b.family and a.weight == b.weight and a.italic == b.italic;
+    }
+};
 
 /// The errors a function of a text stack returns, as std/Io.zig reads the
 /// result type of the function it is handed.
@@ -663,6 +704,22 @@ test "a line shapes once, and a second lookup hits" {
     }
     try std.testing.expectEqual(first, try system.line(gpa, .none, "hello", .{}, 16, null, .{}));
     try std.testing.expectEqual(4, system.stack.shape_calls);
+}
+
+test "each font shapes in the face the stack matched for it" {
+    const gpa = std.testing.allocator;
+    var system: TestSystem = try .init(gpa, std.testing.io, .{});
+    defer system.deinit(gpa);
+
+    // Fonts of one family that differ only in weight or slant must each
+    // find their own face, however the system keeps the faces it matched.
+    const fonts = [_]text.Font{ .{}, .{ .weight = .bold }, .{ .italic = true }, .{ .weight = .bold, .italic = true }, .{ .weight = .medium } };
+    for (0..2) |_| {
+        for (fonts) |font| {
+            const ref = try system.line(gpa, .none, "a", font, 16, null, .{});
+            try std.testing.expectEqual(try system.stack.matchFont(font), system.lines.at(ref).glyphs[0].font);
+        }
+    }
 }
 
 test "a stale reference misses and the line is shaped again" {

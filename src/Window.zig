@@ -56,13 +56,28 @@ const Mat4 = @import("space.zig").Mat4;
 const Self = @This();
 const Rows = std.MultiArrayList(view.Record);
 
+/// Takes a view's key as its own hash, where `std.hash_map.AutoContext`
+/// hashes it again with Wyhash: `Tape.hashKey` made every key with
+/// `std.hash.int`, so its bits are mixed already. A body that runs looks up
+/// each view it mounts, and the second hash cost a frame of the grid that
+/// changes one cell 1,900 instructions.
+const KeyContext = struct {
+    pub fn hash(_: KeyContext, key: Tape.Key) u64 {
+        return @backingInt(key);
+    }
+
+    pub fn eql(_: KeyContext, a: Tape.Key, b: Tape.Key) bool {
+        return a == b;
+    }
+};
+
 gpa: Allocator,
 io: Io,
 views: Rows = .empty,
 /// Rows whose view was destroyed. It always has room for every row, so that
 /// destroying a view cannot fail.
 free_views: std.ArrayList(u32) = .empty,
-by_key: std.AutoHashMapUnmanaged(Tape.Key, u32) = .empty,
+by_key: std.HashMapUnmanaged(Tape.Key, u32, KeyContext, std.hash_map.default_max_load_percentage) = .empty,
 /// Keys removed from `by_key` since it was last rehashed. Each leaves a
 /// tombstone that later lookups probe past, as `rehash` in
 /// std/hash_map.zig says of a map with repeated inserts and removals, which
@@ -1014,7 +1029,7 @@ pub fn endRender(core: *Self, index: u32) void {
     if (core.timers.count() != 0) timer.sweep(core, index);
     if (core.lists.states.count() != 0) measured_list.sweep(core, index);
     if (core.removed_keys > core.by_key.capacity() / 2) {
-        core.by_key.rehash(std.hash_map.AutoContext(Tape.Key){});
+        core.by_key.rehash(KeyContext{});
         core.removed_keys = 0;
     }
     const dirty = &views.items(.dirty)[index];
