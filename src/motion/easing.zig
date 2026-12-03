@@ -8,11 +8,13 @@
 const std = @import("std");
 const Bezier = @import("Bezier.zig");
 const Linear = @import("Linear.zig");
+const Spring = @import("Spring.zig");
 const Steps = @import("Steps.zig");
 
 /// The timing functions of CSS. Each is 0 at 0 and 1 at 1, and holds those
 /// values outside, but a `linear()` function, which goes where its points
-/// say.
+/// say. A spring between swings past 1 and back, as an overshooting
+/// `cubic-bezier()` does.
 pub const Easing = union(enum) {
     /// The change keeps pace with the time.
     linear,
@@ -20,6 +22,9 @@ pub const Easing = union(enum) {
     steps: Steps,
     /// CSS's `linear()` with control points, of css-easing-2 §2.1.
     linear_points: Linear,
+    /// `spring()`, as WebKit reads it: a spring released toward the end,
+    /// at real time.
+    spring: Spring.Curve,
 
     pub const Points = Linear;
 
@@ -37,6 +42,7 @@ pub const Easing = union(enum) {
             .bezier => |curve| curve.at(progress),
             .steps => |steps| steps.at(progress),
             .linear_points => |points| points.at(progress),
+            .spring => |curve| curve.at(progress),
         };
     }
 
@@ -49,6 +55,7 @@ pub const Easing = union(enum) {
             .bezier => |curve| curve.slope(progress),
             .steps => 0,
             .linear_points => |points| points.slope(progress),
+            .spring => |curve| curve.slope(progress),
         };
     }
 };
@@ -65,6 +72,7 @@ test "every easing starts at 0 and ends at 1" {
         .{ .steps = .{ .count = 5, .jump = .none } },
         .{ .steps = .{ .count = 5, .jump = .both } },
         .{ .bezier = .{ .x1 = 0.3, .y1 = -0.6, .x2 = 0.7, .y2 = 1.6 } },
+        .{ .spring = .{ .spring = .{ .stiffness = 199.25, .damping = 11 }, .velocity = 5.5 } },
     };
     for (easings) |easing| {
         try std.testing.expectEqual(@as(f32, 0), easing.at(0));
