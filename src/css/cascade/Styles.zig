@@ -2653,7 +2653,7 @@ fn put(
     const paint = &nodes.items(.paint)[node];
     const next_layout = computed.layoutColumn(declared.layout);
     const next_paint = computed.paintColumn();
-    const next_decor = try computed.nextDecor(gpa, rules, declared_style, node, declared.decor);
+    const next_decor = try computed.nextDecor(gpa, rules, tape, declared_style, node, declared.decor);
 
     const decor: ?Tape.Decor = if (found) |index| tape.decors.items[index] else null;
     // A fresh `declared` was read from the tape just now, so the tape holds
@@ -2715,7 +2715,7 @@ fn putAlone(
     const paint = &nodes.items(.paint)[node];
     const next_layout = computed.layoutColumn(declared.layout);
     const next_paint = computed.paintColumn();
-    const next_decor = try computed.nextDecor(gpa, rules, declared_style, node, declared.decor);
+    const next_decor = try computed.nextDecor(gpa, rules, tape, declared_style, node, declared.decor);
 
     const decor: ?Tape.Decor = if (found) |index| tape.decors.items[index] else null;
     const is_restyled = is_records_restyled or !std.meta.eql(next_layout, declared.layout) or !std.meta.eql(next_paint, declared.paint) or !eqlDecor(declared.decor, next_decor);
@@ -2852,6 +2852,14 @@ pub fn cascade(rules: *const Rules, entries: []const u32, declared: *const Style
     if (!winners.set.contains(.border_color) and isLeft(declared, .border_color) and !isAttached(parent, .border_color) and !std.meta.eql(computed.border_widths, geometry.Edges{})) {
         computed.border_color = computed.color orelse parent.color;
     }
+    // The lines of a decoration whose color is `currentcolor`, its initial
+    // value, take the element's color, which a text inside that sets its
+    // own does not change (css-text-decor-3 §2.3).
+    if (computed.layers) |l| if (!l.text_decoration_line.isNone() and l.text_decoration_color == null) {
+        var group = l.*;
+        group.text_decoration_color = computed.color orelse parent.color;
+        try computed.setRare(parent.arena, .layers, group);
+    };
 }
 
 /// Offers the declarations of `entries` to `winners`, those of a rule

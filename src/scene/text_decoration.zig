@@ -164,6 +164,23 @@ pub const Declared = struct {
         if (declared.last_decor == Tape.Decor.none or decor >= declared.last_decor) declared.last_decor = decor;
     }
 
+    /// The index past `entry` in the decorations that `held`, a tape's
+    /// field, points at, for a decor that a sheet restyled to name: of an
+    /// entry the same as it, which it shares, or of one appended. A sheet's
+    /// decorations stay until a render empties the list, so a sheet that
+    /// gives the same decoration to many elements, or to one again, keeps
+    /// one, as `Rules.internLayers` keeps a sheet's layers. 0 when the tape
+    /// keeps `capacity` already.
+    pub fn intern(gpa: Allocator, held: *?*Declared, entry: Entry) Allocator.Error!u16 {
+        const declared = try of(gpa, held);
+        for (declared.entries.items, 1..) |kept, index| {
+            if (std.meta.eql(kept, entry)) return @intCast(index);
+        }
+        if (declared.entries.items.len >= capacity) return 0;
+        try declared.entries.append(gpa, entry);
+        return @intCast(declared.entries.items.len);
+    }
+
     /// Says that a decor was put at `at` in the tape's decors, which moves
     /// each after it.
     pub fn moved(declared: *Declared, at: u32) void {
@@ -179,16 +196,16 @@ pub const Declared = struct {
 
     /// Whether the decorations that the decors `decors` of two tapes, the
     /// same in both, draw are the same. A render that declares none leaves
-    /// those of an earlier one.
+    /// those of an earlier one, and a sheet leaves those it gave elements
+    /// after the ones a render declared, which no decor of `decors` names.
     pub fn eqlDrawn(a: ?*const Declared, b: ?*const Declared, decors: []const Tape.Decor) bool {
         for (decors) |decor| {
-            if (decor.effect.text_decoration != 0) break;
-        } else return true;
-        const a_entries = a.?.entries.items;
-        const b_entries = b.?.entries.items;
-        if (a_entries.len != b_entries.len) return false;
-        for (a_entries, b_entries) |x, y| {
-            if (!std.meta.eql(x, y)) return false;
+            const index = decor.effect.text_decoration;
+            if (index == 0) continue;
+            const a_entries = (a orelse return false).entries.items;
+            const b_entries = (b orelse return false).entries.items;
+            if (index > a_entries.len or index > b_entries.len) return false;
+            if (!std.meta.eql(a_entries[index - 1], b_entries[index - 1])) return false;
         }
         return true;
     }
@@ -458,9 +475,9 @@ const Painter = struct {
     fn paintLine(painter: *Painter, system: anytype, kind: Kind, span: Span, glyphs: Glyphs) @TypeOf(system.*).Error!void {
         const look = painter.look;
         const placed = place(kind, look.declared, look.inherited, span);
-        // WebKit puts a line's start on a device pixel and keeps its width.
+        // WebKit puts each end of a line on the nearest device pixel.
         const left = @round(span.x);
-        const right = left + @round(span.width);
+        const right = @round(span.x + span.width);
         if (!(right > left)) return;
         if (look.declared.style == .wavy) return painter.paintWave(span, placed, left, right);
         const is_double = look.declared.style == .double;
@@ -821,12 +838,15 @@ const Decorated = struct {
         bytes: []const u8 = "abc",
         /// Whether the text is in a box inside the decorated one.
         is_nested: bool = false,
+        /// The classes of the page and of the decorated box, for a sheet.
+        page_classes: []const Tape.Class = &.{},
+        classes: []const Tape.Class = &.{},
     };
 
     pub fn render(_: *Decorated, ui: *Ui, props: Props) !void {
-        const page = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(10) });
+        const page = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(10), .classes = props.page_classes });
         defer ui.close(page);
-        const box = ui.open(.{});
+        const box = ui.open(.{ .classes = props.classes });
         defer ui.close(box);
         ui.styleText(.{ .size = 16, .color = .rgb(0xff0000) });
         if (props.decoration) |declared| ui.decorateText(declared);
@@ -838,7 +858,12 @@ const Decorated = struct {
 };
 
 fn quadsOf(props: Decorated.Props) ![]Record {
-    var window: TestWindow = try .init(testing.allocator, testing.io, Decorated, props, .{ .size = .{ .w = 100, .h = 60 } });
+    return quadsWith(props, null);
+}
+
+/// The quads of `Decorated` in a window that reads `sheet`.
+fn quadsWith(props: Decorated.Props, sheet: ?[]const u8) ![]Record {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Decorated, props, .{ .size = .{ .w = 100, .h = 60 }, .sheet = sheet });
     defer window.deinit();
     try window.frame();
     const records = try window.renderer.records(testing.allocator);
@@ -882,6 +907,38 @@ test "an underline raised into the glyphs skips their ink" {
     defer testing.allocator.free(crossed);
     try testing.expectEqual(1, crossed.len);
     try testing.expectEqual(Rect{ .x = 10, .y = 20, .w = 24, .h = 1 }, crossed[0].rect);
+}
+
+test "a sheet's text-decoration draws as Ui.decorateText does, in the element's color, and its underline takes the offset an element around sets" {
+    const sheet =
+        \\.under { text-decoration: underline }
+        \\.struck { text-decoration: line-through #00ff00 }
+        \\.thick { text-decoration-line: underline; text-decoration-thickness: 2px }
+        \\.raised { text-underline-offset: -2px }
+    ;
+    const under = try quadsWith(.{ .decoration = null, .classes = &.{.fromName("under")} }, sheet);
+    defer testing.allocator.free(under);
+    try testing.expectEqual(1, under.len);
+    try testing.expectEqual(Rect{ .x = 10, .y = 23, .w = 24, .h = 1 }, under[0].rect);
+    try testing.expectEqual(Color.rgb(0xff0000), under[0].color);
+
+    const struck = try quadsWith(.{ .decoration = null, .classes = &.{.fromName("struck")} }, sheet);
+    defer testing.allocator.free(struck);
+    try testing.expectEqual(1, struck.len);
+    try testing.expectEqual(Rect{ .x = 10, .y = 18, .w = 24, .h = 1 }, struck[0].rect);
+    try testing.expectEqual(Color.rgb(0x00ff00), struck[0].color);
+
+    const thick = try quadsWith(.{ .decoration = null, .classes = &.{.fromName("thick")} }, sheet);
+    defer testing.allocator.free(thick);
+    try testing.expectEqual(1, thick.len);
+    try testing.expectEqual(Rect{ .x = 10, .y = 23, .w = 24, .h = 2 }, thick[0].rect);
+
+    // The page hands its offset down to the box, whose underline then
+    // rises into the glyphs and skips their ink, as the one `Ui` declares.
+    const raised = try quadsWith(.{ .decoration = null, .bytes = "a b", .page_classes = &.{.fromName("raised")}, .classes = &.{.fromName("under")} }, sheet);
+    defer testing.allocator.free(raised);
+    try testing.expectEqual(1, raised.len);
+    try testing.expectEqual(Rect{ .x = 19, .y = 20, .w = 6, .h = 1 }, raised[0].rect);
 }
 
 test "dots and dashes start at the text and repeat by the thickness" {
