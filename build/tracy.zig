@@ -28,9 +28,13 @@ pub fn import(b: *std.Build, zui: *std.Build.Module) void {
     const client = b.modules.get("tracy_c") orelse return;
     const tracy = b.dependencyLazy("tracy", .{}) catch return;
     zui.addImport("tracy_c", client);
+    // Unlike the engine's, the client samples no hardware counters. Tracy
+    // takes the CPU's counters of instructions, cycles, caches and branches
+    // for the whole process from its start, and the benchmark counts
+    // instructions with the same counters, which then read short.
     zui.addCSourceFile(.{
         .file = tracy.path("public/TracyClient.cpp"),
-        .flags = &.{"-DTRACY_ENABLE"},
+        .flags = &.{ "-DTRACY_ENABLE", "-DTRACY_NO_SAMPLE_RETIREMENT", "-DTRACY_NO_SAMPLE_CACHE", "-DTRACY_NO_SAMPLE_BRANCH" },
         .language = .cpp,
     });
     zui.link_libc = true;
