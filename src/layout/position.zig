@@ -3077,6 +3077,181 @@ test "a view mounted in a box with a transform hands its positioned elements to 
     }
 }
 
+/// A box turned a quarter about its middle, 50,50, which shows its point
+/// x,y at 100 - y,x. It holds a green box in flow, then a red box at level
+/// 2 and a blue one at level 1 declared after it, which overlap, and whose
+/// hover look turns the blue one yellow.
+const Rotated = struct {
+    pub const Props = struct { runs: *u32 };
+
+    pub fn render(_: *Rotated, ui: *Ui, props: Props) !void {
+        props.runs.* += 1;
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const box = ui.open(sized(100, 100, gray, .{ .display = .block, .transform = .rotationZ(std.math.pi / 2.0) }));
+        defer ui.close(box);
+        declare(ui, sized(40, 40, green, .{ .display = .block, .clickable = true }));
+        declare(ui, sized(40, 40, red, .{ .position = .absolute, .inset = &.{ .left = fixed(10), .top = fixed(10) }, .z_index = 2, .clickable = true }));
+        declare(ui, sized(40, 40, blue, .{ .position = .absolute, .inset = &.{ .left = fixed(30), .top = fixed(30) }, .z_index = 1, .clickable = true, .hover = .{ .background = yellow } }));
+    }
+};
+
+/// The colors of the records that the plane segment of `driver`'s root
+/// view holds, in paint order.
+fn heldColors(driver: *const Harness.Driver, buffer: []Color) ![]const Color {
+    const drawn = &driver.window.core.scene;
+    const spatial = drawn.spatial.items[driver.window.core.views.items(.segment)[TestCore.root]];
+    const records = drawn.segments.items[spatial.segment].records.items;
+    if (records.len > buffer.len) return error.TestUnexpectedResult;
+    for (records, buffer[0..records.len]) |record, *color| color.* = record.color;
+    return buffer[0..records.len];
+}
+
+/// The key of the element on top at `at` in `driver`'s window.
+fn keyAt(driver: *const Harness.Driver, at: Point) ?Tape.Key {
+    const found = hit.find(&driver.window.core, at, .pointer) orelse return null;
+    return hit.keyOf(&driver.window.core, found);
+}
+
+/// The key of element `n` of the root view of `driver`'s window.
+fn keyOfNode(driver: *const Harness.Driver, n: u32) Tape.Key {
+    return driver.window.core.views.items(.tape)[TestCore.root].nodes.items(.key)[n];
+}
+
+test "a transformed element is a stacking context, whose z-index orders the elements inside it in paint and in hits, through the transform, and whose hover look runs no body (css-transforms-1 2)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var runs: u32 = 0;
+    const driver = try harness.openWindow(Rotated, .{ .runs = &runs }, .{ .size = .{ .w = 200, .h = 200 } });
+    var buffer: [8]Color = undefined;
+    // CSS 2.2 Appendix E: the box, the green box in flow, then the
+    // positioned boxes by level, blue at 1 under red at 2.
+    try testing.expectEqualSlices(Color, &.{ gray, green, blue, red }, try heldColors(driver, &buffer));
+    // The two overlap at 30,30 to 50,50 in the box, which shows at 50,30
+    // to 70,50, and the red box takes the point there. The blue box alone
+    // is at 60,60, which shows at 40,60, and the green alone at 5,5.
+    try testing.expectEqual(keyOfNode(driver, 3), keyAt(driver, .{ .x = 60, .y = 40 }));
+    try testing.expectEqual(keyOfNode(driver, 4), keyAt(driver, .{ .x = 40, .y = 60 }));
+    try testing.expectEqual(keyOfNode(driver, 2), keyAt(driver, .{ .x = 95, .y = 5 }));
+    try driver.moveTo(.{ .x = 40, .y = 60 });
+    try testing.expectEqualSlices(Color, &.{ gray, green, yellow, red }, try heldColors(driver, &buffer));
+    try testing.expectEqual(1, runs);
+    try testing.expectEqual(0, driver.lastFrame().stats.segments_painted);
+}
+
+/// A box scaled by half about its middle, 40 from the left and 20 from the
+/// top of a positioned root, which holds a red box placed and sized by
+/// percentages.
+const Scaled = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Scaled, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .position = .relative });
+        defer ui.close(root);
+        const box = ui.open(sized(100, 60, gray, .{ .display = .block, .margin = .{ .left = fixed(40), .top = fixed(20) }, .transform = .scaling(.{ .x = 0.5, .y = 0.5, .z = 1 }) }));
+        defer ui.close(box);
+        declare(ui, .{
+            .position = .absolute,
+            .inset = &.{ .left = .{ .percent = 0.25 }, .top = .{ .percent = 0.5 } },
+            .width = .{ .percent = 0.5 },
+            .height = .{ .percent = 0.25 },
+            .background = red,
+        });
+    }
+};
+
+test "a transformed element is the containing block of an absolute element inside it, for its insets and its percentages (css-transforms-1 2)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Scaled, .{}, small);
+    const rects = driver.window.core.views.items(.tape)[TestCore.root].nodes.items(.rect);
+    // Against the box from 40,20 to 140,80, and not the positioned root.
+    try testing.expectEqual(Rect{ .x = 65, .y = 50, .w = 50, .h = 15 }, rects[2]);
+}
+
+/// A page that scrolls, with a box 20 from its top left corner moved 10
+/// right by a transform, which holds a red box `fixed` 10 from its bottom
+/// right corner, and a tall strip after it.
+const FixedInside = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *FixedInside, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .id = .named("page"), .display = .block, .width = .fill, .height = .fill, .scroll = .vertical });
+        defer ui.close(page);
+        {
+            const box = ui.open(sized(100, 80, gray, .{ .display = .block, .margin = .{ .left = fixed(20), .top = fixed(20) }, .transform = .translation(.{ .x = 10, .y = 0, .z = 0 }) }));
+            defer ui.close(box);
+            declare(ui, sized(30, 20, red, .{ .position = .fixed, .inset = &.{ .right = fixed(10), .bottom = fixed(10) }, .clickable = true }));
+        }
+        declare(ui, sized(10, 300, blue, .{ .display = .block }));
+    }
+};
+
+test "a transformed element is the containing block of a fixed element inside it, which scrolls with it and takes the click there (css-transforms-1 2)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(FixedInside, .{}, .{ .size = .{ .w = 200, .h = 150 } });
+    const rects = driver.window.core.views.items(.tape)[TestCore.root].nodes.items(.rect);
+    // Against the box from 20,20 to 120,100, and not the window.
+    try testing.expectEqual(Rect{ .x = 80, .y = 70, .w = 30, .h = 20 }, rects[2]);
+    try testing.expectEqual(keyOfNode(driver, 2), keyAt(driver, .{ .x = 95, .y = 75 }));
+    try driver.scroll(.{ .id = .named("page") }, .{ .y = 30 });
+    try testing.expectEqual(0, driver.lastFrame().stats.segments_painted);
+    try testing.expectEqual(keyOfNode(driver, 2), keyAt(driver, .{ .x = 95, .y = 45 }));
+    try testing.expect(keyAt(driver, .{ .x = 95, .y = 75 }) != keyOfNode(driver, 2));
+}
+
+/// A box moved 10 right by a transform, which holds a list that scrolls
+/// with a sticky header at its top.
+const StickyInside = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *StickyInside, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const box = ui.open(sized(120, 100, gray, .{ .display = .block, .transform = .translation(.{ .x = 10, .y = 0, .z = 0 }) }));
+        defer ui.close(box);
+        const list = ui.open(sized(100, 60, gray, .{ .id = .named("list"), .display = .block, .scroll = .vertical }));
+        defer ui.close(list);
+        declare(ui, .{ .display = .block, .position = .sticky, .inset = &.{ .top = fixed(0) }, .width = .fill, .height = .{ .fixed = 20 }, .background = yellow, .clickable = true });
+        for (0..5) |i| declare(ui, .{ .id = .index(i), .display = .block, .width = .fill, .height = .{ .fixed = 30 }, .background = if (i % 2 == 0) blue else green, .clickable = true });
+    }
+};
+
+test "a sticky element in a scroll container inside a transformed element draws, and sticks there as the container scrolls with no paint, and takes the click (css-position-3 3.4)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(StickyInside, .{}, small);
+    var buffer: [16]Color = undefined;
+    const colors = try heldColors(driver, &buffer);
+    try testing.expectEqual(yellow, colors[colors.len - 1]);
+    try driver.scroll(.{ .id = .named("list") }, .{ .y = 40 });
+    try testing.expectEqual(0, driver.lastFrame().stats.segments_painted);
+    // The header's run in the view's segment moves it down by the scroll,
+    // which keeps it at the list's top, where it takes the click through
+    // the transform.
+    const drawn = &driver.window.core.scene;
+    const view = &drawn.segments.items[driver.window.core.views.items(.segment)[TestCore.root]];
+    const stickies = view.stacking.stickyRuns();
+    try testing.expectEqual(1, stickies.len);
+    try testing.expectEqual(Point{ .y = 40 }, view.clips.items[stickies[0].run].origin);
+    try testing.expectEqual(keyOfNode(driver, 3), keyAt(driver, .{ .x = 20, .y = 5 }));
+}
+
+test "a warm frame of a transformed element that orders positioned and sticky elements allocates nothing" {
+    var failing: std.testing.FailingAllocator = .init(testing.allocator, .{});
+    var window: TestWindow = try .init(failing.allocator(), testing.io, StickyInside, .{}, small);
+    defer window.deinit();
+    try window.frame();
+    window.invalidate();
+    try window.frame();
+    const before = failing;
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(before.allocations, failing.allocations);
+    try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
+}
+
 test "a warm frame of a view that hands its positioned elements to the view around it allocates nothing" {
     var failing: std.testing.FailingAllocator = .init(testing.allocator, .{});
     var child_state: Handing.State = .{};
