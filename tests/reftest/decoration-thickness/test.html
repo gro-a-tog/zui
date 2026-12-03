@@ -1,0 +1,20 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+@font-face { font-family: Inter; font-style: italic; font-weight: 100 900; src: url("InterVariable-Italic.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+span { white-space: nowrap; flex-shrink: 0; }
+p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+</style>
+<div style="padding: 12px; gap: 10px">
+  <div style="text-decoration: underline; text-decoration-thickness: 3px"><span>Three pixels thick</span></div>
+  <div style="text-decoration: underline; text-decoration-thickness: 3px; text-underline-offset: 4px"><span>Three thick, four below the baseline</span></div>
+  <div style="text-decoration: underline; text-decoration-thickness: 20%; font-size: 20px"><span>A fifth of the font size</span></div>
+  <div style="text-decoration: underline; text-underline-position: under"><span>Under the descenders: gjpqy</span></div>
+  <div style="text-decoration: overline; text-decoration-thickness: 3px"><span>A thick overline</span></div>
+  <div style="text-decoration: line-through; text-decoration-thickness: 6px; color: #1d4ed8; font-size: 20px"><span>A thick line through</span></div>
+  <div style="text-decoration: underline; text-decoration-thickness: from-font; text-underline-position: from-font"><span>From the font's own metrics</span></div>
+</div>

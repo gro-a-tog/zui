@@ -3,7 +3,8 @@
 //!
 //!   - A transition of `transform`, which moves the element's plane, as
 //!     lane css-3d-motion wired it. The paint that finds a new transform
-//!     sets it off, from where the element shows and at the speed it moves.
+//!     sets it off, and it starts, reverses and starts again as the next
+//!     kind does, by the same timing of `motion.css.Run`.
 //!   - A transition of any other property `style.Animatable` names, which
 //!     follows css-transitions-1 §3: it starts when what the element's body
 //!     or its sheet gives it, or what a look of it shows, differs from where
@@ -126,25 +127,38 @@ pub const Transform = struct {
     running: ?Running = null,
 };
 
-/// A transform on its way: function by function between two lists whose
-/// functions pair up, as css-transforms-1 §interpolation-of-transforms
-/// moves them, and as matrices otherwise.
-pub const Running = union(enum) {
-    matrix: motion.matrix.Transition,
-    functions: motion.functions.Transition,
+/// A transform on its way, as css-transitions-1 §3 runs a transition of
+/// any property: along the way from where it started to where it goes, by
+/// the output of its timing function, which a change back to where it
+/// started reverses in the time it has run. The way is function by
+/// function between two lists whose functions pair up, as css-transforms-1
+/// §interpolation-of-transforms moves them, and between matrices
+/// otherwise.
+pub const Running = struct {
+    way: Way,
+    run: css.Run,
+    /// The reversing-adjusted start value, a change back to which reverses
+    /// the transition: its matrix, and the functions a sheet declared it
+    /// with, kept apart from the sheet, when a list holds them.
+    reversing_from: Mat4,
+    reversing_list: ?style.TransformList,
+
+    pub const Way = union(enum) {
+        matrix: motion.matrix.Between,
+        functions: motion.functions.Between,
+    };
 
     /// The matrix at `now`.
-    pub fn at(running: Running, now: Io.Timestamp) Mat4 {
-        return switch (running) {
-            inline else => |moving| moving.at(now),
+    pub fn at(running: *const Running, now: Io.Timestamp) Mat4 {
+        const fraction = running.run.output(now);
+        return switch (running.way) {
+            inline else => |way| way.at(fraction),
         };
     }
 
     /// Whether the transform has arrived by `now`.
-    pub fn isDone(running: Running, now: Io.Timestamp) bool {
-        return switch (running) {
-            inline else => |moving| moving.isDone(now),
-        };
+    pub fn isDone(running: *const Running, now: Io.Timestamp) bool {
+        return running.run.isDone(now);
     }
 };
 
@@ -1012,8 +1026,8 @@ pub fn shownOf(table: *const Table, tape: *const Tape, declared: Tape.Transform)
     const transition = declared.transition orelse return own;
     if (!transition.moves(.transform)) return own;
     const entry = table.entries.getPtr(.{ .element = key, .property = .transform }) orelse return own;
-    const transform = entry.value.transform;
-    if (transform.running) |running| return running.at(table.now);
+    const transform = &entry.value.transform;
+    if (transform.running) |*running| return running.at(table.now);
     return transform.target;
 }
 
@@ -1103,14 +1117,27 @@ fn restingList(target: Mat4, functions: ?*const style.TransformList) ?*const sty
 }
 
 /// Whether `target` with `functions` is another transform than the one
-/// `transform` goes to: other functions where both are lists, since two
-/// lists of one matrix, as `rotate(0deg)` and `rotate(360deg)`, are other
-/// values to CSS, and another matrix otherwise.
+/// `transform` goes to, as `isSame` tells them apart.
 fn isChanged(transform: *const Transform, target: Mat4, functions: ?*const style.TransformList) bool {
-    const was = restingList(transform.target, transform.functions);
-    const next = restingList(target, functions);
-    if (was != null and next != null) return !was.?.eql(next.?);
-    return !std.meta.eql(target, transform.target);
+    return !isSame(transform.target, transform.functions, target, functions);
+}
+
+/// Whether the transform `a` with the functions `a_list` is the same value
+/// to CSS as `b` with `b_list`: the same functions where both are lists,
+/// since two lists of one matrix, as `rotate(0deg)` and `rotate(360deg)`,
+/// are other values, and the same matrix otherwise.
+fn isSame(a: Mat4, a_list: ?*const style.TransformList, b: Mat4, b_list: ?*const style.TransformList) bool {
+    const was = restingList(a, a_list);
+    const next = restingList(b, b_list);
+    if (was != null and next != null) return was.?.eql(next.?);
+    return std.meta.eql(a, b);
+}
+
+/// Whether a transition from the list `was` to the list `next` moves
+/// function by function: both are lists, and their functions pair up
+/// (css-transforms-1 §interpolation-of-transforms).
+fn isPaired(was: ?*const style.TransformList, next: ?*const style.TransformList) bool {
+    return was != null and next != null and was.?.isPaired(next.?);
 }
 
 /// The numbers of the functions of `list` for a border box of `size`.
@@ -1121,32 +1148,75 @@ fn partsOf(list: *const style.TransformList, size: geometry.Size) motion.functio
 
 /// Sends `transform` toward `target`, which its body or its sheet declared
 /// at the table's clock, as the functions `functions` when a sheet gave a
-/// list of `target`: from where it shows and how fast it moves when it is
-/// running, and from rest otherwise. Between two lists whose functions pair
-/// up it moves them one by one, and otherwise their matrices
-/// (css-transforms-1 §interpolation-of-transforms). A transition with a
-/// delay waits where the element shows, at rest. A transform that cannot be
-/// decomposed, or a transition with no time, jumps, as CSS starts no
-/// transition between values it cannot interpolate.
+/// list of `target`, as css-transitions-1 §3 starts a transition of any
+/// property: from where it rests, or, while one runs, from where it shows,
+/// reversed in the time it has run when it goes back to where it started,
+/// and with its whole time and no speed carried over when it goes anywhere
+/// else. A transform that cannot be decomposed, a change to where it shows,
+/// or a transition with no time, jumps, as CSS starts no transition then.
 fn change(table: *Table, transform: *Transform, target: Mat4, functions: ?*const style.TransformList, declared: style.Transition, size: geometry.Size) void {
     const now = table.now;
-    const start = now.addDuration(declared.delay);
-    const was = restingList(transform.target, transform.functions);
-    const next_list = restingList(target, functions);
-    const is_paired = was != null and next_list != null and was.?.isPaired(next_list.?);
-    const next: ?Running = if (transform.running) |running| switch (running) {
-        .functions => |moving| if (is_paired)
-            (if (declared.delay.nanoseconds == 0) .{ .functions = moving.retarget(partsOf(next_list.?, size), now, declared.timing) } else .{ .functions = .init(moving.partsAt(now), partsOf(next_list.?, size), start, declared.timing) })
-        else if (motion.matrix.Transition.init(moving.at(now), target, start, declared.timing)) |matrix| .{ .matrix = matrix } else null,
-        .matrix => |moving| if (declared.delay.nanoseconds == 0)
-            (if (moving.retarget(target, now, declared.timing)) |matrix| .{ .matrix = matrix } else null)
-        else if (motion.matrix.Transition.init(moving.at(now), target, start, declared.timing)) |matrix| .{ .matrix = matrix } else null,
-    } else if (is_paired)
-        .{ .functions = .init(partsOf(was.?, size), partsOf(next_list.?, size), start, declared.timing) }
-    else if (motion.matrix.Transition.init(transform.target, target, start, declared.timing)) |matrix| .{ .matrix = matrix } else null;
+    const next = if (transform.running) |*running|
+        (if (running.isDone(now)) startAtRest(transform, target, functions, declared, size, now) else changeRunning(running, transform, target, functions, declared, size, now))
+    else
+        startAtRest(transform, target, functions, declared, size, now);
     transform.target = target;
     transform.functions = functions;
     transform.running = if (next) |moving| (if (moving.isDone(now)) null else moving) else null;
+}
+
+/// The transition that a change of `transform`, at rest, to `target` with
+/// `functions` starts at `now`, from where it rests: function by function
+/// between two lists whose functions pair up, and by their matrices
+/// otherwise (css-transforms-1 §interpolation-of-transforms). Null when it
+/// jumps.
+fn startAtRest(transform: *const Transform, target: Mat4, functions: ?*const style.TransformList, declared: style.Transition, size: geometry.Size, now: Io.Timestamp) ?Running {
+    const was = restingList(transform.target, transform.functions);
+    const next_list = restingList(target, functions);
+    const way: Running.Way = if (isPaired(was, next_list))
+        .{ .functions = .{ .from = partsOf(was.?, size), .to = partsOf(next_list.?, size) } }
+    else
+        .{ .matrix = motion.matrix.Between.init(transform.target, target) orelse return null };
+    return .{
+        .way = way,
+        .run = css.Run.init(now, declared.timing, declared.delay) orelse return null,
+        .reversing_from = transform.target,
+        .reversing_list = if (transform.functions) |list| list.* else null,
+    };
+}
+
+/// The transition that a change of `transform` to `target` with
+/// `functions` at `now` makes of `running`, which runs, as css-transitions-1
+/// §3 says: from where it shows, reversed as `css.Run.reversed` times it
+/// when `target` is its reversing-adjusted start value, and anew with its
+/// whole time otherwise. It moves function by function while it moves
+/// functions and `target`'s pair up with them, and by matrices otherwise.
+/// Null when it jumps.
+fn changeRunning(running: *const Running, transform: *const Transform, target: Mat4, functions: ?*const style.TransformList, declared: style.Transition, size: geometry.Size, now: Io.Timestamp) ?Running {
+    const shown = running.at(now);
+    if (std.meta.eql(shown, target)) return null;
+    const was = restingList(transform.target, transform.functions);
+    const next_list = restingList(target, functions);
+    const way: Running.Way = switch (running.way) {
+        .functions => |way| if (isPaired(was, next_list))
+            .{ .functions = .{ .from = way.partsAt(running.run.output(now)), .to = partsOf(next_list.?, size) } }
+        else
+            .{ .matrix = motion.matrix.Between.init(shown, target) orelse return null },
+        .matrix => .{ .matrix = motion.matrix.Between.init(shown, target) orelse return null },
+    };
+    const reversing_list = if (running.reversing_list) |*list| list else null;
+    if (isSame(running.reversing_from, reversing_list, target, functions)) return .{
+        .way = way,
+        .run = running.run.reversed(now, declared.timing, declared.delay) orelse return null,
+        .reversing_from = transform.target,
+        .reversing_list = if (transform.functions) |list| list.* else null,
+    };
+    return .{
+        .way = way,
+        .run = css.Run.init(now, declared.timing, declared.delay) orelse return null,
+        .reversing_from = shown,
+        .reversing_list = null,
+    };
 }
 
 /// Drops the transitions of `transform` of the view whose segment is
@@ -1862,6 +1932,13 @@ fn expectNear(expected: Mat4, actual: Mat4) !void {
 fn cssFlip(fraction: f32) Mat4 {
     const matrix = motion.matrix;
     return matrix.recompose(matrix.interpolate(matrix.decompose(.identity).?, matrix.decompose(.rotationY(pi)).?, fraction));
+}
+
+/// The transform CSS's interpolation of matrices puts `fraction` of the way
+/// from `from` to `to`.
+fn cssBetween(from: Mat4, to: Mat4, fraction: f32) Mat4 {
+    const matrix = motion.matrix;
+    return matrix.recompose(matrix.interpolate(matrix.decompose(from).?, matrix.decompose(to).?, fraction));
 }
 
 test "the frames of a transition move its plane as CSS interpolates it, and run no body, no layout and no paint" {
@@ -2807,6 +2884,175 @@ test "a sheet's transition between lists whose functions differ moves their matr
     try harness.advance(.fromMilliseconds(500));
     // The example of the section: the turn is lost to the matrices.
     try expectNear(.translation(.{ .x = 50, .y = 0, .z = 0 }), try swatchPlane(driver));
+}
+
+/// Turns `driver`'s swatch on or off and takes the frame that starts its
+/// transition.
+fn setOn(harness: *Harness, driver: *Harness.Driver, on: *bool, value: bool) !void {
+    on.* = value;
+    driver.window.invalidate();
+    try harness.advance(.zero);
+}
+
+test "a sheet's translation sent back mid-way goes back from where it shows in the time it has run (css-transitions-1 §3)" {
+    var on = false;
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Sheeted, .{ .on = &on, .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet =
+        \\.swatch { width: 100px; height: 50px; background-color: #ff0000; transition: transform 1s linear; }
+        \\.swatch:open { transform: translateX(200px); }
+    });
+    try setOn(&harness, driver, &on, true);
+    try harness.advance(.fromMilliseconds(500));
+    try expectNear(.translation(.{ .x = 100, .y = 0, .z = 0 }), try swatchPlane(driver));
+    // Back from half way in the half second it ran: 50 pixels each 250
+    // milliseconds, from where it shows and from rest.
+    try setOn(&harness, driver, &on, false);
+    try expectNear(.translation(.{ .x = 100, .y = 0, .z = 0 }), try swatchPlane(driver));
+    try harness.advance(.fromMilliseconds(250));
+    try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
+    try expectNear(.translation(.{ .x = 50, .y = 0, .z = 0 }), try swatchPlane(driver));
+    // Out again half way back: the factor is that of the reversal's output
+    // weighed by its own factor, plus what it left, three quarters of a
+    // second for the 150 pixels.
+    try setOn(&harness, driver, &on, true);
+    try harness.advance(.fromMilliseconds(375));
+    try expectNear(.translation(.{ .x = 125, .y = 0, .z = 0 }), try swatchPlane(driver));
+    try harness.advance(.fromMilliseconds(374));
+    try testing.expect(driver.window.hasFrameTimers());
+    try harness.advance(.fromMilliseconds(1));
+    try expectNear(.translation(.{ .x = 200, .y = 0, .z = 0 }), try swatchPlane(driver));
+    try testing.expect(!driver.window.hasFrameTimers());
+}
+
+test "a sheet's turn sent back mid-way turns back through its functions in the time it has run (css-transitions-1 §3)" {
+    var on = false;
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Sheeted, .{ .on = &on, .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet =
+        \\.swatch { width: 100px; height: 50px; background-color: #ff0000; transition: transform 1s linear; transform: rotate(0deg); }
+        \\.swatch:open { transform: rotate(360deg); }
+    });
+    try setOn(&harness, driver, &on, true);
+    try harness.advance(.fromMilliseconds(750));
+    try expectNear(.rotationZ(1.5 * pi), try swatchPlane(driver));
+    // Back the way it turned, through 135 degrees half way, where matrices
+    // would turn the short way, through -45.
+    try setOn(&harness, driver, &on, false);
+    try harness.advance(.fromMilliseconds(375));
+    try expectNear(.rotationZ(0.75 * pi), try swatchPlane(driver));
+    try harness.advance(.fromMilliseconds(375));
+    try expectNear(.identity, try swatchPlane(driver));
+    try testing.expect(!driver.window.hasFrameTimers());
+}
+
+test "a sheet's transform of two lists that do not pair, sent back mid-way, goes back by matrices in the time it has run (css-transitions-1 §3)" {
+    var on = false;
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Sheeted, .{ .on = &on, .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet =
+        \\.swatch { width: 100px; height: 50px; background-color: #ff0000; transition: transform 1s linear; transform: scale(1); }
+        \\.swatch:open { transform: translateX(100px) rotate(90deg); }
+    });
+    const out = Mat4.translation(.{ .x = 100, .y = 0, .z = 0 }).times(.rotationZ(pi / 2.0));
+    try setOn(&harness, driver, &on, true);
+    try harness.advance(.fromMilliseconds(500));
+    const shown = try swatchPlane(driver);
+    try expectNear(cssBetween(.identity, out, 0.5), shown);
+    try setOn(&harness, driver, &on, false);
+    try harness.advance(.fromMilliseconds(250));
+    try expectNear(cssBetween(shown, .identity, 0.5), try swatchPlane(driver));
+    try harness.advance(.fromMilliseconds(250));
+    try expectNear(.identity, try swatchPlane(driver));
+    try testing.expect(!driver.window.hasFrameTimers());
+}
+
+/// A swatch styled by the window's sheet, which `:open` and `:checked`
+/// read as `open` and `checked` say, so that the sheet gives it three
+/// transforms.
+const Stated = struct {
+    pub const Props = struct { open: *const bool, checked: *const bool };
+
+    pub fn render(_: *Stated, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        ui.close(ui.open(.{ .id = .named("swatch"), .classes = &.{.named("swatch")}, .states = .init(.{ .open = props.open.*, .checked = props.checked.* }) }));
+    }
+};
+
+test "a change of the transform to a third value mid-way starts from where it shows, with its whole time and no speed carried over (css-transitions-1 §3)" {
+    var open = false;
+    var checked = false;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Stated, .{ .open = &open, .checked = &checked }, .{ .size = .{ .w = 320, .h = 240 }, .sheet =
+        \\.swatch { width: 100px; height: 50px; background-color: #ff0000; transition: transform 1s linear; }
+        \\.swatch:open { transform: translateX(200px); }
+        \\.swatch:open:checked { transform: translate(200px, 100px); }
+    });
+    open = true;
+    driver.window.invalidate();
+    try harness.advance(.zero);
+    try harness.advance(.fromMilliseconds(500));
+    try expectNear(.translation(.{ .x = 100, .y = 0, .z = 0 }), try swatchPlane(driver));
+    checked = true;
+    driver.window.invalidate();
+    try harness.advance(.zero);
+    try expectNear(.translation(.{ .x = 100, .y = 0, .z = 0 }), try swatchPlane(driver));
+    // A quarter of the way from (100, 0) to (200, 100), as a transition
+    // from rest moves along its easing. Carried over, the speed of 200
+    // pixels a second to the right would have it at about (139, 11).
+    try harness.advance(.fromMilliseconds(250));
+    try expectNear(.translation(.{ .x = 125, .y = 25, .z = 0 }), try swatchPlane(driver));
+    try harness.advance(.fromMilliseconds(749));
+    try testing.expect(driver.window.hasFrameTimers());
+    try harness.advance(.fromMilliseconds(1));
+    try expectNear(.translation(.{ .x = 200, .y = 100, .z = 0 }), try swatchPlane(driver));
+    try testing.expect(!driver.window.hasFrameTimers());
+}
+
+/// A swatch that a body widens from 100 to 200 and moves 100 pixels right
+/// when `on` says, both with one spring.
+const Springing = struct {
+    pub const Props = struct { on: *const bool };
+
+    const sprung: style.Transition = .{ .timing = .{ .spring = .{ .stiffness = 170, .damping = 26 } } };
+
+    pub fn render(_: *Springing, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        ui.close(ui.open(.{
+            .id = .named("swatch"),
+            .width = .{ .fixed = if (props.on.*) 200 else 100 },
+            .height = .{ .fixed = 50 },
+            .background = .rgb(0xff0000),
+            .transform = if (props.on.*) .translation(.{ .x = 100, .y = 0, .z = 0 }) else null,
+            .transition = &sprung,
+        }));
+    }
+};
+
+test "a body's transform that springs, sent back mid-way, moves as its width does, with no speed carried over" {
+    var on = false;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Springing, .{ .on = &on }, .{ .size = .{ .w = 320, .h = 240 } });
+    try setOn(&harness, driver, &on, true);
+    try harness.advance(.fromMilliseconds(100));
+    try setOn(&harness, driver, &on, false);
+    var moved: f32 = 0;
+    for (0..12) |_| {
+        const plane = try swatchPlane(driver);
+        // Layout puts the width on whole pixels.
+        const width = (try driver.find(.{ .id = .named("swatch") })).rect.w;
+        try testing.expectApproxEqAbs(width - 100, plane.r0.w, 0.5);
+        moved = @max(moved, plane.r0.w);
+        try harness.advance(.fromMilliseconds(25));
+    }
+    try testing.expect(moved > 10);
 }
 
 test "a hover rule that gives an element a transition it had none of starts it from the value the element showed (css-transitions-1 §starting)" {

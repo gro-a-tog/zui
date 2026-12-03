@@ -48,6 +48,7 @@ const space = @import("../../space.zig");
 const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
 const text = @import("../../text.zig");
+const text_decoration = @import("../../scene/text_decoration.zig");
 const Rules = @import("Rules.zig");
 const Color = geometry.Color;
 const Style = @This();
@@ -194,8 +195,9 @@ pub const Transforms = struct {
     backface_visibility: style.BackfaceVisibility = .visible,
 };
 
-/// The background and mask layers, as their longhands give them, and the
-/// effects of `style/paint.zig` that draw an element into a texture first.
+/// The background and mask layers, as their longhands give them, the
+/// effects of `style/paint.zig` that draw an element into a texture first,
+/// and the lines of a decoration, which few elements draw either.
 pub const Layers = struct {
     /// The background layers the element's body declared, which no sheet
     /// sets: a sheet's layers come from the longhands after it, and stand
@@ -220,6 +222,34 @@ pub const Layers = struct {
     mask_position: []const style.paint.Position = &.{},
     mask_repeat: []const classes.Repeats = &.{},
     blend: style.Blend = .normal,
+    /// The lines the element draws across the text inside it, as
+    /// `style.TextDecoration` holds them. A color that is null is
+    /// `currentcolor`, which the cascade makes the element's color once it
+    /// knows it. The three properties CSS inherits are null where the
+    /// element takes what the elements around it hand down, as
+    /// `caption_side` is.
+    text_decoration_line: style.text_decoration.Lines = .none,
+    text_decoration_style: style.text_decoration.LineStyle = .solid,
+    text_decoration_color: ?Color = null,
+    text_decoration_thickness: style.text_decoration.Thickness = .auto,
+    text_underline_offset: ?style.text_decoration.Offset = null,
+    text_underline_position: ?style.text_decoration.UnderlinePosition = null,
+    text_decoration_skip_ink: ?style.text_decoration.SkipInk = null,
+
+    /// The decoration these fields declare, or null when they declare none
+    /// and hand down nothing.
+    pub fn decoration(l: *const Layers) ?style.TextDecoration {
+        const own: style.TextDecoration = .{
+            .line = l.text_decoration_line,
+            .style = l.text_decoration_style,
+            .color = l.text_decoration_color,
+            .thickness = l.text_decoration_thickness,
+            .underline_offset = l.text_underline_offset,
+            .underline_position = l.text_underline_position,
+            .skip_ink = l.text_decoration_skip_ink,
+        };
+        return if (std.meta.eql(own, style.TextDecoration{})) null else own;
+    }
 };
 
 /// How an element is placed, its insets, and its level: css-position-3's
@@ -407,6 +437,13 @@ pub const Property = enum(u8) {
     empty_cells,
     text_direction,
     unicode_bidi,
+    text_decoration_line,
+    text_decoration_style,
+    text_decoration_color,
+    text_decoration_thickness,
+    text_underline_offset,
+    text_underline_position,
+    text_decoration_skip_ink,
     // The parts of a field that a longhand sets on its own, one side of
     // the padding or of a border's widths, after the fields. A part
     // cascades on its own, and goes over its field only where it ranks
@@ -450,6 +487,7 @@ pub const Property = enum(u8) {
     pub fn isInherited(property: Property) bool {
         return switch (property) {
             .color, .font_size, .font_weight, .line_height, .text_direction, .caption_side, .empty_cells => true,
+            .text_underline_offset, .text_underline_position, .text_decoration_skip_ink => true,
             else => false,
         };
     }
@@ -696,6 +734,12 @@ pub const Value = union(enum) {
     unicode_bidi: text.bidi.UnicodeBidi,
     /// A gap: a length and a share of the content box.
     gap: style.Distance,
+    decoration_lines: style.text_decoration.Lines,
+    decoration_style: style.text_decoration.LineStyle,
+    decoration_thickness: style.text_decoration.Thickness,
+    underline_offset: ?style.text_decoration.Offset,
+    underline_position: ?style.text_decoration.UnderlinePosition,
+    skip_ink: ?style.text_decoration.SkipInk,
 
     /// The CSS-wide keyword `name` is, compared as CSS compares keywords,
     /// or null for any other value.
@@ -737,36 +781,39 @@ pub const Value = union(enum) {
     /// The kind of value that a field of type `T` takes.
     fn kindOf(comptime T: type) std.meta.Tag(Value) {
         const kinds = .{
-            .{ style.Direction, .direction },                  .{ style.AlignMain, .align_main },
-            .{ style.AlignCross, .align_cross },               .{ style.Sizing, .sizing },
-            .{ geometry.Edges, .edges },                       .{ f32, .length },
-            .{ Color, .color },                                .{ ?style.Gradient, .gradient },
-            .{ geometry.Corners, .corners },                   .{ ?style.Shadow, .shadow },
-            .{ classes.Display, .display },                    .{ bool, .flag },
-            .{ style.FlexWrap, .wrap },                        .{ style.AlignContent, .align_content },
-            .{ style.AlignSelf, .align_self },                 .{ style.Basis, .basis },
-            .{ i32, .integer },                                .{ style.Length, .size },
-            .{ style.BoxSizing, .box_sizing },                 .{ classes.Tracks, .tracks },
-            .{ []const []const u8, .areas },                   .{ []const grid.TrackSize, .track_sizes },
-            .{ classes.AutoFlow, .auto_flow },                 .{ grid.SelfAlignment, .self_alignment },
-            .{ grid.ContentAlignment, .content_alignment },    .{ grid.Line, .line },
-            .{ ?space.Mat4, .matrix },                         .{ style.Origin, .origin },
-            .{ style.TransformStyle, .transform_style },       .{ ?f32, .distance },
-            .{ style.BackfaceVisibility, .backface },          .{ classes.Overflow, .overflow },
-            .{ style.Position, .position },                    .{ ?i32, .level },
-            .{ style.BorderStyle, .border_style },             .{ ?Color, .side_color },
-            .{ []const style.Background, .layers },            .{ []const style.paint.Image, .images },
-            .{ []const style.paint.LayerSize, .layer_sizes },  .{ []const style.paint.Position, .positions },
-            .{ []const classes.Repeats, .repeats },            .{ []const style.paint.BoxEdge, .box_edges },
-            .{ ?*const style.ClipPath, .clip_path },           .{ []const style.Filter, .filters },
-            .{ ?*const style.Background, .mask },              .{ style.Blend, .blend },
-            .{ style.Float, .float },                          .{ style.Clear, .clear },
-            .{ style.Cursor, .cursor },                        .{ inline_layout.TextAlign, .text_align },
-            .{ inline_layout.VerticalAlign, .vertical_align }, .{ Size, .extent },
-            .{ style.TableLayout, .table_layout },             .{ style.BorderCollapse, .border_collapse },
-            .{ style.BorderSpacing, .spacing },                .{ style.CaptionSide, .caption_side },
-            .{ style.EmptyCells, .empty_cells },               .{ text.bidi.UnicodeBidi, .unicode_bidi },
-            .{ style.Distance, .gap },                         .{ []const style.Shadow, .shadows },
+            .{ style.Direction, .direction },                                   .{ style.AlignMain, .align_main },
+            .{ style.AlignCross, .align_cross },                                .{ style.Sizing, .sizing },
+            .{ geometry.Edges, .edges },                                        .{ f32, .length },
+            .{ Color, .color },                                                 .{ ?style.Gradient, .gradient },
+            .{ geometry.Corners, .corners },                                    .{ ?style.Shadow, .shadow },
+            .{ classes.Display, .display },                                     .{ bool, .flag },
+            .{ style.FlexWrap, .wrap },                                         .{ style.AlignContent, .align_content },
+            .{ style.AlignSelf, .align_self },                                  .{ style.Basis, .basis },
+            .{ i32, .integer },                                                 .{ style.Length, .size },
+            .{ style.BoxSizing, .box_sizing },                                  .{ classes.Tracks, .tracks },
+            .{ []const []const u8, .areas },                                    .{ []const grid.TrackSize, .track_sizes },
+            .{ classes.AutoFlow, .auto_flow },                                  .{ grid.SelfAlignment, .self_alignment },
+            .{ grid.ContentAlignment, .content_alignment },                     .{ grid.Line, .line },
+            .{ ?space.Mat4, .matrix },                                          .{ style.Origin, .origin },
+            .{ style.TransformStyle, .transform_style },                        .{ ?f32, .distance },
+            .{ style.BackfaceVisibility, .backface },                           .{ classes.Overflow, .overflow },
+            .{ style.Position, .position },                                     .{ ?i32, .level },
+            .{ style.BorderStyle, .border_style },                              .{ ?Color, .side_color },
+            .{ []const style.Background, .layers },                             .{ []const style.paint.Image, .images },
+            .{ []const style.paint.LayerSize, .layer_sizes },                   .{ []const style.paint.Position, .positions },
+            .{ []const classes.Repeats, .repeats },                             .{ []const style.paint.BoxEdge, .box_edges },
+            .{ ?*const style.ClipPath, .clip_path },                            .{ []const style.Filter, .filters },
+            .{ ?*const style.Background, .mask },                               .{ style.Blend, .blend },
+            .{ style.Float, .float },                                           .{ style.Clear, .clear },
+            .{ style.Cursor, .cursor },                                         .{ inline_layout.TextAlign, .text_align },
+            .{ inline_layout.VerticalAlign, .vertical_align },                  .{ Size, .extent },
+            .{ style.TableLayout, .table_layout },                              .{ style.BorderCollapse, .border_collapse },
+            .{ style.BorderSpacing, .spacing },                                 .{ style.CaptionSide, .caption_side },
+            .{ style.EmptyCells, .empty_cells },                                .{ text.bidi.UnicodeBidi, .unicode_bidi },
+            .{ style.Distance, .gap },                                          .{ []const style.Shadow, .shadows },
+            .{ style.text_decoration.Lines, .decoration_lines },                .{ style.text_decoration.LineStyle, .decoration_style },
+            .{ style.text_decoration.Thickness, .decoration_thickness },        .{ ?style.text_decoration.Offset, .underline_offset },
+            .{ ?style.text_decoration.UnderlinePosition, .underline_position }, .{ ?style.text_decoration.SkipInk, .skip_ink },
         };
         inline for (kinds) |kind| {
             if (kind[0] == T) return kind[1];
@@ -791,6 +838,7 @@ pub const agent: Style = .{};
 /// which zui lays out as its default until inline flow lands.
 pub const initial: Style = .{
     .table = &.{ .caption_side = .top, .empty_cells = .show },
+    .layers = &.{ .text_underline_offset = .auto, .text_underline_position = .auto, .text_decoration_skip_ink = .auto },
     .direction = .row,
     .align_main = .start,
     .align_cross = .stretch,
@@ -897,8 +945,10 @@ fn setEffect(s: *Style, arena: Allocator, effect: Tape.Effect) Allocator.Error!v
 /// picture and its path. A sheet's layers and mask, composed from their
 /// longhands, are kept in `rules` while the sheet stands, and layers that
 /// are one gradient of two colors are the decor's gradient, as
-/// `css.compile` makes them.
-pub fn nextDecor(computed: *const Style, gpa: Allocator, rules: *Rules, declared_style: *const Style, node: u32, declared_decor: ?Tape.Decor) Allocator.Error!?Tape.Decor {
+/// `css.compile` makes them. A decoration the sheet gives the element goes
+/// into the decorations of `tape`, the element's, in place of the one its
+/// body declared.
+pub fn nextDecor(computed: *const Style, gpa: Allocator, rules: *Rules, tape: *Tape, declared_style: *const Style, node: u32, declared_decor: ?Tape.Decor) Allocator.Error!?Tape.Decor {
     if (declared_style.paintsAs(computed)) return declared_decor;
     var decor: Tape.Decor = .{ .node = node, .shadow = computed.shadow, .gradient = computed.gradient, .opacity = computed.opacity };
     if (declared_decor) |own| {
@@ -919,6 +969,7 @@ pub fn nextDecor(computed: *const Style, gpa: Allocator, rules: *Rules, declared
         .backdrop_filter = l.backdrop_filter,
         .mask = l.mask,
         .blend = l.blend,
+        .text_decoration = try decorationIndex(gpa, tape, l, declared_style.rare(.layers), declared_decor),
     };
     var layers: [16]style.Background = undefined;
     if (l.background_image.len != 0) {
@@ -936,6 +987,17 @@ pub fn nextDecor(computed: *const Style, gpa: Allocator, rules: *Rules, declared
         decor.effect.mask = &(try rules.internLayers(gpa, made))[0];
     }
     return decor;
+}
+
+/// The index of the decoration in `tape` of an element whose computed
+/// layers are `computed` and whose declared ones are `declared_layers`, as
+/// `Tape.Effect.text_decoration` names it: the one its body declared when
+/// no sheet set any part of it, and else the one the sheet computed.
+fn decorationIndex(gpa: Allocator, tape: *Tape, computed: *const Layers, declared_layers: *const Layers, declared_decor: ?Tape.Decor) Allocator.Error!u16 {
+    const own = computed.decoration();
+    if (std.meta.eql(own, declared_layers.decoration())) return if (declared_decor) |found| found.effect.text_decoration else 0;
+    const made = own orelse return 0;
+    return text_decoration.Declared.intern(gpa, &tape.decorations, .{ .declared = made, .color = made.color orelse .transparent });
 }
 
 /// Whether an element of this style paints as one of `other`: the same
@@ -1330,6 +1392,13 @@ pub fn set(s: *Style, arena: Allocator, property: Property, value: Value) Alloca
             var group = s.rare(.table).*;
             @field(group, @tagName(tag)) = field;
             try s.setRare(arena, .table, group);
+        },
+        inline .text_underline_offset, .text_underline_position, .text_decoration_skip_ink => |tag| {
+            const field: FieldOf(tag) = if (value == .inherit) null else value.as(FieldOf(tag));
+            if (s.layers == null and field == null) return;
+            var group = s.rare(.layers).*;
+            @field(group, @tagName(tag)) = field;
+            try s.setRare(arena, .layers, group);
         },
         inline else => |tag| if (comptime tag.whole() != null) {
             @field(@field(s, @tagName(tag.whole().?)), @tagName(tag.side())) = value.length;

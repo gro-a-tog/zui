@@ -26,6 +26,7 @@ const space = @import("space.zig");
 const style = @import("style.zig");
 const Tape = @import("Tape.zig");
 const trace = @import("trace.zig");
+const text_decoration = @import("scene/text_decoration.zig");
 const text_element = @import("text/element.zig");
 const Color = geometry.Color;
 const Point = geometry.Point;
@@ -2299,6 +2300,12 @@ fn paintTape(
             },
             .ungroup => if (decorated) {
                 const decor = &tape.decors.items[run.start];
+                if (decor.effect.text_decoration != 0) {
+                    if (try text_decoration.paint(scene, gpa, system, tape, segment, @intCast(run.start))) |drawn| {
+                        low = @min(low, @Vector(2, f32){ drawn.x, drawn.y });
+                        high = @max(high, @Vector(2, f32){ drawn.x + drawn.w, drawn.y + drawn.h });
+                    }
+                }
                 if (decor.group != Tape.Decor.none) {
                     const drawn = try closeGroup(scene, gpa, system, tape, segment, index, decor);
                     low = @min(low, @Vector(2, f32){ drawn.x, drawn.y });
@@ -3509,9 +3516,10 @@ const Runs = struct {
                 runs.next_decor += 1;
                 const decor = &runs.decors[index];
                 // The element's own records take its opacity. A group ends
-                // where its descendants end, as an opacity does.
+                // where its descendants end, as an opacity does, and so do
+                // the lines of a decoration, which paint there.
                 const is_group = decor.isGroup();
-                if (decor.opacity != 1 or is_group) {
+                if (decor.opacity != 1 or is_group or decor.effect.text_decoration != 0) {
                     decor.parent = runs.group;
                     runs.group = index;
                     runs.alpha *= std.math.clamp(decor.opacity, 0, 1);
@@ -4495,6 +4503,12 @@ fn paintPlanes(
             },
             .ungroup => {
                 const decor = &tape.decors.items[run.start];
+                if (decor.effect.text_decoration != 0) {
+                    if (try text_decoration.paint(scene, gpa, system, tape, view, @intCast(run.start))) |rect| {
+                        low = @min(low, @Vector(2, f32){ rect.x, rect.y });
+                        high = @max(high, @Vector(2, f32){ rect.x + rect.w, rect.y + rect.h });
+                    }
+                }
                 if (decor.group != Tape.Decor.none) {
                     const rect = try closeGroup(scene, gpa, system, tape, view, index, decor);
                     low = @min(low, @Vector(2, f32){ rect.x, rect.y });
@@ -5376,6 +5390,7 @@ test "fading a record scales the alpha of each of its colors and nothing else" {
 test {
     _ = layers;
     _ = @import("scene/shadows_test.zig");
+    _ = @import("scene/text_decoration.zig");
 }
 
 const testing = std.testing;
