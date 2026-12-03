@@ -32,6 +32,7 @@ const Tape = @import("../Tape.zig");
 const bidi = @import("bidi.zig");
 const caret = @import("caret.zig");
 const line_break = @import("line_break.zig");
+const text_system = @import("system.zig");
 const wrap = @import("wrap.zig");
 
 /// The size of text `index` of `tape` in logical pixels, as the leaf
@@ -914,39 +915,31 @@ pub fn paintRun(
         try makeParagraphRecords(system, gpa, paragraphs.gpa, kept, target);
     }
     const element = n - paragraphs.declared.items[p].node;
-    const units = kept.shaped.units.items;
-    const u = std.sort.binarySearch(inline_layout.Unit, units, element, orderUnit) orelse return;
+    const u = paintedUnit(kept, element) orelse return;
     const range = kept.unit_records.items[u];
     const records = kept.records.items[range[0]..range[1]];
     // Neither `addManyAsSlice` nor `ensureUnusedCapacity`, which paint
     // calls on the path of every text: a second caller kept LLVM from
     // inlining them there.
     try out.ensureTotalCapacity(gpa, out.items.len + records.len);
-    placeRecords(out.addManyAsSliceAssumeCapacity(records.len), records, origin, run.color);
+    text_system.placeRecords(out.addManyAsSliceAssumeCapacity(records.len), records, origin, run.color);
     run.end_record = @intCast(out.items.len);
 }
 
-/// Writes `records` into `placed` moved by `origin`, each glyph in `color`
-/// and each image tinted by its alpha, in one pass of three vectors to a
-/// record. A copy and then a pass that writes the fields, as `System.emit`
-/// does, reads and writes each record twice, and took two thirds of the
-/// frame of a paragraph that did not change.
-fn placeRecords(placed: []scene.Record, records: []const scene.Record, origin: geometry.Point, color: geometry.Color) void {
-    const Lanes = @Vector(4, u32);
-    const Floats = @Vector(4, f32);
-    const glyph_color = std.mem.bytesToValue(u32, std.mem.asBytes(&color));
-    const tint: geometry.Color = .{ .r = 255, .g = 255, .b = 255, .a = color.a };
-    const image_tint = std.mem.bytesToValue(u32, std.mem.asBytes(&tint));
-    const moved: Floats = .{ origin.x, origin.y, 0, 0 };
-    const glyph_kind: u32 = @backingInt(scene.Record.Kind.glyph);
-    for (placed, records) |*to, *from| {
-        const parts = std.mem.bytesToValue([3]Lanes, std.mem.asBytes(from));
-        const rect: Floats = @bitCast(parts[0]);
-        var rest = parts[2];
-        rest[0] = if (rest[2] & 0xff == glyph_kind) glyph_color else image_tint;
-        const written: [3]Lanes = .{ @bitCast(rect + moved), parts[1], rest };
-        to.* = std.mem.bytesToValue(scene.Record, std.mem.asBytes(&written));
+/// The unit of the paragraph whose element is `element`. Paint takes the
+/// runs in the order of the text, so it looks first from the unit after
+/// the one it found last, and searches all of them only when that fails, as
+/// it does for the first run of a frame. A search for every run cost a
+/// paragraph of 50 runs 3,800 instructions a frame.
+fn paintedUnit(kept: *inline_layout.Kept, element: u32) ?usize {
+    const units = kept.shaped.units.items;
+    var u: usize = kept.painted_unit;
+    while (u < units.len and units[u].element < element) u += 1;
+    if (u >= units.len or units[u].element != element) {
+        u = std.sort.binarySearch(inline_layout.Unit, units, element, orderUnit) orelse return null;
     }
+    kept.painted_unit = @intCast(u + 1);
+    return u;
 }
 
 fn orderUnit(element: u32, unit: inline_layout.Unit) std.math.Order {
