@@ -334,6 +334,10 @@ fn prepareGroups(renderer: *Renderer, scene: *const Scene, areas: *Damage) Alloc
         const placement = scene.placements.items[item.placement];
         for (hashers[0..depth]) |*hasher| hashItem(hasher, item, generation, placement);
         for (records, item.first..) |record, index| {
+            if (record.contextIndex() != null) {
+                for (hashers[0..depth]) |*hasher| hashPlanes(hasher, scene, item.segment);
+                continue;
+            }
             const mark = record.groupOf() orelse continue;
             switch (mark.part) {
                 .open => {
@@ -403,6 +407,18 @@ fn hashItem(hasher: *std.hash.Wyhash, item: @import("../scene.zig").DrawItem, ge
     hasher.update(std.mem.asBytes(&placement));
 }
 
+/// Adds to `hasher` where each plane of the view whose segment is
+/// `segment` stands. A 3D context record inside a group draws through
+/// those planes, and a transition moves them with no new generation of any
+/// segment, so the group's texture is kept only while they stand still.
+fn hashPlanes(hasher: *std.hash.Wyhash, scene: *const Scene, segment: u32) void {
+    if (segment >= scene.spatial.items.len) return;
+    for (scene.spatial.items[segment].planes.items) |plane| {
+        hasher.update(std.mem.asBytes(&plane.transform));
+        hasher.update(std.mem.asBytes(&plane.placed));
+    }
+}
+
 /// Whether any rectangle of `areas` overlaps `rect`.
 fn touches(areas: *const Damage, rect: PixelRect) bool {
     for (areas.rects()) |area| {
@@ -432,7 +448,7 @@ fn openGroup(
     var through = scene.placements.items[item.placement];
     if (renderer.open_groups.items.len == 0) through.clip = intersect(through.clip, cut);
     _ = placement;
-    if (group.backdrop_filter.len != 0) try renderer.drawBackdrop(group, through, scene.scale);
+    if (group.backdrop_filter.len != 0) try renderer.drawBackdrop(group, through, scene.scale, scene.filters);
     const kept = &renderer.kept.items[kept_index];
     const bounds = kept.bounds;
     const was_kept = kept.is_drawn;
@@ -461,7 +477,7 @@ fn closeGroup(renderer: *Renderer, scene: *const Scene) Allocator.Error!void {
     const group = open.group;
     if (!open.was_kept) {
         try renderer.scratch.resize(renderer.gpa, 2 * kept.pixels.items.len);
-        try effects.filter(&kept.layer, group.filter, scene.scale, renderer.scratch.items, &renderer.kernel, renderer.gpa);
+        try effects.filter(&kept.layer, group.filter, scene.filters, scene.scale, renderer.scratch.items, &renderer.kernel, renderer.gpa);
         const has_mask = open.is_masking;
         if (group.clip_path != null or has_mask) {
             const box = effectBox(group.box, open.placement, scene.scale);
@@ -507,9 +523,8 @@ fn compositeLayer(renderer: *Renderer, layer: *const effects.Layer, mode: style.
 
 /// Draws a group's backdrop filter: what is under its element's border
 /// box, filtered, in place of itself inside the box's rounded corners.
-fn drawBackdrop(renderer: *Renderer, group: *const @import("../scene.zig").Group, placement: Placement, scale: f32) Allocator.Error!void {
-    var reach: f32 = 0;
-    for (group.backdrop_filter) |function| reach += function.reach();
+fn drawBackdrop(renderer: *Renderer, group: *const @import("../scene.zig").Group, placement: Placement, scale: f32, filters: []const style.paint.FilterElement) Allocator.Error!void {
+    const reach = style.Filter.reachOf(group.backdrop_filter, filters);
     const box = effectBox(group.box, placement, scale);
     const whole: PixelRect = .{ .w = renderer.size[0], .h = renderer.size[1] };
     const grown: Rect = .{ .x = box.min[0] / scale - reach, .y = box.min[1] / scale - reach, .w = (box.max[0] - box.min[0]) / scale + 2 * reach, .h = (box.max[1] - box.min[1]) / scale + 2 * reach };
@@ -524,7 +539,7 @@ fn drawBackdrop(renderer: *Renderer, group: *const @import("../scene.zig").Group
             behind[row * area.w + column] = renderer.pixelAtCanvas(.{ .x = area.x + column, .y = area.y + row, .center = @splat(0) });
         }
     }
-    try effects.filter(&layer, group.backdrop_filter, scale, renderer.scratch.items[0 .. 2 * count], &renderer.kernel, renderer.gpa);
+    try effects.filter(&layer, group.backdrop_filter, filters, scale, renderer.scratch.items[0 .. 2 * count], &renderer.kernel, renderer.gpa);
     const corners = group.radii;
     const rounded: Record = .quad(.{ .rect = group.box, .corner_radii = corners });
     const quad: Quad = .init(rounded, .{ .min = box.min, .max = box.max }, scale);
@@ -723,9 +738,10 @@ fn drawRecord(renderer: *Renderer, record: Record, placement: Placement, scale: 
         .glyph => {
             const source = Source.init(record, box) orelse return;
             const color = premultiply(record.color);
+            const correction: ?Correction = .of(record);
             var it = renderer.pixelsInside(box, clip);
             while (it.next()) |pixel| {
-                const coverage = renderer.sample(.a8, record.page, source.positionUnder(pixel.center))[0];
+                const coverage = Correction.apply(correction, renderer.sample(.a8, record.page, source.positionUnder(pixel.center))[0]);
                 renderer.blend(pixel, color * splat4(coverage) * opacity);
             }
         },
@@ -861,6 +877,7 @@ fn drawPlaneItem(renderer: *Renderer, scene: *const Scene, item: PlaneItem, plac
                 const source = Source.init(record, box) orelse continue;
                 const tint = unit(.{ record.color.r, record.color.g, record.color.b, record.color.a });
                 const color = premultiply(record.color);
+                const correction: ?Correction = if (record.kind == .glyph) .of(record) else null;
                 // An image cut by rounded corners takes a quad's coverage
                 // of the box that `Record.cutBy` puts around it, in the
                 // plane.
@@ -877,7 +894,7 @@ fn drawPlaneItem(renderer: *Renderer, scene: *const Scene, item: PlaneItem, plac
                     if (!holds(item.half_planes, p)) continue;
                     const under = source.positionUnder(p);
                     const shade = if (record.kind == .glyph)
-                        color * splat4(renderer.sample(.a8, record.page, under)[0])
+                        color * splat4(Correction.apply(correction, renderer.sample(.a8, record.page, under)[0]))
                     else
                         premultiplyUnit(renderer.sample(.rgba8, record.page, under) * tint);
                     const covered: f32 = if (is_cut) Projected.coverage(local, corners.center, corners.half, corners.radii) else 1;
@@ -1160,6 +1177,60 @@ const PixelIterator = struct {
         return pixel;
     }
 };
+
+/// What the coverage of a glyph of text becomes by the luminance of its
+/// color: Skia's correcting table, `SkTMaskGamma_build_correcting_lut` in
+/// its `src/core/SkMaskGamma.cpp`, with Skia's defaults, the sRGB curve and
+/// a contrast of one half. The table guesses that the ground is the text's
+/// luminance turned over, white under black text and black under white, and
+/// gives the coverage that, blended in sRGB over that ground, makes the
+/// pixel that blending in linear light would. The contrast first adds to
+/// the coverage of dark text, which linear light thins. Every other record
+/// blends in sRGB. `record.frag` corrects in the same way, and
+/// `.audit/probes/stem-darkening/README.md` says why this table.
+const Correction = struct {
+    /// The luminance of the text and of the ground the table guesses, as
+    /// sRGB encodes them and in linear light.
+    text: f32,
+    ground: f32,
+    linear_text: f32,
+    linear_ground: f32,
+
+    /// Skia's `SK_GAMMA_CONTRAST`, which falls to nothing for white text.
+    const contrast = 0.5;
+
+    /// The correction a glyph record asks for with
+    /// `Record.corrected_flag`, or null for one that asks for none.
+    fn of(record: Record) ?Correction {
+        if (record.padding & Record.corrected_flag == 0) return null;
+        const linear_text = relativeLuminance(record.color);
+        const text = encodeSrgb(linear_text);
+        const ground = 1 - text;
+        return .{ .text = text, .ground = ground, .linear_text = linear_text, .linear_ground = decodeSrgb(ground) };
+    }
+
+    fn apply(correction: ?Correction, coverage: f32) f32 {
+        const by = correction orelse return coverage;
+        const boosted = coverage + (1 - coverage) * contrast * by.linear_ground * coverage;
+        // Text nearly as bright as its ground has nothing more to correct,
+        // and the division would lose its precision.
+        if (@abs(by.text - by.ground) < 1.0 / 256.0) return boosted;
+        const linear = by.linear_text * boosted + by.linear_ground * (1 - boosted);
+        return (encodeSrgb(linear) - by.ground) / (by.text - by.ground);
+    }
+};
+
+/// The sRGB transfer function, from an encoded channel to linear light.
+fn decodeSrgb(encoded: f32) f32 {
+    if (encoded <= 0.04045) return encoded / 12.92;
+    return std.math.pow(f32, (encoded + 0.055) / 1.055, 2.4);
+}
+
+/// The sRGB transfer function, from linear light to an encoded channel.
+fn encodeSrgb(linear: f32) f32 {
+    if (linear <= 0.0031308) return linear * 12.92;
+    return 1.055 * std.math.pow(f32, linear, 1.0 / 2.4) - 0.055;
+}
 
 /// Where a glyph or an image takes its texels from.
 const Source = struct {
@@ -2537,6 +2608,48 @@ test "a glyph blends its color over what is under it by its coverage" {
     defer renderer.deinit();
 
     try expectPixel(&renderer, 1, 1, .rgb(0x783c50));
+}
+
+test "a corrected glyph's partial coverage blends as in linear light, white on black and black on white" {
+    for ([_]struct { text: Color, ground: Color, fifth: Color, three_fifths: Color }{
+        // White text gains no contrast, and a fifth of it is a fifth of the
+        // light: 0.2 in linear light is 124 in sRGB, and 0.6 is 203.
+        .{ .text = .rgb(0xffffff), .ground = black, .fifth = .rgb(0x7c7c7c), .three_fifths = .rgb(0xcbcbcb) },
+        // Black text first gains Skia's contrast, a + (1 - a) a / 2, so a
+        // fifth covers 0.28 and three fifths 0.72. White less that much
+        // light is 0.72 and 0.28 in linear light, 221 and 144 in sRGB.
+        .{ .text = black, .ground = .rgb(0xffffff), .fifth = .rgb(0xdddddd), .three_fifths = .rgb(0x909090) },
+    }) |case| {
+        var scene: Scene = .empty;
+        defer scene.deinit(testing.allocator);
+        scene.background = case.ground;
+        try addTexels(&scene, .a8, 0, .{ .x = 0, .y = 0, .w = 4, .h = 1 }, &.{ 0, 51, 153, 255 });
+        var corrected: Record = .glyph(.{ .x = 1, .y = 1, .w = 4, .h = 1 }, .{ .x = 0, .y = 0, .w = 4, .h = 1 }, 0, case.text);
+        corrected.padding = Record.corrected_flag;
+        try place(&scene, everywhere, &.{corrected});
+        var renderer = try drawScene(.{ 6, 3 }, &scene);
+        defer renderer.deinit();
+
+        try expectPixel(&renderer, 1, 1, case.ground);
+        try expectPixel(&renderer, 2, 1, case.fifth);
+        try expectPixel(&renderer, 3, 1, case.three_fifths);
+        try expectPixel(&renderer, 4, 1, case.text);
+    }
+}
+
+test "a glyph that asks for no correction blends its coverage in sRGB" {
+    var scene: Scene = .empty;
+    defer scene.deinit(testing.allocator);
+    scene.background = black;
+    try addTexels(&scene, .a8, 0, .{ .x = 0, .y = 0, .w = 2, .h = 1 }, &.{ 51, 153 });
+    try place(&scene, everywhere, &.{
+        .glyph(.{ .x = 1, .y = 1, .w = 2, .h = 1 }, .{ .x = 0, .y = 0, .w = 2, .h = 1 }, 0, .rgb(0xffffff)),
+    });
+    var renderer = try drawScene(.{ 4, 3 }, &scene);
+    defer renderer.deinit();
+
+    try expectPixel(&renderer, 1, 1, .rgb(0x333333));
+    try expectPixel(&renderer, 2, 1, .rgb(0x999999));
 }
 
 test "an image shows its texels, multiplied by its tint" {

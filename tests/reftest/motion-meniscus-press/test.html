@@ -1,0 +1,30 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; outline: none; }
+}
+</style>
+<style id="sheet">
+/* Meniscus's press, section 6.3 study 1. A first click stands for the
+   press: each droplet squashes about its bottom center in 120
+   milliseconds, eased out by cubic-bezier(0.33, 1, 0.68, 1). A second
+   click 120 milliseconds later stands for the release, and the droplet
+   springs back with spring(1 199.25 11 5.5). Both sides hold the page 200
+   milliseconds after the release, when the spring has swung 29% past
+   rest, so the first droplet, squashed to 104.5% wide and 93% tall,
+   stands narrower and taller than at rest, and the second, squashed four
+   times as far to show it, more so. */
+.page { width: 400px; height: 300px; padding: 40px; gap: 60px; align-items: center; justify-content: center; }
+.drop { width: 160px; height: 48px; border-radius: 24px; background-color: #3584e4; transform-origin: 50% 100%; transition: transform 1.2s spring(1 199.25 11 5.5); }
+.deep { background-color: #1a5fb4; }
+.page.on .drop { transform: scale(1.045, 0.93); transition: transform 120ms cubic-bezier(0.33, 1, 0.68, 1); }
+.page.on .deep { transform: scale(1.18, 0.72); }
+</style>
+<meta name="input" content="click 380 280; wait 120; click 380 280; wait 200">
+<div class="page" onclick="this.classList.toggle('on')">
+  <div class="drop"></div>
+  <div class="drop deep"></div>
+</div>

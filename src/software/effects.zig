@@ -49,18 +49,31 @@ pub const Layer = struct {
 };
 
 /// Applies `filters` in order to `layer`, at `scale` device pixels to a
-/// logical pixel. `scratch` must hold as many colors as the layer, and
-/// `kernel` room for the widest blur's taps.
-pub fn filter(layer: *Layer, filters: []const style.Filter, scale: f32, scratch: []Color, kernel: *std.ArrayList(f32), gpa: Allocator) Allocator.Error!void {
+/// logical pixel, a `url` as the primitives of the element of `elements` it
+/// names. A list with a `url` that names none applies nothing, as
+/// filter-effects-1 §FilterProperty says. `scratch` must hold as many
+/// colors as the layer, and `kernel` room for the widest blur's taps.
+pub fn filter(layer: *Layer, filters: []const style.Filter, elements: []const style.paint.FilterElement, scale: f32, scratch: []Color, kernel: *std.ArrayList(f32), gpa: Allocator) Allocator.Error!void {
+    if (!style.Filter.resolves(filters, elements)) return;
     for (filters) |function| {
         switch (function) {
-            .blur => |deviation| try blur(layer, deviation * scale, scratch, kernel, gpa),
-            .drop_shadow => |cast| try dropShadow(layer, cast, scale, scratch, kernel, gpa),
-            else => {
-                const matrix = colorMatrix(function);
-                for (layer.pixels) |*pixel| pixel.* = applyMatrix(matrix, pixel.*);
-            },
+            .url => |id| try filter(layer, style.paint.FilterElement.find(elements, id).?.primitives, &.{}, scale, scratch, kernel, gpa),
+            else => try primitive(layer, function, scale, scratch, kernel, gpa),
         }
+    }
+}
+
+/// Applies one filter function or primitive to `layer`.
+fn primitive(layer: *Layer, function: style.Filter, scale: f32, scratch: []Color, kernel: *std.ArrayList(f32), gpa: Allocator) Allocator.Error!void {
+    switch (function) {
+        .blur => |deviation| try blur(layer, deviation * scale, scratch, kernel, gpa),
+        .drop_shadow => |cast| try dropShadow(layer, cast, scale, scratch, kernel, gpa),
+        // A primitive of an element that names another element is skipped.
+        .url => {},
+        else => {
+            const matrix = colorMatrix(function);
+            for (layer.pixels) |*pixel| pixel.* = applyMatrix(matrix, pixel.*);
+        },
     }
 }
 
@@ -133,13 +146,15 @@ fn dropShadow(layer: *Layer, cast: style.DropShadow, scale: f32, scratch: []Colo
 
 /// A color matrix of filter-effects-1, four rows of five: each row gives
 /// one channel of straight alpha from the four and a constant.
-pub const Matrix = [4][5]f32;
+pub const Matrix = style.paint.ColorMatrix;
 
 /// The matrix that does what `function` does to one color, for each
-/// function but `blur` and `drop-shadow`.
+/// function but `blur`, `drop-shadow` and `url`: `feColorMatrix`'s own, or
+/// the one filter-effects-1 §ShorthandEquivalents gives a function.
 pub fn colorMatrix(function: style.Filter) Matrix {
     const identity: Matrix = .{ .{ 1, 0, 0, 0, 0 }, .{ 0, 1, 0, 0, 0 }, .{ 0, 0, 1, 0, 0 }, .{ 0, 0, 0, 1, 0 } };
     switch (function) {
+        .color_matrix => |matrix| return matrix.*,
         .brightness => |amount| {
             const a = @max(amount, 0);
             return .{ .{ a, 0, 0, 0, 0 }, .{ 0, a, 0, 0, 0 }, .{ 0, 0, a, 0, 0 }, .{ 0, 0, 0, 1, 0 } };
@@ -197,7 +212,7 @@ pub fn colorMatrix(function: style.Filter) Matrix {
                 .{ 0, 0, 0, 1, 0 },
             };
         },
-        .blur, .drop_shadow => return identity,
+        .blur, .drop_shadow, .url => return identity,
     }
 }
 
@@ -398,6 +413,47 @@ test "the color functions are the matrices filter-effects-1 gives" {
     try expectColor(.{ 0.5, 0.5, 0.5, 1 }, applyMatrix(colorMatrix(.{ .invert = 1 }), gray));
     // Half a turn of hue leaves a gray gray.
     try expectColor(gray, applyMatrix(colorMatrix(.{ .hue_rotate = 180 }), gray));
+}
+
+test "a filter element of a blur and a color matrix that steepens alpha joins two discs with a neck once they come close" {
+    // Two discs of radius 6 in a row of 48 by 20, their centers `gap`
+    // apart, blurred by 3, then their alpha through 24a - 10, the matrix
+    // a gooey filter of SVG takes.
+    const width = 48;
+    const height = 20;
+    var kernel: std.ArrayList(f32) = .empty;
+    defer kernel.deinit(testing.allocator);
+    var scratch: [2 * width * height]Color = undefined;
+    const steep: Matrix = .{ .{ 1, 0, 0, 0, 0 }, .{ 0, 1, 0, 0, 0 }, .{ 0, 0, 1, 0, 0 }, .{ 0, 0, 0, 24, -10 } };
+    const elements = [_]style.paint.FilterElement{.{ .id = "goo", .primitives = &.{ .{ .blur = 3 }, .{ .color_matrix = &steep } } }};
+    const filters = [_]style.Filter{.{ .url = "goo" }};
+    var middles: [2]f32 = undefined;
+    for ([_]f32{ 13, 30 }, &middles) |gap, *middle| {
+        var pixels: [width * height]Color = undefined;
+        for (&pixels, 0..) |*pixel, i| {
+            const point: Vec2 = .{ @as(f32, @floatFromInt(i % width)) + 0.5, @as(f32, @floatFromInt(i / width)) + 0.5 };
+            const left: Vec2 = .{ 24 - gap / 2, 10 };
+            const right: Vec2 = .{ 24 + gap / 2, 10 };
+            const inside = length(point - left) <= 6 or length(point - right) <= 6;
+            pixel.* = if (inside) .{ 1, 1, 1, 1 } else @splat(0);
+        }
+        var layer: Layer = .{ .x = 0, .y = 0, .width = width, .height = height, .pixels = &pixels };
+        try filter(&layer, &filters, &elements, 1, &scratch, &kernel, testing.allocator);
+        middle.* = layer.at(24, 10)[3];
+        // Each disc stays whole and white where the blur left it opaque
+        // enough, its color kept.
+        try expectColor(.{ 1, 1, 1, 1 }, layer.at(@intFromFloat(24 - gap / 2), 10));
+    }
+    // Close, the blurs of the two add up between them past the threshold,
+    // and a neck joins them. Far apart, nothing is left between them.
+    try testing.expectEqual(1, middles[0]);
+    try testing.expectEqual(0, middles[1]);
+
+    // A list that names an element the window lacks applies nothing.
+    var pixels: [width * height]Color = @splat(.{ 0, 0, 0, 0.5 });
+    var layer: Layer = .{ .x = 0, .y = 0, .width = width, .height = height, .pixels = &pixels };
+    try filter(&layer, &.{ .{ .opacity = 0 }, .{ .url = "gone" } }, &elements, 1, &scratch, &kernel, testing.allocator);
+    try expectColor(.{ 0, 0, 0, 0.5 }, layer.at(0, 0));
 }
 
 test "the blend modes mix two opaque colors as compositing-1 defines them" {
