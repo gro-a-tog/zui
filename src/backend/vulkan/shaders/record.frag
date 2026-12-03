@@ -279,9 +279,9 @@ float shapeCoverage(uint index, vec2 p) {
 // A color function of filter-effects-1 on a premultiplied color, as
 // `software/effects.zig`'s `colorMatrix` and `applyMatrix` do it: 1
 // brightness, 2 contrast, 3 grayscale, 4 hue-rotate, 5 invert, 6 opacity,
-// 7 saturate, 8 sepia, and zui's 9, an alpha threshold whose slope is
-// `amount` and whose intercept is `intercept`.
-vec4 colorFunction(uint function, float amount, float intercept, vec4 color) {
+// 7 saturate, 8 sepia, and 9 the matrix of `feColorMatrix`, whose four
+// rows and then its constants start at vector `matrix` of the planes.
+vec4 colorFunction(uint function, float amount, uint matrix, vec4 color) {
     if (color.a <= 0.0) return vec4(0.0);
     vec3 c = color.rgb / color.a;
     float alpha = color.a;
@@ -320,7 +320,14 @@ vec4 colorFunction(uint function, float amount, float intercept, vec4 color) {
             0.213 - 0.213 * a, 0.715 + 0.285 * a, 0.072 - 0.072 * a,
             0.213 - 0.213 * a, 0.715 - 0.715 * a, 0.072 + 0.928 * a));
     } else if (function == 9u) {
-        alpha = amount * alpha + intercept;
+        vec4 straight = vec4(c, alpha);
+        vec4 constants = planes[matrix + 4u];
+        vec4 result = clamp(vec4(
+            dot(planes[matrix], straight) + constants.x,
+            dot(planes[matrix + 1u], straight) + constants.y,
+            dot(planes[matrix + 2u], straight) + constants.z,
+            dot(planes[matrix + 3u], straight) + constants.w), 0.0, 1.0);
+        return vec4(result.rgb * result.a, result.a);
     } else if (function == 8u) {
         float a = 1.0 - clamp(amount, 0.0, 1.0);
         m = transpose(mat3(
@@ -476,8 +483,7 @@ void main() {
             pixel = sum / total;
         } else if (record_kind == kind_color) {
             float amount = uintBitsToFloat(uint(widths.x + 0.5) | (uint(widths.y + 0.5) << 16));
-            float intercept = signed16(uint(widths.w + 0.5)) / 256.0;
-            pixel = colorFunction(uint(widths.z + 0.5), amount, intercept, sourceAt(at));
+            pixel = colorFunction(uint(widths.z + 0.5), amount, uint(widths.w + 0.5), sourceAt(at));
         } else if (record_kind == kind_bake) {
             vec4 color = sourceAt(at);
             if ((uint(inner.x + 0.5) & 1u) != 0u) {

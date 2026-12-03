@@ -296,33 +296,44 @@ pub const DropShadow = struct {
     color: Color = .rgb(0x000000),
 };
 
-/// A straight line through which each pixel's alpha passes, clamped from 0
-/// to 1, with its color kept: the alpha row of SVG's `feColorMatrix`, or
-/// its `feFuncA type="linear"`, in filter-effects-1. After a blur, a
-/// steep slope turns the blur's soft edge back into a hard one where the
-/// alpha crosses `-intercept / slope`, so that two shapes blurred into one
-/// another join with a neck, as Meniscus section 6.3 merges two droplets
-/// with a slope of 24 and an intercept of -10.
-pub const AlphaThreshold = struct {
-    slope: f32,
-    /// In alpha from 0 to 1, as SVG's matrix takes its constants.
-    intercept: f32,
+/// The matrix of SVG's `feColorMatrix type="matrix"`, filter-effects-1
+/// §feColorMatrixElement: four rows of five, red, green, blue and then
+/// alpha, each giving one channel of a pixel's straight color from the
+/// four and a constant, clamped from 0 to 1. A constant is in channel
+/// values from 0 to 1, as the specification's `values` are, which list
+/// the rows in this order.
+pub const ColorMatrix = [4][5]f32;
 
-    /// The alpha that `alpha` becomes.
-    pub fn apply(threshold: AlphaThreshold, alpha: f32) f32 {
-        return std.math.clamp(threshold.slope * alpha + threshold.intercept, 0, 1);
+/// A `<filter>` element that a `filter` names with `url(#id)`,
+/// filter-effects-1 §FilterElement: its primitives in order, the first
+/// reading what the element paints, `SourceGraphic`, and each after it
+/// what the one before made, as primitives that name no `in` read.
+///
+/// A primitive is a `Filter`: `blur` is `feGaussianBlur` with one
+/// standard deviation, `color_matrix` is `feColorMatrix`, and each other
+/// function is the primitive filter-effects-1 §ShorthandEquivalents gives
+/// it. A primitive that is a `url` is skipped. Each works on colors in
+/// sRGB, so it draws as a filter whose `color-interpolation-filters` is
+/// `sRGB` does, and the filter draws past the element as far as its
+/// primitives reach, so its region of `x`, `y`, `width` and `height` is
+/// not read.
+pub const FilterElement = struct {
+    id: []const u8,
+    primitives: []const Filter,
+
+    /// The element of `elements` whose id is `id`, or null.
+    pub fn find(elements: []const FilterElement, id: []const u8) ?*const FilterElement {
+        for (elements) |*element| {
+            if (std.mem.eql(u8, element.id, id)) return element;
+        }
+        return null;
     }
 };
 
 /// One function of a `filter` or a `backdrop-filter`, as
-/// filter-effects-1 §filter-functions defines each. An amount of 1 leaves
-/// the picture as it was for each but `grayscale`, `invert` and `sepia`,
-/// which leave it at 0.
-///
-/// `alpha_threshold` is zui's own, which a sheet writes
-/// `alpha-threshold(<slope> <intercept>)`: CSS's functions act on color
-/// and none on alpha alone, and the web reaches this one only through an
-/// SVG filter that `url()` names.
+/// filter-effects-1 §filter-functions defines each, or a reference to a
+/// filter element. An amount of 1 leaves the picture as it was for each but
+/// `grayscale`, `invert` and `sepia`, which leave it at 0.
 pub const Filter = union(enum) {
     /// A Gaussian blur, by its standard deviation in logical pixels.
     blur: f32,
@@ -336,15 +347,41 @@ pub const Filter = union(enum) {
     saturate: f32,
     sepia: f32,
     drop_shadow: DropShadow,
-    alpha_threshold: AlphaThreshold,
+    /// `feColorMatrix`, which only a filter element holds.
+    color_matrix: *const ColorMatrix,
+    /// `url(#id)`: the filter element whose id is the text after `#`, among
+    /// those the window's program declares. A list of filters that names an
+    /// id no element has draws no filter at all, as filter-effects-1
+    /// §FilterProperty ignores the whole list.
+    url: []const u8,
 
-    /// How far past what it filters the filter draws, in logical pixels.
-    pub fn reach(filter: Filter) f32 {
+    /// How far past what it filters the filter draws, in logical pixels,
+    /// with a `url` measured by the element of `elements` it names.
+    pub fn reach(filter: Filter, elements: []const FilterElement) f32 {
         return switch (filter) {
             .blur => |deviation| 3 * @abs(deviation),
             .drop_shadow => |cast| 3 * @abs(cast.blur) + @max(@abs(cast.offset.x), @abs(cast.offset.y)),
+            .url => |id| if (FilterElement.find(elements, id)) |element| reachOf(element.primitives, &.{}) else 0,
             else => 0,
         };
+    }
+
+    /// How far past what they filter `filters` draw, applied in order, in
+    /// logical pixels.
+    pub fn reachOf(filters: []const Filter, elements: []const FilterElement) f32 {
+        var total: f32 = 0;
+        for (filters) |filter| total += filter.reach(elements);
+        return total;
+    }
+
+    /// Whether each `url` of `filters` names an element of `elements`, so
+    /// that the list draws.
+    pub fn resolves(filters: []const Filter, elements: []const FilterElement) bool {
+        for (filters) |filter| switch (filter) {
+            .url => |id| if (FilterElement.find(elements, id) == null) return false,
+            else => {},
+        };
+        return true;
     }
 };
 
@@ -370,16 +407,18 @@ test "a distance adds its pixels to its share of the basis" {
 }
 
 test "a filter reaches past what it filters by three deviations of its blur" {
-    try std.testing.expectEqual(12, (Filter{ .blur = 4 }).reach());
-    try std.testing.expectEqual(11, (Filter{ .drop_shadow = .{ .offset = .{ .x = 2, .y = -5 }, .blur = 2 } }).reach());
-    try std.testing.expectEqual(0, (Filter{ .sepia = 1 }).reach());
-    try std.testing.expectEqual(0, (Filter{ .alpha_threshold = .{ .slope = 24, .intercept = -10 } }).reach());
+    try std.testing.expectEqual(12, (Filter{ .blur = 4 }).reach(&.{}));
+    try std.testing.expectEqual(11, (Filter{ .drop_shadow = .{ .offset = .{ .x = 2, .y = -5 }, .blur = 2 } }).reach(&.{}));
+    try std.testing.expectEqual(0, (Filter{ .sepia = 1 }).reach(&.{}));
 }
 
-test "an alpha threshold passes alpha through its line, clamped" {
-    const neck: AlphaThreshold = .{ .slope = 24, .intercept = -10 };
-    try std.testing.expectEqual(0, neck.apply(0.4));
-    try std.testing.expectApproxEqAbs(0.5, neck.apply(0.4375), 1e-6);
-    try std.testing.expectEqual(1, neck.apply(0.5));
-    try std.testing.expectEqual(0, neck.apply(0));
+test "a url() reaches as far as the primitives of the filter element it names, and one that names none draws nothing" {
+    const threshold: ColorMatrix = .{ .{ 1, 0, 0, 0, 0 }, .{ 0, 1, 0, 0, 0 }, .{ 0, 0, 1, 0, 0 }, .{ 0, 0, 0, 24, -10 } };
+    const elements = [_]FilterElement{.{ .id = "neck", .primitives = &.{ .{ .blur = 6.5 }, .{ .color_matrix = &threshold } } }};
+    const named = [_]Filter{ .{ .url = "neck" }, .{ .blur = 1 } };
+    try std.testing.expectEqual(22.5, Filter.reachOf(&named, &elements));
+    try std.testing.expect(Filter.resolves(&named, &elements));
+    const missing = [_]Filter{ .{ .blur = 1 }, .{ .url = "gone" } };
+    try std.testing.expect(!Filter.resolves(&missing, &elements));
+    try std.testing.expectEqual(null, FilterElement.find(&elements, "gone"));
 }

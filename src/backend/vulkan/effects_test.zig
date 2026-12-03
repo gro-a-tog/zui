@@ -1,9 +1,9 @@
 //! Effect groups drawn by this renderer and by `zui.software.Renderer`,
 //! and compared pixel by pixel: blurs, color functions, a backdrop blur, a
 //! mask, the shapes of a clip path and blend modes, then drop shadows and
-//! groups inside groups, then droplets joined by a blur and an alpha
-//! threshold, each in one window at two scales, and the same picture drawn
-//! again from the textures the layers kept.
+//! groups inside groups, then droplets joined by a filter element of a
+//! blur and a color matrix, each in one window at two scales, and the same
+//! picture drawn again from the textures the layers kept.
 //!
 //! The software renderer keeps a group's texture in floats, and this one in
 //! bytes, between the steps of its filters. The two are held to the
@@ -135,11 +135,13 @@ const Nested = struct {
     }
 };
 
-const neck = [_]style.Filter{ .{ .blur = 6.5 }, .{ .alpha_threshold = .{ .slope = 24, .intercept = -10 } } };
+const steep: style.paint.ColorMatrix = .{ .{ 1, 0, 0, 0, 0 }, .{ 0, 1, 0, 0, 0 }, .{ 0, 0, 1, 0, 0 }, .{ 0, 0, 0, 24, -10 } };
+const goo = [_]style.paint.FilterElement{.{ .id = "goo", .primitives = &.{ .{ .blur = 6.5 }, .{ .color_matrix = &steep } } }};
+const neck = [_]style.Filter{.{ .url = "goo" }};
 
-/// Two droplets through a blur and an alpha threshold, as Meniscus section
-/// 6.3 merges them: a pair close enough to join with a neck, and a pair far
-/// enough apart to stay two.
+/// Two droplets through a filter element of a blur and a color matrix that
+/// steepens alpha, which SVG calls a gooey filter: a pair close enough to
+/// join with a neck, and a pair far enough apart to stay two.
 const Droplets = struct {
     pub const Props = struct {};
 
@@ -249,17 +251,17 @@ test "drop shadows and groups inside groups match the software renderer's pictur
     }
 }
 
-test "a blur and an alpha threshold join droplets as the software renderer does, to within the threshold's slope of a step" {
+test "a filter element of a blur and a color matrix joins droplets as the software renderer does, to within the matrix's slope of a step" {
     var report: std.Io.Writer.Allocating = .init(gpa);
     defer report.deinit();
     var failed = false;
     for ([_]f32{ 1, 2 }) |scale| {
-        var window: zui.testing.Window = try .init(gpa, testing.io, Droplets, .{}, .{ .size = .{ .w = 400, .h = 140 }, .scale = scale, .background = .rgb(0xffffff) });
+        var window: zui.testing.Window = try .init(gpa, testing.io, Droplets, .{}, .{ .size = .{ .w = 400, .h = 140 }, .scale = scale, .background = .rgb(0xffffff), .filters = &goo });
         defer window.deinit();
         try window.frame();
         var name_buffer: [32]u8 = undefined;
         const difference = try compare(&window.core.scene, try std.mem.print(&name_buffer, "droplets-scale-{d}", .{scale}), 2, &report.writer);
-        // This renderer rounds the blur to a byte before the threshold,
+        // This renderer rounds the blur to a byte before the matrix,
         // whose slope of 24 makes one step of 255 into 24 along the edge
         // it draws. The rest of the picture keeps two steps.
         const size = window.core.scene.pixelSize();

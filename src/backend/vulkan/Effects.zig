@@ -495,7 +495,7 @@ pub fn plan(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, size: [2]u32,
                         .first_composite = 0,
                         .end_composite = 0,
                         .parent = parent,
-                        .records = if (parent == none) .first else recordsLayer(group, out.draws.items[parent].records),
+                        .records = if (parent == none) .first else recordsLayer(group, drawn.filters, out.draws.items[parent].records),
                     };
                     try planBackdrop(gpa, out, drawn, group, placement, size, shapes_base, &shelves, &draw);
                     try out.draws.append(gpa, draw);
@@ -551,13 +551,23 @@ fn appendRun(gpa: Allocator, out: *Plan, run: Run) Allocator.Error!void {
 /// leave its texture in another layer than `around`, so that its
 /// composite reads no image it draws into. A mask, which the walk meets
 /// later, may take one more step, which `planSteps` then makes up for.
-fn recordsLayer(group: *const scene.Group, around: Layer) Layer {
-    var steps: u32 = @intFromBool(group.clip_path != null);
-    for (group.filter) |filter| steps += switch (filter) {
+fn recordsLayer(group: *const scene.Group, elements: []const style.paint.FilterElement, around: Layer) Layer {
+    const steps = @as(u32, @intFromBool(group.clip_path != null)) + filterSteps(group.filter, elements);
+    return if (steps % 2 == 0) other(around) else around;
+}
+
+/// How many passes from one of the first two layers to the other the
+/// filters of `filters` take, as `appendFilters` makes them: none for a
+/// list that does not resolve, which draws no filter.
+fn filterSteps(filters: []const style.Filter, elements: []const style.paint.FilterElement) u32 {
+    if (!style.Filter.resolves(filters, elements)) return 0;
+    var steps: u32 = 0;
+    for (filters) |filter| steps += switch (filter) {
         .blur => 2,
+        .url => |id| filterSteps(style.paint.FilterElement.find(elements, id).?.primitives, &.{}),
         else => 1,
     };
-    return if (steps % 2 == 0) other(around) else around;
+    return steps;
 }
 
 /// The other of the first two layers.
@@ -594,10 +604,18 @@ fn texels(rect: scene.PixelRect, down: u32) [4]u16 {
 /// drop shadow takes a second home from `shelves`, and draws nothing when
 /// none fits or when it reads the third layer, as the first filter of a
 /// backdrop does.
-fn appendFilters(gpa: Allocator, out: *Plan, filters: []const style.Filter, scale: f32, source: scene.PixelRect, from: Layer, home: scene.PixelRect, shelves: *Shelves) Allocator.Error!struct { Layer, scene.PixelRect } {
+fn appendFilters(gpa: Allocator, out: *Plan, filters: []const style.Filter, elements: []const style.paint.FilterElement, scale: f32, source: scene.PixelRect, from: Layer, home: scene.PixelRect, shapes_base: u32, shelves: *Shelves) Allocator.Error!struct { Layer, scene.PixelRect } {
     var at = from;
     var reads = source;
+    // A list that names an element the window lacks draws no filter,
+    // filter-effects-1 §FilterProperty.
+    if (!style.Filter.resolves(filters, elements)) return .{ at, reads };
     for (filters) |filter| {
+        if (filter == .url) {
+            const element = style.paint.FilterElement.find(elements, filter.url).?;
+            at, reads = try appendFilters(gpa, out, element.primitives, &.{}, scale, reads, at, home, shapes_base, shelves);
+            continue;
+        }
         if (filter == .drop_shadow) {
             if (at == .third) continue;
             at, reads = try appendDropShadow(gpa, out, filter.drop_shadow, scale, reads, at, home, shelves) orelse continue;
@@ -623,15 +641,20 @@ fn appendFilters(gpa: Allocator, out: *Plan, filters: []const style.Filter, scal
                         .opacity => |v| .{ 6, v },
                         .saturate => |v| .{ 7, v },
                         .sepia => |v| .{ 8, v },
-                        .alpha_threshold => |line| .{ 9, line.slope },
-                        .blur, .drop_shadow => unreachable,
+                        .color_matrix => .{ 9, 0 },
+                        .blur, .drop_shadow, .url => unreachable,
                     };
                     const bits: u32 = @bitCast(amount);
-                    // An alpha threshold's intercept rides in the last
-                    // slot in 256ths, signed, which holds Meniscus's -10
-                    // exactly.
-                    const intercept: i16 = if (filter == .alpha_threshold) @intFromFloat(std.math.clamp(@round(filter.alpha_threshold.intercept * 256), -32768, 32767)) else 0;
-                    pass.b = .{ @truncate(bits), @truncate(bits >> 16), id, @bitCast(intercept) };
+                    pass.b = .{ @truncate(bits), @truncate(bits >> 16), id, 0 };
+                    // A color matrix's twenty numbers go after the shapes,
+                    // its four rows and then its constants, and the pass
+                    // names where they start.
+                    if (filter == .color_matrix) {
+                        const m = filter.color_matrix;
+                        pass.b[3] = @intCast(shapes_base + out.shapes.items.len);
+                        for (m) |matrix_row| try out.shapes.append(gpa, matrix_row[0..4].*);
+                        try out.shapes.append(gpa, .{ m[0][4], m[1][4], m[2][4], m[3][4] });
+                    }
                 },
             }
             try out.passes.append(gpa, pass);
@@ -770,8 +793,7 @@ fn planBackdrop(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, group: *c
     draw.first_backdrop = @intCast(out.steps.items.len);
     defer draw.end_backdrop = @intCast(out.steps.items.len);
     if (group.backdrop_filter.len == 0) return;
-    var reach: f32 = 0;
-    for (group.backdrop_filter) |filter| reach += filter.reach();
+    const reach = style.Filter.reachOf(group.backdrop_filter, drawn.filters);
     const box: geometry.Rect = .{ .x = group.box.x + placement.offset.x, .y = group.box.y + placement.offset.y, .w = group.box.w, .h = group.box.h };
     const grown: geometry.Rect = .{ .x = box.x - reach, .y = box.y - reach, .w = box.w + 2 * reach, .h = box.h + 2 * reach };
     const around: ?Draw = if (draw.parent != none) out.draws.items[draw.parent] else null;
@@ -784,7 +806,7 @@ fn planBackdrop(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, group: *c
     const into: ?Layer = if (around) |outer| outer.records else null;
     const behind = if (around) |outer| shifted(rect, outer) else rect;
     try out.steps.append(gpa, .{ .what = .copy_behind, .to = into, .rect = behind });
-    var result, const holds = try appendFilters(gpa, out, group.backdrop_filter, drawn.scale, behind, .third, home, shelves);
+    var result, const holds = try appendFilters(gpa, out, group.backdrop_filter, drawn.filters, drawn.scale, behind, .third, home, shapes_base, shelves);
     if (into) |layer| if (result == layer) {
         result = try appendCopy(gpa, out, drawn.scale, result, holds);
     };
@@ -808,7 +830,7 @@ fn planSteps(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, group: *cons
     var draw = out.draws.items[index];
     const home = draw.home;
     draw.first_step = @intCast(out.steps.items.len);
-    var at, _ = try appendFilters(gpa, out, group.filter, scale, home, draw.records, home, shelves);
+    var at, _ = try appendFilters(gpa, out, group.filter, drawn.filters, scale, home, draw.records, home, shapes_base, shelves);
     if (group.clip_path != null or draw.has_mask) {
         const box: geometry.Rect = .{ .x = group.box.x + placement.offset.x, .y = group.box.y + placement.offset.y, .w = group.box.w, .h = group.box.h };
         const shift: [2]f32 = .{ @as(f32, @floatFromInt(home.x)) - @as(f32, @floatFromInt(draw.rect.x)), @as(f32, @floatFromInt(home.y)) - @as(f32, @floatFromInt(draw.rect.y)) };

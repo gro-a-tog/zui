@@ -2938,35 +2938,37 @@ const Values = struct {
         };
     }
 
-    /// The two numbers of zui's `alpha-threshold(<slope> <intercept>)`,
-    /// and its close, as `style.paint.AlphaThreshold` names them.
-    fn alphaThreshold(v: *Values) ?style.paint.AlphaThreshold {
-        const slope = v.next() orelse return null;
-        if (slope.tag != .number) return null;
-        const intercept = v.next() orelse return null;
-        if (intercept.tag != .number or !v.isClose()) return null;
-        return .{
-            .slope = @floatCast(tokenizer.numberValue(v.textOf(slope))),
-            .intercept = @floatCast(tokenizer.numberValue(v.textOf(intercept))),
+    /// The id of the filter element that `url(#id)` names, as a slice of
+    /// the sheet, from an unquoted `url` token or a quoted `url(` function.
+    /// Null for a URL that names a document, which no element of zui's
+    /// window is in.
+    fn filterUrl(v: *Values, token: Token) ?[]const u8 {
+        const url = if (token.tag == .url) v.urlOf(token) orelse return null else quoted: {
+            const string = v.next() orelse return null;
+            if (string.tag != .string or !v.isClose()) return null;
+            break :quoted unquoted(v.textOf(string)) orelse return null;
         };
+        if (url.len < 2 or url[0] != '#') return null;
+        return url[1..];
     }
 
     /// The functions of a `filter` or a `backdrop-filter`, into `out`, in
-    /// order, as filter-effects-1 §filter-functions reads them, or null for
-    /// a function zui does not read. A function with no argument takes its
-    /// initial amount.
+    /// order, as filter-effects-1 §filter-functions reads them, each a
+    /// function or a `url()` of a filter element, or null for a function
+    /// zui does not read. A function with no argument takes its initial
+    /// amount.
     fn filters(v: *Values, out: []style.Filter) ?[]style.Filter {
         var len: usize = 0;
         while (v.next()) |token| {
-            if (token.tag != .function or len == out.len) return null;
+            if ((token.tag != .function and token.tag != .url) or len == out.len) return null;
             const name = v.textOf(token);
             if (tokenizer.eqlKeyword(name, "drop-shadow(")) {
                 out[len] = .{ .drop_shadow = v.dropShadow() orelse return null };
                 len += 1;
                 continue;
             }
-            if (tokenizer.eqlKeyword(name, "alpha-threshold(")) {
-                out[len] = .{ .alpha_threshold = v.alphaThreshold() orelse return null };
+            if (token.tag == .url or tokenizer.eqlKeyword(name, "url(")) {
+                out[len] = .{ .url = v.filterUrl(token) orelse return null };
                 len += 1;
                 continue;
             }
@@ -5527,7 +5529,8 @@ test "border styles, outlines, blend modes and filters map as css-backgrounds-3,
         \\.soft { filter: blur(4px) brightness(150%) hue-rotate(0.25turn) grayscale() }
         \\.frost { backdrop-filter: blur(6px) saturate(2) }
         \\.plain { filter: none }
-        \\.neck { filter: blur(6.5px) alpha-threshold(24 -10) }
+        \\.neck { filter: url(#neck) blur(2px) }
+        \\.quoted { filter: url("#neck") }
     );
     try std.testing.expectEqual(0, compiled.unmapped.len);
     try std.testing.expectEqual(style.BorderStyles.all(.dashed), compiled.class("dashed").box.border.styles.?);
@@ -5538,9 +5541,12 @@ test "border styles, outlines, blend modes and filters map as css-backgrounds-3,
     try std.testing.expectEqualSlices(style.Filter, &.{ .{ .blur = 4 }, .{ .brightness = 1.5 }, .{ .hue_rotate = 90 }, .{ .grayscale = 1 } }, compiled.class("soft").box.filter.?);
     try std.testing.expectEqualSlices(style.Filter, &.{ .{ .blur = 6 }, .{ .saturate = 2 } }, compiled.class("frost").box.backdrop_filter.?);
     try std.testing.expectEqual(0, compiled.class("plain").box.filter.?.len);
-    try std.testing.expectEqualSlices(style.Filter, &.{ .{ .blur = 6.5 }, .{ .alpha_threshold = .{ .slope = 24, .intercept = -10 } } }, compiled.class("neck").box.filter.?);
-    // An alpha threshold with one number is not one zui reads.
-    try std.testing.expectEqual(1, (comptime sheet(".short { filter: alpha-threshold(24) }")).unmapped.len);
+    const neck = compiled.class("neck").box.filter.?;
+    try std.testing.expectEqualStrings("neck", neck[0].url);
+    try std.testing.expectEqual(style.Filter{ .blur = 2 }, neck[1]);
+    try std.testing.expectEqualStrings("neck", compiled.class("quoted").box.filter.?[0].url);
+    // A URL of another document names no element of the window.
+    try std.testing.expectEqual(1, (comptime sheet(".far { filter: url(filters.svg#neck) }")).unmapped.len);
 }
 
 /// Checks a class of `.a` with `.b` over it, as the test below compiles

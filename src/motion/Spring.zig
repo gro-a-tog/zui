@@ -369,11 +369,11 @@ test "a tighter tolerance settles later" {
     }
 }
 
-test "a curve is the closed form Meniscus gives for its press" {
-    // Meniscus section 6.2: ω = 13 rad/s and a damping of 5.5 a second, so
-    // a stiffness of 13² + 5.5² and a drag of 11 for a mass of one. Its
-    // release, q = e^(−5.5t)·cos(13t), starts toward rest at 5.5 a second,
-    // which cancels the sine of a spring released from standing still.
+test "a curve is the closed form of the spring it names, sampled at every hundredth of a second" {
+    // A mass of one on a stiffness of 13² + 5.5² with a drag of 11 swings at
+    // 13 radians a second inside an envelope of e^(−5.5t). Released toward
+    // rest at 5.5 a second, its sine cancels, and what is left of the change
+    // is q = e^(−5.5t)·cos(13t), as WebKit's SpringSolver gives it.
     const curve: Curve = .{ .spring = .{ .stiffness = 199.25, .damping = 11 }, .velocity = 5.5, .seconds = 1.2 };
     for (0..120) |hundredth| {
         const t = @as(f32, @floatFromInt(hundredth)) / 100;
@@ -381,8 +381,8 @@ test "a curve is the closed form Meniscus gives for its press" {
         const expected: f32 = if (hundredth == 0) 0 else 1 - q;
         try std.testing.expectApproxEqAbs(expected, curve.at(t / curve.seconds), 1e-5);
     }
-    // The first swing past rest is about 29% of the squash, as Meniscus
-    // says, and a duration's end holds the end.
+    // Its first swing passes the end by about 29% of the change, and the
+    // end of its duration holds the end.
     try std.testing.expectApproxEqAbs(@as(f32, 1.2852), curve.at(0.2 / 1.2), 1e-4);
     try std.testing.expectEqual(@as(f32, 1), curve.at(1));
 }
