@@ -5320,6 +5320,7 @@ test "fading a record scales the alpha of each of its colors and nothing else" {
 test {
     _ = layers;
     _ = @import("scene/shadows_test.zig");
+    _ = @import("scene/gradients_test.zig");
 }
 
 const testing = std.testing;

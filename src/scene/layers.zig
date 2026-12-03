@@ -455,7 +455,11 @@ pub fn place(stops: []const style.Stop, basis: f32, out: []f32) []f32 {
 fn appendGradient(gpa: Allocator, records: *std.ArrayList(Record), image: style.paint.Image, tile: Rect, pieces: []const Piece) Allocator.Error!void {
     const stops = stopsOf(image);
     if (stops.len == 0) return;
-    if (pieces.len > 1) try records.ensureUnusedCapacity(gpa, pieces.len * @max(stops.len, 2));
+    // `appendLayer` makes room for one piece of each tile. A tile split in
+    // pieces needs more, and this asks with the call `appendLayer` makes,
+    // since a new call of `ensureUnusedCapacity` took it out of line in
+    // `paintText` and cost the benchmark's `small text` 1.8%.
+    if (pieces.len > 1) try records.ensureTotalCapacity(gpa, records.items.len + pieces.len * @max(stops.len, 2));
     var positions: [max_stops]f32 = undefined;
     var shape: Record.Ramp.Shape = undefined;
     var origin: geometry.Point = undefined;
