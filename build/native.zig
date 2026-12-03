@@ -2,36 +2,6 @@
 
 const std = @import("std");
 
-/// The programs under `examples/`. Each is `examples/<name>.zig`, and the
-/// step `example-<name>` builds it into `zig-out/bin/example-<name>`.
-const examples = [_][]const u8{
-    "boxes",
-    "cards",
-    "chat",
-    "clock",
-    "counter",
-    "drag",
-    "field",
-    "focus",
-    "glass",
-    "icons",
-    "images",
-    "inspector",
-    "menu",
-    "notes",
-    "panel",
-    "paragraph",
-    "paths",
-    "popup",
-    "scroll",
-    "sheet",
-    "styled",
-    "table",
-    "todo",
-    "window",
-    "worker",
-};
-
 pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) void {
     // The backend's own code runs only against a compositor and a GPU. The
     // loop it plugs into is tested in the core, on the testing backend.
@@ -39,7 +9,9 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
     addScreenReader(b, zui, test_step);
     @import("portal.zig").add(b, zui, test_step);
 
-    for (examples) |name| {
+    // A project that fetches zui has no examples/, since .paths of
+    // build.zig.zon leaves it out, and gets no example steps.
+    for (exampleNames(b, "examples") orelse &.{}) |name| {
         const exe = b.addExecutable(.{
             .name = b.fmt("example-{s}", .{name}),
             .root_module = b.createModule(.{
@@ -74,6 +46,37 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
         }),
     });
     b.step("test-todo", "Run the test of examples/todo.zig, which opens no window").dependOn(&@import("tests.zig").run(b, todo_test).step);
+}
+
+/// The programs in `directory`, a path from the build root: the name of
+/// each `.zig` file there, sorted, so that the steps are the same on every
+/// machine. Null when the directory is missing. Each is `<name>.zig`, and
+/// the step `example-<name>` builds it into `zig-out/bin/example-<name>`.
+/// An example is added by adding its file, and no list names it by hand, as
+/// `pageNames` in build/reftest.zig lists the reference pages.
+fn exampleNames(b: *std.Build, directory: []const u8) ?[]const []const u8 {
+    const io = b.graph.io;
+    var dir = b.root.openDir(io, directory, .{ .iterate = true }) catch |err| switch (err) {
+        error.FileNotFound => return null,
+        else => std.debug.panic("unable to open the examples in {s}: {t}", .{ directory, err }),
+    };
+    defer dir.close(io);
+    // An example added, removed or renamed there configures the build again.
+    b.dependOnDirectoryMetadata(b.path(directory));
+
+    var names: std.ArrayList([]const u8) = .empty;
+    var it = dir.iterate();
+    while (it.next(io) catch |err| std.debug.panic("unable to list {s}: {t}", .{ directory, err })) |entry| {
+        if (entry.kind != .file) continue;
+        const name = std.mem.cutSuffix(u8, entry.name, ".zig") orelse continue;
+        names.append(b.allocator, b.graph.dupeString(name)) catch @panic("OOM");
+    }
+    std.mem.sort([]const u8, names.items, {}, lessThan);
+    return names.items;
+}
+
+fn lessThan(_: void, a: []const u8, b: []const u8) bool {
+    return std.mem.lessThan(u8, a, b);
 }
 
 /// The screen reader provider and the D-Bus client under it. Their own
