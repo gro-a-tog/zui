@@ -239,13 +239,17 @@ fn findIn(comptime is_flat: bool, comptime inlined: bool, noalias views: *const 
     const tape = &views.tape[index];
     // A tape that positions an element has a list of transforms too, so a
     // tape with neither pays for one test. So does a tape with a paragraph.
-    if (!is_flat and !inlined and tape.transforms != null) {
-        const segment = views.segment[index];
-        if (segment < drawn.spatial.items.len and drawn.spatial.items[segment].planes.items.len != 0) {
-            return findSpatial(views, drawn, index, point, wanted, scale);
+    // A view drawn flat inside a plane is hit in the order of its stacking
+    // contexts too, but none of its own 3D contexts is drawn.
+    if (!inlined and tape.transforms != null) {
+        if (!is_flat) {
+            const segment = views.segment[index];
+            if (segment < drawn.spatial.items.len and drawn.spatial.items[segment].planes.items.len != 0) {
+                return findSpatial(views, drawn, index, point, wanted, scale);
+            }
         }
         if (isStacked(tape)) return findStacked(views, drawn, index, point, wanted, scale);
-        if (tape.declaredParagraphs().len != 0) return findInline(views, drawn, index, point, wanted, scale);
+        if (!is_flat and tape.declaredParagraphs().len != 0) return findInline(views, drawn, index, point, wanted, scale);
     }
     const nodes = tape.nodes.slice();
     const rects = nodes.items(.rect);
@@ -445,6 +449,7 @@ fn isStacked(tape: *const Tape) bool {
 /// it.
 noinline fn findSpatial(views: *const Views, drawn: *const scene.Scene, index: u32, point: Point, wanted: Tape.Target.Flags, scale: f32) ?Hit {
     const tape = &views.tape[index];
+    if (isStacked(tape)) return findStackedSpatial(views, drawn, index, point, wanted, scale);
     const spatial = &drawn.spatial.items[views.segment[index]];
     const declared = tape.declaredTransforms();
     const nodes = tape.nodes.slice();
@@ -460,7 +465,7 @@ noinline fn findSpatial(views: *const Views, drawn: *const scene.Scene, index: u
     while (i != 0) {
         i -= 1;
         const node = targets[i].node;
-        if (!targets[i].flags.hasAny(wanted) or planeAround(declared, ends, node) != Tape.Transform.none) continue;
+        if (!targets[i].flags.hasAny(wanted) or position.planeAround(declared, ends, node) != Tape.Transform.none) continue;
         const at = reacher.reach(node) orelse continue;
         if (contains(rects[node], at)) {
             best = .{ .view = index, .target = @intCast(i) };
@@ -491,7 +496,7 @@ noinline fn findSpatial(views: *const Views, drawn: *const scene.Scene, index: u
     var under: ?Hit = null;
     for (views.children[index].items) |child| {
         const slot = views.slot[child];
-        if (slot < lowest_slot or planeAround(declared, ends, slot) != Tape.Transform.none) continue;
+        if (slot < lowest_slot or position.planeAround(declared, ends, slot) != Tape.Transform.none) continue;
         const inside = slotPoint(tape, slot, reach(tape, slot, point, scale) orelse continue) orelse continue;
         if (findIn(false, false, views, drawn, child, inside, wanted, scale)) |hit| {
             under = hit;
@@ -499,6 +504,77 @@ noinline fn findSpatial(views: *const Views, drawn: *const scene.Scene, index: u
         }
     }
     return under orelse best;
+}
+
+/// `findSpatial` for a view whose last paint followed its stacking
+/// contexts, as `findAmong` hits one with no plane: the element hit is the
+/// one with the highest place in the order of that paint, among its
+/// elements that no plane holds, the views mounted where no plane holds
+/// them and what the views in its slots handed it there, and each 3D
+/// context, which stands at its root's place. A plane makes a stacking
+/// context, so what it draws takes up the places right after its root's,
+/// and nothing outside it comes between.
+fn findStackedSpatial(views: *const Views, drawn: *const scene.Scene, index: u32, point: Point, wanted: Tape.Target.Flags, scale: f32) ?Hit {
+    const tape = &views.tape[index];
+    const spatial = &drawn.spatial.items[views.segment[index]];
+    const scratch = tape.positionScratch().?;
+    const rank = scratch.rank.items;
+    const declared = tape.declaredTransforms();
+    const nodes = tape.nodes.slice();
+    const rects = nodes.items(.rect);
+    const ends = nodes.items(.end);
+    const has_lifts = scratch.lifts.items.len != 0;
+    const none = Tape.Transform.none;
+
+    var best: ?Hit = null;
+    var best_place: u32 = 0;
+    for (tape.targets.items, 0..) |target, i| {
+        if (!target.flags.hasAny(wanted)) continue;
+        const place = rank[target.node];
+        if (place == position.none or (best != null and place < best_place)) continue;
+        if (has_lifts and scratch.liftOf(ends, target.node) != position.none) continue;
+        if (position.planeAround(declared, ends, target.node) != none) continue;
+        const at = position.reach(tape, target.node, point, scale) orelse continue;
+        if (contains(rects[target.node], at)) {
+            best = .{ .view = index, .target = @intCast(i) };
+            best_place = place;
+        }
+    }
+    for (spatial.contexts.items, 0..) |context, c| {
+        const root = nodeOfPlane(declared, context.root) orelse continue;
+        const place = rank[root];
+        if (place == position.none or (best != null and place < best_place)) continue;
+        // The clips that apply to the root move what the context draws, and
+        // cut it.
+        const moved = position.reach(tape, root, point, scale) orelse continue;
+        if (findInContext(views, drawn, index, spatial, @intCast(c), moved, wanted, scale)) |found| {
+            best = found;
+            best_place = place;
+        }
+    }
+    for (views.children[index].items) |child| {
+        const slot = views.slot[child];
+        const place = rank[slot];
+        if (place == position.none or (best != null and place < best_place)) continue;
+        if (has_lifts and scratch.liftOf(ends, slot) != position.none) continue;
+        if (position.planeAround(declared, ends, slot) != none) continue;
+        const inside = slotPoint(tape, slot, position.reach(tape, slot, point, scale) orelse continue) orelse continue;
+        if (findIn(false, false, views, drawn, child, inside, wanted, scale)) |found| {
+            best = found;
+            best_place = place;
+        }
+    }
+    for (scratch.proxy_rank.items, scratch.proxies.items, 0..) |place, proxy, p| {
+        if (place == position.none or (best != null and place < best_place)) continue;
+        if (has_lifts and (scratch.liftOf(ends, proxy.node) != position.none or scratch.isHanded(@intCast(p)))) continue;
+        // A `fixed` element a view handed stands outside every plane.
+        if (!proxy.is_fixed and position.planeAround(declared, ends, proxy.node) != none) continue;
+        if (findProxy(views, drawn, index, @intCast(p), point, wanted, scale)) |found| {
+            best = found;
+            best_place = place;
+        }
+    }
+    return best;
 }
 
 /// The element of view `index` drawn in front at `point` in 3D context
@@ -553,6 +629,7 @@ fn findInContext(views: *const Views, drawn: *const scene.Scene, index: u32, spa
 /// views mounted in it.
 fn findInPlane(views: *const Views, drawn: *const scene.Scene, index: u32, spatial: *const scene.Spatial, plane: u32, device: Point, local: Point, wanted: Tape.Target.Flags, scale: f32) ?Hit {
     const tape = &views.tape[index];
+    if (isStacked(tape)) return findInStackedPlane(views, drawn, index, spatial, plane, device, local, wanted, scale);
     const declared = tape.declaredTransforms();
     const nodes = tape.nodes.slice();
     const rects = nodes.items(.rect);
@@ -591,6 +668,64 @@ fn findInPlane(views: *const Views, drawn: *const scene.Scene, index: u32, spati
     return if (own) |target| .{ .view = index, .target = target } else null;
 }
 
+/// `findInPlane` for a view whose last paint followed its stacking
+/// contexts: the element hit is the one with the highest place in the
+/// order of that paint among those the plane draws, each moved and cut by
+/// the clips and sticky offsets inside its plane that apply to it, and
+/// what the views in the plane's slots handed it stands at the place that
+/// paint gave it.
+fn findInStackedPlane(views: *const Views, drawn: *const scene.Scene, index: u32, spatial: *const scene.Spatial, plane: u32, device: Point, local: Point, wanted: Tape.Target.Flags, scale: f32) ?Hit {
+    const tape = &views.tape[index];
+    const scratch = tape.positionScratch().?;
+    const rank = scratch.rank.items;
+    const declared = tape.declaredTransforms();
+    const planes = spatial.planes.items;
+    const nodes = tape.nodes.slice();
+    const rects = nodes.items(.rect);
+    const ends = nodes.items(.end);
+    const element = nodeOfPlane(declared, plane) orelse return null;
+    var best: ?Hit = null;
+    var best_place: u32 = 0;
+    for (tape.targets.items, 0..) |target, i| {
+        if (target.node < element) continue;
+        if (target.node >= ends[element]) break;
+        if (!target.flags.hasAny(wanted)) continue;
+        const place = rank[target.node];
+        if (place == position.none or (best != null and place < best_place)) continue;
+        const at = pointIn(planes, declared, ends, plane, target.node, device, local) orelse continue;
+        const reached = position.reachWithin(tape, target.node, at.point, scale, at.element) orelse continue;
+        if (contains(rects[target.node], reached)) {
+            best = .{ .view = index, .target = @intCast(i) };
+            best_place = place;
+        }
+    }
+    for (views.children[index].items) |child| {
+        const slot = views.slot[child];
+        if (slot < element or slot >= ends[element]) continue;
+        const place = rank[slot];
+        if (place == position.none or (best != null and place < best_place)) continue;
+        const at = pointIn(planes, declared, ends, plane, slot, device, local) orelse continue;
+        const inside = slotPoint(tape, slot, position.reachWithin(tape, slot, at.point, scale, at.element) orelse continue) orelse continue;
+        if (findIn(true, false, views, drawn, child, inside, wanted, scale)) |found| {
+            best = found;
+            best_place = place;
+        }
+    }
+    for (scratch.proxy_rank.items, scratch.proxies.items) |place, proxy| {
+        if (proxy.is_fixed or proxy.node < element or proxy.node >= ends[element]) continue;
+        if (place == position.none or (best != null and place < best_place)) continue;
+        const at = pointIn(planes, declared, ends, plane, proxy.node, device, local) orelse continue;
+        const reached = position.reachWithin(tape, proxy.node, at.point, scale, at.element) orelse continue;
+        const in_slot = slotPoint(tape, proxy.node, reached) orelse continue;
+        const child = nodes.items(.payload)[proxy.node];
+        if (findHand(views, drawn, child, proxy.hand, .{ .x = in_slot.x - proxy.origin.x, .y = in_slot.y - proxy.origin.y }, wanted, scale)) |found| {
+            best = found;
+            best_place = place;
+        }
+    }
+    return best;
+}
+
 /// A point in the plane that draws an element, and that plane's element.
 const InPlane = struct {
     point: Point,
@@ -605,7 +740,7 @@ const InPlane = struct {
 /// it that shows. Null when the element is drawn in a piece of its own, or
 /// in a plane that hides its back while it shows it.
 fn pointIn(planes: []const scene.Plane, declared: []const Tape.Transform, ends: []const u32, plane: u32, node: u32, device: Point, local: Point) ?InPlane {
-    const inner = planeAround(declared, ends, node);
+    const inner = position.planeAround(declared, ends, node);
     if (inner == Tape.Transform.none) return null;
     var record = inner;
     while (declared[record].plane != plane) {
@@ -659,24 +794,6 @@ fn showsHiddenBack(planes: []const scene.Plane, plane: u32) bool {
         accumulated = planes[at].matrix().times(accumulated);
     }
     return accumulated.showsBack();
-}
-
-/// The 3D record of the innermost element with a plane whose element holds
-/// the element at `node`, the element itself included, or `none`.
-fn planeAround(declared: []const Tape.Transform, ends: []const u32, node: u32) u32 {
-    const after = std.sort.upperBound(Tape.Transform, declared, node, orderTransform);
-    if (after == 0) return Tape.Transform.none;
-    var record: u32 = @intCast(after - 1);
-    while (record != Tape.Transform.none) {
-        const around = declared[record];
-        if (around.role != .none and node < ends[around.node]) return record;
-        record = around.outer;
-    }
-    return Tape.Transform.none;
-}
-
-fn orderTransform(node: u32, transform: Tape.Transform) std.math.Order {
-    return std.math.order(node, transform.node);
 }
 
 /// The element whose plane is `plane`, as its view's last paint numbered
@@ -833,7 +950,7 @@ fn pointAmongRects(views: *const Views, drawn: *const scene.Scene, index: u32, n
     if (segment < drawn.spatial.items.len and drawn.spatial.items[segment].planes.items.len != 0) {
         const declared = tape.declaredTransforms();
         const ends = tape.nodes.items(.end);
-        const record = planeAround(declared, ends, node);
+        const record = position.planeAround(declared, ends, node);
         if (record != Tape.Transform.none) {
             const planes = drawn.spatial.items[segment].planes.items;
             const plane = declared[record].plane;
@@ -856,6 +973,9 @@ fn pointAmongRects(views: *const Views, drawn: *const scene.Scene, index: u32, n
 /// move the element at `node`, all together, as `reachWithin` moves a point
 /// with no clip to leave it out.
 fn shiftWithin(tape: *const Tape, node: u32, scale: f32, outermost: u32) Point {
+    if (tape.positionScratch()) |positions| {
+        if (positions.records.items.len != 0) return position.shiftWithin(tape, node, scale, outermost);
+    }
     const clips = tape.clips.items;
     if (clips.len == 0) return .{};
     var total: Point = .{};

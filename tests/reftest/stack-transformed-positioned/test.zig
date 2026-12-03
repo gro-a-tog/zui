@@ -10,8 +10,6 @@
 const zui = @import("zui");
 const style = zui.style;
 
-pub const known_difference = "A tape with a transform paints in declaration order and takes no transformed element for a containing block, so the blue box paints over the red one, both boxes are placed against the page and the purple one against the window, and the sticky header inside the transformed box draws nothing. .audit/probes/layering/README.md has it.";
-
 fn px(length: f32) style.Length {
     return .{ .fixed = length };
 }

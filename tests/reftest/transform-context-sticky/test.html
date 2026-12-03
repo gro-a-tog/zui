@@ -1,0 +1,32 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+div { display: block; box-sizing: border-box; flex-shrink: 0; }
+.row { display: flex; flex-direction: row; align-items: flex-start; }
+.list { width: 140px; height: 120px; margin: 10px; overflow: hidden; background: #f1f5f9; }
+.head { position: sticky; height: 20px; background: #fdba74; }
+.item { height: 30px; }
+.a { background: #93c5fd; }
+.b { background: #86efac; }
+</style>
+<div class="row">
+  <div style="width: 160px; height: 200px; margin: 20px; background: #e5e7eb; transform: scale(0.5)">
+    <div class="list" id="first">
+      <div class="head" style="top: 0"></div>
+      <div class="item a"></div><div class="item b"></div><div class="item a"></div><div class="item b"></div><div class="item a"></div><div class="item b"></div>
+    </div>
+  </div>
+  <div style="width: 160px; height: 200px; margin: 20px; background: #e5e7eb; transform: rotate(180deg)">
+    <div class="list" id="second">
+      <div class="head" style="top: 10px"></div>
+      <div class="item a"></div><div class="item b"></div><div class="item a"></div><div class="item b"></div><div class="item a"></div><div class="item b"></div>
+    </div>
+  </div>
+</div>
+<script>
+document.querySelector("#first").scrollTop = 50;
+document.querySelector("#second").scrollTop = 70;
+</script>
