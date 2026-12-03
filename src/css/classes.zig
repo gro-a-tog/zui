@@ -1433,7 +1433,7 @@ const Builder = struct {
                 .none => return .look,
             };
             const own = (box.shadow orelse return .look) orelse return .look;
-            if (box.more_shadows) |more| if (more.len != 0) return .look;
+            if (box.more_shadows) |more| if (more != null) return .look;
             if (!std.meta.eql(own.offset, shadow.offset) or own.blur != shadow.blur or own.spread != shadow.spread or own.inset != shadow.inset) return .look;
             look.shadow_color = shadow.color;
         } else if (eql(u8, property, "border")) {
@@ -1502,11 +1502,13 @@ const Builder = struct {
             switch (values.shadow() orelse return false) {
                 .shadows => |list| {
                     box.shadow = @as(?style.Shadow, list.first);
-                    box.more_shadows = list.more;
+                    // The builder runs in the compiler, so the group is a
+                    // constant that outlives every body.
+                    box.more_shadows = if (list.more.len == 0) @as(?*const style.Shadows, null) else &.{ .list = list.more };
                 },
                 .none => {
                     box.shadow = @as(?style.Shadow, null);
-                    box.more_shadows = &.{};
+                    box.more_shadows = @as(?*const style.Shadows, null);
                 },
             }
         } else if (eql(u8, property, "opacity")) {
@@ -4756,7 +4758,7 @@ test "box-shadow maps a list of outer and inset shadows with their colors, and l
     // The first shadow of a list is `shadow`, and the rest follow it.
     const two = app.class("two").box;
     try std.testing.expectEqual(style.Shadow{ .offset = .{ .y = 1 }, .blur = 2, .color = .rgb(0x000000) }, two.shadow.?.?);
-    try std.testing.expectEqualSlices(style.Shadow, &.{.{ .offset = .{ .x = 2, .y = 2 }, .blur = 4, .spread = 1, .color = .rgb(0xff0000), .inset = true }}, two.more_shadows.?);
+    try std.testing.expectEqualSlices(style.Shadow, &.{.{ .offset = .{ .x = 2, .y = 2 }, .blur = 4, .spread = 1, .color = .rgb(0xff0000), .inset = true }}, two.more_shadows.?.?.list);
     // A shadow with no color takes the class's own, and waits for the
     // cascade in a class that sets none.
     const inked: style.Shadow = .{ .offset = .{ .y = 1 }, .blur = 2, .color = .rgb(0x654321) };

@@ -1576,6 +1576,8 @@ pub fn valueOf(property: Style.Property, named: classes.Compiled.Named) ?Style.V
     return switch (property) {
         .background => .{ .color = box.background orelse return null },
         .gradient => .{ .gradient = box.gradient orelse return null },
+        // A box holds its further shadows behind a pointer, and a style as a list.
+        .more_shadows => .of([]const style.Shadow, if (box.more_shadows orelse return null) |shadows| shadows.list else &.{}),
         .border_widths => .{ .edges = box.border.widths orelse return null },
         .border_color => .{ .color = box.border.color orelse return null },
         // `currentcolor` in `color` is the inherited color, which a class

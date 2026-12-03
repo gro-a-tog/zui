@@ -1935,4 +1935,5 @@ test {
     _ = @import("software_test.zig");
     _ = @import("space_test.zig");
     _ = @import("effects_test.zig");
+    _ = @import("gradient_test.zig");
 }

@@ -5,12 +5,14 @@
 //!
 //! A gradient of n stops is n - 1 ramp records over each tile, as
 //! `scene.Record.Ramp` says, with its stops placed by css-images-3
-//! §color-stop-fixup. A tile cut by the box it paints in keeps the corners
-//! of that box where its own corners meet them. A picture's tiles are cut
-//! to that box's rectangle, and each of its records holds that box and its
-//! radii, as `scene.Record.cutBy` says, so that the box's corners round
-//! every tile they reach, as css-backgrounds-3 §corner-clipping clips a
-//! background once and not each tile.
+//! §color-stop-fixup. The box a layer paints in clips it to its corners'
+//! curves, as css-backgrounds-3 §corner-clipping clips a background once
+//! and not each tile. A tile cut by that box keeps the box's corners where
+//! its own corners meet them and are round enough to hold the curve. A tile
+//! that reaches into a curve some other way is drawn in pieces, one for
+//! each corner it reaches, each cut by its corner as `scene.Record.Ramp.Cut`
+//! says. A picture's tiles are cut to that box's rectangle, and each of its
+//! records holds that box and its radii, as `scene.Record.cutBy` says.
 //!
 //! A namespace of functions over the records list of a segment, as
 //! `image/element.zig` is.
@@ -47,6 +49,9 @@ pub const Boxes = struct {
     widths: geometry.Edges,
     /// The widths of the padding inside the border.
     padding_widths: geometry.Edges,
+    /// The border box as `background-clip: border-box` clips a layer to
+    /// it, which `shrunk` moves in.
+    border_clip: Rect,
 
     /// The boxes of an element whose border box is `rect`, whose border is
     /// `widths` wide, and whose layout padding, which holds the border, is
@@ -65,7 +70,24 @@ pub const Boxes = struct {
             .radii = radii,
             .widths = widths,
             .padding_widths = padding_widths,
+            .border_clip = rect,
         };
+    }
+
+    /// The boxes with the border box that clips a layer moved in by `by`
+    /// on each side, as WebKit's `BleedAvoidance::ShrinkBackground` keeps
+    /// a background from showing through the smoothed outer edge of an
+    /// opaque border.
+    pub fn shrunk(boxes: Boxes, by: f32) Boxes {
+        var result = boxes;
+        result.border_clip = inset(boxes.border, .all(by));
+        return result;
+    }
+
+    /// The box that a layer whose `background-clip` is `which` is clipped
+    /// to.
+    pub fn clipOf(boxes: Boxes, which: style.paint.BoxEdge) Rect {
+        return if (which == .border_box) boxes.border_clip else boxes.edge(which);
     }
 
     /// One of the boxes, as a layer names it.
@@ -152,7 +174,7 @@ fn waitFor(store: *Store, gpa: Allocator, io: Io, wake: ?*Wake, layer: Backgroun
 /// Appends the records of one layer.
 pub fn appendLayer(gpa: Allocator, records: *std.ArrayList(Record), pictures: Pictures, boxes: Boxes, layer: Background) Allocator.Error!?Rect {
     const area = boxes.edge(layer.origin);
-    const painted = boxes.edge(layer.clip);
+    const painted = boxes.clipOf(layer.clip);
     if (!(painted.w > 0 and painted.h > 0)) return null;
     const radii = boxes.radiiOf(layer.clip);
 
@@ -207,7 +229,8 @@ pub fn appendLayer(gpa: Allocator, records: *std.ArrayList(Record), pictures: Pi
             if (picture != null) {
                 appendPicture(records, level, rect, shown, painted, radii);
             } else {
-                appendGradient(records, layer.image, rect, shown, cornersAt(shown, painted, radii));
+                var pieces: [4]Piece = undefined;
+                try appendGradient(gpa, records, layer.image, rect, piecesOf(shown, painted, radii, &pieces));
             }
             drawn = if (drawn) |inside| hull(inside, shown) else shown;
         }
@@ -286,18 +309,89 @@ pub fn tilesAlong(repeat: style.paint.Repeat, start: f32, length: f32, position:
     }
 }
 
-/// The corners of `painted`, a box with `radii`, that `shown`, a tile cut
-/// to it, shares: those keep their radius, and the others are square.
-fn cornersAt(shown: Rect, painted: Rect, radii: geometry.Corners) geometry.Corners {
+/// A part of a tile that one gradient record draws: its rectangle, and its
+/// own corners or the corner of the box that cuts it.
+pub const Piece = struct {
+    rect: Rect,
+    radii: geometry.Corners = .{},
+    cut: ?Record.Ramp.Cut = null,
+};
+
+/// The pieces that draw `shown`, a tile cut to `painted`, a box with
+/// `radii`, into `out`. A tile that reaches into no corner's curve, or
+/// only into the curves of corners it shares with the box and whose radius
+/// is at most half its shorter side, is one piece with those corners
+/// rounded and the rest square, as a quad draws its own. Any other is cut
+/// at the box's middle between each two corners it reaches, and each piece
+/// is cut by the corner it reaches, as `Record.Ramp.Cut` says.
+pub fn piecesOf(shown: Rect, painted: Rect, radii: geometry.Corners, out: *[4]Piece) []Piece {
+    // A renderer rounds the box's own quad no more than half its shorter
+    // side, and the layers follow that curve.
+    const largest = @min(painted.w, painted.h) / 2;
+    const r: [4]f32 = .{ @min(radii.top_left, largest), @min(radii.top_right, largest), @min(radii.bottom_right, largest), @min(radii.bottom_left, largest) };
+    const reached = reachedCorners(shown, painted, r);
     const left = shown.x <= painted.x + 0.01;
     const top = shown.y <= painted.y + 0.01;
     const right = shown.x + shown.w >= painted.x + painted.w - 0.01;
     const bottom = shown.y + shown.h >= painted.y + painted.h - 0.01;
+    const shares: [4]bool = .{ top and left, top and right, bottom and right, bottom and left };
+    const fits = @min(shown.w, shown.h) / 2;
+    var is_whole = true;
+    var own: [4]f32 = @splat(0);
+    for (reached, shares, r, &own) |is_reached, is_shared, radius, *corner| {
+        if (!is_reached) continue;
+        if (!is_shared or radius > fits) is_whole = false;
+        corner.* = radius;
+    }
+    if (is_whole) {
+        out[0] = .{ .rect = shown, .radii = .{ .top_left = own[0], .top_right = own[1], .bottom_right = own[2], .bottom_left = own[3] } };
+        return out[0..1];
+    }
+
+    const split_x = (reached[0] or reached[3]) and (reached[1] or reached[2]);
+    const split_y = (reached[0] or reached[1]) and (reached[2] or reached[3]);
+    const middle_x = painted.x + painted.w / 2;
+    const middle_y = painted.y + painted.h / 2;
+    const columns: [2][2]f32 = if (split_x) .{ .{ shown.x, middle_x }, .{ middle_x, shown.x + shown.w } } else .{ .{ shown.x, shown.x + shown.w }, undefined };
+    const rows: [2][2]f32 = if (split_y) .{ .{ shown.y, middle_y }, .{ middle_y, shown.y + shown.h } } else .{ .{ shown.y, shown.y + shown.h }, undefined };
+    var count: usize = 0;
+    for (rows[0..if (split_y) 2 else 1], 0..) |row, down| {
+        for (columns[0..if (split_x) 2 else 1], 0..) |column, across| {
+            const rect: Rect = .{ .x = column[0], .y = row[0], .w = column[1] - column[0], .h = row[1] - row[0] };
+            var by: Record.Ramp.Cut = .{ .corner = .top_left, .radius = 0, .reach = .{ 0, 0 }, .seams = .{
+                .left = split_x and across == 1,
+                .top = split_y and down == 1,
+                .right = split_x and across == 0,
+                .bottom = split_y and down == 0,
+            } };
+            // A piece reaches into one corner's curve at most, since the
+            // middle lies between every two.
+            for (reachedCorners(rect, painted, r), 0..) |is_reached, corner| {
+                if (!is_reached) continue;
+                by.corner = @fromBackingInt(@as(u2, @intCast(corner)));
+                by.radius = r[corner];
+                const is_right = corner == 1 or corner == 2;
+                const is_bottom = corner == 2 or corner == 3;
+                by.reach = .{
+                    if (is_right) painted.x + painted.w - (rect.x + rect.w) else rect.x - painted.x,
+                    if (is_bottom) painted.y + painted.h - (rect.y + rect.h) else rect.y - painted.y,
+                };
+            }
+            out[count] = .{ .rect = rect, .cut = by };
+            count += 1;
+        }
+    }
+    return out[0..count];
+}
+
+/// Which corners of `painted`, whose radii are `r`, `rect` reaches into:
+/// the square of each corner's radius that holds its curve.
+fn reachedCorners(rect: Rect, painted: Rect, r: [4]f32) [4]bool {
     return .{
-        .top_left = if (top and left) radii.top_left else 0,
-        .top_right = if (top and right) radii.top_right else 0,
-        .bottom_right = if (bottom and right) radii.bottom_right else 0,
-        .bottom_left = if (bottom and left) radii.bottom_left else 0,
+        r[0] > 0 and rect.x < painted.x + r[0] and rect.y < painted.y + r[0],
+        r[1] > 0 and rect.x + rect.w > painted.x + painted.w - r[1] and rect.y < painted.y + r[1],
+        r[2] > 0 and rect.x + rect.w > painted.x + painted.w - r[2] and rect.y + rect.h > painted.y + painted.h - r[2],
+        r[3] > 0 and rect.x < painted.x + r[3] and rect.y + rect.h > painted.y + painted.h - r[3],
     };
 }
 
@@ -355,11 +449,17 @@ pub fn place(stops: []const style.Stop, basis: f32, out: []f32) []f32 {
     return placed;
 }
 
-/// Appends the ramps of a gradient whose tile is `tile`, cut to `shown`,
-/// whose corners are `radii`.
-fn appendGradient(records: *std.ArrayList(Record), image: style.paint.Image, tile: Rect, shown: Rect, radii: geometry.Corners) void {
+/// Appends the ramps of a gradient whose tile is `tile`, drawn in
+/// `pieces`, as `piecesOf` gives them. Room for the ramps of one piece is
+/// there already.
+fn appendGradient(gpa: Allocator, records: *std.ArrayList(Record), image: style.paint.Image, tile: Rect, pieces: []const Piece) Allocator.Error!void {
     const stops = stopsOf(image);
     if (stops.len == 0) return;
+    // `appendLayer` makes room for one piece of each tile. A tile split in
+    // pieces needs more, and this asks with the call `appendLayer` makes,
+    // since a new call of `ensureUnusedCapacity` took it out of line in
+    // `paintText` and cost the benchmark's `small text` 1.8%.
+    if (pieces.len > 1) try records.ensureTotalCapacity(gpa, records.items.len + pieces.len * @max(stops.len, 2));
     var positions: [max_stops]f32 = undefined;
     var shape: Record.Ramp.Shape = undefined;
     var origin: geometry.Point = undefined;
@@ -415,39 +515,43 @@ fn appendGradient(records: *std.ArrayList(Record), image: style.paint.Image, til
         const first, const period = periodOf(placed, true);
         for (placed) |*at| at.* = (at.* - first) / period;
     }
-    const relative: geometry.Point = .{ .x = origin.x - shown.x, .y = origin.y - shown.y };
-    if (placed.len == 1) {
-        records.appendAssumeCapacity(.ramp(shown, radii, .{
-            .shape = shape,
-            .extends_before = true,
-            .extends_after = true,
-            .origin = relative,
-            .size = size,
-            .angle = angle,
-            .range = .{ placed[0], placed[0] },
-            .from = stops[0].color,
-            .to = stops[0].color,
-        }));
-        return;
-    }
-    const last = placed.len - 2;
-    for (0..placed.len - 1) |i| {
-        const extends_before = i == 0 and !repeating;
-        const extends_after = i == last and !repeating;
-        // A span between two stops at one place draws nothing.
-        if (placed[i + 1] <= placed[i] and !extends_before and !extends_after) continue;
-        records.appendAssumeCapacity(.ramp(shown, radii, .{
-            .shape = shape,
-            .repeating = repeating,
-            .extends_before = extends_before,
-            .extends_after = extends_after,
-            .origin = relative,
-            .size = size,
-            .angle = angle,
-            .range = .{ clampRange(placed[i]), clampRange(placed[i + 1]) },
-            .from = stops[i].color,
-            .to = stops[i + 1].color,
-        }));
+    for (pieces) |piece| {
+        const relative: geometry.Point = .{ .x = origin.x - piece.rect.x, .y = origin.y - piece.rect.y };
+        if (placed.len == 1) {
+            records.appendAssumeCapacity(.ramp(piece.rect, piece.radii, .{
+                .shape = shape,
+                .extends_before = true,
+                .extends_after = true,
+                .origin = relative,
+                .size = size,
+                .angle = angle,
+                .range = .{ placed[0], placed[0] },
+                .from = stops[0].color,
+                .to = stops[0].color,
+                .cut = piece.cut,
+            }));
+            continue;
+        }
+        const last = placed.len - 2;
+        for (0..placed.len - 1) |i| {
+            const extends_before = i == 0 and !repeating;
+            const extends_after = i == last and !repeating;
+            // A span between two stops at one place draws nothing.
+            if (placed[i + 1] <= placed[i] and !extends_before and !extends_after) continue;
+            records.appendAssumeCapacity(.ramp(piece.rect, piece.radii, .{
+                .shape = shape,
+                .repeating = repeating,
+                .extends_before = extends_before,
+                .extends_after = extends_after,
+                .origin = relative,
+                .size = size,
+                .angle = angle,
+                .range = .{ clampRange(placed[i]), clampRange(placed[i + 1]) },
+                .from = stops[i].color,
+                .to = stops[i + 1].color,
+                .cut = piece.cut,
+            }));
+        }
     }
 }
 
