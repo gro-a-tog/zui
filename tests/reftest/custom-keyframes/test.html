@@ -1,0 +1,39 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* @property registers --r as a <length> and --c as a <color>, so the
+   keyframes of grow move each by its computed value: --r from the
+   tile's own 40px, its initial value, to what --end reads, 240px, and --c
+   from red to blue, in a second at an even pace. --k is not registered,
+   so swap flips it from the tile's own red to blue half way. Each
+   animation is paused, and a negative delay holds it 100, 350, 600 and
+   850 milliseconds in, and 350 and 600 for the last two tiles. */
+@property --r { syntax: "<length>"; inherits: false; initial-value: 40px; }
+@property --c { syntax: "<color>"; inherits: false; initial-value: #ff0000; }
+@keyframes grow { to { --r: var(--end); --c: #0000ff; } }
+@keyframes swap { to { --k: #0000ff; } }
+.page { width: 400px; height: 300px; padding: 20px; gap: 12px; }
+.tile { --end: 240px; width: var(--r); height: 30px; background-color: var(--c); animation: grow 1s linear paused; }
+.t0 { animation-delay: -100ms; }
+.t1 { animation-delay: -350ms; }
+.t2 { animation-delay: -600ms; }
+.t3 { animation-delay: -850ms; }
+.flip { --k: #ff0000; width: 200px; height: 30px; background-color: var(--k); animation: swap 1s linear paused; }
+.f0 { animation-delay: -350ms; }
+.f1 { animation-delay: -600ms; }
+</style>
+<div class="page">
+  <div class="tile t0"></div>
+  <div class="tile t1"></div>
+  <div class="tile t2"></div>
+  <div class="tile t3"></div>
+  <div class="flip f0"></div>
+  <div class="flip f1"></div>
+</div>

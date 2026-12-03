@@ -2016,7 +2016,7 @@ pub fn Window(comptime Backend: type) type {
         /// Whether a view waits for the next frame, or a transition is
         /// under way and moves at it.
         pub fn hasFrameTimers(window: *@This()) bool {
-            const moves_customs = if (window.core.styles) |styles| styles.isMovingCustoms() else false;
+            const moves_customs = if (window.core.styles) |styles| styles.isMovingCustoms(window.core.scene.animations.now) else false;
             return timer.hasFrame(&window.core) or animation.isRunning(&window.core.scene.animations) or moves_customs;
         }
 

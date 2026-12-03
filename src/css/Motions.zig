@@ -34,9 +34,12 @@
 //! and css-transitions-2 §transition-behavior-property say: an item of
 //! `transition-property` may name one, `all` names each one, and the
 //! `transition-behavior` longhand, or `allow-discrete` in the shorthand,
-//! lets an item move one whose values interpolate only discretely. What an
-//! element's winners give its custom properties is `Built.customs`, which
-//! `cascade.CustomMotions` runs.
+//! lets an item move one whose values interpolate only discretely. A
+//! keyframe's declarations of custom properties are kept as their tokens,
+//! by offset, in `custom_frames`, since a keyframe's value may read
+//! `var()` and only the element it applies to gives that its value. What an
+//! element's winners give its custom properties is `Built.customs` and
+//! `Built.custom_animations`, which `cascade.CustomMotions` runs.
 //!
 //! **Starting styles** follow css-transitions-2
 //! §defining-before-change-style: each declaration inside `@starting-style`
@@ -90,8 +93,14 @@ arena: std.heap.ArenaAllocator,
 has_transitions: bool = false,
 /// Whether an item of `transition-property` names a custom property, or
 /// one of `transition-behavior` allows discrete motion, which may move
-/// custom properties where the sheet registers none.
+/// custom properties where the sheet registers none, or a keyframe declares
+/// a custom property.
 moves_customs: bool = false,
+/// Every declaration of a custom property inside a keyframe, and for each
+/// of `keyframes`, its own in `custom_frames`, in the order of their
+/// offsets.
+custom_frames: []const CustomFrame = &.{},
+custom_runs: []const Sheet.Range = &.{},
 
 /// A longhand of `transition` or `animation`.
 pub const Longhand = enum(u4) {
@@ -191,6 +200,38 @@ pub const Built = struct {
     /// The items of its transition that move custom properties, in the
     /// order of its lists.
     customs: []const CustomTransition = &.{},
+    /// The items of its animation whose keyframes declare custom
+    /// properties, in the order of its lists.
+    custom_animations: []const CustomAnimation = &.{},
+};
+
+/// A declaration of a custom property inside a keyframe. `!important` ones
+/// are ignored there (css-animations-1 §3).
+pub const CustomFrame = struct {
+    /// Where its keyframe stands, from 0 to 1.
+    offset: f32,
+    /// The easing of its keyframe, or null for the animation's own.
+    easing: ?motion.Easing,
+    name: []const u8,
+    /// The tokens of its value, which point into the sheet's source.
+    value: []const Token,
+};
+
+/// An item of an element's animation whose keyframes declare custom
+/// properties.
+pub const CustomAnimation = struct {
+    /// Its place in the element's `animation` list, which, with the name,
+    /// tells it from another item.
+    place: u32,
+    /// The name of its keyframes.
+    name: []const u8,
+    /// The declarations of custom properties of its keyframes, in the order
+    /// of their offsets.
+    frames: []const CustomFrame,
+    timing: motion.css.Iterations,
+    /// The easing of each keyframe that names none.
+    easing: motion.Easing,
+    play_state: style.Animation.PlayState,
 };
 
 /// An item of an element's transition that moves custom properties.
@@ -243,6 +284,10 @@ pub fn init(gpa: Allocator, rules: *const Rules) Allocator.Error!Motions {
     errdefer gpa.free(reads);
     const startings = try builder.startings.toOwnedSlice(gpa);
     errdefer gpa.free(startings);
+    const custom_frames = try builder.custom_frames.toOwnedSlice(gpa);
+    errdefer gpa.free(custom_frames);
+    const custom_runs = try builder.custom_runs.toOwnedSlice(gpa);
+    errdefer gpa.free(custom_runs);
     return .{
         .keyframes = keyframes,
         .frames = frames,
@@ -253,7 +298,9 @@ pub fn init(gpa: Allocator, rules: *const Rules) Allocator.Error!Motions {
         .starting_runs = builder.starting_runs,
         .arena = builder.arena,
         .has_transitions = builder.reads_transforms,
-        .moves_customs = builder.moves_customs,
+        .moves_customs = builder.moves_customs or custom_frames.len != 0,
+        .custom_frames = custom_frames,
+        .custom_runs = custom_runs,
     };
 }
 
@@ -265,6 +312,8 @@ pub fn deinit(motions: *Motions, gpa: Allocator) void {
     gpa.free(motions.runs);
     gpa.free(motions.startings);
     gpa.free(motions.starting_runs);
+    gpa.free(motions.custom_frames);
+    gpa.free(motions.custom_runs);
     motions.built.deinit(gpa);
     motions.arena.deinit();
     motions.* = undefined;
@@ -443,12 +492,28 @@ fn build(motions: *Motions, key: Key) Allocator.Error!Built {
         const states = motions.listOf(winners, .animation_play_state, &.{.{ .play_state = .running }});
         var first: ?*style.Animation = null;
         var last: ?*style.Animation = null;
+        var custom_animations: std.ArrayList(CustomAnimation) = .empty;
         for (names, 0..) |name, i| {
             // `none`, or a name that no `@keyframes` rule has, animates
             // nothing and keeps its place in the lists.
             const index = name.keyframes orelse continue;
             const item = try arena.create(style.Animation);
             const duration = durations[i % durations.len].time;
+            const run = motions.custom_runs[index];
+            if (run.len() != 0) try custom_animations.append(arena, .{
+                .place = @intCast(i),
+                .name = motions.keyframes[index].name,
+                .frames = try timedFrames(arena, motions.custom_frames[run.start..run.end], duration),
+                .timing = .{
+                    .duration = duration,
+                    .delay = delays[i % delays.len].time,
+                    .count = counts[i % counts.len].count,
+                    .direction = directions[i % directions.len].direction,
+                    .fill = fills[i % fills.len].fill,
+                },
+                .easing = timed(easings[i % easings.len].easing, duration),
+                .play_state = states[i % states.len].play_state,
+            });
             item.* = .{
                 .keyframes = try timedKeyframes(arena, &motions.keyframes[index], duration),
                 .duration = duration,
@@ -463,6 +528,7 @@ fn build(motions: *Motions, key: Key) Allocator.Error!Built {
             last = item;
         }
         built.animation = first;
+        built.custom_animations = custom_animations.items;
     }
     return built;
 }
@@ -530,6 +596,20 @@ fn timedKeyframes(arena: Allocator, keyframes: *const style.Keyframes, duration:
     }
     const copy = try arena.create(style.Keyframes);
     copy.* = .{ .name = keyframes.name, .frames = frames };
+    return copy;
+}
+
+/// `frames`, or a copy in `arena` whose springs run over `duration`, as
+/// `timedKeyframes` times the keyframes of an animation.
+fn timedFrames(arena: Allocator, frames: []const CustomFrame, duration: std.Io.Duration) Allocator.Error![]const CustomFrame {
+    const has_spring = for (frames) |frame| {
+        if (frame.easing) |easing| if (easing == .spring) break true;
+    } else false;
+    if (!has_spring) return frames;
+    const copy = try arena.dupe(CustomFrame, frames);
+    for (copy) |*frame| {
+        if (frame.easing) |easing| frame.easing = timed(easing, duration);
+    }
     return copy;
 }
 
@@ -823,6 +903,8 @@ const Builder = struct {
     /// For each of `keyframes`, its rule's layer's place.
     keyframe_layers: std.ArrayList(u16) = .empty,
     frames: std.ArrayList(style.Keyframe) = .empty,
+    custom_frames: std.ArrayList(CustomFrame) = .empty,
+    custom_runs: std.ArrayList(Sheet.Range) = .empty,
     reads: std.ArrayList(Read) = .empty,
     items: std.ArrayList(Item) = .empty,
     runs: []Sheet.Range = &.{},
@@ -832,6 +914,8 @@ const Builder = struct {
     fn deinitOutput(b: *Builder) void {
         b.keyframes.deinit(b.gpa);
         b.frames.deinit(b.gpa);
+        b.custom_frames.deinit(b.gpa);
+        b.custom_runs.deinit(b.gpa);
         b.reads.deinit(b.gpa);
         b.items.deinit(b.gpa);
         b.gpa.free(b.runs);
@@ -872,6 +956,7 @@ const Builder = struct {
         var at: usize = 0;
         for (found.items) |r| {
             const start = b.frames.items.len;
+            const custom_start: u32 = @intCast(b.custom_frames.items.len);
             var inside = sheet.children(r);
             while (inside.next()) |k| {
                 const rule = sheet.rules[k];
@@ -893,6 +978,7 @@ const Builder = struct {
                         var copy = frame;
                         copy.offset = placed;
                         try b.frames.append(b.gpa, copy);
+                        try b.readCustomFrames(rule, placed, frame.easing);
                     };
                     if (!cursor.nextItem()) break;
                 }
@@ -911,6 +997,10 @@ const Builder = struct {
                 }
             }
             b.frames.shrinkRetainingCapacity(kept);
+            // A later declaration of one property at one offset wins, which
+            // the sort keeps after the earlier.
+            std.sort.insertion(CustomFrame, b.custom_frames.items[custom_start..], {}, customOffsetBefore);
+            try b.custom_runs.append(b.gpa, .{ .start = custom_start, .end = @intCast(b.custom_frames.items.len) });
             try b.keyframe_layers.append(b.gpa, if (r < b.layers.len) b.layers[r] else 0);
             try b.keyframes.append(b.gpa, .{ .name = nameOf(sheet, sheet.rules[r]), .frames = &.{} });
             b.keyframes.items[b.keyframes.items.len - 1].frames.len = kept - start;
@@ -922,6 +1012,19 @@ const Builder = struct {
             const len = keyframes.frames.len;
             keyframes.frames = b.frames.items[offset..][0..len];
             offset += len;
+        }
+    }
+
+    /// Notes each declaration of a custom property of the keyframe `rule`,
+    /// which stands at `offset` with `easing`, but those marked
+    /// `!important`.
+    fn readCustomFrames(b: *Builder, rule: Sheet.Rule, offset: f32, easing: ?motion.Easing) Allocator.Error!void {
+        const sheet = b.sheet;
+        for (sheet.declarations[rule.declarations.start..rule.declarations.end]) |d| {
+            if (d.important) continue;
+            const name = sheet.propertyName(d);
+            if (!std.mem.startsWith(u8, name, "--")) continue;
+            try b.custom_frames.append(b.gpa, .{ .offset = offset, .easing = easing, .name = name, .value = sheet.tokens[d.value.start..d.value.end] });
         }
     }
 
@@ -1408,6 +1511,10 @@ fn offsetBefore(_: void, a: style.Keyframe, b: style.Keyframe) bool {
     return a.offset < b.offset;
 }
 
+fn customOffsetBefore(_: void, a: CustomFrame, b: CustomFrame) bool {
+    return a.offset < b.offset;
+}
+
 /// Puts what `later` sets over `earlier`, which stands at the same offset.
 fn merge(earlier: *style.Keyframe, later: style.Keyframe) void {
     inline for (@typeInfo(style.Keyframe).@"struct".field_names) |name| {
@@ -1696,6 +1803,42 @@ test "a sheet whose transitions name no custom property and allow no discrete mo
     try testing.expect(!motions.moves_customs);
     const built = try motions.resolve(testing.allocator, &rules, &.{0});
     try testing.expectEqual(0, built.customs.len);
+}
+
+test "a keyframe's custom properties are kept by offset with its easing, an important one left out, and an animation of those keyframes carries them" {
+    var rules: Rules = undefined;
+    var motions = try motionsOf(
+        \\@keyframes grow { to { --r: 100px; } 0%, 50% { --r: 0px; --k: a !important; animation-timing-function: linear; opacity: 0.5; } 50% { --r: 10px; } }
+        \\@keyframes fade { to { opacity: 0; } }
+        \\.a { animation: fade 1s, grow 2s 250ms infinite paused; }
+    , &rules);
+    defer rules.deinit(testing.allocator);
+    defer motions.deinit(testing.allocator);
+    try testing.expect(motions.moves_customs);
+    try testing.expectEqual(2, motions.custom_runs.len);
+    try testing.expectEqual(0, motions.custom_runs[1].len());
+    const grow = motions.custom_frames[motions.custom_runs[0].start..motions.custom_runs[0].end];
+    try testing.expectEqual(4, grow.len);
+    const offsets = [_]f32{ 0, 0.5, 0.5, 1 };
+    const texts = [_][]const u8{ "0px", "0px", "10px", "100px" };
+    for (grow, offsets, texts) |frame, offset, text| {
+        try testing.expectEqualStrings("--r", frame.name);
+        try testing.expectEqual(offset, frame.offset);
+        try testing.expectEqualStrings(text, rules.sheet.source[frame.value[0].loc.start..frame.value[frame.value.len - 1].loc.end]);
+    }
+    try testing.expectEqual(motion.Easing.linear, grow[0].easing.?);
+    try testing.expectEqual(null, grow[3].easing);
+
+    const built = try motions.resolve(testing.allocator, &rules, &.{0});
+    try testing.expectEqual(1, built.custom_animations.len);
+    const animated = built.custom_animations[0];
+    try testing.expectEqual(1, animated.place);
+    try testing.expectEqualStrings("grow", animated.name);
+    try testing.expectEqual(4, animated.frames.len);
+    try testing.expectEqual(std.Io.Duration.fromSeconds(2), animated.timing.duration);
+    try testing.expectEqual(std.Io.Duration.fromMilliseconds(250), animated.timing.delay);
+    try testing.expect(std.math.isInf(animated.timing.count));
+    try testing.expectEqual(style.Animation.PlayState.paused, animated.play_state);
 }
 
 test "an animation shorthand reads its parts in any order, with a keyword of a longhand taken as the name only when the longhand has one" {

@@ -371,6 +371,94 @@ test "a change back while a registered custom property moves reverses it in the 
     try testing.expect(!window.hasFrameTimers());
 }
 
+const keyframes_sheet =
+    \\@property --r { syntax: "<length>"; inherits: true; initial-value: 0px }
+    \\@property --c { syntax: "<color>"; inherits: true; initial-value: black }
+    \\@keyframes grow { from { --r: 0px; --c: #ff0000 } 50% { --w: 20px } to { --r: 100px; --c: #0000ff } }
+    \\.page { --w: 10px; width: var(--r); height: 4px; background-color: var(--c) }
+    \\.page.on { animation: grow 1s linear }
+    \\.inner { width: var(--w); height: 2px }
+;
+
+test "keyframes move a registered custom property by its computed value, which runs no body, and flip an unregistered one half way between keyframes" {
+    var is_on = false;
+    var runs: u32 = 0;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Toggle, .{ .is_on = &is_on, .runs = &runs }, .{ .sheet = keyframes_sheet });
+    defer window.deinit();
+    try window.frame();
+    try testing.expectEqual(0, examples.rect(&window, .named("page")).w);
+
+    is_on = true;
+    window.invalidate();
+    try window.frame();
+    try testing.expect(window.hasFrameTimers());
+    try testing.expectEqual(0, examples.rect(&window, .named("page")).w);
+    try testing.expectEqual(Color.rgb(0xff0000), computed(&window, .named("page")).background);
+
+    try frameAt(&window, 0.2);
+    try testing.expectEqual(0, window.core.stats.views_rendered);
+    try testing.expectEqual(20, examples.rect(&window, .named("page")).w);
+    // `--w` runs from the element's own 10px at 0 to 20px at the middle
+    // keyframe, and shows the first until half way between them.
+    try testing.expectEqual(10, window.core.views.items(.tape)[1].nodes.items(.rect)[0].w);
+
+    try frameAt(&window, 0.5);
+    try testing.expectEqual(50, examples.rect(&window, .named("page")).w);
+    try testing.expectEqual(Color.rgb(0x800080), computed(&window, .named("page")).background);
+
+    try frameAt(&window, 0.6);
+    try testing.expectEqual(60, examples.rect(&window, .named("page")).w);
+    try testing.expectEqual(20, window.core.views.items(.tape)[1].nodes.items(.rect)[0].w);
+
+    try frameAt(&window, 0.8);
+    try testing.expectEqual(0, window.core.stats.views_rendered);
+    try testing.expectEqual(80, examples.rect(&window, .named("page")).w);
+    try testing.expectEqual(10, window.core.views.items(.tape)[1].nodes.items(.rect)[0].w);
+
+    // Past its end, with no fill, each takes the element's own value again:
+    // the initial values of the registered ones.
+    try frameAt(&window, 1.25);
+    try testing.expectEqual(0, examples.rect(&window, .named("page")).w);
+    try testing.expectEqual(Color.rgb(0x000000), computed(&window, .named("page")).background);
+    try testing.expectEqual(10, window.core.views.items(.tape)[1].nodes.items(.rect)[0].w);
+    try testing.expect(!window.hasFrameTimers());
+    try testing.expectEqual(1, runs);
+}
+
+test "an important declaration of a custom property beats its keyframes, and a paused animation holds where it is" {
+    var is_on = false;
+    var runs: u32 = 0;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Toggle, .{ .is_on = &is_on, .runs = &runs }, .{
+        .sheet =
+        \\@property --r { syntax: "<length>"; inherits: true; initial-value: 0px }
+        \\@keyframes grow { to { --r: 100px; --h: 8px } }
+        \\.page { --h: 4px !important; width: var(--r); height: var(--h); animation: grow 1s linear }
+        \\.page.on { animation-play-state: paused }
+        \\.inner { width: 2px; height: 2px }
+        ,
+    });
+    defer window.deinit();
+    try window.frame();
+    try frameAt(&window, 0.5);
+    try testing.expectEqual(50, examples.rect(&window, .named("page")).w);
+    try testing.expectEqual(4, examples.rect(&window, .named("page")).h);
+
+    is_on = true;
+    window.invalidate();
+    try window.frame();
+    try frameAt(&window, 0.9);
+    try testing.expectEqual(50, examples.rect(&window, .named("page")).w);
+    try testing.expect(!window.hasFrameTimers());
+
+    // Running again goes on from the half it had run.
+    try window.runTimers(.fromNanoseconds(std.time.ns_per_s));
+    is_on = false;
+    window.invalidate();
+    try window.frame();
+    try frameAt(&window, 1.25);
+    try testing.expectEqual(75, examples.rect(&window, .named("page")).w);
+}
+
 /// A page whose element prints the radius of its gradient from `radius`.
 const Ring = struct {
     pub const Props = struct { radius: *const u32 };
