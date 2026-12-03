@@ -420,7 +420,7 @@ test "a blurred inset shadow fades into the padding box from its edges" {
 
 test "of two outer shadows the first paints over the second" {
     // css-backgrounds-3 §shadow-layers: the first shadow is on top.
-    const box = sized(20, 20, .{ .background = white, .shadow = .{ .offset = .{ .x = 10, .y = 10 }, .color = red }, .more_shadows = &.{.{ .offset = .{ .x = 5, .y = 15 }, .color = blue }} });
+    const box = sized(20, 20, .{ .background = white, .shadow = .{ .offset = .{ .x = 10, .y = 10 }, .color = red }, .more_shadows = &.{ .list = &.{.{ .offset = .{ .x = 5, .y = 15 }, .color = blue }} } });
     var drawn = try draw(.{ .box = &box }, .{ .w = 40, .h = 40 });
     defer drawn.deinit();
     try drawn.expect(25, 25, red);

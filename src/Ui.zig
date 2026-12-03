@@ -175,7 +175,7 @@ pub const Mode = enum {
 pub inline fn open(ui: *Ui, box: style.Box) Node {
     const core = ui.core;
     if (core.open.items.len == core.open.capacity) ui.reserveOpen() catch |err| return ui.fail(err);
-    const element = ui.append(.box, box) catch |err| return ui.fail(err);
+    const element = ui.append(.box, box, 0) catch |err| return ui.fail(err);
     core.open.appendAssumeCapacity(.{ .node = element.index, .key = element.key, .children = 0 });
     if (box.states.contains(.disabled)) if (box.disabled.color) |color| ui.colorDisabled(color);
     return @fromBackingInt(element.index);
@@ -374,7 +374,12 @@ pub fn close(ui: *Ui, node: Node) void {
     assert(core.open.items.len > ui.base);
     const innermost = core.open.pop().?;
     assert(innermost.node == @backingInt(node));
-    ui.nodes.items(.end)[innermost.node] = @intCast(ui.nodes.len);
+    // The asserts tell the compiler that the capacity is not zero, which
+    // `items` would otherwise test.
+    const nodes = ui.nodes;
+    assert(innermost.node < nodes.len);
+    assert(nodes.len <= nodes.capacity);
+    nodes.items(.end)[innermost.node] = @intCast(nodes.len);
 }
 
 /// Sets what the texts and icons inside the innermost open element take,
@@ -596,7 +601,9 @@ fn declaredGroup(ui: *Ui) Allocator.Error!inherit.Group {
 /// In an event pass the child's body runs when the event is for the child
 /// or a view under it, and nothing is created or destroyed.
 pub fn mount(ui: *Ui, comptime V: type, props: V.Props, box: style.Box) Node {
-    const slot = ui.append(.slot, box) catch |err| return ui.fail(err);
+    // The slot's payload is its view, which the mount finds only from the
+    // key that `append` makes.
+    const slot = ui.append(.slot, box, 0) catch |err| return ui.fail(err);
     const core = ui.core;
     if (ui.mode == .event) {
         ui.pass(V, props, slot.key) catch |err| return ui.fail(err);
@@ -604,13 +611,19 @@ pub fn mount(ui: *Ui, comptime V: type, props: V.Props, box: style.Box) Node {
     }
     const mounted = core.mountView(V, slot.key, ui.current, slot.index);
     // The rows may have moved even where the mount then failed, and the
-    // body's end writes through this pointer.
-    ui.tape = core.tapeOf(ui.current);
+    // body's end writes through this pointer. One slice serves it and the
+    // test of the props below, as `core.tapeOf` would find the columns
+    // again.
+    const views = core.views.slice();
+    ui.tape = &views.items(.tape)[ui.current];
     const child = mounted catch |err| return ui.fail(err);
-    ui.nodes.items(.payload)[slot.index] = child;
+    // The asserts tell the compiler what they do in `close`.
+    const nodes = ui.nodes;
+    assert(slot.index < nodes.len);
+    assert(nodes.len <= nodes.capacity);
+    nodes.items(.payload)[slot.index] = child;
 
     const hash = ui.hashMount(props);
-    const views = core.views.slice();
     if (views.items(.dirty)[child].render or views.items(.props_hash)[child] != hash) {
         views.items(.props_hash)[child] = hash;
         // With no scope, the hash is that of the props alone.
@@ -1289,9 +1302,9 @@ fn appendText(ui: *Ui, start: usize, look: style.Text) Allocator.Error!void {
 inline fn appendTextOver(ui: *Ui, start: usize, look: style.Text, outer: style.Inherited.Resolved, source: u32) Allocator.Error!void {
     const tape = ui.tape;
     try tape.texts.ensureUnusedCapacity(ui.core.gpa, 1);
-    const element = try ui.append(.text, .{ .id = look.id, .width = look.width });
+    _ = try ui.append(.text, .{ .id = look.id, .width = look.width }, @intCast(tape.texts.items.len));
     const resolved = outer.with(look.inherited());
-    ui.nodes.items(.payload)[element.index] = tape.appendTextAssumeCapacity(.{
+    _ = tape.appendTextAssumeCapacity(.{
         .start = @intCast(start),
         .len = @intCast(tape.bytes.items.len - start),
         .font = resolved.font,
@@ -1331,8 +1344,7 @@ fn appendIcon(ui: *Ui, drawn: Icon, look: style.Icon) Allocator.Error!void {
     const outer: style.Inherited.Resolved = if (ui.scope_depth != 0) ui.textStyle() else .{};
     const height = look.size orelse outer.size;
     const width = height * @as(f32, @floatFromInt(drawn.width)) / @as(f32, @floatFromInt(drawn.height));
-    const element = try ui.append(.icon, .{ .id = look.id, .width = .{ .fixed = width }, .height = .{ .fixed = height } });
-    ui.nodes.items(.payload)[element.index] = @intCast(tape.icons.items.len);
+    _ = try ui.append(.icon, .{ .id = look.id, .width = .{ .fixed = width }, .height = .{ .fixed = height } }, @intCast(tape.icons.items.len));
     tape.icons.appendAssumeCapacity(.{
         .drawn = drawn,
         .color = look.color orelse outer.color,
@@ -1389,7 +1401,7 @@ fn appendImage(ui: *Ui, source: images.Source, box: style.Box, look: images.Look
     }
     const sized = imageBox(box, @floatFromInt(picture.width), @floatFromInt(picture.height));
     ui.is_replaced = true;
-    const appended = ui.append(.box, sized);
+    const appended = ui.append(.box, sized, 0);
     ui.is_replaced = false;
     const element = try appended;
     // An event pass paints nothing and keeps no decor.
@@ -1425,7 +1437,7 @@ fn appendPath(ui: *Ui, drawn: paths.Path, box: style.Box, look: paths.Look) Allo
     const content = if (fits) paths.contentSize(drawn, look) else geometry.Size{};
     const sized = if (content.w > 0 and content.h > 0) imageBox(box, content.w, content.h) else box;
     ui.is_replaced = true;
-    const appended = ui.append(.box, sized);
+    const appended = ui.append(.box, sized, 0);
     ui.is_replaced = false;
     const element = try appended;
     // An event pass paints nothing and keeps no path.
@@ -2265,7 +2277,10 @@ fn watchWindow(ui: *Ui, what: view.Watches) void {
 
 const Appended = struct { index: u32, key: Tape.Key };
 
-inline fn append(ui: *Ui, kind: Tape.Kind, declared: style.Box) Allocator.Error!Appended {
+/// Appends an element of `kind` that `declared` lays out, with the side
+/// records its box asks for. A box's payload is the `hit.Handle` of its box,
+/// and every other kind's is `payload`, so that its column is written once.
+inline fn append(ui: *Ui, kind: Tape.Kind, declared: style.Box, payload: u32) Allocator.Error!Appended {
     if (ui.err) |err| return err;
     const box = looks.resolveDeclared(declared);
     const core = ui.core;
@@ -2286,8 +2301,14 @@ inline fn append(ui: *Ui, kind: Tape.Kind, declared: style.Box) Allocator.Error!
     }
 
     const key = Tape.hashKey(parent_key, box.id, ordinal);
+    // Written by `setRow` from a copy of `ui.nodes`. A store into a column
+    // could alias `ui.nodes`, so writing through it would read the
+    // column's pointer and test the capacity again for each field. Calling
+    // `MultiArrayList.Slice.set` on a copy, which takes it by pointer, cost
+    // more instructions and cycles in the benchmark than `setRow`.
+    assert(ui.nodes.len < ui.nodes.capacity);
     ui.nodes.len += 1;
-    ui.nodes.set(index, .{
+    setRow(ui.nodes, index, .{
         .kind = kind,
         .parent = parent,
         .end = index + 1,
@@ -2308,7 +2329,7 @@ inline fn append(ui: *Ui, kind: Tape.Kind, declared: style.Box) Allocator.Error!
             .border_widths = box.border.widths,
             .radius = box.radius,
         },
-        .payload = if (kind == .box) @backingInt(hit.Handle.init(box)) else 0,
+        .payload = if (kind == .box) @backingInt(hit.Handle.init(box)) else payload,
         .rect = undefined,
     });
     if (box.isTarget()) {
@@ -2582,6 +2603,17 @@ fn reserveNode(ui: *Ui) Allocator.Error!void {
     try nodes.ensureUnusedCapacity(ui.core.gpa, 1);
     ui.nodes = nodes.slice();
     if (ui.generates == .yes) ui.awaitAfters(1);
+}
+
+/// Writes `element` into row `index` of `nodes` column by column with
+/// `items`, as `MultiArrayList.Slice.set` writes it, from a slice taken by
+/// value. It is an ordinary function, as `set` is, so that its loop counts
+/// against the branch quota once and not in each body that declares an
+/// element, which inlines `append`.
+fn setRow(nodes: std.MultiArrayList(Tape.Element).Slice, index: u32, element: Tape.Element) void {
+    inline for (@typeInfo(Tape.Element).@"struct".field_names, 0..) |name, i| {
+        nodes.items(@fromBackingInt(i))[index] = @field(element, name);
+    }
 }
 
 /// Makes room for one more open element.
@@ -2950,4 +2982,30 @@ test "moving the focus into a scroll container scrolls the focused element into 
     try column.key("shift+tab");
     try testing.expect(try column.isFocused(.{ .id = .index(9) }));
     try testing.expectEqual(Point{ .y = 200 }, try column.scrollOffset(target));
+}
+
+test "an element whose only paint past its box is a further shadow paints it under its background" {
+    const Lone = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const page = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(10) });
+            defer ui.close(page);
+            ui.close(ui.open(.{
+                .width = .{ .fixed = 40 },
+                .height = .{ .fixed = 30 },
+                .background = .rgb(0x808080),
+                .more_shadows = comptime &.{ .list = &.{.{ .offset = .{ .x = 3 }, .color = .rgb(0x0000ff) }} },
+            }));
+        }
+    };
+    var window: TestWindow = try .init(testing.allocator, testing.io, Lone, .{}, .{ .size = .{ .w = 100, .h = 60 } });
+    defer window.deinit();
+    try window.frame();
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    const Record = @import("scene.zig").Record;
+    var shadow: Record = .shadow(.{ .rect = .{ .x = 13, .y = 10, .w = 40, .h = 30 }, .color = .rgb(0x0000ff) });
+    shadow.padding = Record.later_flag;
+    try testing.expectEqualSlices(Record, &.{ shadow, .quad(.{ .rect = .{ .x = 10, .y = 10, .w = 40, .h = 30 }, .background = .rgb(0x808080) }) }, records);
 }
