@@ -85,7 +85,11 @@ pub const State = bitpack struct(u16) {
     tiled_bottom: bool = false,
     decorations: Decorations = .server,
     controls: Controls = .all,
-    _: u2 = 0,
+    /// The compositor blurs what lies behind the window, as its
+    /// `Backdrop.blur` asked. A body that wants glass where it does not
+    /// can blur a wallpaper layer of its own with `backdrop_filter`.
+    blurred: bool = false,
+    _: u1 = 0,
 
     /// Whether any side is tiled.
     pub fn isTiled(of: State) bool {
@@ -103,6 +107,27 @@ pub const State = bitpack struct(u16) {
     pub fn isFloating(of: State) bool {
         return !of.maximized and !of.fullscreen and !of.isTiled();
     }
+};
+
+/// What a window shows behind its page, where the page leaves it clear or
+/// translucent. The page's own background says how much shows through,
+/// and no choice here changes the layout, so a sheet's solid fallback for
+/// `prefers-reduced-transparency` takes the same space.
+///
+/// A platform that cannot do what a window asks gives it what it can, in
+/// this order: `blur`, then `see_through`, which keeps the page's colors
+/// and drops the blur.
+pub const Backdrop = enum(u2) {
+    /// The window asks the compositor for nothing behind it, as a window
+    /// always has.
+    solid,
+    /// The window tells the compositor that no part of it is opaque, so
+    /// that the compositor draws what lies behind it.
+    see_through,
+    /// As `see_through`, and the compositor blurs what lies behind the
+    /// window first. The compositor chooses how much, since neither
+    /// `ext_background_effect_v1` nor `org_kde_kwin_blur` takes a radius.
+    blur,
 };
 
 /// An edge or a corner of a window, from which a drag resizes it.

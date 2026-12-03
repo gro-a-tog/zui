@@ -1,0 +1,77 @@
+/* The window of examples/glass.zig, in Meniscus's materials: the window
+   is glass, a tint over what lies behind it, which the compositor blurs;
+   the sidebar is utility glass, denser so its rows stay legible; the page
+   is paper, which is never translucent. Section 2.4's fallbacks change
+   colors only, so the layout stays. */
+
+.window {
+  width: 100%;
+  height: 100%;
+  border-radius: 14px;
+  overflow: hidden;
+  color: #4b5052;
+  font-size: 15px;
+}
+
+/* The app's own wallpaper, drawn only where the compositor blurs nothing,
+   so that the glass over it has something to blur. */
+.wallpaper {
+  background-image: repeating-linear-gradient(135deg, #3e63dd 0px, #3e63dd 24px, #e5484d 24px, #e5484d 48px, #f5d90a 48px, #f5d90a 72px);
+}
+
+.glass {
+  width: 100%;
+  height: 100%;
+  flex-direction: row;
+  padding: 12px;
+  gap: 12px;
+  border-radius: 14px;
+  background-color: rgb(250 250 249 / 52%);
+}
+
+.wallpaper .glass {
+  backdrop-filter: blur(26px);
+}
+
+.sidebar {
+  width: 200px;
+  height: 100%;
+  padding: 12px;
+  gap: 8px;
+  border-radius: 12px;
+  background-color: rgb(236 238 242 / 27%);
+}
+
+.row {
+  padding: 6px 10px;
+  border-radius: 9px;
+}
+
+.selected {
+  background-color: rgb(255 255 255 / 70%);
+  font-weight: bold;
+  color: #2e3436;
+}
+
+.paper {
+  flex-grow: 1;
+  height: 100%;
+  padding: 24px;
+  gap: 12px;
+  border-radius: 14px;
+  border: 1px solid rgb(0 0 0 / 8%);
+  background-color: #fffefc;
+  color: #2e3436;
+  box-shadow: 0 10px 32px rgb(0 0 0 / 26%), 0 1.5px 6px rgb(0 0 0 / 20%);
+}
+
+.title {
+  font-size: 22px;
+  font-weight: bold;
+}
+
+/* Meniscus 2.4: under reduced transparency the glass is solid. */
+@media (prefers-reduced-transparency: reduce) {
+  .glass { background-color: #eceef2; backdrop-filter: none; }
+  .sidebar { background-color: #e6e9ee; }
+}

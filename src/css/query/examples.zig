@@ -131,6 +131,20 @@ test "the preferences, mediaqueries-5 §prefers-color-scheme and §prefers-reduc
     try expectMedia("(prefers-color-scheme: blue)", false);
 }
 
+test "less transparency, mediaqueries-5 §prefers-reduced-transparency" {
+    const solid: evaluate.Environment = .{ .width = 800, .height = 600, .preferences = .{ .is_transparency_reduced = true } };
+    try expectMedia("(prefers-reduced-transparency: no-preference)", true);
+    try expectMedia("(prefers-reduced-transparency)", false);
+    try expectMedia("(prefers-reduced-transparency: reduce)", false);
+    try testing.expect(try mediaHolds("(prefers-reduced-transparency)", solid));
+    try testing.expect(try mediaHolds("(prefers-reduced-transparency: reduce)", solid));
+    try testing.expect(!try mediaHolds("(prefers-reduced-transparency: no-preference)", solid));
+    // It is a preference of its own, and less motion is not less
+    // transparency.
+    try testing.expect(!try mediaHolds("(prefers-reduced-motion)", solid));
+    try testing.expect(!try mediaHolds("(prefers-reduced-transparency)", .{ .width = 800, .height = 600, .preferences = .{ .is_motion_reduced = true } }));
+}
+
 test "the device features of a desktop window, mediaqueries-5 §mf-interaction and §mf-colors" {
     try expectMedia("(hover: hover)", true);
     try expectMedia("(hover)", true);

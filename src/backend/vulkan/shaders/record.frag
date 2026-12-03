@@ -46,6 +46,8 @@ const uint kind_gradient = 4;
 const uint kind_ramp = 5;
 const uint kind_styled = 6;
 const uint kind_inset = 7;
+// A glyph whose coverage `correctedCoverage` corrects.
+const uint kind_corrected = 8;
 // The passes of an effect group, as `Effects.zig` numbers them.
 const uint kind_blur_across = 16u;
 const uint kind_blur_down = 17u;
@@ -54,6 +56,32 @@ const uint kind_bake = 19u;
 const uint kind_composite = 20u;
 const uint kind_backdrop = 21u;
 const uint kind_drop = 22u;
+
+// The sRGB transfer function, from an encoded channel to linear light, and
+// back.
+float decodeSrgb(float encoded) {
+    return encoded <= 0.04045 ? encoded / 12.92 : pow((encoded + 0.055) / 1.055, 2.4);
+}
+float encodeSrgb(float linear) {
+    return linear <= 0.0031308 ? linear * 12.92 : 1.055 * pow(linear, 1.0 / 2.4) - 0.055;
+}
+
+// The coverage of a glyph of text in `color`, premultiplied, corrected by the
+// luminance of the color as `Correction` in `src/software/Renderer.zig` says:
+// Skia's correcting table with Skia's defaults, the sRGB curve and a contrast
+// of one half, which guesses that the ground is the text's luminance turned
+// over.
+float correctedCoverage(float covered, vec4 color) {
+    vec3 straight = color.a > 0.0 ? color.rgb / color.a : vec3(0.0);
+    float linear_text = 0.2126 * decodeSrgb(straight.r) + 0.7152 * decodeSrgb(straight.g) + 0.0722 * decodeSrgb(straight.b);
+    float text = encodeSrgb(linear_text);
+    float ground = 1.0 - text;
+    float linear_ground = decodeSrgb(ground);
+    float boosted = covered + (1.0 - covered) * 0.5 * linear_ground * covered;
+    if (abs(text - ground) < 1.0 / 256.0) return boosted;
+    float linear = linear_text * boosted + linear_ground * (1.0 - boosted);
+    return (encodeSrgb(linear) - ground) / (text - ground);
+}
 
 // A signed number of steps from 16 bits, as `record.vert` reads one.
 float signed16(uint bits) {
@@ -279,8 +307,9 @@ float shapeCoverage(uint index, vec2 p) {
 // A color function of filter-effects-1 on a premultiplied color, as
 // `software/effects.zig`'s `colorMatrix` and `applyMatrix` do it: 1
 // brightness, 2 contrast, 3 grayscale, 4 hue-rotate, 5 invert, 6 opacity,
-// 7 saturate, 8 sepia.
-vec4 colorFunction(uint function, float amount, vec4 color) {
+// 7 saturate, 8 sepia, and 9 the matrix of `feColorMatrix`, whose four
+// rows and then its constants start at vector `matrix` of the planes.
+vec4 colorFunction(uint function, float amount, uint matrix, vec4 color) {
     if (color.a <= 0.0) return vec4(0.0);
     vec3 c = color.rgb / color.a;
     float alpha = color.a;
@@ -318,6 +347,15 @@ vec4 colorFunction(uint function, float amount, vec4 color) {
             0.213 + 0.787 * a, 0.715 - 0.715 * a, 0.072 - 0.072 * a,
             0.213 - 0.213 * a, 0.715 + 0.285 * a, 0.072 - 0.072 * a,
             0.213 - 0.213 * a, 0.715 - 0.715 * a, 0.072 + 0.928 * a));
+    } else if (function == 9u) {
+        vec4 straight = vec4(c, alpha);
+        vec4 constants = planes[matrix + 4u];
+        vec4 result = clamp(vec4(
+            dot(planes[matrix], straight) + constants.x,
+            dot(planes[matrix + 1u], straight) + constants.y,
+            dot(planes[matrix + 2u], straight) + constants.z,
+            dot(planes[matrix + 3u], straight) + constants.w), 0.0, 1.0);
+        return vec4(result.rgb * result.a, result.a);
     } else if (function == 8u) {
         float a = 1.0 - clamp(amount, 0.0, 1.0);
         m = transpose(mat3(
@@ -473,7 +511,7 @@ void main() {
             pixel = sum / total;
         } else if (record_kind == kind_color) {
             float amount = uintBitsToFloat(uint(widths.x + 0.5) | (uint(widths.y + 0.5) << 16));
-            pixel = colorFunction(uint(widths.z + 0.5), amount, sourceAt(at));
+            pixel = colorFunction(uint(widths.z + 0.5), amount, uint(widths.w + 0.5), sourceAt(at));
         } else if (record_kind == kind_bake) {
             vec4 color = sourceAt(at);
             if ((uint(inner.x + 0.5) & 1u) != 0u) {
@@ -640,9 +678,11 @@ void main() {
         vec2 at = clamp(texel, texel_bounds.xy, texel_bounds.zw);
         // The atlases have one level, and naming it keeps the lookup free of
         // derivatives, which are undefined inside a branch.
-        if (record_kind == kind_glyph) {
+        if (record_kind == kind_glyph || record_kind == kind_corrected) {
             vec3 uv = vec3(at / vec2(textureSize(a8, 0).xy), layer);
-            pixel = fill * textureLod(a8, uv, 0.0).r;
+            float covered = textureLod(a8, uv, 0.0).r;
+            if (record_kind == kind_corrected) covered = correctedCoverage(covered, fill);
+            pixel = fill * covered;
         } else {
             vec3 uv = vec3(at / vec2(textureSize(rgba8, 0).xy), layer);
             vec4 straight = textureLod(rgba8, uv, 0.0);

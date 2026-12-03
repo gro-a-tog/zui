@@ -33,6 +33,7 @@ const geometry = zui.geometry;
 const input = zui.input;
 const windowing = zui.windowing;
 
+const Backdrop = @import("Backdrop.zig");
 const Connection = @import("Connection.zig");
 const SharedImage = @import("SharedImage.zig");
 const libwayland = @import("ffi/libwayland.zig");
@@ -100,6 +101,8 @@ identifier: std.ArrayList(u8) = .empty,
 cursor: zui.backend.Cursor = .default,
 /// What the window asks of the input method. Null keeps it off.
 text_input: ?input.TextInput = null,
+/// What the window asks of the compositor behind its page.
+backdrop: Backdrop = .{},
 
 /// A size in whole pixels.
 pub const Extent = struct {
@@ -222,6 +225,7 @@ pub fn destroy(window: *Window) void {
     connection.forget(window);
     if (window.activation_token) |token| token.destroy();
     if (window.exported) |exported| exported.destroy();
+    window.backdrop.deinit();
     window.identifier.deinit(connection.gpa);
     if (window.frame_callback) |callback| callback.destroy();
     if (window.fill_buffer) |buffer| buffer.destroy();
@@ -375,6 +379,29 @@ pub fn setTextInput(window: *Window, text_input: ?input.TextInput) void {
     if (window.connection.input_method.focus == window) window.connection.input_method.update();
 }
 
+/// Asks the compositor for `backdrop` behind the window's page, from the
+/// surface's next commit, with the region it blurs rounded by
+/// `corner_radius` logical pixels while the window floats. What the
+/// compositor cannot do it leaves out, as `windowing.Backdrop` says, and
+/// the window's `state` says whether it blurs.
+pub fn setBackdrop(window: *Window, backdrop: windowing.Backdrop, corner_radius: f32) Allocator.Error!void {
+    window.backdrop.asked = backdrop;
+    window.backdrop.corner_radius = corner_radius;
+    try window.applyBackdrop();
+    if (window.is_configured) window.reportState();
+}
+
+/// Sends what the window's backdrop needs at its size and state now.
+fn applyBackdrop(window: *Window) Allocator.Error!void {
+    try window.backdrop.apply(window.connection, window.wl_surface, window.extent.width, window.extent.height, window.proposed.state.isFloating());
+}
+
+/// Takes the way to blur that the compositor offers now, which changed.
+pub fn followBackdrop(window: *Window) void {
+    window.applyBackdrop() catch |err| window.connection.fail(err);
+    if (window.is_configured) window.reportState();
+}
+
 /// Makes `wait` return. Any thread may call this.
 pub fn wake(window: *Window) void {
     window.connection.wake.set();
@@ -473,8 +500,9 @@ pub fn fill(window: *Window, color: geometry.Color) FillError!void {
     window.fill_buffer = buffer;
 }
 
-fn fillPixels(color: geometry.Color, pixels: [][4]u8) void {
+fn fillPixels(color: geometry.Color, pixels: [][4]u8) wl.Shm.Format {
     @memset(pixels, .{ color.b, color.g, color.r, 0xff });
+    return .xrgb8888;
 }
 
 /// A configure proposes a size in logical pixels, and a zero leaves that
@@ -572,6 +600,9 @@ fn configured(window: *Window) void {
         window.extent = extent;
         window.resized();
     }
+    // A new size, or a window that starts or stops floating, changes the
+    // region it blurs.
+    window.applyBackdrop() catch |err| window.connection.fail(err);
     window.reportFocus();
 }
 
@@ -581,6 +612,7 @@ fn reportState(window: *Window) void {
     var state = window.proposed.state;
     state.decorations = window.decorations;
     state.controls = window.controls;
+    state.blurred = window.backdrop.isBlurred(window.connection);
     if (window.reported == state) return;
     window.reported = state;
     window.connection.push(window, .{ .state = state });

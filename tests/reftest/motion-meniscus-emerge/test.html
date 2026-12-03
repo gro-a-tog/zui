@@ -1,0 +1,40 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; outline: none; }
+}
+</style>
+<style id="sheet">
+/* Meniscus's emerge, section 6.3 study 3. A click opens a popover from
+   its button: it starts as a 24 pixel circle whose center is the middle
+   of the button's top edge, and grows to its full size in 0.7 of a
+   second while it rises 20 pixels clear of the button, eased out with an
+   overshoot k of 1.1, which cubic-bezier(0.3333, 1.3667, 0.6667, 1)
+   draws exactly. The stage draws the button and the popover through the
+   filter element #goo, a blur of 6.5 pixels and then a color matrix that
+   takes alpha a to 24a - 10, so that the two join with a neck while they
+   are close. Both sides hold the page 100 milliseconds after the click,
+   the three stages 0.1, 0.25 and 0.7 of a second in by negative delays. */
+.page { flex-direction: row; width: 400px; height: 300px; align-items: center; justify-content: center; }
+.stage { width: 120px; height: 220px; padding: 20px 10px; gap: 20px; align-items: center; justify-content: flex-end; filter: url(#goo); }
+.pop { width: 24px; height: 24px; border-radius: 12px; background-color: #99c1f1; transform: translateY(32px); transition: width 0.7s cubic-bezier(0.3333, 1.3667, 0.6667, 1), height 0.7s cubic-bezier(0.3333, 1.3667, 0.6667, 1), border-radius 0.7s cubic-bezier(0.3333, 1.3667, 0.6667, 1), transform 0.7s cubic-bezier(0.3333, 1.3667, 0.6667, 1); }
+.button { width: 64px; height: 32px; border-radius: 16px; background-color: #3584e4; }
+.page.on .pop { width: 100px; height: 80px; border-radius: 14px; transform: none; }
+.page.on .s1 .pop { transition-delay: -0.15s; }
+.page.on .s2 .pop { transition-delay: -0.6s; }
+</style>
+<meta name="input" content="click 390 290; wait 100">
+<svg width="0" height="0" style="position: absolute">
+  <filter id="goo" color-interpolation-filters="sRGB">
+    <feGaussianBlur stdDeviation="6.5"/>
+    <feColorMatrix type="matrix" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 24 -10"/>
+  </filter>
+</svg>
+<div class="page" onclick="this.classList.toggle('on')">
+  <div class="stage s0"><div class="pop"></div><div class="button"></div></div>
+  <div class="stage s1"><div class="pop"></div><div class="button"></div></div>
+  <div class="stage s2"><div class="pop"></div><div class="button"></div></div>
+</div>
