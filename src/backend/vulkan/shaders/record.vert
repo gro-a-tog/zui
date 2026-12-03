@@ -321,9 +321,31 @@ void main() {
             float t0 = signed16(range_bytes.x | (range_bytes.y << 8)) / ramp_range_steps;
             float t1 = signed16(range_bytes.z | (range_bytes.w << 8)) / ramp_range_steps;
             float turn = float(page) / angle_steps;
-            inner = vec4(t0, t1, shape == 1u ? turn : (shape == 0u ? turn * 6.28318530717959 : turn), float(flags & 31u));
+            inner = vec4(t0, t1, shape == 1u ? turn : (shape == 0u ? turn * 6.28318530717959 : turn), float(flags & 63u));
             fill_end = vec4(end_color.rgb * end_color.a, end_color.a) * frame.opacity;
             band = vec4(0.0);
+            if ((flags & 32u) != 0u) {
+                // A ramp cut by a corner of its box, as
+                // `scene.Record.Ramp.Cut` says, keeps its corner, radius,
+                // reach and seams in `a`. Its own corners are square. The
+                // box that cuts it goes from that corner far past the
+                // ramp's other sides, rounded at that corner alone, as
+                // `RampShape` in `software/Renderer.zig` makes it: its
+                // center and half size go in `widths`, its radii in
+                // `radii`, the most of a pixel it covers in `limits.y`,
+                // and the seams in `band.x`.
+                uint corner = a.w & 3u;
+                vec2 outward = vec2(corner == 1u || corner == 2u ? 1.0 : -1.0, corner >= 2u ? 1.0 : -1.0);
+                float radius = float(a.x) * to_device;
+                vec2 near = center + outward * half_size + outward * vec2(a.y, a.z) * to_device;
+                vec2 extent = abs(center - outward * half_size - near);
+                vec2 cut_half = 2.0 * max(extent, vec2(radius)) + 1.0;
+                widths = vec4(near - outward * cut_half, cut_half);
+                radii = vec4(0.0);
+                radii[corner] = radius;
+                limits.y = coverageLimit(cut_half);
+                band = vec4(float((a.w >> 2u) & 15u), 0.0, 0.0, 0.0);
+            }
         }
         if (record_kind == kind_gradient) {
             float angle = float(page) * (6.28318530717959 / angle_steps);

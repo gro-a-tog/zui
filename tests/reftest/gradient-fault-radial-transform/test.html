@@ -1,0 +1,27 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* A radial gradient keeps its center, its radii and its shape under the
+   transform of its box: a turn, a skew, and a turn about the vertical
+   axis, as css-transforms-1 draws the box and everything it paints into
+   the transformed plane. */
+.stage { flex-direction: row; flex-wrap: wrap; width: 400px; gap: 40px 30px; padding: 30px; background-color: #1e293b; }
+.glint { width: 140px; height: 60px; background-image: radial-gradient(closest-side, rgba(255, 255, 255, 0.95), rgba(255, 255, 255, 0)); }
+.turn { transform: rotate(-10deg); }
+.skew { transform: skewX(25deg); }
+.flip { transform: rotateY(55deg); }
+.spot { width: 120px; height: 90px; transform: rotate(30deg); background-image: radial-gradient(circle at 30% 40%, #fbbf24, #ef4444 40%, #1e3a8a 75%); }
+</style>
+<div class="stage">
+  <div class="glint turn"></div>
+  <div class="glint skew"></div>
+  <div class="glint flip"></div>
+  <div class="spot"></div>
+</div>
