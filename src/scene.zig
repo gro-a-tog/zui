@@ -25,6 +25,7 @@ const css_table = @import("layout/table.zig");
 const space = @import("space.zig");
 const style = @import("style.zig");
 const Tape = @import("Tape.zig");
+const trace = @import("trace.zig");
 const text_element = @import("text/element.zig");
 const Color = geometry.Color;
 const Point = geometry.Point;
@@ -1079,6 +1080,8 @@ pub fn paint(
     index: u32,
     segments: []const u32,
 ) @TypeOf(system.*).Error!void {
+    const zone = trace.Zone.begin(.{ .src = @src(), .name = "paint segment" });
+    defer zone.end();
     // A view that stopped drawing paths lets go of their rasters.
     if (scene.paths.is_used and !path.Declared.drawsAny(tape.paths, tape.decors.items)) scene.paths.forget(&system.atlas, index);
     // A tape with no decor walks as it did before decors existed: no group
@@ -3072,6 +3075,8 @@ const Runs = struct {
 /// With `has_damage`, which the core passes as `scene.has_damage`, each
 /// segment adds what changed of it to the damage.
 pub fn compose(scene: *Scene, gpa: Allocator, root: u32, comptime has_damage: bool) Allocator.Error!void {
+    const zone = trace.Zone.begin(.{ .src = @src(), .name = "compose" });
+    defer zone.end();
     scene.placements.clearRetainingCapacity();
     scene.items.clearRetainingCapacity();
     // A segment or a clip is reached once and has one placement. Its items

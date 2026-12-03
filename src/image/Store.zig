@@ -46,6 +46,7 @@ const image = @import("../image.zig");
 const Atlas = @import("../text/Atlas.zig");
 const scene = @import("../scene.zig");
 const Tape = @import("../Tape.zig");
+const trace = @import("../trace.zig");
 const Wake = @import("../input/Wake.zig");
 const Store = @This();
 
@@ -764,6 +765,9 @@ const max_file_len = 1 << 30;
 /// A load's task: reads and decodes the file, hands the picture back, and
 /// wakes the window.
 fn loadFile(gpa: Allocator, io: Io, dir: Io.Dir, path: []u8, index: u32, generation: u32, arrivals: *Io.Queue(Arrival), wake: *Wake) Io.Cancelable!void {
+    const zone = trace.Zone.begin(.{ .src = @src(), .name = "image load task" });
+    defer zone.end();
+    trace.setThreadName("image worker");
     defer gpa.free(path);
     const result = readAndDecode(gpa, io, dir, path);
     if (result) |_| {} else |err| if (err == error.Canceled) return error.Canceled;
@@ -773,11 +777,17 @@ fn loadFile(gpa: Allocator, io: Io, dir: Io.Dir, path: []u8, index: u32, generat
 /// A decode's task: decodes `bytes`, hands the picture back, and wakes the
 /// window.
 fn decodeFile(gpa: Allocator, io: Io, bytes: []const u8, index: u32, generation: u32, arrivals: *Io.Queue(Arrival), wake: *Wake) Io.Cancelable!void {
+    const zone = trace.Zone.begin(.{ .src = @src(), .name = "image decode task" });
+    defer zone.end();
+    trace.setThreadName("image worker");
     try handBack(gpa, io, .{ .index = index, .generation = generation, .result = image.decode(gpa, bytes) }, arrivals, wake);
 }
 
 /// A decode's task for bytes that it frees once it has decoded them.
 fn decodeOwned(gpa: Allocator, io: Io, bytes: []u8, index: u32, generation: u32, arrivals: *Io.Queue(Arrival), wake: *Wake) Io.Cancelable!void {
+    const zone = trace.Zone.begin(.{ .src = @src(), .name = "image decode task" });
+    defer zone.end();
+    trace.setThreadName("image worker");
     const result = image.decode(gpa, bytes);
     gpa.free(bytes);
     try handBack(gpa, io, .{ .index = index, .generation = generation, .result = result }, arrivals, wake);

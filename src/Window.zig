@@ -48,6 +48,7 @@ const text = @import("text.zig");
 const text_element = @import("text/element.zig");
 const TextInput = @import("TextInput.zig");
 const timer = @import("timer.zig");
+const trace = @import("trace.zig");
 const Ui = @import("Ui.zig");
 const view = @import("view.zig");
 const windowing = @import("windowing.zig");
@@ -511,6 +512,8 @@ fn followPicked(core: *Self) void {
 /// window's text. It is a parameter and not a field, because its type
 /// depends on the backend and this struct does not.
 pub fn update(core: *Self, system: anytype) @TypeOf(system.*).Error!bool {
+    const zone = trace.Zone.begin(.{ .src = @src(), .name = "update" });
+    defer zone.end();
     core.stats = .{};
     // The events since the last update may have rewritten records with
     // looks.
@@ -530,12 +533,15 @@ pub fn update(core: *Self, system: anytype) @TypeOf(system.*).Error!bool {
         }
     }
     core.is_stale = true;
+    if (core.frame == 1) trace.mark("body");
     try core.layoutRoot(system);
+    if (core.frame == 1) trace.mark("layout");
     if (core.overlays.is_active) {
         @branchHint(.unlikely);
         try Layer.sync(core);
     }
     try core.paint(system);
+    if (core.frame == 1) trace.mark("paint");
     // A virtual list that paint found taller, or scrolled while it
     // rendered, declares the rows it shows now. Should it still lack rows,
     // the next frame tries again.
@@ -571,6 +577,8 @@ pub fn update(core: *Self, system: anytype) @TypeOf(system.*).Error!bool {
 /// container. A frame whose root is laid out, such as a scroll, returns at
 /// the test `layoutView` would make first, so it pays nothing for a sheet.
 fn layoutRoot(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
+    const zone = trace.Zone.begin(.{ .src = @src(), .name = "layout" });
+    defer zone.end();
     const views = core.views.slice();
     const width = core.scene.viewport.w;
     const height = core.scene.viewport.h;
@@ -768,6 +776,8 @@ fn notePainted(core: *Self, index: u32) Allocator.Error!void {
 /// After the last pass, it takes in the transitions and animations that the
 /// bodies and the sheet declared.
 pub fn render(core: *Self) Allocator.Error!void {
+    const zone = trace.Zone.begin(.{ .src = @src(), .name = "render" });
+    defer zone.end();
     // A move of the focus that no event brought, as when the last frame
     // forgot a focused element, reaches the bodies that asked to hear of it
     // before they render. Such a move marked them, so a frame that renders
@@ -1384,6 +1394,8 @@ fn reserveRepaint(core: *Self) Allocator.Error!void {
 /// Paints the segment of every view that was laid out since the last paint,
 /// once the top layer has placed its elements against the window.
 fn paint(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
+    const zone = trace.Zone.begin(.{ .src = @src(), .name = "paint" });
+    defer zone.end();
     try field.place(core, system);
     const views = core.views.slice();
     const segments = views.items(.segment);
@@ -1701,13 +1713,16 @@ pub fn Window(comptime Backend: type) type {
             core_options.has_damage = options.has_damage or draws_damage;
             var core: Self = try .init(gpa, io, Root, props, core_options);
             errdefer core.deinit();
+            trace.mark("core");
             var system: text.System(Backend.Text) = try .init(gpa, io, text_options);
             errdefer system.deinit(gpa);
+            trace.mark("text-init");
             var provider: Provider = if (AccessibilityContext == void)
                 try .init(gpa, io, options.wake)
             else
                 try .init(gpa, io, contexts.accessibility, options.wake);
             errdefer provider.deinit();
+            trace.mark("provider");
             const size = deviceSize(options.size, options.scale);
             const renderer: Backend.Renderer = if (RendererContext == void)
                 try .init(gpa, io, options.surface, size)
@@ -1917,6 +1932,8 @@ pub fn Window(comptime Backend: type) type {
         /// window, the frame first runs the actions it asked for, and ends
         /// by telling it what changed.
         pub fn frame(window: *@This()) !void {
+            const zone = trace.Zone.begin(.{ .src = @src(), .name = "frame" });
+            defer zone.end();
             const core = &window.core;
             if (comptime countsUploads(Backend.Renderer)) window.records_uploaded = 0;
             if (speaks) try window.readProvider();
@@ -1930,6 +1947,9 @@ pub fn Window(comptime Backend: type) type {
                 return err;
             };
             if (comptime countsUploads(Backend.Renderer)) window.records_uploaded = @intCast(window.renderer.stats.records_uploaded);
+            if (comptime countsUploads(Backend.Renderer)) trace.plot("frame.records_uploaded", window.records_uploaded);
+            trace.plotFields("frame", core.stats);
+            trace.plot("frame.draw_items", core.scene.items.items.len);
             // While the window has pop-ups, their renderers take them after,
             // and a backend that opens none tests nothing for them. A
             // backend with no platform, as the reference harness's has only

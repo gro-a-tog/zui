@@ -122,6 +122,7 @@ const Allocator = std.mem.Allocator;
 const geometry = @import("geometry.zig");
 const style = @import("style.zig");
 const Tape = @import("Tape.zig");
+const trace = @import("trace.zig");
 const Ui = @import("Ui.zig");
 const block = @import("layout/block.zig");
 const css_float = @import("layout/float.zig");
@@ -167,6 +168,8 @@ pub fn run(
     context: anytype,
     comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
 ) Error!geometry.Size {
+    const zone = trace.Zone.begin(.{ .src = @src(), .name = "layout view" });
+    defer zone.end();
     return runWith(true, Error, tape, space, context, leafSize);
 }
 

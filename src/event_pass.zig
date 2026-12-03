@@ -21,6 +21,7 @@ const input = @import("input.zig");
 const Pointer = @import("Pointer.zig");
 const Tape = @import("Tape.zig");
 const timer = @import("timer.zig");
+const trace = @import("trace.zig");
 const Ui = @import("Ui.zig");
 const Core = @import("Window.zig");
 
@@ -110,6 +111,8 @@ fn runEvery(core: *Core, delivery: Delivery) Allocator.Error!void {
 }
 
 fn runMarked(core: *Core, delivery: Delivery) Allocator.Error!void {
+    const zone = trace.Zone.begin(.{ .src = @src(), .name = "event pass" });
+    defer zone.end();
     core.delivery = delivery;
     defer core.delivery = null;
     // A pass that fails moves no focus.

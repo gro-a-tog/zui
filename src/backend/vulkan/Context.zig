@@ -32,6 +32,11 @@ const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const vk = @import("ffi/vk.zig");
 const PipelineCache = @import("PipelineCache.zig");
+const Names = @import("debug/Names.zig");
+const RenderDoc = @import("debug/RenderDoc.zig");
+const trace = @import("zui").trace;
+
+const log = std.log.scoped(.vulkan);
 
 gpa: Allocator,
 instance: vk.Instance,
@@ -46,6 +51,11 @@ can_present: bool,
 /// waits for the device to be idle, which Vulkan counts as a use of every
 /// queue.
 queue_lock: std.Io.Mutex = .init,
+/// What names the renderers' objects and passes, in a debug build and while
+/// RenderDoc captures.
+names: Names = .none,
+/// The frame that RenderDoc captures, when `ZUI_RENDERDOC` asks for one.
+capture: RenderDoc.Capture = .{},
 
 pub const Options = struct {
     /// The directory of the pipeline caches, which `PipelineCache.userDir`
@@ -71,20 +81,28 @@ pub fn init(gpa: Allocator, io: std.Io) !Context {
 /// `readFileAlloc`. Reads the pipeline cache's file, when `options` names a
 /// directory for it, with `io`.
 pub fn initOptions(gpa: Allocator, io: std.Io, options: Options) !Context {
+    // RenderDoc hooks only an instance made after it loaded, and its layer
+    // then leaves out of the instance's extensions those it cannot capture.
+    const capture: RenderDoc.Capture = .fromEnvironment();
     const wayland = vk.hasWaylandExtensions();
+    if (capture.renderdoc != null and !wayland) log.warn("RenderDoc's layer offers no Wayland surface, so no window draws with Vulkan while it captures. Capture a headless renderer, such as `vulkan-demo headless`, or use a RenderDoc built with Wayland", .{});
     var instance: vk.Instance = try .init(.{
         .wayland = wayland,
         .validate = builtin.mode == .debug,
+        .names = builtin.mode == .debug or capture.renderdoc != null,
     });
     errdefer instance.deinit();
+    trace.mark("context/vk-instance");
 
     const physical = try instance.selectDevice(null);
+    trace.mark("context/vk-select");
     const can_present = wayland and physical.has_swapchain;
     var device: vk.Device = try initDevice(physical, .{ .swapchain = can_present });
     errdefer device.deinit();
+    trace.mark("context/vk-device");
     const pipeline_cache: PipelineCache = try .init(gpa, io, device, .of(physical), options.pipeline_cache_dir);
 
-    return .{ .gpa = gpa, .instance = instance, .device = device, .pipeline_cache = pipeline_cache, .can_present = can_present };
+    return .{ .gpa = gpa, .instance = instance, .device = device, .pipeline_cache = pipeline_cache, .can_present = can_present, .names = .init(instance), .capture = capture };
 }
 
 /// How late a timer of the driver's own threads may fire, in nanoseconds.
@@ -152,6 +170,9 @@ pub fn submit(context: *Context, io: std.Io, commands: vk.CommandBuffer, options
 ///
 /// Threadsafe.
 pub fn present(context: *Context, io: std.Io, swapchain: *const vk.Swapchain, index: u32, wait: vk.Semaphore, changed: []const vk.Area) vk.Error!bool {
+    const zone = trace.Zone.begin(.{ .src = @src(), .name = "present" });
+    defer zone.end();
+    trace.frameMark();
     context.queue_lock.lockUncancelable(io);
     defer context.queue_lock.unlock(io);
     return swapchain.present(context.device, index, wait, changed);

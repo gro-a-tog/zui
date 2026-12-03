@@ -51,6 +51,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const assert = std.debug.assert;
 const backend = @import("../backend.zig");
+const trace = @import("../trace.zig");
 const geometry = @import("../geometry.zig");
 const Color = geometry.Color;
 const Point = geometry.Point;
@@ -162,6 +163,8 @@ pub fn resize(renderer: *Renderer, size: [2]u32) Allocator.Error!void {
 /// Asserts that every upload lies inside an atlas page, and that every glyph
 /// and image names a page that an atlas can hold.
 pub fn draw(renderer: *Renderer, scene: *const Scene) Allocator.Error!void {
+    const zone = trace.Zone.begin(.{ .src = @src(), .name = "software draw" });
+    defer zone.end();
     try renderer.copyUploads(scene);
 
     const whole: PixelRect = .{ .w = renderer.size[0], .h = renderer.size[1] };

@@ -168,11 +168,14 @@ pub const Context = struct {
     /// that queued its build before, and then saves the pipelines it
     /// compiled to the pipeline cache's file.
     fn make(gpa: Allocator, io: Io, shared: *Shared) void {
+        zui.trace.setThreadName("vulkan context");
         // Without the directory, which only memory running out takes away,
         // the cache lives in memory.
         const dir = Vulkan.PipelineCache.userDir(gpa) catch null;
         defer if (dir) |owned| gpa.free(owned);
         shared.vulkan = Vulkan.Context.initOptions(gpa, io, .{ .pipeline_cache_dir = dir });
+        zui.trace.mark("context/pipeline-cache");
+        zui.trace.mark("build/context-made");
         var queued: std.DoublyLinkedList = undefined;
         {
             shared.mutex.lockUncancelable(io);
@@ -190,6 +193,8 @@ pub const Context = struct {
         while (queued.popFirst()) |node| {
             const built: *Built = @fieldParentPtr("node", node);
             built.vulkan = if (shared.vulkan) |*made| Vulkan.init(gpa, io, made, built.surface, built.size) else |err| err;
+            zui.trace.mark("build/vk-renderer");
+            if (comptime zui.trace.marks or zui.trace.enabled) if (built.vulkan) |*made| zui.trace.print("zui-cache {s} format {t}", .{ if (made.effects.reading[0].is_cached) "hit" else "miss", made.target.window.swapchain.format }) else |_| {};
             if (built.vulkan) |_| {
                 is_any_built = true;
             } else |_| {}
@@ -203,6 +208,7 @@ pub const Context = struct {
         if (!is_any_built) return;
         const context = if (shared.vulkan) |*made| made else |_| unreachable;
         context.savePipelineCache(io) catch |err| log.info("the pipeline cache is not saved: {t}", .{err});
+        zui.trace.mark("build/saved");
     }
 };
 
@@ -283,6 +289,7 @@ pub fn init(gpa: Allocator, io: Io, context: *Context, surface: zui.backend.Surf
     switch (surface) {
         .wayland => if (!context.isDone()) {
             renderer.stand_in = .{ .software = try .init(gpa, io, .headless, size) };
+            zui.trace.mark("software-init");
             return renderer;
         },
         .headless => {},
@@ -354,13 +361,17 @@ pub fn draw(renderer: *Renderer, drawn: *const Scene) !void {
             error.ShmUnsupported => return renderer.takeOver(drawn),
             error.OutOfMemory, error.NoSurface, error.ConnectionLost => |other| return other,
         };
+        zui.trace.mark("shared-image");
     }
     try software.draw(drawn);
+    if (stand_in.last == null) zui.trace.mark("software-draw");
     try stand_in.keepUploads(renderer.gpa, drawn);
     // A first frame shows on a surface that showed nothing.
     const whole = [1]zui.scene.PixelRect{.{ .w = software.size[0], .h = software.size[1] }};
     const changed = if (stand_in.last == null) &whole else drawn.damage.rects();
     try stand_in.image.?.show(software.pixels(), software.size, changed);
+    zui.trace.frameMark();
+    if (stand_in.last == null) zui.trace.mark("shown");
     stand_in.last = drawn;
     renderer.has_present = true;
     renderer.startBuild();
@@ -439,6 +450,7 @@ fn takeOver(renderer: *Renderer, drawn: *const Scene) !void {
     renderer.stats = vulkan.stats;
     stand_in.deinit(gpa);
     renderer.stand_in = null;
+    zui.trace.mark("gpu/takeover-end");
 }
 
 /// The Vulkan renderer the context's thread built, or one made here when

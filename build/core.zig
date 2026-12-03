@@ -12,5 +12,6 @@ const std = @import("std");
 pub fn addImports(b: *std.Build, zui: *std.Build.Module) void {
     @import("icons.zig").import(b, zui);
     @import("image.zig").import(b, zui);
+    @import("tracy.zig").import(b, zui);
     @import("unicode.zig").import(b, zui);
 }
