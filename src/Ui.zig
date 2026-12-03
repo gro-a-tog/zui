@@ -41,6 +41,7 @@ const input = @import("input.zig");
 const trace = @import("trace.zig");
 const Layer = @import("overlay/Layer.zig");
 const layers = @import("scene/layers.zig");
+const text_decoration = @import("scene/text_decoration.zig");
 const looks = @import("looks.zig");
 const measured_list = @import("measured_list.zig");
 const paths = @import("path.zig");
@@ -436,39 +437,41 @@ pub fn styleDirection(ui: *Ui, direction: text_element.Direction) void {
 /// block boxes in its flow, past any element that declares lines of its
 /// own, and not into a view mounted inside it, an atomic inline, a float or
 /// a box out of flow. A second call for the same element goes over the
-/// first. `decoration` is a pointer to a constant, as `style.Box.outline`
-/// is: `ui.decorateText(&.underline)`.
+/// first: `ui.decorateText(.underline)`.
 ///
 /// A decoration whose color is null draws in the color the element gives
 /// its text where this is called, as CSS's `currentcolor` does, so a body
 /// that sets the color with `styleText` sets it first. Declare it before
 /// the element's children.
-pub fn decorateText(ui: *Ui, decoration: *const style.TextDecoration) void {
+pub fn decorateText(ui: *Ui, decoration: style.TextDecoration) void {
     if (ui.err != null or ui.mode != .render) return;
     ui.declareDecoration(decoration) catch |err| ui.failText(err);
 }
 
 /// Keeps `decoration` in the decor of the innermost open element, which it
 /// makes when the element has none. Out of line, as `appendDecor` is.
-noinline fn declareDecoration(ui: *Ui, decoration: *const style.TextDecoration) Allocator.Error!void {
+noinline fn declareDecoration(ui: *Ui, decoration: style.TextDecoration) Allocator.Error!void {
     const core = ui.core;
     const opened = core.open.items;
     assert(opened.len > ui.base);
     const node = opened[opened.len - 1].node;
     _ = ui.currentGroup();
     const decors = &ui.tape.decors;
+    const declared = try text_decoration.Declared.of(core.gpa, &ui.tape.decorations);
+    declared.forgetStale(decors.items);
     const index = ui.tape.decorOf(node) orelse made: {
         var at = decors.items.len;
         while (at > 0 and decors.items[at - 1].node > node) at -= 1;
         try decors.insert(core.gpa, at, .init(node, .{}));
-        // A path names its decor by its index, which moved.
-        if (ui.tape.paths) |declared| {
-            if (declared.last_decor != Tape.Decor.none and declared.last_decor >= at) declared.last_decor += 1;
+        // A path and a decoration name their decor by its index, which
+        // moved.
+        if (ui.tape.paths) |drawn| {
+            if (drawn.last_decor != Tape.Decor.none and drawn.last_decor >= at) drawn.last_decor += 1;
         }
+        declared.moved(@intCast(at));
         break :made at;
     };
-    decors.items[index].text_decoration = decoration;
-    decors.items[index].text_color = ui.text_style.color;
+    try declared.put(core.gpa, decors.items, @intCast(index), .{ .declared = decoration, .color = ui.text_style.color });
 }
 
 /// The group in effect where the body is declaring. The group of each

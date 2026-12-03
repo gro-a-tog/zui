@@ -470,16 +470,16 @@ pub fn decorationMetrics(stack: *Text, font: FontId, px: f32) text.DecorationMet
     const face = &stack.faces.items[@backingInt(font)];
     const units = sfnt.decoration(face.blob.bytes(), faceIndex(face)) orelse return .{};
     const scale = px / units.per_em;
-    var metrics: text.DecorationMetrics = .{};
+    var lines: text.DecorationMetrics = .{};
     if (units.underline_thickness > 0) {
-        metrics.underline_position = -units.underline_position * scale;
-        metrics.underline_thickness = units.underline_thickness * scale;
+        lines.underline_position = -units.underline_position * scale;
+        lines.underline_thickness = units.underline_thickness * scale;
     }
     if (units.strikeout_thickness > 0) {
-        metrics.strikeout_position = units.strikeout_position * scale;
-        metrics.strikeout_thickness = units.strikeout_thickness * scale;
+        lines.strikeout_position = units.strikeout_position * scale;
+        lines.strikeout_thickness = units.strikeout_thickness * scale;
     }
-    return metrics;
+    return lines;
 }
 
 fn faceIndex(face: anytype) u32 {
@@ -560,7 +560,7 @@ const sfnt = struct {
         if (!std.mem.eql(u8, slice(bytes, 0, 4) orelse return null, "ttcf")) return 0;
         const count = read(u32, bytes, 8) orelse return null;
         if (index >= count) return null;
-        return read(u32, bytes, 12 + 4 * @as(usize, index));
+        return read(u32, bytes, 12 + 4 * @as(usize, index)) orelse null;
     }
 
     /// The bytes of the table `tag` of the face whose directory starts at

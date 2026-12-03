@@ -1807,7 +1807,7 @@ fn paintTape(
             },
             .ungroup => if (decorated) {
                 const decor = &tape.decors.items[run.start];
-                if (decor.text_decoration != null) {
+                if (decor.effect.text_decoration != 0) {
                     if (try text_decoration.paint(scene, gpa, system, tape, segment, @intCast(run.start))) |drawn| {
                         low = @min(low, @Vector(2, f32){ drawn.x, drawn.y });
                         high = @max(high, @Vector(2, f32){ drawn.x + drawn.w, drawn.y + drawn.h });
@@ -3027,7 +3027,7 @@ const Runs = struct {
                 // where its descendants end, as an opacity does, and so do
                 // the lines of a decoration, which paint there.
                 const is_group = decor.isGroup();
-                if (decor.opacity != 1 or is_group or decor.text_decoration != null) {
+                if (decor.opacity != 1 or is_group or decor.effect.text_decoration != 0) {
                     decor.parent = runs.group;
                     runs.group = index;
                     runs.alpha *= std.math.clamp(decor.opacity, 0, 1);
@@ -3919,7 +3919,7 @@ fn paintPlanes(
             },
             .ungroup => {
                 const decor = &tape.decors.items[run.start];
-                if (decor.text_decoration != null) {
+                if (decor.effect.text_decoration != 0) {
                     if (try text_decoration.paint(scene, gpa, system, tape, view, @intCast(run.start))) |rect| {
                         low = @min(low, @Vector(2, f32){ rect.x, rect.y });
                         high = @max(high, @Vector(2, f32){ rect.x + rect.w, rect.y + rect.h });
