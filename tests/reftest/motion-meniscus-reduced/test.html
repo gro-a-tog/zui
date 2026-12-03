@@ -1,0 +1,43 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; outline: none; }
+}
+</style>
+<style id="sheet">
+/* Meniscus's reduced motion, section 6.5: every study becomes a 120
+   millisecond crossfade between its end states, with no squash, stretch
+   or neck. The page asks for reduced motion. Outside the query the
+   droplet would squash and the knob would stretch across its track;
+   inside it the droplet stays as it is, the knob stays where it was and
+   fades out, and a second knob where it goes fades in. Both sides hold
+   the page 60 milliseconds after the click, half way through the
+   crossfade. */
+.page { width: 400px; height: 300px; gap: 40px; align-items: center; justify-content: center; }
+.drop { width: 160px; height: 48px; border-radius: 24px; background-color: #3584e4; transform-origin: 50% 100%; transition: transform 1.2s spring(1 199.25 11 5.5); }
+.page.on .drop { transform: scale(1.18, 0.72); transition: transform 120ms cubic-bezier(0.33, 1, 0.68, 1); }
+.track { flex-direction: row; width: 240px; height: 48px; padding: 4px; border-radius: 24px; background-color: #d0d6de; position: relative; }
+.knob { flex-grow: 1; height: 40px; border-radius: 20px; background-color: #3584e4; }
+.ghost { position: absolute; left: 196px; top: 4px; width: 40px; height: 40px; border-radius: 20px; background-color: #3584e4; opacity: 0; }
+.a { width: 0; height: 40px; transition: width 0.42373s cubic-bezier(0.65, 0, 0.35, 1); }
+.b { width: 192px; height: 40px; transition: width 0.41s cubic-bezier(0.65, 0, 0.35, 1) 0.09s; }
+.page.on .a { width: 192px; transition: width 0.41s cubic-bezier(0.65, 0, 0.35, 1) 0.09s; }
+.page.on .b { width: 0; transition: width 0.42373s cubic-bezier(0.65, 0, 0.35, 1); }
+@media (prefers-reduced-motion: reduce) {
+  .page.on .drop { transform: none; }
+  .page.on .a { width: 0; }
+  .page.on .b { width: 192px; }
+  .knob, .ghost { transition: opacity 120ms linear; }
+  .page.on .knob { opacity: 0; }
+  .page.on .ghost { opacity: 1; }
+}
+</style>
+<meta name="prefers" content="reduce">
+<meta name="input" content="click 380 280; wait 60">
+<div class="page" onclick="this.classList.toggle('on')">
+  <div class="drop"></div>
+  <div class="track"><div class="a"></div><div class="knob"></div><div class="b"></div><div class="ghost"></div></div>
+</div>

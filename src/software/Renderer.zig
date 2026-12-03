@@ -334,6 +334,10 @@ fn prepareGroups(renderer: *Renderer, scene: *const Scene, areas: *Damage) Alloc
         const placement = scene.placements.items[item.placement];
         for (hashers[0..depth]) |*hasher| hashItem(hasher, item, generation, placement);
         for (records, item.first..) |record, index| {
+            if (record.contextIndex() != null) {
+                for (hashers[0..depth]) |*hasher| hashPlanes(hasher, scene, item.segment);
+                continue;
+            }
             const mark = record.groupOf() orelse continue;
             switch (mark.part) {
                 .open => {
@@ -403,6 +407,18 @@ fn hashItem(hasher: *std.hash.Wyhash, item: @import("../scene.zig").DrawItem, ge
     hasher.update(std.mem.asBytes(&placement));
 }
 
+/// Adds to `hasher` where each plane of the view whose segment is
+/// `segment` stands. A 3D context record inside a group draws through
+/// those planes, and a transition moves them with no new generation of any
+/// segment, so the group's texture is kept only while they stand still.
+fn hashPlanes(hasher: *std.hash.Wyhash, scene: *const Scene, segment: u32) void {
+    if (segment >= scene.spatial.items.len) return;
+    for (scene.spatial.items[segment].planes.items) |plane| {
+        hasher.update(std.mem.asBytes(&plane.transform));
+        hasher.update(std.mem.asBytes(&plane.placed));
+    }
+}
+
 /// Whether any rectangle of `areas` overlaps `rect`.
 fn touches(areas: *const Damage, rect: PixelRect) bool {
     for (areas.rects()) |area| {
@@ -432,7 +448,7 @@ fn openGroup(
     var through = scene.placements.items[item.placement];
     if (renderer.open_groups.items.len == 0) through.clip = intersect(through.clip, cut);
     _ = placement;
-    if (group.backdrop_filter.len != 0) try renderer.drawBackdrop(group, through, scene.scale);
+    if (group.backdrop_filter.len != 0) try renderer.drawBackdrop(group, through, scene.scale, scene.filters);
     const kept = &renderer.kept.items[kept_index];
     const bounds = kept.bounds;
     const was_kept = kept.is_drawn;
@@ -461,7 +477,7 @@ fn closeGroup(renderer: *Renderer, scene: *const Scene) Allocator.Error!void {
     const group = open.group;
     if (!open.was_kept) {
         try renderer.scratch.resize(renderer.gpa, 2 * kept.pixels.items.len);
-        try effects.filter(&kept.layer, group.filter, scene.scale, renderer.scratch.items, &renderer.kernel, renderer.gpa);
+        try effects.filter(&kept.layer, group.filter, scene.filters, scene.scale, renderer.scratch.items, &renderer.kernel, renderer.gpa);
         const has_mask = open.is_masking;
         if (group.clip_path != null or has_mask) {
             const box = effectBox(group.box, open.placement, scene.scale);
@@ -507,9 +523,8 @@ fn compositeLayer(renderer: *Renderer, layer: *const effects.Layer, mode: style.
 
 /// Draws a group's backdrop filter: what is under its element's border
 /// box, filtered, in place of itself inside the box's rounded corners.
-fn drawBackdrop(renderer: *Renderer, group: *const @import("../scene.zig").Group, placement: Placement, scale: f32) Allocator.Error!void {
-    var reach: f32 = 0;
-    for (group.backdrop_filter) |function| reach += function.reach();
+fn drawBackdrop(renderer: *Renderer, group: *const @import("../scene.zig").Group, placement: Placement, scale: f32, filters: []const style.paint.FilterElement) Allocator.Error!void {
+    const reach = style.Filter.reachOf(group.backdrop_filter, filters);
     const box = effectBox(group.box, placement, scale);
     const whole: PixelRect = .{ .w = renderer.size[0], .h = renderer.size[1] };
     const grown: Rect = .{ .x = box.min[0] / scale - reach, .y = box.min[1] / scale - reach, .w = (box.max[0] - box.min[0]) / scale + 2 * reach, .h = (box.max[1] - box.min[1]) / scale + 2 * reach };
@@ -524,7 +539,7 @@ fn drawBackdrop(renderer: *Renderer, group: *const @import("../scene.zig").Group
             behind[row * area.w + column] = renderer.pixelAtCanvas(.{ .x = area.x + column, .y = area.y + row, .center = @splat(0) });
         }
     }
-    try effects.filter(&layer, group.backdrop_filter, scale, renderer.scratch.items[0 .. 2 * count], &renderer.kernel, renderer.gpa);
+    try effects.filter(&layer, group.backdrop_filter, filters, scale, renderer.scratch.items[0 .. 2 * count], &renderer.kernel, renderer.gpa);
     const corners = group.radii;
     const rounded: Record = .quad(.{ .rect = group.box, .corner_radii = corners });
     const quad: Quad = .init(rounded, .{ .min = box.min, .max = box.max }, scale);

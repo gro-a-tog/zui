@@ -972,6 +972,9 @@ pub const Group = struct {
 pub const Scene = struct {
     /// The window's size in logical pixels.
     viewport: Size = .{},
+    /// The filter elements that a group's `url(#id)` names, which the
+    /// window's program declares.
+    filters: []const style.paint.FilterElement = &.{},
     /// Device pixels for each logical pixel.
     scale: f32 = 1,
     /// What the window shows where nothing is drawn.
@@ -2330,8 +2333,7 @@ noinline fn closeGroup(scene: *Scene, gpa: Allocator, system: anytype, tape: *Ta
     const rects = nodes.items(.rect);
     for (rects[n..nodes.items(.end)[n]]) |inside| bounds = hull(bounds, inside);
     const effect = decor.effect;
-    var reach: f32 = 0;
-    for (effect.filter) |filter| reach += filter.reach();
+    const reach = style.Filter.reachOf(effect.filter, scene.filters);
     bounds = .{ .x = bounds.x - reach, .y = bounds.y - reach, .w = bounds.w + 2 * reach, .h = bounds.h + 2 * reach };
     // A clip path and a mask paint nothing outside the border box.
     if (effect.clip_path != null or effect.mask != null) bounds = intersect(bounds, rect);

@@ -861,6 +861,7 @@ fn planGroups(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !vo
     const plan = &frame.plan;
     if (plan.draws.items.len == 0) return;
     try renderer.plane_vectors.appendSlice(gpa, plan.shapes.items);
+    try renderer.placeGroupContexts(frame);
     const vectors = std.mem.sliceAsBytes(renderer.plane_vectors.items);
     try ensureCapacity(&frame.planes, renderer.device, vectors.len, .storage);
     @memcpy(frame.planes.bytes[0..vectors.len], vectors);
@@ -889,6 +890,45 @@ fn planGroups(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !vo
     }
     renderer.planned.clearRetainingCapacity();
     for (plan.draws.items) |group| try renderer.planned.append(gpa, .{ .segment = group.segment, .record = group.open_record, .stamp = group.stamp });
+}
+
+/// Gives each 3D context that draws into a group's texture maps of its
+/// own, after the planes and the shapes: those of its pieces moved from
+/// where the group stands in the target to its home in the layer, each
+/// followed by its half-planes, which are in the plane's own pixels and
+/// stay as they are. A run of the plan for such a context then names its
+/// pieces among the snapshot's runs.
+fn placeGroupContexts(renderer: *Renderer, frame: *Frame) Allocator.Error!void {
+    const gpa = renderer.gpa;
+    const snapshot = &frame.snapshot;
+    const plan = &frame.plan;
+    for (plan.runs.items) |*run| {
+        if (run.part != .context) continue;
+        const group = plan.draws.items[run.owner];
+        const shift_x: f32 = @floatFromInt(@as(i64, group.home.x) - group.rect.x);
+        const shift_y: f32 = @floatFromInt(@as(i64, group.home.y) - group.rect.y);
+        const first: u32 = @intCast(snapshot.runs.items.len);
+        const found = for (snapshot.contexts.items) |context| {
+            if (context.item == run.item and context.record == run.first) break context;
+        } else null;
+        if (found) |context| for (context.first_run..context.end_run) |at| {
+            var piece = snapshot.runs.items[at];
+            const vectors = &renderer.plane_vectors;
+            try vectors.ensureUnusedCapacity(gpa, 3 + piece.half_planes);
+            const map_x = vectors.items[piece.plane];
+            const map_y = vectors.items[piece.plane + 1];
+            const map_w = vectors.items[piece.plane + 2];
+            const moved: u32 = @intCast(vectors.items.len);
+            vectors.appendAssumeCapacity(.{ map_x[0] + shift_x * map_w[0], map_x[1] + shift_x * map_w[1], map_x[2] + shift_x * map_w[2], map_x[3] });
+            vectors.appendAssumeCapacity(.{ map_y[0] + shift_y * map_w[0], map_y[1] + shift_y * map_w[1], map_y[2] + shift_y * map_w[2], map_y[3] });
+            vectors.appendAssumeCapacity(map_w);
+            for (piece.plane + 3..piece.plane + 3 + piece.half_planes) |half| vectors.appendAssumeCapacity(vectors.items[half]);
+            piece.plane = moved;
+            try snapshot.runs.append(gpa, piece);
+        };
+        run.first = first;
+        run.end = @intCast(snapshot.runs.items.len);
+    }
 }
 
 /// Whether a frame of `drawn` goes to the window's surface: on a window,
@@ -1521,7 +1561,7 @@ fn recordItems(renderer: *Renderer, commands: vk.CommandBuffer, frame: *Frame, d
             const group = groups[next_group];
             const group_index: u32 = @intCast(next_group);
             next_group += 1;
-            if (is_visible and group.open_record > first) commands.draw(4, group.open_record - first, frame.slots.items[item.segment].first + first);
+            if (is_visible and group.open_record > first) renderer.recordRun(commands, frame, drawn, item, drawn.contexts.items[first_context..next_context], first, group.open_record, constants, size, area);
             try renderer.recordGroup(commands, frame, drawn, group_index, size, area);
             commands.bindPipeline(renderer.pipeline, frame.set, frame.instances);
             if (group.close_item != index) {
@@ -1544,21 +1584,29 @@ fn recordItems(renderer: *Renderer, commands: vk.CommandBuffer, frame: *Frame, d
         const reach: scene.PixelRect = .of(.{ .x = placement.offset.x + bounds.x, .y = placement.offset.y + bounds.y, .w = bounds.w, .h = bounds.h }, drawn.scale, size);
         const is_bounded = bounds.w > 0 and bounds.h > 0;
         if (is_bounded and !reach.overlaps(.{ .x = area.x, .y = area.y, .w = area.w, .h = area.h })) continue;
-        const first_instance = frame.slots.items[item.segment].first;
         const contexts = drawn.contexts.items[first_context..next_context];
         if (contexts.len == 0) {
-            if (end > first) commands.draw(4, end - first, first_instance + first);
+            if (end > first) commands.draw(4, end - first, frame.slots.items[item.segment].first + first);
             continue;
         }
-        // The item in parts, and each context in place of its record.
-        for (contexts) |context| {
-            if (context.record < first) continue;
-            if (context.record > first) commands.draw(4, context.record - first, first_instance + first);
-            first = context.record + 1;
-            renderer.recordContext(commands, frame, drawn, context, constants, size, area);
-        }
-        if (end > first) commands.draw(4, end - first, first_instance + first);
+        renderer.recordRun(commands, frame, drawn, item, contexts, first, end, constants, size, area);
     }
+}
+
+/// Draws the records of `item` from `first` up to `end`, in parts, with
+/// each of `contexts` among them in place of its record. A group that
+/// opens in the item ends a run, so a context before it draws as one
+/// after it does.
+fn recordRun(renderer: *const Renderer, commands: vk.CommandBuffer, frame: *Frame, drawn: *const Snapshot, item: scene.DrawItem, contexts: []const Snapshot.ContextDraw, first: u32, end: u32, constants: PushConstants, size: [2]u32, area: vk.Area) void {
+    const first_instance = frame.slots.items[item.segment].first;
+    var at = first;
+    for (contexts) |context| {
+        if (context.record < at or context.record >= end) continue;
+        if (context.record > at) commands.draw(4, context.record - at, first_instance + at);
+        at = context.record + 1;
+        renderer.recordContext(commands, frame, drawn, context, constants, size, area);
+    }
+    if (end > at) commands.draw(4, end - at, first_instance + at);
 }
 
 /// A place among the records the items name: item `item`, and record
@@ -1656,6 +1704,10 @@ fn recordGroupRecords(renderer: *Renderer, commands: vk.CommandBuffer, frame: *F
         const moved: vk.Area = .{ .x = left, .y = top, .w = @intCast(moved_x + cut.w - left), .h = @intCast(moved_y + cut.h - top) };
         const shown = meetArea(moved, areaOf(home)) orelse continue;
         commands.setScissor(shown);
+        if (run.part == .context) {
+            renderer.recordGroupContext(commands, frame, drawn, run, viewport, placement.opacity);
+            continue;
+        }
         const constants: PushConstants = .{
             .viewport = viewport,
             .offset = .{
@@ -1678,6 +1730,27 @@ fn recordGroupRecords(renderer: *Renderer, commands: vk.CommandBuffer, frame: *F
         commands.clearArea(areaOf(home), @splat(0));
     }
     if (drawing) |open| renderer.endLayer(commands, open);
+}
+
+/// Draws the pieces of the 3D context of `run` into the layer of records
+/// of a group, through the maps that `placeGroupContexts` moved to the
+/// group's home, as `recordContext` draws a context into the target.
+fn recordGroupContext(renderer: *const Renderer, commands: vk.CommandBuffer, frame: *Frame, drawn: *const Snapshot, run: Effects.Run, viewport: geometry.Size, opacity: f32) void {
+    commands.bindVariant(renderer.pipeline, .projective);
+    for (drawn.runs.items[run.first..run.end]) |piece| {
+        const constants: PushConstants = .{
+            .viewport = viewport,
+            .offset = .{},
+            .scale = drawn.scale,
+            .opacity = opacity * piece.opacity,
+            .plane = piece.plane,
+            .half_planes = piece.half_planes,
+        };
+        if (!(constants.opacity > 0)) continue;
+        commands.pushConstants(renderer.pipeline, std.mem.asBytes(&constants));
+        commands.draw(4, piece.len, frame.slots.items[piece.segment].first + piece.first);
+    }
+    commands.bindVariant(renderer.pipeline, .flat);
 }
 
 /// Starts drawing records into `layer`, whose size is `layer_size`, with the

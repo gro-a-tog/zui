@@ -1,0 +1,37 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; outline: none; }
+}
+</style>
+<style id="sheet">
+/* Meniscus's stretch, section 6.3 study 4. A knob lies between two edges
+   that move apart: a spacer before it and one after it, whose widths
+   their own transitions move, and the knob fills what lies between. On
+   the way on the leading edge, the end of the spacer after it, follows
+   cubic-bezier(0.65, 0, 0.35, 1) over 0.5 / 1.18 of a second, and the
+   trailing edge the same curve 90 milliseconds late over 0.41 of a
+   second, so the knob stretches and then catches up. Both sides hold the
+   page 100 milliseconds after the click, the three tracks 0.2, 0.5 and
+   0.7 of the way through by negative delays. */
+.page { width: 400px; height: 300px; gap: 30px; align-items: center; justify-content: center; }
+.track { flex-direction: row; width: 240px; height: 48px; padding: 4px; border-radius: 24px; background-color: #d0d6de; }
+.knob { flex-grow: 1; height: 40px; border-radius: 20px; background-color: #3584e4; }
+.a { width: 0; height: 40px; transition: width 0.42373s cubic-bezier(0.65, 0, 0.35, 1); }
+.b { width: 192px; height: 40px; transition: width 0.41s cubic-bezier(0.65, 0, 0.35, 1) 0.09s; }
+.page.on .a { width: 192px; transition: width 0.41s cubic-bezier(0.65, 0, 0.35, 1) 0.09s; }
+.page.on .b { width: 0; transition: width 0.42373s cubic-bezier(0.65, 0, 0.35, 1); }
+.page.on .t1 .a { transition-delay: -0.06s; }
+.page.on .t1 .b { transition-delay: -0.15s; }
+.page.on .t2 .a { transition-delay: -0.16s; }
+.page.on .t2 .b { transition-delay: -0.25s; }
+</style>
+<meta name="input" content="click 380 280; wait 100">
+<div class="page" onclick="this.classList.toggle('on')">
+  <div class="track t0"><div class="a"></div><div class="knob"></div><div class="b"></div></div>
+  <div class="track t1"><div class="a"></div><div class="knob"></div><div class="b"></div></div>
+  <div class="track t2"><div class="a"></div><div class="knob"></div><div class="b"></div></div>
+</div>
