@@ -1,0 +1,27 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+  span { display: inline; box-sizing: border-box; }
+  ::before, ::after { box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* A span that crosses the end of the first line takes the first line's
+   color on that line and the paragraph's after it, and a span that sets
+   its own color keeps it. */
+.column { padding: 12px; gap: 14px }
+.para { width: 240px }
+.para::first-line { color: #15803d }
+.strong { font-weight: 700 }
+.own { color: #b91c1c }
+</style>
+<div class="column">
+<p class="para">Words before <span class="strong">a bold span that runs past the end of the first line</span> and more words after it.</p>
+<p class="para">A <span class="own">red span</span> keeps its own color on the first line of this paragraph.</p>
+</div>

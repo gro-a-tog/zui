@@ -1,0 +1,25 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+  span { display: inline; box-sizing: border-box; }
+  ::before, ::after { box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* The first letter takes the punctuation before and after it
+   (css-pseudo-4 section 2.4). */
+.column { padding: 12px; gap: 14px }
+.para { width: 280px }
+.para::first-letter { color: #b91c1c; font-size: 22px }
+</style>
+<div class="column">
+<p class="para">“Quoted words,” she said, and the first letter takes the quote mark before it.</p>
+<p class="para">(A) letter in parentheses takes both of them with it.</p>
+<p class="para">Plain text starts with one letter alone.</p>
+</div>

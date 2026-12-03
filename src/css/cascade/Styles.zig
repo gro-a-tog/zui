@@ -126,6 +126,7 @@ const Generated = @import("Generated.zig");
 const Resolver = @import("Resolver.zig");
 const Rules = @import("Rules.zig");
 const Style = @import("Style.zig");
+const firsts_cascade = @import("typographic.zig");
 const classes = @import("../classes.zig");
 const geometry = @import("../../geometry.zig");
 const hit = @import("../../hit.zig");
@@ -243,6 +244,9 @@ sharing: Sharing = .{},
 /// alone resets it and keeps its capacity, so that a steady frame
 /// allocates nothing, and no style outlives the restyle that computed it.
 rare: std.heap.ArenaAllocator,
+/// What restyling keeps for the first lines and the first letters of the
+/// view being restyled.
+firsts: firsts_cascade.Scratch = .{},
 
 /// An element whose `::after` box `Ui` declares once the element has
 /// closed, at the next append of its body or at the end of the body.
@@ -743,6 +747,7 @@ pub fn destroy(styles: *Styles, gpa: Allocator) void {
     gpa.free(styles.media_open);
     styles.generated.deinit(gpa);
     styles.afters.deinit(gpa);
+    styles.firsts.deinit(gpa);
     styles.rules.deinit(gpa);
     gpa.destroy(styles);
 }
@@ -1594,12 +1599,17 @@ fn restyleView(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
 /// its elements: an element that put fields over its box with
 /// `style.Box.with`, a rule of the sheet that sets `cursor`, `text-align`
 /// or `direction`, a slot that hands the view, or handed it, another
-/// alignment or direction than the initial ones, or a sheet that makes
-/// boxes for `::before` and `::after`.
+/// alignment or direction than the initial ones, a sheet that makes boxes
+/// for `::before` and `::after` or styles a first line or a first letter,
+/// or a view whose paragraphs hold what an earlier sheet gave their first
+/// lines and first letters.
 fn isExtended(styles: *const Styles, core: *const Core, row: u32) bool {
     const sets = styles.rules.sets;
     if (sets.contains(.cursor) or sets.contains(.text_align) or sets.contains(.text_direction)) return true;
-    if (styles.makesBoxes()) return true;
+    if (styles.makesBoxes() or firsts_cascade.isStyling(styles)) return true;
+    if (core.views.items(.tape)[row].paragraphScratch()) |paragraphs| {
+        if (paragraphs.firsts.items.len != 0) return true;
+    }
     const view = &styles.views.items[row];
     if (view.handed_align != .start or view.handed_direction != .left_to_right) return true;
     const aligned, const direction = styles.handedLine(core, row);
@@ -1663,6 +1673,10 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     // Such a sheet restyles every view in the extended copy.
     const generates = if (extended) styles.makesBoxes() else false;
     if (generates and has_run) view.rooms.list.clearRetainingCapacity();
+    // The first lines and the first letters of the paragraphs, which the
+    // extended copy alone writes, and empties for a sheet that styles none.
+    if (extended) try firsts_cascade.begin(styles, gpa, tape);
+    const styles_firsts = extended and firsts_cascade.isStyling(styles);
     const groups = core.restyles.groups.items;
     const sources = core.restyles.sources.items;
     const base = core.handed.items[row].group;
@@ -1792,6 +1806,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
             if (own.color != null) sources[node] = node;
         }
         if (row == Core.root and node == 0) styles.root_font = core.groups.get(groups[node]);
+        if (styles_firsts and kinds[node] == .box) try followFirsts(styles, core, tape, view, element, groups, own_customs);
         if (kinds[node] == .slot) {
             const child = payloads[node];
             const is_handed = switch (inherit.handDown(core, child, groups[node])) {
@@ -1810,6 +1825,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
         text_element.assignDirectionsFrom(tape, view.handed_direction);
         if (view.handed_direction != was_direction) change = .layout;
     }
+    if (extended) change = change.max(firsts_cascade.finish(styles, tape));
     try view.groups.resize(gpa, nodes.len);
     @memcpy(view.groups.items, groups[0..nodes.len]);
     if (styles.reads.items.len != 0) styles.checkReads(core, row, view.groups.items);
@@ -1825,6 +1841,31 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     // Each element whose transition moves custom properties noted what it
     // showed in this pass, and those that did not went.
     if (styles.custom_motions.hasPlaces()) styles.custom_motions.sweep(core.views.items(.key)[row], styles.pass);
+}
+
+/// Styles the first line and the first letter of `element`, as
+/// `firsts_cascade.styleElement` does, and has the element follow the user
+/// action states their rules read. Out of line, as few sheets style
+/// either.
+noinline fn followFirsts(
+    styles: *Styles,
+    core: *const Core,
+    tape: *Tape,
+    view: *View,
+    element: tree.Element,
+    groups: []const inherit.Group,
+    customs: Customs.Map,
+) Allocator.Error!void {
+    const follows = try firsts_cascade.styleElement(styles, core, tape, element, groups, customs);
+    if (follows.count() == 0) return;
+    const followers = &view.followers;
+    if (followers.items.len != 0 and followers.items[followers.items.len - 1].node == element.node) {
+        const last = &followers.items[followers.items.len - 1];
+        last.states = last.states.unionWith(follows);
+    } else {
+        try followers.append(core.gpa, .{ .node = element.node, .states = follows });
+    }
+    styles.has_followers = true;
 }
 
 /// What the body of view `tape` declared for the element at `node`, with
@@ -2339,6 +2380,9 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
         .text, .icon => return,
         .box, .slot => {},
     }
+    // The first line and the first letter of a paragraph take what the
+    // blocks around it hand down, which the walk of the view finds.
+    if (firsts_cascade.isStyling(styles) and try firsts_cascade.isReached(styles, core, tape, element)) return styles.restyleView(core, row);
     styles.stats.alone += 1;
     styles.restoreMotions(core);
     _ = styles.rare.reset(.retain_capacity);

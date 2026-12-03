@@ -1,0 +1,128 @@
+//! What a sheet gives `::first-line` and `::first-letter` (css-pseudo-4
+//! §2), as tests of what a user of zui sees: paragraphs declared in a
+//! window on the testing backend, styled by a sheet read at run time, and
+//! the first line and the first letter the cascade gave each.
+
+const std = @import("std");
+const testing = std.testing;
+const geometry = @import("../../geometry.zig");
+const inline_layout = @import("../../layout/inline.zig");
+const Tape = @import("../../Tape.zig");
+const Core = @import("../../Window.zig");
+const Ui = @import("../../Ui.zig");
+const TestWindow = @import("../../testing.zig").Window;
+const Color = geometry.Color;
+
+const lead: []const Tape.Class = &.{.fromName("lead")};
+const outer: []const Tape.Class = &.{.fromName("outer")};
+
+/// Two paragraphs, the second inside a block, each with a sentence.
+const Page = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Page, ui: *Ui, _: Props) !void {
+        const column = ui.open(.{});
+        defer ui.close(column);
+        {
+            const p = ui.openParagraph(.{ .classes = lead }, .{});
+            defer ui.closeParagraph(p);
+            ui.write("The lead paragraph has a first line and a first letter.", .{});
+        }
+        const block = ui.open(.{ .classes = outer });
+        defer ui.close(block);
+        const p = ui.openParagraph(.{}, .{});
+        defer ui.closeParagraph(p);
+        ui.write("A paragraph inside a block.", .{});
+    }
+};
+
+fn open(sheet: []const u8) !TestWindow {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Page, .{}, .{ .sheet = sheet, .size = .{ .w = 400, .h = 300 } });
+    errdefer window.deinit();
+    try window.frame();
+    return window;
+}
+
+/// What the cascade gave the paragraphs of the window's root view.
+fn firstsOf(window: *const TestWindow) []const inline_layout.Firsts {
+    const paragraphs = window.core.views.items(.tape)[Core.root].paragraphScratch().?;
+    return paragraphs.firsts.items;
+}
+
+/// The element of the root view's first paragraph, and of its second.
+fn paragraphNodes(window: *const TestWindow) [2]u32 {
+    const declared = window.core.views.items(.tape)[Core.root].declaredParagraphs();
+    return .{ declared[0].node, declared[1].node };
+}
+
+test "a first line takes the font, color and background its rules give, and a first letter its box and its float" {
+    var window = try open(
+        \\.lead::first-line { color: #ff0000; font-size: 20px; font-weight: 700; background-color: #00ff00; padding: 9px }
+        \\.lead::first-letter { float: left; padding: 2px; margin-right: 3px; border: 1px solid #0000ff; font-size: 2em }
+    );
+    defer window.deinit();
+    const firsts = firstsOf(&window);
+    try testing.expectEqual(1, firsts.len);
+    try testing.expectEqual(paragraphNodes(&window)[0], firsts[0].node);
+    const line = firsts[0].line.?;
+    try testing.expectEqual(Color.rgb(0xff0000), line.look.color.?);
+    try testing.expectEqual(20, line.look.size.?);
+    try testing.expectEqual(.bold, line.look.weight.?);
+    try testing.expectEqual(null, line.look.line_height);
+    try testing.expectEqual(Color.rgb(0x00ff00), line.background);
+    const letter = firsts[0].letter.?;
+    try testing.expectEqual(.left, letter.float);
+    try testing.expectEqual(geometry.Edges.all(2), letter.padding);
+    try testing.expectEqual(3, letter.margin.right);
+    try testing.expectEqual(geometry.Edges.all(1), letter.border_widths);
+    try testing.expectEqual(Color.rgb(0x0000ff), letter.border_color);
+    // The letter stands on the first line, whose size its `em` measures.
+    try testing.expectEqual(40, letter.look.size.?);
+    // Its color is the first line's, which it inherits and does not set.
+    try testing.expectEqual(null, letter.look.color);
+}
+
+test "a block that starts with a paragraph hands its first line to that paragraph, and one that does not hands it to none" {
+    var window = try open(
+        \\.outer { display: block }
+        \\.outer::first-line { color: #ff0000 }
+        \\.outer::first-letter { color: #0000ff }
+    );
+    defer window.deinit();
+    const firsts = firstsOf(&window);
+    try testing.expectEqual(1, firsts.len);
+    try testing.expectEqual(paragraphNodes(&window)[1], firsts[0].node);
+    try testing.expectEqual(Color.rgb(0xff0000), firsts[0].line.?.look.color.?);
+    try testing.expectEqual(Color.rgb(0x0000ff), firsts[0].letter.?.look.color.?);
+
+    // A flex container is no block container, and has no first line.
+    var flex = try open(
+        \\.outer::first-line { color: #ff0000 }
+    );
+    defer flex.deinit();
+    try testing.expectEqual(0, firstsOf(&flex).len);
+}
+
+test "a hover on a block's first line restyles it with no body, and a sheet without the pseudo-elements leaves none" {
+    var window = try open(
+        \\.lead::first-line { color: #ff0000 }
+        \\.lead:hover::first-line { color: #0000ff }
+    );
+    defer window.deinit();
+    const core = &window.core;
+    try testing.expectEqual(Color.rgb(0xff0000), firstsOf(&window)[0].line.?.look.color.?);
+    const renders = core.views.items(.renders)[Core.root];
+    const rect = core.views.items(.tape)[Core.root].nodes.items(.rect)[paragraphNodes(&window)[0]];
+    try window.dispatch(.{ .pointer_move = .{ .x = rect.x + 4, .y = rect.y + rect.h / 2 } });
+    try window.frame();
+    try testing.expectEqual(Color.rgb(0x0000ff), firstsOf(&window)[0].line.?.look.color.?);
+    try testing.expectEqual(renders, core.views.items(.renders)[Core.root]);
+    try window.dispatch(.pointer_leave);
+    try window.frame();
+    try testing.expectEqual(Color.rgb(0xff0000), firstsOf(&window)[0].line.?.look.color.?);
+    try testing.expectEqual(renders, core.views.items(.renders)[Core.root]);
+
+    try window.setSheet(".lead { color: #00ff00 }", null);
+    try window.frame();
+    try testing.expectEqual(0, firstsOf(&window).len);
+}

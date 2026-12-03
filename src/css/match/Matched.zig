@@ -26,6 +26,7 @@ const Allocator = std.mem.Allocator;
 const Filter = @import("Filter.zig");
 const Index = @import("Index.zig");
 const Input = @import("Input.zig");
+const Typographic = @import("Typographic.zig");
 const check = @import("check.zig");
 const tree = @import("../tree.zig");
 const Tape = @import("../../Tape.zig");
@@ -348,6 +349,29 @@ pub fn rematch(matched: *Matched, gpa: Allocator, core: *const Core, index: *con
     const grown = @as(i64, @intCast(matched.found.items.len)) - (end - start);
     for (results.starts.items[element.node + 1 ..]) |*after| after.* = @intCast(after.* + grown);
     return true;
+}
+
+/// Appends to `rules` the entries that style the pseudo-element `which` of
+/// `element`, its first line or its first letter, and match it, as
+/// `Typographic.match` finds them, with the rules this keeps of the views
+/// that `:has()` and the sibling combinators read.
+pub fn matchPseudo(
+    matched: *Matched,
+    gpa: Allocator,
+    core: *const Core,
+    index: *const Index,
+    element: tree.Element,
+    which: Typographic.Which,
+    rules: *std.ArrayList(u32),
+) Allocator.Error!void {
+    var context: check.Context = .init(core, index);
+    if (element.view < matched.views.items.len) {
+        context.records = matched.views.items[element.view].records.items;
+        context.records_view = element.view;
+    }
+    context.kept = matched.views.items;
+    context.input = &matched.input;
+    try index.typographic.match(gpa, &context, element, which, rules);
 }
 
 /// Appends to `rules` the entries that match `element`, from the buckets of

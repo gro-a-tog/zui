@@ -1,0 +1,334 @@
+//! The cascade of the typographic pseudo-elements of css-pseudo-4 §2: what
+//! a sheet gives the first formatted line of a block with `::first-line`
+//! and its first letter with `::first-letter`.
+//!
+//! Neither is an element of the tape. Restyling a view asks, after each
+//! paragraph and block container has its own style, which rules of the
+//! two pseudo-elements match it, as `match.Typographic` files them, and
+//! cascades them into a `Style` of their own: the first line's inherits
+//! from its block, and the first letter's from the first line's, since the
+//! letter stands on that line (§2.3.3 and §2.4.2). Of what the cascade
+//! computes, it keeps what each pseudo-element takes: for the first line
+//! the font size, weight, line height, color and background (§2.3.2), and
+//! for the first letter those with the border, padding, margins, float and
+//! vertical alignment (§2.4.3). Those go into the paragraph's
+//! `layout.inline.Firsts`, which layout and paint read.
+//!
+//! A block whose first in-flow child is a block, or a paragraph, hands
+//! its first line and its first letter down to that child, as §2.3.1
+//! reaches the first formatted line through the first block child. A
+//! paragraph inside it takes the block's where it sets nothing of its own,
+//! and a value it hands down itself, such as its own color, stands over
+//! the block's first line, since the block's first line reaches the
+//! paragraph's text through the paragraph.
+//!
+//! A user action pseudo-class before either pseudo-element is the block's
+//! (§3), so the block follows the states those rules read, and a change of
+//! one restyles its view with no body.
+//!
+//! Modelled on `Generated`: what a sheet gives a pseudo-element, read
+//! through the same cascade as the elements' styles, with lists that keep
+//! their capacity between restyles as `std.ArrayList.clearRetainingCapacity`
+//! lets them, so that a steady frame allocates nothing.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const Input = @import("../match/Input.zig");
+const tree = @import("../tree.zig");
+const Customs = @import("Customs.zig");
+const Style = @import("Style.zig");
+const Styles = @import("Styles.zig");
+const inherit = @import("../../inherit.zig");
+const inline_layout = @import("../../layout/inline.zig");
+const style = @import("../../style.zig");
+const Tape = @import("../../Tape.zig");
+const Core = @import("../../Window.zig");
+
+/// What restyling keeps between the elements of a view: the blocks whose
+/// first line or first letter may reach a paragraph inside them, and room
+/// for the entries of one pseudo-element.
+pub const Scratch = struct {
+    /// The blocks restyled so far that style their first line or first
+    /// letter, innermost last, while the walk is inside them.
+    open: std.ArrayList(Block) = .empty,
+    entries: std.ArrayList(u32) = .empty,
+    /// What the paragraphs of the view held before the restyle, which tells
+    /// what changed.
+    last: std.ArrayList(inline_layout.Firsts) = .empty,
+
+    pub fn deinit(scratch: *Scratch, gpa: Allocator) void {
+        scratch.open.deinit(gpa);
+        scratch.entries.deinit(gpa);
+        scratch.last.deinit(gpa);
+        scratch.* = undefined;
+    }
+};
+
+/// A block that styles its first line or its first letter, which reaches
+/// the first paragraph inside it.
+const Block = struct {
+    node: u32,
+    /// One past its last element.
+    end: u32,
+    /// What it hands down, which tells what a paragraph inside it sets
+    /// itself.
+    around: style.Inherited.Resolved,
+    styled: Styled,
+};
+
+/// What the sheet gives the first line and the first letter of one block.
+pub const Styled = struct {
+    line: ?inline_layout.FirstLine = null,
+    letter: ?inline_layout.FirstLetter = null,
+    /// The user action states the rules of either read of the block, which
+    /// the block follows.
+    follows: Input.States = .empty,
+
+    fn isEmpty(styled: Styled) bool {
+        return styled.line == null and styled.letter == null;
+    }
+};
+
+/// Whether the sheet styles a first line or a first letter.
+pub fn isStyling(styles: *const Styles) bool {
+    return !styles.rules.index.typographic.isEmpty();
+}
+
+/// Starts the restyle of view `tape`: keeps what its paragraphs held, and
+/// empties their list for the restyle to fill.
+pub fn begin(styles: *Styles, gpa: Allocator, tape: *Tape) Allocator.Error!void {
+    const scratch = &styles.firsts;
+    scratch.open.clearRetainingCapacity();
+    scratch.last.clearRetainingCapacity();
+    const paragraphs = tape.paragraphScratch() orelse return;
+    try scratch.last.appendSlice(gpa, paragraphs.firsts.items);
+    paragraphs.firsts.clearRetainingCapacity();
+}
+
+/// Ends the restyle of view `tape`, and returns what it must do again:
+/// lay out when a first line or a first letter changed a size, and paint
+/// when it changed a color.
+pub fn finish(styles: *Styles, tape: *const Tape) inherit.Change {
+    const last = styles.firsts.last.items;
+    const now: []const inline_layout.Firsts = if (tape.paragraphScratch()) |paragraphs| paragraphs.firsts.items else &.{};
+    if (last.len != now.len) return .layout;
+    var change: inherit.Change = .none;
+    for (last, now) |a, b| change = change.max(changeOf(a, b));
+    return change;
+}
+
+/// What a change from `a` to `b` asks of the view.
+fn changeOf(a: inline_layout.Firsts, b: inline_layout.Firsts) inherit.Change {
+    if (std.meta.eql(a, b)) return .none;
+    if (a.node != b.node or (a.letter == null) != (b.letter == null)) return .layout;
+    const a_line: inline_layout.FirstLine = a.line orelse .{};
+    const b_line: inline_layout.FirstLine = b.line orelse .{};
+    if (a_line.look.size != b_line.look.size or !std.meta.eql(a_line.look.weight, b_line.look.weight) or a_line.look.line_height != b_line.look.line_height) return .layout;
+    if (a.letter) |letter| {
+        var other = b.letter.?;
+        other.look.color = letter.look.color;
+        other.background = letter.background;
+        other.border_color = letter.border_color;
+        if (!std.meta.eql(letter, other)) return .layout;
+    }
+    return .paint;
+}
+
+/// Styles the first line and the first letter of `element`, a paragraph or
+/// a block container that view `tape` restyles, once the element has its
+/// own style: `groups[node]` is the group it hands down and `customs` its
+/// custom properties. Writes what a paragraph's first line and first
+/// letter take into the tape's list, and notes a block's for the
+/// paragraphs inside it. Returns the user action states its rules read,
+/// which the element follows.
+pub fn styleElement(
+    styles: *Styles,
+    core: *const Core,
+    tape: *Tape,
+    element: tree.Element,
+    groups: []const inherit.Group,
+    customs: Customs.Map,
+) Allocator.Error!Input.States {
+    const node = element.node;
+    const scratch = &styles.firsts;
+    const ends = tape.nodes.items(.end);
+    while (scratch.open.items.len != 0 and scratch.open.items[scratch.open.items.len - 1].end <= node) scratch.open.items.len -= 1;
+    const paragraphs = tape.paragraphScratch();
+    const is_paragraph = if (paragraphs) |found| found.paragraphOfNode(node) != null else false;
+    if (!is_paragraph and !isBlockContainer(tape, node)) return .empty;
+    const around = core.groups.get(groups[node]);
+    const own = try styleOf(styles, core, element, around, customs);
+    if (!is_paragraph) {
+        if (!own.isEmpty()) try scratch.open.append(core.gpa, .{ .node = node, .end = ends[node], .around = around, .styled = own });
+        return own.follows;
+    }
+    var line: ?inline_layout.FirstLine = null;
+    var letter: ?inline_layout.FirstLetter = null;
+    // The blocks around, outermost first, whose first line is the
+    // paragraph's.
+    for (scratch.open.items) |block| {
+        if (!reachesFirst(tape, block.node, node)) continue;
+        if (block.styled.line) |handed| line = over(line, sinceBlock(handed, block.around, around));
+        if (block.styled.letter) |handed| letter = handed;
+    }
+    if (own.line) |mine| line = over(line, mine);
+    if (own.letter) |mine| letter = mine;
+    if (line == null and letter == null) return own.follows;
+    const list = &paragraphs.?.firsts;
+    try list.append(paragraphs.?.gpa, .{ .node = node, .line = line, .letter = letter });
+    return own.follows;
+}
+
+/// Whether `element` of `tape`, a paragraph or a block, may have a first
+/// line or a first letter the sheet styles, which a restyle of it alone
+/// cannot reach, since the blocks around it hand theirs down.
+pub fn isReached(styles: *Styles, core: *const Core, tape: *const Tape, element: tree.Element) Allocator.Error!bool {
+    if (tape.paragraphScratch()) |paragraphs| {
+        if (paragraphs.firstsOf(element.node) != null) return true;
+    }
+    const scratch = &styles.firsts;
+    const index = &styles.rules.index;
+    for ([_]@import("../match/Typographic.zig").Which{ .first_line, .first_letter }) |which| {
+        scratch.entries.clearRetainingCapacity();
+        try styles.matched.matchPseudo(core.gpa, core, index, element, which, &scratch.entries);
+        if (scratch.entries.items.len != 0) return true;
+    }
+    return false;
+}
+
+/// The first line of a block, `handed`, as it reaches a paragraph inside
+/// the block: a value the paragraph hands down itself, where the block's
+/// `block` differs from the paragraph's `paragraph`, stands over it.
+fn sinceBlock(handed: inline_layout.FirstLine, block: style.Inherited.Resolved, paragraph: style.Inherited.Resolved) inline_layout.FirstLine {
+    var line = handed;
+    if (block.size != paragraph.size) line.look.size = null;
+    if (block.font.weight != paragraph.font.weight) line.look.weight = null;
+    if (block.line_height != paragraph.line_height) line.look.line_height = null;
+    if (!std.meta.eql(block.color, paragraph.color)) line.look.color = null;
+    return line;
+}
+
+/// `inner` over `outer`: the font and color it sets, and its background
+/// where it paints one.
+fn over(outer: ?inline_layout.FirstLine, inner: inline_layout.FirstLine) inline_layout.FirstLine {
+    const base = outer orelse return inner;
+    return .{
+        .look = base.look.with(inner.look),
+        .background = if (inner.background.a != 0) inner.background else base.background,
+    };
+}
+
+/// Whether the first formatted line of block `block` of `tape` is that of
+/// paragraph `paragraph` inside it: each element from the block down to
+/// the paragraph is the first child of the one around it, and each between
+/// them is a block container.
+fn reachesFirst(tape: *const Tape, block: u32, paragraph: u32) bool {
+    const parents = tape.nodes.items(.parent);
+    var at = paragraph;
+    while (at != block) {
+        const parent = parents[at];
+        if (parent == at or at != parent + 1) return false;
+        if (parent != block and !isBlockContainer(tape, parent)) return false;
+        at = parent;
+    }
+    return true;
+}
+
+/// Whether element `n` of `tape` lays its children out as blocks.
+fn isBlockContainer(tape: *const Tape, n: u32) bool {
+    if (tape.nodes.items(.kind)[n] != .box) return false;
+    const found = std.sort.binarySearch(Tape.Flexbox, tape.flexboxes.items, n, orderFlexbox) orelse return false;
+    return tape.flexboxes.items[found].display.isBlockContainer();
+}
+
+fn orderFlexbox(n: u32, flexbox: Tape.Flexbox) std.math.Order {
+    return std.math.order(n, flexbox.node);
+}
+
+/// What the sheet gives the first line and the first letter of `element`,
+/// which hands down `around`.
+fn styleOf(styles: *Styles, core: *const Core, element: tree.Element, around: style.Inherited.Resolved, customs: Customs.Map) Allocator.Error!Styled {
+    var styled: Styled = .{};
+    const scratch = &styles.firsts;
+    const index = &styles.rules.index;
+    scratch.entries.clearRetainingCapacity();
+    try styles.matched.matchPseudo(core.gpa, core, index, element, .first_line, &scratch.entries);
+    var line_around = around;
+    if (scratch.entries.items.len != 0) {
+        const computed = try cascadeOf(styles, core, element, around, customs, &styled.follows);
+        const line: inline_layout.FirstLine = .{ .look = lookOf(&computed), .background = computed.background };
+        styled.line = line;
+        line_around = withLook(around, line.look);
+    }
+    scratch.entries.clearRetainingCapacity();
+    try styles.matched.matchPseudo(core.gpa, core, index, element, .first_letter, &scratch.entries);
+    if (scratch.entries.items.len != 0) {
+        const computed = try cascadeOf(styles, core, element, line_around, customs, &styled.follows);
+        styled.letter = .{
+            .look = lookOf(&computed),
+            .background = computed.background,
+            .border_color = computed.border_color,
+            .border_widths = computed.border_widths,
+            .radius = computed.radius,
+            .padding = computed.padding,
+            .margin = .{
+                .top = fixedOf(computed.margin_top),
+                .right = fixedOf(computed.margin_right),
+                .bottom = fixedOf(computed.margin_bottom),
+                .left = fixedOf(computed.margin_left),
+            },
+            .float = computed.float,
+            .vertical_align = computed.vertical_align,
+        };
+    }
+    return styled;
+}
+
+/// The cascade of the entries in `styles.firsts.entries`, which style
+/// a pseudo-element of `element`, over nothing it declared, inheriting
+/// `around`. The states the entries read go into `follows`, and those that
+/// hold on `element` now apply.
+fn cascadeOf(
+    styles: *Styles,
+    core: *const Core,
+    element: tree.Element,
+    around: style.Inherited.Resolved,
+    customs: Customs.Map,
+    follows: *Input.States,
+) Allocator.Error!Style {
+    const index = &styles.rules.index;
+    const entries = styles.firsts.entries.items;
+    var conditional: Input.States = .empty;
+    for (entries) |entry| conditional = conditional.unionWith(index.entries[entry].requires);
+    follows.* = follows.unionWith(conditional);
+    const now: Input.States = if (conditional.count() == 0) .empty else styles.matched.input.of(element);
+    var applicable: usize = 0;
+    for (entries) |entry| {
+        if (!index.entries[entry].requires.subsetOf(now)) continue;
+        entries[applicable] = entry;
+        applicable += 1;
+    }
+    const declared: Style = .{};
+    var up: Styles.Parent = .init(styles, core, element, around, customs);
+    var computed: Style = undefined;
+    try Styles.cascade(&styles.rules, entries[0..applicable], &declared, &up, &computed);
+    if (up.failure) |err| return err;
+    return computed;
+}
+
+/// The font and the color `computed` sets.
+fn lookOf(computed: *const Style) inline_layout.FirstLook {
+    return .{ .size = computed.font_size, .weight = computed.font_weight, .line_height = computed.line_height, .color = computed.color };
+}
+
+/// What `around` hands down with `look` put over it.
+fn withLook(around: style.Inherited.Resolved, look: inline_layout.FirstLook) style.Inherited.Resolved {
+    return around.with(.{ .size = look.size, .weight = look.weight, .line_height = look.line_height, .color = look.color });
+}
+
+fn fixedOf(length: style.Length) f32 {
+    return switch (length) {
+        .fixed => |value| value,
+        else => 0,
+    };
+}
