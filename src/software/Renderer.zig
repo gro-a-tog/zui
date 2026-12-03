@@ -334,6 +334,10 @@ fn prepareGroups(renderer: *Renderer, scene: *const Scene, areas: *Damage) Alloc
         const placement = scene.placements.items[item.placement];
         for (hashers[0..depth]) |*hasher| hashItem(hasher, item, generation, placement);
         for (records, item.first..) |record, index| {
+            if (record.contextIndex() != null) {
+                for (hashers[0..depth]) |*hasher| hashPlanes(hasher, scene, item.segment);
+                continue;
+            }
             const mark = record.groupOf() orelse continue;
             switch (mark.part) {
                 .open => {
@@ -401,6 +405,18 @@ fn hashItem(hasher: *std.hash.Wyhash, item: @import("../scene.zig").DrawItem, ge
     hasher.update(std.mem.asBytes(&item.first));
     hasher.update(std.mem.asBytes(&item.len));
     hasher.update(std.mem.asBytes(&placement));
+}
+
+/// Adds to `hasher` where each plane of the view whose segment is
+/// `segment` stands. A 3D context record inside a group draws through
+/// those planes, and a transition moves them with no new generation of any
+/// segment, so the group's texture is kept only while they stand still.
+fn hashPlanes(hasher: *std.hash.Wyhash, scene: *const Scene, segment: u32) void {
+    if (segment >= scene.spatial.items.len) return;
+    for (scene.spatial.items[segment].planes.items) |plane| {
+        hasher.update(std.mem.asBytes(&plane.transform));
+        hasher.update(std.mem.asBytes(&plane.placed));
+    }
 }
 
 /// Whether any rectangle of `areas` overlaps `rect`.

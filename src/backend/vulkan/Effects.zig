@@ -434,6 +434,7 @@ pub fn plan(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, size: [2]u32,
             const index: u32 = @intCast(index_usize);
             const mark = record.groupOf();
             const is_context = record.contextIndex() != null;
+            if (is_context) for (hashers[0..depth]) |*hasher| hashPlanes(hasher, drawn, item.segment);
             if (depth != 0 and (mark != null or is_context)) {
                 if (run_start) |run| try appendRun(gpa, out, .{ .item = @intCast(item_index), .first = run, .end = index, .owner = open[depth - 1], .part = if (masking[depth - 1]) .mask else .records });
                 run_start = null;
@@ -582,6 +583,18 @@ fn hashItem(hasher: *std.hash.Wyhash, drawn: *const scene.Scene, item: scene.Dra
     hasher.update(std.mem.asBytes(&item.first));
     hasher.update(std.mem.asBytes(&item.len));
     hasher.update(std.mem.asBytes(&drawn.placements.items[item.placement]));
+}
+
+/// Adds to `hasher` where each plane of the view whose segment is
+/// `segment` stands, as the software renderer's `hashPlanes` does: a 3D
+/// context record inside a group draws through those planes, which a
+/// transition moves with no new generation of any segment.
+fn hashPlanes(hasher: *std.hash.Wyhash, drawn: *const scene.Scene, segment: u32) void {
+    if (segment >= drawn.spatial.items.len) return;
+    for (drawn.spatial.items[segment].planes.items) |plane| {
+        hasher.update(std.mem.asBytes(&plane.transform));
+        hasher.update(std.mem.asBytes(&plane.placed));
+    }
 }
 
 /// The rectangle of `rect` in logical pixels of a scene at `scale`.
