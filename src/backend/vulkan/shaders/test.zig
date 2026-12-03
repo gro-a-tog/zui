@@ -345,6 +345,15 @@ const scenes = struct {
         },
     };
 
+    pub const corrected: Scene = .{
+        .name = "corrected",
+        .uploads = &glyph_uploads,
+        .records = &.{
+            correctedGlyph(.{ .x = 20, .y = 24, .w = 4, .h = 4 }, .rgb(0xffffff)),
+            correctedGlyph(.{ .x = 36, .y = 24, .w = 4, .h = 4 }, .rgb(0x000000)),
+        },
+    };
+
     pub const image: Scene = .{
         .name = "image",
         .uploads = &image_uploads,
@@ -890,6 +899,34 @@ test "a glyph takes its coverage from the page of the a8 atlas it names" {
         .{ 36, 31, orange_pixel },
         // A quarter of the way from a texel of 255 to a texel of 0.
         .{ 43, 26, .{ 64, 32, 0, 64 } },
+    });
+}
+
+/// A glyph of `glyph_source` that asks for its coverage to be corrected by
+/// the luminance of `color`.
+fn correctedGlyph(rect: zui.geometry.Rect, color: Color) Record {
+    var record: Record = .glyph(rect, glyph_source, 1, color);
+    record.padding = Record.corrected_flag;
+    return record;
+}
+
+test "a corrected glyph's coverage blends as in linear light, after Skia's contrast for dark text" {
+    const drawing: Drawing = try .init(scenes.corrected);
+    try drawing.expectPixels(&.{
+        // White text: coverage 64, 128 and 32 of 255 is that share of the
+        // light, which sRGB writes as 137, 188 and 99.
+        .{ 20, 24, nothing },
+        .{ 21, 24, .{ 137, 137, 137, 137 } },
+        .{ 22, 24, .{ 188, 188, 188, 188 } },
+        .{ 23, 24, .{ 255, 255, 255, 255 } },
+        .{ 21, 26, .{ 99, 99, 99, 99 } },
+        // Black text first gains a + (1 - a) a / 2, and covers what takes
+        // that much light from white: 43, 91 and 21 of 255.
+        .{ 36, 24, nothing },
+        .{ 37, 24, .{ 0, 0, 0, 43 } },
+        .{ 38, 24, .{ 0, 0, 0, 91 } },
+        .{ 39, 24, .{ 0, 0, 0, 255 } },
+        .{ 37, 26, .{ 0, 0, 0, 21 } },
     });
 }
 
