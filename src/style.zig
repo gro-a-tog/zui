@@ -608,6 +608,17 @@ pub const Shadow = struct {
     inset: bool = false,
 };
 
+/// The shadows an element paints after its first, which a box holds behind
+/// one pointer, as `Box.more_shadows`, so that the many elements with one
+/// shadow or none carry eight bytes for them and not a slice's sixteen.
+pub const Shadows = struct {
+    /// Each is painted under the one before it. The list must outlive the
+    /// frame's paint, as `Box.backgrounds` must, so a list whose shadows
+    /// call a function, such as `Color.rgb`, is made `comptime`: built in
+    /// the body, it would live on the body's stack.
+    list: []const Shadow,
+};
+
 /// A background that changes from one color to another along a line, as
 /// `linear-gradient` with two stops is in CSS. The line runs through the
 /// element's center and is as long as it must be for the corners farthest
@@ -1076,11 +1087,11 @@ pub const Box = struct {
     /// which paints over the others, and the one that a look recolors and
     /// a transition or an animation moves.
     shadow: ?Shadow = null,
-    /// The shadows of CSS's `box-shadow` list after `shadow`, each painted
-    /// under the one before it. Few elements have more than one shadow, so
-    /// the list is out of line, and the slice must outlive the frame's
-    /// paint, as `backgrounds` must.
-    more_shadows: []const Shadow = &.{},
+    /// The shadows of CSS's `box-shadow` list after `shadow`, or null for
+    /// none: `.more_shadows = comptime &.{ .list = &.{ ... } }`. Few
+    /// elements have more than one shadow, so they are behind a pointer,
+    /// which must live until `Ui.open` returns, as `inset` must.
+    more_shadows: ?*const Shadows = null,
     /// A background that changes along a line, drawn in place of
     /// `background`.
     gradient: ?Gradient = null,
@@ -1435,7 +1446,7 @@ pub const Box = struct {
     /// than one shadow: a border that is not solid, an outline, background
     /// layers, shadows past the first, or an effect.
     pub inline fn hasEffect(box: Box) bool {
-        return !box.border.styles.isSolid() or box.border.colors != null or box.outline != null or box.backgrounds.len != 0 or box.more_shadows.len != 0 or box.isGroup();
+        return !box.border.styles.isSolid() or box.border.colors != null or box.outline != null or box.backgrounds.len != 0 or box.more_shadows != null or box.isGroup();
     }
 
     /// Whether what the element and everything inside it paint draws into a
@@ -1517,7 +1528,7 @@ pub const Box = struct {
 /// `docs/research/css-engine.md` designs. A change of the size sets this
 /// number in the commit that makes it, and the commit says why. The number
 /// holds on a 64-bit target, where a pointer takes 8 bytes.
-const box_size = 768;
+const box_size = 760;
 
 comptime {
     if (@sizeOf(usize) == 8 and @sizeOf(Box) != box_size) @compileError(std.fmt.comptimePrint(
