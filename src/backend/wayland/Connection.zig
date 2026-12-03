@@ -27,6 +27,8 @@ const posix = std.posix;
 const log = std.log.scoped(.wayland);
 
 const protocols = @import("wayland_protocols");
+const ext = protocols.client.ext;
+const org = protocols.client.org;
 const wl = protocols.client.wl;
 const wp = protocols.client.wp;
 const xdg = protocols.client.xdg;
@@ -71,6 +73,14 @@ activation: ?*xdg.ActivationV1 = null,
 /// portal, names it by to put a dialog above it. Without it a window has
 /// no handle.
 exporter: ?*zxdg.ExporterV2 = null,
+/// Blurs what lies behind a see-through window, while
+/// `background_effects` holds `blur`. `Backdrop` takes it over
+/// `blur_manager`.
+background_effect_manager: ?*ext.BackgroundEffectManagerV1 = null,
+/// What `background_effect_manager` last said it can do.
+background_effects: ext.BackgroundEffectManagerV1.Capability = .{},
+/// KDE's blur behind a window.
+blur_manager: ?*org.KdeKwinBlurManager = null,
 /// The displays.
 outputs: Outputs,
 /// The generation of the displays when `wait` last returned.
@@ -174,8 +184,10 @@ pub fn create(gpa: Allocator, io: Io, options: Options) CreateError!*Connection 
     if (display.roundtrip() != .SUCCESS) return connection.displayError();
     if (connection.failure) |err| return err;
     // And each display it has bound with what it says of the display, so
-    // that the list holds them before any window opens.
-    if (connection.outputs.outputs.items.len != 0) {
+    // that the list holds them before any window opens, and the background
+    // effect manager with what it can do, so that a window that asks for
+    // blur takes the way it keeps.
+    if (connection.outputs.outputs.items.len != 0 or connection.background_effect_manager != null) {
         if (display.roundtrip() != .SUCCESS) return connection.displayError();
         if (connection.failure) |err| return err;
         connection.told_generation = connection.outputs.generation;
@@ -212,6 +224,8 @@ fn destroyGlobals(connection: *Connection) void {
     connection.input_method.deinit(connection.gpa);
     connection.seat.deinit();
     connection.outputs.deinit();
+    if (connection.blur_manager) |manager| manager.destroy();
+    if (connection.background_effect_manager) |manager| manager.destroy();
     if (connection.exporter) |exporter| exporter.destroy();
     if (connection.activation) |activation| activation.destroy();
     if (connection.cursor_shape_manager) |manager| manager.destroy();
@@ -503,6 +517,13 @@ fn bind(connection: *Connection, global: Global) Allocator.Error!void {
         if (connection.activation == null) connection.activation = try registry.bind(global.name, xdg.ActivationV1, global.version);
     } else if (offers(global, zxdg.ExporterV2)) {
         if (connection.exporter == null) connection.exporter = try registry.bind(global.name, zxdg.ExporterV2, global.version);
+    } else if (offers(global, ext.BackgroundEffectManagerV1)) {
+        if (connection.background_effect_manager != null) return;
+        const manager = try registry.bind(global.name, ext.BackgroundEffectManagerV1, global.version);
+        listen(manager, connection, onBackgroundEffectManager);
+        connection.background_effect_manager = manager;
+    } else if (offers(global, org.KdeKwinBlurManager)) {
+        if (connection.blur_manager == null) connection.blur_manager = try registry.bind(global.name, org.KdeKwinBlurManager, global.version);
     } else if (offers(global, wl.Output)) {
         try connection.outputs.add(registry, global.name, global.version);
     } else if (offers(global, zxdg.OutputManagerV1)) {
@@ -533,6 +554,18 @@ fn attachSeat(connection: *Connection) Allocator.Error!void {
 /// Whether `global` is of the interface that the object type `T` speaks.
 fn offers(global: Global, comptime T: type) bool {
     return std.mem.orderZ(u8, global.interface, T.interface.name) == .eq;
+}
+
+/// The compositor says what it can do behind a window once the manager is
+/// bound, and again whenever that changes. Without `blur` it blurs
+/// nothing it was asked to, so each window takes the next way.
+fn onBackgroundEffectManager(connection: *Connection, event: ext.BackgroundEffectManagerV1.Event) void {
+    switch (event) {
+        .capabilities => |said| {
+            connection.background_effects = said.flags;
+            for (connection.windows.items) |window| window.followBackdrop();
+        },
+    }
 }
 
 fn onWmBase(connection: *Connection, event: xdg.WmBase.Event) void {
@@ -584,6 +617,8 @@ test offers {
     try std.testing.expect(offers(.{ .name = 18, .interface = "zxdg_output_manager_v1", .version = 3 }, zxdg.OutputManagerV1));
     try std.testing.expect(offers(.{ .name = 30, .interface = "xdg_activation_v1", .version = 1 }, xdg.ActivationV1));
     try std.testing.expect(offers(.{ .name = 31, .interface = "zxdg_exporter_v2", .version = 1 }, zxdg.ExporterV2));
+    try std.testing.expect(offers(.{ .name = 40, .interface = "ext_background_effect_manager_v1", .version = 1 }, ext.BackgroundEffectManagerV1));
+    try std.testing.expect(offers(.{ .name = 41, .interface = "org_kde_kwin_blur_manager", .version = 1 }, org.KdeKwinBlurManager));
 }
 
 test "a display that goes away leaves the windows that were on it" {
