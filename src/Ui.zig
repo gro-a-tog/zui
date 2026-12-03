@@ -155,7 +155,7 @@ pub const Mode = enum {
 pub inline fn open(ui: *Ui, box: style.Box) Node {
     const core = ui.core;
     if (core.open.items.len == core.open.capacity) ui.reserveOpen() catch |err| return ui.fail(err);
-    const element = ui.append(.box, box) catch |err| return ui.fail(err);
+    const element = ui.append(.box, box, 0) catch |err| return ui.fail(err);
     core.open.appendAssumeCapacity(.{ .node = element.index, .key = element.key, .children = 0 });
     if (box.states.contains(.disabled)) if (box.disabled.color) |color| ui.colorDisabled(color);
     return @fromBackingInt(element.index);
@@ -538,7 +538,9 @@ fn declaredGroup(ui: *Ui) Allocator.Error!inherit.Group {
 /// In an event pass the child's body runs when the event is for the child
 /// or a view under it, and nothing is created or destroyed.
 pub fn mount(ui: *Ui, comptime V: type, props: V.Props, box: style.Box) Node {
-    const slot = ui.append(.slot, box) catch |err| return ui.fail(err);
+    // The slot's payload is its view, which the mount finds only from the
+    // key that `append` makes.
+    const slot = ui.append(.slot, box, 0) catch |err| return ui.fail(err);
     const core = ui.core;
     if (ui.mode == .event) {
         ui.pass(V, props, slot.key) catch |err| return ui.fail(err);
@@ -1228,9 +1230,9 @@ fn appendText(ui: *Ui, start: usize, look: style.Text) Allocator.Error!void {
 inline fn appendTextOver(ui: *Ui, start: usize, look: style.Text, outer: style.Inherited.Resolved, source: u32) Allocator.Error!void {
     const tape = ui.tape;
     try tape.texts.ensureUnusedCapacity(ui.core.gpa, 1);
-    const element = try ui.append(.text, .{ .id = look.id, .width = look.width });
+    _ = try ui.append(.text, .{ .id = look.id, .width = look.width }, @intCast(tape.texts.items.len));
     const resolved = outer.with(look.inherited());
-    ui.nodes.items(.payload)[element.index] = tape.appendTextAssumeCapacity(.{
+    _ = tape.appendTextAssumeCapacity(.{
         .start = @intCast(start),
         .len = @intCast(tape.bytes.items.len - start),
         .font = resolved.font,
@@ -1270,8 +1272,7 @@ fn appendIcon(ui: *Ui, drawn: Icon, look: style.Icon) Allocator.Error!void {
     const outer: style.Inherited.Resolved = if (ui.scope_depth != 0) ui.textStyle() else .{};
     const height = look.size orelse outer.size;
     const width = height * @as(f32, @floatFromInt(drawn.width)) / @as(f32, @floatFromInt(drawn.height));
-    const element = try ui.append(.icon, .{ .id = look.id, .width = .{ .fixed = width }, .height = .{ .fixed = height } });
-    ui.nodes.items(.payload)[element.index] = @intCast(tape.icons.items.len);
+    _ = try ui.append(.icon, .{ .id = look.id, .width = .{ .fixed = width }, .height = .{ .fixed = height } }, @intCast(tape.icons.items.len));
     tape.icons.appendAssumeCapacity(.{
         .drawn = drawn,
         .color = look.color orelse outer.color,
@@ -1327,7 +1328,7 @@ fn appendImage(ui: *Ui, source: images.Source, box: style.Box, look: images.Look
         .ready => {},
     }
     const sized = imageBox(box, @floatFromInt(picture.width), @floatFromInt(picture.height));
-    const element = try ui.append(.box, sized);
+    const element = try ui.append(.box, sized, 0);
     // An event pass paints nothing and keeps no decor.
     if (ui.mode == .render) {
         if (!sized.hasDecor()) try ui.appendDecor(.init(element.index, sized));
@@ -1360,7 +1361,7 @@ fn appendPath(ui: *Ui, drawn: paths.Path, box: style.Box, look: paths.Look) Allo
     const fits = box.width == .fit or box.height == .fit;
     const content = if (fits) paths.contentSize(drawn, look) else geometry.Size{};
     const sized = if (content.w > 0 and content.h > 0) imageBox(box, content.w, content.h) else box;
-    const element = try ui.append(.box, sized);
+    const element = try ui.append(.box, sized, 0);
     // An event pass paints nothing and keeps no path.
     if (ui.mode != .render) return;
     const core = ui.core;
@@ -2193,7 +2194,10 @@ fn watchWindow(ui: *Ui, what: view.Watches) void {
 
 const Appended = struct { index: u32, key: Tape.Key };
 
-inline fn append(ui: *Ui, kind: Tape.Kind, declared: style.Box) Allocator.Error!Appended {
+/// Appends an element of `kind` that `declared` lays out, with the side
+/// records its box asks for. A box's payload is the `hit.Handle` of its box,
+/// and every other kind's is `payload`, so that its column is written once.
+inline fn append(ui: *Ui, kind: Tape.Kind, declared: style.Box, payload: u32) Allocator.Error!Appended {
     if (ui.err) |err| return err;
     const box = looks.resolveDeclared(declared);
     const core = ui.core;
@@ -2243,7 +2247,7 @@ inline fn append(ui: *Ui, kind: Tape.Kind, declared: style.Box) Allocator.Error!
             .border_widths = box.border.widths,
             .radius = box.radius,
         },
-        .payload = if (kind == .box) @backingInt(hit.Handle.init(box)) else 0,
+        .payload = if (kind == .box) @backingInt(hit.Handle.init(box)) else payload,
         .rect = undefined,
     });
     if (box.isTarget()) {
