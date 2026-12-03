@@ -1562,7 +1562,11 @@ pub fn nextRecords(
         transform.outer = held.outer;
         transform.plane = held.plane;
     }
-    const is_transformed = transforms.transform != null or transforms.transform_style != .flat or transforms.perspective != null or transforms.backface_visibility != .visible;
+    // An origin alone keeps the record too, as `style.Box.hasTransform` keeps
+    // it, so that a transition of `transform` to or from `none` turns about
+    // the origin the sheet gives (css-transforms-1 §transform-origin-property).
+    const is_transformed = transforms.transform != null or transforms.transform_style != .flat or transforms.perspective != null or transforms.backface_visibility != .visible or
+        !std.meta.eql(transforms.transform_origin, style.Origin{}) or !std.meta.eql(transforms.perspective_origin, style.Origin{});
     if (declared_records.transform != null or (is_transformed and has_box)) result.transform = try Records.copyOne(arena, transform);
 
     if (declared_records.clip != null or (clips and has_box)) {
