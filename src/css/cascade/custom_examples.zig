@@ -1,0 +1,222 @@
+//! Custom properties that a program gives its elements at run time with
+//! `Ui.setCustom` and `Ui.printCustom`, as computed-style tests through a
+//! window styled by a sheet: how they meet the sheet's declarations in the
+//! cascade, and what a change of one restyles.
+//!
+//! Modelled on `variables_examples.zig`, with the counts of
+//! std/testing/FailingAllocator.zig for the frame that allocates nothing.
+
+const std = @import("std");
+const testing = std.testing;
+const geometry = @import("../../geometry.zig");
+const style = @import("../../style.zig");
+const Ui = @import("../../Ui.zig");
+const TestWindow = @import("../../testing.zig").Window;
+const examples = @import("examples.zig");
+const Color = geometry.Color;
+const classes = examples.classes;
+const computed = examples.computed;
+const textColor = examples.textColor;
+
+/// A custom property a test page gives an element.
+const Custom = struct { name: []const u8, value: []const u8 };
+
+/// One element of a test page, the custom properties the page gives it, and
+/// what is declared inside it.
+const Element = struct {
+    box: style.Box = .{},
+    customs: []const Custom = &.{},
+    children: []const Element = &.{},
+    /// A text declared inside it, after its children.
+    text: ?[]const u8 = null,
+};
+
+const Page = struct {
+    pub const Props = struct { root: *const Element };
+
+    pub fn render(_: *Page, ui: *Ui, props: Props) !void {
+        declare(ui, props.root);
+    }
+};
+
+fn declare(ui: *Ui, element: *const Element) void {
+    const node = ui.open(element.box);
+    defer ui.close(node);
+    for (element.customs) |custom| ui.setCustom(node, custom.name, custom.value);
+    for (element.children) |*child| declare(ui, child);
+    if (element.text) |words| ui.write(words, .{});
+}
+
+/// A window of `root`, styled by `sheet`, after its first frame.
+fn open(root: *const Element, sheet: []const u8) !TestWindow {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Page, .{ .root = root }, .{ .sheet = sheet });
+    errdefer window.deinit();
+    try window.frame();
+    return window;
+}
+
+test "a custom property the program gives an element wins over the sheet's, and loses to an important one" {
+    const root: Element = .{
+        .children = &.{
+            .{ .box = .{ .id = .named("a"), .classes = classes(&.{"a"}) }, .customs = &.{.{ .name = "--c", .value = "#00ff00" }}, .children = &.{
+                .{ .box = .{ .id = .named("inner"), .classes = classes(&.{"inner"}) }, .text = "inner" },
+            } },
+            .{ .box = .{ .id = .named("b"), .classes = classes(&.{"b"}) }, .customs = &.{.{ .name = "--c", .value = "#00ff00" }} },
+            // A name with no two dashes names no custom property, and is not
+            // kept.
+            .{ .box = .{ .id = .named("c"), .classes = classes(&.{"a"}) }, .customs = &.{.{ .name = "c", .value = "#00ff00" }} },
+        },
+    };
+    var window = try open(&root,
+        \\.a { --c: #ff0000; background-color: var(--c) }
+        \\.b { --c: #0000ff !important; background-color: var(--c) }
+        \\.inner { color: var(--c) }
+    );
+    defer window.deinit();
+    try testing.expectEqual(Color.rgb(0x00ff00), computed(&window, .named("a")).background);
+    // A descendant inherits it, as it inherits any custom property.
+    try testing.expectEqual(Color.rgb(0x00ff00), textColor(&window, .named("inner")));
+    try testing.expectEqual(Color.rgb(0x0000ff), computed(&window, .named("b")).background);
+    try testing.expectEqual(Color.rgb(0xff0000), computed(&window, .named("c")).background);
+}
+
+test "a value the program gives reads other custom properties with var(), takes a fallback, and a cycle makes it invalid" {
+    const root: Element = .{
+        .box = .{ .classes = classes(&.{"outer"}) },
+        .customs = &.{
+            .{ .name = "--x", .value = "var(--y)" },
+            .{ .name = "--z", .value = "var(--missing, #abcdef)" },
+            .{ .name = "--p", .value = "var(--q)" },
+            .{ .name = "--q", .value = "var(--p)" },
+        },
+        .children = &.{
+            .{ .box = .{ .id = .named("x"), .classes = classes(&.{"x"}) } },
+            .{ .box = .{ .id = .named("z"), .classes = classes(&.{"z"}) } },
+            .{ .box = .{ .id = .named("p"), .classes = classes(&.{"p"}) } },
+            // A value that is no `<declaration-value>` is no declaration, and
+            // the sheet's stays.
+            .{ .box = .{ .id = .named("bad"), .classes = classes(&.{"bad"}) }, .customs = &.{.{ .name = "--w", .value = "#ff0000 )" }} },
+        },
+    };
+    var window = try open(&root,
+        \\.outer { --y: #123456; --w: #654321 }
+        \\.x { background-color: var(--x) }
+        \\.z { background-color: var(--z) }
+        \\.p { background-color: var(--p, #00ff00) }
+        \\.bad { background-color: var(--w) }
+    );
+    defer window.deinit();
+    try testing.expectEqual(Color.rgb(0x123456), computed(&window, .named("x")).background);
+    try testing.expectEqual(Color.rgb(0xabcdef), computed(&window, .named("z")).background);
+    // Both custom properties of the cycle are guaranteed-invalid, and a
+    // var() of one takes its fallback (css-variables-1 §cycles).
+    try testing.expectEqual(Color.rgb(0x00ff00), computed(&window, .named("p")).background);
+    try testing.expectEqual(Color.rgb(0x654321), computed(&window, .named("bad")).background);
+}
+
+/// A page whose element sets `--c` to what `color` holds, with a view
+/// mounted inside it whose text the sheet colors with `--c`, and the times
+/// that view's body ran.
+const Ripple = struct {
+    pub const Props = struct { color: *const []const u8, runs: *u32 };
+
+    pub fn render(_: *Ripple, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .id = .named("page"), .classes = classes(&.{"page"}) });
+        defer ui.close(page);
+        ui.setCustom(page, "--c", props.color.*);
+        ui.write("a", .{});
+        _ = ui.mount(Inner, .{ .runs = props.runs }, .{});
+    }
+
+    const Inner = struct {
+        pub const Props = struct { runs: *u32 };
+
+        pub fn render(_: *Inner, ui: *Ui, props: Inner.Props) !void {
+            props.runs.* += 1;
+            const box = ui.open(.{ .classes = classes(&.{"inner"}) });
+            defer ui.close(box);
+            ui.write("b", .{});
+        }
+    };
+};
+
+test "a changed custom property restyles its element and the views inside it with no body, and the same value restyles nothing" {
+    var color: []const u8 = "#ff0000";
+    var runs: u32 = 0;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Ripple, .{ .color = &color, .runs = &runs }, .{
+        .sheet = ".page { background-color: var(--c) } .inner { color: var(--c) }",
+    });
+    defer window.deinit();
+    try window.frame();
+    var buffer: [2][2]u32 = undefined;
+    try testing.expectEqualSlices([2]u32, &.{ .{ 0x000000, 14 }, .{ 0xff0000, 14 } }, try examples.glyphs(&window, &buffer));
+    try testing.expectEqual(1, runs);
+
+    color = "#0000ff";
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(1, runs);
+    try testing.expectEqual(1, window.core.stats.views_rendered);
+    try testing.expectEqual(Color.rgb(0x0000ff), computed(&window, .named("page")).background);
+    try testing.expectEqualSlices([2]u32, &.{ .{ 0x000000, 14 }, .{ 0x0000ff, 14 } }, try examples.glyphs(&window, &buffer));
+    try testing.expect(isRestyled(&window, 1));
+
+    // The same value again restyles the page, whose body ran, and leaves
+    // the view inside it alone.
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(1, runs);
+    try testing.expect(!isRestyled(&window, 1));
+    try testing.expectEqualSlices([2]u32, &.{ .{ 0x000000, 14 }, .{ 0x0000ff, 14 } }, try examples.glyphs(&window, &buffer));
+}
+
+/// Whether the last frame restyled view `row`.
+fn isRestyled(window: *const TestWindow, row: u32) bool {
+    const styles = window.core.styles.?;
+    return styles.views.items[row].pass == styles.pass;
+}
+
+/// A page of three elements, each of which takes its width from a custom
+/// property that the page prints from `step`.
+const Bars = struct {
+    pub const Props = struct { step: *const u32 };
+
+    pub fn render(_: *Bars, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{});
+        defer ui.close(page);
+        for (0..3) |i| {
+            const bar = ui.open(.{ .classes = classes(&.{"bar"}) });
+            defer ui.close(bar);
+            ui.printCustom(bar, "--w", "{d}px", .{((props.step.* + i) % 4) * 10});
+        }
+    }
+};
+
+test "a warm frame whose custom properties change among values it met before allocates nothing" {
+    var failing: testing.FailingAllocator = .init(testing.allocator, .{});
+    var step: u32 = 0;
+    var window: TestWindow = try .init(failing.allocator(), testing.io, Bars, .{ .step = &step }, .{
+        .sheet = ".bar { width: var(--w); height: 4px }",
+    });
+    defer window.deinit();
+    try window.frame();
+    // Each value once, to warm up.
+    for (1..4) |next| {
+        step = @intCast(next);
+        window.invalidate();
+        try window.frame();
+    }
+    for (1..9) |next| {
+        step = @intCast(next % 4);
+        const before = failing;
+        window.invalidate();
+        try window.frame();
+        try testing.expectEqual(before.allocations, failing.allocations);
+        try testing.expectEqual(before.deallocations, failing.deallocations);
+        try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
+    }
+    // The last frame printed 0, 10 and 20 pixels, after the page.
+    const bars = window.core.views.items(.tape)[0].nodes.items(.rect);
+    try testing.expectEqual(10, bars[2].w);
+    try testing.expectEqual(20, bars[3].w);
+}

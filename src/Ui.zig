@@ -1505,6 +1505,40 @@ pub fn describe(ui: *Ui, node: Node, description: accessibility.Description) voi
     };
 }
 
+/// Gives `node` the custom property `name` with the value `value`, CSS
+/// text that a sheet read at run time reads with `var()`, as an inline
+/// `style` attribute gives an element one on the web
+/// (css-variables-1 §defining-variables). The element's custom property
+/// wins over the sheet's declarations of it, but for an `!important` one,
+/// as an inline style does (css-cascade-5 §style-attr). A value with a
+/// `var()` in it reads the element's other custom properties and those it
+/// inherits, as one in a sheet does.
+///
+/// `node` is any element the running body declared, a slot that `mount`
+/// returned among them, and a second value of a name replaces the first. A
+/// name that does not start with two dashes names no custom property, and
+/// the element keeps nothing for it. A render that gives every element the
+/// values it gave the last time restyles nothing, and one that changes a
+/// value restyles that element and what inherits from it. It does nothing
+/// in an event pass, so a body sets its values each time it declares the
+/// element.
+pub fn setCustom(ui: *Ui, node: Node, name: []const u8, value: []const u8) void {
+    if (ui.mode != .render or ui.err != null or !Tape.CustomValues.isCustomName(name)) return;
+    ui.tape.putCustom(ui.core.gpa, @backingInt(node), name, value) catch |err| {
+        ui.err = err;
+    };
+}
+
+/// `setCustom` with the value `args` formatted by `fmt`, as
+/// `std.Io.Writer.print` formats them, which goes straight into the tape:
+/// `ui.printCustom(node, "--x", "{d}px", .{x})`.
+pub fn printCustom(ui: *Ui, node: Node, name: []const u8, comptime fmt: []const u8, args: anytype) void {
+    if (ui.mode != .render or ui.err != null or !Tape.CustomValues.isCustomName(name)) return;
+    ui.tape.printCustom(ui.core.gpa, @backingInt(node), name, fmt, args) catch |err| {
+        ui.err = err;
+    };
+}
+
 /// Runs the body of view `index`, whose state is `state`, into that view's
 /// tape, and then destroys the views it stopped mounting. zui calls this
 /// where it can name a view type: in `mount`, and for a window's root.
