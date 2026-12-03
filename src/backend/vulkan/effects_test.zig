@@ -1,8 +1,9 @@
 //! Effect groups drawn by this renderer and by `zui.software.Renderer`,
 //! and compared pixel by pixel: blurs, color functions, a backdrop blur, a
 //! mask, the shapes of a clip path and blend modes, then drop shadows and
-//! groups inside groups, each in one window at two scales, and the same
-//! picture drawn again from the textures the layers kept.
+//! groups inside groups, then droplets joined by a blur and an alpha
+//! threshold, each in one window at two scales, and the same picture drawn
+//! again from the textures the layers kept.
 //!
 //! The software renderer keeps a group's texture in floats, and this one in
 //! bytes, between the steps of its filters. The two are held to the
@@ -134,6 +135,25 @@ const Nested = struct {
     }
 };
 
+const neck = [_]style.Filter{ .{ .blur = 6.5 }, .{ .alpha_threshold = .{ .slope = 24, .intercept = -10 } } };
+
+/// Two droplets through a blur and an alpha threshold, as Meniscus section
+/// 6.3 merges them: a pair close enough to join with a neck, and a pair far
+/// enough apart to stay two.
+const Droplets = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Droplets, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .backgrounds = &stripes, .padding = .all(16), .gap = 24, .direction = .row });
+        defer ui.close(root);
+        for ([_]f32{ 4, 60 }) |gap| {
+            const pair = ui.open(.{ .direction = .row, .gap = gap, .padding = .all(20), .filter = &neck });
+            defer ui.close(pair);
+            for ([_]Color{ blue, ink }) |color| ui.close(ui.open(.{ .width = .{ .fixed = 48 }, .height = .{ .fixed = 48 }, .radius = .all(24), .background = color }));
+        }
+    }
+};
+
 const Difference = struct { largest: u8 = 0, x: usize = 0, y: usize = 0, over: u32 = 0 };
 
 /// Draws `drawn` with both renderers, saves the pictures as `name`, and
@@ -222,6 +242,32 @@ test "drop shadows and groups inside groups match the software renderer's pictur
     const cwd = std.Io.Dir.cwd();
     var path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const path = try std.mem.print(&path_buffer, "{s}/nested-vs-software.txt", .{build_options.images_dir});
+    try cwd.writeFile(testing.io, .{ .sub_path = path, .data = report.written() });
+    if (failed) {
+        std.debug.print("{s}", .{report.written()});
+        return error.TestUnexpectedResult;
+    }
+}
+
+test "a blur and an alpha threshold join droplets as the software renderer does, to within the threshold's slope of a step" {
+    var report: std.Io.Writer.Allocating = .init(gpa);
+    defer report.deinit();
+    var failed = false;
+    for ([_]f32{ 1, 2 }) |scale| {
+        var window: zui.testing.Window = try .init(gpa, testing.io, Droplets, .{}, .{ .size = .{ .w = 400, .h = 140 }, .scale = scale, .background = .rgb(0xffffff) });
+        defer window.deinit();
+        try window.frame();
+        var name_buffer: [32]u8 = undefined;
+        const difference = try compare(&window.core.scene, try std.mem.print(&name_buffer, "droplets-scale-{d}", .{scale}), 2, &report.writer);
+        // This renderer rounds the blur to a byte before the threshold,
+        // whose slope of 24 makes one step of 255 into 24 along the edge
+        // it draws. The rest of the picture keeps two steps.
+        const size = window.core.scene.pixelSize();
+        failed = failed or difference.largest > 24 + tolerance or difference.over * 20 > size[0] * size[1];
+    }
+    const cwd = std.Io.Dir.cwd();
+    var path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const path = try std.mem.print(&path_buffer, "{s}/droplets-vs-software.txt", .{build_options.images_dir});
     try cwd.writeFile(testing.io, .{ .sub_path = path, .data = report.written() });
     if (failed) {
         std.debug.print("{s}", .{report.written()});

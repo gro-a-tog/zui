@@ -2938,6 +2938,19 @@ const Values = struct {
         };
     }
 
+    /// The two numbers of zui's `alpha-threshold(<slope> <intercept>)`,
+    /// and its close, as `style.paint.AlphaThreshold` names them.
+    fn alphaThreshold(v: *Values) ?style.paint.AlphaThreshold {
+        const slope = v.next() orelse return null;
+        if (slope.tag != .number) return null;
+        const intercept = v.next() orelse return null;
+        if (intercept.tag != .number or !v.isClose()) return null;
+        return .{
+            .slope = @floatCast(tokenizer.numberValue(v.textOf(slope))),
+            .intercept = @floatCast(tokenizer.numberValue(v.textOf(intercept))),
+        };
+    }
+
     /// The functions of a `filter` or a `backdrop-filter`, into `out`, in
     /// order, as filter-effects-1 §filter-functions reads them, or null for
     /// a function zui does not read. A function with no argument takes its
@@ -2949,6 +2962,11 @@ const Values = struct {
             const name = v.textOf(token);
             if (tokenizer.eqlKeyword(name, "drop-shadow(")) {
                 out[len] = .{ .drop_shadow = v.dropShadow() orelse return null };
+                len += 1;
+                continue;
+            }
+            if (tokenizer.eqlKeyword(name, "alpha-threshold(")) {
+                out[len] = .{ .alpha_threshold = v.alphaThreshold() orelse return null };
                 len += 1;
                 continue;
             }
@@ -5509,6 +5527,7 @@ test "border styles, outlines, blend modes and filters map as css-backgrounds-3,
         \\.soft { filter: blur(4px) brightness(150%) hue-rotate(0.25turn) grayscale() }
         \\.frost { backdrop-filter: blur(6px) saturate(2) }
         \\.plain { filter: none }
+        \\.neck { filter: blur(6.5px) alpha-threshold(24 -10) }
     );
     try std.testing.expectEqual(0, compiled.unmapped.len);
     try std.testing.expectEqual(style.BorderStyles.all(.dashed), compiled.class("dashed").box.border.styles.?);
@@ -5519,6 +5538,9 @@ test "border styles, outlines, blend modes and filters map as css-backgrounds-3,
     try std.testing.expectEqualSlices(style.Filter, &.{ .{ .blur = 4 }, .{ .brightness = 1.5 }, .{ .hue_rotate = 90 }, .{ .grayscale = 1 } }, compiled.class("soft").box.filter.?);
     try std.testing.expectEqualSlices(style.Filter, &.{ .{ .blur = 6 }, .{ .saturate = 2 } }, compiled.class("frost").box.backdrop_filter.?);
     try std.testing.expectEqual(0, compiled.class("plain").box.filter.?.len);
+    try std.testing.expectEqualSlices(style.Filter, &.{ .{ .blur = 6.5 }, .{ .alpha_threshold = .{ .slope = 24, .intercept = -10 } } }, compiled.class("neck").box.filter.?);
+    // An alpha threshold with one number is not one zui reads.
+    try std.testing.expectEqual(1, (comptime sheet(".short { filter: alpha-threshold(24) }")).unmapped.len);
 }
 
 /// Checks a class of `.a` with `.b` over it, as the test below compiles

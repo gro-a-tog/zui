@@ -623,10 +623,15 @@ fn appendFilters(gpa: Allocator, out: *Plan, filters: []const style.Filter, scal
                         .opacity => |v| .{ 6, v },
                         .saturate => |v| .{ 7, v },
                         .sepia => |v| .{ 8, v },
+                        .alpha_threshold => |line| .{ 9, line.slope },
                         .blur, .drop_shadow => unreachable,
                     };
                     const bits: u32 = @bitCast(amount);
-                    pass.b = .{ @truncate(bits), @truncate(bits >> 16), id, 0 };
+                    // An alpha threshold's intercept rides in the last
+                    // slot in 256ths, signed, which holds Meniscus's -10
+                    // exactly.
+                    const intercept: i16 = if (filter == .alpha_threshold) @intFromFloat(std.math.clamp(@round(filter.alpha_threshold.intercept * 256), -32768, 32767)) else 0;
+                    pass.b = .{ @truncate(bits), @truncate(bits >> 16), id, @bitCast(intercept) };
                 },
             }
             try out.passes.append(gpa, pass);

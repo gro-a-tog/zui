@@ -136,10 +136,16 @@ fn dropShadow(layer: *Layer, cast: style.DropShadow, scale: f32, scratch: []Colo
 pub const Matrix = [4][5]f32;
 
 /// The matrix that does what `function` does to one color, for each
-/// function but `blur` and `drop-shadow`.
+/// function but `blur` and `drop-shadow`. An alpha threshold is the alpha
+/// row of SVG's `feColorMatrix`, the rows of color left as they are.
 pub fn colorMatrix(function: style.Filter) Matrix {
     const identity: Matrix = .{ .{ 1, 0, 0, 0, 0 }, .{ 0, 1, 0, 0, 0 }, .{ 0, 0, 1, 0, 0 }, .{ 0, 0, 0, 1, 0 } };
     switch (function) {
+        .alpha_threshold => |line| {
+            var m = identity;
+            m[3] = .{ 0, 0, 0, line.slope, line.intercept };
+            return m;
+        },
         .brightness => |amount| {
             const a = @max(amount, 0);
             return .{ .{ a, 0, 0, 0, 0 }, .{ 0, a, 0, 0, 0 }, .{ 0, 0, a, 0, 0 }, .{ 0, 0, 0, 1, 0 } };
@@ -398,6 +404,39 @@ test "the color functions are the matrices filter-effects-1 gives" {
     try expectColor(.{ 0.5, 0.5, 0.5, 1 }, applyMatrix(colorMatrix(.{ .invert = 1 }), gray));
     // Half a turn of hue leaves a gray gray.
     try expectColor(gray, applyMatrix(colorMatrix(.{ .hue_rotate = 180 }), gray));
+}
+
+test "a blur and an alpha threshold join two discs with a neck once they come close" {
+    // Two discs of radius 6 in a row of 48 by 20, their centers `gap`
+    // apart, blurred by 3 and thresholded by 24 and -10, as Meniscus
+    // section 6.3 does at a third of its size.
+    const width = 48;
+    const height = 20;
+    var kernel: std.ArrayList(f32) = .empty;
+    defer kernel.deinit(testing.allocator);
+    var scratch: [2 * width * height]Color = undefined;
+    const filters = [_]style.Filter{ .{ .blur = 3 }, .{ .alpha_threshold = .{ .slope = 24, .intercept = -10 } } };
+    var middles: [2]f32 = undefined;
+    for ([_]f32{ 13, 30 }, &middles) |gap, *middle| {
+        var pixels: [width * height]Color = undefined;
+        for (&pixels, 0..) |*pixel, i| {
+            const point: Vec2 = .{ @as(f32, @floatFromInt(i % width)) + 0.5, @as(f32, @floatFromInt(i / width)) + 0.5 };
+            const left: Vec2 = .{ 24 - gap / 2, 10 };
+            const right: Vec2 = .{ 24 + gap / 2, 10 };
+            const inside = length(point - left) <= 6 or length(point - right) <= 6;
+            pixel.* = if (inside) .{ 1, 1, 1, 1 } else @splat(0);
+        }
+        var layer: Layer = .{ .x = 0, .y = 0, .width = width, .height = height, .pixels = &pixels };
+        try filter(&layer, &filters, 1, &scratch, &kernel, testing.allocator);
+        middle.* = layer.at(24, 10)[3];
+        // Each disc stays whole and white where the blur left it opaque
+        // enough, its color kept.
+        try expectColor(.{ 1, 1, 1, 1 }, layer.at(@intFromFloat(24 - gap / 2), 10));
+    }
+    // Close, the blurs of the two add up between them past the threshold,
+    // and a neck joins them. Far apart, nothing is left between them.
+    try testing.expectEqual(1, middles[0]);
+    try testing.expectEqual(0, middles[1]);
 }
 
 test "the blend modes mix two opaque colors as compositing-1 defines them" {

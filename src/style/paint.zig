@@ -296,10 +296,33 @@ pub const DropShadow = struct {
     color: Color = .rgb(0x000000),
 };
 
+/// A straight line through which each pixel's alpha passes, clamped from 0
+/// to 1, with its color kept: the alpha row of SVG's `feColorMatrix`, or
+/// its `feFuncA type="linear"`, in filter-effects-1. After a blur, a
+/// steep slope turns the blur's soft edge back into a hard one where the
+/// alpha crosses `-intercept / slope`, so that two shapes blurred into one
+/// another join with a neck, as Meniscus section 6.3 merges two droplets
+/// with a slope of 24 and an intercept of -10.
+pub const AlphaThreshold = struct {
+    slope: f32,
+    /// In alpha from 0 to 1, as SVG's matrix takes its constants.
+    intercept: f32,
+
+    /// The alpha that `alpha` becomes.
+    pub fn apply(threshold: AlphaThreshold, alpha: f32) f32 {
+        return std.math.clamp(threshold.slope * alpha + threshold.intercept, 0, 1);
+    }
+};
+
 /// One function of a `filter` or a `backdrop-filter`, as
 /// filter-effects-1 §filter-functions defines each. An amount of 1 leaves
 /// the picture as it was for each but `grayscale`, `invert` and `sepia`,
 /// which leave it at 0.
+///
+/// `alpha_threshold` is zui's own, which a sheet writes
+/// `alpha-threshold(<slope> <intercept>)`: CSS's functions act on color
+/// and none on alpha alone, and the web reaches this one only through an
+/// SVG filter that `url()` names.
 pub const Filter = union(enum) {
     /// A Gaussian blur, by its standard deviation in logical pixels.
     blur: f32,
@@ -313,6 +336,7 @@ pub const Filter = union(enum) {
     saturate: f32,
     sepia: f32,
     drop_shadow: DropShadow,
+    alpha_threshold: AlphaThreshold,
 
     /// How far past what it filters the filter draws, in logical pixels.
     pub fn reach(filter: Filter) f32 {
@@ -349,4 +373,13 @@ test "a filter reaches past what it filters by three deviations of its blur" {
     try std.testing.expectEqual(12, (Filter{ .blur = 4 }).reach());
     try std.testing.expectEqual(11, (Filter{ .drop_shadow = .{ .offset = .{ .x = 2, .y = -5 }, .blur = 2 } }).reach());
     try std.testing.expectEqual(0, (Filter{ .sepia = 1 }).reach());
+    try std.testing.expectEqual(0, (Filter{ .alpha_threshold = .{ .slope = 24, .intercept = -10 } }).reach());
+}
+
+test "an alpha threshold passes alpha through its line, clamped" {
+    const neck: AlphaThreshold = .{ .slope = 24, .intercept = -10 };
+    try std.testing.expectEqual(0, neck.apply(0.4));
+    try std.testing.expectApproxEqAbs(0.5, neck.apply(0.4375), 1e-6);
+    try std.testing.expectEqual(1, neck.apply(0.5));
+    try std.testing.expectEqual(0, neck.apply(0));
 }

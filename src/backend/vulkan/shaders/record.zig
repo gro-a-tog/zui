@@ -727,7 +727,8 @@ fn pass(kind: u32) Vec4 {
         const low: u32 = @intFromFloat(widths[0] + 0.5);
         const high: u32 = @intFromFloat(widths[1] + 0.5);
         const amount: f32 = @bitCast(low | (high << 16));
-        return colorFunction(@intFromFloat(widths[2] + 0.5), amount, sourceAt(at));
+        const intercept = signed16(@intFromFloat(widths[3] + 0.5)) / 256.0;
+        return colorFunction(@intFromFloat(widths[2] + 0.5), amount, intercept, sourceAt(at));
     }
     if (kind == kind_bake) {
         var color = sourceAt(at);
@@ -1183,9 +1184,10 @@ fn shapeCoverage(index: u32, p: Vec2) f32 {
 
 /// A color function of filter-effects-1 on a premultiplied color, as
 /// `record.frag` applies it: 1 brightness, 2 contrast, 3 grayscale, 4
-/// hue-rotate, 5 invert, 6 opacity, 7 saturate, 8 sepia. A matrix is three
-/// rows, and multiplies a color column by column, as GLSL's does.
-fn colorFunction(function: u32, amount: f32, color: Vec4) Vec4 {
+/// hue-rotate, 5 invert, 6 opacity, 7 saturate, 8 sepia, and 9 an alpha
+/// threshold whose slope is `amount`. A matrix is three rows, and
+/// multiplies a color column by column, as GLSL's does.
+fn colorFunction(function: u32, amount: f32, intercept: f32, color: Vec4) Vec4 {
     if (color[3] <= 0.0) return vec4(0);
     const c = Vec3{ color[0], color[1], color[2] } / @as(Vec3, @splat(color[3]));
     var alpha = color[3];
@@ -1226,6 +1228,8 @@ fn colorFunction(function: u32, amount: f32, color: Vec4) Vec4 {
             .{ 0.213 - 0.213 * a, 0.715 + 0.285 * a, 0.072 - 0.072 * a },
             .{ 0.213 - 0.213 * a, 0.715 - 0.715 * a, 0.072 + 0.928 * a },
         };
+    } else if (function == 9) {
+        alpha = amount * alpha + intercept;
     } else if (function == 8) {
         const a = 1.0 - clamp(amount, 0.0, 1.0);
         m = .{
