@@ -2277,6 +2277,7 @@ fn paintTape(
         .decors = tape.decors.items,
         .clips = tape.clips.items,
         .ends = nodes.items(.end),
+        .kinds = if (decorated) kinds else &.{},
         .len = nodes.len,
     };
     if (hiding) {
@@ -2331,7 +2332,9 @@ fn paintTape(
                     .box => {},
                     .slot => try appendChild(gpa, &nodes, segment, segments, n, rect, if (decorated) runs.alpha else 1),
                     .text => {
-                        const drawn = if (decorated and runs.lines != 0)
+                        // A text inside an element that decorates text has a
+                        // run of its own, `lined`, unless it has a look.
+                        const drawn = if (decorated and kind == .look and runs.lines != 0)
                             try paintLinedText(scene, gpa, system, frame, tape, segment, if (inlined) &paragraphs else null, n)
                         else if (inlined)
                             try paintInlineText(scene, gpa, system, frame, tape, segment, &paragraphs, n)
@@ -2346,6 +2349,12 @@ fn paintTape(
                     },
                 }
             },
+            .lined => if (decorated) {
+                if (try paintLinedRun(scene, gpa, system, frame, tape, segment, if (inlined) &paragraphs else null, run.start)) |drawn| {
+                    low = @min(low, @Vector(2, f32){ drawn.x, drawn.y });
+                    high = @max(high, @Vector(2, f32){ drawn.x + drawn.w, drawn.y + drawn.h });
+                }
+            } else unreachable,
             .decor => if (decorated) {
                 const substitute = if (tabled and !tape.decors.items[run.decor].isGroup()) substitutes.find(run.start) else null;
                 const drawn = if (substitute) |found|
@@ -3069,6 +3078,38 @@ noinline fn paintText(
     return .{ .x = rect.x, .y = rect.y, .w = @max(rect.w, size.w), .h = @max(rect.h, size.h) };
 }
 
+/// Paints the run of kind `lined` at text element `n` of `tape`: its quad,
+/// where it shows one, as the walk of elements paints it, and its text
+/// with its lines, as `paintLinedText` paints them. Returns a rectangle
+/// that holds what it drew, or null when it drew nothing.
+noinline fn paintLinedRun(
+    scene: *Scene,
+    gpa: Allocator,
+    system: anytype,
+    frame: u32,
+    tape: *Tape,
+    segment: *Segment,
+    paragraphs: ?*InlineCursor,
+    n: usize,
+) @TypeOf(system.*).Error!?Rect {
+    const nodes = tape.nodes.slice();
+    const look = nodes.items(.paint)[n];
+    const rect = nodes.items(.rect)[n];
+    var drawn: ?Rect = null;
+    if (look.background.a != 0 or (look.border_color.a != 0 and hasBorder(look.border_widths))) {
+        segment.records.appendAssumeCapacity(.quad(.{
+            .rect = rect,
+            .background = look.background,
+            .border_color = look.border_color,
+            .border_widths = look.border_widths,
+            .corner_radii = look.radius,
+        }));
+        drawn = rect;
+    }
+    const text_rect = try paintLinedText(scene, gpa, system, frame, tape, segment, paragraphs, n);
+    return if (drawn) |inside| hull(inside, text_rect) else text_rect;
+}
+
 /// Paints text element `n` of `tape` with the lines that the elements
 /// around it draw: their underlines and overlines, then its glyphs, as
 /// `paintInlineText` paints them with `paragraphs` and `paintText` without,
@@ -3506,6 +3547,9 @@ const Runs = struct {
     decors: []Tape.Decor,
     clips: []const Tape.Clip,
     ends: []const u32,
+    /// The kind of each element, by which a walk inside an element that
+    /// decorates text finds each text, or empty for a walk with no decor.
+    kinds: []const Tape.Kind = &.{},
     /// How many elements the tape has.
     len: usize,
     /// The first element no run has covered.
@@ -3551,6 +3595,10 @@ const Runs = struct {
         look,
         /// One element that has a decor, and perhaps a look.
         decor,
+        /// One text with no decor and no look inside an element that
+        /// decorates text, which paints the lines that reach it before and
+        /// after its glyphs.
+        lined,
         /// The descendants of a clip's element start here.
         open,
         /// The descendants of the innermost open clip's element end here.
@@ -3629,8 +3677,10 @@ const Runs = struct {
             const decor_node: usize = if (runs.next_decor < runs.decors.len) runs.decors[runs.next_decor].node else runs.len;
             const node = @min(target_node, decor_node);
             if (node > start) {
-                runs.start = @min(node, stop);
-                return .{ .kind = .elements, .start = start, .end = runs.start };
+                const end = @min(node, stop);
+                if (runs.lines != 0) return runs.cutAtText(start, end);
+                runs.start = end;
+                return .{ .kind = .elements, .start = start, .end = end };
             }
             var looked: ?*Tape.Target = null;
             if (target_node == start) {
@@ -3667,6 +3717,21 @@ const Runs = struct {
             runs.start = start + 1;
             return run;
         }
+    }
+
+    /// The run of elements from `start` up to `end`, inside an element that
+    /// decorates text: a text at `start` alone, of kind `lined`, or the
+    /// elements up to the next text. Out of line, so that a walk outside
+    /// every such element pays one test for it.
+    noinline fn cutAtText(runs: *Runs, start: usize, end: usize) Run {
+        if (runs.kinds[start] == .text) {
+            runs.start = start + 1;
+            return .{ .kind = .lined, .start = start, .end = start + 1 };
+        }
+        var at = start + 1;
+        while (at < end and runs.kinds[at] != .text) at += 1;
+        runs.start = at;
+        return .{ .kind = .elements, .start = start, .end = at };
     }
 
     /// Moves the walk past the element of `hidden` that it has reached, if
