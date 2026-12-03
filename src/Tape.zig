@@ -43,6 +43,7 @@ const image_fit = @import("image/fit.zig");
 const inline_layout = @import("layout/inline.zig");
 const css_table = @import("layout/table.zig");
 const Paths = @import("path/Declared.zig");
+const Decorations = @import("scene/text_decoration.zig").Declared;
 const position = @import("layout/position.zig");
 const text = @import("text.zig");
 const Tape = @This();
@@ -675,10 +676,9 @@ pub const Decor = struct {
     /// Written by paint, for a decor whose opacity is under one: the
     /// product of its opacity and the opacity of every element around it.
     alpha: f32 = 1,
-    /// Written by paint, for a decor whose opacity is under one or that is
-    /// a group: the innermost element around this one whose opacity is
-    /// under one too or that is a group, as an index into `decors`, or
-    /// `none`.
+    /// Written by paint, for a decor whose opacity is under one, that is a
+    /// group or that decorates text: the innermost element around this one
+    /// that is one of those too, as an index into `decors`, or `none`.
     parent: u32 = none,
     /// Written by paint, for a decor that is a group: the group, as an
     /// index into its segment's `scene.Effects.groups`, or `none`.
@@ -719,6 +719,15 @@ pub const Effect = struct {
     backdrop_filter: []const style.Filter = &.{},
     mask: ?*const style.Background = null,
     blend: style.Blend = .normal,
+    /// The lines the element draws across the text inside it, which
+    /// `Ui.decorateText` or a sheet's `text-decoration` gives it, as one
+    /// past its index into the tape's `decorations`, or 0 for none. Paint
+    /// draws them once the element's descendants have painted, as
+    /// `scene/text_decoration.zig` says. No field of `style.Box` holds
+    /// them, and an index sits where the struct had padding, which a
+    /// decoration itself would not: a decor larger by 40 bytes made a frame
+    /// of the benchmark's `sheet apply` cost 0.09% more instructions.
+    text_decoration: u16 = 0,
 
     pub fn init(box: style.Box) Effect {
         return .{
@@ -1137,6 +1146,10 @@ transforms: ?*std.ArrayList(Transform) = null,
 /// empties it at a render's first path, since a line here cost the
 /// benchmark's `table past` 0.11%.
 paths: ?*Paths = null,
+/// The decorations the elements draw across their text, in declaration
+/// order, or null for a tape that never had one, behind a pointer as
+/// `paths` is, and emptied at a render's first decoration as they are.
+decorations: ?*Decorations = null,
 /// The elements that described themselves for a tool that reads the window,
 /// in declaration order.
 accessibles: std.ArrayList(Accessible) = .empty,
@@ -1176,6 +1189,10 @@ pub fn deinit(tape: *Tape, gpa: Allocator) void {
     if (tape.paths) |paths| {
         paths.deinit(gpa);
         gpa.destroy(paths);
+    }
+    if (tape.decorations) |decorations| {
+        decorations.deinit(gpa);
+        gpa.destroy(decorations);
     }
     tape.* = undefined;
 }
@@ -1281,6 +1298,11 @@ pub fn reserveSpare(tape: *const Tape, spare: *Tape, gpa: Allocator) Allocator.E
                 try room.points.ensureTotalCapacityPrecise(gpa, paths.points.capacity);
                 try room.dashes.ensureTotalCapacityPrecise(gpa, paths.dashes.capacity);
             }
+        } else if (comptime std.mem.eql(u8, name, "decorations")) {
+            if (held.*) |decorations| {
+                const room = try Decorations.of(gpa, kept);
+                try room.entries.ensureTotalCapacityPrecise(gpa, decorations.entries.capacity);
+            }
         } else {
             @compileError("reserveSpare does not know the field " ++ name);
         }
@@ -1330,7 +1352,7 @@ pub fn eqlKept(tape: *const Tape, spare: *const Tape) bool {
             if (!eqlItems(@typeInfo(@FieldType(Field, "items")).pointer.child, @field(tape, name).items, @field(spare, name).items)) return false;
         } else if (comptime std.mem.eql(u8, name, "transforms")) {
             if (!eqlItems(Transform, tape.declaredTransforms(), spare.declaredTransforms())) return false;
-        } else if (comptime !std.mem.eql(u8, name, "nodes") and !std.mem.eql(u8, name, "paths")) {
+        } else if (comptime !std.mem.eql(u8, name, "nodes") and !std.mem.eql(u8, name, "paths") and !std.mem.eql(u8, name, "decorations")) {
             @compileError("eqlKept does not know the field " ++ name);
         }
     }
@@ -1342,7 +1364,7 @@ pub fn eqlKept(tape: *const Tape, spare: *const Tape) bool {
         if (!eqlItems(Attribute, tape.attributes.items, spare.attributes.items)) return false;
         if (!eqlItems(u8, tape.values.items, spare.values.items)) return false;
     }
-    return eqlPaths(tape, spare);
+    return eqlPaths(tape, spare) and Decorations.eqlDrawn(tape.decorations, spare.decorations, tape.decors.items);
 }
 
 /// Whether the paths that the decors of `a` and `b` draw are the same. The

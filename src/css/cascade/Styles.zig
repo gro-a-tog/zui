@@ -2543,8 +2543,10 @@ pub const Parent = struct {
     }
 
     /// What the contextual value of `rules` that `value` names computes
-    /// to for the element, or null when zui cannot compute it.
-    fn contextual(parent: *Parent, rules: *const Rules, value: u32) ?Style.Value {
+    /// to for the element, or null when zui cannot compute it. Out of
+    /// line, as few values are contextual, and the font it measures would
+    /// otherwise load its constants on every value `resolve` reads.
+    noinline fn contextual(parent: *Parent, rules: *const Rules, value: u32) ?Style.Value {
         const styles = parent.styles orelse return null;
         if (parent.failure != null) return null;
         const index = value & ~Rules.contextual_value;
@@ -2569,15 +2571,16 @@ pub const Parent = struct {
         const around = parent.around;
         const size = parent.font_size orelse around.size;
         const line_height = parent.line_height orelse around.line_height;
+        const proportions = parent.core.font_proportions;
         const font: css_values.Font = switch (property) {
-            .font_size => fontOf(around.size, around.line_height),
-            .line_height => fontOf(size, around.line_height),
-            else => fontOf(size, line_height),
+            .font_size => fontOf(around.size, around.line_height, proportions),
+            .line_height => fontOf(size, around.line_height, proportions),
+            else => fontOf(size, line_height, proportions),
         };
         const root: css_values.Font = if (!parent.isRoot())
-            fontOf(styles.root_font.size, styles.root_font.line_height)
+            fontOf(styles.root_font.size, styles.root_font.line_height, proportions)
         else if (property == .font_size)
-            fontOf(Style.initial.font_size.?, 0)
+            fontOf(Style.initial.font_size.?, 0, proportions)
         else
             font;
         const window = parent.core.scene.viewport;
@@ -2613,16 +2616,25 @@ pub const Parent = struct {
 /// The metrics of a font of `size` and `line_height`, 0 for what its
 /// metrics give, with the fallbacks css-values-4 §font-relative-lengths
 /// gives for what the cascade cannot know of a font: an x-height of half
-/// an em, a "0" half an em wide and a "水" an em wide. The cascade knows no
-/// ascent, so `cap` waits, and no metrics, so `lh` waits for a line height
-/// of `normal`.
-fn fontOf(size: f32, line_height: f32) css_values.Font {
-    return .{
+/// an em, a "0" half an em wide and a "水" an em wide. The height of the
+/// capitals and the line height of `normal` are those `proportions`, the
+/// window's font's, give at `size`, and without them `cap` waits, and so
+/// does `lh` for a line height of `normal`.
+fn fontOf(size: f32, line_height: f32, proportions: ?css_values.Proportions) css_values.Font {
+    const font = proportions orelse return .{
         .size = size,
         .x_height = size / 2,
         .zero_advance = size / 2,
         .water_advance = size,
         .line_height = if (line_height > 0) line_height else null,
+    };
+    return .{
+        .size = size,
+        .x_height = size / 2,
+        .cap_height = font.cap_height * size,
+        .zero_advance = size / 2,
+        .water_advance = size,
+        .line_height = if (line_height > 0) line_height else font.normalLineHeight(size),
     };
 }
 
@@ -2825,7 +2837,7 @@ fn put(
     const paint = &nodes.items(.paint)[node];
     const next_layout = computed.layoutColumn(declared.layout);
     const next_paint = computed.paintColumn();
-    const next_decor = try computed.nextDecor(gpa, rules, declared_style, node, declared.decor);
+    const next_decor = try computed.nextDecor(gpa, rules, tape, declared_style, node, declared.decor);
 
     const decor: ?Tape.Decor = if (found) |index| tape.decors.items[index] else null;
     // A fresh `declared` was read from the tape just now, so the tape holds
@@ -2887,7 +2899,7 @@ fn putAlone(
     const paint = &nodes.items(.paint)[node];
     const next_layout = computed.layoutColumn(declared.layout);
     const next_paint = computed.paintColumn();
-    const next_decor = try computed.nextDecor(gpa, rules, declared_style, node, declared.decor);
+    const next_decor = try computed.nextDecor(gpa, rules, tape, declared_style, node, declared.decor);
 
     const decor: ?Tape.Decor = if (found) |index| tape.decors.items[index] else null;
     const is_restyled = is_records_restyled or !std.meta.eql(next_layout, declared.layout) or !std.meta.eql(next_paint, declared.paint) or !eqlDecor(declared.decor, next_decor);
@@ -2985,7 +2997,12 @@ fn restoreAll(styles: *Styles, core: *Core) void {
 /// are apart, so that the declared values stay readable while the
 /// computed ones are written.
 pub fn cascade(rules: *const Rules, entries: []const u32, declared: *const Style, parent: *Parent, computed: *Style) Allocator.Error!void {
-    var winners: Winners = .{};
+    // A rank and a value are read only where `set` holds their property,
+    // so they stay undefined, as `std.EnumArray.initUndefined` leaves its
+    // values: a table of defaults would be filled for each element, at a
+    // cost that grows with each property.
+    var winners: Winners = undefined;
+    winners.set = .empty;
     if (rules.index.scopes.len == 0) {
         for (entries) |entry| {
             const ranks = rules.ranks[entry];
@@ -3024,6 +3041,14 @@ pub fn cascade(rules: *const Rules, entries: []const u32, declared: *const Style
     if (!winners.set.contains(.border_color) and isLeft(declared, .border_color) and !isAttached(parent, .border_color) and !std.meta.eql(computed.border_widths, geometry.Edges{})) {
         computed.border_color = computed.color orelse parent.color;
     }
+    // The lines of a decoration whose color is `currentcolor`, its initial
+    // value, take the element's color, which a text inside that sets its
+    // own does not change (css-text-decor-3 §2.3).
+    if (computed.layers) |l| if (!l.text_decoration_line.isNone() and l.text_decoration_color == null) {
+        var group = l.*;
+        group.text_decoration_color = computed.color orelse parent.color;
+        try computed.setRare(parent.arena, .layers, group);
+    };
 }
 
 /// Offers the declarations of `entries` to `winners`, those of a rule

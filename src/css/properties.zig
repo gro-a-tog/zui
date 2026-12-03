@@ -246,6 +246,16 @@ pub const mapped = [_]Mapping{
     .{ .property = "row-gap", .target = .box, .fields = &.{ "gap", "line_gap", "gap_percent", "line_gap_percent", "grid" } },
     .{ .property = "table-layout", .target = .box, .fields = &.{"table_layout"} },
     .{ .property = "text-align", .target = .line, .fields = &.{"text_align"} },
+    // A decoration is no field of the box: the cascade composes it, as
+    // `Ui.decorateText` declares one.
+    .{ .property = "text-decoration", .target = .box, .fields = &.{} },
+    .{ .property = "text-decoration-color", .target = .box, .fields = &.{} },
+    .{ .property = "text-decoration-line", .target = .box, .fields = &.{} },
+    .{ .property = "text-decoration-skip-ink", .target = .box, .fields = &.{} },
+    .{ .property = "text-decoration-style", .target = .box, .fields = &.{} },
+    .{ .property = "text-decoration-thickness", .target = .box, .fields = &.{} },
+    .{ .property = "text-underline-offset", .target = .box, .fields = &.{} },
+    .{ .property = "text-underline-position", .target = .box, .fields = &.{} },
     .{ .property = "top", .target = .box, .fields = &.{"inset"} },
     .{ .property = "transform", .target = .box, .fields = &.{"transform"} },
     .{ .property = "transform-origin", .target = .box, .fields = &.{"transform_origin"} },
