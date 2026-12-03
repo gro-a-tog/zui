@@ -696,9 +696,7 @@ pub const Animatable = enum(u4) {
 ///
 /// A change while one runs follows §3 of css-transitions-1: back to where
 /// it came from, it takes the time it has run so far, and to anywhere else
-/// it starts again from where the element shows. A `transform` is the
-/// exception: it takes over from where the element is and how fast it
-/// moves, as `motion.matrix.Transition.retarget` does.
+/// it starts again from where the element shows, a `transform` too.
 pub const Transition = struct {
     /// The properties it moves, as CSS's `transition-property`: every one,
     /// as `all` names them, unless it says.

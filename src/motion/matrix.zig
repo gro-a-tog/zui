@@ -13,11 +13,18 @@
 //! departs from the pseudo code: the quaternion of the rotation comes from
 //! Shepperd's method, which `quaternionOf` says why.
 //!
-//! `Box.transform` is a matrix and not CSS's list of transform functions,
-//! so every transition of it interpolates matrices, as CSS does for lists
-//! whose functions differ. A matrix keeps no count of turns: a turn from 0
-//! to 360 degrees ends where it began and decomposes to no motion, and a
-//! half turn may go either way, as the rounding of its sine says.
+//! A transform that a body declares as a matrix, or that a sheet declares
+//! as two lists whose functions differ, moves between matrices. A matrix
+//! keeps no count of turns: a turn from 0 to 360 degrees ends where it
+//! began and decomposes to no motion, and a half turn may go either way, as
+//! the rounding of its sine says.
+//!
+//! `Between` is the way from one matrix to another with no time in it,
+//! which a transition of CSS moves along by the output of its timing
+//! function, as `motion.css.Run` times it, so that it reverses as
+//! css-transitions-1 §3 says. `Transition` moves a matrix in time, and
+//! carries the speed of each part over when it retargets, as
+//! `motion.Transition` does for a value a program moves itself.
 //!
 //! Modelled on std/math/complex.zig: value types whose methods take and
 //! return values.
@@ -264,6 +271,32 @@ pub fn interpolate(a: Decomposed, b: Decomposed, t: f32) Decomposed {
     };
 }
 
+/// The way from one matrix to another, as css-transforms-2 interpolates
+/// two matrices, with no time in it: both decomposed once, and their parts
+/// at a fraction recomposed.
+pub const Between = struct {
+    from: Mat4,
+    to: Mat4,
+    a: Decomposed,
+    b: Decomposed,
+
+    /// The way from `from` to `to`, or null when either matrix cannot be
+    /// decomposed, between which CSS starts no transition.
+    pub fn init(from: Mat4, to: Mat4) ?Between {
+        return .{ .from = from, .to = to, .a = decompose(from) orelse return null, .b = decompose(to) orelse return null };
+    }
+
+    /// The matrix `fraction` of the way from `from` to `to`, which may lie
+    /// outside them, as a timing function that swings past its end takes
+    /// it. It is `from` as it was at 0 and `to` as it was at 1, so that a
+    /// transition shows the matrices of its ends as they were declared.
+    pub fn at(between: Between, fraction: f32) Mat4 {
+        if (fraction == 0) return between.from;
+        if (fraction == 1) return between.to;
+        return recompose(interpolate(between.a, between.b, fraction));
+    }
+};
+
 /// A transition of a transform, from one matrix to another.
 ///
 /// It moves `Parts` with a `motion.Transition`, so it eases, springs,
@@ -499,6 +532,18 @@ test "a transition samples the matrices of CSS's interpolation at each eased fra
         try testing.expect(moving.isDone(ms(1500)));
         try testing.expect(!moving.isDone(ms(1499)));
     }
+}
+
+test "the way between two matrices is CSS's interpolation at each fraction, and gives its ends as they were" {
+    const from = Mat4.translation(.{ .x = 20, .y = 0, .z = 0 }).times(.rotationX(0.2));
+    const to = Mat4.translation(.{ .x = -40, .y = 15, .z = 8 }).times(.rotationY(2.5)).times(.scaling(.{ .x = 1.5, .y = 1, .z = 0.5 }));
+    const way = Between.init(from, to).?;
+    for ([_]f32{ -0.1, 0.25, 0.5, 0.9, 1.2 }) |fraction| {
+        try expectMatrix(recompose(interpolate(decompose(from).?, decompose(to).?, fraction)), way.at(fraction), 1e-6);
+    }
+    try testing.expectEqual(from, way.at(0));
+    try testing.expectEqual(to, way.at(1));
+    try testing.expectEqual(null, Between.init(.identity, .scaling(.{ .x = 0, .y = 1, .z = 1 })));
 }
 
 test "a card that flips turns half way round about its vertical axis" {

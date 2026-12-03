@@ -8,6 +8,8 @@
 //! value and its reversing shortening factor. It eases by its timing alone
 //! and carries no velocity over, as CSS's transitions do, where
 //! `transition.Transition` carries the velocity over for a spring's sake.
+//! `Run` keeps the timing of §3 apart from the values, so that a transform,
+//! whose values are functions and matrices, starts and reverses by it too.
 //!
 //! `sample` follows the core animation model of Web Animations §4.8, which
 //! css-animations-1 §4 runs a CSS animation on: from the time since the
@@ -70,6 +72,84 @@ pub fn lengthOf(timing: Timing) Duration {
     };
 }
 
+/// When a transition moves and how far its timing function has taken it,
+/// as css-transitions-1 §3 keeps them apart from the values it moves: its
+/// start time, its duration and its timing function, as a reversal
+/// shortened them, and its reversing shortening factor. `Transition` moves
+/// a vector by it, and `animation` moves a transform's functions and
+/// matrices by it, so that every property starts and reverses alike.
+pub const Run = struct {
+    /// When it starts to move: the change, plus the delay as shortened.
+    start: Timestamp,
+    /// How long it moves, as shortened.
+    duration: Duration,
+    /// Its timing function, whose `spring()` runs over `duration`.
+    timing: Timing,
+    /// The reversing shortening factor, by which a reversed transition's
+    /// duration, and a negative delay, are shortened.
+    shortening: f32 = 1,
+
+    /// The run of a transition that a change at `now` starts, or null when
+    /// its combined duration, the duration less nothing plus the delay, is
+    /// not positive, so that no transition starts and the value jumps.
+    pub fn init(now: Timestamp, timing: Timing, delay: Duration) ?Run {
+        const length = lengthOf(timing);
+        if (@max(length.nanoseconds, 0) + delay.nanoseconds <= 0) return null;
+        return .{ .start = now.addDuration(delay), .duration = length, .timing = timing };
+    }
+
+    /// The output of its timing function at `now`: 0 during its delay, and
+    /// 1 once it ends.
+    pub fn output(run: Run, now: Timestamp) f32 {
+        const elapsed = run.start.durationTo(now);
+        if (elapsed.nanoseconds <= 0) return 0;
+        if (elapsed.nanoseconds >= run.duration.nanoseconds) return 1;
+        return progress(run.timing, time.fraction(elapsed, run.duration));
+    }
+
+    /// Whether it has ended by `now`, after which its transition shows its
+    /// end value and needs no frame.
+    pub fn isDone(run: Run, now: Timestamp) bool {
+        return run.start.durationTo(now).nanoseconds >= run.duration.nanoseconds;
+    }
+
+    /// The run of a transition that reverses this one at `now`, while it
+    /// runs, with `timing` and `delay` as the element declares them, as §3
+    /// says: its duration, and a negative delay, shortened by the part of
+    /// its own duration that its output says it has come, which is the new
+    /// reversing shortening factor. Null when the combined duration is not
+    /// positive.
+    ///
+    /// A `spring()` runs in real time over the duration as shortened, as
+    /// WebKit times the spring of a reversed transition, so that it keeps
+    /// its swing and is cut off at the end.
+    pub fn reversed(run: Run, now: Timestamp, timing: Timing, delay: Duration) ?Run {
+        const length = lengthOf(timing);
+        if (@max(length.nanoseconds, 0) + delay.nanoseconds <= 0) return null;
+        const factor = std.math.clamp(@abs(run.output(now) * run.shortening + (1 - run.shortening)), 0, 1);
+        const duration = scale(length, factor);
+        return .{
+            .start = now.addDuration(if (delay.nanoseconds < 0) scale(delay, factor) else delay),
+            .duration = duration,
+            .timing = over(timing, duration),
+            .shortening = factor,
+        };
+    }
+};
+
+/// `timing` with its `spring()` running over `duration`.
+fn over(timing: Timing, duration: Duration) Timing {
+    var eased = switch (timing) {
+        .eased => |eased| eased,
+        .spring => return timing,
+    };
+    switch (eased.easing) {
+        .spring => |*curve| curve.seconds = time.toSeconds(duration),
+        else => return timing,
+    }
+    return .{ .eased = eased };
+}
+
 /// A transition of one property, as css-transitions-1 §3 starts it.
 pub const Transition = struct {
     /// The start value: where the element showed when it started.
@@ -79,51 +159,25 @@ pub const Transition = struct {
     /// The reversing-adjusted start value, which a change back to it
     /// reverses to.
     reversing_from: Vector,
-    /// The reversing shortening factor, by which a reversed transition's
-    /// duration, and a negative delay, are shortened.
-    shortening: f32 = 1,
-    /// When it starts to move: the change, plus the delay as shortened.
-    start: Timestamp,
-    /// How long it moves, as shortened.
-    duration: Duration,
-    timing: Timing,
+    run: Run,
 
     /// A transition from `from` to `to` that a change at `now` starts, or
-    /// null when its combined duration, the duration less nothing plus the
-    /// delay, is not positive, so that no transition starts and the value
-    /// jumps.
+    /// null when its combined duration is not positive, so that no
+    /// transition starts and the value jumps.
     pub fn init(from: Vector, to: Vector, now: Timestamp, timing: Timing, delay: Duration) ?Transition {
-        const length = lengthOf(timing);
-        if (@max(length.nanoseconds, 0) + delay.nanoseconds <= 0) return null;
-        return .{
-            .from = from,
-            .to = to,
-            .reversing_from = from,
-            .start = now.addDuration(delay),
-            .duration = length,
-            .timing = timing,
-        };
-    }
-
-    /// The output of its timing function at `now`: 0 during its delay, and
-    /// 1 once it ends.
-    pub fn output(t: Transition, now: Timestamp) f32 {
-        const elapsed = t.start.durationTo(now);
-        if (elapsed.nanoseconds <= 0) return 0;
-        if (elapsed.nanoseconds >= t.duration.nanoseconds) return 1;
-        return progress(t.timing, time.fraction(elapsed, t.duration));
+        return .{ .from = from, .to = to, .reversing_from = from, .run = Run.init(now, timing, delay) orelse return null };
     }
 
     /// The value at `now`. During its delay it holds its start value.
     pub fn at(t: Transition, now: Timestamp) Vector {
         if (t.isDone(now)) return t.to;
-        return lerp(t.from, t.to, t.output(now));
+        return lerp(t.from, t.to, t.run.output(now));
     }
 
     /// Whether it has ended by `now`, after which it shows its end value
     /// and needs no frame.
     pub fn isDone(t: Transition, now: Timestamp) bool {
-        return t.start.durationTo(now).nanoseconds >= t.duration.nanoseconds;
+        return t.run.isDone(now);
     }
 
     /// The transition that a change of the property to `next` at `now`
@@ -132,26 +186,17 @@ pub const Transition = struct {
     ///
     /// A change to the value it shows now, or one whose combined duration
     /// is not positive, cancels it. A change back to its reversing-adjusted
-    /// start value reverses it: from where it shows, for the part of its
-    /// duration that the output of its timing function says it has come,
-    /// with that part as the new shortening factor. Any other change starts
-    /// a new transition from where it shows.
+    /// start value reverses it from where it shows, as `Run.reversed` times
+    /// it. Any other change starts a new transition from where it shows.
     pub fn change(running: Transition, next: Vector, now: Timestamp, timing: Timing, delay: Duration) ?Transition {
         const current = running.at(now);
         if (eql(current, next)) return null;
-        const length = lengthOf(timing);
-        if (@max(length.nanoseconds, 0) + delay.nanoseconds <= 0) return null;
         if (!eql(running.reversing_from, next)) return init(current, next, now, timing, delay);
-        const factor = std.math.clamp(@abs(running.output(now) * running.shortening + (1 - running.shortening)), 0, 1);
-        const scaled_delay = if (delay.nanoseconds < 0) scale(delay, factor) else delay;
         return .{
             .from = current,
             .to = next,
             .reversing_from = running.to,
-            .shortening = factor,
-            .start = now.addDuration(scaled_delay),
-            .duration = scale(length, factor),
-            .timing = timing,
+            .run = running.run.reversed(now, timing, delay) orelse return null,
         };
     }
 };
@@ -288,6 +333,7 @@ pub fn between(stops: []const Stop, at: f32) Interval {
 }
 
 const testing = std.testing;
+const Spring = @import("Spring.zig");
 
 fn ms(milliseconds: i64) Timestamp {
     return .{ .nanoseconds = @as(i96, milliseconds) * std.time.ns_per_ms };
@@ -328,8 +374,8 @@ test "a transition sent back mid-way reverses in the time it has run" {
     const out = Transition.init(one(0), one(100), ms(0), linear_second, .zero).?;
     const back = out.change(one(0), ms(250), linear_second, .zero).?;
     try testing.expectEqual(one(25), back.at(ms(250)));
-    try testing.expectApproxEqAbs(@as(f32, 0.25), back.shortening, 1e-6);
-    try testing.expectEqual(Duration.fromMilliseconds(250), back.duration);
+    try testing.expectApproxEqAbs(@as(f32, 0.25), back.run.shortening, 1e-6);
+    try testing.expectEqual(Duration.fromMilliseconds(250), back.run.duration);
     try testing.expectApproxEqAbs(@as(f32, 12.5), back.at(ms(375))[0], 1e-3);
     try testing.expectEqual(one(0), back.at(ms(500)));
     try testing.expectEqual(one(100), back.reversing_from);
@@ -337,7 +383,7 @@ test "a transition sent back mid-way reverses in the time it has run" {
     // Out again at half of that: the factor is that of the second
     // transition's output weighed by its own factor, plus what it left.
     const again = back.change(one(100), ms(375), linear_second, .zero).?;
-    try testing.expectApproxEqAbs(@as(f32, 0.5 * 0.25 + 0.75), again.shortening, 1e-6);
+    try testing.expectApproxEqAbs(@as(f32, 0.5 * 0.25 + 0.75), again.run.shortening, 1e-6);
     try testing.expectApproxEqAbs(@as(f32, 12.5), again.at(ms(375))[0], 1e-3);
     try testing.expectEqual(one(100), again.at(ms(375 + 875)));
 }
@@ -346,10 +392,27 @@ test "a reversed transition shortens a negative delay and keeps a positive one" 
     const timing: Timing = linear_second;
     const out = Transition.init(one(0), one(100), ms(0), timing, .zero).?;
     const late = out.change(one(0), ms(500), timing, .fromMilliseconds(200)).?;
-    try testing.expectEqual(ms(700), late.start);
+    try testing.expectEqual(ms(700), late.run.start);
     const early = out.change(one(0), ms(500), timing, .fromMilliseconds(-200)).?;
-    try testing.expectEqual(ms(400), early.start);
-    try testing.expectEqual(Duration.fromMilliseconds(500), early.duration);
+    try testing.expectEqual(ms(400), early.run.start);
+    try testing.expectEqual(Duration.fromMilliseconds(500), early.run.duration);
+}
+
+test "a spring() sent back runs in real time over its shortened duration, as WebKit times it" {
+    // A spring of 13 radians a second damped by 5.5 a second, over 1.2
+    // seconds, sent back 100 milliseconds in, when it has come about 85% of
+    // the way.
+    const curve: Spring.Curve = .{ .spring = .{ .stiffness = 199.25, .damping = 11 }, .velocity = 5.5, .seconds = 1.2 };
+    const timing: Timing = .{ .eased = .{ .duration = .fromMilliseconds(1200), .easing = .{ .spring = curve } } };
+    const out = Transition.init(one(0), one(1), ms(0), timing, .zero).?;
+    const back = out.change(one(0), ms(100), timing, .zero).?;
+    const factor = curve.at(0.1 / 1.2);
+    try testing.expectApproxEqAbs(factor, back.run.shortening, 1e-6);
+    try testing.expectApproxEqAbs(@as(f32, 1.2) * factor, time.toSeconds(back.run.duration), 1e-6);
+    // 100 milliseconds on, it has come as much of the way back as it came
+    // out in its first 100.
+    try testing.expectApproxEqAbs(factor * (1 - factor), back.at(ms(200))[0], 1e-4);
+    try testing.expectEqual(one(0), back.at(ms(100 + 1015)));
 }
 
 test "a change elsewhere starts again from where the value shows" {
@@ -357,8 +420,8 @@ test "a change elsewhere starts again from where the value shows" {
     const aside = out.change(one(50), ms(250), linear_second, .zero).?;
     try testing.expectEqual(one(25), aside.from);
     try testing.expectEqual(one(25), aside.reversing_from);
-    try testing.expectEqual(@as(f32, 1), aside.shortening);
-    try testing.expectEqual(Duration.fromSeconds(1), aside.duration);
+    try testing.expectEqual(@as(f32, 1), aside.run.shortening);
+    try testing.expectEqual(Duration.fromSeconds(1), aside.run.duration);
     try testing.expectApproxEqAbs(@as(f32, 37.5), aside.at(ms(750))[0], 1e-3);
     // A change to the value it shows cancels it.
     try testing.expectEqual(null, out.change(one(25), ms(250), linear_second, .zero));
@@ -367,9 +430,9 @@ test "a change elsewhere starts again from where the value shows" {
 test "a spring eases as one that starts at rest" {
     const spring: Timing = .{ .spring = .{ .stiffness = 100, .damping = 20 } };
     const t = Transition.init(one(0), one(10), ms(0), spring, .zero).?;
-    try testing.expectEqual(lengthOf(spring), t.duration);
+    try testing.expectEqual(lengthOf(spring), t.run.duration);
     try testing.expect(t.at(ms(50))[0] > 0);
-    try testing.expectEqual(one(10), t.at(t.start.addDuration(t.duration)));
+    try testing.expectEqual(one(10), t.at(t.run.start.addDuration(t.run.duration)));
 }
 
 fn timingOf(fill: Fill, direction: Direction, count: f32) Iterations {

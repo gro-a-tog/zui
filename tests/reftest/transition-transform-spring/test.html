@@ -1,0 +1,35 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; outline: none; }
+}
+</style>
+<style id="sheet">
+/* Meniscus's spring of section 6.2, which spring(1 199.25 11 5.5) names,
+   is a timing function, as WebKit reads it, so a transition that eases by
+   it reverses as css-transitions-1 §3 says, in the part of its duration
+   that its output has come, and the spring runs in real time over the
+   duration so shortened. A click stretches each bar from a quarter of its
+   width to all of it, and a second click 100 milliseconds later sends it
+   back. Both sides hold the page 100 milliseconds after the second click.
+   The first bar had come 84.6% of the way, so it returns in 1.015
+   seconds and has come 84.6% of the way back, at 0.348 of its width;
+   carrying its speed over, it went on stretching. The second, 50
+   milliseconds in by a negative delay, had swung 16% past the end,
+   which shortens nothing, and is at 0.109. The third, 20 milliseconds in,
+   had come 99.4% of the way and is at 0.255. */
+.page { width: 400px; height: 300px; padding: 20px; gap: 12px; }
+.bar { width: 240px; height: 24px; border-radius: 12px; background-color: #3584e4; transform-origin: 0 50%; transform: scaleX(0.25); transition: transform 1.2s spring(1 199.25 11 5.5); }
+.b1 { transition-delay: -50ms; }
+.b2 { transition-delay: -20ms; }
+.page.on .bar { transform: scaleX(1); }
+</style>
+<meta name="input" content="click 380 280; wait 100; click 380 280; wait 100">
+<div class="page" onclick="this.classList.toggle('on')">
+  <div class="bar b0"></div>
+  <div class="bar b1"></div>
+  <div class="bar b2"></div>
+</div>
