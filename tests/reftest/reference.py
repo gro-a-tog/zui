@@ -15,7 +15,12 @@ sizes is rendered once at each, in a view of that size, to
 queries are seen on both sides of their breakpoints. A page whose
 `<meta name="prefers" content="dark">` asks for a dark color scheme is
 rendered with GTK's `gtk-application-prefer-dark-theme` set, which is what
-WebKitGTK's `prefers-color-scheme` reads.
+WebKitGTK's `prefers-color-scheme` reads, and one whose preferences hold
+`reduce` with GTK's `gtk-enable-animations` unset, which is what its
+`prefers-reduced-motion` reads.
+
+Every view has WebKit's SpringTimingFunction feature on, so that a page's
+`spring()` timing function, which zui reads too, has a reference.
 
 A page whose `<meta name="input" content="...">` holds steps, split by
 `;`, has them done before the snapshot: `move <x> <y>` sends the view a
@@ -50,19 +55,22 @@ PREFERS = re.compile(r'<meta name="prefers" content="([^"]*)">')
 
 def jobs_of(path):
     """The renderings a page asks for: its file, the size of each, the name
-    of its picture, and whether it asks for a dark color scheme."""
+    of its picture, and whether it asks for a dark color scheme and for
+    less motion."""
     with open(path, encoding="utf-8") as page:
         text = page.read()
     name = os.path.basename(os.path.dirname(os.path.abspath(path)))
     found = PREFERS.search(text)
-    is_dark = bool(found) and "dark" in found.group(1).split()
+    preferences = found.group(1).split() if found else []
+    is_dark = "dark" in preferences
+    is_reduced = "reduce" in preferences
     found = SIZES.search(text)
     if not found:
-        return [(path, WIDTH, HEIGHT, name, is_dark)]
+        return [(path, WIDTH, HEIGHT, name, is_dark, is_reduced)]
     jobs = []
     for size in found.group(1).split():
         width, height = (int(part) for part in size.split("x"))
-        jobs.append((path, width, height, f"{name}@{width}x{height}", is_dark))
+        jobs.append((path, width, height, f"{name}@{width}x{height}", is_dark, is_reduced))
     return jobs
 
 
@@ -120,6 +128,10 @@ def main():
         settings = view.get_settings()
         settings.set_allow_file_access_from_file_urls(True)
         settings.set_enable_javascript(True)
+        features = WebKit2.Settings.get_all_features()
+        for i in range(features.get_length()):
+            if features.get(i).get_identifier() == "SpringTimingFunction":
+                settings.set_feature_enabled(features.get(i), True)
         window.add(view)
         window.show_all()
         view.connect("load-changed", on_load_changed)
@@ -229,8 +241,9 @@ def main():
         if state["index"] == len(pages):
             Gtk.main_quit()
             return
-        path, width, height, _name, is_dark = pages[state["index"]]
+        path, width, height, _name, is_dark, is_reduced = pages[state["index"]]
         Gtk.Settings.get_default().set_property("gtk-application-prefer-dark-theme", is_dark)
+        Gtk.Settings.get_default().set_property("gtk-enable-animations", not is_reduced)
         open_view(width, height)
         with open(path, encoding="utf-8") as page:
             text = page.read()
@@ -276,7 +289,7 @@ def main():
         view.get_snapshot(WebKit2.SnapshotRegion.VISIBLE, WebKit2.SnapshotOptions.INCLUDE_SELECTION_HIGHLIGHTING, None, on_snapshot, None)
 
     def on_snapshot(_view, result, _data):
-        path, width, height, name, _is_dark = pages[state["index"]]
+        path, width, height, name, _is_dark, _is_reduced = pages[state["index"]]
         surface = view.get_snapshot_finish(result)
         size = (surface.get_width(), surface.get_height())
         if size != (width, height):

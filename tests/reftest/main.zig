@@ -30,7 +30,13 @@
 //! that name, so that a page of media and container queries is checked on
 //! each side of its breakpoints. A page whose
 //! `<meta name="prefers" content="dark">` asks for a dark color scheme
-//! gives zui's window that preference, as `pagePreferences` reads it.
+//! gives zui's window that preference, as `pagePreferences` reads it, and
+//! one whose preferences hold `reduce` asks for less motion.
+//!
+//! A test whose page declares `<filter>` elements that its sheet names with
+//! `url(#id)` declares the same in `pub const filters`, a slice of
+//! `zui.style.paint.FilterElement`, which the window takes as
+//! `Options.filters`.
 //!
 //! A page whose `<meta name="input" content="...">` holds steps has them
 //! done to both sides before the pictures are taken, as `pageInput` reads
@@ -183,6 +189,7 @@ fn run(gpa: Allocator, io: Io, references: Io.Dir, out: Io.Dir, comptime name: [
         .background = white,
         .sheet = comptime pageSheet(name),
         .preferences = comptime pagePreferences(name),
+        .filters = if (@hasDecl(Test, "filters")) Test.filters else &.{},
     }, textOptions(Test));
     defer window.deinit();
     try window.frame();
@@ -299,6 +306,8 @@ fn pagePreferences(comptime name: []const u8) zui.css.query.Preferences {
         while (words.next()) |word| {
             if (std.mem.eql(u8, word, "dark")) {
                 preferences.color_scheme = .dark;
+            } else if (std.mem.eql(u8, word, "reduce")) {
+                preferences.is_motion_reduced = true;
             } else @compileError(name ++ "/test.html: no preference is named " ++ word);
         }
         return preferences;
