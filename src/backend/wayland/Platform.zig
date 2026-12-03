@@ -83,11 +83,13 @@ comptime {
 }
 
 test {
+    _ = @import("Backdrop.zig");
     _ = @import("Connection.zig");
     _ = @import("Drags.zig");
     _ = @import("InputMethod.zig");
     _ = @import("Outputs.zig");
     _ = @import("Popup.zig");
+    _ = @import("Region.zig");
     _ = @import("Seat.zig");
     _ = @import("Selections.zig");
     _ = @import("SharedImage.zig");

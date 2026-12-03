@@ -21,6 +21,14 @@ const protocols = [_][]const u8{
     "staging/xdg-activation/xdg-activation-v1.xml",
     "unstable/xdg-output/xdg-output-unstable-v1.xml",
     "unstable/xdg-foreign/xdg-foreign-unstable-v2.xml",
+    "staging/ext-background-effect/ext-background-effect-v1.xml",
+};
+
+/// Protocols that wayland-protocols does not have, each a path from the
+/// build root. KDE's blur comes from plasma-wayland-protocols, which ships
+/// no pkg-config file to find it by, so a copy of its `blur.xml` is here.
+const own_protocols = [_][]const u8{
+    "src/backend/wayland/protocols/blur.xml",
 };
 
 /// A global the platform binds, and the newest version of it that the
@@ -56,6 +64,8 @@ const globals = [_]Global{
     // Version 2 changes when the cursor rectangle applies and adds requests
     // the platform does not make.
     .{ .interface = "zwp_text_input_manager_v3", .version = 1 },
+    .{ .interface = "ext_background_effect_manager_v1", .version = 1 },
+    .{ .interface = "org_kde_kwin_blur_manager", .version = 1 },
 };
 
 pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) void {
@@ -115,6 +125,7 @@ pub fn module(b: *std.Build, zui: *std.Build.Module) *std.Build.Module {
 fn bindings(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.lang.Optimize) *std.Build.Module {
     const scanner = Scanner.create(b, .{});
     for (protocols) |protocol| scanner.addSystemProtocol(protocol);
+    for (own_protocols) |protocol| scanner.addCustomProtocol(b.path(protocol));
     for (globals) |global| scanner.generate(global.interface, global.version);
 
     const generated = b.createModule(.{
