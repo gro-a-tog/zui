@@ -79,16 +79,21 @@ const Backend = struct {
 };
 
 /// The window's text stack has the machine's fonts turned off, so that every
-/// family is the Inter that the pages load with `@font-face`.
-const text_options: zui.text.System(Backend.Text).Options = .{ .stack = .{ .system_fonts = false } };
+/// family is the Inter that the pages load with `@font-face`, and draws
+/// glyphs with no stem darkening and no correction of their coverage, as
+/// WebKitGTK draws them.
+const text_options: zui.text.System(Backend.Text).Options = .{ .stack = .{ .system_fonts = false, .stem_darkening = false } };
 
 /// The text options of test `Test`: the machine's fonts stay on for a test
 /// that declares `system_fonts`, whose text needs a script Inter lacks, as
 /// Hebrew and Arabic do, so that both sides fall back to the same installed
-/// face. Such a test names Inter for the rest of its text.
+/// face. Such a test names Inter for the rest of its text. A test that
+/// declares `stem_darkening` draws text as zui draws it by default.
 fn textOptions(comptime Test: type) zui.text.System(Backend.Text).Options {
-    if (@hasDecl(Test, "system_fonts") and Test.system_fonts) return .{};
-    return text_options;
+    var options = text_options;
+    if (@hasDecl(Test, "system_fonts") and Test.system_fonts) options.stack.system_fonts = true;
+    if (@hasDecl(Test, "stem_darkening") and Test.stem_darkening) options.stack.stem_darkening = true;
+    return options;
 }
 
 /// The root view of a test's window: the page's body, a column as large as

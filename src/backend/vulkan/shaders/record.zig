@@ -50,6 +50,7 @@ const kind_gradient = 4;
 const kind_ramp = 5;
 const kind_styled = 6;
 const kind_inset = 7;
+const kind_corrected = 8;
 const kind_blur_across = 16;
 const kind_blur_down = 17;
 const kind_color = 18;
@@ -218,6 +219,7 @@ export fn vertex() callconv(.spirv_vertex) void {
     if (is_inset) drawn_kind = kind_inset;
     if (kind == kind_gradient and flags != 0) drawn_kind = kind_ramp;
     if (kind == kind_quad and page != 0) drawn_kind = kind_styled;
+    if (kind == kind_glyph and flags & 1 != 0) drawn_kind = kind_corrected;
 
     var texel = vec2(0);
     var texel_bounds = vec4(0);
@@ -541,8 +543,9 @@ export fn fragment() callconv(.{ .spirv_fragment = .{} }) void {
     } else {
         const bounds = in.texel_bounds.*;
         const texel = @min(@max(in.texel.*, Vec2{ bounds[0], bounds[1] }), Vec2{ bounds[2], bounds[3] });
-        if (in.kind.* == kind_glyph) {
-            const covered = sample(a8, texel, in.layer.*)[0];
+        if (in.kind.* == kind_glyph or in.kind.* == kind_corrected) {
+            var covered = sample(a8, texel, in.layer.*)[0];
+            if (in.kind.* == kind_corrected) covered = correctedCoverage(covered, fill);
             pixel.* = fill * vec4(covered);
         } else {
             const straight = sample(rgba8, texel, in.layer.*);
@@ -1050,6 +1053,30 @@ fn luminance(color: Vec3) f32 {
         linear[i] = low + (high - low) * (if (c < 0.04045) @as(f32, 0.0) else 1.0);
     }
     return std.spirv.dot(linear, Vec3{ 0.2126, 0.7152, 0.0722 });
+}
+
+/// The sRGB transfer function, from an encoded channel to linear light, and
+/// back, as `record.frag` has them.
+fn decodeSrgb(encoded: f32) f32 {
+    return if (encoded <= 0.04045) encoded / 12.92 else pow((encoded + 0.055) / 1.055, 2.4);
+}
+
+fn encodeSrgb(linear: f32) f32 {
+    return if (linear <= 0.0031308) linear * 12.92 else 1.055 * pow(linear, 1.0 / 2.4) - 0.055;
+}
+
+/// The coverage of a glyph of text in `color`, premultiplied, corrected by
+/// the luminance of the color, as `record.frag` has it.
+fn correctedCoverage(covered: f32, color: Vec4) f32 {
+    const by: f32 = if (color[3] > 0.0) 1.0 / color[3] else 0.0;
+    const linear_text = 0.2126 * decodeSrgb(color[0] * by) + 0.7152 * decodeSrgb(color[1] * by) + 0.0722 * decodeSrgb(color[2] * by);
+    const text = encodeSrgb(linear_text);
+    const ground = 1.0 - text;
+    const linear_ground = decodeSrgb(ground);
+    const boosted = covered + (1.0 - covered) * 0.5 * linear_ground * covered;
+    if (@abs(text - ground) < 1.0 / 256.0) return boosted;
+    const linear = linear_text * boosted + linear_ground * (1.0 - boosted);
+    return (encodeSrgb(linear) - ground) / (text - ground);
 }
 
 /// WebKit's `Color::lightened` and `Color::darkened`, as `record.vert` has

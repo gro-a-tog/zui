@@ -46,6 +46,8 @@ const uint kind_gradient = 4;
 const uint kind_ramp = 5;
 const uint kind_styled = 6;
 const uint kind_inset = 7;
+// A glyph whose coverage `correctedCoverage` corrects.
+const uint kind_corrected = 8;
 // The passes of an effect group, as `Effects.zig` numbers them.
 const uint kind_blur_across = 16u;
 const uint kind_blur_down = 17u;
@@ -54,6 +56,32 @@ const uint kind_bake = 19u;
 const uint kind_composite = 20u;
 const uint kind_backdrop = 21u;
 const uint kind_drop = 22u;
+
+// The sRGB transfer function, from an encoded channel to linear light, and
+// back.
+float decodeSrgb(float encoded) {
+    return encoded <= 0.04045 ? encoded / 12.92 : pow((encoded + 0.055) / 1.055, 2.4);
+}
+float encodeSrgb(float linear) {
+    return linear <= 0.0031308 ? linear * 12.92 : 1.055 * pow(linear, 1.0 / 2.4) - 0.055;
+}
+
+// The coverage of a glyph of text in `color`, premultiplied, corrected by the
+// luminance of the color as `Correction` in `src/software/Renderer.zig` says:
+// Skia's correcting table with Skia's defaults, the sRGB curve and a contrast
+// of one half, which guesses that the ground is the text's luminance turned
+// over.
+float correctedCoverage(float covered, vec4 color) {
+    vec3 straight = color.a > 0.0 ? color.rgb / color.a : vec3(0.0);
+    float linear_text = 0.2126 * decodeSrgb(straight.r) + 0.7152 * decodeSrgb(straight.g) + 0.0722 * decodeSrgb(straight.b);
+    float text = encodeSrgb(linear_text);
+    float ground = 1.0 - text;
+    float linear_ground = decodeSrgb(ground);
+    float boosted = covered + (1.0 - covered) * 0.5 * linear_ground * covered;
+    if (abs(text - ground) < 1.0 / 256.0) return boosted;
+    float linear = linear_text * boosted + linear_ground * (1.0 - boosted);
+    return (encodeSrgb(linear) - ground) / (text - ground);
+}
 
 // A signed number of steps from 16 bits, as `record.vert` reads one.
 float signed16(uint bits) {
@@ -650,9 +678,11 @@ void main() {
         vec2 at = clamp(texel, texel_bounds.xy, texel_bounds.zw);
         // The atlases have one level, and naming it keeps the lookup free of
         // derivatives, which are undefined inside a branch.
-        if (record_kind == kind_glyph) {
+        if (record_kind == kind_glyph || record_kind == kind_corrected) {
             vec3 uv = vec3(at / vec2(textureSize(a8, 0).xy), layer);
-            pixel = fill * textureLod(a8, uv, 0.0).r;
+            float covered = textureLod(a8, uv, 0.0).r;
+            if (record_kind == kind_corrected) covered = correctedCoverage(covered, fill);
+            pixel = fill * covered;
         } else {
             vec3 uv = vec3(at / vec2(textureSize(rgba8, 0).xy), layer);
             vec4 straight = textureLod(rgba8, uv, 0.0);
