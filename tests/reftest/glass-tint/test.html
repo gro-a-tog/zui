@@ -1,0 +1,33 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Meniscus's glass where no blur is to be had: the tint stays over the
+   wallpaper and the blur goes, and the paper on it is solid. */
+.wallpaper { width: 400px; height: 300px; background-image: repeating-linear-gradient(90deg, #3e63dd 0px, #3e63dd 12px, #e5484d 12px, #e5484d 24px, #f5d90a 24px, #f5d90a 36px); }
+.glass { width: 400px; height: 300px; flex-direction: row; padding: 12px; gap: 12px; border-radius: 14px; background-color: rgb(250 250 249 / 52%); }
+.sidebar { width: 120px; height: 276px; padding: 10px; gap: 6px; border-radius: 12px; background-color: rgb(236 238 242 / 27%); }
+.row { width: 100px; height: 24px; border-radius: 9px; }
+.selected { background-color: rgb(255 255 255 / 70%); }
+.paper { width: 244px; height: 276px; border-radius: 14px; border: 1px solid rgb(0 0 0 / 8%); background-color: #fffefc; box-shadow: 0 10px 32px rgb(0 0 0 / 26%); }
+@media (prefers-reduced-transparency: reduce) {
+  .glass { background-color: #eceef2; }
+  .sidebar { background-color: #e6e9ee; }
+}
+</style>
+<div class="wallpaper">
+  <div class="glass">
+    <div class="sidebar">
+      <div class="row selected"></div>
+      <div class="row"></div>
+      <div class="row"></div>
+    </div>
+    <div class="paper"></div>
+  </div>
+</div>

@@ -61,6 +61,10 @@ pub const Preferences = struct {
     color_scheme: ColorScheme = .light,
     /// Whether the user asked for less motion: `prefers-reduced-motion`.
     is_motion_reduced: bool = false,
+    /// Whether the user asked for solid surfaces in place of see-through
+    /// ones: `prefers-reduced-transparency`. No portal key says it, so an
+    /// app that offers the setting chooses it.
+    is_transparency_reduced: bool = false,
     /// `prefers-contrast`.
     contrast: Contrast = .no_preference,
     /// The color the user picked for what asks for attention, or null for
@@ -81,6 +85,7 @@ pub const Preferences = struct {
     pub const Choice = struct {
         color_scheme: ?ColorScheme = null,
         is_motion_reduced: ?bool = null,
+        is_transparency_reduced: ?bool = null,
         contrast: ?Contrast = null,
         accent_color: ?geometry.Color = null,
 
@@ -91,6 +96,7 @@ pub const Preferences = struct {
             return .{
                 .color_scheme = preferences.color_scheme,
                 .is_motion_reduced = preferences.is_motion_reduced,
+                .is_transparency_reduced = preferences.is_transparency_reduced,
                 .contrast = preferences.contrast,
                 .accent_color = preferences.accent_color,
             };
@@ -102,6 +108,7 @@ pub const Preferences = struct {
             return .{
                 .color_scheme = choice.color_scheme orelse desktop.color_scheme,
                 .is_motion_reduced = choice.is_motion_reduced orelse desktop.is_motion_reduced,
+                .is_transparency_reduced = choice.is_transparency_reduced orelse desktop.is_transparency_reduced,
                 .contrast = choice.contrast orelse desktop.contrast,
                 .accent_color = choice.accent_color orelse desktop.accent_color,
             };
@@ -125,6 +132,7 @@ pub const Environment = struct {
         return a.width == b.width and a.height == b.height and a.scale == b.scale and
             a.preferences.color_scheme == b.preferences.color_scheme and
             a.preferences.is_motion_reduced == b.preferences.is_motion_reduced and
+            a.preferences.is_transparency_reduced == b.preferences.is_transparency_reduced and
             a.preferences.contrast == b.preferences.contrast;
     }
 
@@ -258,15 +266,16 @@ const MediaLeaf = struct {
             .orientation => discrete(f.name, @intFromBool(height < width), f.check),
             .prefers_color_scheme => discrete(f.name, @backingInt(env.preferences.color_scheme), f.check),
             .prefers_reduced_motion => discrete(f.name, @intFromBool(env.preferences.is_motion_reduced), f.check),
+            .prefers_reduced_transparency => discrete(f.name, @intFromBool(env.preferences.is_transparency_reduced), f.check),
             .prefers_contrast => discrete(f.name, @backingInt(env.preferences.contrast), f.check),
             // A window on a desktop: a mouse that hovers and points finely,
             // a screen that updates fast and scrolls, in sRGB.
             .hover, .any_hover, .overflow_block, .overflow_inline => discrete(f.name, 1, f.check),
             .pointer, .any_pointer, .update => discrete(f.name, 2, f.check),
             .color_gamut => gamut(f.check),
-            // No transparency or data preference, no forced or inverted
-            // colors, a standard range, and no script.
-            .prefers_reduced_transparency, .prefers_reduced_data, .forced_colors, .inverted_colors, .dynamic_range, .scripting => discrete(f.name, 0, f.check),
+            // No data preference, no forced or inverted colors, a standard
+            // range, and no script.
+            .prefers_reduced_data, .forced_colors, .inverted_colors, .dynamic_range, .scripting => discrete(f.name, 0, f.check),
             .inline_size, .block_size, .scrollable, .stuck, .snapped => .unknown,
         };
     }

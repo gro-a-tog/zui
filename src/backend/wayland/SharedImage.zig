@@ -85,7 +85,11 @@ pub fn deinit(image: *SharedImage) void {
 
 /// Shows `rgba` over the whole surface: `extent[0]` by `extent[1]` pixels,
 /// row by row from the top, four bytes a pixel, red, green, blue and alpha,
-/// as `zui.software.Renderer.pixels` gives them. The alpha is ignored. The
+/// as `zui.software.Renderer.pixels` gives them. An image with a pixel that
+/// is not opaque goes to the compositor with its alpha, so that what the
+/// page leaves clear shows what lies behind the window, as the Vulkan
+/// renderer's premultiplied swapchain shows it. One whose every pixel is
+/// opaque goes without, which the compositor need not blend. The
 /// extent is in device pixels, and an image of the window's `pixelSize`
 /// covers it pixel for pixel. The compositor hears that the pixels of
 /// `changed` differ from what the surface showed, or all of them when it is
@@ -103,16 +107,37 @@ pub fn show(image: *SharedImage, rgba: []const u8, extent: [2]u32, changed: ?[]c
     image.buffer = buffer;
 }
 
-fn copyPixels(rgba: []const u8, pixels: [][4]u8) void {
-    for (pixels, std.mem.bytesAsSlice([4]u8, rgba)) |*pixel, source| pixel.* = .{ source[2], source[1], source[0], 0xff };
+/// Copies `rgba`, whose alpha is straight, into `pixels` as `argb8888`
+/// lies in memory: blue, green, red and alpha, the colors multiplied by
+/// the alpha, as Wayland's formats with alpha take them. Returns the
+/// format: `xrgb8888` when every pixel is opaque, which is the same bytes.
+fn copyPixels(rgba: []const u8, pixels: [][4]u8) wl.Shm.Format {
+    var is_opaque = true;
+    for (pixels, std.mem.bytesAsSlice([4]u8, rgba)) |*pixel, source| {
+        const alpha = source[3];
+        if (alpha == 0xff) {
+            pixel.* = .{ source[2], source[1], source[0], 0xff };
+            continue;
+        }
+        is_opaque = false;
+        pixel.* = .{ premultiply(source[2], alpha), premultiply(source[1], alpha), premultiply(source[0], alpha), alpha };
+    }
+    return if (is_opaque) .xrgb8888 else .argb8888;
+}
+
+/// `channel` times `alpha`, both out of 255, rounded.
+fn premultiply(channel: u8, alpha: u8) u8 {
+    return @intCast((@as(u16, channel) * alpha + 127) / 255);
 }
 
 /// Attaches a new buffer of `width` by `height` device pixels, in memory
 /// shared with the compositor through `shm`, to `surface`, damages the
 /// pixels of `changed`, or all of them when it is null, and commits.
 /// `paintFn` fills it with `context` first, each pixel blue, green, red and
-/// an unused byte, as `xrgb8888` lies in memory. Returns the buffer, which
-/// the caller destroys once another one replaces it.
+/// a fourth byte, and returns the format that says what the fourth byte
+/// is: `xrgb8888`, where it is unused, or `argb8888`, where it is the alpha
+/// and the colors are multiplied by it. Returns the buffer, which the
+/// caller destroys once another one replaces it.
 pub fn attach(
     io: Io,
     shm: *wl.Shm,
@@ -121,7 +146,7 @@ pub fn attach(
     height: u31,
     changed: ?[]const zui.scene.PixelRect,
     context: anytype,
-    comptime paintFn: fn (@TypeOf(context), pixels: [][4]u8) void,
+    comptime paintFn: fn (@TypeOf(context), pixels: [][4]u8) wl.Shm.Format,
 ) (AttachError || error{FileTooBig})!*wl.Buffer {
     // `wl_shm` counts bytes in an `i32`.
     const stride = std.math.mul(u31, 4, width) catch return error.FileTooBig;
@@ -131,15 +156,15 @@ pub fn attach(
     const file: Io.File = .{ .handle = fd, .flags = .{ .nonblocking = false } };
     defer file.close(io);
     try file.setLength(io, len);
-    {
+    const format = format: {
         const bytes = try posix.mmap(null, len, .{ .READ = true, .WRITE = true }, .{ .TYPE = .SHARED }, fd, 0);
         defer posix.munmap(bytes);
-        paintFn(context, std.mem.bytesAsSlice([4]u8, bytes));
-    }
+        break :format paintFn(context, std.mem.bytesAsSlice([4]u8, bytes));
+    };
 
     const pool = try shm.createPool(fd, len);
     defer pool.destroy();
-    const buffer = try pool.createBuffer(0, width, height, stride, .xrgb8888);
+    const buffer = try pool.createBuffer(0, width, height, stride, format);
 
     surface.attach(buffer, 0, 0);
     // A surface older than version 4 has no `damage_buffer`, and takes its
@@ -183,6 +208,18 @@ const Binding = struct {
 
 const testing = std.testing;
 const display_test = @import("test.zig");
+
+test "an image goes to the compositor with its alpha only when a pixel is not opaque" {
+    const opaque_rgba = [_]u8{ 0x10, 0x20, 0x30, 0xff, 0xf0, 0xe0, 0xd0, 0xff };
+    var pixels: [2][4]u8 = undefined;
+    try testing.expectEqual(wl.Shm.Format.xrgb8888, copyPixels(&opaque_rgba, &pixels));
+    try testing.expectEqual([2][4]u8{ .{ 0x30, 0x20, 0x10, 0xff }, .{ 0xd0, 0xe0, 0xf0, 0xff } }, pixels);
+
+    // A tint of half white beside a pixel the page left clear.
+    const glass = [_]u8{ 0xff, 0xff, 0xff, 0x80, 0x12, 0x34, 0x56, 0x00 };
+    try testing.expectEqual(wl.Shm.Format.argb8888, copyPixels(&glass, &pixels));
+    try testing.expectEqual([2][4]u8{ .{ 0x80, 0x80, 0x80, 0x80 }, .{ 0, 0, 0, 0 } }, pixels);
+}
 
 test "a headless surface has nothing to show an image on" {
     try testing.expectError(error.NoSurface, init(testing.io, .headless));
