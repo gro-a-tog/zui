@@ -544,7 +544,7 @@ pub fn System(comptime Stack: type) type {
                 .subpixel_x = @intCast(@mod(quarters, 4)),
             }, target);
             if (glyph.isEmpty()) return null;
-            return recordOf(glyph, quarters, baseline + shaped.y, scale);
+            return recordOf(glyph, quarters, baseline + shaped.y, scale, system.coverageFlags());
         }
 
         /// Appends to `out` the record of each of `glyphs` that has a
@@ -578,6 +578,7 @@ pub fn System(comptime Stack: type) type {
             // every record it stored, 14 instructions a glyph.
             var count: u32 = 0;
             defer out.items.len += count;
+            const flags = system.coverageFlags();
             for (glyphs, pens, firsts) |shaped, pen, *first| {
                 first.* = base + count;
                 const quarters: i32 = @round(pen.x * 4);
@@ -589,10 +590,18 @@ pub fn System(comptime Stack: type) type {
                 }, target);
                 if (system.atlas.generation != generation) return false;
                 if (glyph.isEmpty()) continue;
-                room[count] = recordOf(glyph, quarters, pen.y + shaped.y, scale);
+                room[count] = recordOf(glyph, quarters, pen.y + shaped.y, scale, flags);
                 count += 1;
             }
             return true;
+        }
+
+        /// The `padding` of a glyph record of coverage: the stack's
+        /// `scene.Record.corrected_flag` when it declares
+        /// `isCoverageCorrected` and that says so.
+        fn coverageFlags(system: *const Self) u8 {
+            if (comptime !@hasDecl(Stack, "isCoverageCorrected")) return 0;
+            return if (system.stack.isCoverageCorrected()) scene.Record.corrected_flag else 0;
         }
     };
 }
@@ -624,9 +633,10 @@ pub fn placeRecords(placed: []scene.Record, records: []const scene.Record, origi
 /// The record of `glyph` with its pen `quarters` quarters of a device pixel
 /// from the left and its baseline at `baseline`, in logical pixels at
 /// `scale`: a glyph record for coverage, an image record for color, as
-/// `scene.Record.glyph` and `scene.Record.image` make them. Made in one
-/// literal for both, so that it is built in registers and stored once.
-inline fn recordOf(glyph: Atlas.Glyph, quarters: i32, baseline: f32, scale: f32) scene.Record {
+/// `scene.Record.glyph` and `scene.Record.image` make them, a glyph with
+/// `flags` in its `padding`. Made in one literal for both, so that it is
+/// built in registers and stored once.
+inline fn recordOf(glyph: Atlas.Glyph, quarters: i32, baseline: f32, scale: f32, flags: u8) scene.Record {
     const left: f32 = @floatFromInt(@divFloor(quarters, 4) + glyph.bearing_x);
     const top = @round(baseline) + @as(f32, @floatFromInt(glyph.bearing_y));
     const source = glyph.rect;
@@ -642,6 +652,10 @@ inline fn recordOf(glyph: Atlas.Glyph, quarters: i32, baseline: f32, scale: f32)
         .kind = switch (glyph.format) {
             .a8 => .glyph,
             .rgba8 => .image,
+        },
+        .padding = switch (glyph.format) {
+            .a8 => flags,
+            .rgba8 => 0,
         },
         .page = glyph.page,
     };

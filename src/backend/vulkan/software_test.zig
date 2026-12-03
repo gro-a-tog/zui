@@ -210,6 +210,15 @@ const parts = parts: {
             .glyph(.{ .x = 36, .y = 4, .w = 6, .h = 6 }, glyph_source, glyph_page, orange),
             .glyph(.{ .x = 36, .y = 16, .w = 18, .h = 30 }, glyph_source, glyph_page, orange),
         } },
+        .{ .name = "glyphs whose coverage is corrected", .records = &.{
+            .quad(.{ .rect = .{ .x = 0, .y = 24, .w = 64, .h = 24 }, .background = white }),
+            corrected(.glyph(.{ .x = 4, .y = 4, .w = 12, .h = 12 }, glyph_source, glyph_page, white)),
+            corrected(.glyph(.{ .x = 20, .y = 4, .w = 12, .h = 12 }, glyph_source, glyph_page, orange)),
+            corrected(.glyph(.{ .x = 36.5, .y = 4.25, .w = 12, .h = 12 }, glyph_source, glyph_page, .rgba(0xffffff80))),
+            corrected(.glyph(.{ .x = 4, .y = 28, .w = 12, .h = 12 }, glyph_source, glyph_page, .rgb(0x000000))),
+            corrected(.glyph(.{ .x = 20, .y = 28, .w = 12, .h = 12 }, glyph_source, glyph_page, navy)),
+            corrected(.glyph(.{ .x = 36, .y = 28, .w = 12, .h = 12 }, glyph_source, glyph_page, .rgb(0x777777))),
+        } },
         .{ .name = "image", .records = &.{
             .image(.{ .x = 4, .y = 4, .w = 12, .h = 12 }, image_source, image_page, white),
             .image(.{ .x = 24, .y = 4, .w = 12, .h = 12 }, image_source, image_page, .rgba(0x80ffff80)),
@@ -346,6 +355,14 @@ const parts = parts: {
 };
 
 const rows = (parts.len + columns - 1) / columns;
+
+/// `record`, a glyph, asking for its coverage to be corrected by the
+/// luminance of its color, as a glyph of text with darkened stems does.
+fn corrected(record: scene.Record) scene.Record {
+    var marked = record;
+    marked.padding = scene.Record.corrected_flag;
+    return marked;
+}
 
 /// The side of a source and of the block that holds it with its ring.
 const source_side = 12;
