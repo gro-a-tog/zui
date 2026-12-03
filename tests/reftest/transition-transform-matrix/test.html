@@ -1,0 +1,39 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; outline: none; }
+}
+</style>
+<style id="sheet">
+/* A click gives each box a list of transform functions whose first
+   differs from the first of the list it had, and a second click 500
+   milliseconds later gives it back its own. Lists that do not pair move
+   by their matrices, decomposed (css-transforms-1, interpolation of
+   transforms), and css-transitions-1 §3 reverses a transition from the
+   matrix it shows, by matrices again, in the part of its duration that
+   its output has come. Both sides hold the page 250 milliseconds after
+   the second click. The first box, linear over a second, came half way
+   to 120 pixels right and a quarter turn, and is half way back, 30
+   pixels right and turned 22.5 degrees. The second eases out toward 100
+   pixels right, 30 down and half again its size, and comes back eased
+   out in the part of the second it came. The third eases in toward an
+   eighth of a turn and 100 pixels along the line it turns to. */
+.page { width: 400px; height: 300px; padding: 30px; gap: 40px; }
+.box { width: 50px; height: 50px; background-color: #2563eb; transition: transform 1s linear; }
+.stripe { width: 50px; height: 12px; background-color: #dc2626; }
+.b0 { transform: scale(1); }
+.b1 { transform: rotate(0deg); transition-timing-function: ease-out; }
+.b2 { transform: translateX(0px); transition-timing-function: ease-in; }
+.page.on .b0 { transform: translateX(120px) rotate(90deg); }
+.page.on .b1 { transform: translate(100px, 30px) scale(1.5); }
+.page.on .b2 { transform: rotate(45deg) translateX(100px); }
+</style>
+<meta name="input" content="click 380 280; wait 500; click 380 280; wait 250">
+<div class="page" onclick="this.classList.toggle('on')">
+  <div class="box b0"><div class="stripe"></div></div>
+  <div class="box b1"><div class="stripe"></div></div>
+  <div class="box b2"><div class="stripe"></div></div>
+</div>
