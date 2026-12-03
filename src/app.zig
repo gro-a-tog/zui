@@ -190,6 +190,16 @@ pub fn App(comptime Backend: type) type {
             title_bar: windowing.TitleBarOwner = .zui,
             maximized: bool = false,
             fullscreen: bool = false,
+            /// What the window shows behind its page, where the page
+            /// leaves it clear or translucent. A platform without the means
+            /// gives it what it can, as `windowing.Backdrop` says, and a
+            /// window whose preferences ask for less transparency gets
+            /// `.solid`, under the sheet's solid fallback.
+            backdrop: windowing.Backdrop = .solid,
+            /// The radius of the page's corners while the window floats, in
+            /// logical pixels, which the region the compositor blurs
+            /// follows.
+            corner_radius: f32 = 0,
             /// What zui's title bar is drawn in.
             theme: Theme = .light,
             /// The window keeps the slice, so it lives as long as the
@@ -221,6 +231,12 @@ pub fn App(comptime Backend: type) type {
             desktop: Desktop.Window,
             /// The pop-up windows that its anchored elements show in.
             popups: overlay.Popups(Backend) = .empty,
+            /// What the app asks for behind the window's page, and the
+            /// radius of its corners.
+            backdrop: windowing.Backdrop = .solid,
+            corner_radius: f32 = 0,
+            /// What the platform was last told to show there.
+            shown_backdrop: windowing.Backdrop = .solid,
 
             /// Whether the platform takes a frame of this window now.
             const Pace = enum {
@@ -254,6 +270,26 @@ pub fn App(comptime Backend: type) type {
             /// The displays the window is on.
             pub fn displays(window: *const Window) windowing.DisplaySet {
                 return window.content.core.shell.on;
+            }
+
+            /// Asks for `backdrop` behind the window's page from the next
+            /// turn of the loop, which draws the window again to carry it.
+            pub fn setBackdrop(window: *Window, backdrop: windowing.Backdrop) void {
+                window.backdrop = backdrop;
+                window.invalidate();
+            }
+
+            /// Tells the platform what the window shows behind its page,
+            /// when that differs from what it was last told: what the app
+            /// asks for, or `.solid` while the window's preferences ask for
+            /// less transparency. A platform with no `setBackdrop` shows
+            /// what it always has.
+            fn showBackdrop(window: *Window) Allocator.Error!void {
+                if (comptime !std.meta.hasFn(Backend.Platform.Window, "setBackdrop")) return;
+                const wanted: windowing.Backdrop = if (window.content.core.preferences.is_transparency_reduced) .solid else window.backdrop;
+                if (wanted == window.shown_backdrop) return;
+                try window.platform.setBackdrop(wanted, window.corner_radius);
+                window.shown_backdrop = wanted;
             }
 
             /// Gives the window the title `text`, of which it keeps a copy,
@@ -360,6 +396,7 @@ pub fn App(comptime Backend: type) type {
                     window.text_input = wanted;
                 }
                 if (!window.content.core.shell.asked.isEmpty()) try window.control();
+                try window.showBackdrop();
             }
 
             /// Hands the platform what bodies asked of the window since the
@@ -450,6 +487,7 @@ pub fn App(comptime Backend: type) type {
                 .wake = &window.queue,
                 .filters = options.filters,
             }, options.text);
+            errdefer window.content.deinit();
             if (comptime std.meta.hasFn(Backend.Renderer, "setWake")) window.content.renderer.setWake(&window.queue);
             window.content.core.overlays.has_popups = comptime backend.hasPopups(Backend.Platform);
             const shell = &window.content.core.shell;
@@ -463,6 +501,9 @@ pub fn App(comptime Backend: type) type {
             app.displays_generation = known.generation;
             // A window opens with what the desktop has said already.
             if (window.desktop.takePreferences()) |preferences| window.content.setDesktopPreferences(preferences);
+            window.backdrop = options.backdrop;
+            window.corner_radius = options.corner_radius;
+            try window.showBackdrop();
             app.windows.appendAssumeCapacity(window);
             return window;
         }
@@ -720,6 +761,23 @@ const Script = struct {
         requests: [16]windowing.Request = undefined,
         requests_len: usize = 0,
         title: [64]u8 = undefined,
+        /// What `setBackdrop` was handed, oldest first.
+        backdrops: [8]Backdrop = undefined,
+        backdrops_len: usize = 0,
+
+        const Backdrop = struct { backdrop: windowing.Backdrop, corner_radius: f32 };
+
+        pub fn setBackdrop(window: *Window, backdrop: windowing.Backdrop, corner_radius: f32) Allocator.Error!void {
+            window.backdrops[window.backdrops_len] = .{ .backdrop = backdrop, .corner_radius = corner_radius };
+            window.backdrops_len += 1;
+        }
+
+        /// The backdrops `setBackdrop` was handed, one for each, oldest
+        /// first.
+        fn backdropsGiven(window: *const Window, out: []windowing.Backdrop) []windowing.Backdrop {
+            for (out[0..window.backdrops_len], window.backdrops[0..window.backdrops_len]) |*each, given| each.* = given.backdrop;
+            return out[0..window.backdrops_len];
+        }
 
         pub fn id(window: *const Window) input.WindowId {
             return window.number;
@@ -2785,6 +2843,42 @@ const Themed = struct {
         return window.content.core.views.items(.tape)[0].nodes.items(.paint)[1].background;
     }
 };
+
+test "a window's backdrop reaches the platform once, and is solid while its preferences ask for less transparency" {
+    var log: Themed.Log = .{};
+    var app: DesktoppedApp = try .init(testing.allocator, testing.io, .{});
+    defer app.deinit();
+    const window = try app.openWindow(Themed, .{ .log = &log }, .{ .backdrop = .blur, .corner_radius = 14 });
+    var given: [8]windowing.Backdrop = undefined;
+    try testing.expectEqualSlices(windowing.Backdrop, &.{.blur}, window.platform.backdropsGiven(&given));
+    try testing.expectEqual(14, window.platform.backdrops[0].corner_radius);
+    try wake(&app, &.{resized(0, 800, 600)});
+    try wake(&app, &.{frameReady(0)});
+    try testing.expectEqualSlices(windowing.Backdrop, &.{.blur}, window.platform.backdropsGiven(&given));
+
+    window.desktop.say(.{ .is_transparency_reduced = true });
+    try wake(&app, &.{frameReady(0)});
+    try testing.expectEqualSlices(windowing.Backdrop, &.{ .blur, .solid }, window.platform.backdropsGiven(&given));
+    // The app's choice holds over the desktop's.
+    window.content.setPreferences(.{ .is_transparency_reduced = false });
+    try wake(&app, &.{frameReady(0)});
+    try testing.expectEqualSlices(windowing.Backdrop, &.{ .blur, .solid, .blur }, window.platform.backdropsGiven(&given));
+
+    window.setBackdrop(.see_through);
+    try wake(&app, &.{frameReady(0)});
+    try testing.expectEqualSlices(windowing.Backdrop, &.{ .blur, .solid, .blur, .see_through }, window.platform.backdropsGiven(&given));
+}
+
+test "a solid window tells the platform nothing of its backdrop" {
+    var log: Themed.Log = .{};
+    var app: DesktoppedApp = try .init(testing.allocator, testing.io, .{});
+    defer app.deinit();
+    const window = try app.openWindow(Themed, .{ .log = &log }, .{});
+    try wake(&app, &.{resized(0, 800, 600)});
+    window.desktop.say(.{ .is_transparency_reduced = true });
+    try wake(&app, &.{frameReady(0)});
+    try testing.expectEqual(0, window.platform.backdrops_len);
+}
 
 test "the desktop's preferences restyle a sheet with no body run, and an app's choice holds over them" {
     var log: Themed.Log = .{};

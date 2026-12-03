@@ -261,6 +261,37 @@ test "a dark preference, less motion and a new scale restyle what their queries 
     try testing.expectEqual(10, window.core.views.items(.tape)[0].nodes.items(.rect)[0].w);
 }
 
+test "less transparency turns a see-through background solid with no body and the same layout" {
+    // A tint that the compositor's blur shows through, and its solid
+    // fallback, which takes the same space.
+    var window: TestWindow = try .init(testing.allocator, testing.io, Swatch, .{}, .{
+        .sheet =
+        \\.swatch { width: 10px; height: 10px; background-color: rgb(250 250 249 / 52%) }
+        \\@media (prefers-reduced-transparency: reduce) { .swatch { background-color: #eceef2 } }
+        ,
+    });
+    defer window.deinit();
+    try window.frame();
+    try testing.expectEqual(Color.rgba(0xfafaf985), swatchColor(&window));
+    const rect = window.core.views.items(.tape)[0].nodes.items(.rect)[0];
+
+    window.core.styles.?.stats = .{};
+    window.setPreferences(.{ .is_transparency_reduced = true });
+    try window.frame();
+    try testing.expectEqual(Color.rgb(0xeceef2), swatchColor(&window));
+    try testing.expectEqual(1, window.core.styles.?.stats.conditioned);
+    try testing.expectEqual(0, window.core.stats.views_rendered);
+    try testing.expectEqual(rect, window.core.views.items(.tape)[0].nodes.items(.rect)[0]);
+
+    // The desktop's preferences leave the app's choice in place.
+    window.setDesktopPreferences(.{});
+    try window.frame();
+    try testing.expectEqual(Color.rgb(0xeceef2), swatchColor(&window));
+    window.setPreferences(.{});
+    try window.frame();
+    try testing.expectEqual(Color.rgba(0xfafaf985), swatchColor(&window));
+}
+
 /// A page whose panel is half its width and a query container, with two
 /// items in it and a view of one more item.
 const Panel = struct {
