@@ -77,7 +77,7 @@ pub const Record = extern struct {
     kind: Kind,
     /// For a shadow, `inset_flag` and `later_flag`. For a styled quad, the
     /// corners whose two sides blend, as `corner_blend` says. For a ramp,
-    /// its shape and flags.
+    /// its shape and flags. For a glyph, `corrected_flag`.
     padding: u8 = 0,
     /// For a glyph or an image, the atlas page. For a gradient, where its
     /// line points, in steps of `angle_steps` to a turn clockwise from up.
@@ -283,6 +283,11 @@ pub const Record = extern struct {
         }
         return result;
     }
+
+    /// The bit of a glyph's `padding` that asks a renderer to correct its
+    /// coverage by the luminance of its color, as text with darkened stems
+    /// is drawn.
+    pub const corrected_flag: u8 = 0x01;
 
     /// One glyph bitmap from the `a8` atlas, drawn in `color`.
     pub fn glyph(rect: Rect, source: AtlasRect, page: u16, color: Color) Record {

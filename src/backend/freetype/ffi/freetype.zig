@@ -25,6 +25,89 @@ pub const Library = struct {
         library.* = undefined;
     }
 
+    /// A module of FreeType that can darken stems. Each name is the
+    /// module's own, as `freetype/ftdriver.h` gives it.
+    pub const Module = enum {
+        /// The auto-hinter, which hints every TrueType outline at the light
+        /// target.
+        autofitter,
+        /// The Adobe engine of the CFF driver.
+        cff,
+        /// The Adobe engine of the Type 1 driver.
+        type1,
+        /// The Adobe engine of the CID-keyed Type 1 driver.
+        t1cid,
+    };
+
+    /// How much a module darkens a stem of each width: four points, and
+    /// straight lines between them. Every number is in thousandths of a
+    /// pixel. As `darkening-parameters` in `freetype/ftdriver.h` asks, the
+    /// widths grow, the amounts do not, no amount passes 500, and each line
+    /// falls by less than its run.
+    pub const Darkening = struct {
+        points: [4]Point,
+
+        pub const Point = struct { width: u16, amount: u16 };
+
+        /// FreeType's own parameters, which a module starts with.
+        pub const freetype: Darkening = .{ .points = .{
+            .{ .width = 500, .amount = 400 },
+            .{ .width = 1000, .amount = 275 },
+            .{ .width = 1667, .amount = 275 },
+            .{ .width = 2333, .amount = 0 },
+        } };
+    };
+
+    pub const PropertyError = error{
+        /// FreeType was built without the module.
+        ModuleMissing,
+        /// The module has no darkening, or refused the parameters.
+        PropertyRejected,
+    };
+
+    /// Turns `module`'s stem darkening off for null, or on with
+    /// `darkening`. Faces opened before keep what the module cached for
+    /// them.
+    pub fn setStemDarkening(library: Library, module: Module, darkening: ?Darkening) PropertyError!void {
+        const name = @tagName(module);
+        if (darkening) |parameters| {
+            var values: [8]c.FT_Int = undefined;
+            for (parameters.points, 0..) |point, i| {
+                values[2 * i] = point.width;
+                values[2 * i + 1] = point.amount;
+            }
+            try checkProperty(c.FT_Property_Set(library.handle, name, "darkening-parameters", &values));
+        }
+        const is_off: c.FT_Bool = @intFromBool(darkening == null);
+        try checkProperty(c.FT_Property_Set(library.handle, name, "no-stem-darkening", &is_off));
+    }
+
+    /// How `module` darkens stems: null when it does not.
+    pub fn getStemDarkening(library: Library, module: Module) PropertyError!?Darkening {
+        const name = @tagName(module);
+        var is_off: c.FT_Bool = 0;
+        try checkProperty(c.FT_Property_Get(library.handle, name, "no-stem-darkening", &is_off));
+        if (is_off != 0) return null;
+        var values: [8]c.FT_Int = undefined;
+        try checkProperty(c.FT_Property_Get(library.handle, name, "darkening-parameters", &values));
+        var darkening: Darkening = undefined;
+        for (&darkening.points, 0..) |*point, i| {
+            point.* = .{
+                .width = std.math.cast(u16, values[2 * i]) orelse return error.PropertyRejected,
+                .amount = std.math.cast(u16, values[2 * i + 1]) orelse return error.PropertyRejected,
+            };
+        }
+        return darkening;
+    }
+
+    fn checkProperty(code: c.FT_Error) PropertyError!void {
+        return switch (code) {
+            c.FT_Err_Ok => {},
+            c.FT_Err_Missing_Module => error.ModuleMissing,
+            else => error.PropertyRejected,
+        };
+    }
+
     pub const OpenError = error{ OutOfMemory, UnsupportedFont };
 
     /// Opens a face of the font file held in `bytes`, which must outlive
