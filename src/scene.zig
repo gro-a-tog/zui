@@ -699,6 +699,10 @@ pub const Segment = struct {
     /// What its last paint kept for a scroll when it followed its view's
     /// stacking contexts, and nothing otherwise.
     stacking: Stacking = .{},
+    /// The elements with a look whose effect paints their quad in other
+    /// boxes than `appendDecorated` does, in the order of their records,
+    /// which `repaint` reads to paint them again as their first paint did.
+    effect_looks: std.ArrayList(EffectLook) = .empty,
 
     /// Empties the segment for a paint, as `paintStacked` writes one: its
     /// records, children, runs and what its stacking keeps, each list
@@ -707,6 +711,7 @@ pub const Segment = struct {
         segment.records.clearRetainingCapacity();
         segment.children.clearRetainingCapacity();
         segment.clips.clearRetainingCapacity();
+        segment.effect_looks.clearRetainingCapacity();
         segment.stacking.sources.clearRetainingCapacity();
         if (segment.stacking.stickies) |stickies| stickies.clearRetainingCapacity();
         segment.generation +%= 1;
@@ -1181,6 +1186,7 @@ pub const Scene = struct {
             segment.children.deinit(gpa);
             segment.clips.deinit(gpa);
             segment.stacking.deinit(gpa);
+            segment.effect_looks.deinit(gpa);
         }
         for (scene.drawn.items) |*drawn| {
             drawn.records.deinit(gpa);
@@ -2265,6 +2271,7 @@ fn paintTape(
     segment.records.clearRetainingCapacity();
     segment.children.clearRetainingCapacity();
     segment.clips.clearRetainingCapacity();
+    if (decorated) segment.effect_looks.clearRetainingCapacity();
     segment.generation +%= 1;
 
     var low: @Vector(2, f32) = @splat(std.math.inf(f32));
@@ -2591,33 +2598,18 @@ fn appendEffect(
         }
     }
     const has_layers = effect.backgrounds.len != 0;
-    const has_border = hasColor(look.border_color, effect.border_colors) and hasBorder(look.border_widths) and !allNone(effect.border_styles);
-    // A gradient record draws its border solid in one color, so a border of
-    // other styles or colors goes in quads of its own over it. An inset
-    // shadow paints under the border, so the border goes over it.
-    const border_apart = has_layers or has_inset or (decor.gradient != null and (!effect.border_styles.isSolid() or effect.border_colors != null));
+    const quad: EffectQuad = .of(effect, has_inset, insets, scene.scale);
+    const has_border = quad.showsBorder(look);
+    const border_apart = quad.isBorderApart(decor.gradient);
     const shows = decor.gradient != null or look.background.a != 0 or (has_border and !border_apart);
-    const boxes: layers.Boxes = if (has_layers) layers.Boxes.of(rect, look.radius, look.border_widths, insets).shrunk(bleedInset(look, effect, scene.scale)) else undefined;
+    const boxes: layers.Boxes = if (has_layers) quad.boxesOf(rect, look) else undefined;
+    // A look rewrites the quad of an element whose border goes apart in
+    // the boxes this paint drew it in, as `repaint` reads this.
+    var looked: ?EffectLook = if (always and border_apart) .{ .quad = @intCast(records.items.len), .geometry = quad, .painted = undefined } else null;
     if (always or shows) {
-        var quad: Record.Quad = .{
-            .rect = rect,
-            .background = look.background,
-            .border_color = if (border_apart) .transparent else look.border_color,
-            .border_widths = if (has_layers) .{} else look.border_widths,
-            .corner_radii = look.radius,
-        };
-        if (has_layers) {
-            // css-backgrounds-3 §background-color: the color is clipped
-            // as the bottom layer is.
-            const clip = effect.backgrounds[effect.backgrounds.len - 1].clip;
-            quad.rect = boxes.clipOf(clip);
-            quad.corner_radii = boxes.radiiOf(clip);
-        }
-        var record: Record = if (decor.gradient) |linear| .gradient(quad, linear) else .styledQuad(quad, ownStyles(effect, look.border_color));
-        if (record.kind == .quad and record.page != 0 and has_border and !border_apart) {
-            record.padding = cornerFlags(sideOwners(look, effect, true), 0, effect.border_styles, look.radius);
-        }
+        const record = quad.record(rect, look, decor.gradient);
         records.appendAssumeCapacity(record);
+        if (looked) |*found| found.painted = record;
         drawn = if (drawn) |inside| hull(inside, rect) else rect;
     }
     if (has_border and !border_apart and effect.border_colors != null) {
@@ -2640,9 +2632,12 @@ fn appendEffect(
         drawn = if (drawn) |inside| hull(inside, rect) else rect;
     }
     if (has_border and border_apart) {
+        if (looked) |*found| found.sides = @intCast(records.items.len);
         appendSides(records, rect, look, effect, true);
+        if (looked) |*found| found.sides_len = @intCast(records.items.len - found.sides);
         drawn = if (drawn) |inside| hull(inside, rect) else rect;
     }
+    if (looked) |found| try segment.effect_looks.append(gpa, found);
     if (effect.outline) |outline| {
         if (outline.width > 0 and !outline.style.isNone() and outline.color.a != 0) {
             // css-ui-4 §outline-props: the outline follows the border box's
@@ -2666,6 +2661,106 @@ fn appendEffect(
     }
     return drawn;
 }
+
+/// What decides the boxes of the quad of an element with an effect that
+/// paints records of its own, past its look: the parts of its effect that
+/// a look does not change, whether it has an inset shadow, its layout
+/// padding and the scale. `appendEffect` paints the quad from it, and
+/// `repaint` paints it again from the same, for a look.
+pub const EffectQuad = struct {
+    border_styles: style.BorderStyles,
+    border_colors: ?style.BorderColors,
+    /// The `background-clip` of the bottom layer, or null for an element
+    /// with no layers.
+    clip: ?style.paint.BoxEdge,
+    has_inset: bool,
+    /// The element's layout padding, which holds its border.
+    insets: geometry.Edges,
+    scale: f32,
+
+    fn of(effect: Tape.Effect, has_inset: bool, insets: geometry.Edges, scale: f32) EffectQuad {
+        const all = effect.backgrounds;
+        return .{
+            .border_styles = effect.border_styles,
+            .border_colors = effect.border_colors,
+            .clip = if (all.len != 0) all[all.len - 1].clip else null,
+            .has_inset = has_inset,
+            .insets = insets,
+            .scale = scale,
+        };
+    }
+
+    /// The parts of an effect that the border's records read.
+    fn borderEffect(quad: EffectQuad) Tape.Effect {
+        return .{ .border_styles = quad.border_styles, .border_colors = quad.border_colors };
+    }
+
+    /// Whether the element draws a border that shows.
+    fn showsBorder(quad: EffectQuad, look: Tape.Paint) bool {
+        return hasColor(look.border_color, quad.border_colors) and hasBorder(look.border_widths) and !allNone(quad.border_styles);
+    }
+
+    /// Whether the border goes in quads of its own over what the element
+    /// paints. A gradient record draws its border solid in one color, so a
+    /// border of other styles or colors goes apart from it. Layers and an
+    /// inset shadow paint under the border, so it goes over them.
+    fn isBorderApart(quad: EffectQuad, gradient: ?style.Gradient) bool {
+        return quad.clip != null or quad.has_inset or (gradient != null and (!quad.border_styles.isSolid() or quad.border_colors != null));
+    }
+
+    /// The element's boxes, as its layers paint in them.
+    fn boxesOf(quad: EffectQuad, rect: Rect, look: Tape.Paint) layers.Boxes {
+        return layers.Boxes.of(rect, look.radius, look.border_widths, quad.insets).shrunk(bleedInset(look, quad.borderEffect(), quad.scale));
+    }
+
+    /// The record of the quad of the element at `rect` that paints `look`,
+    /// or `gradient` where it is not null: its color or gradient, and its
+    /// border where that does not go apart.
+    fn record(quad: EffectQuad, rect: Rect, look: Tape.Paint, gradient: ?style.Gradient) Record {
+        const border = quad.borderEffect();
+        const border_apart = quad.isBorderApart(gradient);
+        var drawn: Record.Quad = .{
+            .rect = rect,
+            .background = look.background,
+            .border_color = if (border_apart) .transparent else look.border_color,
+            .border_widths = if (quad.clip != null) .{} else look.border_widths,
+            .corner_radii = look.radius,
+        };
+        if (quad.clip) |clip| {
+            // css-backgrounds-3 §background-color: the color is clipped
+            // as the bottom layer is.
+            const boxes = quad.boxesOf(rect, look);
+            drawn.rect = boxes.clipOf(clip);
+            drawn.corner_radii = boxes.radiiOf(clip);
+        }
+        var made: Record = if (gradient) |linear| .gradient(drawn, linear) else .styledQuad(drawn, ownStyles(border, look.border_color));
+        if (made.kind == .quad and made.page != 0 and quad.showsBorder(look) and !border_apart) {
+            made.padding = cornerFlags(sideOwners(look, border, true), 0, quad.border_styles, look.radius);
+        }
+        return made;
+    }
+};
+
+/// An element with a look whose border paint draws apart from its quad, as
+/// `Segment.effect_looks` keeps it.
+pub const EffectLook = struct {
+    /// The quad's record.
+    quad: u32,
+    /// The first record of the quads that draw the border's sides, and how
+    /// many there are, or `none` where its paint drew none.
+    sides: u32 = none,
+    sides_len: u8 = 0,
+    geometry: EffectQuad,
+    /// The quad as the last paint or `repaint` wrote it, which tells it
+    /// from a record that a later paint wrote in its place.
+    painted: Record,
+
+    pub const none = std.math.maxInt(u32);
+
+    fn orderQuad(quad: u32, look: EffectLook) std.math.Order {
+        return std.math.order(quad, look.quad);
+    }
+};
 
 /// How far the background of an element with layers keeps inside its
 /// border box: one device pixel when its corners are round and its border
@@ -3003,6 +3098,9 @@ pub fn repaint(
     var next: std.ArrayList(Record) = .initBuffer(&buffer);
     _ = appendDecorated(&next, rect, look, shadow, gradient, true);
     if (first >= segment.records.items.len or segment.records.items.len - first < next.items.len) return false;
+    if (segment.effect_looks.items.len != 0) {
+        if (effectLookOf(segment, first, shadow)) |found| return repaintEffect(segment, first, found, next.items, rect, look, shadow, gradient, alpha);
+    }
     if (shadow) |cast| if (cast.inset) return repaintApart(segment, first, next.items, alpha);
     const records = segment.records.items[first..][0..next.items.len];
     var is_changed = false;
@@ -3011,6 +3109,67 @@ pub fn repaint(
     }
     if (is_changed) segment.generation +%= 1;
     return is_changed;
+}
+
+/// The effect look of the element whose records start at `first` in
+/// `segment` and whose shadow is `shadow`, when the record of its quad is
+/// still the one that look last wrote, or null.
+fn effectLookOf(segment: *Segment, first: u32, shadow: ?style.Shadow) ?*EffectLook {
+    const outer = if (shadow) |cast| !cast.inset else false;
+    const quad = first + @intFromBool(outer);
+    const looks = segment.effect_looks.items;
+    const found = std.sort.binarySearch(EffectLook, looks, quad, EffectLook.orderQuad) orelse return null;
+    if (quad >= segment.records.items.len or !std.meta.eql(segment.records.items[quad], looks[found].painted)) return null;
+    return &looks[found];
+}
+
+/// `repaint` for an element whose border its effect paints apart from its
+/// quad, as `found` keeps it: its quad in the boxes its first paint drew it
+/// in, as `appendEffect` draws it, and the quads of its border in the
+/// color of `look`, where they are as many as its paint drew. `next` holds
+/// what `appendDecorated` would write. Out of line, so that an element of a
+/// segment with no such look pays one test for it.
+noinline fn repaintEffect(
+    segment: *Segment,
+    first: u32,
+    found: *EffectLook,
+    next: []Record,
+    rect: Rect,
+    look: Tape.Paint,
+    shadow: ?style.Shadow,
+    gradient: ?style.Gradient,
+    alpha: f32,
+) bool {
+    @branchHint(.cold);
+    const at = found.quad - first;
+    next[at] = found.geometry.record(rect, look, gradient);
+    const is_inset = if (shadow) |cast| cast.inset else false;
+    var is_changed = false;
+    if (is_inset) {
+        is_changed = repaintApart(segment, first, next, alpha);
+    } else {
+        for (segment.records.items[first..][0..next.len], next) |*record, painted| {
+            if (rewrite(record, painted, alpha)) is_changed = true;
+        }
+        if (is_changed) segment.generation +%= 1;
+    }
+    found.painted = segment.records.items[found.quad];
+    if (found.sides == EffectLook.none) return is_changed;
+    var sides_buffer: [4]Record = undefined;
+    var sides: std.ArrayList(Record) = .initBuffer(&sides_buffer);
+    if (found.geometry.showsBorder(look)) appendSides(&sides, rect, look, found.geometry.borderEffect(), true);
+    const records = segment.records.items;
+    if (sides.items.len != found.sides_len or found.sides + found.sides_len > records.len) return is_changed;
+    var sides_changed = false;
+    for (records[found.sides..][0..found.sides_len], sides.items) |*record, painted| {
+        if (rewrite(record, painted, alpha)) sides_changed = true;
+    }
+    // `Window.damageLooks` damages the two records at the element's first
+    // for a look, which the border's quads lie past. The generation moves
+    // on once more than the rewrites, which tells it that more changed, so
+    // that it damages the segment whole.
+    if (sides_changed) segment.generation +%= if (is_changed) 1 else 2;
+    return is_changed or sides_changed;
 }
 
 /// Rewrites `record` to `painted` faded by `alpha`, and returns whether
@@ -4588,6 +4747,7 @@ fn paintPlanes(
         segment.records.clearRetainingCapacity();
         segment.children.clearRetainingCapacity();
         segment.clips.clearRetainingCapacity();
+        segment.effect_looks.clearRetainingCapacity();
         segment.generation +%= 1;
     }
 

@@ -132,3 +132,40 @@ test "a color with no image takes the clip of its bottom layer of none" {
     defer plain.deinit();
     try plain.expect(50, 15, border_over_violet, 3);
 }
+
+/// A box with a layer that the padding box clips, a thick border and round
+/// corners, whose hover look gives it `hover`, at rest or under the
+/// pointer.
+fn layered(rest: style.Look, hover: style.Look) style.Box {
+    const veil = comptime [_]style.Background{.{ .image = .{ .linear = .{ .stops = &.{ .{ .color = .rgba(0xffffff99) }, .{ .color = .rgba(0xffffff00) } } } }, .clip = .padding_box }};
+    return .{
+        .width = .{ .fixed = 80 },
+        .height = .{ .fixed = 80 },
+        .padding = .all(4),
+        .border = .{ .widths = .all(6), .color = rest.border_color.? },
+        .radius = .all(16),
+        .background = rest.background.?,
+        .backgrounds = &veil,
+        .hover = hover,
+    };
+}
+
+test "a look over an element with layers, a border and round corners paints what a first paint of that look does" {
+    const rest: style.Look = .{ .background = violet, .border_color = .rgb(0x1e293b) };
+    const hovers = [_]style.Look{
+        .{ .background = .rgb(0xf97316), .border_color = .rgb(0xdc2626) },
+        // A border that shows what is under it moves the color no longer
+        // in by a device pixel, as `bleedInset` says.
+        .{ .background = .rgb(0xf97316), .border_color = see_through },
+    };
+    for (hovers) |hover| {
+        var hovered = try draw(&layered(rest, hover), null);
+        defer hovered.deinit();
+        try hovered.window.dispatch(.{ .pointer_move = .{ .x = 50, .y = 50 } });
+        try hovered.window.frame();
+        var first = try draw(&layered(hover, .{}), null);
+        defer first.deinit();
+
+        for (0..100) |y| for (0..100) |x| try hovered.expect(x, y, first.at(x, y), 0);
+    }
+}
