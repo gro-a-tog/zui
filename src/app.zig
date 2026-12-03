@@ -94,6 +94,7 @@ const trace = @import("trace.zig");
 const Theme = @import("theme.zig").Theme;
 const windowing = @import("windowing.zig");
 const Core = @import("Window.zig");
+const FilterElement = @import("style/paint.zig").FilterElement;
 
 /// What `App.run` has done since `init`.
 pub const Stats = struct {
@@ -195,6 +196,10 @@ pub fn App(comptime Backend: type) type {
             /// window.
             keymap: []const input.Binding = &input.default_keymap,
             text: TextSystem(Backend.Text).Options = .{},
+            /// The filter elements a `filter` names with `url(#id)`, as
+            /// `Core.Options.filters` takes them. The window keeps the
+            /// slice, so it lives as long as the window.
+            filters: []const FilterElement = &.{},
         };
 
         /// One open window.
@@ -443,6 +448,7 @@ pub fn App(comptime Backend: type) type {
                 .surface = platform_window.surface(),
                 .keymap = options.keymap,
                 .wake = &window.queue,
+                .filters = options.filters,
             }, options.text);
             if (comptime std.meta.hasFn(Backend.Renderer, "setWake")) window.content.renderer.setWake(&window.queue);
             window.content.core.overlays.has_popups = comptime backend.hasPopups(Backend.Platform);
