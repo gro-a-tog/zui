@@ -2033,7 +2033,7 @@ fn styleGenerated(
     slot.styled.looks = null;
     slot.styled.follows = conditional;
     var made: GeneratedStyle = .{ .shared = slot, .content = styles.generated.contentOf(&styles.rules, slot.applicable.items) };
-    if (which == .marker) made = styles.styleMarker(core, element, parent, slot);
+    if (which == .marker) made = try styles.styleMarker(core, element, parent, slot);
     switch (made.content) {
         .none, .normal => if (made.use == .none) {
             slot.styled.computed.display = .none;
@@ -2055,7 +2055,7 @@ fn styleGenerated(
 /// an atomic inline that layout hangs before the first line, and an inside
 /// one the first inline box of that line (css-lists-3 §3.4). Out of line,
 /// as few sheets make a list item.
-noinline fn styleMarker(styles: *Styles, core: *const Core, element: tree.Element, parent: u32, slot: *Sharing.Shared) GeneratedStyle {
+noinline fn styleMarker(styles: *Styles, core: *const Core, element: tree.Element, parent: u32, slot: *Sharing.Shared) Allocator.Error!GeneratedStyle {
     var made: GeneratedStyle = .{ .shared = slot, .content = .none };
     if (!styles.counters.isItem(element.view, parent)) return made;
     made.content = styles.generated.winnerOf(&styles.rules, slot.applicable.items) orelse .normal;
@@ -2069,6 +2069,17 @@ noinline fn styleMarker(styles: *Styles, core: *const Core, element: tree.Elemen
         .outside => .inline_block,
         .inside => .@"inline",
     };
+    // The marker of an item that is no paragraph, which follows no anchor,
+    // has no line to hang from: it leaves the flow, and layout stands it
+    // before the item's content box where its static position would be.
+    if (marker.position == .outside and element.node != parent + 2) {
+        const computed = &slot.styled.computed;
+        // A box out of flow is a block (css-display-3 §2.7).
+        computed.display = .block;
+        var placement = computed.rare(.placement).*;
+        placement.position = .absolute;
+        try computed.setRare(styles.rare.allocator(), .placement, placement);
+    }
     return made;
 }
 

@@ -92,11 +92,12 @@ test "a list item counts list-item and its marker shows the count in its list-st
     const core = &window.core;
     const plain = boxOf(core, Core.root, examples.find(&window, .named("b4")), .marker).?;
     try testing.expectEqual(.none, styleAt(core, Core.root, plain).display);
-    // An outside marker is an atomic box beside the content, an inside one
-    // runs in its line (§3.1).
+    // The outside marker of an item that is no paragraph is a block out of
+    // flow beside the content, and an inside one runs in its line (§3.4).
     const outside = boxOf(core, Core.root, examples.find(&window, .named("d1")), .marker).?;
     const inside = boxOf(core, Core.root, examples.find(&window, .named("r1")), .marker).?;
-    try testing.expectEqual(.inline_block, styleAt(core, Core.root, outside).display);
+    try testing.expectEqual(.block, styleAt(core, Core.root, outside).display);
+    try testing.expectEqual(.absolute, styleAt(core, Core.root, outside).rare(.placement).position);
     try testing.expectEqual(.@"inline", styleAt(core, Core.root, inside).display);
 }
 
@@ -412,4 +413,96 @@ test "a hover that changes a marker restyles it, renumbers nothing, and runs no 
     try testing.expectEqual(Color.rgb(0x000000), tape.texts.items[tape.nodes.items(.payload)[marker + 1]].color);
     try testing.expectEqualStrings("1. ", textAt(core, Core.root, marker));
     try testing.expectEqual(1, renders);
+}
+
+/// Three list items: a paragraph whose marker is outside, a paragraph
+/// whose marker is inside, and a box that is no paragraph.
+const Items = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Items, ui: *Ui, _: Props) !void {
+        const list = ui.open(.{ .classes = &.{.named("list")}, .width = .fill });
+        defer ui.close(list);
+        {
+            const p = ui.openParagraph(.{ .id = .named("outside"), .classes = &.{.named("li")}, .width = .fill }, .{});
+            defer ui.closeParagraph(p);
+            ui.write("first item", .{});
+        }
+        {
+            const p = ui.openParagraph(.{ .id = .named("inside"), .classes = &.{ .named("li"), .named("in") }, .width = .fill }, .{});
+            defer ui.closeParagraph(p);
+            ui.write("second item", .{});
+        }
+        {
+            const box = ui.open(.{ .id = .named("block"), .classes = &.{.named("li")}, .width = .fill });
+            defer ui.close(box);
+            ui.write("third item", .{});
+        }
+    }
+};
+
+test "an outside marker hangs before its item's first line and takes no room on it, and an inside one starts the line (css-lists-3 §3.4)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Items, .{}, .{ .size = .{ .w = 400, .h = 300 }, .sheet =
+        \\.list { padding-left: 40px }
+        \\.li { display: list-item; list-style-type: decimal; font-size: 14px }
+        \\.in { list-style-position: inside }
+    });
+    defer window.deinit();
+    try window.frame();
+    const core = &window.core;
+    const nodes = core.views.items(.tape)[Core.root].nodes.slice();
+    const rects = nodes.items(.rect);
+    const outside = examples.find(&window, .named("outside"));
+    const inside = examples.find(&window, .named("inside"));
+    const block = examples.find(&window, .named("block"));
+    const outside_marker = rects[boxOf(core, Core.root, outside, .marker).?];
+    const inside_marker = rects[boxOf(core, Core.root, inside, .marker).?];
+    const block_marker = rects[boxOf(core, Core.root, block, .marker).?];
+    try testing.expectEqual(40, rects[outside].x);
+    try testing.expect(outside_marker.w > 0);
+    try testing.expectApproxEqAbs(rects[outside].x, outside_marker.x + outside_marker.w, 1);
+    try testing.expect(outside_marker.y >= rects[outside].y and outside_marker.y < rects[outside].y + rects[outside].h);
+    // The marker takes no room, so the item is one line as high as the
+    // item whose marker is in its line.
+    try testing.expectApproxEqAbs(rects[inside].h, rects[outside].h, 1);
+    try testing.expectApproxEqAbs(rects[inside].x, inside_marker.x, 1);
+    try testing.expect(inside_marker.w > 0);
+    // The marker of an item that is no paragraph leaves the flow and stands
+    // before the item's content, which starts at the item's top.
+    try testing.expectApproxEqAbs(rects[block].x, block_marker.x + block_marker.w, 1);
+    try testing.expectApproxEqAbs(rects[block].y, block_marker.y, 1);
+    const words = boxOf(core, Core.root, block, .marker).? + 2;
+    try testing.expectEqual(.text, nodes.items(.kind)[words]);
+    try testing.expectApproxEqAbs(rects[block].y, rects[words].y, 1);
+}
+
+/// A paragraph with an inline block of text in it, beside an element out
+/// of flow.
+const Beside = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Beside, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .width = .fill });
+        defer ui.close(page);
+        {
+            const p = ui.openParagraph(.{ .id = .named("p"), .width = .fill }, .{});
+            defer ui.closeParagraph(p);
+            ui.write("before ", .{});
+            {
+                const chip = ui.open(.{ .id = .named("chip"), .display = .inline_block });
+                defer ui.close(chip);
+                ui.write("chip", .{});
+            }
+            ui.write(" after", .{});
+        }
+        const out = ui.open(.{ .position = .absolute, .width = .{ .fixed = 10 }, .height = .{ .fixed = 10 } });
+        ui.close(out);
+    }
+};
+
+test "a paragraph's inline block of text lays out beside an element out of flow" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Beside, .{}, .{ .size = .{ .w = 400, .h = 300 } });
+    defer window.deinit();
+    try window.frame();
+    try testing.expect(examples.rect(&window, .named("chip")).w > 0);
 }
