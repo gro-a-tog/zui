@@ -68,6 +68,8 @@ On 2026-12-02 the owner chose zui's real-world application: a Matrix client like
 
 On 2026-12-02 the owner also set the bar for that encryption as zui's own: faster than Rust, by enough that the Zig Olm and Megolm are the obvious answer, as zui is beside gpui, Tauri and Electron. vodozemac, matrix.org's Rust implementation, is the rival on every measure, with libolm, the C one, beside it. Like gpui in zui's benchmark, each is built only to be measured against and ships in nothing. The measures are what the built code does: the instructions and time to create an Olm session, to encrypt and decrypt with Olm and with Megolm, to advance a Megolm ratchet far, and the memory a session keeps. The bar for "obvious" is set from the first numbers, as the web milestone's was.
 
+On 2026-12-02 the owner also decided how that work is laid out and offered. The Olm library is a repository of its own, `/home/wizard/projects/zig/olm`, and the Matrix client library another, `/home/wizard/projects/zig/matrix-sdk` (a working name), with matrix-rust-sdk as its rival. The app comes after them, in a repository of its own that fetches zui as any user would. Each library offers all it does through the C ABI as well as through Zig, since Zig speaks it and so every language can take the work: in the owner's words, the real benefit is that the whole software world can benefit from it. The Olm library's C surface aims to be a drop-in for libolm's, so that a program still on the deprecated library swaps it and changes nothing. vodozemac may also check the Olm library's correctness in its tests, built only for them.
+
 ## Decisions that wait for the owner
 
 | Decision | What is known |
