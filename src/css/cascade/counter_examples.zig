@@ -1,8 +1,415 @@
-//! Counters, list items and their markers, and `attr()` in `content`, as
-//! a window with a sheet read at run time shows them: each test drives the
-//! real pipeline through `testing.Window` and reads the texts that
-//! generated boxes show.
+//! CSS counters (css-lists-3 §4), list items and their markers (§3), and
+//! `attr()` in `content` (css-values-5 §7.7), as tests of what a user of
+//! zui sees. Each declares elements in a window on the testing backend,
+//! styles it with a sheet read at run time as `examples.zig` does, and
+//! reads back the text of the boxes the cascade generated.
+
+const std = @import("std");
+const testing = std.testing;
+const Tape = @import("../../Tape.zig");
+const Core = @import("../../Window.zig");
+const Ui = @import("../../Ui.zig");
+const geometry = @import("../../geometry.zig");
+const Harness = @import("../../testing/Harness.zig");
+const TestWindow = @import("../../testing.zig").Window;
+const examples = @import("examples.zig");
+const Style = @import("Style.zig");
+const Element = examples.Element;
+const Color = geometry.Color;
 
 test {
     _ = @import("../lists.zig");
+}
+
+/// The box `which` generated for element `node` of view `row`, as an index
+/// into its tape.
+fn boxOf(core: *const Core, row: u32, node: u32, which: Tape.Generated) ?u32 {
+    const tape = &core.views.items(.tape)[row];
+    return Tape.generatedBoxes(tape.nodes.slice(), node)[@backingInt(which)];
+}
+
+/// The text the box `which` of the element named `id` of the root view
+/// shows.
+fn shown(window: *const TestWindow, id: Tape.Id, which: Tape.Generated) []const u8 {
+    return textAt(&window.core, Core.root, boxOf(&window.core, Core.root, examples.find(window, id), which).?);
+}
+
+fn textAt(core: *const Core, row: u32, box: u32) []const u8 {
+    const tape = &core.views.items(.tape)[row];
+    const nodes = tape.nodes.slice();
+    std.debug.assert(nodes.items(.kind)[box + 1] == .text);
+    return tape.textBytes(tape.texts.items[nodes.items(.payload)[box + 1]]);
+}
+
+fn styleAt(core: *const Core, row: u32, node: u32) Style {
+    return core.styles.?.declaredOf(&core.views.items(.tape)[row], node) catch @panic("out of memory");
+}
+
+/// An element named `name` with the class `class` and the text `text`.
+fn item(comptime name: []const u8, comptime class: []const []const u8) Element {
+    return .{ .box = .{ .id = .named(name), .classes = examples.classes(class) }, .text = name };
+}
+
+test "a list item counts list-item and its marker shows the count in its list-style-type (css-lists-3 §3.1, §4.6)" {
+    const root: Element = .{ .children = &.{
+        .{ .box = .{ .classes = examples.classes(&.{"list"}) }, .children = &.{
+            item("d1", &.{"li"}), item("d2", &.{"li"}), item("d3", &.{"li"}),
+        } },
+        .{ .box = .{ .classes = examples.classes(&.{ "list", "roman" }) }, .children = &.{
+            item("r1", &.{"li"}), item("r2", &.{"li"}), item("r3", &.{"li"}), item("r4", &.{"li"}),
+        } },
+        .{ .box = .{ .classes = examples.classes(&.{ "list", "alpha" }) }, .children = &.{
+            item("a1", &.{"li"}), item("a2", &.{"li"}),
+        } },
+        .{ .box = .{ .classes = examples.classes(&.{ "list", "bullets" }) }, .children = &.{
+            item("b1", &.{"li"}), item("b2", &.{ "li", "circle" }), item("b3", &.{ "li", "square" }), item("b4", &.{ "li", "plain" }),
+        } },
+    } };
+    var window = try examples.open(&root,
+        \\.list { counter-reset: list-item }
+        \\.li { display: list-item }
+        \\.list { list-style-type: decimal }
+        \\.roman { list-style: lower-roman inside }
+        \\.alpha { list-style-type: upper-alpha }
+        \\.bullets { list-style-type: disc }
+        \\.circle { list-style-type: circle }
+        \\.square { list-style-type: square }
+        \\.plain { list-style-type: none }
+    );
+    defer window.deinit();
+    try testing.expectEqualStrings("1. ", shown(&window, .named("d1"), .marker));
+    try testing.expectEqualStrings("2. ", shown(&window, .named("d2"), .marker));
+    try testing.expectEqualStrings("3. ", shown(&window, .named("d3"), .marker));
+    try testing.expectEqualStrings("i. ", shown(&window, .named("r1"), .marker));
+    try testing.expectEqualStrings("iii. ", shown(&window, .named("r3"), .marker));
+    try testing.expectEqualStrings("iv. ", shown(&window, .named("r4"), .marker));
+    try testing.expectEqualStrings("A. ", shown(&window, .named("a1"), .marker));
+    try testing.expectEqualStrings("B. ", shown(&window, .named("a2"), .marker));
+    try testing.expectEqualStrings("\u{2022} ", shown(&window, .named("b1"), .marker));
+    try testing.expectEqualStrings("\u{25E6} ", shown(&window, .named("b2"), .marker));
+    try testing.expectEqualStrings("\u{25AA} ", shown(&window, .named("b3"), .marker));
+    // A marker of `none` makes no box, and its item still counts.
+    const core = &window.core;
+    const plain = boxOf(core, Core.root, examples.find(&window, .named("b4")), .marker).?;
+    try testing.expectEqual(.none, styleAt(core, Core.root, plain).display);
+    // An outside marker is an atomic box beside the content, an inside one
+    // runs in its line (§3.1).
+    const outside = boxOf(core, Core.root, examples.find(&window, .named("d1")), .marker).?;
+    const inside = boxOf(core, Core.root, examples.find(&window, .named("r1")), .marker).?;
+    try testing.expectEqual(.inline_block, styleAt(core, Core.root, outside).display);
+    try testing.expectEqual(.@"inline", styleAt(core, Core.root, inside).display);
+}
+
+test "an element that is no list item has no marker box, and one whose display is list-item lays out as a block" {
+    const root: Element = .{ .children = &.{
+        item("item", &.{"li"}),
+        item("off", &.{ "li", "off" }),
+        item("never", &.{"plain"}),
+    } };
+    var window = try examples.open(&root,
+        \\.li { display: list-item }
+        \\.off { display: block }
+    );
+    defer window.deinit();
+    const core = &window.core;
+    // Both may be list items as far as `Ui` can tell, so both declare a
+    // marker, and the cascade hides the one of the element that is none.
+    const off = boxOf(core, Core.root, examples.find(&window, .named("off")), .marker).?;
+    try testing.expectEqual(.none, styleAt(core, Core.root, off).display);
+    try testing.expectEqual(.block, examples.computed(&window, .named("off")).display);
+    // No rule may make the third a list item, so it declares no marker.
+    try testing.expectEqual(null, boxOf(core, Core.root, examples.find(&window, .named("never")), .marker));
+    try testing.expect(core.styles.?.counters.isItem(Core.root, examples.find(&window, .named("item"))));
+    try testing.expect(!core.styles.?.counters.isItem(Core.root, examples.find(&window, .named("off"))));
+    try testing.expectEqualStrings("\u{2022} ", shown(&window, .named("item"), .marker));
+}
+
+test "`start`, `reversed` and `value` as a sheet writes them: counter-reset and counter-set of list-item (css-lists-3 §4.4, §4.6)" {
+    const root: Element = .{ .children = &.{
+        .{ .box = .{ .classes = examples.classes(&.{ "list", "start" }) }, .children = &.{
+            item("s1", &.{"li"}), item("s2", &.{"li"}),
+        } },
+        .{ .box = .{ .classes = examples.classes(&.{ "list", "reversed" }) }, .children = &.{
+            item("v1", &.{"li"}), item("v2", &.{"li"}), item("v3", &.{"li"}),
+        } },
+        .{ .box = .{ .classes = examples.classes(&.{ "list", "down" }) }, .children = &.{
+            item("w1", &.{"li"}), item("w2", &.{"li"}),
+        } },
+        .{ .box = .{ .classes = examples.classes(&.{"list"}) }, .children = &.{
+            item("x1", &.{"li"}), item("x2", &.{ "li", "value" }), item("x3", &.{"li"}),
+        } },
+    } };
+    var window = try examples.open(&root,
+        \\.list { counter-reset: list-item; list-style-type: decimal }
+        \\.li { display: list-item }
+        \\.start { counter-reset: list-item 4 }
+        \\.reversed { counter-reset: reversed(list-item) }
+        \\.down { counter-reset: reversed(list-item) 10 }
+        \\.value { counter-set: list-item 20 }
+    );
+    defer window.deinit();
+    try testing.expectEqualStrings("5. ", shown(&window, .named("s1"), .marker));
+    try testing.expectEqualStrings("6. ", shown(&window, .named("s2"), .marker));
+    // A reversed counter with no integer starts at the number of items.
+    try testing.expectEqualStrings("3. ", shown(&window, .named("v1"), .marker));
+    try testing.expectEqualStrings("2. ", shown(&window, .named("v2"), .marker));
+    try testing.expectEqualStrings("1. ", shown(&window, .named("v3"), .marker));
+    try testing.expectEqualStrings("9. ", shown(&window, .named("w1"), .marker));
+    try testing.expectEqualStrings("8. ", shown(&window, .named("w2"), .marker));
+    try testing.expectEqualStrings("1. ", shown(&window, .named("x1"), .marker));
+    try testing.expectEqualStrings("20. ", shown(&window, .named("x2"), .marker));
+    try testing.expectEqualStrings("21. ", shown(&window, .named("x3"), .marker));
+}
+
+test "nested counters: counters() joins every instance in scope, and a counter-set in the middle sets the innermost (css-lists-3 §4.4, css-content-3 §2)" {
+    const root: Element = .{ .box = .{ .classes = examples.classes(&.{"outline"}) }, .children = &.{
+        .{ .box = .{ .id = .named("a"), .classes = examples.classes(&.{"sec"}) }, .children = &.{
+            .{ .box = .{ .classes = examples.classes(&.{"outline"}) }, .children = &.{
+                .{ .box = .{ .id = .named("a1"), .classes = examples.classes(&.{"sec"}) } },
+                .{ .box = .{ .id = .named("a2"), .classes = examples.classes(&.{ "sec", "jump" }) } },
+                .{ .box = .{ .id = .named("a3"), .classes = examples.classes(&.{"sec"}) } },
+            } },
+        } },
+        .{ .box = .{ .id = .named("b"), .classes = examples.classes(&.{"sec"}) } },
+    } };
+    var window = try examples.open(&root,
+        \\.outline { counter-reset: s }
+        \\.sec { counter-increment: s }
+        \\.sec::before { content: counters(s, ".") " / " counter(s, lower-roman) }
+        \\.jump { counter-set: s 7 }
+    );
+    defer window.deinit();
+    try testing.expectEqualStrings("1 / i", shown(&window, .named("a"), .before));
+    try testing.expectEqualStrings("1.1 / i", shown(&window, .named("a1"), .before));
+    try testing.expectEqualStrings("1.7 / vii", shown(&window, .named("a2"), .before));
+    try testing.expectEqualStrings("1.8 / viii", shown(&window, .named("a3"), .before));
+    // The inner list's counter ended with it.
+    try testing.expectEqualStrings("2 / ii", shown(&window, .named("b"), .before));
+}
+
+test "a sibling's counter-reset starts a new counter for the siblings after it, and one inside an element ends with the element (css-lists-3 §4.4)" {
+    const root: Element = .{ .children = &.{
+        .{ .box = .{ .id = .named("h1"), .classes = examples.classes(&.{"head"}) } },
+        .{ .box = .{ .id = .named("p1"), .classes = examples.classes(&.{"par"}) } },
+        .{ .box = .{ .id = .named("p2"), .classes = examples.classes(&.{"par"}) } },
+        .{ .box = .{ .id = .named("h2"), .classes = examples.classes(&.{"head"}) } },
+        .{ .box = .{ .id = .named("p3"), .classes = examples.classes(&.{"par"}) } },
+        .{ .box = .{ .id = .named("box") }, .children = &.{
+            .{ .box = .{ .id = .named("inner"), .classes = examples.classes(&.{"deep"}) } },
+        } },
+        .{ .box = .{ .id = .named("p4"), .classes = examples.classes(&.{"par"}) } },
+    } };
+    var window = try examples.open(&root,
+        \\.head { counter-reset: c }
+        \\.par { counter-increment: c }
+        \\.par::before { content: counter(c) }
+        \\.deep { counter-reset: c 50 }
+    );
+    defer window.deinit();
+    try testing.expectEqualStrings("1", shown(&window, .named("p1"), .before));
+    try testing.expectEqualStrings("2", shown(&window, .named("p2"), .before));
+    try testing.expectEqualStrings("1", shown(&window, .named("p3"), .before));
+    // The reset inside `box` reaches no element after it.
+    try testing.expectEqualStrings("2", shown(&window, .named("p4"), .before));
+}
+
+test "attr() shows each element's own attribute, and its fallback where the element has none (css-values-5 §7.7)" {
+    const root: Element = .{ .children = &.{
+        .{ .box = .{ .id = .named("named"), .classes = examples.classes(&.{"tip"}), .attributes = &.{.{ .name = .named("data-label"), .value = "Save" }} } },
+        .{ .box = .{ .id = .named("other"), .classes = examples.classes(&.{"tip"}), .attributes = &.{.{ .name = .named("data-label"), .value = "Open file" }} } },
+        .{ .box = .{ .id = .named("bare"), .classes = examples.classes(&.{"tip"}) } },
+    } };
+    var window = try examples.open(&root,
+        \\.tip::before { content: "[" attr(data-label, "none") "]" }
+    );
+    defer window.deinit();
+    try testing.expectEqualStrings("[Save]", shown(&window, .named("named"), .before));
+    try testing.expectEqualStrings("[Open file]", shown(&window, .named("other"), .before));
+    try testing.expectEqualStrings("[none]", shown(&window, .named("bare"), .before));
+}
+
+test "`::marker` takes its own content, color and font size, over what its list item gives it (css-lists-3 §3.3)" {
+    const root: Element = .{ .children = &.{
+        item("one", &.{ "li", "loud" }),
+        item("two", &.{ "li", "said" }),
+    } };
+    var window = try examples.open(&root,
+        \\.li { display: list-item; color: #000000; font-size: 14px; list-style-type: decimal }
+        \\.li::marker { color: #ff0000; font-size: 22px }
+        \\.said::marker { content: "-> " counter(list-item) " " }
+    );
+    defer window.deinit();
+    const core = &window.core;
+    try testing.expectEqualStrings("1. ", shown(&window, .named("one"), .marker));
+    try testing.expectEqualStrings("-> 2 ", shown(&window, .named("two"), .marker));
+    const marker = boxOf(core, Core.root, examples.find(&window, .named("one")), .marker).?;
+    const tape = &core.views.items(.tape)[Core.root];
+    const text = tape.texts.items[tape.nodes.items(.payload)[marker + 1]];
+    try testing.expectEqual(Color.rgb(0xff0000), text.color);
+    try testing.expectEqual(22, text.size);
+    try testing.expectEqual(Color.rgb(0x000000), examples.textColor(&window, .named("one")));
+}
+
+/// A list in two views: the first holds `count` items and a button that
+/// adds one, the second three, and each counts its renders.
+const Lists = struct {
+    pub const Props = struct { count: u32, renders: *[2]u32 };
+
+    pub fn render(_: *Lists, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .classes = &.{.named("page")}, .width = .fill });
+        defer ui.close(page);
+        _ = ui.mount(Part, .{ .count = props.count, .renders = &props.renders[0], .has_button = true }, .{ .id = .named("first") });
+        _ = ui.mount(Part, .{ .count = 3, .renders = &props.renders[1], .has_button = false }, .{ .id = .named("second") });
+    }
+
+    const Part = struct {
+        added: u32 = 0,
+
+        pub const Props = struct { count: u32, renders: *u32, has_button: bool };
+
+        pub fn render(part: *Part, ui: *Ui, props: Part.Props) !void {
+            props.renders.* += 1;
+            const list = ui.open(.{ .classes = &.{.named("list")} });
+            defer ui.close(list);
+            if (props.has_button) {
+                const add = ui.open(.{ .id = .named("add"), .width = .{ .fixed = 80 }, .height = .{ .fixed = 20 }, .clickable = true });
+                defer ui.close(add);
+                if (ui.wasClicked(add)) part.added += 1;
+            }
+            for (0..props.count + part.added) |i| {
+                const li = ui.open(.{ .id = .index(i), .classes = &.{.named("li")} });
+                defer ui.close(li);
+                ui.write("item", .{});
+            }
+        }
+    };
+};
+
+/// The texts of the markers of view `row`, in order, into `out`.
+fn markersOf(core: *const Core, row: u32, out: [][]const u8) [][]const u8 {
+    const tape = &core.views.items(.tape)[row];
+    const nodes = tape.nodes.slice();
+    var len: usize = 0;
+    for (0..nodes.len) |n| {
+        if (Tape.generatedOf(nodes, @intCast(n)) != .marker) continue;
+        out[len] = textAt(core, row, @intCast(n));
+        len += 1;
+    }
+    return out[0..len];
+}
+
+/// The views that the root view mounts, in the order of their slots.
+fn viewsOf(core: *const Core) [2]u32 {
+    const children = core.views.items(.children)[Core.root].items;
+    return .{ children[0], children[1] };
+}
+
+const lists_sheet =
+    \\.page { counter-reset: list-item }
+    \\.li { display: list-item; list-style-type: decimal }
+;
+
+test "a counter crosses views, and an item added to the first view renumbers the second with no run of its body" {
+    var renders: [2]u32 = @splat(0);
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Lists, .{ .count = 2, .renders = &renders }, .{ .size = .{ .w = 320, .h = 400 }, .sheet = lists_sheet });
+    const core = &driver.window.core;
+    const first, const second = viewsOf(core);
+    var texts: [8][]const u8 = undefined;
+    const before = markersOf(core, second, &texts);
+    try testing.expectEqual(3, before.len);
+    try testing.expectEqualStrings("3. ", before[0]);
+    try testing.expectEqualStrings("5. ", before[2]);
+    const walks = core.styles.?.counters.walks;
+    const second_renders = renders[1];
+
+    try driver.click(.{ .id = .named("add") });
+    try harness.advance(.zero);
+    try testing.expectEqual(second_renders, renders[1]);
+    try testing.expectEqualStrings("3. ", markersOf(core, first, &texts)[2]);
+    const after = markersOf(core, second, &texts);
+    try testing.expectEqualStrings("4. ", after[0]);
+    try testing.expectEqualStrings("6. ", after[2]);
+    try testing.expectEqual(walks + 1, core.styles.?.counters.walks);
+}
+
+test "a frame where no counter changed walks none, though a body ran" {
+    var renders: [2]u32 = @splat(0);
+    var window: TestWindow = try .init(testing.allocator, testing.io, Lists, .{ .count = 2, .renders = &renders }, .{ .sheet = lists_sheet });
+    defer window.deinit();
+    try window.frame();
+    const core = &window.core;
+    const walks = core.styles.?.counters.walks;
+    const second_renders = renders[1];
+    window.invalidate();
+    for (core.views.items(.dirty)[1..]) |*marks| marks.render = true;
+    try window.frame();
+    try testing.expectEqual(second_renders + 1, renders[1]);
+    try testing.expectEqual(walks, core.styles.?.counters.walks);
+    var texts: [8][]const u8 = undefined;
+    try testing.expectEqualStrings("5. ", markersOf(core, viewsOf(core)[1], &texts)[2]);
+}
+
+test "a warm frame allocates nothing while a sheet numbers every item of two views" {
+    var failing: std.testing.FailingAllocator = .init(testing.allocator, .{});
+    var renders: [2]u32 = @splat(0);
+    var window: TestWindow = try .init(failing.allocator(), testing.io, Lists, .{ .count = 4, .renders = &renders }, .{
+        .sheet = lists_sheet ++ ".li::before { content: counters(list-item, \".\") }",
+    });
+    defer window.deinit();
+    try window.frame();
+    for (0..4) |round| {
+        const before = failing;
+        window.invalidate();
+        for (window.core.views.items(.dirty)[1..]) |*marks| marks.render = true;
+        try window.frame();
+        if (round < 2) continue;
+        try testing.expectEqual(before.allocations, failing.allocations);
+        try testing.expectEqual(before.deallocations, failing.deallocations);
+        try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
+    }
+}
+
+/// A list item that can be hovered, whose body counts its runs.
+const Hovered = struct {
+    pub const Props = struct { renders: *u32 };
+
+    pub fn render(_: *Hovered, ui: *Ui, props: Props) !void {
+        props.renders.* += 1;
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        const li = ui.open(.{ .id = .named("li"), .classes = &.{.named("li")}, .clickable = true });
+        defer ui.close(li);
+        ui.write("Hover me", .{});
+    }
+};
+
+test "a hover that changes a marker restyles it, renumbers nothing, and runs no body" {
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Hovered, .{ .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet =
+        \\.li { display: list-item; list-style-type: decimal; width: 200px; height: 40px; margin-left: 40px; color: #000000 }
+        \\.li:hover::marker { color: #ff0000 }
+        \\.li:hover { list-style-type: upper-roman }
+    });
+    const core = &driver.window.core;
+    const tape = &core.views.items(.tape)[Core.root];
+    const keys = tape.nodes.items(.key);
+    const li: u32 = @intCast(std.mem.findScalar(Tape.Key, keys, (try driver.find(.{ .id = .named("li") })).key).?);
+    const marker = boxOf(core, Core.root, li, .marker).?;
+    try testing.expectEqualStrings("1. ", textAt(core, Core.root, marker));
+
+    try driver.moveTo(.{ .x = 60, .y = 10 });
+    try harness.advance(.zero);
+    try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
+    try testing.expectEqual(Color.rgb(0xff0000), tape.texts.items[tape.nodes.items(.payload)[marker + 1]].color);
+    try testing.expectEqualStrings("I. ", textAt(core, Core.root, marker));
+
+    try driver.moveTo(.{ .x = 300, .y = 200 });
+    try harness.advance(.zero);
+    try testing.expectEqual(Color.rgb(0x000000), tape.texts.items[tape.nodes.items(.payload)[marker + 1]].color);
+    try testing.expectEqualStrings("1. ", textAt(core, Core.root, marker));
+    try testing.expectEqual(1, renders);
 }

@@ -250,8 +250,10 @@ const Reader = struct {
                 },
                 .function => {
                     const close = closeOf(tokens, i) orelse return reader.unread(start, first_part);
-                    const part = try reader.readFunction(token.loc.slice(source), tokens[i..close]) orelse return reader.unread(start, first_part);
+                    // The strings before the function end where its own
+                    // arguments' strings start.
                     const end: u32 = @intCast(reader.bytes.items.len);
+                    const part = try reader.readFunction(token.loc.slice(source), tokens[i..close]) orelse return reader.unread(start, first_part);
                     if (end > run) try reader.parts.append(gpa, .{ .text = .{ .start = run, .end = end } });
                     try reader.parts.append(gpa, part);
                     run = @intCast(reader.bytes.items.len);
@@ -295,7 +297,7 @@ const Reader = struct {
             return if (is_list) .{ .counters = counter } else .{ .counter = counter };
         }
         if (!tokenizer.eqlKeyword(name, "attr")) return null;
-        var attr: Part.Attr = .{ .name = .fromName(try reader.decoded(first)) };
+        var attr: Part.Attr = .{ .name = try reader.attributeName(first) };
         // css-values-5 §7.7: the type of a text is `string`, or the raw
         // string that `raw-string` names.
         if (args.ident()) |kind| {
@@ -311,13 +313,14 @@ const Reader = struct {
         return .{ .attr = attr };
     }
 
-    /// The name `raw` with its escapes decoded, as an element declares the
-    /// name of an attribute, for as long as the next call.
-    fn decoded(reader: *Reader, raw: []const u8) Allocator.Error![]const u8 {
+    /// The atom of the attribute that `raw` names, with its escapes decoded
+    /// as an element declares the name. The decoded bytes are scratch, and
+    /// are gone from `bytes` when it returns.
+    fn attributeName(reader: *Reader, raw: []const u8) Allocator.Error!Tape.Attribute.Name {
         const at = reader.bytes.items.len;
-        try Index.decodeValue(reader.gpa, &reader.bytes, raw);
         defer reader.bytes.shrinkRetainingCapacity(at);
-        return reader.bytes.items[at..];
+        try Index.decodeValue(reader.gpa, &reader.bytes, raw);
+        return .fromName(reader.bytes.items[at..]);
     }
 
     /// Takes back the bytes and the parts a value zui does not read
@@ -440,6 +443,15 @@ pub fn hasCounters(generated: *const Generated, range: Sheet.Range) bool {
             .counter, .counters => return true,
             .text, .attr => {},
         }
+    }
+    return false;
+}
+
+/// Whether a part in `range` shows an attribute, whose value a body may
+/// change while it declares the same elements.
+pub fn hasAttr(generated: *const Generated, range: Sheet.Range) bool {
+    for (generated.parts[range.start..range.end]) |part| {
+        if (part == .attr) return true;
     }
     return false;
 }

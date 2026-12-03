@@ -148,11 +148,26 @@ pub const View = struct {
     /// order.
     steps: std.ArrayList(Step) = .empty,
     last: std.ArrayList(Step) = .empty,
+    /// The texts the last walk wrote, one for each step that shows one,
+    /// in order, in `bytes`, which a run of its body that declares the
+    /// same steps gets back with no walk.
+    shown: std.ArrayList(Shown) = .empty,
+    bytes: std.ArrayList(u8) = .empty,
 
     fn deinit(view: *View, gpa: Allocator) void {
         view.items.deinit(gpa);
         view.steps.deinit(gpa);
         view.last.deinit(gpa);
+        view.shown.deinit(gpa);
+        view.bytes.deinit(gpa);
+    }
+
+    fn clear(view: *View) void {
+        view.steps.clearRetainingCapacity();
+        view.last.clearRetainingCapacity();
+        view.items.clearRetainingCapacity();
+        view.shown.clearRetainingCapacity();
+        view.bytes.clearRetainingCapacity();
     }
 
     fn hasUses(view: *const View) bool {
@@ -161,6 +176,13 @@ pub const View = struct {
         }
         return false;
     }
+};
+
+/// A text that a walk wrote into the box at `node`, in `View.bytes`.
+pub const Shown = struct {
+    node: u32,
+    start: u32,
+    len: u32,
 };
 
 /// A counter in scope during the walk.
@@ -383,6 +405,34 @@ fn winnersIn(counters: *const Counters, rules: *const Rules, entries: []const u3
     return found;
 }
 
+/// The user action states that the rules of `entries` read to number or
+/// to mark: those that an entry requires whose rule declares one of the
+/// properties above, which no look stands for, so that a change of one
+/// restyles the element.
+pub fn statesOf(counters: *const Counters, rules: *const Rules, entries: []const u32) Input.States {
+    var states: Input.States = .empty;
+    for (entries) |entry| {
+        const filed = rules.index.entries[entry];
+        if (filed.requires.count() != 0 and counters.runs[filed.rule].len() != 0) states = states.unionWith(filed.requires);
+    }
+    return states;
+}
+
+/// Whether an entry among `entries` that requires a user action state
+/// sets `list-style-type` or `list-style-position`, which the markers of
+/// the elements inside read, as they inherit.
+pub fn hasStatedListStyle(counters: *const Counters, rules: *const Rules, entries: []const u32) bool {
+    for (entries) |entry| {
+        const filed = rules.index.entries[entry];
+        if (filed.requires.count() == 0) continue;
+        const run = counters.runs[filed.rule];
+        for (counters.declarations[run.start..run.end]) |declaration| {
+            if (declaration.value == .marker or declaration.value == .position) return true;
+        }
+    }
+    return false;
+}
+
 fn viewOf(counters: *Counters, gpa: Allocator, row: u32) Allocator.Error!*View {
     if (counters.views.items.len <= row) try counters.views.appendNTimes(gpa, .{}, row + 1 - counters.views.items.len);
     return &counters.views.items[row];
@@ -418,22 +468,49 @@ fn stepOf(counters: *const Counters, rules: *const Rules, node: u32, entries: []
     };
 }
 
-/// Ends the restyle of view `row`. Its counters need a walk when its steps
-/// changed, or when its body ran, which declared each text that shows a
-/// counter again with no text in it.
-pub fn endView(counters: *Counters, row: u32, has_run: bool) void {
+/// Ends the restyle of view `row`, whose tape is `tape` and the rooms of
+/// whose texts are `rooms`. Its counters need a walk when its steps
+/// changed. A body that ran declared each text that shows a counter again
+/// with no text in it, and when it declared the same steps, each takes
+/// back what the last walk wrote, which needs no walk, unless it shows an
+/// attribute too, whose value the body may have changed.
+pub fn endView(counters: *Counters, generated: *const Generated, tape: *Tape, rooms: *const Generated.Rooms, row: u32, has_run: bool) void {
     const view = &counters.views.items[row];
-    if (has_run and view.hasUses()) counters.is_stale = true;
-    if (view.steps.items.len != view.last.items.len) {
+    if (!haveSameSteps(view.steps.items, view.last.items)) {
         counters.is_stale = true;
         return;
     }
-    for (view.steps.items, view.last.items) |step, last| {
-        if (!std.meta.eql(step, last)) {
-            counters.is_stale = true;
-            return;
-        }
+    if (!has_run or !view.hasUses()) return;
+    if (!restore(view, generated, tape, rooms)) counters.is_stale = true;
+}
+
+fn haveSameSteps(steps: []const Step, last: []const Step) bool {
+    if (steps.len != last.len) return false;
+    for (steps, last) |step, before| {
+        if (!std.meta.eql(step, before)) return false;
     }
+    return true;
+}
+
+/// Writes back into `tape` the texts the last walk wrote for the steps of
+/// `view`, and returns whether it could.
+fn restore(view: *const View, generated: *const Generated, tape: *Tape, rooms: *const Generated.Rooms) bool {
+    var at: usize = 0;
+    for (view.steps.items) |step| {
+        switch (step.use) {
+            .none => continue,
+            .parts => |range| if (generated.hasAttr(range)) return false,
+            .marker => {},
+        }
+        if (at == view.shown.items.len or view.shown.items[at].node != step.node) return false;
+        at += 1;
+    }
+    if (at != view.shown.items.len) return false;
+    for (view.shown.items) |shown| {
+        const text = view.bytes.items[shown.start..][0..shown.len];
+        _ = Generated.writeText(tape, shown.node, text, rooms.of(shown.node + 1));
+    }
+    return true;
 }
 
 /// Writes down what a restyle of element `node` of view `row` alone gives
@@ -464,9 +541,7 @@ pub fn forget(counters: *Counters, row: u32) void {
     if (row >= counters.views.items.len) return;
     const view = &counters.views.items[row];
     if (view.steps.items.len != 0) counters.is_stale = true;
-    view.steps.clearRetainingCapacity();
-    view.last.clearRetainingCapacity();
-    view.items.clearRetainingCapacity();
+    view.clear();
 }
 
 /// Whether element `node` of view `row` was a list item at the last
@@ -519,6 +594,8 @@ pub fn markerOf(counters: *const Counters, styles: *const Styles, core: *const C
 pub fn walk(counters: *Counters, styles: *const Styles, core: *Core) Allocator.Error!void {
     if (!counters.is_stale) return;
     counters.is_stale = false;
+    // A walk that ran out of memory left some texts unwritten.
+    errdefer counters.is_stale = true;
     counters.walks += 1;
     counters.has_counted = false;
     try counters.walkTree(styles, core);
@@ -540,7 +617,13 @@ fn walkTree(counters: *Counters, styles: *const Styles, core: *Core) Allocator.E
 /// their slots stand.
 fn walkView(counters: *Counters, styles: *const Styles, core: *Core, row: u32) Allocator.Error!void {
     const views = core.views.slice();
-    const steps: []const Step = if (row < counters.views.items.len) counters.views.items[row].steps.items else &.{};
+    var steps: []const Step = &.{};
+    if (row < counters.views.items.len) {
+        const view = &counters.views.items[row];
+        steps = view.steps.items;
+        view.shown.clearRetainingCapacity();
+        view.bytes.clearRetainingCapacity();
+    }
     const children = views.items(.children)[row].items;
     const slots = views.items(.slot);
     var s: usize = 0;
@@ -636,7 +719,7 @@ fn apply(counters: *Counters, styles: *const Styles, core: *Core, row: u32, step
     }
     for (counters.ops[step.set.start..step.set.end]) |op| try counters.set(gpa, row, node, parent, end, op);
     if (step.use == .none) return false;
-    return counters.write(styles, tape, row, step);
+    return counters.write(gpa, styles, tape, row, step);
 }
 
 fn reset(counters: *Counters, gpa: Allocator, row: u32, node: u32, parent: u32, end: u32, op: lists.Op) Allocator.Error!void {
@@ -719,8 +802,9 @@ const Values = struct {
 };
 
 /// Writes the text that the box at `step.node` of view `row` shows, within
-/// the room its body declared, and returns whether it changed.
-fn write(counters: *const Counters, styles: *const Styles, tape: *Tape, row: u32, step: Step) bool {
+/// the room its body declared, keeps it for a run of the body that declares
+/// the same steps, and returns whether it changed.
+fn write(counters: *Counters, gpa: Allocator, styles: *const Styles, tape: *Tape, row: u32, step: Step) Allocator.Error!bool {
     const nodes = tape.nodes.slice();
     const child = step.node + 1;
     if (nodes.items(.end)[step.node] <= child or nodes.items(.kind)[child] != .text) return false;
@@ -743,5 +827,9 @@ fn write(counters: *const Counters, styles: *const Styles, tape: *Tape, row: u32
         },
     }
     const room = if (row < styles.views.items.len) styles.views.items[row].rooms.of(child) else 0;
+    const view = &counters.views.items[row];
+    const start: u32 = @intCast(view.bytes.items.len);
+    try view.bytes.appendSlice(gpa, w.buffered());
+    try view.shown.append(gpa, .{ .node = step.node, .start = start, .len = @intCast(w.buffered().len) });
     return Generated.writeText(tape, step.node, w.buffered(), room);
 }

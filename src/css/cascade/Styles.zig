@@ -967,6 +967,11 @@ pub fn restyle(styles: *Styles, core: *Core) Allocator.Error!void {
     try styles.takeInMotions(core);
     // Counters cross views, so they take their values once every view of
     // the frame has restyled.
+    try styles.walkCounters(core);
+}
+
+/// Gives the counters their values where a restyle changed what numbers.
+fn walkCounters(styles: *Styles, core: *Core) Allocator.Error!void {
     if (styles.counters.is_active) try styles.counters.walk(styles, core);
 }
 
@@ -1164,6 +1169,7 @@ pub fn requery(styles: *Styles, core: *Core) Allocator.Error!bool {
     styles.has_container_change = false;
     const has_restyled = try styles.requeryElements(core);
     try styles.takeInMotions(core);
+    try styles.walkCounters(core);
     return has_restyled;
 }
 
@@ -1174,6 +1180,7 @@ pub fn noteScroll(styles: *Styles, core: *Core) void {
     if (!styles.rules.gates.has_scroll_state) return;
     _ = styles.requeryElements(core) catch core.invalidate(Core.root);
     styles.takeInMotions(core) catch core.invalidate(Core.root);
+    styles.walkCounters(core) catch core.invalidate(Core.root);
 }
 
 /// Restyles alone each element behind a container gate, or with a value
@@ -1866,7 +1873,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     }
     // A target the sheet changed has a record only once paint reaches it.
     if (!has_run and styles.haveTargetsMoved(extended, tape, view)) change = change.max(.paint);
-    if (counts) styles.counters.endView(row, has_run);
+    if (counts) styles.counters.endView(&styles.generated, tape, &view.rooms, row, has_run);
     try inherit.mark(core, row, change);
     if (view.motions.items.len != 0) try animation.note(&core.scene.animations, gpa, row);
     // Each element whose transition moves custom properties noted what it
@@ -2151,6 +2158,9 @@ fn styleOne(
         const requires = index.entries[entry].requires;
         if (requires.count() != 0 and styles.rules.customsOf(entry).len != 0) styled.follows = styled.follows.unionWith(requires);
     };
+    // So does a counter or a list style that a state's rule sets, which
+    // changes the numbers and the markers that no look rewrites.
+    if (styles.counters.is_active) styled.follows = styled.follows.unionWith(styles.counters.statesOf(&styles.rules, entries));
     return styles.applicable.items;
 }
 
@@ -2362,6 +2372,7 @@ pub fn noteInput(styles: *Styles, core: *Core) void {
         core.invalidate(Core.root);
     };
     styles.takeInMotions(core) catch core.invalidate(Core.root);
+    styles.walkCounters(core) catch core.invalidate(Core.root);
 }
 
 /// Follows what the pointer and the keyboard did since it last did: matches
@@ -2540,6 +2551,9 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
         }
         applicable = try styles.styleOne(core, entries, conditional, now, conditional.count() != 0 and hasViewInside(core, element), &declared_style, &up, &styled);
         if (up.failure) |err| return err;
+        // The markers of the list items inside read the list style that a
+        // state's rule sets.
+        if (styles.counters.is_active and styles.counters.hasStatedListStyle(&styles.rules, entries)) return styles.restyleView(core, row);
         own = ownOf(attached, &styled.computed);
         // An alignment that changed reaches what is inside the element.
         if (view.aligns.items.len > node and styled.computed.text_align != view.aligns.items[node]) return styles.restyleView(core, row);
