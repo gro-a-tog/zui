@@ -614,13 +614,20 @@ pub const Decor = struct {
     /// The path the element draws in its content box, as an index into
     /// `paths`, which `Ui.path` gives it, or `none`.
     path: u32 = none,
+    /// The lines the element draws across the text inside it, which
+    /// `Ui.decorateText` or a sheet's `text-decoration` gives it, or null.
+    /// Paint draws them once the element's descendants have painted, as
+    /// `scene/text_decoration.zig` says.
+    text_decoration: ?*const style.TextDecoration = null,
+    /// The color of the element's text, which a decoration whose color is
+    /// null takes: CSS's `currentcolor`.
+    text_color: geometry.Color = .transparent,
     /// Written by paint, for a decor whose opacity is under one: the
     /// product of its opacity and the opacity of every element around it.
     alpha: f32 = 1,
-    /// Written by paint, for a decor whose opacity is under one or that is
-    /// a group: the innermost element around this one whose opacity is
-    /// under one too or that is a group, as an index into `decors`, or
-    /// `none`.
+    /// Written by paint, for a decor whose opacity is under one, that is a
+    /// group or that decorates text: the innermost element around this one
+    /// that is one of those too, as an index into `decors`, or `none`.
     parent: u32 = none,
     /// Written by paint, for a decor that is a group: the group, as an
     /// index into its segment's `scene.Effects.groups`, or `none`.

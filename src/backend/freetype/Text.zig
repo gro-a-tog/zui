@@ -454,6 +454,41 @@ pub fn xHeight(stack: *Text, font: FontId, px: f32) f32 {
     return px * units[0] / units[1];
 }
 
+/// The height of the capitals of `font` at `px` device pixels: the
+/// `sCapHeight` of the face's OS/2 table, as Skia reads it for css-values-4's
+/// `cap` unit, or null for a face whose table has none.
+pub fn capHeight(stack: *Text, font: FontId, px: f32) ?f32 {
+    const face = &stack.faces.items[@backingInt(font)];
+    const units = sfnt.capHeight(face.blob.bytes(), faceIndex(face)) orelse return null;
+    return px * units[0] / units[1];
+}
+
+/// Where the underline and the strikeout of `font` go at `px` device
+/// pixels, and how thick each is: the `post` table's underline and the OS/2
+/// table's strikeout, each left at 0 where the face lacks its table.
+pub fn decorationMetrics(stack: *Text, font: FontId, px: f32) text.DecorationMetrics {
+    const face = &stack.faces.items[@backingInt(font)];
+    const units = sfnt.decoration(face.blob.bytes(), faceIndex(face)) orelse return .{};
+    const scale = px / units.per_em;
+    var metrics: text.DecorationMetrics = .{};
+    if (units.underline_thickness > 0) {
+        metrics.underline_position = -units.underline_position * scale;
+        metrics.underline_thickness = units.underline_thickness * scale;
+    }
+    if (units.strikeout_thickness > 0) {
+        metrics.strikeout_position = units.strikeout_position * scale;
+        metrics.strikeout_thickness = units.strikeout_thickness * scale;
+    }
+    return metrics;
+}
+
+fn faceIndex(face: anytype) u32 {
+    return switch (face.source) {
+        .file => |file| file.index & 0xffff,
+        .bundled => 0,
+    };
+}
+
 /// What `xHeight` reads of an OpenType font: the table directory of one
 /// face, its `head` table for the units per em, and its OS/2 table. Read as
 /// std/elf.zig reads a header, with `std.mem.readInt` at the offsets the
@@ -476,6 +511,56 @@ const sfnt = struct {
         const height = read(i16, os2, 86) orelse return null;
         if (height <= 0) return null;
         return .{ @floatFromInt(height), @floatFromInt(per_em) };
+    }
+
+    /// The cap height and the units per em of face `index` of `bytes`, or
+    /// null when the font has no OS/2 table of version 2 or later.
+    fn capHeight(bytes: []const u8, index: u32) ?[2]f32 {
+        const directory = directoryOf(bytes, index) orelse return null;
+        const head = table(bytes, directory, "head") orelse return null;
+        const os2 = table(bytes, directory, "OS/2") orelse return null;
+        const per_em = read(u16, head, 18) orelse return null;
+        const version = read(u16, os2, 0) orelse return null;
+        if (version < 2 or per_em == 0) return null;
+        const height = read(i16, os2, 88) orelse return null;
+        if (height <= 0) return null;
+        return .{ @floatFromInt(height), @floatFromInt(per_em) };
+    }
+
+    /// The lines a face gives in its own units, up from the baseline.
+    const Decoration = struct {
+        per_em: f32,
+        underline_position: f32 = 0,
+        underline_thickness: f32 = 0,
+        strikeout_position: f32 = 0,
+        strikeout_thickness: f32 = 0,
+    };
+
+    /// The underline of the `post` table and the strikeout of the OS/2
+    /// table of face `index` of `bytes`, or null when it has neither.
+    fn decoration(bytes: []const u8, index: u32) ?Decoration {
+        const directory = directoryOf(bytes, index) orelse return null;
+        const head = table(bytes, directory, "head") orelse return null;
+        const per_em = read(u16, head, 18) orelse return null;
+        if (per_em == 0) return null;
+        var units: Decoration = .{ .per_em = @floatFromInt(per_em) };
+        if (table(bytes, directory, "post")) |post| {
+            units.underline_position = @floatFromInt(read(i16, post, 8) orelse 0);
+            units.underline_thickness = @floatFromInt(read(i16, post, 10) orelse 0);
+        }
+        if (table(bytes, directory, "OS/2")) |os2| {
+            units.strikeout_thickness = @floatFromInt(read(i16, os2, 26) orelse 0);
+            units.strikeout_position = @floatFromInt(read(i16, os2, 28) orelse 0);
+        }
+        return units;
+    }
+
+    /// Where the table directory of face `index` of `bytes` starts.
+    fn directoryOf(bytes: []const u8, index: u32) ?usize {
+        if (!std.mem.eql(u8, slice(bytes, 0, 4) orelse return null, "ttcf")) return 0;
+        const count = read(u32, bytes, 8) orelse return null;
+        if (index >= count) return null;
+        return read(u32, bytes, 12 + 4 * @as(usize, index));
     }
 
     /// The bytes of the table `tag` of the face whose directory starts at
@@ -503,6 +588,20 @@ const sfnt = struct {
         return std.mem.readInt(T, at[0..@sizeOf(T)], .big);
     }
 };
+
+test "the lines and the cap height of Inter are its post and OS/2 tables'" {
+    // InterVariable.ttf puts its underline 348 units below the baseline,
+    // 140 thick, and its strikeout 671 above, 140 thick, with capitals
+    // 1490 high, of 2048 per em.
+    const units = sfnt.decoration(inter.upright, 0).?;
+    try std.testing.expectEqual(2048, units.per_em);
+    try std.testing.expectEqual(-348, units.underline_position);
+    try std.testing.expectEqual(140, units.underline_thickness);
+    try std.testing.expectEqual(671, units.strikeout_position);
+    try std.testing.expectEqual(140, units.strikeout_thickness);
+    try std.testing.expectEqual([2]f32{ 1490, 2048 }, sfnt.capHeight(inter.upright, 0).?);
+    try std.testing.expectEqual(null, sfnt.decoration("not a font", 0));
+}
 
 test "the x-height of Inter is its OS/2 table's" {
     // InterVariable.ttf has 2048 units per em and an x-height of 1118.

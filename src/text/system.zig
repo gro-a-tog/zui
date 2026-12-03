@@ -323,6 +323,27 @@ pub fn System(comptime Stack: type) type {
             return system.stack.xHeight(face, px);
         }
 
+        /// The height of the capitals of `font` at `px` device pixels: what
+        /// a stack that declares `capHeight` reports, or the ascent, as
+        /// css-values-4 takes `1cap` to be when a font gives none.
+        pub fn capHeight(system: *Self, gpa: Allocator, font: text.Font, px: f32) Error!f32 {
+            const face = try system.matchFont(gpa, font);
+            if (comptime @hasDecl(Stack, "capHeight")) {
+                if (system.stack.capHeight(face, px)) |height| return height;
+            }
+            return system.stack.metrics(face, px).ascent;
+        }
+
+        /// Where the underline and the strikeout of `font` go at `px` device
+        /// pixels, as a stack that declares `decorationMetrics` reports
+        /// them, or none, which leaves the lines where the font size puts
+        /// them.
+        pub fn decorationMetrics(system: *Self, gpa: Allocator, font: text.Font, px: f32) Error!text.DecorationMetrics {
+            if (comptime !@hasDecl(Stack, "decorationMetrics")) return .{};
+            const face = try system.matchFont(gpa, font);
+            return system.stack.decorationMetrics(face, px);
+        }
+
         fn matchFont(system: *Self, gpa: Allocator, font: text.Font) !text.FontId {
             if (system.fonts.get(font)) |face| return face;
             try system.fonts.ensureUnusedCapacity(gpa, 1);

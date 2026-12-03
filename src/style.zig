@@ -26,6 +26,8 @@ pub const ClipPath = paint.ClipPath;
 pub const Filter = paint.Filter;
 pub const DropShadow = paint.DropShadow;
 pub const Blend = paint.Blend;
+pub const text_decoration = @import("style/text_decoration.zig");
+pub const TextDecoration = text_decoration.TextDecoration;
 
 /// How an element sizes along one axis.
 pub const Sizing = union(enum) {
