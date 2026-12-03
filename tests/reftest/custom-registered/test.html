@@ -1,0 +1,33 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* @property registers --r as a <length> and --c as a <color>, so a
+   transition moves each by its computed value. A click on the page takes
+   each tile's --r from 40px to 240px and its --c from red to blue in a
+   second at an even pace, the first from its start and the others from
+   250, 500 and 750 milliseconds in, by a negative delay. Both sides hold
+   the page 100 milliseconds after the click, so the tiles show 100, 350,
+   600 and 850 milliseconds in, their widths and colors read with var(). */
+@property --r { syntax: "<length>"; inherits: false; initial-value: 40px; }
+@property --c { syntax: "<color>"; inherits: false; initial-value: #ff0000; }
+.page { width: 400px; height: 300px; padding: 20px; gap: 12px; }
+.tile { --r: 40px; --c: #ff0000; width: var(--r); height: 50px; background-color: var(--c); transition: --r 1s linear, --c 1s linear; }
+.t1 { transition-delay: -250ms; }
+.t2 { transition-delay: -500ms; }
+.t3 { transition-delay: -750ms; }
+.page.on .tile { --r: 240px; --c: #0000ff; }
+</style>
+<meta name="input" content="click 380 280; wait 100">
+<div class="page" onclick="this.classList.toggle('on')">
+  <div class="tile"></div>
+  <div class="tile t1"></div>
+  <div class="tile t2"></div>
+  <div class="tile t3"></div>
+</div>

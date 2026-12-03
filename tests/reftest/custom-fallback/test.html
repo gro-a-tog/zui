@@ -1,0 +1,29 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Values the program gives at run time meet var() as a sheet's do. The
+   page gives --x a var() of the sheet's --y, --z a var() of a property no
+   one sets, with a fallback, and --p and --q a var() of each other, a cycle
+   that makes both guaranteed-invalid, so a var() of --p takes its own
+   fallback. `.bad` is given a value that is no declaration, a stray `)`,
+   which leaves the sheet's. */
+.page { --y: #0ea5e9; --w: #f97316; padding: 20px; gap: 12px; }
+.tile { width: 200px; height: 40px; border: 4px solid #111827; }
+.x { background-color: var(--x); }
+.z { background-color: var(--z); }
+.p { background-color: var(--p, #22c55e); }
+.bad { background-color: var(--w); }
+</style>
+<div class="page" style="--x: var(--y); --z: var(--missing, #a855f7); --p: var(--q); --q: var(--p)">
+  <div class="tile x"></div>
+  <div class="tile z"></div>
+  <div class="tile p"></div>
+  <div class="tile bad" style="--w: #ff0000 )"></div>
+</div>
