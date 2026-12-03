@@ -1,0 +1,28 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+div { display: block; box-sizing: border-box; flex-shrink: 0; }
+.row { display: flex; flex-direction: row; align-items: flex-start; }
+.case { position: relative; width: 110px; height: 140px; margin: 10px; background: #e5e7eb; }
+.own { position: absolute; left: 30px; top: 30px; width: 60px; height: 50px; background: #fca5a5; }
+.slot { position: relative; width: 80px; height: 90px; margin: 10px; }
+.handed { position: absolute; top: 0; width: 60px; height: 50px; background: #93c5fd; }
+</style>
+<div class="row" style="margin-top: 20px">
+  <div class="case">
+    <div class="own" style="z-index: 1"></div>
+    <div class="slot"><div><div class="handed" style="left: 0; z-index: 2"></div></div></div>
+  </div>
+  <div class="case">
+    <div class="own" style="z-index: 2"></div>
+    <div class="slot"><div><div class="handed" style="left: 0; z-index: 1"></div></div></div>
+  </div>
+  <div class="case" style="z-index: 0">
+    <div class="own" style="z-index: 1"></div>
+    <div style="height: 30px; background: #fde68a"></div>
+    <div class="slot"><div><div class="handed" style="left: 0; top: -30px; z-index: -1"></div></div></div>
+  </div>
+</div>

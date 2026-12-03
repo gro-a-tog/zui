@@ -632,6 +632,18 @@ pub const Segment = struct {
     /// stacking contexts, and nothing otherwise.
     stacking: Stacking = .{},
 
+    /// Empties the segment for a paint, as `paintStacked` writes one: its
+    /// records, children, runs and what its stacking keeps, each list
+    /// keeping its capacity, and moves its generation on.
+    fn clearRetainingCapacity(segment: *Segment) void {
+        segment.records.clearRetainingCapacity();
+        segment.children.clearRetainingCapacity();
+        segment.clips.clearRetainingCapacity();
+        segment.stacking.sources.clearRetainingCapacity();
+        if (segment.stacking.stickies) |stickies| stickies.clearRetainingCapacity();
+        segment.generation +%= 1;
+    }
+
     /// A segment that draws inside another one.
     pub const Child = struct {
         segment: u32,
@@ -722,6 +734,59 @@ pub const Stacking = struct {
         const stickies = stacking.stickies orelse return &.{};
         return stickies.items;
     }
+};
+
+/// The segment of a window's root view, which the window makes first. Its
+/// view is mounted in no other and hands nothing on.
+pub const root_segment = 0;
+
+/// What one view hands to the view around it: the positioned elements and
+/// stacking contexts of its root's stacking context, when its root makes
+/// none of its own, and every `fixed` element, each painted into a segment
+/// of its own that the view around it places among its own elements in
+/// the order of CSS 2.2 Appendix E, as a stacking context orders the
+/// positioned elements of every element inside it that makes none.
+pub const Lifted = struct {
+    /// What the view hands, in the order of its tape's `position.Scratch`
+    /// `lifts`.
+    hands: std.ArrayList(Hand) = .empty,
+    /// The segments that the view paints what it hands into, made the first
+    /// time a paint needs one and kept for the next.
+    segments: std.ArrayList(u32) = .empty,
+    /// Where the record of each element with a look that a hand holds is,
+    /// in the order of the tape's targets, as `Spatial.looks` keeps it for
+    /// a plane.
+    looks: std.ArrayList(LiftedLook) = .empty,
+
+    pub fn deinit(lifted: *Lifted, gpa: Allocator) void {
+        lifted.hands.deinit(gpa);
+        lifted.segments.deinit(gpa);
+        lifted.looks.deinit(gpa);
+        lifted.* = undefined;
+    }
+};
+
+/// One thing a view hands to the view around it.
+pub const Hand = struct {
+    /// The segment that holds what it paints.
+    segment: u32,
+    /// Its level, its `z-index` or 0.
+    z: i32,
+    /// Where `segment`'s origin is, in the coordinates of the view that
+    /// hands it.
+    origin: Point,
+    /// Whether it is `fixed`, which only the root places, against the
+    /// window, and along which axes it keeps its static position.
+    is_fixed: bool = false,
+    is_static: [2]bool = .{ false, false },
+};
+
+/// The record of an element with a look inside what a view hands.
+pub const LiftedLook = struct {
+    /// The element's target, as an index into its tape's `targets`.
+    target: u32,
+    segment: u32,
+    record: u32,
 };
 
 /// What damage keeps of one segment: where the last `compose` placed it,
@@ -1009,6 +1074,14 @@ pub const Scene = struct {
     /// The effect groups of each segment, by the segment's index. A segment
     /// past the end has none.
     effects: std.ArrayList(Effects) = .empty,
+    /// What each view hands to the view around it, by the index of the
+    /// view's segment. A segment past the end hands nothing. A renderer
+    /// does not read it.
+    lifted: std.ArrayList(Lifted) = .empty,
+    /// Set by a paint whose view hands the view around it something other
+    /// than it handed before, which the window then paints again, and
+    /// cleared by the window.
+    is_lift_changed: bool = false,
 
     pub const empty: Scene = .{};
 
@@ -1056,6 +1129,8 @@ pub const Scene = struct {
         scene.top_layer.deinit(gpa);
         for (scene.effects.items) |*effects| effects.deinit(gpa);
         scene.effects.deinit(gpa);
+        for (scene.lifted.items) |*lifted| lifted.deinit(gpa);
+        scene.lifted.deinit(gpa);
         scene.* = undefined;
     }
 };
@@ -1262,10 +1337,11 @@ inline fn paintPositionedTape(
     segments: []const u32,
 ) @TypeOf(system.*).Error!void {
     const tabled = try prepareTables(tape, scene.scale);
-    if (tape.declaredPositions().len != 0) return paintStacked(scene, gpa, system, frame, tape, index, segments);
+    if (tape.declaredPositions().len != 0 or hasLifts(tape)) return paintStacked(scene, gpa, system, frame, tape, index, segments);
     if (position.hasFloat(tape) or hasParagraphFloat(tape) or position.isOrdered(tape)) return paintFloated(scene, gpa, system, frame, tape, index, segments);
     forgetStacking(&scene.segments.items[index]);
     forgetTops(tape);
+    dropHands(scene, index);
     if (tabled) return paintTabled(scene, gpa, system, frame, tape, index, segments);
     // A tape with a paragraph has a list of transforms too, so it comes
     // here, and paints its runs and inline boxes as the lines placed them.
@@ -1275,6 +1351,13 @@ inline fn paintPositionedTape(
     }
     if (isHiding(tape)) return paintHidingTape(scene, gpa, system, frame, tape, index, segments);
     return paintDecoratedTape(scene, gpa, system, frame, tape, index, segments);
+}
+
+/// Whether a view mounted in a slot of `tape` handed it something at its
+/// last paint, as the window says.
+fn hasLifts(tape: *const Tape) bool {
+    const scratch = tape.positionScratch() orelse return false;
+    return scratch.has_lifts;
 }
 
 /// Finds what the elements of the tables of `tape` paint in place of what
@@ -1418,6 +1501,12 @@ fn SubstituteCursor(comptime is_active: bool) type {
 /// `Stacking`, so that a scroll finds every run of its clip and each sticky
 /// element's run. The run of each anchored element goes into the scratch's
 /// `tops`, for `composeTop`.
+///
+/// What the views mounted in the tape's slots hand to it, which
+/// `gatherProxies` finds, goes among its own elements as a child segment,
+/// at the place `plan` gives it. What the view hands to the view around it
+/// paints into segments of its own, which `Lifted` keeps, and when that
+/// differs from what it handed before, `Scene.is_lift_changed` says so.
 fn paintStacked(
     scene: *Scene,
     gpa: Allocator,
@@ -1428,15 +1517,17 @@ fn paintStacked(
     segments: []const u32,
 ) @TypeOf(system.*).Error!void {
     const scratch = tape.positionScratch().?;
+    try gatherProxies(scene, gpa, tape, scratch, segments);
+    scratch.is_nested = index != root_segment;
+    scratch.hands = scratch.is_nested and !position.rootMakesContext(scratch, tape);
     try position.plan(scratch, tape);
-    const segment = &scene.segments.items[index];
-    const stacking = &segment.stacking;
-    if (stacking.stickies == null) {
+    try readyLifts(scene, gpa, scratch, index);
+    const view = &scene.segments.items[index];
+    if (view.stacking.stickies == null) {
         const made = try gpa.create(std.ArrayList(Stacking.StickyRun));
         made.* = .empty;
-        stacking.stickies = made;
+        view.stacking.stickies = made;
     }
-    const sticky_runs = stacking.stickies.?;
     const steps = scratch.steps.items;
     var runs: usize = 0;
     var tops: usize = 0;
@@ -1445,25 +1536,26 @@ fn paintStacked(
         tops += @intFromBool(step.kind == .top);
     }
     const nodes = tape.nodes.slice();
-    try segment.records.ensureTotalCapacity(gpa, nodes.len + tape.decors.items.len);
-    try segment.clips.ensureTotalCapacity(gpa, runs);
-    try stacking.sources.ensureTotalCapacity(gpa, runs);
-    try sticky_runs.ensureTotalCapacity(gpa, scratch.stickies.items.len);
+    const reserve: Reserve = .{ .records = nodes.len + tape.decors.items.len, .runs = runs, .stickies = scratch.stickies.items.len };
+    try reserve.ready(gpa, view);
     try scratch.pending.ensureTotalCapacity(gpa, runs);
     try scratch.tops.ensureTotalCapacity(gpa, tops);
     scratch.tops.clearRetainingCapacity();
-    segment.records.clearRetainingCapacity();
-    segment.children.clearRetainingCapacity();
-    segment.clips.clearRetainingCapacity();
-    stacking.sources.clearRetainingCapacity();
-    sticky_runs.clearRetainingCapacity();
+    view.clearRetainingCapacity();
     scratch.pending.clearRetainingCapacity();
-    segment.generation +%= 1;
     if (isHiding(tape)) forgetHidden(tape, tape.layout_scratch.?.block.hidden.items);
     if (index < scene.effects.items.len) scene.effects.items[index].groups.clearRetainingCapacity();
 
+    // Where the steps write: the view's segment, or the segment of what it
+    // hands that a `lift_open` started.
+    var out = view;
+    var out_index = index;
+    var lifts_painted: u32 = 0;
+    var open_lift: u32 = 0;
     var low: @Vector(2, f32) = @splat(std.math.inf(f32));
     var high: @Vector(2, f32) = @splat(-std.math.inf(f32));
+    var view_low = low;
+    var view_high = high;
     // The effect groups open, innermost last. A group's element is a
     // stacking context, so what it paints is the steps from its own to
     // where its context ends.
@@ -1472,61 +1564,100 @@ fn paintStacked(
     for (steps) |step| {
         while (open_groups != 0 and groups[open_groups - 1].endsAt(tape, scratch, step)) {
             open_groups -= 1;
-            const rect = try closeGroup(scene, gpa, system, tape, segment, index, &tape.decors.items[groups[open_groups].decor]);
-            try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + nodes.len + tape.decors.items.len);
+            const rect = try closeGroup(scene, gpa, system, tape, out, out_index, &tape.decors.items[groups[open_groups].decor]);
+            try out.records.ensureTotalCapacity(gpa, out.records.items.len + nodes.len + tape.decors.items.len);
             low = @min(low, @Vector(2, f32){ rect.x, rect.y });
             high = @max(high, @Vector(2, f32){ rect.x + rect.w, rect.y + rect.h });
         }
         if (step.kind == .own and open_groups < groups.len) if (tape.decorOf(step.index)) |found| if (tape.decors.items[found].isGroup()) {
-            try openGroup(scene, gpa, tape, segment, index, &tape.decors.items[found]);
-            try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + nodes.len + tape.decors.items.len);
+            try openGroup(scene, gpa, tape, out, out_index, &tape.decors.items[found]);
+            try out.records.ensureTotalCapacity(gpa, out.records.items.len + nodes.len + tape.decors.items.len);
             groups[open_groups] = .{ .decor = found, .depth = @intCast(scratch.pending.items.len) };
             open_groups += 1;
         };
         const drawn: ?Rect = switch (step.kind) {
-            .own => try paintOwn(scene, gpa, system, frame, tape, segment, segments, step.index, step.alpha),
+            .own => try paintOwn(scene, gpa, system, frame, tape, out, segments, step.index, step.alpha),
             .open => drawn: {
                 const clip = scratch.clip_of.items[step.index];
-                const rect = openClip(scene.scale, tape, segment, clip);
-                stacking.sources.appendAssumeCapacity(clip);
-                scratch.pending.appendAssumeCapacity(@intCast(segment.clips.items.len - 1));
+                const rect = openClip(scene.scale, tape, out, clip);
+                out.stacking.sources.appendAssumeCapacity(clip);
+                scratch.pending.appendAssumeCapacity(@intCast(out.clips.items.len - 1));
                 break :drawn rect;
             },
             .copy => drawn: {
                 const rect = measureClip(tape, step.index);
                 const placed = tape.clips.items[step.index].placed(scene.scale);
-                scratch.pending.appendAssumeCapacity(@intCast(segment.clips.items.len));
-                openRun(segment, .{ .x = -placed.x, .y = -placed.y }, rect);
-                stacking.sources.appendAssumeCapacity(step.index);
+                scratch.pending.appendAssumeCapacity(@intCast(out.clips.items.len));
+                openRun(out, .{ .x = -placed.x, .y = -placed.y }, rect);
+                out.stacking.sources.appendAssumeCapacity(step.index);
                 break :drawn null;
             },
             .sticky => drawn: {
                 const sticky = scratch.stickies.items[step.index];
                 const port, const scroll = position.portOf(tape, sticky, scene.scale);
-                const run: u32 = @intCast(segment.clips.items.len);
+                const run: u32 = @intCast(out.clips.items.len);
                 scratch.pending.appendAssumeCapacity(run);
-                openRun(segment, sticky.offset(port, scroll, scene.scale), everywhere);
-                stacking.sources.appendAssumeCapacity(position.none);
-                sticky_runs.appendAssumeCapacity(.{ .run = run, .clip = sticky.clip, .sticky = sticky, .port = port, .scale = scene.scale });
+                openRun(out, sticky.offset(port, scroll, scene.scale), everywhere);
+                out.stacking.sources.appendAssumeCapacity(position.none);
+                out.stacking.stickies.?.appendAssumeCapacity(.{ .run = run, .clip = sticky.clip, .sticky = sticky, .port = port, .scale = scene.scale });
                 // With no scroll container around it, it moves inside its
                 // parent's content box.
                 break :drawn sticky.bounds;
             },
             .top => drawn: {
-                const run: u32 = @intCast(segment.clips.items.len);
+                const run: u32 = @intCast(out.clips.items.len);
                 scratch.pending.appendAssumeCapacity(run);
                 // An empty cut, so that `compose` draws nothing of the run
                 // where its view stands.
-                openRun(segment, .{}, .{});
-                stacking.sources.appendAssumeCapacity(position.none);
+                openRun(out, .{}, .{});
+                out.stacking.sources.appendAssumeCapacity(position.none);
                 scratch.tops.appendAssumeCapacity(.{ .node = step.index, .run = run });
                 break :drawn null;
             },
             .close => drawn: {
-                const clip = &segment.clips.items[scratch.pending.pop().?];
-                clip.end = @intCast(segment.records.items.len);
-                clip.end_child = @intCast(segment.children.items.len);
-                clip.end_clip = @intCast(segment.clips.items.len);
+                const clip = &out.clips.items[scratch.pending.pop().?];
+                clip.end = @intCast(out.records.items.len);
+                clip.end_child = @intCast(out.children.items.len);
+                clip.end_clip = @intCast(out.clips.items.len);
+                break :drawn null;
+            },
+            .lift => try placeProxy(gpa, tape, out, scratch.proxies.items[step.index], step.alpha),
+            .lift_open => drawn: {
+                open_lift = step.index;
+                view_low = low;
+                view_high = high;
+                low = @splat(std.math.inf(f32));
+                high = @splat(-std.math.inf(f32));
+                out_index = scene.lifted.items[index].segments.items[lifts_painted];
+                lifts_painted += 1;
+                out = &scene.segments.items[out_index];
+                try reserve.ready(gpa, out);
+                // No window sets aside a lift's records, and `compose` keeps
+                // where its runs are, which the window makes room for in a
+                // view's segment.
+                if (out_index < scene.drawn.items.len) try scene.drawn.items[out_index].origins.ensureTotalCapacity(gpa, reserve.runs);
+                out.clearRetainingCapacity();
+                if (out_index < scene.effects.items.len) scene.effects.items[out_index].groups.clearRetainingCapacity();
+                break :drawn null;
+            },
+            .lift_close => drawn: {
+                const is_empty = out.records.items.len == 0;
+                out.bounds = if (is_empty) .{} else .{ .x = low[0], .y = low[1], .w = high[0] - low[0], .h = high[1] - low[1] };
+                noteHand(scene, index, scratch, open_lift, .{ .segment = out_index, .z = 0, .origin = .{} });
+                out = view;
+                out_index = index;
+                low = view_low;
+                high = view_high;
+                break :drawn null;
+            },
+            .forward => drawn: {
+                const proxy = scratch.proxies.items[scratch.lifts.items[step.index].proxy];
+                const origin = slotOrigin(tape, proxy.node);
+                noteHand(scene, index, scratch, step.index, .{
+                    .segment = proxy.segment,
+                    .z = 0,
+                    .origin = .{ .x = origin.x + proxy.origin.x, .y = origin.y + proxy.origin.y },
+                });
                 break :drawn null;
             },
         };
@@ -1537,7 +1668,7 @@ fn paintStacked(
     }
     while (open_groups != 0) {
         open_groups -= 1;
-        const rect = try closeGroup(scene, gpa, system, tape, segment, index, &tape.decors.items[groups[open_groups].decor]);
+        const rect = try closeGroup(scene, gpa, system, tape, out, out_index, &tape.decors.items[groups[open_groups].decor]);
         low = @min(low, @Vector(2, f32){ rect.x, rect.y });
         high = @max(high, @Vector(2, f32){ rect.x + rect.w, rect.y + rect.h });
     }
@@ -1547,8 +1678,222 @@ fn paintStacked(
         low = @min(low, @Vector(2, f32){ rect.x, rect.y });
         high = @max(high, @Vector(2, f32){ rect.x + rect.w, rect.y + rect.h });
     }
-    const is_empty = segment.records.items.len == 0 and tape.targets.items.len == 0;
-    segment.bounds = if (is_empty) .{} else .{ .x = low[0], .y = low[1], .w = high[0] - low[0], .h = high[1] - low[1] };
+    const is_empty = view.records.items.len == 0 and tape.targets.items.len == 0;
+    view.bounds = if (is_empty) .{} else .{ .x = low[0], .y = low[1], .w = high[0] - low[0], .h = high[1] - low[1] };
+    if (scratch.lifts.items.len != 0 or (index < scene.lifted.items.len and scene.lifted.items[index].hands.items.len != 0)) try endLifts(scene, gpa, tape, scratch, index);
+    // A scroll finds the runs of the view's lifts through the view's own
+    // sources, which hold at least one when its lifts hold a run. Its
+    // capacity holds every run of the steps.
+    if (view.stacking.sources.items.len == 0 and runs != 0) view.stacking.sources.appendAssumeCapacity(position.none);
+}
+
+/// The room one segment that `paintStacked` writes needs: records for every
+/// element and decor, its runs and its sticky elements' runs.
+const Reserve = struct {
+    records: usize,
+    runs: usize,
+    stickies: usize,
+
+    fn ready(reserve: Reserve, gpa: Allocator, segment: *Segment) Allocator.Error!void {
+        try segment.records.ensureTotalCapacity(gpa, reserve.records);
+        try segment.clips.ensureTotalCapacity(gpa, reserve.runs);
+        try segment.stacking.sources.ensureTotalCapacity(gpa, reserve.runs);
+        if (segment.stacking.stickies == null) {
+            const made = try gpa.create(std.ArrayList(Stacking.StickyRun));
+            made.* = .empty;
+            segment.stacking.stickies = made;
+        }
+        try segment.stacking.stickies.?.ensureTotalCapacity(gpa, reserve.stickies);
+    }
+};
+
+/// Where the content box of slot `slot` of `tape` starts, which is where
+/// the view it mounts has its origin.
+fn slotOrigin(tape: *const Tape, slot: u32) Point {
+    const nodes = tape.nodes.slice();
+    const rect = nodes.items(.rect)[slot];
+    const padding = nodes.items(.layout)[slot].padding;
+    return .{ .x = rect.x + padding.left, .y = rect.y + padding.top };
+}
+
+/// Writes to `scratch.proxies` what the views mounted in the slots of
+/// `tape` hand to it, in declaration order, on a tape that the window says
+/// has some, and says that it has none once it has none.
+fn gatherProxies(scene: *const Scene, gpa: Allocator, tape: *const Tape, scratch: *position.Scratch, segments: []const u32) Allocator.Error!void {
+    scratch.proxies.clearRetainingCapacity();
+    if (!scratch.has_lifts) return;
+    const nodes = tape.nodes.slice();
+    for (nodes.items(.kind), nodes.items(.payload), 0..) |kind, payload, n| {
+        if (kind != .slot) continue;
+        const child = segments[payload];
+        if (child >= scene.lifted.items.len) continue;
+        for (scene.lifted.items[child].hands.items, 0..) |hand, i| try scratch.proxies.append(gpa, .{
+            .node = @intCast(n),
+            .z = hand.z,
+            .is_fixed = hand.is_fixed,
+            .segment = hand.segment,
+            .origin = hand.origin,
+            .is_static = hand.is_static,
+            .hand = @intCast(i),
+        });
+    }
+    if (scratch.proxies.items.len == 0) scratch.has_lifts = false;
+}
+
+/// Makes room for what view `index` hands, by the last `plan` of its tape:
+/// a segment for each lift it paints, made once and kept, and its hands.
+/// Called before a paint takes a pointer into `scene.segments`, which a new
+/// segment moves.
+fn readyLifts(scene: *Scene, gpa: Allocator, scratch: *const position.Scratch, index: u32) Allocator.Error!void {
+    const lifts = scratch.lifts.items;
+    if (lifts.len == 0 and index >= scene.lifted.items.len) return;
+    if (scene.lifted.items.len <= index) try scene.lifted.appendNTimes(gpa, .{}, index + 1 - scene.lifted.items.len);
+    var painted: usize = 0;
+    for (lifts) |lift| painted += @intFromBool(!(lift.proxy != position.none and lift.is_fixed));
+    const lifted = &scene.lifted.items[index];
+    try lifted.hands.ensureTotalCapacity(gpa, lifts.len);
+    while (lifted.segments.items.len < painted) {
+        try lifted.segments.ensureUnusedCapacity(gpa, 1);
+        try scene.segments.ensureUnusedCapacity(gpa, 1);
+        try scene.drawn.ensureUnusedCapacity(gpa, 1);
+        const made: u32 = @intCast(scene.segments.items.len);
+        scene.segments.appendAssumeCapacity(.{});
+        // `drawn` keeps one for each segment, as the window keeps it.
+        if (scene.drawn.items.len + 1 == scene.segments.items.len) scene.drawn.appendAssumeCapacity(.{});
+        scene.lifted.items[index].segments.appendAssumeCapacity(made);
+    }
+}
+
+/// Keeps `hand`, with the level and the flags of lift `ordinal` of
+/// `scratch`, as what view `index` hands at that place, and says so in
+/// `scene.is_lift_changed` when it differs from what the view handed there
+/// before.
+fn noteHand(scene: *Scene, index: u32, scratch: *const position.Scratch, ordinal: u32, partial: Hand) void {
+    const lift = scratch.lifts.items[ordinal];
+    var hand = partial;
+    hand.z = lift.z;
+    hand.is_fixed = lift.is_fixed;
+    hand.is_static = lift.is_static;
+    const hands = &scene.lifted.items[index].hands;
+    if (ordinal < hands.items.len) {
+        if (!std.meta.eql(hands.items[ordinal], hand)) scene.is_lift_changed = true;
+        hands.items[ordinal] = hand;
+    } else {
+        hands.appendAssumeCapacity(hand);
+        scene.is_lift_changed = true;
+    }
+}
+
+/// Ends what a paint of view `index` hands: lets go of what it handed past
+/// its lifts now, and of the segments it painted nothing into, and keeps
+/// where the records of the looks inside its own lifts are.
+fn endLifts(scene: *Scene, gpa: Allocator, tape: *Tape, scratch: *const position.Scratch, index: u32) Allocator.Error!void {
+    const lifted = &scene.lifted.items[index];
+    const lifts = scratch.lifts.items;
+    if (lifted.hands.items.len > lifts.len) {
+        lifted.hands.shrinkRetainingCapacity(lifts.len);
+        scene.is_lift_changed = true;
+    }
+    var painted: usize = 0;
+    for (lifts) |lift| painted += @intFromBool(!(lift.proxy != position.none and lift.is_fixed));
+    for (lifted.segments.items[painted..]) |unused| emptyLift(scene, unused);
+    // An element inside a lift has its records in the lift's segment, which
+    // a look rewrites there, and a text or an icon forgets where its
+    // records are, as one inside a plane does.
+    lifted.looks.clearRetainingCapacity();
+    try lifted.looks.ensureTotalCapacity(gpa, tape.targets.items.len);
+    const ends = tape.nodes.items(.end);
+    for (lifts) |lift| {
+        if (lift.proxy != position.none) continue;
+        for (lift.node..ends[lift.node]) |n| forgetHeld(tape, @intCast(n));
+    }
+    for (tape.targets.items, 0..) |*target, i| {
+        for (lifts, lifted.hands.items) |lift, hand| {
+            if (lift.proxy != position.none or target.node < lift.node or target.node >= ends[lift.node]) continue;
+            if (target.flags.hasAny(.looks) and target.record != Tape.Target.no_record) {
+                lifted.looks.appendAssumeCapacity(.{ .target = @intCast(i), .segment = hand.segment, .record = target.record });
+            }
+            target.record = Tape.Target.no_record;
+            break;
+        }
+    }
+}
+
+/// Empties lift segment `index`, which nothing places any more, and damages
+/// where it showed, since no `compose` reaches it to say so.
+fn emptyLift(scene: *Scene, index: u32) void {
+    const segment = &scene.segments.items[index];
+    if (segment.records.items.len == 0 and segment.children.items.len == 0) return;
+    segment.clearRetainingCapacity();
+    segment.bounds = .{};
+    if (scene.has_damage and index < scene.drawn.items.len) {
+        const drawn = &scene.drawn.items[index];
+        scene.damageRect(drawn.covered);
+        drawn.covered = .{};
+        drawn.generation = segment.generation;
+    }
+}
+
+/// Says that view `index` hands nothing any more, for a paint that does not
+/// walk the steps of `position.plan`.
+fn dropHands(scene: *Scene, index: u32) void {
+    if (index >= scene.lifted.items.len or scene.lifted.items[index].hands.items.len == 0) return;
+    dropLifts(scene, index);
+    scene.is_lift_changed = true;
+}
+
+/// Lets go of what the view whose segment is `index` hands, and empties the
+/// segments it painted that into, which it keeps for the next view of its
+/// row: for a view the window destroys, whose parent paints again.
+pub fn dropLifts(scene: *Scene, index: u32) void {
+    if (index >= scene.lifted.items.len) return;
+    const lifted = &scene.lifted.items[index];
+    lifted.hands.clearRetainingCapacity();
+    lifted.looks.clearRetainingCapacity();
+    for (lifted.segments.items) |unused| emptyLift(scene, unused);
+}
+
+/// Readies `tape` to place what a view mounted in one of its slots hands
+/// it, as `Tape.appendPosition` readies a tape that positions an element:
+/// a position scratch, and a list of transforms, empty or not, which takes
+/// the tape to the paint that orders stacking contexts. The window calls it
+/// on the parent of a view whose hands changed, and paints the parent.
+pub fn readyHost(gpa: Allocator, tape: *Tape) Allocator.Error!void {
+    const layout_scratch = tape.layout_scratch orelse made: {
+        const made = try gpa.create(Tape.LayoutScratch);
+        made.* = .{ .gpa = gpa };
+        tape.layout_scratch = made;
+        break :made made;
+    };
+    if (tape.transforms == null) {
+        const made = try gpa.create(std.ArrayList(Tape.Transform));
+        made.* = .empty;
+        tape.transforms = made;
+    }
+    const positions = layout_scratch.position orelse made: {
+        const made = try gpa.create(position.Scratch);
+        made.* = .{ .gpa = gpa };
+        layout_scratch.position = made;
+        break :made made;
+    };
+    positions.has_lifts = true;
+}
+
+/// Places what `proxy` paints in `out` after its records so far, faded by
+/// `alpha`: where the view of its slot has its origin, moved by what the
+/// proxy's origin says. A `fixed` element, which only the root places,
+/// stands against the window along each axis where it does not keep its
+/// static position, and the root's origin is the window's.
+fn placeProxy(gpa: Allocator, tape: *const Tape, out: *Segment, proxy: position.Proxy, alpha: f32) Allocator.Error!?Rect {
+    const at = slotOrigin(tape, proxy.node);
+    var origin: Point = .{ .x = at.x + proxy.origin.x, .y = at.y + proxy.origin.y };
+    if (proxy.is_fixed) {
+        if (!proxy.is_static[0]) origin.x = 0;
+        if (!proxy.is_static[1]) origin.y = 0;
+    }
+    try out.children.ensureUnusedCapacity(gpa, 1);
+    out.children.appendAssumeCapacity(.{ .segment = proxy.segment, .before = @intCast(out.records.items.len), .origin = origin, .opacity = alpha });
+    return null;
 }
 
 /// How deep effect groups nest in a tape that positions an element. One
@@ -1565,8 +1910,8 @@ const StackedGroup = struct {
 
     /// Whether the group's stacking context ends before `step`: a step
     /// that paints an element outside the group's element, opens a run for
-    /// one, closes a run that was open before the group, or starts the top
-    /// layer.
+    /// one, closes a run that was open before the group, starts the top
+    /// layer, or starts or ends what the view hands on.
     fn endsAt(group: StackedGroup, tape: *const Tape, scratch: *const position.Scratch, step: position.Step) bool {
         const node = tape.decors.items[group.decor].node;
         const end = tape.nodes.items(.end)[node];
@@ -1575,8 +1920,11 @@ const StackedGroup = struct {
             .copy => tape.clips.items[step.index].node,
             .sticky => scratch.stickies.items[step.index].node,
             .open => return false,
-            .top => return true,
+            // A lift's segment, the top layer and what is handed on stand
+            // outside every group of the view's segment.
+            .top, .lift_open, .lift_close, .forward => return true,
             .close => return scratch.pending.items.len == group.depth,
+            .lift => scratch.proxies.items[step.index].node,
         };
         return element < node or element >= end;
     }
@@ -3485,20 +3833,30 @@ pub fn intersect(a: Rect, b: Rect) Rect {
     return .{ .x = x, .y = y, .w = @max(@min(a.x + a.w, b.x + b.w) - x, 0), .h = @max(@min(a.y + a.h, b.y + b.h) - y, 0) };
 }
 
-/// Moves the run of clip `index` of a segment to show `placed`, the scroll
-/// offset on device pixels. The records stay as they are, so a renderer
-/// uploads nothing, and the next `compose` places the run anew.
-pub fn moveClip(segment: *Segment, index: u32, placed: Point) void {
-    if (segment.stacking.sources.items.len != 0) return moveStacked(segment, index, placed);
+/// Moves the run of clip `index` of segment `view` to show `placed`, the
+/// scroll offset on device pixels. The records stay as they are, so a
+/// renderer uploads nothing, and the next `compose` places the run anew.
+pub inline fn moveClip(scene: *Scene, view: u32, index: u32, placed: Point) void {
+    const segment = &scene.segments.items[view];
+    if (segment.stacking.sources.items.len != 0) return moveStackedView(scene, view, index, placed);
     // A paint that failed may have left the run out.
     if (index >= segment.clips.items.len) return;
     segment.clips.items[index].origin = .{ .x = -placed.x, .y = -placed.y };
 }
 
-/// `moveClip` for a segment painted in the order of stacking contexts:
-/// moves every run of clip `index`, and the run of each sticky element that
-/// the clip's scroll moves to where css-position-3 section 3.4 keeps it.
-noinline fn moveStacked(segment: *Segment, index: u32, placed: Point) void {
+/// `moveClip` for the segment of view `view` painted in the order of
+/// stacking contexts, and for each segment of what the view hands to the
+/// view around it, whose runs of the view's clips a scroll moves too.
+noinline fn moveStackedView(scene: *Scene, view: u32, index: u32, placed: Point) void {
+    moveStacked(&scene.segments.items[view], index, placed);
+    if (view >= scene.lifted.items.len) return;
+    for (scene.lifted.items[view].segments.items) |lift| moveStacked(&scene.segments.items[lift], index, placed);
+}
+
+/// Moves every run of clip `index` in a segment painted in the order of
+/// stacking contexts, and the run of each sticky element that the clip's
+/// scroll moves to where css-position-3 section 3.4 keeps it.
+fn moveStacked(segment: *Segment, index: u32, placed: Point) void {
     const runs = segment.clips.items;
     const stacking = &segment.stacking;
     // A paint that failed may have left runs out.
@@ -3655,6 +4013,12 @@ pub const Spatial = struct {
     /// For each clip of the view's tape, its run in `runs` when it is inside
     /// a plane, or `Plane.none`.
     clip_runs: std.ArrayList(u32) = .empty,
+    /// Where the record of each element with a look that a plane holds is,
+    /// in the plane segment, by the element's target, in the order of the
+    /// tape's targets. Its target keeps `Tape.Target.no_record`, so that
+    /// whatever reads a record in the view's segment leaves it alone, and
+    /// `looks.apply` finds it here.
+    looks: std.ArrayList(HeldLook) = .empty,
     /// The bounds of the view's segment less its contexts.
     flat_bounds: Rect = .{},
     order: space.Order = .empty,
@@ -3669,10 +4033,64 @@ pub const Spatial = struct {
         spatial.pieces.deinit(gpa);
         spatial.half_planes.deinit(gpa);
         spatial.clip_runs.deinit(gpa);
+        spatial.looks.deinit(gpa);
         spatial.order.deinit(gpa);
         spatial.* = undefined;
     }
 };
+
+/// The record of an element with a look inside a plane.
+pub const HeldLook = struct {
+    /// The element's target, as an index into its tape's `targets`.
+    target: u32,
+    /// Its first record in the plane segment.
+    record: u32,
+};
+
+fn orderHeldLook(target: u32, look: HeldLook) std.math.Order {
+    return std.math.order(target, look.target);
+}
+
+/// The segment that holds the record of target `target` of the view whose
+/// segment is `index`, when a plane of the view or what the view hands to
+/// the view around it holds the target's element, as an index into
+/// `Scene.segments`, and where in that segment the record is. Null when
+/// neither holds it.
+pub fn heldLook(scene: *const Scene, index: u32, target: u32) ?struct { u32, u32 } {
+    if (index < scene.spatial.items.len) {
+        const spatial = &scene.spatial.items[index];
+        if (spatial.segment != Plane.none) {
+            const looks = spatial.looks.items;
+            if (std.sort.binarySearch(HeldLook, looks, target, orderHeldLook)) |found| {
+                if (looks[found].record >= scene.segments.items[spatial.segment].records.items.len) return null;
+                return .{ spatial.segment, looks[found].record };
+            }
+        }
+    }
+    if (index < scene.lifted.items.len) {
+        const looks = scene.lifted.items[index].looks.items;
+        const found = std.sort.binarySearch(LiftedLook, looks, target, orderLiftedLook) orelse return null;
+        const look = looks[found];
+        if (look.record >= scene.segments.items[look.segment].records.items.len) return null;
+        return .{ look.segment, look.record };
+    }
+    return null;
+}
+
+fn orderLiftedLook(target: u32, look: LiftedLook) std.math.Order {
+    return std.math.order(target, look.target);
+}
+
+/// Adds to the damage what segment `held`, which `heldLook` found for the
+/// view whose segment is `index`, showed, after a look rewrote a record in
+/// it: where each 3D context of the view shows, for its plane segment, and
+/// where the segment showed, for one of what the view hands, which no paint
+/// set aside for `compose` to compare.
+pub fn damageHeld(scene: *Scene, index: u32, held: u32) void {
+    if (!scene.has_damage) return;
+    if (index < scene.spatial.items.len and scene.spatial.items[index].segment == held) return damageContexts(scene, index);
+    if (held < scene.drawn.items.len) scene.damageRect(scene.drawn.items[held].covered);
+}
 
 /// `paint` for a tape that declares something of CSS's 3D space. What its
 /// planes hold goes to the view's plane segment, and the view's own segment
@@ -3691,6 +4109,7 @@ noinline fn paintSpatial(
 ) @TypeOf(system.*).Error!void {
     // A scroll moves this segment's runs by their indices again.
     forgetStacking(&scene.segments.items[index]);
+    dropHands(scene, index);
     // What its contexts showed goes, wherever the paint puts them now.
     if (scene.has_damage and index < scene.spatial.items.len) damageContexts(scene, index);
     _ = try prepareTables(tape, scene.scale);
@@ -3826,7 +4245,10 @@ fn paintPlanes(
         .ends = nodes.items(.end),
         .len = nodes.len,
     };
-    while (runs.next(view.records.items.len)) |run| {
+    // A look's record inside a plane is in the plane segment, and a run
+    // that opens or closes a plane leaves `inner_plane` as it finds it for
+    // the element runs that name a record.
+    while (runs.next(if (runs.inner_plane != Tape.Transform.none) held.records.items.len else view.records.items.len)) |run| {
         const is_held = runs.inner_plane != Tape.Transform.none and run.kind != .open_plane;
         const out = if (is_held or run.kind == .close_plane) held else view;
         const first = out.records.items.len;
@@ -3930,8 +4352,8 @@ fn paintPlanes(
         }
     }
     // An element inside a plane has no record in the view's segment for a
-    // look to rewrite.
-    forgetPlanes(tape);
+    // look to rewrite, and the plane segment's record goes to `looks`.
+    try forgetPlanes(gpa, tape, spatial);
     for (tape.targets.items) |target| {
         const rect = rects[target.node];
         low = @min(low, @Vector(2, f32){ rect.x, rect.y });
@@ -4004,15 +4426,22 @@ fn forgetHeld(tape: *Tape, n: u32) void {
 }
 
 /// Forgets the records of the targets inside planes, which a look would
-/// otherwise rewrite in the view's segment.
-fn forgetPlanes(tape: *Tape) void {
+/// otherwise rewrite in the view's segment, and keeps where those with a
+/// look are in the plane segment, in `spatial.looks`.
+fn forgetPlanes(gpa: Allocator, tape: *Tape, spatial: *Spatial) Allocator.Error!void {
     const ends = tape.nodes.items(.end);
     const declared = tape.declaredTransforms();
+    spatial.looks.clearRetainingCapacity();
+    try spatial.looks.ensureTotalCapacity(gpa, tape.targets.items.len);
     var root: usize = 0;
-    for (tape.targets.items) |*target| {
+    for (tape.targets.items, 0..) |*target, i| {
         while (root < declared.len and (declared[root].role != .root or ends[declared[root].node] <= target.node)) root += 1;
         if (root == declared.len) return;
-        if (target.node >= declared[root].node) target.record = Tape.Target.no_record;
+        if (target.node < declared[root].node) continue;
+        if (target.flags.hasAny(.looks) and target.record != Tape.Target.no_record) {
+            spatial.looks.appendAssumeCapacity(.{ .target = @intCast(i), .record = target.record });
+        }
+        target.record = Tape.Target.no_record;
     }
 }
 

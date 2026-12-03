@@ -65,7 +65,10 @@ pub fn refresh(core: *Core, ref: Pointer.Ref) void {
     // left at rest as it left the field's own look. A field's box always
     // has a focus look.
     if (target.key_context == field.context) field.showFocus(core, ref.element);
-    if (apply(core, at, stateOf(core, ref.element))) core.pending.records_patched += 1;
+    const state = stateOf(core, ref.element);
+    // A record that a plane holds, or that the view hands to the view
+    // around it, is in no segment of the view.
+    if (apply(core, at, state) or (target.record == Tape.Target.no_record and applyHeld(core, at, state))) core.pending.records_patched += 1;
 }
 
 /// What the pointer and the keyboard are doing to the element with `key`.
@@ -152,9 +155,10 @@ pub fn apply(core: *Core, at: hit.Hit, state: State) bool {
     const tape = &views.items(.tape)[at.view];
     const target = tape.targets.items[at.target];
     const segment = &core.scene.segments.items[views.items(.segment)[at.view]];
-    // This holds for `no_record`, which an element with no look keeps, and
-    // for the record of a paint that failed before it reached the element
-    // again.
+    // This holds for `no_record`, which an element with no look keeps, as
+    // does one whose record a plane holds, which `refresh` hands to
+    // `applyHeld`, and for the record of a paint that failed before it
+    // reached the element again.
     if (target.record >= segment.records.items.len) return false;
 
     const tinted = target.flags.tints and tintInside(core, at.view, target.node, state);
@@ -171,6 +175,32 @@ pub fn apply(core: *Core, at: hit.Hit, state: State) bool {
         if (recolorTablePart(segment, target, paint, scene.tablePieces(tape, target.node))) |changed| return changed or tinted;
     }
     return scene.repaint(segment, target.record, nodes.items(.rect)[target.node], paint, decor.shadow, decor.gradient, target.alpha) or tinted;
+}
+
+/// `apply` for an element whose record a plane of CSS's 3D space holds, in
+/// its view's plane segment, or what its view hands to the view around it,
+/// in a segment of that, where `scene.heldLook` finds it. Damage covers
+/// where the view's 3D contexts show, since `compose` never places the
+/// plane segment, or where the handed segment showed. Returns false for an
+/// element that neither holds. Out of line, and called from `refresh` when `apply` changed nothing, so
+/// that a look outside every plane pays nothing for it: called from
+/// `apply`, it cost a frame of the benchmark's `sheet hover` 12
+/// instructions more.
+noinline fn applyHeld(core: *Core, at: hit.Hit, state: State) bool {
+    @branchHint(.cold);
+    const views = core.views.slice();
+    const index = views.items(.segment)[at.view];
+    const held, const record = scene.heldLook(&core.scene, index, at.target) orelse return false;
+    const tape = &views.items(.tape)[at.view];
+    const target = tape.targets.items[at.target];
+    const nodes = tape.nodes.slice();
+    const paint = resolve(nodes.items(.paint)[target.node], target, state);
+    const none: Tape.Decor = .{ .node = target.node, .shadow = null, .gradient = null, .opacity = 1 };
+    const base = if (tape.decorOf(target.node)) |found| tape.decors.items[found] else none;
+    const decor = resolveDecor(base, target, state);
+    const is_changed = scene.repaint(&core.scene.segments.items[held], record, nodes.items(.rect)[target.node], paint, decor.shadow, decor.gradient, target.alpha);
+    if (is_changed) scene.damageHeld(&core.scene, index, held);
+    return is_changed;
 }
 
 /// `recolorFragments` for the element of `target` when it is an inline box
@@ -938,4 +968,59 @@ test "a disabled look's color reaches the texts inside the element, over its own
     driver.window.invalidate();
     try driver.settle();
     try testing.expectEqualSlices(Color, &.{ white, white, red }, try glyphColors(driver, &buffer));
+}
+
+/// A panel 100 by 40 turned a quarter about its middle, (50, 20), with a
+/// box 20 by 20 sixty along it, which a turned panel shows from (50, 30) to
+/// (70, 50), and whose hover look turns it from red to green.
+const TurnedButton = struct {
+    pub const Props = struct { runs: *u32 };
+
+    const rest: Color = .rgb(0xff0000);
+    const hover: Color = .rgb(0x00ff00);
+
+    pub fn render(_: *TurnedButton, ui: *Ui, props: Props) !void {
+        props.runs.* += 1;
+        const panel = ui.open(.{ .width = .{ .fixed = 100 }, .height = .{ .fixed = 40 }, .direction = .row, .transform = .rotationZ(std.math.pi / 2.0), .background = .rgb(0x808080) });
+        defer ui.close(panel);
+        ui.close(ui.open(.{
+            .id = .named("button"),
+            .width = .{ .fixed = 20 },
+            .height = .{ .fixed = 20 },
+            .margin = .{ .left = .{ .fixed = 60 } },
+            .background = rest,
+            .hover = .{ .background = hover },
+            .clickable = true,
+        }));
+    }
+};
+
+/// The color of the record that a plane of `driver`'s root view holds for
+/// the hover look's box.
+fn heldColor(driver: *const Harness.Driver) !Color {
+    const core = &driver.window.core;
+    const tape = &core.views.items(.tape)[Core.root];
+    const target: u32 = @intCast(tape.targetOf(1) orelse return error.TestUnexpectedResult);
+    const held, const record = scene.heldLook(&core.scene, core.views.items(.segment)[Core.root], target) orelse return error.TestUnexpectedResult;
+    return core.scene.segments.items[held].records.items[record].color;
+}
+
+test "a hover look on an element inside a turned plane rewrites the plane's record, and runs no body" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var runs: u32 = 0;
+    const driver = try harness.openWindow(TurnedButton, .{ .runs = &runs }, .{ .has_damage = true, .size = .{ .w = 200, .h = 200 } });
+    try testing.expectEqual(TurnedButton.rest, try heldColor(driver));
+    const drawn = &driver.window.core.scene;
+    drawn.damage.clear();
+    // Where the turned panel shows the box, and where its own coordinates
+    // would put it is the panel's gray.
+    try driver.moveTo(.{ .x = 60, .y = 40 });
+    try testing.expectEqual(TurnedButton.hover, try heldColor(driver));
+    try testing.expectEqual(1, runs);
+    try testing.expectEqual(1, driver.lastFrame().stats.records_patched);
+    try testing.expect(drawn.damage.holds(.of(.{ .x = 50, .y = 30, .w = 20, .h = 20 }, drawn.scale, drawn.pixelSize())));
+    try driver.moveTo(.{ .x = 150, .y = 150 });
+    try testing.expectEqual(TurnedButton.rest, try heldColor(driver));
+    try testing.expectEqual(1, runs);
 }
