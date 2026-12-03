@@ -348,11 +348,16 @@ void main() {
             }
         }
         if (record_kind == kind_gradient) {
+            // The line goes across what the border surrounds and reaches
+            // its corners farthest along it. The direction divided by the
+            // line's length goes in `texel_bounds.xy`, where `record.frag`
+            // finds how far along the line each tile past that box starts.
             float angle = float(page) * (6.28318530717959 / angle_steps);
             vec2 direction = vec2(sin(angle), -cos(angle));
-            // The line reaches the corners farthest along it.
-            float line = max(abs(2.0 * half_size.x * direction.x) + abs(2.0 * half_size.y * direction.y), 1e-6);
-            along = dot(corner * frame.scale - center, direction / line) + 0.5;
+            vec2 tile = max(2.0 * inner.zw, 0.0);
+            float line = max(abs(tile.x * direction.x) + abs(tile.y * direction.y), 1e-6);
+            texel_bounds = vec4(direction / line, 0.0, 0.0);
+            along = dot(corner * frame.scale - inner.xy, texel_bounds.xy) + 0.5;
             vec4 end_tint = vec4(end_color.rgb * end_color.a, end_color.a);
             fill_end = end_tint * frame.opacity;
             band_end = (edge + end_tint * (1.0 - edge.a)) * frame.opacity;
@@ -477,10 +482,7 @@ void main() {
         // How far along its line the grown corner is, as for a flat quad.
         // It is affine in the plane, so the rasterizer's interpolation with
         // perspective gives it exactly at each pixel.
-        float angle = float(page) * (6.28318530717959 / angle_steps);
-        vec2 direction = vec2(sin(angle), -cos(angle));
-        float line = max(abs(2.0 * outer.z * direction.x) + abs(2.0 * outer.w * direction.y), 1e-6);
-        along = dot(grown * frame.scale - outer.xy, direction / line) + 0.5;
+        along = dot(grown * frame.scale - inner.xy, texel_bounds.xy) + 0.5;
     }
     cuts = uvec2(frame.plane + 3u, frame.half_planes);
     plane = grown * frame.scale;

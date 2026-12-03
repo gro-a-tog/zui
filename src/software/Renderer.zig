@@ -705,7 +705,7 @@ fn drawRecord(renderer: *Renderer, record: Record, placement: Placement, scale: 
                 return;
             }
             const quad: Quad = .init(record, box, scale);
-            const gradient: Gradient = .init(record, box);
+            const gradient: Gradient = .init(record, box, scale);
             var it = renderer.pixelsInside(box.grown(0.5), clip);
             while (it.next()) |pixel| {
                 renderer.blend(pixel, quad.colorOver(pixel.center, gradient.colorAt(pixel.center)) * opacity);
@@ -827,7 +827,7 @@ fn drawPlaneItem(renderer: *Renderer, scene: *const Scene, item: PlaneItem, plac
                     continue;
                 }
                 const quad: Projected = .init(record);
-                const gradient: Gradient = .init(record, box);
+                const gradient: Gradient = .init(record, box, 1);
                 while (it.next()) |pixel| {
                     const local = planeAt(back, pixel.center) orelse continue;
                     if (!holds(item.half_planes, local.point)) continue;
@@ -1415,35 +1415,67 @@ const Quad = struct {
     }
 };
 
-/// The background of a gradient: its two colors, mixed along its line.
+/// The background of a gradient: its two colors, mixed along its line,
+/// which goes across what the border surrounds and starts again past it at
+/// each multiple of its size, as `scene.Record.Kind.gradient` says.
 const Gradient = struct {
-    /// The center of the record's rectangle, in device pixels.
+    /// The center of what the border surrounds, in the units of the box.
     center: Vec2,
     /// The direction of the line divided by its length, so that the dot
     /// product with a vector from `center` is how far along the line the
     /// vector reaches, as a share of the line.
     step: Vec2,
+    /// The top-left corner and the size of what the border surrounds, the
+    /// tile that repeats.
+    origin: Vec2,
+    tile: Vec2,
+    /// The first and the last tile, from the one at `origin`, that reach
+    /// into the record's rectangle along each axis.
+    first: Vec2,
+    last: Vec2,
     from: Premultiplied,
     to: Premultiplied,
 
-    fn init(record: Record, box: Box) Gradient {
+    fn init(record: Record, box: Box, scale: f32) Gradient {
         const turn: f32 = @as(f32, @floatFromInt(record.page)) / Record.angle_steps;
         const angle = turn * std.math.tau;
         const direction: Vec2 = .{ @sin(angle), -@cos(angle) };
-        const size = box.max - box.min;
+        var widths: [4]f32 = undefined;
+        for (&widths, record.b) |*width, b| width.* = @as(f32, @floatFromInt(b)) / Record.fixed_steps * scale;
+        const top, const right, const bottom, const left = widths;
+        const origin = box.min + @as(Vec2, .{ left, top });
+        // What the border surrounds, which a border wider than the box
+        // turns inside out, as the GPU renderers measure it.
+        const inside = box.max - box.min - @as(Vec2, .{ left + right, top + bottom });
+        const tile = @max(inside, zero2);
         // The line reaches the corners farthest along it.
-        const line = @max(@abs(size[0] * direction[0]) + @abs(size[1] * direction[1]), 1e-6);
+        const line = @max(@abs(tile[0] * direction[0]) + @abs(tile[1] * direction[1]), 1e-6);
+        const safe = @max(tile, @as(Vec2, @splat(1e-6)));
         return .{
-            .center = box.min + size / @as(Vec2, @splat(2)),
+            .center = origin + inside / @as(Vec2, @splat(2)),
             .step = direction / @as(Vec2, @splat(line)),
+            .origin = origin,
+            .tile = tile,
+            .first = -@ceil(@as(Vec2, .{ left, top }) / safe),
+            .last = @ceil(@as(Vec2, .{ right, bottom }) / safe),
             .from = premultiply(record.color),
             .to = premultiply(record.end_color),
         };
     }
 
     fn colorAt(gradient: Gradient, point: Vec2) Premultiplied {
-        const along = std.math.clamp(@reduce(.Add, (point - gradient.center) * gradient.step) + 0.5, 0, 1);
+        const along = std.math.clamp(@reduce(.Add, (point - gradient.center) * gradient.step) + 0.5 - gradient.shiftAt(point), 0, 1);
         return gradient.from + (gradient.to - gradient.from) * splat4(along);
+    }
+
+    /// How far along the line the tile under `point` starts, from the one
+    /// at `origin`.
+    fn shiftAt(gradient: Gradient, point: Vec2) f32 {
+        var tiles: Vec2 = zero2;
+        inline for (0..2) |axis| {
+            if (gradient.tile[axis] > 0) tiles[axis] = std.math.clamp(@floor((point[axis] - gradient.origin[axis]) / gradient.tile[axis]), gradient.first[axis], gradient.last[axis]);
+        }
+        return @reduce(.Add, tiles * gradient.tile * gradient.step);
     }
 };
 

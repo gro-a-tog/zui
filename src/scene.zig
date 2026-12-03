@@ -100,10 +100,13 @@ pub const Record = extern struct {
         /// draws inside its rectangle.
         shadow,
         /// A quad whose background changes along a line from `color` to
-        /// `end_color`. The line runs through the center of the rectangle,
-        /// and its two ends are where lines across it through the corners
-        /// farthest along it cross it. The colors mix with their alpha
-        /// multiplied in.
+        /// `end_color`. The line runs through the center of what the
+        /// border surrounds, the background positioning area of
+        /// css-backgrounds-3 §background-origin, and its two ends are where
+        /// lines across it through the corners of that box farthest along
+        /// it cross it. Under the border the gradient starts again at each
+        /// multiple of that box's size, as §background-repeat tiles an
+        /// image. The colors mix with their alpha multiplied in.
         gradient,
     };
 
@@ -2440,6 +2443,7 @@ fn appendEffect(
     // shadow paints under the border, so the border goes over it.
     const border_apart = has_layers or has_inset or (decor.gradient != null and (!effect.border_styles.isSolid() or effect.border_colors != null));
     const shows = decor.gradient != null or look.background.a != 0 or (has_border and !border_apart);
+    const boxes: layers.Boxes = if (has_layers) layers.Boxes.of(rect, look.radius, look.border_widths, insets).shrunk(bleedInset(look, effect, scene.scale)) else undefined;
     if (always or shows) {
         var quad: Record.Quad = .{
             .rect = rect,
@@ -2448,7 +2452,13 @@ fn appendEffect(
             .border_widths = if (has_layers) .{} else look.border_widths,
             .corner_radii = look.radius,
         };
-        if (has_layers) clipColor(&quad, look, insets, effect.backgrounds[effect.backgrounds.len - 1].clip);
+        if (has_layers) {
+            // css-backgrounds-3 §background-color: the color is clipped
+            // as the bottom layer is.
+            const clip = effect.backgrounds[effect.backgrounds.len - 1].clip;
+            quad.rect = boxes.clipOf(clip);
+            quad.corner_radii = boxes.radiiOf(clip);
+        }
         var record: Record = if (decor.gradient) |linear| .gradient(quad, linear) else .styledQuad(quad, ownStyles(effect, look.border_color));
         if (record.kind == .quad and record.page != 0 and has_border and !border_apart) {
             record.padding = cornerFlags(sideOwners(look, effect, true), 0, effect.border_styles, look.radius);
@@ -2461,7 +2471,6 @@ fn appendEffect(
         appendSides(records, rect, look, effect, false);
     }
     if (has_layers) {
-        const boxes: layers.Boxes = .of(rect, look.radius, look.border_widths, insets);
         if (try layers.append(gpa, records, .{ .target = scene, .atlas = atlas }, boxes, effect.backgrounds)) |layer_rect| {
             drawn = if (drawn) |inside| hull(inside, layer_rect) else layer_rect;
         }
@@ -2504,15 +2513,32 @@ fn appendEffect(
     return drawn;
 }
 
-/// Clips `quad`, the background color of an element with background
-/// layers, to the box that `clip`, the bottom layer's `background-clip`,
-/// names, with that box's corners, as css-backgrounds-3 §background-color
-/// clips the color. The border box keeps the quad as it is.
-fn clipColor(quad: *Record.Quad, look: Tape.Paint, insets: geometry.Edges, clip: style.paint.BoxEdge) void {
-    if (clip == .border_box) return;
-    const boxes: layers.Boxes = .of(quad.rect, look.radius, look.border_widths, insets);
-    quad.rect = boxes.edge(clip);
-    quad.corner_radii = boxes.radiiOf(clip);
+/// How far the background of an element with layers keeps inside its
+/// border box: one device pixel when its corners are round and its border
+/// hides the background's edge, and nothing otherwise, as WebKit's
+/// `BorderEdge::obscuresBackgroundEdge` and `shrinkRectByOneDevicePixel`
+/// decide. A side hides it when it is opaque, drawn whole, and two device
+/// pixels wide or more, five for a double line, at a scale of one or
+/// less. The layers then do not show through the smoothed outer edge of
+/// the border, which a quad that draws its background and its border
+/// together never lets them.
+fn bleedInset(look: Tape.Paint, effect: Tape.Effect, scale: f32) f32 {
+    const r = look.radius;
+    if (!(r.top_left > 0 or r.top_right > 0 or r.bottom_right > 0 or r.bottom_left > 0)) return 0;
+    const least = 2 / (scale * @min(scale, 1));
+    const widths = look.border_widths;
+    const colors = (effect.border_colors orelse style.BorderColors.all(look.border_color)).sides();
+    const styles = effect.border_styles;
+    const sides = [4]style.BorderStyle{ styles.top, styles.right, styles.bottom, styles.left };
+    for ([4]f32{ widths.top, widths.right, widths.bottom, widths.left }, colors, sides) |width, color, side| {
+        if (width < least or color.a != 255) return 0;
+        switch (side) {
+            .solid, .groove, .ridge, .inset, .outset => {},
+            .double => if (width < least * 2.5) return 0,
+            .none, .hidden, .dashed, .dotted => return 0,
+        }
+    }
+    return 1 / scale;
 }
 
 /// The styles of the sides whose color is `color`, the border's own, with

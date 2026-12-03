@@ -49,6 +49,9 @@ pub const Boxes = struct {
     widths: geometry.Edges,
     /// The widths of the padding inside the border.
     padding_widths: geometry.Edges,
+    /// The border box as `background-clip: border-box` clips a layer to
+    /// it, which `shrunk` moves in.
+    border_clip: Rect,
 
     /// The boxes of an element whose border box is `rect`, whose border is
     /// `widths` wide, and whose layout padding, which holds the border, is
@@ -67,7 +70,24 @@ pub const Boxes = struct {
             .radii = radii,
             .widths = widths,
             .padding_widths = padding_widths,
+            .border_clip = rect,
         };
+    }
+
+    /// The boxes with the border box that clips a layer moved in by `by`
+    /// on each side, as WebKit's `BleedAvoidance::ShrinkBackground` keeps
+    /// a background from showing through the smoothed outer edge of an
+    /// opaque border.
+    pub fn shrunk(boxes: Boxes, by: f32) Boxes {
+        var result = boxes;
+        result.border_clip = inset(boxes.border, .all(by));
+        return result;
+    }
+
+    /// The box that a layer whose `background-clip` is `which` is clipped
+    /// to.
+    pub fn clipOf(boxes: Boxes, which: style.paint.BoxEdge) Rect {
+        return if (which == .border_box) boxes.border_clip else boxes.edge(which);
     }
 
     /// One of the boxes, as a layer names it.
@@ -154,7 +174,7 @@ fn waitFor(store: *Store, gpa: Allocator, io: Io, wake: ?*Wake, layer: Backgroun
 /// Appends the records of one layer.
 pub fn appendLayer(gpa: Allocator, records: *std.ArrayList(Record), pictures: Pictures, boxes: Boxes, layer: Background) Allocator.Error!?Rect {
     const area = boxes.edge(layer.origin);
-    const painted = boxes.edge(layer.clip);
+    const painted = boxes.clipOf(layer.clip);
     if (!(painted.w > 0 and painted.h > 0)) return null;
     const radii = boxes.radiiOf(layer.clip);
 

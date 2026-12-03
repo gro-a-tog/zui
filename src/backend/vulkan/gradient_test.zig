@@ -82,7 +82,9 @@ fn layered(comptime image: paint.Image, comptime clip: paint.BoxEdge) [2]zui.sty
 
 /// Rounded boxes with a thick border that shows what is under it, whose
 /// layers are clipped to each box `background-clip` names: two linear
-/// gradients, a conic and a repeating one, turned flat and not.
+/// gradients, a conic and a repeating one, and a plain gradient, which
+/// spans what the border surrounds and starts again under the border,
+/// turned flat and not.
 const Clipped = struct {
     pub const Props = struct { turn: f32 };
 
@@ -96,6 +98,7 @@ const Clipped = struct {
             layered(.{ .conic = .{ .from = 30, .stops = &wheel_stops } }, .border_box),
             layered(.{ .linear = .{ .angle = 45, .stops = &stripe_stops, .repeating = true } }, .border_box),
         };
+        const turn: ?Mat4 = if (props.turn != 0) .rotationZ(props.turn) else null;
         inline for (&cases) |*layers| {
             ui.close(ui.open(.{
                 .width = .{ .fixed = 96 },
@@ -105,9 +108,17 @@ const Clipped = struct {
                 .radius = .all(28),
                 .background = .rgba(0xfde68a80),
                 .backgrounds = layers,
-                .transform = if (props.turn != 0) .rotationZ(props.turn) else null,
+                .transform = turn,
             }));
         }
+        ui.close(ui.open(.{
+            .width = .{ .fixed = 96 },
+            .height = .{ .fixed = 64 },
+            .border = .{ .widths = .{ .top = 6, .right = 14, .bottom = 10, .left = 9 }, .color = .rgba(0x0f172a66) },
+            .radius = .all(28),
+            .gradient = .{ .angle = 135, .from = .rgb(0xef4444), .to = .rgb(0x3b82f6) },
+            .transform = turn,
+        }));
     }
 };
 

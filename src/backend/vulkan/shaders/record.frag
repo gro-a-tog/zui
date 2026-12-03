@@ -235,6 +235,19 @@ float coverageInPlane(vec2 p, vec2 half_size, float radius, vec2 dx, vec2 dy) {
     return min(clamp(0.5 - d / per_pixel, 0.0, 1.0), limit_x * limit_y);
 }
 
+// How far along a gradient's line the tile under the point starts, from
+// the tile that is what the border surrounds. The gradient repeats past
+// that box as css-backgrounds-3 §background-repeat tiles an image, over the
+// tiles that reach into the border box, as `Gradient` in
+// `software/Renderer.zig` finds them. With no border it is 0.
+float tileShift(vec2 at_pixel) {
+    vec2 tile = max(2.0 * inner.zw, 0.0);
+    vec2 safe = max(tile, vec2(1e-6));
+    vec2 tiles = clamp(floor((at_pixel - (inner.xy - inner.zw)) / safe), -ceil(widths.wx / safe), ceil(widths.yz / safe));
+    tiles = mix(vec2(0.0), tiles, greaterThan(tile, vec2(0.0)));
+    return dot(tiles * tile, texel_bounds.xy);
+}
+
 // The share of a pixel that a ramp cut by a corner of its box covers, as
 // `RampShape` in `software/Renderer.zig` measures it: its rectangle with
 // square corners, whose seams cut hard at the pixel's center, within the
@@ -681,8 +694,9 @@ void main() {
         }
         if (record_kind == kind_gradient) {
             // The border over a mix of two colors is the mix of the border
-            // over each.
-            float t = clamp(along, 0.0, 1.0);
+            // over each. Past what the border surrounds, the gradient
+            // starts again at each multiple of its size.
+            float t = clamp(along - tileShift(at_pixel), 0.0, 1.0);
             background = mix(fill, fill_end, t);
             border = mix(band, band_end, t);
         }

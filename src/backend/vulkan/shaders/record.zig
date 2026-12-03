@@ -296,11 +296,16 @@ export fn vertex() callconv(.spirv_vertex) void {
             }
         }
         if (drawn_kind == kind_gradient) {
+            // The line goes across what the border surrounds, and its
+            // direction divided by its length goes in `texel_bounds`, as
+            // `record.vert` puts them.
             const angle = @as(f32, @floatFromInt(page)) * (6.28318530717959 / angle_steps);
             const direction: Vec2 = .{ @sin(angle), -@cos(angle) };
-            const line = @max(@abs(2.0 * half_size[0] * direction[0]) + @abs(2.0 * half_size[1] * direction[1]), 1e-6);
-            const from_center = corner * vec2(frame.scale) - center;
+            const tile = @max(inner_half_size * vec2(2.0), vec2(0.0));
+            const line = @max(@abs(tile[0] * direction[0]) + @abs(tile[1] * direction[1]), 1e-6);
+            const from_center = corner * vec2(frame.scale) - inner_center;
             const step = direction / vec2(line);
+            texel_bounds = .{ step[0], step[1], 0.0, 0.0 };
             along = from_center[0] * step[0] + from_center[1] * step[1] + 0.5;
             const end_tint = premultiplied(record.end_color.*);
             fill_end = end_tint * vec4(frame.opacity);
@@ -437,12 +442,8 @@ export fn vertex() callconv(.spirv_vertex) void {
         grown = exact + (unit * vec2(2.0) - vec2(1.0)) * (vec2(blur) + vec2(0.5) * reach);
     }
     if (drawn_kind == kind_gradient) {
-        const angle = @as(f32, @floatFromInt(page)) * (6.28318530717959 / angle_steps);
-        const direction: Vec2 = .{ @sin(angle), -@cos(angle) };
-        const line = @max(@abs(2.0 * outer[2] * direction[0]) + @abs(2.0 * outer[3] * direction[1]), 1e-6);
-        const from_center = grown * vec2(frame.scale) - Vec2{ outer[0], outer[1] };
-        const step = direction / vec2(line);
-        out.along.* = from_center[0] * step[0] + from_center[1] * step[1] + 0.5;
+        const from_center = grown * vec2(frame.scale) - Vec2{ inner[0], inner[1] };
+        out.along.* = from_center[0] * texel_bounds[0] + from_center[1] * texel_bounds[1] + 0.5;
     }
     out.cuts.* = .{ frame.plane + 3, frame.half_planes };
     out.plane.* = grown * vec2(frame.scale);
@@ -519,7 +520,9 @@ export fn fragment() callconv(.{ .spirv_fragment = .{} }) void {
             border = styledSide(at, background, from_outer, from_inner, width);
         }
         if (kind == kind_gradient) {
-            const t = vec4(clamp(in.along.*, 0.0, 1.0));
+            // Past what the border surrounds, the gradient starts again at
+            // each multiple of its size, as `record.frag` has it.
+            const t = vec4(clamp(in.along.* - tileShift(at, inner, widths, in.texel_bounds.*), 0.0, 1.0));
             background = fill + (in.fill_end.* - fill) * t;
             border = border + (in.band_end.* - border) * t;
         }
@@ -584,6 +587,22 @@ export fn fragment() callconv(.{ .spirv_fragment = .{} }) void {
             pixel.* = image;
         }
     }
+}
+
+/// How far along a gradient's line the tile under the point starts, from
+/// the tile that is what the border surrounds, as `tileShift` of
+/// `record.frag` finds it over the tiles that reach into the border box.
+fn tileShift(at: Vec2, inner: Vec4, widths: Vec4, step: Vec4) f32 {
+    const half_size: Vec2 = .{ inner[2], inner[3] };
+    const tile = @max(half_size * vec2(2.0), vec2(0.0));
+    const safe = @max(tile, vec2(1e-6));
+    const first = -@ceil(Vec2{ widths[3], widths[0] } / safe);
+    const last = @ceil(Vec2{ widths[1], widths[2] } / safe);
+    var tiles = @floor((at - (Vec2{ inner[0], inner[1] } - half_size)) / safe);
+    tiles = @min(@max(tiles, first), last);
+    if (tile[0] <= 0.0) tiles[0] = 0.0;
+    if (tile[1] <= 0.0) tiles[1] = 0.0;
+    return tiles[0] * tile[0] * step[0] + tiles[1] * tile[1] * step[1];
 }
 
 /// The color of a ramp at `at`, as `record.frag` draws it: `record.vert`

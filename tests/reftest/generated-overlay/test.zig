@@ -1,5 +1,5 @@
 //! An empty `content` makes a box with no text, which a sheet read at run
-//! time places over its element and paints with a radial gradient.
+//! time places over its element, turns, and paints with a radial gradient.
 
 const zui = @import("zui");
 
