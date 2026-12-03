@@ -314,3 +314,39 @@ test "a change back while a registered custom property moves reverses it in the 
     try testing.expectEqual(0, examples.rect(&window, .named("page")).w);
     try testing.expect(!window.hasFrameTimers());
 }
+
+/// A page whose element prints the radius of its gradient from `radius`.
+const Ring = struct {
+    pub const Props = struct { radius: *const u32 };
+
+    pub fn render(_: *Ring, ui: *Ui, props: Props) !void {
+        const ring = ui.open(.{ .id = .named("ring"), .classes = classes(&.{"ring"}) });
+        defer ui.close(ring);
+        ui.printCustom(ring, "--r", "{d}px", .{props.radius.*});
+    }
+};
+
+test "an image that reads a custom property of a new value at every frame keeps a bounded number of classes" {
+    var radius: u32 = 1;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Ring, .{ .radius = &radius }, .{
+        .sheet = ".ring { width: 100px; height: 100px; background-image: radial-gradient(circle var(--r) at 50px 50px, #ff0000, transparent) }",
+    });
+    defer window.deinit();
+    const resolver = &window.core.styles.?.resolver;
+    resolver.kept_limit = 8;
+    try window.frame();
+    var most: usize = 0;
+    for (2..40) |next| {
+        radius = @intCast(next);
+        window.invalidate();
+        try window.frame();
+        most = @max(most, resolver.kept.items.len);
+        try testing.expectEqual(0, resolver.forgotten.items.len);
+    }
+    // Past the limit the cascade forgot them and restyled every view, which
+    // kept the class of the value each element reads now.
+    try testing.expect(most <= resolver.kept_limit + 1);
+    try testing.expect(resolver.kept.items.len >= 1);
+    // The ring still draws its gradient.
+    try testing.expect(window.core.views.items(.tape)[0].decorOf(examples.find(&window, .named("ring"))) != null);
+}

@@ -20,7 +20,10 @@
 //! when it holds more than `limit` values, at the start of a restyle, as
 //! `inherit.Groups` forgets its groups. A value that holds the grid's lists
 //! keeps the class it was read from while the sheet stays, since the tape
-//! points into it.
+//! points into it, until more than `kept_limit` are kept: values that change
+//! at every frame, as a transition of a custom property that an image reads
+//! makes them, would keep a class for each. Then the cascade calls `forget`,
+//! restyles every view, and frees the classes with `freeForgotten`.
 //!
 //! Modelled on `query.Units.Scaled`, which resolves a value for an element
 //! from what it measured, with the memo a `std.AutoHashMapUnmanaged` as in
@@ -43,10 +46,15 @@ const Resolver = @This();
 memo: std.AutoHashMapUnmanaged(Key, Outcome) = .empty,
 /// The classes the values that hold the grid's lists were read from.
 kept: std.ArrayList(Rules.OneClass) = .empty,
+/// The classes `forget` took from `kept`, which tapes point into until the
+/// cascade restyled every view.
+forgotten: std.ArrayList(Rules.OneClass) = .empty,
 /// Room for the sheet of one class that a value is read from.
 text: std.ArrayList(u8) = .empty,
 /// How many values the memo keeps before `trim` forgets them all.
 limit: usize = 4096,
+/// How many classes `kept` holds before `isFull`.
+kept_limit: usize = 256,
 
 /// A contextual value, by its index in `Rules.contextual`, and a hash of
 /// what it read of the element.
@@ -83,6 +91,8 @@ pub fn deinit(resolver: *Resolver, gpa: Allocator) void {
     resolver.memo.deinit(gpa);
     for (resolver.kept.items) |*one| one.deinit(gpa);
     resolver.kept.deinit(gpa);
+    resolver.freeForgotten(gpa);
+    resolver.forgotten.deinit(gpa);
     resolver.text.deinit(gpa);
     resolver.* = undefined;
 }
@@ -92,6 +102,27 @@ pub fn reset(resolver: *Resolver, gpa: Allocator) void {
     resolver.memo.clearRetainingCapacity();
     for (resolver.kept.items) |*one| one.deinit(gpa);
     resolver.kept.clearRetainingCapacity();
+}
+
+/// Whether more classes are kept than `kept_limit`, after which the
+/// cascade forgets them.
+pub fn isFull(resolver: *const Resolver) bool {
+    return resolver.kept.items.len > resolver.kept_limit;
+}
+
+/// Forgets every value while the sheet stays, and the classes kept for
+/// them, which tapes point into until the cascade has restyled every view
+/// and calls `freeForgotten`.
+pub fn forget(resolver: *Resolver, gpa: Allocator) Allocator.Error!void {
+    try resolver.forgotten.appendSlice(gpa, resolver.kept.items);
+    resolver.kept.clearRetainingCapacity();
+    resolver.memo.clearRetainingCapacity();
+}
+
+/// Frees the classes that `forget` took, once no tape points into them.
+pub fn freeForgotten(resolver: *Resolver, gpa: Allocator) void {
+    for (resolver.forgotten.items) |*one| one.deinit(gpa);
+    resolver.forgotten.clearRetainingCapacity();
 }
 
 /// Forgets every value once the memo holds more than `limit`, so that

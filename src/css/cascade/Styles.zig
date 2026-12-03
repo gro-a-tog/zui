@@ -929,21 +929,27 @@ pub fn restyle(styles: *Styles, core: *Core) Allocator.Error!void {
     styles.flipped |= styles.followEnvironment(core);
     try styles.matched.input.refresh(core.gpa, core);
     try styles.matched.refresh(core.gpa, core, &styles.rules.index);
-    const is_forgetting = styles.customs.isFull();
+    const is_forgetting = styles.customs.isFull() or styles.resolver.isFull();
     if (is_forgetting) try styles.forgetCustoms(core);
     for (styles.matched.rematched.items) |row| try styles.restyleView(core, row);
-    if (is_forgetting) try styles.restyleAll(core);
+    if (is_forgetting) {
+        try styles.restyleAll(core);
+        styles.resolver.freeForgotten(core.gpa);
+    }
     try styles.followBodies(core);
     if (styles.has_input_change) try styles.followInput(core);
     if (styles.flipped != 0) try styles.restyleReached(core);
     try styles.takeInMotions(core);
 }
 
-/// Forgets the custom properties of every element, once values that
-/// changed from frame to frame have filled the customs, as `Window.render`
-/// forgets the groups. Every view is then restyled, which runs no body.
+/// Forgets the custom properties of every element and the contextual
+/// values computed from them, once values that changed from frame to frame
+/// have filled the customs or the resolver, as `Window.render` forgets the
+/// groups. Every view is then restyled, which runs no body, and the
+/// resolver frees what it forgot.
 fn forgetCustoms(styles: *Styles, core: *Core) Allocator.Error!void {
     try styles.customs.forget(core.gpa, &styles.rules.sheet);
+    try styles.resolver.forget(core.gpa);
     styles.custom_motions.forgetMaps();
     for (styles.views.items) |*view| {
         view.customs.clearRetainingCapacity();
@@ -971,9 +977,10 @@ pub fn stepCustomMotions(styles: *Styles, core: *Core) Allocator.Error!void {
     if (!motions.isMoving()) return;
     const gpa = core.gpa;
     styles.pass +%= 1;
-    if (styles.customs.isFull()) {
+    if (styles.customs.isFull() or styles.resolver.isFull()) {
         try styles.forgetCustoms(core);
         try styles.restyleAll(core);
+        styles.resolver.freeForgotten(gpa);
         return styles.takeInMotions(core);
     }
     var i: usize = 0;
