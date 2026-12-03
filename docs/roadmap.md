@@ -66,6 +66,8 @@ On 2026-12-02 the owner decided that zui has an OpenGL renderer beside Vulkan, b
 
 On 2026-12-02 the owner chose zui's real-world application: a Matrix client like GNOME's Fractal, styled by the Meniscus design language (`github.com/retblast/rshell`, `docs/design/meniscus/`) written as CSS for zui. A real app finds what the examples miss. The app takes no Rust software, so its end-to-end encryption, Olm and Megolm with the keys, verification and backup that Matrix builds on them, is written in Zig on `std.crypto`. No Zig Matrix library exists, and the forge has none. libolm, the C library, was deprecated in July 2024, and vodozemac, which matrix.org recommends, is Rust. The installed std has every primitive Olm needs but AES's CBC mode: X25519, Ed25519, AES-256 with CTR, HMAC-SHA-256, HKDF, PBKDF2 and unpadded base64. The client-server API is HTTPS and JSON, which `std.http.Client` and `std.json` speak, and the forge's `sqlite` and `zig-sqlite3` can hold its store.
 
+On 2026-12-02 the owner also set the bar for that encryption as zui's own: faster than Rust, by enough that the Zig Olm and Megolm are the obvious answer, as zui is beside gpui, Tauri and Electron. vodozemac, matrix.org's Rust implementation, is the rival on every measure, with libolm, the C one, beside it. Like gpui in zui's benchmark, each is built only to be measured against and ships in nothing. The measures are what the built code does: the instructions and time to create an Olm session, to encrypt and decrypt with Olm and with Megolm, to advance a Megolm ratchet far, and the memory a session keeps. The bar for "obvious" is set from the first numbers, as the web milestone's was.
+
 ## Decisions that wait for the owner
 
 | Decision | What is known |
