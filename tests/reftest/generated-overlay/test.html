@@ -12,13 +12,11 @@ body { display: flex; flex-direction: column; align-items: flex-start; }
 </style>
 <style id="sheet">
 /* An empty `content` makes a box with no text, here placed over its
-   element with `position: absolute` and painted with a radial gradient.
-   The box takes no `transform`: zui paints a radial gradient under a
-   rotation as WebKit does not, on any element
-   (.audit/probes/generated-content/README.md). */
+   element with `position: absolute`, turned, and painted with a radial
+   gradient, whose bright center the turn keeps. */
 .page { padding: 30px; }
 .card { position: relative; width: 200px; height: 120px; background-color: #1a5fb4; border-radius: 24px; }
-.card::before { content: ""; position: absolute; left: 30px; top: 20px; width: 100px; height: 50px; border-radius: 50px; background-image: radial-gradient(closest-side, rgba(255, 255, 255, 0.95), rgba(255, 255, 255, 0)); }
+.card::before { content: ""; position: absolute; left: 30px; top: 20px; width: 100px; height: 50px; border-radius: 50px; background-image: radial-gradient(closest-side, rgba(255, 255, 255, 0.95), rgba(255, 255, 255, 0)); transform: rotate(-10deg); }
 </style>
 <div class="page">
   <div class="card"></div>
