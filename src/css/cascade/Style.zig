@@ -1565,8 +1565,10 @@ pub fn nextRecords(
     // An origin alone keeps the record too, as `style.Box.hasTransform` keeps
     // it, so that a transition of `transform` to or from `none` turns about
     // the origin the sheet gives (css-transforms-1 §transform-origin-property).
-    const is_transformed = transforms.transform != null or transforms.transform_style != .flat or transforms.perspective != null or transforms.backface_visibility != .visible or
-        !std.meta.eql(transforms.transform_origin, style.Origin{}) or !std.meta.eql(transforms.perspective_origin, style.Origin{});
+    // A style that sets no property of the group has zui's defaults, which
+    // transform nothing, so most elements stop at the first test.
+    const is_transformed = s.transforms != null and (transforms.transform != null or transforms.transform_style != .flat or transforms.perspective != null or transforms.backface_visibility != .visible or
+        !std.meta.eql(transforms.transform_origin, style.Origin{}) or !std.meta.eql(transforms.perspective_origin, style.Origin{}));
     if (declared_records.transform != null or (is_transformed and has_box)) result.transform = try Records.copyOne(arena, transform);
 
     if (declared_records.clip != null or (clips and has_box)) {
