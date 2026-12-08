@@ -8,7 +8,8 @@
 //! element moved, grew or went runs again, in the same frame where it can.
 //! A view whose elements stayed where it read them runs no body for them,
 //! as a view that read `Ui.inherited` runs again only when what it read
-//! changed. A read stays while each render of its view asks for it.
+//! changed. A read stays while each render of its view asks for it, and
+//! the check forgets one that the last render of its view did not make.
 //!
 //! The reads live in one map by key, as `element_state` keeps its values,
 //! so a steady frame that reads what it read before allocates nothing.
@@ -70,7 +71,10 @@ pub fn read(core: *Core, key: Tape.Key, index: u32, node: u32, is_render: bool) 
 }
 
 /// Finds where each element a body read stands now, and marks to run each
-/// view whose element stands elsewhere. Returns whether it marked one.
+/// view whose element stands elsewhere. Forgets the reads of views that are
+/// gone and those that the last render of their view did not make, here
+/// and not at the end of each body, so that a render pays nothing for
+/// them. Returns whether it marked a view.
 /// Inline, with the work out of line, as `field.place` is, so that a frame
 /// of a window whose bodies read none pays one test of a length.
 pub inline fn check(core: *Core) bool {
@@ -80,9 +84,17 @@ pub inline fn check(core: *Core) bool {
 
 noinline fn checkAll(core: *Core) bool {
     var is_marked = false;
+    const reads = &core.element_rects.reads;
     const views = core.views.slice();
-    for (core.element_rects.reads.keys(), core.element_rects.reads.values()) |key, *entry| {
-        if (!isMounted(core, views, entry.view, entry.view_key)) continue;
+    var i = reads.count();
+    while (i > 0) {
+        i -= 1;
+        const key = reads.keys()[i];
+        const entry = &reads.values()[i];
+        if (!isMounted(core, views, entry.view, entry.view_key) or entry.renders != views.items(.renders)[entry.view]) {
+            reads.swapRemoveAt(i);
+            continue;
+        }
         const now = placedRect(core, entry.view, key, &entry.node);
         if (eql(now, entry.rect)) continue;
         entry.rect = now;
@@ -96,23 +108,6 @@ fn eql(a: ?geometry.Rect, b: ?geometry.Rect) bool {
     const x = a orelse return b == null;
     const y = b orelse return false;
     return x.x == y.x and x.y == y.y and x.w == y.w and x.h == y.h;
-}
-
-/// Forgets the reads of view `index` that the render ending now did not
-/// make, and those of views that are gone. `Window` calls it at the end of
-/// each render of a window whose bodies read any. Out of line, as
-/// `measured_list.sweep` is.
-pub noinline fn sweep(core: *Core, index: u32) void {
-    const reads = &core.element_rects.reads;
-    const views = core.views.slice();
-    var i = reads.count();
-    while (i > 0) {
-        i -= 1;
-        const entry = reads.values()[i];
-        const is_gone = !isMounted(core, views, entry.view, entry.view_key);
-        if (!is_gone and (entry.view != index or entry.renders == views.items(.renders)[index])) continue;
-        reads.swapRemoveAt(i);
-    }
 }
 
 fn isMounted(core: *const Core, views: std.MultiArrayList(view.Record).Slice, index: u32, key: Tape.Key) bool {

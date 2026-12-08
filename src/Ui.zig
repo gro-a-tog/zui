@@ -2009,7 +2009,7 @@ pub fn keyedState(ui: *Ui, comptime T: type, id: Tape.Id, initial: T) element_st
 fn keepState(ui: *Ui, comptime T: type, key: Tape.Key, node: u32, initial: T) element_state.Handle(T) {
     var handle: element_state.Handle(T) = .{ .value = null, .initial = initial, .core = ui.core, .view = ui.current, .view_key = ui.key };
     if (ui.err != null) return handle;
-    handle.value = element_state.keep(ui.core, T, key, ui.current, ui.key, node, ui.mode == .render, initial) catch |err| {
+    handle.value = element_state.keep(ui.core, T, key, ui.current, ui.key, node, initial) catch |err| {
         ui.err = err;
         return handle;
     };

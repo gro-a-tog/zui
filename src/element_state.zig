@@ -91,7 +91,10 @@ pub const Entry = struct {
     /// the same place finds at once. `by_name` for a value kept by a key
     /// the body named.
     node: u32,
-    /// The view's `renders` when its body last asked for it.
+    /// The view's `renders` when the value was last found kept: when its
+    /// body last asked for it, or the sweep last found its element
+    /// declared. A view whose `renders` is still this rendered nothing
+    /// since, so the sweep passes over it.
     renders: u32,
 
     pub const by_name = std.math.maxInt(u32);
@@ -155,9 +158,10 @@ pub fn Handle(comptime T: type) type {
 
 /// The value of type `T` that view `index`, whose key is `view_key`, keeps
 /// under `key`, made from `initial` when it keeps none. `node` is the
-/// element that keeps it, or `Entry.by_name`. A body that renders marks it
-/// as asked for, so that the sweep at the end of the render keeps it.
-pub fn keep(core: *Core, comptime T: type, key: Tape.Key, index: u32, view_key: Tape.Key, node: u32, is_render: bool, initial: T) Allocator.Error!*T {
+/// element that keeps it, or `Entry.by_name`. It marks the value as asked
+/// for in the view's last render, so that the sweep keeps it, which an
+/// event pass may ask too.
+pub fn keep(core: *Core, comptime T: type, key: Tape.Key, index: u32, view_key: Tape.Key, node: u32, initial: T) Allocator.Error!*T {
     const gpa = core.gpa;
     const result = try core.element_states.entries.getOrPut(gpa, key);
     const entry = result.value_ptr;
@@ -171,12 +175,11 @@ pub fn keep(core: *Core, comptime T: type, key: Tape.Key, index: u32, view_key: 
             core.element_states.entries.swapRemoveAt(result.index);
             return err;
         };
-        entry.renders = 0;
     }
     entry.view = index;
     entry.view_key = view_key;
     entry.node = node;
-    if (is_render) entry.renders = core.views.items(.renders)[index];
+    entry.renders = core.views.items(.renders)[index];
     return Instance(T).valueOf(entry.header);
 }
 
@@ -188,13 +191,14 @@ pub fn namedKey(view_key: Tape.Key, id: Tape.Id) Tape.Key {
     return @fromBackingInt(@backingInt(Tape.hashKey(view_key, id, 0)) ^ 0x6a09e667f3bcc909);
 }
 
-/// Frees the values of view `index` that the render ending now did not
-/// keep: one kept by an element its tape no longer declares, or one kept
-/// by a name that the render did not ask for. Frees those of views that
-/// are gone too. `Window` calls it at the end of each render of a window
-/// that keeps any value. Out of line, as `measured_list.sweep` is, so that
-/// the render of a window that keeps none pays only for the test before.
-pub noinline fn sweep(core: *Core, index: u32) void {
+/// Frees each value whose view rendered since the value was last found
+/// kept and did not keep it: one kept by an element its view's tape no
+/// longer declares, or one kept by a name that the last render did not ask
+/// for. Frees those of views that are gone too. `Window` calls it once at
+/// the end of each `render` of a window that keeps any value, and not at
+/// the end of each body, so that a frame pays one test for it however many
+/// bodies run. Out of line, as `measured_list.sweep` is.
+pub noinline fn sweep(core: *Core) void {
     const entries = &core.element_states.entries;
     const views = core.views.slice();
     var i = entries.count();
@@ -203,10 +207,12 @@ pub noinline fn sweep(core: *Core, index: u32) void {
         const entry = &entries.values()[i];
         const is_gone = entry.view >= views.len or views.items(.key)[entry.view] != entry.view_key or core.by_key.get(entry.view_key) != entry.view;
         if (!is_gone) {
-            if (entry.view != index) continue;
-            if (entry.node == Entry.by_name) {
-                if (entry.renders == views.items(.renders)[index]) continue;
-            } else if (isDeclared(&views.items(.tape)[index], entries.keys()[i], &entry.node)) continue;
+            const renders = views.items(.renders)[entry.view];
+            if (entry.renders == renders) continue;
+            if (entry.node != Entry.by_name and isDeclared(&views.items(.tape)[entry.view], entries.keys()[i], &entry.node)) {
+                entry.renders = renders;
+                continue;
+            }
         }
         entry.header.free(core.gpa);
         entries.swapRemoveAt(i);

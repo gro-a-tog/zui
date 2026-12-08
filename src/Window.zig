@@ -844,6 +844,7 @@ pub fn render(core: *Self) Allocator.Error!void {
     const animations = &core.scene.animations;
     if (animations.declared.items.len != 0 or animations.entries.count() != 0) try animation.takeDeclared(core, false);
     if (core.kept.items.len != 0 or core.keep_marks != 0) core.keepUnchanged();
+    if (core.element_states.entries.count() != 0) element_state.sweep(core);
 }
 
 /// How many times `render` runs the bodies at most.
@@ -1066,8 +1067,6 @@ pub fn endRender(core: *Self, index: u32) void {
     }
     if (core.timers.count() != 0) timer.sweep(core, index);
     if (core.lists.states.count() != 0) measured_list.sweep(core, index);
-    if (core.element_states.entries.count() != 0) element_state.sweep(core, index);
-    if (core.element_rects.reads.count() != 0) element_rect.sweep(core, index);
     if (core.removed_keys > core.by_key.capacity() / 2) {
         core.by_key.rehash(KeyContext{});
         core.removed_keys = 0;
