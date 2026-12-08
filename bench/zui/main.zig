@@ -18,6 +18,7 @@ const zui = @import("zui");
 const Baseline = @import("Baseline.zig");
 const Counter = @import("Counter.zig");
 const Samples = @import("Samples.zig");
+const gradients = @import("gradients.zig");
 const grid = @import("grid.zig");
 const paragraph = @import("paragraph.zig");
 const sheet = @import("sheet.zig");
@@ -27,6 +28,7 @@ const usage = "usage: zui-bench <small|large> <rebuild|one-cell|text|scroll> <fr
     "       zui-bench table <frames> <warmup>\n" ++
     "       zui-bench paragraph <cold|warm|unchanged> <frames> <warmup>\n" ++
     "       zui-bench sheet <apply|class|hover> <frames> <warmup>\n" ++
+    "       zui-bench gradients <frames> <warmup>\n" ++
     "       zui-bench check <baseline> [<new baseline> [all|gains]]";
 
 /// The exit code for a variant this program knows of and does not run.
@@ -107,6 +109,13 @@ pub fn main(init: std.process.Init) !void {
         const warmup = std.fmt.parseInt(usize, argv[4], 10) catch fail("{s}", .{usage});
         if (frames == 0) fail("{s}", .{usage});
         return sheet.run(gpa, io, variant, frames, warmup, counter);
+    }
+    if (argv.len > 1 and std.mem.eql(u8, argv[1], "gradients")) {
+        if (argv.len != 4) fail("{s}", .{usage});
+        const frames = std.fmt.parseInt(usize, argv[2], 10) catch fail("{s}", .{usage});
+        const warmup = std.fmt.parseInt(usize, argv[3], 10) catch fail("{s}", .{usage});
+        if (frames == 0) fail("{s}", .{usage});
+        return gradients.run(gpa, io, frames, warmup, counter);
     }
     const args = Args.parse(argv[1..]) catch |err| switch (err) {
         error.Usage => fail("{s}", .{usage}),
@@ -234,10 +243,10 @@ fn measureGrid(gpa: std.mem.Allocator, io: Io, args: Args, meter: Samples.Meter)
     };
 }
 
-/// The frames `check` times of each size of the grid, of the table and of
-/// the paragraph, after a tenth as many to warm up. The grid's are the
-/// ones `bench/run.sh` gives it.
-const check_frames: std.StaticStringMap(usize) = .initComptime(.{ .{ "small", 300 }, .{ "large", 100 }, .{ "table", 300 }, .{ "paragraph", 50 } });
+/// The frames `check` times of each size of the grid, of the table, of the
+/// paragraph and of the gradients, after a tenth as many to warm up. The
+/// grid's are the ones `bench/run.sh` gives it.
+const check_frames: std.StaticStringMap(usize) = .initComptime(.{ .{ "small", 300 }, .{ "large", 100 }, .{ "table", 300 }, .{ "paragraph", 50 }, .{ "gradients", 300 } });
 
 /// What `check` writes as the new baseline: every count it measured, for a
 /// cost a commit means, or each scene's lower count, for a gain, so that a
@@ -304,6 +313,9 @@ fn check(gpa: std.mem.Allocator, io: Io, baseline_path: []const u8, update_path:
             .instructions_per_frame = measured.instructions.?.median,
         });
     }
+    const gradients_frames = check_frames.get("gradients").?;
+    const moved = try gradients.measure(gpa, io, gradients_frames, gradients_frames / 10, meter);
+    try scenes.append(arena, .{ .name = "gradients radius", .instructions_per_frame = moved.instructions.?.median });
     const now: Baseline = .{ .zig_version = builtin.zig_version_string, .cpu = builtin.cpu.model.name, .scenes = scenes.items };
 
     const baseline = try loadBaseline(gpa, io, arena, baseline_path);
@@ -381,6 +393,7 @@ test {
     _ = Baseline;
     _ = Counter;
     _ = Samples;
+    _ = gradients;
     _ = grid;
     _ = paragraph;
     _ = sheet;
