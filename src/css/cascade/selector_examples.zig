@@ -9,6 +9,7 @@ const testing = std.testing;
 const geometry = @import("../../geometry.zig");
 const style = @import("../../style.zig");
 const examples = @import("examples.zig");
+const imports = @import("../imports.zig");
 const Element = examples.Element;
 const Edges = geometry.Edges;
 
@@ -146,4 +147,31 @@ test "every layer of a sheet of more than 1024 keeps its place in the layer orde
     // Of two important declarations, the earlier layer's wins
     // (css-cascade-5 §cascade-layering).
     try testing.expectEqual(style.Length{ .fixed = 8 }, examples.computed(&window, .named("d")).margin_top);
+}
+
+test "the rules of an imported sheet apply in its layer and under its conditions, at the place of the import (css-cascade-5 §at-import)" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, "theme");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "app.css", .data =
+        \\@import "theme/base.css" layer(base);
+        \\@import "theme/narrow.css" (max-width: 1px);
+        \\.a { padding: 1px }
+    });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "theme/base.css", .data =
+        \\@import "sizes.css";
+        \\.a { padding: 9px; margin-top: 2px }
+    });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "theme/sizes.css", .data = ".b { padding: 3px }" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "theme/narrow.css", .data = ".b { padding: 4px }" });
+    const text = try imports.load(testing.allocator, testing.io, tmp.dir, "app.css", null);
+    defer testing.allocator.free(text);
+    var window = try examples.open(&flat, text);
+    defer window.deinit();
+    // The rule in no layer wins over the layered one it follows.
+    try testing.expectEqual(Edges.all(1), examples.computed(&window, .named("a")).padding);
+    try testing.expectEqual(style.Length{ .fixed = 2 }, examples.computed(&window, .named("a")).margin_top);
+    // The sheet that the layered sheet imports, relative to it, and not the
+    // one whose media condition fails.
+    try testing.expectEqual(Edges.all(3), examples.computed(&window, .named("b")).padding);
 }
