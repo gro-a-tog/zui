@@ -1,0 +1,32 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+  span { display: inline; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* A first line in letter spacing breaks where it breaks it, and the
+   lines after it keep the paragraph's spacing. A first letter takes
+   another family, the machine's serif, so the page names Inter for the
+   rest. A first line in capitals has its own page,
+   text-spacing-first-uppercase. */
+.column { padding: 12px; gap: 10px; font-family: Inter }
+.lead { width: 300px }
+.lead::first-line { letter-spacing: 2px; color: #0f766e }
+.drop { width: 300px }
+.drop::first-letter { font-family: serif; font-size: 28px; color: #1d4ed8 }
+.both { width: 300px; color: #334155 }
+.both::first-line { word-spacing: 4px; font-weight: 600 }
+.both::first-letter { font-family: serif; float: left; font-size: 40px; line-height: 40px; padding-right: 4px }
+</style>
+<div class="column">
+<p class="lead">The first line of this paragraph is spaced apart, and the lines after it are not.</p>
+<p class="drop">Once a first letter takes a family of its own, it stands in that face at the start of the line.</p>
+<p class="both">Words on this first line stand wider apart in bold, beside a first letter that floats in serif.</p>
+</div>

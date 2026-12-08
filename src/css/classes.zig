@@ -133,7 +133,7 @@ pub const Class = struct {
     pub const Parts = std.EnumSet(Part);
 
     /// An inherited property, of `text` or of `line`.
-    pub const Inheritable = enum { font, weight, size, line_height, color, text_align, direction };
+    pub const Inheritable = enum { font, weight, size, line_height, color, text_align, direction, spacing };
     pub const Inherits = std.EnumSet(Inheritable);
 
     /// The class with `over` put over it, field by field, as `style.merge`
@@ -459,11 +459,29 @@ pub const Longhands = struct {
     text_underline_offset: ?style.text_decoration.Offset = null,
     text_underline_position: ?style.text_decoration.UnderlinePosition = null,
     text_decoration_skip_ink: ?style.text_decoration.SkipInk = null,
+    /// The spacing and the case of text, which CSS inherits: css-text-3's
+    /// `letter-spacing` (§8.2), `word-spacing` (§8.1), `text-indent`
+    /// (§9.1), `tab-size` (§4.2) and `text-transform` (§2.1). No field of
+    /// the box holds them, and `style.TextSpacing` holds them whole, so the
+    /// cascade composes them, as it composes a decoration.
+    letter_spacing: ?f32 = null,
+    word_spacing: ?style.Distance = null,
+    text_indent: ?style.text_spacing.Indent = null,
+    tab_size: ?style.text_spacing.TabSize = null,
+    text_transform: ?style.text_spacing.Transform = null,
+    /// The family of a font, css-fonts-4's `font-family` (§2.1), which the
+    /// cascade keeps beside the spacing, since no field of the box holds it
+    /// either.
+    font_family: ?text.Family = null,
 
     pub const Name = std.meta.FieldEnum(Longhands);
 
     /// The longhands of a decoration, which no class composes.
     pub const of_decoration = [_]Name{ .text_decoration_line, .text_decoration_style, .text_decoration_color, .text_decoration_thickness, .text_underline_offset, .text_underline_position, .text_decoration_skip_ink };
+
+    /// The longhands of the spacing and the case of text, which no class
+    /// composes.
+    pub const of_spacing = [_]Name{ .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family };
 
     /// The longhands that only a grid container reads.
     pub const of_grid = [_]Name{ .grid_template_columns, .grid_template_rows, .grid_template_areas, .grid_auto_columns, .grid_auto_rows, .grid_auto_flow, .justify_items };
@@ -1410,7 +1428,7 @@ const Builder = struct {
         const entry = &b.entries[class];
         const own = entry.class.text;
         if (!eql(u8, property, "font-size")) if (own.size) |size| {
-            const line_height: ?f64 = if (own.line_height) |lh| (if (lh > 0) lh else null) else null;
+            const line_height: ?f64 = if (own.line_height) |lh| (if (lh != 0) style.line_height.of(lh, size) else null) else null;
             values.font = .{ .size = size, .line_height = if (eql(u8, property, "line-height")) null else line_height };
         };
         if (!eql(u8, property, "color")) {
@@ -1618,6 +1636,8 @@ const Builder = struct {
             }) orelse return false;
         } else if (eql(u8, property, "line-height")) {
             inherited.line_height = if (values.isKeyword("normal")) 0 else values.lineHeight() orelse return false;
+        } else if (applySpacing(entry, property, values)) |done| {
+            return done;
         } else unreachable;
         return true;
     }
@@ -1819,6 +1839,31 @@ const Builder = struct {
             setLonghand(entry, .text_decoration_skip_ink, values.keyword(style.text_decoration.SkipInk, &.{
                 .{ "auto", .auto }, .{ "none", .none }, .{ "all", .all },
             }) orelse return false, at);
+        } else return null;
+        return values.isEnd();
+    }
+
+    /// Reads a property of the spacing and the case of text, as css-text-3
+    /// writes them, into the longhands: `letter-spacing` (§8.2),
+    /// `word-spacing` (§8.1), `text-indent` (§9.1), `tab-size` (§4.2) and
+    /// `text-transform` (§2.1), and css-fonts-4's `font-family` (§2.1),
+    /// which the cascade keeps with them. Returns null when `property` is
+    /// none of them, and false when zui cannot read the value.
+    fn applySpacing(entry: *Entry, property: []const u8, values: *Values) ?bool {
+        const eql = std.mem.eql;
+        const at = values.declaration;
+        if (eql(u8, property, "letter-spacing")) {
+            setLonghand(entry, .letter_spacing, if (values.isKeyword("normal")) 0 else values.signedLength() orelse return false, at);
+        } else if (eql(u8, property, "word-spacing")) {
+            setLonghand(entry, .word_spacing, if (values.isKeyword("normal")) .{} else values.lengthPercentage() orelse return false, at);
+        } else if (eql(u8, property, "text-indent")) {
+            setLonghand(entry, .text_indent, values.textIndent() orelse return false, at);
+        } else if (eql(u8, property, "tab-size")) {
+            setLonghand(entry, .tab_size, values.tabSize() orelse return false, at);
+        } else if (eql(u8, property, "text-transform")) {
+            setLonghand(entry, .text_transform, values.textTransform() orelse return false, at);
+        } else if (eql(u8, property, "font-family")) {
+            setLonghand(entry, .font_family, values.fontFamily() orelse return false, at);
         } else return null;
         return values.isEnd();
     }
@@ -2213,7 +2258,7 @@ const Builder = struct {
         };
         // No field of the box holds a decoration, so the cascade composes
         // it, as `Ui.decorateText` declares one.
-        for (Longhands.of_decoration) |name| switch (name) {
+        for (Longhands.of_decoration ++ Longhands.of_spacing) |name| switch (name) {
             inline else => |tag| if (@field(l, @tagName(tag)) != null) b.skipLonghand(entry, tag),
         };
     }
@@ -2387,6 +2432,7 @@ pub fn cellAlignOf(vertical_align: inline_layout.VerticalAlign) style.VerticalAl
 /// the box alone.
 pub fn longhandsOf(property: []const u8) []const Longhands.Name {
     if (paint_longhands.get(property)) |names| return names;
+    if (spacing_longhands.get(property)) |names| return names;
     const layout = std.meta.stringToEnum(Layout, property) orelse return &.{};
     return switch (layout) {
         .display => &.{.display},
@@ -2481,6 +2527,17 @@ const paint_longhands = std.StaticStringMap([]const Longhands.Name).initComptime
     .{ "text-underline-offset", &[_]Longhands.Name{.text_underline_offset} },
     .{ "text-underline-position", &[_]Longhands.Name{.text_underline_position} },
     .{ "text-decoration-skip-ink", &[_]Longhands.Name{.text_decoration_skip_ink} },
+});
+
+/// The longhands that the properties of the spacing and the case of text
+/// set, as `longhandsOf` reads them.
+const spacing_longhands = std.StaticStringMap([]const Longhands.Name).initComptime(.{
+    .{ "letter-spacing", &[_]Longhands.Name{.letter_spacing} },
+    .{ "word-spacing", &[_]Longhands.Name{.word_spacing} },
+    .{ "text-indent", &[_]Longhands.Name{.text_indent} },
+    .{ "tab-size", &[_]Longhands.Name{.tab_size} },
+    .{ "text-transform", &[_]Longhands.Name{.text_transform} },
+    .{ "font-family", &[_]Longhands.Name{.font_family} },
 });
 
 /// Sets longhand `name` of `entry` from the declaration at `declaration`.
@@ -2878,16 +2935,23 @@ const Values = struct {
     }
 
     /// A `line-height` that is a length or a percentage of the class's own
-    /// font size, in pixels.
+    /// font size, in pixels, or a number, which inherits as the number and
+    /// which `style.line_height` holds below 0 (CSS 2.2 §10.8.1).
     fn lineHeight(v: *Values) ?f32 {
         _ = v.next() orelse return null;
         const basis: ?f64 = if (v.font) |font| font.size else null;
-        const numeric = v.numericOf(css_values.Accepts.length_percentage.nonNegative(), basis) orelse return null;
-        if (numeric.unit == .percent) {
-            v.context = true;
-            return null;
+        const accepts: css_values.Accepts = .{ .numbers = true, .dimension = .length, .percentages = .dimension, .min = 0 };
+        const numeric = v.numericOf(accepts, basis) orelse return null;
+        switch (numeric.unit) {
+            .percent => {
+                v.context = true;
+                return null;
+            },
+            // `line-height: 0` is a number, a line of no height, which the
+            // smallest number that is not 0 stands for, since 0 is `normal`.
+            .number => return style.line_height.times(@max(@as(f32, @floatCast(numeric.value)), std.math.floatTrueMin(f32))),
+            else => return @floatCast(numeric.value),
         }
-        return @floatCast(numeric.value);
     }
 
     /// 1 to 4 lengths, spread over the four sides in CSS's order: top,
@@ -3172,6 +3236,107 @@ const Values = struct {
         const numeric = v.numericOf(.length_percentage, null) orelse return null;
         if (numeric.unit == .percent) return .share(@floatCast(numeric.value / 100));
         return .pixels(@floatCast(numeric.value));
+    }
+
+    /// A `text-indent`: a length or a percentage, with `hanging` and
+    /// `each-line` before or after it, each at most once (css-text-3
+    /// §9.1).
+    fn textIndent(v: *Values) ?style.text_spacing.Indent {
+        var indent: style.text_spacing.Indent = .{};
+        var has_length = false;
+        while (!v.isEnd()) {
+            if (!indent.hanging and v.isKeyword("hanging")) {
+                indent.hanging = true;
+            } else if (!indent.each_line and v.isKeyword("each-line")) {
+                indent.each_line = true;
+            } else {
+                if (has_length) return null;
+                indent.length = v.lengthPercentage() orelse return null;
+                has_length = true;
+            }
+        }
+        return if (has_length) indent else null;
+    }
+
+    /// A `tab-size`: a number of spaces or a length, neither negative
+    /// (css-text-3 §4.2).
+    fn tabSize(v: *Values) ?style.text_spacing.TabSize {
+        _ = v.next() orelse return null;
+        const accepts: css_values.Accepts = .{ .numbers = true, .dimension = .length, .min = 0 };
+        const numeric = v.numericOf(accepts, null) orelse return null;
+        return .{ .amount = @floatCast(numeric.value), .is_length = numeric.unit != .number };
+    }
+
+    /// A `text-transform`: `none`, or a case and `full-width`, each at most
+    /// once and in either order (css-text-3 §2.1). zui reads no
+    /// `full-size-kana` and no `math-auto`.
+    fn textTransform(v: *Values) ?style.text_spacing.Transform {
+        if (v.isKeyword("none")) return .{};
+        var read: style.text_spacing.Transform = .{};
+        while (!v.isEnd()) {
+            if (read.case == .none) if (v.maybeKeyword(style.text_spacing.Case, &.{
+                .{ "uppercase", .uppercase }, .{ "lowercase", .lowercase }, .{ "capitalize", .capitalize },
+            })) |case| {
+                read.case = case;
+                continue;
+            };
+            if (read.full_width or !v.isKeyword("full-width")) return null;
+            read.full_width = true;
+        }
+        return if (read.isNone()) null else read;
+    }
+
+    /// The family that a list of `font-family` (css-fonts-4 §2.1) gives a
+    /// text: the first in the list that every stack has, which is a generic
+    /// family or Inter, which the stack carries. A family by any other name
+    /// is skipped, as one the machine lacks, since a stack knows only the
+    /// names it was given and the sheet cannot ask it. A list with none of
+    /// them gives `sans-serif`, the family a text has by default. Null when
+    /// the list does not read: a name of no identifiers and no string, or
+    /// no comma between two names.
+    fn fontFamily(v: *Values) ?text.Family {
+        var found: ?text.Family = null;
+        while (true) {
+            const first = v.next() orelse return null;
+            const named: ?text.Family = switch (first.tag) {
+                .string => if (unquoted(v.textOf(first))) |name| familyOf(name, false) else null,
+                .ident => named: {
+                    // A name of several identifiers, as `Liberation Serif`,
+                    // is no generic family, and names a family only as one
+                    // identifier does.
+                    var is_one = true;
+                    while (v.peek()) |token| {
+                        if (token.tag != .ident) break;
+                        v.index += 1;
+                        is_one = false;
+                    }
+                    break :named if (is_one) familyOf(v.textOf(first), true) else null;
+                },
+                else => return null,
+            };
+            if (found == null) found = named;
+            if (v.isEnd()) break;
+            if (!v.isAtComma()) return null;
+            v.index += 1;
+        }
+        return found orelse .sans;
+    }
+
+    /// The family `name` gives a stack, or null for one only a stack that
+    /// was given the name could find. A keyword, unquoted, may name a
+    /// generic family, and a quoted name never does (css-fonts-4 §2.1.1).
+    fn familyOf(name: []const u8, is_keyword: bool) ?text.Family {
+        if (std.ascii.eqlIgnoreCase(name, "Inter")) return .named("Inter");
+        if (!is_keyword) return null;
+        const generics = [_]struct { []const u8, text.Family }{
+            .{ "serif", .serif },    .{ "sans-serif", .sans },    .{ "monospace", .mono },
+            .{ "ui-serif", .serif }, .{ "ui-sans-serif", .sans }, .{ "ui-monospace", .mono },
+            .{ "system-ui", .sans },
+        };
+        for (generics) |generic| {
+            if (tokenizer.eqlKeyword(name, generic[0])) return generic[1];
+        }
+        return null;
     }
 
     /// Whether the next token is a length, a percentage or a math function,

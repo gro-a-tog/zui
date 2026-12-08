@@ -46,6 +46,7 @@ test {
     _ = @import("cascade/examples.zig");
     _ = @import("cascade/finish_examples.zig");
     _ = @import("cascade/generated_examples.zig");
+    _ = @import("cascade/text_spacing_examples.zig");
     _ = @import("cascade/typographic_examples.zig");
     _ = @import("cascade/values_examples.zig");
     _ = @import("cascade/variables_examples.zig");

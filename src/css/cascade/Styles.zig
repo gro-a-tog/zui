@@ -136,6 +136,7 @@ const position = @import("../../layout/position.zig");
 const text_element = @import("../../text/element.zig");
 const inline_layout = @import("../../layout/inline.zig");
 const bidi = @import("../../text/bidi.zig");
+const Font = @import("../../text.zig").Font;
 const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
 const Core = @import("../../Window.zig");
@@ -1800,7 +1801,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
                 const slot = styles.sharing.alone();
                 slot.declared = try declared.style(styles.rare.allocator());
                 slot.pointer = null;
-                attach(&slot.declared, attached);
+                try attach(&slot.declared, styles.rare.allocator(), attached);
                 if (takes_align and slot.declared.text_align == .start) slot.declared.text_align = outer_align;
                 break :shared slot;
             } else shared: {
@@ -1824,7 +1825,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
                     try view.followers.append(gpa, .{ .node = node, .states = shared.styled.follows });
                     styles.has_followers = true;
                 }
-                own = ownOf(attached, computed);
+                own = try ownOf(styles.rare.allocator(), core, element, outer, attached, computed);
                 const moves = try styles.motions.resolve(gpa, &styles.rules, shared.applicable.items);
                 if (moves.transition) |list| if (!has_run) try animation.keepBefore(core, row, node, list);
                 if (moves.transition != null or moves.animation != null) try view.motions.append(gpa, .{ .node = node, .transition = moves.transition, .animation = moves.animation, .transform = moves.transform, .starting = moves.starting });
@@ -1870,6 +1871,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
         if (view.handed_direction != was_direction) change = .layout;
     }
     if (extended) change = change.max(firsts_cascade.finish(styles, tape));
+    tape.spacings = core.groups.spacings;
     try view.groups.resize(gpa, nodes.len);
     @memcpy(view.groups.items, groups[0..nodes.len]);
     if (styles.reads.items.len != 0) styles.checkReads(core, row, view.groups.items);
@@ -1960,7 +1962,7 @@ fn shareOrCascade(
     slot.writes_no_record = false;
     slot.declared = try declared.style(styles.rare.allocator());
     if (extended) slot.declared.cursor = cursor;
-    attach(&slot.declared, attached);
+    try attach(&slot.declared, styles.rare.allocator(), attached);
     var up: Parent = .init(styles, core, element, core.groups.get(outer), customs);
     var own: Own = undefined;
     if (extended) {
@@ -2027,7 +2029,7 @@ fn styleGenerated(
     const slot = styles.sharing.alone();
     slot.generation = Sharing.Shared.never;
     slot.declared = try declared.style(styles.rare.allocator());
-    attach(&slot.declared, attached);
+    try attach(&slot.declared, styles.rare.allocator(), attached);
     const conditional = conditionalOf(index, entries);
     const now: Input.States = if (conditional.count() == 0) .empty else styles.matched.input.of(.{ .view = element.view, .node = parent });
     slot.applicable.clearRetainingCapacity();
@@ -2526,7 +2528,7 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
     const fields: style.Box.Attached = if (record) |own| own.attached else .empty;
     var declared_style = try declared.style(styles.rare.allocator());
     if (styles.rules.sets.contains(.cursor)) declared_style.cursor = hit.handleOf(tape, node).cursor;
-    attach(&declared_style, attached);
+    try attach(&declared_style, styles.rare.allocator(), attached);
     const parent = nodes.items(.parent)[node];
     const outer = if (parent == node) core.handed.items[row].group else view.groups.items[parent];
 
@@ -2556,7 +2558,7 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
         applicable = made.shared.applicable.items;
         content = made.content;
         use = made.use;
-        own = ownOf(attached, &styled.computed);
+        own = try ownOf(styles.rare.allocator(), core, element, outer, attached, &styled.computed);
     } else if (entries.len != 0) {
         const conditional = conditionalOf(&styles.rules.index, entries);
         const now: Input.States = if (conditional.count() == 0) .empty else styles.matched.input.of(element);
@@ -2572,7 +2574,7 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
         // The markers of the list items inside read the list style that a
         // state's rule sets.
         if (styles.counters.is_active and styles.counters.hasStatedListStyle(&styles.rules, entries)) return styles.restyleView(core, row);
-        own = ownOf(attached, &styled.computed);
+        own = try ownOf(styles.rare.allocator(), core, element, outer, attached, &styled.computed);
         // An alignment that changed reaches what is inside the element.
         if (view.aligns.items.len > node and styled.computed.text_align != view.aligns.items[node]) return styles.restyleView(core, row);
     } else {
@@ -2733,24 +2735,52 @@ fn hasRun(styles: *const Styles, core: *const Core, row: u32) bool {
 /// Puts over `declared` the inherited properties an element declared
 /// itself, with `Ui.styleText`, which rank as its own fields do. A font's
 /// weight is the weight it declares when it declares no weight of its own.
-fn attach(declared: *Style, attached: style.Inherited) void {
+/// A spacing goes to its rare group, written into `arena`.
+fn attach(declared: *Style, arena: Allocator, attached: style.Inherited) Allocator.Error!void {
     declared.color = attached.color;
     declared.font_size = attached.size;
     declared.font_weight = attached.weight orelse if (attached.font) |font| font.weight else null;
     declared.line_height = attached.line_height;
+    if (attached.spacing) |spacing| try declared.setRare(arena, .text_spacing, .of(spacing.*));
 }
 
-/// What an element hands down over its parent's group: the inherited
-/// properties the cascade computed for it, null where it inherits, and the
-/// font it declared itself, which no sheet sets.
-fn ownOf(attached: style.Inherited, computed: *const Style) style.Inherited {
+/// What the element `element` hands down over its parent's group `outer`:
+/// the inherited properties the cascade computed for it, null where it
+/// inherits, and the font it declared itself, in the family a sheet gives
+/// it. A spacing it computed is written into `arena`, which outlives the
+/// step of the groups that takes it.
+fn ownOf(arena: Allocator, core: *const Core, element: tree.Element, outer: inherit.Group, attached: style.Inherited, computed: *const Style) Allocator.Error!style.Inherited {
+    const text_group = computed.text_spacing;
     return .{
-        .font = attached.font,
+        .font = if (text_group != null and text_group.?.font_family != null) fontInFamily(core, outer, attached.font, text_group.?.font_family.?) else attached.font,
         .weight = computed.font_weight,
         .size = computed.font_size,
         .line_height = computed.line_height,
         .color = computed.color,
+        .spacing = if (text_group != null and text_group.?.isSpacing()) try spacingOf(arena, core, element, outer, text_group.?) else null,
     };
+}
+
+/// The font that an element whose sheet gives it the family `family` hands
+/// down over its parent's group `outer`: the font it declared itself, or
+/// else the one it inherits, in that family. A sheet's family ranks over
+/// the body's, as each property of a sheet ranks over what the element
+/// declared. Out of line, as few sheets set a family.
+noinline fn fontInFamily(core: *const Core, outer: inherit.Group, declared: ?Font, family: @FieldType(Font, "family")) Font {
+    var font = declared orelse core.groups.get(outer).font;
+    font.family = family;
+    return font;
+}
+
+/// The spacing that the element `element` of the spacing group `group`
+/// hands down over its parent's group `outer`, written into `arena`. A
+/// transform it sets follows the case rules of its language. Out of line,
+/// as few elements set a spacing.
+noinline fn spacingOf(arena: Allocator, core: *const Core, element: tree.Element, outer: inherit.Group, group: *const Style.Spacing) Allocator.Error!*const style.TextSpacing {
+    const made = try arena.create(style.TextSpacing);
+    made.* = group.over(core.groups.spacingOf(core.groups.get(outer).spacing));
+    if (group.text_transform != null and made.text_transform.case != .none) made.text_transform.language = Style.Spacing.languageOf(core, element);
+    return made;
 }
 
 /// What the parent of an element computed, which `inherit` takes: the
@@ -2876,7 +2906,7 @@ pub const Parent = struct {
         const proportions = parent.core.font_proportions;
         const font: css_values.Font = switch (property) {
             .font_size => fontOf(around.size, around.line_height, proportions),
-            .line_height => fontOf(size, around.line_height, proportions),
+            .line_height => fontOf(size, style.line_height.of(around.line_height, around.size), proportions),
             else => fontOf(size, line_height, proportions),
         };
         const root: css_values.Font = if (!parent.isRoot())
@@ -2916,19 +2946,20 @@ pub const Parent = struct {
 };
 
 /// The metrics of a font of `size` and `line_height`, 0 for what its
-/// metrics give, with the fallbacks css-values-4 §font-relative-lengths
+/// metrics give and a number as `style.line_height` holds one, with the fallbacks css-values-4 §font-relative-lengths
 /// gives for what the cascade cannot know of a font: an x-height of half
 /// an em, a "0" half an em wide and a "水" an em wide. The height of the
 /// capitals and the line height of `normal` are those `proportions`, the
 /// window's font's, give at `size`, and without them `cap` waits, and so
 /// does `lh` for a line height of `normal`.
 fn fontOf(size: f32, line_height: f32, proportions: ?css_values.Proportions) css_values.Font {
+    const distance = style.line_height.of(line_height, size);
     const font = proportions orelse return .{
         .size = size,
         .x_height = size / 2,
         .zero_advance = size / 2,
         .water_advance = size,
-        .line_height = if (line_height > 0) line_height else null,
+        .line_height = if (distance > 0) distance else null,
     };
     return .{
         .size = size,
@@ -2936,7 +2967,7 @@ fn fontOf(size: f32, line_height: f32, proportions: ?css_values.Proportions) css
         .cap_height = font.cap_height * size,
         .zero_advance = size / 2,
         .water_advance = size,
-        .line_height = if (line_height > 0) line_height else font.normalLineHeight(size),
+        .line_height = if (distance > 0) distance else font.normalLineHeight(size),
     };
 }
 

@@ -1,0 +1,232 @@
+//! The room CSS's spacing puts between the glyphs of a text, in device
+//! pixels: letter spacing after each typographic character unit, word
+//! spacing on each word separator (css-text-3 §8.2 and §8.1), and the stops
+//! a tab advances to (§4.2).
+//!
+//! The system shapes a segment as it would with no spacing, and `apply`
+//! then moves its glyphs apart before `wrap.place` measures them, so that a
+//! row breaks where the spaced text reaches the edge, and a caret and the
+//! glyphs' records read the spaced positions. The stack shapes with its
+//! ligatures, and a ligature that stands for several units takes the
+//! letter spacing of each of them after it, where css-text-3 asks that
+//! letter spacing turn the optional ligatures off.
+//!
+//! Free functions over a slice of glyphs, as std/mem.zig keeps functions
+//! over slices, beside `wrap.place`, which reads the glyphs next.
+
+const std = @import("std");
+const style = @import("../style.zig");
+const text = @import("../text.zig");
+const grapheme = @import("../edit/grapheme.zig");
+const utf8 = @import("../edit/utf8.zig");
+
+/// A text's spacing as the glyphs take it, in device pixels.
+pub const Device = struct {
+    /// Added after each typographic character unit.
+    letter: f32 = 0,
+    /// Added to each word separator, and the share of the separator's own
+    /// advance added to it.
+    word: f32 = 0,
+    word_share: f32 = 0,
+    /// How far apart the tab stops are: in device pixels, or, when
+    /// `tab_spaces` is set, in spaces.
+    tab: f32 = 8,
+    tab_spaces: bool = true,
+
+    /// What `spacing` gives a text at `scale` device pixels to the logical
+    /// pixel.
+    pub fn of(spacing: style.TextSpacing, scale: f32) Device {
+        const tab = spacing.tab_size;
+        return .{
+            .letter = spacing.letter_spacing * scale,
+            .word = spacing.word_spacing.px * scale,
+            .word_share = spacing.word_spacing.percent,
+            .tab = if (tab.is_length) tab.amount * scale else tab.amount,
+            .tab_spaces = !tab.is_length,
+        };
+    }
+
+    /// Whether it moves no glyph: no letter or word spacing, and tabs of
+    /// eight spaces.
+    pub fn isNone(device: Device) bool {
+        return std.meta.eql(device, Device{});
+    }
+
+    /// A hash of it, which the line cache keys a spaced line by beside its
+    /// bytes.
+    pub fn hash(device: Device) u64 {
+        const bits = [_]u32{ @bitCast(device.letter), @bitCast(device.word), @bitCast(device.word_share), @bitCast(device.tab), @intFromBool(device.tab_spaces) };
+        return std.hash.Wyhash.hash(2, std.mem.sliceAsBytes(&bits));
+    }
+
+    /// How far apart the tab stops are in device pixels, where a space is
+    /// `space` wide: with its letter and word spacing, as css-text-3 §4.2
+    /// counts the spaces of a tab.
+    fn tabInterval(device: Device, space: f32) f32 {
+        if (!device.tab_spaces) return device.tab;
+        return device.tab * (space + device.letter + device.word + device.word_share * space);
+    }
+};
+
+/// A space of the font a segment is shaped in: how wide it is, which a
+/// word spacing's share and a tab size in spaces read, and its glyph, which
+/// a tab shows, since a font may draw a box for a tab, which it maps to no
+/// glyph, and a tab is white space.
+pub const Space = struct {
+    advance: f32 = 0,
+    glyph: u32 = 0,
+    font: text.FontId = @fromBackingInt(0),
+};
+
+/// Whether `content` holds a character whose advance `apply` reads from a
+/// space: a tab, or a word separator when `device` takes a share of one.
+pub fn needsSpace(content: []const u8, device: Device) bool {
+    if (std.mem.findScalar(u8, content, '\t') != null) return true;
+    return device.word_share != 0;
+}
+
+/// Moves apart the glyphs of one segment, `content`, as the stack shaped
+/// them: clusters from 0, positions from the segment's start, in the order
+/// of the text. Each typographic character unit, a grapheme cluster, takes
+/// `device.letter` after its last glyph, each word separator its word
+/// spacing, and each tab the room to the next stop past it, counted from
+/// the segment's start, which a row starts at, and shows the glyph of
+/// `space`, a space of the segment's font.
+pub fn apply(content: []const u8, glyphs: []text.ShapedGlyph, device: Device, space_of: Space) void {
+    const space = space_of.advance;
+    const interval = device.tabInterval(space);
+    var shift: f32 = 0;
+    var pen: f32 = 0;
+    var first: usize = 0;
+    while (first < glyphs.len) {
+        const cluster = glyphs[first].cluster;
+        var end = first + 1;
+        while (end < glyphs.len and glyphs[end].cluster == cluster) end += 1;
+        const next = if (end < glyphs.len and glyphs[end].cluster > cluster) glyphs[end].cluster else unitEnd(content, cluster, glyphs[first + 1 ..]);
+        const unit = content[@min(cluster, content.len)..@min(next, content.len)];
+        var advance: f32 = 0;
+        for (glyphs[first..end]) |*glyph| {
+            glyph.x += shift;
+            advance += glyph.advance;
+        }
+        const last = &glyphs[end - 1];
+        var extra: f32 = 0;
+        if (unit.len != 0 and unit[0] == '\t' and interval > 0) {
+            // A tab advances to the next stop, and to the one after it
+            // when the next is closer than half a space.
+            var stop = (@floor(pen / interval) + 1) * interval;
+            if (stop - pen < space / 2) stop += interval;
+            extra = (stop - pen) - advance;
+            for (glyphs[first..end]) |*glyph| {
+                glyph.glyph = space_of.glyph;
+                glyph.font = space_of.font;
+            }
+        } else {
+            if (device.letter != 0) extra += device.letter * @as(f32, @floatFromInt(unitsIn(unit)));
+            const separators = separatorsIn(unit);
+            if (separators != 0) extra += @as(f32, @floatFromInt(separators)) * (device.word + device.word_share * space);
+        }
+        last.advance += extra;
+        shift += extra;
+        pen += advance + extra;
+        first = end;
+    }
+}
+
+/// Where the cluster that starts at byte `cluster` of `content` ends, when
+/// no glyph after it starts a later one: at the next cluster any glyph of
+/// `after` starts, or at the end of the text.
+fn unitEnd(content: []const u8, cluster: u32, after: []const text.ShapedGlyph) u32 {
+    var end: u32 = @intCast(content.len);
+    for (after) |glyph| {
+        if (glyph.cluster > cluster and glyph.cluster < end) end = glyph.cluster;
+    }
+    return end;
+}
+
+/// How many typographic character units `unit` holds: its grapheme
+/// clusters, of which a ligature stands for several.
+fn unitsIn(unit: []const u8) u32 {
+    var count: u32 = 0;
+    var clusters = grapheme.iterator(unit);
+    while (clusters.next()) |_| count += 1;
+    return count;
+}
+
+/// How many word separators `unit` holds, as css-text-3 §8.1 lists them:
+/// the space, the no-break space, the Ethiopic word space, the Aegean word
+/// separators, the Ugaritic word divider and the Phoenician word separator.
+fn separatorsIn(unit: []const u8) u32 {
+    var count: u32 = 0;
+    var at: usize = 0;
+    while (at < unit.len) {
+        const decoded = utf8.decodeFirst(unit[at..]);
+        at += decoded.len;
+        switch (decoded.value) {
+            ' ', 0xa0, 0x1361, 0x10100, 0x10101, 0x1039f, 0x1091f => count += 1,
+            else => {},
+        }
+    }
+    return count;
+}
+
+const testing = std.testing;
+
+/// Glyphs of one byte each, `advance` wide, as a stack with no ligatures
+/// shapes ASCII.
+fn testGlyphs(comptime content: []const u8, comptime advance: f32) [content.len]text.ShapedGlyph {
+    var glyphs: [content.len]text.ShapedGlyph = undefined;
+    for (&glyphs, 0..) |*glyph, index| glyph.* = .{
+        .glyph = content[index],
+        .font = @fromBackingInt(0),
+        .x = advance * @as(f32, @floatFromInt(index)),
+        .y = 0,
+        .advance = advance,
+        .cluster = @intCast(index),
+    };
+    return glyphs;
+}
+
+test apply {
+    var glyphs = testGlyphs("ab c", 10);
+    apply("ab c", &glyphs, .{ .letter = 2, .word = 5 }, .{ .advance = 10 });
+    // Each unit takes 2 after it, and the space 5 more.
+    try testing.expectEqual(12, glyphs[0].advance);
+    try testing.expectEqual(12, glyphs[1].x);
+    try testing.expectEqual(17, glyphs[2].advance);
+    try testing.expectEqual(41, glyphs[3].x);
+}
+
+test "a word spacing's share is of the space's own advance" {
+    var glyphs = testGlyphs("a b", 10);
+    apply("a b", &glyphs, .{ .word_share = 0.5 }, .{ .advance = 10 });
+    try testing.expectEqual(15, glyphs[1].advance);
+    try testing.expectEqual(25, glyphs[2].x);
+}
+
+test "a ligature takes the letter spacing of each unit it stands for" {
+    const glyphs = testGlyphs("fix", 10);
+    // The stack made one glyph of "fi", whose cluster is 0.
+    const shaped = [_]text.ShapedGlyph{ glyphs[0], glyphs[2] };
+    var ligature = shaped;
+    ligature[1].x = 10;
+    ligature[1].cluster = 2;
+    apply("fix", &ligature, .{ .letter = 3 }, .{ .advance = 10 });
+    try testing.expectEqual(16, ligature[0].advance);
+    try testing.expectEqual(16, ligature[1].x);
+}
+
+test "a tab advances to the next stop, counted in spaces with their spacing, or in pixels" {
+    var spaces = testGlyphs("ab\tc", 10);
+    apply("ab\tc", &spaces, .{ .tab = 4 }, .{ .advance = 10, .glyph = ' ' });
+    try testing.expectEqual(20, spaces[2].advance);
+    try testing.expectEqual(40, spaces[3].x);
+    // The tab shows the space's glyph.
+    try testing.expectEqual(' ', spaces[2].glyph);
+    var pixels = testGlyphs("a\tb", 10);
+    apply("a\tb", &pixels, .{ .tab = 15, .tab_spaces = false }, .{ .advance = 12 });
+    // The stop at 15 is closer than half a space of 12 past the pen at 10,
+    // so the tab goes on to 30.
+    try testing.expectEqual(20, pixels[1].advance);
+    try testing.expectEqual(30, pixels[2].x);
+}
