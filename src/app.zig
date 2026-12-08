@@ -95,6 +95,7 @@ const trace = @import("trace.zig");
 const Theme = @import("theme.zig").Theme;
 const windowing = @import("windowing.zig");
 const Core = @import("Window.zig");
+const Session = @import("inspect/Session.zig");
 const FilterElement = @import("style/paint.zig").FilterElement;
 
 /// What `App.run` has done since `init`.
@@ -245,6 +246,9 @@ pub fn App(comptime Backend: type) type {
             corner_radius: f32 = 0,
             /// What the platform was last told to show there.
             shown_backdrop: windowing.Backdrop = .solid,
+            /// The inspector that `App.inspect` started over the window,
+            /// which takes its events first and draws over it.
+            inspector: ?*Session = null,
 
             /// Whether the platform takes a frame of this window now.
             const Pace = enum {
@@ -387,7 +391,8 @@ pub fn App(comptime Backend: type) type {
             /// Runs the views that workers woke since the last drain.
             fn drainWakes(window: *Window, io: Io) !void {
                 var tokens: [input.Wake.capacity]input.Wake.Token = undefined;
-                try window.content.wake(window.queue.drain(io, &tokens));
+                const drained = window.queue.drain(io, &tokens);
+                if (window.inspector) |session| try session.wake(&window.content, drained) else try window.content.wake(drained);
             }
 
             /// Hands the platform what the window's bodies asked of it since
@@ -526,10 +531,25 @@ pub fn App(comptime Backend: type) type {
             return window;
         }
 
+        /// Starts an inspector over `window`, as `inspect.Session` says:
+        /// F12 picks an element and shows why it looks as it does and why
+        /// its view last ran, shift+F12 outlines every box, and the sheet
+        /// file that `options` names, when it names one, restyles the
+        /// window whenever it changes. A window has one inspector at most,
+        /// which goes with it.
+        pub fn inspect(app: *Self, window: *Window, options: Session.Options) !void {
+            if (window.inspector != null) return;
+            const session = try Session.create(app.gpa, app.io, &window.content.core, options);
+            errdefer session.destroy();
+            if (options.sheet_path != null) _ = try session.load(&window.content);
+            window.inspector = session;
+        }
+
         /// Closes `window` and destroys its views. The pointer is invalid
         /// afterwards.
         pub fn closeWindow(app: *Self, window: *Window) void {
             const index = std.mem.findScalar(*Window, app.windows.items, window).?;
+            if (window.inspector) |session| session.destroy();
             window.popups.deinit(app.gpa, &app.platform);
             _ = app.windows.orderedRemove(index);
             // The renderer draws on the platform's surface, so it goes first.
@@ -619,7 +639,7 @@ pub fn App(comptime Backend: type) type {
             // wake closed.
             const window = app.find(envelope.window) orelse return;
             app.stats.events += 1;
-            try window.content.dispatch(envelope.event);
+            if (window.inspector) |session| try session.dispatch(&window.content, envelope.event) else try window.content.dispatch(envelope.event);
             window.showCursor();
             switch (envelope.event) {
                 .frame_ready => window.pace = .ready,
@@ -646,15 +666,16 @@ pub fn App(comptime Backend: type) type {
                     window.pace = .waiting;
                 }
                 if (window.pace != .ready or backend.isSuspended(window.platform)) continue;
-                try window.content.runFrameTimers();
-                if (!window.content.needsFrame()) {
+                if (window.inspector) |session| try session.runFrameTimers(&window.content) else try window.content.runFrameTimers();
+                const is_inspected = if (window.inspector) |session| session.needsFrame() else false;
+                if (!window.content.needsFrame() and !is_inspected) {
                     if (comptime std.meta.hasFn(Backend.Renderer, "needsRedraw")) try redraw(window);
                     continue;
                 }
                 const is_on_present = backend.requestFrameOnPresent(window.platform);
                 const undrawn = window.content.undrawn_frames;
                 if (app.stats.frames == 0) trace.mark("frame-start");
-                try window.content.frame();
+                if (window.inspector) |session| try window.content.frameInspected(session) else try window.content.frame();
                 if (app.stats.frames == 0) trace.mark("frame-end");
                 window.showCursor();
                 const drawn = window.content.core.stats;
@@ -678,6 +699,11 @@ pub fn App(comptime Backend: type) type {
         fn redraw(window: *Window) !void {
             if (!window.content.renderer.needsRedraw()) return;
             const is_on_present = backend.requestFrameOnPresent(window.platform);
+            // The stand-in drew the scene with what an inspector laid over
+            // it, which came off after the draw, so it goes on again.
+            const scene = &window.content.core.scene;
+            if (window.inspector) |session| try session.push(scene);
+            defer if (window.inspector) |session| session.pop(scene);
             trace.mark("gpu/redraw-start");
             try window.content.renderer.redraw();
             trace.mark("gpu/redraw-end");
@@ -688,7 +714,9 @@ pub fn App(comptime Backend: type) type {
         /// are due by then.
         fn runTimers(app: *Self) !void {
             const now = app.now orelse Io.Clock.awake.now(app.io);
-            for (app.windows.items) |window| try window.content.runTimers(now);
+            for (app.windows.items) |window| {
+                if (window.inspector) |session| try session.runTimers(&window.content, now) else try window.content.runTimers(now);
+            }
         }
 
         /// `timeout`, or the first deadline of a window's timers when that
@@ -696,6 +724,9 @@ pub fn App(comptime Backend: type) type {
         fn untilTimer(app: *const Self, timeout: Io.Timeout) Io.Timeout {
             var first: ?Io.Timestamp = null;
             for (app.windows.items) |window| {
+                if (window.inspector) |session| if (session.nextDeadline()) |deadline| {
+                    if (first == null or deadline.nanoseconds < first.?.nanoseconds) first = deadline;
+                };
                 const deadline = window.content.nextDeadline() orelse continue;
                 if (first == null or deadline.nanoseconds < first.?.nanoseconds) first = deadline;
             }
