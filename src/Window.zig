@@ -23,6 +23,8 @@ const backend = @import("backend.zig");
 const cascade = @import("css/cascade.zig");
 const classes = @import("css/classes.zig");
 const desktop = @import("desktop.zig");
+const element_rect = @import("element_rect.zig");
+const element_state = @import("element_state.zig");
 const geometry = @import("geometry.zig");
 const image = @import("image.zig");
 const inherit = @import("inherit.zig");
@@ -161,6 +163,10 @@ wake: ?*input.Wake,
 text_fields: field.Store = .empty,
 /// What zui keeps for each list of rows of different heights.
 lists: measured_list.Store = .empty,
+/// The values the bodies keep with `Ui.elementState` and `Ui.keyedState`.
+element_states: element_state.Store = .empty,
+/// The rectangles the bodies read with `Ui.elementRect`.
+element_rects: element_rect.Store = .empty,
 /// The timers the views declared.
 timers: timer.Queue = .empty,
 /// The window's clock, as whoever drives the window last set it. Its
@@ -356,6 +362,8 @@ pub fn deinit(core: *Self) void {
     core.overlays.deinit(gpa);
     core.text_fields.deinit(gpa);
     core.lists.deinit(gpa);
+    core.element_states.deinit(gpa);
+    core.element_rects.deinit(gpa);
     core.timers.deinit(gpa);
     core.text_input.deinit(gpa);
     core.accessible.deinit(gpa);
@@ -570,13 +578,16 @@ pub fn update(core: *Self, system: anytype) @TypeOf(system.*).Error!bool {
     try core.paint(system);
     if (core.frame == 1) trace.mark("paint");
     // A virtual list that paint found taller, or scrolled while it
-    // rendered, declares the rows it shows now. Should it still lack rows,
-    // the next frame tries again.
+    // rendered, declares the rows it shows now, and a view whose body read
+    // where an element stands that moved reads it again. Should it still
+    // lack rows, or the element move again, the next frame tries again.
+    _ = element_rect.check(core);
     if (core.views.items(.dirty)[root].render) {
         try core.render();
         _ = try core.layoutView(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
         if (core.overlays.is_active) try Layer.sync(core);
         try core.paint(system);
+        _ = element_rect.check(core);
     }
     // An element may have moved out from under the pointer, and paint left
     // every element at rest.
@@ -1055,6 +1066,8 @@ pub fn endRender(core: *Self, index: u32) void {
     }
     if (core.timers.count() != 0) timer.sweep(core, index);
     if (core.lists.states.count() != 0) measured_list.sweep(core, index);
+    if (core.element_states.entries.count() != 0) element_state.sweep(core, index);
+    if (core.element_rects.reads.count() != 0) element_rect.sweep(core, index);
     if (core.removed_keys > core.by_key.capacity() / 2) {
         core.by_key.rehash(KeyContext{});
         core.removed_keys = 0;
