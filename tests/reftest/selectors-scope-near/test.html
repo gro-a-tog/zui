@@ -1,0 +1,30 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Where two scopes set a custom property on one element, the nearer
+   scoping root wins over the order of the rules, and the property's value
+   is what var() reads. A rule straight inside @scope applies to the
+   scoping root. */
+.page { padding: 20px; gap: 16px; flex-direction: row; align-items: flex-start; }
+.light, .dark { padding: 6px; gap: 6px; background-color: #f3f4f6; }
+.box { width: 40px; height: 24px; background-color: var(--tone, #9ca3af); }
+@scope (.dark) {
+  .box { --tone: #111827; }
+}
+@scope (.light) {
+  border: 4px solid #f59e0b;
+  .box { --tone: #f59e0b; }
+}
+</style>
+<div class="page">
+  <div class="light"><div class="dark"><div class="box"></div></div><div class="box"></div></div>
+  <div class="dark"><div class="light"><div class="box"></div></div><div class="box"></div></div>
+  <div class="box"></div>
+</div>
