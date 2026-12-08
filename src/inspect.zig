@@ -89,9 +89,9 @@ pub const Options = struct {
     /// or a mounted view is one level below what holds it. `null` prints
     /// every level.
     max_depth: ?u32 = null,
-    /// Whether each view's line ends with why its body last ran, as the
-    /// window's `runs` keeps it.
-    runs: bool = false,
+    /// The record of why each view's body last ran, as `Session.record`
+    /// gives it, to end each view's line with, or null for none.
+    runs: ?*const Runs = null,
     /// What `origins` explains into: with one, each element's line is
     /// followed by a line for each value of its style that something set,
     /// with what set it. The tree frees nothing of it, so an arena suits
@@ -295,8 +295,8 @@ fn writeView(core: *const Core, options: Options, w: *Writer, views: Rows.Slice,
         .full => try w.print("view {d} key={x:0>16} size={d}x{d}", .{ index, @backingInt(views.items(.key)[index]), size.w, size.h }),
         .rects => try w.print("view {d} size={d}x{d}", .{ index, size.w, size.h }),
     }
-    if (options.runs) {
-        if (core.runs.of(index)) |run| try w.print(" ran: {f}", .{run}) else try w.writeAll(" ran: not recorded");
+    if (options.runs) |runs| {
+        if (runs.of(index)) |run| try w.print(" ran: {f}", .{run}) else try w.writeAll(" ran: not recorded");
     }
     try w.writeByte('\n');
 

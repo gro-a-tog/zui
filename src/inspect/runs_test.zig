@@ -6,7 +6,7 @@ const testing = std.testing;
 const Runs = @import("Runs.zig");
 const Harness = @import("../testing/Harness.zig");
 const Ui = @import("../Ui.zig");
-const view = @import("../view.zig");
+const Tape = @import("../Tape.zig");
 const Core = @import("../Window.zig");
 
 /// A page that mounts one view of each kind the tests need: one with a
@@ -84,20 +84,27 @@ const Counted = struct {
     }
 };
 
-/// The row of the one view of type `V`.
-fn rowOf(core: *const Core, comptime V: type) u32 {
-    const views = core.views.slice();
-    for (views.items(.header), views.items(.key), 0..) |header, key, index| {
-        if (core.by_key.get(key) != @as(u32, @intCast(index))) continue;
-        if (view.Instance(V).owns(header)) return @intCast(index);
-    }
-    unreachable;
+/// The row of the one view of type `V`, whose key is that of the slot
+/// the page mounts it in. Not `view.Instance(V).owns`: these views keep no
+/// state, and a release build folds their `free` functions into one, so
+/// that `owns` takes any of them for each.
+fn rowOf(driver: *const Harness.Driver, comptime V: type) u32 {
+    const id: Tape.Id = .named(switch (V) {
+        Button => "button-view",
+        Hover => "hover-view",
+        Ticking => "ticking-view",
+        Reader => "reader-view",
+        Counted => "counted-view",
+        else => @compileError("the page mounts no " ++ @typeName(V)),
+    });
+    const slot = driver.find(.{ .id = id }) catch unreachable;
+    return driver.window.core.by_key.get(slot.key).?;
 }
 
 /// What the window keeps of the last run of the view of type `V`, whose
 /// root is `Page`.
-fn runOf(core: *const Core, comptime V: type) Runs.Run {
-    return core.runs.of(if (V == Page) Core.root else rowOf(core, V)).?;
+fn runOf(driver: *const Harness.Driver, comptime V: type) Runs.Run {
+    return driver.window.core.runs.of(if (V == Page) Core.root else rowOf(driver, V)).?;
 }
 
 fn expectCauses(run: Runs.Run, expected: []const Runs.Cause) !void {
@@ -114,96 +121,100 @@ const Fixture = struct {
 };
 
 test "a view's first run is new, with the frame it ran in" {
+    if (comptime !Runs.is_hooked) return error.SkipZigTest;
     var fixture: Fixture = .{ .harness = .init(testing.allocator, testing.io, .{}) };
     defer fixture.harness.deinit();
     const driver = try fixture.open();
     const core = &driver.window.core;
-    try expectCauses(runOf(core, Page), &.{.new});
-    try expectCauses(runOf(core, Counted), &.{.new});
-    try testing.expectEqual(core.frame, runOf(core, Counted).frame);
+    try expectCauses(runOf(driver, Page), &.{.new});
+    try expectCauses(runOf(driver, Counted), &.{.new});
+    try testing.expectEqual(core.frame, runOf(driver, Counted).frame);
 }
 
 test "invalidating the root records it as invalidated, and a child whose props changed as props" {
+    if (comptime !Runs.is_hooked) return error.SkipZigTest;
     var fixture: Fixture = .{ .harness = .init(testing.allocator, testing.io, .{}) };
     defer fixture.harness.deinit();
     const driver = try fixture.open();
-    const core = &driver.window.core;
-    const button_frame = runOf(core, Button).frame;
+    const button_frame = runOf(driver, Button).frame;
     fixture.state.count = 7;
     driver.window.invalidate();
     try driver.settle();
-    try expectCauses(runOf(core, Page), &.{.invalidated});
-    try expectCauses(runOf(core, Counted), &.{.props});
+    try expectCauses(runOf(driver, Page), &.{.invalidated});
+    try expectCauses(runOf(driver, Counted), &.{.props});
     // A child whose props stayed did not run, and keeps its first run.
-    try testing.expectEqual(button_frame, runOf(core, Button).frame);
+    try testing.expectEqual(button_frame, runOf(driver, Button).frame);
 }
 
 test "a view under the root that is invalidated runs as invalidated, and the root as the way to it" {
+    if (comptime !Runs.is_hooked) return error.SkipZigTest;
     var fixture: Fixture = .{ .harness = .init(testing.allocator, testing.io, .{}) };
     defer fixture.harness.deinit();
     const driver = try fixture.open();
     const core = &driver.window.core;
-    core.invalidate(rowOf(core, Counted));
+    core.invalidate(rowOf(driver, Counted));
     try driver.settle();
-    try expectCauses(runOf(core, Counted), &.{.invalidated});
-    try expectCauses(runOf(core, Page), &.{.descendant});
+    try expectCauses(runOf(driver, Counted), &.{.invalidated});
+    try expectCauses(runOf(driver, Page), &.{.descendant});
 }
 
 test "a click records the clicked view as an event with what it delivered" {
+    if (comptime !Runs.is_hooked) return error.SkipZigTest;
     var fixture: Fixture = .{ .harness = .init(testing.allocator, testing.io, .{}) };
     defer fixture.harness.deinit();
     const driver = try fixture.open();
     const core = &driver.window.core;
     try driver.click(.{ .id = .named("button") });
-    const run = runOf(core, Button);
+    const run = runOf(driver, Button);
     try expectCauses(run, &.{.event});
     try testing.expectEqual(.click, run.delivery.?);
     try testing.expectEqual(core.frame, run.frame);
-    try expectCauses(runOf(core, Page), &.{.descendant});
+    try expectCauses(runOf(driver, Page), &.{.descendant});
 }
 
 test "a worker's wake records the woken view as a wake" {
+    if (comptime !Runs.is_hooked) return error.SkipZigTest;
     var fixture: Fixture = .{ .harness = .init(testing.allocator, testing.io, .{}) };
     defer fixture.harness.deinit();
     const driver = try fixture.open();
     const core = &driver.window.core;
-    const key = core.views.items(.key)[rowOf(core, Ticking)];
+    const key = core.views.items(.key)[rowOf(driver, Ticking)];
     try driver.window.wake(.{ .tokens = &.{@fromBackingInt(@backingInt(key))} });
     try driver.settle();
-    const run = runOf(core, Ticking);
+    const run = runOf(driver, Ticking);
     try expectCauses(run, &.{.wake});
     try testing.expectEqual(.wake, run.delivery.?);
 }
 
 test "a timer that comes due records its view as a timer" {
+    if (comptime !Runs.is_hooked) return error.SkipZigTest;
     var fixture: Fixture = .{ .harness = .init(testing.allocator, testing.io, .{}) };
     defer fixture.harness.deinit();
     const driver = try fixture.open();
-    const core = &driver.window.core;
     try fixture.harness.advance(.fromMilliseconds(150));
-    const run = runOf(core, Ticking);
+    const run = runOf(driver, Ticking);
     try expectCauses(run, &.{.timer});
     try testing.expectEqual(.timer, run.delivery.?);
 }
 
 test "a hover over an element whose body asked about it records the view as watched" {
+    if (comptime !Runs.is_hooked) return error.SkipZigTest;
     var fixture: Fixture = .{ .harness = .init(testing.allocator, testing.io, .{}) };
     defer fixture.harness.deinit();
     const driver = try fixture.open();
-    const core = &driver.window.core;
     try driver.hover(.{ .id = .named("hover") });
-    try expectCauses(runOf(core, Hover), &.{.watched});
+    try expectCauses(runOf(driver, Hover), &.{.watched});
 }
 
 test "a change of what a slot hands down records the view that read it as inherited" {
+    if (comptime !Runs.is_hooked) return error.SkipZigTest;
     var fixture: Fixture = .{ .harness = .init(testing.allocator, testing.io, .{}) };
     defer fixture.harness.deinit();
     const driver = try fixture.open();
-    const core = &driver.window.core;
     fixture.state.size = 20;
     driver.window.invalidate();
     try driver.settle();
-    try expectCauses(runOf(core, Reader), &.{.inherited});
+    try expectCauses(runOf(driver, Reader), &.{.inherited});
 }
 
 test "a record that observes the window finds what an event, a wake and the app marked, as a build without the window's hooks does" {
@@ -224,18 +235,18 @@ test "a record that observes the window finds what an event, a wake and the app 
     try observed.observe(testing.allocator, core, .event, .click);
     try driver.settle();
     observed.scan(core);
-    try testing.expectEqual(Runs.Causes.initOne(.event), observed.of(rowOf(core, Button)).?.causes);
-    try testing.expectEqual(.click, observed.of(rowOf(core, Button)).?.delivery.?);
+    try testing.expectEqual(Runs.Causes.initOne(.event), observed.of(rowOf(driver, Button)).?.causes);
+    try testing.expectEqual(.click, observed.of(rowOf(driver, Button)).?.delivery.?);
     try testing.expectEqual(Runs.Causes.initOne(.descendant), observed.of(Core.root).?.causes);
 
     // A wake.
-    const key = core.views.items(.key)[rowOf(core, Ticking)];
+    const key = core.views.items(.key)[rowOf(driver, Ticking)];
     try observed.observe(testing.allocator, core, .invalidated, null);
     try driver.window.wake(.{ .tokens = &.{@fromBackingInt(@backingInt(key))} });
     try observed.observe(testing.allocator, core, .wake, .wake);
     try driver.settle();
     observed.scan(core);
-    try testing.expectEqual(Runs.Causes.initOne(.wake), observed.of(rowOf(core, Ticking)).?.causes);
+    try testing.expectEqual(Runs.Causes.initOne(.wake), observed.of(rowOf(driver, Ticking)).?.causes);
 
     // What the app marked between the events, and a child whose props
     // changed.
@@ -245,7 +256,7 @@ test "a record that observes the window finds what an event, a wake and the app 
     try driver.settle();
     observed.scan(core);
     try testing.expectEqual(Runs.Causes.initOne(.invalidated), observed.of(Core.root).?.causes);
-    try testing.expectEqual(Runs.Causes.initOne(.props), observed.of(rowOf(core, Counted)).?.causes);
+    try testing.expectEqual(Runs.Causes.initOne(.props), observed.of(rowOf(driver, Counted)).?.causes);
 }
 
 test "a run prints its frame and causes" {

@@ -126,12 +126,14 @@ test "an inherited value names the ancestor it comes from, whose value names the
 }
 
 test "the tree prints why each view ran beside it, and what set each value beside each element" {
+    // Only a debug build's window keeps why each view ran by itself.
+    if (comptime !inspect.Runs.is_hooked) return error.SkipZigTest;
     var harness: Harness = .init(testing.allocator, testing.io, .{});
     defer harness.deinit();
     const driver = try harness.openWindow(Card, .{}, .{ .sheet = sheet });
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
-    const printed = try arena.allocator().print("{f}", .{inspect.tree(&driver.window.core, .{ .runs = true, .origins = arena.allocator() })});
+    const printed = try arena.allocator().print("{f}", .{inspect.tree(&driver.window.core, .{ .runs = &driver.window.core.runs, .origins = arena.allocator() })});
     try testing.expect(std.mem.find(u8, printed, " ran: frame 1: new\n") != null);
     try testing.expect(std.mem.find(u8, printed, "background-color from background-color: #00ff00  line 5  #title\n") != null);
     try testing.expect(std.mem.find(u8, printed, "padding-top from the element's own field (Zig)\n") != null);

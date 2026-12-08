@@ -24,7 +24,6 @@
 //! lists of std/array_list.zig for the rest.
 
 const std = @import("std");
-const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const geometry = @import("../geometry.zig");
@@ -67,6 +66,9 @@ marks: std.ArrayList(scene.Record) = .empty,
 marks_generation: u32 = 0,
 /// The sheet file the session watches, or null.
 sheet: ?SheetFile = null,
+/// Why each view of the window last ran, which the session keeps in a
+/// build whose window does not keep it.
+runs: Runs.InSession = Runs.in_session,
 /// Whether what the session draws changed since the window last drew.
 is_changed: bool = true,
 /// Whether the panel's body has to run again.
@@ -132,7 +134,7 @@ pub fn create(gpa: Allocator, io: Io, core: *Core, options: Options) !*Session {
     errdefer session.arena.deinit();
     session.panel = try .init(gpa, io, Panel, .{ .session = session }, .{ .size = sizeOf(session.panelRect(core.scene.viewport)), .scale = core.scene.scale });
     errdefer session.panel.deinit();
-    try core.runs.start(gpa, core);
+    if (comptime Runs.is_hooked) try core.runs.start(gpa, core) else try session.runs.start(gpa, core);
     if (options.sheet_path) |path| session.sheet = .init(.cwd(), path);
     return session;
 }
@@ -144,6 +146,7 @@ pub fn destroy(session: *Session) void {
     session.marks.deinit(gpa);
     session.pushed.deinit(gpa);
     if (session.sheet) |*file| file.deinit(gpa);
+    if (comptime !Runs.is_hooked) session.runs.deinit(gpa);
     gpa.destroy(session);
 }
 
@@ -192,7 +195,13 @@ pub fn runFrameTimers(session: *Session, window: anytype) !void {
 /// call, in a build where the window does not note them itself.
 pub fn observe(session: *Session, core: *Core, cause: Runs.Cause, delivery: ?Runs.Delivery) Allocator.Error!void {
     if (comptime Runs.is_hooked) return;
-    try core.runs.observe(session.gpa, core, cause, delivery);
+    try session.runs.observe(session.gpa, core, cause, delivery);
+}
+
+/// The record of why each view of `core` last ran: the window's own in a
+/// debug build, and the session's in any other.
+pub fn record(session: *const Session, core: *const Core) *const Runs {
+    return if (comptime Runs.is_hooked) &core.runs else &session.runs;
 }
 
 /// The kind of event pass `event` runs, as far as the record says it.
@@ -292,7 +301,7 @@ pub fn nextDeadline(session: *const Session) ?Io.Timestamp {
 /// it changed. `system` is the window's text system.
 pub fn update(session: *Session, core: *Core, system: anytype, is_window_changed: bool) !bool {
     // A debug build's window keeps the record after every render.
-    if (comptime builtin.mode != .debug) core.runs.scan(core);
+    if (comptime !Runs.is_hooked) session.runs.scan(core);
     const is_drawn = session.is_picking or session.is_outlined;
     if (!is_drawn and !session.was_drawn) {
         session.is_changed = false;

@@ -119,9 +119,9 @@ frame: u32 = 0,
 atlas_generation: u32 = 0,
 /// What the last `update` did.
 stats: FrameStats = .{},
-/// Why each view's body last ran, which a debug build and an inspector
-/// keep.
-runs: Runs = .{},
+/// Why each view's body last ran, which a debug build keeps here and any
+/// other only in an inspector's session.
+runs: Runs.InWindow = Runs.in_window,
 /// Where the pointer is and which elements it is on.
 pointer: Pointer = .empty,
 /// What events did since the last `update`, which the next one reports.
@@ -366,7 +366,7 @@ pub fn deinit(core: *Self) void {
     core.accessible.deinit(gpa);
     core.picked.deinit(gpa);
     core.exchange.deinit(gpa);
-    core.runs.deinit(gpa);
+    if (comptime Runs.is_hooked) core.runs.deinit(gpa);
     core.* = undefined;
 }
 

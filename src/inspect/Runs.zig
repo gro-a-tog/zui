@@ -52,6 +52,19 @@ inner: std.bit_set.Dynamic = .{},
 /// hold no code for the record.
 pub const is_hooked = builtin.mode == .debug;
 
+/// What a window keeps of the record: the record in a debug build, where
+/// the window notes each run, and nothing in any other, where a session
+/// keeps its own, so that a window no inspector looks at keeps the size it
+/// had. `std.heap.DebugAllocator` keeps a field only in the builds that use
+/// it the same way.
+pub const InWindow = if (is_hooked) Runs else void;
+pub const in_window: InWindow = if (is_hooked) .{} else {};
+
+/// What a session keeps of the record: nothing in a debug build, where the
+/// window keeps it, and the record in any other.
+pub const InSession = if (is_hooked) void else Runs;
+pub const in_session: InSession = if (is_hooked) {} else .{};
+
 /// Why a body ran.
 pub const Cause = enum {
     /// Its parent mounted it for the first time.

@@ -63,7 +63,7 @@ pub const Panel = struct {
             return;
         };
         writeBox(ui, core, element, session.selected != null);
-        try writeView(ui, core, element);
+        try writeView(ui, session, core, element);
         try writeStyle(ui, session, core, element);
     }
 };
@@ -85,10 +85,10 @@ fn writeBox(ui: *Ui, core: *const Core, element: tree.Element, is_selected: bool
     } else ui.write("margin 0 0 0 0", .{});
 }
 
-fn writeView(ui: *Ui, core: *const Core, element: tree.Element) !void {
+fn writeView(ui: *Ui, session: *const Session, core: *const Core, element: tree.Element) !void {
     const views = core.views.slice();
     ui.print("view {d}  key {x:0>16}  mounted by view {d}", .{ element.view, @backingInt(views.items(.key)[element.view]), views.items(.parent)[element.view] }, .{ .color = look.heading });
-    if (core.runs.of(element.view)) |run| {
+    if (session.record(core).of(element.view)) |run| {
         ui.print("last ran in {f}; the window is at frame {d}", .{ run, core.frame }, .{ .width = .fill, .wrap = .words });
     } else ui.write("why it last ran is not recorded", .{ .color = look.muted });
 }
