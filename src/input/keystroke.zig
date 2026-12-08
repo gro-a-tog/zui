@@ -26,8 +26,9 @@ pub const Error = union(enum) {
 /// Parses modifiers joined by `+` and then a key: `escape`, `ctrl+d`,
 /// `ctrl+shift+tab`, `ctrl++`.
 ///
-/// A modifier is the name of a field of `input.Mods`. A key is the name of
-/// an `input.Key`, or one character, which is the key that types it.
+/// A modifier is the name of a field of `input.Mods` that is no lock. A key
+/// is the name of an `input.Key`, or one character, which is the key that
+/// types it.
 pub fn parse(text: []const u8) Result {
     var mods: input.Mods = .{};
     var rest = text;
@@ -49,8 +50,9 @@ pub fn parse(text: []const u8) Result {
 fn setModifier(mods: *input.Mods, name: []const u8) bool {
     const info = @typeInfo(input.Mods).@"struct";
     inline for (info.field_names, info.field_types) |field_name, Field| {
-        // The padding field is no modifier.
-        if (Field == bool and std.mem.eql(u8, field_name, name)) {
+        // The padding is no modifier, and a binding holds no lock.
+        const is_modifier = comptime Field == bool and !std.mem.endsWith(u8, field_name, "_lock");
+        if (is_modifier and std.mem.eql(u8, field_name, name)) {
             @field(mods, field_name) = true;
             return true;
         }
@@ -124,5 +126,6 @@ test "a failure holds the part that is wrong" {
     // The padding of `input.Mods` and the functions of `input.Key` have
     // names too, and none of them is a modifier or a key.
     try std.testing.expectEqualStrings("_", parse("_+d").failure.unknown_modifier);
+    try std.testing.expectEqualStrings("caps_lock", parse("caps_lock+d").failure.unknown_modifier);
     try std.testing.expectEqualStrings("char", parse("char").failure.unknown_key);
 }
