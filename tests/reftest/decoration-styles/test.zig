@@ -3,8 +3,6 @@
 
 const zui = @import("zui");
 
-pub const known_difference = "zui draws a wave as a quad for each column of device pixels, whose edges antialias by distance where Skia covers the stroked curve by area, which leaves two pixels of the wave's lower edge apart, as .audit/probes/text-decoration/README.md says.";
-
 pub fn declare(ui: *zui.Ui) void {
     const column = ui.open(.{ .padding = .all(12), .gap = 10 });
     defer ui.close(column);

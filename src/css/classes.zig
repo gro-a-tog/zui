@@ -500,8 +500,12 @@ pub const Repeats = struct {
 
 /// The layers that the lists of css-backgrounds-3 §layering make, one for
 /// each image, each taking the next of each other list, which repeats as
-/// often as the images need, into `out`, which has room for them.
-/// `origin` is the box a layer is placed in where no list says.
+/// often as the images need, into `out`, which has room for them, as
+/// `std.fmt.bufPrint` returns what it wrote of its buffer. A layer of
+/// `none` keeps its place among the others until each takes its values,
+/// and then only the bottom one stays, for its clip, as
+/// `withoutBlankLayers` says. `origin` is the box a layer is placed in
+/// where no list says.
 pub fn layersOf(
     out: []style.Background,
     images: []const style.paint.Image,
@@ -524,7 +528,26 @@ pub fn layersOf(
             .origin = if (origins.len != 0) origins[i % origins.len] else origin,
         };
     }
-    return out[0..images.len];
+    return withoutBlankLayers(out[0..images.len]);
+}
+
+/// `layers` less each layer of `none` that changes nothing, moved to its
+/// front: a layer of `none` draws nothing, and only the bottom one counts,
+/// since the background color takes its clip (css-backgrounds-3
+/// §background-color). That one stays unless it is the only layer left and
+/// clips to the border box, where the color goes with no layer.
+fn withoutBlankLayers(layers: []style.Background) []style.Background {
+    if (layers.len == 0) return layers;
+    const bottom = layers[layers.len - 1];
+    var kept: usize = 0;
+    for (layers[0 .. layers.len - 1]) |layer| {
+        if (layer.image == .none) continue;
+        layers[kept] = layer;
+        kept += 1;
+    }
+    if (bottom.image == .none and kept == 0 and bottom.clip == .border_box) return layers[0..0];
+    layers[kept] = bottom;
+    return layers[0 .. kept + 1];
 }
 
 /// The gradient record of `style.Box.gradient` that draws `layers`, when
@@ -1497,7 +1520,7 @@ const Builder = struct {
                 setLonghand(entry, .background_origin, parsed.origins, at);
             }
         } else if (eql(u8, property, "background-image")) {
-            setLonghand(entry, .background_image, values.images() orelse return false, values.declaration);
+            setLonghand(entry, .background_image, values.images(true) orelse return false, values.declaration);
         } else if (eql(u8, property, "box-shadow")) {
             switch (values.shadow() orelse return false) {
                 .shadows => |list| {
@@ -1676,7 +1699,7 @@ const Builder = struct {
             return true;
         }
         if (eql(u8, property, "mask-image")) {
-            setLonghand(entry, .mask_image, values.images() orelse return false, at);
+            setLonghand(entry, .mask_image, values.images(false) orelse return false, at);
             return true;
         }
         if (eql(u8, property, "clip-path")) {
@@ -3167,14 +3190,19 @@ const Values = struct {
     /// A list of `background-image` or `mask-image`, kept: `none`, or
     /// images apart by commas, each `none`, a gradient of css-images-3 or
     /// css-images-4 that zui draws, or a picture that `url()` names. A
-    /// layer that is `none` draws nothing, and the list leaves it out.
-    fn images(v: *Values) ?[]const style.paint.Image {
+    /// layer that is `none` draws nothing. With `keeps_none`, the list
+    /// keeps it, since a background layer of `none` still has a clip
+    /// (css-backgrounds-3 §3.3), and otherwise leaves it out.
+    fn images(v: *Values, keeps_none: bool) ?[]const style.paint.Image {
         var read: [16]style.paint.Image = undefined;
         var len: usize = 0;
         while (true) {
             if (len == read.len) return null;
             if (!v.isKeyword("none")) {
                 read[len] = v.image() orelse return null;
+                len += 1;
+            } else if (keeps_none) {
+                read[len] = .none;
                 len += 1;
             }
             if (v.isEnd()) break;
@@ -3507,6 +3535,7 @@ const Values = struct {
         var origins: [most]style.paint.BoxEdge = undefined;
         if (v.isEnd()) return null;
         var len: usize = 0;
+        var has_image = false;
         var final: ?Color = null;
         while (true) {
             var layer_image: ?style.paint.Image = null;
@@ -3516,8 +3545,6 @@ const Values = struct {
             var boxes: [2]style.paint.BoxEdge = undefined;
             var box_count: usize = 0;
             while (!v.isEnd() and !v.isAtComma()) {
-                // A color ends the last layer.
-                if (final != null) return null;
                 if (v.isKeyword("none")) continue;
                 const token = v.peek().?;
                 if ((token.tag == .function and isImageFunction(v.textOf(token))) or token.tag == .url) {
@@ -3532,21 +3559,28 @@ const Values = struct {
                     if (box_count == boxes.len) return null;
                     boxes[box_count] = edge;
                     box_count += 1;
-                } else final = v.color() orelse return null;
+                } else {
+                    // The color goes anywhere in the last layer, once.
+                    if (final != null) return null;
+                    final = v.color() orelse return null;
+                }
             }
-            if (layer_image) |found| {
-                if (len == most) return null;
-                images_read[len] = found;
-                sizes[len] = size;
-                positions[len] = place;
-                repeat_list[len] = tiling;
-                origins[len] = if (box_count > 0) boxes[0] else .padding_box;
-                clips[len] = if (box_count > 1) boxes[1] else if (box_count > 0) boxes[0] else .border_box;
-                len += 1;
-            }
+            // A layer with no image is `none`, which keeps its clip.
+            if (len == most) return null;
+            has_image = has_image or layer_image != null;
+            images_read[len] = layer_image orelse .none;
+            sizes[len] = size;
+            positions[len] = place;
+            repeat_list[len] = tiling;
+            origins[len] = if (box_count > 0) boxes[0] else .padding_box;
+            clips[len] = if (box_count > 1) boxes[1] else if (box_count > 0) boxes[0] else .border_box;
+            len += 1;
             if (v.isEnd()) break;
             if (final != null or !v.isDelim(',')) return null;
         }
+        // Layers of `none` alone, the bottom one clipped to the border box,
+        // paint as no layer does, and the shorthand sets none.
+        if (!has_image and clips[len - 1] == .border_box) len = 0;
         const b = v.builder;
         return .{
             .color = final orelse .transparent,

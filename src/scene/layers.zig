@@ -171,8 +171,9 @@ fn waitFor(store: *Store, gpa: Allocator, io: Io, wake: ?*Wake, layer: Backgroun
     if (store.at(index).state == .loading) try store.wait(gpa, index, key);
 }
 
-/// Appends the records of one layer.
+/// Appends the records of one layer. A layer of `none` has none.
 pub fn appendLayer(gpa: Allocator, records: *std.ArrayList(Record), pictures: Pictures, boxes: Boxes, layer: Background) Allocator.Error!?Rect {
+    if (layer.image == .none) return null;
     const area = boxes.edge(layer.origin);
     const painted = boxes.clipOf(layer.clip);
     if (!(painted.w > 0 and painted.h > 0)) return null;
@@ -400,7 +401,7 @@ fn stopsOf(image: style.paint.Image) []const style.Stop {
         .linear => |g| g.stops,
         .radial => |g| g.stops,
         .conic => |g| g.stops,
-        .picture, .url => &.{},
+        .none, .picture, .url => &.{},
     };
 }
 
@@ -509,7 +510,7 @@ fn appendGradient(gpa: Allocator, records: *std.ArrayList(Record), image: style.
             size = .{ period, 0 };
             angle = g.from + first * 360;
         },
-        .picture, .url => unreachable,
+        .none, .picture, .url => unreachable,
     }
     if (repeating) {
         const first, const period = periodOf(placed, true);
