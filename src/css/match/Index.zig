@@ -504,7 +504,7 @@ const Builder = struct {
         for (parts, b.prepared, 0..) |part, *prepared, i| {
             const next = partEnd(parts, @intCast(i));
             prepared.* = switch (part) {
-                .type => |t| if (t.namespace == .prefix)
+                .type => |t| if (!try b.isInNamespace(t.namespace))
                     .{ .next = next, .kind = .never }
                 else if (t.name.start == t.name.end)
                     .{ .next = next, .kind = .any }
@@ -538,6 +538,73 @@ const Builder = struct {
                 .complex => .{ .next = next, .kind = .any },
             };
         }
+    }
+
+    /// Whether zui's elements are in the namespace that a type selector's
+    /// prefix names. Every one is in the sheet's default namespace, or in
+    /// none when no `@namespace` rule declares a default (selectors-4
+    /// §type-nmsp): `*|` and no prefix name every element, `|` names them
+    /// when there is no default, and `prefix|` when the prefix stands for
+    /// the default's name.
+    fn isInNamespace(b: *Builder, namespace: selector.Namespace) Allocator.Error!bool {
+        switch (namespace) {
+            .default, .any => return true,
+            .none => {
+                var default: std.ArrayList(u8) = .empty;
+                defer default.deinit(b.gpa);
+                return !try b.findNamespace(null, &default);
+            },
+            .prefix => |loc| {
+                var default: std.ArrayList(u8) = .empty;
+                defer default.deinit(b.gpa);
+                if (!try b.findNamespace(null, &default)) return false;
+                var named: std.ArrayList(u8) = .empty;
+                defer named.deinit(b.gpa);
+                const prefix = try b.gpa.dupe(u8, try b.decode(loc.slice(b.sheet.source)));
+                defer b.gpa.free(prefix);
+                if (!try b.findNamespace(prefix, &named)) return false;
+                return std.mem.eql(u8, default.items, named.items);
+            },
+        }
+    }
+
+    /// Puts into `out` the name of the namespace that the last `@namespace`
+    /// rule for `prefix` declares, or for the default when `prefix` is
+    /// null, decoded, and returns whether one does.
+    fn findNamespace(b: *Builder, prefix: ?[]const u8, out: *std.ArrayList(u8)) Allocator.Error!bool {
+        const source = b.sheet.source;
+        var is_found = false;
+        var top = b.sheet.topLevel();
+        while (top.next()) |r| {
+            const rule = b.sheet.rules[r];
+            if (rule.kind != .at or rule.at != .namespace) continue;
+            var t: tokenizer.Tokenizer = .initRange(source, .{ .start = b.sheet.tokens[rule.prelude.start].loc.start, .end = b.sheet.tokens[rule.prelude.end - 1].loc.end });
+            var token = t.next();
+            while (token.tag == .whitespace) token = t.next();
+            var declared: ?[]const u8 = null;
+            if (token.tag == .ident) {
+                declared = token.loc.slice(source);
+                token = t.next();
+                while (token.tag == .whitespace) token = t.next();
+            }
+            const is_prefix = if (prefix) |wanted| declared != null and std.mem.eql(u8, try b.decode(declared.?), wanted) else declared == null;
+            if (!is_prefix) continue;
+            out.clearRetainingCapacity();
+            const raw = token.loc.slice(source);
+            switch (token.tag) {
+                .string => try decodeValue(b.gpa, out, raw),
+                // `url(x)`, its bytes between the parentheses.
+                .url => try decodeValue(b.gpa, out, std.mem.trim(u8, raw[4 .. raw.len - 1], whitespace)),
+                // `url("x")`, the string inside.
+                else => {
+                    var inner = t.next();
+                    while (inner.tag == .whitespace) inner = t.next();
+                    try decodeValue(b.gpa, out, inner.loc.slice(source));
+                },
+            }
+            is_found = true;
+        }
+        return is_found;
     }
 
     /// Keeps the language ranges of `:lang()` in `values`, decoded, each

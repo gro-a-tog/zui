@@ -397,15 +397,19 @@ test "pseudo-classes the tree cannot answer, pseudo-elements, namespaces and col
     // No pointer and no key reached the window, so no element is hovered,
     // active or focused.
     const never = [_][:0]const u8{
-        ":hover {}",                                                 ":active {}",                                                    ":focus {}",         ":focus-visible {}",   ":focus-within {}",
-        ":lang(fr) {}",                                              ":dir(rtl) {}",                                                  ":link {}",          ":visited {}",         ":any-link {}",
-        ":target {}",                                                ":modal {}",                                                     ":playing {}",       ":required {}",        ":nth-col(1) {}",
-        ":host {}",                                                  ":state(on) {}",                                                 ":-moz-any {}",      "td::before {}",       "td::part(x) {}",
-        "@namespace svg url(http://www.w3.org/2000/svg); svg|td {}", "@namespace svg url(http://www.w3.org/2000/svg); [svg|lang] {}", "col || td {}",      "td:indeterminate {}", ":local-link {}",
-        ":user-invalid {}",                                          ":popover-open {}",                                              ":target-within {}",
+        ":hover {}",                                                 ":active {}",                                                    ":focus {}",         ":focus-visible {}",         ":focus-within {}",
+        ":lang(fr) {}",                                              ":dir(rtl) {}",                                                  ":link {}",          ":visited {}",               ":any-link {}",
+        ":target {}",                                                ":modal {}",                                                     ":playing {}",       ":required {}",              ":nth-col(1) {}",
+        ":host {}",                                                  ":state(on) {}",                                                 ":-moz-any {}",      "td::before {}",             "td::part(x) {}",
+        "@namespace svg url(http://www.w3.org/2000/svg); svg|td {}", "@namespace svg url(http://www.w3.org/2000/svg); [svg|lang] {}", "col || td {}",      "td:indeterminate {}",       ":local-link {}",
+        ":user-invalid {}",                                          ":popover-open {}",                                              ":target-within {}", "@namespace url(a); |td {}", "@namespace url(a); @namespace b url(b); b|td {}",
     };
     for (never) |source| try outline.expect(source, &.{});
     try outline.expect("*|td, |td {}", &.{"td"});
+    // selectors-4 §type-nmsp: every element is in the default namespace,
+    // which a prefix names when it stands for the same name.
+    try outline.expect("@namespace url(x); @namespace x url(\"x\"); :is(x|td, *|col) {}", &.{ "col", "td" });
+    try outline.expect("@namespace url(a); :is([*|lang], [|lang]) {}", &.{"?"});
     try outline.expect(":optional:dir(ltr):lang(en) {}", &.{ "?", "col", "td" });
     try outline.expect(":not(:hover) > td {}", &.{"td"});
 }

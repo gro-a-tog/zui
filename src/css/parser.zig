@@ -421,6 +421,11 @@ const Parser = struct {
                 var target = first;
                 if (first.tag == .ident) target = nextSolid(&t);
                 if (target.tag != .string and target.tag != .url and !isUrlFunction(p, target)) return p.fail(.invalid_prelude, target.loc);
+                // `url("x")` holds its string before the `)` that ends it.
+                if (target.tag == .function) {
+                    const inner = nextSolid(&t);
+                    if (inner.tag != .string or nextSolid(&t).tag != .r_paren) return p.fail(.invalid_prelude, inner.loc);
+                }
                 const after = nextSolid(&t);
                 if (after.tag != .eof) return p.fail(.invalid_prelude, after.loc);
             },

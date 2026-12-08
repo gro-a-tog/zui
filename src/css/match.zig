@@ -9,7 +9,10 @@
 //!
 //!   - Type, universal, class and id selectors, and attribute selectors with
 //!     every matcher and the `i` and `s` flags. Names and values compare
-//!     exactly, as XML compares them, since zui has no HTML.
+//!     exactly, as XML compares them, since zui has no HTML. Every element
+//!     is in the sheet's default namespace, or in none when `@namespace`
+//!     declares no default, so `ns|a` matches when `ns` stands for the
+//!     default's name and `|a` when there is no default.
 //!   - The descendant, child, next-sibling and subsequent-sibling
 //!     combinators.
 //!   - `:is()`, `:where()`, `:not()` and `:has()`, and `&` in nested rules,
@@ -62,9 +65,8 @@
 //!     shadow tree; and a vendor's pseudo-classes. The element tree holds
 //!     nothing they read.
 //!   - A selector with any other pseudo-element, or with a pseudo-element
-//!     before its last part, a type or an attribute with a namespace
-//!     prefix, since zui's elements are in no namespace, and the column
-//!     combinator.
+//!     before its last part, an attribute with a namespace prefix, since
+//!     zui's attributes are in no namespace, and the column combinator.
 //!   - Rules inside `@scope`, which the cascade adds with its scoping roots.
 //!
 //! A pseudo-class that matches nothing makes `:not()` around it match
