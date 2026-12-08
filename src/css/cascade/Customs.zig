@@ -67,7 +67,7 @@ const Customs = @This();
 /// entry's.
 maps: std.ArrayList(Entry) = .empty,
 /// The last map kept of each hash, which chains to the others of it.
-by_hash: std.AutoHashMapUnmanaged(u64, Map) = .empty,
+by_hash: std.hash_map.Auto(u64, Map) = .empty,
 /// Where the maps keep their names, properties and tokens.
 data: std.heap.ArenaAllocator.State = .init,
 /// Room for `step` and `substitute`: the properties a substitution reads,
@@ -84,7 +84,7 @@ text: std.ArrayList(u8) = .empty,
 /// The tokens of the values in `text`, each value's in one run.
 tokens: std.ArrayList(Token) = .empty,
 /// Each value in `text`, by where it starts, found again by its bytes.
-by_bytes: std.HashMapUnmanaged(u32, Sheet.Range, std.hash_map.StringIndexContext, std.hash_map.default_max_load_percentage) = .empty,
+by_bytes: std.hash_map.Custom(u32, Sheet.Range, std.hash_map.StringIndexContext, std.hash_map.default_max_load_percentage) = .empty,
 /// How many bytes of `text` the sheet's source and its NUL take.
 sheet_len: u32 = 0,
 /// The properties the sheet registers, with their initial values.
@@ -106,7 +106,7 @@ places: std.ArrayList(Place) = .empty,
 /// `sourceOf`, which holds the same bytes there until the text is
 /// forgotten, so that a declaration that every restyle meets again is
 /// computed once.
-computes: std.AutoHashMapUnmanaged(Read, Compute) = .empty,
+computes: std.hash_map.Auto(Read, Compute) = .empty,
 
 pub const empty: Customs = .{};
 

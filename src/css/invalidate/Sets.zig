@@ -50,7 +50,7 @@ const Core = @import("../../Window.zig");
 const Sets = @This();
 
 /// The set of each feature that any selector reads.
-features: std.AutoHashMapUnmanaged(Feature, Set),
+features: std.hash_map.Auto(Feature, Set),
 /// The keys of every reach, each reach's in one run, sorted.
 keys: []const Feature,
 /// For each user action pseudo-class, the elements whose state any rule
@@ -459,7 +459,7 @@ const Builder = struct {
         const gpa = b.gpa;
         var keys: std.ArrayList(Feature) = .empty;
         errdefer keys.deinit(gpa);
-        var features: std.AutoHashMapUnmanaged(Feature, Set) = .empty;
+        var features: std.hash_map.Auto(Feature, Set) = .empty;
         errdefer features.deinit(gpa);
         try features.ensureTotalCapacity(gpa, @intCast(b.found.count()));
         for (b.found.keys(), b.found.values()) |feature, *gathered| {

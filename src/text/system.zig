@@ -30,7 +30,7 @@ pub fn System(comptime Stack: type) type {
     return struct {
         stack: Stack,
         /// The face the stack matched for each font that was asked for.
-        fonts: std.HashMapUnmanaged(text.Font, text.FontId, FontContext, std.hash_map.default_max_load_percentage) = .empty,
+        fonts: std.hash_map.Custom(text.Font, text.FontId, FontContext, std.hash_map.default_max_load_percentage) = .empty,
         lines: LineCache,
         /// One atlas feeds one renderer: see `Atlas`.
         atlas: Atlas = .empty,
@@ -54,7 +54,7 @@ pub fn System(comptime Stack: type) type {
         row_xs: std.ArrayList(f32) = .empty,
         row_advances: std.ArrayList(f32) = .empty,
         /// The ellipsis of each font at each size that a cut asked for.
-        ellipses: std.AutoHashMapUnmanaged(EllipsisKey, wrap.Ellipsis) = .empty,
+        ellipses: std.hash_map.Auto(EllipsisKey, wrap.Ellipsis) = .empty,
         /// The text a transform shows, for the text being shaped.
         transformed: std.ArrayList(u8) = .empty,
         /// How much larger the user asked text to be, which multiplies

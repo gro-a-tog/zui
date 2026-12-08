@@ -17,13 +17,13 @@ pub fn import(b: *std.Build, zui: *std.Build.Module) void {
 
 /// Returns the module of the options, which the first call declares.
 fn optionsModule(b: *std.Build) *std.Build.Module {
-    if (b.modules.get("debug_options")) |made| return made;
+    if (b.package.modules.get("debug_options")) |made| return made;
     const stale_check = b.option(bool, "stale-check", "Compile in the check that runs, after each frame, the body of every view the frame skipped, and reports one that would declare other than the window shows (see src/debug/stale.zig)") orelse false;
     const hang_monitor = b.option(bool, "hang-monitor", "Watch the main loop from a thread of its own and report a frame that takes too long. On by default in debug builds only (see src/debug/hang.zig)");
     const options = b.addOptions();
     options.addOption(bool, "stale_check", stale_check);
     options.addOption(?bool, "hang_monitor", hang_monitor);
     const module = options.createModule();
-    b.modules.put(b.graph.arena, "debug_options", module) catch @panic("OOM");
+    b.package.modules.put(b.graph.arena, "debug_options", module) catch @panic("OOM");
     return module;
 }

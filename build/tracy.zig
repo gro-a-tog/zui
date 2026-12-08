@@ -8,9 +8,11 @@
 //! a lazy dependency that only `-Dtracy` fetches, and a project that fetches
 //! zui fetches no Tracy unless it asks. The client goes in as the engine's
 //! `build/modules.zig` puts it in: `public/tracy/TracyC.h` translated with
-//! `addTranslateC`, and `public/TracyClient.cpp` compiled into the module.
+//! translate-c's `Translator`, and `public/TracyClient.cpp` compiled into the
+//! module.
 
 const std = @import("std");
+const Translator = @import("translate_c").Translator;
 
 pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) void {
     // The tests of `zui.trace` are tests of the core, which the shared step
@@ -25,7 +27,7 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
 /// `-Dtracy` Tracy's client. `core.zig` calls this for every copy.
 pub fn import(b: *std.Build, zui: *std.Build.Module) void {
     zui.addImport("trace_options", optionsModule(b, zui));
-    const client = b.modules.get("tracy_c") orelse return;
+    const client = b.package.modules.get("tracy_c") orelse return;
     const tracy = b.dependencyLazy("tracy", .{}) catch return;
     zui.addImport("tracy_c", client);
     // Unlike the engine's, the client samples no hardware counters. Tracy
@@ -46,25 +48,27 @@ pub fn import(b: *std.Build, zui: *std.Build.Module) void {
 /// first call declares the options, and with `-Dtracy` also makes Tracy's
 /// translated header, under the name `tracy_c`.
 fn optionsModule(b: *std.Build, zui: *std.Build.Module) *std.Build.Module {
-    if (b.modules.get("trace_options")) |made| return made;
+    if (b.package.modules.get("trace_options")) |made| return made;
     const tracy = b.option(bool, "tracy", "Link Tracy's profiler client into zui, for the viewer of Tracy 0.13.1 (see src/trace.zig)") orelse false;
     const marks = b.option(bool, "trace-marks", "Make each mark of zui.trace write a line such as `zui-stage <name> <ns>` to stderr, for the probes under .audit/probes/") orelse false;
     const options = b.addOptions();
     options.addOption(bool, "tracy", tracy);
     options.addOption(bool, "marks", marks);
     const module = options.createModule();
-    b.modules.put(b.graph.arena, "trace_options", module) catch @panic("OOM");
+    b.package.modules.put(b.graph.arena, "trace_options", module) catch @panic("OOM");
     if (!tracy) return module;
     // Without the package yet, the build runner fetches it and configures
     // again.
     const dependency = b.dependencyLazy("tracy", .{}) catch return module;
-    const translate = b.addTranslateC(.{
-        .root_source_file = dependency.path("public/tracy/TracyC.h"),
+    const translated: Translator = .init(b, b.dependency("translate_c", .{}), .{
+        .c_source_file = dependency.path("public/tracy/TracyC.h"),
         .target = zui.resolved_target orelse b.graph.host,
         .optimize = zui.optimize orelse .debug,
+        // Fields start from zero, as Zig's own translation had them.
+        .default_init = true,
     });
-    translate.defineCMacro("TRACY_ENABLE", null);
-    b.modules.put(b.graph.arena, "tracy_c", translate.createModule()) catch @panic("OOM");
+    translated.defineCMacro("TRACY_ENABLE", null);
+    b.package.modules.put(b.graph.arena, "tracy_c", translated.mod) catch @panic("OOM");
     return module;
 }
 
@@ -95,7 +99,7 @@ const server_sources = [_][]const u8{
 /// which say what they leave out. zstd is the system's.
 fn addTools(b: *std.Build, zui: *std.Build.Module) void {
     const step = b.step("tracy-tools", "Build Tracy's tracy-capture and tracy-csvexport of the client's release into zig-out/bin, with -Dtracy");
-    if (b.modules.get("tracy_c") == null) {
+    if (b.package.modules.get("tracy_c") == null) {
         step.dependOn(&b.addFail("tracy-tools builds from the Tracy that -Dtracy fetches, so pass -Dtracy").step);
         return;
     }
@@ -131,17 +135,19 @@ fn addTools(b: *std.Build, zui: *std.Build.Module) void {
 fn addRenderDocTests(b: *std.Build, zui: *std.Build.Module) void {
     const target = zui.resolved_target orelse b.graph.host;
     const optimize = zui.optimize orelse .debug;
-    const header = b.addTranslateC(.{
-        .root_source_file = .{ .cwd_relative = "/usr/include/renderdoc_app.h" },
+    const header: Translator = .init(b, b.dependency("translate_c", .{}), .{
+        .c_source_file = b.graph.cwdRelativePath("/usr/include/renderdoc_app.h"),
         .target = target,
         .optimize = optimize,
+        // Fields start from zero, as Zig's own translation had them.
+        .default_init = true,
     });
     const tests = b.addTest(.{ .name = "renderdoc", .root_module = b.createModule(.{
         .root_source_file = b.path("src/backend/vulkan/debug/renderdoc_test.zig"),
         .target = target,
         .optimize = optimize,
         .link_libc = true,
-        .imports = &.{.{ .name = "renderdoc_c", .module = header.createModule() }},
+        .imports = &.{.{ .name = "renderdoc_c", .module = header.mod }},
     }) });
     const step = b.step("test-renderdoc", "Run the tests of the Vulkan renderer's RenderDoc hook against the RenderDoc installed in /usr");
     step.dependOn(&@import("tests.zig").run(b, tests).step);

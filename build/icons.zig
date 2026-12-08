@@ -39,9 +39,12 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
 /// Gives `zui`, a copy of the core module, what `zui.icon` imports: the
 /// forge's `svg2tvg`, which reads an icon's TinyVG, and `icon_set`, zui's
 /// own icons. Each copy gets an `icon_set` that imports that copy, so that
-/// its icons are of the copy's own `Icon` type.
+/// its icons are of the copy's own `Icon` type. Its svg2tvg comes from a
+/// namespace below the copy's, beside the converter's, since a namespace
+/// sees the packages of those above it and the two differ in target and
+/// mode.
 pub fn import(b: *std.Build, zui: *std.Build.Module) void {
-    const svg2tvg = b.dependency("svg2tvg", .{ .target = zui.resolved_target.?, .optimize = zui.optimize.? });
+    const svg2tvg = b.createNamespace().dependency("svg2tvg", .{ .target = zui.resolved_target.?, .optimize = zui.optimize.? });
     zui.addImport("svg2tvg", svg2tvg.module("svg2tvg"));
     zui.addImport("icon_set", b.createModule(.{
         .root_source_file = ownSet(b),
@@ -56,7 +59,7 @@ pub fn import(b: *std.Build, zui: *std.Build.Module) void {
 /// a name as std/Build.zig keeps a path that a package hands to others.
 fn ownSet(b: *std.Build) std.Build.LazyPath {
     const name = "icon_set";
-    if (b.named_lazy_paths.get(name)) |path| return path;
+    if (b.package.named_lazy_paths.get(name)) |path| return path;
     const path = generate(b, converterExe(b), own_directory);
     b.addNamedLazyPath(name, path);
     return path;
@@ -93,7 +96,7 @@ fn svgNames(b: *std.Build, directory: []const u8) []const []const u8 {
     // A file added, removed or renamed there configures the build again.
     b.dependOnDirectoryMetadata(b.path(directory));
     const io = b.graph.io;
-    var dir = b.root.openDir(io, directory, .{ .iterate = true }) catch |err|
+    var dir = b.package.root.openDir(io, directory, .{ .iterate = true }) catch |err|
         std.debug.panic("unable to open the icon directory {s}: {t}", .{ directory, err });
     defer dir.close(io);
 
@@ -112,9 +115,10 @@ fn lessThan(_: void, a: []const u8, b: []const u8) bool {
 }
 
 /// The converter, built for the machine that builds and in one mode,
-/// whatever zui is built for.
+/// whatever zui is built for, with its svg2tvg from a namespace of its own
+/// as `import` takes each copy's.
 fn converterExe(b: *std.Build) *std.Build.Step.Compile {
-    const svg2tvg = b.dependency("svg2tvg", .{ .target = b.graph.host, .optimize = .safe });
+    const svg2tvg = b.createNamespace().dependency("svg2tvg", .{ .target = b.graph.host, .optimize = .safe });
     return b.addExecutable(.{
         .name = "icon-converter",
         .root_module = b.createModule(.{

@@ -259,7 +259,9 @@ fn writeTable(arena: Allocator, io: Io, ucd: Io.Dir, w: *Io.Writer) !void {
     while (try assignments.next()) |assignment| {
         var buffer: [3]u8 = undefined;
         if (assignment.value.len > buffer.len) fatal("unknown line break class '{s}'", .{assignment.value});
-        const raw = std.meta.stringToEnum(Raw, std.ascii.lowerString(&buffer, assignment.value)) orelse
+        const lowered = buffer[0..assignment.value.len];
+        std.ascii.lowerString(lowered, assignment.value);
+        const raw = std.meta.stringToEnum(Raw, lowered) orelse
             fatal("unknown line break class '{s}'", .{assignment.value});
         @memset(raws[assignment.first .. @as(usize, assignment.last) + 1], raw);
     }
@@ -412,7 +414,7 @@ const Stages = struct {
         const block_len = @as(usize, 1) << shift;
         const stage1 = try arena.alloc(u16, code_point_count >> shift);
         var stage2: std.ArrayList(u8) = .empty;
-        var blocks: std.StringHashMapUnmanaged(u16) = .empty;
+        var blocks: std.hash_map.String(u16) = .empty;
         for (stage1, 0..) |*index, i| {
             const block = entries[i << shift ..][0..block_len];
             const found = try blocks.getOrPut(arena, block);

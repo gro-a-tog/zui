@@ -262,7 +262,7 @@ pub const Tree = struct {
     /// Rows whose node left. It has room for every row, so that a node can
     /// leave without allocating.
     free: std.ArrayList(u32) = .empty,
-    by_id: std.AutoHashMapUnmanaged(Id, u32) = .empty,
+    by_id: std.hash_map.Auto(Id, u32) = .empty,
     /// The node of the window, once an update named it.
     root: ?Id = null,
     focus: ?Id = null,

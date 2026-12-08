@@ -30,7 +30,7 @@ pub const empty: Context = .{ .ids = @splat(.none), .len = 0 };
 
 /// The contexts of more than one name or value that a window was given, by
 /// their id.
-pub const Map = std.AutoHashMapUnmanaged(Tape.Id, Context);
+pub const Map = std.hash_map.Auto(Tape.Id, Context);
 
 /// Parses names and `key=value` pairs separated by spaces, at compile time:
 /// `"editor mode=full"`. A name or a value is letters, digits, `_`, `-` and

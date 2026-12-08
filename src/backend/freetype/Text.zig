@@ -62,17 +62,17 @@ buffer: harfbuzz.Buffer,
 fallback_buffer: harfbuzz.Buffer,
 /// The entries of each family list the stack was told, by the hash that
 /// `text.Family.list` gives it.
-families: std.AutoHashMapUnmanaged(text.Family, []const Entry),
+families: std.hash_map.Auto(text.Family, []const Entry),
 /// The face each request got, so that asking again touches no library.
-matches: std.AutoHashMapUnmanaged(text.Font, FontId),
+matches: std.hash_map.Auto(text.Font, FontId),
 /// The face each request whose variant chooses a face of its own got.
-variant_matches: std.AutoHashMapUnmanaged(VariantKey, FontId),
+variant_matches: std.hash_map.Auto(VariantKey, FontId),
 preferences: std.ArrayList(Preference),
 /// Indexed by `FontId`.
 faces: std.ArrayList(Face),
 /// The face of the bundled typeface for each weight, slant and file,
 /// once a request loaded it.
-bundled: std.AutoHashMapUnmanaged(BundledKey, FontId),
+bundled: std.hash_map.Auto(BundledKey, FontId),
 /// The font files the app handed over.
 files: std.ArrayList(File),
 /// The faces that a sheet's `@font-face` rules offer.
@@ -450,7 +450,7 @@ pub fn deinit(stack: *Text) void {
     stack.* = undefined;
 }
 
-fn deinitFamilies(families: *std.AutoHashMapUnmanaged(text.Family, []const Entry), gpa: Allocator) void {
+fn deinitFamilies(families: *std.hash_map.Auto(text.Family, []const Entry), gpa: Allocator) void {
     var lists = families.valueIterator();
     while (lists.next()) |entries| freeEntries(gpa, entries.*);
     families.deinit(gpa);

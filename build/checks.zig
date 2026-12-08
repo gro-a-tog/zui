@@ -14,7 +14,7 @@ pub fn add(b: *std.Build, lint_step: *std.Build.Step) void {
     // A build step is something a person can run, so the verification map
     // says how to prove each one.
     const steps_in_map = script(b, "lint/checks/steps-in-map.sh");
-    steps_in_map.addArgs(b.top_level_steps.keys());
+    steps_in_map.addArgs(b.package.top_level_steps.keys());
     lint_step.dependOn(&steps_in_map.step);
 
     // A scratch directory is emptied when its session ends, so nothing the

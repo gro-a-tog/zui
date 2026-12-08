@@ -4,12 +4,12 @@
     .fingerprint = 0xbba4940439caf794, // Changing this has security and trust implications.
     .dependencies = .{
         .zlinter = .{
-            .url = "git+https://github.com/gro-a-tog/zlinter#4fea854e1a621e249c6482062974e6f66b9b9822",
-            .hash = "zlinter-0.0.1-OjQ08WNvFgB5fOP70E6pszTUoDWx6eHGdovHSGSvxKxI",
+            .url = "git+https://github.com/gro-a-tog/zlinter#5e32708fac348ed526a93b6b81065af33f92d65f",
+            .hash = "zlinter-0.0.1-OjQ08W5rFgBOPLYn0RrtxTi0dU-qsSFK8KTBMQ1LTcFL",
         },
         .ziglint = .{
-            .url = "git+https://github.com/gro-a-tog/ziglint#5fedcb2abe2681fd697bca84982f0e26f0c61b5c",
-            .hash = "ziglint-0.9.0-t0bwL0H0CADcly__QsiJDHVdaqAUVLvwsoAn0UJQEyaD",
+            .url = "git+https://github.com/gro-a-tog/ziglint#236bc6a88bd1becf35cb4335cdb44e19d4517bde",
+            .hash = "ziglint-0.9.0-t0bwLx30CAD5ALn61aBzr5kvwxJsYFeuuUJXQ03k7RR9",
         },
     },
     .paths = .{

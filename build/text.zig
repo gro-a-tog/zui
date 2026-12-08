@@ -3,6 +3,7 @@
 //! stack carries, the module that wraps them, and its tests.
 
 const std = @import("std");
+const Translator = @import("translate_c").Translator;
 
 pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) void {
     // These tests need the three libraries and the fonts of the machine they
@@ -51,14 +52,14 @@ pub fn module(b: *std.Build, zui: *std.Build.Module) *std.Build.Module {
 
     // One translation for the three libraries, so that a FreeType type means
     // the same thing to every wrapper.
-    const translate_c = b.addTranslateC(.{
-        .root_source_file = b.path("src/backend/freetype/ffi/text_c.h"),
+    const translated: Translator = .init(b, b.dependency("translate_c", .{}), .{
+        .c_source_file = b.path("src/backend/freetype/ffi/text_c.h"),
         .target = target,
         .optimize = optimize,
+        // Fields start from zero, as Zig's own translation had them.
+        .default_init = true,
+        .link_system_libs = &.{ .{ .name = "fontconfig" }, .{ .name = "freetype2" }, .{ .name = "harfbuzz" } },
     });
-    for ([_][]const u8{ "fontconfig", "freetype2", "harfbuzz" }) |library| {
-        translate_c.linkSystemLibrary(library, .{});
-    }
 
     const text = b.createModule(.{
         .root_source_file = b.path("src/backend/freetype/Text.zig"),
@@ -66,7 +67,7 @@ pub fn module(b: *std.Build, zui: *std.Build.Module) *std.Build.Module {
         .optimize = optimize,
         .imports = &.{
             .{ .name = "zui", .module = zui },
-            .{ .name = "text_c", .module = translate_c.createModule() },
+            .{ .name = "text_c", .module = translated.mod },
         },
     });
     // The stack embeds each file under its own name.

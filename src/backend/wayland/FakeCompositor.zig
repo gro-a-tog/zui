@@ -30,7 +30,7 @@ io: Io,
 server: Io.net.Server,
 offers: Offers,
 /// What each object the client made is, by its id.
-objects: std.AutoHashMapUnmanaged(u32, Kind) = .empty,
+objects: std.hash_map.Auto(u32, Kind) = .empty,
 /// Each surface that has an `xdg_surface`, and its toplevel.
 roles: std.ArrayList(Role) = .empty,
 serial: u32 = 0,

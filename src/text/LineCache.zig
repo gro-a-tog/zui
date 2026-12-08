@@ -44,7 +44,7 @@ removed: u32 = 0,
 
 const none: u32 = std.math.maxInt(u32);
 
-const Index = std.HashMapUnmanaged(u64, u32, HashContext, std.hash_map.default_max_load_percentage);
+const Index = std.hash_map.Custom(u64, u32, HashContext, std.hash_map.default_max_load_percentage);
 
 /// The keys are hashes already.
 const HashContext = struct {
@@ -643,7 +643,7 @@ fn evict(cache: *LineCache, gpa: Allocator, slot: u32) void {
     // std's map leaves a tombstone for each removal, and lookups walk over
     // them until a rehash clears them.
     if (cache.removed > cache.index.capacity() / 2) {
-        cache.index.rehash(HashContext{});
+        cache.index.rehash();
         cache.removed = 0;
     }
     cache.bytes -= line.bytes;

@@ -56,7 +56,9 @@ pub const Family = enum(u32) {
                 var rest = name;
                 while (rest.len != 0) {
                     const part = rest[0..@min(rest.len, lower.len)];
-                    hasher.update(std.ascii.lowerString(&lower, part));
+                    const lowered = lower[0..part.len];
+                    std.ascii.lowerString(lowered, part);
+                    hasher.update(lowered);
                     rest = rest[part.len..];
                 }
                 // A separator, so that "a" "bc" and "ab" "c" differ.

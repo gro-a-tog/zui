@@ -56,7 +56,7 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
 /// `pageNames` in build/reftest.zig lists the reference pages.
 fn exampleNames(b: *std.Build, directory: []const u8) ?[]const []const u8 {
     const io = b.graph.io;
-    var dir = b.root.openDir(io, directory, .{ .iterate = true }) catch |err| switch (err) {
+    var dir = b.package.root.openDir(io, directory, .{ .iterate = true }) catch |err| switch (err) {
         error.FileNotFound => return null,
         else => std.debug.panic("unable to open the examples in {s}: {t}", .{ directory, err }),
     };
@@ -123,7 +123,7 @@ fn addScreenReader(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.
 /// Returns the D-Bus client, a module with no import and nothing linked.
 /// Every call returns the same module.
 fn dbusModule(b: *std.Build, zui: *std.Build.Module) *std.Build.Module {
-    if (b.modules.get("dbus")) |bus| return bus;
+    if (b.package.modules.get("dbus")) |bus| return bus;
     return b.addModule("dbus", .{
         .root_source_file = b.path("src/backend/linux/dbus/root.zig"),
         .target = zui.resolved_target orelse b.graph.host,
@@ -134,7 +134,7 @@ fn dbusModule(b: *std.Build, zui: *std.Build.Module) *std.Build.Module {
 /// Returns the screen reader provider, which imports the D-Bus client and
 /// the core and links nothing. Every call returns the same module.
 fn atspiModule(b: *std.Build, zui: *std.Build.Module) *std.Build.Module {
-    if (b.modules.get("atspi")) |provider| return provider;
+    if (b.package.modules.get("atspi")) |provider| return provider;
     return b.addModule("atspi", .{
         .root_source_file = b.path("src/backend/linux/atspi/root.zig"),
         .target = zui.resolved_target orelse b.graph.host,
@@ -152,7 +152,7 @@ fn atspiModule(b: *std.Build, zui: *std.Build.Module) *std.Build.Module {
 /// FreeType and HarfBuzz. Every call returns the same module, which a
 /// project that depends on zui finds under the name `native`.
 pub fn module(b: *std.Build, zui: *std.Build.Module) *std.Build.Module {
-    if (b.modules.get("native")) |native| return native;
+    if (b.package.modules.get("native")) |native| return native;
     return b.addModule("native", .{
         .root_source_file = b.path("src/backend/native/root.zig"),
         .target = zui.resolved_target orelse b.graph.host,

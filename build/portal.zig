@@ -64,7 +64,7 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
 /// Returns the desktop portal's module, which imports the core and the
 /// D-Bus client and links nothing. Every call returns the same module.
 pub fn module(b: *std.Build, zui: *std.Build.Module) *std.Build.Module {
-    if (b.modules.get("portal")) |portal| return portal;
+    if (b.package.modules.get("portal")) |portal| return portal;
     return b.addModule("portal", .{
         .root_source_file = b.path("src/backend/linux/portal/root.zig"),
         .target = zui.resolved_target orelse b.graph.host,
@@ -79,7 +79,7 @@ pub fn module(b: *std.Build, zui: *std.Build.Module) *std.Build.Module {
 /// The D-Bus client, which `build/native.zig` makes under the same name.
 /// Whichever file asks first makes it, so the build has one.
 fn dbusModule(b: *std.Build, zui: *std.Build.Module) *std.Build.Module {
-    if (b.modules.get("dbus")) |bus| return bus;
+    if (b.package.modules.get("dbus")) |bus| return bus;
     return b.addModule("dbus", .{
         .root_source_file = b.path("src/backend/linux/dbus/root.zig"),
         .target = zui.resolved_target orelse b.graph.host,

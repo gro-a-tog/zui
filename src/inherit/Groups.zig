@@ -19,7 +19,7 @@
 //!
 //! Modelled on std/array_hash_map.zig, whose entries keep the order they
 //! were put in, so that an entry's index names it, which is how a group's
-//! index names it here. The memo is a `std.AutoHashMapUnmanaged`. Both keep
+//! index names it here. The memo is a `std.hash_map.Auto`. Both keep
 //! their capacity, so a frame that finds every group it needs from the
 //! frame before allocates nothing. A lookup that may find what it looks
 //! for asks before it puts, since std's `getOrPut` grows a full table even
@@ -36,7 +36,7 @@ const Groups = @This();
 /// Every group past the defaults, whose index is one more than its
 /// entry's.
 values: std.array_hash_map.Auto(Key, void) = .empty,
-memo: std.AutoHashMapUnmanaged(Step, Group) = .empty,
+memo: std.hash_map.Auto(Step, Group) = .empty,
 /// The spacings of the groups, made on the first that is not
 /// `TextSpacing.none`. The tapes whose texts name one point at it, so it
 /// stays where it is, and it keeps its spacings when the groups go, since

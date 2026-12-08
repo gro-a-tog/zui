@@ -41,8 +41,8 @@ const text = @import("../text.zig");
 const icon = @import("../icon.zig");
 const Atlas = @This();
 
-glyphs: std.HashMapUnmanaged(text.GlyphKey, Glyph, GlyphContext, std.hash_map.default_max_load_percentage) = .empty,
-icons: std.AutoHashMapUnmanaged(icon.Key, Glyph) = .empty,
+glyphs: std.hash_map.Custom(text.GlyphKey, Glyph, GlyphContext, std.hash_map.default_max_load_percentage) = .empty,
+icons: std.hash_map.Auto(icon.Key, Glyph) = .empty,
 sheets: std.EnumArray(scene.AtlasFormat, Sheet) = .initFill(.{}),
 /// Holds one glyph's bitmap between the stack and the upload.
 bitmap: std.ArrayList(u8) = .empty,

@@ -11,6 +11,7 @@
 //! validation layer, so it stays out of the shared `test` step.
 
 const std = @import("std");
+const Translator = @import("translate_c").Translator;
 
 const directory = "src/backend/vulkan/shaders/";
 
@@ -19,12 +20,14 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
     const target = zui.resolved_target.?;
     const optimize = zui.optimize.?;
 
-    const vulkan_c = b.addTranslateC(.{
-        .root_source_file = b.path(directory ++ "harness/vulkan.h"),
+    const vulkan_c: Translator = .init(b, b.dependency("translate_c", .{}), .{
+        .c_source_file = b.path(directory ++ "harness/vulkan.h"),
         .target = target,
         .optimize = optimize,
+        // Fields start from zero, as Zig's own translation had them.
+        .default_init = true,
+        .link_system_libs = &.{.{ .name = "vulkan" }},
     });
-    vulkan_c.linkSystemLibrary("vulkan", .{});
 
     const options = b.addOptions();
     options.addOption([]const u8, "images_dir", b.option(
@@ -39,7 +42,7 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
         .optimize = optimize,
         .imports = &.{
             .{ .name = "zui", .module = zui },
-            .{ .name = "vulkan_c", .module = vulkan_c.createModule() },
+            .{ .name = "vulkan_c", .module = vulkan_c.mod },
             .{ .name = "build_options", .module = options.createModule() },
         },
     });
@@ -62,7 +65,7 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
 /// that depends on zui finds under the name of `source` with `.spv` added.
 pub fn compileGlsl(b: *std.Build, source: []const u8) std.Build.LazyPath {
     const name = b.fmt("{s}.spv", .{source});
-    if (b.named_lazy_paths.get(name)) |compiled| return compiled;
+    if (b.package.named_lazy_paths.get(name)) |compiled| return compiled;
 
     // glslang runs while zui builds, so it is built for the machine that
     // builds and in one mode, whatever zui is built for. Its SPIR-V optimizer

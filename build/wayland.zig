@@ -107,7 +107,7 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
 /// name `wayland`, which zig-wayland's own examples use for them, is the
 /// platform's here.
 pub fn module(b: *std.Build, zui: *std.Build.Module) *std.Build.Module {
-    if (b.modules.get("wayland")) |platform| return platform;
+    if (b.package.modules.get("wayland")) |platform| return platform;
     const target = zui.resolved_target orelse b.graph.host;
     const optimize = zui.optimize orelse .debug;
     return b.addModule("wayland", .{
@@ -126,9 +126,10 @@ pub fn module(b: *std.Build, zui: *std.Build.Module) *std.Build.Module {
 /// Has zig-wayland's scanner write one Zig file for the core protocol and
 /// the ones in `protocols`, and returns it as a module that links
 /// wayland-client and wayland-cursor. The scanner asks pkg-config where the
-/// XML is.
+/// XML is. The scanner's source comes from the zig-wayland package that
+/// zui depends on, which `Scanner.create` takes as its dependency.
 fn bindings(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.lang.Optimize) *std.Build.Module {
-    const scanner = Scanner.create(b, .{});
+    const scanner = Scanner.create(b, .{ .dependency = b.dependency("wayland", .{}) });
     for (protocols) |protocol| scanner.addSystemProtocol(protocol);
     for (own_protocols) |protocol| scanner.addCustomProtocol(b.path(protocol));
     for (globals) |global| scanner.generate(global.interface, global.version);

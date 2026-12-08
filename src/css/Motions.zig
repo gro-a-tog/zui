@@ -86,7 +86,7 @@ startings: []const StartingRead,
 starting_runs: []const Sheet.Range,
 /// What the winners of an element's longhands and of its starting style
 /// built, by the winners.
-built: std.HashMapUnmanaged(Key, Built, Key.Context, std.hash_map.default_max_load_percentage) = .empty,
+built: std.hash_map.Custom(Key, Built, Key.Context, std.hash_map.default_max_load_percentage) = .empty,
 /// What `built` holds, and the points of each `linear()` easing.
 arena: std.heap.ArenaAllocator,
 /// Whether the sheet declares a longhand of `transition` or the shorthand.

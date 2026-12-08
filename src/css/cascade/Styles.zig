@@ -181,7 +181,7 @@ stated: std.ArrayList(tree.Element) = .empty,
 /// `followBodies` finds, with room to find them by key.
 changes: std.ArrayList(Seen.Change) = .empty,
 declared_changes: std.ArrayList(Declared.Change) = .empty,
-keys: std.AutoHashMapUnmanaged(Tape.Key, u32) = .empty,
+keys: std.hash_map.Auto(Tape.Key, u32) = .empty,
 /// The entries of the element being restyled that apply in its states, and
 /// the room `invalidate.looks` cascades each state's entries in.
 applicable: std.ArrayList(u32) = .empty,

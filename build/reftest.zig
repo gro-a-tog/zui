@@ -67,7 +67,7 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
 /// build/icons.zig lists the icons.
 fn pageNames(b: *std.Build, directory: []const u8) ?[]const []const u8 {
     const io = b.graph.io;
-    var dir = b.root.openDir(io, directory, .{ .iterate = true }) catch |err| switch (err) {
+    var dir = b.package.root.openDir(io, directory, .{ .iterate = true }) catch |err| switch (err) {
         error.FileNotFound => return null,
         else => std.debug.panic("unable to open the reference tests in {s}: {t}", .{ directory, err }),
     };

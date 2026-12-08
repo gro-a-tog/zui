@@ -13,20 +13,20 @@
             .hash = "inter-4.1.0-blojAzpiGwDdrRru-iH_Xyawvox5RgKAISpGdsxCYNtK",
         },
         .uucode = .{
-            .url = "git+https://github.com/gro-a-tog/uucode#baf92ceac289c74eed9bee240900b19136ebce63",
-            .hash = "uucode-0.2.0-ZZjBPnCFVgBsvwOz5uUESgr0fii_Q_jIe9OVuG8R138j",
+            .url = "git+https://github.com/gro-a-tog/uucode#427088f7497a9fcac4d9352e26c7f33d8bdaf04a",
+            .hash = "uucode-0.2.0-ZZjBPoiFVgBK_fCvAJopMms43H3ZtDsI4wxHxt3m08Xi",
         },
         .wayland = .{
-            .url = "git+https://github.com/gro-a-tog/zig-wayland#0487dec1c149a4a46967b474ccf46db9d2cd7914",
-            .hash = "wayland-0.5.0-dev-lQa1kgTQAQBz1XpFMDCmQS4--ue-umvNWqreT9tqdAbN",
+            .url = "git+https://github.com/gro-a-tog/zig-wayland#5e258c18f2e85d761a4a3aaf8b50d93ea803088d",
+            .hash = "wayland-0.5.0-dev-lQa1knnQAQCrfmVHfLzTR-vjub_NAvdLUeO9Q3UXhR58",
         },
         .xkbcommon = .{
             .url = "git+https://github.com/gro-a-tog/zig-xkbcommon#b79704d117841978baa52ebec60e56a32a803565",
             .hash = "xkbcommon-0.4.0-dev-VDqIe0LJAQBTA3CDit2OyPrJtR2pMhHo2qcMYKZTFY1A",
         },
         .zigimg = .{
-            .url = "git+https://github.com/gro-a-tog/zigimg#cdbbdf285ea1dd862c83a8644714e4a9a67c3332",
-            .hash = "zigimg-0.1.0-8_eo2gRcQQAoXLllrhdic60uW_dSKSsmE9NF_4touY_s",
+            .url = "git+https://github.com/gro-a-tog/zigimg#7418e5e8b573cd0b52b562d4c6ad3a3dcfcfac86",
+            .hash = "zigimg-0.1.0-8_eo2vRbQQCQjDe1tqhtOzPIBF1wUvv60NxjoFP31MgD",
         },
         // Tracy's profiler client, built in with `-Dtracy` and fetched only
         // then. The owner's engine takes the same release, so that one
@@ -36,9 +36,16 @@
             .hash = "N-V-__8AAOncKwEm1F9c5LrT7HMNmRMYX8-fAoqpc6YyTu9X",
             .lazy = true,
         },
+        // C translation, which Zig moved out of its toolchain into this
+        // package with its pull request 37912. The owner's fork and its
+        // arocc carry the fixes for 0.18.0-dev.1727.
+        .translate_c = .{
+            .url = "git+https://github.com/gro-a-tog/translate-c#5dfaca94bf053fc973a483454f4fd447546dbbac",
+            .hash = "translate_c-3.0.0-dev.2-Q_BUWlZoBwBvtJ9IM1BWGY7JfJf5Aea6dnsdwxSVktuU",
+        },
         .svg2tvg = .{
-            .url = "git+https://github.com/gro-a-tog/svg2tvg#0aa2789e250756536b95940287a29d8a2c5fd75d",
-            .hash = "svg2tvg-0.0.0-3iq7BSv9BQAPBM9Gypc_E8o5zDuOIiWiW_8oKV129I5w",
+            .url = "git+https://github.com/gro-a-tog/svg2tvg#66fcb64372b75b4d66503836a6d79d6874feb5e2",
+            .hash = "svg2tvg-0.0.0-3iq7BSv9BQCDfiHUhFuUvOOunt43EXRZ1SLp9_Ix-6Kh",
         },
     },
     .paths = .{

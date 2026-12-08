@@ -33,7 +33,7 @@ const path = @import("../path.zig");
 const scene = @import("../scene.zig");
 const Cache = @This();
 
-rasters: std.AutoHashMapUnmanaged(Key, Raster) = .empty,
+rasters: std.hash_map.Auto(Key, Raster) = .empty,
 /// The rasters each segment's records draw, by the segment's index.
 held: std.ArrayList(Held) = .empty,
 /// What the segment being painted held before its paint began, which

@@ -93,7 +93,7 @@ pub fn take(
     core: *const Core,
     row: u32,
     sets: *const Sets,
-    keys: *std.AutoHashMapUnmanaged(Tape.Key, u32),
+    keys: *std.hash_map.Auto(Tape.Key, u32),
     out: *std.ArrayList(Change),
 ) Allocator.Error!void {
     // A view whose body did not run since, which a new sheet matches again

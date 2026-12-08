@@ -68,10 +68,10 @@ is_starved: bool = false,
 has_warned: bool = false,
 /// The pictures that bodies named by the bytes of their file, by where the
 /// bytes are.
-by_bytes: std.AutoHashMapUnmanaged(Bytes, u32) = .empty,
+by_bytes: std.hash_map.Auto(Bytes, u32) = .empty,
 /// The pictures that sheets named with `url()`, by the name, of which the
 /// store keeps a copy.
-by_name: std.StringHashMapUnmanaged(u32) = .empty,
+by_name: std.hash_map.String(u32) = .empty,
 /// Where a name that is not a `data:` URL is a path from. An app whose
 /// sheet names files beside it sets this to the sheet's directory.
 dir: Io.Dir = .cwd(),

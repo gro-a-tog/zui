@@ -12,7 +12,13 @@ The project follows Zig master and never pins a version. The compiler on
 this machine is rebuilt from master often, sometimes during a session.
 Remembered Zig is stale here:
 
-- `@cImport` is gone. Translate headers in the build with `b.addTranslateC`.
+- `@cImport` is gone, and so is `b.addTranslateC`. Translate headers in the
+  build with the `Translator` of the package translate-c.
+- `std.Build` keeps `modules`, `root` and the other fields of a package in
+  `b.package`, and a package configured two ways needs `b.createNamespace()`.
+- The managed hash maps are gone. Write `std.hash_map.Auto` and
+  `std.array_hash_map.String` and their kin, start them from `.empty`, and
+  pass the allocator to each call.
 - `std.builtin` is `std.lang`, and optimize modes are `.debug`, `.safe`,
   `.fast` and `.small`.
 - `packed` is `bitpack`. A `bitpack struct` needs an explicit backing

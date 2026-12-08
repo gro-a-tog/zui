@@ -34,7 +34,7 @@
 //! again, as `Rules.painted` copies them for the decor.
 //!
 //! Modelled on `query.Units.Scaled`, which resolves a value for an element
-//! from what it measured, with the memo a `std.AutoHashMapUnmanaged` as in
+//! from what it measured, with the memo a `std.hash_map.Auto` as in
 //! `inherit.Groups`.
 
 const std = @import("std");
@@ -54,7 +54,7 @@ const Color = geometry.Color;
 const Token = tokenizer.Token;
 const Resolver = @This();
 
-memo: std.AutoHashMapUnmanaged(Key, Outcome) = .empty,
+memo: std.hash_map.Auto(Key, Outcome) = .empty,
 /// The classes the values that hold the grid's lists were read from.
 kept: std.ArrayList(Rules.OneClass) = .empty,
 /// The classes `forget` took from `kept`, which tapes point into until the

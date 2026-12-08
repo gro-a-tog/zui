@@ -69,7 +69,7 @@ pub fn build(b: *std.Build) void {
 /// 300 MB, and the disk filled.
 fn addPrograms(b: *std.Build) void {
     const programs = b.step("programs", "Build every program that a step installs, as land.sh does at each landing, and install none");
-    for (b.top_level_steps.values()) |top_level| {
+    for (b.package.top_level_steps.values()) |top_level| {
         // Its own list grows below, so it is not read while it grows.
         if (&top_level.step == programs) continue;
         for (top_level.step.dependencies.items) |dependency| {

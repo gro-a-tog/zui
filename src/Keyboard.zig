@@ -79,7 +79,7 @@ path: std.ArrayList(Tape.Id) = .empty,
 is_focus_clickable: bool = false,
 /// The actions that each view's body asked about, with the view's
 /// `renders` when it last asked.
-asked: std.AutoHashMapUnmanaged(Asked, u32) = .empty,
+asked: std.hash_map.Auto(Asked, u32) = .empty,
 /// The size of `asked` at which the next sweep forgets the views that are
 /// gone.
 asked_limit: u32 = 64,

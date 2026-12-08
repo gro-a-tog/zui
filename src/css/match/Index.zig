@@ -37,7 +37,7 @@
 //! built by `init` and freed by `deinit`. The buckets are runs of one list,
 //! sorted into it by their key, as std/zig/Ast.zig keeps variable-sized data
 //! in `extra_data`, and a name finds its run through a
-//! `std.HashMapUnmanaged` whose context hashes the name's atom, as the
+//! `std.hash_map.Custom` whose context hashes the name's atom, as the
 //! contexts of std/hash_map.zig hash their keys.
 
 const std = @import("std");
@@ -107,7 +107,7 @@ pub const none = std.math.maxInt(u32);
 pub const max_ancestor_keys = 4;
 
 /// The runs of `order` by the atom of a name.
-pub const Buckets = std.HashMapUnmanaged(u64, Sheet.Range, AtomContext, std.hash_map.default_max_load_percentage);
+pub const Buckets = std.hash_map.Custom(u64, Sheet.Range, AtomContext, std.hash_map.default_max_load_percentage);
 
 /// Hashes a name by its atom, which is a hash already. An atom's lowest bit
 /// is always set, so a rotation moves that bit away from the bits that pick

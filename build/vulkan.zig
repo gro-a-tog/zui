@@ -2,6 +2,7 @@
 //! tests and the demo that need a GPU.
 
 const std = @import("std");
+const Translator = @import("translate_c").Translator;
 
 pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) void {
     // These tests need a GPU, so they have a step of their own.
@@ -100,15 +101,17 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
 /// the same module, which a project that depends on zui finds under the
 /// name `vulkan`, as `build/wayland.zig` returns the platform's.
 pub fn module(b: *std.Build, zui: *std.Build.Module) *std.Build.Module {
-    if (b.modules.get("vulkan")) |renderer| return renderer;
+    if (b.package.modules.get("vulkan")) |renderer| return renderer;
     const target = zui.resolved_target orelse b.graph.host;
     const optimize = zui.optimize orelse .debug;
-    const translate = b.addTranslateC(.{
-        .root_source_file = b.path("src/backend/vulkan/ffi/vulkan.h"),
+    const translated: Translator = .init(b, b.dependency("translate_c", .{}), .{
+        .c_source_file = b.path("src/backend/vulkan/ffi/vulkan.h"),
         .target = target,
         .optimize = optimize,
+        // Fields start from zero, as Zig's own translation had them.
+        .default_init = true,
+        .link_system_libs = &.{.{ .name = "vulkan" }},
     });
-    translate.linkSystemLibrary("vulkan", .{});
     const renderer = b.addModule("vulkan", .{
         .root_source_file = b.path("src/backend/vulkan/Renderer.zig"),
         .target = target,
@@ -116,7 +119,7 @@ pub fn module(b: *std.Build, zui: *std.Build.Module) *std.Build.Module {
         .link_libc = true,
         .imports = &.{
             .{ .name = "zui", .module = zui },
-            .{ .name = "vulkan_c", .module = translate.createModule() },
+            .{ .name = "vulkan_c", .module = translated.mod },
         },
     });
     addShaders(b, renderer);
