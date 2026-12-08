@@ -25,8 +25,11 @@
 //!
 //! Modelled on `Rules.internLayers` and `Rules.templates`, with the room of
 //! each list a `std.heap.FixedBufferAllocator` over bytes it keeps, as
-//! std/heap/FixedBufferAllocator.zig hands out one buffer, and the lists by
-//! their address in a `std.AutoHashMapUnmanaged`.
+//! std/heap/FixedBufferAllocator.zig hands out one buffer. The lists are
+//! found by their address in a list sorted by it, with `std.sort`, as
+//! std/debug/Dwarf.zig finds a unit by its address, and not in a hash map,
+//! whose probes would vary with where the process's memory lies and make
+//! the benchmark's count of a frame vary from run to run.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -40,8 +43,12 @@ const MovingLayers = @This();
 pairs: std.ArrayList(Pair) = .empty,
 /// The pairs handed back, by index, which `take` gives again.
 free: std.ArrayList(u32) = .empty,
-/// The pair and the list of each list's room, by its address.
-owners: std.AutoHashMapUnmanaged(usize, Owner) = .empty,
+/// The pair and the list of each list's room, in the order of its address.
+owners: std.ArrayList(Owner) = .empty,
+/// The owner after the one `ownerOf` found last, which the next element
+/// most often looks for, since elements take their rooms in the order the
+/// cascade reaches them.
+hint: usize = 0,
 /// The images' lists of the layers given to `Rules.painted`.
 kept: std.heap.ArenaAllocator.State = .init,
 /// How many pairs may be taken at once.
@@ -61,6 +68,8 @@ pub const List = struct {
 };
 
 const Owner = struct {
+    /// The address of the list's room.
+    at: usize,
     pair: u32,
     list: u1,
 };
@@ -85,7 +94,7 @@ pub fn count(moving: *const MovingLayers) usize {
 /// from: `current` when it holds them, one that `rules` keeps, or one of
 /// the element's pair.
 pub fn intern(moving: *MovingLayers, gpa: Allocator, rules: *Rules, current: []const Background, layers: []const Background) Allocator.Error![]const Background {
-    const owner: ?Owner = if (current.len == 0) null else moving.owners.get(@intFromPtr(current.ptr));
+    const owner: ?Owner = if (current.len == 0) null else moving.ownerOf(@intFromPtr(current.ptr));
     if (owner) |found| {
         if (Style.eqlDeep(current, layers)) return current;
         if (paintedOf(rules, layers)) |kept| {
@@ -101,6 +110,19 @@ pub fn intern(moving: *MovingLayers, gpa: Allocator, rules: *Rules, current: []c
         return moving.write(gpa, try moving.take(gpa), layers);
     }
     return moving.keep(gpa, rules, layers);
+}
+
+/// The owner of the room at `at`, or null when no list's room is there.
+fn ownerOf(moving: *MovingLayers, at: usize) ?Owner {
+    const items = moving.owners.items;
+    const hint = moving.hint;
+    const index = if (hint < items.len and items[hint].at == at) hint else std.sort.binarySearch(Owner, items, at, orderOwner) orelse return null;
+    moving.hint = index + 1;
+    return items[index];
+}
+
+fn orderOwner(at: usize, owner: Owner) std.math.Order {
+    return std.math.order(at, owner.at);
 }
 
 /// The list of `rules` that holds `layers`.
@@ -146,10 +168,15 @@ fn write(moving: *MovingLayers, gpa: Allocator, index: u32, layers: []const Back
         const size = @max(256, list.room.len * 2);
         try moving.owners.ensureUnusedCapacity(gpa, 1);
         const room_bytes = try gpa.alignedAlloc(u8, .of(Background), size);
-        if (list.room.len != 0) _ = moving.owners.remove(@intFromPtr(list.room.ptr));
+        if (list.room.len != 0) {
+            const old = std.sort.binarySearch(Owner, moving.owners.items, @intFromPtr(list.room.ptr), orderOwner).?;
+            _ = moving.owners.orderedRemove(old);
+        }
         gpa.free(list.room);
         list.room = room_bytes;
-        moving.owners.putAssumeCapacity(@intFromPtr(room_bytes.ptr), .{ .pair = index, .list = next });
+        const at = @intFromPtr(room_bytes.ptr);
+        const place = std.sort.lowerBound(Owner, moving.owners.items, at, orderOwner);
+        moving.owners.insertAssumeCapacity(place, .{ .at = at, .pair = index, .list = next });
     }
     std.debug.assert(@intFromPtr(list.layers.ptr) == @intFromPtr(list.room.ptr));
     pair.current = next;
