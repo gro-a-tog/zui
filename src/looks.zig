@@ -347,7 +347,7 @@ const Reach = enum { tint, fade };
 /// takes its color from an element inside `node`. After the walk of the
 /// elements, and out of line, as `tintLines` is, so that a tape whose texts
 /// cast no shadow pays one test for them and none at each text. Returns
-/// whether a record changed.
+/// whether a record changed, after it moved the segment's generation on.
 noinline fn tintShadows(core: *const Core, tape: *const Tape, segment: *scene.Segment, node: u32, looked: u32, state: State, around: ?Color, comptime reach: Reach) bool {
     const nodes = tape.nodes.slice();
     const end = nodes.items(.end)[node];
@@ -359,6 +359,11 @@ noinline fn tintShadows(core: *const Core, tape: *const Tape, segment: *scene.Se
         const color = lookColor(core, tape, drawn.text, run.color_source, looked, state) orelse around orelse run.color;
         changed = text_shadow.recolorRange(segment.records.items, drawn.first, drawn.end, drawn.color orelse color, alphaOf(tape, drawn.text)) or changed;
     }
+    // A shadow reaches past the record of the element whose look changed,
+    // which is all that `Window.damageLooks` damages for a look. A second
+    // move of the generation says that something else rewrote the segment
+    // too, so that it damages the segment whole, the shadows among it.
+    if (changed) segment.generation +%= 1;
     return changed;
 }
 

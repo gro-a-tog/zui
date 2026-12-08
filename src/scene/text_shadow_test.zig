@@ -167,6 +167,25 @@ test "a shadow in currentcolor takes its text's color, and a hover look that col
     try testing.expectEqual(1, renders);
 }
 
+test "a hover look that recolors a shadow past its element damages the shadow" {
+    const sheet =
+        \\.link { color: #ff0000; text-shadow: 6px 0 }
+        \\.link:hover { color: #0000ff }
+    ;
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Link, .{ .renders = &renders }, .{ .size = .{ .w = 100, .h = 60 }, .sheet = sheet, .has_damage = true });
+    const drawn = &driver.window.core.scene;
+    drawn.damage.clear();
+    try driver.hover(.{ .id = .named("link") });
+    try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
+    // The link's box ends at 34, and the shadow of its last glyph reaches
+    // 40, past the record of the element that a look rewrites.
+    try testing.expect(drawn.damage.holds(.of(.{ .x = 35, .y = 12, .w = 4, .h = 6 }, drawn.scale, drawn.pixelSize())));
+    try testing.expectEqual(1, renders);
+}
+
 test "a state's rule that sets a text shadow casts it while the state holds, and runs no body" {
     const sheet =
         \\.link { color: #ff0000 }
