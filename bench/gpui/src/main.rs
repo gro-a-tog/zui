@@ -1,4 +1,5 @@
 mod fit;
+mod gradients;
 mod grid;
 mod notes;
 mod paragraph;
@@ -19,6 +20,7 @@ use grid::{Counters, FONT_FAMILY, Grid, GridView, SCROLL_POINT, Scroller, Style,
 const USAGE: &str = "usage: gpui-bench <small|large> <rebuild|one-cell|text|scroll> <frames> <warmup> [styled|plain]\n\
                      \x20      gpui-bench table <frames> <warmup>\n\
                      \x20      gpui-bench paragraph <cold|warm|unchanged> <frames> <warmup>\n\
+                     \x20      gpui-bench gradients <frames> <warmup>\n\
                      \x20      gpui-bench window <grid-small|grid-large|table>\n\
                      \x20      gpui-bench notes <startup|edits | search|select|edit <frames> <warmup>>\n\
                      text is defined for small only";
@@ -486,6 +488,82 @@ fn run_paragraph(variant_name: String, variant: paragraph::Variant, frames: usiz
     exit(0)
 }
 
+/// Times the gradients scene of `scenes.md`: each frame sets the radius of
+/// the frame, notifies the view, and draws, so that the view renders its
+/// hundred dots again with the stop of each gradient moved.
+fn run_gradients(frames: usize, warmup: usize, cx: &mut App) {
+    let renders = Rc::new(std::cell::Cell::new(0));
+    let (window, view) = open(cx, |cx| cx.new(|_| gradients::GradientsView::new(renders.clone())));
+    renders.set(0);
+
+    let mut draw_ns = Vec::with_capacity(frames);
+    let mut clear_ns = Vec::with_capacity(frames);
+    let mut stats = SceneStats::default();
+
+    for frame in 0..warmup + frames {
+        cx.update_window(window, |_, window, cx| {
+            view.update(cx, |view, cx| view.advance(frame + 1, cx));
+
+            let start = Instant::now();
+            let arena = window.draw(cx);
+            let drawn = Instant::now();
+            arena.clear(cx);
+            let cleared = Instant::now();
+
+            let rendered = renders.replace(0);
+            if rendered != 1 {
+                fail(format!("frame {frame} rendered the view {rendered} times, not once"));
+            }
+            if frame < warmup {
+                return;
+            }
+            draw_ns.push((drawn - start).as_nanos() as u64);
+            clear_ns.push((cleared - drawn).as_nanos() as u64);
+            if frame + 1 == warmup + frames {
+                let radius = gradients::radius_at(frame + 1);
+                stats = scene_stats(window, |quads| {
+                    quads.len() == gradients::DOTS
+                        && quads.iter().enumerate().all(|(dot, quad)| {
+                            quad.background == gradients::background(gradients::TINTS[dot % gradients::TINTS.len()], radius)
+                        })
+                });
+            }
+        })
+        .unwrap_or_else(|error| fail(format!("update_window: {error:#}")));
+    }
+
+    let radius = view.read(cx).radius();
+    if radius != gradients::radius_at(warmup + frames) {
+        fail(format!(
+            "the dots show a radius of {radius}, not {}",
+            gradients::radius_at(warmup + frames)
+        ));
+    }
+
+    draw_ns.sort_unstable();
+    clear_ns.sort_unstable();
+    println!(
+        "{{\"lib\":\"gpui\",\"scene\":\"gradients\",\"size\":\"-\",\"variant\":\"radius\",\"style\":\"-\",\"frames\":{},\"warmup\":{},\
+         \"median_ns\":{},\"p10_ns\":{},\"p90_ns\":{},\"min_ns\":{},\"max_ns\":{},\
+         \"elements\":{},\"radius\":{},\"quads\":{},\"radius_matches\":{},\
+         \"arena_clear_median_ns\":{},\"scene_access\":\"{}\"}}",
+        frames,
+        warmup,
+        percentile(&draw_ns, 50),
+        percentile(&draw_ns, 10),
+        percentile(&draw_ns, 90),
+        draw_ns[0],
+        draw_ns[draw_ns.len() - 1],
+        1 + gradients::DOTS,
+        radius,
+        json(stats.quads),
+        json(stats.colors_match),
+        percentile(&clear_ns, 50),
+        SCENE_ACCESS,
+    );
+    exit(0)
+}
+
 /// Reads `paragraph <cold|warm|unchanged> <frames> <warmup>`, the paragraph
 /// scene's arguments.
 fn parse_paragraph(mut args: impl Iterator<Item = String>) -> Option<(String, paragraph::Variant, usize, usize)> {
@@ -496,7 +574,8 @@ fn parse_paragraph(mut args: impl Iterator<Item = String>) -> Option<(String, pa
     args.next().is_none().then_some((name, variant, frames, warmup))
 }
 
-/// Reads `table <frames> <warmup>`, the table scene's arguments.
+/// Reads `<frames> <warmup>`, the arguments of the table scene and of the
+/// gradients scene.
 fn parse_table(mut args: impl Iterator<Item = String>) -> Option<(usize, usize)> {
     let frames = args.next()?.parse().ok().filter(|&frames| frames > 0)?;
     let warmup = args.next()?.parse().ok()?;
@@ -524,6 +603,13 @@ fn main() {
             fail(USAGE)
         };
         gpui_platform::headless().run(move |cx| run_table(frames, warmup, cx));
+        return;
+    }
+    if args.peek().map(String::as_str) == Some("gradients") {
+        let Some((frames, warmup)) = parse_table(args.skip(1)) else {
+            fail(USAGE)
+        };
+        gpui_platform::headless().run(move |cx| run_gradients(frames, warmup, cx));
         return;
     }
     if args.peek().map(String::as_str) == Some("paragraph") {

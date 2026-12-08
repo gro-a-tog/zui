@@ -25,6 +25,14 @@
 //! makes them, would keep a class for each. Then the cascade calls `forget`,
 //! restyles every view, and frees the classes with `freeForgotten`.
 //!
+//! A value whose `var()` all read registered properties of a typed syntax
+//! is compiled once into `Holes` the first time one of them reads a live
+//! value, which a motion writes at each frame (`Customs.openLive`), and
+//! while one does, it is built from the holes' computed values, with no
+//! sheet written or parsed, no class kept and nothing put in the memo. The
+//! lists of such a value are built in `scratch`, which each restyle uses
+//! again, as `Rules.painted` copies them for the decor.
+//!
 //! Modelled on `query.Units.Scaled`, which resolves a value for an element
 //! from what it measured, with the memo a `std.AutoHashMapUnmanaged` as in
 //! `inherit.Groups`.
@@ -36,7 +44,9 @@ const Sheet = @import("../Sheet.zig");
 const tokenizer = @import("../tokenizer.zig");
 const css_values = @import("../values.zig");
 const geometry = @import("../../geometry.zig");
+const registered = @import("../registered.zig");
 const Customs = @import("Customs.zig");
+const Holes = @import("Holes.zig");
 const Rules = @import("Rules.zig");
 const Style = @import("Style.zig");
 const Color = geometry.Color;
@@ -55,6 +65,39 @@ text: std.ArrayList(u8) = .empty,
 limit: usize = 4096,
 /// How many classes `kept` holds before `isFull`.
 kept_limit: usize = 256,
+/// The holes of each contextual value, by its index in `Rules.contextual`,
+/// once a value read a live one.
+templates: std.ArrayList(Template) = .empty,
+/// Room for the lists of the values built from holes, which hold until the
+/// next `trim`.
+scratch: ?std.heap.ArenaAllocator = null,
+/// How many values were built from holes.
+filled: u64 = 0,
+
+/// What a contextual value compiles into.
+pub const Template = union(enum) {
+    /// Not looked at yet.
+    unknown,
+    /// No holes: it reads something other than registered properties of a
+    /// typed syntax.
+    none,
+    found: Found,
+};
+
+/// The holes a contextual value reads, and what it compiles into for each
+/// form of their values met so far (`Holes.formsOf`).
+pub const Found = struct {
+    holes: []const Holes.Hole,
+    compiled: std.ArrayList(Compiled) = .empty,
+};
+
+/// What a value compiles into for values of the forms `forms`: its holes,
+/// or null when its leaves follow them in a way `Holes.fill` does not
+/// build.
+pub const Compiled = struct {
+    forms: u16,
+    holes: ?Holes,
+};
 
 /// A contextual value, by its index in `Rules.contextual`, and a hash of
 /// what it read of the element.
@@ -94,6 +137,9 @@ pub fn deinit(resolver: *Resolver, gpa: Allocator) void {
     resolver.freeForgotten(gpa);
     resolver.forgotten.deinit(gpa);
     resolver.text.deinit(gpa);
+    resolver.forgetTemplates(gpa);
+    resolver.templates.deinit(gpa);
+    if (resolver.scratch) |arena| arena.deinit();
     resolver.* = undefined;
 }
 
@@ -102,6 +148,19 @@ pub fn reset(resolver: *Resolver, gpa: Allocator) void {
     resolver.memo.clearRetainingCapacity();
     for (resolver.kept.items) |*one| one.deinit(gpa);
     resolver.kept.clearRetainingCapacity();
+    resolver.forgetTemplates(gpa);
+}
+
+fn forgetTemplates(resolver: *Resolver, gpa: Allocator) void {
+    for (resolver.templates.items) |*template| switch (template.*) {
+        .found => |*found| {
+            for (found.compiled.items) |*compiled| if (compiled.holes) |*holes| holes.deinit(gpa);
+            found.compiled.deinit(gpa);
+            gpa.free(found.holes);
+        },
+        .unknown, .none => {},
+    };
+    resolver.templates.clearRetainingCapacity();
 }
 
 /// Whether more classes are kept than `kept_limit`, after which the
@@ -127,9 +186,12 @@ pub fn freeForgotten(resolver: *Resolver, gpa: Allocator) void {
 
 /// Forgets every value once the memo holds more than `limit`, so that
 /// values that change in every frame do not grow it for as long as they
-/// change.
+/// change, and the lists of the values built from holes, which the last
+/// restyle put in its decors. A restyle calls it before it computes any
+/// value.
 pub fn trim(resolver: *Resolver) void {
     if (resolver.memo.count() > resolver.limit) resolver.memo.clearRetainingCapacity();
+    if (resolver.scratch) |*arena| _ = arena.reset(.retain_capacity);
 }
 
 /// The value the contextual value at `index` of `rules` computes to for an
@@ -143,6 +205,9 @@ pub fn resolve(resolver: *Resolver, gpa: Allocator, rules: *const Rules, customs
     // The tokens of the custom properties may point past the sheet's source,
     // into the text the customs keep, which begins with it.
     const source = customs.sourceOf(sheet.source);
+    if (needs.contains(.customs) and customs.hasLive()) {
+        if (try resolver.fill(gpa, rules, customs, index, context)) |value| return .{ .value = value };
+    }
     if (needs.contains(.customs)) {
         switch (try customs.substitute(gpa, sheet.source, context.customs, tokens)) {
             .tokens => |substituted| tokens = substituted,
@@ -158,6 +223,56 @@ pub fn resolve(resolver: *Resolver, gpa: Allocator, rules: *const Rules, customs
     const outcome = try resolver.read(gpa, sheet, source, contextual, tokens, needs.contains(.customs), context);
     resolver.memo.putAssumeCapacity(key, outcome);
     return outcome;
+}
+
+/// The contextual value at `index` built from its holes, when it compiles
+/// into holes and one of them reads a live value now, or null to read it
+/// as any other.
+fn fill(resolver: *Resolver, gpa: Allocator, rules: *const Rules, customs: *const Customs, index: u32, context: Context) Allocator.Error!?Style.Value {
+    if (resolver.templates.items.len != rules.contextual.len) {
+        resolver.forgetTemplates(gpa);
+        try resolver.templates.appendNTimes(gpa, .unknown, rules.contextual.len);
+    }
+    const template = &resolver.templates.items[index];
+    if (template.* == .unknown) {
+        var buffer: [Holes.max_holes]Holes.Hole = undefined;
+        const found = Holes.find(&buffer, &rules.sheet, customs, rules.contextual[index]);
+        template.* = if (found) |holes| .{ .found = .{ .holes = try gpa.dupe(Holes.Hole, holes) } } else .none;
+    }
+    const found = switch (template.*) {
+        .found => |*found| found,
+        .unknown, .none => return null,
+    };
+    const source = customs.sourceOf(rules.sheet.source);
+    var values: [Holes.max_holes]registered.Typed = undefined;
+    var is_live = false;
+    for (found.holes, values[0..found.holes.len]) |hole, *value| {
+        const tokens = customs.valueOf(context.customs, hole.name) orelse return null;
+        if (customs.typedOf(tokens)) |typed| {
+            value.* = typed;
+            is_live = true;
+            continue;
+        }
+        value.* = switch (registered.compute(hole.syntax, tokens, source)) {
+            .typed => |typed| typed,
+            .kept, .invalid => return null,
+        };
+    }
+    if (!is_live) return null;
+    const forms = Holes.formsOf(values[0..found.holes.len]);
+    const compiled = for (found.compiled.items) |*compiled| {
+        if (compiled.forms == forms) break compiled;
+    } else made: {
+        try found.compiled.ensureUnusedCapacity(gpa, 1);
+        const holes = try Holes.compile(gpa, &rules.sheet, rules.contextual[index], found.holes, forms);
+        found.compiled.appendAssumeCapacity(.{ .forms = forms, .holes = holes });
+        break :made &found.compiled.items[found.compiled.items.len - 1];
+    };
+    const holes = &(compiled.holes orelse return null);
+    if (resolver.scratch == null) resolver.scratch = .init(gpa);
+    const value = try holes.fill(resolver.scratch.?.allocator(), values[0..found.holes.len]) orelse return null;
+    resolver.filled += 1;
+    return value;
 }
 
 /// A hash of what `needs` reads of `context`, and of the tokens a `var()`
@@ -287,7 +402,7 @@ fn write(writer: *std.Io.Writer, sheet: *const Sheet, source: []const u8, contex
 /// What the class of `compiled` sets `property` to: what it read of its
 /// one declaration, or the longhand it read when it could not compose the
 /// rest, as `Rules` takes a class's values.
-fn valueOf(compiled: classes.Compiled, property: Style.Property) ?Style.Value {
+pub fn valueOf(compiled: classes.Compiled, property: Style.Property) ?Style.Value {
     if (compiled.classes.len != 1) return null;
     if (compiled.unmapped.len != 0 and !Rules.isLonghand(property)) return null;
     return Rules.valueOf(property, compiled.classes[0]);

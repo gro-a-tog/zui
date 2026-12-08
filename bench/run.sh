@@ -121,6 +121,10 @@ while [ "$round" -lt "$rounds" ]; do
             run_one "$lib" paragraph "$variant" 100 10
         done
     done
+    # The gradients scene, whose radius moves at every frame.
+    for lib in $order; do
+        run_one "$lib" gradients 300 30
+    done
     round=$((round + 1))
 done
 uptime >&2

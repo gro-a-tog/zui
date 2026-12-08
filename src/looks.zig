@@ -67,7 +67,10 @@ pub fn refresh(core: *Core, ref: Pointer.Ref) void {
     // left at rest as it left the field's own look. A field's box always
     // has a focus look.
     if (target.key_context == field.context) field.showFocus(core, ref.element);
-    if (apply(core, at, stateOf(core, ref.element))) core.pending.records_patched += 1;
+    // Inlined by force, as `std/hash/cityhash.zig` inlines its mixing:
+    // LLVM stopped inlining it on its own when code elsewhere grew, and
+    // each hover then cost the call.
+    if (@call(.always_inline, apply, .{ core, at, stateOf(core, ref.element) })) core.pending.records_patched += 1;
 }
 
 /// What the pointer and the keyboard are doing to the element with `key`.
