@@ -199,3 +199,39 @@ gpui has no style sheets, so the scene has no gpui side, and `run.sh`
 does not run it. `zig-out/bin/zui-bench sheet <apply|class|hover>
 <frames> <warmup>` runs it, and `zig build bench-check` counts each
 variant.
+
+## The gradients scene
+
+A hundred dots whose backgrounds are gradients sized by a radius that moves
+at every frame, with no change to the app's state after the first.
+
+| Element | Count | Layout | Paint |
+|---|---|---|---|
+| Root | 1 | Row that wraps. Fills the window. Padding 8, gap 8. | Nothing. |
+| Dot | 100 | 96 by 96. | A gradient from the dot's color to transparent, whose size is the radius. The color is `#3B82F6`, `#10B981`, `#F59E0B`, `#B91C1C` or `#8B5CF6`, by the dot's index mod 5. |
+
+The radius moves from 8 to 48 over 1000 seconds of the window's clock, and
+each frame moves the clock by a second, so frame `f` shows
+`8 + 40 * f / 1000`.
+
+zui's side moves the radius from its sheet, in `bench/zui/gradients.zig`.
+A registered `--r` of syntax `<length>` sizes each dot's
+`radial-gradient(circle var(--r) at 50% 50%, <color>, transparent)`, a
+transition of `--r` that runs for 1000 seconds moves it, and the root takes
+the class that starts the transition before the first frame measured. A
+sample is what the platform does at a frame: the clock moved, the window's
+frame timers, and the frame. No body runs.
+
+gpui draws no radial gradient, and has no style sheets. Its side moves the
+radius from code, as an app does with gpui: each dot is a
+`linear_gradient` from its color at 0 to transparent at the radius over 96,
+the view keeps the radius, and each frame sets it and notifies the view,
+which renders the hundred dots again. So gpui's sample holds a render of
+the app's view, and zui's a restyle of each dot from the sheet. Both check
+the radius that the last frame's dots show, zui from each dot's decor and
+gpui from the scene's quads when it is built with `scene-stats`.
+
+`zig-out/bin/zui-bench gradients <frames> <warmup>` and
+`bench/gpui/target/release/gpui-bench gradients <frames> <warmup>` run it,
+`run.sh` runs both with 300 frames after 30, and `zig build bench-check`
+counts zui's.

@@ -972,6 +972,9 @@ pub fn nextDecor(computed: *const Style, gpa: Allocator, rules: *Rules, tape: *T
         .text_decoration = try decorationIndex(gpa, tape, l, declared_style.rare(.layers), declared_decor),
     };
     var layers: [16]style.Background = undefined;
+    // What the element paints now, whose lists a motion's next layers take
+    // the place of (`MovingLayers`).
+    const painting: ?Tape.Effect = if (tape.decorOf(node)) |index| tape.decors.items[index].effect else null;
     if (l.background_image.len != 0) {
         const made = classes.layersOf(&layers, l.background_image[0..@min(l.background_image.len, layers.len)], l.background_size, l.background_position, l.background_repeat, l.background_clip, l.background_origin, .padding_box);
         if (classes.simpleGradient(made)) |gradient| {
@@ -979,12 +982,14 @@ pub fn nextDecor(computed: *const Style, gpa: Allocator, rules: *Rules, tape: *T
             decor.effect.backgrounds = &.{};
         } else {
             decor.gradient = null;
-            decor.effect.backgrounds = try rules.internLayers(gpa, made);
+            const current = if (painting) |effect| effect.backgrounds else &.{};
+            decor.effect.backgrounds = try rules.moving.intern(gpa, rules, current, made);
         }
     }
     if (l.mask_image.len != 0) {
         const made = classes.layersOf(&layers, l.mask_image[0..1], l.mask_size, l.mask_position, l.mask_repeat, &.{}, &.{}, .border_box);
-        decor.effect.mask = &(try rules.internLayers(gpa, made))[0];
+        const current: []const style.Background = if (painting) |effect| if (effect.mask) |mask| mask[0..1] else &.{} else &.{};
+        decor.effect.mask = &(try rules.moving.intern(gpa, rules, current, made))[0];
     }
     return decor;
 }
