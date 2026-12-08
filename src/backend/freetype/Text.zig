@@ -130,8 +130,20 @@ const inter = struct {
 };
 
 /// How far a slant the stack makes up leans, as Skia skews a glyph that
-/// WebKit asks to be oblique: a quarter of its height.
+/// WebKit asks to be oblique: a quarter of its height, whatever angle an
+/// `oblique` names.
 const made_slant = 0.25;
+
+/// How much a bold the stack makes up widens an outline at `size`, in
+/// sixty-fourths of a pixel, as Skia's fake bold strokes it for WebKit:
+/// a 24th of the size at 9 pixels and under, a 32nd at 36 and over, and
+/// between them on the line from one to the other.
+fn madeBoldStrength(size: u32) i64 {
+    const px = @as(f32, @floatFromInt(size)) / 64;
+    const at = std.math.clamp((px - 9) / (36 - 9), 0, 1);
+    const ratio = std.math.lerp(@as(f32, 1.0 / 24.0), 1.0 / 32.0, at);
+    return @round(@as(f32, @floatFromInt(size)) * ratio);
+}
 
 comptime {
     text.check(Text);
@@ -163,13 +175,6 @@ const Choice = struct {
 
     fn of(variant: *const text.Variant) Choice {
         return .{ .stretch = variant.stretch, .oblique = variant.oblique, .synthesis = variant.synthesis };
-    }
-
-    /// How far a slant made up for this choice leans: the oblique's own
-    /// angle, or Skia's quarter.
-    fn slant(choice: Choice) f32 {
-        if (choice.oblique == 0) return made_slant;
-        return @tan(@as(f32, @floatFromInt(choice.oblique)) * std.math.pi / 180);
     }
 };
 
@@ -911,7 +916,7 @@ fn settingsFor(font: text.Font, choice: Choice, serves: select.Face, weight_axis
         if (choice.stretch != .normal or axis.default != 100) settings.width = std.math.clamp(choice.stretch.percent(), low, @max(low, high));
     }
     if (font.weight.isBold() and !choice.synthesis.no_weight and heaviest < text.Font.Weight.semibold.number()) settings.made.bold = true;
-    if (font.italic and !choice.synthesis.no_style and !serves.italic) settings.made.slant = choice.slant();
+    if (font.italic and !choice.synthesis.no_style and !serves.italic) settings.made.slant = made_slant;
     return settings;
 }
 
@@ -1319,7 +1324,7 @@ pub fn shapeWith(stack: *Text, gpa: Allocator, line: []const u8, font: FontId, p
         else
             null;
         const id = fallback orelse {
-            try pen.append(gpa, out, owner, primary.made, glyphs[first..cluster.glyph_end], positions[first..cluster.glyph_end]);
+            try pen.append(gpa, out, owner, glyphs[first..cluster.glyph_end], positions[first..cluster.glyph_end]);
             first = cluster.glyph_end;
             continue;
         };
@@ -1341,7 +1346,7 @@ pub fn shapeWith(stack: *Text, gpa: Allocator, line: []const u8, font: FontId, p
 
         face.font.setSize(size * shape_units);
         try stack.fallback_buffer.shapeWith(face.font, line, start, end, direction, features.slice());
-        try pen.append(gpa, out, id, face.made, stack.fallback_buffer.glyphs(), stack.fallback_buffer.positions());
+        try pen.append(gpa, out, id, stack.fallback_buffer.glyphs(), stack.fallback_buffer.positions());
         first = glyph_end;
     }
 }
@@ -1581,32 +1586,25 @@ const Pen = struct {
     x: i64 = 0,
     y: i64 = 0,
 
-    /// How much longer a glyph of a face with a made-up bold advances:
-    /// a pixel, as WebKit's `syntheticBoldOffset` lengthens it.
-    const bold_offset = 64 * shape_units;
-
     fn append(
         pen: *Pen,
         gpa: Allocator,
         out: *std.ArrayList(text.ShapedGlyph),
         font: FontId,
-        made: Made,
         glyphs: []const harfbuzz.Glyph,
         positions: []const harfbuzz.Position,
     ) Allocator.Error!void {
         try out.ensureUnusedCapacity(gpa, glyphs.len);
         for (glyphs, positions) |glyph, position| {
-            // A mark that does not advance stays on its base.
-            const advance = if (made.bold and position.x_advance != 0) position.x_advance + bold_offset else position.x_advance;
             out.appendAssumeCapacity(.{
                 .glyph = glyph.codepoint,
                 .font = font,
                 .x = shapedPixels(pen.x + position.x_offset),
                 .y = -shapedPixels(pen.y + position.y_offset),
-                .advance = shapedPixels(advance),
+                .advance = shapedPixels(position.x_advance),
                 .cluster = glyph.cluster,
             });
-            pen.x += advance;
+            pen.x += position.x_advance;
             pen.y += position.y_advance;
         }
     }
@@ -1652,9 +1650,7 @@ pub fn rasterize(stack: *Text, gpa: Allocator, key: text.GlyphKey, out: *std.Arr
         // A face with outlines and no color draws from its outlines alone,
         // so that every size of it looks alike.
         .embedded_bitmaps = face.raster.hasColor() or !face.raster.isScalable(),
-        // Skia widens an outline by a 24th of the size for a bold it makes
-        // up, which is FreeType's own measure.
-        .embolden = if (face.made.bold) key.size / 24 else 0,
+        .embolden = if (face.made.bold) madeBoldStrength(key.size) else 0,
         .slant = face.made.slant,
     });
     const format: zui.scene.AtlasFormat = if (bitmap.format == .bgra) .rgba8 else .a8;
@@ -2729,9 +2725,10 @@ test "a weight heavier than every face of a family is made bold, and an italic s
         bitmap.clearRetainingCapacity();
         width.* = (try stack.rasterize(gpa, .{ .font = glyphs.items[0].font, .glyph = glyphs.items[0].glyph, .size = text.GlyphKey.sizeFromPixels(32), .subpixel_x = 0 }, &bitmap)).width;
     }
-    // The bold advances a pixel further and draws wider. The slant leans,
-    // and advances as the upright does.
-    try testing.expectApproxEqAbs(advances[0] + 1, advances[1], 1.0 / 64.0);
+    // The bold advances as the regular does and draws wider, as Skia's
+    // fake bold does for WebKit. The slant leans, and advances as the
+    // upright does.
+    try testing.expectEqual(advances[0], advances[1]);
     try testing.expect(widths[1] > widths[0]);
     try testing.expectEqual(advances[0], advances[2]);
     try testing.expect(widths[2] >= widths[0] + 4);

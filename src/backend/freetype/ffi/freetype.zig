@@ -235,8 +235,8 @@ pub const Face = struct {
         /// Whether a bitmap the face carries for the size replaces the
         /// outline.
         embedded_bitmaps: bool = false,
-        /// How far an outline is emboldened, in sixty-fourths of a pixel,
-        /// for a bold that the face lacks.
+        /// How much wider and taller an outline grows, in sixty-fourths of
+        /// a pixel, half on each side, for a bold that the face lacks.
         embolden: i64 = 0,
         /// How far an outline leans right for each unit up, for a slant
         /// that the face lacks.
@@ -253,18 +253,30 @@ pub const Face = struct {
         // agrees with advances that HarfBuzz reports unhinted.
         var flags: c.FT_Int32 = load_target_light | c.FT_LOAD_COLOR | c.FT_LOAD_NO_SVG;
         if (!options.embedded_bitmaps) flags |= c.FT_LOAD_NO_BITMAP;
+        // Skia hints no glyph whose matrix leans, as a slant it makes up
+        // does, since a hint along y would bend the slant.
+        if (options.slant != 0) flags |= c.FT_LOAD_NO_HINTING;
         try check(c.FT_Load_Glyph(face.handle, glyph, flags));
 
         const slot: *c.struct_FT_GlyphSlotRec_ = face.handle.glyph;
         if (slot.format == c.FT_GLYPH_FORMAT_OUTLINE) {
             // Slanted about the baseline, then widened, as Skia makes up a
-            // style and a weight for WebKit.
+            // style and a weight for WebKit. FreeType grows an outline to
+            // the right and up, and Skia strokes it, which grows it half
+            // as far on every side, so it moves back by half.
             if (options.slant != 0) {
                 var matrix: c.FT_Matrix = .{ .xx = 0x10000, .xy = @round(options.slant * 0x10000), .yx = 0, .yy = 0x10000 };
                 c.FT_Outline_Transform(&slot.outline, &matrix);
             }
-            if (options.embolden != 0) try check(c.FT_Outline_Embolden(&slot.outline, @intCast(options.embolden)));
-            c.FT_Outline_Translate(&slot.outline, options.offset_x, 0);
+            var offset_y: c.FT_Pos = 0;
+            var offset_x: c.FT_Pos = options.offset_x;
+            if (options.embolden != 0) {
+                const strength: c.FT_Pos = @intCast(options.embolden);
+                try check(c.FT_Outline_EmboldenXY(&slot.outline, strength, strength));
+                offset_x -= @divTrunc(strength, 2);
+                offset_y -= @divTrunc(strength, 2);
+            }
+            c.FT_Outline_Translate(&slot.outline, offset_x, offset_y);
         }
         if (slot.format != c.FT_GLYPH_FORMAT_BITMAP) try check(c.FT_Render_Glyph(slot, c.FT_RENDER_MODE_NORMAL));
 
