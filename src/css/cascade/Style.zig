@@ -961,8 +961,9 @@ fn setEffect(s: *Style, arena: Allocator, effect: Tape.Effect) Allocator.Error!v
 /// are one gradient of two colors are the decor's gradient, as
 /// `css.compile` makes them. A decoration the sheet gives the element goes
 /// into the decorations of `tape`, the element's, in place of the one its
-/// body declared.
-pub fn nextDecor(computed: *const Style, gpa: Allocator, rules: *Rules, tape: *Tape, declared_style: *const Style, node: u32, declared_decor: ?Tape.Decor, current: Color) Allocator.Error!?Tape.Decor {
+/// body declared, with `current_color`, the element's color, beside a
+/// decoration in `currentcolor`.
+pub fn nextDecor(computed: *const Style, gpa: Allocator, rules: *Rules, tape: *Tape, declared_style: *const Style, node: u32, declared_decor: ?Tape.Decor, current_color: Color) Allocator.Error!?Tape.Decor {
     if (declared_style.paintsAs(computed)) return declared_decor;
     var decor: Tape.Decor = .{ .node = node, .shadow = computed.shadow, .gradient = computed.gradient, .opacity = computed.opacity };
     if (declared_decor) |own| {
@@ -983,7 +984,7 @@ pub fn nextDecor(computed: *const Style, gpa: Allocator, rules: *Rules, tape: *T
         .backdrop_filter = l.backdrop_filter,
         .mask = l.mask,
         .blend = l.blend,
-        .text_decoration = try decorationIndex(gpa, tape, l, declared_style.rare(.layers), declared_decor, current),
+        .text_decoration = try decorationIndex(gpa, tape, l, declared_style.rare(.layers), declared_decor, current_color),
     };
     var layers: [16]style.Background = undefined;
     // What the element paints now, whose lists a motion's next layers take
