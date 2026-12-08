@@ -72,6 +72,12 @@ On 2026-12-02 the owner also decided how that work is laid out and offered. The 
 
 On 2026-12-02 the owner said that Meniscus is a product of the CSS engine and not a thing forced into it, and that it must be general enough for any other program to use. zui's code knows nothing of Meniscus. Its glass, paper, droplet and frost are CSS that the engine draws through features as their specifications define them, such as `backdrop-filter`, `::before` and `::after`, filters, gradients and transitions. Where Meniscus needs something zui cannot yet draw, a lane builds the general CSS feature by its specification, and Meniscus's values stay in its sheets. Meniscus is a sheet with its tokens, kept apart from the Matrix client, so that any zui program can take it, and, written as standard CSS, it is a page that the reference harness can set beside WebKitGTK. `lint/checks/no-meniscus-in-code.sh` fails when a file under `src/` or `build/` names it.
 
+On 2026-12-08 the owner decided four more:
+- zui comes first. No new work on the Matrix libraries or the app starts while zui has work left.
+- zui has no C API, and none is planned. olm and matrix-sdk keep theirs.
+- Colors blend in sRGB by default, as browsers blend them, and linear blending is an option a window can take.
+- Work on tools that find faults and costs, such as a check for stale views and a frame profiler, comes before the next work on speed, so that the speed work costs less.
+
 ## Decisions that wait for the owner
 
 | Decision | What is known |
