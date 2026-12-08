@@ -560,7 +560,6 @@ pub fn update(core: *Self, system: anytype) @TypeOf(system.*).Error!bool {
     core.frame +%= 1;
     if (core.views.items(.dirty)[root].render) {
         try core.render();
-        if (core.styles) |styles| if (styles.fonts.is_wanting) try core.measureFonts(system);
         if (core.has_kept) {
             if (core.keepScene(patched)) |is_changed| return is_changed;
         }
@@ -630,6 +629,9 @@ fn layoutRoot(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     const width = core.scene.viewport.w;
     const height = core.scene.viewport.h;
     if (isLaidOut(&views, root, width, height)) return;
+    // A restyle that met a font `cap` or `lh` measures changed what it
+    // styled, so the frame lays out.
+    if (core.styles) |styles| if (styles.fonts.is_wanting) try core.measureFonts(system);
     _ = try core.layoutView(system, &views, root, width, height);
     if (core.styles != null) try core.requery(system);
 }

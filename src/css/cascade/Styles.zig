@@ -723,6 +723,7 @@ pub fn create(gpa: Allocator, source: []const u8, diagnostics: ?*Diagnostics) Er
     errdefer styles.rules.deinit(gpa);
     errdefer styles.customs.deinit(gpa);
     try styles.customs.register(gpa, &styles.rules.sheet);
+    styles.customs.tests = styles.rules.tests;
     styles.generated = try .init(gpa, &styles.rules);
     errdefer styles.generated.deinit(gpa);
     styles.counters = try .init(gpa, &styles.rules, &styles.generated);
@@ -899,6 +900,7 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics) Er
     // The index points at the sheet, which moved with the rest.
     styles.rules.index.sheet = &styles.rules.sheet;
     try styles.customs.register(gpa, &styles.rules.sheet);
+    styles.customs.tests = styles.rules.tests;
     styles.custom_motions.reset(gpa);
     styles.moves_customs = styles.movesCustoms();
     styles.matched.reset();
@@ -1080,15 +1082,18 @@ fn movingElement(core: *const Core, key: Tape.Key, view: Tape.Key, hint: ?u32) ?
     return .{ .view = row, .node = @intCast(node) };
 }
 
-/// Evaluates the media gates again when the window changed since they
-/// were last evaluated, and returns the bits of those that opened or shut.
+/// Evaluates the media gates and the `media()` tests of `if()` again when
+/// the window changed since they were last evaluated, and returns the bits
+/// of the gates that opened or shut.
 fn followEnvironment(styles: *Styles, core: *const Core) u64 {
-    if (!styles.rules.gates.has_media) return 0;
+    if (!styles.rules.gates.has_media and styles.rules.test_nodes.len == 0) return 0;
     const environment = core.environment();
     if (styles.environment) |was| {
         if (was.eql(environment)) return 0;
     }
     styles.environment = environment;
+    styles.rules.evaluateTests(environment);
+    if (!styles.rules.gates.has_media) return 0;
     const flipped = styles.rules.gates.evaluateMedia(environment, styles.media_open);
     if (flipped & styles.rules.layer_order.reach != 0 and styles.rules.placeLayers(styles.media_open)) styles.is_reordered = true;
     return flipped;
@@ -1225,9 +1230,10 @@ fn requeryElements(styles: *Styles, core: *Core) Allocator.Error!bool {
 }
 
 /// `hash` with what the contextual values of `entries` read of the
-/// window's environment: its size, where one may need it, and the color
-/// scheme the user prefers and the accent, where one may need them, so
-/// that a change of one alone restyles none of the others.
+/// window's environment: its size, where one may need it, and the user's
+/// preferences and the accent, where one may need them, which a system
+/// color, `light-dark()` and a `media()` test of `if()` read, so that a
+/// change of one alone restyles none of the others.
 fn environmentHash(hash: u64, core: *const Core, entries: []const u32) u64 {
     const rules = &core.styles.?.rules;
     var result = hash;
@@ -1241,7 +1247,9 @@ fn environmentHash(hash: u64, core: *const Core, entries: []const u32) u64 {
         if (rules.needsScheme(entry)) {
             const preferences = core.preferences;
             const accent = preferences.accent_color orelse Color.transparent;
-            result = std.hash.Wyhash.hash(result, &.{ @backingInt(preferences.color_scheme), @intFromBool(preferences.accent_color != null), accent.r, accent.g, accent.b, accent.a });
+            const read = [_]u8{ @backingInt(preferences.color_scheme), @intFromBool(preferences.accent_color != null), accent.r, accent.g, accent.b, accent.a };
+            const flags = [_]u8{ @intFromBool(preferences.is_motion_reduced), @intFromBool(preferences.is_transparency_reduced), @backingInt(preferences.contrast) };
+            result = std.hash.Wyhash.hash(result, &(read ++ flags));
             break;
         }
     }
@@ -3007,12 +3015,7 @@ pub const Parent = struct {
         const styles = parent.styles orelse return null;
         if (parent.failure != null) return null;
         const index = value & ~Rules.contextual_value;
-        var context = parent.contextOf(styles, rules.contextual[index].property);
-        const needs = rules.contextual[index].needs;
-        if (needs.contains(.scheme) or (needs.contains(.customs) and rules.has_scheme_customs)) {
-            context.scheme = parent.schemeOf(styles);
-            context.accent = parent.core.preferences.accent_color;
-        }
+        const context = parent.contextOf(styles, rules.contextual[index]);
         const outcome = styles.resolver.resolve(parent.core.gpa, rules, &styles.customs, index, context) catch |err| {
             parent.failure = err;
             return null;
@@ -3024,37 +3027,62 @@ pub const Parent = struct {
         };
     }
 
-    /// What a contextual value of `property` measures. `em` in `font-size`
+    /// What the contextual value `value` measures. `em` in `font-size`
     /// is the parent's font size, and in `line-height` the element's,
     /// whose `lh` is the parent's, as css-values-4 §font-relative-lengths
     /// has it. `rem` in the root's `font-size` is the initial font size.
     /// `currentcolor` in `color` is the parent's color.
-    fn contextOf(parent: *Parent, styles: *Styles, property: Style.Property) Resolver.Context {
+    fn contextOf(parent: *Parent, styles: *Styles, value: Rules.Contextual) Resolver.Context {
+        if (styles.rules.has_font_metrics or value.needs.contains(.scheme)) return parent.rareContextOf(styles, value);
+        const proportions = parent.core.font_proportions;
+        return parent.contextWith(styles, value.property, proportions, proportions, .light, null);
+    }
+
+    /// `contextOf` for a value that needs the element's color scheme and
+    /// the accent, or in a sheet that measures fonts with `cap` or `lh`,
+    /// whose metrics are then of the element's own font and of the root's.
+    noinline fn rareContextOf(parent: *Parent, styles: *Styles, value: Rules.Contextual) Resolver.Context {
+        const property = value.property;
+        var own = parent.core.font_proportions;
+        var root = own;
+        if (styles.rules.has_font_metrics) {
+            // `em` and `cap` in `font-size` measure the parent's font, and
+            // elsewhere the element's.
+            const around = parent.around;
+            own = parent.proportionsOf(styles, if (property == .font_size) around.font else parent.font orelse around.font);
+            root = parent.proportionsOf(styles, styles.root_font.font);
+        }
+        if (!value.needs.contains(.scheme)) return parent.contextWith(styles, property, own, root, .light, null);
+        return parent.contextWith(styles, property, own, root, parent.schemeOf(styles), parent.core.preferences.accent_color);
+    }
+
+    /// `contextOf` with `proportions`, those of the font that `em` and its
+    /// kin measure, `root`, those of the root's font, and the scheme and the
+    /// accent that a system color and `light-dark()` read.
+    inline fn contextWith(parent: *const Parent, styles: *const Styles, property: Style.Property, proportions: ?css_values.Proportions, root: ?css_values.Proportions, scheme: css_color.Scheme, accent: ?Color) Resolver.Context {
         const around = parent.around;
         const size = parent.font_size orelse around.size;
         const line_height = parent.line_height orelse around.line_height;
-        // `em` and `cap` in `font-size` measure the parent's font, and
-        // elsewhere the element's.
-        const own_font = if (property == .font_size) around.font else parent.font orelse around.font;
-        const proportions = parent.proportionsOf(styles, own_font);
         const font: css_values.Font = switch (property) {
             .font_size => fontOf(around.size, around.line_height, proportions),
             .line_height => fontOf(size, style.line_height.of(around.line_height, around.size), proportions),
             else => fontOf(size, line_height, proportions),
         };
-        const root: css_values.Font = if (!parent.isRoot())
-            fontOf(styles.root_font.size, styles.root_font.line_height, parent.proportionsOf(styles, styles.root_font.font))
+        const root_font: css_values.Font = if (!parent.isRoot())
+            fontOf(styles.root_font.size, styles.root_font.line_height, root)
         else if (property == .font_size)
-            fontOf(Style.initial.font_size.?, 0, parent.core.font_proportions)
+            fontOf(Style.initial.font_size.?, 0, root)
         else
             font;
         const window = parent.core.scene.viewport;
         return .{
             .font = font,
-            .root = root,
+            .root = root_font,
             .viewport = .init(.{ .width = window.w, .height = window.h }),
             .color = if (property == .color) around.color else parent.own_color orelse around.color,
             .customs = parent.customs,
+            .scheme = scheme,
+            .accent = accent,
         };
     }
 

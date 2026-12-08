@@ -136,6 +136,16 @@ has_control_colors: bool = false,
 /// that the cascade computes the element's font family and weight before
 /// its other values.
 has_font_metrics: bool = false,
+/// The `media()` and `supports()` tests of the `if()` functions of the
+/// contextual values and the custom properties (css-values-5 §if), sorted
+/// by where each is written, with whether each holds, which a
+/// `values.Substitution` reads and `evaluateTests` keeps for the window.
+tests: []css_values.Test = &.{},
+/// For each of `tests`, the media query list of a `media()` test in
+/// `test_nodes`, or `query.Node.none` for a `supports()` test, which the
+/// sheet decides once.
+test_queries: []u32 = &.{},
+test_nodes: []query.Node = &.{},
 /// The rules of `viewport_rules` and of `scheme_rules`, whose values a
 /// change of the window's environment may change, which one bit for each
 /// element tests, and whether there is one.
@@ -369,7 +379,8 @@ pub const Needs = std.EnumSet(Need);
 
 /// What the value `tokens` of `property` needs of the element: each unit
 /// that resolves at restyle, `currentcolor`, a percentage that a font size
-/// resolves, a system color, `light-dark()`, and `var()`.
+/// resolves, a system color, `light-dark()`, `var()` and `if()`, and the
+/// window that a `media()` test of `if()` reads.
 pub fn needsOf(tokens: []const Token, source: []const u8, property: Style.Property) Needs {
     var needs: Needs = .empty;
     for (tokens) |token| {
@@ -392,15 +403,36 @@ pub fn needsOf(tokens: []const Token, source: []const u8, property: Style.Proper
             } else if (css_color.systemColor(raw) != null) {
                 needs.insert(.scheme);
             },
-            .function => if (tokenizer.eqlKeyword(raw[0 .. raw.len - 1], "var")) {
-                needs.insert(.customs);
-            } else if (tokenizer.eqlKeyword(raw[0 .. raw.len - 1], "light-dark")) {
-                needs.insert(.scheme);
+            .function => switch (functionOf(raw) orelse continue) {
+                .substitution => needs.insert(.customs),
+                .scheme => needs.insert(.scheme),
+                // A `media()` test of `if()` reads the window's size and
+                // the user's preferences.
+                .window => needs.setUnion(.initMany(&.{ .viewport, .scheme })),
             },
             else => {},
         }
     }
     return needs;
+}
+
+/// What a function that `needsOf` knows needs of the element.
+const Function = enum { substitution, scheme, window };
+
+const functions = std.StaticStringMapWithEql(Function, std.static_string_map.eqlAsciiIgnoreCase).initComptime(.{
+    .{ "var", .substitution }, .{ "if", .substitution }, .{ "light-dark", .scheme }, .{ "media", .window },
+});
+
+/// What the function token `raw`, its name and `(`, needs, or null for a
+/// function that needs nothing of its own. A name with an escape is
+/// decoded, which few are, so most cost one lookup.
+fn functionOf(raw: []const u8) ?Function {
+    const name = raw[0 .. raw.len - 1];
+    if (std.mem.findScalar(u8, name, '\\') == null) return functions.get(name);
+    for (functions.keys(), functions.values()) |key, function| {
+        if (tokenizer.eqlKeyword(name, key)) return function;
+    }
+    return null;
 }
 
 /// What one declaration says of one property.
@@ -554,6 +586,161 @@ pub fn init(rules: *Rules, gpa: Allocator, source: []const u8, diagnostics: ?*Di
     for (rules.applications) |application| rules.sets.insert(application.property);
     rules.has_flow_relative = noteFlow(rules);
     rules.has_font_metrics = measuresFonts(rules);
+    try rules.findTests(gpa);
+}
+
+/// Finds the `media()` and `supports()` tests of `if()` in the contextual
+/// values and the custom properties: decides each `supports()` one as
+/// `@supports` is decided, and reads each `media()` one into `test_nodes`
+/// for `evaluateTests`. A rule that declares a custom property with a
+/// `media()` test joins `environment_rules`, so that a change of the window
+/// computes the property again where it is declared.
+fn findTests(rules: *Rules, gpa: Allocator) Allocator.Error!void {
+    const sheet = &rules.sheet;
+    var found: std.ArrayList(FoundTest) = .empty;
+    defer found.deinit(gpa);
+    var nodes: std.ArrayList(query.Node) = .empty;
+    defer nodes.deinit(gpa);
+    var decider: SupportsDecider = .{ .gpa = gpa };
+    for (rules.contextual) |contextual| {
+        const d = sheet.declarations[contextual.declaration];
+        _ = try findTestsIn(gpa, sheet, d.value, &decider, &found, &nodes);
+    }
+    for (rules.custom_runs, 0..) |run, r| {
+        for (rules.custom_applications[run.start..run.end]) |custom| {
+            if (!try findTestsIn(gpa, sheet, custom.value, &decider, &found, &nodes)) continue;
+            for ([_]*std.bit_set.Dynamic{ &rules.viewport_rules, &rules.scheme_rules, &rules.environment_rules }) |set| set.set(r);
+            rules.has_environment = true;
+        }
+    }
+    if (found.items.len == 0) return;
+    std.mem.sort(FoundTest, found.items, {}, FoundTest.isBefore);
+    rules.tests = try gpa.alloc(css_values.Test, found.items.len);
+    errdefer gpa.free(rules.tests);
+    rules.test_queries = try gpa.alloc(u32, found.items.len);
+    errdefer gpa.free(rules.test_queries);
+    var len: usize = 0;
+    for (found.items) |one| {
+        // A shorthand's longhands share their declaration's tests.
+        if (len != 0 and rules.tests[len - 1].at == one.at) continue;
+        rules.tests[len] = .{ .at = one.at, .is_true = one.is_true };
+        rules.test_queries[len] = one.query;
+        len += 1;
+    }
+    rules.tests = try gpa.realloc(rules.tests, len);
+    rules.test_queries = try gpa.realloc(rules.test_queries, len);
+    rules.test_nodes = try nodes.toOwnedSlice(gpa);
+}
+
+const FoundTest = struct {
+    at: u32,
+    is_true: bool,
+    query: u32,
+
+    fn isBefore(_: void, a: FoundTest, b: FoundTest) bool {
+        return a.at < b.at;
+    }
+};
+
+/// Appends to `found` each `media()` and `supports()` test in the tokens
+/// of `value`, and returns whether one was a `media()` test.
+fn findTestsIn(gpa: Allocator, sheet: *const Sheet, value: Sheet.Range, decider: *SupportsDecider, found: *std.ArrayList(FoundTest), nodes: *std.ArrayList(query.Node)) Allocator.Error!bool {
+    var has_media = false;
+    var i = value.start;
+    while (i < value.end) : (i += 1) {
+        const token = sheet.tokens[i];
+        if (token.tag != .function) continue;
+        const kind = css_values.windowTestOf(token.loc.slice(sheet.source)) orelse continue;
+        const inside: Sheet.Range = .{ .start = i + 1, .end = closingOf(sheet.tokens, i, value.end) };
+        try found.ensureUnusedCapacity(gpa, 1);
+        found.appendAssumeCapacity(switch (kind) {
+            .media => .{ .at = @intCast(token.loc.start), .is_true = false, .query = try parseMediaTest(gpa, sheet.rangeText(inside), nodes) },
+            .supports => .{ .at = @intCast(token.loc.start), .is_true = decideSupportsTest(sheet, inside, decider), .query = query.Node.none },
+        });
+        has_media = has_media or kind == .media;
+    }
+    return has_media;
+}
+
+/// The index of the `)` that closes the function at `open`, or `end`.
+fn closingOf(tokens: []const Token, open: u32, end: u32) u32 {
+    var depth: u32 = 0;
+    var i = open;
+    while (i < end) : (i += 1) switch (tokens[i].tag) {
+        .function, .l_paren, .l_bracket, .l_brace => depth += 1,
+        .r_paren, .r_bracket, .r_brace => {
+            depth -= 1;
+            if (depth == 0) return i;
+        },
+        else => {},
+    };
+    return end;
+}
+
+/// Whether the `supports()` test with the tokens `inside` holds: a
+/// declaration on its own, as `supports(display: grid)`, or a
+/// `<supports-condition>` (css-values-5 §if).
+fn decideSupportsTest(sheet: *const Sheet, inside: Sheet.Range, decider: *SupportsDecider) bool {
+    var start = inside.start;
+    var end = inside.end;
+    while (start < end and sheet.tokens[start].tag == .whitespace) start += 1;
+    while (end > start and sheet.tokens[end - 1].tag == .whitespace) end -= 1;
+    var colon = start + 1;
+    while (colon < end and sheet.tokens[colon].tag == .whitespace) colon += 1;
+    if (start < end and sheet.tokens[start].tag == .ident and colon < end and sheet.tokens[colon].tag == .colon) {
+        var value_start = colon + 1;
+        while (value_start < end and sheet.tokens[value_start].tag == .whitespace) value_start += 1;
+        return decider.declaration(sheet, start, .{ .start = value_start, .end = end });
+    }
+    return query.Gates.decideSupports(sheet, .{ .start = start, .end = end }, decider);
+}
+
+/// Reads the `media()` test whose text inside is `text` into `nodes`, and
+/// returns its media query list. The test takes a `<media-condition>` or a
+/// `<media-feature>` with no parentheses of its own, as `media(width >
+/// 600px)`, and a media type, as `media(print)`, reads as a query.
+fn parseMediaTest(gpa: Allocator, text: []const u8, nodes: *std.ArrayList(query.Node)) Allocator.Error!u32 {
+    const trimmed = std.mem.trim(u8, text, " \t\r\n\x0c");
+    const is_condition = std.mem.startsWith(u8, trimmed, "(") or std.ascii.startsWithIgnoreCase(trimmed, "not ");
+    if (!is_condition) {
+        const root = try parseMedia(gpa, "@media ({s}) {{}}", trimmed, nodes);
+        const first = nodes.items[nodes.items[root].first];
+        if (first.first == query.Node.none or nodes.items[first.first].tag != .unknown) return root;
+        nodes.items.len = root;
+    }
+    return parseMedia(gpa, "@media {s} {{}}", trimmed, nodes);
+}
+
+/// Parses the media query list of a sheet that `format` writes with
+/// `text` into `nodes`, as `query.Gates` reads a `@media` rule's, and
+/// returns its index. A list whose sheet does not parse is `not all`.
+fn parseMedia(gpa: Allocator, comptime format: []const u8, text: []const u8, nodes: *std.ArrayList(query.Node)) Allocator.Error!u32 {
+    const source = try gpa.printSentinel(format, .{text}, 0);
+    defer gpa.free(source);
+    var sheet = Sheet.parse(gpa, source, null) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.ParseCss => {
+            try nodes.append(gpa, .{ .tag = .known, .data = .{ .known = false } });
+            return @intCast(nodes.items.len - 1);
+        },
+    };
+    defer sheet.deinit(gpa);
+    const prelude = if (sheet.rules.len == 1) sheet.rules[0].prelude else Sheet.Range.empty;
+    const start: u32 = @intCast(nodes.items.len);
+    var counter: query.parse.Buffer = .{ .items = nodes.items, .len = start };
+    _ = query.parse.media(&sheet, prelude, &counter);
+    try nodes.ensureUnusedCapacity(gpa, counter.len - start);
+    var writer: query.parse.Buffer = .{ .items = nodes.allocatedSlice()[0..counter.len], .len = start };
+    const root = query.parse.media(&sheet, prelude, &writer);
+    nodes.items.len = counter.len;
+    return root;
+}
+
+/// Evaluates each `media()` test of `if()` for `environment`.
+pub fn evaluateTests(rules: *Rules, environment: query.Environment) void {
+    for (rules.tests, rules.test_queries) |*one, root| {
+        if (root != query.Node.none) one.is_true = query.evaluate.media(rules.test_nodes, root, environment);
+    }
 }
 
 /// Whether a contextual value, or a custom property a `var()` may take,
@@ -635,6 +822,9 @@ pub fn deinit(rules: *Rules, gpa: Allocator) void {
     gpa.free(rules.container_runs);
     gpa.free(rules.custom_applications);
     gpa.free(rules.custom_runs);
+    gpa.free(rules.tests);
+    gpa.free(rules.test_queries);
+    gpa.free(rules.test_nodes);
     rules.gates.deinit(gpa);
     rules.index.deinit(gpa);
     rules.sheet.deinit(gpa);
@@ -1629,7 +1819,11 @@ const Builder = struct {
     }
 
     fn addContextual(b: *Builder, property: Style.Property, is_important: bool, order: u22, declaration: u32, needs: Needs, is_shorthand: bool) Allocator.Error!void {
-        try b.contextual.append(b.gpa, .{ .declaration = declaration, .property = property, .needs = needs, .is_shorthand = is_shorthand });
+        // A `var()` may bring a system color or `light-dark()` where a
+        // custom property holds one, so the value needs the scheme.
+        var all = needs;
+        if (b.has_scheme_customs and needs.contains(.customs)) all.insert(.scheme);
+        try b.contextual.append(b.gpa, .{ .declaration = declaration, .property = property, .needs = all, .is_shorthand = is_shorthand });
         try b.applications.append(b.gpa, .{
             .property = property,
             .is_important = is_important,

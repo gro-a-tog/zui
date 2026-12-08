@@ -76,6 +76,9 @@ data: std.heap.ArenaAllocator.State = .init,
 scratch: std.ArrayList(values.Custom) = .empty,
 memo: std.ArrayList(values.Substitution.Memo) = .empty,
 buffer: []Token = &.{},
+/// Whether each `media()` and `supports()` test of the sheet's `if()`
+/// functions holds, which `Rules.tests` keeps for the window.
+tests: []const values.Test = &.{},
 found: std.ArrayList(values.Custom) = .empty,
 computed: std.ArrayList(Computed) = .empty,
 /// Empty, or a copy of the sheet's source and a NUL, then each value that
@@ -666,23 +669,23 @@ pub fn step(customs: *Customs, gpa: Allocator, sheet_source: []const u8, parent:
     for (own) |declared| {
         if (declared.value) |tokens| customs.scratch.appendAssumeCapacity(.{ .name = declared.name, .value = tokens });
     }
-    const properties = try customs.withInitials(gpa, customs.scratch.items);
-    try customs.memo.resize(gpa, properties.len);
-    @memset(customs.memo.items, .{});
-    var substitution: values.Substitution = .{ .source = customs.sourceOf(sheet_source), .properties = properties, .memo = customs.memo.items, .buffer = customs.buffer };
+    const source = customs.sourceOf(sheet_source);
     customs.found.clearRetainingCapacity();
     try customs.found.ensureTotalCapacity(gpa, customs.scratch.items.len);
     customs.found.appendSliceAssumeCapacity(customs.scratch.items[0..kept]);
+    // Made for the first value that needs one, which most elements lack.
+    var substitution: ?values.Substitution = null;
     for (customs.scratch.items[kept..]) |declared| {
-        // A value with no `var()` computes to itself, as a substitution
-        // copies it, which a restyle would do for every element at every
-        // frame of a motion.
+        // A value with no `var()` or `if()` computes to itself, as a
+        // substitution copies it, which a restyle would do for every
+        // element at every frame of a motion.
         const value = trimTokens(declared.value.?);
-        if (value.len <= max_substituted and !values.hasVar(value, substitution.source)) {
+        if (value.len <= max_substituted and !values.hasVar(value, source)) {
             customs.found.appendAssumeCapacity(.{ .name = declared.name, .value = value });
             continue;
         }
-        switch (substitution.computed(declared.name)) {
+        if (substitution == null) substitution = try customs.substitutionOver(gpa, sheet_source, customs.scratch.items);
+        switch (substitution.?.computed(declared.name)) {
             .tokens => |tokens| customs.found.appendAssumeCapacity(.{ .name = declared.name, .value = tokens }),
             // A registered property that is invalid at computed-value time
             // inherits, or takes its initial value (§2.4).
@@ -820,11 +823,17 @@ fn valueIn(properties: []const values.Custom, name: []const u8) ?[]const Token {
 /// `sourceOf`.
 pub fn substitute(customs: *Customs, gpa: Allocator, sheet_source: []const u8, map: Map, tokens: []const Token) Allocator.Error!values.Substitution.Result {
     try customs.ensureRoom(gpa);
-    const properties = try customs.withInitials(gpa, customs.get(map));
-    try customs.memo.resize(gpa, properties.len);
-    @memset(customs.memo.items, .{});
-    var substitution: values.Substitution = .{ .source = customs.sourceOf(sheet_source), .properties = properties, .memo = customs.memo.items, .buffer = customs.buffer };
+    var substitution = try customs.substitutionOver(gpa, sheet_source, customs.get(map));
     return substitution.substitute(tokens);
+}
+
+/// A substitution over `properties` and the initial values of the
+/// registered properties they leave out, with a memo of its own.
+fn substitutionOver(customs: *Customs, gpa: Allocator, sheet_source: []const u8, properties: []const values.Custom) Allocator.Error!values.Substitution {
+    const all = try customs.withInitials(gpa, properties);
+    try customs.memo.resize(gpa, all.len);
+    @memset(customs.memo.items, .{});
+    return .{ .source = customs.sourceOf(sheet_source), .properties = all, .memo = customs.memo.items, .buffer = customs.buffer, .tests = customs.tests };
 }
 
 fn ensureRoom(customs: *Customs, gpa: Allocator) Allocator.Error!void {

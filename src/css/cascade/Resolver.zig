@@ -8,8 +8,9 @@
 //! viewport length becomes pixels, `currentcolor` the element's color, a
 //! system color the color of the element's color scheme, `light-dark()`
 //! the color of its two that the scheme picks, a percentage of a font size
-//! pixels, and each `var()` the element's custom property, which `Customs`
-//! substitutes. What results reads as any other
+//! pixels, each `var()` the element's custom property, and each `if()` the
+//! value of its branch that holds, which `Customs` substitutes. What
+//! results reads as any other
 //! value, by `css.compile` from a sheet of one class, so that it means what
 //! the same value written out means. A `var()` whose custom property is
 //! guaranteed-invalid, or that makes a value the property does not take,
@@ -245,7 +246,9 @@ fn fill(resolver: *Resolver, gpa: Allocator, rules: *const Rules, customs: *cons
     const template = &resolver.templates.items[index];
     if (template.* == .unknown) {
         var buffer: [Holes.max_holes]Holes.Hole = undefined;
-        const found = Holes.find(&buffer, &rules.sheet, customs, rules.contextual[index]);
+        // The branch of an `if()` follows the live values, so its value
+        // is read whole each time.
+        const found = if (holdsIf(&rules.sheet, rules.contextual[index])) null else Holes.find(&buffer, &rules.sheet, customs, rules.contextual[index]);
         template.* = if (found) |holes| .{ .found = .{ .holes = try gpa.dupe(Holes.Hole, holes) } } else .none;
     }
     const found = switch (template.*) {
@@ -284,8 +287,19 @@ fn fill(resolver: *Resolver, gpa: Allocator, rules: *const Rules, customs: *cons
     return value;
 }
 
+/// Whether the value of `contextual` holds an `if()`.
+fn holdsIf(sheet: *const Sheet, contextual: Rules.Contextual) bool {
+    const value = sheet.declarations[contextual.declaration].value;
+    for (sheet.tokens[value.start..value.end]) |token| {
+        if (token.tag != .function) continue;
+        const raw = token.loc.slice(sheet.source);
+        if (tokenizer.eqlKeyword(raw[0 .. raw.len - 1], "if")) return true;
+    }
+    return false;
+}
+
 /// A hash of what `needs` reads of `context`, and of the tokens a `var()`
-/// substituted into.
+/// or an `if()` substituted into.
 fn digestOf(source: []const u8, tokens: []const Token, needs: Rules.Needs, context: Context) u64 {
     var hasher: std.hash.Wyhash = .init(0);
     if (needs.contains(.font)) hashFont(&hasher, context.font);

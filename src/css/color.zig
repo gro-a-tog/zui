@@ -563,10 +563,17 @@ fn named(raw: []const u8) ?u24 {
 }
 
 /// The system color a keyword names, with each deprecated system color as
-/// the system color §deprecated-system-colors maps it to.
+/// the system color §deprecated-system-colors maps it to. A name with an
+/// escape is decoded first, which few are, so most cost one lookup.
 pub fn systemColor(raw: []const u8) ?SystemColor {
+    if (std.mem.findScalar(u8, raw, '\\') == null) return system_names.get(raw);
     var buffer: [20]u8 = undefined;
-    const name = lowercase(raw, &buffer) orelse return null;
+    return system_names.get(lowercase(raw, &buffer) orelse return null);
+}
+
+/// The keywords of the system colors and of the deprecated ones, compared
+/// as CSS compares keywords, as `named_colors` holds the named colors.
+const system_names = std.StaticStringMapWithEql(SystemColor, std.static_string_map.eqlAsciiIgnoreCase).initComptime(names: {
     const deprecated = .{
         .{ "activeborder", SystemColor.button_border },      .{ "activecaption", SystemColor.canvas },         .{ "appworkspace", SystemColor.canvas },
         .{ "background", SystemColor.canvas },               .{ "buttonhighlight", SystemColor.button_face },  .{ "buttonshadow", SystemColor.button_face },
@@ -577,14 +584,12 @@ pub fn systemColor(raw: []const u8) ?SystemColor {
         .{ "threedlightshadow", SystemColor.button_border }, .{ "threedshadow", SystemColor.button_border },   .{ "window", SystemColor.canvas },
         .{ "windowframe", SystemColor.button_border },       .{ "windowtext", SystemColor.canvas_text },
     };
-    inline for (deprecated) |entry| {
-        if (std.mem.eql(u8, name, entry[0])) return entry[1];
-    }
-    inline for (@typeInfo(SystemColor).@"enum".field_names) |field| {
-        if (std.mem.eql(u8, name, comptime cssName(field, 0))) return @field(SystemColor, field);
-    }
-    return null;
-}
+    const fields = @typeInfo(SystemColor).@"enum".field_names;
+    var list: [deprecated.len + fields.len]struct { []const u8, SystemColor } = undefined;
+    for (deprecated, 0..) |entry, i| list[i] = .{ entry[0], entry[1] };
+    for (fields, deprecated.len..) |field, i| list[i] = .{ cssName(field, 0), @field(SystemColor, field) };
+    break :names list;
+});
 
 /// An ident lowercased into `buffer`, or null when it is longer or not
 /// ASCII.
