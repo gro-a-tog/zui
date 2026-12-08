@@ -635,7 +635,7 @@ pub fn mount(ui: *Ui, comptime V: type, props: V.Props, box: style.Box) Node {
         const runs = ui.handDown(child, props_hash, views.items(.dirty)[child].render) catch |err| return ui.fail(err);
         if (runs) {
             const state = view.Instance(V).stateOf(views.items(.header)[child]);
-            ui.run(V, state, child, props) catch |err| return ui.fail(err);
+            ui.run(V, state, child, props) catch |err| return ui.failMount(child, err);
         }
     }
     return @fromBackingInt(slot.index);
@@ -1618,12 +1618,7 @@ pub fn run(ui: *Ui, comptime V: type, state: *V, index: u32, props: V.Props) All
     ran.spacings = core.groups.spacings;
     // A failed body leaves its view and every view above it marked to run,
     // and sweeps nothing: it may have stopped before a mount it would make.
-    // A body that ran for new props was not marked, and `mount` has kept
-    // their hash, so it is marked here, or the next frame would skip it.
-    if (ui.err) |err| {
-        if (ui.mode == .render) core.invalidate(index);
-        return err;
-    }
+    if (ui.err) |err| return err;
     assert(core.open.items.len == ui.base);
     if (ui.mode == .render) {
         // Each text takes the direction its elements hand down, which only a
@@ -2841,6 +2836,18 @@ fn reserveOpen(ui: *Ui) Allocator.Error!void {
 fn fail(ui: *Ui, err: Allocator.Error) Node {
     if (ui.err == null) ui.err = err;
     return .root;
+}
+
+/// Fails the mount of view `child`, whose body failed with `err` after
+/// `mount` kept the hash of its new props. A body that ran for new props
+/// was not marked, so it is marked here, or the next frame would skip it.
+/// Here and not in `run`, so that `run` holds no call, as `beginRender` of
+/// Window.zig needs: in `run`, the mark cost a frame of the benchmark's
+/// table past 32 instructions inline and 11 out of line.
+fn failMount(ui: *Ui, child: u32, err: Allocator.Error) Node {
+    @branchHint(.cold);
+    ui.core.invalidate(child);
+    return ui.fail(err);
 }
 
 const testing = std.testing;
