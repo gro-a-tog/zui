@@ -485,6 +485,12 @@ const Sharing = struct {
         /// What its style asks of its target past the looks, or null for
         /// what it declared.
         pointer: ?Pointer = null,
+        /// The color that the lines of its decoration take, as `currentOf`
+        /// gives it. The cascade finds it once for the style, and each
+        /// sibling that shares the style shares its parent, and so the
+        /// color, so `put` reads it here and the walk over the elements
+        /// carries no color of its own.
+        current_color: Color = .transparent,
 
         const never = std.math.maxInt(u64);
 
@@ -547,6 +553,7 @@ const Sharing = struct {
     fn alone(sharing: *Sharing) *Shared {
         const slot = &sharing.lone;
         slot.writes_no_record = false;
+        slot.current_color = .transparent;
         return slot;
     }
 };
@@ -1839,7 +1846,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
                 if (moves.transition != null or moves.animation != null) try view.motions.append(gpa, .{ .node = node, .transition = moves.transition, .animation = moves.animation, .transform = moves.transform, .starting = moves.starting });
             }
             const directions = tape.inherited.items.len;
-            if (try put(extended, gpa, styles.rare.allocator(), &styles.rules, tape, view, declared, !was_saved, shared, computed, currentOf(core, computed, outer), found, contain, &has_new_direction)) {
+            if (try put(extended, gpa, styles.rare.allocator(), &styles.rules, tape, view, declared, !was_saved, shared, computed, found, contain, &has_new_direction)) {
                 styles.stats.changed += 1;
                 change = .layout;
                 if (styles.rules.has_pictures) try loadPictures(core, row, node);
@@ -1983,6 +1990,7 @@ fn shareOrCascade(
     const applicable = try styles.styleOne(core, entries, conditional, now, has_view_inside, &slot.declared, &up, &slot.styled);
     if (up.failure) |err| return err;
     slot.pointer = .of(&slot.declared, &slot.styled.computed);
+    slot.current_color = currentOf(&slot.styled.computed, &up);
     slot.applicable.clearRetainingCapacity();
     try slot.applicable.appendSlice(gpa, applicable);
     if (is_shareable) {
@@ -2064,6 +2072,7 @@ fn styleGenerated(
         },
     }
     slot.pointer = .of(&slot.declared, &slot.styled.computed);
+    slot.current_color = currentOf(&slot.styled.computed, &up);
     return made;
 }
 
@@ -2563,9 +2572,12 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
     const generated: ?Tape.Generated = if (styles.makesBoxes()) Tape.generatedOf(nodes, node) else null;
     var content: Generated.Content = .none;
     var use: Counters.Use = .none;
+    // What the body declared paints as it did, and needs no color.
+    var current_color: Color = .transparent;
     if (generated) |which| {
         const made = try styles.styleGenerated(core, element, which, parent, outer, entries, own_customs, &declared, attached);
         styled = made.shared.styled;
+        current_color = made.shared.current_color;
         applicable = made.shared.applicable.items;
         content = made.content;
         use = made.use;
@@ -2582,6 +2594,7 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
         }
         applicable = try styles.styleOne(core, entries, conditional, now, conditional.count() != 0 and hasViewInside(core, element), &declared_style, &up, &styled);
         if (up.failure) |err| return err;
+        current_color = currentOf(&styled.computed, &up);
         // The markers of the list items inside read the list style that a
         // state's rule sets.
         if (styles.counters.is_active and styles.counters.hasStatedListStyle(&styles.rules, entries)) return styles.restyleView(core, row);
@@ -2631,7 +2644,7 @@ fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator
         return styles.restyleView(core, row);
     }
 
-    var change = try putAlone(gpa, &styles.rules, tape, view, &declared, saved_at, &declared_style, found, &styled.computed, currentOf(core, &styled.computed, outer), is_records_restyled);
+    var change = try putAlone(gpa, &styles.rules, tape, view, &declared, saved_at, &declared_style, found, &styled.computed, current_color, is_records_restyled);
     if (has_new_shadows) change = change.max(.paint);
     if (change != .none and styles.rules.has_pictures) try loadPictures(core, row, node);
     if (has_new_container or has_new_records) change = .layout;
@@ -3283,8 +3296,7 @@ fn customBelow(styles: *const Styles, entries: []const u32, now: Input.States, n
 /// declared `declared`, and keeps what it declared when the two differ.
 /// `is_fresh` says that `declared` was read from the tape in this restyle,
 /// so that the tape holds it still. `shared` holds the element's declared
-/// style, and `current_color` its color, as `currentOf` gives it. Returns
-/// whether the columns or the decor changed.
+/// style and its color. Returns whether the columns or the decor changed.
 fn put(
     comptime extended: bool,
     gpa: Allocator,
@@ -3296,7 +3308,6 @@ fn put(
     is_fresh: bool,
     shared: *Sharing.Shared,
     computed: *const Style,
-    current_color: Color,
     found: ?u32,
     contain: Tape.Flexbox.Contain,
     has_new_direction: *bool,
@@ -3310,7 +3321,7 @@ fn put(
     const paint = &nodes.items(.paint)[node];
     const next_layout = computed.layoutColumn(declared.layout);
     const next_paint = computed.paintColumn();
-    const next_decor = try computed.nextDecor(gpa, rules, tape, declared_style, node, declared.decor, current_color);
+    const next_decor = try computed.nextDecor(gpa, rules, tape, declared_style, node, declared.decor, shared.current_color);
 
     const decor: ?Tape.Decor = if (found) |index| tape.decors.items[index] else null;
     // A fresh `declared` was read from the tape just now, so the tape holds
@@ -3518,17 +3529,17 @@ pub fn cascade(rules: *const Rules, entries: []const u32, declared: *const Style
     }
 }
 
-/// The color of an element whose style is `computed` and whose parent hands
-/// down group `outer`, which the lines of its decoration take where their
-/// color is `currentcolor`, its initial value, and a text inside that sets
-/// its own does not change (css-text-decor-3 §2.3). The decoration keeps
+/// The color of an element whose style is `computed` and whose parent is
+/// `parent`, which the lines of its decoration take where their color is
+/// `currentcolor`, its initial value, and a text inside that sets its own
+/// does not change (css-text-decor-3 §2.3). The decoration keeps
 /// `currentcolor`, so that its lines follow the color of the text they
 /// cross as a transition moves it. Transparent for an element that draws
 /// no such lines, which reads nothing more.
-inline fn currentOf(core: *const Core, computed: *const Style, outer: inherit.Group) Color {
+fn currentOf(computed: *const Style, parent: *const Parent) Color {
     const l = computed.layers orelse return .transparent;
     if (l.text_decoration_line.isNone() or l.text_decoration_color != null) return .transparent;
-    return computed.color orelse core.groups.get(outer).color;
+    return computed.color orelse parent.color;
 }
 
 /// Offers the declarations of `entries` to `winners`, those of a rule
