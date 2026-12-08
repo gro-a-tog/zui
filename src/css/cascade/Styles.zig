@@ -318,6 +318,12 @@ pub const View = struct {
     directions: std.ArrayList(bidi.Direction) = .empty,
     handed_align: inline_layout.TextAlign = .start,
     handed_direction: bidi.Direction = .left_to_right,
+    /// For each element, the `interpolate-size` it hands down, which
+    /// inherits (css-values-5 §interpolate-size), and the one its slot
+    /// handed the view. The list is empty while no rule of the sheet sets it
+    /// and the slot hands the initial one.
+    sizes: std.ArrayList(style.InterpolateSize) = .empty,
+    handed_sizes: style.InterpolateSize = .numeric_only,
     /// Whether its last restyle weighed each box's own `cursor` against the
     /// sheet's rules, as it does where a rule of the sheet sets one.
     weighs_cursor: bool = false,
@@ -330,6 +336,7 @@ pub const View = struct {
         view.customs.deinit(gpa);
         view.aligns.deinit(gpa);
         view.directions.deinit(gpa);
+        view.sizes.deinit(gpa);
         view.containers.deinit(gpa);
         view.last_containers.deinit(gpa);
         view.queried.deinit(gpa);
@@ -1699,6 +1706,9 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     const tracks_direction = extended and (styles.rules.sets.contains(.text_direction) or view.handed_direction != .left_to_right);
     if (tracks_align) try view.aligns.resize(gpa, nodes.len) else view.aligns.clearRetainingCapacity();
     if (tracks_direction) try view.directions.resize(gpa, nodes.len) else view.directions.clearRetainingCapacity();
+    view.handed_sizes = styles.handedSizes(core, row);
+    const tracks_sizes = styles.motions.sets_sizes or view.handed_sizes != .numeric_only;
+    if (tracks_sizes) try view.sizes.resize(gpa, nodes.len) else view.sizes.clearRetainingCapacity();
     const tracks_line = tracks_align or tracks_direction;
     // Only a sheet that makes boxes for `::before` and `::after` has any
     // in the tape, and the room of their texts is that of the last run.
@@ -1729,6 +1739,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
         const outer_source = if (parent == node) 0 else sources[parent];
         const outer_customs = if (parent == node) view.handed_customs else view.customs.items[parent];
         view.customs.items[node] = outer_customs;
+        if (tracks_sizes) view.sizes.items[node] = if (parent == node) view.handed_sizes else view.sizes.items[parent];
         switch (kinds[node]) {
             .text => {
                 change = change.max(try inherit.restyleText(core, &tape.texts.items[payloads[node]], outer, outer_source));
@@ -1827,8 +1838,16 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
                 }
                 own = try ownOf(styles.rare.allocator(), core, element, outer, attached, computed);
                 const moves = try styles.motions.resolve(gpa, &styles.rules, shared.applicable.items);
+                if (moves.sizes) |own_sizes| view.sizes.items[node] = own_sizes;
                 if (moves.transition) |list| if (!has_run) try animation.keepBefore(core, row, node, list);
-                if (moves.transition != null or moves.animation != null) try view.motions.append(gpa, .{ .node = node, .transition = moves.transition, .animation = moves.animation, .transform = moves.transform, .starting = moves.starting });
+                if (moves.transition != null or moves.animation != null) try view.motions.append(gpa, .{
+                    .node = node,
+                    .transition = moves.transition,
+                    .animation = moves.animation,
+                    .transform = moves.transform,
+                    .starting = moves.starting,
+                    .sizes = if (tracks_sizes) view.sizes.items[node] else .numeric_only,
+                });
             }
             const directions = tape.inherited.items.len;
             if (try put(extended, gpa, styles.rare.allocator(), &styles.rules, tape, view, declared, !was_saved, shared, computed, found, contain, &has_new_direction)) {
@@ -2634,7 +2653,8 @@ fn setMotions(styles: *Styles, core: *Core, row: u32, node: u32, moves: Motions.
         if (!was) return;
         _ = list.orderedRemove(at);
     } else {
-        const declared: animation.Declared = .{ .node = node, .transition = moves.transition, .animation = moves.animation, .transform = moves.transform, .starting = moves.starting };
+        const sizes: style.InterpolateSize = if (node < view.sizes.items.len) view.sizes.items[node] else .numeric_only;
+        const declared: animation.Declared = .{ .node = node, .transition = moves.transition, .animation = moves.animation, .transform = moves.transform, .starting = moves.starting, .sizes = sizes };
         if (was) {
             list.items[at] = declared;
         } else {
@@ -2985,6 +3005,18 @@ fn handedLine(styles: *const Styles, core: *const Core, row: u32) struct { inlin
         if (slot < around.aligns.items.len) around.aligns.items[slot] else .start,
         if (slot < around.directions.items.len) around.directions.items[slot] else .left_to_right,
     };
+}
+
+/// The `interpolate-size` that the element around view `row`'s slot hands
+/// it, as the restyle of the view around it found it.
+fn handedSizes(styles: *const Styles, core: *const Core, row: u32) style.InterpolateSize {
+    if (row == Core.root) return .numeric_only;
+    const views = core.views.slice();
+    const up = views.items(.parent)[row];
+    if (up >= styles.views.items.len) return .numeric_only;
+    const around = &styles.views.items[up];
+    const slot = views.items(.slot)[row];
+    return if (slot < around.sizes.items.len) around.sizes.items[slot] else .numeric_only;
 }
 
 /// Keeps what element `node` of `view`, whose parent is `parent`, hands

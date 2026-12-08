@@ -740,6 +740,14 @@ pub const Transition = struct {
     /// How long after the change it starts to move, as CSS's
     /// `transition-delay`. A negative delay starts it part of the way in.
     delay: std.Io.Duration = .zero,
+    /// Whether it moves a property whose two values do not interpolate, as
+    /// `allow-discrete` of CSS's `transition-behavior` says: the value then
+    /// flips halfway through its time (css-transitions-2 §transition-behavior).
+    allows_discrete: bool = false,
+    /// Whether a size moves to and from a keyword such as `auto`, as CSS's
+    /// `interpolate-size` says. A sheet's inherited `interpolate-size` goes
+    /// over it.
+    sizes: InterpolateSize = .numeric_only,
     /// The transition of other properties, as the next item of a `transition`
     /// list. Where two items name a property, the later one moves it.
     next: ?*const Transition = null,
@@ -1021,6 +1029,12 @@ pub const Keyframes = struct {
 /// first declares it, with no body run for its frames, as one item of CSS's
 /// `animation` list (css-animations-1 §4). Its values win over the
 /// element's own while it applies.
+/// Whether a size interpolates with a keyword such as `auto`, `min-content`
+/// or `fit-content`: CSS's `interpolate-size` (css-values-5
+/// §interpolate-size). `allow_keywords` moves from a length to the size the
+/// keyword lays out at, and back.
+pub const InterpolateSize = enum(u1) { numeric_only, allow_keywords };
+
 pub const Animation = struct {
     /// What it moves through: CSS's `animation-name`.
     keyframes: *const Keyframes,
@@ -1046,11 +1060,23 @@ pub const Animation = struct {
     /// animation holds where it is, and runs on from there when it runs
     /// again.
     play_state: PlayState = .running,
+    /// How its value goes with what is under it: CSS's
+    /// `animation-composition`.
+    composition: Composition = .replace,
     /// The next item of an `animation` list. Where two set a property, the
     /// later one wins.
     next: ?*const Animation = null,
 
     pub const PlayState = enum(u1) { running, paused };
+
+    /// How an animation's value combines with the value under it, which is
+    /// the element's own or what an animation before it in the list gives
+    /// (css-animations-2 §animation-composition, web-animations-1
+    /// §the-effect-value-of-a-keyframe-animation-effect). `add` adds the two
+    /// as numbers, or as transform lists one after the other, and
+    /// `accumulate` adds them as numbers, which for a transform adds each
+    /// translation and angle and multiplies each scale.
+    pub const Composition = enum(u2) { replace, add, accumulate };
 
     /// Whether an item of this list sets `property`.
     pub fn sets(animation: *const Animation, property: Animatable) bool {

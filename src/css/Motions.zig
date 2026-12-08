@@ -96,6 +96,9 @@ has_transitions: bool = false,
 /// custom properties where the sheet registers none, or a keyframe declares
 /// a custom property.
 moves_customs: bool = false,
+/// Whether the sheet declares `interpolate-size`, which the cascade then
+/// hands down.
+sets_sizes: bool = false,
 /// Every declaration of a custom property inside a keyframe, and for each
 /// of `keyframes`, its own in `custom_frames`, in the order of their
 /// offsets.
@@ -121,6 +124,10 @@ pub const Longhand = enum(u4) {
     /// transform moves one by one. Read only in a sheet that declares a
     /// transition.
     transform,
+    animation_composition,
+    /// `interpolate-size`, which inherits: `Built.sizes` holds what the
+    /// element itself declares, and the cascade hands it down.
+    interpolate_size,
 };
 
 const longhand_count = @typeInfo(Longhand).@"enum".field_names.len;
@@ -154,6 +161,8 @@ pub const Item = union(enum) {
     /// The functions of a `transform`, or null for a value no
     /// `style.TransformList` holds, such as `matrix()`.
     transform: ?*const style.TransformList,
+    composition: style.Animation.Composition,
+    sizes: style.InterpolateSize,
 };
 
 /// For each longhand, the index into `reads` of its winning declaration,
@@ -203,6 +212,9 @@ pub const Built = struct {
     /// The items of its animation whose keyframes declare custom
     /// properties, in the order of its lists.
     custom_animations: []const CustomAnimation = &.{},
+    /// The `interpolate-size` the element declares, or null where it
+    /// inherits it.
+    sizes: ?style.InterpolateSize = null,
 };
 
 /// A declaration of a custom property inside a keyframe. `!important` ones
@@ -299,6 +311,7 @@ pub fn init(gpa: Allocator, rules: *const Rules) Allocator.Error!Motions {
         .arena = builder.arena,
         .has_transitions = builder.reads_transforms,
         .moves_customs = builder.moves_customs or custom_frames.len != 0,
+        .sets_sizes = builder.sets_sizes,
         .custom_frames = custom_frames,
         .custom_runs = custom_runs,
     };
@@ -459,6 +472,7 @@ fn build(motions: *Motions, key: Key) Allocator.Error!Built {
         if (at == @backingInt(style.Animatable.transform)) kept.transform = read.transform;
     }
     built.starting = starting;
+    if (winners[@backingInt(Longhand.interpolate_size)] != none) built.sizes = motions.listOf(winners, .interpolate_size, &.{.{ .sizes = .numeric_only }})[0].sizes;
     if (hasTransition(winners)) {
         const names = motions.listOf(winners, .transition_property, &.{.{ .properties = .full }});
         const durations = motions.listOf(winners, .transition_duration, &.{.{ .time = .zero }});
@@ -474,6 +488,7 @@ fn build(motions: *Motions, key: Key) Allocator.Error!Built {
             },
             .timing = .{ .eased = .{ .duration = durations[i % durations.len].time, .easing = timed(easings[i % easings.len].easing, durations[i % durations.len].time) } },
             .delay = delays[i % delays.len].time,
+            .allows_discrete = behaviors[i % behaviors.len].allows_discrete,
             .next = if (i + 1 < list.len) &list[i + 1] else null,
         };
         if (list.len != 0) built.transition = &list[0];
@@ -493,6 +508,7 @@ fn build(motions: *Motions, key: Key) Allocator.Error!Built {
         const directions = motions.listOf(winners, .animation_direction, &.{.{ .direction = .normal }});
         const fills = motions.listOf(winners, .animation_fill_mode, &.{.{ .fill = .none }});
         const states = motions.listOf(winners, .animation_play_state, &.{.{ .play_state = .running }});
+        const compositions = motions.listOf(winners, .animation_composition, &.{.{ .composition = .replace }});
         var first: ?*style.Animation = null;
         var last: ?*style.Animation = null;
         var custom_animations: std.ArrayList(CustomAnimation) = .empty;
@@ -526,6 +542,7 @@ fn build(motions: *Motions, key: Key) Allocator.Error!Built {
                 .direction = directions[i % directions.len].direction,
                 .fill = fills[i % fills.len].fill,
                 .play_state = states[i % states.len].play_state,
+                .composition = compositions[i % compositions.len].composition,
             };
             if (last) |previous| previous.next = item else first = item;
             last = item;
@@ -875,6 +892,17 @@ const behavior_names = [_]struct { []const u8, bool }{
     .{ "allow-discrete", true },
 };
 
+const composition_names = [_]struct { []const u8, style.Animation.Composition }{
+    .{ "replace", .replace },
+    .{ "add", .add },
+    .{ "accumulate", .accumulate },
+};
+
+const sizes_names = [_]struct { []const u8, style.InterpolateSize }{
+    .{ "numeric-only", .numeric_only },
+    .{ "allow-keywords", .allow_keywords },
+};
+
 /// An iteration count: a number not below zero, or `infinite`.
 fn countOf(cursor: Cursor, part: Cursor.Part) ?f32 {
     if (cursor.isIdent(part, "infinite")) return std.math.inf(f32);
@@ -905,6 +933,8 @@ const Builder = struct {
     reads_transforms: bool = false,
     /// Whether an item names a custom property or allows discrete motion.
     moves_customs: bool = false,
+    /// Whether a declaration of `interpolate-size` is read.
+    sets_sizes: bool = false,
     keyframes: std.ArrayList(style.Keyframes) = .empty,
     /// For each of `keyframes`, its rule's layer's place.
     keyframe_layers: std.ArrayList(u16) = .empty,
@@ -1306,6 +1336,8 @@ const Builder = struct {
             .animation_fill_mode => .{ .fill = .none },
             .animation_play_state => .{ .play_state = .running },
             .transform => .{ .transform = null },
+            .animation_composition => .{ .composition = .replace },
+            .interpolate_size => .{ .sizes = .numeric_only },
         };
     }
 
@@ -1345,10 +1377,17 @@ const Builder = struct {
                     .animation_direction => .{ .direction = keywordOf(motion.css.Direction, cursor, part, &direction_names) orelse return false },
                     .animation_fill_mode => .{ .fill = keywordOf(motion.css.Fill, cursor, part, &fill_names) orelse return false },
                     .animation_play_state => .{ .play_state = keywordOf(style.Animation.PlayState, cursor, part, &play_state_names) orelse return false },
+                    .animation_composition => .{ .composition = keywordOf(style.Animation.Composition, cursor, part, &composition_names) orelse return false },
+                    .interpolate_size => .{ .sizes = keywordOf(style.InterpolateSize, cursor, part, &sizes_names) orelse return false },
                     .transform => unreachable,
                 };
                 if (item == .time and item.time.nanoseconds < 0 and (longhand == .transition_duration or longhand == .animation_duration)) return false;
                 if (cursor.next() != null) return false;
+                // `interpolate-size` takes one value, not a list.
+                if (item == .sizes) {
+                    if (b.items.items.len != start) return false;
+                    b.sets_sizes = true;
+                }
                 if (item == .allows_discrete and item.allows_discrete) b.moves_customs = true;
                 try b.items.append(b.gpa, item);
             }

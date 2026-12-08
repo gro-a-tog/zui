@@ -222,12 +222,31 @@ pub const Moving = struct {
     /// take-in, so that it moved nothing, and leaves it with no
     /// before-change style.
     is_hidden: bool = false,
+    /// What it showed before a value that does not interpolate, which it
+    /// shows for the first half of `running`, a progress from 0 to 1, as
+    /// `allow-discrete` of `transition-behavior` asks (css-transitions-2
+    /// §transition-behavior). Null for a transition that interpolates.
+    flips: ?Shown = null,
+    /// Whether it waits for layout to find the size its keyword target
+    /// lays out at, which `measure` starts it toward, from `from`, or from
+    /// where `running` shows. Until then it shows the keyword, which layout
+    /// measures.
+    measures: bool = false,
+    from: f32 = 0,
+    /// The length its keyword target laid out at, as `measure` last found
+    /// it, which a motion back from the keyword starts from where no layout
+    /// of the element before the change is left.
+    size: ?f32 = null,
 
     /// The value at `now`.
     pub fn at(moving: *const Moving, now: Io.Timestamp) Shown {
+        if (moving.measures) return moving.target;
         const running = moving.running orelse return moving.target;
         if (running.isDone(now)) return moving.target;
-        return .{ .vector = running.at(now), .class = moving.target.class };
+        const shown = running.at(now);
+        if (moving.flips) |from| return if (shown[0] < 0.5) from else moving.target;
+        // A size on its way to or from a keyword moves as a length.
+        return .{ .vector = shown, .class = if (moving.target.class == .discrete) .fixed else moving.target.class };
     }
 };
 
@@ -323,6 +342,9 @@ pub const Table = struct {
     /// The elements of the view the take-in under way is at whose `display`
     /// is `none`, kept for their capacity.
     hidden_nodes: std.ArrayList(u32) = .empty,
+    /// How many transitions of a size wait for the layout of the frame
+    /// under way to find the size of a keyword, which `measure` takes.
+    measures: u32 = 0,
 
     pub const empty: Table = .{};
 
@@ -378,6 +400,8 @@ pub const Declared = struct {
     transform: ?*const style.TransformList = null,
     /// What the sheet's `@starting-style` gives it.
     starting: ?*const Starting = null,
+    /// The `interpolate-size` it has, which it declares or inherits.
+    sizes: style.InterpolateSize = .numeric_only,
 };
 
 /// Notes that the element of `declared` in `tape`, of the view at row
@@ -464,6 +488,7 @@ fn takeInView(core: *Core, row: u32) Allocator.Error!void {
         var animated: ?*const style.Animation = null;
         var functions: ?*const style.TransformList = null;
         var starting: ?*const Starting = null;
+        var sizes: style.InterpolateSize = .numeric_only;
         if (r < records.len and records[r].node == node) {
             transition = records[r].transition;
             animated = records[r].animation;
@@ -476,10 +501,11 @@ fn takeInView(core: *Core, row: u32) Allocator.Error!void {
             animated = animated orelse sheet[s].animation;
             functions = sheet[s].transform;
             starting = sheet[s].starting;
+            sizes = sheet[s].sizes;
             s += 1;
         }
         if (transition == null and animated == null) continue;
-        try takeInElement(core, row, node, transition, animated, functions, starting);
+        try takeInElement(core, row, node, transition, animated, functions, starting, sizes);
         // A record given to an element that a sheet moves the transform of
         // goes where the walk stands.
         if (tape.declaredTransforms().len != records.len) {
@@ -512,7 +538,7 @@ fn sheetOf(core: *const Core, row: u32) []const Declared {
 /// `transition` and `animated`, its transform as the functions `functions`
 /// and its starting style as `starting` when a sheet gives them, and writes
 /// what moves into its columns.
-fn takeInElement(core: *Core, row: u32, node: u32, transition: ?*const style.Transition, animated: ?*const style.Animation, functions: ?*const style.TransformList, starting: ?*const Starting) Allocator.Error!void {
+fn takeInElement(core: *Core, row: u32, node: u32, transition: ?*const style.Transition, animated: ?*const style.Animation, functions: ?*const style.TransformList, starting: ?*const Starting, sizes: style.InterpolateSize) Allocator.Error!void {
     const table = &core.scene.animations;
     const gpa = core.gpa;
     const views = core.views.slice();
@@ -567,6 +593,10 @@ fn takeInElement(core: *Core, row: u32, node: u32, transition: ?*const style.Tra
         const item = list.of(property) orelse continue;
         const declared = fresh[@backingInt(property)];
         const after = afterChange(core, tape, node, key, property, declared);
+        const allows: Allows = .{
+            .keywords = isSize(property) and (sizes == .allow_keywords or item.sizes == .allow_keywords),
+            .discrete = item.allows_discrete,
+        };
         const found = try table.entries.getOrPut(gpa, .{ .element = key, .property = property });
         if (!found.found_existing or found.value_ptr.value != .property) {
             // An element with no entry starts from what it showed before the
@@ -585,7 +615,10 @@ fn takeInElement(core: *Core, row: u32, node: u32, transition: ?*const style.Tra
                 .delay = item.delay,
                 .is_hidden = is_hidden,
             } } };
-            if (start != null) restart(&found.value_ptr.value.property, after, now);
+            if (start) |from| {
+                const past = if (allows.keywords and isKeyword(from)) spareSize(core, row, key, property) else null;
+                sendOn(table, &found.value_ptr.value.property, after, now, allows, past);
+            }
         } else if (is_hidden or found.value_ptr.value.property.is_hidden) {
             // An element whose `display` is `none` moves nothing, and one that
             // leaves it has no before-change style.
@@ -613,13 +646,17 @@ fn takeInElement(core: *Core, row: u32, node: u32, transition: ?*const style.Tra
             entry.segment = segment;
             entry.seen = table.pass;
             const moving = &entry.value.property;
+            const was_renders = moving.renders;
             moving.view = row;
             moving.node = node;
             moving.renders = renders;
             moving.declared = declared;
             moving.timing = item.timing;
             moving.delay = item.delay;
-            if (!moving.target.eql(after)) restart(moving, after, now);
+            if (!moving.target.eql(after)) {
+                const past = if (allows.keywords and isKeyword(moving.target)) pastSize(core, row, key, node, property, was_renders == renders) else null;
+                sendOn(table, moving, after, now, allows, past);
+            }
         }
         _ = write(tape, node, property, found.value_ptr.value.property.at(now));
     };
@@ -847,6 +884,154 @@ fn orderTransform(node: u32, transform: Tape.Transform) std.math.Order {
 fn ownTransform(tape: *const Tape, node: u32) Mat4 {
     const found = tape.transformOf(node) orelse return .identity;
     return tape.declaredTransforms()[found].matrix orelse .identity;
+}
+
+/// What an item of a transition allows past values that interpolate.
+const Allows = struct {
+    /// A size moves to and from a keyword, as `interpolate-size:
+    /// allow-keywords` says.
+    keywords: bool = false,
+    /// A value that does not interpolate flips halfway, as
+    /// `transition-behavior: allow-discrete` says.
+    discrete: bool = false,
+};
+
+/// Sends `moving` on toward `after` as `restart` does, and past it as
+/// `allows` lets it: a size between a length and a keyword moves as a
+/// length, to the size the keyword lays out at, which `measure` finds after
+/// layout, or from it, which is `past` where the element was laid out at
+/// it before the change (css-values-5 §interpolate-size); and two values
+/// that do not interpolate flip halfway through the transition's time
+/// (css-transitions-2 §transition-behavior).
+fn sendOn(table: *Table, moving: *Moving, after: Shown, now: Io.Timestamp, allows: Allows, past: ?f32) void {
+    if (allows.keywords and isKeywordPair(moving.target, after)) keyword: {
+        const shown = moving.at(now);
+        const from = if (shown.class == .fixed) shown.vector[0] else past orelse moving.size orelse break :keyword;
+        if (moving.flips != null) {
+            moving.flips = null;
+            moving.running = null;
+        }
+        moving.target = after;
+        if (isKeyword(after)) {
+            moving.from = from;
+            if (!moving.measures) table.measures += 1;
+            moving.measures = true;
+            return;
+        }
+        if (moving.measures) table.measures -= 1;
+        moving.measures = false;
+        const running = moving.running;
+        moving.running = if (running != null and !running.?.isDone(now))
+            running.?.change(after.vector, now, moving.timing, moving.delay)
+        else
+            css.Transition.init(numbers(1, .{from}).vector, after.vector, now, moving.timing, moving.delay);
+        return;
+    }
+    if (allows.discrete and !moving.target.isInterpolable(after)) {
+        const shown = moving.at(now);
+        moving.flips = shown;
+        moving.target = after;
+        moving.running = if (shown.eql(after)) null else css.Transition.init(numbers(1, .{0}).vector, numbers(1, .{1}).vector, now, moving.timing, moving.delay);
+        return;
+    }
+    // A flip under way does not reverse as a number does.
+    if (moving.flips != null) {
+        moving.flips = null;
+        moving.running = null;
+    }
+    restart(moving, after, now);
+}
+
+/// Whether a size moves between a length and a keyword, either way.
+fn isKeywordPair(a: Shown, b: Shown) bool {
+    return (isKeyword(a) and b.class == .fixed) or (a.class == .fixed and isKeyword(b));
+}
+
+/// Whether `shown` is a size of a keyword that lays out at the size of the
+/// element's content, as `auto` does.
+fn isKeyword(shown: Shown) bool {
+    return shown.class == .discrete and shown.vector[0] == 0;
+}
+
+fn isSize(property: Property) bool {
+    return property == .width or property == .height;
+}
+
+/// The length element `node` of the view at row `row`, whose key is `key`,
+/// laid out at along `property` before the change the take-in follows:
+/// from the tape the window kept while the body ran, or from its own tape
+/// when no body ran since layout, `is_laid_out`. Null when neither has it.
+fn pastSize(core: *const Core, row: u32, key: Tape.Key, node: u32, property: Property, is_laid_out: bool) ?f32 {
+    if (spareSize(core, row, key, property)) |length| return length;
+    if (!is_laid_out) return null;
+    return laidOutSize(&core.views.items(.tape)[row], node, property);
+}
+
+/// The length element `key` of the view at row `row` laid out at along
+/// `property` in the tape that the window kept while the view's body ran,
+/// as `spareBefore` reads it, or null.
+fn spareSize(core: *const Core, row: u32, key: Tape.Key, property: Property) ?f32 {
+    if (core.kept.items.len == 0) return null;
+    const renders = core.views.items(.renders)[row];
+    const was_kept = for (core.kept.items) |kept| {
+        if (kept.view == row and kept.renders == renders) break true;
+    } else false;
+    if (!was_kept or row >= core.spares.items.len) return null;
+    const old = core.spares.items[row].tape orelse return null;
+    const node: u32 = for (old.nodes.items(.key), 0..) |found, i| {
+        if (found == key) break @intCast(i);
+    } else return null;
+    return laidOutSize(old, node, property);
+}
+
+/// The length that element `node` of `tape`, which layout laid out, takes
+/// along `property`, as its `width` or `height` would declare it: its
+/// border box, less its padding and border where its box sizing is the
+/// content box.
+fn laidOutSize(tape: *const Tape, node: u32, property: Property) f32 {
+    const nodes = tape.nodes.slice();
+    const rect = nodes.items(.rect)[node];
+    const padding = nodes.items(.layout)[node].padding;
+    // A tape's records of flexbox need not follow its elements.
+    const is_content = for (tape.flexboxes.items) |flexbox| {
+        if (flexbox.node == node) break flexbox.box_sizing == .content_box;
+    } else false;
+    return switch (property) {
+        .width => @max(rect.w - (if (is_content) padding.left + padding.right else 0), 0),
+        else => @max(rect.h - (if (is_content) padding.top + padding.bottom else 0), 0),
+    };
+}
+
+/// Starts each transition of a size that waits for the size its keyword
+/// lays out at, now that the layout of the frame under way found it, and
+/// writes where each shows now. Returns whether one started, which asks the
+/// window to lay out again before it paints. Out of line, so that a frame
+/// with none pays for the test before the call alone.
+pub noinline fn measure(core: *Core) bool {
+    const table = &core.scene.animations;
+    table.measures = 0;
+    const now = table.now;
+    var started = false;
+    for (table.entries.keys(), table.entries.values()) |key, *entry| {
+        if (entry.value != .property) continue;
+        const moving = &entry.value.property;
+        if (!moving.measures) continue;
+        moving.measures = false;
+        const tape = &core.views.items(.tape)[moving.view];
+        const length = laidOutSize(tape, moving.node, key.property);
+        moving.size = length;
+        const to = numbers(1, .{length}).vector;
+        const running = moving.running;
+        moving.running = if (running != null and !running.?.isDone(now))
+            running.?.change(to, now, moving.timing, moving.delay)
+        else
+            css.Transition.init(numbers(1, .{moving.from}).vector, to, now, moving.timing, moving.delay);
+        _ = write(tape, moving.node, key.property, moving.at(now));
+        relayout(core, moving.view);
+        started = true;
+    }
+    if (started) count(table);
+    return started;
 }
 
 /// Sends `moving` on toward `after`, which the element now declares or
@@ -3392,4 +3577,135 @@ test "a sheet's keyframes of scale and translate move the plane from none, each 
     try harness.advance(.fromMilliseconds(600));
     try expectNear(Mat4.translation(.{ .x = 40, .y = 0, .z = 0 }).times(.scaling(.{ .x = 3, .y = 3, .z = 1 })), try swatchPlane(driver));
     try testing.expect(!driver.window.hasFrameTimers());
+}
+
+/// A panel that opens from no height to the height of its content when
+/// `on` says, with the transition its props name, and with the class
+/// `panel` inside a page of the class `page`, for a sheet.
+const Accordion = struct {
+    pub const Props = struct {
+        on: *const bool,
+        renders: *u32,
+        transition: ?*const style.Transition = null,
+    };
+
+    pub fn render(_: *Accordion, ui: *Ui, props: Props) !void {
+        props.renders.* += 1;
+        const page = ui.open(.{ .classes = &.{.named("page")}, .width = .fill, .height = .fill });
+        defer ui.close(page);
+        const panel = ui.open(.{
+            .id = .named("panel"),
+            .classes = &.{.named("panel")},
+            .states = .init(.{ .open = props.on.* }),
+            .width = .{ .fixed = 200 },
+            .height = if (props.transition == null) .auto else if (props.on.*) .auto else .{ .fixed = 0 },
+            .transition = props.transition,
+        });
+        ui.close(ui.open(.{ .width = .fill, .height = .{ .fixed = 120 } }));
+        ui.close(panel);
+    }
+};
+
+fn panelHeight(driver: *const Harness.Driver) !f32 {
+    return (try driver.find(.{ .id = .named("panel") })).rect.h;
+}
+
+const height_to_auto: style.Transition = .{
+    .properties = .initOne(.height),
+    .timing = .{ .eased = .{ .duration = .fromSeconds(1), .easing = .linear } },
+    .sizes = .allow_keywords,
+};
+
+test "a transition of a height to auto that allows keywords moves to the height the content lays out at and back, and its frames run no body (css-values-5 §interpolate-size)" {
+    var on = false;
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Accordion, .{ .on = &on, .renders = &renders, .transition = &height_to_auto }, .{ .size = .{ .w = 320, .h = 240 } });
+    try testing.expectEqual(@as(f32, 0), try panelHeight(driver));
+
+    on = true;
+    driver.window.invalidate();
+    try harness.advance(.zero);
+    // The frame of the change measures `auto` and shows where the motion
+    // starts.
+    try testing.expectEqual(@as(f32, 0), try panelHeight(driver));
+    try testing.expect(driver.window.hasFrameTimers());
+    for ([_]f32{ 30, 60, 90 }) |height| {
+        try harness.advance(.fromMilliseconds(250));
+        try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
+        try testing.expectApproxEqAbs(height, try panelHeight(driver), 0.01);
+    }
+    try harness.advance(.fromMilliseconds(250));
+    try testing.expectEqual(@as(f32, 120), try panelHeight(driver));
+    try testing.expect(!driver.window.hasFrameTimers());
+    // At rest it holds `auto` again.
+    const tape = &driver.window.core.views.items(.tape)[0];
+    const found = try driver.find(.{ .id = .named("panel") });
+    const node = std.mem.findScalar(Tape.Key, tape.nodes.items(.key), found.key).?;
+    try testing.expectEqual(style.Sizing.auto, tape.nodes.items(.layout)[node].height);
+
+    on = false;
+    driver.window.invalidate();
+    try harness.advance(.zero);
+    try testing.expectEqual(@as(f32, 120), try panelHeight(driver));
+    try harness.advance(.fromMilliseconds(500));
+    try testing.expectApproxEqAbs(@as(f32, 60), try panelHeight(driver), 0.01);
+    try harness.advance(.fromMilliseconds(500));
+    try testing.expectEqual(@as(f32, 0), try panelHeight(driver));
+    try testing.expectEqual(3, renders);
+}
+
+test "a height that a sheet moves to auto, where an element around it allows keywords, moves to the height of its content, and one that allows none jumps" {
+    var on = false;
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Accordion, .{ .on = &on, .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet =
+        \\.page { interpolate-size: allow-keywords; }
+        \\.panel { height: 0; overflow: hidden; transition: height 1s linear; }
+        \\.panel:open { height: auto; }
+    });
+    try testing.expectEqual(@as(f32, 0), try panelHeight(driver));
+    on = true;
+    driver.window.invalidate();
+    try harness.advance(.zero);
+    try testing.expectEqual(@as(f32, 0), try panelHeight(driver));
+    try harness.advance(.fromMilliseconds(500));
+    try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
+    try testing.expectApproxEqAbs(@as(f32, 60), try panelHeight(driver), 0.01);
+    try harness.advance(.fromMilliseconds(500));
+    try testing.expectEqual(@as(f32, 120), try panelHeight(driver));
+
+    var still = false;
+    var harness_still: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness_still.deinit();
+    const jumps = try harness_still.openWindow(Accordion, .{ .on = &still, .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet =
+        \\.panel { height: 0; overflow: hidden; transition: height 1s linear; }
+        \\.panel:open { height: auto; }
+    });
+    still = true;
+    jumps.window.invalidate();
+    try harness_still.advance(.zero);
+    try testing.expectEqual(@as(f32, 120), try panelHeight(jumps));
+}
+
+test "a transition that allows discrete motion flips a size that does not interpolate halfway through its time (css-transitions-2 §transition-behavior)" {
+    var on = false;
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Sheeted, .{ .on = &on, .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet =
+        \\.swatch { width: 100px; height: 50px; transition: width 1s linear allow-discrete; }
+        \\.swatch:open { width: auto; }
+    });
+    on = true;
+    driver.window.invalidate();
+    try harness.advance(.zero);
+    try testing.expectEqual(@as(f32, 100), (try sheetedSwatch(driver)).rect.w);
+    try harness.advance(.fromMilliseconds(450));
+    try testing.expectEqual(@as(f32, 100), (try sheetedSwatch(driver)).rect.w);
+    try harness.advance(.fromMilliseconds(100));
+    try testing.expectEqual(@as(f32, 0), (try sheetedSwatch(driver)).rect.w);
+    try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
 }
