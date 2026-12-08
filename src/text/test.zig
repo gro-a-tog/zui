@@ -702,6 +702,10 @@ test "a desktop's text scale shapes a paragraph again at that scale, with its li
     const after = try window.renderer.records(gpa);
     defer gpa.free(after);
     try testing.expectEqual(60, glyphsOf(after)[glyphsOf(after).len - 1].rect.x);
+    // Each glyph draws at the scaled size: a glyph three quarters of the
+    // size high is 8 at 10 pixels and 11 at 15.
+    try testing.expectEqual(8, glyphsOf(before)[0].rect.h);
+    try testing.expectEqual(11, glyphsOf(after)[0].rect.h);
 }
 
 test "a warm frame with cut text allocates nothing and looks up no glyph" {

@@ -674,7 +674,7 @@ fn buildParagraph(
                     .box = box,
                     .first = 0,
                     .end = 0,
-                    .size = text.GlyphKey.sizeFromPixels(run.size * scale),
+                    .size = text.GlyphKey.sizeFromPixels(run.size * scale * system.text_scale),
                     .ascent = metrics.ascent,
                     .descent = metrics.descent,
                     .line_height = metrics.line_height,
