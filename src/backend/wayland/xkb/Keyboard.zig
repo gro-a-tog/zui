@@ -18,6 +18,22 @@ layout: ?Layout,
 /// Null when the system has no compose table for the locale. A dead key
 /// then types nothing.
 compose: ?Compose,
+/// The group of the keymap that the keys type in now.
+group: xkb.LayoutIndex = 0,
+/// Whether the keycaps and the name are of another keymap or group than
+/// now, which `keyboardLayout` finds again when it is next asked, so that
+/// a keymap that arrives before any window has the keyboard costs nothing
+/// at start-up.
+is_layout_stale: bool = true,
+/// The keys of the group that type a character with no modifier, which
+/// `keyboardLayout` reports, and its name.
+keycaps: [max_keycaps]input.Layout.Keycap = undefined,
+keycaps_len: usize = 0,
+layout_name: [max_layout_name]u8 = undefined,
+layout_name_len: usize = 0,
+/// The US layout, compiled the first time a keymap has no group of its
+/// own for it, which says what the US layout types at each key's place.
+us: ?*xkb.Keymap = null,
 
 pub const Options = struct {
     /// The locale whose compose table joins a dead key and a letter into one
@@ -54,8 +70,16 @@ pub const Press = struct {
 /// point, such as a modifier, a dead key or a media key.
 pub const unidentified: input.Key = .unidentified;
 
+/// The most keys a layout reports, more than any keyboard has that type a
+/// character.
+pub const max_keycaps = 128;
+/// The longest name of a layout that it reports, in bytes.
+pub const max_layout_name = 64;
+
 /// A modifier counts as active whether it is held, latched or locked.
 const mods_effective: xkb.State.Component = @fromBackingInt(xkb.State.Component.mods_effective);
+/// So does a group.
+const layout_effective: xkb.State.Component = @fromBackingInt(xkb.State.Component.layout_effective);
 
 /// Each field holds one reference to its xkbcommon object.
 const Layout = struct {
@@ -67,6 +91,8 @@ const Layout = struct {
     ctrl: xkb.ModIndex,
     alt: xkb.ModIndex,
     super: xkb.ModIndex,
+    caps_lock: xkb.ModIndex,
+    num_lock: xkb.ModIndex,
 
     /// Takes the caller's reference to `keymap`, and drops it on an error.
     fn init(keymap: *xkb.Keymap) error{OutOfMemory}!Layout {
@@ -78,6 +104,8 @@ const Layout = struct {
             .ctrl = keymap.modGetIndex(xkb.names.mod.ctrl),
             .alt = keymap.modGetIndex(xkb.names.mod.alt),
             .super = keymap.modGetIndex(xkb.names.mod.logo),
+            .caps_lock = keymap.modGetIndex(xkb.names.mod.caps),
+            .num_lock = keymap.modGetIndex(xkb.names.mod.num),
         };
     }
 
@@ -93,7 +121,13 @@ const Layout = struct {
             .shift = layout.state.modIndexIsActive(layout.shift, mods_effective) > 0,
             .alt = layout.state.modIndexIsActive(layout.alt, mods_effective) > 0,
             .super = layout.state.modIndexIsActive(layout.super, mods_effective) > 0,
+            .caps_lock = layout.state.modIndexIsActive(layout.caps_lock, mods_effective) > 0,
+            .num_lock = layout.state.modIndexIsActive(layout.num_lock, mods_effective) > 0,
         };
+    }
+
+    fn group(layout: *const Layout) xkb.LayoutIndex {
+        return layout.state.serializeLayout(layout_effective);
     }
 
     fn key(layout: *const Layout, keycode: xkb.Keycode) input.Key {
@@ -151,6 +185,7 @@ pub fn init(options: Options) InitError!Keyboard {
 pub fn deinit(keyboard: *Keyboard) void {
     if (keyboard.compose) |*compose| compose.deinit();
     if (keyboard.layout) |*layout| layout.deinit();
+    if (keyboard.us) |us| us.unref();
     keyboard.context.unref();
     keyboard.* = undefined;
 }
@@ -184,13 +219,87 @@ pub fn setKeymapFromNames(keyboard: *Keyboard, layout: [:0]const u8, variant: [:
 fn setLayout(keyboard: *Keyboard, layout: Layout) void {
     if (keyboard.layout) |*old| old.deinit();
     keyboard.layout = layout;
+    keyboard.group = layout.group();
+    keyboard.is_layout_stale = true;
 }
 
 /// Replaces the modifiers and the layout group with what the compositor
-/// reports in `wl_keyboard.modifiers`.
+/// reports in `wl_keyboard.modifiers`. A change of the group changes what
+/// `keyboardLayout` reports, and `group` says which it is.
 pub fn updateModifiers(keyboard: *Keyboard, depressed: u32, latched: u32, locked: u32, group: u32) void {
     const layout = if (keyboard.layout) |*layout| layout else return;
     _ = layout.state.updateMask(depressed, latched, locked, 0, 0, group);
+    const now = layout.group();
+    if (now == keyboard.group) return;
+    keyboard.group = now;
+    keyboard.is_layout_stale = true;
+}
+
+/// The keyboard's layout as the core's `keyboard_layout` event reports it:
+/// the name of the group the keys type in now, and the keys of it that
+/// type a character with no modifier, each with what the US layout types
+/// at its place. It points into the keyboard, and holds until the keymap
+/// or the group changes. Empty while the keyboard has no keymap.
+pub fn keyboardLayout(keyboard: *Keyboard) input.Layout {
+    if (keyboard.is_layout_stale) keyboard.noteKeycaps();
+    return .{
+        .name = keyboard.layout_name[0..keyboard.layout_name_len],
+        .keycaps = keyboard.keycaps[0..keyboard.keycaps_len],
+    };
+}
+
+/// Fills the keycaps and the name from the group the keys type in now.
+fn noteKeycaps(keyboard: *Keyboard) void {
+    const layout = if (keyboard.layout) |*layout| layout else return;
+    keyboard.is_layout_stale = false;
+    const group = keyboard.group;
+    const name = if (layout.keymap.layoutGetName(group)) |name| std.mem.span(name) else "";
+    keyboard.layout_name_len = @min(name.len, max_layout_name);
+    @memcpy(keyboard.layout_name[0..keyboard.layout_name_len], name[0..keyboard.layout_name_len]);
+    const us = keyboard.usPlaces(layout);
+    keyboard.keycaps_len = 0;
+    var code = layout.keymap.minKeycode();
+    const last = layout.keymap.maxKeycode();
+    while (code <= last and keyboard.keycaps_len < max_keycaps) : (code += 1) {
+        const cap = capOf(layout.keymap, code, layout.state.keyGetLayout(code)) orelse continue;
+        const reference: u21 = if (us) |places| if (capOf(places.keymap, code, places.group)) |found| found.key else 0 else 0;
+        keyboard.keycaps[keyboard.keycaps_len] = .{ .key = cap.key, .label = cap.label, .reference = reference };
+        keyboard.keycaps_len += 1;
+    }
+}
+
+/// A keymap and a group of it that is the US layout.
+const Places = struct { keymap: *xkb.Keymap, group: xkb.LayoutIndex };
+
+/// The US layout: a group of the keymap that is it, as in `us,de`, else
+/// the one compiled from its name the first time. Null when xkbcommon
+/// finds none.
+fn usPlaces(keyboard: *Keyboard, layout: *const Layout) ?Places {
+    const groups = layout.keymap.numLayouts();
+    var group: xkb.LayoutIndex = 0;
+    while (group < groups) : (group += 1) {
+        const name = layout.keymap.layoutGetName(group) orelse continue;
+        if (std.mem.eql(u8, std.mem.span(name), us_name)) return .{ .keymap = layout.keymap, .group = group };
+    }
+    if (keyboard.us == null) {
+        const names: xkb.RuleNames = .{ .rules = null, .model = null, .layout = "us", .variant = "", .options = null };
+        keyboard.us = xkb.Keymap.newFromNames(keyboard.context, &names, .no_flags);
+    }
+    return .{ .keymap = keyboard.us orelse return null, .group = 0 };
+}
+
+/// What xkeyboard-config calls the US layout.
+const us_name = "English (US)";
+
+/// What a key types with no modifier in `group`, in lower case, and what
+/// its cap reads, for a key that types one character that is no control
+/// and not of the keypad.
+fn capOf(keymap: *xkb.Keymap, code: xkb.Keycode, group: xkb.LayoutIndex) ?struct { key: u21, label: u21 } {
+    const keysyms = keymap.keyGetSymsByLevel(code, group, 0);
+    if (keysyms.len != 1 or isKeypad(keysyms[0])) return null;
+    const lower = codePoint(keysyms[0].toLower()) orelse return null;
+    if (isControl(lower)) return null;
+    return .{ .key = lower, .label = codePoint(keysyms[0].toUpper()) orelse lower };
 }
 
 /// The modifiers in effect, as the last `updateModifiers` or `key` left
@@ -428,12 +537,14 @@ test "a shifted symbol keeps the key of the unshifted one" {
     try expectPress(.char('1'), .{ .shift = true }, "!", tap(&keyboard, evdev.digit_1));
 }
 
-test "caps lock changes the text and holds no modifier" {
+test "caps lock changes the text and not the key, and the keystroke says it is on" {
     var keyboard = try initTest("us", "");
     defer keyboard.deinit();
 
     _ = tap(&keyboard, evdev.caps_lock);
-    try expectPress(.char('a'), .{}, "A", tap(&keyboard, evdev.a));
+    try expectPress(.char('a'), .{ .caps_lock = true }, "A", tap(&keyboard, evdev.a));
+    _ = tap(&keyboard, evdev.caps_lock);
+    try expectPress(.char('a'), .{}, "a", tap(&keyboard, evdev.a));
 }
 
 test "a key with a name has that name and types nothing" {
@@ -566,7 +677,7 @@ test "keys and the compositor's modifiers arrive in turn" {
     keyboard.updateModifiers(2, 0, 2, 0);
     _ = keyboard.key(evdev.caps_lock, false);
     keyboard.updateModifiers(0, 0, 2, 0);
-    try expectPress(.char('a'), .{}, "A", tap(&keyboard, evdev.a));
+    try expectPress(.char('a'), .{ .caps_lock = true }, "A", tap(&keyboard, evdev.a));
 
     _ = keyboard.key(evdev.caps_lock, true);
     keyboard.updateModifiers(2, 0, 2, 0);
@@ -590,7 +701,7 @@ test "the keypad follows Num Lock" {
 
     try expectPress(.end, .{}, null, tap(&keyboard, evdev.kp_1));
     _ = tap(&keyboard, evdev.num_lock);
-    try expectPress(.char('1'), .{}, "1", tap(&keyboard, evdev.kp_1));
+    try expectPress(.char('1'), .{ .num_lock = true }, "1", tap(&keyboard, evdev.kp_1));
 }
 
 test "keymap text as a compositor sends it" {
@@ -643,4 +754,52 @@ test wholeCodePoints {
     try std.testing.expectEqualStrings("né", wholeCodePoints("né"));
     try std.testing.expectEqualStrings("n", wholeCodePoints("n\xc3"));
     try std.testing.expectEqualStrings("", wholeCodePoints(""));
+}
+
+/// The keycap of the layout that types `key`, which the test expects.
+fn keycapOf(layout: input.Layout, code_point: u21) !input.Layout.Keycap {
+    for (layout.keycaps) |keycap| if (keycap.key == code_point) return keycap;
+    std.debug.print("no key of '{s}' types U+{X:0>4}\n", .{ layout.name, code_point });
+    return error.TestExpectedKeycap;
+}
+
+test "a layout reports its keys, their caps and what the US layout types at their place" {
+    var us = try initTest("us", "");
+    defer us.deinit();
+    try std.testing.expectEqualStrings(us_name, us.keyboardLayout().name);
+    try std.testing.expectEqual(input.Layout.Keycap{ .key = 'a', .label = 'A', .reference = 'a' }, try keycapOf(us.keyboardLayout(), 'a'));
+    try std.testing.expectEqual(input.Layout.Keycap{ .key = '[', .label = '[', .reference = '[' }, try keycapOf(us.keyboardLayout(), '['));
+
+    var german = try initTest("de", "");
+    defer german.deinit();
+    const layout = german.keyboardLayout();
+    try std.testing.expectEqualStrings("German", layout.name);
+    try std.testing.expectEqual(input.Layout.Keycap{ .key = 'ü', .label = 'Ü', .reference = '[' }, try keycapOf(layout, 'ü'));
+    try std.testing.expectEqual(input.Layout.Keycap{ .key = 'z', .label = 'Z', .reference = 'y' }, try keycapOf(layout, 'z'));
+    // The German layout types no [, so a binding of ctrl+[ is pressed at
+    // the place of Ü.
+    try std.testing.expectEqual(input.Key.char('['), layout.standsFor(.char('ü')).?);
+    try std.testing.expectEqual(null, layout.standsFor(.char('z')));
+
+    var russian = try initTest("ru", "");
+    defer russian.deinit();
+    try std.testing.expectEqual(input.Key.char('c'), russian.keyboardLayout().standsFor(.char('с')).?);
+}
+
+test "a change of the compositor's group changes the layout reported" {
+    var keyboard = try initTest("us,de", ",");
+    defer keyboard.deinit();
+    try std.testing.expectEqual(0, keyboard.group);
+    try std.testing.expectEqualStrings(us_name, keyboard.keyboardLayout().name);
+
+    keyboard.updateModifiers(0, 0, 0, 1);
+    try std.testing.expectEqual(1, keyboard.group);
+    try std.testing.expectEqualStrings("German", keyboard.keyboardLayout().name);
+    // The keymap's own US group says what the US layout types, so the
+    // keyboard compiles none.
+    try std.testing.expectEqual(null, keyboard.us);
+    try std.testing.expectEqual('[', (try keycapOf(keyboard.keyboardLayout(), 'ü')).reference);
+
+    keyboard.updateModifiers(0, 0, 0, 0);
+    try std.testing.expectEqualStrings(us_name, keyboard.keyboardLayout().name);
 }
