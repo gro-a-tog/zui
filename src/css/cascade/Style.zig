@@ -193,6 +193,40 @@ pub const Transforms = struct {
     backface_visibility: style.BackfaceVisibility = .visible,
 };
 
+/// The longhands of layers that fewer elements set than set a background:
+/// the rest of a mask's lists, a background's attachment, blend mode and
+/// position by axis, a border image, the border of a mask, and a
+/// picture's look. A group of their own, since copied and compared with
+/// `Layers` they cost a frame of the benchmark's `gradients radius`, whose
+/// dots each restyle from the sheet, 3.7% more instructions, and held by
+/// `Layers` rather than the style, which every element pays for.
+pub const MoreLayers = struct {
+    mask_clip: []const style.paint.BoxEdge = &.{},
+    mask_origin: []const style.paint.BoxEdge = &.{},
+    mask_mode: []const style.paint.MaskMode = &.{},
+    mask_composite: []const style.paint.Composite = &.{},
+    background_attachment: []const style.paint.Attachment = &.{},
+    background_blend_mode: []const style.Blend = &.{},
+    background_position_x: []const style.Distance = &.{},
+    background_position_y: []const style.Distance = &.{},
+    border_image_source: style.paint.Image = .none,
+    border_image_slice: classes.Slice = .{},
+    border_image_width: classes.ImageWidths = @splat(.{ .times = 1 }),
+    border_image_outset: classes.ImageWidths = @splat(.{ .times = 0 }),
+    border_image_repeat: classes.ImageRepeats = .{},
+    mask_border_source: style.paint.Image = .none,
+    mask_border_slice: classes.Slice = .{ .sides = @splat(.{}) },
+    mask_border_width: classes.ImageWidths = @splat(.auto),
+    mask_border_outset: classes.ImageWidths = @splat(.{ .times = 0 }),
+    mask_border_repeat: classes.ImageRepeats = .{},
+    mask_border_mode: style.paint.MaskMode = .alpha,
+    /// A picture's look, each null where no sheet sets it and the picture
+    /// keeps the look its body declared.
+    object_fit: ?pictures.Fit = null,
+    object_position: ?pictures.Position = null,
+    image_rendering: ?style.paint.Rendering = null,
+};
+
 /// The background and mask layers, as their longhands give them, the
 /// effects of `style/paint.zig` that draw an element into a texture first,
 /// its outline, and the lines of a decoration, which few elements draw
@@ -221,30 +255,9 @@ pub const Layers = struct {
     mask_size: []const style.paint.LayerSize = &.{},
     mask_position: []const style.paint.Position = &.{},
     mask_repeat: []const classes.Repeats = &.{},
-    mask_clip: []const style.paint.BoxEdge = &.{},
-    mask_origin: []const style.paint.BoxEdge = &.{},
-    mask_mode: []const style.paint.MaskMode = &.{},
-    mask_composite: []const style.paint.Composite = &.{},
-    background_attachment: []const style.paint.Attachment = &.{},
-    background_blend_mode: []const style.Blend = &.{},
-    background_position_x: []const style.Distance = &.{},
-    background_position_y: []const style.Distance = &.{},
-    border_image_source: style.paint.Image = .none,
-    border_image_slice: classes.Slice = .{},
-    border_image_width: classes.ImageWidths = @splat(.{ .times = 1 }),
-    border_image_outset: classes.ImageWidths = @splat(.{ .times = 0 }),
-    border_image_repeat: classes.ImageRepeats = .{},
-    mask_border_source: style.paint.Image = .none,
-    mask_border_slice: classes.Slice = .{ .sides = @splat(.{}) },
-    mask_border_width: classes.ImageWidths = @splat(.auto),
-    mask_border_outset: classes.ImageWidths = @splat(.{ .times = 0 }),
-    mask_border_repeat: classes.ImageRepeats = .{},
-    mask_border_mode: style.paint.MaskMode = .alpha,
-    /// A picture's look, each null where no sheet sets it and the picture
-    /// keeps the look its body declared.
-    object_fit: ?pictures.Fit = null,
-    object_position: ?pictures.Position = null,
-    image_rendering: ?style.paint.Rendering = null,
+    /// The rare group of the rarer longhands, which a group holds as the
+    /// style holds this one.
+    more_layers: ?*const MoreLayers = null,
     blend: style.Blend = .normal,
     /// The parts of an outline, which draws only with a style.
     outline_width: f32 = 3,
@@ -306,11 +319,18 @@ pub const Table = struct {
 };
 
 /// The rare groups, by the names of their fields.
-pub const Rare = enum { grid_template, grid_lines, transforms, layers, placement, table, text_spacing };
+pub const Rare = enum { grid_template, grid_lines, transforms, layers, more_layers, placement, table, text_spacing };
+
+/// The rare group that holds the pointer to the group `name`, or null
+/// where the style holds it.
+fn parentOf(comptime name: Rare) ?Rare {
+    return if (name == .more_layers) .layers else null;
+}
 
 /// The struct of the rare group `name`.
 pub fn Group(comptime name: Rare) type {
-    return @typeInfo(@typeInfo(@FieldType(Style, @tagName(name))).optional.child).pointer.child;
+    const Holder = if (parentOf(name)) |parent| Group(parent) else Style;
+    return @typeInfo(@typeInfo(@FieldType(Holder, @tagName(name))).optional.child).pointer.child;
 }
 
 /// The group that holds `property`, or null for a property of a field of
@@ -333,18 +353,31 @@ pub fn FieldOf(comptime property: Property) type {
 /// The rare group `name` of this style, at zui's defaults where the style
 /// sets none of it.
 pub inline fn rare(s: *const Style, comptime name: Rare) *const Group(name) {
-    return @field(s, @tagName(name)) orelse &@as(Group(name), .{});
+    const holder = if (comptime parentOf(name)) |parent| (@field(s, @tagName(parent)) orelse return &@as(Group(name), .{})) else s;
+    return @field(holder, @tagName(name)) orelse &@as(Group(name), .{});
+}
+
+/// Whether this style holds the rare group `name`, which it leaves out
+/// while every value of the group is zui's default.
+pub inline fn hasRare(s: *const Style, comptime name: Rare) bool {
+    const holder = if (comptime parentOf(name)) |parent| (@field(s, @tagName(parent)) orelse return false) else s;
+    return @field(holder, @tagName(name)) != null;
 }
 
 /// Gives this style the rare group `name` with the values `group` holds,
 /// written into `arena`, or none when they are zui's defaults.
 pub fn setRare(s: *Style, arena: Allocator, comptime name: Rare, group: Group(name)) Allocator.Error!void {
-    if (eqlDeep(group, Group(name){})) {
-        @field(s, @tagName(name)) = null;
-        return;
+    const made: ?*const Group(name) = if (eqlDeep(group, Group(name){})) null else made: {
+        const made = try arena.create(Group(name));
+        made.* = group;
+        break :made made;
+    };
+    if (comptime parentOf(name)) |parent| {
+        if (made == null and !s.hasRare(parent)) return;
+        var holder = s.rare(parent).*;
+        @field(holder, @tagName(name)) = made;
+        return s.setRare(arena, parent, holder);
     }
-    const made = try arena.create(Group(name));
-    made.* = group;
     @field(s, @tagName(name)) = made;
 }
 
@@ -608,7 +641,8 @@ comptime {
         std.debug.assert(@hasField(Property, field) or @hasField(Rare, field));
     }
     for (std.enums.values(Rare)) |name| {
-        for (@typeInfo(Group(name)).@"struct".field_names) |field| std.debug.assert(@hasField(Property, field));
+        if (parentOf(name)) |parent| std.debug.assert(parentOf(parent) == null);
+        for (@typeInfo(Group(name)).@"struct".field_names) |field| std.debug.assert(@hasField(Property, field) or @hasField(Rare, field));
     }
 }
 
@@ -1052,6 +1086,7 @@ pub fn nextDecor(computed: *const Style, gpa: Allocator, rules: *Rules, tape: *T
     }
     const s = computed;
     const l = s.rare(.layers);
+    const p = s.rare(.more_layers);
     decor.effect = .{
         .border_styles = .{ .top = s.border_top_style, .right = s.border_right_style, .bottom = s.border_bottom_style, .left = s.border_left_style },
         .border_colors = classes.sideColors(s.border_color, .{ s.border_top_color, s.border_right_color, s.border_bottom_color, s.border_left_color }),
@@ -1078,13 +1113,13 @@ pub fn nextDecor(computed: *const Style, gpa: Allocator, rules: *Rules, tape: *T
             .images = images[0..@min(images.len, layers.len)],
             .sizes = l.background_size,
             .positions = l.background_position,
-            .positions_x = l.background_position_x,
-            .positions_y = l.background_position_y,
+            .positions_x = p.background_position_x,
+            .positions_y = p.background_position_y,
             .repeats = l.background_repeat,
             .clips = l.background_clip,
             .origins = l.background_origin,
-            .attachments = l.background_attachment,
-            .blends = l.background_blend_mode,
+            .attachments = p.background_attachment,
+            .blends = p.background_blend_mode,
         });
         if (classes.simpleGradient(made)) |gradient| {
             decor.gradient = gradient;
@@ -1095,11 +1130,11 @@ pub fn nextDecor(computed: *const Style, gpa: Allocator, rules: *Rules, tape: *T
             decor.effect.backgrounds = try rules.moving.intern(gpa, rules, current, made);
         }
     }
-    try composeImages(l, gpa, rules, &decor, painting);
+    try composeImages(l, p, gpa, rules, &decor, painting);
     if (decor.image) |*picture| {
-        if (l.object_fit) |fit| picture.fit = fit;
-        if (l.object_position) |place| picture.position = place;
-        if (l.image_rendering) |rendering| picture.rendering = rendering;
+        if (p.object_fit) |fit| picture.fit = fit;
+        if (p.object_position) |place| picture.position = place;
+        if (p.image_rendering) |rendering| picture.rendering = rendering;
     }
     return decor;
 }
@@ -1110,10 +1145,10 @@ pub fn nextDecor(computed: *const Style, gpa: Allocator, rules: *Rules, tape: *T
 /// `rules` while the sheet stands. The mask's layers are kept as a
 /// background's are, in place of those `painting` paints when a motion
 /// moves them.
-fn composeImages(l: *const Layers, gpa: Allocator, rules: *Rules, decor: *Tape.Decor, painting: ?Tape.Effect) Allocator.Error!void {
+fn composeImages(l: *const Layers, p: *const MoreLayers, gpa: Allocator, rules: *Rules, decor: *Tape.Decor, painting: ?Tape.Effect) Allocator.Error!void {
     const has_mask = l.mask_image.len != 0;
-    const has_border = l.border_image_source != .none;
-    const has_mask_border = l.mask_border_source != .none;
+    const has_border = p.border_image_source != .none;
+    const has_mask_border = p.mask_border_source != .none;
     if (!has_mask and !has_border and !has_mask_border) return;
     var group: style.Images = if (l.images) |own| own.* else .{};
     if (has_mask) {
@@ -1123,18 +1158,18 @@ fn composeImages(l: *const Layers, gpa: Allocator, rules: *Rules, decor: *Tape.D
             .sizes = l.mask_size,
             .positions = l.mask_position,
             .repeats = l.mask_repeat,
-            .clips = l.mask_clip,
-            .origins = l.mask_origin,
-            .modes = l.mask_mode,
-            .composites = l.mask_composite,
+            .clips = p.mask_clip,
+            .origins = p.mask_origin,
+            .modes = p.mask_mode,
+            .composites = p.mask_composite,
             .origin = .border_box,
             .is_mask = true,
         });
         const current: []const style.Background = if (painting) |effect| if (effect.images) |images| images.mask else &.{} else &.{};
         group.mask = if (made.len == 0) &.{} else try rules.moving.intern(gpa, rules, current, made);
     }
-    if (has_border) group.border = classes.borderImageOf(l.border_image_source, l.border_image_slice, l.border_image_width, l.border_image_outset, l.border_image_repeat, null, false);
-    if (has_mask_border) group.mask_border = classes.borderImageOf(l.mask_border_source, l.mask_border_slice, l.mask_border_width, l.mask_border_outset, l.mask_border_repeat, l.mask_border_mode, true);
+    if (has_border) group.border = classes.borderImageOf(p.border_image_source, p.border_image_slice, p.border_image_width, p.border_image_outset, p.border_image_repeat, null, false);
+    if (has_mask_border) group.mask_border = classes.borderImageOf(p.mask_border_source, p.mask_border_slice, p.mask_border_width, p.mask_border_outset, p.mask_border_repeat, p.mask_border_mode, true);
     decor.effect.images = if (group.border == null and !group.hasMask()) null else try rules.internImages(gpa, group);
 }
 
@@ -1151,7 +1186,9 @@ fn decorationIndex(gpa: Allocator, tape: *Tape, computed: *const Layers, declare
 
 /// Whether an element of this style paints as one of `other`: the same
 /// shadow, gradient, opacity and everything of `style/paint.zig`, whose
-/// outline the layers hold.
+/// outline the layers hold. The layers compare their rarer group by its
+/// pointer, so two styles that hold equal ones apart paint anew, which
+/// costs a decor and never a wrong picture.
 pub fn paintsAs(s: *const Style, other: *const Style) bool {
     if (!std.meta.eql(s.shadow, other.shadow) or !std.meta.eql(s.gradient, other.gradient) or s.opacity != other.opacity) return false;
     inline for (.{
@@ -1576,7 +1613,7 @@ pub fn set(s: *Style, arena: Allocator, property: Property, value: Value) Alloca
         inline .text_underline_offset, .text_underline_position, .text_decoration_skip_ink => |tag| {
             const name = comptime rareOf(tag).?;
             const field: FieldOf(tag) = if (value == .inherit) null else value.as(FieldOf(tag));
-            if (@field(s, @tagName(name)) == null and field == null) return;
+            if (!s.hasRare(name) and field == null) return;
             var group = s.rare(name).*;
             @field(group, @tagName(tag)) = field;
             try s.setRare(arena, name, group);
@@ -1587,7 +1624,7 @@ pub fn set(s: *Style, arena: Allocator, property: Property, value: Value) Alloca
             const field = value.as(FieldOf(tag));
             // A group at its defaults that keeps its default here stays
             // none, as the `background` shorthand leaves the layers.
-            if (@field(s, @tagName(name)) == null and eqlDeep(field, @field(Group(name){}, @tagName(tag)))) return;
+            if (!s.hasRare(name) and eqlDeep(field, @field(Group(name){}, @tagName(tag)))) return;
             var group = s.rare(name).*;
             @field(group, @tagName(tag)) = field;
             try s.setRare(arena, name, group);
