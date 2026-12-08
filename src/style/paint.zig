@@ -143,10 +143,69 @@ pub const Position = struct {
 /// A color of a gradient, and where along it the color is. A stop with no
 /// position goes half way between its neighbors, the first at the start and
 /// the last at the end, as css-images-3 §color-stop-fixup places it.
+///
+/// A stop that `is_hint` is a transition hint of css-images-4
+/// §color-transition-hint, made with `hint`: no color of its own, and where
+/// between the color stops on each side of it their colors mix half and
+/// half. It always has a place, and never comes first or last.
 pub const Stop = struct {
     color: Color,
     at: ?Distance = null,
+    is_hint: bool = false,
+
+    /// A transition hint at `at`.
+    pub fn hint(at: Distance) Stop {
+        return .{ .color = .transparent, .at = at, .is_hint = true };
+    }
 };
+
+/// A color space that a gradient mixes its colors in, as css-color-4 §12.1
+/// names the spaces of `<color-interpolation-method>`.
+pub const ColorSpace = enum(u4) {
+    srgb,
+    srgb_linear,
+    display_p3,
+    display_p3_linear,
+    a98_rgb,
+    prophoto_rgb,
+    rec2020,
+    xyz_d50,
+    xyz_d65,
+    lab,
+    lch,
+    oklab,
+    oklch,
+    hsl,
+    hwb,
+
+    /// Whether one of its components is a hue, which `HueMethod` turns.
+    pub fn isPolar(color_space: ColorSpace) bool {
+        return switch (color_space) {
+            .lch, .oklch, .hsl, .hwb => true,
+            else => false,
+        };
+    }
+};
+
+/// Which way a hue goes round between two colors, as css-color-4 §12.4
+/// names the ways.
+pub const HueMethod = enum(u2) { shorter, longer, increasing, decreasing };
+
+/// How a gradient mixes the colors between two stops: in a color space,
+/// premultiplied by alpha, a hue going round as `hue` says, as css-color-4
+/// §12 interpolates. A gradient whose colors are all of sRGB's legacy
+/// syntax mixes them in sRGB, and one with any other in Oklab, as
+/// css-images-4 §coloring-gradient-line has it.
+pub const Interpolation = struct {
+    space: ColorSpace = .srgb,
+    hue: HueMethod = .shorter,
+
+    pub const srgb: Interpolation = .{};
+    pub const oklab: Interpolation = .{ .space = .oklab };
+};
+
+/// A corner of a box, which a linear gradient may point to.
+pub const Corner = enum(u2) { top_left, top_right, bottom_right, bottom_left };
 
 /// A gradient along a line, as `linear-gradient()` of css-images-3: the
 /// line runs through the center of its box at `angle`, and is as long as it
@@ -156,10 +215,30 @@ pub const Linear = struct {
     /// Where the line points, in degrees clockwise from up, as
     /// `style.Gradient.angle`.
     angle: f32 = 180,
+    /// The corner the line points to, as `to top right` names one, in
+    /// place of `angle`, or null.
+    to_corner: ?Corner = null,
     stops: []const Stop,
     /// Whether the stops repeat past the last one, as
     /// `repeating-linear-gradient()`.
     repeating: bool = false,
+    interpolation: Interpolation = .srgb,
+
+    /// Where the line points in a box of `width` by `height`, in degrees
+    /// clockwise from up: `angle`, or for a corner the angle that points
+    /// into the corner's quarter at right angles to the line through the
+    /// two corners beside it, as css-images-3 §linear-gradient-syntax
+    /// turns `to top right`.
+    pub fn angleIn(linear: Linear, width: f32, height: f32) f32 {
+        const corner = linear.to_corner orelse return linear.angle;
+        const across = std.math.radiansToDegrees(std.math.atan2(height, width));
+        return switch (corner) {
+            .top_right => across,
+            .bottom_right => 180 - across,
+            .bottom_left => 180 + across,
+            .top_left => 360 - across,
+        };
+    }
 };
 
 /// How far a radial gradient's ending shape reaches, as css-images-3
@@ -181,6 +260,7 @@ pub const Radial = struct {
     center: Position = .center,
     stops: []const Stop,
     repeating: bool = false,
+    interpolation: Interpolation = .srgb,
 };
 
 /// A gradient around a point, as `conic-gradient()` of css-images-4: the
@@ -190,6 +270,7 @@ pub const Conic = struct {
     center: Position = .center,
     stops: []const Stop,
     repeating: bool = false,
+    interpolation: Interpolation = .srgb,
 };
 
 /// What a background layer or a mask draws.
@@ -243,12 +324,78 @@ pub const Repeat = enum(u2) {
 };
 
 /// One of an element's boxes, as `background-clip` and `-origin` name
-/// them.
-pub const BoxEdge = enum(u2) { border_box, padding_box, content_box };
+/// them, and the two clips that are no box. Only a clip takes `text` and
+/// `no_clip`: a layer is placed in a box.
+pub const BoxEdge = enum(u3) {
+    border_box,
+    padding_box,
+    content_box,
+    /// The glyphs of the text in the element and in its descendants,
+    /// inside the border box, as `background-clip: text` of
+    /// css-backgrounds-4 §background-clip clips a background layer.
+    text,
+    /// Nowhere, as `mask-clip: no-clip` of css-masking-1 leaves a mask
+    /// layer to paint past the border box.
+    no_clip,
+};
 
-/// One layer of an element's background: an image, how large, where, how
-/// it tiles, the box it paints in and the box it is placed in, as
-/// css-backgrounds-3 §backgrounds names each.
+/// Where a background layer is fixed, as `background-attachment` of
+/// css-backgrounds-3 §background-attachment says.
+pub const Attachment = enum(u2) {
+    /// To the element's box, which scrolls with what is around it.
+    scroll,
+    /// To the viewport: the layer's origin box is the window, and it stays
+    /// put when the page scrolls.
+    fixed,
+    /// To the element's content, which scrolls inside the element.
+    local,
+};
+
+/// Which value of a mask layer's image is the mask, as `mask-mode` of
+/// css-masking-1 §the-mask-mode says.
+pub const MaskMode = enum(u2) {
+    /// The image's alpha, since zui's images are pictures and gradients and
+    /// no SVG `<mask>` element.
+    match_source,
+    /// The image's alpha.
+    alpha,
+    /// The image's luminance multiplied by its alpha, as css-masking-1
+    /// §MaskValues computes it.
+    luminance,
+};
+
+/// How a mask layer meets the layers under it, as `mask-composite` of
+/// css-masking-1 §the-mask-composite names the Porter-Duff operators. The
+/// layer is the source and what the layers under it made is the
+/// destination. The layer at the bottom has nothing under it, so its
+/// operator is not read, as css-masking-1 says. Modelled on
+/// std/lang.zig's `AtomicRmwOp`, an operator on an existing value.
+pub const Composite = enum(u2) {
+    /// The source over the destination.
+    add,
+    /// The source where it falls outside the destination.
+    subtract,
+    /// The source where it falls inside the destination.
+    intersect,
+    /// The source and the destination where each falls outside the other.
+    exclude,
+
+    /// The mask value where `source` meets `destination`, each from 0 to 1.
+    pub fn apply(op: Composite, source: f32, destination: f32) f32 {
+        return switch (op) {
+            .add => source + destination * (1 - source),
+            .subtract => source * (1 - destination),
+            .intersect => source * destination,
+            .exclude => source * (1 - destination) + destination * (1 - source),
+        };
+    }
+};
+
+/// One layer of an element's background or of its mask: an image, how
+/// large, where, how it tiles, the box it paints in and the box it is
+/// placed in, as css-backgrounds-3 §backgrounds and css-masking-1
+/// §the-mask name each. A background layer reads `attachment` and `blend`,
+/// and a mask layer reads `mode` and `composite`.
 pub const Background = struct {
     image: Image,
     size: LayerSize = .auto,
@@ -259,6 +406,82 @@ pub const Background = struct {
     clip: BoxEdge = .border_box,
     /// The box the layer is placed and sized in.
     origin: BoxEdge = .padding_box,
+    attachment: Attachment = .scroll,
+    /// How the layer mixes with the layers and the color under it, inside
+    /// the element alone: `background-blend-mode` of compositing-1.
+    blend: Blend = .normal,
+    mode: MaskMode = .match_source,
+    composite: Composite = .add,
+};
+
+/// How a border image fills a side between its corners, as
+/// `border-image-repeat` of css-backgrounds-3 §border-image-repeat says.
+pub const ImageRepeat = enum(u2) {
+    /// One slice, scaled to fill the side.
+    stretch,
+    /// Slices of their scaled size, the middle one centered on the side.
+    repeat,
+    /// As many whole slices as fit, scaled to fill the side exactly.
+    round,
+    /// As many whole slices as fit, with the space shared around them.
+    space,
+};
+
+/// How wide one side of a border image or its outset is, as
+/// `border-image-width` and `border-image-outset` take it.
+pub const ImageWidth = union(enum) {
+    /// A multiple of the border's width on the side.
+    times: f32,
+    /// A length, or a share of the border image area's width for a left or
+    /// a right side and of its height for a top or a bottom one.
+    length: Distance,
+    /// The width of the slice on the side, which only
+    /// `border-image-width` takes.
+    auto,
+};
+
+/// An image that draws an element's border in place of its styles, or the
+/// border of its mask, as css-backgrounds-3 §border-images and
+/// css-masking-1 §the-mask-border make one: the image cut by four lines
+/// into nine slices, the corners drawn at the corners, the sides along the
+/// sides and the middle over the padding box when `fill` says so. Each
+/// array goes top, right, bottom, left, as `geometry.Edges` does.
+pub const BorderImage = struct {
+    source: Image,
+    /// How far each line is from its side of the image: a number of the
+    /// image's own pixels, or a share of its width or height. A gradient's
+    /// own size is the border image area's.
+    slice: [4]Distance = @splat(.share(1)),
+    fill: bool = false,
+    width: [4]ImageWidth = @splat(.{ .times = 1 }),
+    /// How far the border image area reaches past the border box.
+    outset: [4]ImageWidth = @splat(.{ .times = 0 }),
+    repeat_x: ImageRepeat = .stretch,
+    repeat_y: ImageRepeat = .stretch,
+    /// What of the image the mask takes, for a border of the mask, where
+    /// `mask-border-mode` makes `.alpha` the initial value.
+    mode: MaskMode = .alpha,
+};
+
+/// The images an element paints past its background layers, which few
+/// elements have, behind one pointer of `style.Box`: the image that draws
+/// its border, and its mask, whose layers' mask values multiply the alpha
+/// of it and everything inside it, as css-masking-1 §the-mask makes them,
+/// with the border image of the mask, which masks too.
+pub const Images = struct {
+    /// `border-image`.
+    border: ?BorderImage = null,
+    /// The layers of `mask`, the first on top, each composited with what
+    /// the layers under it made by its `composite`.
+    mask: []const Background = &.{},
+    /// `mask-border`.
+    mask_border: ?BorderImage = null,
+
+    /// Whether it masks the element, which then draws into a texture
+    /// first.
+    pub fn hasMask(group: Images) bool {
+        return group.mask.len != 0 or group.mask_border != null;
+    }
 };
 
 /// A radius of a circle or an ellipse of a clip path, as css-shapes-1
@@ -389,6 +612,25 @@ pub const Filter = union(enum) {
     }
 };
 
+/// How a picture is scaled, as `image-rendering` of css-images-3
+/// §the-image-rendering says.
+pub const Rendering = enum(u2) {
+    /// By the renderer's smooth filter.
+    auto,
+    smooth,
+    /// Each texel a square of its one color, the nearest texel to each
+    /// pixel.
+    pixelated,
+    /// With no smoothing that blurs an edge, which zui draws as it draws
+    /// `pixelated`.
+    crisp_edges,
+
+    /// Whether a pixel takes the nearest texel.
+    pub fn isNearest(rendering: Rendering) bool {
+        return rendering == .pixelated or rendering == .crisp_edges;
+    }
+};
+
 /// How a group mixes with what is under it, as `mix-blend-mode` of
 /// compositing-1 names the separable modes.
 pub const Blend = enum(u4) {
@@ -405,6 +647,20 @@ pub const Blend = enum(u4) {
     difference,
     exclusion,
 };
+
+test "a line to a corner points into its quarter at right angles to the diagonal through the corners beside it" {
+    const stops = [_]Stop{ .{ .color = .rgb(0) }, .{ .color = .rgb(0) } };
+    // In a square, the corners are at 45 degrees from the sides.
+    try std.testing.expectApproxEqAbs(45, (Linear{ .to_corner = .top_right, .stops = &stops }).angleIn(100, 100), 1e-4);
+    // In a box twice as wide as it is tall, the line to the top right is
+    // closer to up than the diagonal is.
+    const across = std.math.radiansToDegrees(std.math.atan2(@as(f32, 1), 2));
+    try std.testing.expectApproxEqAbs(across, (Linear{ .to_corner = .top_right, .stops = &stops }).angleIn(200, 100), 1e-4);
+    try std.testing.expectApproxEqAbs(180 - across, (Linear{ .to_corner = .bottom_right, .stops = &stops }).angleIn(200, 100), 1e-4);
+    try std.testing.expectApproxEqAbs(180 + across, (Linear{ .to_corner = .bottom_left, .stops = &stops }).angleIn(200, 100), 1e-4);
+    try std.testing.expectApproxEqAbs(360 - across, (Linear{ .to_corner = .top_left, .stops = &stops }).angleIn(200, 100), 1e-4);
+    try std.testing.expectEqual(30, (Linear{ .angle = 30, .stops = &stops }).angleIn(200, 100));
+}
 
 test "a distance adds its pixels to its share of the basis" {
     try std.testing.expectEqual(30, (Distance{ .px = 10, .percent = 0.25 }).resolve(80));

@@ -49,6 +49,7 @@ const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
 const text = @import("../../text.zig");
 const text_decoration = @import("../../scene/text_decoration.zig");
+const pictures = @import("../../image.zig");
 const text_shadow = @import("../../scene/text_shadow.zig");
 const fonts = @import("../fonts.zig");
 const Rules = @import("Rules.zig");
@@ -208,6 +209,40 @@ pub const Transforms = struct {
     offset_position: ?style.paint.Position = null,
 };
 
+/// The longhands of layers that fewer elements set than set a background:
+/// the rest of a mask's lists, a background's attachment, blend mode and
+/// position by axis, a border image, the border of a mask, and a
+/// picture's look. A group of their own, since copied and compared with
+/// `Layers` they cost a frame of the benchmark's `gradients radius`, whose
+/// dots each restyle from the sheet, 3.7% more instructions, and held by
+/// `Layers` rather than the style, which every element pays for.
+pub const MoreLayers = struct {
+    mask_clip: []const style.paint.BoxEdge = &.{},
+    mask_origin: []const style.paint.BoxEdge = &.{},
+    mask_mode: []const style.paint.MaskMode = &.{},
+    mask_composite: []const style.paint.Composite = &.{},
+    background_attachment: []const style.paint.Attachment = &.{},
+    background_blend_mode: []const style.Blend = &.{},
+    background_position_x: []const style.Distance = &.{},
+    background_position_y: []const style.Distance = &.{},
+    border_image_source: style.paint.Image = .none,
+    border_image_slice: classes.Slice = .{},
+    border_image_width: classes.ImageWidths = @splat(.{ .times = 1 }),
+    border_image_outset: classes.ImageWidths = @splat(.{ .times = 0 }),
+    border_image_repeat: classes.ImageRepeats = .{},
+    mask_border_source: style.paint.Image = .none,
+    mask_border_slice: classes.Slice = .{ .sides = @splat(.{}) },
+    mask_border_width: classes.ImageWidths = @splat(.auto),
+    mask_border_outset: classes.ImageWidths = @splat(.{ .times = 0 }),
+    mask_border_repeat: classes.ImageRepeats = .{},
+    mask_border_mode: style.paint.MaskMode = .alpha,
+    /// A picture's look, each null where no sheet sets it and the picture
+    /// keeps the look its body declared.
+    object_fit: ?pictures.Fit = null,
+    object_position: ?pictures.Position = null,
+    image_rendering: ?style.paint.Rendering = null,
+};
+
 /// The background and mask layers, as their longhands give them, the
 /// effects of `style/paint.zig` that draw an element into a texture first,
 /// its outline, and the lines and shadows of the text inside, which few
@@ -228,13 +263,17 @@ pub const Layers = struct {
     clip_path: ?*const style.ClipPath = null,
     filter: []const style.Filter = &.{},
     backdrop_filter: []const style.Filter = &.{},
-    /// The mask the element's body declared, which a sheet's mask image
-    /// stands in place of, as `backgrounds` does for layers.
-    mask: ?*const style.Background = null,
+    /// The images the element's body declared, its mask, its border image
+    /// and the border of its mask, each of which a sheet's stands in place
+    /// of, as `backgrounds` does for layers.
+    images: ?*const style.Images = null,
     mask_image: []const style.paint.Image = &.{},
     mask_size: []const style.paint.LayerSize = &.{},
     mask_position: []const style.paint.Position = &.{},
     mask_repeat: []const classes.Repeats = &.{},
+    /// The rare group of the rarer longhands, which a group holds as the
+    /// style holds this one.
+    more_layers: ?*const MoreLayers = null,
     blend: style.Blend = .normal,
     /// The parts of an outline, which draws only with a style.
     outline_width: f32 = 3,
@@ -310,17 +349,27 @@ pub const Table = struct {
 };
 
 /// The rare groups, by the names of their fields.
-pub const Rare = enum { grid_template, grid_lines, transforms, layers, placement, table, text_spacing };
+pub const Rare = enum { grid_template, grid_lines, transforms, layers, more_layers, placement, table, text_spacing };
+
+/// The rare group that holds the pointer to the group `name`, or null
+/// where the style holds it.
+fn parentOf(comptime name: Rare) ?Rare {
+    return if (name == .more_layers) .layers else null;
+}
 
 /// The struct of the rare group `name`.
 pub fn Group(comptime name: Rare) type {
-    return @typeInfo(@typeInfo(@FieldType(Style, @tagName(name))).optional.child).pointer.child;
+    const Holder = if (parentOf(name)) |parent| Group(parent) else Style;
+    return @typeInfo(@typeInfo(@FieldType(Holder, @tagName(name))).optional.child).pointer.child;
 }
 
 /// The group that holds `property`, or null for a property of a field of
 /// the style's own.
 pub fn rareOf(comptime property: Property) ?Rare {
-    @setEvalBranchQuota(10_000);
+    // The first call resolves the groups' types and their defaults, which
+    // counts against this quota: 10,000 ran out once the groups of the
+    // layers and of font selection held every longhand of both.
+    @setEvalBranchQuota(100_000);
     for (std.enums.values(Rare)) |name| {
         if (@hasField(Group(name), @tagName(property))) return name;
     }
@@ -337,18 +386,31 @@ pub fn FieldOf(comptime property: Property) type {
 /// The rare group `name` of this style, at zui's defaults where the style
 /// sets none of it.
 pub inline fn rare(s: *const Style, comptime name: Rare) *const Group(name) {
-    return @field(s, @tagName(name)) orelse &@as(Group(name), .{});
+    const holder = if (comptime parentOf(name)) |parent| (@field(s, @tagName(parent)) orelse return &@as(Group(name), .{})) else s;
+    return @field(holder, @tagName(name)) orelse &@as(Group(name), .{});
+}
+
+/// Whether this style holds the rare group `name`, which it leaves out
+/// while every value of the group is zui's default.
+pub inline fn hasRare(s: *const Style, comptime name: Rare) bool {
+    const holder = if (comptime parentOf(name)) |parent| (@field(s, @tagName(parent)) orelse return false) else s;
+    return @field(holder, @tagName(name)) != null;
 }
 
 /// Gives this style the rare group `name` with the values `group` holds,
 /// written into `arena`, or none when they are zui's defaults.
 pub fn setRare(s: *Style, arena: Allocator, comptime name: Rare, group: Group(name)) Allocator.Error!void {
-    if (eqlDeep(group, Group(name){})) {
-        @field(s, @tagName(name)) = null;
-        return;
+    const made: ?*const Group(name) = if (eqlDeep(group, Group(name){})) null else made: {
+        const made = try arena.create(Group(name));
+        made.* = group;
+        break :made made;
+    };
+    if (comptime parentOf(name)) |parent| {
+        if (made == null and !s.hasRare(parent)) return;
+        var holder = s.rare(parent).*;
+        @field(holder, @tagName(name)) = made;
+        return s.setRare(arena, parent, holder);
     }
-    const made = try arena.create(Group(name));
-    made.* = group;
     @field(s, @tagName(name)) = made;
 }
 
@@ -461,11 +523,33 @@ pub const Property = enum(u8) {
     clip_path,
     filter,
     backdrop_filter,
-    mask,
+    images,
     mask_image,
     mask_size,
     mask_position,
     mask_repeat,
+    mask_clip,
+    mask_origin,
+    mask_mode,
+    mask_composite,
+    background_attachment,
+    background_blend_mode,
+    background_position_x,
+    background_position_y,
+    border_image_source,
+    border_image_slice,
+    border_image_width,
+    border_image_outset,
+    border_image_repeat,
+    mask_border_source,
+    mask_border_slice,
+    mask_border_width,
+    mask_border_outset,
+    mask_border_repeat,
+    mask_border_mode,
+    object_fit,
+    object_position,
+    image_rendering,
     blend,
     float,
     clear,
@@ -611,7 +695,8 @@ comptime {
         std.debug.assert(@hasField(Property, field) or @hasField(Rare, field));
     }
     for (std.enums.values(Rare)) |name| {
-        for (@typeInfo(Group(name)).@"struct".field_names) |field| std.debug.assert(@hasField(Property, field));
+        if (parentOf(name)) |parent| std.debug.assert(parentOf(parent) == null);
+        for (@typeInfo(Group(name)).@"struct".field_names) |field| std.debug.assert(@hasField(Property, field) or @hasField(Rare, field));
     }
 }
 
@@ -655,7 +740,7 @@ pub fn propertiesOf(name: []const u8) []const Property {
         .{ "aspect-ratio", &.{.aspect_ratio} },
         .{ "backface-visibility", &.{.backface_visibility} },
         .{ "backdrop-filter", &.{.backdrop_filter} },
-        .{ "background", &.{ .background, .gradient, .background_image, .background_size, .background_position, .background_repeat, .background_clip, .background_origin } },
+        .{ "background", &.{ .background, .gradient, .background_image, .background_size, .background_position, .background_repeat, .background_clip, .background_origin, .background_attachment, .background_position_x, .background_position_y } },
         .{ "background-color", &.{.background} },
         .{ "background-image", &.{ .gradient, .background_image } },
         .{ "border", &.{ .border_widths, .border_color, .border_top_style, .border_right_style, .border_bottom_style, .border_left_style, .border_top_color, .border_right_color, .border_bottom_color, .border_left_color } },
@@ -786,7 +871,20 @@ pub const Value = union(enum) {
     box_edges: []const style.paint.BoxEdge,
     clip_path: ?*const style.ClipPath,
     filters: []const style.Filter,
-    mask: ?*const style.Background,
+    image_group: ?*const style.Images,
+    attachments: []const style.paint.Attachment,
+    blends: []const style.Blend,
+    distances: []const style.Distance,
+    mask_modes: []const style.paint.MaskMode,
+    composites: []const style.paint.Composite,
+    image: style.paint.Image,
+    slice: classes.Slice,
+    image_widths: classes.ImageWidths,
+    image_repeats: classes.ImageRepeats,
+    mask_mode: style.paint.MaskMode,
+    fit: ?pictures.Fit,
+    object_position: ?pictures.Position,
+    rendering: ?style.paint.Rendering,
     blend: style.Blend,
     float: style.Float,
     clear: style.Clear,
@@ -875,51 +973,58 @@ pub const Value = union(enum) {
     /// The kind of value that a field of type `T` takes.
     fn kindOf(comptime T: type) std.meta.Tag(Value) {
         const kinds = .{
-            .{ style.Direction, .direction },                                   .{ style.AlignMain, .align_main },
-            .{ style.AlignCross, .align_cross },                                .{ style.Sizing, .sizing },
-            .{ geometry.Edges, .edges },                                        .{ f32, .length },
-            .{ Color, .color },                                                 .{ ?style.Gradient, .gradient },
-            .{ geometry.Corners, .corners },                                    .{ ?style.Shadow, .shadow },
-            .{ classes.Display, .display },                                     .{ bool, .flag },
-            .{ style.FlexWrap, .wrap },                                         .{ style.AlignContent, .align_content },
-            .{ style.AlignSelf, .align_self },                                  .{ style.Basis, .basis },
-            .{ i32, .integer },                                                 .{ style.Length, .size },
-            .{ style.BoxSizing, .box_sizing },                                  .{ classes.Tracks, .tracks },
-            .{ []const []const u8, .areas },                                    .{ []const grid.TrackSize, .track_sizes },
-            .{ classes.AutoFlow, .auto_flow },                                  .{ grid.SelfAlignment, .self_alignment },
-            .{ grid.ContentAlignment, .content_alignment },                     .{ grid.Line, .line },
-            .{ ?space.Mat4, .matrix },                                          .{ style.Origin, .origin },
-            .{ style.TransformStyle, .transform_style },                        .{ ?f32, .distance },
-            .{ style.BackfaceVisibility, .backface },                           .{ classes.Overflow, .overflow },
-            .{ style.Position, .position },                                     .{ ?i32, .level },
-            .{ style.BorderStyle, .border_style },                              .{ ?Color, .side_color },
-            .{ []const style.Background, .layers },                             .{ []const style.paint.Image, .images },
-            .{ []const style.paint.LayerSize, .layer_sizes },                   .{ []const style.paint.Position, .positions },
-            .{ []const classes.Repeats, .repeats },                             .{ []const style.paint.BoxEdge, .box_edges },
-            .{ ?*const style.ClipPath, .clip_path },                            .{ []const style.Filter, .filters },
-            .{ ?*const style.Background, .mask },                               .{ style.Blend, .blend },
-            .{ style.Float, .float },                                           .{ style.Clear, .clear },
-            .{ style.Cursor, .cursor },                                         .{ inline_layout.TextAlign, .text_align },
-            .{ inline_layout.VerticalAlign, .vertical_align },                  .{ Size, .extent },
-            .{ style.TableLayout, .table_layout },                              .{ style.BorderCollapse, .border_collapse },
-            .{ style.BorderSpacing, .spacing },                                 .{ style.CaptionSide, .caption_side },
-            .{ style.EmptyCells, .empty_cells },                                .{ text.bidi.UnicodeBidi, .unicode_bidi },
-            .{ style.Distance, .gap },                                          .{ []const style.Shadow, .shadows },
-            .{ style.text_decoration.Lines, .decoration_lines },                .{ style.text_decoration.LineStyle, .decoration_style },
-            .{ style.text_decoration.Thickness, .decoration_thickness },        .{ ?style.text_decoration.Offset, .underline_offset },
-            .{ ?style.text_decoration.UnderlinePosition, .underline_position }, .{ ?style.text_decoration.SkipInk, .skip_ink },
-            .{ ?[]const text_shadow.Shadow, .text_shadows },                    .{ ?style.Distance, .word_spacing },
-            .{ ?style.text_spacing.Indent, .text_indent },                      .{ ?style.text_spacing.TabSize, .tab_size },
-            .{ ?style.text_spacing.Transform, .text_transform },                .{ ?text.Family, .font_family },
-            .{ ?fonts.Slant, .font_style },                                     .{ ?text.Stretch, .font_stretch },
-            .{ ?fonts.Settings, .font_feature_settings },                       .{ ?fonts.Ligatures, .font_variant_ligatures },
-            .{ ?text.Features.Caps, .font_variant_caps },                       .{ ?fonts.Numeric, .font_variant_numeric },
-            .{ ?fonts.EastAsian, .font_variant_east_asian },                    .{ ?text.Features.Position, .font_variant_position },
-            .{ ?text.Features.Kerning, .font_kerning },                         .{ ?text.Synthesis, .font_synthesis },
-            .{ ?style.Translate, .translate },                                  .{ ?style.Rotate, .rotate },
-            .{ ?style.Scale, .scale },                                          .{ style.TransformBox, .transform_box },
-            .{ ?*const style.Offset.Path, .offset_path },                       .{ style.Offset.Rotation, .offset_rotate },
-            .{ ?style.paint.Position, .offset_anchor },                         .{ ?style.Visibility, .visibility },
+            .{ style.Direction, .direction },                        .{ style.AlignMain, .align_main },
+            .{ style.AlignCross, .align_cross },                     .{ style.Sizing, .sizing },
+            .{ geometry.Edges, .edges },                             .{ f32, .length },
+            .{ Color, .color },                                      .{ ?style.Gradient, .gradient },
+            .{ geometry.Corners, .corners },                         .{ ?style.Shadow, .shadow },
+            .{ classes.Display, .display },                          .{ bool, .flag },
+            .{ style.FlexWrap, .wrap },                              .{ style.AlignContent, .align_content },
+            .{ style.AlignSelf, .align_self },                       .{ style.Basis, .basis },
+            .{ i32, .integer },                                      .{ style.Length, .size },
+            .{ style.BoxSizing, .box_sizing },                       .{ classes.Tracks, .tracks },
+            .{ []const []const u8, .areas },                         .{ []const grid.TrackSize, .track_sizes },
+            .{ classes.AutoFlow, .auto_flow },                       .{ grid.SelfAlignment, .self_alignment },
+            .{ grid.ContentAlignment, .content_alignment },          .{ grid.Line, .line },
+            .{ ?space.Mat4, .matrix },                               .{ style.Origin, .origin },
+            .{ style.TransformStyle, .transform_style },             .{ ?f32, .distance },
+            .{ style.BackfaceVisibility, .backface },                .{ classes.Overflow, .overflow },
+            .{ style.Position, .position },                          .{ ?i32, .level },
+            .{ style.BorderStyle, .border_style },                   .{ ?Color, .side_color },
+            .{ []const style.Background, .layers },                  .{ []const style.paint.Image, .images },
+            .{ []const style.paint.LayerSize, .layer_sizes },        .{ []const style.paint.Position, .positions },
+            .{ []const classes.Repeats, .repeats },                  .{ []const style.paint.BoxEdge, .box_edges },
+            .{ ?*const style.ClipPath, .clip_path },                 .{ []const style.Filter, .filters },
+            .{ ?*const style.Images, .image_group },                 .{ style.Blend, .blend },
+            .{ []const style.paint.Attachment, .attachments },       .{ []const style.Blend, .blends },
+            .{ []const style.Distance, .distances },                 .{ []const style.paint.MaskMode, .mask_modes },
+            .{ []const style.paint.Composite, .composites },         .{ style.paint.Image, .image },
+            .{ classes.Slice, .slice },                              .{ classes.ImageWidths, .image_widths },
+            .{ classes.ImageRepeats, .image_repeats },               .{ style.paint.MaskMode, .mask_mode },
+            .{ ?pictures.Fit, .fit },                                .{ ?pictures.Position, .object_position },
+            .{ ?style.paint.Rendering, .rendering },                 .{ style.Float, .float },
+            .{ style.Clear, .clear },                                .{ style.Cursor, .cursor },
+            .{ inline_layout.TextAlign, .text_align },               .{ inline_layout.VerticalAlign, .vertical_align },
+            .{ Size, .extent },                                      .{ style.TableLayout, .table_layout },
+            .{ style.BorderCollapse, .border_collapse },             .{ style.BorderSpacing, .spacing },
+            .{ style.CaptionSide, .caption_side },                   .{ style.EmptyCells, .empty_cells },
+            .{ text.bidi.UnicodeBidi, .unicode_bidi },               .{ style.Distance, .gap },
+            .{ []const style.Shadow, .shadows },                     .{ style.text_decoration.Lines, .decoration_lines },
+            .{ style.text_decoration.LineStyle, .decoration_style }, .{ style.text_decoration.Thickness, .decoration_thickness },
+            .{ ?style.text_decoration.Offset, .underline_offset },   .{ ?style.text_decoration.UnderlinePosition, .underline_position },
+            .{ ?style.text_decoration.SkipInk, .skip_ink },          .{ ?[]const text_shadow.Shadow, .text_shadows },
+            .{ ?style.Distance, .word_spacing },                     .{ ?style.text_spacing.Indent, .text_indent },
+            .{ ?style.text_spacing.TabSize, .tab_size },             .{ ?style.text_spacing.Transform, .text_transform },
+            .{ ?text.Family, .font_family },                         .{ ?fonts.Slant, .font_style },
+            .{ ?text.Stretch, .font_stretch },                       .{ ?fonts.Settings, .font_feature_settings },
+            .{ ?fonts.Ligatures, .font_variant_ligatures },          .{ ?text.Features.Caps, .font_variant_caps },
+            .{ ?fonts.Numeric, .font_variant_numeric },              .{ ?fonts.EastAsian, .font_variant_east_asian },
+            .{ ?text.Features.Position, .font_variant_position },    .{ ?text.Features.Kerning, .font_kerning },
+            .{ ?text.Synthesis, .font_synthesis },                   .{ ?style.Translate, .translate },
+            .{ ?style.Rotate, .rotate },                             .{ ?style.Scale, .scale },
+            .{ style.TransformBox, .transform_box },                 .{ ?*const style.Offset.Path, .offset_path },
+            .{ style.Offset.Rotation, .offset_rotate },              .{ ?style.paint.Position, .offset_anchor },
+            .{ ?style.Visibility, .visibility },
         };
         inline for (kinds) |kind| {
             if (kind[0] == T) return kind[1];
@@ -1040,7 +1145,7 @@ fn setEffect(s: *Style, arena: Allocator, effect: Tape.Effect) Allocator.Error!v
     layers.clip_path = effect.clip_path;
     layers.filter = effect.filter;
     layers.backdrop_filter = effect.backdrop_filter;
-    layers.mask = effect.mask;
+    layers.images = effect.images;
     layers.blend = effect.blend;
     try s.setRare(arena, .layers, layers);
 }
@@ -1065,6 +1170,7 @@ pub fn nextDecor(computed: *const Style, gpa: Allocator, rules: *Rules, tape: *T
     }
     const s = computed;
     const l = s.rare(.layers);
+    const p = s.rare(.more_layers);
     decor.effect = .{
         .border_styles = .{ .top = s.border_top_style, .right = s.border_right_style, .bottom = s.border_bottom_style, .left = s.border_left_style },
         .border_colors = classes.sideColors(s.border_color, .{ s.border_top_color, s.border_right_color, s.border_bottom_color, s.border_left_color }),
@@ -1075,7 +1181,7 @@ pub fn nextDecor(computed: *const Style, gpa: Allocator, rules: *Rules, tape: *T
         .clip_path = l.clip_path,
         .filter = l.filter,
         .backdrop_filter = l.backdrop_filter,
-        .mask = l.mask,
+        .images = l.images,
         .blend = l.blend,
         .text_decoration = try decorationIndex(gpa, tape, l, declared_style.rare(.layers), declared_decor, current_color),
     };
@@ -1083,8 +1189,22 @@ pub fn nextDecor(computed: *const Style, gpa: Allocator, rules: *Rules, tape: *T
     // What the element paints now, whose lists a motion's next layers take
     // the place of (`MovingLayers`).
     const painting: ?Tape.Effect = if (tape.decorOf(node)) |index| tape.decors.items[index].effect else null;
-    if (l.background_image.len != 0) {
-        const made = classes.layersOf(&layers, l.background_image[0..@min(l.background_image.len, layers.len)], l.background_size, l.background_position, l.background_repeat, l.background_clip, l.background_origin, .padding_box);
+    // css-backgrounds-3 §background-image: no image is one layer of
+    // `none`, whose clip still clips the color.
+    const images = if (l.background_image.len != 0) l.background_image else if (l.background_clip.len != 0) classes.blank_images else &.{};
+    if (images.len != 0) {
+        const made = classes.layersOf(&layers, .{
+            .images = images[0..@min(images.len, layers.len)],
+            .sizes = l.background_size,
+            .positions = l.background_position,
+            .positions_x = p.background_position_x,
+            .positions_y = p.background_position_y,
+            .repeats = l.background_repeat,
+            .clips = l.background_clip,
+            .origins = l.background_origin,
+            .attachments = p.background_attachment,
+            .blends = p.background_blend_mode,
+        });
         if (classes.simpleGradient(made)) |gradient| {
             decor.gradient = gradient;
             decor.effect.backgrounds = &.{};
@@ -1094,12 +1214,47 @@ pub fn nextDecor(computed: *const Style, gpa: Allocator, rules: *Rules, tape: *T
             decor.effect.backgrounds = try rules.moving.intern(gpa, rules, current, made);
         }
     }
-    if (l.mask_image.len != 0) {
-        const made = classes.layersOf(&layers, l.mask_image[0..1], l.mask_size, l.mask_position, l.mask_repeat, &.{}, &.{}, .border_box);
-        const current: []const style.Background = if (painting) |effect| if (effect.mask) |mask| mask[0..1] else &.{} else &.{};
-        decor.effect.mask = &(try rules.moving.intern(gpa, rules, current, made))[0];
+    try composeImages(l, p, gpa, rules, &decor, painting);
+    if (decor.image) |*picture| {
+        if (p.object_fit) |fit| picture.fit = fit;
+        if (p.object_position) |place| picture.position = place;
+        if (p.image_rendering) |rendering| picture.rendering = rendering;
     }
     return decor;
+}
+
+/// Puts in `decor` the images that the sheet's longhands of the mask, the
+/// border image and the border of the mask give over those the body
+/// declared, each that the sheet gives in place of the body's, kept in
+/// `rules` while the sheet stands. The mask's layers are kept as a
+/// background's are, in place of those `painting` paints when a motion
+/// moves them.
+fn composeImages(l: *const Layers, p: *const MoreLayers, gpa: Allocator, rules: *Rules, decor: *Tape.Decor, painting: ?Tape.Effect) Allocator.Error!void {
+    const has_mask = l.mask_image.len != 0;
+    const has_border = p.border_image_source != .none;
+    const has_mask_border = p.mask_border_source != .none;
+    if (!has_mask and !has_border and !has_mask_border) return;
+    var group: style.Images = if (l.images) |own| own.* else .{};
+    if (has_mask) {
+        var layers: [16]style.Background = undefined;
+        const made = classes.layersOf(&layers, .{
+            .images = l.mask_image[0..@min(l.mask_image.len, layers.len)],
+            .sizes = l.mask_size,
+            .positions = l.mask_position,
+            .repeats = l.mask_repeat,
+            .clips = p.mask_clip,
+            .origins = p.mask_origin,
+            .modes = p.mask_mode,
+            .composites = p.mask_composite,
+            .origin = .border_box,
+            .is_mask = true,
+        });
+        const current: []const style.Background = if (painting) |effect| if (effect.images) |images| images.mask else &.{} else &.{};
+        group.mask = if (made.len == 0) &.{} else try rules.moving.intern(gpa, rules, current, made);
+    }
+    if (has_border) group.border = classes.borderImageOf(p.border_image_source, p.border_image_slice, p.border_image_width, p.border_image_outset, p.border_image_repeat, null, false);
+    if (has_mask_border) group.mask_border = classes.borderImageOf(p.mask_border_source, p.mask_border_slice, p.mask_border_width, p.mask_border_outset, p.mask_border_repeat, p.mask_border_mode, true);
+    decor.effect.images = if (group.border == null and !group.hasMask()) null else try rules.internImages(gpa, group);
 }
 
 /// The index of the decoration in `tape` of an element whose computed
@@ -1117,7 +1272,9 @@ fn decorationIndex(gpa: Allocator, tape: *Tape, computed: *const Layers, declare
 
 /// Whether an element of this style paints as one of `other`: the same
 /// shadow, gradient, opacity and everything of `style/paint.zig`, whose
-/// outline the layers hold.
+/// outline the layers hold. The layers compare their rarer group by its
+/// pointer, so two styles that hold equal ones apart paint anew, which
+/// costs a decor and never a wrong picture.
 pub fn paintsAs(s: *const Style, other: *const Style) bool {
     if (!std.meta.eql(s.shadow, other.shadow) or !std.meta.eql(s.gradient, other.gradient) or s.opacity != other.opacity) return false;
     inline for (.{
@@ -1613,7 +1770,7 @@ pub fn set(s: *Style, arena: Allocator, property: Property, value: Value) Alloca
         inline .text_underline_offset, .text_underline_position, .text_decoration_skip_ink, .visibility => |tag| {
             const name = comptime rareOf(tag).?;
             const field: FieldOf(tag) = if (value == .inherit) null else value.as(FieldOf(tag));
-            if (@field(s, @tagName(name)) == null and field == null) return;
+            if (!s.hasRare(name) and field == null) return;
             var group = s.rare(name).*;
             @field(group, @tagName(tag)) = field;
             try s.setRare(arena, name, group);
@@ -1624,7 +1781,7 @@ pub fn set(s: *Style, arena: Allocator, property: Property, value: Value) Alloca
             const field = value.as(FieldOf(tag));
             // A group at its defaults that keeps its default here stays
             // none, as the `background` shorthand leaves the layers.
-            if (@field(s, @tagName(name)) == null and eqlDeep(field, @field(Group(name){}, @tagName(tag)))) return;
+            if (!s.hasRare(name) and eqlDeep(field, @field(Group(name){}, @tagName(tag)))) return;
             var group = s.rare(name).*;
             @field(group, @tagName(tag)) = field;
             try s.setRare(arena, name, group);
@@ -2286,7 +2443,7 @@ test "a run-time sheet paints every property of style/paint.zig as the classes c
     try testing.expectEqual(10, decors.len);
     try testing.expectEqual(2, decors[0].effect.backgrounds.len);
     try testing.expect(decors[2].effect.clip_path.?.* == .polygon);
-    try testing.expect(decors[6].effect.mask != null);
+    try testing.expect(decors[6].effect.images != null);
     try testing.expectEqual(Color.rgb(0x008000), decors[7].effect.border_colors.?.right);
     try testing.expectEqual(style.BorderStyle.dashed, decors[7].effect.border_styles.left);
     try testing.expectEqual(3, decors[9].effect.filter.len);
@@ -2495,7 +2652,7 @@ fn expectSameStyle(node: u32, want: *const Style, got: *const Style) !void {
         const b = got.get(property);
         const is_same = std.meta.activeTag(a) == std.meta.activeTag(b) and switch (a) {
             .clip_path => |shape| if (shape) |x| (if (b.clip_path) |y| eqlDeep(x.*, y.*) else false) else b.clip_path == null,
-            .mask => |layer| if (layer) |x| (if (b.mask) |y| eqlDeep(x.*, y.*) else false) else b.mask == null,
+            .image_group => |group| if (group) |x| (if (b.image_group) |y| eqlDeep(x.*, y.*) else false) else b.image_group == null,
             else => eqlDeep(a, b),
         };
         if (!is_same) {

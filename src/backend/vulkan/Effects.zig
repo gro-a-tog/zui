@@ -118,6 +118,13 @@ pub const Pass = extern struct {
         /// `b[0]` and `b[1]`, signed device pixels, and multiplied by
         /// `color`.
         drop = 22,
+        /// A layer of a mask folded into the mask that the layers before
+        /// it made: the layer's mask value, read from the third layer at
+        /// `b[0]` and `b[1]`, met with the source's alpha by the
+        /// composite in the low two bits of `b[2]`, as its luminance when
+        /// bit 2 is set, and taken as it is when bit 3 says it is the
+        /// first.
+        fold = 23,
     };
 
     /// No shape in `b[1]`.
@@ -206,6 +213,15 @@ pub const Draw = struct {
     parent: u32 = none,
     /// The layer its records draw into, at its home.
     records: Layer = .first,
+    /// How the layer of its mask that the walk is in meets the layers
+    /// before it.
+    mask_look: scene.Record.MaskLook = .{},
+    /// For a mask that folds its layers: where the mask they made so far
+    /// is, in the first two layers, and in which of them, and whether a
+    /// layer folded into it yet.
+    fold_home: scene.PixelRect = .{},
+    fold_layer: Layer = .first,
+    has_total: bool = false,
 };
 
 /// A run of one item's records that draws into a group's texture or its
@@ -225,7 +241,11 @@ pub const Run = struct {
     owner: u32,
     part: Part,
 
-    pub const Part = enum { records, mask, nested, context };
+    /// For `fold` and `folded`, `first` and `end` are a range of the
+    /// plan's steps: those that fold the layer of the mask drawn before
+    /// into the mask the layers before it made, and for `folded`, the
+    /// last such and the copy of the mask into the third layer.
+    pub const Part = enum { records, mask, nested, context, fold, folded };
 };
 
 /// A group's texture that the layers keep.
@@ -516,10 +536,26 @@ pub fn plan(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, size: [2]u32,
                     if (skipping == 0) skipping = ignored;
                 } else if (depth != 0) {
                     const draw = &out.draws.items[open[depth - 1]];
-                    draw.has_mask = true;
-                    draw.mask_item = @intCast(item_index);
-                    draw.mask_record = index;
-                    draw.mask_run = @intCast(out.runs.items.len);
+                    const is_folded = draw.mask_look.is_folded;
+                    if (draw.has_mask) {
+                        if (is_folded) try planFold(gpa, out, drawn.scale, open[depth - 1], @intCast(item_index), false);
+                        draw.mask_look = mark.?.mask;
+                        draw.mask_look.is_folded = is_folded;
+                    } else {
+                        draw.has_mask = true;
+                        draw.mask_item = @intCast(item_index);
+                        draw.mask_record = index;
+                        draw.mask_run = @intCast(out.runs.items.len);
+                        draw.mask_look = mark.?.mask;
+                        // A mask that folds its layers needs a second home,
+                        // and one that finds none draws its layers over
+                        // each other.
+                        if (draw.mask_look.is_folded) {
+                            const fold_home, const is_own = shelves.place(draw.home);
+                            draw.fold_home = fold_home;
+                            draw.mask_look.is_folded = is_own;
+                        }
+                    }
                     masking[depth - 1] = true;
                 },
                 .close => if (ignored != 0) {
@@ -531,6 +567,7 @@ pub fn plan(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, size: [2]u32,
                     const draw = &out.draws.items[draw_index];
                     draw.close_item = @intCast(item_index);
                     draw.close_record = index;
+                    if (draw.has_mask and draw.mask_look.is_folded) try planFold(gpa, out, drawn.scale, draw_index, @intCast(item_index), true);
                     draw.end_run = @intCast(out.runs.items.len);
                     if (!draw.has_mask) {
                         draw.mask_item = draw.close_item;
@@ -548,6 +585,32 @@ pub fn plan(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, size: [2]u32,
         }
         if (run_start) |run| try appendRun(gpa, out, .{ .item = @intCast(item_index), .first = run, .end = item.first + item.len, .owner = open[depth - 1], .part = if (masking[depth - 1]) .mask else .records });
     }
+}
+
+/// Plans the fold of the layer of draw `index`'s mask that its runs drew
+/// last into the mask that the layers before it made, at its second home,
+/// from one of the first two layers into the other, and the run of item
+/// `item` that records it among the group's runs. The last fold copies
+/// the mask into the third layer at the group's home, where the pass that
+/// multiplies the texture by it reads it.
+fn planFold(gpa: Allocator, out: *Plan, scale: f32, index: u32, item: u32, is_last: bool) Allocator.Error!void {
+    const draw = &out.draws.items[index];
+    const first: u32 = @intCast(out.steps.items.len);
+    const look = draw.mask_look;
+    const flags: u16 = @as(u16, @backingInt(look.composite)) | (@as(u16, @intFromBool(look.is_luminance)) << 2) | (@as(u16, @intFromBool(!draw.has_total)) << 3);
+    const to = other(draw.fold_layer);
+    try appendPass(gpa, out, .{
+        .rect = logical(draw.fold_home, scale),
+        .a = texels(draw.fold_home, 0),
+        .b = .{ @intCast(draw.home.x), @intCast(draw.home.y), flags, 0 },
+        .kind = .fold,
+    }, .{ .what = .pass, .from = draw.fold_layer, .to = to, .composites = true, .rect = draw.fold_home });
+    draw.fold_layer = to;
+    draw.has_total = true;
+    if (is_last) {
+        try appendPass(gpa, out, .{ .rect = logical(draw.home, scale), .a = texels(draw.fold_home, 0), .kind = .composite }, .{ .what = .pass, .from = to, .to = .third, .rect = draw.home });
+    }
+    try appendRun(gpa, out, .{ .item = item, .first = first, .end = @intCast(out.steps.items.len), .owner = index, .part = if (is_last) .folded else .fold });
 }
 
 fn appendRun(gpa: Allocator, out: *Plan, run: Run) Allocator.Error!void {

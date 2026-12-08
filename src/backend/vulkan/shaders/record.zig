@@ -57,6 +57,7 @@ const kind_color = 18;
 const kind_bake = 19;
 const kind_composite = 20;
 const kind_drop = 22;
+const kind_fold = 23;
 
 /// The number of steps in a turn of a gradient's angle, as `scene.Record`
 /// has it.
@@ -277,8 +278,8 @@ export fn vertex() callconv(.spirv_vertex) void {
                 // A ramp cut by a corner of its box, as `record.vert`
                 // places the box that cuts it.
                 const raw_a = record.a.*;
-                const corner = raw_a[3] & 3;
-                const outward: Vec2 = .{ if (corner == 1 or corner == 2) 1.0 else -1.0, if (corner >= 2) 1.0 else -1.0 };
+                const cut_corner = raw_a[3] & 3;
+                const outward: Vec2 = .{ if (cut_corner == 1 or cut_corner == 2) 1.0 else -1.0, if (cut_corner >= 2) 1.0 else -1.0 };
                 const radius = a[0] * to_device;
                 const near = center + outward * half_size + outward * Vec2{ a[1], a[2] } * vec2(to_device);
                 const extent = @abs(center - outward * half_size - near);
@@ -286,10 +287,10 @@ export fn vertex() callconv(.spirv_vertex) void {
                 const cut_center = near - outward * cut_half;
                 widths = .{ cut_center[0], cut_center[1], cut_half[0], cut_half[1] };
                 radii = .{
-                    if (corner == 0) radius else 0.0,
-                    if (corner == 1) radius else 0.0,
-                    if (corner == 2) radius else 0.0,
-                    if (corner == 3) radius else 0.0,
+                    if (cut_corner == 0) radius else 0.0,
+                    if (cut_corner == 1) radius else 0.0,
+                    if (cut_corner == 2) radius else 0.0,
+                    if (cut_corner == 3) radius else 0.0,
                 };
                 limits[1] = coverageLimit(cut_half);
                 band = .{ @floatFromInt((raw_a[3] >> 2) & 15), 0.0, 0.0, 0.0 };
@@ -823,6 +824,27 @@ fn pass(kind: u32) Vec4 {
         }
         if (widths[1] < 65535.0) color *= vec4(shapeCoverage(@intFromFloat(widths[1] + 0.5), here));
         return color;
+    }
+    if (kind == kind_fold) {
+        const flags: u32 = @intFromFloat(widths[2] + 0.5);
+        const layer_at = Vec2{ widths[0], widths[1] } + (here - Vec2{ outer[0], outer[1] });
+        const drawn = sample(layer_mask, layer_at, 0.0);
+        const source = if (flags & 4 != 0) 0.2125 * drawn[0] + 0.7154 * drawn[1] + 0.0721 * drawn[2] else drawn[3];
+        const destination = sourceAt(at)[3];
+        const op = flags & 3;
+        var value = source;
+        if (flags & 8 == 0) {
+            if (op == 0) {
+                value = source + destination * (1.0 - source);
+            } else if (op == 1) {
+                value = source * (1.0 - destination);
+            } else if (op == 2) {
+                value = source * destination;
+            } else {
+                value = source * (1.0 - destination) + destination * (1.0 - source);
+            }
+        }
+        return vec4(value);
     }
     if (kind == kind_drop) {
         const offset: Vec2 = .{ signed16(@intFromFloat(widths[0] + 0.5)), signed16(@intFromFloat(widths[1] + 0.5)) };

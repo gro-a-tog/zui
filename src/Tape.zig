@@ -750,7 +750,7 @@ pub const Effect = struct {
     clip_path: ?*const style.ClipPath = null,
     filter: []const style.Filter = &.{},
     backdrop_filter: []const style.Filter = &.{},
-    mask: ?*const style.Background = null,
+    images: ?*const style.Images = null,
     blend: style.Blend = .normal,
     /// The lines the element draws across the text inside it, which
     /// `Ui.decorateText` or a sheet's `text-decoration` gives it, as one
@@ -774,7 +774,7 @@ pub const Effect = struct {
             .clip_path = box.clip_path,
             .filter = box.filter,
             .backdrop_filter = box.backdrop_filter,
-            .mask = box.mask,
+            .images = box.images,
             .blend = box.blend,
         };
     }
@@ -785,7 +785,7 @@ pub const Effect = struct {
     }
 
     pub fn isGroup(effect: Effect) bool {
-        return effect.clip_path != null or effect.filter.len != 0 or effect.backdrop_filter.len != 0 or effect.mask != null or effect.blend != .normal;
+        return effect.clip_path != null or effect.filter.len != 0 or effect.backdrop_filter.len != 0 or (effect.images != null and effect.images.?.hasMask()) or effect.blend != .normal;
     }
 };
 
@@ -815,6 +815,9 @@ pub const Image = struct {
     position: image_fit.Position,
     /// Multiplies every texel.
     tint: geometry.Color,
+    /// Whether a pixel takes the nearest texel, as a sheet's
+    /// `image-rendering` says.
+    rendering: style.paint.Rendering = .auto,
 };
 
 /// What an element declares of CSS's shared 3D space: a transform, a

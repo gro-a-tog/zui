@@ -56,6 +56,7 @@ const uint kind_bake = 19u;
 const uint kind_composite = 20u;
 const uint kind_backdrop = 21u;
 const uint kind_drop = 22u;
+const uint kind_fold = 23u;
 
 // The sRGB transfer function, from an encoded channel to linear light, and
 // back.
@@ -590,6 +591,24 @@ void main() {
                 vec3 mixed = vec3(blendChannel(mode, cb.r, cs.r), blendChannel(mode, cb.g, cs.g), blendChannel(mode, cb.b, cs.b));
                 pixel = vec4(source.a * ((1.0 - backdrop.a) * cs + backdrop.a * mixed), source.a);
             }
+        } else if (record_kind == kind_fold) {
+            // A layer of a mask, read from the mask's home at `b.xy`, folded
+            // into the mask the layers before it made, the source's alpha,
+            // by the composite in `b.z`, as `scene.Record.MaskLook` says.
+            uint flags = uint(widths.z + 0.5);
+            vec2 layer_at = widths.xy + (gl_FragCoord.xy - outer.xy);
+            vec4 drawn = textureLod(layer_mask, vec3(layer_at / vec2(textureSize(layer_mask, 0).xy), 0.0), 0.0);
+            float source = (flags & 4u) != 0u ? 0.2125 * drawn.r + 0.7154 * drawn.g + 0.0721 * drawn.b : drawn.a;
+            float destination = sourceAt(at).a;
+            uint op = flags & 3u;
+            float value = source;
+            if ((flags & 8u) == 0u) {
+                if (op == 0u) value = source + destination * (1.0 - source);
+                else if (op == 1u) value = source * (1.0 - destination);
+                else if (op == 2u) value = source * destination;
+                else value = source * (1.0 - destination) + destination * (1.0 - source);
+            }
+            pixel = vec4(value);
         } else if (record_kind == kind_drop) {
             // A drop shadow's first step: the source's alpha under the
             // pixel the shadow moves to this one, by `b.xy`, signed device

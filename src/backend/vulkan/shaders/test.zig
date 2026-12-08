@@ -74,7 +74,7 @@ const Pass = extern struct {
     page: u16 = 0,
     end_color: Color = .transparent,
 
-    const Kind = enum(u8) { blur_across = 16, blur_down = 17, color = 18, bake = 19, composite = 20, backdrop = 21, drop = 22 };
+    const Kind = enum(u8) { blur_across = 16, blur_down = 17, color = 18, bake = 19, composite = 20, backdrop = 21, drop = 22, fold = 23 };
 
     /// No shape in `b[1]`.
     const no_shape = std.math.maxInt(u16);
@@ -600,6 +600,24 @@ const scenes = struct {
         },
     };
 
+    /// The pass that folds a layer of a mask into the mask the layers
+    /// before it made, by each operator of css-masking-1
+    /// §the-mask-composite, and a first layer of luminance taken as it is.
+    /// The layer is the mask whose alpha rises to the right, and the mask
+    /// before it the source's alpha.
+    pub const folds: Scene = .{
+        .name = "folds",
+        .frame = .{ .source = .rgba8 },
+        .uploads = &effect_uploads,
+        .passes = &.{
+            .{ .rect = .{ .x = 0, .y = 0, .w = 16, .h = 16 }, .a = effect_source, .b = .{ 0, 48, 0, 0 }, .kind = .fold },
+            .{ .rect = .{ .x = 16, .y = 0, .w = 16, .h = 16 }, .a = effect_source, .b = .{ 0, 48, 1, 0 }, .kind = .fold },
+            .{ .rect = .{ .x = 32, .y = 0, .w = 16, .h = 16 }, .a = effect_source, .b = .{ 0, 48, 2, 0 }, .kind = .fold },
+            .{ .rect = .{ .x = 48, .y = 0, .w = 16, .h = 16 }, .a = effect_source, .b = .{ 0, 48, 3, 0 }, .kind = .fold },
+            .{ .rect = .{ .x = 0, .y = 16, .w = 16, .h = 16 }, .a = effect_source, .b = .{ 0, 48, 12, 0 }, .kind = .fold },
+        },
+    };
+
     /// The source composited over the stripes with each blend mode of
     /// compositing-1, `normal` first.
     pub const composites: Scene = .{
@@ -1017,9 +1035,9 @@ test "a gradient mixes its colors along its line" {
         // At 45 it runs from the bottom-left corner to the top-right, and
         // the colors mix with their alpha multiplied in.
         .{ 41, 41, .{ 128, 128, 128, 128 } },
-        // Three quarters of the way along the line, 12.73 of its 50.91
-        // pixels past the center.
-        .{ 50, 32, .{ 191, 191, 191, 191 } },
+        // 12.73 pixels past the center of a line that runs across the
+        // padding box inside the border, 45.25 long, so 0.78 of the way.
+        .{ 50, 32, .{ 199, 199, 199, 199 } },
         // The border is drawn over it.
         .{ 41, 24, yellow_pixel },
     });
@@ -1207,6 +1225,25 @@ test "a bake pass multiplies the source by the mask and cuts it to its shape" {
         .{ 23, 7, .{ 255, 0, 0, 255 } },
         .{ 8, 24, .{ 128, 128, 128, 255 } },
         .{ 0, 16, nothing },
+    });
+}
+
+test "a fold pass meets a layer of a mask with the mask before it by its operator" {
+    const drawing: Drawing = try .init(scenes.folds);
+    try drawing.expectPixels(&.{
+        // A layer of 50 of 255 over a mask of 128, added, subtracted,
+        // intersected and excluded.
+        .{ 10, 2, @splat(153) },
+        .{ 26, 2, @splat(25) },
+        .{ 42, 2, @splat(25) },
+        .{ 58, 2, @splat(128) },
+        // A layer of 10 over a mask of 255.
+        .{ 2, 10, @splat(255) },
+        .{ 18, 10, @splat(0) },
+        .{ 34, 10, @splat(10) },
+        .{ 50, 10, @splat(245) },
+        // A first layer of luminance is its luminance.
+        .{ 10, 18, @splat(50) },
     });
 }
 

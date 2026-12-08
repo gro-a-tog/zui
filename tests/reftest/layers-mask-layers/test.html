@@ -1,0 +1,36 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Masks of more than one layer from a sheet read at run time, as
+   css-masking-1 composites them: a bar over a disc added, intersected,
+   subtracted and excluded, a mask of luminance, the mask shorthand with a
+   clip and an origin, and a layer placed by four values. The bar's image
+   covers the whole mask, since WebKitGTK composites a layer only inside
+   its own tile (.audit/probes/paint-layers/README.md). */
+.page { flex-direction: row; flex-wrap: wrap; padding: 10px; gap: 10px; width: 400px }
+.tile { width: 120px; height: 80px; background: #7c3aed }
+.add { mask-image: linear-gradient(transparent 30px, #000000 30px, #000000 50px, transparent 50px), radial-gradient(circle closest-side, #000000 99%, transparent) }
+.intersect { mask-image: linear-gradient(transparent 30px, #000000 30px, #000000 50px, transparent 50px), radial-gradient(circle closest-side, #000000 99%, transparent); mask-composite: intersect }
+.subtract { mask-image: linear-gradient(transparent 30px, #000000 30px, #000000 50px, transparent 50px), radial-gradient(circle closest-side, #000000 99%, transparent); mask-composite: subtract }
+.exclude { mask-image: linear-gradient(transparent 30px, #000000 30px, #000000 50px, transparent 50px), radial-gradient(circle closest-side, #000000 99%, transparent); mask-composite: exclude }
+.luminance { mask-image: linear-gradient(90deg, #ffffff, #000000); mask-mode: luminance }
+.shorthand { padding: 10px; border: 6px solid #0891b2; mask: linear-gradient(#000000, transparent) content-box, radial-gradient(circle, #000000 50%, transparent 51%) padding-box border-box no-repeat }
+.placed { mask: linear-gradient(#000000, #000000) right 10px bottom 6px / 40px 30px no-repeat }
+</style>
+<div class="page">
+  <div class="tile add"></div>
+  <div class="tile intersect"></div>
+  <div class="tile subtract"></div>
+  <div class="tile exclude"></div>
+  <div class="tile luminance"></div>
+  <div class="tile shorthand"></div>
+  <div class="tile placed"></div>
+</div>

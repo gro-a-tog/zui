@@ -1,0 +1,105 @@
+//! Tests of a background clipped to the text of its element, as
+//! css-backgrounds-4 §background-clip's `text` cuts it, from a window on the
+//! software renderer: the gradient shows inside each glyph and nowhere else
+//! in the box, though the text's own color is transparent, and an opacity
+//! around it fades it once.
+//!
+//! The testing text stack draws each glyph as a solid box half the font
+//! size wide and three quarters of it tall, standing on the baseline, and a
+//! space as nothing, so the glyphs of "A B" at 20 pixels cover x 0 to 10
+//! and 20 to 30, y 0 to 15.
+//!
+//! Modelled on `gradients_test.zig`, which declares an element and reads
+//! the pixels the renderer drew.
+
+const std = @import("std");
+const testing = std.testing;
+const geometry = @import("../geometry.zig");
+const style = @import("../style.zig");
+const Ui = @import("../Ui.zig");
+const Color = geometry.Color;
+
+const Software = struct {
+    pub const Platform = @import("../testing/Platform.zig");
+    pub const Renderer = @import("../software/Renderer.zig");
+    pub const Text = @import("../testing/Text.zig");
+};
+const Window = @import("../Window.zig").Window(Software);
+
+const white: Color = .rgb(0xffffff);
+const red: Color = .rgb(0xff0000);
+const blue: Color = .rgb(0x0000ff);
+
+const ramp = [_]style.Background{.{ .image = .{ .linear = .{ .angle = 90, .stops = &.{ .{ .color = red }, .{ .color = blue } } } }, .clip = .text }};
+
+/// A box whose gradient clips to its text, inside a page with `opacity`.
+const Clipped = struct {
+    pub const Props = struct { opacity: f32 = 1 };
+
+    pub fn render(_: *Clipped, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .opacity = props.opacity });
+        defer ui.close(root);
+        const box = ui.open(.{ .backgrounds = &ramp });
+        defer ui.close(box);
+        ui.write("A B", .{ .size = 20, .color = .transparent });
+    }
+};
+
+fn expectPixel(window: *Window, x: usize, y: usize, expected: Color) !void {
+    const renderer = &window.renderer;
+    const bytes = renderer.pixels()[(y * renderer.size[0] + x) * 4 ..][0..4];
+    const actual: [4]u8 = bytes.*;
+    const wanted: [4]u8 = .{ expected.r, expected.g, expected.b, expected.a };
+    for (wanted, actual) |want, got| {
+        if (@max(want, got) - @min(want, got) > 2) {
+            std.debug.print("at {d}, {d}: expected {any}, found {any}\n", .{ x, y, wanted, actual });
+            return error.TestExpectedEqual;
+        }
+    }
+}
+
+test "a gradient clipped to the text shows inside its glyphs and nowhere else in the box" {
+    var window: Window = try .init(testing.allocator, testing.io, Clipped, .{}, .{ .size = .{ .w = 40, .h = 24 } });
+    defer window.deinit();
+    window.core.scene.background = white;
+    try window.frame();
+    // 5.5 and 25.5 of the line's 30 pixels along, from red to blue.
+    try expectPixel(&window, 5, 7, .rgb(0xd0002f));
+    try expectPixel(&window, 25, 7, .rgb(0x2600d9));
+    // The space and the descent under the glyphs show the page.
+    try expectPixel(&window, 15, 7, white);
+    try expectPixel(&window, 5, 17, white);
+}
+
+test "an opacity around a gradient clipped to the text fades it once" {
+    var window: Window = try .init(testing.allocator, testing.io, Clipped, .{ .opacity = 0.5 }, .{ .size = .{ .w = 40, .h = 24 } });
+    defer window.deinit();
+    window.core.scene.background = white;
+    try window.frame();
+    // Half of the gradient's color over the white page.
+    try expectPixel(&window, 5, 7, .rgb(0xe88097));
+}
+
+/// The box of `Clipped` styled by a sheet.
+const Styled = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Styled, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const box = ui.open(.{ .classes = &.{.named("clipped")} });
+        defer ui.close(box);
+        ui.write("A B", .{});
+    }
+};
+
+test "a sheet clips a gradient to the text" {
+    var window: Window = try .init(testing.allocator, testing.io, Styled, .{}, .{ .size = .{ .w = 40, .h = 24 }, .sheet =
+        \\.clipped { font-size: 20px; background-image: linear-gradient(90deg, #ff0000, #0000ff); background-clip: text; color: transparent; }
+    });
+    defer window.deinit();
+    window.core.scene.background = white;
+    try window.frame();
+    try expectPixel(&window, 5, 7, .rgb(0xd0002f));
+    try expectPixel(&window, 15, 7, white);
+}

@@ -1657,7 +1657,9 @@ fn recordGroupSteps(renderer: *Renderer, commands: vk.CommandBuffer, frame: *Fra
 /// placement moved from where the group stands to its home, as the plan's
 /// runs name them, and the groups inside it where their runs say. The
 /// mask's home is cleared when the mask begins, since a group inside may
-/// copy what is behind it into the third layer before.
+/// copy what is behind it into the third layer before. A mask that folds
+/// its layers clears its home for each layer, and folds each where the
+/// plan's runs say.
 fn recordGroupRecords(renderer: *Renderer, commands: vk.CommandBuffer, frame: *Frame, drawn: *const Snapshot, index: u32, size: [2]u32, area: vk.Area) Allocator.Error!void {
     const effects = &renderer.effects;
     const group = frame.plan.draws.items[index];
@@ -1680,6 +1682,26 @@ fn recordGroupRecords(renderer: *Renderer, commands: vk.CommandBuffer, frame: *F
             if (drawing) |layer| renderer.endLayer(commands, layer);
             drawing = null;
             try renderer.recordGroupSteps(commands, frame, drawn, run.first, size, area);
+            continue;
+        }
+        if (run.part == .fold or run.part == .folded) {
+            // The layer of the mask drawn before folds into the mask, from
+            // the mask's home, cleared where the layer drew nothing.
+            if (!is_mask_clear) {
+                if (drawing != .third) {
+                    if (drawing) |open| renderer.endLayer(commands, open);
+                    renderer.beginLayer(commands, frame, .third, layer_size);
+                }
+                commands.setScissor(areaOf(home));
+                commands.clearArea(areaOf(home), @splat(0));
+                drawing = .third;
+            }
+            if (drawing) |open| renderer.endLayer(commands, open);
+            drawing = null;
+            for (frame.plan.steps.items[run.first..run.end]) |step| renderer.recordStep(commands, frame, drawn, step, size, area);
+            // The next layer clears the home first, and the last fold
+            // leaves the mask there.
+            is_mask_clear = run.part == .folded;
             continue;
         }
         const layer: Effects.Layer = if (run.part == .mask) .third else group.records;
